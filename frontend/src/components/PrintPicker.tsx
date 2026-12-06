@@ -330,6 +330,12 @@ interface Props {
      */
     seed?: PrintRunRequest | null
     start: (body: OrderItemPrintRequest) => Promise<void>
+    /**
+     * #9091 — a slice quote of the item with the dialog's setup, while the item takes one
+     * past acceptance. Offered when the setup is not the accepted quote's; it settles once
+     * the quote is accepted to run, and the dialog closes. The new quote waits for Accept.
+     */
+    requote?: (body: SliceQuoteRequest) => Promise<void>
   }
   /**
    * #9480 — Print again: the dialog opens on a past print's file, seeded with what that
@@ -2058,6 +2064,36 @@ export function PrintPicker({
     }
   }
 
+  /**
+   * #9091 — Quote again with these settings: the item's print setup as a slice quote, as
+   * Quote sends it. The item's own filaments price it, and no design changes.
+   */
+  async function runRequote() {
+    if (!itemPrint?.requote || !printChoices) return
+    handingStarts()
+    try {
+      await itemPrint.requote({
+        ...(registryPrinter ? { printer: registryPrinter } : {}),
+        printer_id: sentPrinterId,
+        filament_plan: { slots: plan, force_colour_match: forceColourMatch, ids: 'sb' },
+        choices: printChoices,
+        filaments: {},
+        ...(sentParts === null ? {} : { part_settings: apiParts(sentParts) }),
+        ...(printSequence === null ? {} : { print_sequence: printSequence }),
+        ...(supports === null ? {} : { supports }),
+        ...(primeTower === null ? {} : { prime_tower: primeTower }),
+        ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
+        ...(sentFilament === null ? {} : { filament_settings: sentFilament }),
+        ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
+      })
+      close()
+    } catch (cause) {
+      handingRefused(cause)
+    } finally {
+      setHandingBusy(false)
+    }
+  }
+
   /** #4719 — Print an order item: the dialog's choices, posted as the item's print. */
   async function runItemPrint() {
     if (!itemPrint || !printChoices) return
@@ -2422,6 +2458,18 @@ export function PrintPicker({
             <Button type="button" variant="outline" onClick={close} disabled={handingBusy}>
               Cancel
             </Button>
+            {itemPrint.requote && (partsUnquoted || unquotedSetup.length > 0 || fixesUnquoted) && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => guardMissing(() => void runRequote())}
+                disabled={handingHolds}
+                data-testid="requote-item"
+                {...USER_ONLY}
+              >
+                Quote again with these settings
+              </Button>
+            )}
             <Button
               type="button"
               onClick={() => guardMissing(() => void runItemPrint())}

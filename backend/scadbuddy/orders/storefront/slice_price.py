@@ -243,6 +243,10 @@ class PriceRow(BaseModel):
     #: A file listing's row only (#7523): :func:`setup_key` of the slice. None on a
     #: template's row and on a row written before.
     setup_key: str | None = None
+    #: Not a column (#9086): the slice request the row's key was made from, which
+    #: :func:`firm_price` gives with the price, so the checkout's `storefront` quote records
+    #: the print setup it priced. Never dumped.
+    slice: SliceQuoteRequest | None = Field(default=None, exclude=True)
 
 
 @dataclass(frozen=True)
@@ -643,8 +647,12 @@ def key_setup(
     and settings per part the request slices with, and the template's own print settings
     and settings per part that the slice takes (``template_settings``, #7633). Each of
     the template's two is in the setup only when it is not empty, so the key of a
-    template with none is the key it would have without #7633 at the same `KEY_VERSION`."""
+    template with none is the key it would have without #7633 at the same `KEY_VERSION`.
+    The request's filament profiles (#9091) are in it only when it names some, so a
+    request with none keys as before."""
     setup = request.model_dump(mode="json", include=set(SETUP_FIELDS))
+    if request.filament_profiles:
+        setup["filament_profiles"] = list(request.filament_profiles)
     if template_settings is None:
         return setup
     if template_settings.refusal is not None:
@@ -921,11 +929,12 @@ def setup_key(variant: SliceVariant) -> str:
     kind and the whole slice request (the printer, the choices and the remembered print
     sequence, overrides and settings per part). The filaments, the price book and the rates
     are not in it. A new field of the request moves it, so an old row then matches no other
-    listing's setup."""
-    body = {
-        "subject": key_subject(variant.library_file),
-        "slice": variant.slice.model_dump(mode="json"),
-    }
+    listing's setup. An empty ``filament_profiles`` (#9091) is left out: a slice that names
+    no profile keys as the same slice did before the request had that field."""
+    sliced = variant.slice.model_dump(mode="json")
+    if not sliced.get("filament_profiles"):
+        sliced.pop("filament_profiles", None)
+    body = {"subject": key_subject(variant.library_file), "slice": sliced}
     text = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -1442,7 +1451,8 @@ async def firm_price(
     failed, or a key that moved because what the slicer gets changed) or the row cannot be
     priced. It starts no slice. A cart line's add and the checkout read it
     (``line_prices.py``), so the server never takes a price from the browser. Its subject
-    is a render's or a file listing's file, as `planned_variant` takes it."""
+    is a render's or a file listing's file, as `planned_variant` takes it. The row carries
+    the slice request its key was made from (``slice``, #9086)."""
     planned = await planned_variant(
         state,
         reference=reference,
@@ -1455,7 +1465,8 @@ async def firm_price(
     row = await asyncio.to_thread(_orders(state).slice_prices.get, planned.key)
     if row is None:
         return None
-    return priced(row, planned.filaments, planned.pricing)
+    now = priced(row, planned.filaments, planned.pricing)
+    return None if now is None else now.model_copy(update={"slice": planned.variant.slice})
 
 
 #: What a read that would claim a new slice of a key pays first (#6710 §7.5): it takes

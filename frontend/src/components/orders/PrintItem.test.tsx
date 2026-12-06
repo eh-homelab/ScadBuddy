@@ -9,7 +9,7 @@ import { resetMockState } from '../../mocks/handlers'
 import { verifiedFixDiagnostic } from '../../mocks/analyzers'
 import { setMockAnalyzerDiagnostics, storedDecisions } from '../../mocks/features/analyzers'
 import { acceptTimelapseFix } from '../../test/analyzerFix'
-import { ITEM_APPROVED, ITEM_DRAFT, ORDER_ACCEPTED, ORDER_DRAFT, OUTPUT_REAGAN, state } from '../../mocks/features/orders/state'
+import { FILAMENT_PLA, ITEM_APPROVED, ITEM_DRAFT, ORDER_ACCEPTED, ORDER_DRAFT, OUTPUT_REAGAN, state } from '../../mocks/features/orders/state'
 import { OrderPage } from '../../pages/OrderPage'
 import { renderPage } from '../../test/utils'
 import { choose } from '../../test/select'
@@ -348,6 +348,43 @@ describe('PrintItem', () => {
     await user.click(run)
     await waitFor(() => expect(printed).toHaveBeenCalledTimes(1))
     expect(printed.mock.calls[0]![2].choices).toMatchObject({ tier: 'draft', process_name: null })
+  })
+
+  // #9091 — a setup that is not the quote's is quoted again from the dialog, with the
+  // dialog's own setup and the item's filaments; the new quote then waits for Accept.
+  it('quotes the item again with the setup the dialog shows', async () => {
+    const quoted = { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'draft', process_name: null }
+    for (const quote of state.quotes) {
+      if (quote.order_item_id === ITEM_APPROVED && quote.accepted) {
+        Object.assign(quote, {
+          choices: { printer_id: null, printer: null, path: null, choices: quoted, prime_tower: null, supports: null, print_sequence: null },
+        })
+      }
+    }
+    // The item's own filaments price the quote: an accepted item's are pinned.
+    for (const colour of state.items.find((row) => row.id === ITEM_APPROVED)!.colours) colour.filament_id = FILAMENT_PLA
+    const quoting = vi.spyOn(api, 'quoteItem')
+    const printed = vi.spyOn(api, 'printItem')
+    const { user } = render(`/orders/${ORDER_ACCEPTED}?item=${ITEM_APPROVED}`)
+    await user.click(await screen.findByTestId('print-item'))
+    const dialog = await screen.findByRole('dialog', { name: 'Print the line item' })
+    await waitFor(() => expect(within(dialog).getByTestId('run-item-print')).toBeEnabled())
+    expect(within(dialog).queryByTestId('requote-item')).toBeNull()
+
+    await user.click(within(dialog).getByTestId('print-summary-quality-open'))
+    await choose(user, within(dialog).getByLabelText('Process'), '0.20mm Standard @BBL H2C')
+    const requote = await within(dialog).findByTestId('requote-item')
+    expect(requote).toHaveTextContent('Quote again with these settings')
+    await waitFor(() => expect(requote).toBeEnabled())
+    await user.click(requote)
+    await waitFor(() => expect(quoting).toHaveBeenCalledTimes(1))
+    const [orderId, itemId, body] = quoting.mock.calls[0]!
+    expect([orderId, itemId]).toEqual([ORDER_ACCEPTED, ITEM_APPROVED])
+    expect(body.choices).toMatchObject({ process_name: '0.20mm Standard @BBL H2C' })
+    expect(body.filaments).toEqual({})
+    expect(body).not.toHaveProperty('inputs')
+    expect(printed).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Print the line item' })).toBeNull())
   })
 
   // #9520 — the notice compares what `setup_differences` compares: a quote that recorded no

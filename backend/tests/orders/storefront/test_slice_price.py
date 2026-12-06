@@ -5,6 +5,7 @@ the quote tests' fakes; the rows are Postgres."""
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import replace
@@ -52,6 +53,7 @@ from scadbuddy.orders.storefront.slice_price import (
     SliceVariant,
     _start,
     key_setup,
+    key_subject,
     kit_colours,
     kit_digest,
     live_rate,
@@ -491,6 +493,9 @@ def test_a_templates_settings_are_in_its_key_only_when_it_has_some() -> None:
     )
     assert key_setup(request) == NO_SETUP
     assert key_setup(request, TemplateSettings()) == NO_SETUP
+    # #9091: no filament profiles keep the setup; one profile moves it.
+    silk = request.model_copy(update={"filament_profiles": ["silk-pla"]})
+    assert key_setup(silk) == {**NO_SETUP, "filament_profiles": ["silk-pla"]}
     empty = key_setup(request, TemplateSettings())
     assert price_key(**{**PINNED, "setup": empty}) == price_key(**PINNED)
     supported = key_setup(request, SUPPORTED)
@@ -1327,6 +1332,14 @@ def test_the_setup_key_moves_with_the_request_and_the_subject_only(shop: Shop) -
     )
     assert setup_key(variant.model_copy(update={"slice": wide})) != key
     assert setup_key(variant_of(shop)) != key
+    # #9091: no filament profiles keys as a request without the field; one profile moves it.
+    before = variant.slice.model_dump(mode="json")
+    del before["filament_profiles"]
+    unchanged = {"subject": key_subject(variant.library_file), "slice": before}
+    text = json.dumps(unchanged, sort_keys=True, separators=(",", ":"))
+    assert key == hashlib.sha256(text.encode()).hexdigest()
+    silk = variant.slice.model_copy(update={"filament_profiles": ["silk-pla"]})
+    assert setup_key(variant.model_copy(update={"slice": silk})) != key
 
 
 async def test_a_used_slot_at_zero_grams_gives_no_price(

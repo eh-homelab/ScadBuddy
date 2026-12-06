@@ -5,7 +5,7 @@ import { mockModels, setMockMedia } from '../../handlers'
 import { printersState } from '../printers'
 import { upload } from './attachments'
 import type { Resolved } from './orders'
-import { acceptQuote, checkQuote, customerAccepts, event, itemOf, printInFlight, printRequestId, lock, notEnded, notOnHold, OPEN_FOR_EDITS, openForRequote, quotesOf, rederive, refused, resolveReference, sameDesign, SETTLED, TAKES_ITEMS, transition, withFilaments } from './orders'
+import { acceptQuote, checkQuote, checkSettingsRequote, customerAccepts, event, itemOf, printInFlight, printRequestId, lock, notEnded, notOnHold, OPEN_FOR_EDITS, openForRequote, quotesOf, rederive, refused, resolveReference, sameDesign, SETTLED, TAKES_ITEMS, transition, withFilaments } from './orders'
 import { depositUnpaid, retax } from './money'
 import { BROWSER, fieldProblem, newId, now, problem, PROBLEMS, Refused, revisionsOf, state } from './state'
 
@@ -253,9 +253,11 @@ export const handlers = [
       } else {
         found = itemOf(order, String(params.item))
         notEnded(order)
+        const quote = state.quotes.find((q) => q.id === body.target_id && q.order_item_id === found.id)
+        // #9091: a settings re-quote is the shop's own to accept.
+        if (quote && quote.requotes_quote_id != null) checkSettingsRequote(order, found, quote, true)
         openForRequote(order, found, "an item's price")
         notOnHold(order)
-        const quote = state.quotes.find((q) => q.id === body.target_id && q.order_item_id === found.id)
         if (!quote) throw new Refused('quote_not_found', `no quote ${body.target_id} of item ${found.id}`, [], true)
         acceptQuote(order, found, quote)
       }

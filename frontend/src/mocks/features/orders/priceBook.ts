@@ -4,7 +4,7 @@ import { mockSettings, setMockSettings } from '../../handlers'
 // A module cycle (`filament/index.ts` imports `typeFilament` from here): use them only inside functions.
 import { bookTypes, inventoryRows, linkBookType, type BookType } from '../filament'
 import { acceptOperation } from '../operations'
-import { DERIVED, FilamentsRefused, FULFILLABLE, event, itemOf, lock, notEnded, quotesOf, rederive, requoteOpen, refused, SETTLED, TAKES_ITEMS, withFilaments } from './orders'
+import { DERIVED, FilamentsRefused, FULFILLABLE, event, itemOf, lock, notEnded, quotesOf, rederive, requoteOpen, refused, settingsRequoteOpen, SETTLED, TAKES_ITEMS, withFilaments } from './orders'
 import { machineRateFor } from './machineRates'
 import { pushRevision } from './revisions'
 import { pastPrint } from './pastPrints'
@@ -538,8 +538,9 @@ export const handlers = [
       }
       // The check (Ruling 8): the rows alone, nothing written.
       // `lifecycle.py` `requote_open` (#5349, #5350): past `quoted`, an item with no accepted
-      // quote, or one revised after acceptance, is quoted too.
-      if (!requoteOpen(order, found)) {
+      // quote, or one revised after acceptance, is quoted too; and an accepted item's
+      // settings (#9091, `settings_requote_open`).
+      if (!requoteOpen(order, found) && !settingsRequoteOpen(order, found)) {
         throw new Refused('order_not_open', `order ${order.number} is ${order.status}: an item is quoted while it is draft or quoted`)
       }
       if (SETTLED.has(found.status)) throw new Refused('item_not_open', `item ${found.id} is ${found.status}`)
@@ -588,9 +589,13 @@ export const handlers = [
           process_overrides: body.process_overrides ?? null,
         },
         filament_plan: body.filament_plan as Quote['filament_plan'],
+        requotes_quote_id: null,
         total_minor: 0,
       }
       made.total_minor = made.unit_price_minor * made.quantity
+      // `record_slice_quote` (#9091): a settings re-quote names the quote it re-prices.
+      const agreed = quotesOf(found.id).find((q) => q.accepted)
+      if (agreed && !requoteOpen(order, found) && settingsRequoteOpen(order, found)) made.requotes_quote_id = agreed.id
       state.quotes.push(made)
       if (found.status === 'draft') found.status = 'quoted'
       found.updated_at = now()

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, ApiError } from '../../api/client'
-import type { Order, OrderItemDetail, Output, PartSettingsMap, PrintRunRequest, Revision } from '../../api/types'
+import type { Order, OrderItemDetail, Output, PartSettingsMap, PrintRunRequest, Revision, SliceQuoteRequest } from '../../api/types'
 import { orderItemSource } from '../../lib/printSource'
 import { PrintPicker } from '../PrintPicker'
 import { quoteToPrint } from './price'
@@ -47,11 +47,16 @@ export function PrintItem({
   onChanged,
   testRevision,
   renderFirst,
+  requote,
 }: {
   order: Order
   item: OrderItemDetail
   onChanged: () => void
   testRevision?: Revision
+  /** #9091 — the page's slice quote of this item (`useSliceQuotes` `start`), while the item
+   * takes a quote of other slicer settings (`settingsRequoteOpen`): the dialog offers "Quote
+   * again with these settings" when its setup is not the accepted quote's. */
+  requote?: (body: SliceQuoteRequest) => Promise<void>
   /** #8481 — the page's render of an item with a design and no output (`useSliceQuotes`
    * `render`, #6324), and its run: Print… renders it first, then opens the dialog on the
    * new output. Without it such an item offers no Print…. */
@@ -78,7 +83,7 @@ export function PrintItem({
       <Button variant="outline" disabled={rendering} onClick={begin} data-testid={testRevision ? 'test-print-item' : 'print-item'}>
         {testRevision ? 'Test print' : item.status === 'failed' ? 'Print again…' : 'Print…'}
       </Button>
-      {open && source && <ItemPrintDialog order={order} item={item} testRevision={testRevision} onClose={() => setOpen(false)} onChanged={onChanged} />}
+      {open && source && <ItemPrintDialog order={order} item={item} testRevision={testRevision} onClose={() => setOpen(false)} onChanged={onChanged} requote={testRevision ? undefined : requote} />}
     </>
   )
 }
@@ -160,12 +165,15 @@ export function ItemPrintDialog({
   testRevision,
   onClose,
   onChanged,
+  requote,
 }: {
   order: Order
   item: OrderItemDetail
   testRevision?: Revision
   onClose: () => void
   onChanged: () => void
+  /** #9091 — `PrintItem`'s `requote`. */
+  requote?: (body: SliceQuoteRequest) => Promise<void>
 }) {
   const source = orderItemSource(item)
   // #5627 — the settings the print sends and slices with: the accepted quote's per colour,
@@ -184,6 +192,7 @@ export function ItemPrintDialog({
         itemId: item.id,
         quoted: (quoted?.part_settings ?? null) as PartSettingsMap | null,
         seed,
+        ...(requote ? { requote } : {}),
         start: async (body) => {
           try {
             if (testRevision) await api.testPrintRevision(order.id, item.id, testRevision.id, body as PrintRunRequest)

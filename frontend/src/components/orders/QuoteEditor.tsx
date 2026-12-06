@@ -146,6 +146,7 @@ export function QuoteEditor({
   quotes,
   editable,
   acceptPending = false,
+  settingsRequote = false,
   onChanged,
   item,
   slice,
@@ -163,6 +164,10 @@ export function QuoteEditor({
   editable: boolean
   /** Offer Accept on the newest quote while none is accepted, though `editable` is false. */
   acceptPending?: boolean
+  /** #9091 — the item is accepted and takes a slice quote of other slicer settings
+   * (`settingsRequoteOpen`): Quote from a slice… on the item's own design, and Accept on a
+   * slice quote not accepted, though `editable` is false. */
+  settingsRequote?: boolean
   onChanged: () => void
   /** What a slice quote slices: the item's output or library file, and its colours' filaments. */
   item?: Pick<OrderItem, 'output_id' | 'reference' | 'colours'> &
@@ -222,6 +227,12 @@ export function QuoteEditor({
   const current = price.trim() ? parseUnitPrice(price, exponent) : (pending?.unit_price_minor ?? null)
   // #5554 — the newest quote is marked when there are several to tell apart.
   const newest = quotes.length > 1 ? [...quotes].sort(byCreated).at(-1)?.id : undefined
+  // #9091 — a settings re-quote's Accept is offered on the newest quote only, and only when
+  // it re-quotes the agreed one: the API refuses any other `quote_stale`.
+  const agreed = quotes.find((q) => q.accepted)
+  const newestQuote = [...quotes].sort(byCreated).at(-1)
+  const requoteId =
+    settingsRequote && agreed && newestQuote && !newestQuote.accepted && newestQuote.requotes_quote_id === agreed.id ? newestQuote.id : undefined
   // #5627 — a new slice quote opens on the newest one's settings per colour, so a quote
   // made again keeps them; with none, on the model's remembered ones.
   const lastSlice = quotes.filter((q) => q.source === 'slice').sort(byCreated).at(-1)
@@ -301,8 +312,8 @@ export function QuoteEditor({
                 {quote.accepted ? (
                   <span className="text-xs text-primary">Accepted</span>
                 ) : (
-                  (editable || (acceptPending && quote.id === pending?.id)) &&
-                  (storefront ? (
+                  (editable || (acceptPending && quote.id === pending?.id) || quote.id === requoteId) &&
+                  (storefront && (editable || (acceptPending && quote.id === pending?.id)) ? (
                     <AcceptForCustomerButton
                       orderId={orderId}
                       itemId={itemId}
@@ -326,7 +337,7 @@ export function QuoteEditor({
                 )}
               </span>
               {/* Beside every Accept it holds, so a touch screen shows the reason too. */}
-              {!quote.accepted && (editable || (acceptPending && quote.id === pending?.id)) && oldRevision(quote, item?.current_revision_id) && (
+              {!quote.accepted && (editable || (acceptPending && quote.id === pending?.id) || quote.id === requoteId) && oldRevision(quote, item?.current_revision_id) && (
                 <span className="text-xs text-muted-foreground" data-testid="setup-old-revision">
                   {OLD_REVISION_TEXT}
                 </span>
@@ -401,6 +412,21 @@ export function QuoteEditor({
           </Button>
         </p>
       )}
+      {!editable && settingsRequote && item && slice && sliceSource && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy || (slice.run !== undefined && !slice.run.error)}
+            onClick={beginSlice}
+            data-testid="quote-from-slice"
+          >
+            Quote from a slice…
+          </Button>
+          <span className="text-xs text-muted-foreground">The accepted price stands until you accept the new quote.</span>
+        </div>
+      )}
       {editable && item && slice && (
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -445,7 +471,8 @@ export function QuoteEditor({
             orderId,
             itemId,
             filaments: Object.fromEntries(item.colours.map((colour) => [String(colour.slot), colour.filament_id ?? null])),
-            ...(item.reference ? { design: { slug: item.reference.slug, commit: item.reference.commit, inputs: item.reference.inputs as Record<string, unknown> } } : {}),
+            // #9091: a settings re-quote keeps the agreed design, so its inputs are not shown.
+            ...(item.reference && editable ? { design: { slug: item.reference.slug, commit: item.reference.commit, inputs: item.reference.inputs as Record<string, unknown> } } : {}),
             ...(lastSlice ? { partSettings: (lastSlice.part_settings ?? null) as PartSettingsMap | null } : {}),
             // #9476: and its whole print setup, as an item's print opens on its quote's.
             seed: lastSetup,

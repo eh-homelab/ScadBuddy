@@ -97,6 +97,12 @@ async def test_job_costs_are_the_same_after_the_migration(pg_conninfo: str) -> N
     # And `customers.merged_into` (`20261204T0609Z_customers_merged_into.sql`), read with
     # every customer row.
     conn.execute("ALTER TABLE customers ADD COLUMN merged_into text REFERENCES customers (id)")
+    # And every quote's write and accept names `20261204T0646Z_order_quote_requote_link.sql`'s
+    # columns (#9091).
+    conn.execute(
+        "ALTER TABLE order_item_quotes ADD COLUMN requotes_quote_id text,"
+        " ADD COLUMN library_file_id bigint"
+    )
     _invoiced_spool(conn)
     pool = _unmigrated_pool(pg_conninfo)
     try:

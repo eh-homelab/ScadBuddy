@@ -31,8 +31,10 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from pydantic import BaseModel
 
+from scadbuddy.bambuddy.part_settings import dumped
 from scadbuddy.orders.lifecycle import FirmLine
 from scadbuddy.orders.models import Filament, LibraryFileRef, OrderItem, Reference
+from scadbuddy.orders.quote import print_setup
 from scadbuddy.orders.storefront.held_file import priced_file
 from scadbuddy.orders.storefront.limits import RenderLimits
 from scadbuddy.orders.storefront.pipeline_inputs import shows_design
@@ -303,6 +305,10 @@ async def reprice(state: AppState, items: Sequence[OrderItem]) -> Repriced:
             printer=now.printer,
             plates=_plates(now),
             machine_rate_breakdown=now.machine_rate_breakdown,
+            # #9086: the setup the slice priced, so the quote records it. No spools: the
+            # storefront slices none, and the print picks its own (no `filament_plan`).
+            choices=None if now.slice is None else print_setup(now.slice),
+            part_settings=None if now.slice is None else dumped(now.slice.part_settings),
         )
     return found
 

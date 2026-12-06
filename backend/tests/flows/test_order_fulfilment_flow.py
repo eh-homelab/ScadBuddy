@@ -93,8 +93,10 @@ async def test_it_is_registered_once_and_never_over_an_edit_or_a_delete(
 #: A built-in version a running install registered before this build's script (#5682's
 #: sent the model's remembered choices, which #4673 refuses against a quote's setup).
 OLD_SCRIPT = SCRIPT.replace(
-    '    if accepted and accepted[0].get("choices") is not None:\n        return {}\n', ""
-)
+    '    quoted = bool(accepted) and accepted[0].get("choices") is not None\n'
+    '    if quoted and accepted[0].get("filament_plan") is not None:\n        return {}\n',
+    "",
+).replace('    if quoted:\n        return {"filament_plan": plan}\n', "")
 
 
 async def _registered_old(definitions: FlowDefinitions) -> None:
@@ -746,7 +748,8 @@ def test_an_item_whose_quote_records_its_setup_prints_with_it() -> None:
     """#4673 PR 2: an accepted quote that records its print setup is printed with it, so
     the flow sends no choices of its own (the model's remembered ones would differ from
     the quote's and be `requote_needed`), and reads none."""
-    item = {**_item("a"), "quotes": [{"accepted": True, "choices": {"choices": {}}}]}
+    quote = {"accepted": True, "choices": {"choices": {}}, "filament_plan": {"slots": []}}
+    item = {**_item("a"), "quotes": [quote]}
     host = _Host([item], [_OK], [])
     host.run()
     assert host.requests == [{}]
@@ -990,6 +993,26 @@ def test_a_lan_only_printer_the_model_remembers_is_named() -> None:
     host = _Host([_item("a")], [_OK], [], choices=choices)
     host.run()
     assert host.requests[0]["printer"] == "p-lan" and "printer_id" not in host.requests[0]
+
+
+@pytest.mark.parametrize("remembered", [None, False])
+def test_a_storefront_quote_prints_with_its_setup_and_the_plan_alone(
+    remembered: bool | None,
+) -> None:
+    """#9086: a storefront quote records its slice setup but no spools, and the print
+    then needs `filament_plan` (`orders/printing.py` `_same_setup`). The flow sends the
+    plan alone, with the remembered colour match, and no choices of its own."""
+    quote = {"accepted": True, "choices": {"choices": {}}, "filament_plan": None}
+    item = {**_item("a"), "quotes": [quote]}
+    model_choices = {} if remembered is None else {"force_colour_match": remembered}
+    choices = {"default_nozzles": [], "bed_type": "pei", "model_choices": model_choices}
+    host = _Host([item], [_OK], [], choices=choices)
+    host.run()
+    plan: dict[str, Any] = {"slots": []}
+    if remembered is not None:
+        plan["force_colour_match"] = remembered
+    assert host.requests == [{"filament_plan": plan}]
+    assert host.printed == ["a"]
 
 
 @pytest.mark.parametrize("remembered", [False, True])
