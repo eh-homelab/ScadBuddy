@@ -35,6 +35,7 @@ func TestAContinueTextIsMeasuredDecoded(t *testing.T) {
 		{"a control character", jsonEscape("0001")},               // JSON.stringify's escape of U+0001
 		{"a line separator", jsonEscape("2028")},                  // json.Encoder's escape of U+2028
 		{"an escaped surrogate pair", jsonEscape("d83d", "de00")}, // an ASCII-only encoder's U+1F600
+		{"a raw 4-byte character", "\U0001F600"},                  // U+1F600 as 4 UTF-8 bytes, no JSON escape
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			// The text starts with "x": a text of only U+2028 is refused as only space.
