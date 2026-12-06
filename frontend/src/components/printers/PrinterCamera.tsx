@@ -68,7 +68,7 @@ function CameraImage({ printer, bambuddyId }: { printer: PrinterNow; bambuddyId:
   /**
    * Ends a live `<img>`'s request as it leaves (#3207): Chromium can keep a
    * `multipart/x-mixed-replace` image's request open for a while after the element is
-   * removed, which would keep Bambuddy's stream subscribed after the dialog closed.
+   * removed, which would keep Bambuddy's stream subscribed after the camera left the page.
    * Emptying `src` aborts it, and can fire `error`, which is then not a fallback.
    */
   const dropStreamOnUnmount = useCallback((img: HTMLImageElement | null) => {
