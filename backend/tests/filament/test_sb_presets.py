@@ -586,6 +586,25 @@ async def _made(
     return made, key, sha256
 
 
+async def _new_version(
+    conn: Conn, blobs: LocalBlobStore, preset_id: int, name: str, pulled: bool = False
+) -> int | None:
+    """A new version of ``preset_id`` with another document, and no pin."""
+    doc = _doc(name)
+    key, sha256 = await keep_document(blobs, document_bytes(doc))
+    return version_on(
+        conn,
+        preset_id,
+        name=name,
+        key=key,
+        sha256=sha256,
+        doc=doc,
+        made_by="t",
+        fork=None,
+        pulled=pulled,
+    )
+
+
 def _pins(conn: Conn, preset_id: int) -> list[tuple[Any, ...]]:
     """The row's pin, then each version's, in version order."""
     row = conn.execute(
@@ -651,6 +670,50 @@ async def test_the_same_document_and_pin_is_no_version(pg_pool: PgPool, tmp_path
             is None
         )
         assert _pins(conn, fork)[0] == (base, 1, ["name", "nozzle_temperature_range_low"])
+        assert len(_pins(conn, fork)) == 2
+
+
+@pytest.mark.parametrize(
+    ("version", "keys"), [(2, ["name"]), (1, ["name", "nozzle_temperature_range_low"])]
+)
+async def test_a_changed_pin_alone_is_a_new_version(
+    pg_pool: PgPool, tmp_path: Path, version: int, keys: list[str]
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        base, _, _ = await _made(conn, blobs, "Base")
+        await _new_version(conn, blobs, base, "Base two")
+        fork, key, sha256 = await _made(conn, blobs, "Fork", ForkPin.of(base, 1, []))
+        assert (
+            version_on(
+                conn,
+                fork,
+                name="Fork",
+                key=key,
+                sha256=sha256,
+                doc=_doc("Fork"),
+                made_by="t",
+                fork=ForkPin.of(base, version, keys),
+            )
+            == 2
+        )
+        assert _pins(conn, fork)[0] == (base, version, keys)
+
+
+async def test_a_pin_without_name_is_refused(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        base, _, _ = await _made(conn, blobs, "Base")
+    with pytest.raises(errors.CheckViolation), pg_pool.connection() as conn:
+        await _made(conn, blobs, "Fork", ForkPin(base, 1, ("nozzle_temperature_range_low",)))
+
+
+async def test_a_pulled_version_is_a_fork_version(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        base, _, _ = await _made(conn, blobs, "Base")
+    with pytest.raises(errors.CheckViolation), pg_pool.connection() as conn:
+        await _new_version(conn, blobs, base, "Base two", pulled=True)
 
 
 async def test_a_fork_cannot_pin_a_version_its_base_lacks(pg_pool: PgPool, tmp_path: Path) -> None:
@@ -668,6 +731,17 @@ async def test_a_base_with_forks_cannot_be_deleted(pg_pool: PgPool, tmp_path: Pa
         await _made(conn, blobs, "Fork", ForkPin.of(base, 1, []))
     with pytest.raises(errors.ForeignKeyViolation), pg_pool.connection() as conn:
         conn.execute("DELETE FROM filament_presets WHERE id = %s", (base,))
+
+
+async def test_a_pinned_base_version_cannot_be_deleted(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        base, _, _ = await _made(conn, blobs, "Base")
+        await _made(conn, blobs, "Fork", ForkPin.of(base, 1, []))
+    with pytest.raises(errors.ForeignKeyViolation), pg_pool.connection() as conn:
+        conn.execute(
+            "DELETE FROM filament_preset_versions WHERE preset_id = %s AND version = 1", (base,)
+        )
 
 
 async def test_a_fork_is_manual(pg_pool: PgPool, tmp_path: Path) -> None:
