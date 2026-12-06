@@ -4,10 +4,10 @@ import type { PrinterNow } from '../../api/types'
 import { PlateWarning } from '../prints/PlateWarning'
 
 /**
- * #3632 — the Prints page's "clear the plate" for the printer this dialog prints on,
+ * #3632 — the Printers page's "clear the plate" for the printer this dialog prints on,
  * where the next print is started. The printer is its registry row (#9476: a LAN-only
  * one links no Bambuddy printer), else the Bambuddy printer's id. Read once per printer;
- * a read that fails says nothing here, since /prints is where the printers' state is
+ * a read that fails says nothing here, since /printers is where the printers' state is
  * followed.
  */
 export function PlateClearNotice({

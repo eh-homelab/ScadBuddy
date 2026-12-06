@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test'
  * #3818 (plan 2026-10-18 Task 11, AC3 and AC6) — the hot path with no Bambuddy, msw-mocked
  * (`src/mocks/features/hotPath.ts`): render, the print dialog's native slice with its
  * progress, the trays with the SB spools they hold (#6262), a print to a LAN-linked H2C and
- * its card on the Prints page. The mock answers every Bambuddy-only route 409, so any 409
+ * its row on the Prints page and its state on the Printers page. The mock answers every Bambuddy-only route 409, so any 409
  * is a component still asking Bambuddy.
  */
 test.describe('native hot path (msw)', () => {
@@ -78,23 +78,24 @@ test.describe('native hot path (msw)', () => {
 
     // In-app, so the mock keeps the run: a full navigation would start it again.
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Prints' }).click()
-    const now = page.getByTestId('now-printing')
-    await expect(now.getByText('H2C', { exact: true })).toBeVisible()
-    await expect(now).toContainText('LAN')
-    // #3745 — the job is a row of the Prints list, the printer a card of the strip. The
+    // #3745 — the job is a row of the Prints list; the printer is on /printers. The
     // LAN watch's reports follow it on the `printers` topic: 30 %, 80 %, then done.
     const prints = page.getByRole('list', { name: 'Prints' })
     await expect(prints).toContainText('Printing 30%')
-    await expect(prints).toContainText('Printing 80%')
-    await expect(now).toContainText(/finished/i, { timeout: 15_000 })
+    await prints.getByRole('link', { name: 'On H2C' }).click()
+    await expect(page).toHaveURL(/\/printers\//)
+    const card = page.getByRole('region', { name: 'H2C' })
+    await expect(card).toContainText('LAN')
+    const row = page.getByRole('navigation', { name: 'Printers' }).getByRole('link', { name: /H2C/ })
+    await expect(row).toContainText(/finished/i, { timeout: 15_000 })
     expect(bambuddy).toEqual([])
   })
 
   test("counts the mock's refusals, and only those", async ({ page }) => {
     const bambuddy = bambuddyCalls(page)
-    await page.goto('/prints')
-    // The worker is serving once the page has drawn the H2C's card from it.
-    await expect(page.getByTestId('now-printing').getByText('H2C', { exact: true })).toBeVisible()
+    await page.goto('/printers')
+    // The worker is serving once the page has drawn the H2C from it.
+    await expect(page.getByRole('navigation', { name: 'Printers' }).getByText('H2C', { exact: true })).toBeVisible()
     // One Bambuddy-only route asked on purpose, and one 409 of another kind.
     const statuses = await page.evaluate(async () => {
       const refused = await fetch('/api/v1/print/printers/1/camera')

@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useLocation } from 'react-router'
+import { Link, Navigate, useLocation, useParams } from 'react-router'
 import { api } from '../api/client'
 import { HotendUsagePanel } from '../components/printers/HotendUsagePanel'
 import { PrinterCard, type SlotTarget } from '../components/printers/PrinterCard'
+import { PrinterList, needsAttention } from '../components/printers/PrinterList'
 import type { WrittenView } from '../components/printers/usePrinterAms'
-import { printerCardId } from '../components/printers/printerCardPath'
+import { printerCardId, printerCardPath } from '../components/printers/printerCardPath'
 import { SlotDialog } from '../components/printers/SlotDialog'
-import { usePrintersNow } from '../components/prints/NowPrinting'
+import { usePrintersNow } from '../components/printers/usePrintersNow'
 import { filamentLinks } from '../lib/filamentLinks'
 import { useAsync } from '../lib/useAsync'
+import { NARROW_QUERY, useMediaQuery } from '../lib/useMediaQuery'
 import type { AmsView, BambuddyTargets } from '../api/types'
 import { Skeleton } from '@/components/ui/skeleton'
 
@@ -32,34 +34,43 @@ function liveTarget(opened: SlotTarget, view: AmsView | undefined): SlotTarget {
 /** The hotend usage section's id, and the hash that scrolls to it. */
 const HOTEND_USAGE = 'hotend-usage'
 
+/** The registry id a `#printer-<id>` address names; `null` with no such hash or one that does not decode. */
+function legacyTarget(hash: string): string | null {
+  const element = hashTarget(hash)
+  const prefix = printerCardId('')
+  return element !== null && element.length > prefix.length && element.startsWith(prefix) ? element.slice(prefix.length) : null
+}
+
 /**
- * #8948 — every printer (`usePrintersNow`, the read the `/prints` strip makes), each with its
- * nozzles and the filament in each slot (`PrinterCard`). An address with `#printer-<id>` (the
- * strip's "Slots" link) scrolls that printer's card into view once the card is drawn, and again
- * once its slots are read. `#hotend-usage` scrolls to the hotend usage once it draws, and again
- * as each card's slots are read, as the cards above it grow then. Once the person scrolls, clicks
- * or presses a key, the page scrolls no more until the next navigation, one to the same address
- * included. A swatch opens the slot's dialog (`SlotDialog`). Below the cards, each rack hotend's use (`HotendUsagePanel`), read from
- * Bambuddy's printers; with no Bambuddy, or no rack, the section does not show.
+ * #8948 — the printers (`usePrintersNow`) as a list, and the selected printer's card beside
+ * it: its camera, state, HMS errors, run controls, nozzles and the filament in each slot
+ * (`PrinterCard`). The address `/printers/<id>` selects a printer; with none, a wide screen
+ * shows the first printer that needs attention, else the first, and a narrow one shows the
+ * list alone. Only the selected card is drawn, so only its camera plays. A `#printer-<id>`
+ * address goes to `/printers/<id>`. A swatch opens the slot's dialog (`SlotDialog`).
+ *
+ * Below, each rack hotend's use (`HotendUsagePanel`), read from Bambuddy's printers; with no
+ * Bambuddy, or no rack, the section does not show. `#hotend-usage` scrolls to it once it
+ * draws, and again once the selected card's slots are read, as the card above it grows then.
+ * Once the person scrolls, clicks or presses a key, the page scrolls no more until the next
+ * navigation, one to the same address included.
  */
 export function PrintersPage() {
   const { cards, error } = usePrintersNow()
   const targets = useAsync(() => api.getBambuddyTargets().catch(() => null), [])
   const { hash, key } = useLocation()
-  const target = hashTarget(hash)
-  /** The target already scrolled to once its card was drawn, and once its slots were read. */
-  const drawnFor = useRef<string | null>(null)
-  const settledFor = useRef<string | null>(null)
+  const { printerId: addressed } = useParams()
+  const narrow = useMediaQuery(NARROW_QUERY)
+  const legacy = addressed === undefined ? legacyTarget(hash) : null
+  const toHotend = hashTarget(hash) === HOTEND_USAGE
   /** Whether the hotend usage has drawn, so a card that grows after it scrolls to it again. */
   const hotendDrawn = useRef(false)
   /** Whether the person has scrolled, clicked or pressed a key since the last navigation. */
   const moved = useRef(false)
-  // Each navigation (`key`) starts over, so a second link to the same target scrolls again.
+  // Each navigation (`key`) starts over, so a second link to the same address scrolls again.
   useEffect(() => {
     moved.current = false
-    drawnFor.current = null
-    settledFor.current = null
-  }, [target, key])
+  }, [key])
   useEffect(() => {
     const move = () => {
       moved.current = true
@@ -70,35 +81,21 @@ export function PrintersPage() {
       for (const name of events) window.removeEventListener(name, move, { capture: true })
     }
   }, [])
-  const scrollTo = useCallback((id: string) => {
-    if (moved.current) return
-    document.getElementById(id)?.scrollIntoView?.({ block: 'start' })
-  }, [])
+  const scrollToHotend = useCallback(() => {
+    if (!toHotend || moved.current) return
+    document.getElementById(HOTEND_USAGE)?.scrollIntoView?.({ block: 'start' })
+  }, [toHotend])
   useEffect(() => {
-    if (target === null || drawnFor.current === target) return
-    if (target === HOTEND_USAGE ? !hotendDrawn.current : cards === null || !document.getElementById(target)) return
-    drawnFor.current = target
-    scrollTo(target)
-  }, [target, key, cards, scrollTo])
-  // The card grows when its slots come in, so the page scrolls to it again then.
-  const settled = useCallback(
-    (printerId: string) => {
-      if (target === HOTEND_USAGE) {
-        if (hotendDrawn.current) scrollTo(HOTEND_USAGE)
-        return
-      }
-      if (target !== printerCardId(printerId) || settledFor.current === target) return
-      settledFor.current = target
-      scrollTo(target)
-    },
-    [target, scrollTo],
-  )
+    if (hotendDrawn.current) scrollToHotend()
+  }, [key, scrollToHotend])
+  // The card grows when its slots come in, so the page scrolls to the hotend usage again then.
+  const settled = useCallback(() => {
+    if (hotendDrawn.current) scrollToHotend()
+  }, [scrollToHotend])
   const hotendShown = useCallback(() => {
     hotendDrawn.current = true
-    if (target !== HOTEND_USAGE) return
-    drawnFor.current = HOTEND_USAGE
-    scrollTo(HOTEND_USAGE)
-  }, [target, scrollTo])
+    scrollToHotend()
+  }, [scrollToHotend])
   /** The slot a swatch opened, and each card's newest view, which the open dialog follows. */
   const [opened, setOpened] = useState<SlotTarget | null>(null)
   const [views, setViews] = useState<Record<string, AmsView>>({})
@@ -116,18 +113,28 @@ export function PrintersPage() {
   const closeSlot = useCallback(() => setOpened(null), [])
   const wroteSlot = useCallback((written: WrittenView) => opened?.ams.wrote(written), [opened])
 
+  const selected =
+    cards === null
+      ? undefined
+      : addressed !== undefined
+        ? cards.find((card) => card.printer.id === addressed)
+        : narrow
+          ? undefined
+          : (cards.find(needsAttention) ?? cards[0])
   const loading = cards === null && error === null
+  const showList = cards !== null && cards.length > 0 && !(narrow && addressed !== undefined)
+  if (legacy !== null) return <Navigate replace to={printerCardPath(legacy)} />
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-page px-4 py-6">
         <div className="mb-5">
           <h1 className="text-lg font-semibold tracking-tight">Printers</h1>
           <p className="mt-0.5 text-[13px] text-subtle">
-            Each printer, its nozzles, and the filament in each slot, from the printer's own report over the LAN.
+            Each printer, its camera, its nozzles, and the filament in each slot, from the printer's own report over the LAN.
           </p>
         </div>
         {loading && (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(28rem,100%),1fr))] gap-4" aria-busy="true">
+          <div aria-busy="true">
             <Skeleton className="h-56 rounded-xl" />
             <span className="sr-only">Reading the printers</span>
           </div>
@@ -141,14 +148,24 @@ export function PrintersPage() {
             </Link>
           </p>
         )}
-        {cards && cards.length > 0 && (
-          <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(28rem,100%),1fr))] items-start gap-4" aria-label="Printers">
-            {cards.map((card) => (
-              <li key={card.printer.id} className="min-w-0">
-                <PrinterCard card={card} onSlot={setOpened} onSettled={settled} onView={viewed} />
-              </li>
-            ))}
-          </ul>
+        {cards !== null && cards.length > 0 && (
+          <div className="grid items-start gap-4 md:grid-cols-[18rem_minmax(0,1fr)]">
+            {showList && <PrinterList cards={cards} selectedId={selected?.printer.id ?? null} />}
+            <div className="min-w-0">
+              {narrow && addressed !== undefined && (
+                <Link
+                  to="/printers"
+                  className="mb-3 inline-block text-[13px] font-medium text-primary underline-offset-4 hover:underline"
+                >
+                  All printers
+                </Link>
+              )}
+              {selected && <PrinterCard key={selected.printer.id} card={selected} onSlot={setOpened} onSettled={settled} onView={viewed} />}
+              {addressed !== undefined && !selected && (
+                <p className="text-[13px] text-muted-foreground">No printer {addressed} is listed.</p>
+              )}
+            </div>
+          </div>
         )}
         <HotendUsageSection targets={targets.data} onDrawn={hotendShown} />
       </div>

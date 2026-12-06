@@ -25,7 +25,7 @@ type Props = { src: string | null | undefined; className?: string }
  * archive id, `printer_cover` in `bambuddy/pictures.py`) that was given up stays the
  * placeholder for a next job of the same name only when the card never saw the printer
  * stop between them (a poll that finds it neither printing nor paused unmounts the
- * picture, `NowPrinting` `JobStatus`), until the page loads again (#5890). That
+ * picture of the printer's job row), until the page loads again (#5890). That
  * key is rare: Bambuddy fills `cover_url` and `current_archive_id` in the same states
  * (the job runs or is paused), and leaves the archive id empty only when it has no
  * archive for the job. The job's name is always beside it, so the picture is

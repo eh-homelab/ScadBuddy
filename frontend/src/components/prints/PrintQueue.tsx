@@ -17,7 +17,7 @@ export interface PrintQueueState {
   items: QueueItem[] | null
   stats: ArchiveStats | null
   error: string | null
-  /** Bambuddy is not configured: said once on the page, by the printer strip (#2919). */
+  /** Bambuddy is not configured: the queue shows nothing (#2919). */
   unconfigured: boolean
 }
 
