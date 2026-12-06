@@ -323,6 +323,58 @@ describe('PrintProgressPanel', () => {
       expect(screen.getByTestId('print-progress')).toHaveTextContent('0 of 2 prints done, 2 queued')
     })
 
+    it('says a copy that ended unseen is not known, not starting (#9891)', () => {
+      render(
+        <PrintProgressPanel
+          progress={{
+            ...lan,
+            copies: 3,
+            copies_completed: 1,
+            copies_detail: [
+              { copy_index: 0, stage: 'done' },
+              {
+                copy_index: 1,
+                stage: 'unknown',
+                message:
+                  'The printer has not reported for a while, so how this print ended is not known.',
+              },
+              { copy_index: 2, stage: 'unknown' },
+            ],
+          }}
+          polling
+        />,
+      )
+
+      expect(screen.getByTestId('print-progress')).toHaveTextContent(
+        '1 of 3 prints done, 1 starting, 1 outcome not known',
+      )
+    })
+
+    it('says a run failed once one print fails, while later prints are still queued (#9891)', () => {
+      render(
+        <PrintProgressPanel
+          progress={{
+            ...lan,
+            stage: 'failed',
+            settled: false,
+            copies: 3,
+            copies_failed: 1,
+            copies_in_progress: 0,
+            copies_detail: [
+              { copy_index: 0, stage: 'failed' },
+              { copy_index: 1, stage: 'queued' },
+              { copy_index: 2, stage: 'queued' },
+            ],
+          }}
+          polling
+        />,
+      )
+
+      const panel = screen.getByTestId('print-progress')
+      expect(panel).toHaveTextContent('3 prints — failed')
+      expect(panel).not.toHaveTextContent('prints done')
+    })
+
     it('says how a run of several prints ended', () => {
       render(
         <PrintProgressPanel
