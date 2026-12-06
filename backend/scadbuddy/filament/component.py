@@ -17,6 +17,7 @@ from scadbuddy.filament.inventory import FilamentInventory, PoolSbSpoolReads
 from scadbuddy.filament.label_sheets import LabelSheetStore
 from scadbuddy.filament.locations import LocationStore
 from scadbuddy.filament.metrics_store import MetricsSettings, MetricsStore
+from scadbuddy.filament.preset_history import PresetHistory
 from scadbuddy.filament.presets import PoolSpoolPresets
 from scadbuddy.filament.print_uses import PoolPrintUses, print_use_hook
 from scadbuddy.filament.profile_fill import TypeFiller
@@ -25,6 +26,7 @@ from scadbuddy.filament.sb_presets import FilamentPresetStore
 from scadbuddy.filament.sensors import SensorStore
 from scadbuddy.filament.spools import FilamentDefaults, FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
+from scadbuddy.library.repo_lock import presets_coordinator
 from scadbuddy.orders.density import DensityTable, density_table
 
 
@@ -48,6 +50,9 @@ class Filament:
     profile_table: Callable[[], DensityTable | None] = lambda: None
     #: ScadBuddy's own filament presets (#7176); ``None`` in a test that builds no store.
     own_presets: FilamentPresetStore | None = None
+    #: Their versions' git repository, ``data/presets`` (#9989); the API's start makes it
+    #: (`slicing/component.py`). ``None`` in a test that builds none.
+    history: PresetHistory | None = None
 
     @property
     def filler(self) -> TypeFiller:
@@ -137,6 +142,12 @@ def _build(core: Core, components: Components) -> Filament:
         metrics=MetricsStore(pool, spools, metrics_settings),
         profile_table=lambda: density_table(core.settings.slicer_profiles_dir),
         own_presets=FilamentPresetStore(pool, lambda: core.store.blobs),
+        # Every replica commits to the one repository on the share, as for flows.
+        history=PresetHistory(
+            core.paths.presets,
+            timeout=core.config.git_timeout,
+            coordinator=presets_coordinator(core.settings.database_url),
+        ),
     )
 
 

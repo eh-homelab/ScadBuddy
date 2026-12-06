@@ -20,8 +20,11 @@ document as a blob (`keep_document`). Then, in one transaction, `idempotent_writ
 the write once per actor, key and preset (R12): it takes `lock_presets_on`, reads the
 row ``FOR UPDATE``, and makes a new ``manual`` preset (copy, R4) or a new version (edit,
 R3, R5). A blob kept for a refused write stays unheld, and the blob sweep reclaims it.
-After the commit the preset goes to Bambuddy (`mirror_pending`), bounded by
-`WRITE_MIRROR_TIMEOUT` (R11). A mirror failure never fails the write (Decision 11).
+After the commit the version goes to the presets' git repository
+(`preset_history.commit_written`, #9989), and the reply's ``commit`` is read back from its
+row: None while git has not taken it, and a git failure never fails the write. Then the
+preset goes to Bambuddy (`mirror_pending`), bounded by `WRITE_MIRROR_TIMEOUT` (R11). A
+mirror failure never fails the write (Decision 11).
 
 Every failure is a non-retryable `ApplicationError` whose ``type`` is one of the problem
 codes below.
@@ -50,6 +53,7 @@ from temporalio.exceptions import ApplicationError
 from scadbuddy.core.credentials import is_credential
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.idempotency import Replay, idempotent_write, stored
+from scadbuddy.filament.preset_history import PresetHistory, commit_written
 from scadbuddy.filament.preset_mirror import (
     PRESET_NOT_FOUND,
     MirrorAgain,
@@ -168,6 +172,9 @@ class PresetWritten(BaseModel):
     version: int
     changed: bool
     mirror: Mirror
+    #: The version's commit in the presets' repository (#9989), read from its row; None
+    #: while git has not taken it (the sweep commits it).
+    commit: str | None = None
 
 
 def _refused(type_: str, message: str, *details: Any) -> ApplicationError:
@@ -268,6 +275,28 @@ def _write(
     return written
 
 
+def _commit_of(pool: ConnectionPool[Conn], preset_id: int, version: int) -> str | None:
+    """The version's commit, as its row holds it."""
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT commit FROM filament_preset_versions WHERE preset_id = %s AND version = %s",
+            (preset_id, version),
+        ).fetchone()
+    return None if row is None else row["commit"]
+
+
+async def _committed(
+    pool: ConnectionPool[Conn],
+    blobs: BlobStore,
+    history: PresetHistory | None,
+    written: dict[str, Any],
+) -> str | None:
+    """The written version committed to ``history`` after the transaction, and its commit
+    read back from its row."""
+    await commit_written(history, pool, blobs)
+    return await asyncio.to_thread(_commit_of, pool, written["preset_id"], written["version"])
+
+
 async def _mirrored(
     pool: ConnectionPool[Conn],
     store: FilamentPresetStore,
@@ -308,6 +337,7 @@ async def copy_preset(
     blobs: BlobStore,
     settings: StoredSettings,
     body: PresetCopyInput,
+    history: PresetHistory | None = None,
 ) -> PresetWritten:
     """A new ``manual`` preset from ``body.preset_id``'s current document, any source
     (R4). It keeps the type, printer model and nozzle, and no 3DFP, Bambuddy or mirror
@@ -316,8 +346,9 @@ async def copy_preset(
     written = await asyncio.to_thread(_replayed, pool, COPY_ROUTE, body)
     if written is None:
         written = await _copied(pool, blobs, store, body)
+    commit = await _committed(pool, blobs, history, written)
     mirror = await _mirrored(pool, store, settings, written["preset_id"])
-    return PresetWritten(**written, mirror=mirror)
+    return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
 async def _copied(
@@ -354,6 +385,7 @@ async def edit_preset(
     blobs: BlobStore,
     settings: StoredSettings,
     body: PresetEditInput,
+    history: PresetHistory | None = None,
 ) -> PresetWritten:
     """``body``'s patch of a ``manual`` preset as its next version (R3, R5), refused when
     the preset is no longer at ``expected_version``. A patch that changes nothing writes
@@ -362,8 +394,9 @@ async def edit_preset(
     written = await asyncio.to_thread(_replayed, pool, EDIT_ROUTE, body)
     if written is None:
         written = await _edited(pool, blobs, store, body)
+    commit = await _committed(pool, blobs, history, written)
     mirror = await _mirrored(pool, store, settings, body.preset_id)
-    return PresetWritten(**written, mirror=mirror)
+    return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
 async def _edited(
@@ -427,22 +460,23 @@ def preset_write_activities(
     pool: Callable[[], ConnectionPool[Conn]],
     blobs: Callable[[], BlobStore],
     settings: Callable[[], StoredSettings],
+    history: Callable[[], PresetHistory | None],
 ) -> dict[str, Callable[..., Any]]:
     """`PRESET_WRITE_ACTIVITIES` for the ``library`` worker (`main._library_activities`),
-    each defined under its key. Each takes its input as a JSON object, checked in its
-    body (`_parsed`): its parameter is ``Any``, so Temporal's converter hands any value to
-    the body, and a value that is not an object is ``invalid_input``, never a decode failure
-    that Temporal retries."""
+    each defined under its key; a copy and an edit commit to ``history()``. Each takes its
+    input as a JSON object, checked in its body (`_parsed`): its parameter is ``Any``, so
+    Temporal's converter hands any value to the body, and a value that is not an object is
+    ``invalid_input``, never a decode failure that Temporal retries."""
 
     async def copy(raw: Any) -> PresetWritten:
         body = _parsed(PresetCopyInput, raw)
         loaded = await asyncio.to_thread(settings)
-        return await copy_preset(pool(), blobs(), loaded, body)
+        return await copy_preset(pool(), blobs(), loaded, body, history())
 
     async def edit(raw: Any) -> PresetWritten:
         body = _parsed(PresetEditInput, raw)
         loaded = await asyncio.to_thread(settings)
-        return await edit_preset(pool(), blobs(), loaded, body)
+        return await edit_preset(pool(), blobs(), loaded, body, history())
 
     async def mirror(raw: Any) -> MirrorAgain:
         body = _parsed(PresetMirrorInput, raw)

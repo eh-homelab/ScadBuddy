@@ -16,6 +16,7 @@ import respx
 from scadbuddy.bambuddy.client import client_for
 from scadbuddy.core.settings import FilamentSync, SyncDirection
 from scadbuddy.filament.bb_pull_models import PullOutcome, PullStart
+from scadbuddy.filament.preset_history import PresetHistory, preset_path
 from scadbuddy.filament.rfid_push import try_lock_on
 from scadbuddy.filament.sb_presets import (
     ADOPT_LOCK,
@@ -40,6 +41,22 @@ pytestmark = pytest.mark.requires_postgres
 
 BB = "https://bambuddy.test"
 SETTINGS = StoredSettings(bambuddy_url=BB, bambuddy_api_key="k")
+
+
+@pytest.fixture
+def history(tmp_path: Path) -> PresetHistory:
+    made = PresetHistory(tmp_path / "presets", timeout=10.0, coordinator=None)
+    made.ensure_repo()
+    return made
+
+
+def _uncommitted(pool: PgPool) -> int:
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT count(*) AS n FROM filament_preset_versions WHERE commit IS NULL"
+        ).fetchone()
+    assert row is not None
+    return int(row["n"])
 
 
 async def _one_of_each(
@@ -97,6 +114,55 @@ async def test_the_pull_imports_presets_only_while_presets_pulls(
         assert ran == []
         assert now.version == 1
         assert ref == "9"
+
+
+@pytest.mark.requires_git
+async def test_a_bambuddy_refresh_commits_the_new_version(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory
+) -> None:
+    """The import commits each version it wrote, after its transactions, each named as an
+    import from Bambuddy: the refresh's new version and the adoption's new preset."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    held = MemoryPresets()
+    _, waiting = await _one_of_each(pg_pool, blobs, held)
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    (taken,) = store.all()
+
+    done = await import_presets(pg_pool, blobs, held, history=history)
+
+    assert done == PresetImport(adopted=1, updated=1)
+    assert _uncommitted(pg_pool) == 0
+    ref = f"sb-{taken.id}"
+    assert [c.subject for c in history.log_for(preset_path(taken.id))] == [
+        f"Import {ref} from Bambuddy",
+        f"Import {ref} from Bambuddy",
+    ]
+    [(adopted, _)] = _bindings(pg_pool, waiting)
+    adopted_id = sb_id(adopted)
+    assert adopted_id is not None
+    [commit] = history.log_for(preset_path(adopted_id))
+    assert commit.subject == f"Import {adopted} from Bambuddy"
+
+
+@pytest.mark.requires_git
+async def test_the_start_adoption_commits_the_presets_it_made(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    bound = _type(pg_pool, "PLA-G")
+    _bind(pg_pool, bound, "9")
+    nine = _held(9, "Nine", "2026-11-23T01:00:00")
+    listing = {"filament": [nine.model_dump(mode="json", exclude={"setting"})]}
+    with respx.mock() as router:
+        router.get(f"{BB}/api/v1/local-presets/").respond(json=listing)
+        router.get(f"{BB}/api/v1/local-presets/9").respond(json=nine.model_dump(mode="json"))
+        await adopt_at_start(pg_pool, lambda: blobs, lambda: SETTINGS, retry_s=0, history=history)
+    [(ref, _)] = _bindings(pg_pool, bound)
+    preset_id = sb_id(ref)
+    assert preset_id is not None
+    [commit] = history.log_for(preset_path(preset_id))
+    assert commit.subject == f"Import {ref} from Bambuddy"
+    assert _uncommitted(pg_pool) == 0
 
 
 async def test_a_failed_pull_still_imports_and_a_failed_import_changes_no_answer(

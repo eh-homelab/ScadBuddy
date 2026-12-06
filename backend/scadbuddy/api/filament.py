@@ -3762,7 +3762,9 @@ async def import_bambuddy_presets(
             "the Bambuddy links belong to another Bambuddy; reset them first",
             code="instance_changed",
         )
-    return await import_from_bambuddy(state.settings_store.pool, state.store.blobs, settings)
+    return await import_from_bambuddy(
+        state.settings_store.pool, state.store.blobs, settings, filament.history
+    )
 
 
 @router.get(

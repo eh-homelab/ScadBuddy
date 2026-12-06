@@ -16,6 +16,8 @@ from temporalio.client import Client
 from scadbuddy.api.components import component_dep
 from scadbuddy.core.components import Component, Components, Core, Key
 from scadbuddy.filament.bb_sync_nudge import instance_for
+from scadbuddy.filament.component import FILAMENT
+from scadbuddy.filament.preset_history import PresetHistory, backfill_at_start
 from scadbuddy.filament.sb_presets import FilamentPresetStore, adopt_at_start
 from scadbuddy.library.settings_store import settings_kek
 from scadbuddy.slicing.catalogue import slices_native, warm_catalogue
@@ -34,8 +36,10 @@ NO_CONTENT_STORE = (
 
 
 class Slicing:
-    def __init__(self, core: Core) -> None:
+    def __init__(self, core: Core, history: PresetHistory | None = None) -> None:
         self.core = core
+        #: The filament presets' git repository (#9989), which the start fills.
+        self.history = history
         self.store = NativeSliceStore(core.settings_store.pool)
         self.puts = TransferPuts(core.projection.pool)
         self.refs = BlobRefs(core.projection.pool)
@@ -88,7 +92,7 @@ SLICING: Key[Slicing] = Key("slicing")
 
 
 def _build(core: Core, components: Components) -> Slicing:
-    return Slicing(core)
+    return Slicing(core, components.get(FILAMENT).history)
 
 
 @asynccontextmanager
@@ -101,14 +105,29 @@ async def _run(slicing: Slicing) -> AsyncIterator[None]:
     Beside it, while a spool or type binding still names a Bambuddy local preset, those
     presets become ScadBuddy's own (`filament/sb_presets.py` `adopt_at_start`, #7244),
     whatever ``filament_sync.presets`` says: the slicer reads no Bambuddy local preset any
-    more. It never holds up or fails the start."""
+    more. And the filament presets' git repository is made, and every version that has no
+    commit yet is committed (`filament/preset_history.py` `backfill_at_start`, #9989). None
+    of it holds up or fails the start."""
     adopting = asyncio.create_task(
         adopt_at_start(
             slicing.core.settings_store.pool,
             lambda: slicing.core.store.blobs,
             slicing.core.settings_store.load,
+            history=slicing.history,
         ),
         name="adopt bound Bambuddy presets",
+    )
+    backfilling = (
+        None
+        if slicing.history is None
+        else asyncio.create_task(
+            backfill_at_start(
+                slicing.history,
+                slicing.core.settings_store.pool,
+                lambda: slicing.core.store.blobs,
+            ),
+            name="commit filament preset versions",
+        )
     )
     warming = warm_catalogue(
         slicing.profiles,
@@ -119,6 +138,9 @@ async def _run(slicing: Slicing) -> AsyncIterator[None]:
     finally:
         adopting.cancel()
         await asyncio.gather(adopting, return_exceptions=True)
+        if backfilling is not None:
+            backfilling.cancel()
+            await asyncio.gather(backfilling, return_exceptions=True)
         if warming is not None:
             warming.cancel()
             await asyncio.gather(warming, return_exceptions=True)

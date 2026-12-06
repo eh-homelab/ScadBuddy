@@ -52,9 +52,11 @@ patches and their activities, and retired ``OUTPUTS_CUT_OVER_PATCH`` with
 ``output_bytes_attempt_media``, ``template_output_copy``, ``template_output_bytes`` and
 ``warm_listings``. No run recorded before ``OUTPUTS_CUT_OVER_PATCH`` was still open on
 prod then. ``SCADBUDDY_RECORD_HISTORIES=1`` runs the recordings below, which write a
-history of the code as it is now (``output_copies_removed.json``, ``block_tasks.json``).
+history of the code as it is now (``output_copies_removed.json``, ``block_tasks.json``,
+``preset_history.json``).
 ``block_tasks`` was recorded with ``BLOCK_TASKS_PATCH`` (#9889) and every patch before it,
-and also runs ``BLOCK_TASKS_SWEEP``.
+and also runs ``BLOCK_TASKS_SWEEP``; ``preset_history`` with ``PRESET_HISTORY_PATCH``
+(#9989) and every patch before it, which also runs ``PRESET_HISTORY_SWEEP``.
 Never re-record them: a later change adds a history recorded on the changed code beside
 them. ``template_copy`` and ``template_copy_attempt_media`` (and the removed
 ``template_output_copy``) were recorded again before #7317 merged, when
@@ -112,6 +114,7 @@ HISTORIES = Path(__file__).parent / "fixtures" / "housekeeping_histories"
         "template_copy_attempt_media",
         "outputs_cut_over",
         "block_tasks",
+        "preset_history",
     ],
 )
 async def test_housekeeping_replays_its_recorded_history(name: str) -> None:
@@ -137,6 +140,12 @@ async def test_record_output_copies_removed(recording_temporal: str) -> None:
 @pytest.mark.skipif(os.environ.get("SCADBUDDY_RECORD_HISTORIES") != "1", reason="records a history")
 async def test_record_block_tasks(recording_temporal: str) -> None:
     await _record(recording_temporal, "block_tasks")
+
+
+@pytest.mark.requires_temporal
+@pytest.mark.skipif(os.environ.get("SCADBUDDY_RECORD_HISTORIES") != "1", reason="records a history")
+async def test_record_preset_history(recording_temporal: str) -> None:
+    await _record(recording_temporal, "preset_history")
 
 
 async def _record(recording_temporal: str, name: str) -> None:

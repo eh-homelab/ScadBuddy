@@ -56,6 +56,7 @@ from scadbuddy.core.problems import ApiError
 from scadbuddy.core.tracing import traced_transaction
 from scadbuddy.crud.idempotency import Replay, idempotent, record, stored
 from scadbuddy.filament.models import TypeKValue, TypePreset
+from scadbuddy.filament.preset_history import FROM_3DFP, commit_written, import_message
 from scadbuddy.filament.preset_mirror import mirror_pending
 from scadbuddy.filament.profile_fill import fill_quietly
 from scadbuddy.filament.sb_presets import (
@@ -892,6 +893,8 @@ async def _import_once(
     printers: list[dict[str, Any]],
     failures: list[ExportFailure],
 ) -> ImportOutcome:
+    from scadbuddy.filament.component import FILAMENT
+
     pool = state.settings_store.pool
     run_id = row["id"]
     ending = await _import(state, row, failures, printers)
@@ -944,6 +947,16 @@ async def _import_once(
 
     done = await asyncio.to_thread(finish)
     if ending.written:
+        # The versions to git after the commit (#9989); a failure never fails the import.
+        try:
+            history = state.components.get(FILAMENT).history
+        except Exception as error:
+            logger.warning(
+                "no filament preset history to commit the import to; the sweep commits it",
+                extra={"error": type(error).__name__},
+            )
+            history = None
+        await commit_written(history, pool, state.store.blobs)
         # After the commit, and a failure never fails the import (#7176 Decision 11).
         settings = await asyncio.to_thread(state.settings_store.load)
         own = FilamentPresetStore(pool, lambda: state.store.blobs)
@@ -958,8 +971,6 @@ async def _import_once(
     if first_presets == [True]:
         # A type's first presets fill its empty fields from their profile (#6714, R-6714-a);
         # after the commit, and a failure never fails the import.
-        from scadbuddy.filament.component import FILAMENT
-
         await fill_quietly(
             lambda: state.components.get(FILAMENT).filler,
             state.settings_store.load,
@@ -1162,6 +1173,7 @@ def _write_presets(conn: Conn, run: Any, ending: _Ending) -> None:
             doc=w.doc,
             made_by=run["started_by"],
             fetch_run_id=run["id"],
+            message=import_message(FROM_3DFP),
         )
         if found is None:
             preset_id = create_on(

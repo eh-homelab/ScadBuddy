@@ -18,6 +18,13 @@ from temporalio.converter import default as default_converter
 from temporalio.exceptions import ApplicationError
 
 from scadbuddy import main
+from scadbuddy.core.gitrepo import GitError
+from scadbuddy.filament.preset_history import (
+    PRESET_VERSION_TRAILER,
+    PresetHistory,
+    commit_pending,
+    preset_path,
+)
 from scadbuddy.filament.preset_mirror import LOCK
 from scadbuddy.filament.preset_writes import (
     COPY_ACTIVITY,
@@ -56,20 +63,52 @@ ON = StoredSettings(bambuddy_url=BASE, bambuddy_api_key="k")
 
 
 class Writes:
-    """The two writes over one pool, blob store and settings."""
+    """The two writes over one pool, blob store and settings, and the presets' repository
+    when one is given."""
 
-    def __init__(self, pool: PgPool, blobs: LocalBlobStore, settings: StoredSettings) -> None:
-        self.pool, self.blobs, self.settings = pool, blobs, settings
+    def __init__(
+        self,
+        pool: PgPool,
+        blobs: LocalBlobStore,
+        settings: StoredSettings,
+        history: PresetHistory | None = None,
+    ) -> None:
+        self.pool, self.blobs, self.settings, self.history = pool, blobs, settings, history
 
     async def copy(self, preset_id: int, name: str, key: str = "k1") -> PresetWritten:
         body = PresetCopyInput(preset_id=preset_id, name=name, actor="ann", idempotency_key=key)
-        return await copy_preset(self.pool, self.blobs, self.settings, body)
+        return await copy_preset(self.pool, self.blobs, self.settings, body, self.history)
 
     async def edit(self, preset_id: int, key: str = "e1", **fields: Any) -> PresetWritten:
         body = PresetEditInput.model_validate(
             {"preset_id": preset_id, "actor": "ann", "idempotency_key": key} | fields
         )
-        return await edit_preset(self.pool, self.blobs, self.settings, body)
+        return await edit_preset(self.pool, self.blobs, self.settings, body, self.history)
+
+
+@pytest.fixture
+def history(tmp_path: Path) -> PresetHistory:
+    made = PresetHistory(tmp_path / "presets", timeout=10.0, coordinator=None)
+    made.ensure_repo()
+    return made
+
+
+class _Broken(PresetHistory):
+    """A repository whose every version commit fails, as a share gone read-only does."""
+
+    def commit_versions(self, versions: Any, record: Any) -> int:
+        raise GitError("the share is read-only")
+
+
+def _commit(pool: PgPool, preset_id: int, version: int) -> str | None:
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT commit FROM filament_preset_versions WHERE preset_id = %s AND version = %s",
+            (preset_id, version),
+        ).fetchone()
+    assert row is not None
+    commit: str | None = row["commit"]
+    return commit
 
 
 async def _make(
@@ -330,6 +369,81 @@ async def test_a_failed_send_never_fails_the_edit(pg_pool: PgPool, tmp_path: Pat
     assert (done.version, done.changed, done.mirror) == (2, True, "failed")
 
 
+@pytest.mark.requires_git
+async def test_an_edit_answers_its_commit(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Tracked", "a": "1"})
+
+    done = await Writes(pg_pool, blobs, OFF, history).edit(made, expected_version=1, set={"a": "2"})
+
+    assert (done.version, done.changed) == (2, True)
+    assert done.commit is not None
+    assert done.commit == _commit(pg_pool, made, 2)
+    assert json.loads(history.read_at(done.commit, preset_path(made))) == {
+        "name": "Tracked",
+        "a": "2",
+    }
+    [edit, create] = history.log_for(preset_path(made))
+    assert edit.subject == f'Edit sb-{made} "Tracked"'
+    assert create.commit == _commit(pg_pool, made, 1)
+
+
+@pytest.mark.requires_git
+async def test_a_copy_commits_version_1(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    source = await _make(pg_pool, blobs, {"name": "Base", "a": "1"}, source="3dfp")
+
+    made = await Writes(pg_pool, blobs, OFF, history).copy(source, "Mine")
+
+    assert made.commit is not None
+    assert made.commit == _commit(pg_pool, made.preset_id, 1)
+    [commit] = history.log_for(preset_path(made.preset_id))
+    assert commit.commit == made.commit
+    assert commit.subject == f'Create sb-{made.preset_id} "Mine"'
+    assert commit.trailers[PRESET_VERSION_TRAILER] == "1"
+    assert json.loads(history.read_at(made.commit, preset_path(made.preset_id))) == {
+        "name": "Mine",
+        "a": "1",
+    }
+
+
+@pytest.mark.requires_git
+async def test_an_edit_succeeds_when_git_fails(pg_pool: PgPool, tmp_path: Path) -> None:
+    """Git is written after the transaction: its failure is logged, the write stands, and
+    a later `commit_pending` gives the version its commit."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    root = tmp_path / "presets"
+    broken = _Broken(root, timeout=10.0, coordinator=None)
+    broken.ensure_repo()
+    made = await _make(pg_pool, blobs, {"name": "Offline", "a": "1"})
+
+    done = await Writes(pg_pool, blobs, OFF, broken).edit(made, expected_version=1, set={"a": "2"})
+
+    assert (done.version, done.changed, done.commit) == (2, True, None)
+    assert _commit(pg_pool, made, 2) is None
+    healthy = PresetHistory(root, timeout=10.0, coordinator=None)
+    assert await commit_pending(healthy, pg_pool, blobs) == 2
+    assert _commit(pg_pool, made, 2) is not None
+
+
+@pytest.mark.requires_git
+async def test_an_edit_that_changes_nothing_answers_the_current_commit(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Same", "a": "1"})
+
+    done = await Writes(pg_pool, blobs, OFF, history).edit(made, expected_version=1, set={"a": "1"})
+
+    assert (done.version, done.changed) == (1, False)
+    assert done.commit is not None
+    assert done.commit == _commit(pg_pool, made, 1)
+
+
 def test_the_library_worker_serves_the_preset_activities(monkeypatch: pytest.MonkeyPatch) -> None:
     made: list[dict[str, Any]] = []
 
@@ -350,7 +464,7 @@ def _unused() -> Any:
     raise AssertionError("a refused input reads nothing")
 
 
-_ACTIVITIES = preset_write_activities(_unused, _unused, _unused)
+_ACTIVITIES = preset_write_activities(_unused, _unused, _unused, _unused)
 _EDIT = {"preset_id": 1, "expected_version": 1, "actor": "ann", "idempotency_key": "k"}
 
 
@@ -461,7 +575,7 @@ async def test_a_future_version_is_refused_before_a_document_is_kept(
 async def test_the_send_again_activity_sends_the_preset(pg_pool: PgPool, tmp_path: Path) -> None:
     blobs = LocalBlobStore(tmp_path / "blobs")
     made = await _make(pg_pool, blobs, {"name": "Again"})
-    activities = preset_write_activities(lambda: pg_pool, lambda: blobs, lambda: OFF)
+    activities = preset_write_activities(lambda: pg_pool, lambda: blobs, lambda: OFF, lambda: None)
 
     error = await _refused(activities[MIRROR_AGAIN_ACTIVITY]({"preset_id": made}))
 

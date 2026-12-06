@@ -15,6 +15,13 @@ version order, and stores each sha on its row. A version whose commit landed but
 row was not updated (a crash between the two) is found by its trailers and recorded,
 never committed again; the lookup and the commits share the write lock, so runs on two
 replicas at once commit each version once.
+
+Each write path runs :func:`commit_written` after its transaction
+(`preset_writes.py`'s copy and edit, `profile_fetch.import_run`, and `sb_presets.py`'s
+`refresh_bambuddy` and `adopt_held`); a failure there is logged and never fails the write.
+The API's start runs :func:`backfill_at_start` (`slicing/component.py`), and the
+housekeeping sweep ``PRESET_HISTORY_SWEEP`` runs :func:`sweep_pending`
+(`workflows/housekeeping.py`), so a version a write left without its commit gets it.
 """
 
 from __future__ import annotations
@@ -42,9 +49,11 @@ from scadbuddy.core.gitrepo import (
     MAX_SUBJECT,
     GitError,
     GitRepo,
+    GitUnavailableError,
     RepoCoordinator,
     is_control,
 )
+from scadbuddy.filament.rfid_push import acquire_lock
 from scadbuddy.orders.attachments import read_blob
 from scadbuddy.slicing.own_presets import sb_ref
 from scadbuddy.store import BlobStore
@@ -60,6 +69,11 @@ BLOB_READS: Final = 8
 #: A ``made_by`` that is one printable token, as `core/authorship.py` checks a principal.
 _PRINCIPAL = re.compile(rf"[\x21-\x7e]{{1,{MAX_PRINCIPAL}}}")
 _GITIGNORE = f"# Written by ScadBuddy.\n{LOCK_NAME}\n"
+#: The session advisory lock one replica holds while it runs :func:`backfill_at_start`.
+BACKFILL_LOCK: Final = "scadbuddy:filament:preset_backfill"
+#: Where an import's versions came from, in their commit messages (:func:`import_message`).
+FROM_3DFP: Final = "3DFP"
+FROM_BAMBUDDY: Final = "Bambuddy"
 #: The record and field separators `_FORMAT` writes (git's `%x1e`, `%x1f`).
 _RECORD = "\x1e"
 _FIELD = "\x1f"
@@ -92,6 +106,13 @@ def default_message(preset_id: int, version: int, name: str, message: str | None
         return message
     prefix = f"{'Create' if version == 1 else 'Edit'} {sb_ref(preset_id)} "
     return prefix + _quoted(name, MAX_SUBJECT - len(prefix))
+
+
+def import_message(origin: str) -> Callable[[int], str]:
+    """The message of a version an import wrote, from the preset's id:
+    ``Import sb-<id> from <origin>``. `sb_presets.create_on` learns the id only from its
+    insert, so it takes this and calls it with the new id."""
+    return lambda preset_id: f"Import {sb_ref(preset_id)} from {origin}"
 
 
 def _quoted(name: str, room: int) -> str:
@@ -328,3 +349,97 @@ async def commit_pending(
         skipped |= bad
         room -= len(pending)
     return made
+
+
+def pending_count(pool: ConnectionPool[Conn]) -> int:
+    """How many version rows have no commit yet."""
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT count(*) AS n FROM filament_preset_versions WHERE commit IS NULL"
+        ).fetchone()
+    return 0 if row is None else int(row["n"])
+
+
+async def commit_all_pending(
+    history: PresetHistory, pool: ConnectionPool[Conn], blobs: BlobStore, *, limit: int = 500
+) -> int:
+    """`commit_pending` in batches of ``limit`` while rows with no commit remain and the
+    last batch left fewer of them; how many commits it made. A batch that only found its
+    commits in the repository makes none and still counts, since it recorded them; one
+    that records nothing (only versions whose documents are lost are left, or writes
+    added rows as fast) ends it, and the sweep tries again."""
+    made = 0
+    left = await asyncio.to_thread(pending_count, pool)
+    while left:
+        made += await commit_pending(history, pool, blobs, limit=limit)
+        now = await asyncio.to_thread(pending_count, pool)
+        if now >= left:
+            break
+        left = now
+    return made
+
+
+def ready(history: PresetHistory) -> bool:
+    """Whether the repository can be written, made first when it is not one yet
+    (`GitRepo.ensure_repo`, which logs why it could not)."""
+    if not history.available:
+        history.ensure_repo()
+    return history.available
+
+
+async def commit_written(
+    history: PresetHistory | None, pool: ConnectionPool[Conn], blobs: BlobStore
+) -> None:
+    """`commit_pending` after a write's transaction committed. Nothing with no repository
+    or one not made yet (the start makes it). A failure is logged and never fails the
+    write: the version keeps a NULL ``commit``, and the sweep commits it."""
+    if history is None or not history.available:
+        return
+    try:
+        await commit_pending(history, pool, blobs)
+    except Exception as error:
+        logger.warning(
+            "could not commit filament preset versions to git; the sweep tries again",
+            extra={"error": type(error).__name__, "detail": str(error)},
+        )
+
+
+async def backfill_at_start(
+    history: PresetHistory, pool: ConnectionPool[Conn], blobs: Callable[[], BlobStore]
+) -> None:
+    """The API's start step (`slicing/component.py`): the repository made (`ready`), then
+    every version with no commit committed (`commit_all_pending`): at the first start
+    with the repository, every stored version. One replica does the commits: it takes the
+    session try-lock `BACKFILL_LOCK`, and a replica that finds it held leaves them to the
+    holder and the sweep. Never raises."""
+    held = None
+    try:
+        if not await asyncio.to_thread(ready, history):
+            return
+        conninfo = pool.conninfo if isinstance(pool.conninfo, str) else pool.conninfo()
+        held = await acquire_lock(conninfo, BACKFILL_LOCK)
+        if held is None:
+            logger.info("another replica commits the filament preset versions")
+            return
+        made = await commit_all_pending(history, pool, blobs())
+        logger.info("committed the filament preset versions git lacked", extra={"made": made})
+    except Exception as error:
+        logger.warning(
+            "could not commit the filament preset versions at start; the sweep tries again",
+            extra={"error": type(error).__name__, "detail": str(error)},
+        )
+    finally:
+        if held is not None:
+            await asyncio.to_thread(held.close)
+
+
+async def sweep_pending(
+    history: PresetHistory, pool: ConnectionPool[Conn], blobs: BlobStore
+) -> int:
+    """The housekeeping sweep ``PRESET_HISTORY_SWEEP``: the repository made when the
+    start could not (`ready`), then every version with no commit committed
+    (`commit_all_pending`); how many commits it made. ``GitUnavailableError`` when the
+    repository cannot be made, so the sweep's activity fails and shows it."""
+    if not await asyncio.to_thread(ready, history):
+        raise GitUnavailableError(f"the {history.label} repository is unavailable")
+    return await commit_all_pending(history, pool, blobs)

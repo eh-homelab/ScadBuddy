@@ -36,6 +36,7 @@ from scadbuddy.filament.models import (
     TypeKValue,
     TypePreset,
 )
+from scadbuddy.filament.preset_history import PRESET_VERSION_TRAILER, preset_path
 from scadbuddy.filament.profile_fetch import HOLDER, ProfileFetches
 from scadbuddy.orders.attachments import blob_path
 from scadbuddy.printers.component import PRINTERS
@@ -420,6 +421,49 @@ def test_import_makes_scadbuddy_presets_and_mirrors_them(fetch: Fetch) -> None:
     assert row["files"]["H2C"]["0.4"]["preset_id"] == f"sb-{made[1]['id']}"
 
 
+@pytest.mark.requires_git
+@respx.mock
+def test_a_3dfp_import_commits_each_preset_it_wrote(fetch: Fetch) -> None:
+    """#9989: after its transaction the import commits each version it wrote to the
+    presets' repository, named as an import from 3DFP, and each row keeps its sha; a
+    re-fetch's new version is a commit of its own."""
+    history = _state(fetch.client).components.get(FILAMENT).history
+    assert history is not None
+    history.ensure_repo()
+    put_all(fetch, ["0.4", "0.6"])
+    mirror()
+    no_k_profiles()
+    both = [{"printer_model": "H2C", "nozzle": n, "reason": "x"} for n in ("0.2", "0.8")]
+
+    assert fetch.import_(both).status_code == 200
+
+    made = own_presets(fetch)
+    assert len(made) == 2
+    for preset in made:
+        [commit] = history.log_for(preset_path(preset["id"]))
+        assert commit.subject == f"Import sb-{preset['id']} from 3DFP"
+        assert json.loads(history.read_at(commit.commit, preset_path(preset["id"]))) == (
+            own_doc(fetch, preset)
+        )
+    _next_run(fetch)
+    assert fetch.put(export("0.4", nozzle_temperature=["225"]), nozzle="0.4").status_code == 204
+    respx.put(url__regex=rf"{re.escape(API)}/local-presets/\d+").mock(
+        return_value=httpx.Response(200, json={"id": 101, "name": "x", "preset_type": "filament"})
+    )
+
+    assert fetch.import_(ONLY_04, key="k2").status_code == 200
+
+    [point_four] = [p["id"] for p in made if p["nozzle_diameter"] == "0.4"]
+    [edited, created] = history.log_for(preset_path(point_four))
+    assert (edited.trailers[PRESET_VERSION_TRAILER], created.trailers[PRESET_VERSION_TRAILER]) == (
+        "2",
+        "1",
+    )
+    assert edited.subject == f"Import sb-{point_four} from 3DFP"
+    rows = fetch.rows("SELECT commit FROM filament_preset_versions")
+    assert rows and all(row["commit"] for row in rows)
+
+
 @respx.mock
 def test_the_first_presets_an_import_sets_fill_the_type(
     fetch: Fetch, monkeypatch: pytest.MonkeyPatch
@@ -461,9 +505,14 @@ def test_a_filler_lookup_that_fails_after_the_commit_never_fails_the_import(
     [warning] = [
         r
         for r in caplog.records
-        if r.levelname == "WARNING" and getattr(r, "error", None) == "KeyError"
+        if r.levelname == "WARNING"
+        and getattr(r, "error", None) == "KeyError"
+        and "slicer profiles" in r.getMessage()
     ]
     assert warning.levelname == "WARNING"
+    # The commit to the presets' history looks the component up too: its failure is logged
+    # and the import stands (#9989).
+    assert any("preset history" in r.getMessage() for r in caplog.records)
 
 
 @respx.mock

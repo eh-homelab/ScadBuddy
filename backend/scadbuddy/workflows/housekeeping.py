@@ -287,6 +287,15 @@ WARM_LISTINGS_PATCH = "housekeeping-warm-listings"
 #: sweeps off as well. One indexed read when no task is tied to a block.
 BLOCK_TASKS_SWEEP = "housekeeping_end_block_tasks"
 BLOCK_TASKS_PATCH = "housekeeping-end-block-tasks"
+#: #9989: commit each filament preset version that has no commit yet to the presets' git
+#: repository (`filament/preset_history.py` `sweep_pending`), and make the repository when
+#: the start could not. A write commits its own version after its transaction and the
+#: start commits the rest; this is the backstop for a write whose git failed. Last,
+#: behind its own patch; on the prune Schedule too, so such a version gets its commit
+#: within `PRUNE_INTERVAL`, with the sweeps off as well. One indexed count when every
+#: version has its commit.
+PRESET_HISTORY_SWEEP = "housekeeping_commit_preset_versions"
+PRESET_HISTORY_PATCH = "housekeeping-commit-preset-versions"
 #: Today's order: settled jobs first (they hold blob refs), then what they freed.
 SWEEPS = (
     "housekeeping_prune_jobs",
@@ -325,6 +334,7 @@ SWEEPS = (
     ATTEMPT_MEDIA_SWEEP,
     WARM_LISTINGS_SWEEP,
     BLOCK_TASKS_SWEEP,
+    PRESET_HISTORY_SWEEP,
 )
 #: Every `PRUNE_INTERVAL`, whatever the sweep interval: settled jobs and request claims,
 #: which would otherwise pile up for good with the sweeps off (review 3c M1); the files
@@ -357,7 +367,8 @@ SWEEPS = (
 #: end left (#6122), behind `RUN_HOLDS_PATCH`. And the order attempts' missed media
 #: (#7234), behind `ATTEMPT_MEDIA_PATCH`: imported within the hour. And the published
 #: listings with no price (#7665), behind `WARM_LISTINGS_PATCH`. And the flow tasks of
-#: ended print blocks (#9889), behind `BLOCK_TASKS_PATCH`.
+#: ended print blocks (#9889), behind `BLOCK_TASKS_PATCH`. And the filament preset
+#: versions git lacks (#9989), behind `PRESET_HISTORY_PATCH`.
 PRUNE_SWEEPS = (
     SWEEPS[0],
     SWEEPS[4],
@@ -379,6 +390,7 @@ PRUNE_SWEEPS = (
     ATTEMPT_MEDIA_SWEEP,
     WARM_LISTINGS_SWEEP,
     BLOCK_TASKS_SWEEP,
+    PRESET_HISTORY_SWEEP,
 )
 #: An asset sweep converges with the store over Bambuddy, at length.
 SWEEP_TIMEOUT = timedelta(minutes=30)
@@ -484,6 +496,10 @@ WARM_LISTINGS_TIMEOUT = timedelta(minutes=5)
 #: A read of the blocks to end, then per block its record and its tasks, and per task a
 #: mark and an Update tried up to `block_end.ATTEMPTS` times (about 16 s of waits).
 BLOCK_TASKS_TIMEOUT = timedelta(minutes=5)
+#: A count, then batches of `commit_pending`'s default limit until a batch records none:
+#: per batch a read, the documents from the blob store and a git commit per version, under
+#: the write lock, whose wait is bounded by the git timeout.
+PRESET_HISTORY_TIMEOUT = timedelta(minutes=10)
 #: What a run spends between its activities: workflow tasks, and a start on a busy worker.
 RUN_MARGIN = timedelta(minutes=3)
 
@@ -548,6 +564,8 @@ def sweep_timeout(sweep: str) -> timedelta:
         return WARM_LISTINGS_TIMEOUT
     if sweep == BLOCK_TASKS_SWEEP:
         return BLOCK_TASKS_TIMEOUT
+    if sweep == PRESET_HISTORY_SWEEP:
+        return PRESET_HISTORY_TIMEOUT
     return SWEEP_TIMEOUT
 
 
@@ -628,6 +646,8 @@ class Housekeeping:
             if sweep == WARM_LISTINGS_SWEEP and not workflow.patched(WARM_LISTINGS_PATCH):
                 continue
             if sweep == BLOCK_TASKS_SWEEP and not workflow.patched(BLOCK_TASKS_PATCH):
+                continue
+            if sweep == PRESET_HISTORY_SWEEP and not workflow.patched(PRESET_HISTORY_PATCH):
                 continue
             try:
                 await workflow.execute_activity(

@@ -9,21 +9,29 @@ import threading
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
+from temporalio.testing import ActivityEnvironment
 
-from scadbuddy.core.gitrepo import MAX_SUBJECT, RepoHold
+from scadbuddy import main
+from scadbuddy.core.gitrepo import MAX_SUBJECT, GitError, RepoHold
 from scadbuddy.filament.preset_history import (
+    BACKFILL_LOCK,
     PRESET_TRAILER,
     PRESET_VERSION_TRAILER,
     PresetHistory,
+    backfill_at_start,
+    commit_all_pending,
     commit_pending,
     preset_path,
 )
+from scadbuddy.filament.rfid_push import try_lock_on
 from scadbuddy.filament.sb_presets import create_on, document_bytes, keep_document, version_on
 from scadbuddy.library.repo_lock import PgRepoCoordinator, presets_coordinator
 from scadbuddy.store.local import LocalBlobStore
+from scadbuddy.workflows.housekeeping import PRESET_HISTORY_SWEEP
 from tests.conftest import PgPool
 
 pytestmark = [pytest.mark.requires_git, pytest.mark.requires_postgres]
@@ -367,3 +375,107 @@ async def test_a_limit_commits_the_oldest_first(
 
     committed = {(r["preset_id"], r["version"]) for r in _versions(pg_pool) if r["commit"]}
     assert committed == {(a, 1), (b, 1)}
+
+
+async def test_the_backfill_goes_on_past_a_batch_it_only_found(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> None:
+    """A batch whose commits are all in the repository already makes none; the backfill
+    still goes on, since it recorded them, and commits the version after them."""
+    a, _, _ = await _three(pg_pool, blobs)
+    await commit_pending(history, pg_pool, blobs)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_preset_versions SET commit = NULL")
+    await _edit(pg_pool, blobs, a, "Alpha", _doc("Alpha", low="220"), T0 + timedelta(minutes=3))
+
+    assert await commit_all_pending(history, pg_pool, blobs, limit=1) == 1
+
+    assert all(r["commit"] for r in _versions(pg_pool))
+    assert history.commit_count() == 4
+
+
+async def test_the_backfill_ends_when_only_versions_it_cannot_commit_are_left(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> None:
+    bad = await _create(pg_pool, blobs, "Bad", _doc("Bad"), T0)
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "UPDATE filament_preset_versions SET blob_key = %s WHERE preset_id = %s",
+            ("f" * 64, bad),
+        )
+    good = await _create(pg_pool, blobs, "Good", _doc("Good"), T0 + timedelta(minutes=1))
+
+    assert await asyncio.wait_for(commit_all_pending(history, pg_pool, blobs, limit=1), 30) == 1
+
+    rows = {r["preset_id"]: r["commit"] for r in _versions(pg_pool)}
+    assert rows[bad] is None
+    assert rows[good]
+
+
+async def test_the_start_backfill_makes_the_repository_and_commits_every_version(
+    pg_pool: PgPool, blobs: LocalBlobStore, tmp_path: Path
+) -> None:
+    fresh = PresetHistory(tmp_path / "fresh", timeout=10.0, coordinator=None)
+    await _three(pg_pool, blobs)
+
+    await backfill_at_start(fresh, pg_pool, lambda: blobs)
+
+    assert fresh.available
+    assert all(r["commit"] for r in _versions(pg_pool))
+    assert fresh.commit_count() == 3
+
+
+async def test_the_start_backfill_leaves_the_work_to_the_replica_holding_its_lock(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> None:
+    await _three(pg_pool, blobs)
+    assert isinstance(pg_pool.conninfo, str)
+    held = try_lock_on(pg_pool.conninfo, BACKFILL_LOCK)
+    assert held is not None
+    try:
+        await backfill_at_start(history, pg_pool, lambda: blobs)
+    finally:
+        held.close()
+
+    assert not any(r["commit"] for r in _versions(pg_pool))
+
+
+class _Broken(PresetHistory):
+    def commit_versions(self, versions: Any, record: Any) -> int:
+        raise GitError("the share is read-only")
+
+
+async def test_the_start_backfill_never_raises(
+    pg_pool: PgPool, blobs: LocalBlobStore, tmp_path: Path
+) -> None:
+    await _three(pg_pool, blobs)
+
+    await backfill_at_start(
+        _Broken(tmp_path / "broken", timeout=10.0, coordinator=None), pg_pool, lambda: blobs
+    )
+
+    assert not any(r["commit"] for r in _versions(pg_pool))
+
+
+async def test_the_sweep_commits_what_is_pending(
+    pg_pool: PgPool, blobs: LocalBlobStore, tmp_path: Path
+) -> None:
+    """The housekeeping activity `PRESET_HISTORY_SWEEP`, as the Schedules run it: it makes
+    the repository when the start could not, and commits every version left without one."""
+    fresh = PresetHistory(tmp_path / "swept", timeout=10.0, coordinator=None)
+    await _three(pg_pool, blobs)
+    filament = SimpleNamespace(history=fresh)
+    state = SimpleNamespace(
+        components=SimpleNamespace(get=lambda key: filament),
+        settings_store=SimpleNamespace(pool=pg_pool),
+        store=SimpleNamespace(blobs=blobs),
+    )
+    sweeps = {
+        fn.__temporal_activity_definition.name: fn  # type: ignore[attr-defined]
+        for fn in main._housekeeping_activities(cast(Any, state))
+    }
+
+    await ActivityEnvironment().run(sweeps[PRESET_HISTORY_SWEEP])
+
+    assert all(r["commit"] for r in _versions(pg_pool))
+    assert fresh.commit_count() == 3
