@@ -216,4 +216,16 @@ func TestTheAnswersHaveTheWireKeys(t *testing.T) {
 	_, _, diff := e.get(fmt.Sprintf("%s/%d/diff", listPath, id))
 	sameKeys(t, "diff", diff, field(fixture, "diff"))
 	sameKeys(t, "change", field(diff, "changes").([]any)[0], field(field(fixture, "diff"), "changes").([]any)[0])
+
+	fork := e.fork("Fork", id, 1, []string{"name"}, `{"name":"Fork","a":"1"}`)
+	e.fork("Fork of fork", fork, 1, []string{"name"}, `{"name":"Fork of fork","a":"1"}`)
+	row, want := e.rowOf(fork), field(fixture, "fork_row")
+	sameKeys(t, "fork row", row, want)
+	sameKeys(t, "fork row base", field(row, "base"), field(want, "base"))
+	sameKeys(t, "fork row change", field(row, "changes").([]any)[0], field(want, "changes").([]any)[0])
+	_, _, detail = e.get(fmt.Sprintf("%s/%d", listPath, fork))
+	want = field(fixture, "fork_detail")
+	sameKeys(t, "fork detail", detail, want)
+	sameKeys(t, "fork detail version", field(detail, "versions").([]any)[0], field(want, "versions").([]any)[0])
+	sameKeys(t, "fork detail fork", field(detail, "forks").([]any)[0], field(want, "forks").([]any)[0])
 }

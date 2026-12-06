@@ -50,7 +50,7 @@ func Public(pool *pgxpool.Pool, blobs Blobs, starter Starter) []auth.Public {
 	}
 	writes := &writer{pool: pool, blobs: blobs, starter: starter}
 	return []auth.Public{
-		route(http.MethodGet, listPath, func(w http.ResponseWriter, r *http.Request) { serveList(w, r, pool) }),
+		route(http.MethodGet, listPath, func(w http.ResponseWriter, r *http.Request) { serveList(w, r, pool, blobs) }),
 		route(http.MethodGet, detailPath, func(w http.ResponseWriter, r *http.Request) { serveDetail(w, r, pool, blobs) }),
 		route(http.MethodGet, diffPath, func(w http.ResponseWriter, r *http.Request) { serveDiff(w, r, pool, blobs) }),
 		route(http.MethodPost, copyPath, writes.copy),

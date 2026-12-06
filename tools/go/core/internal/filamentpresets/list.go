@@ -37,17 +37,37 @@ type Row struct {
 	CreatedAt          jsonv.Time  `json:"created_at"`
 	UpdatedAt          jsonv.Time  `json:"updated_at"`
 
+	// A fork's pin (#9990): Base is its base at the base's current version, BaseVersion the
+	// base's version it follows and OwnKeys the keys it sets itself; each is null for a
+	// whole preset. Behind is whether the base has versions after the pin. Changes are the
+	// base's changes since the pin and Conflicts the changed keys the fork owns: empty when
+	// it is not behind, null for a whole preset or when they were not read. ChangesError
+	// is the document code of a base document that was not read.
+	Base         *BaseRef    `json:"base"`
+	BaseVersion  *int32      `json:"base_version"`
+	OwnKeys      []string    `json:"own_keys"`
+	Behind       bool        `json:"behind"`
+	Changes      []KeyChange `json:"changes"`
+	Conflicts    []string    `json:"conflicts"`
+	ChangesError *string     `json:"changes_error"`
+
 	blobKey string
+	// pinKey and baseKey are a fork's base's blob keys at the pin and now.
+	pinKey, baseKey string
 }
 
 // selectRows reads presets with their binding counts: the distinct types and spools whose
-// bindings name each by the generated preset_id column (sb_presets.py BINDINGS).
+// bindings name each by the generated preset_id column (sb_presets.py BINDINGS). A fork's
+// base row and its version at the pin give the base's ref and the two blob keys.
 const selectRows = `
 	SELECT p.id, p.name, p.source, p.version, p.type_id::text, p.printer_model,
 	       p.nozzle_diameter, p.filament_type, p.filament_colour, p.compatible_printers,
 	       p.sha256, p.bb_preset_id, p.bb_instance, p.mirrored_sha256, p.mirror_error,
-	       p.mirror_error_at, t.n, s.n, p.created_at, p.updated_at, p.blob_key
+	       p.mirror_error_at, t.n, s.n, p.created_at, p.updated_at, p.blob_key,
+	       p.base_id, base.name, base.version, base.blob_key, p.base_version, p.own_keys, bv.blob_key
 	FROM filament_presets p
+	LEFT JOIN filament_presets base ON base.id = p.base_id
+	LEFT JOIN filament_preset_versions bv ON (bv.preset_id, bv.version) = (p.base_id, p.base_version)
 	LEFT JOIN LATERAL (SELECT count(DISTINCT b.type_id) AS n FROM filament_spool_type_presets b
 	                   WHERE b.preset_id = p.id) t ON true
 	LEFT JOIN LATERAL (SELECT count(DISTINCT b.spool_id) AS n FROM filament_spool_presets b
@@ -58,40 +78,56 @@ func scanRows(rows pgx.Rows) ([]Row, error) {
 	out := []Row{}
 	for rows.Next() {
 		var r Row
-		var mirrored *string
+		var mirrored, baseName, baseKey, pinKey *string
+		var baseID *int64
+		var baseVersion *int32
 		if err := rows.Scan(&r.ID, &r.Name, &r.Source, &r.Version, &r.TypeID, &r.PrinterModel,
 			&r.NozzleDiameter, &r.FilamentType, &r.FilamentColour, &r.CompatiblePrinters,
 			&r.SHA256, &r.BBPresetID, &r.BBInstance, &mirrored, &r.MirrorError,
 			&r.MirrorErrorAt, &r.UsedByTypes, &r.UsedBySpools, &r.CreatedAt, &r.UpdatedAt,
-			&r.blobKey); err != nil {
+			&r.blobKey, &baseID, &baseName, &baseVersion, &baseKey, &r.BaseVersion, &r.OwnKeys,
+			&pinKey); err != nil {
 			return nil, err
 		}
-		r.Ref = "sb-" + strconv.FormatInt(r.ID, 10)
+		r.Ref = ref(r.ID)
 		r.Mirror = MirrorState(r.Source, r.SHA256, mirrored, r.MirrorError)
 		if r.CompatiblePrinters == nil {
 			r.CompatiblePrinters = []string{}
+		}
+		if baseID != nil && baseName != nil && baseVersion != nil && baseKey != nil && pinKey != nil {
+			r.Base = &BaseRef{ID: *baseID, Ref: ref(*baseID), Name: *baseName, Version: *baseVersion}
+			r.baseKey, r.pinKey = *baseKey, *pinKey
+			r.forkState()
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
 }
 
+// ref is a preset's ScadBuddy ref, sb-<id> (slicing/own_presets.py sb_ref).
+func ref(id int64) string { return "sb-" + strconv.FormatInt(id, 10) }
+
 // sources are filament_presets.source's values.
 var sources = map[string]bool{"3dfp": true, "bambuddy": true, "manual": true}
 
 // List is every preset, by source and type when given ("" for any), in the order
-// lower(name), then id. It has no paging (plan ruling R14).
-func List(ctx context.Context, pool *pgxpool.Pool, source, typeID string) ([]Row, error) {
-	rows, err := pool.Query(ctx, selectRows+`
+// lower(name), then id. It has no paging (plan ruling R14). Each fork that is behind has its
+// changes and conflicts from blobs (withForkState).
+func List(ctx context.Context, pool *pgxpool.Pool, blobs Blobs, source, typeID string) ([]Row, error) {
+	res, err := pool.Query(ctx, selectRows+`
 		WHERE ($1::text IS NULL OR p.source = $1::text) AND ($2::uuid IS NULL OR p.type_id = $2::uuid)
 		ORDER BY lower(p.name), p.id`, given(source), given(typeID))
 	if err != nil {
 		return nil, err
 	}
-	return scanRows(rows)
+	rows, err := scanRows(res)
+	if err != nil {
+		return nil, err
+	}
+	return withForkState(ctx, blobs, rows), nil
 }
 
-func serveList(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
+func serveList(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, blobs Blobs) {
 	query := r.URL.Query()
 	source, typeID := query.Get("source"), query.Get("type_id")
 	var issues []httpx.Issue
@@ -106,7 +142,7 @@ func serveList(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
 		httpx.WriteProblem(w, r, httpx.Invalid(issues...))
 		return
 	}
-	rows, err := List(r.Context(), pool, source, typeID)
+	rows, err := List(r.Context(), pool, blobs, source, typeID)
 	if err != nil {
 		failed(w, r, err)
 		return

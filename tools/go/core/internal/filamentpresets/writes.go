@@ -230,7 +230,7 @@ func (x *writer) mirror(w http.ResponseWriter, r *http.Request) {
 		unreadable(w, r, result)
 		return
 	}
-	row, _, err := read(r.Context(), x.pool, id)
+	row, _, _, err := read(r.Context(), x.pool, id)
 	if errors.Is(err, errNoPreset) {
 		writeCode(w, r, presetNotFound)
 		return
