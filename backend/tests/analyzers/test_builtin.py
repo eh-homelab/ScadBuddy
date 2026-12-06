@@ -130,6 +130,8 @@ def test_a_flat_ceiling_is_past_the_default_support_threshold_with_a_fix() -> No
         (AnalysisRequest(process_overrides={"enable_support": " 1 "}), True),
         (AnalysisRequest(process_overrides={"enable_support": " On "}), False),
         (AnalysisRequest(process_overrides={"enable_support": "ENABLED"}), False),
+        (AnalysisRequest(process_overrides={"enable_support": "\ton\n"}), False),
+        (AnalysisRequest(process_overrides={"enable_support": "0"}), True),
         # A list goes to the slicer as joined text (`process_overrides.joined_text`).
         (AnalysisRequest(process_overrides={"enable_support": ["1"]}), False),
         (
