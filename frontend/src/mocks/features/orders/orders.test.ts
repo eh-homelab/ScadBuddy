@@ -389,6 +389,23 @@ describe('orders mock (#4249)', () => {
     const refused = await failure(api.acceptForCustomer(ORDER_ACCEPTED, ITEM_APPROVED, { what: 'quote', target_id: 'q-unlinked', reason: 'by phone' }))
     expect(refused?.problem.type).toBe(PROBLEMS + 'requote_shop_accepts')
   })
+
+  it('takes a slice quote as a plain quote while the item is open for a requote too (#9973)', async () => {
+    // Approved, with an accepted quote and no accepted attempt: `settingsRequoteOpen`. Revised
+    // after acceptance as well: `requoteOpen`. The plain quote's accept wins.
+    state.items.find((i) => i.id === ITEM_APPROVED)!.revised_after_acceptance = true
+    const agreed = state.quotes.find((q) => q.order_item_id === ITEM_APPROVED && q.accepted)!
+    const slice = (id: string) => state.quotes.push({ ...agreed, id, source: 'slice', accepted: false, requotes_quote_id: null, created_at: '2026-12-01T00:00:00Z' })
+    slice('q-shop')
+    expect(await api.acceptOrderQuote(ORDER_ACCEPTED, ITEM_APPROVED, 'q-shop')).toMatchObject({ status: 'approved' })
+    expect(state.quotes.find((q) => q.id === 'q-shop')!.accepted).toBe(true)
+
+    state.orders.find((o) => o.id === ORDER_ACCEPTED)!.source = 'storefront'
+    state.items.find((i) => i.id === ITEM_APPROVED)!.revised_after_acceptance = true
+    slice('q-customer')
+    await api.acceptForCustomer(ORDER_ACCEPTED, ITEM_APPROVED, { what: 'quote', target_id: 'q-customer', reason: 'by phone' })
+    expect(state.quotes.find((q) => q.id === 'q-customer')!.accepted).toBe(true)
+  })
 })
 
 // #4955 — the items card's routes, as `api/orders.py` answers them: a duplicate, and a bulk fulfil.
