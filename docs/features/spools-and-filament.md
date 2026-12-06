@@ -1376,7 +1376,7 @@ does not reach it on its own.
 - Routes:
   - `backend/scadbuddy/api/filament.py:265` and `backend/scadbuddy/api/filament_purchasing.py:46` (both under `/filament`);
   - `backend/scadbuddy/api/tray_spools.py:44` (a tray's spool link, and create from slot);
-  - `backend/scadbuddy/api/filament_profiles.py:26`;
+  - `backend/scadbuddy/api/filament_profiles.py` `router`;
   - `backend/scadbuddy/api/printer_kprofiles.py:42` (a printer's K-profiles, under `/printers/{id}/kprofiles`);
   - `backend/scadbuddy/api/printer_slots.py:44` (a printer's AMS slots and AMS labels, under `/printers/{id}/ams` and `/printers/{id}/trays`).
 - UI:

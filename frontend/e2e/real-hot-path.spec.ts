@@ -80,20 +80,36 @@ test.describe('native hot path (real stack)', () => {
     })
 
     // The trays are the fake printer's report. Slot 2 (#FF1493) is matched to the pink
-    // tray. Slot 1 (#0047BB) matches none; since #6885 the suggestion takes a free
-    // loaded tray, the white, rather than leaving the slot empty, and only after every
-    // slot had its match, so it never takes slot 2's pink (#8264). The tile names a tray
-    // by the SB spool's colour name or the colour word ("pink"), so the labels are
-    // matched without case.
+    // tray. No tray matches slot 1 (#0047BB). The tile names a tray by the SB spool's
+    // colour name or the colour word ("pink"), so the labels are matched without case.
     const first = dialog.getByTestId('filament-slot-1')
     const second = dialog.getByTestId('filament-slot-2')
     // The native slicer worker's progress bar: watched before the dialog's choices are
     // in, so a quick slice cannot finish before it is looked for.
     const progress = page.getByTestId('slice-progress').waitFor({ timeout: 300_000 })
     await expect(second.getByRole('radio', { name: new RegExp(PINK.label, 'i') })).toBeChecked({ timeout: 60_000 })
+    if (mode === 'recorder') {
+      // The seed's refresh pulled the recorder's spools into ScadBuddy, and its "Neon City"
+      // (`e2e-stack/bambuddy-recorder/answers/inventory-spools.json`) is #0047BB, on the
+      // shelf. A native run offers shelf spools and suggests a colour match among them
+      // (#8683, PR #8738), and the run would wait for it to be loaded. The fake printer
+      // never loads it, so slot 1 is changed by hand to the white tray.
+      await expect(first.getByRole('radio', { name: /Neon City/i })).toBeChecked()
+      await expect(first).toContainText('into the printer before this prints')
+      await first.getByTestId('change-slot-1').click()
+      // The radio covers the whole tile, but the tile's spool links sit over its centre
+      // (`FilamentPicker.tsx` `SpoolTile`), so the click goes to a corner.
+      await first.getByRole('radio', { name: new RegExp(WHITE.label, 'i') }).click({ position: { x: 6, y: 6 } })
+    }
+    // With no shelf spool of slot 1's colour (`unset`), the suggestion takes a free loaded
+    // tray, the white, rather than leaving the slot empty (#6885), and only after every
+    // slot had its match, so it never takes slot 2's pink (#8264).
     await expect(first.getByRole('radio', { name: new RegExp(WHITE.label, 'i') })).toBeChecked()
     await progress
     await expect(dialog.getByTestId('slice-time')).toHaveText(/\d/, { timeout: 300_000 })
+    // The slice shown is of the plan on screen: none runs and the one shown is not out of
+    // date (`usePreviewSlice` `stale`).
+    await expect(dialog.getByTestId('slice-status')).toHaveCount(0, { timeout: 300_000 })
 
     // The tagged tray holds the SB spool capture made from its RFID tag (#7143), its `#N`
     // read from Postgres, not from Bambuddy. With the recorder the seed's refresh then
