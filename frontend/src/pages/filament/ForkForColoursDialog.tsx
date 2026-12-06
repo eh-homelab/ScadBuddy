@@ -155,6 +155,9 @@ export function ForkForColoursDialog({
           const failure = forkFailure(cause)
           if (failure.off) {
             setRunning(false)
+            // Forks an earlier type made are reported, as a close reports them, before the page closes the dialog.
+            const forks = picked.map((one) => now[one.id]?.fork ?? null).filter((one): one is PresetDetail => one !== null)
+            if (forks.length > 0) onClose({ forks, unbound: picked.filter((one) => !now[one.id]?.bound).map(colourOf) })
             onOff()
             return
           }

@@ -333,7 +333,8 @@ only the types not bound, with the same keys and names, so a type that has its f
 forked twice. A type refused with a 4xx other than 408 or 429 is not tried again, because the
 same request gets the same refusal. The person closes the dialog, and the page then says how
 many forks it made and which types are not bound. A 503 `writes_not_configured` closes the
-dialog and says that writes are not on.
+dialog and says that writes are not on; after a fork an earlier type made, the notice also says
+what was made and not bound, and the page reads the preset again.
 
 Go checks the body and then starts core's workflow `LibraryRun`. Its one step is a
 Python activity on the `library` queue (`filament_preset_copy`, `filament_preset_edit`,

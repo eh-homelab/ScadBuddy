@@ -215,9 +215,21 @@ describe('ForkForColoursDialog', () => {
 
   it('hands a server with no writes to the page', async () => {
     watch({ fork: () => problem(503, 'writes_not_configured', 'writes are off') })
-    const { user, dialog, onOff } = await open()
+    const { user, dialog, onClose, onOff } = await open()
     await pick(user, dialog, 'jade', /Jade White/)
     await user.click(within(dialog).getByRole('button', { name: 'Fork and bind' }))
     await waitFor(() => expect(onOff).toHaveBeenCalledTimes(1))
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('says what it made before handing the page a server whose writes went off mid-run', async () => {
+    const { forks } = watch({ fork: () => (forks.length === 2 ? problem(503, 'writes_not_configured', 'writes are off') : undefined) })
+    const { user, dialog, onClose, onOff } = await open()
+    await pick(user, dialog, 'jade', /Jade White/)
+    await pick(user, dialog, 'pink', /Hot Pink/)
+    await user.click(within(dialog).getByRole('button', { name: 'Fork and bind' }))
+    await waitFor(() => expect(onOff).toHaveBeenCalledTimes(1))
+    expect(onClose).toHaveBeenCalledExactlyOnceWith({ forks: [expect.objectContaining({ name: `${BASE_NAME} · Jade White` })], unbound: ['Hot Pink'] })
+    expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(onOff.mock.invocationCallOrder[0]!)
   })
 })

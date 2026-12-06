@@ -1018,6 +1018,25 @@ describe('the preset page', () => {
       expect(notice).toHaveFocus()
     })
 
+    it('says what "Fork for colours" made, and lists it, when writes go off mid-run', async () => {
+      let forked = 0
+      server.use(http.post(`/api/v1/filament/presets/${FORK_BASE}/fork`, () => (++forked === 2 ? problem(503, 'writes_not_configured', 'writes are off') : undefined)))
+      const { user } = show(FORK_BASE)
+      await user.click(await screen.findByRole('button', { name: 'Fork for colours…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Fork for colours' })
+      const search = within(dialog).getByRole('searchbox', { name: 'Search types' })
+      await user.type(search, 'jade')
+      await user.click(await within(dialog).findByRole('checkbox', { name: /Jade White/ }))
+      await user.clear(search)
+      await user.type(search, 'pink')
+      await user.click(await within(dialog).findByRole('checkbox', { name: /Hot Pink/ }))
+      await user.click(within(dialog).getByRole('button', { name: 'Fork and bind' }))
+      expect(await screen.findByText('Made 1 fork. This type is not bound to a fork: Hot Pink. Writes are not on yet on this server.')).toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: 'Fork for colours' })).not.toBeInTheDocument()
+      const forks = await screen.findByRole('region', { name: 'Forks' })
+      expect(await within(forks).findByRole('link', { name: 'Bambu PLA Matte @H2C 0.4 · Jade White' })).toBeInTheDocument()
+    })
+
     it('shows no forks section on a preset with no forks', async () => {
       show(3)
       expect(await screen.findByRole('heading', { level: 1, name: 'My PLA, slower' })).toBeInTheDocument()

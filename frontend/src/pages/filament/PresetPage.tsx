@@ -496,6 +496,8 @@ function Actions({
   const closeDialog = () => setDialog(null)
   // The base a detach leaves, kept from its opening: a reload after a 503 may show the preset detached.
   const detachFrom = useRef('')
+  // What "Fork for colours" reported as it closed, kept in the notice when writes go off mid-run.
+  const coloursReport = useRef<string | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [sending, setSending] = useState(false)
   // A restore closes its confirm, whose opener may be gone with the old version list: the
@@ -572,7 +574,16 @@ function Actions({
           Fork
         </Button>
         {coloursOffered && (
-          <Button type="button" variant="outline" size="sm" disabled={off} onClick={() => setDialog('colours')}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={off}
+            onClick={() => {
+              coloursReport.current = null
+              setDialog('colours')
+            }}
+          >
             Fork for colours…
           </Button>
         )}
@@ -634,10 +645,15 @@ function Actions({
       {dialog === 'colours' && (
         <ForkForColoursDialog
           preset={preset}
-          onOff={writesOff}
+          onOff={() => {
+            const before = coloursReport.current
+            writesOff()
+            if (before) setNotice({ text: `${before} ${WRITES_OFF_TEXT}`, tone: 'warn' })
+          }}
           onClose={(outcome) => {
             closeDialog()
             const text = coloursNotice(outcome)
+            coloursReport.current = text
             if (text) {
               setNotice({ text, tone: outcome.unbound.length > 0 ? 'warn' : 'ok' })
               setFocusNotice((was) => was + 1)
