@@ -1026,7 +1026,7 @@ export const printTools: Tool[] = [
     name: 'reconnect_printer_camera',
     label: "Reconnect a printer's camera",
     description:
-      "Restarts ScadBuddy's pull of a recorded printer's camera, as the camera dialog's Reconnect does: for a " +
+      "Restarts ScadBuddy's pull of a recorded printer's camera, as the Printers page's camera Reconnect does: for a " +
       'feed get_printer_camera_state shows `retrying` or `stalled`. Answers 202 with `printer_id`; the ' +
       'relay restarts the pull, so live viewers and the recording may drop for a few seconds. 409 ' +
       '`camera-not-recorded` when the printer is not recorded. printer_id is a registry printer id (the `id` ' +

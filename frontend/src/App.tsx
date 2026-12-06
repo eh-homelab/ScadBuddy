@@ -131,6 +131,7 @@ export function App() {
         <Route path="m/:slug/prints" element={<TemplatePrintsPage />} />
         <Route path="prints" element={<PrintsPage />} />
         <Route path="printers" element={<PrintersPage />} />
+        <Route path="printers/:printerId" element={<PrintersPage />} />
         <Route path="scan" element={<ScanPage />} />
         <Route path="devices" element={<DevicesPage />} />
         <Route path="fleet" element={<FleetPage />} />

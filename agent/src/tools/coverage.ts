@@ -772,7 +772,7 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
   {
     operation: 'GET /api/v1/print/printers/{printer_id}/camera/stream',
     reason:
-      "The Prints page's live camera view (#981): an MJPEG stream that never ends, for an <img>. An agent " +
+      "The Printers page's live camera view (#981): an MJPEG stream that never ends, for an <img>. An agent " +
       'reads the camera a frame at a time through get_printer_camera.',
   },
   ...(
@@ -785,7 +785,7 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
   ).map((operation) => ({
     operation,
     reason:
-      "The camera dialog's live view (#7330): a WebRTC (WHEP) exchange and an LL-HLS stream that never ends, " +
+      "The Printers page's live camera view (#7330): a WebRTC (WHEP) exchange and an LL-HLS stream that never ends, " +
       "proxied to the live edge for the browser's player. An agent reads the camera a frame at a time through " +
       'get_printer_camera.',
   })),

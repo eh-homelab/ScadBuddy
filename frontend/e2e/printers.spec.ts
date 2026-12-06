@@ -3,12 +3,12 @@ import { choose } from './select'
 
 // #3823 (plan 2026-10-16, Task 10) — the printer registry against the msw API
 // (`src/mocks/features/printers.ts`): link a discovered Bambuddy printer, link a printer
-// over the LAN, and see both on the Prints page, each labelled with the link that answers.
+// over the LAN, and see both on the Printers page, each labelled with the link that answers.
 
 test.describe('printers', () => {
   test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack is covered by real-backend.spec.ts')
 
-  test('links a discovered printer and a LAN printer, and the Prints page labels each path', async ({ page }) => {
+  test('links a discovered printer and a LAN printer, and the Printers page labels each path', async ({ page }) => {
     await page.goto('/settings/printers/printers#printers')
     const section = page.getByRole('region', { name: 'Printers' })
 
@@ -38,12 +38,17 @@ test.describe('printers', () => {
     await expect(path).toHaveText('Over the LAN')
 
     // In the app, not a reload: the mock backend's state lives in the page.
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Prints' }).click()
-    await expect(page.getByTestId('printer-now-1').getByText('Bambuddy', { exact: true })).toBeVisible()
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Printers' }).click()
+    const list = page.getByRole('navigation', { name: 'Printers' })
+    await list.getByRole('link', { name: /3DP-31B-598/ }).click()
+    await expect(page.getByRole('region', { name: '3DP-31B-598', exact: true }).getByText('Bambuddy', { exact: true })).toBeVisible()
     // The printer just linked to Garage: still answered through Bambuddy (Garage has no LAN link).
-    await expect(page.getByTestId('printer-now-2').getByText('Bambuddy', { exact: true })).toBeVisible()
-    const atticCard = page.locator('[data-testid^="printer-now-"]', { hasText: 'Attic' })
+    await list.getByRole('link', { name: /3DP-77A-114/ }).click()
+    await expect(page.getByRole('region', { name: '3DP-77A-114', exact: true }).getByText('Bambuddy', { exact: true })).toBeVisible()
+    await list.getByRole('link', { name: /Attic/ }).click()
+    const atticCard = page.getByRole('region', { name: 'Attic', exact: true })
     await expect(atticCard.getByText('LAN', { exact: true })).toBeVisible()
-    await expect(atticCard.getByRole('button', { name: /Camera/ })).toHaveCount(0)
+    await expect(atticCard.getByTestId('live-player')).toHaveCount(0)
+    await expect(atticCard.getByRole('img', { name: /camera of Attic/ })).toHaveCount(0)
   })
 })

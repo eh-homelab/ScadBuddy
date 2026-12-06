@@ -35,7 +35,7 @@ Activity (both imported eagerly, `src/App.tsx:6-7`) is a lazily loaded chunk
 | `/m/:slug` | `CustomizePage` | [customizer](../features/customizer-and-parameters.md) |
 | `/m/:slug/history`, `/m/:slug/versions` | `HistoryPage`, `VersionsPage` | [versions and history](../features/versions-and-history.md) |
 | `/m/:slug/prints`, `/prints`, `/prints/:archiveId`, `/prints/queue/:itemId` | `TemplatePrintsPage`, `PrintsPage`, `PrintDetailPage`, `QueueItemPage` | [print history](../features/print-history-and-watcher.md) |
-| `/printers` | `PrintersPage`: each printer's card with its nozzles and AMS slots; `#printer-<id>` scrolls to one card (#8948) | [spools and filament](../features/spools-and-filament.md) |
+| `/printers`, `/printers/:printerId` | `PrintersPage`: the printers as a list (`PrinterList`) and the selected printer's card (`/printers/<id>`), with its live state, nozzles and AMS slots; an old `#printer-<id>` address redirects to `/printers/<id>` (#8948, #9561) | [spools and filament](../features/spools-and-filament.md) |
 | `/edit/:outputId` | `EditPage` | [Arrange](../features/arrange-and-plates.md) |
 | `/library/*` | `LibraryPage` | [print library](../features/print-library.md) |
 | `/orders`, `/orders/profit`, `/orders/:id`, `/customers`, `/customers/:id` | orders, profit, customers; `/orders/parts` redirects to `/inventory?kind=hardware` (#7067, #6949) | [orders](../features/orders-and-quotes.md) |

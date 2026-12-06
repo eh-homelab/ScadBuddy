@@ -4,7 +4,7 @@ import { api } from '../api/client'
 import { ImportPrintDialog } from '../components/prints/ImportPrintDialog'
 import { LiveJobItem } from '../components/prints/LiveJobItem'
 import { liveJobs, queueTail, startedOn, type LiveJob } from '../components/prints/liveJobs'
-import { PrinterStrip, usePrintersNow } from '../components/prints/NowPrinting'
+import { usePrintersNow } from '../components/printers/usePrintersNow'
 import { QueueNotes, usePrintQueue } from '../components/prints/PrintQueue'
 import { PrintHistory } from '../components/prints/PrintHistory'
 import { lanPrintsActivityPath } from '../components/prints/prints'
@@ -18,8 +18,9 @@ import { Button } from '@/components/ui/button'
 /**
  * #310 — every print of every template (`/prints`, plan §2.7), and (#3745) every print
  * with no outcome yet, in one list: each print once, its row going from queued to
- * printing to finished in place (`liveJobs`, `printRows`). Above it, the printers'
- * own state (`PrinterStrip`). The page makes the reads it made before: the printers
+ * printing to finished in place (`liveJobs`, `printRows`). The printers' own state
+ * (camera, HMS errors, plate, run controls) is on `/printers`; a printing row links to
+ * its printer there. The page makes the reads it made before: the printers
  * (`usePrintersNow`), Bambuddy's queue (`usePrintQueue`) and the history's pages.
  *
  * On the hot path's backends (#3818 tier A, `nativeBackends`) the queue and the archive
@@ -75,7 +76,6 @@ export function PrintsPage() {
           )}
         </div>
         <ImportPrintDialog open={importing} onOpenChange={setImporting} onImported={() => setImports((n) => n + 1)} />
-        <PrinterStrip now={now} />
         <UnsortedImports version={imports} onImported={() => setImports((n) => n + 1)} />
         {settled &&
           (bambuddy ? (

@@ -1273,7 +1273,7 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
         ),
         "camera_edge_whep_url": (
             "Where the API reaches the live camera edge's WHEP port inside the cluster: one"
-            " URL per edge pod, which the deployment names. Unset, the camera dialog offers"
+            " URL per edge pod, which the deployment names. Unset, the Printers page offers"
             " no live view."
         ),
         "camera_edge_hls_url": (
