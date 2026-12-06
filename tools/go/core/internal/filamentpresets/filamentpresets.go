@@ -8,6 +8,7 @@
 package filamentpresets
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -172,12 +173,19 @@ func answerStatus(w http.ResponseWriter, r *http.Request, status int, v any) {
 	}
 }
 
-// logRead logs why a document was not read: the store's errors never name a URL.
+// logRead logs why the request's document was not read (logDocument).
 func logRead(r *http.Request, code string, err error) {
-	if err != nil && (code == storeUnavailable || code == documentUnreadable) {
-		slog.WarnContext(r.Context(), "a filament preset's document was not read",
-			"path", r.URL.Path, "code", code, "error", err.Error())
+	logDocument(r.Context(), "a filament preset's document was not read", code, err, "path", r.URL.Path)
+}
+
+// logDocument logs a document read that failed with err for code store_unavailable or
+// document_unreadable, with attrs first. A read whose context has ended is not logged: its
+// request has gone. The store's errors never name a URL.
+func logDocument(ctx context.Context, msg, code string, err error, attrs ...any) {
+	if err == nil || ctx.Err() != nil || code != storeUnavailable && code != documentUnreadable {
+		return
 	}
+	slog.WarnContext(ctx, msg, append(attrs, "code", code, "error", err.Error())...)
 }
 
 // positive is a positive integer in its plain spelling: no sign, no leading zero.

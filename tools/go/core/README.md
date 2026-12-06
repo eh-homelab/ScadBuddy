@@ -209,7 +209,8 @@ says of copy, edit and restore holds for them too.
   is a 500 with no message.
 - Copy and fork answer 201 and the new preset's detail; edit, restore, pull, detach and
   rebase answer `{changed, preset}`;
-  a send again answers `{outcome, preset}`, `preset` the row. Each is read after the
+  a send again answers `{outcome, preset}`, `preset` the row as the list gives it, a behind
+  fork's `changes`, `conflicts` and `changes_error` included. Each is read after the
   activity's answer, and the detail carries each version's `commit` as its row holds it (null
   while git has not taken it).
 - Without `SCADBUDDY_TEMPORAL_ADDRESS` core still starts with the area, the reads serve, no

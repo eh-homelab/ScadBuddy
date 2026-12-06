@@ -241,7 +241,8 @@ func (x *writer) mirror(w http.ResponseWriter, r *http.Request) {
 		failed(w, r, err)
 		return
 	}
-	answer(w, r, MirrorAgainOutcome{Outcome: outcome, Preset: *row})
+	// The row carries a behind fork's changes and conflicts, as the list and the detail do.
+	answer(w, r, MirrorAgainOutcome{Outcome: outcome, Preset: withForkState(r.Context(), x.blobs, []Row{*row})[0]})
 }
 
 // begin checks what every write checks before its body: the path's preset id, a Temporal,

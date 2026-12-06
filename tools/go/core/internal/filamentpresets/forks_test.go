@@ -1,11 +1,21 @@
 package filamentpresets
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/jsonv"
 )
 
@@ -187,5 +197,116 @@ func TestDetailListsTheForksAndEachVersionsPin(t *testing.T) {
 	_, _, detail = e.get(fmt.Sprintf("%s/%d", listPath, behind))
 	if field(detail, "behind") != true || jsonv.Dumps(field(detail, "changes")) != `[{"key":"a","before":"1","after":"2"}]` {
 		t.Errorf("behind fork %s", jsonv.Dumps(detail))
+	}
+}
+
+func TestTheMirrorAnswerCarriesABehindForksChanges(t *testing.T) {
+	e := newEnv(t)
+	base := e.preset("3dfp", "Base", `{"name":"Base","a":"1"}`, `{"name":"Base","a":"2"}`)
+	fork := e.fork("Fork", base, 1, []string{"a", "name"}, `{"name":"Fork","a":"9"}`)
+	e.starter.answer = func(Write) (json.RawMessage, error) { return json.RawMessage(`"sent"`), nil }
+	status, outcome := e.send(person, http.MethodPost, fmt.Sprintf("%s/%d/mirror", listPath, fork), "", ``)
+	if status != http.StatusOK {
+		t.Fatalf("%d %s", status, jsonv.Dumps(outcome))
+	}
+	if got, want := forkState(field(outcome, "preset").(jsonv.Object)), forkState(e.rowOf(fork)); got != want ||
+		!strings.Contains(got, `"conflicts":["a"]`) {
+		t.Errorf("mirror\n got %s\nlist %s", got, want)
+	}
+}
+
+// gaugeBlobs is fakeBlobs whose OpenKey waits for release, counting the reads open at once.
+type gaugeBlobs struct {
+	*fakeBlobs
+	mu        sync.Mutex
+	open, max int
+	release   chan struct{}
+}
+
+func (g *gaugeBlobs) OpenKey(ctx context.Context, key string) (io.ReadCloser, blobstore.Ref, error) {
+	g.mu.Lock()
+	g.open++
+	g.max = max(g.max, g.open)
+	g.mu.Unlock()
+	<-g.release
+	g.mu.Lock()
+	g.open--
+	g.mu.Unlock()
+	return g.fakeBlobs.OpenKey(ctx, key)
+}
+
+func (g *gaugeBlobs) counts() (open, most int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.open, g.max
+}
+
+// Plan ruling 14: the fork reads of one request open at most forkReads base blobs at once.
+func TestTheForkReadsHoldTheirBound(t *testing.T) {
+	g := &gaugeBlobs{fakeBlobs: newFake(), release: make(chan struct{})}
+	var rows []Row
+	for i := range 3 * forkReads {
+		pin, now := fmt.Sprintf(`{"name":"B%d","a":"1"}`, i), fmt.Sprintf(`{"name":"B%d","a":"2"}`, i)
+		pinKey, _ := keyOf(pin)
+		nowKey, _ := keyOf(now)
+		g.put(pinKey, blob{body: packed(t, map[string]string{"file": pin})})
+		g.put(nowKey, blob{body: packed(t, map[string]string{"file": now})})
+		rows = append(rows, Row{Behind: true, OwnKeys: []string{"name"}, pinKey: pinKey, baseKey: nowKey})
+	}
+	done := make(chan []Row)
+	go func() { done <- withForkState(context.Background(), g, rows) }()
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if open, _ := g.counts(); open == forkReads {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the reads never reached the bound")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// A read past the bound would start in this time.
+	time.Sleep(50 * time.Millisecond)
+	if _, most := g.counts(); most != forkReads {
+		t.Errorf("%d reads at once, want %d", most, forkReads)
+	}
+	close(g.release)
+	for _, r := range <-done {
+		if changes, _ := json.Marshal(r.Changes); r.ChangesError != nil || string(changes) != `[{"key":"a","before":"1","after":"2"}]` {
+			t.Errorf("%v %s", r.ChangesError, changes)
+		}
+	}
+	if _, most := g.counts(); most != forkReads {
+		t.Errorf("%d reads at once, want %d", most, forkReads)
+	}
+}
+
+// A read cut short by the request's end is no store fault: it logs nothing. The same failure
+// on a live request logs a warning per blob.
+func TestAReadOfAGoneRequestLogsNothing(t *testing.T) {
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	blobs := newFake()
+	pin, now := `{"name":"B","a":"1"}`, `{"name":"B","a":"2"}`
+	pinKey, _ := keyOf(pin)
+	nowKey, _ := keyOf(now)
+	for _, key := range []string{pinKey, nowKey} {
+		blobs.put(key, blob{body: []byte("x"), openErr: errors.New("the store's connection broke")})
+	}
+	rows := []Row{{Behind: true, OwnKeys: []string{"name"}, pinKey: pinKey, baseKey: nowKey}}
+
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := withForkState(gone, blobs, slices.Clone(rows)); got[0].ChangesError == nil {
+		t.Fatalf("a failed read set no changes_error")
+	}
+	if logged.Len() != 0 {
+		t.Errorf("a gone request logged %q", logged.String())
+	}
+	withForkState(context.Background(), blobs, slices.Clone(rows))
+	if n := strings.Count(logged.String(), "a fork's base document was not read"); n != 2 || !strings.Contains(logged.String(), "blob_key=") {
+		t.Errorf("a live request logged %q", logged.String())
 	}
 }

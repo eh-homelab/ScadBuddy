@@ -2,7 +2,6 @@ package filamentpresets
 
 import (
 	"context"
-	"log/slog"
 	"slices"
 	"sync"
 
@@ -148,9 +147,7 @@ func readBase(ctx context.Context, blobs Blobs, key string) readResult {
 	if code == "" && err != nil {
 		code = storeUnavailable
 	}
-	if err != nil && (code == storeUnavailable || code == documentUnreadable) {
-		slog.WarnContext(ctx, "a fork's base document was not read", "code", code, "error", err.Error())
-	}
+	logDocument(ctx, "a fork's base document was not read", code, err, "blob_key", key)
 	if code != "" {
 		return readResult{code: code}
 	}
