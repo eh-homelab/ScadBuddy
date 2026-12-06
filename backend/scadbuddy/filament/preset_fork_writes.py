@@ -60,6 +60,7 @@ from scadbuddy.filament.preset_writes import (
     _parsed,
     _refused,
     _replayed,
+    _reply,
     _shown,
     _write,
 )
@@ -82,15 +83,15 @@ DETACH_ACTIVITY: Final = "filament_preset_detach"
 REBASE_ACTIVITY: Final = "filament_preset_rebase"
 #: The activities `preset_fork_activities` defines, by name.
 FORK_ACTIVITIES: Final = (FORK_ACTIVITY, PULL_ACTIVITY, DETACH_ACTIVITY, REBASE_ACTIVITY)
-#: The routes the idempotency ledger keys a reply under: the paths Go core will serve
-#: these writes on.
+#: The routes the idempotency ledger keys a reply under: the paths Go core serves these
+#: writes on.
 FORK_ROUTE: Final = "POST /filament/presets/{preset_id}/fork"
 PULL_ROUTE: Final = "POST /filament/presets/{preset_id}/pull"
 DETACH_ROUTE: Final = "POST /filament/presets/{preset_id}/detach"
 REBASE_ROUTE: Final = "POST /filament/presets/{preset_id}/rebase"
 
 NOT_A_FORK: Final = "not_a_fork"
-#: The base moved past the version a pull names (detail: the base's current version).
+#: The base is not at the version a pull names (detail: the base's current version).
 BASE_MOVED: Final = "base_moved"
 CYCLE: Final = "cycle"
 DEPTH_EXCEEDED: Final = "depth_exceeded"
@@ -237,24 +238,23 @@ def _base_moved(base_id: int, version: int) -> ApplicationError:
     )
 
 
+def _base_not_found(base_id: int) -> ApplicationError:
+    return _refused(BASE_NOT_FOUND, f"no filament preset {base_id}")
+
+
 def _base_version_on(conn: Conn, base_id: int) -> int:
     row = conn.execute("SELECT version FROM filament_presets WHERE id = %s", (base_id,)).fetchone()
     if row is None:
-        raise _refused(BASE_NOT_FOUND, f"no filament preset {base_id}")
+        raise _base_not_found(base_id)
     version: int = row["version"]
     return version
 
 
-def _reply(preset_id: int, current: int, version: int | None) -> Replay:
-    """A version write's reply: the new version, or the current one when none was written."""
-    return Replay(
-        200,
-        {
-            "preset_id": preset_id,
-            "version": current if version is None else version,
-            "changed": version is not None,
-        },
-    )
+def _chain_checked(pool: ConnectionPool[Conn], preset_id: int, base_id: int) -> None:
+    """`check_chain_on` on a connection of its own, so a refusal comes before the
+    document is kept."""
+    with pool.connection() as conn:
+        check_chain_on(conn, preset_id, base_id)
 
 
 async def pull_preset(
@@ -292,7 +292,7 @@ async def _pull_once(
     _editable(body.preset_id, current.source, current.version, body.expected_version)
     base = await asyncio.to_thread(store.get, base_id)
     if base is None:
-        raise _refused(BASE_NOT_FOUND, f"no filament preset {base_id}")
+        raise _base_not_found(base_id)
     if base.version != body.base_version:
         raise _base_moved(base_id, base.version)
     at_pin = await _document_at(pool, store, base_id, pin)
@@ -429,13 +429,15 @@ async def _rebase_once(
         raise _refused(CYCLE, f"filament preset {body.preset_id} cannot be its own base")
     base = await asyncio.to_thread(store.get, body.base_id)
     if base is None:
-        raise _refused(BASE_NOT_FOUND, f"no filament preset {body.base_id}")
+        raise _base_not_found(body.base_id)
     if current.base_id == body.base_id:
         raise _refused(
             SAME_BASE,
             f"filament preset {body.preset_id} is a fork of filament preset {body.base_id}:"
             " pull it instead",
         )
+    # Before the document is kept; the transaction checks the chain again under the lock.
+    await asyncio.to_thread(_chain_checked, pool, body.preset_id, body.base_id)
     base_doc = await store.read(base.blob_key)
     if base_doc is None:
         raise _refused(DOCUMENT_MISSING, f"the document of filament preset {body.base_id} is lost")

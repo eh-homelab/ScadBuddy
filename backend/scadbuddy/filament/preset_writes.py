@@ -333,6 +333,18 @@ def _locked_row(conn: Conn, preset_id: int) -> dict[str, Any]:
     return row
 
 
+def _reply(preset_id: int, current: int, version: int | None) -> Replay:
+    """A version write's reply: the new version, or the current one when none was written."""
+    return Replay(
+        200,
+        {
+            "preset_id": preset_id,
+            "version": current if version is None else version,
+            "changed": version is not None,
+        },
+    )
+
+
 def _write(
     pool: ConnectionPool[Conn],
     route: str,
@@ -570,14 +582,7 @@ async def _edit_once(
             fork=fork,
             message=body.message,
         )
-        return Replay(
-            200,
-            {
-                "preset_id": body.preset_id,
-                "version": row["version"] if version is None else version,
-                "changed": version is not None,
-            },
-        )
+        return _reply(body.preset_id, row["version"], version)
 
     return await asyncio.to_thread(_write, pool, EDIT_ROUTE, body, run)
 
@@ -680,14 +685,7 @@ async def _restore_once(
             fork=fork,
             message=message,
         )
-        return Replay(
-            200,
-            {
-                "preset_id": body.preset_id,
-                "version": row["version"] if version is None else version,
-                "changed": version is not None,
-            },
-        )
+        return _reply(body.preset_id, row["version"], version)
 
     return await asyncio.to_thread(_write, pool, RESTORE_ROUTE, body, run)
 

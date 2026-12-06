@@ -633,7 +633,9 @@ async def test_a_rebase_onto_itself_or_its_fork_is_cycle(pg_pool: PgPool, tmp_pa
     writes = _writes(pg_pool, tmp_path)
     preset = await _make(pg_pool, writes.blobs, {"name": "Mine", "a": "1"})
     fork = (await writes.fork(preset, "Fork")).preset_id
-    before = _pin_row(pg_pool, preset)
+    # A key only the fork has, so a re-base onto it would keep a new document.
+    await writes.edit(fork, "fork-own", expected_version=1, set={"z": "9"})
+    before = (_pin_row(pg_pool, preset), writes.blobs.keys())
 
     for onto in (preset, fork):
         error = await _refused(
@@ -641,17 +643,35 @@ async def test_a_rebase_onto_itself_or_its_fork_is_cycle(pg_pool: PgPool, tmp_pa
         )
         assert error.type == "cycle"
 
-    assert _pin_row(pg_pool, preset) == before
+    assert (_pin_row(pg_pool, preset), writes.blobs.keys()) == before
+
+
+async def test_a_rebase_past_the_depth_cap_is_refused(pg_pool: PgPool, tmp_path: Path) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    level = await _make(pg_pool, writes.blobs, {"name": "Root", "a": "1"})
+    for depth in range(2, 5):
+        level = (await writes.fork(level, f"Level {depth}", f"l{depth}")).preset_id
+    preset = await _make(pg_pool, writes.blobs, {"name": "Mine"})
+    before = (_pin_row(pg_pool, preset), writes.blobs.keys())
+
+    error = await _refused(writes.rebase(preset, base_id=level, expected_version=1))
+
+    assert error.type == "depth_exceeded"
+    assert (_pin_row(pg_pool, preset), writes.blobs.keys()) == before
 
 
 async def test_a_rebase_onto_its_own_base_is_same_base(pg_pool: PgPool, tmp_path: Path) -> None:
     writes = _writes(pg_pool, tmp_path)
     base, fork = await _behind(writes)
+    # A key only the base has, so a re-base onto it would keep a new document.
+    await writes.edit(base, "base-own", expected_version=2, set={"d": "4"})
+    before = writes.blobs.keys()
 
     error = await _refused(writes.rebase(fork, base_id=base, expected_version=2))
 
     assert error.type == "same_base"
     assert _pin_row(pg_pool, fork)["version"] == 2
+    assert writes.blobs.keys() == before
 
 
 @pytest.mark.parametrize("source", ["3dfp", "bambuddy"])
