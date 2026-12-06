@@ -1871,7 +1871,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   the restored commit, in the version's own commit, `PATCH /workflows/names/{name}`, #3186; `flows/reconcile.py` indexes a commit whose row was never written;
   `flows/history.py` is the Reset preview, not git). Both repositories are shared by
   every replica over NFS, so each writer holds a Postgres lock that carries the last HEAD
-  (`library/repo_lock.py`: `models_repo_head`, and `flows_coordinator`'s `flows_repo_head`).
+  (`library/repo_lock.py`: `models_repo_head`, and `flows_coordinator`'s `flows_repo_head`;
+  the filament presets' `data/presets`, #9989, takes `presets_coordinator`'s `presets_repo_head`).
   A models repository made from #7314 on keeps its meshes (`*/meshes/*.3mf`) in Git LFS:
   `ModelHistory` passes the filter on every call (required, so a mesh it cannot read is an
   error and never its pointer), writes `.gitattributes` only in a repository with no commit,
