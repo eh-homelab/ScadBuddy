@@ -15,7 +15,10 @@ from scadbuddy.bambuddy.client import BambuddyClient, BambuddyConfig
 from scadbuddy.bambuddy.dispatch import SlicePlan, slice_request
 from scadbuddy.bambuddy.models import PresetRef
 from scadbuddy.core.credentials import strip_credentials
-from scadbuddy.filament.preset_forks import merge
+from scadbuddy.filament.preset_fork_writes import PresetForkInput, fork_preset
+from scadbuddy.filament.preset_writes import PresetEditInput, edit_preset
+from scadbuddy.filament.sb_presets import FilamentPresetStore
+from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.slicing.presets import (
     apply_overrides,
     build_presets,
@@ -23,7 +26,9 @@ from scadbuddy.slicing.presets import (
     needs_bambuddy,
 )
 from scadbuddy.slicing.profiles import Flat, ProfileError, Profiles, flatten
-from tests.conftest import SLICER_PROFILES_DIR
+from scadbuddy.store.local import LocalBlobStore
+from tests.conftest import SLICER_PROFILES_DIR, PgPool
+from tests.filament.test_preset_writes import _make
 from tests.slicing.conftest import PROFILES
 from tests.slicing.test_own_presets import MemoryOwn
 
@@ -582,9 +587,13 @@ async def test_a_name_lookup_with_no_bambuddy_says_so(profiles: Profiles, plan: 
         await build_presets(unknown, profiles, None)
 
 
-async def test_a_forks_filament_file_equals_the_whole_preset_it_replaces(plan: SlicePlan) -> None:
-    """#9990: a fork's stored document is the base's under its own keys, so it slices as
-    the whole preset that holds the same values, its name aside."""
+@pytest.mark.requires_postgres
+async def test_a_forks_filament_file_equals_the_whole_preset_it_replaces(
+    plan: SlicePlan, pg_pool: PgPool, tmp_path: Path
+) -> None:
+    """#9990: a fork's stored document, as `fork_preset` and an edit write it, is the
+    base's under its own keys, so it slices as the whole preset that holds the same
+    values, its name aside."""
     base = {
         "type": "filament",
         "name": "Base",
@@ -593,7 +602,32 @@ async def test_a_forks_filament_file_equals_the_whole_preset_it_replaces(plan: S
         "filament_flow_ratio": ["0.98"],
     }
     whole = {**base, "name": "Whole", "nozzle_temperature": ["230"]}
-    fork = merge(base, {"name": "Fork", "nozzle_temperature": ["230"]})
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    off = StoredSettings()
+    base_id = await _make(pg_pool, blobs, base)
+    forked = await fork_preset(
+        pg_pool,
+        blobs,
+        off,
+        PresetForkInput(preset_id=base_id, name="Fork", actor="ann", idempotency_key="f"),
+    )
+    await edit_preset(
+        pg_pool,
+        blobs,
+        off,
+        PresetEditInput(
+            preset_id=forked.preset_id,
+            expected_version=1,
+            set={"nozzle_temperature": ["230"]},
+            actor="ann",
+            idempotency_key="e",
+        ),
+    )
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    row = store.get(forked.preset_id)
+    assert row is not None
+    fork = await store.read(row.blob_key)
+    assert fork is not None
     profiles = Profiles(PROFILES, own=MemoryOwn({1: whole, 2: fork}))
     files = {}
     for ref in ("sb-1", "sb-2"):

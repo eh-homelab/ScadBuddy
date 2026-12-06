@@ -545,7 +545,7 @@ async def _edit_once(
             if unset not in own_keys:
                 raise _refused(
                     KEY_INHERITED,
-                    f"filament preset {body.preset_id} takes {_shown(unset)} from its base:"
+                    f"filament preset {body.preset_id} does not own {_shown(unset)}:"
                     " detach it to drop the key",
                     _shown(unset),
                 )
@@ -624,6 +624,13 @@ async def _document_at(
 ) -> dict[str, Any]:
     """One version's document of a preset, or the refusal."""
     old = await asyncio.to_thread(_version_of, pool, preset_id, version)
+    return await _version_document(store, preset_id, version, old)
+
+
+async def _version_document(
+    store: FilamentPresetStore, preset_id: int, version: int, old: dict[str, Any]
+) -> dict[str, Any]:
+    """The document of the version row ``old`` (`_version_of`), or ``document_missing``."""
     doc = await store.read(old["blob_key"])
     if doc is None:
         raise _refused(
@@ -641,12 +648,7 @@ async def _restore_once(
         raise _refused(PRESET_NOT_FOUND, f"no filament preset {body.preset_id}")
     _editable(body.preset_id, current.source, current.version, body.expected_version)
     old = await asyncio.to_thread(_version_of, pool, body.preset_id, body.version)
-    doc = await store.read(old["blob_key"])
-    if doc is None:
-        raise _refused(
-            DOCUMENT_MISSING,
-            f"the document of filament preset {body.preset_id} version {body.version} is lost",
-        )
+    doc = await _version_document(store, body.preset_id, body.version, old)
     named = doc.get("name")
     # The row takes the old document's name (R6); one with none keeps the current name.
     name = named if isinstance(named, str) and named.strip() else current.name

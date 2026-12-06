@@ -3,13 +3,13 @@ queue (plan `docs/superpowers/plans/2026-12-06-preset-forks-and-pulls.md`).
 
 A fork is a ``manual`` preset that pins a base preset at a version and owns some keys
 (`preset_forks.py`); its version blob is the merged document, written once here by the
-fork, the pull, the detach (no pin, the same blob) or the re-base. The Go
-routes check the body and start these activities through core's workflow ``LibraryRun``,
-as they start the copy, the edit and the restore of `preset_writes.py`, whose helpers
-these share: the input checked in the body (`_parsed`), the write run once per actor, key
-and preset (`_write`), then the commit (`_committed`) and the mirror (`_mirrored`).
+fork, the pull, the detach (no pin, the same blob) or the re-base. Each is an activity
+that takes one JSON object, as the copy, the edit and the restore of `preset_writes.py`
+are, and shares their helpers: the input checked in the body (`_parsed`), the write run
+once per actor, key and preset (`_write`), then the commit (`_committed`) and the mirror
+(`_mirrored`).
 
-Every failure is a non-retryable `ApplicationError` whose ``type`` is one of the problem
+Each refusal is a non-retryable `ApplicationError` whose ``type`` is one of the problem
 codes below or of `preset_writes.py`.
 """
 
@@ -82,7 +82,8 @@ DETACH_ACTIVITY: Final = "filament_preset_detach"
 REBASE_ACTIVITY: Final = "filament_preset_rebase"
 #: The activities `preset_fork_activities` defines, by name.
 FORK_ACTIVITIES: Final = (FORK_ACTIVITY, PULL_ACTIVITY, DETACH_ACTIVITY, REBASE_ACTIVITY)
-#: The routes the idempotency ledger keys a reply under (the Go routes that start these).
+#: The routes the idempotency ledger keys a reply under: the paths Go core will serve
+#: these writes on.
 FORK_ROUTE: Final = "POST /filament/presets/{preset_id}/fork"
 PULL_ROUTE: Final = "POST /filament/presets/{preset_id}/pull"
 DETACH_ROUTE: Final = "POST /filament/presets/{preset_id}/detach"
@@ -158,6 +159,10 @@ class PresetRebaseInput(BaseModel):
     idempotency_key: str
 
 
+def _too_deep() -> ApplicationError:
+    return _refused(DEPTH_EXCEEDED, f"a chain of forks holds at most {MAX_DEPTH} filament presets")
+
+
 def check_chain_on(conn: Conn, preset_id: int, base_id: int) -> None:
     """Refuse a pin of ``preset_id`` to ``base_id`` that would close a cycle, or make a
     chain of more than `MAX_DEPTH` stored presets with the forks below ``preset_id``."""
@@ -165,9 +170,7 @@ def check_chain_on(conn: Conn, preset_id: int, base_id: int) -> None:
     if preset_id in chain:
         raise _refused(CYCLE, f"filament preset {preset_id} is a base of filament preset {base_id}")
     if len(chain) + 1 + fork_height_on(conn, preset_id) > MAX_DEPTH:
-        raise _refused(
-            DEPTH_EXCEEDED, f"a chain of forks holds at most {MAX_DEPTH} filament presets"
-        )
+        raise _too_deep()
 
 
 async def fork_preset(
@@ -204,9 +207,7 @@ async def _forked(
     def run(conn: Conn) -> Replay:
         row = _locked_row(conn, body.preset_id)
         if len(chain_on(conn, body.preset_id)) + 1 > MAX_DEPTH:
-            raise _refused(
-                DEPTH_EXCEEDED, f"a chain of forks holds at most {MAX_DEPTH} filament presets"
-            )
+            raise _too_deep()
         made = create_on(
             conn,
             name=body.name,
