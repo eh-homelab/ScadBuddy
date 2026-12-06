@@ -207,7 +207,7 @@ describe('PrintQueue (#2351)', () => {
     expect(totals).not.toHaveTextContent('spent')
   })
 
-  it('stays out of the way when Bambuddy is not configured, which the printer strip says (#2919)', async () => {
+  it('stays out of the way when Bambuddy is not configured (#2919)', async () => {
     server.use(
       http.get('/api/v1/farm/queue', () =>
         HttpResponse.json(

@@ -5,6 +5,7 @@ import type { PrintsView } from '../../lib/printsQuery'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
+import { printerCardPath } from '../printers/printerCardPath'
 import { JobPicture } from './JobPicture'
 import { liveLabel, type LiveJob } from './liveJobs'
 import { JobAnchor, JobProgress } from './JobParts'
@@ -65,7 +66,19 @@ export function LiveDetails({ job }: { job: LiveJob }) {
           {lastSeen(stale)}
         </p>
       )}
-      {job.kind === 'working' ? <JobProgress printer={job.card.printer} /> : <QueueFacts item={job.item} />}
+      {job.kind === 'working' ? (
+        <>
+          <JobProgress printer={job.card.printer} />
+          <p className="mt-1 text-xs">
+            {/* Above the row's stretched link, which covers the whole card. */}
+            <Link to={printerCardPath(job.card.printer.id)} className="relative z-10 underline-offset-2 hover:underline">
+              On {job.card.printer.name}
+            </Link>
+          </p>
+        </>
+      ) : (
+        <QueueFacts item={job.item} />
+      )}
     </>
   )
 }

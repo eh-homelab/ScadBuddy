@@ -969,15 +969,20 @@ describe('one list (#3745): the printers above, each print once below', () => {
     expect(within(queued).getByRole('link', { name: 'Bracket.gcode.3mf' })).toHaveAttribute('href', '/prints/queue/260')
   })
 
-  it('keeps the printer-level state on the strip: idle, HMS errors, the camera', async () => {
+  it('shows no printers strip: the printers are on /printers', async () => {
     render()
-    const strip = await screen.findByRole('region', { name: 'Printers' })
-    expect(await within(strip).findByTestId('printer-now-3')).toHaveTextContent('Idle')
-    expect(within(strip).getByTestId('printer-now-hms-1')).toHaveTextContent('Spaghetti detected')
-    expect(within(strip).getByRole('button', { name: 'Camera of 3DP-77A-114' })).toBeInTheDocument()
-    // The jobs are not repeated there.
-    expect(within(strip).queryByText('Nova')).toBeNull()
-    expect(strip.compareDocumentPosition(await list()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await list()
+    expect(screen.queryByTestId('now-printing')).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Printers' })).toBeNull()
+  })
+
+  it('links a printing row to its printer on /printers', async () => {
+    render()
+    const row = await screen.findByTestId('printer-job-1')
+    expect(within(row).getByRole('link', { name: 'On 3DP-31B-598' })).toHaveAttribute(
+      'href',
+      `/printers/${PRINTERS_NOW[0]!.id}`,
+    )
   })
 
   it('moves a row from queued to printing to finished in place, never two rows at once', async () => {

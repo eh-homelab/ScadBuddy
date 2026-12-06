@@ -1,11 +1,13 @@
 import { expect, test } from '@playwright/test'
 
 /**
- * #7330 — the camera dialog's live view against the msw mocks (`src/mocks/features/camera.ts`):
+ * #7330 — a printer's live camera view on `/printers/<id>` against the msw mocks (`src/mocks/features/camera.ts`):
  * the mocked edge refuses the WHEP offer, as a network that blocks WebRTC's UDP leaves the
  * player, so it plays LL-HLS from the mocked playlist; the playlist never gets a segment, so
  * the player says "Camera unavailable" after its 10 s wait instead of spinning.
  */
+const SPARE_PATH = '/printers/00000000-0000-4000-8000-000000000003'
+
 test.describe('the live camera (#7330)', () => {
   test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack has no camera')
 
@@ -22,9 +24,8 @@ test.describe('the live camera (#7330)', () => {
       if (path.endsWith('/hls/index.m3u8')) playlists.push(path)
       if (request.method() === 'POST' && path.endsWith('/camera/reconnect')) reconnects.push(path)
     })
-    await page.goto('/prints')
-    await page.getByRole('button', { name: 'Camera of Spare' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Spare camera' })
+    await page.goto(SPARE_PATH)
+    const dialog = page.getByRole('region', { name: 'Spare' })
     const player = dialog.getByTestId('live-player')
 
     await expect(player).toHaveAttribute('data-state', 'hls')
@@ -63,14 +64,13 @@ test.describe('the live camera (#7330)', () => {
     page.on('request', (request) => {
       if (new URL(request.url()).pathname.includes('/hls/')) playlists.push(request.url())
     })
-    await page.goto('/prints')
-    await page.getByRole('button', { name: 'Camera of Spare' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Spare camera' })
+    await page.goto(SPARE_PATH)
+    const dialog = page.getByRole('region', { name: 'Spare' })
     await expect(dialog.getByTestId('live-player')).toHaveAttribute('data-state', 'hls')
     await expect.poll(() => playlists.length).toBeGreaterThan(0)
 
-    await dialog.getByRole('button', { name: 'Close' }).click()
-    await expect(dialog).toBeHidden()
+    // Leaving the printer's page unmounts the player.
+    await page.goto('/prints')
     const read = playlists.length
     // hls.js reloads a live media playlist about once a target duration (1 s here).
     await page.waitForTimeout(3_000)

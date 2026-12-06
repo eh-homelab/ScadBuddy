@@ -180,12 +180,12 @@ flowchart LR
 
 ## Live view
 
-The camera dialog (`NowPrinting.tsx`) shows a live player when `GET /api/v1/printers/now` marks
+A printer's camera on its page, `/printers/<id>` (`PrinterCamera.tsx`), shows a live player when `GET /api/v1/printers/now` marks
 the printer `camera_live`. That is true when the printer is recorded and the API has all four
 settings `SCADBUDDY_CAMERA_EDGE_WHEP_URL`, `SCADBUDDY_CAMERA_EDGE_HLS_URL`,
 `SCADBUDDY_CAMERA_EDGE_READ_USER` and `SCADBUDDY_CAMERA_EDGE_READ_PASS` (spec
 [§6.7](../superpowers/specs/2026-11-23-printer-camera-recording-design.md#67-live-view)).
-Otherwise the dialog keeps the MJPEG view.
+Otherwise the page keeps the MJPEG view.
 
 - **The proxy** (`api/camera.py`). The browser calls only the API's origin. The API forwards
   to the edge with HTTP Basic auth of the edge read user on every call, and forwards no
@@ -210,9 +210,9 @@ Otherwise the dialog keeps the MJPEG view.
     the proxy; any other redirect is a 502.
   - `GET /api/v1/printers/{id}/camera` (the feed states and `live`) and
     `POST …/camera/reconnect` (202; the relay replaces that printer's path, `camera.reconnect`
-    event, `Relay.restart`). After the 202 the dialog starts its player again only when the
+    event, `Relay.restart`). After the 202 the page starts its player again only when the
     relay next reports `pulling` (a report newer than the one it read before), or after 20 s
-    (`NowPrinting.tsx` `CameraFeeds`). A player that started at once would attach to the old
+    (`PrinterCamera.tsx` `CameraFeeds`). A player that started at once would attach to the old
     pull while the relay removes it.
 - **Problem types.** `camera-edge-unset` (503: the route's own URL, or the user or password, is unset; `camera_live` is then false), `camera-edge-unreachable`
   (502), `camera-edge-refused` (502: the edge refused the read user, or sent a redirect that
@@ -244,7 +244,7 @@ Otherwise the dialog keeps the MJPEG view.
 - **Lifetime of a pull** (same date and method). With `hlsMuxerCloseAfter: 10s` the muxer is
   gone 10 s after the last HLS request, the session stays a reader until about 40 s, and the
   relay lost the edge's reader 48.5 s after the last request (69.2 s with the default 60 s).
-  So a viewer who closes the dialog costs the relay about 50 s of one RTSP client.
+  So a viewer who leaves the printer's page costs the relay about 50 s of one RTSP client.
 - **Metrics.** `scadbuddy_camera_viewers{printer}` counts MediaMTX readers of the printer's
   edge path: one per WebRTC session, one for the whole HLS muxer. It is not a count of people.
   Each edge pod reports its own readers (a `pod` label per series), so a printer's total is
@@ -272,8 +272,8 @@ The hooks need `curl`, so the camera images take the release binary on
   `auth/exchange.py` `SERVICE_ACCOUNTS` (`scadbuddy-camera`, `scadbuddy-camera-relay`,
   `scadbuddy-camera-edge`); the browser's routes `backend/scadbuddy/api/camera.py` and
   `api/streaming.py` (`ClosingStreamingResponse`).
-- Frontend: `frontend/src/components/prints/LivePlayer.tsx`, `hlsLoader.ts`, `NowPrinting.tsx`
-  (`LiveCameraView`, `CameraFeeds`), `src/mocks/features/camera.ts`.
+- Frontend: `frontend/src/components/prints/LivePlayer.tsx`, `hlsLoader.ts`, `printers/PrinterCamera.tsx`
+  (`CameraLive`, `CameraFeeds`), `src/mocks/features/camera.ts`.
 - Agent: `agent/src/tools/print.ts` `get_printer_camera_state` (`read`) and
   `reconnect_printer_camera` (`write`: it restarts ScadBuddy's own pull and sends nothing to the
   printer, so it needs no approval). The live routes are `NOT_A_TOOL` entries in
@@ -326,8 +326,8 @@ The hooks need `curl`, so the camera images take the release binary on
   to a real MediaMTX edge: `index.m3u8`, its redirect, the variant, the init and a segment, and one
   blocking reload), `test_camera_routes.py`.
 - Player: `frontend/src/components/prints/LivePlayer.test.tsx` (a fake `RTCPeerConnection` and hls.js),
-  `NowPrinting.test.tsx`, and Playwright `frontend/e2e/camera-live.spec.ts` (the fallback to HLS
-  through msw, the 302, the feed list, Reconnect, and no reads after Close).
+  `printers/PrinterCamera.test.tsx`, and Playwright `frontend/e2e/camera-live.spec.ts` (the fallback to HLS
+  through msw, the 302, the feed list, Reconnect, and no reads after leaving the printer's page).
 - Images: `ci.yml` job `camera-image` (MediaMTX's version, `curl`, `TZ=UTC`, the refusals,
   MediaMTX on each config, the relay's read user from `MTX_AUTHINTERNALUSERS_0_*`, and the
   edge's: HLS and WHEP answer 401 without or with a wrong password, and 404 with the right one).

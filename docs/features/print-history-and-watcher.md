@@ -18,7 +18,7 @@ models; a LAN job start nudges it at once. LAN-only printers' jobs come from
 ## Code
 
 - UI: `frontend/src/pages/PrintsPage.tsx:38`, `PrintDetailPage.tsx`, `QueueItemPage.tsx`,
-  `frontend/src/components/prints/` (NowPrinting, PrintQueue, PrintHistory,
+  `frontend/src/components/prints/` (LiveJobItem, PrintQueue, PrintHistory,
   UnsortedImports, ImportPrintDialog), `frontend/src/components/PrintAgainDialog.tsx:30`.
 - Routes: `backend/scadbuddy/api/print_history.py:113` (`/prints`, reprint `:1637`),
   `backend/scadbuddy/api/print_imports.py:92`, `backend/scadbuddy/api/print_attachments.py:49`,
