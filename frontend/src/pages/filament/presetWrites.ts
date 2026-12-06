@@ -1,5 +1,5 @@
 import { ApiError } from '../../api/client'
-import { problemCode, type MirrorOutcome, type PresetRow } from '../../api/filamentPresets'
+import { charCount, isBlank, MESSAGE_MAX, problemCode, subjectOf, SUBJECT_MAX, type MirrorOutcome, type PresetRow } from '../../api/filamentPresets'
 
 /** What a failed write says, and what the page does about it. */
 export interface WriteFailure {
@@ -51,6 +51,40 @@ export function writeFailure(cause: unknown): WriteFailure {
     moved: code === 'version_moved',
   }
 }
+
+const RESTORE_TEXT: Record<string, string> = {
+  preset_write_pending: 'The restore has not finished yet, and it may still run. Try again: a restore is not done twice.',
+  version_moved: 'Another change came first. The preset is loaded again. Choose the version to restore again.',
+  not_manual: 'Only a manual preset can be restored. Make a copy first.',
+  version_not_found: 'There is no such version of this preset.',
+  document_missing: 'The settings of that version are not in the store, so it cannot be restored.',
+}
+
+/** A failed restore: as `writeFailure`, with the restore's own words for its codes. */
+export function restoreFailure(cause: unknown): WriteFailure {
+  const failure = writeFailure(cause)
+  const own = RESTORE_TEXT[problemCode(cause) ?? '']
+  return own ? { ...failure, text: own } : failure
+}
+
+/**
+ * What is wrong with a commit message as typed, or null. An empty field (or one of only spaces)
+ * is no message: the server writes the default one. The rules are the server's (`MESSAGE_MAX`,
+ * `SUBJECT_MAX`); a field that passes here is sent as typed.
+ */
+export function messageProblem(text: string): string | null {
+  if (isBlank(text)) return null
+  const length = charCount(text)
+  if (length > MESSAGE_MAX) return `A commit message is at most ${MESSAGE_MAX} characters. It has ${length}.`
+  const subject = subjectOf(text)
+  if (isBlank(subject)) return 'The first line, the summary, cannot be blank.'
+  const subjectLength = charCount(subject)
+  if (subjectLength > SUBJECT_MAX) return `The first line, the summary, is at most ${SUBJECT_MAX} characters. It has ${subjectLength}.`
+  return null
+}
+
+/** The message to send: none for an empty field. */
+export const messageOf = (text: string): string | undefined => (isBlank(text) ? undefined : text)
 
 export const SEND_PENDING_TEXT = 'The send has not finished yet, and it may still run. Wait a moment, then send again. If the first send finished, the second finds the preset in sync.'
 

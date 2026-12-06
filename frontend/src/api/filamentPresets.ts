@@ -42,6 +42,10 @@ export interface PresetVersion {
   made_at: string
   fetch_run_id: string | null
   bb_updated_at: string | null
+  /** The version's commit in `data/presets` (40 hex), or null until git has committed it. */
+  commit: string | null
+  /** The commit message the write stored, or null when it stored none and the commit took the default one. */
+  message: string | null
 }
 
 export interface PresetDetail extends PresetRow {
@@ -110,8 +114,45 @@ export interface PresetEdit {
   name?: string
   set?: Record<string, string | string[]>
   unset?: string[]
+  /** The commit message: 1 to 2000 characters, its first line (the subject) not blank and at most 200. */
+  message?: string
 }
 
+/** The bounds of a commit message, as Go's `withMessage` and `preset_writes.py` `CommitMessage` check it. */
+export const MESSAGE_MAX = 2000
+export const SUBJECT_MAX = 200
+
+/** Python's whitespace for `str.strip()`, as Go's `pythonSpace` spells it: Unicode White_Space, and U+001C to U+001F. */
+const isPythonSpace = (cp: number) =>
+  (cp >= 0x09 && cp <= 0x0d) ||
+  (cp >= 0x1c && cp <= 0x20) ||
+  cp === 0x85 ||
+  cp === 0xa0 ||
+  cp === 0x1680 ||
+  (cp >= 0x2000 && cp <= 0x200a) ||
+  cp === 0x2028 ||
+  cp === 0x2029 ||
+  cp === 0x202f ||
+  cp === 0x205f ||
+  cp === 0x3000
+
+/** A commit message's subject: the text before the first line break, less one `\r` (`preset_history.py` `split_message`). */
+export const subjectOf = (message: string) => message.split('\n', 1)[0]!.replace(/\r$/, '')
+
+/** Whether a text is only Python's whitespace (so a subject made of it is blank). */
+export const isBlank = (text: string) => Array.from(text).every((char) => isPythonSpace(char.codePointAt(0)!))
+
+/** The length in code points, as Go and Python count characters. */
+export const charCount = (text: string) => Array.from(text).length
+
+/** The body of a restore: the old `version` becomes the next one when the preset is still at `expected_version`. */
+export interface PresetRestore {
+  version: number
+  expected_version: number
+  message?: string
+}
+
+/** The answer of an edit and of a restore. */
 export interface PresetEdited {
   changed: boolean
   preset: PresetDetail
@@ -125,15 +166,19 @@ export interface MirrorAgainResult {
 }
 
 /**
- * The writes. A copy and an edit need an `Idempotency-Key`: one for each opened form, sent again
+ * The writes. A copy, an edit and a restore need an `Idempotency-Key`: one for each opened form, sent again
  * unchanged after a 503 `preset_write_pending`. A copy answers 201 with the new preset.
  */
-export const copyPreset = (id: number, name: string, key: string): Promise<PresetDetail> =>
-  request<PresetDetail>(`${PATH}/${id}/copy`, { method: 'POST', body: JSON.stringify({ name }), headers: { 'Idempotency-Key': key } })
+export const copyPreset = (id: number, name: string, key: string, message?: string): Promise<PresetDetail> =>
+  request<PresetDetail>(`${PATH}/${id}/copy`, { method: 'POST', body: JSON.stringify(message === undefined ? { name } : { name, message }), headers: { 'Idempotency-Key': key } })
 
 /** An edit of a manual preset: a new version when something changed (`changed`), else the same one. */
 export const editPreset = (id: number, body: PresetEdit, key: string): Promise<PresetEdited> =>
   request<PresetEdited>(`${PATH}/${id}`, { method: 'PATCH', body: JSON.stringify(body), headers: { 'Idempotency-Key': key } })
+
+/** A restore of a manual preset's old version as its next version, keyed as an edit is. `changed` is false when that version's document is the current one. */
+export const restorePreset = (id: number, body: PresetRestore, key: string): Promise<PresetEdited> =>
+  request<PresetEdited>(`${PATH}/${id}/restore`, { method: 'POST', body: JSON.stringify(body), headers: { 'Idempotency-Key': key } })
 
 /** "Send again" needs no key: the server joins a send that is open. */
 export const mirrorPreset = (id: number): Promise<MirrorAgainResult> => request<MirrorAgainResult>(`${PATH}/${id}/mirror`, { method: 'POST' })

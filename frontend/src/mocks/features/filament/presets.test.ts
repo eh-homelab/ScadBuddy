@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { ApiError } from '../../../api/client'
-import { copyPreset, diffPreset, editPreset, getPreset, listPresets, mirrorPreset, routeMissing, type PresetEdit } from '../../../api/filamentPresets'
+import { copyPreset, diffPreset, editPreset, getPreset, listPresets, mirrorPreset, restorePreset, routeMissing, type PresetEdit } from '../../../api/filamentPresets'
 import { resetMockState } from '../../handlers'
 import { LOST_PRESET, keyReused, mirrorShows, presetsOff, writePending, writesOff } from './presets'
 
@@ -238,6 +238,60 @@ describe('the preset mocks (#7204)', () => {
       expect((await mirrorPreset(3)).outcome).toBe('sent')
       keyReused(false)
       expect((await copyPreset(3, 'x', 'k')).name).toBe('x')
+    })
+
+    describe('commit messages and restore (#9989)', () => {
+      it('keep an edit\'s message on its version, with a commit', async () => {
+        const edited = await editPreset(3, { expected_version: 2, set: { nozzle_temperature: '225' }, message: 'Hotter for silk\n\nIt strung at 220.' }, 'm1')
+        expect(edited.preset.versions[0]).toMatchObject({ version: 3, message: 'Hotter for silk\n\nIt strung at 220.' })
+        expect(edited.preset.versions[0]!.commit).toMatch(/^[0-9a-f]{40}$/)
+      })
+
+      it.each([
+        ['an empty message', ''],
+        ['a blank subject', '  \nbody'],
+        ['a subject over 200 characters', 's'.repeat(201)],
+        ['a message over 2000 characters', `subject\n${'b'.repeat(2000)}`],
+      ])('refuse %s as invalid_input on a copy, an edit and a restore', async (_what, message) => {
+        for (const call of [
+          () => copyPreset(3, 'x', 'k', message),
+          () => editPreset(3, { expected_version: 2, name: 'y', message }, 'k'),
+          () => restorePreset(3, { version: 1, expected_version: 2, message }, 'k'),
+        ]) {
+          expect(await failure(call())).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+        }
+      })
+
+      it('restore an old version as a new one, with the old document and the message', async () => {
+        const restored = await restorePreset(3, { version: 1, expected_version: 2, message: 'Back to the slow one' }, 'r1')
+        expect(restored.changed).toBe(true)
+        expect(keys(restored)).toEqual(keys(wire.edited))
+        expect(restored.preset.version).toBe(3)
+        expect(restored.preset.document).toEqual({ name: 'My PLA, slower', nozzle_temperature: ['215'], filament_max_volumetric_speed: ['12'] })
+        expect(restored.preset.versions[0]).toMatchObject({ version: 3, message: 'Back to the slow one' })
+        expect(restored.preset.versions[0]!.sha256).toBe(restored.preset.versions.find((one) => one.version === 1)!.sha256)
+        expect((await restorePreset(3, { version: 1, expected_version: 2, message: 'Back to the slow one' }, 'r1')).preset.version).toBe(3)
+      })
+
+      it('give a restore with no message the default one', async () => {
+        const restored = await restorePreset(3, { version: 1, expected_version: 2 }, 'r2')
+        expect(restored.preset.versions[0]!.message).toBe('Restore sb-3 to version 1')
+      })
+
+      it('answer changed false for a restore of the current document', async () => {
+        const restored = await restorePreset(3, { version: 2, expected_version: 2 }, 'r3')
+        expect(restored).toMatchObject({ changed: false, preset: { version: 2 } })
+      })
+
+      it('refuse a restore as Go and the activity do', async () => {
+        expect(await failure(restorePreset(1, { version: 1, expected_version: 1 }, 'k'))).toMatchObject({ status: 409, problem: { code: 'not_manual' } })
+        expect(await failure(restorePreset(3, { version: 1, expected_version: 1 }, 'k'))).toMatchObject({ status: 409, problem: { code: 'version_moved', current_version: 2 } })
+        expect(await failure(restorePreset(3, { version: 9, expected_version: 2 }, 'k'))).toMatchObject({ status: 404, problem: { code: 'version_not_found' } })
+        expect(await failure(restorePreset(LOST_PRESET, { version: 1, expected_version: 2 }, 'k'))).toMatchObject({ status: 409, problem: { code: 'document_missing' } })
+        expect(await failure(restorePreset(3, { version: 0, expected_version: 2 }, 'k'))).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+        writePending()
+        expect(await failure(restorePreset(3, { version: 1, expected_version: 2 }, 'k'))).toMatchObject({ status: 503, problem: { code: 'preset_write_pending' } })
+      })
     })
 
     it('answer 503 writes_not_configured on every write while writesOff() is on', async () => {

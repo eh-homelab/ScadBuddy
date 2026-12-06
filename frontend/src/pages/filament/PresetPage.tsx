@@ -2,13 +2,13 @@ import { ChevronLeftIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError } from '../../api/client'
-import { diffPreset, getPreset, mirrorPreset, problemCode, routeMissing, type PresetDetail, type PresetDiff, type PresetKeyChange, type PresetMirror, type PresetSource } from '../../api/filamentPresets'
+import { diffPreset, getPreset, mirrorPreset, problemCode, routeMissing, subjectOf, type PresetDetail, type PresetDiff, type PresetKeyChange, type PresetMirror, type PresetSource, type PresetVersion } from '../../api/filamentPresets'
 import { QueryBox, type QueryField } from '../../components/search/QueryBox'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
-import { CopyForm, EditForm } from './PresetForms'
+import { CopyForm, EditForm, RestoreDialog, type RestoreTarget } from './PresetForms'
 import { count } from './plural'
 import { canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT } from './presetWrites'
 
@@ -131,8 +131,37 @@ type Diffs = ReturnType<typeof useDiffCache>
 /** How many versions show their changed keys at first, and how many more each "Show more" adds. */
 const PAGE = 10
 
-/** The keys each version changed from the one before it. A version that cannot be diffed shows why, and the rest still show. */
-function Versions({ preset, diffs }: { preset: PresetDetail; diffs: Diffs }) {
+/** A version's commit: its first 7 hex digits as text (there is no commit page to link to), the whole sha in the title. */
+function Commit({ commit }: { commit: string | null }) {
+  if (commit === null) return <span className="text-muted-foreground">Not committed yet</span>
+  return (
+    <span className="text-muted-foreground">
+      {'commit '}
+      <span className="font-mono text-[12px] text-foreground/80" title={commit}>
+        {commit.slice(0, 7)}
+      </span>
+    </span>
+  )
+}
+
+/** A version's commit message: the subject on its own line, then the rest of the message as written. */
+function Message({ message }: { message: string }) {
+  const subject = subjectOf(message)
+  const rest = message.slice(message.indexOf('\n') + 1).replace(/^\s*\n/, '')
+  return (
+    <div className="mt-1.5 flex flex-col gap-0.5 text-[13px]">
+      <p className="break-words">{subject}</p>
+      {message.includes('\n') && rest.trim() !== '' && <p className="break-words whitespace-pre-line text-muted-foreground">{rest}</p>}
+    </div>
+  )
+}
+
+/**
+ * The keys each version changed from the one before it, with its commit and message. A version
+ * that cannot be diffed shows why, and the rest still show. `onRestore` is given for a manual
+ * preset only, and each version but the current one offers it.
+ */
+function Versions({ preset, diffs, onRestore, off }: { preset: PresetDetail; diffs: Diffs; onRestore?: (version: PresetVersion) => void; off: boolean }) {
   const [limit, setLimit] = useState(PAGE)
   const versions = useMemo(() => [...preset.versions].sort((a, b) => b.version - a.version), [preset.versions])
   const shown = useMemo(() => versions.slice(0, limit), [versions, limit])
@@ -152,12 +181,23 @@ function Versions({ preset, diffs }: { preset: PresetDetail; diffs: Diffs }) {
           const result = before ? diffs.results.get(`${before.version}:${one.version}`) : undefined
           return (
             <li key={one.version} className="rounded-md border p-3">
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[13px]">
-                <span className="font-semibold tabular-nums">{`v${one.version}`}</span>
-                {one.version === preset.version && <span className="text-muted-foreground">Current</span>}
-                <span className="text-muted-foreground">{date(one.made_at)}</span>
-                {one.made_by && <span className="text-muted-foreground">{`by ${one.made_by}`}</span>}
-                <span className="font-mono text-[12px] text-muted-foreground" title={one.sha256}>{one.sha256.slice(0, 8)}</span>
+              <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[13px]">
+                    <span className="font-semibold tabular-nums">{`v${one.version}`}</span>
+                    {one.version === preset.version && <span className="text-muted-foreground">Current</span>}
+                    <span className="text-muted-foreground">{date(one.made_at)}</span>
+                    {one.made_by && <span className="text-muted-foreground">{`by ${one.made_by}`}</span>}
+                    <Commit commit={one.commit} />
+                    <span className="font-mono text-[12px] text-muted-foreground" title={`Document sha256 ${one.sha256}`}>{one.sha256.slice(0, 8)}</span>
+                  </div>
+                  {one.message !== null && <Message message={one.message} />}
+                </div>
+                {onRestore && one.version !== preset.version && (
+                  <Button type="button" variant="outline" size="sm" disabled={off} aria-label={`Restore this version, v${one.version}`} onClick={() => onRestore(one)}>
+                    Restore this version
+                  </Button>
+                )}
               </div>
               <div className="mt-2">
                 {!before ? (
@@ -320,17 +360,34 @@ type Load = { state: 'loading' } | { state: 'off' } | { state: 'missing' } | { s
 
 type Notice = { text: string; tone: 'ok' | 'warn' }
 
-/** Copy, edit and send again. Each says what happened in the notice below the buttons. */
-function Actions({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: (next: PresetDetail) => void; reload: () => void }) {
+/** Copy, edit, restore and send again. Each says what happened in the notice below the buttons. */
+function Actions({
+  preset,
+  onPreset,
+  reload,
+  off,
+  onOff,
+  restoring,
+  onRestoreClose,
+}: {
+  preset: PresetDetail
+  onPreset: (next: PresetDetail) => void
+  reload: () => void
+  off: boolean
+  onOff: () => void
+  /** The version a person chose to restore: the confirm is open while it is set. */
+  restoring: RestoreTarget | null
+  onRestoreClose: () => void
+}) {
   const navigate = useNavigate()
   const [panel, setPanel] = useState<'copy' | 'edit' | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
-  const [off, setOff] = useState(false)
   const [sending, setSending] = useState(false)
 
   const writesOff = () => {
-    setOff(true)
+    onOff()
     setPanel(null)
+    onRestoreClose()
     setNotice({ text: WRITES_OFF_TEXT, tone: 'warn' })
   }
 
@@ -403,12 +460,42 @@ function Actions({ preset, onPreset, reload }: { preset: PresetDetail; onPreset:
           }}
         />
       )}
+      {restoring && (
+        <RestoreDialog
+          key={`restore-${restoring.version.version}-${restoring.expected}`}
+          presetId={preset.id}
+          target={restoring}
+          onClose={onRestoreClose}
+          onOff={writesOff}
+          onPending={reload}
+          onMoved={(failure) => {
+            onRestoreClose()
+            setNotice({ text: failure.text, tone: 'warn' })
+            reload()
+          }}
+          onRestored={(restored) => {
+            onRestoreClose()
+            onPreset(restored.preset)
+            setNotice({
+              text: restored.changed
+                ? `Restored v${restoring.version.version} as v${restored.preset.version}. ${MIRROR_LABEL[restored.preset.mirror]}.`
+                : 'That version is the same as the current one. No new version was made.',
+              tone: 'ok',
+            })
+          }}
+        />
+      )}
     </div>
   )
 }
 
 function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: (next: PresetDetail) => void; reload: () => void }) {
   const diffs = useDiffCache(preset.id)
+  // The server has no writes (503 `writes_not_configured`): every write button is off.
+  const [off, setOff] = useState(false)
+  const [restoring, setRestoring] = useState<RestoreTarget | null>(null)
+  const closeRestore = useCallback(() => setRestoring(null), [])
+  const manual = preset.source === 'manual'
   const where = [preset.printer_model, preset.nozzle_diameter && `${preset.nozzle_diameter} mm`, preset.filament_type].filter(Boolean).join(', ')
   return (
     <Shell>
@@ -430,10 +517,16 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
         {preset.mirror_error && <p className="text-[13px] text-muted-foreground">{preset.mirror_error}</p>}
       </header>
       <div className="mb-6">
-        <Actions preset={preset} onPreset={onPreset} reload={reload} />
+        <Actions preset={preset} onPreset={onPreset} reload={reload} off={off} onOff={() => setOff(true)} restoring={restoring} onRestoreClose={closeRestore} />
       </div>
       <div className="flex flex-col gap-6">
-        <Versions key={`versions-${preset.version}`} preset={preset} diffs={diffs} />
+        <Versions
+          key={`versions-${preset.version}`}
+          preset={preset}
+          diffs={diffs}
+          off={off}
+          onRestore={manual ? (version) => setRestoring({ version, expected: preset.version }) : undefined}
+        />
         <Compare key={`compare-${preset.version}`} preset={preset} diffs={diffs} />
         <Document key={`document-${preset.version}`} preset={preset} />
       </div>

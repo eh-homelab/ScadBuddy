@@ -1,11 +1,20 @@
-import { useMemo, useRef, useState } from 'react'
-import { copyPreset, editPreset, type PresetDetail, type PresetEdit, type PresetEdited } from '../../api/filamentPresets'
+import { useId, useMemo, useRef, useState } from 'react'
+import { copyPreset, editPreset, restorePreset, SUBJECT_MAX, subjectOf, type PresetDetail, type PresetEdit, type PresetEdited, type PresetVersion } from '../../api/filamentPresets'
 import { QueryBox, type QueryField } from '../../components/search/QueryBox'
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { writeFailure, type WriteFailure } from './presetWrites'
+import { messageOf, messageProblem, restoreFailure, writeFailure, type WriteFailure } from './presetWrites'
 
 /** The key filter is free text only: it has no keys to complete. */
 const NO_KEYS: QueryField[] = []
@@ -34,6 +43,40 @@ function Failure({ failure }: { failure: WriteFailure }) {
     <p role="alert" className="text-[13px] text-warn">
       {failure.text}
     </p>
+  )
+}
+
+/** The optional commit message of a write, with the server's rules checked as it is typed. */
+function CommitMessageField({ value, onChange, disabled }: { value: string; onChange: (text: string) => void; disabled?: boolean }) {
+  const id = useId()
+  const problem = messageProblem(value)
+  return (
+    <div className="flex flex-col gap-1 text-[13px]">
+      <div className="flex items-baseline justify-between gap-2">
+        <label htmlFor={id} className="font-medium">
+          Commit message
+        </label>
+        <span className="text-muted-foreground">Optional</span>
+      </div>
+      <Textarea
+        id={id}
+        value={value}
+        rows={2}
+        disabled={disabled}
+        aria-invalid={problem !== null}
+        aria-describedby={`${id}-hint`}
+        onChange={(event) => onChange(event.target.value)}
+        className="min-h-14 text-[13px]"
+      />
+      <p id={`${id}-hint`} className="text-muted-foreground">
+        {`The first line is the summary, at most ${SUBJECT_MAX} characters. Leave it empty for the default message.`}
+      </p>
+      {problem && (
+        <p role="alert" className="text-warn">
+          {problem}
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -104,6 +147,7 @@ export function EditForm({
   const [added, setAdded] = useState<Added[]>([{ id: 0, key: '', value: '' }])
   const nextAddedId = useRef(1)
   const [filter, setFilter] = useState('')
+  const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<WriteFailure | null>(null)
 
@@ -122,10 +166,13 @@ export function EditForm({
     if (name.trim() !== preset.name) edit.name = name.trim()
     if (Object.keys(set).length > 0) edit.set = set
     if (removed.size > 0) edit.unset = [...removed].sort()
+    const sent = messageOf(message)
+    if (sent !== undefined) edit.message = sent
     return edit
-  }, [values, removed, added, name, document, preset.name, preset.version])
+  }, [values, removed, added, name, message, document, preset.name, preset.version])
 
   const nothing = body.name === undefined && !body.set && !body.unset
+  const badMessage = messageProblem(message) !== null
   const emptyItems = Object.entries(body.set ?? {}).filter(([, value]) => hasEmptyItem(value)).map(([field]) => field)
   const needle = filter.trim().toLowerCase()
   const shown = needle ? entries.filter(([field]) => field.toLowerCase().includes(needle)) : entries
@@ -233,9 +280,12 @@ export function EditForm({
           {field}: a list item is empty. Fill it in or delete the line.
         </p>
       ))}
+      <div className="w-full sm:w-[32rem]">
+        <CommitMessageField value={message} onChange={setMessage} />
+      </div>
       {failure && <Failure failure={failure} />}
       <div className="flex items-center gap-2">
-        <Button type="submit" size="sm" disabled={busy || nothing || name.trim() === '' || emptyItems.length > 0}>
+        <Button type="submit" size="sm" disabled={busy || nothing || badMessage || name.trim() === '' || emptyItems.length > 0}>
           Save edit
         </Button>
         <Button type="button" variant="outline" size="sm" onClick={onClose}>
@@ -243,5 +293,81 @@ export function EditForm({
         </Button>
       </div>
     </form>
+  )
+}
+
+/** The version a restore brings back, and the preset's version when the person chose it: the restore sends that as `expected_version`. */
+export interface RestoreTarget {
+  version: PresetVersion
+  expected: number
+}
+
+/**
+ * The confirm of a restore, with an optional commit message. One key for each opened dialog, and
+ * its target fixed when it opens, so a retry after a 503 is the same write and runs once.
+ */
+export function RestoreDialog({
+  presetId,
+  target,
+  onRestored,
+  onMoved,
+  onPending,
+  onOff,
+  onClose,
+}: {
+  presetId: number
+  target: RestoreTarget
+  onRestored: (restored: PresetEdited) => void
+  onMoved: (failure: WriteFailure) => void
+  /** 503 `preset_write_pending`: the restore may still run, so the page reads the preset again. */
+  onPending: () => void
+  onOff: () => void
+  onClose: () => void
+}) {
+  const key = useFormKey()
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState<WriteFailure | null>(null)
+  const old = target.version
+  const summary = old.message === null ? null : subjectOf(old.message)
+
+  const restore = async () => {
+    setBusy(true)
+    setFailure(null)
+    const sent = messageOf(message)
+    try {
+      onRestored(await restorePreset(presetId, { version: old.version, expected_version: target.expected, ...(sent === undefined ? {} : { message: sent }) }, key))
+    } catch (cause) {
+      const next = restoreFailure(cause)
+      if (next.off) onOff()
+      else if (next.moved) onMoved(next)
+      else {
+        setFailure(next)
+        if (next.pending) onPending()
+      }
+      setBusy(false)
+    }
+  }
+
+  return (
+    <AlertDialog open onOpenChange={(open) => !open && !busy && onClose()}>
+      <AlertDialogContent className="data-[size=default]:sm:max-w-md">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{`Restore v${old.version}?`}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {`The settings of v${old.version} come back as a new version after v${target.expected}. Nothing is lost: v${target.expected} stays in the history.`}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {summary && <p className="border-l-2 pl-2 text-[13px] text-muted-foreground">{summary}</p>}
+        <CommitMessageField value={message} onChange={setMessage} disabled={busy} />
+        {failure && <Failure failure={failure} />}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+          <Button type="button" disabled={busy || messageProblem(message) !== null} onClick={restore}>
+            Restore
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }

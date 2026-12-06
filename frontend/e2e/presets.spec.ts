@@ -266,3 +266,32 @@ test.describe('a preset\'s details (#327)', () => {
     await expect(details.locator('em')).toHaveText('engraving')
   })
 })
+
+test.describe("a filament preset's history (#9989)", () => {
+  test.skip(
+    !!process.env.E2E_BASE_URL,
+    'msw-backed; the real stack is covered by real-backend.spec.ts',
+  )
+
+  test('restores an older version with a commit message, as a new version', async ({ page }) => {
+    await page.goto('/filament/presets/3')
+    const versions = page.getByRole('list', { name: 'Versions' })
+    const newest = versions.getByRole('listitem').first()
+    await expect(newest).toContainText('v2')
+    await expect(newest).toContainText('Slower for the 0.2 nozzle')
+    await expect(newest.getByTitle('3b18e5120c4d9f7a6e1b0c2d3e4f5a6b7c8d9e0f')).toHaveText('3b18e51')
+    await expect(newest.getByRole('button', { name: /^Restore/ })).toHaveCount(0)
+
+    await versions.getByRole('button', { name: 'Restore this version, v1' }).click()
+    const dialog = page.getByRole('alertdialog', { name: 'Restore v1?' })
+    await dialog.getByRole('textbox', { name: 'Commit message' }).fill('Back to the slow one')
+    await dialog.getByRole('button', { name: 'Restore' }).click()
+
+    await expect(dialog).toBeHidden()
+    await expect(page.getByText('Restored v1 as v3. Sent to Bambuddy.')).toBeVisible()
+    await expect(newest).toContainText('v3')
+    await expect(newest).toContainText('Current')
+    await expect(newest).toContainText('Back to the slow one')
+    await expect(page.getByRole('region', { name: 'Document' }).getByRole('row', { name: /nozzle_temperature/ })).toContainText('215')
+  })
+})

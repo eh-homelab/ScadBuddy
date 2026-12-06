@@ -273,6 +273,12 @@ The Presets view's writes (plan R2, R7, R11, R12, P21 to P25; restore and commit
 Copy, edit and restore take an optional `message`, the version's commit message: 1 to 2000
 characters, whose first line is not blank and is at most 200 characters, else 422
 `invalid_input`. The detail's `versions` carry each version's `commit` and `message`.
+The preset page shows each version's message and its commit as text, the first 7 hex digits
+with the whole sha in the title, or "Not committed yet" while `commit` is null. Each older
+version of a `manual` preset has "Restore this version", which asks first. The edit form and
+that confirm have an optional "Commit message" field, checked against these rules as it is
+typed and left out of the body when empty (`frontend/src/pages/filament/PresetForms.tsx`
+`RestoreDialog`, `presetWrites.ts` `messageProblem`).
 
 Go checks the body and then starts core's workflow `LibraryRun`. Its one step is a
 Python activity on the `library` queue (`filament_preset_copy`, `filament_preset_edit`,

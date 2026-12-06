@@ -1,20 +1,23 @@
 import { HttpResponse, http } from 'msw'
-import type { PresetDetail, PresetDiff, PresetEdit, PresetKeyChange, PresetRow, PresetSource, PresetVersion } from '../../../api/filamentPresets'
+import { charCount, isBlank, MESSAGE_MAX, subjectOf, SUBJECT_MAX, type PresetDetail, type PresetDiff, type PresetEdit, type PresetKeyChange, type PresetRestore, type PresetRow, type PresetSource, type PresetVersion } from '../../../api/filamentPresets'
 import { T } from './seed'
 
 /**
  * #7204 — the preset routes (`tools/go/core/internal/filamentpresets`): the list, a preset and the
  * diff of two of its versions. Seeded with a `3dfp` preset (sent), a `bambuddy` one, a `manual`
- * one with two versions whose mirror failed, and a `manual` one whose first version has no
- * document (`LOST_PRESET`). `presetsOff()` is the server before the area is switched on: a bare
- * 404, with no `code`, on every path (plan N5). The writes (copy, edit, send again) answer as
- * `writes.go` does: 428 with no `Idempotency-Key`, 409 `version_moved` and `not_manual`, and 503
- * `writes_not_configured` after `writesOff()`. The checks run in Go's order: the key (428) first, then the
- * body (R7: 422 `key_refused` and `invalid_input`), then the preset (404), `not_manual` and
- * `version_moved`. `writePending()` answers 503 `preset_write_pending`, and `mirrorShows()` answers a send
- * again with a refusal (409 `mirror_off`, `not_configured`, `instance_changed`) or an outcome (`busy`,
- * `pending`, `failed`). One key with one body answers the first result again. A body that is not a
- * JSON object is 422 `invalid_input`, and `keyReused()` answers each copy and edit 422
+ * one with two versions whose mirror failed (its first not committed yet, its second with a
+ * message), and a `manual` one whose first version has no document (`LOST_PRESET`).
+ * `presetsOff()` is the server before the area is switched on: a bare 404, with no `code`, on
+ * every path (plan N5). The writes (copy, edit, restore, send again) answer as `writes.go` does:
+ * 428 with no `Idempotency-Key`, 409 `version_moved` and `not_manual`, and 503
+ * `writes_not_configured` after `writesOff()`. The checks run in Go's order: the key (428) first,
+ * then the body (R7: 422 `key_refused` and `invalid_input`, and a commit message as `withMessage`
+ * checks it), then the preset (404), `not_manual` and `version_moved`; a restore then answers 404
+ * `version_not_found` and 409 `document_missing` as `_restore_once` does. `writePending()` answers
+ * 503 `preset_write_pending`, and `mirrorShows()` answers a send again with a refusal (409
+ * `mirror_off`, `not_configured`, `instance_changed`) or an outcome (`busy`, `pending`, `failed`).
+ * One key with one body answers the first result again. A body that is not a JSON object is 422
+ * `invalid_input`, and `keyReused()` answers each copy, edit and restore 422
  * `idempotency_key_reused`, as the activity does for one key sent with another body.
  * Key sets are tested against `test-fixtures/filament/preset-wire.json`.
  */
@@ -31,6 +34,8 @@ interface Seeded {
 }
 
 const SHA = (n: number) => String(n).padStart(64, 'a')
+/** A commit's 40 hex digits for a version made in the mock. */
+const COMMIT = (n: number) => String(n).padStart(40, 'c')
 
 function seeded(): Seeded[] {
   const row = (id: number, source: PresetSource, over: Partial<PresetRow>): PresetRow => ({
@@ -57,13 +62,15 @@ function seeded(): Seeded[] {
     updated_at: '2026-11-26T12:30:00.123456Z',
     ...over,
   })
-  const version = (n: number, made_by: string | null, sha: string): PresetVersion => ({
+  const version = (n: number, made_by: string | null, sha: string, commit: string | null = sha.slice(-40), message: string | null = null): PresetVersion => ({
     version: n,
     sha256: sha,
     made_by,
     made_at: '2026-11-26T12:30:00.123456Z',
     fetch_run_id: null,
     bb_updated_at: null,
+    commit,
+    message,
   })
   return [
     {
@@ -92,8 +99,11 @@ function seeded(): Seeded[] {
         mirror_error_at: '2026-11-26T12:31:00.000000Z',
       }),
       versions: [
-        { version: version(1, 'copy', SHA(31)), document: { name: 'My PLA, slower', nozzle_temperature: ['215'], filament_max_volumetric_speed: ['12'] } },
-        { version: version(2, 'edit', SHA(32)), document: { name: 'My PLA, slower', nozzle_temperature: ['220'], filament_max_volumetric_speed: ['10'] } },
+        { version: version(1, 'copy', SHA(31), null), document: { name: 'My PLA, slower', nozzle_temperature: ['215'], filament_max_volumetric_speed: ['12'] } },
+        {
+          version: version(2, 'edit', SHA(32), '3b18e5120c4d9f7a6e1b0c2d3e4f5a6b7c8d9e0f', 'Slower for the 0.2 nozzle\n\nIt strung at the old speed.'),
+          document: { name: 'My PLA, slower', nozzle_temperature: ['220'], filament_max_volumetric_speed: ['10'] },
+        },
       ],
     },
     {
@@ -284,11 +294,43 @@ function editRefusal(body: PresetEdit): Response | null {
   return null
 }
 
-function addVersion(one: Seeded, document: Doc, madeBy: string) {
+/** `withMessage`: a missing or null message is left out; else a string of 1 to 2000 characters whose subject is not blank and at most 200. */
+function messageRefusal(body: { message?: unknown }): Response | null {
+  const message = body.message
+  if (message === undefined || message === null) return null
+  if (typeof message !== 'string') return invalid('message: not a string')
+  const length = charCount(message)
+  if (length < 1 || length > MESSAGE_MAX) return invalid(`message: 1 to ${MESSAGE_MAX} characters`)
+  const subject = subjectOf(message)
+  if (isBlank(subject)) return invalid('message: the first line, its subject, is blank')
+  if (charCount(subject) > SUBJECT_MAX) return invalid(`message: the first line, its subject, is over ${SUBJECT_MAX} characters`)
+  return null
+}
+
+/** `positiveField`: a JSON integer above 0. */
+function positiveRefusal(value: unknown, name: string): Response | null {
+  if (typeof value !== 'number') return invalid(`${name}: the field is required, as an integer`)
+  return Number.isInteger(value) && value >= 1 ? null : invalid(`${name}: an integer above 0`)
+}
+
+function addVersion(one: Seeded, document: Doc, madeBy: string, message: string | null, sha?: string) {
   const version = one.row.version + 1
-  const sha = SHA(one.row.id * 100 + version)
-  one.versions.push({ version: { version, sha256: sha, made_by: madeBy, made_at: NOW, fetch_run_id: null, bb_updated_at: null }, document })
-  one.row = { ...one.row, version, sha256: sha, updated_at: NOW, mirror: 'sent', mirror_error: null, mirror_error_at: null }
+  const sha256 = sha ?? SHA(one.row.id * 100 + version)
+  one.versions.push({ version: { version, sha256, made_by: madeBy, made_at: NOW, fetch_run_id: null, bb_updated_at: null, commit: COMMIT(one.row.id * 100 + version), message }, document })
+  one.row = { ...one.row, version, sha256, updated_at: NOW, mirror: 'sent', mirror_error: null, mirror_error_at: null }
+}
+
+/** `_restore_once`: the old version's document (and its sha256) as the next version, the row named as that document is. */
+function applyRestore(one: Seeded, body: PresetRestore): { changed: boolean } | { refused: [number, string, string] } {
+  const old = one.versions.find((v) => v.version.version === body.version)
+  if (!old) return { refused: [404, 'version_not_found', `filament preset ${one.row.id} has no version ${body.version}`] }
+  if (!old.document) return { refused: [409, 'document_missing', `the document of filament preset ${one.row.id} version ${body.version} is lost`] }
+  const current = one.versions.find((v) => v.version.version === one.row.version)
+  if (JSON.stringify(old.document) === JSON.stringify(current?.document ?? null)) return { changed: false }
+  const named = old.document.name
+  addVersion(one, { ...old.document }, 'restore', body.message ?? `Restore ${one.row.ref} to version ${body.version}`, old.version.sha256)
+  one.row = { ...one.row, name: typeof named === 'string' && named.trim() ? named : one.row.name }
+  return { changed: true }
 }
 
 function applyEdit(one: Seeded, body: PresetEdit): { changed: boolean } {
@@ -299,7 +341,7 @@ function applyEdit(one: Seeded, body: PresetEdit): { changed: boolean } {
   for (const key of body.unset ?? []) delete document[key]
   const name = body.name?.trim() ?? one.row.name
   if (JSON.stringify(document) === JSON.stringify(current?.document ?? {}) && name === one.row.name) return { changed: false }
-  addVersion(one, document, 'edit')
+  addVersion(one, document, 'edit', body.message ?? null)
   one.row = { ...one.row, name }
   return { changed: true }
 }
@@ -315,9 +357,9 @@ export const handlers = [
   http.post(`${BASE}/:id/copy`, async ({ request, params }) => {
     const began = begin(request, params.id, true)
     if (began instanceof Response) return began
-    const body = await bodyOf<{ name?: string }>(request)
+    const body = await bodyOf<{ name?: string; message?: string }>(request)
     if (body instanceof Response) return body
-    const refusal = nameRefusal(body.name, true)
+    const refusal = nameRefusal(body.name, true) ?? messageRefusal(body)
     if (refusal) return refusal
     const name = (body.name as string).trim()
     const late = pendingAnswer() ?? reusedAnswer()
@@ -330,7 +372,7 @@ export const handlers = [
       const document: Doc = { ...(current?.document ?? {}), name }
       const copy: Seeded = {
         row: { ...one.row, id, ref: `sb-${id}`, name, source: 'manual', version: 1, sha256: SHA(id), bb_preset_id: null, bb_instance: null, mirror: 'sent', mirror_error: null, mirror_error_at: null, used_by_types: 0, used_by_spools: 0, created_at: NOW, updated_at: NOW },
-        versions: [{ version: { version: 1, sha256: SHA(id), made_by: 'copy', made_at: NOW, fetch_run_id: null, bb_updated_at: null }, document }],
+        versions: [{ version: { version: 1, sha256: SHA(id), made_by: 'copy', made_at: NOW, fetch_run_id: null, bb_updated_at: null, commit: COMMIT(id * 100 + 1), message: body.message ?? null }, document }],
       }
       presets.push(copy)
       return copy
@@ -342,7 +384,7 @@ export const handlers = [
     if (began instanceof Response) return began
     const body = await bodyOf<PresetEdit>(request)
     if (body instanceof Response) return body
-    const refusal = editRefusal(body)
+    const refusal = editRefusal(body) ?? messageRefusal(body)
     if (refusal) return refusal
     const late = pendingAnswer() ?? reusedAnswer()
     if (late) return late
@@ -353,6 +395,26 @@ export const handlers = [
       if (body.expected_version !== one.row.version) return { moved: one.row.version }
       return applyEdit(one, body)
     })
+    if ('moved' in result) return problem(409, 'version_moved', 'another edit came first', { current_version: result.moved })
+    return HttpResponse.json({ changed: result.changed, preset: detailOf(one) })
+  }),
+  http.post(`${BASE}/:id/restore`, async ({ request, params }) => {
+    const began = begin(request, params.id, true)
+    if (began instanceof Response) return began
+    const body = await bodyOf<PresetRestore>(request)
+    if (body instanceof Response) return body
+    const refusal = positiveRefusal(body.version, 'version') ?? positiveRefusal(body.expected_version, 'expected_version') ?? messageRefusal(body)
+    if (refusal) return refusal
+    const late = pendingAnswer() ?? reusedAnswer()
+    if (late) return late
+    const one = find(params.id)
+    if (!one) return problem(404, 'preset_not_found', 'no such preset')
+    if (one.row.source !== 'manual') return problem(409, 'not_manual', 'only a manual preset can be restored')
+    const result = once('restore', one.row.id, began.key, body, () => {
+      if (body.expected_version !== one.row.version) return { moved: one.row.version }
+      return applyRestore(one, body)
+    })
+    if ('refused' in result) return problem(...result.refused)
     if ('moved' in result) return problem(409, 'version_moved', 'another edit came first', { current_version: result.moved })
     return HttpResponse.json({ changed: result.changed, preset: detailOf(one) })
   }),
