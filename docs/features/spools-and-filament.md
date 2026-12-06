@@ -283,22 +283,71 @@ forms and that confirm have an optional "Commit message" field, checked against 
 typed and left out of the body when empty (`frontend/src/pages/filament/PresetForms.tsx`
 `RestoreDialog`, `presetWrites.ts` `messageProblem`).
 
+Forks (#9990, plan `docs/superpowers/plans/2026-12-06-preset-forks-and-pulls.md`). A fork is a
+`manual` preset that follows a base preset of any source: it is pinned to one version of the
+base and sets some keys itself (`own_keys`, `name` among them); every other key comes from the
+base at the pin (`backend/scadbuddy/filament/preset_forks.py`). A chain of forks holds at most
+`MAX_DEPTH` presets, the whole preset at its root included. A preset's detail and each list row
+carry `base`, `base_version`, `own_keys`, `behind` (the base has a newer version than the pin),
+and for a fork that is behind the keys the base changed since the pin (`changes`) and those of
+them the fork sets (`conflicts`). The fork writes take an `Idempotency-Key` and a `message`,
+as the copy and the edit do:
+
+- `POST /api/v1/filament/presets/{preset_id}/fork` (body `{name}`) makes a fork of the preset
+  at its current version that sets only its name. It answers 201 and the fork's detail.
+- `POST …/{preset_id}/pull` (body `{expected_version, base_version, take_base?}`) moves the
+  fork's pin to `base_version`, the base's version the person saw (409 `base_moved` when the
+  base has moved on since). Each conflict keeps the fork's value unless `take_base` names it
+  (422 `not_a_conflict` for a key that is not one). The version it writes is marked `pulled`.
+- `POST …/{preset_id}/detach` (body `{expected_version}`) makes the fork a whole preset with
+  the same document, which follows no base (409 `not_a_fork` on a preset with no base).
+- `POST …/{preset_id}/rebase` (body `{base_id, expected_version}`) makes a `manual` preset
+  follow `base_id` at its current version. It keeps each key the new base lacks or holds with
+  another value; the keys only the base has join the preset. A base below the preset in its
+  own chain is 409 `cycle`, the base it follows already is 409 `same_base`, and a chain past
+  `MAX_DEPTH` is 409 `depth_exceeded`.
+
+An edit of a fork changes its own keys over the base at the pin, and an inherited key cannot
+be removed (422 `key_inherited`). The Presets tab puts each fork under its base, with a chip
+that says how far behind it is (`presetWrites.ts` `behindText`). A fork's page names its base,
+marks each key of the document "own" or "from sb-<base> v<n>", and while behind shows "Base
+changes" with "Pull v<n>", which opens `PullDialog` (one "Keep mine" or "Take the base's"
+choice for each conflict, "Keep mine" by default). A base's page lists its forks. The actions
+are "Fork" (a name and an optional commit message; it opens the new fork), "Re-base…" on a
+`manual` preset (a new base picked from the presets less the preset itself, its forks and the
+base it follows), "Detach" on a fork (a confirm), and "Fork for colours…" on a preset with a
+printer model and a nozzle (`PresetForms.tsx` `ForkForm`, `RebaseForm`, `DetachDialog`;
+`ForkForColoursDialog.tsx`).
+
+"Fork for colours" makes one fork for each spool type the person picks and binds each type
+to its fork. It is a flow in the page over the fork route and `PUT
+/api/v1/filament/types/{type_id}/presets`, with no route of its own. Each fork is named
+`<preset name> · <the type's colour name, or T-<number>>` by default, cut to 200 characters,
+and the name can be edited. For each type in turn the dialog forks the preset under that
+type's own `Idempotency-Key`, reads the type, and writes its bindings back with the row for
+the preset's printer model and nozzle set to the fork (added when the type has none) and every
+other row as it was. Each type shows "Forked", "Bound" or its failure. "Try again" runs again
+only the types not bound, with the same keys and names, so a type that has its fork is not
+forked twice.
+
 Go checks the body and then starts core's workflow `LibraryRun`. Its one step is a
 Python activity on the `library` queue (`filament_preset_copy`, `filament_preset_edit`,
 `filament_preset_restore` or `filament_preset_mirror_again`,
-`backend/scadbuddy/filament/preset_writes.py`), which the API
+`backend/scadbuddy/filament/preset_writes.py`; `filament_preset_fork`, `filament_preset_pull`,
+`filament_preset_detach` or `filament_preset_rebase`,
+`backend/scadbuddy/filament/preset_fork_writes.py`), which the API
 process serves, because only the API writes the rows. Go writes no row. After the commit, the
 activity sends the preset to Bambuddy while the stored setting `filament_preset_mirror` is on
 (`backend/scadbuddy/filament/preset_mirror.py` `mirror_pending`, `mirror_again`). A mirror
-failure never fails the write. A copy, an edit or a restore bounds its mirror at 30 s and a send again
+failure never fails the write. Each write but a send again bounds its mirror at 30 s, and a send again
 bounds it at 60 s; a mirror that is not done in time is the outcome `pending`. The activity
 has one attempt. Its start-to-close is its bound plus 30 s. The route waits for that time plus
-10 s, then answers 503 `preset_write_pending`, and the client sends a copy, an edit or a
-restore again with the same key. The run closes when the route stops waiting, so a write that no worker started by
+10 s, then answers 503 `preset_write_pending`, and the client sends the write again with the
+same key. The run closes when the route stops waiting, so a write that no worker started by
 then does not start more than a moment later (the timeout counts from the moment Temporal
 records the start).
 
-A copy, an edit and a restore need an `Idempotency-Key` of 1 to 200 characters. Without one the answer is
+Each write but a send again needs an `Idempotency-Key` of 1 to 200 characters. Without one the answer is
 428 with the type `https://scadbuddy.dev/problems/crud/idempotency-key-required`, and nothing
 starts. Two sends of one key and one body at the same time join one run. The activity keeps
 its reply in the idempotency ledger under the actor, the key and the preset, so a repeat gets
@@ -318,7 +367,8 @@ with the area, the reads serve, no worker starts, and each write answers 503
 `writes_not_configured`. The area name in `SCADBUDDY_CORE_AREAS` and the address are two
 separate settings in the cluster config (eh-homelab/clusters): naming the area does not give
 core an address. The page and the write tools `filament_preset_copy`,
-`filament_preset_update`, `filament_preset_restore` and `filament_preset_mirror` (`outward`, so
+`filament_preset_update`, `filament_preset_restore`, `filament_preset_fork`, `filament_preset_pull`,
+`filament_preset_detach`, `filament_preset_rebase` and `filament_preset_mirror` (`outward`, so
 a person approves each) are in `frontend/src/pages/filament/` and `agent/src/tools/filament.ts`.
 
 A fetch writes ScadBuddy only: each file is the type's `3dfp` preset of its key, a changed

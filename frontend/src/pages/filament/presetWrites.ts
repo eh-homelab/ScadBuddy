@@ -130,6 +130,12 @@ export function messageProblem(text: string): string | null {
   return null
 }
 
+/** The most characters a preset name holds, counted in code points as the server counts them. */
+export const NAME_MAX = 200
+
+/** A name cut to `NAME_MAX` code points, so a surrogate pair is never split. */
+export const cutName = (name: string) => Array.from(name).slice(0, NAME_MAX).join('')
+
 /** The message to send: none for an empty field. */
 export const messageOf = (text: string): string | undefined => (isBlank(text) ? undefined : text)
 

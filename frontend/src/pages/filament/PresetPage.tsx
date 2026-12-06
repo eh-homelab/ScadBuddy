@@ -2,17 +2,18 @@ import { ChevronLeftIcon, GitForkIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError } from '../../api/client'
-import { diffPreset, getPreset, mirrorPreset, problemCode, routeMissing, subjectOf, type PresetDetail, type PresetDiff, type PresetKeyChange, type PresetMirror, type PresetSource, type PresetVersion } from '../../api/filamentPresets'
+import { diffPreset, getPreset, mirrorPreset, problemCode, routeMissing, subjectOf, type PresetDetail, type PresetDiff, type PresetEdited, type PresetKeyChange, type PresetMirror, type PresetSource, type PresetVersion } from '../../api/filamentPresets'
 import { QueryBox, type QueryField } from '../../components/search/QueryBox'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
-import { CopyForm, EditForm, RestoreDialog, Value, type RestoreTarget } from './PresetForms'
+import { ForkForColoursDialog } from './ForkForColoursDialog'
+import { CopyForm, DetachDialog, EditForm, ForkForm, RebaseForm, RestoreDialog, Value, type RestoreTarget } from './PresetForms'
 import { PullDialog } from './PullDialog'
 import { count } from './plural'
-import { BEHIND_TONE, canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT } from './presetWrites'
+import { BEHIND_TONE, canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT, type WriteFailure } from './presetWrites'
 
 /** The key filter is free text only: it has no keys to complete. */
 const NO_KEYS: QueryField[] = []
@@ -443,7 +444,9 @@ function Actions({
   onPullClose: () => void
 }) {
   const navigate = useNavigate()
-  const [panel, setPanel] = useState<'copy' | 'edit' | null>(null)
+  const [panel, setPanel] = useState<'copy' | 'edit' | 'fork' | null>(null)
+  const [dialog, setDialog] = useState<'detach' | 'rebase' | 'colours' | null>(null)
+  const closeDialog = () => setDialog(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [sending, setSending] = useState(false)
   // A restore closes its confirm, whose opener may be gone with the old version list: the
@@ -457,6 +460,7 @@ function Actions({
   const writesOff = () => {
     onOff()
     setPanel(null)
+    setDialog(null)
     onRestoreClose()
     onPullClose()
     setNotice({ text: WRITES_OFF_TEXT, tone: 'warn' })
@@ -479,7 +483,22 @@ function Actions({
     }
   }
 
+  /** A write a confirm made: the page shows the new preset and says what changed, with the focus on the notice. */
+  const landed = (edited: PresetEdited, text: string) => {
+    closeDialog()
+    onPreset(edited.preset)
+    setNotice({ text: edited.changed ? `${text} as v${edited.preset.version}. ${MIRROR_LABEL[edited.preset.mirror]}.` : 'Nothing changed. No new version was made.', tone: 'ok' })
+    setFocusNotice((was) => was + 1)
+  }
+  const confirmMoved = (failure: WriteFailure) => {
+    closeDialog()
+    setNotice({ text: failure.text, tone: 'warn' })
+    setFocusNotice((was) => was + 1)
+    reload()
+  }
+
   const manual = preset.source === 'manual'
+  const coloursOffered = preset.printer_model !== null && preset.nozzle_diameter !== null
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -489,6 +508,25 @@ function Actions({
         {manual && (
           <Button type="button" variant="outline" size="sm" disabled={off || preset.document === null} aria-expanded={panel === 'edit'} onClick={() => setPanel(panel === 'edit' ? null : 'edit')}>
             Edit
+          </Button>
+        )}
+        <Button type="button" variant="outline" size="sm" disabled={off} aria-expanded={panel === 'fork'} onClick={() => setPanel(panel === 'fork' ? null : 'fork')}>
+          <GitForkIcon aria-hidden className="size-3.5" />
+          Fork
+        </Button>
+        {coloursOffered && (
+          <Button type="button" variant="outline" size="sm" disabled={off} onClick={() => setDialog('colours')}>
+            Fork for colours…
+          </Button>
+        )}
+        {manual && (
+          <Button type="button" variant="outline" size="sm" disabled={off} onClick={() => setDialog('rebase')}>
+            Re-base…
+          </Button>
+        )}
+        {manual && preset.base && (
+          <Button type="button" variant="outline" size="sm" disabled={off} onClick={() => setDialog('detach')}>
+            Detach
           </Button>
         )}
         {canSendAgain(preset) && (
@@ -511,6 +549,35 @@ function Actions({
           onClose={() => setPanel(null)}
           onOff={writesOff}
           onMade={(copy) => navigate(filamentLinks.preset(copy.id))}
+        />
+      )}
+      {panel === 'fork' && <ForkForm key="fork" preset={preset} onClose={() => setPanel(null)} onOff={writesOff} onMade={(fork) => navigate(filamentLinks.preset(fork.id))} />}
+      {dialog === 'detach' && preset.base && (
+        <DetachDialog preset={preset} onClose={closeDialog} onOff={writesOff} onPending={reload} onMoved={confirmMoved} onDone={(done) => landed(done, `Detached from ${preset.base?.ref}`)} />
+      )}
+      {dialog === 'rebase' && (
+        <RebaseForm
+          preset={preset}
+          onClose={closeDialog}
+          onOff={writesOff}
+          onPending={reload}
+          onMoved={confirmMoved}
+          onDone={(done) => landed(done, `Re-based onto ${done.preset.base?.ref} v${done.preset.base_version}`)}
+        />
+      )}
+      {dialog === 'colours' && (
+        <ForkForColoursDialog
+          preset={preset}
+          onClose={() => {
+            closeDialog()
+            reload()
+          }}
+          onDone={(forks) => {
+            closeDialog()
+            setNotice({ text: `Made ${count(forks.length, 'fork')}. Each type slices with its own fork on the ${preset.printer_model} with the ${preset.nozzle_diameter} mm nozzle.`, tone: 'ok' })
+            setFocusNotice((was) => was + 1)
+            reload()
+          }}
         />
       )}
       {panel === 'edit' && (

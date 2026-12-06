@@ -295,3 +295,75 @@ test.describe("a filament preset's history (#9989)", () => {
     await expect(page.getByRole('region', { name: 'Document' }).getByRole('row', { name: /nozzle_temperature/ })).toContainText('215')
   })
 })
+
+test.describe("a filament preset's forks (#9990)", () => {
+  test.skip(
+    !!process.env.E2E_BASE_URL,
+    'msw-backed; the real stack is covered by real-backend.spec.ts',
+  )
+
+  const editValue = async (page: Page, key: string, value: string) => {
+    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    const form = page.getByRole('form', { name: 'Edit preset' })
+    await form.getByRole('textbox', { name: `Value of ${key}` }).fill(value)
+    await form.getByRole('button', { name: 'Save edit' }).click()
+    await expect(form).toBeHidden()
+  }
+
+  test('forks a preset, falls behind its edited base and pulls it keeping its own value', async ({ page }) => {
+    await page.goto('/filament/presets/3')
+    await page.getByRole('button', { name: 'Fork', exact: true }).click()
+    const form = page.getByRole('form', { name: 'Fork this preset' })
+    await form.getByRole('textbox', { name: 'Name of the fork' }).fill('Slow PLA, red')
+    await form.getByRole('button', { name: 'Create fork' }).click()
+    await expect(page.getByRole('heading', { level: 1, name: 'Slow PLA, red' })).toBeVisible()
+    await expect(page.getByText('Fork of My PLA, slower at v2')).toBeVisible()
+
+    // The fork sets its own nozzle temperature, then the base changes it too.
+    await editValue(page, 'nozzle_temperature', '210')
+    await expect(page.getByText(/^Saved as v2\./)).toBeVisible()
+    await page.getByRole('link', { name: 'My PLA, slower' }).click()
+    await expect(page.getByRole('heading', { level: 1, name: 'My PLA, slower' })).toBeVisible()
+    await editValue(page, 'nozzle_temperature', '230')
+    await expect(page.getByText(/^Saved as v3\./)).toBeVisible()
+
+    await page.getByRole('link', { name: 'Presets', exact: true }).first().click()
+    const row = page.getByRole('table', { name: 'Presets' }).getByRole('row', { name: /Slow PLA, red/ })
+    await expect(row).toContainText('1 change behind')
+
+    await row.getByRole('link', { name: 'Slow PLA, red' }).click()
+    await page.getByRole('region', { name: 'Base changes' }).getByRole('button', { name: 'Pull v3' }).click()
+    const dialog = page.getByRole('alertdialog', { name: 'Pull sb-3 v3?' })
+    const mine = dialog.getByRole('radiogroup', { name: 'nozzle_temperature' }).getByRole('radio', { name: 'Keep mine' })
+    await expect(mine).toBeChecked()
+    await mine.click()
+    await dialog.getByRole('button', { name: 'Pull' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(page.getByText(/^Pulled sb-3 v3 as v3\./)).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Base changes' })).toHaveCount(0)
+    await expect(page.getByRole('region', { name: 'Document' }).getByRole('row', { name: /nozzle_temperature/ })).toContainText('210')
+  })
+
+  test('forks a preset for two colours and binds each type to its fork', async ({ page }) => {
+    await page.goto('/filament/presets/6')
+    await page.getByRole('button', { name: 'Fork for colours…' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Fork for colours' })
+    const search = dialog.getByRole('searchbox', { name: 'Search types' })
+    await search.fill('jade')
+    await dialog.getByRole('checkbox', { name: /Jade White/ }).click()
+    await search.fill('pink')
+    await dialog.getByRole('checkbox', { name: /Hot Pink/ }).click()
+    await expect(dialog.getByRole('textbox', { name: 'Name of the Hot Pink fork' })).toHaveValue('Bambu PLA Matte @H2C 0.4 · Hot Pink')
+
+    await dialog.getByRole('button', { name: 'Fork and bind' }).click()
+    await expect(dialog.getByRole('listitem', { name: /Jade White/ })).toContainText('Bound')
+    await expect(dialog.getByRole('listitem', { name: /Hot Pink/ })).toContainText('Bound')
+    await dialog.getByRole('button', { name: 'Done' }).click()
+
+    await expect(dialog).toBeHidden()
+    await expect(page.getByText(/^Made 2 forks\./)).toBeVisible()
+    const forks = page.getByRole('region', { name: 'Forks' })
+    await expect(forks.getByRole('link', { name: 'Bambu PLA Matte @H2C 0.4 · Jade White' })).toBeVisible()
+    await expect(forks.getByRole('link', { name: 'Bambu PLA Matte @H2C 0.4 · Hot Pink' })).toBeVisible()
+  })
+})

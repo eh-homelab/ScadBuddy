@@ -3,7 +3,8 @@ import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { BEHIND_FORK, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, presetsOff, writesOff } from '../../mocks/features/filament/presets'
 import { server } from '../../mocks/server'
-import { choose } from '../../test/select'
+import { forkPreset } from '../../api/filamentPresets'
+import { choose, optionsOf } from '../../test/select'
 import { renderPage } from '../../test/utils'
 import { PresetPage } from './PresetPage'
 
@@ -847,6 +848,82 @@ describe('the preset page', () => {
       expect(even).toHaveAttribute('href', `/filament/presets/${EVEN_FORK}`)
       expect(within(even.closest('li')!).queryByText('Behind')).not.toBeInTheDocument()
       expect(screen.queryByText(/^Fork of/)).not.toBeInTheDocument()
+    })
+
+    it('forks a preset and opens the fork', async () => {
+      const seen: unknown[] = []
+      server.use(
+        http.post('/api/v1/filament/presets/1/fork', async ({ request }) => {
+          seen.push(await request.clone().json())
+        }),
+      )
+      const { user } = show(1)
+      await user.click(await screen.findByRole('button', { name: 'Fork' }))
+      const form = screen.getByRole('form', { name: 'Fork this preset' })
+      const create = within(form).getByRole('button', { name: 'Create fork' })
+      expect(create).toBeDisabled()
+      await user.type(within(form).getByRole('textbox', { name: 'Name of the fork' }), 'Jade for the slow nozzle')
+      await user.click(create)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Jade for the slow nozzle' })).toBeInTheDocument()
+      expect(screen.getByText(/^Fork of/).closest('p')).toHaveTextContent('Fork of Bambu PLA Basic @H2C 0.4 at v1')
+      expect(seen).toEqual([{ name: 'Jade for the slow nozzle' }])
+    })
+
+    it('detaches a fork after a confirm', async () => {
+      const { user } = show(BEHIND_FORK)
+      await user.click(await screen.findByRole('button', { name: 'Detach' }))
+      const dialog = screen.getByRole('alertdialog', { name: `Detach from sb-${FORK_BASE}?` })
+      expect(dialog).toHaveTextContent(`It keeps its values and no longer follows sb-${FORK_BASE}.`)
+      await user.click(within(dialog).getByRole('button', { name: 'Detach' }))
+      expect(await screen.findByText(`Detached from sb-${FORK_BASE} as v2. Sent to Bambuddy.`)).toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(screen.queryByText(/^Fork of/)).not.toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Base changes' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Detach' })).not.toBeInTheDocument()
+    })
+
+    it('offers no detach on a preset that is not a fork', async () => {
+      show(3)
+      expect(await screen.findByRole('button', { name: 'Fork' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Detach' })).not.toBeInTheDocument()
+    })
+
+    it('re-bases a preset onto another and offers neither itself nor its forks', async () => {
+      await forkPreset(3, 'Child of my PLA', 'key-child')
+      const { user } = show(3)
+      await user.click(await screen.findByRole('button', { name: 'Re-base…' }))
+      const dialog = screen.getByRole('alertdialog', { name: 'Re-base My PLA, slower' })
+      const pick = within(dialog).getByRole('combobox', { name: 'New base' })
+      await waitFor(() => expect(pick).toBeEnabled())
+      const offered = await optionsOf(user, pick)
+      expect(offered.some((name) => name.includes('Bambu PLA Basic @H2C 0.4'))).toBe(true)
+      expect(offered.some((name) => name.includes('My PLA, slower'))).toBe(false)
+      expect(offered.some((name) => name.includes('Child of my PLA'))).toBe(false)
+      expect(within(dialog).getByRole('button', { name: 'Re-base' })).toBeDisabled()
+      await choose(user, pick, /Bambu PLA Basic @H2C 0.4/)
+      expect(dialog).toHaveTextContent('The keys only the base has join this preset.')
+      await user.click(within(dialog).getByRole('button', { name: 'Re-base' }))
+      expect(await screen.findByText('Re-based onto sb-1 v1 as v3. Sent to Bambuddy.')).toBeInTheDocument()
+      expect(screen.getByText(/^Fork of/).closest('p')).toHaveTextContent('Fork of Bambu PLA Basic @H2C 0.4 at v1')
+    })
+
+    it('offers no re-base on a preset that is not manual', async () => {
+      show(1)
+      expect(await screen.findByRole('button', { name: 'Fork' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Re-base…' })).not.toBeInTheDocument()
+    })
+
+    it('offers "Fork for colours" on a preset with a printer model and a nozzle', async () => {
+      const { user } = show(3)
+      await user.click(await screen.findByRole('button', { name: 'Fork for colours…' }))
+      expect(await screen.findByRole('dialog', { name: 'Fork for colours' })).toBeInTheDocument()
+    })
+
+    it('is not offered on a preset with no printer model', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ printer_model: null, nozzle_diameter: '0.4' }))))
+      show(3)
+      expect(await screen.findByRole('button', { name: 'Fork' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Fork for colours…' })).not.toBeInTheDocument()
     })
 
     it('shows no forks section on a preset with no forks', async () => {

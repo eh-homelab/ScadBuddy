@@ -1,5 +1,24 @@
-import { useId, useMemo, useRef, useState } from 'react'
-import { copyPreset, editPreset, restorePreset, SUBJECT_MAX, subjectOf, type PresetDetail, type PresetEdit, type PresetEdited, type PresetRestore, type PresetVersion } from '../../api/filamentPresets'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+  charCount,
+  copyPreset,
+  detachPreset,
+  editPreset,
+  forkPreset,
+  listPresets,
+  rebasePreset,
+  restorePreset,
+  SUBJECT_MAX,
+  subjectOf,
+  type PresetDetach,
+  type PresetDetail,
+  type PresetEdit,
+  type PresetEdited,
+  type PresetRebase,
+  type PresetRestore,
+  type PresetRow,
+  type PresetVersion,
+} from '../../api/filamentPresets'
 import { QueryBox, type QueryField } from '../../components/search/QueryBox'
 import {
   AlertDialog,
@@ -13,8 +32,9 @@ import {
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import { forkFailure, messageOf, messageProblem, restoreFailure, writeFailure, type WriteFailure } from './presetWrites'
+import { forkFailure, messageOf, messageProblem, NAME_MAX, restoreFailure, writeFailure, type WriteFailure } from './presetWrites'
 
 /** The key filter is free text only: it has no keys to complete. */
 const NO_KEYS: QueryField[] = []
@@ -443,6 +463,258 @@ export function RestoreDialog({
           <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
           <Button type="button" disabled={busy || (frozen === null && messageProblem(message) !== null)} onClick={restore}>
             Restore
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+/**
+ * A fork of any preset: a manual preset that follows it and sets only its name, with an optional
+ * commit message. It opens the fork when it is made.
+ */
+export function ForkForm({ preset, onMade, onClose, onOff }: { preset: PresetDetail; onMade: (fork: PresetDetail) => void; onClose: () => void; onOff: () => void }) {
+  const key = useFormKey()
+  const [name, setName] = useState('')
+  const [message, setMessage] = useState('')
+  const [frozen, setFrozen] = useFrozen<CopyBody>()
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState<WriteFailure | null>(null)
+  const locked = busy || frozen !== null
+  const tooLong = charCount(name.trim()) > NAME_MAX
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    const body = frozen ?? { name: name.trim(), message: messageOf(message) }
+    setBusy(true)
+    setFailure(null)
+    try {
+      onMade(await forkPreset(preset.id, body.name, key, body.message))
+    } catch (cause) {
+      const next = forkFailure(cause)
+      if (next.off) onOff()
+      else {
+        setFailure(next)
+        if (next.pending) setFrozen(body)
+      }
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form aria-label="Fork this preset" onSubmit={submit} className="flex flex-col gap-2 rounded-md border p-3">
+      <p className="text-[13px] text-muted-foreground">{`The fork is a manual preset that follows ${preset.ref}. It sets only its name and takes every other value from ${preset.name} until you change it.`}</p>
+      <Input aria-label="Name of the fork" placeholder="Name" value={name} onChange={(event) => setName(event.target.value)} disabled={locked} aria-invalid={tooLong} className="w-full sm:w-96" />
+      {tooLong && (
+        <p role="alert" className="text-[13px] text-warn">
+          {`A name is at most ${NAME_MAX} characters.`}
+        </p>
+      )}
+      <div className="w-full sm:w-[32rem]">
+        <CommitMessageField value={message} onChange={setMessage} disabled={locked} />
+      </div>
+      {failure && <Failure failure={failure} />}
+      <div className="flex items-center gap-2">
+        <Button type="submit" size="sm" disabled={busy || (frozen === null && (name.trim() === '' || tooLong || messageProblem(message) !== null))}>
+          Create fork
+        </Button>
+        <Button type="button" variant="outline" size="sm" onClick={onClose}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  )
+}
+
+/** What a write confirm tells the page: the write landed, the preset moved, the write may still run, or writes are off. */
+interface ConfirmCalls {
+  onDone: (done: PresetEdited) => void
+  onMoved: (failure: WriteFailure) => void
+  /** 503 `preset_write_pending`: the write may still run, so the page reads the preset again. */
+  onPending: () => void
+  onOff: () => void
+}
+
+interface ConfirmProps extends ConfirmCalls {
+  preset: PresetDetail
+  onClose: () => void
+}
+
+/**
+ * One write confirm: a key for the dialog's life, and the body fixed after a 503, so a retry is
+ * the same write and runs once. `done` lets the dialog leave the focus to the page's notice.
+ */
+function useConfirmWrite<Body>(send: (body: Body, key: string) => Promise<PresetEdited>, { onDone, onMoved, onPending, onOff }: ConfirmCalls) {
+  const key = useFormKey()
+  const [frozen, setFrozen] = useFrozen<Body>()
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState<WriteFailure | null>(null)
+  const done = useRef(false)
+  const run = async (body: Body) => {
+    const sent = frozen ?? body
+    setBusy(true)
+    setFailure(null)
+    try {
+      const result = await send(sent, key)
+      done.current = true
+      onDone(result)
+    } catch (cause) {
+      const next = forkFailure(cause)
+      if (next.off) onOff()
+      else if (next.moved) {
+        done.current = true
+        onMoved(next)
+      } else {
+        setFailure(next)
+        if (next.pending) {
+          setFrozen(sent)
+          onPending()
+        }
+      }
+      setBusy(false)
+    }
+  }
+  return { run, busy, failure, locked: busy || frozen !== null, frozen: frozen !== null, done }
+}
+
+/** The confirm of a detach: the fork keeps its values as a whole preset that follows no base. */
+export function DetachDialog({ preset, onClose, ...calls }: ConfirmProps) {
+  const [opened] = useState(preset)
+  const [message, setMessage] = useState('')
+  const write = useConfirmWrite<PresetDetach>((body, key) => detachPreset(opened.id, body, key), calls)
+  const base = opened.base!
+  const detach = () => {
+    const typed = messageOf(message)
+    write.run({ expected_version: opened.version, ...(typed === undefined ? {} : { message: typed }) })
+  }
+  return (
+    <AlertDialog open onOpenChange={(open) => !open && !write.busy && onClose()}>
+      <AlertDialogContent
+        className="data-[size=default]:sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          if (write.done.current) event.preventDefault()
+        }}
+      >
+        <AlertDialogHeader>
+          <AlertDialogTitle>{`Detach from ${base.ref}?`}</AlertDialogTitle>
+          <AlertDialogDescription>{`It keeps its values and no longer follows ${base.ref}. A later change to ${base.name} does not reach it.`}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <CommitMessageField value={message} onChange={setMessage} disabled={write.locked} />
+        {write.failure && <Failure failure={write.failure} />}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={write.busy}>Cancel</AlertDialogCancel>
+          <Button type="button" disabled={write.busy || (!write.frozen && messageProblem(message) !== null)} onClick={detach}>
+            Detach
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+/** The rows below `id` in the list's fork chains: each row whose chain of bases reaches it. */
+function forksBelow(id: number, rows: PresetRow[]): Set<number> {
+  const baseOf = new Map(rows.map((row) => [row.id, row.base?.id ?? null]))
+  const below = new Set<number>()
+  for (const row of rows) {
+    const seen = new Set<number>()
+    for (let at = baseOf.get(row.id) ?? null; at !== null && !seen.has(at); at = baseOf.get(at) ?? null) {
+      if (at === id) {
+        below.add(row.id)
+        break
+      }
+      seen.add(at)
+    }
+  }
+  return below
+}
+
+type BaseChoices = { state: 'loading' } | { state: 'error' } | { state: 'ready'; rows: PresetRow[] }
+
+/**
+ * The re-base of a manual preset onto another base. The choices are the listed presets less
+ * itself, its forks (and theirs), which the server refuses as a cycle, and the base it follows
+ * now, which it refuses as `same_base`. The preset keeps each value that differs from the new base.
+ */
+export function RebaseForm({ preset, onClose, ...calls }: ConfirmProps) {
+  const [opened] = useState(preset)
+  const [choices, setChoices] = useState<BaseChoices>({ state: 'loading' })
+  const [picked, setPicked] = useState('')
+  const [message, setMessage] = useState('')
+  const write = useConfirmWrite<PresetRebase>((body, key) => rebasePreset(opened.id, body, key), calls)
+  const nowBase = opened.base?.id
+
+  useEffect(() => {
+    let live = true
+    listPresets().then(
+      ({ rows }) => {
+        if (!live) return
+        const below = forksBelow(opened.id, rows)
+        const offered = rows.filter((row) => row.id !== opened.id && row.id !== nowBase && !below.has(row.id)).sort((a, b) => a.name.localeCompare(b.name))
+        setChoices({ state: 'ready', rows: offered })
+      },
+      () => live && setChoices({ state: 'error' }),
+    )
+    return () => {
+      live = false
+    }
+  }, [opened.id, nowBase])
+
+  const base = choices.state === 'ready' ? choices.rows.find((row) => String(row.id) === picked) : undefined
+  const rebase = () => {
+    if (!base) return
+    const typed = messageOf(message)
+    write.run({ base_id: base.id, expected_version: opened.version, ...(typed === undefined ? {} : { message: typed }) })
+  }
+  return (
+    <AlertDialog open onOpenChange={(open) => !open && !write.busy && onClose()}>
+      <AlertDialogContent
+        className="data-[size=default]:sm:max-w-lg"
+        onCloseAutoFocus={(event) => {
+          if (write.done.current) event.preventDefault()
+        }}
+      >
+        <AlertDialogHeader>
+          <AlertDialogTitle>{`Re-base ${opened.name}`}</AlertDialogTitle>
+          <AlertDialogDescription>{opened.base ? `It follows ${opened.base.ref} now. Pick the preset it follows from now on.` : 'Pick the preset it follows from now on.'}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <div className="flex flex-col gap-1 text-[13px]">
+          <span aria-hidden="true" className="font-medium">
+            New base
+          </span>
+          <Select value={picked} onValueChange={setPicked} disabled={write.locked || choices.state !== 'ready' || choices.rows.length === 0}>
+            <SelectTrigger aria-label="New base" className="w-full text-[13px]">
+              <SelectValue placeholder={choices.state === 'loading' ? 'Loading presets…' : 'Pick a preset'} />
+            </SelectTrigger>
+            <SelectContent>
+              {choices.state === 'ready' &&
+                choices.rows.map((row) => (
+                  <SelectItem key={row.id} value={String(row.id)} className="text-[13px]">
+                    {row.name}
+                    <span className="font-mono text-[12px] text-muted-foreground">{`${row.ref} v${row.version}`}</span>
+                  </SelectItem>
+                ))}
+            </SelectContent>
+          </Select>
+          {choices.state === 'error' && (
+            <p role="alert" className="text-warn">
+              The presets could not be loaded. Close this and try again.
+            </p>
+          )}
+          {choices.state === 'ready' && choices.rows.length === 0 && <p className="text-muted-foreground">No other preset can be its base.</p>}
+        </div>
+        {base && (
+          <p className="border-l-2 border-primary/50 pl-2 text-[13px]">
+            {`${opened.ref} follows ${base.name} (${base.ref} v${base.version}) from now on. It keeps each value that differs from that preset and takes the rest from it. The keys only the base has join this preset.`}
+          </p>
+        )}
+        <CommitMessageField value={message} onChange={setMessage} disabled={write.locked} />
+        {write.failure && <Failure failure={write.failure} />}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={write.busy}>Cancel</AlertDialogCancel>
+          <Button type="button" disabled={write.busy || (!write.frozen && (!base || messageProblem(message) !== null))} onClick={rebase}>
+            Re-base
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
