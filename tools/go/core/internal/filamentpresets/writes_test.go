@@ -364,6 +364,7 @@ func TestWritesWithoutTemporalAre503(t *testing.T) {
 		{http.MethodPost, fmt.Sprintf("%s/%d/copy", listPath, id), "k", `{"name":"Mine"}`},
 		{http.MethodPatch, fmt.Sprintf("%s/%d", listPath, id), "k", `{"expected_version":1,"name":"X"}`},
 		{http.MethodPost, fmt.Sprintf("%s/%d/mirror", listPath, id), "", ``},
+		{http.MethodPost, fmt.Sprintf("%s/%d/restore", listPath, id), "k", `{"version":1,"expected_version":1}`},
 	} {
 		if status, problem := e.send(person, w.method, w.path, w.key, w.body); status != http.StatusServiceUnavailable || code(problem) != writesNotConfigured {
 			t.Errorf("%s %s: %d %s", w.method, w.path, status, jsonv.Dumps(problem))
@@ -404,4 +405,166 @@ func TestTheWriteAnswersHaveTheWireKeys(t *testing.T) {
 	want = member(fixture, "mirror_again_outcome")
 	sameKeys(t, "mirror_again_outcome", outcome, want)
 	sameKeys(t, "mirror_again_outcome.preset", field(outcome, "preset"), field(want, "preset"))
+
+	e.starter.answer = written(made, 2, true)
+	status, restored := e.send(person, http.MethodPost, fmt.Sprintf("%s/%d/restore", listPath, made), "r", `{"version":1,"expected_version":1}`)
+	if status != http.StatusOK {
+		t.Fatalf("restore: %d %s", status, jsonv.Dumps(restored))
+	}
+	want = member(fixture, "edited")
+	sameKeys(t, "restored", restored, want)
+	sameKeys(t, "restored.preset", field(restored, "preset"), field(want, "preset"))
+}
+
+func TestRestoreStartsItsActivity(t *testing.T) {
+	e := newEnv(t)
+	id := e.preset("manual", "PLA", `{"name":"PLA","a":"1"}`, `{"name":"PLA","a":"2"}`)
+	e.starter.answer = written(id, 3, true)
+	path := fmt.Sprintf("%s/%d/restore", listPath, id)
+	before := time.Now()
+	status, edited := e.send(person, http.MethodPost, path, "r1", `{"version":1,"expected_version":2,"message":"Back to 1\n\nThe nozzle ran hot."}`)
+	after := time.Now()
+	if changed, _ := edited.Get("changed"); status != http.StatusOK || changed != true || number(field(edited, "preset"), "id") != fmt.Sprint(id) {
+		t.Fatalf("%d %s", status, jsonv.Dumps(edited))
+	}
+	e.send(person, http.MethodPost, path, "r2", `{"version":1,"expected_version":2,"message":null}`)
+	writes := e.starter.started()
+	if len(writes) != 2 {
+		t.Fatalf("%d writes", len(writes))
+	}
+	w := writes[0]
+	want := fmt.Sprintf(`{"preset_id":%d,"version":1,"expected_version":2,"message":"Back to 1\n\nThe nozzle ran hot.","actor":"user:test#ann","idempotency_key":"r1"}`, id)
+	if w.Activity != "filament_preset_restore" || jsonv.Dumps(w.Input) != want || w.Timeout != 60*time.Second {
+		t.Errorf("%s %s %s", w.Activity, jsonv.Dumps(w.Input), w.Timeout)
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "user:test#ann\x1fr1\x1f%d\x1f%s", id, want))
+	if wid := "filament-preset-restore-" + hex.EncodeToString(sum[:]); w.WorkflowID != wid {
+		t.Errorf("workflow %s, want %s", w.WorkflowID, wid)
+	}
+	// A message of null is no message: the input leaves it out, as Python's ledger key does.
+	if want := fmt.Sprintf(`{"preset_id":%d,"version":1,"expected_version":2,"actor":"user:test#ann","idempotency_key":"r2"}`, id); jsonv.Dumps(writes[1].Input) != want {
+		t.Errorf("no message: %s", jsonv.Dumps(writes[1].Input))
+	}
+	e.starter.mu.Lock()
+	defer e.starter.mu.Unlock()
+	if limit := 70 * time.Second; e.starter.deadlines[0].Before(before.Add(limit)) || e.starter.deadlines[0].After(after.Add(limit)) {
+		t.Errorf("the restore waits until %s", e.starter.deadlines[0])
+	}
+}
+
+func TestRestoreRefusesAVersionThatIsNotAPositiveInteger(t *testing.T) {
+	e := newEnv(t)
+	id := e.preset("manual", "PLA", `{"name":"PLA"}`)
+	path := fmt.Sprintf("%s/%d/restore", listPath, id)
+	for _, body := range []string{
+		`{"expected_version":1}`, `{"version":null,"expected_version":1}`, `{"version":0,"expected_version":1}`,
+		`{"version":-1,"expected_version":1}`, `{"version":"1","expected_version":1}`, `{"version":1.5,"expected_version":1}`,
+		`{"version":1.0,"expected_version":1}`, `{"version":1}`, `{"version":1,"expected_version":0}`, `[]`, `{`,
+	} {
+		if status, problem := e.send(person, http.MethodPost, path, "k", body); status != http.StatusUnprocessableEntity || code(problem) != invalidInput {
+			t.Errorf("%s: %d %s", body, status, jsonv.Dumps(problem))
+		}
+	}
+	status, problem := e.send(person, http.MethodPost, path, "", `{"version":1,"expected_version":1}`)
+	if kind, _ := problem.Text("type"); status != http.StatusPreconditionRequired || kind != keyRequiredProblem {
+		t.Errorf("no key: %d %s", status, jsonv.Dumps(problem))
+	}
+	if n := len(e.starter.started()); n != 0 {
+		t.Errorf("%d writes started", n)
+	}
+}
+
+func TestRestoreMapsItsFailureTypes(t *testing.T) {
+	e := newEnv(t)
+	id := e.preset("manual", "PLA", `{"name":"PLA"}`)
+	for _, c := range []struct {
+		failure Failure
+		status  int
+	}{
+		{Failure{Type: "version_not_found", Message: "filament preset 1 has no version 9"}, http.StatusNotFound},
+		{Failure{Type: "preset_not_found", Message: "no filament preset 1"}, http.StatusNotFound},
+		{Failure{Type: "not_manual", Message: "copy it first"}, http.StatusConflict},
+		{Failure{Type: "version_moved", Message: "at 4", Detail: json.RawMessage(`4`)}, http.StatusConflict},
+		{Failure{Type: "document_missing", Message: "lost"}, http.StatusConflict},
+		{Failure{Type: "idempotency_key_reused", Message: "another body"}, http.StatusUnprocessableEntity},
+		{Failure{Type: "invalid_input", Message: "message: blank"}, http.StatusUnprocessableEntity},
+	} {
+		failure := c.failure
+		e.starter.answer = func(Write) (json.RawMessage, error) { return nil, &failure }
+		status, problem := e.send(person, http.MethodPost, fmt.Sprintf("%s/%d/restore", listPath, id), "k", `{"version":1,"expected_version":2}`)
+		if detail, _ := problem.Text("detail"); status != c.status || code(problem) != c.failure.Type || detail != c.failure.Message {
+			t.Errorf("%s: %d %s", c.failure.Type, status, jsonv.Dumps(problem))
+		}
+		if c.failure.Type == "version_moved" {
+			if got, _ := problem.Get("current_version"); jsonv.Dumps(got) != "4" {
+				t.Errorf("current_version %s", jsonv.Dumps(got))
+			}
+		}
+	}
+}
+
+func TestEditPassesItsMessage(t *testing.T) {
+	e := newEnv(t)
+	id := e.preset("manual", "PLA", `{"name":"PLA"}`)
+	e.starter.answer = written(id, 2, true)
+	e.send(person, http.MethodPatch, fmt.Sprintf("%s/%d", listPath, id), "e1",
+		`{"message":"Hotter\r\nfor silk","expected_version":1,"set":{"a":"1"}}`)
+	e.send(person, http.MethodPost, fmt.Sprintf("%s/%d/copy", listPath, id), "c1", `{"message":"Mine","name":"Mine"}`)
+	writes := e.starter.started()
+	if len(writes) != 2 {
+		t.Fatalf("%d writes", len(writes))
+	}
+	if want := fmt.Sprintf(`{"preset_id":%d,"expected_version":1,"set":{"a":"1"},"message":"Hotter\r\nfor silk","actor":"user:test#ann","idempotency_key":"e1"}`, id); jsonv.Dumps(writes[0].Input) != want {
+		t.Errorf("edit %s", jsonv.Dumps(writes[0].Input))
+	}
+	if want := fmt.Sprintf(`{"preset_id":%d,"name":"Mine","message":"Mine","actor":"user:test#ann","idempotency_key":"c1"}`, id); jsonv.Dumps(writes[1].Input) != want {
+		t.Errorf("copy %s", jsonv.Dumps(writes[1].Input))
+	}
+}
+
+// The message rules are preset_writes.py CommitMessage's: 1 to 2000 characters with no NUL,
+// and its first line (up to the first "\n", less one "\r", preset_history.py split_message) not
+// blank by str.strip and at most 200 characters.
+func TestAMessageOutsideTheRulesIsRefusedOnEachWrite(t *testing.T) {
+	e := newEnv(t)
+	id := e.preset("manual", "PLA", `{"name":"PLA"}`)
+	e.starter.answer = written(id, 1, true)
+	quoted := func(s string) string { return jsonv.Dumps(s) }
+	refused := []string{
+		`1`, `[]`, `{}`, `true`, `""`,
+		quoted("x" + strings.Repeat("\nbody", 400)),
+		quoted("  \nbody"), quoted("\nbody"), quoted("\r\nbody"), quoted("\x1c\x1f　 \nbody"),
+		quoted(strings.Repeat("é", 201)),
+		quoted(strings.Repeat("x", 200) + "\ry\nbody"),
+		quoted("a\x00b"), quoted("subject\nb\x00dy"),
+		quoted("a " + strings.Repeat("x", 200)),
+	}
+	accepted := []string{
+		`null`, quoted("x"), quoted(strings.Repeat("é", 200)), quoted(strings.Repeat("x", 200) + "\r\nbody"),
+		quoted("x\n" + strings.Repeat("y", 1998)), quoted(" a \n\n"), quoted("\x0bx"),
+	}
+	routes := []struct{ method, path, fields string }{
+		{http.MethodPost, fmt.Sprintf("%s/%d/copy", listPath, id), `"name":"Mine"`},
+		{http.MethodPatch, fmt.Sprintf("%s/%d", listPath, id), `"expected_version":1,"name":"X"`},
+		{http.MethodPost, fmt.Sprintf("%s/%d/restore", listPath, id), `"version":1,"expected_version":1`},
+	}
+	for _, route := range routes {
+		for _, message := range refused {
+			body := "{" + route.fields + `,"message":` + message + "}"
+			if status, problem := e.send(person, route.method, route.path, "k", body); status != http.StatusUnprocessableEntity || code(problem) != invalidInput {
+				t.Errorf("%s %s: %d %s", route.path, body, status, jsonv.Dumps(problem))
+			}
+		}
+	}
+	if n := len(e.starter.started()); n != 0 {
+		t.Fatalf("%d writes started for a refused message", n)
+	}
+	for _, route := range routes {
+		for _, message := range accepted {
+			body := "{" + route.fields + `,"message":` + message + "}"
+			if status, problem := e.send(person, route.method, route.path, "k", body); status >= 400 {
+				t.Errorf("%s %s: %d %s", route.path, body, status, jsonv.Dumps(problem))
+			}
+		}
+	}
 }

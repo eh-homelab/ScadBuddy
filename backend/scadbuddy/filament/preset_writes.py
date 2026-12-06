@@ -1,11 +1,12 @@
-"""#7204 Phase B: copy, edit and send again a ScadBuddy filament preset, as Temporal
+"""#7204 Phase B: copy, edit, restore and send again a ScadBuddy filament preset, as Temporal
 activities on the ``library`` queue (plan
 `docs/superpowers/plans/2026-11-26-filament-presets-view.md`, rulings R2 to R7, R11 and
 R12).
 
 The Go routes ``POST /api/v1/filament/presets/{preset_id}/copy``, ``PATCH
-/api/v1/filament/presets/{preset_id}`` and ``POST
-/api/v1/filament/presets/{preset_id}/mirror`` check the body and start these activities
+/api/v1/filament/presets/{preset_id}``, ``POST
+/api/v1/filament/presets/{preset_id}/mirror`` and ``POST
+/api/v1/filament/presets/{preset_id}/restore`` (#9989) check the body and start these activities
 (``tools/go/core/internal/filamentpresets``, each through core's workflow
 ``LibraryRun``). The API process serves
 them, because it is the only process with a database secret (#5295). The send again is
@@ -19,9 +20,15 @@ change and writes the row's name into the document's ``name`` key (R6), and keep
 document as a blob (`keep_document`). Then, in one transaction, `idempotent_write` runs
 the write once per actor, key and preset (R12): it takes `lock_presets_on`, reads the
 row ``FOR UPDATE``, and makes a new ``manual`` preset (copy, R4) or a new version (edit,
-R3, R5). A blob kept for a refused write stays unheld, and the blob sweep reclaims it.
-After the commit the preset goes to Bambuddy (`mirror_pending`), bounded by
-`WRITE_MIRROR_TIMEOUT` (R11). A mirror failure never fails the write (Decision 11).
+R3, R5). A blob kept for a refused write stays unheld, and the blob sweep reclaims it. A
+restore (#9989) keeps no blob: its new version holds the old version's. A copy, an edit
+and a restore take the writer's commit message (`CommitMessage`).
+After the commit the version goes to the presets' git repository
+(`preset_history.commit_written`, #9989), and the reply's ``commit`` is read back from its
+row, both within one `WRITE_COMMIT_TIMEOUT`: None while git has not taken it, and a git
+failure, the bound running out or a failed read never fails the write. Then the
+preset goes to Bambuddy (`mirror_pending`), bounded by `WRITE_MIRROR_TIMEOUT` (R11). A
+mirror failure never fails the write (Decision 11).
 
 Every failure is a non-retryable `ApplicationError` whose ``type`` is one of the problem
 codes below.
@@ -30,12 +37,14 @@ codes below.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from typing import Annotated, Any, Final, Literal, Self
 
 from psycopg_pool import ConnectionPool
 from pydantic import (
+    AfterValidator,
     BaseModel,
     Field,
     StringConstraints,
@@ -48,8 +57,16 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from scadbuddy.core.credentials import is_credential
+from scadbuddy.core.gitrepo import MAX_SUBJECT
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.idempotency import Replay, idempotent_write, stored
+from scadbuddy.filament import preset_history
+from scadbuddy.filament.preset_history import (
+    PresetHistory,
+    commit_written,
+    restore_message,
+    split_message,
+)
 from scadbuddy.filament.preset_mirror import (
     PRESET_NOT_FOUND,
     MirrorAgain,
@@ -72,14 +89,27 @@ from scadbuddy.filament.sb_presets import (
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.store import BlobStore
 
+logger = logging.getLogger(__name__)
+
 COPY_ACTIVITY: Final = "filament_preset_copy"
 EDIT_ACTIVITY: Final = "filament_preset_edit"
 MIRROR_AGAIN_ACTIVITY: Final = "filament_preset_mirror_again"
+RESTORE_ACTIVITY: Final = "filament_preset_restore"
 #: The activities `preset_write_activities` defines, by name.
-PRESET_WRITE_ACTIVITIES: Final = (COPY_ACTIVITY, EDIT_ACTIVITY, MIRROR_AGAIN_ACTIVITY)
+PRESET_WRITE_ACTIVITIES: Final = (
+    COPY_ACTIVITY,
+    EDIT_ACTIVITY,
+    MIRROR_AGAIN_ACTIVITY,
+    RESTORE_ACTIVITY,
+)
 #: The routes the idempotency ledger keys a reply under (the Go routes that start these).
 COPY_ROUTE: Final = "POST /filament/presets/{preset_id}/copy"
 EDIT_ROUTE: Final = "PATCH /filament/presets/{preset_id}"
+RESTORE_ROUTE: Final = "POST /filament/presets/{preset_id}/restore"
+
+#: The longest commit message a write takes (#9989); its first line, the subject, is at
+#: most `MAX_SUBJECT` characters.
+MAX_MESSAGE: Final = 2000
 
 #: The bound on the mirror after a write (R11); past it the outcome is ``pending``.
 WRITE_MIRROR_TIMEOUT: Final = 30.0
@@ -90,11 +120,12 @@ KEY: Final = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 
 NOT_MANUAL: Final = "not_manual"
 VERSION_MOVED: Final = "version_moved"
+VERSION_NOT_FOUND: Final = "version_not_found"
 DOCUMENT_MISSING: Final = "document_missing"
 KEY_REFUSED: Final = "key_refused"
 #: An idempotency key sent again with another body (`crud/idempotency.py` `KEY_PROBLEM`).
 KEY_REUSED: Final = "idempotency_key_reused"
-#: An input that is not a copy or an edit, for a reason other than a key.
+#: An input that is not a copy, an edit or a restore, for a reason other than a key.
 INVALID_INPUT: Final = "invalid_input"
 
 SHOWN_KEY: Final = 64
@@ -105,13 +136,44 @@ def _shown(key: str) -> str:
     return key if len(key) <= SHOWN_KEY else key[:SHOWN_KEY] + "\u2026"
 
 
+def _message_fits(message: str) -> str:
+    """Refuse a message that holds a NUL, which Postgres cannot store, or whose first
+    line, the commit subject, is blank or longer than `MAX_SUBJECT`. The message is never
+    in the failure."""
+    if "\x00" in message:
+        raise ValueError("the message holds a NUL character")
+    subject, _ = split_message(message)
+    if not subject.strip():
+        raise ValueError("the message's first line, its subject, is blank")
+    if len(subject) > MAX_SUBJECT:
+        raise ValueError(f"the message's first line, its subject, is over {MAX_SUBJECT} characters")
+    return message
+
+
 PresetName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+#: A writer's commit message (#9989): the version row keeps it, and its first line is the
+#: commit's subject (`preset_history.split_message`).
+CommitMessage = Annotated[
+    str, StringConstraints(min_length=1, max_length=MAX_MESSAGE), AfterValidator(_message_fits)
+]
 Mirror = Literal["sent", "failed", "pending", "off"]
 
 
 class PresetCopyInput(BaseModel):
     preset_id: int
     name: PresetName
+    message: CommitMessage | None = None
+    actor: str
+    idempotency_key: str
+
+
+class PresetRestoreInput(BaseModel):
+    """A restore of a ``manual`` preset's old version as its next one (#9989)."""
+
+    preset_id: int
+    version: int = Field(gt=0)
+    expected_version: int = Field(gt=0)
+    message: CommitMessage | None = None
     actor: str
     idempotency_key: str
 
@@ -130,6 +192,7 @@ class PresetEditInput(BaseModel):
     name: PresetName | None = None
     set: dict[str, str | list[str]] = {}
     unset: list[str] = []
+    message: CommitMessage | None = None
     actor: str
     idempotency_key: str
 
@@ -168,13 +231,20 @@ class PresetWritten(BaseModel):
     version: int
     changed: bool
     mirror: Mirror
+    #: The version's commit in the presets' repository (#9989), read from its row; None
+    #: while git has not taken it (the sweep commits it).
+    commit: str | None = None
 
 
 def _refused(type_: str, message: str, *details: Any) -> ApplicationError:
     return ApplicationError(message, *details, type=type_, non_retryable=True)
 
 
-def _parsed[Input: (PresetCopyInput, PresetEditInput, PresetMirrorInput)](
+#: A write run once per actor, key and preset (R12).
+Keyed = PresetCopyInput | PresetEditInput | PresetRestoreInput
+
+
+def _parsed[Input: (PresetCopyInput, PresetEditInput, PresetMirrorInput, PresetRestoreInput)](
     model: type[Input], raw: Any
 ) -> Input:
     """``raw`` as ``model``: a value that is not a JSON object is ``invalid_input``, a
@@ -196,15 +266,16 @@ def _parsed[Input: (PresetCopyInput, PresetEditInput, PresetMirrorInput)](
         raise _refused(INVALID_INPUT, message, listed) from None
 
 
-def _ledger_key(body: PresetCopyInput | PresetEditInput) -> tuple[str, dict[str, Any]]:
-    """The ledger key of ``body`` (actor, key and preset, R12) and the body it keys."""
+def _ledger_key(body: Keyed) -> tuple[str, dict[str, Any]]:
+    """The ledger key of ``body`` (actor, key and preset, R12) and the body it keys. A
+    body with no message keys as it did before writes took one, so a key stored then
+    still matches its retry."""
     key = f"{body.actor}\x1f{body.idempotency_key}\x1f{body.preset_id}"
-    return key, body.model_dump(mode="json", exclude={"actor", "idempotency_key"})
+    left_out = {"actor", "idempotency_key"} | ({"message"} if body.message is None else set())
+    return key, body.model_dump(mode="json", exclude=left_out)
 
 
-def _replayed(
-    pool: ConnectionPool[Conn], route: str, body: PresetCopyInput | PresetEditInput
-) -> dict[str, Any] | None:
+def _replayed(pool: ConnectionPool[Conn], route: str, body: Keyed) -> dict[str, Any] | None:
     """The stored reply's body of ``body``'s key, read with no lock before any other work,
     so a retry gets the first answer whatever changed since; None for a new key."""
     key, asked = _ledger_key(body)
@@ -254,7 +325,7 @@ def _locked_row(conn: Conn, preset_id: int) -> dict[str, Any]:
 def _write(
     pool: ConnectionPool[Conn],
     route: str,
-    body: PresetCopyInput | PresetEditInput,
+    body: Keyed,
     run: Callable[[Conn], Replay],
 ) -> dict[str, Any]:
     """``run`` once per actor, key and preset (R12): its reply's body, or the stored one."""
@@ -266,6 +337,46 @@ def _write(
             raise _refused(KEY_REUSED, error.detail) from None
     written: dict[str, Any] = reply.body
     return written
+
+
+def _commit_of(pool: ConnectionPool[Conn], preset_id: int, version: int) -> str | None:
+    """The version's commit, as its row holds it."""
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT commit FROM filament_preset_versions WHERE preset_id = %s AND version = %s",
+            (preset_id, version),
+        ).fetchone()
+    return None if row is None else row["commit"]
+
+
+async def _committed(
+    pool: ConnectionPool[Conn],
+    blobs: BlobStore,
+    history: PresetHistory | None,
+    written: dict[str, Any],
+) -> str | None:
+    """The written version committed to ``history`` after the transaction, and its commit
+    read back from its row, both within one `WRITE_COMMIT_TIMEOUT`. A failed read or the
+    bound running out is logged and answers None: the write stands."""
+
+    async def commit_and_read() -> str | None:
+        await commit_written(history, pool, blobs)
+        return await asyncio.to_thread(_commit_of, pool, written["preset_id"], written["version"])
+
+    try:
+        return await asyncio.wait_for(commit_and_read(), preset_history.WRITE_COMMIT_TIMEOUT)
+    except TimeoutError:
+        logger.warning(
+            "committing and reading a filament preset version's commit ran past the write's"
+            " bound; the write stands"
+        )
+        return None
+    except Exception as error:
+        logger.warning(
+            "could not read a filament preset version's commit; the write stands",
+            extra={"error": type(error).__name__, "detail": str(error)},
+        )
+        return None
 
 
 async def _mirrored(
@@ -308,6 +419,7 @@ async def copy_preset(
     blobs: BlobStore,
     settings: StoredSettings,
     body: PresetCopyInput,
+    history: PresetHistory | None = None,
 ) -> PresetWritten:
     """A new ``manual`` preset from ``body.preset_id``'s current document, any source
     (R4). It keeps the type, printer model and nozzle, and no 3DFP, Bambuddy or mirror
@@ -316,8 +428,9 @@ async def copy_preset(
     written = await asyncio.to_thread(_replayed, pool, COPY_ROUTE, body)
     if written is None:
         written = await _copied(pool, blobs, store, body)
+    commit = await _committed(pool, blobs, history, written)
     mirror = await _mirrored(pool, store, settings, written["preset_id"])
-    return PresetWritten(**written, mirror=mirror)
+    return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
 async def _copied(
@@ -343,6 +456,7 @@ async def _copied(
             type_id=row["type_id"],
             printer_model=row["printer_model"],
             nozzle_diameter=row["nozzle_diameter"],
+            message=body.message,
         )
         return Replay(201, {"preset_id": made, "version": 1, "changed": True})
 
@@ -354,6 +468,7 @@ async def edit_preset(
     blobs: BlobStore,
     settings: StoredSettings,
     body: PresetEditInput,
+    history: PresetHistory | None = None,
 ) -> PresetWritten:
     """``body``'s patch of a ``manual`` preset as its next version (R3, R5), refused when
     the preset is no longer at ``expected_version``. A patch that changes nothing writes
@@ -362,8 +477,9 @@ async def edit_preset(
     written = await asyncio.to_thread(_replayed, pool, EDIT_ROUTE, body)
     if written is None:
         written = await _edited(pool, blobs, store, body)
+    commit = await _committed(pool, blobs, history, written)
     mirror = await _mirrored(pool, store, settings, body.preset_id)
-    return PresetWritten(**written, mirror=mirror)
+    return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
 async def _edited(
@@ -372,15 +488,25 @@ async def _edited(
     store: FilamentPresetStore,
     body: PresetEditInput,
 ) -> dict[str, Any]:
-    """The edit's reply. A ``version_moved`` refusal reads the stored reply once more: a
+    """The edit's reply (`_or_replayed`)."""
+    return await _or_replayed(pool, EDIT_ROUTE, body, _edit_once(pool, blobs, store, body))
+
+
+async def _or_replayed(
+    pool: ConnectionPool[Conn],
+    route: str,
+    body: Keyed,
+    once: Coroutine[Any, Any, dict[str, Any]],
+) -> dict[str, Any]:
+    """``once``'s reply. A ``version_moved`` refusal reads the stored reply once more: a
     retry after a lost reply may find the version its own first run wrote, and then
     answers that run's reply."""
     try:
-        return await _edit_once(pool, blobs, store, body)
+        return await once
     except ApplicationError as error:
         if error.type != VERSION_MOVED:
             raise
-        replay = await asyncio.to_thread(_replayed, pool, EDIT_ROUTE, body)
+        replay = await asyncio.to_thread(_replayed, pool, route, body)
         if replay is None:
             raise
         return replay
@@ -410,6 +536,7 @@ async def _edit_once(
             sha256=sha256,
             doc=edited,
             made_by=body.actor,
+            message=body.message,
         )
         return Replay(
             200,
@@ -423,26 +550,105 @@ async def _edit_once(
     return await asyncio.to_thread(_write, pool, EDIT_ROUTE, body, run)
 
 
+async def restore_preset(
+    pool: ConnectionPool[Conn],
+    blobs: BlobStore,
+    settings: StoredSettings,
+    body: PresetRestoreInput,
+    history: PresetHistory | None = None,
+) -> PresetWritten:
+    """``body.version``'s document of a ``manual`` preset as its next version (#9989),
+    refused when the preset is no longer at ``expected_version``. The new version holds
+    the old version's blob; its message is the writer's, else `restore_message`. A
+    restore of the document the preset holds writes no version (``changed`` false)."""
+    store = FilamentPresetStore(pool, lambda: blobs)
+    written = await asyncio.to_thread(_replayed, pool, RESTORE_ROUTE, body)
+    if written is None:
+        written = await _or_replayed(pool, RESTORE_ROUTE, body, _restore_once(pool, store, body))
+    commit = await _committed(pool, blobs, history, written)
+    mirror = await _mirrored(pool, store, settings, body.preset_id)
+    return PresetWritten(**written, mirror=mirror, commit=commit)
+
+
+def _version_of(pool: ConnectionPool[Conn], preset_id: int, version: int) -> dict[str, Any]:
+    """The blob key and sha256 of one version of a preset, or ``version_not_found``."""
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT blob_key, sha256 FROM filament_preset_versions"
+            " WHERE preset_id = %s AND version = %s",
+            (preset_id, version),
+        ).fetchone()
+    if row is None:
+        raise _refused(VERSION_NOT_FOUND, f"filament preset {preset_id} has no version {version}")
+    return dict(row)
+
+
+async def _restore_once(
+    pool: ConnectionPool[Conn], store: FilamentPresetStore, body: PresetRestoreInput
+) -> dict[str, Any]:
+    current = await asyncio.to_thread(store.get, body.preset_id)
+    if current is None:
+        raise _refused(PRESET_NOT_FOUND, f"no filament preset {body.preset_id}")
+    _editable(body.preset_id, current.source, current.version, body.expected_version)
+    old = await asyncio.to_thread(_version_of, pool, body.preset_id, body.version)
+    doc = await store.read(old["blob_key"])
+    if doc is None:
+        raise _refused(
+            DOCUMENT_MISSING,
+            f"the document of filament preset {body.preset_id} version {body.version} is lost",
+        )
+    named = doc.get("name")
+    # The row takes the old document's name (R6); one with none keeps the current name.
+    name = named if isinstance(named, str) and named.strip() else current.name
+    message = body.message or restore_message(body.preset_id, body.version)
+
+    def run(conn: Conn) -> Replay:
+        row = _locked_row(conn, body.preset_id)
+        _editable(body.preset_id, row["source"], row["version"], body.expected_version)
+        # `version_on` holds the old blob again under the new version's holder id.
+        version = version_on(
+            conn,
+            body.preset_id,
+            name=name,
+            key=old["blob_key"],
+            sha256=old["sha256"],
+            doc=doc,
+            made_by=body.actor,
+            message=message,
+        )
+        return Replay(
+            200,
+            {
+                "preset_id": body.preset_id,
+                "version": row["version"] if version is None else version,
+                "changed": version is not None,
+            },
+        )
+
+    return await asyncio.to_thread(_write, pool, RESTORE_ROUTE, body, run)
+
+
 def preset_write_activities(
     pool: Callable[[], ConnectionPool[Conn]],
     blobs: Callable[[], BlobStore],
     settings: Callable[[], StoredSettings],
+    history: Callable[[], PresetHistory | None],
 ) -> dict[str, Callable[..., Any]]:
     """`PRESET_WRITE_ACTIVITIES` for the ``library`` worker (`main._library_activities`),
-    each defined under its key. Each takes its input as a JSON object, checked in its
-    body (`_parsed`): its parameter is ``Any``, so Temporal's converter hands any value to
-    the body, and a value that is not an object is ``invalid_input``, never a decode failure
-    that Temporal retries."""
+    each defined under its key; a copy, an edit and a restore commit to ``history()``. Each
+    takes its input as a JSON object, checked in its body (`_parsed`): its parameter is ``Any``, so
+    Temporal's converter hands any value to the body, and a value that is not an object is
+    ``invalid_input``, never a decode failure that Temporal retries."""
 
     async def copy(raw: Any) -> PresetWritten:
         body = _parsed(PresetCopyInput, raw)
         loaded = await asyncio.to_thread(settings)
-        return await copy_preset(pool(), blobs(), loaded, body)
+        return await copy_preset(pool(), blobs(), loaded, body, history())
 
     async def edit(raw: Any) -> PresetWritten:
         body = _parsed(PresetEditInput, raw)
         loaded = await asyncio.to_thread(settings)
-        return await edit_preset(pool(), blobs(), loaded, body)
+        return await edit_preset(pool(), blobs(), loaded, body, history())
 
     async def mirror(raw: Any) -> MirrorAgain:
         body = _parsed(PresetMirrorInput, raw)
@@ -451,7 +657,12 @@ def preset_write_activities(
         store = FilamentPresetStore(rows, blobs)
         return await mirror_again(rows, store, loaded, body.preset_id)
 
+    async def restore(raw: Any) -> PresetWritten:
+        body = _parsed(PresetRestoreInput, raw)
+        loaded = await asyncio.to_thread(settings)
+        return await restore_preset(pool(), blobs(), loaded, body, history())
+
     return {
         name: activity.defn(name=name)(fn)
-        for name, fn in zip(PRESET_WRITE_ACTIVITIES, (copy, edit, mirror), strict=True)
+        for name, fn in zip(PRESET_WRITE_ACTIVITIES, (copy, edit, mirror, restore), strict=True)
     }

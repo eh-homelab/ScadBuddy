@@ -51,7 +51,9 @@
         "made_by": "profile_fetch",
         "made_at": "2026-11-26T12:30:00.123456Z",
         "fetch_run_id": "5d0c8f1e-0000-4000-8000-0000000072aa",
-        "bb_updated_at": null
+        "bb_updated_at": null,
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "message": null
       }
     ],
     "document": {
@@ -101,7 +103,9 @@
           "made_by": "profile_fetch",
           "made_at": "2026-11-26T12:30:00.123456Z",
           "fetch_run_id": "5d0c8f1e-0000-4000-8000-0000000072aa",
-          "bb_updated_at": null
+          "bb_updated_at": null,
+          "commit": "0123456789abcdef0123456789abcdef01234567",
+          "message": null
         }
       ],
       "document": {

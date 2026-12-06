@@ -105,6 +105,11 @@ class DataPaths:
         return self.root / "flows"
 
     @property
+    def presets(self) -> Path:
+        """Filament presets' git repository (#9989): each version one commit."""
+        return self.root / "filament-presets"
+
+    @property
     def output_blobs(self) -> Path:
         """The saved outputs' blobs on the `local` store (#7257, plan D7): that store has
         no content store of its own, so outputs get one here."""

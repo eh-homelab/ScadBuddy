@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { LOST_PRESET, mirrorShows, presetsOff, writesOff } from '../../mocks/features/filament/presets'
@@ -34,7 +34,7 @@ const detail = (over: Record<string, unknown>) => ({
   used_by_spools: 0,
   created_at: '2026-11-26T10:00:00Z',
   updated_at: '2026-11-26T10:00:00Z',
-  versions: [{ version: 1, sha256: 'a', made_by: null, made_at: '2026-11-26T10:00:00Z', fetch_run_id: null, bb_updated_at: null }],
+  versions: [{ version: 1, sha256: 'a', made_by: null, made_at: '2026-11-26T10:00:00Z', fetch_run_id: null, bb_updated_at: null, commit: null, message: null }],
   document: {},
   document_error: null,
   ...over,
@@ -157,7 +157,7 @@ describe('the preset page', () => {
     expect(await screen.findByText('There is no such preset.')).toBeInTheDocument()
   })
 
-  const versionsOf = (numbers: number[]) => numbers.map((version) => ({ version, sha256: `a${version}`, made_by: null, made_at: '2026-11-26T10:00:00Z', fetch_run_id: null, bb_updated_at: null }))
+  const versionsOf = (numbers: number[]) => numbers.map((version) => ({ version, sha256: `a${version}`, made_by: null, made_at: '2026-11-26T10:00:00Z', fetch_run_id: null, bb_updated_at: null, commit: null, message: null }))
 
   it('asks for the changed keys of the newest 10 versions until Show more is clicked', async () => {
     const numbers = Array.from({ length: 12 }, (_, at) => 12 - at)
@@ -221,6 +221,165 @@ describe('the preset page', () => {
     expect(await screen.findByText('Used by 1 type, 1 spool')).toBeInTheDocument()
   })
 
+  describe('history (#9989)', () => {
+    const versionItem = async (version: number) => {
+      const list = await screen.findByRole('list', { name: 'Versions' })
+      return (Array.from(list.children) as HTMLElement[]).find((item) => within(item).queryByText(`v${version}`))!
+    }
+
+    it("shows each version's message and short commit", async () => {
+      show(3)
+      const v2 = await versionItem(2)
+      expect(within(v2).getByText('Slower for the 0.2 nozzle')).toBeInTheDocument()
+      expect(within(v2).getByText('It strung at the old speed.')).toBeInTheDocument()
+      const commit = within(v2).getByText('3b18e51')
+      expect(commit).toHaveAttribute('title', '3b18e5120c4d9f7a6e1b0c2d3e4f5a6b7c8d9e0f')
+      expect(commit.closest('a')).toBeNull()
+      const v1 = await versionItem(1)
+      expect(within(v1).getByText('Not committed yet')).toBeInTheDocument()
+    })
+
+    it('offers no restore on the current version or on a preset that is not manual', async () => {
+      show(3)
+      const v2 = await versionItem(2)
+      expect(within(v2).queryByRole('button', { name: /^Restore/ })).not.toBeInTheDocument()
+      expect(within(await versionItem(1)).getByRole('button', { name: 'Restore this version, v1' })).toBeInTheDocument()
+      cleanup()
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ source: '3dfp', version: 2, versions: versionsOf([2, 1]) }))))
+      show(3)
+      await versionItem(1)
+      expect(screen.queryByRole('button', { name: /^Restore/ })).not.toBeInTheDocument()
+    })
+
+    it('restores an older version with a message and shows the new version', async () => {
+      const { user } = show(3)
+      await user.click(within(await versionItem(1)).getByRole('button', { name: 'Restore this version, v1' }))
+      const dialog = screen.getByRole('alertdialog', { name: 'Restore v1?' })
+      await user.type(within(dialog).getByRole('textbox', { name: 'Commit message' }), 'Back to the slow one')
+      await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
+      expect(await screen.findByText('Restored v1 as v3. Sent to Bambuddy.')).toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByText('Restored v1 as v3. Sent to Bambuddy.')).toHaveFocus())
+      const v3 = await versionItem(3)
+      expect(within(v3).getByText('Back to the slow one')).toBeInTheDocument()
+      expect(within(v3).getByText('Current')).toBeInTheDocument()
+      const doc = screen.getByRole('region', { name: 'Document' })
+      expect(within(doc).getByText('215')).toBeInTheDocument()
+    })
+
+    const restoreBody = (answer: () => Response | Promise<Response>) => {
+      const seen: { body: unknown; key: string | null }[] = []
+      server.use(
+        http.post('/api/v1/filament/presets/3/restore', async ({ request }) => {
+          seen.push({ body: await request.json(), key: request.headers.get('Idempotency-Key') })
+          return answer()
+        }),
+      )
+      return seen
+    }
+
+    const openRestore = async (user: ReturnType<typeof show>['user']) => {
+      await user.click(within(await versionItem(1)).getByRole('button', { name: 'Restore this version, v1' }))
+      return screen.getByRole('alertdialog', { name: 'Restore v1?' })
+    }
+
+    it('leaves the message out of a restore when the field is empty', async () => {
+      const seen = restoreBody(() => HttpResponse.json({ changed: true, preset: detail({ version: 3, versions: versionsOf([3, 2, 1]) }) }))
+      const { user } = show(3)
+      const dialog = await openRestore(user)
+      await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
+      await waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]!.body).toEqual({ version: 1, expected_version: 2 })
+      expect(seen[0]!.key).toBeTruthy()
+    })
+
+    it('says so when the version is the same as the current one', async () => {
+      restoreBody(() => HttpResponse.json({ changed: false, preset: detail({ version: 2, versions: versionsOf([2, 1]) }) }))
+      const { user } = show(3)
+      const dialog = await openRestore(user)
+      await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
+      expect(await screen.findByText('That version is the same as the current one. No new version was made.')).toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    })
+
+    it('says another change came first and reads the preset again', async () => {
+      let reads = 0
+      server.use(
+        http.get('/api/v1/filament/presets/3', () => {
+          reads += 1
+          return HttpResponse.json(detail({ name: reads > 1 ? 'Edited elsewhere' : 'My PLA, slower', version: reads > 1 ? 3 : 2, versions: versionsOf(reads > 1 ? [3, 2, 1] : [2, 1]) }))
+        }),
+      )
+      restoreBody(() => problem(409, 'version_moved', 'another edit came first', { current_version: 3 }))
+      const { user } = show(3)
+      const dialog = await openRestore(user)
+      await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
+      expect(await screen.findByText('Another change came first. The preset is loaded again. Choose the version to restore again.')).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { level: 1, name: 'Edited elsewhere' })).toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    })
+
+    it('reads the preset again after a 503 preset_write_pending, and sends the same key and body again', async () => {
+      let reads = 0
+      server.use(
+        http.get('/api/v1/filament/presets/3', () => {
+          reads += 1
+          return HttpResponse.json(detail({ version: 2, versions: versionsOf([2, 1]) }))
+        }),
+      )
+      let calls = 0
+      const seen = restoreBody(() => {
+        calls += 1
+        return calls === 1 ? problem(503, 'preset_write_pending', 'not done yet') : HttpResponse.json({ changed: true, preset: detail({ version: 3, versions: versionsOf([3, 2, 1]) }) })
+      })
+      const { user } = show(3)
+      const dialog = await openRestore(user)
+      await user.type(within(dialog).getByRole('textbox', { name: 'Commit message' }), 'Back to v1')
+      await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
+      expect(await within(dialog).findByText('The restore has not finished yet, and it may still run. Try again: a restore is not done twice.')).toBeInTheDocument()
+      await waitFor(() => expect(reads).toBe(2))
+      expect(within(dialog).getByRole('textbox', { name: 'Commit message' })).toBeDisabled()
+      await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
+      await waitFor(() => expect(seen).toHaveLength(2))
+      expect(seen[0]!.body).toEqual({ version: 1, expected_version: 2, message: 'Back to v1' })
+      expect(seen[1]).toEqual(seen[0])
+      expect(await screen.findByText(/^Restored v1 as v3/)).toBeInTheDocument()
+    })
+
+    it.each([
+      ['version_not_found', 404, 'There is no such version of this preset.'],
+      ['document_missing', 409, 'The settings of that version are not in the store, so it cannot be restored.'],
+      ['not_manual', 409, 'Only a manual preset can be restored. Make a copy first.'],
+    ] as const)('says %s in its own words in the dialog', async (code, status, text) => {
+      restoreBody(() => problem(status, code, 'refused'))
+      const { user } = show(3)
+      const dialog = await openRestore(user)
+      await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
+      expect(await within(dialog).findByText(text)).toBeInTheDocument()
+    })
+
+    it('refuses a restore message whose first line is over 200 characters, and sends nothing', async () => {
+      const seen = restoreBody(() => HttpResponse.json({ changed: true, preset: detail({ version: 3 }) }))
+      const { user } = show(3)
+      const dialog = await openRestore(user)
+      await user.click(within(dialog).getByRole('textbox', { name: 'Commit message' }))
+      await user.paste('s'.repeat(201))
+      expect(within(dialog).getByText('The first line, the summary, is at most 200 characters. It has 201.')).toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Restore' })).toBeDisabled()
+      expect(seen).toHaveLength(0)
+    })
+
+    it('says writes are not on yet when the server has no writes', async () => {
+      writesOff()
+      const { user } = show(3)
+      const dialog = await openRestore(user)
+      await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
+      expect(await screen.findByText('Writes are not on yet on this server.')).toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(within(await versionItem(1)).getByRole('button', { name: 'Restore this version, v1' })).toBeDisabled()
+    })
+  })
+
   describe('writes', () => {
     it('sends a failed preset again and shows the new state', async () => {
       const { user } = show(3)
@@ -249,6 +408,46 @@ describe('the preset page', () => {
       await user.click(screen.getByRole('button', { name: 'Create copy' }))
       expect(await screen.findByRole('heading', { level: 1, name: 'My own PLA' })).toBeInTheDocument()
       expect(screen.getByText('Manual')).toBeInTheDocument()
+    })
+
+    const copyBodies = () => {
+      const seen: unknown[] = []
+      server.use(
+        http.post('/api/v1/filament/presets/:id/copy', async ({ request }) => {
+          seen.push(await request.clone().json())
+        }),
+      )
+      return seen
+    }
+
+    it("sends the copy's commit message", async () => {
+      const seen = copyBodies()
+      const { user } = show(1)
+      await user.click(await screen.findByRole('button', { name: 'Make a copy' }))
+      await user.type(screen.getByRole('textbox', { name: 'Commit message' }), 'Start from Bambu{Enter}{Enter}For the slow nozzle.')
+      await user.click(screen.getByRole('button', { name: 'Create copy' }))
+      await waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]).toEqual({ name: 'Bambu PLA Basic @H2C 0.4 copy', message: 'Start from Bambu\n\nFor the slow nozzle.' })
+      expect(await screen.findByRole('heading', { level: 1, name: 'Bambu PLA Basic @H2C 0.4 copy' })).toBeInTheDocument()
+    })
+
+    it('sends no message with a copy when the field is empty', async () => {
+      const seen = copyBodies()
+      const { user } = show(1)
+      await user.click(await screen.findByRole('button', { name: 'Make a copy' }))
+      await user.click(screen.getByRole('button', { name: 'Create copy' }))
+      await waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]).toEqual({ name: 'Bambu PLA Basic @H2C 0.4 copy' })
+    })
+
+    it("names the commit message's problem in the field's description", async () => {
+      const { user } = show(1)
+      await user.click(await screen.findByRole('button', { name: 'Make a copy' }))
+      const message = screen.getByRole('textbox', { name: 'Commit message' })
+      expect(message).not.toHaveAccessibleDescription(/cannot be blank/)
+      await user.type(message, '{Enter}body')
+      expect(message).toHaveAccessibleDescription(/The first line, the summary, cannot be blank\./)
+      expect(screen.getByRole('button', { name: 'Create copy' })).toBeDisabled()
     })
 
     it('offers edit only on a manual preset', async () => {
@@ -310,6 +509,48 @@ describe('the preset page', () => {
       expect(seen[0]!.key).toBeTruthy()
     })
 
+    it("sends the edit's commit message", async () => {
+      const seen = patchBody(() => HttpResponse.json({ changed: true, preset: detail({ id: 3, version: 3 }) }))
+      const { user } = show(3)
+      const form = await openEdit(user)
+      await user.type(within(form).getByRole('textbox', { name: 'New key' }), 'k')
+      await user.type(within(form).getByRole('textbox', { name: 'New value' }), 'v')
+      await user.type(within(form).getByRole('textbox', { name: 'Commit message' }), 'Add k{Enter}{Enter}For the test.')
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      await waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]!.body).toEqual({ expected_version: 2, set: { k: 'v' }, message: 'Add k\n\nFor the test.' })
+    })
+
+    it('refuses a commit message with a blank first line, and sends no message when the field is empty', async () => {
+      const seen = patchBody(() => HttpResponse.json({ changed: true, preset: detail({ id: 3, version: 3 }) }))
+      const { user } = show(3)
+      const form = await openEdit(user)
+      await user.type(within(form).getByRole('textbox', { name: 'New key' }), 'k')
+      await user.type(within(form).getByRole('textbox', { name: 'New value' }), 'v')
+      const message = within(form).getByRole('textbox', { name: 'Commit message' })
+      await user.type(message, '{Enter}body')
+      expect(within(form).getByText('The first line, the summary, cannot be blank.')).toBeInTheDocument()
+      expect(within(form).getByRole('button', { name: 'Save edit' })).toBeDisabled()
+      await user.clear(message)
+      expect(within(form).queryByText('The first line, the summary, cannot be blank.')).not.toBeInTheDocument()
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      await waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]!.body).toEqual({ expected_version: 2, set: { k: 'v' } })
+    })
+
+    it('sends no message key when the message is only whitespace', async () => {
+      const seen = patchBody(() => HttpResponse.json({ changed: true, preset: detail({ id: 3, version: 3 }) }))
+      const { user } = show(3)
+      const form = await openEdit(user)
+      await user.type(within(form).getByRole('textbox', { name: 'New key' }), 'k')
+      await user.type(within(form).getByRole('textbox', { name: 'New value' }), 'v')
+      await user.type(within(form).getByRole('textbox', { name: 'Commit message' }), '  {Enter} ')
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      await waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]!.body).toEqual({ expected_version: 2, set: { k: 'v' } })
+      expect(seen[0]!.body).not.toHaveProperty('message')
+    })
+
     it('drops an added setting with its Remove button', async () => {
       const seen = patchBody(() => HttpResponse.json({ changed: true, preset: detail({ id: 3, version: 3 }) }))
       const { user } = show(3)
@@ -366,10 +607,15 @@ describe('the preset page', () => {
       const form = await openEdit(user)
       await user.type(within(form).getByRole('textbox', { name: 'New key' }), 'k')
       await user.type(within(form).getByRole('textbox', { name: 'New value' }), 'v')
+      await user.type(within(form).getByRole('textbox', { name: 'Commit message' }), 'Add k')
       await user.click(within(form).getByRole('button', { name: 'Save edit' }))
       expect(await within(form).findByText('The write has not finished yet, and it may still run. Try again: a copy or an edit is not done twice.')).toBeInTheDocument()
+      expect(within(form).getByRole('textbox', { name: 'Commit message' })).toBeDisabled()
+      expect(within(form).getByRole('textbox', { name: 'New value' })).toBeDisabled()
       await user.click(within(form).getByRole('button', { name: 'Save edit' }))
       await waitFor(() => expect(seen).toHaveLength(2))
+      expect(seen[1]).toEqual(seen[0])
+      expect(seen[0]!.body).toEqual({ expected_version: 2, set: { k: 'v' }, message: 'Add k' })
       expect(seen[1]!.key).toBe(seen[0]!.key)
       expect(seen[0]!.key).toBeTruthy()
       expect(await screen.findByText(/^Saved as v3/)).toBeInTheDocument()

@@ -9,7 +9,9 @@ edit's ``base`` against an old revision. So the lock here also carries the HEAD 
 writer leaves, in ``models_repo_head``: the next writer waits until git shows it.
 
 The flows repository (``data/flows``, #2503) is shared the same way, and takes a
-lock of its own with its HEAD in ``flows_repo_head`` (:func:`flows_coordinator`).
+lock of its own with its HEAD in ``flows_repo_head`` (:func:`flows_coordinator`), and so
+is the filament presets' (``data/presets``, #9989), in ``presets_repo_head``
+(:func:`presets_coordinator`).
 
 A session-level advisory lock on a connection of its own, closed on the way out, as
 `bambuddy.uploads.BambuddyUploadStore.copy_lock` took its own before the copy lease
@@ -20,7 +22,7 @@ Recording a models HEAD is also the signal (#2507): in the same transaction as t
 row, it ``NOTIFY``s `HEAD_CHANNEL` with the commit and the templates it touched, so
 every API replica (`library/repo_signal.py`) refreshes its view of the share at once
 rather than when its NFS cache expires. NFS itself tells other clients nothing. The
-flows repository announces nothing: nothing caches it per replica.
+flows and presets repositories announce nothing: nothing caches them per replica.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ logger = logging.getLogger(__name__)
 #: Hashed into the advisory lock's key; no other lock hashes this text.
 LOCK_KEY = "scadbuddy:models-repository"
 FLOWS_LOCK_KEY = "scadbuddy:flows-repository"
+PRESETS_LOCK_KEY = "scadbuddy:presets-repository"
 #: The channel a recorded models HEAD is announced on.
 HEAD_CHANNEL = "scadbuddy_models_head"
 #: Postgres refuses a NOTIFY payload of 8000 bytes or more (the channel name is not
@@ -200,4 +203,15 @@ def flows_coordinator(conninfo: str) -> PgRepoCoordinator:
     """The flows repository's lock, apart from the models': its own key and HEAD row."""
     return PgRepoCoordinator(
         conninfo, lock_key=FLOWS_LOCK_KEY, table="flows_repo_head", label="flows", channel=None
+    )
+
+
+def presets_coordinator(conninfo: str) -> PgRepoCoordinator:
+    """The presets repository's lock (#9989): its own key and HEAD row, as the flows'."""
+    return PgRepoCoordinator(
+        conninfo,
+        lock_key=PRESETS_LOCK_KEY,
+        table="presets_repo_head",
+        label="presets",
+        channel=None,
     )

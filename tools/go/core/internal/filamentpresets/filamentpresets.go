@@ -1,9 +1,10 @@
 // Package filamentpresets is ScadBuddy's own filament presets in Go (#7204, area
 // filament-presets): the list, one preset with its versions and current document, and the
-// keys that changed between two versions, and the writes: copy, edit and send again. A
-// preset's document is a blob, read through internal/blobstore's OpenKey. Go writes no row
-// here: each write is a Python activity on the library queue (filament/preset_writes.py),
-// which Go starts through a Starter and whose answer it reads back (writes.go).
+// keys that changed between two versions, and the writes: copy, edit, restore and send
+// again. A preset's document is a blob, read through internal/blobstore's OpenKey. Go writes
+// no row here: each write is a Python activity on the library queue
+// (filament/preset_writes.py), which Go starts through a Starter and whose answer it reads
+// back (writes.go).
 package filamentpresets
 
 import (
@@ -23,11 +24,12 @@ const (
 	// Area names every route.
 	Area = "filament-presets"
 
-	listPath   = "/api/v1/filament/presets"
-	detailPath = listPath + "/{preset_id}"
-	diffPath   = detailPath + "/diff"
-	copyPath   = detailPath + "/copy"
-	mirrorPath = detailPath + "/mirror"
+	listPath    = "/api/v1/filament/presets"
+	detailPath  = listPath + "/{preset_id}"
+	diffPath    = detailPath + "/diff"
+	copyPath    = detailPath + "/copy"
+	mirrorPath  = detailPath + "/mirror"
+	restorePath = detailPath + "/restore"
 )
 
 // Public are the area's routes. newRouter serves them behind the one person-auth gate
@@ -54,6 +56,7 @@ func Public(pool *pgxpool.Pool, blobs Blobs, starter Starter) []auth.Public {
 		route(http.MethodPost, copyPath, writes.copy),
 		route(http.MethodPatch, detailPath, writes.edit),
 		route(http.MethodPost, mirrorPath, writes.mirror),
+		route(http.MethodPost, restorePath, writes.restore),
 	}
 }
 
@@ -103,7 +106,7 @@ var problems = map[string]struct {
 	notMirrored:         {http.StatusConflict, "A Bambuddy preset is Bambuddy's own: it is not sent."},
 	keyReused:           {http.StatusUnprocessableEntity, "This Idempotency-Key was used for another request."},
 	invalidInput:        {http.StatusUnprocessableEntity, "The request is not a valid write."},
-	writePending:        {http.StatusServiceUnavailable, "The write has not answered yet, and it may still run. Send it again: a copy or an edit with the same Idempotency-Key."},
+	writePending:        {http.StatusServiceUnavailable, "The write has not answered yet, and it may still run. Send it again: a copy, an edit or a restore with the same Idempotency-Key."},
 	writesNotConfigured: {http.StatusServiceUnavailable, "Preset writes need Temporal, and this server has no address for it."},
 }
 

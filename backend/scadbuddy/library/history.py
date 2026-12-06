@@ -35,7 +35,14 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
-from scadbuddy.core.gitrepo import _FIELD, _RECORD, AUTHOR_EMAIL, AUTHOR_NAME, FULL_ID, GitRepo
+from scadbuddy.core.gitrepo import (
+    AUTHOR_EMAIL,
+    AUTHOR_NAME,
+    FIELD_SEPARATOR,
+    FULL_ID,
+    RECORD_SEPARATOR,
+    GitRepo,
+)
 from scadbuddy.core.gitrepo import COMMIT_ATTEMPTS as COMMIT_ATTEMPTS
 from scadbuddy.core.gitrepo import COMMIT_ID_PATTERN as COMMIT_ID_PATTERN
 from scadbuddy.core.gitrepo import COMMIT_RETRY_SECONDS as COMMIT_RETRY_SECONDS
@@ -554,7 +561,7 @@ class ModelHistory(GitRepo):
         log = self._out("log", "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%s", "--", slug)
         ours = [AUTHOR_NAME, AUTHOR_EMAIL, AUTHOR_NAME, AUTHOR_EMAIL]
         for line in log.splitlines():
-            commit, *identity, subject = line.split(_FIELD, 5)
+            commit, *identity, subject = line.split(FIELD_SEPARATOR, 5)
             if _SEED_SUBJECT.match(subject) and identity == ours:
                 return commit
             if subject in (f"Add {slug}", f"Delete {slug}") or subject.endswith(f" as {slug}"):
@@ -604,7 +611,7 @@ class ModelHistory(GitRepo):
         if completed.returncode != 0:
             return None
         newest: dict[str, str] = {}
-        for record in completed.stdout.split(_RECORD):
+        for record in completed.stdout.split(RECORD_SEPARATOR):
             commit, _, paths = record.strip().partition("\n")
             if not commit:
                 continue
@@ -630,7 +637,7 @@ class ModelHistory(GitRepo):
             *(model_path(model_id) for model_id in wanted),
         )
         newest: dict[str, str] = {}
-        for record in log.split(_RECORD):
+        for record in log.split(RECORD_SEPARATOR):
             commit, _, paths = record.strip().partition("\n")
             if not commit:
                 continue

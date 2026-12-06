@@ -130,8 +130,8 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # ASCII record/unit separators, spelled as git's own `%xNN` escapes so the argv
 # stays plain ASCII — an embedded NUL cannot be passed to execve at all — and
 # neither byte can occur inside a commit field.
-_RECORD = "\x1e"
-_FIELD = "\x1f"
+RECORD_SEPARATOR = "\x1e"
+FIELD_SEPARATOR = "\x1f"
 # The agent's trailers (core/authorship.py, #252) sit before the subject, which has to
 # stay last: `--name-status` appends its block after it.
 _LOG_FORMAT = (
@@ -1129,10 +1129,10 @@ def _parse_log(text: str) -> list[Revision]:
     """One record per ``\x1e``; the last field carries the subject and the name-status
     block, which ``--name-status`` appends after the formatted line."""
     revisions: list[Revision] = []
-    for record in text.split(_RECORD):
+    for record in text.split(RECORD_SEPARATOR):
         if not record.strip():
             continue
-        fields = record.split(_FIELD)
+        fields = record.split(FIELD_SEPARATOR)
         if len(fields) != 6:  # pragma: no cover - git always emits all six
             continue
         commit, author, date, principal, session, tail = fields
@@ -1152,7 +1152,7 @@ def _parse_log(text: str) -> list[Revision]:
     return revisions
 
 
-def _is_control(character: str) -> bool:
+def is_control(character: str) -> bool:
     """C0, DEL and C1: none of them belongs in a one-line subject."""
     return character < " " or "\x7f" <= character <= "\x9f"
 
@@ -1166,7 +1166,7 @@ def body_text(body: str) -> str:
     dropped, as :func:`subject_line` drops them, and trailing blanks trimmed. Its
     paragraphs stay. Never parsed as trailers: they follow it in a paragraph of their
     own, and git reads only the last one."""
-    kept = "".join(c for c in body.replace("\r\n", "\n") if c == "\n" or not _is_control(c))
+    kept = "".join(c for c in body.replace("\r\n", "\n") if c == "\n" or not is_control(c))
     lines = [line.rstrip() for line in kept.split("\n")]
     return "\n".join(lines).strip("\n")[:MAX_BODY].strip()
 
@@ -1183,6 +1183,6 @@ def subject_line(message: str) -> str:
     one-line summary, and a commit message is not a place to smuggle bytes
     through. A blank result would make `git commit` fail, so it falls back.
     """
-    flattened = "".join(" " if _is_control(character) else character for character in message)
+    flattened = "".join(" " if is_control(character) else character for character in message)
     collapsed = " ".join(flattened.split())
     return collapsed[:MAX_SUBJECT] if collapsed else "(no message)"

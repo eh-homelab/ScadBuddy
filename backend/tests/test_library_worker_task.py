@@ -412,6 +412,8 @@ async def test_a_failing_sweep_fails_its_activity(
     monkeypatch.setattr(main, "copy_templates", _broken(OSError("the volume is gone")))
     # #9889: the flow tasks of ended print blocks.
     monkeypatch.setattr(main, "sweep_block_tasks", _broken_async)
+    # #9989: the filament preset versions git lacks.
+    monkeypatch.setattr(main, "sweep_pending", _broken_async)
     monkeypatch.setattr(
         main, "ClaimStore", lambda root: SimpleNamespace(sweep=_broken(OSError("read-only")))
     )
@@ -419,7 +421,7 @@ async def test_a_failing_sweep_fails_its_activity(
         render=SimpleNamespace(prune=_broken_async, store=SimpleNamespace(read=None)),
         outputs=SimpleNamespace(rows=object(), bytes=None),
         projection=SimpleNamespace(pool=object(), conninfo=""),
-        store=SimpleNamespace(content=None),
+        store=SimpleNamespace(content=None, blobs=None),
         blobs=object(),
         refs=object(),
         config=SimpleNamespace(sweep_grace=60.0),
@@ -459,9 +461,10 @@ async def test_a_failing_sweep_fails_its_activity(
                 lifecycle=None,
                 integrations=None,
                 media_starter=None,
+                history=object(),  # #9989: read by the stubbed preset history sweep
             )
         ),
-        settings_store=SimpleNamespace(load=StoredSettings),
+        settings_store=SimpleNamespace(load=StoredSettings, pool=None),
         # #7234: the attempt media sweep's upload limit.
         settings=SimpleNamespace(media_upload_max_bytes=1 << 20),
         uploads=None,
@@ -544,7 +547,7 @@ async def test_the_prune_sweeps_heartbeat_while_they_run(
         settings_store=SimpleNamespace(load=lambda: None),
         uploads=None,
         # #7373: no blob store, so no upload blobs to sweep.
-        store=SimpleNamespace(content=None),
+        store=SimpleNamespace(content=None, blobs=None),
         # #2718: the claims sweep prunes batch prints too.
         components=SimpleNamespace(get=lambda key: SimpleNamespace(prune=slow_batches)),
     )
@@ -656,7 +659,9 @@ async def test_the_prune_sweeps_heartbeat_while_they_run(
         return 0
 
     monkeypatch.setattr(main, "sweep_block_tasks", slow_block_tasks)
-    state.settings_store = SimpleNamespace(load=StoredSettings)
+    # #9989: the filament preset versions git lacks, a read and a commit per version.
+    monkeypatch.setattr(main, "sweep_pending", slow_block_tasks)
+    state.settings_store = SimpleNamespace(load=StoredSettings, pool=None)
     # #2718: the claims sweep's batch-print store, beside the library index.
     state.components = SimpleNamespace(
         get=lambda key: SimpleNamespace(
@@ -697,6 +702,7 @@ async def test_the_prune_sweeps_heartbeat_while_they_run(
             lifecycle=None,
             integrations=None,
             media_starter=None,
+            history=object(),  # #9989: read by the stubbed preset history sweep
         )
     )
     activities = dict(zip(SWEEPS, main._housekeeping_activities(state), strict=True))  # type: ignore[arg-type]

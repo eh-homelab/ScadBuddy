@@ -55,6 +55,12 @@ from scadbuddy.bambuddy.models import LocalPresetDetail
 from scadbuddy.core.credentials import strip_credentials
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament.bb_sync_nudge import instance_for
+from scadbuddy.filament.preset_history import (
+    FROM_BAMBUDDY,
+    PresetHistory,
+    commit_written,
+    import_message,
+)
 from scadbuddy.filament.rfid_push import acquire_lock
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.orders.attachments import keep_file, read_blob
@@ -65,6 +71,9 @@ logger = logging.getLogger(__name__)
 
 Conn = Connection[DictRow]
 Source = Literal["3dfp", "bambuddy", "manual"]
+#: A version's commit message (`filament_preset_versions.message`): the text, one made
+#: from the preset's id (`preset_history.import_message`), or None for the default one.
+Message = str | Callable[[int], str] | None
 
 #: The ``blob_refs`` holder of a preset's versions.
 HOLDER: Final = "filament_preset"
@@ -206,9 +215,10 @@ def create_on(
     bb_instance: str | None = None,
     bb_updated_at: str | None = None,
     mirrored_sha256: str | None = None,
+    message: Message = None,
 ) -> int:
-    """A new preset at version 1, its blob ``key`` held; its id. On ``conn``, in the
-    caller's transaction."""
+    """A new preset at version 1, its blob ``key`` held, with ``message`` for its commit
+    (`preset_history.py`); its id. On ``conn``, in the caller's transaction."""
     _lock(conn)
     filament_type, colour, printers = facts(doc)
     row = conn.execute(
@@ -240,8 +250,9 @@ def create_on(
     preset_id: int = row["id"]
     conn.execute(
         "INSERT INTO filament_preset_versions (preset_id, version, blob_key, sha256,"
-        " fetch_run_id, bb_updated_at, made_by) VALUES (%s, 1, %s, %s, %s, %s, %s)",
-        (preset_id, key, sha256, fetch_run_id, bb_updated_at, made_by),
+        " fetch_run_id, bb_updated_at, made_by, message)"
+        " VALUES (%s, 1, %s, %s, %s, %s, %s, %s)",
+        (preset_id, key, sha256, fetch_run_id, bb_updated_at, made_by, _text(message, preset_id)),
     )
     _hold(conn, key, preset_id, 1)
     return preset_id
@@ -258,8 +269,10 @@ def version_on(
     made_by: str,
     fetch_run_id: UUID | None = None,
     bb_updated_at: str | None = None,
+    message: Message = None,
 ) -> int | None:
-    """``doc`` (kept as blob ``key``) as the preset's next version; that version, or
+    """``doc`` (kept as blob ``key``) as the preset's next version, with ``message`` for
+    its commit (`preset_history.py`); that version, or
     ``None`` when the preset holds this document already (its ``bb_updated_at`` is still
     moved to the one given, so a refresh does not read it again). On ``conn``, in the
     caller's transaction, under the preset's row lock."""
@@ -297,11 +310,25 @@ def version_on(
     )
     conn.execute(
         "INSERT INTO filament_preset_versions (preset_id, version, blob_key, sha256,"
-        " fetch_run_id, bb_updated_at, made_by) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-        (preset_id, version, key, sha256, fetch_run_id, bb_updated_at, made_by),
+        " fetch_run_id, bb_updated_at, made_by, message)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            preset_id,
+            version,
+            key,
+            sha256,
+            fetch_run_id,
+            bb_updated_at,
+            made_by,
+            _text(message, preset_id),
+        ),
     )
     _hold(conn, key, preset_id, version)
     return version
+
+
+def _text(message: Message, preset_id: int) -> str | None:
+    return message(preset_id) if callable(message) else message
 
 
 def rebind_on(conn: Conn, bb_preset_id: int, preset_id: int) -> int:
@@ -520,6 +547,7 @@ def _adopt_one(
             bb_updated_at=detail.updated_at,
             # The document came from Bambuddy: its mirror holds it already.
             mirrored_sha256=sha256,
+            message=import_message(FROM_BAMBUDDY),
         )
         record_instance_on(conn, instance)
         rebind_on(conn, detail.id, preset_id)
@@ -546,6 +574,7 @@ def _take_version(
             doc=doc,
             made_by="bambuddy",
             bb_updated_at=detail.updated_at,
+            message=import_message(FROM_BAMBUDDY),
         )
         if version is not None:
             # Bambuddy holds this document: it is its own.
@@ -561,11 +590,14 @@ async def adopt_held(
     blobs: BlobStore,
     held: PresetSource,
     instance: str | None = None,
+    *,
+    history: PresetHistory | None = None,
 ) -> int:
     """Every binding that names a Bambuddy local preset ``held`` holds as a filament
     preset names a ScadBuddy preset instead (Decision 6); how many presets it made. One
     whose preset ``held`` lacks keeps its Bambuddy id, which the native slicer refuses
-    (#7244). A preset already made for that id is reused."""
+    (#7244). A preset already made for that id is reused. The presets it made are
+    committed to ``history`` after their transactions (`preset_history.commit_written`)."""
 
     def bound() -> tuple[set[int], dict[int, int]]:
         with pool.connection() as conn:
@@ -605,6 +637,7 @@ async def adopt_held(
             )
     if made:
         logger.info("adopted Bambuddy local presets as ScadBuddy presets", extra={"count": made})
+        await commit_written(history, pool, blobs)
     return made
 
 
@@ -613,12 +646,16 @@ async def refresh_bambuddy(
     blobs: BlobStore,
     held: PresetSource,
     instance: str | None = None,
+    *,
+    history: PresetHistory | None = None,
 ) -> int:
     """A new version of each ``bambuddy`` preset whose Bambuddy ``updated_at`` in
     ``held`` moved since its document was taken (Decision 4); how many changed. A preset
     gone from Bambuddy stays as it was: ScadBuddy holds it now. With ``instance``, only
     a preset of that Bambuddy (or of an unrecorded one) is refreshed: ``held`` is the
-    configured Bambuddy's, whose same id is another preset after a URL change."""
+    configured Bambuddy's, whose same id is another preset after a URL change. The new
+    versions are committed to ``history`` after their transactions
+    (`preset_history.commit_written`)."""
 
     def ours() -> list[dict[str, Any]]:
         with pool.connection() as conn:
@@ -654,6 +691,8 @@ async def refresh_bambuddy(
         key, sha256 = await keep_document(blobs, body)
 
         changed += await asyncio.to_thread(_take_version, pool, p["id"], detail, doc, key, sha256)
+    if changed:
+        await commit_written(history, pool, blobs)
     return changed
 
 
@@ -675,16 +714,18 @@ async def import_presets(
     blobs: BlobStore,
     held: PresetSource,
     instance: str | None = None,
+    *,
+    history: PresetHistory | None = None,
 ) -> PresetImport:
     """`refresh_bambuddy`, then `adopt_held`, from ``held`` (the module's docstring says
-    who calls it), their presets marked as ``instance``'s, the Bambuddy ``held`` reads.
-    Each step runs even when the other failed; a failure is logged by its type and raised
-    once both ran."""
+    who calls it), their presets marked as ``instance``'s, the Bambuddy ``held`` reads,
+    and their versions committed to ``history``. Each step runs even when the other
+    failed; a failure is logged by its type and raised once both ran."""
     counts: dict[str, int] = {"updated": 0, "adopted": 0}
     failed: Exception | None = None
     for name, step in (("updated", refresh_bambuddy), ("adopted", adopt_held)):
         try:
-            counts[name] = await step(pool, blobs, held, instance)
+            counts[name] = await step(pool, blobs, held, instance, history=history)
         except Exception as error:
             logger.warning(
                 "a step of the Bambuddy preset import failed",
@@ -698,12 +739,16 @@ async def import_presets(
 
 
 async def import_from_bambuddy(
-    pool: ConnectionPool[Conn], blobs: BlobStore, settings: StoredSettings
+    pool: ConnectionPool[Conn],
+    blobs: BlobStore,
+    settings: StoredSettings,
+    history: PresetHistory | None = None,
 ) -> PresetImport:
-    """`import_presets` from the configured Bambuddy, read now (`LivePresets`)."""
+    """`import_presets` from the configured Bambuddy, read now (`LivePresets`), its
+    versions committed to ``history``."""
     async with client_for(settings) as client:
         instance = instance_for(settings.bambuddy_url) if settings.bambuddy_url else None
-        return await import_presets(pool, blobs, LivePresets(client), instance)
+        return await import_presets(pool, blobs, LivePresets(client), instance, history=history)
 
 
 def bound_bb_ids(pool: ConnectionPool[Conn]) -> set[int]:
@@ -734,6 +779,8 @@ async def adopt_at_start(
     blobs: Callable[[], BlobStore],
     load: Callable[[], StoredSettings],
     retry_s: float = ADOPT_RETRY_S,
+    *,
+    history: PresetHistory | None = None,
 ) -> None:
     """The API's start step (`slicing/component.py`): while a binding names a Bambuddy local
     id, `adopt_held` from the configured Bambuddy, whatever ``filament_sync.presets`` says
@@ -745,7 +792,7 @@ async def adopt_at_start(
     each an error the print dialog shows. One replica does it: each try takes the session
     try-lock `ADOPT_LOCK`; a replica that finds it held tries again every ``retry_s`` while
     bindings still name Bambuddy ids, so it takes over from a holder that ended first.
-    Never raises."""
+    The presets it makes are committed to ``history`` (`adopt_held`). Never raises."""
     while True:
         held = None
         try:
@@ -784,7 +831,11 @@ async def adopt_at_start(
                 return
             async with client_for(settings) as client:
                 made = await adopt_held(
-                    pool, blobs(), LivePresets(client), instance_for(settings.bambuddy_url)
+                    pool,
+                    blobs(),
+                    LivePresets(client),
+                    instance_for(settings.bambuddy_url),
+                    history=history,
                 )
             left = await asyncio.to_thread(bound_bb_ids, pool)
             logger.info(

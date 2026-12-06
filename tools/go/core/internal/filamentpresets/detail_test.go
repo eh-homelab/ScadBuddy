@@ -121,6 +121,32 @@ func TestDetailListsVersionsNewestFirstWithTheCurrentDocument(t *testing.T) {
 	}
 }
 
+func TestDetailListsEachVersionsCommitAndMessage(t *testing.T) {
+	e := newEnv(t)
+	id := e.preset("manual", "PLA", `{"name":"PLA","v":"1"}`, `{"name":"PLA","v":"2"}`, `{"name":"PLA","v":"3"}`)
+	e.exec(`UPDATE filament_preset_versions SET commit = $2, message = $3 WHERE preset_id = $1 AND version = 1`,
+		id, "0123456789abcdef0123456789abcdef01234567", "Hotter\n\nfor silk")
+	e.exec(`UPDATE filament_preset_versions SET commit = $2 WHERE preset_id = $1 AND version = 2`,
+		id, "89abcdef0123456789abcdef0123456789abcdef")
+	_, _, body := e.get(fmt.Sprintf("%s/%d", listPath, id))
+	var got []string
+	for _, v := range field(body, "versions").([]any) {
+		o := v.(jsonv.Object)
+		if !o.Has("commit") || !o.Has("message") {
+			t.Fatalf("version %s", jsonv.Dumps(v))
+		}
+		got = append(got, jsonv.Dumps(field(v, "commit"))+" "+jsonv.Dumps(field(v, "message")))
+	}
+	want := []string{
+		`null null`,
+		`"89abcdef0123456789abcdef0123456789abcdef" null`,
+		`"0123456789abcdef0123456789abcdef01234567" "Hotter\n\nfor silk"`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("versions\n got %q\nwant %q", got, want)
+	}
+}
+
 func TestDetailOfALostBlobHasNoDocument(t *testing.T) {
 	for want, change := range map[string]func(f *fakeBlobs, key string){
 		"document_missing":     func(f *fakeBlobs, key string) { f.drop(key) },

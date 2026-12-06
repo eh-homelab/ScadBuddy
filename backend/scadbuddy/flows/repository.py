@@ -42,16 +42,16 @@ from typing import Any
 
 from scadbuddy.core.authorship import PRINCIPAL_TRAILER, SESSION_TRAILER, AgentAuthor
 from scadbuddy.core.gitrepo import (
-    _FIELD,
-    _RECORD,
     DEFAULT_TIMEOUT,
+    FIELD_SEPARATOR,
     GIT,
     LOCK_NAME,
+    RECORD_SEPARATOR,
     GitError,
     GitRepo,
     RepoCoordinator,
     RevisionNotFoundError,
-    _is_control,
+    is_control,
 )
 from scadbuddy.flows.inputs import INPUTS_FILE
 
@@ -135,14 +135,14 @@ def _body_of(raw: str) -> str | None:
 def _display_name(text: str) -> str | None:
     """A display name as stored: one line of printable text, runs of blanks and control
     characters flattened to one space, as a commit subject is; None for a blank one."""
-    flat = "".join(" " if _is_control(c) else c for c in text)
+    flat = "".join(" " if is_control(c) else c for c in text)
     return " ".join(flat.split()) or None
 
 
 def _description(text: str) -> str | None:
     """A description as stored: Markdown, so its lines stay; other control characters
     go. None for a blank one."""
-    kept = "".join(c for c in text.replace("\r\n", "\n") if c == "\n" or not _is_control(c))
+    kept = "".join(c for c in text.replace("\r\n", "\n") if c == "\n" or not is_control(c))
     return kept.strip() or None
 
 
@@ -501,10 +501,10 @@ class FlowHistory(GitRepo):
         found: list[
             tuple[str, str, str, datetime, str, AgentAuthor | None, str | None, str | None]
         ] = []
-        for record in completed.stdout.split(_RECORD):
+        for record in completed.stdout.split(RECORD_SEPARATOR):
             if not record.strip():
                 continue
-            fields = record.split(_FIELD)
+            fields = record.split(FIELD_SEPARATOR)
             if len(fields) != 9:  # pragma: no cover - git always emits all nine
                 continue
             commit, when, subject, name, version_id, principal, session, builtin, raw_body = fields

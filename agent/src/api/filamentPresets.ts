@@ -39,6 +39,10 @@ export interface FilamentPresetVersion {
   made_at: string
   fetch_run_id: string | null
   bb_updated_at: string | null
+  /** #9989: the version's commit in the presets repository, null until it is committed. */
+  commit: string | null
+  /** #9989: the commit message the write stored, or null when its commit uses the default one. */
+  message: string | null
 }
 
 export interface FilamentPresetDetail extends FilamentPresetRow {
@@ -75,6 +79,13 @@ export interface FilamentPresetEdit {
   name?: string
   set?: Record<string, string | string[]>
   unset?: string[]
+  message?: string
+}
+
+export interface FilamentPresetRestore {
+  version: number
+  expected_version: number
+  message?: string
 }
 
 type Problem = { code?: string; detail?: string; title?: string; current_version?: number }
@@ -103,8 +114,15 @@ export interface FilamentPresetPaths {
   '/api/v1/filament/presets/{preset_id}/copy': {
     post: {
       parameters: { query?: never; header: { 'Idempotency-Key': string }; path: { preset_id: number }; cookie?: never }
-      requestBody: { content: { 'application/json': { name: string } } }
+      requestBody: { content: { 'application/json': { name: string; message?: string } } }
       responses: { 201: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetDetail } } } & Failure
+    }
+  }
+  '/api/v1/filament/presets/{preset_id}/restore': {
+    post: {
+      parameters: { query?: never; header: { 'Idempotency-Key': string }; path: { preset_id: number }; cookie?: never }
+      requestBody: { content: { 'application/json': FilamentPresetRestore } }
+      responses: { 200: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetEdited } } } & Failure
     }
   }
   '/api/v1/filament/presets/{preset_id}/mirror': {

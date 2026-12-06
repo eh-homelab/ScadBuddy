@@ -106,6 +106,7 @@ from scadbuddy.bambuddy.print_source import MAX_DOWNLOAD_BYTES
 from scadbuddy.bambuddy.runs import PrintRunStore, reap_run_holds
 from scadbuddy.batches.component import PRINT_BATCHES
 from scadbuddy.core.authorship import AgentAuthorship
+from scadbuddy.core.gitrepo import GitTimeoutError
 from scadbuddy.core.logging import configure_logging
 from scadbuddy.core.loop_watch import LoopWatch
 from scadbuddy.core.metrics import HttpMetrics
@@ -127,6 +128,7 @@ from scadbuddy.filament.component import FILAMENT
 from scadbuddy.filament.fila_presets import app_deps as fila_preset_deps
 from scadbuddy.filament.fila_presets import fila_presets_activity
 from scadbuddy.filament.inventory import PoolSbSpoolReads
+from scadbuddy.filament.preset_history import sweep_pending
 from scadbuddy.filament.preset_mirror import mirror_after_pull
 from scadbuddy.filament.preset_writes import preset_write_activities
 from scadbuddy.filament.print_uses import PoolPrintUses
@@ -278,6 +280,7 @@ from scadbuddy.workflows.housekeeping import (
     NATIVE_SLICES_SWEEP,
     PAYMENT_CAPTURES_SWEEP,
     PAYMENT_CLOSES_SWEEP,
+    PRESET_HISTORY_SWEEP,
     PREVIEWS_SWEEP,
     PRINTER_SYNC_SWEEP,
     PRINTER_WATCHES_SWEEP,
@@ -1086,6 +1089,10 @@ def _housekeeping_activities(state: AppState) -> list[Callable[..., Any]]:
     async def end_block_tasks() -> None:
         await _heartbeating(_end_block_tasks_logged(state))
 
+    @activity.defn(name=PRESET_HISTORY_SWEEP)
+    async def commit_preset_versions() -> None:
+        await _heartbeating(_commit_preset_versions_logged(state))
+
     return [
         prune_jobs,
         sweep_assets,
@@ -1123,6 +1130,7 @@ def _housekeeping_activities(state: AppState) -> list[Callable[..., Any]]:
         import_attempt_media,
         warm_listings,
         end_block_tasks,
+        commit_preset_versions,
     ]
 
 
@@ -1941,6 +1949,29 @@ async def _end_block_tasks_logged(state: AppState) -> None:
         logger.info("ended the tasks of ended print blocks", extra={"count": marked})
 
 
+async def _commit_preset_versions_logged(state: AppState) -> None:
+    """#9989: the filament preset versions git lacks, committed to the presets' repository
+    (`filament/preset_history.py` `sweep_pending`)."""
+    history = state.components.get(FILAMENT).history
+    if history is None:
+        return
+    try:
+        made = await sweep_pending(history, state.settings_store.pool, state.store.blobs)
+    except GitTimeoutError as error:
+        # Another run holding the write lock past the git timeout is expected: the next
+        # sweep commits what this one could not.
+        logger.warning(
+            "the presets' repository was busy; the next sweep commits the filament preset versions",
+            extra={"detail": str(error)},
+        )
+        return
+    except Exception:
+        logger.exception("could not commit the filament preset versions")
+        raise
+    if made:
+        logger.info("committed filament preset versions", extra={"count": made})
+
+
 async def _reap_run_holds_logged(state: AppState) -> None:
     """#6122: the LAN runs' holds on their sliced files that a run's end left. First
     (#6871) the LAN runs whose sequence is gone are recorded stopped, which drops their
@@ -2388,7 +2419,12 @@ async def _make_library_current(
 async def _import_presets(state: AppState) -> PresetImport:
     """The spool refresh's presets import (#7244), from the configured Bambuddy."""
     loaded = await asyncio.to_thread(state.settings_store.load)
-    return await import_from_bambuddy(state.settings_store.pool, state.store.blobs, loaded)
+    return await import_from_bambuddy(
+        state.settings_store.pool,
+        state.store.blobs,
+        loaded,
+        state.components.get(FILAMENT).history,
+    )
 
 
 async def _built_off_loop[T](build: Callable[[], T]) -> T:
@@ -2547,9 +2583,9 @@ def _library_activities(
         # The activity that links an unknown AMS tray to a spool (#7143, G5). The Go route in
         # tools/go/core/internal/unknowntrays starts it, through core's workflow LibraryRun.
         *_unknown_tray_activities(state),
-        # Copy, edit and send again of ScadBuddy's own filament presets (#7204, N7). The Go
-        # routes in tools/go/core/internal/filamentpresets start them, through core's
-        # workflow LibraryRun.
+        # Copy, edit, restore and send again of ScadBuddy's own filament presets (#7204,
+        # #9989). The Go routes in tools/go/core/internal/filamentpresets start them,
+        # through core's workflow LibraryRun.
         *_preset_write_activities(state),
         # A confirmed invoice's new Bambu spool types' presets from their filament ids
         # (#8774), which the confirm starts in the workflow FilaPresets.
@@ -2603,13 +2639,14 @@ def _unknown_tray_activities(state: AppState) -> list[Callable[..., Any]]:
 
 
 def _preset_write_activities(state: AppState) -> list[Callable[..., Any]]:
-    """The copy, edit and send again of a filament preset (#7204): the API alone holds the
-    database secret."""
+    """The copy, edit, send again and restore of a filament preset (#7204, #9989): the API
+    alone holds the database secret."""
     return list(
         preset_write_activities(
             lambda: state.settings_store.pool,
             lambda: state.store.blobs,
             lambda: state.settings_store.load(),
+            lambda: state.components.get(FILAMENT).history,
         ).values()
     )
 

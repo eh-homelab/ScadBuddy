@@ -76,6 +76,56 @@ async function presetOk<T>(pending: Promise<{ data?: T; error?: unknown; respons
   return ok(Promise.resolve(result), what)
 }
 
+/** Python's whitespace for `str.strip()`, as core's `pythonSpace` spells it: Unicode White_Space, and U+001C to U+001F. */
+const isPythonSpace = (cp: number) =>
+  (cp >= 0x09 && cp <= 0x0d) ||
+  (cp >= 0x1c && cp <= 0x20) ||
+  cp === 0x85 ||
+  cp === 0xa0 ||
+  cp === 0x1680 ||
+  (cp >= 0x2000 && cp <= 0x200a) ||
+  cp === 0x2028 ||
+  cp === 0x2029 ||
+  cp === 0x202f ||
+  cp === 0x205f ||
+  cp === 0x3000
+
+/** A commit message's subject: the text before the first "\n", less one "\r" (`preset_history.py` `split_message`). */
+const subjectOf = (message: string) => message.split('\n', 1)[0]!.replace(/\r$/, '')
+
+/**
+ * #9989: a preset write's commit message, as core's `withMessage` checks it
+ * (`tools/go/core/internal/filamentpresets/writes.go`): 1 to 2000 characters, counted as code
+ * points as Go counts runes, with no NUL; its first line (`subjectOf`) is the commit subject, not
+ * blank as Python's `str.strip` sees it (`isPythonSpace`) and at most 200 characters.
+ */
+const presetMessage = z
+  .string()
+  .refine((s) => [...s].length >= 1 && [...s].length <= 2000, 'a message is 1 to 2000 characters')
+  .refine((s) => !s.includes('\0'), 'the message holds a NUL character')
+  .refine((s) => ![...subjectOf(s)].every((c) => isPythonSpace(c.codePointAt(0)!)), 'the first line, its subject, is blank')
+  .refine((s) => [...subjectOf(s)].length <= 200, 'the first line, its subject, is over 200 characters')
+  .optional()
+  .describe(
+    'The commit message of the new version: its first line is the subject (at most 200 characters, not blank), ' +
+      'the rest its body; 2000 characters in all, with no NUL',
+  )
+
+const MESSAGE_TEXT =
+  '`message` is the commit message of the version it makes (1 to 2000 characters with no NUL; its first line, the ' +
+  'subject, not blank and at most 200 characters); without one the commit says what the write did.'
+
+/** How much of a message's subject a write's summary shows. */
+const SUMMARY_SUBJECT_MAX = 80
+
+/** ` with message "<subject>"` for a write's summary, the subject cut to `SUMMARY_SUBJECT_MAX` characters; empty with no message. */
+const withMessage = (message: string | undefined) => {
+  if (message === undefined) return ''
+  const subject = [...subjectOf(message)]
+  const shown = subject.length > SUMMARY_SUBJECT_MAX ? `${subject.slice(0, SUMMARY_SUBJECT_MAX).join('')}…` : subject.join('')
+  return ` with message "${shown}"`
+}
+
 /** The Go resolve route's problem codes (`tools/go/core/internal/unknowntrays/resolve.go`), #8489. */
 const RESOLVE_CODES = new Set([
   'tray_changed',
@@ -2648,7 +2698,7 @@ const tools: Tool[] = [
       'spools use it. `source` says where the preset came from: `3dfp` (fetched from 3dfilamentprofiles.com), ' +
       '`bambuddy` (taken from Bambuddy) or `manual` (made in ScadBuddy). Only a `manual` preset can be edited. ' +
       '`mirror` is the state of its copy in Bambuddy: `sent`, `pending`, `failed` or `bambuddy_owned`. ' +
-      '`source` and `type_id` limit the list. The order is by name. The tools filament_preset_copy, filament_preset_update and filament_preset_mirror write them. ' +
+      '`source` and `type_id` limit the list. The order is by name. The tools filament_preset_copy, filament_preset_update, filament_preset_restore and filament_preset_mirror write them. ' +
       'Writes nothing.',
     input: z.object({
       source: z.enum(['3dfp', 'bambuddy', 'manual']).optional(),
@@ -2672,8 +2722,12 @@ const tools: Tool[] = [
     description:
       'One filament preset (#7204), as filament_preset_list shows it, with its `versions` and its `document`: the ' +
       'slicer settings of the current version, as text values. Credentials are never in it. `document` is null when ' +
-      'it cannot be read, and `document_error` says why. Only a `manual` preset can be edited. The tools filament_preset_copy, ' +
-      'filament_preset_update and filament_preset_mirror write them. 404 `preset_not_found`. Writes nothing.',
+      'it cannot be read, and `document_error` says why. Each of the `versions` (newest first) has `version`, ' +
+      '`sha256`, `made_by`, `made_at`, `commit` (the sha of its commit in the presets repository, null until it is ' +
+      'committed) and `message` (the message it was written with; null when it has none, and its commit then says ' +
+      'what the write did). Only a `manual` preset can be ' +
+      'edited. The tools filament_preset_copy, filament_preset_update, filament_preset_restore and ' +
+      'filament_preset_mirror write them. 404 `preset_not_found`. Writes nothing.',
     input: z.object({ preset_id: z.number().int().positive() }),
     risk: 'read',
     source: SOURCE,
@@ -2720,22 +2774,24 @@ const tools: Tool[] = [
       'Copy a filament preset (#7204) as a new `manual` preset named `name` (1 to 200 characters). It is a ' +
       'new preset at version 1 and answers it as filament_preset_get does. While the setting ' +
       '`filament_preset_mirror` is on, it also writes the copy to Bambuddy through the mirror; the `mirror` field ' +
-      'says how that went, and filament_preset_mirror sends it again. A repeat of the same call gets the first ' +
-      'answer. Problems, each with a `code`: 422 `invalid_input` (the name or the call is not valid), 422 ' +
+      'says how that went, and filament_preset_mirror sends it again. ' +
+      MESSAGE_TEXT +
+      ' A repeat of the same call gets the first ' +
+      'answer. Problems, each with a `code`: 422 `invalid_input` (the name, the message or the call is not valid), 422 ' +
       '`idempotency_key_reused`, 404 `preset_not_found`, 409 `document_missing` (the store lost the preset ' +
       'document), 503 `writes_not_configured`, and 503 `preset_write_pending` (the write may still run: read the ' +
       'presets before you repeat it). Any other failure is 500. Writes ScadBuddy, and Bambuddy through the mirror. Approved first.',
-    input: z.object({ preset_id: z.number().int().positive(), name: z.string().min(1).max(200) }),
+    input: z.object({ preset_id: z.number().int().positive(), name: z.string().min(1).max(200), message: presetMessage }),
     risk: 'outward',
     source: SOURCE,
     routes: [],
-    summarize: ({ preset_id, name }) => `Copy filament preset ${preset_id} as "${name}"`,
-    handler: async ({ preset_id, name }, ctx) =>
+    summarize: ({ preset_id, name, message }) => `Copy filament preset ${preset_id} as "${name}"${withMessage(message)}`,
+    handler: async ({ preset_id, ...body }, ctx) =>
       json(
         await presetOk(
           filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/copy', {
             params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
-            body: { name },
+            body,
           }),
           `copy filament preset ${preset_id}`,
         ),
@@ -2751,7 +2807,9 @@ const tools: Tool[] = [
       'is refused 409 `version_moved` with `current_version`, and nothing is written. `name` renames it (1 to ' +
       '200 characters). `set` gives settings by key; a value is a string or a list of strings. `unset` lists the ' +
       'keys to remove. A key matches `^[A-Za-z0-9_.-]{1,128}$`. `set` and `unset` hold at most 500 keys together. ' +
-      'An edit needs a `name`, a `set` or an `unset`. `name` and credential keys are refused as keys. The ' +
+      'An edit needs a `name`, a `set` or an `unset`. `name` and credential keys are refused as keys. ' +
+      MESSAGE_TEXT +
+      ' The ' +
       'answer is `changed` (false when the edit changes nothing, so no version is made) and the `preset`. While ' +
       'the setting `filament_preset_mirror` is on, it also writes the new version to Bambuddy through the mirror; ' +
       'filament_preset_mirror sends it again. Problems, each with a `code`: 409 `not_manual` (the preset is not ' +
@@ -2765,11 +2823,13 @@ const tools: Tool[] = [
       name: z.string().min(1).max(200).optional(),
       set: z.record(z.string(), z.union([z.string(), z.array(z.string())])).optional(),
       unset: z.array(z.string()).optional(),
+      message: presetMessage,
     }),
     risk: 'outward',
     source: SOURCE,
     routes: [],
-    summarize: ({ preset_id, expected_version }) => `Edit filament preset ${preset_id} (from version ${expected_version})`,
+    summarize: ({ preset_id, expected_version, message }) =>
+      `Edit filament preset ${preset_id} (from version ${expected_version})${withMessage(message)}`,
     handler: async ({ preset_id, ...body }, ctx) =>
       json(
         await presetOk(
@@ -2783,6 +2843,48 @@ const tools: Tool[] = [
   }),
 
   defineTool({
+    name: 'filament_preset_restore',
+    label: 'Restore a filament preset version',
+    description:
+      'Restore an earlier version of a filament preset (#9989): its document becomes the preset\'s next version, ' +
+      'and its name the preset\'s when it has one. Only a `manual` preset can be restored; copy any other one ' +
+      'first with filament_preset_copy. `version` is the version to restore, from the `versions` that ' +
+      'filament_preset_get lists. `expected_version` is the `version` you read; a newer one is refused 409 ' +
+      '`version_moved` with `current_version`, and nothing is written. ' +
+      '`message` is the commit message of the version it makes (1 to 2000 characters with no NUL; its first line, the ' +
+      'subject, not blank and at most 200 characters); without one it is `Restore sb-<id> to version <n>`. The answer is `changed` (false when the preset already holds that document, so no version is made) and ' +
+      'the `preset`. While the setting `filament_preset_mirror` is on, it also writes the new version to ' +
+      'Bambuddy through the mirror; filament_preset_mirror sends it again. A repeat of the same call gets the ' +
+      'first answer. Problems, each with a `code`: 409 `not_manual` (the preset is not manual: copy it first), ' +
+      '409 `version_moved`, 404 `version_not_found` (the preset has no such version), 404 `preset_not_found`, ' +
+      '409 `document_missing` (the store lost that version\'s document), 422 `invalid_input`, 422 ' +
+      '`idempotency_key_reused`, 503 `writes_not_configured`, and 503 `preset_write_pending` (the write may ' +
+      'still run: read the preset before you repeat it). Any other failure is 500. Writes ScadBuddy, and ' +
+      'Bambuddy through the mirror. Approved first.',
+    input: z.object({
+      preset_id: z.number().int().positive(),
+      version: z.number().int().positive(),
+      expected_version: z.number().int().positive(),
+      message: presetMessage,
+    }),
+    risk: 'outward',
+    source: SOURCE,
+    routes: [],
+    summarize: ({ preset_id, version, expected_version, message }) =>
+      `Restore filament preset ${preset_id} to version ${version} (from version ${expected_version})${withMessage(message)}`,
+    handler: async ({ preset_id, ...body }, ctx) =>
+      json(
+        await presetOk(
+          filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/restore', {
+            params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
+            body,
+          }),
+          `restore filament preset ${preset_id} to version ${body.version}`,
+        ),
+      ),
+  }),
+
+  defineTool({
     name: 'filament_preset_mirror',
     label: 'Send a filament preset to Bambuddy again',
     description:
@@ -2790,7 +2892,7 @@ const tools: Tool[] = [
       'is `outcome` and the `preset` row. `outcome` is `sent` (Bambuddy took it), `failed` (the send ran and ' +
       "failed; the preset's `mirror_error` says why), `busy` (another send of this preset runs: read the preset " +
       'again later), `in_sync` (nothing to send: Bambuddy has it already) or `pending` (the send did not finish ' +
-      'in time and may still run). This is the one write of the three that does not change the preset. Problems, ' +
+      'in time and may still run). Unlike the copy, the edit and the restore, it does not change the preset. Problems, ' +
       'each with a `code`: 409 `mirror_off` (the setting `filament_preset_mirror` is off), 409 `not_configured` ' +
       '(no Bambuddy is set), 409 `instance_changed` (the Bambuddy URL changed: reset the links first), 409 ' +
       '`not_mirrored` (a `bambuddy` preset is Bambuddy\'s own), 404 `preset_not_found`, 503 ' +
