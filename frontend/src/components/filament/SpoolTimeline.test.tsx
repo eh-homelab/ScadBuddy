@@ -64,7 +64,7 @@ describe('the spool timeline', () => {
 
   it('links a plate to its order and to its print', () => {
     renderPage(<SpoolTimeline rows={rows} catalogs={catalogs} types={types} />)
-    expect(within(items()[1]!).getByRole('link', { name: 'Print 41' })).toHaveAttribute('href', '/prints/41')
+    expect(within(items()[1]!).getByRole('link', { name: 'Print 41' })).toHaveAttribute('href', '/history/41')
     expect(within(items()[2]!).getByRole('link', { name: 'Its order' })).toHaveAttribute('href', '/orders/order-7')
   })
 

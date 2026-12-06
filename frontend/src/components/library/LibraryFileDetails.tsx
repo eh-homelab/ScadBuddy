@@ -22,7 +22,7 @@ import type { TransferMode } from './TransferLibraryFilesDialog'
 
 const PlateScene = lazy(async () => ({ default: (await import('../print/PlateScene')).PlateScene }))
 
-/** How many of the file's prints the drawer lists; the Prints page has the rest. */
+/** How many of the file's prints the drawer lists; the History page has the rest. */
 const PRINTS_SHOWN = 5
 
 /** The 3D view keeps the file's own colours: none swapped. One map, so it never changes. */

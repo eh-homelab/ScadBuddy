@@ -754,7 +754,7 @@ describe('LibraryPage, item context (#975)', () => {
     const filename = card.querySelector('[data-filename]')?.getAttribute('data-filename') ?? ''
     expect(within(card).getByRole('link', { name: `Prints of ${filename}` })).toHaveAttribute(
       'href',
-      '/prints?file=89',
+      '/history?file=89',
     )
   })
 
@@ -1304,11 +1304,11 @@ describe('LibraryPage file details (#1031)', () => {
     const history = await within(drawer).findByTestId('library-details-prints')
     await waitFor(() => expect(within(history).getAllByRole('link', { name: /Print of file 89/ })).toHaveLength(2))
     expect(within(history).getAllByRole('link', { name: /Print of file 89/ }).map((a) => a.getAttribute('href'))).toEqual([
-      '/prints/7001',
-      '/prints/7002',
+      '/history/7001',
+      '/history/7002',
     ])
     expect(history).toHaveTextContent(/failed/i)
-    expect(within(drawer).getByRole('link', { name: /All prints of this file/ })).toHaveAttribute('href', '/prints?file=89')
+    expect(within(drawer).getByRole('link', { name: /All prints of this file/ })).toHaveAttribute('href', '/history?file=89')
     expect(within(drawer).getByRole('button', { name: 'Download' })).toBeInTheDocument()
     expect(within(drawer).getByRole('button', { name: 'Print' })).toBeInTheDocument()
 

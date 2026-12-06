@@ -6,7 +6,7 @@ import type { NowCard } from './nowCards'
 export const QUEUE_SHOWN = 8
 
 /**
- * #3745 — a print that has no outcome yet, as a row of the Prints list: a printer's
+ * #3745 — a print that has no outcome yet, as a row of the History list: a printer's
  * working job (printing or paused), or a Bambuddy queue item still to print.
  *
  * One identity per print, `key`, from what the page's reads already carry:

@@ -16,7 +16,7 @@ import { useAsync } from '../lib/useAsync'
 import { Button } from '@/components/ui/button'
 
 /**
- * #310 — every print of every template (`/prints`, plan §2.7), and (#3745) every print
+ * #310 — every print of every template (History, `/history`, plan §2.7), and (#3745) every print
  * with no outcome yet, in one list: each print once, its row going from queued to
  * printing to finished in place (`liveJobs`, `printRows`). The printers' own state
  * (camera, HMS errors, plate, run controls) is on `/printers`; a printing row links to
@@ -63,10 +63,9 @@ export function PrintsPage() {
       <div className="mx-auto max-w-page px-4 py-6">
         <div className="mb-5 flex items-start justify-between gap-3">
           <div>
-            <h1 className="text-lg font-semibold tracking-tight">Prints</h1>
+            <h1 className="text-lg font-semibold tracking-tight">History</h1>
             <p className="mt-0.5 text-[13px] text-subtle">
-              What waits in Bambuddy's queue, what prints now, and every print of a ScadBuddy output, as Bambuddy
-              archived it.
+              What prints now and what waits to print, then every print that has finished, newest first.
             </p>
           </div>
           {bambuddy && (

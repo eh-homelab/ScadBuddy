@@ -37,7 +37,7 @@ describe('IdJson', () => {
     )
     // Bambuddy's slice job is its own integer id: no ScadBuddy job.
     expect(screen.queryByRole('link', { name: '12' })).toBeNull()
-    expect(screen.getByRole('link', { name: '7' })).toHaveAttribute('href', '/prints/7')
+    expect(screen.getByRole('link', { name: '7' })).toHaveAttribute('href', '/history/7')
     expect(screen.queryByRole('link', { name: '"plain"' })).toBeNull()
   })
 

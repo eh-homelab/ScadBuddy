@@ -38,7 +38,7 @@ test.describe('printers', () => {
     await expect(path).toHaveText('Over the LAN')
 
     // In the app, not a reload: the mock backend's state lives in the page.
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Prints' }).click()
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'History' }).click()
     await expect(page.getByTestId('printer-now-1').getByText('Bambuddy', { exact: true })).toBeVisible()
     // The printer just linked to Garage: still answered through Bambuddy (Garage has no LAN link).
     await expect(page.getByTestId('printer-now-2').getByText('Bambuddy', { exact: true })).toBeVisible()

@@ -1,12 +1,12 @@
 import { expect, test } from '@playwright/test'
 
 // #4698 — "Import print": a Bambuddy archive ScadBuddy did not print, linked to a model
-// from the Prints page, then listed on that model's Prints tab.
+// from History, then listed on that model's Prints tab.
 test.describe('import print (#4698)', () => {
   test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack is covered by real-backend.spec.ts')
 
   test('links an unlinked archive to a model, which then lists it', async ({ page }) => {
-    await page.goto('/prints')
+    await page.goto('/history')
     await page.getByTestId('import-print').click()
     const dialog = page.getByRole('dialog', { name: 'Import print' })
     await dialog.getByTestId('past-9105').click()

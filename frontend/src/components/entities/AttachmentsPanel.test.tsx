@@ -80,7 +80,7 @@ describe('AttachmentsPanel (#6950)', () => {
 
     const card = await screen.findByRole('listitem', { name: 'First layer' })
     expect(within(card).queryByRole('img')).not.toBeInTheDocument()
-    expect(within(card).getByRole('link', { name: 'Open the print' })).toHaveAttribute('href', '/prints/42')
+    expect(within(card).getByRole('link', { name: 'Open the print' })).toHaveAttribute('href', '/history/42')
     expect(screen.queryByLabelText('Attach files')).not.toBeInTheDocument()
     expect(within(card).queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument()
   })

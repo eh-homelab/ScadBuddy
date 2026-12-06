@@ -25,10 +25,10 @@ const REAGAN = outputs[0]!
 function render(id: number | string) {
   return renderPage(
     <Routes>
-      <Route path="/prints/queue/:itemId" element={<QueueItemPage />} />
-      <Route path="/prints/:archiveId" element={<Landed name="print" />} />
+      <Route path="/history/queue/:itemId" element={<QueueItemPage />} />
+      <Route path="/history/:archiveId" element={<Landed name="print" />} />
     </Routes>,
-    { route: `/prints/queue/${id}` },
+    { route: `/history/queue/${id}` },
   )
 }
 
@@ -312,7 +312,7 @@ describe('QueueItemPage (#3744)', () => {
 
     expect(await screen.findByRole('heading', { level: 1, name: 'This queue item is gone' })).toBeInTheDocument()
     expect(screen.getByText(/Bambuddy no longer has queue item 999/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Back to the prints' })).toHaveAttribute('href', '/prints')
+    expect(screen.getByRole('link', { name: 'Back to History' })).toHaveAttribute('href', '/history')
   })
 
   it('says why when the item cannot be read', async () => {

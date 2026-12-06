@@ -444,7 +444,7 @@ same way, `vite.config.ts`).
   (`forgetSpoolPickerChoice`). The feature page: `docs/features/spools-and-filament.md`.
 - The print watcher (#4699 phase 2): Settings › Printing › "Print watcher"
   (`pages/settings/sections/print-watcher.tsx`; the list fields' form values are
-  comma-joined, `values.ts` `sourcesValue`, `printerIdsValue`, `registryIdsValue`), and the Prints page's
+  comma-joined, `values.ts` `sourcesValue`, `printerIdsValue`, `registryIdsValue`), and History's
   "Unsorted imports" (`components/prints/UnsortedImports.tsx`). The inbox reads ScadBuddy
   only, so it shows on every backend before Bambuddy's lists are asked for. "Link…" opens
   `ImportPrintDialog` with `start`: that print, and the source the watcher recorded chosen

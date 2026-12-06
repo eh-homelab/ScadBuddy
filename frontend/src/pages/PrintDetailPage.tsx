@@ -9,7 +9,7 @@ import type { Slide } from '../components/media/slides'
 import { PrintPicker } from '../components/PrintPicker'
 import { PrintAttachments } from '../components/prints/PrintAttachments'
 import { ParamsTable, PrintFiles } from '../components/prints/PrintFiles'
-import { libraryPrintsPath, printerLabel } from '../components/prints/prints'
+import { HISTORY_PATH, libraryPrintsPath, printerLabel } from '../components/prints/prints'
 import { PrintStatus } from '../components/prints/PrintStatus'
 import { DELETED_STATUS, isUnfinished, statusLabel } from '../components/prints/status'
 import { Hint } from '../components/Hint'
@@ -155,7 +155,7 @@ export function PrintDetailPage() {
         <h1 className="text-base font-medium">No such print</h1>
         <p className="mt-2 text-sm text-muted-foreground">{state.error?.message}</p>
         <Button asChild variant="outline" className="mt-4">
-          <Link to="/prints">Back to the prints</Link>
+          <Link to={HISTORY_PATH}>Back to History</Link>
         </Button>
       </div>
     )
@@ -178,8 +178,8 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-page px-4 py-6">
         <nav aria-label="Breadcrumb" className="mb-2 flex items-baseline gap-1.5 text-xs text-muted-foreground">
-          <Link to="/prints" className="hover:text-foreground">
-            Prints
+          <Link to={HISTORY_PATH} className="hover:text-foreground">
+            History
           </Link>
           <ChevronRightIcon aria-hidden="true" className="size-3 self-center" />
           {print.slug !== null ? (

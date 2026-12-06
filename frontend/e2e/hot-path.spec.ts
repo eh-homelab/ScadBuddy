@@ -77,8 +77,8 @@ test.describe('native hot path (msw)', () => {
     await dialog.getByRole('button', { name: 'Done' }).click()
 
     // In-app, so the mock keeps the run: a full navigation would start it again.
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Prints' }).click()
-    // #3745 — the job is a row of the Prints list; the printer is on /printers. The
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'History' }).click()
+    // #3745 — the job is a row of the History list; the printer is on /printers. The
     // LAN watch's reports follow it on the `printers` topic: 30 %, 80 %, then done.
     const prints = page.getByRole('list', { name: 'Prints' })
     await expect(prints).toContainText('Printing 30%')

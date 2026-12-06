@@ -170,7 +170,7 @@ describe('QueuedPanel · a run queued on a busy printer', () => {
     expect(screen.getByTestId('lan-queued-place')).toHaveTextContent(
       '1 earlier run waits for H2C. The run whose plate is said clear first starts first.',
     )
-    expect(screen.getByRole('link', { name: 'Open the queue' })).toHaveAttribute('href', '/prints')
+    expect(screen.getByRole('link', { name: 'Open the queue' })).toHaveAttribute('href', '/history')
     expect(items).not.toHaveTextContent('Sliced and sent')
     expect(items).not.toHaveTextContent('may still have been queued')
   })

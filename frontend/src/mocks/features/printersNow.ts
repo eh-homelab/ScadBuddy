@@ -7,7 +7,7 @@ import { printersState } from './printers'
 /**
  * #977 — what each printer is doing now: the H2C paused on the 2026-10-01 spaghetti
  * detection (a job Bambuddy started, which the history does not list), a print
- * ScadBuddy queued and linked (#3741; the history's printing print 37, so the Prints
+ * ScadBuddy queued and linked (#3741; the history's printing print 37, so the History
  * list shows it once, #3745), and an idle printer.
  */
 export const PRINTERS_NOW: PrinterNow[] = [

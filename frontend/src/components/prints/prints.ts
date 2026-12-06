@@ -2,14 +2,17 @@ import type { PrintDetail, PrintSummary, ScadBuddyJob } from '../../api/types'
 import { editPath } from '../../lib/deeplink'
 import type { Slide } from '../media/slides'
 
+/** #9561 — the History page: every print, happening and happened. `/prints…` redirects here. */
+export const HISTORY_PATH = '/history'
+
 /** The print detail page (#311). */
 export function printPath(archiveId: number): string {
-  return `/prints/${archiveId}`
+  return `${HISTORY_PATH}/${archiveId}`
 }
 
 /** #3744 — the page of one Bambuddy queue item. */
 export function queueItemPath(itemId: number): string {
-  return `/prints/queue/${itemId}`
+  return `${HISTORY_PATH}/queue/${itemId}`
 }
 
 /**
@@ -24,12 +27,12 @@ export function scadbuddyJobPath(job: ScadBuddyJob, queueItemId?: number): strin
   if (job.output_id != null) return editPath(job.output_id)
   if (job.library_file_id != null) return `/library?file=${job.library_file_id}`
   // A subject names an output or a library file; this is for a key of neither.
-  return '/prints'
+  return HISTORY_PATH
 }
 
 /** #1755 — the history of one Bambuddy library file's prints. */
 export function libraryPrintsPath(fileId: number): string {
-  return `/prints?file=${fileId}`
+  return `${HISTORY_PATH}?file=${fileId}`
 }
 
 /**

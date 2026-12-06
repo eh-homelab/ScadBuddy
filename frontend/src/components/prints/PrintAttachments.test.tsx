@@ -12,9 +12,9 @@ import { PrintDetailPage } from '../../pages/PrintDetailPage'
 function render() {
   return renderPage(
     <Routes>
-      <Route path="/prints/:archiveId" element={<PrintDetailPage />} />
+      <Route path="/history/:archiveId" element={<PrintDetailPage />} />
     </Routes>,
-    { route: '/prints/35' },
+    { route: '/history/35' },
   )
 }
 

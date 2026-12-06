@@ -35,7 +35,7 @@ test.describe('printers page', () => {
     // The open dialog hides the card from the role tree, so the swatch is read after it closes.
     await expect(third).toContainText('Shop PLA')
 
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Prints' }).click()
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'History' }).click()
     await page.getByRole('link', { name: `Slots of ${H2C_NAME}` }).click()
     await expect(page).toHaveURL(new RegExp(`/printers#printer-${H2C_ID}$`))
     await expect(page.getByRole('region', { name: H2C_NAME, exact: true })).toBeInViewport()

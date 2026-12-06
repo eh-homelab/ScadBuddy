@@ -34,7 +34,7 @@ Activity (both imported eagerly, `src/App.tsx:6-7`) is a lazily loaded chunk
 | `/new`, `/m/:slug/source`, `/m/:slug/source/:file` | `NewModelPage`, `EditSourcePage`, `EditSourceFilePage` (Monaco) | [source editing](../features/source-editing.md) |
 | `/m/:slug` | `CustomizePage` | [customizer](../features/customizer-and-parameters.md) |
 | `/m/:slug/history`, `/m/:slug/versions` | `HistoryPage`, `VersionsPage` | [versions and history](../features/versions-and-history.md) |
-| `/m/:slug/prints`, `/prints`, `/prints/:archiveId`, `/prints/queue/:itemId` | `TemplatePrintsPage`, `PrintsPage`, `PrintDetailPage`, `QueueItemPage` | [print history](../features/print-history-and-watcher.md) |
+| `/m/:slug/prints`, `/history`, `/history/:archiveId`, `/history/queue/:itemId` (`/prints/*` redirects) | `TemplatePrintsPage`, `PrintsPage`, `PrintDetailPage`, `QueueItemPage` (`MovedPrints`) | [print history](../features/print-history-and-watcher.md) |
 | `/printers` | `PrintersPage`: each printer's card with its nozzles and AMS slots; `#printer-<id>` scrolls to one card (#8948) | [spools and filament](../features/spools-and-filament.md) |
 | `/edit/:outputId` | `EditPage` | [Arrange](../features/arrange-and-plates.md) |
 | `/library/*` | `LibraryPage` | [print library](../features/print-library.md) |
