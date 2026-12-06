@@ -106,6 +106,7 @@ from scadbuddy.bambuddy.print_source import MAX_DOWNLOAD_BYTES
 from scadbuddy.bambuddy.runs import PrintRunStore, reap_run_holds
 from scadbuddy.batches.component import PRINT_BATCHES
 from scadbuddy.core.authorship import AgentAuthorship
+from scadbuddy.core.gitrepo import GitTimeoutError
 from scadbuddy.core.logging import configure_logging
 from scadbuddy.core.loop_watch import LoopWatch
 from scadbuddy.core.metrics import HttpMetrics
@@ -1956,6 +1957,14 @@ async def _commit_preset_versions_logged(state: AppState) -> None:
         return
     try:
         made = await sweep_pending(history, state.settings_store.pool, state.store.blobs)
+    except GitTimeoutError as error:
+        # Another run holding the write lock past the git timeout is expected: the next
+        # sweep commits what this one could not.
+        logger.warning(
+            "the presets' repository was busy; the next sweep commits the filament preset versions",
+            extra={"detail": str(error)},
+        )
+        return
     except Exception:
         logger.exception("could not commit the filament preset versions")
         raise

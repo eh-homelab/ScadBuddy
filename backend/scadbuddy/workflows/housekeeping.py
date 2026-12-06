@@ -496,9 +496,10 @@ WARM_LISTINGS_TIMEOUT = timedelta(minutes=5)
 #: A read of the blocks to end, then per block its record and its tasks, and per task a
 #: mark and an Update tried up to `block_end.ATTEMPTS` times (about 16 s of waits).
 BLOCK_TASKS_TIMEOUT = timedelta(minutes=5)
-#: A count, then batches of `commit_pending`'s default limit until a batch records none:
-#: per batch a read, the documents from the blob store and a git commit per version, under
-#: the write lock, whose wait is bounded by the git timeout.
+#: A count, then batches of `commit_pending`'s default limit, each followed by a count,
+#: until the count does not fall (`commit_all_pending`): per batch a read, the documents
+#: from the blob store and a git commit per version, under the write lock, whose wait is
+#: bounded by the git timeout.
 PRESET_HISTORY_TIMEOUT = timedelta(minutes=10)
 #: What a run spends between its activities: workflow tasks, and a start on a busy worker.
 RUN_MARGIN = timedelta(minutes=3)

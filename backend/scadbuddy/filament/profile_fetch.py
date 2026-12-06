@@ -948,15 +948,7 @@ async def _import_once(
     done = await asyncio.to_thread(finish)
     if ending.written:
         # The versions to git after the commit (#9989); a failure never fails the import.
-        try:
-            history = state.components.get(FILAMENT).history
-        except Exception as error:
-            logger.warning(
-                "no filament preset history to commit the import to; the sweep commits it",
-                extra={"error": type(error).__name__},
-            )
-            history = None
-        await commit_written(history, pool, state.store.blobs)
+        await commit_written(state.components.get(FILAMENT).history, pool, state.store.blobs)
         # After the commit, and a failure never fails the import (#7176 Decision 11).
         settings = await asyncio.to_thread(state.settings_store.load)
         own = FilamentPresetStore(pool, lambda: state.store.blobs)

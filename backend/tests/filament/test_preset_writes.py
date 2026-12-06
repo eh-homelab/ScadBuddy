@@ -5,6 +5,8 @@ once per idempotency key, and then sends it to Bambuddy (respx) after the commit
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -19,8 +21,10 @@ from temporalio.exceptions import ApplicationError
 
 from scadbuddy import main
 from scadbuddy.core.gitrepo import GitError
+from scadbuddy.filament import preset_history, preset_writes
 from scadbuddy.filament.preset_history import (
     PRESET_VERSION_TRAILER,
+    WRITE_COMMIT_TIMEOUT,
     PresetHistory,
     commit_pending,
     preset_path,
@@ -32,6 +36,7 @@ from scadbuddy.filament.preset_writes import (
     MAX_EDIT_KEYS,
     MIRROR_AGAIN_ACTIVITY,
     PRESET_WRITE_ACTIVITIES,
+    WRITE_MIRROR_TIMEOUT,
     PresetCopyInput,
     PresetEditInput,
     PresetMirrorInput,
@@ -98,6 +103,19 @@ class _Broken(PresetHistory):
 
     def commit_versions(self, versions: Any, record: Any) -> int:
         raise GitError("the share is read-only")
+
+
+class _Slow(PresetHistory):
+    """A repository whose version commits wait until ``release`` is set, as one whose
+    write lock a sweep's batch holds does; then it commits nothing."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root, timeout=10.0, coordinator=None)
+        self.release = threading.Event()
+
+    def commit_versions(self, versions: Any, record: Any) -> int:
+        self.release.wait(10.0)
+        return 0
 
 
 def _commit(pool: PgPool, preset_id: int, version: int) -> str | None:
@@ -427,6 +445,56 @@ async def test_an_edit_succeeds_when_git_fails(pg_pool: PgPool, tmp_path: Path) 
     assert _commit(pg_pool, made, 2) is None
     healthy = PresetHistory(root, timeout=10.0, coordinator=None)
     assert await commit_pending(healthy, pg_pool, blobs) == 2
+    assert _commit(pg_pool, made, 2) is not None
+
+
+@pytest.mark.requires_git
+async def test_an_edit_answers_within_the_git_bound_when_git_is_slow(
+    pg_pool: PgPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The git step is bounded (`WRITE_COMMIT_TIMEOUT`): a commit that waits past it leaves
+    the version to the sweep, and the write answers ``changed`` with no commit."""
+    monkeypatch.setattr(preset_history, "WRITE_COMMIT_TIMEOUT", 0.2)
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    slow = _Slow(tmp_path / "presets")
+    slow.ensure_repo()
+    made = await _make(pg_pool, blobs, {"name": "Slow", "a": "1"})
+
+    started = time.monotonic()
+    try:
+        done = await Writes(pg_pool, blobs, OFF, slow).edit(
+            made, expected_version=1, set={"a": "2"}
+        )
+    finally:
+        slow.release.set()
+
+    assert time.monotonic() - started < 5.0
+    assert (done.version, done.changed, done.commit) == (2, True, None)
+
+
+def test_the_git_bound_and_the_mirror_bound_fit_the_go_activity() -> None:
+    """Go's copy and edit activities run for `writeMirrorBound` plus `activityMargin`
+    (`tools/go/core/internal/filamentpresets/writes.go`), 30 s each: the git step and the
+    mirror must both fit in it, with room left for the write itself."""
+    assert WRITE_COMMIT_TIMEOUT + WRITE_MIRROR_TIMEOUT < 30.0 + 30.0
+
+
+@pytest.mark.requires_git
+async def test_an_edit_answers_no_commit_when_the_read_back_fails(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commit's read after the transaction never fails a write that committed."""
+
+    def gone(*args: Any) -> str | None:
+        raise OSError("the database is gone")
+
+    monkeypatch.setattr(preset_writes, "_commit_of", gone)
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Unread", "a": "1"})
+
+    done = await Writes(pg_pool, blobs, OFF, history).edit(made, expected_version=1, set={"a": "2"})
+
+    assert (done.version, done.changed, done.commit) == (2, True, None)
     assert _commit(pg_pool, made, 2) is not None
 
 

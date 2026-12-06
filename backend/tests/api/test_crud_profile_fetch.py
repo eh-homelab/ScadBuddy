@@ -493,8 +493,19 @@ def test_a_filler_lookup_that_fails_after_the_commit_never_fails_the_import(
     from scadbuddy.core.components import Key
     from scadbuddy.filament import component
 
-    # The import's own lookup now names a component nothing registers, so it raises.
-    monkeypatch.setattr(component, "FILAMENT", Key("filament-gone"))
+    class _NoFiller:
+        """A Filament with no preset history (#9989) whose filler cannot be found."""
+
+        history = None
+
+        @property
+        def filler(self) -> None:
+            raise KeyError("no component is registered as 'filament-gone'")
+
+    # The import's own lookup now names a component whose filler lookup raises.
+    gone: Key[Any] = Key("filament-gone")
+    monkeypatch.setattr(component, "FILAMENT", gone)
+    _state(fetch.client).components.override(gone, _NoFiller())
     put_all(fetch)
     mirror()
     no_k_profiles()
@@ -505,14 +516,9 @@ def test_a_filler_lookup_that_fails_after_the_commit_never_fails_the_import(
     [warning] = [
         r
         for r in caplog.records
-        if r.levelname == "WARNING"
-        and getattr(r, "error", None) == "KeyError"
-        and "slicer profiles" in r.getMessage()
+        if r.levelname == "WARNING" and getattr(r, "error", None) == "KeyError"
     ]
     assert warning.levelname == "WARNING"
-    # The commit to the presets' history looks the component up too: its failure is logged
-    # and the import stands (#9989).
-    assert any("preset history" in r.getMessage() for r in caplog.records)
 
 
 @respx.mock

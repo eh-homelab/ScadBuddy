@@ -21,8 +21,9 @@ the write once per actor, key and preset (R12): it takes `lock_presets_on`, read
 row ``FOR UPDATE``, and makes a new ``manual`` preset (copy, R4) or a new version (edit,
 R3, R5). A blob kept for a refused write stays unheld, and the blob sweep reclaims it.
 After the commit the version goes to the presets' git repository
-(`preset_history.commit_written`, #9989), and the reply's ``commit`` is read back from its
-row: None while git has not taken it, and a git failure never fails the write. Then the
+(`preset_history.commit_written`, #9989, bounded by `WRITE_COMMIT_TIMEOUT`), and the
+reply's ``commit`` is read back from its row: None while git has not taken it, and a git
+failure, the bound running out or a failed read never fails the write. Then the
 preset goes to Bambuddy (`mirror_pending`), bounded by `WRITE_MIRROR_TIMEOUT` (R11). A
 mirror failure never fails the write (Decision 11).
 
@@ -33,6 +34,7 @@ codes below.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from collections.abc import Callable
 from typing import Annotated, Any, Final, Literal, Self
@@ -75,6 +77,8 @@ from scadbuddy.filament.sb_presets import (
 )
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.store import BlobStore
+
+logger = logging.getLogger(__name__)
 
 COPY_ACTIVITY: Final = "filament_preset_copy"
 EDIT_ACTIVITY: Final = "filament_preset_edit"
@@ -292,9 +296,16 @@ async def _committed(
     written: dict[str, Any],
 ) -> str | None:
     """The written version committed to ``history`` after the transaction, and its commit
-    read back from its row."""
+    read back from its row. A failed read is logged and answers None: the write stands."""
     await commit_written(history, pool, blobs)
-    return await asyncio.to_thread(_commit_of, pool, written["preset_id"], written["version"])
+    try:
+        return await asyncio.to_thread(_commit_of, pool, written["preset_id"], written["version"])
+    except Exception as error:
+        logger.warning(
+            "could not read a filament preset version's commit; the write stands",
+            extra={"error": type(error).__name__, "detail": str(error)},
+        )
+        return None
 
 
 async def _mirrored(

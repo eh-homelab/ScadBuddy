@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
@@ -16,7 +17,7 @@ import pytest
 from temporalio.testing import ActivityEnvironment
 
 from scadbuddy import main
-from scadbuddy.core.gitrepo import MAX_SUBJECT, GitError, RepoHold
+from scadbuddy.core.gitrepo import MAX_SUBJECT, GitError, GitTimeoutError, RepoHold
 from scadbuddy.filament.preset_history import (
     BACKFILL_LOCK,
     PRESET_TRAILER,
@@ -479,3 +480,32 @@ async def test_the_sweep_commits_what_is_pending(
 
     assert all(r["commit"] for r in _versions(pg_pool))
     assert fresh.commit_count() == 3
+
+
+async def test_the_sweep_waits_out_a_held_write_lock_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Another run holding the write lock past the git timeout is expected: the sweep
+    logs a warning with no traceback and leaves the versions to its next run."""
+
+    async def held(*args: Any) -> int:
+        raise GitTimeoutError("the write lock is held")
+
+    monkeypatch.setattr(main, "sweep_pending", held)
+    filament = SimpleNamespace(history=object())
+    state = SimpleNamespace(
+        components=SimpleNamespace(get=lambda key: filament),
+        settings_store=SimpleNamespace(pool=None),
+        store=SimpleNamespace(blobs=None),
+    )
+    sweeps = {
+        fn.__temporal_activity_definition.name: fn  # type: ignore[attr-defined]
+        for fn in main._housekeeping_activities(cast(Any, state))
+    }
+
+    with caplog.at_level(logging.WARNING, logger="scadbuddy.main"):
+        await ActivityEnvironment().run(sweeps[PRESET_HISTORY_SWEEP])
+
+    [record] = [r for r in caplog.records if r.name == "scadbuddy.main"]
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None

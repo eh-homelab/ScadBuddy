@@ -71,6 +71,12 @@ _PRINCIPAL = re.compile(rf"[\x21-\x7e]{{1,{MAX_PRINCIPAL}}}")
 _GITIGNORE = f"# Written by ScadBuddy.\n{LOCK_NAME}\n"
 #: The session advisory lock one replica holds while it runs :func:`backfill_at_start`.
 BACKFILL_LOCK: Final = "scadbuddy:filament:preset_backfill"
+#: How long a write waits for its git step (:func:`commit_written`), and how many pending
+#: versions that step takes. With the copy's and the edit's mirror bound
+#: (`preset_writes.WRITE_MIRROR_TIMEOUT`) it stays under Go's activity timeout for them,
+#: `writeMirrorBound` plus `activityMargin` (`tools/go/core/internal/filamentpresets/writes.go`).
+WRITE_COMMIT_TIMEOUT: Final = 10.0
+WRITE_COMMIT_LIMIT: Final = 20
 #: Where an import's versions came from, in their commit messages (:func:`import_message`).
 FROM_3DFP: Final = "3DFP"
 FROM_BAMBUDDY: Final = "Bambuddy"
@@ -390,13 +396,27 @@ def ready(history: PresetHistory) -> bool:
 async def commit_written(
     history: PresetHistory | None, pool: ConnectionPool[Conn], blobs: BlobStore
 ) -> None:
-    """`commit_pending` after a write's transaction committed. Nothing with no repository
-    or one not made yet (the start makes it). A failure is logged and never fails the
-    write: the version keeps a NULL ``commit``, and the sweep commits it."""
+    """`commit_pending` after a write's transaction committed, at most
+    `WRITE_COMMIT_LIMIT` versions and for at most `WRITE_COMMIT_TIMEOUT`. Nothing with no
+    repository or one not made yet (the start makes it). A failure or the bound running
+    out is logged and never fails the write: the version keeps a NULL ``commit``, and the
+    sweep commits it.
+
+    The bound stops the wait, not a git call already running in its thread: that one
+    goes on under the write lock, and `commit_versions` skips a version whose commit is
+    there and records a sha only on a row whose ``commit`` is still NULL, so a sweep
+    after it neither commits a version twice nor overwrites a recorded sha."""
     if history is None or not history.available:
         return
     try:
-        await commit_pending(history, pool, blobs)
+        await asyncio.wait_for(
+            commit_pending(history, pool, blobs, limit=WRITE_COMMIT_LIMIT), WRITE_COMMIT_TIMEOUT
+        )
+    except TimeoutError:
+        logger.warning(
+            "committing filament preset versions to git ran past the write's bound;"
+            " the sweep commits them"
+        )
     except Exception as error:
         logger.warning(
             "could not commit filament preset versions to git; the sweep tries again",
