@@ -79,10 +79,12 @@ var activityCodes = map[string]bool{
 	presetNotFound: true, versionNotFound: true, documentMissing: true, notManual: true, versionMoved: true,
 	keyRefused: true, keyReused: true, invalidInput: true, mirrorOff: true,
 	notConfigured: true, instanceChanged: true, notMirrored: true,
+	keyInherited: true, notAFork: true, baseMoved: true, cycle: true, depthExceeded: true, sameBase: true,
+	notAConflict: true, baseNotFound: true,
 }
 
-// Edited is the answer of an edit and of a restore: whether it made a version, and the
-// preset now.
+// Edited is the answer of an edit, a restore, a pull, a detach and a re-base: whether it
+// made a version, and the preset now.
 type Edited struct {
 	Changed bool    `json:"changed"`
 	Preset  *Detail `json:"preset"`
@@ -192,7 +194,7 @@ func (x *writer) restore(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// answerEdited answers an edit's or a restore's result as Edited: whether it made a version,
+// answerEdited answers the result of a write that answers Edited: whether it made a version,
 // and the preset read again, whose versions carry each one's commit.
 func (x *writer) answerEdited(w http.ResponseWriter, r *http.Request, id int64, result json.RawMessage) {
 	var out struct {
@@ -303,12 +305,16 @@ func (x *writer) run(w http.ResponseWriter, r *http.Request, write Write, bound 
 	case activityCodes[f.Type]:
 		var extra []httpx.Field
 		switch f.Type {
-		case versionMoved:
+		case versionMoved, baseMoved:
+			name := "current_version"
+			if f.Type == baseMoved {
+				name = "current_base_version"
+			}
 			var current int64
 			if json.Unmarshal(f.Detail, &current) == nil {
-				extra = append(extra, httpx.Field{Key: "current_version", Value: current})
+				extra = append(extra, httpx.Field{Key: name, Value: current})
 			}
-		case keyRefused:
+		case keyRefused, keyInherited, notAConflict:
 			var key string
 			if json.Unmarshal(f.Detail, &key) == nil {
 				extra = append(extra, httpx.Field{Key: "key", Value: key})
@@ -377,7 +383,7 @@ func editFields(body jsonv.Object) (jsonv.Object, *refusal) {
 	unset, hasUnset := body.Get("unset")
 	for _, v := range []any{set, unset} {
 		for _, key := range keysOf(v) {
-			if !editKey.MatchString(key) || key == "name" || IsCredential(key) {
+			if !editKey.MatchString(key) || key == nameKey || key == headerKey || IsCredential(key) {
 				return nil, &refusal{code: keyRefused, key: shown(key)}
 			}
 		}

@@ -1,7 +1,7 @@
 // Package filamentpresets is ScadBuddy's own filament presets in Go (#7204, area
 // filament-presets): the list, one preset with its versions and current document, and the
-// keys that changed between two versions, and the writes: copy, edit, restore and send
-// again. A preset's document is a blob, read through internal/blobstore's OpenKey. Go writes
+// keys that changed between two versions, and the writes: copy, edit, restore, send again,
+// and a fork's fork, pull, detach and re-base. A preset's document is a blob, read through internal/blobstore's OpenKey. Go writes
 // no row here: each write is a Python activity on the library queue
 // (filament/preset_writes.py), which Go starts through a Starter and whose answer it reads
 // back (writes.go).
@@ -30,6 +30,10 @@ const (
 	copyPath    = detailPath + "/copy"
 	mirrorPath  = detailPath + "/mirror"
 	restorePath = detailPath + "/restore"
+	forkPath    = detailPath + "/fork"
+	pullPath    = detailPath + "/pull"
+	detachPath  = detailPath + "/detach"
+	rebasePath  = detailPath + "/rebase"
 )
 
 // Public are the area's routes. newRouter serves them behind the one person-auth gate
@@ -57,6 +61,10 @@ func Public(pool *pgxpool.Pool, blobs Blobs, starter Starter) []auth.Public {
 		route(http.MethodPatch, detailPath, writes.edit),
 		route(http.MethodPost, mirrorPath, writes.mirror),
 		route(http.MethodPost, restorePath, writes.restore),
+		route(http.MethodPost, forkPath, writes.fork),
+		route(http.MethodPost, pullPath, writes.pull),
+		route(http.MethodPost, detachPath, writes.detach),
+		route(http.MethodPost, rebasePath, writes.rebase),
 	}
 }
 
@@ -71,10 +79,18 @@ const (
 	storeUnavailable   = "store_unavailable"
 
 	// The writes' codes: an activity failure's type (filament/preset_writes.py,
-	// preset_mirror.py), or Go's own check before the start.
+	// preset_mirror.py, preset_fork_writes.py), or Go's own check before the start.
 	notManual           = "not_manual"
 	versionMoved        = "version_moved"
 	keyRefused          = "key_refused"
+	keyInherited        = "key_inherited"
+	notAFork            = "not_a_fork"
+	baseMoved           = "base_moved"
+	cycle               = "cycle"
+	depthExceeded       = "depth_exceeded"
+	sameBase            = "same_base"
+	notAConflict        = "not_a_conflict"
+	baseNotFound        = "base_not_found"
 	mirrorOff           = "mirror_off"
 	notConfigured       = "not_configured"
 	instanceChanged     = "instance_changed"
@@ -100,13 +116,21 @@ var problems = map[string]struct {
 	notManual:           {http.StatusConflict, "Only a manual preset can be edited: copy it first."},
 	versionMoved:        {http.StatusConflict, "The preset has a newer version than the one edited."},
 	keyRefused:          {http.StatusUnprocessableEntity, "That key cannot be set or unset."},
+	keyInherited:        {http.StatusUnprocessableEntity, "The fork does not own that key, so it cannot unset it."},
+	notAFork:            {http.StatusConflict, "The preset is not a fork."},
+	baseMoved:           {http.StatusConflict, "The base has a newer version than the one pulled."},
+	cycle:               {http.StatusConflict, "That base would make a cycle of forks."},
+	depthExceeded:       {http.StatusConflict, "A chain of forks holds at most four presets."},
+	sameBase:            {http.StatusConflict, "The fork already has that base."},
+	notAConflict:        {http.StatusUnprocessableEntity, "That key is not a conflict of the pull."},
+	baseNotFound:        {http.StatusNotFound, "No filament preset has the base's id."},
 	mirrorOff:           {http.StatusConflict, "The filament preset mirror is off."},
 	notConfigured:       {http.StatusConflict, "No Bambuddy is configured."},
 	instanceChanged:     {http.StatusConflict, "The Bambuddy URL changed: reset the links before a send."},
 	notMirrored:         {http.StatusConflict, "A Bambuddy preset is Bambuddy's own: it is not sent."},
 	keyReused:           {http.StatusUnprocessableEntity, "This Idempotency-Key was used for another request."},
 	invalidInput:        {http.StatusUnprocessableEntity, "The request is not a valid write."},
-	writePending:        {http.StatusServiceUnavailable, "The write has not answered yet, and it may still run. Send it again: a copy, an edit or a restore with the same Idempotency-Key."},
+	writePending:        {http.StatusServiceUnavailable, "The write has not answered yet, and it may still run. Send it again with the same Idempotency-Key."},
 	writesNotConfigured: {http.StatusServiceUnavailable, "Preset writes need Temporal, and this server has no address for it."},
 }
 
