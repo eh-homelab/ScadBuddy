@@ -165,37 +165,27 @@ function startedMs(print: PrintSummary): number {
 }
 
 /**
- * #3745 — the one list: each print once. On the unfiltered list the live jobs come
- * first (working, then queued), each with its print when the loaded history has it,
- * and the history follows without those prints. A queued item the history already has
- * (by `queue_item_id`) has started since the queue was read, so the history's row
- * stands for it. A filter narrows the archived prints only: no live row is added, and a
- * listed print that is a working job shows its live state where it is.
+ * #3745, #9561 — the one list, in two parts, each print once. Happening is what has no
+ * outcome yet: on the unfiltered list the working jobs, then the queued ones (`liveJobs`
+ * order), each with its print when the loaded history has it. A queued item the history
+ * already has (by `queue_item_id`) has started since the queue was read, so the history's
+ * row stands for it. A filter narrows the archived prints only: Happening then holds just
+ * the working jobs whose print is listed, and no queued row. Happened is the rest of the
+ * listed prints, in the API's order (newest first).
  */
-export function printRows(
+export function historyParts(
   jobs: readonly LiveJob[],
   prints: readonly PrintSummary[],
   filtered: boolean,
-): { top: LiveRow[]; rest: HistoryRow[] } {
+): { happening: LiveRow[]; happened: HistoryRow[] } {
   const byArchive = new Map(prints.map((print) => [`archive:${print.archive_id}`, print]))
   const started = new Set(prints.flatMap((print) => (print.queue_item_id == null ? [] : [print.queue_item_id])))
-  const shown = jobs.filter((job) => job.kind === 'working' || !started.has(job.item.id))
-  if (filtered) {
-    const live = new Map(
-      shown.flatMap((job) => {
-        const print = job.kind === 'working' ? printOf(job, byArchive, prints) : null
-        return print ? [[print.archive_id, job] as const] : []
-      }),
-    )
-    return {
-      top: [],
-      rest: prints.map((print) => ({ print, live: live.get(print.archive_id) ?? null })),
-    }
-  }
-  const top = shown.map((live) => ({ key: live.key, live, print: printOf(live, byArchive, prints) }))
-  const lifted = new Set(top.flatMap((row) => (row.print ? [row.print.archive_id] : [])))
+  const shown = jobs.filter((job) => job.kind === 'working' || (!filtered && !started.has(job.item.id)))
+  const rows = shown.map((live) => ({ key: live.key, live, print: printOf(live, byArchive, prints) }))
+  const happening = filtered ? rows.filter((row) => row.print !== null) : rows
+  const lifted = new Set(happening.flatMap((row) => (row.print ? [row.print.archive_id] : [])))
   return {
-    top,
-    rest: prints.filter((print) => !lifted.has(print.archive_id)).map((print) => ({ print, live: null })),
+    happening,
+    happened: prints.filter((print) => !lifted.has(print.archive_id)).map((print) => ({ print, live: null })),
   }
 }

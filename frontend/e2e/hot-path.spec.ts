@@ -80,7 +80,7 @@ test.describe('native hot path (msw)', () => {
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'History' }).click()
     // #3745 — the job is a row of the History list; the printer is on /printers. The
     // LAN watch's reports follow it on the `printers` topic: 30 %, 80 %, then done.
-    const prints = page.getByRole('list', { name: 'Prints' })
+    const prints = page.getByRole('region', { name: 'Prints' })
     await expect(prints).toContainText('Printing 30%')
     await prints.getByRole('link', { name: 'On H2C' }).click()
     await expect(page).toHaveURL(/\/printers\//)

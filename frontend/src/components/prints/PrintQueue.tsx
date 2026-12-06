@@ -101,7 +101,7 @@ export function usePrintQueue(enabled: boolean, started: readonly StartedJob[] |
  * the queue, a failed read, an empty queue, how many items are left to Bambuddy's page
  * (`tail`), and the farm's totals.
  *
- * #5940 — a `filtered` list shows no queued row (`printRows`), so it says nothing of the
+ * #5940 — a `filtered` list shows no queued row (`historyParts`), so it says nothing of the
  * queue. The farm's totals stay: they describe the farm, not the list, and no filter of
  * the list narrows them.
  */

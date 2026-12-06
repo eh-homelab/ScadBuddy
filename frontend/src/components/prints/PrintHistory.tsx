@@ -1,4 +1,4 @@
-import { type Ref, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Children, type ReactNode, type Ref, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { useLatest } from '../../lib/useLatest'
 import { api } from '../../api/client'
@@ -13,6 +13,7 @@ import {
   toPrintsParams,
   type PrintFilters,
   type PrintsQuery,
+  type PrintsView,
 } from '../../lib/printsQuery'
 import { timeAgo } from '../../lib/format'
 import { libraryOptionsScope } from '../../lib/printSource'
@@ -31,7 +32,7 @@ import { Hint } from '../Hint'
 import { Spinner } from '../ui/spinner'
 import { PrintFilterBar } from './PrintFilterBar'
 import { LiveJobItem } from './LiveJobItem'
-import { printRows, type LiveJob } from './liveJobs'
+import { historyParts, type LiveJob } from './liveJobs'
 import { PrintItem } from './PrintItem'
 import { coverSlides, printSlides } from './prints'
 
@@ -175,9 +176,10 @@ function wasSent(output: Output): boolean {
  * #310 — the print history: the global page, or with `fixedSlug` a template's Prints
  * tab. Filters and the view live in the URL (plan §2.7).
  *
- * #3745 — on the global page, `live` are the prints with no outcome yet (`liveJobs`):
- * they join the same list, each print once (`printRows`): working and queued jobs
- * first, a working job's archived print in its own row with the job's live state.
+ * #3745, #9561 — `live` are the prints with no outcome yet (`liveJobs`): they join the
+ * same list, each print once (`historyParts`), in its Happening part: working and queued
+ * jobs, a working job's archived print in its own row with the job's live state. The
+ * finished prints follow under Happened.
  */
 export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: readonly LiveJob[] }) {
   const [params, setParams] = useSearchParams()
@@ -234,7 +236,7 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
     [templates.data],
   )
   const filtered = isFiltered(query)
-  const rows = printRows(live ?? [], pages.items, filtered)
+  const parts = historyParts(live ?? [], pages.items, filtered)
   useRefreshOnJobChange(live, pages.refresh)
   const fileName =
     pages.items.find((print) => query.file !== '' && String(print.library_file_id) === query.file)
@@ -262,41 +264,37 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
         <LibraryWaiting fileId={waitingFile} name={fileName} prints={pages.items} complete={pages.next === null} />
       )}
 
-      {(rows.top.length > 0 || rows.rest.length > 0) && (
-        <ul
-          aria-label="Prints"
-          data-view={query.view}
-          className={
-            query.view === 'cards'
-              ? 'grid grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-3'
-              : 'flex flex-col gap-2'
-          }
-        >
-          {rows.top.map((row) =>
-            row.print ? (
+      {(parts.happening.length > 0 || parts.happened.length > 0) && (
+        <PrintsParts view={query.view}>
+          <PrintsPart title="Happening" view={query.view}>
+            {parts.happening.map((row) =>
+              row.print ? (
+                <PrintItem
+                  key={row.key}
+                  print={row.print}
+                  live={row.live}
+                  view={query.view}
+                  templateName={fixedSlug ? undefined : templateLabel(row.print, templateNames)}
+                  onOpenMedia={openMedia}
+                />
+              ) : (
+                <LiveJobItem key={row.key} job={row.live} view={query.view} />
+              ),
+            )}
+          </PrintsPart>
+          <PrintsPart title="Happened" view={query.view}>
+            {parts.happened.map(({ print, live: job }) => (
               <PrintItem
-                key={row.key}
-                print={row.print}
-                live={row.live}
+                key={print.archive_id}
+                print={print}
+                live={job}
                 view={query.view}
-                templateName={fixedSlug ? undefined : templateLabel(row.print, templateNames)}
+                templateName={fixedSlug ? undefined : templateLabel(print, templateNames)}
                 onOpenMedia={openMedia}
               />
-            ) : (
-              <LiveJobItem key={row.key} job={row.live} view={query.view} />
-            ),
-          )}
-          {rows.rest.map(({ print, live: job }) => (
-            <PrintItem
-              key={print.archive_id}
-              print={print}
-              live={job}
-              view={query.view}
-              templateName={fixedSlug ? undefined : templateLabel(print, templateNames)}
-              onOpenMedia={openMedia}
-            />
-          ))}
-        </ul>
+            ))}
+          </PrintsPart>
+        </PrintsParts>
       )}
 
       {pages.loading && (
@@ -326,7 +324,7 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
         </Alert>
       )}
 
-      {!pages.loading && !pages.error && pages.items.length === 0 && rows.top.length === 0 && pages.next === null && (
+      {!pages.loading && !pages.error && pages.items.length === 0 && parts.happening.length === 0 && pages.next === null && (
         <Card className="border border-dashed px-6 py-10 text-center ring-0">
           {filtered ? (
             <>
@@ -358,6 +356,39 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
         onClose={() => setLightbox(null)}
       />
     </>
+  )
+}
+
+/** #9561 — the list's parts, Happening then Happened, as one region named "Prints". */
+export function PrintsParts({ view, children }: { view: PrintsView; children: ReactNode }) {
+  return (
+    <div role="region" aria-label="Prints" data-view={view} className="flex flex-col gap-6">
+      {children}
+    </div>
+  )
+}
+
+const LIST_CLASS: Record<PrintsView, string> = {
+  cards: 'grid grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-3',
+  list: 'flex flex-col gap-2',
+}
+
+/**
+ * #9561 — one part of the list, under its heading: Happening (printing, then queued) or
+ * Happened (newest first). A part with no rows renders nothing.
+ */
+export function PrintsPart({ title, view, children }: { title: string; view: PrintsView; children: ReactNode }) {
+  const id = useId()
+  if (Children.toArray(children).length === 0) return null
+  return (
+    <section aria-labelledby={id}>
+      <h2 id={id} className="mb-2 text-sm font-semibold">
+        {title}
+      </h2>
+      <ul aria-label={title} className={LIST_CLASS[view]}>
+        {children}
+      </ul>
+    </section>
   )
 }
 

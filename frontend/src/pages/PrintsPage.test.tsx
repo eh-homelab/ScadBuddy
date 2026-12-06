@@ -75,12 +75,12 @@ function location(): string {
 }
 
 /**
- * The list, found by its label: a role query re-runs getComputedStyle over the whole
+ * The list's region, both parts in order (Happening, then Happened), found by its label: a role query re-runs getComputedStyle over the whole
  * page on every change while it loads (~0.25 s each in jsdom), which held the list past
  * the 1 s wait under load (#1485).
  */
 function list(): Promise<HTMLElement> {
-  return screen.findByLabelText('Prints', { selector: 'ul' })
+  return screen.findByLabelText('Prints', { selector: '[role="region"]' })
 }
 
 /** The rendered prints, by archive id, in order. */
@@ -343,16 +343,16 @@ describe('PrintsPage (#310): the global print history', () => {
     const view = screen.getByRole('radiogroup', { name: 'View' })
     await user.click(within(view).getByRole('radio', { name: 'List' }))
     expect(location()).toBe('/history?view=list')
-    expect(screen.getByRole('list', { name: 'Prints' })).toHaveAttribute('data-view', 'list')
+    expect(screen.getByRole('region', { name: 'Prints' })).toHaveAttribute('data-view', 'list')
     expect(localStorage.getItem(PRINTS_VIEW_KEY)).toBe('list')
     await user.click(within(view).getByRole('radio', { name: 'Cards' }))
-    expect(screen.getByRole('list', { name: 'Prints' })).toHaveAttribute('data-view', 'cards')
+    expect(screen.getByRole('region', { name: 'Prints' })).toHaveAttribute('data-view', 'cards')
   })
 
   it('opens in the view this browser last chose when the URL names none', async () => {
     localStorage.setItem(PRINTS_VIEW_KEY, 'list')
     render()
-    expect(await screen.findByRole('list', { name: 'Prints' })).toHaveAttribute('data-view', 'list')
+    expect(await screen.findByRole('region', { name: 'Prints' })).toHaveAttribute('data-view', 'list')
   })
 
   it('pages with Load more', async () => {
@@ -824,6 +824,22 @@ describe('the print route in the app (#310, #311)', () => {
 })
 
 describe('TemplatePrintsPage (#310): a template’s Prints tab', () => {
+  it("shows this template's printing job under Happening", async () => {
+    // Printer 2 prints archive 37, a print of name-keychain; printer 1's job is no
+    // ScadBuddy job, so it is not this template's.
+    setPrintersNow([
+      PRINTERS_NOW[0]!,
+      { ...PRINTERS_NOW[1]!, scadbuddy: { ...PRINTERS_NOW[1]!.scadbuddy!, slug: 'name-keychain' } },
+      PRINTERS_NOW[2]!,
+    ])
+    render('/m/name-keychain/prints')
+    const happening = await screen.findByRole('list', { name: 'Happening' })
+    await waitFor(() => expect(within(happening).getAllByRole('listitem').map((row) => row.getAttribute('data-print'))).toEqual(['37']))
+    expect(within(happening).getByText('Printing 66% · 54m left')).toBeInTheDocument()
+    expect(screen.queryByTestId('printer-job-1')).toBeNull()
+    expect(within(screen.getByRole('list', { name: 'Happened' })).queryByText('Printing 66% · 54m left')).toBeNull()
+  })
+
   it('lists only this template’s prints, with no template filter', async () => {
     let asked: string | null = null
     server.use(
@@ -953,6 +969,36 @@ describe('one list (#3745): the printers above, each print once below', () => {
       expect(await rows()).toEqual(['archive:90', '37', 'queue:259', 'queue:260', 'queue:263', '38', '36', '35']),
     )
     expect(document.querySelectorAll('[data-print="37"]')).toHaveLength(1)
+  })
+
+  // #9561 — the list's two parts.
+  it('shows Happening above Happened, each under its heading', async () => {
+    render()
+    const region = await list()
+    const happening = await within(region).findByRole('list', { name: 'Happening' })
+    const happened = await within(region).findByRole('list', { name: 'Happened' })
+    const [first, second] = [
+      within(region).getByRole('heading', { name: 'Happening' }),
+      within(region).getByRole('heading', { name: 'Happened' }),
+    ]
+    expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(happening.compareDocumentPosition(happened) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const keys = (part: HTMLElement) =>
+      within(part)
+        .getAllByRole('listitem')
+        .map((row) => row.getAttribute('data-print') ?? row.getAttribute('data-job') ?? '')
+        .filter(Boolean)
+    await waitFor(() => expect(keys(happening)).toEqual(['archive:90', '37', 'queue:259', 'queue:260', 'queue:263']))
+    expect(keys(happened)).toEqual(['38', '36', '35'])
+  })
+
+  it('shows no Happening part when nothing prints or waits', async () => {
+    noLiveJobs()
+    render()
+    const region = await list()
+    await waitFor(() => expect(within(region).getByRole('heading', { name: 'Happened' })).toBeInTheDocument())
+    expect(within(region).queryByRole('heading', { name: 'Happening' })).toBeNull()
+    expect(within(region).queryByRole('list', { name: 'Happening' })).toBeNull()
   })
 
   it('says each live state in words: queued with its place, printing with its progress, paused with why', async () => {

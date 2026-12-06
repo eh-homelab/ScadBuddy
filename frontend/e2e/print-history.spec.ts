@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
 function prints(page: Page) {
-  return page.getByRole('list', { name: 'Prints' }).locator('[data-print]')
+  return page.getByRole('region', { name: 'Prints' }).locator('[data-print]')
 }
 
 test.describe('print history (#310)', () => {
@@ -16,6 +16,9 @@ test.describe('print history (#310)', () => {
     await expect(page).toHaveURL(/\/history$/)
     await expect(prints(page)).toHaveCount(4)
     await expect(page.locator('[data-print="38"]')).toContainText('Deleted in Bambuddy')
+    // #9561 — what prints now under Happening, above the finished prints under Happened.
+    await expect(page.getByRole('list', { name: 'Happening' }).locator('[data-print]')).toHaveCount(1)
+    await expect(page.getByRole('list', { name: 'Happened' }).locator('[data-print]')).toHaveCount(3)
 
     // #9487: the status is a key of the query box; `status:` lists its values.
     const search = page.getByRole('combobox', { name: 'Search prints' })
@@ -93,6 +96,6 @@ test.describe('print history (#310)', () => {
     await page.getByRole('radiogroup', { name: 'View' }).getByRole('radio', { name: 'List' }).click()
     await expect(page).toHaveURL(/\/m\/name-keychain\/prints\?view=list$/)
     await page.goto('/m/name-keychain/prints')
-    await expect(page.getByRole('list', { name: 'Prints' })).toHaveAttribute('data-view', 'list')
+    await expect(page.getByRole('region', { name: 'Prints' })).toHaveAttribute('data-view', 'list')
   })
 })
