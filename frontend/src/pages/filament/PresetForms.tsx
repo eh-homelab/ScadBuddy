@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { messageOf, messageProblem, restoreFailure, writeFailure, type WriteFailure } from './presetWrites'
+import { forkFailure, messageOf, messageProblem, restoreFailure, writeFailure, type WriteFailure } from './presetWrites'
 
 /** The key filter is free text only: it has no keys to complete. */
 const NO_KEYS: QueryField[] = []
@@ -45,7 +45,25 @@ const useFormKey = () => useState(() => crypto.randomUUID())[0]
  */
 const useFrozen = <Body,>() => useState<Body | null>(null)
 
-function Failure({ failure }: { failure: WriteFailure }) {
+/** A document value: a string as it is, a list as one line for each item, anything else as JSON. */
+export function Value({ value }: { value: unknown }) {
+  if (value === null || value === undefined) return <span className="text-muted-foreground">Not set</span>
+  if (Array.isArray(value)) {
+    if (value.length === 0) return <span className="text-muted-foreground">Empty list</span>
+    return (
+      <ul className="flex flex-col">
+        {value.map((item, at) => (
+          <li key={at} className="break-all">
+            {typeof item === 'string' ? item : JSON.stringify(item)}
+          </li>
+        ))}
+      </ul>
+    )
+  }
+  return <span className="break-all">{typeof value === 'string' ? value : JSON.stringify(value)}</span>
+}
+
+export function Failure({ failure }: { failure: WriteFailure }) {
   return (
     <p role="alert" className="text-[13px] text-warn">
       {failure.text}
@@ -54,7 +72,7 @@ function Failure({ failure }: { failure: WriteFailure }) {
 }
 
 /** The optional commit message of a write, with the server's rules checked as it is typed. */
-function CommitMessageField({ value, onChange, disabled }: { value: string; onChange: (text: string) => void; disabled?: boolean }) {
+export function CommitMessageField({ value, onChange, disabled }: { value: string; onChange: (text: string) => void; disabled?: boolean }) {
   const id = useId()
   const problem = messageProblem(value)
   return (
@@ -146,7 +164,11 @@ interface Added {
   value: string
 }
 
-/** The edit of a manual preset: the name, the value of each key, keys to remove and keys to add. */
+/**
+ * The edit of a manual preset: the name, the value of each key, keys to remove and keys to add.
+ * On a fork, a key it sets itself can go back to the base's value, and a key it takes from the
+ * base has no remove (the server refuses that unset as `key_inherited`).
+ */
 export function EditForm({
   preset,
   onSaved,
@@ -174,6 +196,7 @@ export function EditForm({
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<WriteFailure | null>(null)
   const locked = frozen !== null
+  const own = useMemo(() => (preset.own_keys === null ? null : new Set(preset.own_keys)), [preset.own_keys])
 
   const body = useMemo<PresetEdit>(() => {
     const set: Record<string, string | string[]> = {}
@@ -209,7 +232,7 @@ export function EditForm({
     try {
       onSaved(await editPreset(preset.id, sent, key))
     } catch (cause) {
-      const next = writeFailure(cause)
+      const next = forkFailure(cause)
       if (next.off) onOff()
       else if (next.moved) onMoved(next)
       else {
@@ -232,7 +255,11 @@ export function EditForm({
 
   return (
     <form aria-label="Edit preset" onSubmit={submit} className="flex flex-col gap-3 rounded-md border p-3">
-      <p className="text-[13px] text-muted-foreground">A saved edit makes a new version. Put one item on each line to set a list.</p>
+      <p className="text-[13px] text-muted-foreground">
+        {own && preset.base
+          ? `A saved edit makes a new version. A key you change becomes your own, and the others follow ${preset.base.ref}. Put one item on each line to set a list.`
+          : 'A saved edit makes a new version. Put one item on each line to set a list.'}
+      </p>
       <label className="flex flex-col gap-1 text-[13px]">
         <span className="font-medium">Name</span>
         <Input aria-label="Name" value={name} onChange={(event) => setName(event.target.value)} maxLength={200} disabled={locked} className="w-full sm:w-96" />
@@ -269,10 +296,19 @@ export function EditForm({
                       )}
                     </td>
                     <td className="px-2 py-1.5">
-                      <label className="flex items-center gap-1.5 whitespace-nowrap">
-                        <Checkbox aria-label={`Remove ${field}`} checked={gone} disabled={locked} onCheckedChange={(on) => toggle(field, on === true)} />
-                        Remove
-                      </label>
+                      {own === null ? (
+                        <label className="flex items-center gap-1.5 whitespace-nowrap">
+                          <Checkbox aria-label={`Remove ${field}`} checked={gone} disabled={locked} onCheckedChange={(on) => toggle(field, on === true)} />
+                          Remove
+                        </label>
+                      ) : field === 'name' ? null : own.has(field) ? (
+                        <label className="flex items-center gap-1.5 whitespace-nowrap">
+                          <Checkbox aria-label={`Use the base's value for ${field}`} checked={gone} disabled={locked} onCheckedChange={(on) => toggle(field, on === true)} />
+                          Use the base&apos;s value
+                        </label>
+                      ) : (
+                        <span className="whitespace-nowrap text-muted-foreground">{`From ${preset.base?.ref ?? 'the base'}`}</span>
+                      )}
                     </td>
                   </tr>
                 )

@@ -1,4 +1,4 @@
-import { ChevronLeftIcon } from 'lucide-react'
+import { ChevronLeftIcon, GitForkIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError } from '../../api/client'
@@ -8,7 +8,9 @@ import { filamentLinks } from '../../lib/filamentLinks'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
-import { CopyForm, EditForm, RestoreDialog, type RestoreTarget } from './PresetForms'
+import { Badge } from '@/components/ui/badge'
+import { CopyForm, EditForm, RestoreDialog, Value, type RestoreTarget } from './PresetForms'
+import { PullDialog } from './PullDialog'
 import { count } from './plural'
 import { canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT } from './presetWrites'
 
@@ -45,26 +47,8 @@ const diffMessage = (cause: unknown) => {
 
 const date = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
-/** A document value: a string as it is, a list as one line for each item, anything else as JSON. */
-function Value({ value }: { value: unknown }) {
-  if (value === null || value === undefined) return <span className="text-muted-foreground">Not set</span>
-  if (Array.isArray(value)) {
-    if (value.length === 0) return <span className="text-muted-foreground">Empty list</span>
-    return (
-      <ul className="flex flex-col">
-        {value.map((item, at) => (
-          <li key={at} className="break-all">
-            {typeof item === 'string' ? item : JSON.stringify(item)}
-          </li>
-        ))}
-      </ul>
-    )
-  }
-  return <span className="break-all">{typeof value === 'string' ? value : JSON.stringify(value)}</span>
-}
-
-/** The keys that changed between two versions: before and after. */
-function ChangesTable({ label, changes }: { label: string; changes: PresetKeyChange[] }) {
+/** The keys that changed between two versions: before and after. Each key in `conflicts` is marked. */
+function ChangesTable({ label, changes, conflicts = [] }: { label: string; changes: PresetKeyChange[]; conflicts?: string[] }) {
   if (changes.length === 0) return <p className="text-[13px] text-muted-foreground">No key changed.</p>
   return (
     <div className="overflow-x-auto rounded-md border">
@@ -78,8 +62,15 @@ function ChangesTable({ label, changes }: { label: string; changes: PresetKeyCha
         </thead>
         <tbody>
           {changes.map((change) => (
-            <tr key={change.key} className="border-t align-top">
-              <th scope="row" className="px-2 py-1.5 font-mono font-normal">{change.key}</th>
+            <tr key={change.key} className={cn('border-t align-top', conflicts.includes(change.key) && 'bg-primary/5')}>
+              <th scope="row" className="px-2 py-1.5 font-mono font-normal">
+                <span className="break-all">{change.key}</span>
+                {conflicts.includes(change.key) && (
+                  <Badge variant="outline" className="ml-2 border-primary/50 font-sans font-normal text-primary" title="You set this key, and the base changed it. The pull asks which value to keep.">
+                    Conflict
+                  </Badge>
+                )}
+              </th>
               <td className="px-2 py-1.5"><Value value={change.before} /></td>
               <td className="px-2 py-1.5"><Value value={change.after} /></td>
             </tr>
@@ -190,6 +181,13 @@ function Versions({ preset, diffs, onRestore, off }: { preset: PresetDetail; dif
                     {one.made_by && <span className="text-muted-foreground">{`by ${one.made_by}`}</span>}
                     <Commit commit={one.commit} />
                     <span className="font-mono text-[12px] text-muted-foreground" title={`Document sha256 ${one.sha256}`}>{one.sha256.slice(0, 8)}</span>
+                    {one.base_id !== null && (
+                      <span className="inline-flex items-center gap-1 text-muted-foreground" title={`This version follows sb-${one.base_id} at v${one.base_version}`}>
+                        <GitForkIcon aria-hidden className="size-3" />
+                        {`sb-${one.base_id} v${one.base_version}`}
+                      </span>
+                    )}
+                    {one.pulled && <Badge variant="secondary" className="font-normal">pulled</Badge>}
                   </div>
                   {one.message !== null && <Message message={one.message} />}
                 </div>
@@ -304,6 +302,8 @@ function Compare({ preset, diffs }: { preset: PresetDetail; diffs: Diffs }) {
 
 function Document({ preset }: { preset: PresetDetail }) {
   const [filter, setFilter] = useState('')
+  const own = useMemo(() => (preset.own_keys === null ? null : new Set(preset.own_keys)), [preset.own_keys])
+  const inherited = preset.base && `from ${preset.base.ref} v${preset.base_version}`
   const entries = useMemo(() => Object.entries(preset.document ?? {}).sort(([a], [b]) => a.localeCompare(b)), [preset.document])
   const needle = filter.trim().toLowerCase()
   const shown = needle ? entries.filter(([key]) => key.toLowerCase().includes(needle)) : entries
@@ -327,11 +327,20 @@ function Document({ preset }: { preset: PresetDetail }) {
                   <tr key={key} className="border-t first:border-t-0 align-top">
                     <th scope="row" className="w-1/3 px-2 py-1.5 font-mono font-normal break-all">{key}</th>
                     <td className="px-2 py-1.5"><Value value={value} /></td>
+                    {own && (
+                      <td className="w-px px-2 py-1.5 text-right whitespace-nowrap">
+                        {own.has(key) ? (
+                          <Badge variant="outline" className="font-normal">own</Badge>
+                        ) : (
+                          <span className="text-muted-foreground">{inherited}</span>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
                 {shown.length === 0 && (
                   <tr>
-                    <td className="px-2 py-3 text-muted-foreground">{entries.length === 0 ? 'The document has no keys.' : `No key matches “${filter.trim()}”.`}</td>
+                    <td colSpan={own ? 3 : 2} className="px-2 py-3 text-muted-foreground">{entries.length === 0 ? 'The document has no keys.' : `No key matches “${filter.trim()}”.`}</td>
                   </tr>
                 )}
               </tbody>
@@ -339,6 +348,55 @@ function Document({ preset }: { preset: PresetDetail }) {
           </div>
         </>
       )}
+    </section>
+  )
+}
+
+/** A fork that is behind: what changed in its base since the pin, its conflicts marked, and the pull. */
+function BaseChanges({ preset, off, onPull }: { preset: PresetDetail; off: boolean; onPull: () => void }) {
+  const base = preset.base!
+  return (
+    <section aria-labelledby="preset-base-changes" className="flex flex-col gap-2 rounded-md border border-primary/30 p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <h2 id="preset-base-changes" className="text-sm font-semibold">Base changes</h2>
+        <span className="text-[13px] text-muted-foreground tabular-nums">{`${base.ref} is at v${base.version}. This fork follows v${preset.base_version}.`}</span>
+      </div>
+      {preset.changes === null ? (
+        <p className="text-[13px] text-warn">{DOCUMENT_ERROR[preset.changes_error ?? ''] ?? 'The changes of the base cannot be shown.'}</p>
+      ) : (
+        <ChangesTable label={`Changes in ${base.ref} since v${preset.base_version}`} changes={preset.changes} conflicts={preset.conflicts ?? []} />
+      )}
+      <div>
+        <Button type="button" size="sm" disabled={off || preset.source !== 'manual'} onClick={onPull}>
+          {`Pull v${base.version}`}
+        </Button>
+      </div>
+    </section>
+  )
+}
+
+/** The forks that follow this preset, each linked, with the ones behind marked. */
+function Forks({ preset }: { preset: PresetDetail }) {
+  return (
+    <section aria-labelledby="preset-forks" className="flex flex-col gap-2">
+      <h2 id="preset-forks" className="text-sm font-semibold">Forks</h2>
+      <ul className="flex flex-col gap-1 text-[13px]">
+        {preset.forks.map((fork) => (
+          <li key={fork.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <GitForkIcon aria-hidden className="size-3.5 text-muted-foreground" />
+            <Link to={filamentLinks.preset(fork.id)} className="font-medium underline-offset-4 hover:underline">
+              {fork.name}
+            </Link>
+            <span className="font-mono text-[12px] text-muted-foreground">{fork.ref}</span>
+            <span className="text-muted-foreground tabular-nums">{`follows v${fork.base_version}`}</span>
+            {fork.behind && (
+              <Badge variant="outline" className="border-primary/50 font-normal text-primary" title={`This preset is at v${preset.version}. The fork follows v${fork.base_version}.`}>
+                Behind
+              </Badge>
+            )}
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }
@@ -369,6 +427,8 @@ function Actions({
   onOff,
   restoring,
   onRestoreClose,
+  pulling,
+  onPullClose,
 }: {
   preset: PresetDetail
   onPreset: (next: PresetDetail) => void
@@ -378,6 +438,9 @@ function Actions({
   /** The version a person chose to restore: the confirm is open while it is set. */
   restoring: RestoreTarget | null
   onRestoreClose: () => void
+  /** The pull dialog is open. */
+  pulling: boolean
+  onPullClose: () => void
 }) {
   const navigate = useNavigate()
   const [panel, setPanel] = useState<'copy' | 'edit' | null>(null)
@@ -395,6 +458,7 @@ function Actions({
     onOff()
     setPanel(null)
     onRestoreClose()
+    onPullClose()
     setNotice({ text: WRITES_OFF_TEXT, tone: 'warn' })
   }
 
@@ -493,6 +557,30 @@ function Actions({
           }}
         />
       )}
+      {pulling && (
+        <PullDialog
+          key={`pull-${preset.version}-${preset.base?.version}`}
+          preset={preset}
+          onClose={onPullClose}
+          onOff={writesOff}
+          onMoved={(failure) => {
+            onPullClose()
+            setNotice({ text: failure.text, tone: 'warn' })
+            reload()
+          }}
+          onPulled={(pulled) => {
+            onPullClose()
+            onPreset(pulled.preset)
+            setNotice({
+              text: pulled.changed
+                ? `Pulled ${pulled.preset.base?.ref} v${pulled.preset.base_version} as v${pulled.preset.version}. ${MIRROR_LABEL[pulled.preset.mirror]}.`
+                : 'Nothing changed. No new version was made.',
+              tone: 'ok',
+            })
+            setFocusNotice((was) => was + 1)
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -503,6 +591,8 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
   const [off, setOff] = useState(false)
   const [restoring, setRestoring] = useState<RestoreTarget | null>(null)
   const closeRestore = useCallback(() => setRestoring(null), [])
+  const [pulling, setPulling] = useState(false)
+  const closePull = useCallback(() => setPulling(false), [])
   const manual = preset.source === 'manual'
   const where = [preset.printer_model, preset.nozzle_diameter && `${preset.nozzle_diameter} mm`, preset.filament_type].filter(Boolean).join(', ')
   return (
@@ -522,12 +612,26 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
           <span className={cn(preset.mirror === 'failed' && 'font-medium text-warn')}>{MIRROR_LABEL[preset.mirror]}</span>
           <span className="tabular-nums">{`Used by ${count(preset.used_by_types, 'type')}, ${count(preset.used_by_spools, 'spool')}`}</span>
         </p>
+        {preset.base && (
+          <p className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-muted-foreground">
+            <GitForkIcon aria-hidden className="size-3.5" />
+            <span>
+              {'Fork of '}
+              <Link to={filamentLinks.preset(preset.base.id)} className="font-medium text-foreground underline-offset-4 hover:underline">
+                {preset.base.name}
+              </Link>
+              <span className="tabular-nums">{` at v${preset.base_version}`}</span>
+            </span>
+          </p>
+        )}
         {preset.mirror_error && <p className="text-[13px] text-muted-foreground">{preset.mirror_error}</p>}
       </header>
       <div className="mb-6">
-        <Actions preset={preset} onPreset={onPreset} reload={reload} off={off} onOff={() => setOff(true)} restoring={restoring} onRestoreClose={closeRestore} />
+        <Actions preset={preset} onPreset={onPreset} reload={reload} off={off} onOff={() => setOff(true)} restoring={restoring} onRestoreClose={closeRestore} pulling={pulling} onPullClose={closePull} />
       </div>
       <div className="flex flex-col gap-6">
+        {preset.base && preset.behind && <BaseChanges preset={preset} off={off} onPull={() => setPulling(true)} />}
+        {preset.forks.length > 0 && <Forks preset={preset} />}
         <Versions
           key={`versions-${preset.version}`}
           preset={preset}
@@ -542,7 +646,10 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
   )
 }
 
-/** #7204 — one filament preset: its versions with the keys each changed, a compare of any two, the current document, and copy, edit, restore and send again. */
+/**
+ * #7204 — one filament preset: its versions with the keys each changed, a compare of any two, the current document, and copy, edit, restore and send again.
+ * #9990 — a fork's base and its changes since the pin, with the pull; a base's forks.
+ */
 export function PresetPage() {
   const { id } = useParams()
   const [load, setLoad] = useState<{ id: string | undefined; value: Load }>({ id, value: { state: 'loading' } })
