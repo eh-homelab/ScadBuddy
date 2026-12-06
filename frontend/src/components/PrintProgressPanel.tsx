@@ -52,7 +52,11 @@ function queuedCount(progress: PrintProgress): number {
  * A print started over the LAN (#9857): it has no slice job and no queue entry, so it
  * is told from its prints' stages. A print still to start is `queued`, whether it waits
  * in the run's own sequence or in Bambuddy's queue after a virtual-printer hand-over;
- * one with no report since its start is `unknown`.
+ * one with no report since its start is `unknown`. An `unknown` copy with a `message`
+ * has ended without saying how (not heard from, idle, or another print since: the
+ * backend's `printers/progress.py` `NOT_HEARD`, `IDLE_SINCE`, `MOVED_ON`), so it is not
+ * counted as starting (#9891). One failed print makes the run `failed` while later
+ * prints may still be queued, and the headline then says it failed.
  */
 function lanHeadline(progress: PrintProgress): string {
   const ended = progress.settled || progress.stage === 'failed' || progress.stage === 'cancelled'
@@ -63,15 +67,16 @@ function lanHeadline(progress: PrintProgress): string {
     return 'Starting on the printer…'
   }
   if (ended) return `${progress.copies} prints — ${progress.stage}`
-  const stages = (progress.copies_detail ?? []).map((copy) => copy.stage)
-  const counted = (stage: string) => stages.filter((each) => each === stage).length
+  const copies = progress.copies_detail ?? []
+  const counted = (test: (copy: CopyProgress) => boolean) => copies.filter(test).length
   const parts = [`${progress.copies_completed} of ${progress.copies} prints done`]
-  for (const [stage, said] of [
-    ['running', 'printing'],
-    ['unknown', 'starting'],
-    ['queued', 'queued'],
+  for (const [test, said] of [
+    [(copy: CopyProgress) => copy.stage === 'running', 'printing'],
+    [(copy: CopyProgress) => copy.stage === 'unknown' && !copy.message, 'starting'],
+    [(copy: CopyProgress) => copy.stage === 'queued', 'queued'],
+    [(copy: CopyProgress) => copy.stage === 'unknown' && !!copy.message, 'outcome not known'],
   ] as const) {
-    const count = counted(stage)
+    const count = counted(test)
     if (count > 0) parts.push(`${count} ${said}`)
   }
   return parts.join(', ')
