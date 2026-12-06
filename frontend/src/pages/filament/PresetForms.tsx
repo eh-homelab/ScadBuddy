@@ -65,7 +65,10 @@ const useFormKey = () => useState(() => crypto.randomUUID())[0]
  */
 const useFrozen = <Body,>() => useState<Body | null>(null)
 
-/** A document value: a string as it is, a list as one line for each item, anything else as JSON. */
+/**
+ * A document value: a string as it is, a list as one line for each item, anything else as JSON.
+ * Text wraps between words; only a token too long for the line (G-code, a path) breaks inside.
+ */
 export function Value({ value }: { value: unknown }) {
   if (value === null || value === undefined) return <span className="text-muted-foreground">Not set</span>
   if (Array.isArray(value)) {
@@ -73,15 +76,18 @@ export function Value({ value }: { value: unknown }) {
     return (
       <ul className="flex flex-col">
         {value.map((item, at) => (
-          <li key={at} className="break-all">
+          <li key={at} className="[overflow-wrap:anywhere]">
             {typeof item === 'string' ? item : JSON.stringify(item)}
           </li>
         ))}
       </ul>
     )
   }
-  return <span className="break-all">{typeof value === 'string' ? value : JSON.stringify(value)}</span>
+  return <span className="[overflow-wrap:anywhere]">{typeof value === 'string' ? value : JSON.stringify(value)}</span>
 }
+
+/** A preset name field: the width of the form, capped at a readable width that still shows a long name whole. */
+const NAME_FIELD = 'w-full max-w-2xl'
 
 export function Failure({ failure }: { failure: WriteFailure }) {
   return (
@@ -192,7 +198,7 @@ function NewPresetForm({
   return (
     <form aria-label={label} onSubmit={submit} className="flex flex-col gap-2 rounded-md border p-3">
       <p className="text-[13px] text-muted-foreground">{intro}</p>
-      <Input aria-label={nameLabel} placeholder="Name" value={name} onChange={(event) => setName(event.target.value)} disabled={locked} aria-invalid={tooLong} className="w-full sm:w-96" />
+      <Input aria-label={nameLabel} placeholder="Name" value={name} onChange={(event) => setName(event.target.value)} disabled={locked} aria-invalid={tooLong} className={NAME_FIELD} />
       {tooLong && (
         <p role="alert" className="text-[13px] text-warn">
           {`A name is at most ${NAME_MAX} characters.`}
@@ -334,7 +340,7 @@ export function EditForm({
       </p>
       <label className="flex flex-col gap-1 text-[13px]">
         <span className="font-medium">Name</span>
-        <Input aria-label="Name" value={name} onChange={(event) => setName(event.target.value)} maxLength={200} disabled={locked} className="w-full sm:w-96" />
+        <Input aria-label="Name" value={name} onChange={(event) => setName(event.target.value)} maxLength={200} disabled={locked} className={NAME_FIELD} />
       </label>
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-3">

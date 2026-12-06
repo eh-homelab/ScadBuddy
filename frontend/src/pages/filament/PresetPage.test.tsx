@@ -74,6 +74,18 @@ describe('the preset page', () => {
     expect(within(row).getByText('215')).toBeInTheDocument()
   })
 
+  it('labels each side of a changed key in its own cell, for the stacked rows of a narrow screen', async () => {
+    const { user } = show(3)
+    const compare = await screen.findByRole('region', { name: 'Compare versions' })
+    await choose(user, within(compare).getByRole('combobox', { name: 'From' }), 'v1')
+    await choose(user, within(compare).getByRole('combobox', { name: 'To' }), 'v2')
+    const table = await within(compare).findByRole('table', { name: 'Changed keys, v1 to v2' })
+    expect(within(table).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['Key', 'Before', 'After'])
+    const [before, after] = within(within(table).getByText('nozzle_temperature').closest('tr')!).getAllByRole('cell')
+    expect(before).toHaveTextContent(/^Before215$/)
+    expect(after).toHaveTextContent(/^After220$/)
+  })
+
   it("shows the current document's keys with a filter box", async () => {
     const { user } = show(3)
     const doc = await screen.findByRole('region', { name: 'Document' })
@@ -245,8 +257,18 @@ describe('the preset page', () => {
       const commit = within(v2).getByText('3b18e51')
       expect(commit).toHaveAttribute('title', '3b18e5120c4d9f7a6e1b0c2d3e4f5a6b7c8d9e0f')
       expect(commit.closest('a')).toBeNull()
+      expect(commit.parentElement).toHaveTextContent(/^commit 3b18e51$/)
       const v1 = await versionItem(1)
       expect(within(v1).getByText('Not committed yet')).toBeInTheDocument()
+    })
+
+    it("names each version's document hash, so it does not read as a second commit", async () => {
+      show(3)
+      const v2 = await versionItem(2)
+      const sha = '32'.padStart(64, 'a')
+      const hash = within(v2).getByText(sha.slice(0, 8))
+      expect(hash).toHaveAttribute('title', `Document sha256 ${sha}`)
+      expect(hash.parentElement).toHaveTextContent(new RegExp(`^document ${sha.slice(0, 8)}$`))
     })
 
     it('offers no restore on the current version or on a preset that is not manual', async () => {

@@ -277,7 +277,9 @@ Each version is one commit of `filament/<id>.json` in the git repository `data/f
 (`backend/scadbuddy/filament/preset_history.py`); the write commits it after its transaction,
 the API's start and the housekeeping sweep commit any it missed.
 The preset page shows each version's message and its commit as text, the first 7 hex digits
-with the whole sha in the title, or "Not committed yet" while `commit` is null. Each older
+with the whole sha in the title, or "Not committed yet" while `commit` is null. Beside it,
+"document" names the first 8 hex digits of the version's document `sha256`, the whole hash in
+the title. Each older
 version of a `manual` preset has "Restore this version", which asks first. The copy and edit
 forms and that confirm have an optional "Commit message" field, checked against these rules as it is
 typed and left out of the body when empty (`frontend/src/pages/filament/PresetForms.tsx`

@@ -60,32 +60,51 @@ const diffMessage = (cause: unknown) => {
 
 const date = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
-/** The keys that changed between two versions: before and after. Each key in `conflicts` is marked. */
+/**
+ * One side of a changed key. Below `sm` the table stacks each row, so the cell names its side
+ * itself; from `sm` up the column header names it and the label is hidden.
+ */
+function ChangeSide({ side, value }: { side: 'Before' | 'After'; value: unknown }) {
+  return (
+    <td className="px-2 py-1.5 max-sm:flex max-sm:gap-3 max-sm:px-0 max-sm:py-0.5">
+      <span className="w-12 shrink-0 text-muted-foreground sm:hidden">{side}</span>
+      <div className="min-w-0">
+        <Value value={value} />
+      </div>
+    </td>
+  )
+}
+
+/**
+ * The keys that changed between two versions: before and after. Each key in `conflicts` is marked.
+ * From `sm` up it is a table of fixed columns; below `sm` each row stacks: the key, then Before
+ * and After, each labelled.
+ */
 function ChangesTable({ label, changes, conflicts = [] }: { label: string; changes: PresetKeyChange[]; conflicts?: string[] }) {
   if (changes.length === 0) return <p className="text-[13px] text-muted-foreground">No key changed.</p>
   return (
-    <div className="overflow-x-auto rounded-md border">
-      <table aria-label={label} className="w-full text-left text-[13px]">
-        <thead className="bg-muted/50 text-muted-foreground">
+    <div className="rounded-md border">
+      <table aria-label={label} className="w-full text-left text-[13px] max-sm:block sm:table-fixed">
+        <thead className="bg-muted/50 text-muted-foreground max-sm:hidden">
           <tr>
-            <th scope="col" className="px-2 py-1.5 font-medium">Key</th>
+            <th scope="col" className="w-[34%] px-2 py-1.5 font-medium">Key</th>
             <th scope="col" className="px-2 py-1.5 font-medium">Before</th>
             <th scope="col" className="px-2 py-1.5 font-medium">After</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="max-sm:block">
           {changes.map((change) => (
-            <tr key={change.key} className={cn('border-t align-top', conflicts.includes(change.key) && 'bg-primary/5')}>
-              <th scope="row" className="px-2 py-1.5 font-mono font-normal">
-                <span className="break-all">{change.key}</span>
+            <tr key={change.key} className={cn('border-t align-top max-sm:block max-sm:px-2.5 max-sm:py-2 max-sm:first:border-t-0', conflicts.includes(change.key) && 'bg-primary/5')}>
+              <th scope="row" className="px-2 py-1.5 font-mono font-normal max-sm:block max-sm:px-0 max-sm:pt-0 max-sm:pb-1 max-sm:font-medium">
+                <span className="[overflow-wrap:anywhere]">{change.key}</span>
                 {conflicts.includes(change.key) && (
                   <Badge variant="outline" className={cn(BEHIND_TONE, 'ml-2 font-sans font-normal')} title="You set this key, and the base changed it. The pull asks which value to keep.">
                     Conflict
                   </Badge>
                 )}
               </th>
-              <td className="px-2 py-1.5"><Value value={change.before} /></td>
-              <td className="px-2 py-1.5"><Value value={change.after} /></td>
+              <ChangeSide side="Before" value={change.before} />
+              <ChangeSide side="After" value={change.after} />
             </tr>
           ))}
         </tbody>
@@ -141,17 +160,27 @@ const baseRefOf = (preset: PresetDetail, baseId: number) => (preset.base?.id ===
 /** How many versions show their changed keys at first, and how many more each "Show more" adds. */
 const PAGE = 10
 
-/** A version's commit: its first 7 hex digits as text (there is no commit page to link to), the whole sha in the title. */
-function Commit({ commit }: { commit: string | null }) {
-  if (commit === null) return <span className="text-muted-foreground">Not committed yet</span>
+/** A short hash after the word that says what it names, the whole hash in the title. */
+function ShortHash({ what, hash, digits, title }: { what: string; hash: string; digits: number; title: string }) {
   return (
     <span className="text-muted-foreground">
-      {'commit '}
-      <span className="font-mono text-[12px] text-foreground/80" title={commit}>
-        {commit.slice(0, 7)}
+      {`${what} `}
+      <span className="font-mono text-[12px] text-foreground/80" title={title}>
+        {hash.slice(0, digits)}
       </span>
     </span>
   )
+}
+
+/** A version's commit: its first 7 hex digits as text (there is no commit page to link to), the whole sha in the title. */
+function Commit({ commit }: { commit: string | null }) {
+  if (commit === null) return <span className="text-muted-foreground">Not committed yet</span>
+  return <ShortHash what="commit" hash={commit} digits={7} title={commit} />
+}
+
+/** A version's document: the first 8 hex digits of its sha256, named, so it does not read as a second commit. */
+function DocumentHash({ sha256 }: { sha256: string }) {
+  return <ShortHash what="document" hash={sha256} digits={8} title={`Document sha256 ${sha256}`} />
 }
 
 /** A version's commit message: the subject on its own line, then the rest of the message as written. */
@@ -199,7 +228,7 @@ function Versions({ preset, diffs, onRestore, off }: { preset: PresetDetail; dif
                     <span className="text-muted-foreground">{date(one.made_at)}</span>
                     {one.made_by && <span className="text-muted-foreground">{`by ${one.made_by}`}</span>}
                     <Commit commit={one.commit} />
-                    <span className="font-mono text-[12px] text-muted-foreground" title={`Document sha256 ${one.sha256}`}>{one.sha256.slice(0, 8)}</span>
+                    <DocumentHash sha256={one.sha256} />
                     {one.base_id !== null && (
                       <span className="inline-flex items-center gap-1 text-muted-foreground" title={`This version follows ${baseRefOf(preset, one.base_id)} at v${one.base_version}`}>
                         <GitForkIcon aria-hidden className="size-3" />
