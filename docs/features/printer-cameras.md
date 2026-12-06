@@ -185,7 +185,9 @@ the printer `camera_live`. That is true when the printer is recorded and the API
 settings `SCADBUDDY_CAMERA_EDGE_WHEP_URL`, `SCADBUDDY_CAMERA_EDGE_HLS_URL`,
 `SCADBUDDY_CAMERA_EDGE_READ_USER` and `SCADBUDDY_CAMERA_EDGE_READ_PASS` (spec
 [§6.7](../superpowers/specs/2026-11-23-printer-camera-recording-design.md#67-live-view)).
-Otherwise the page keeps the MJPEG view.
+Otherwise the page shows Bambuddy's MJPEG view, but only for a printer that is not on the
+native path: the native path asks Bambuddy nothing, so such a printer shows no camera
+(`PrinterCamera.tsx` `canShowCamera`).
 
 - **The proxy** (`api/camera.py`). The browser calls only the API's origin. The API forwards
   to the edge with HTTP Basic auth of the edge read user on every call, and forwards no
