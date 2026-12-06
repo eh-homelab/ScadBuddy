@@ -1132,18 +1132,24 @@ describe("Bambuddy's lists on the hot path (#4629)", () => {
   it('shows the working jobs at once, and reads the queue and the history only once asked', async () => {
     setHotPath(true)
     const asked: string[] = []
+    let printersRead = false
     const listener = ({ request }: { request: Request }) => {
       const path = new URL(request.url).pathname
       if (path.startsWith('/api/v1/farm/') || path === '/api/v1/prints') asked.push(path)
     }
+    const answered = ({ request }: { request: Request }) => {
+      if (new URL(request.url).pathname === '/api/v1/print/printers/now') printersRead = true
+    }
     server.events.on('request:start', listener)
+    server.events.on('response:mocked', answered)
     onTestFinished(() => {
       server.events.removeListener('request:start', listener)
+      server.events.removeListener('response:mocked', answered)
     })
     const { user } = render()
     const show = await screen.findByRole('button', { name: "Show Bambuddy's queue and print history" })
-    // The hot path's H2C, idle: the printers' read answers, and asks Bambuddy nothing.
-    expect(await screen.findByTestId(/^printer-now-/)).toHaveTextContent('Idle')
+    // The printers' read answers, and the page asks Bambuddy nothing.
+    await waitFor(() => expect(printersRead).toBe(true))
     expect(asked).toEqual([])
 
     await user.click(show)

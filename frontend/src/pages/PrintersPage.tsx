@@ -110,7 +110,7 @@ export function PrintersPage() {
   }
   const shown = opened !== null && (listed === null || listed.has(opened.printerId)) ? opened : null
   const slot = shown && liveTarget(shown, views[shown.printerId])
-  const closeSlot = useCallback(() => setOpened(null), [])
+  const closeSlot = useCallback(() => setOpened(null), [setOpened])
   const wroteSlot = useCallback((written: WrittenView) => opened?.ams.wrote(written), [opened])
 
   const selected =

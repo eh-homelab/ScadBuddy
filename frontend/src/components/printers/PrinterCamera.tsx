@@ -9,12 +9,14 @@ import { cn } from '@/lib/utils'
 import { LivePlayer } from '../prints/LivePlayer'
 import type { NowCard } from '../prints/nowCards'
 
-/** Whether a card's camera can be shown: a printer that is up, read fresh, with a live view or a Bambuddy link. */
+/**
+ * Whether a card's camera can be shown: a printer that is up, read fresh, with ScadBuddy's live
+ * view, or with a Bambuddy link when it is not on the native path, which asks Bambuddy nothing (#3818).
+ */
 export function canShowCamera(card: NowCard): boolean {
   const { printer, stale } = card
-  return (
-    (printer.camera_live || printer.printer_id !== null) && printer.activity !== 'offline' && !printer.error && !stale
-  )
+  const source = printer.camera_live || (printer.printer_id !== null && printer.path !== 'native')
+  return source && printer.activity !== 'offline' && !printer.error && !stale
 }
 
 /**

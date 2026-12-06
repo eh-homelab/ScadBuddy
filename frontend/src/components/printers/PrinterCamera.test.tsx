@@ -35,6 +35,13 @@ describe('PrinterCamera', () => {
     expect(canShowCamera(card({ camera_live: true, activity: 'idle' }, 'read failed'))).toBe(false)
     expect(canShowCamera(card({ camera_live: false, printer_id: null, activity: 'idle' }))).toBe(false)
   })
+
+  it("canShowCamera asks Bambuddy's camera only for a printer Bambuddy reaches", () => {
+    expect(canShowCamera(card({ path: 'bambuddy', camera_live: false, printer_id: 1, activity: 'idle' }))).toBe(true)
+    // The native path asks Bambuddy nothing (#3818): only ScadBuddy's own live camera.
+    expect(canShowCamera(card({ path: 'native', camera_live: false, printer_id: 1, activity: 'idle' }))).toBe(false)
+    expect(canShowCamera(card({ path: 'native', camera_live: true, printer_id: 1, activity: 'idle' }))).toBe(true)
+  })
 })
 
 const MJPEG = PRINTERS_NOW[1] as PrinterNow

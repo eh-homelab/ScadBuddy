@@ -331,7 +331,7 @@ it('on a narrow screen shows the list, then the printer alone with a link back',
 
   await user.click(back)
   expect(await screen.findByTestId(`printer-row-${H2C}`)).toBeInTheDocument()
-  expect(screen.queryByRole('region')).toBeNull()
+  expect(screen.queryByRole('region', { name: H2C_NAME })).toBeNull()
 })
 
 it('scrolls to the hotend usage once it draws, and again as the card above it grows', async () => {
