@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -290,11 +291,14 @@ async def test_a_failed_settle_never_raises_into_the_follow() -> None:
     await print_use_hook(Broken())("output:x", _settled("done"))
 
 
-def test_the_filament_component_settles_from_the_follows_reads() -> None:
+def test_the_filament_component_settles_from_the_follows_reads(tmp_path: Path) -> None:
     """The API's follow settles a native print's uses as it reads it settled (#4643)."""
     core = SimpleNamespace(
         settings_store=SimpleNamespace(pool=object()),
         print_follower=SimpleNamespace(on_read=[]),
+        paths=SimpleNamespace(presets=tmp_path / "filament-presets"),
+        config=SimpleNamespace(git_timeout=10.0),
+        settings=SimpleNamespace(database_url="postgresql://unused"),
     )
     filament_component._build(cast(Core, core), cast(Components, SimpleNamespace()))
     (hook,) = core.print_follower.on_read

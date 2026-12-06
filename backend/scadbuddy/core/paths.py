@@ -107,7 +107,7 @@ class DataPaths:
     @property
     def presets(self) -> Path:
         """Filament presets' git repository (#9989): each version one commit."""
-        return self.root / "presets"
+        return self.root / "filament-presets"
 
     @property
     def output_blobs(self) -> Path:
