@@ -25,8 +25,9 @@ restore (#9989) keeps no blob: its new version holds the old version's. A copy, 
 and a restore take the writer's commit message (`CommitMessage`).
 After the commit the version goes to the presets' git repository
 (`preset_history.commit_written`, #9989), and the reply's ``commit`` is read back from its
-row, both within one `WRITE_COMMIT_TIMEOUT`: None while git has not taken it, and a git
-failure, the bound running out or a failed read never fails the write. Then the
+row within `COMMIT_READ_TIMEOUT`, after the git step's own `WRITE_COMMIT_TIMEOUT`: None
+while git has not taken it, and a git failure, a bound running out or a failed read never
+fails the write. Then the
 preset goes to Bambuddy (`mirror_pending`), bounded by `WRITE_MIRROR_TIMEOUT` (R11). A
 mirror failure never fails the write (Decision 11).
 
@@ -60,7 +61,6 @@ from scadbuddy.core.credentials import is_credential
 from scadbuddy.core.gitrepo import MAX_SUBJECT
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.idempotency import Replay, idempotent_write, stored
-from scadbuddy.filament import preset_history
 from scadbuddy.filament.preset_forks import HEADER_KEY, NAME, ForkPin, merge, own_of
 from scadbuddy.filament.preset_history import (
     PresetHistory,
@@ -114,6 +114,8 @@ MAX_MESSAGE: Final = 2000
 
 #: The bound on the mirror after a write (R11); past it the outcome is ``pending``.
 WRITE_MIRROR_TIMEOUT: Final = 30.0
+#: The bound on reading a written version's commit back from its row, after the git step.
+COMMIT_READ_TIMEOUT: Final = 2.0
 #: The most keys one edit sets plus unsets (R7).
 MAX_EDIT_KEYS: Final = 500
 #: The shape of a key an edit may set or unset (R7).
@@ -378,20 +380,20 @@ async def _committed(
     history: PresetHistory | None,
     written: dict[str, Any],
 ) -> str | None:
-    """The written version committed to ``history`` after the transaction, and its commit
-    read back from its row, both within one `WRITE_COMMIT_TIMEOUT`. A failed read or the
-    bound running out is logged and answers None: the write stands."""
-
-    async def commit_and_read() -> str | None:
-        await commit_written(history, pool, blobs)
-        return await asyncio.to_thread(_commit_of, pool, written["preset_id"], written["version"])
-
+    """The written version committed to ``history`` after the transaction (within
+    `WRITE_COMMIT_TIMEOUT`), then its commit read back from its row within its own
+    `COMMIT_READ_TIMEOUT`, so a git step that takes most of its bound still answers its
+    sha. A failed read or the bound running out is logged and answers None: the write
+    stands."""
+    await commit_written(history, pool, blobs)
     try:
-        return await asyncio.wait_for(commit_and_read(), preset_history.WRITE_COMMIT_TIMEOUT)
+        return await asyncio.wait_for(
+            asyncio.to_thread(_commit_of, pool, written["preset_id"], written["version"]),
+            COMMIT_READ_TIMEOUT,
+        )
     except TimeoutError:
         logger.warning(
-            "committing and reading a filament preset version's commit ran past the write's"
-            " bound; the write stands"
+            "reading a filament preset version's commit ran past its bound; the write stands"
         )
         return None
     except Exception as error:

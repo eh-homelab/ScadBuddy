@@ -273,7 +273,7 @@ The Presets view's writes (plan R2, R7, R11, R12, P21 to P25; restore and commit
 Copy, edit and restore take an optional `message`, the version's commit message: 1 to 2000
 characters with no NUL, whose first line is not blank and is at most 200 characters, else 422
 `invalid_input`. The detail's `versions` carry each version's `commit` and `message`.
-Each version is one commit of `filament/<id>.json` in the git repository `data/presets`
+Each version is one commit of `filament/<id>.json` in the git repository `data/filament-presets`
 (`backend/scadbuddy/filament/preset_history.py`); the write commits it after its transaction,
 the API's start and the housekeeping sweep commit any it missed.
 The preset page shows each version's message and its commit as text, the first 7 hex digits

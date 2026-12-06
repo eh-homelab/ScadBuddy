@@ -10,7 +10,7 @@ writer leaves, in ``models_repo_head``: the next writer waits until git shows it
 
 The flows repository (``data/flows``, #2503) is shared the same way, and takes a
 lock of its own with its HEAD in ``flows_repo_head`` (:func:`flows_coordinator`), and so
-is the filament presets' (``data/presets``, #9989), in ``presets_repo_head``
+is the filament presets' (``data/filament-presets``, #9989), in ``presets_repo_head``
 (:func:`presets_coordinator`).
 
 A session-level advisory lock on a connection of its own, closed on the way out, as

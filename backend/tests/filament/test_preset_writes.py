@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -31,6 +32,7 @@ from scadbuddy.filament.preset_history import (
 )
 from scadbuddy.filament.preset_mirror import LOCK
 from scadbuddy.filament.preset_writes import (
+    COMMIT_READ_TIMEOUT,
     COPY_ACTIVITY,
     EDIT_ACTIVITY,
     MAX_EDIT_KEYS,
@@ -129,6 +131,18 @@ class _Slow(PresetHistory):
     def commit_versions(self, versions: Any, record: Any) -> int:
         self.release.wait(10.0)
         return 0
+
+
+class _Late(PresetHistory):
+    """A repository whose version commits take ``delay`` seconds and then succeed."""
+
+    def __init__(self, root: Path, delay: float) -> None:
+        super().__init__(root, timeout=10.0, coordinator=None)
+        self.delay = delay
+
+    def commit_versions(self, versions: Any, record: Any) -> int:
+        time.sleep(self.delay)
+        return super().commit_versions(versions, record)
 
 
 def _commit(pool: PgPool, preset_id: int, version: int) -> str | None:
@@ -500,7 +514,7 @@ def test_the_git_bound_and_the_mirror_bound_fit_the_go_activity() -> None:
     """Go's copy, edit and restore activities run for `writeMirrorBound` plus `activityMargin`
     (`tools/go/core/internal/filamentpresets/writes.go`), 30 s each: the git step and the
     mirror must both fit in it, with room left for the write itself."""
-    assert WRITE_COMMIT_TIMEOUT + WRITE_MIRROR_TIMEOUT < 30.0 + 30.0
+    assert WRITE_COMMIT_TIMEOUT + COMMIT_READ_TIMEOUT + WRITE_MIRROR_TIMEOUT < 30.0 + 30.0
 
 
 @pytest.mark.requires_git
@@ -1082,12 +1096,38 @@ async def test_a_restore_of_the_current_document_of_an_in_sync_preset_sends_noth
         assert len(bambuddy.calls) == sent
 
 
-async def test_a_write_answers_no_commit_when_the_read_back_runs_past_the_bound(
+@pytest.mark.requires_git
+async def test_a_git_step_that_takes_most_of_the_bound_still_answers_its_commit(
     pg_pool: PgPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The git step and the commit's read share one `WRITE_COMMIT_TIMEOUT`: a read that
-    waits past it answers no commit, and the write stands."""
-    monkeypatch.setattr(preset_history, "WRITE_COMMIT_TIMEOUT", 0.2)
+    """The commit's read has its own bound (`COMMIT_READ_TIMEOUT`): a git step that takes
+    most of `WRITE_COMMIT_TIMEOUT` and succeeds leaves the read its time, and the reply
+    carries the sha."""
+    monkeypatch.setattr(preset_history, "WRITE_COMMIT_TIMEOUT", 0.5)
+    real = preset_writes._commit_of
+
+    def slow_read(*args: Any) -> str | None:
+        time.sleep(0.3)
+        return real(*args)
+
+    monkeypatch.setattr(preset_writes, "_commit_of", slow_read)
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    late = _Late(tmp_path / "presets", 0.4)
+    late.ensure_repo()
+    made = await _make(pg_pool, blobs, {"name": "Late", "a": "1"})
+
+    done = await Writes(pg_pool, blobs, OFF, late).edit(made, expected_version=1, set={"a": "2"})
+
+    assert done.commit is not None
+    assert done.commit == _commit(pg_pool, made, 2)
+
+
+async def test_a_write_answers_no_commit_when_the_read_back_runs_past_its_bound(
+    pg_pool: PgPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A commit read that waits past `COMMIT_READ_TIMEOUT` answers no commit, and the write
+    stands."""
+    monkeypatch.setattr(preset_writes, "COMMIT_READ_TIMEOUT", 0.2)
     release = threading.Event()
 
     def stuck(*args: Any) -> str | None:

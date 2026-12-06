@@ -135,7 +135,7 @@ The document is the zip member `file`. Its credential keys are stripped, as
 `core/credentials.py` strips them. A document that is not read leaves the detail's
 `document` null and names why in `document_error`; the diff answers that code as a problem.
 Each of the detail's `versions` carries `commit`, its commit in the presets' git repository
-`data/presets` (null until Python has committed it), and `message`, the version's stored
+`data/filament-presets` (null until Python has committed it), and `message`, the version's stored
 commit message, null when its commit uses the default one (`preset_history.default_message`),
 both read from the version's row (#9989).
 

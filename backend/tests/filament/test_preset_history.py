@@ -1,4 +1,4 @@
-"""Filament presets' git repository, ``data/presets`` (#9989): each version row of
+"""Filament presets' git repository, ``data/filament-presets`` (#9989): each version row of
 ``filament_preset_versions`` becomes one commit, and the row keeps its sha."""
 
 from __future__ import annotations

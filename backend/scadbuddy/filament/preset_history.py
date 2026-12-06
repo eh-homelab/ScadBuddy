@@ -1,4 +1,4 @@
-"""Filament presets' own git repository, ``data/presets`` (#9989, spec
+"""Filament presets' own git repository, ``data/filament-presets`` (#9989, spec
 2026-12-06-preset-forks-design.md "Repository").
 
 Postgres stays the record of a preset's versions (``filament_preset_versions``); this
@@ -225,7 +225,7 @@ class PendingVersion:
 
 
 class PresetHistory(GitRepo):
-    """The git repository under ``data/presets``."""
+    """The git repository under ``data/filament-presets``."""
 
     label = "preset history"
 

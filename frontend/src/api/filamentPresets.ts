@@ -73,7 +73,7 @@ export interface PresetVersion {
   made_at: string
   fetch_run_id: string | null
   bb_updated_at: string | null
-  /** The version's commit in `data/presets` (40 hex), or null until git has committed it. */
+  /** The version's commit in `data/filament-presets` (40 hex), or null until git has committed it. */
   commit: string | null
   /** The commit message the write stored, or null when it stored none and the commit took the default one. */
   message: string | null
