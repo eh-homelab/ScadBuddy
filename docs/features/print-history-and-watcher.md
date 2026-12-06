@@ -2,8 +2,10 @@
 
 ## What it does
 
-The Prints page shows what is printing now, the queue and the history, with each print's
-photos, videos and timelapse. A print ScadBuddy did not start can be linked to a model or to a
+History (`/history`, the nav item "History") shows what is printing now, the queue and the
+finished prints, with each print's photos, videos and timelapse. A print's page is
+`/history/<archive id>` and a queue item's `/history/queue/<item id>`; an old `/prints…`
+address redirects there with its path, query and hash (`frontend/src/pages/movedPrints.tsx`). A print ScadBuddy did not start can be linked to a model or to a
 file of ScadBuddy's own library by hand (**Import print**, `backend/scadbuddy/api/print_imports.py:101`), and the print watcher does it with no user step for prints
 seen on Bambuddy or on LAN-only printers. Print again opens the print dialog on a past
 print's own sliced file, else on its output or library file, seeded with that print's
@@ -20,7 +22,7 @@ models; a LAN job start nudges it at once. LAN-only printers' jobs come from
 
 ## Code
 
-- UI: `frontend/src/pages/PrintsPage.tsx:38`, `PrintDetailPage.tsx`, `QueueItemPage.tsx`,
+- UI: `frontend/src/pages/PrintsPage.tsx` (`PrintsPage`), `PrintDetailPage.tsx`, `QueueItemPage.tsx`,
   `frontend/src/components/prints/` (LiveJobItem, PrintQueue, PrintHistory,
   UnsortedImports, ImportPrintDialog); Print again is `PrintDetailPage.tsx` opening
   `frontend/src/components/PrintPicker.tsx` with `again`.

@@ -56,7 +56,7 @@ export function endedSince(days: number, now: Date = new Date()): string {
  * What this browser remembers for the Orders page: the days, whether to remember the view,
  * the last view's URL query, and the items table's groups. Storage that throws (private
  * mode, blocked site data, Bambuddy's sandboxed iframe) keeps it in memory for this page
- * only, as the Prints view does (`printsQuery.ts`).
+ * only, as the History view does (`printsQuery.ts`).
  */
 export const ORDERS_MEMORY_KEY = 'scadbuddy.orders.list'
 

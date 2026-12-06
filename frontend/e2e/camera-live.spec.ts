@@ -71,7 +71,7 @@ test.describe('the live camera (#7330)', () => {
     await expect.poll(() => playlists.length).toBeGreaterThan(0)
 
     // Leaving the printer's page unmounts the player.
-    await page.goto('/prints')
+    await page.goto('/history')
     const read = playlists.length
     // hls.js reloads a live media playlist about once a target duration (1 s here).
     await page.waitForTimeout(3_000)

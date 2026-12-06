@@ -24,7 +24,7 @@ export interface PrintersNowState {
  * `NOW_POLL_MS` while the page is visible, and at once when it becomes visible again,
  * and (#3823) on a printer's report or change on the `printers` topic, no sooner than
  * `NOW_SIGNAL_MS` after the last read of any kind. #3745 — one read for the whole
- * Prints page: the list shows the printers' jobs.
+ * History page: the list shows the printers' jobs.
  */
 export function usePrintersNow(): PrintersNowState {
   const [cards, setCards] = useState<NowCard[] | null>(null)

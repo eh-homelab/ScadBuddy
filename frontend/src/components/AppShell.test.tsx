@@ -56,7 +56,7 @@ describe('the shell’s page boundary (#361, #1446)', () => {
       <Routes>
         <Route element={<AppShell embedded={false} tabLink={null} />}>
           <Route path="/" element={<Broken />} />
-          <Route path="/prints" element={<p>prints page</p>} />
+          <Route path="/history" element={<p>prints page</p>} />
         </Route>
       </Routes>,
     )
@@ -65,7 +65,7 @@ describe('the shell’s page boundary (#361, #1446)', () => {
     expect(within(main).getByRole('button', { name: 'Reload page' })).toBeInTheDocument()
     const nav = screen.getByRole('navigation', { name: 'Main' })
 
-    await user.click(within(nav).getByRole('link', { name: 'Prints' }))
+    await user.click(within(nav).getByRole('link', { name: 'History' }))
     expect(await within(main).findByText('prints page')).toBeInTheDocument()
     expect(within(main).queryByRole('alert')).not.toBeInTheDocument()
   })
@@ -82,11 +82,11 @@ describe('the shell’s page boundary retries a page chunk (#3241, #3754)', () =
     const { user } = renderPage(
       <Routes>
         <Route element={<AppShell embedded={false} tabLink={null} />}>
-          <Route path="/prints" element={<Prints />} />
+          <Route path="/history" element={<Prints />} />
           <Route path="/library" element={<p>library page</p>} />
         </Route>
       </Routes>,
-      { route: '/prints' },
+      { route: '/history' },
     )
     const main = screen.getByRole('main')
     // #8684: a chunk that failed is a new version, not a crash: the page says so.
@@ -98,7 +98,7 @@ describe('the shell’s page boundary retries a page chunk (#3241, #3754)', () =
 
     await user.click(within(nav).getByRole('link', { name: 'Library' }))
     expect(await within(main).findByText('library page')).toBeInTheDocument()
-    await user.click(within(nav).getByRole('link', { name: 'Prints' }))
+    await user.click(within(nav).getByRole('link', { name: 'History' }))
 
     // The page boundary's onError dropped the rejected import, so this visit loads it.
     expect(await within(main).findByText('prints page')).toBeInTheDocument()
@@ -175,13 +175,13 @@ describe('the shell’s orientation (#2454)', () => {
       <Routes>
         <Route element={<AppShell embedded={false} tabLink={null} />}>
           <Route path="/" element={<h1>Models</h1>} />
-          <Route path="/prints" element={<h1>Print history</h1>} />
+          <Route path="/history" element={<h1>Print history</h1>} />
         </Route>
       </Routes>,
     )
     await waitFor(() => expect(document.title).toBe('Models · ScadBuddy'))
     const nav = screen.getByRole('navigation', { name: 'Main' })
-    await user.click(within(nav).getByRole('link', { name: 'Prints' }))
+    await user.click(within(nav).getByRole('link', { name: 'History' }))
     await waitFor(() => expect(document.title).toBe('Print history · ScadBuddy'))
   })
 
@@ -232,10 +232,10 @@ describe('the shell’s sidebar (#3653)', () => {
   it('marks the page’s own link, and folds to its icons and back', async () => {
     forget()
     onTestFinished(forget)
-    const { user } = renderPage(shell(false), { route: '/prints/7' })
+    const { user } = renderPage(shell(false), { route: '/history/7' })
     const nav = screen.getByRole('navigation', { name: 'Main' })
-    expect(within(nav).getByRole('link', { name: 'Prints' })).toHaveAttribute('aria-current', 'page')
-    expect(within(nav).getByRole('link', { name: 'Prints' })).toHaveAttribute('data-active', 'true')
+    expect(within(nav).getByRole('link', { name: 'History' })).toHaveAttribute('aria-current', 'page')
+    expect(within(nav).getByRole('link', { name: 'History' })).toHaveAttribute('data-active', 'true')
     expect(within(nav).getByRole('link', { name: 'Models' })).not.toHaveAttribute('aria-current')
 
     const before = sidebarState()

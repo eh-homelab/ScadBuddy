@@ -15,13 +15,15 @@ export const PAGES = [
   '/m/name-keychain/history',
   '/m/name-keychain/versions',
   '/m/name-keychain/prints',
+  // History (#9561); `/prints…`, its old address, redirects to it with the rest of the path.
+  '/history',
   '/prints',
   // The printers and their slots (#8948).
   '/printers',
   '/printers/00000000-0000-4000-8000-000000000001',
-  '/prints/35',
+  '/history/35',
   // One queue item (#3744), from src/mocks/features/printQueue.ts: "Bracket.gcode.3mf · ScadBuddy".
-  '/prints/queue/260',
+  '/history/queue/260',
   '/edit/no-such-output',
   '/library',
   '/workflows',

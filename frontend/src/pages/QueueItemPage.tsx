@@ -6,7 +6,7 @@ import type { Output, PrinterRow, QueueItem, ScadBuddyJob } from '../api/types'
 import { JobPicture } from '../components/prints/JobPicture'
 import { ParamsTable } from '../components/prints/PrintFiles'
 import { PrintStatus } from '../components/prints/PrintStatus'
-import { printPath } from '../components/prints/prints'
+import { HISTORY_PATH, printPath } from '../components/prints/prints'
 import { QueuedFromScadBuddy } from '../components/prints/QueuedFromScadBuddy'
 import { statusLabel } from '../components/prints/status'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -94,7 +94,7 @@ function trayOfGlobalId(id: number, a2l: boolean): string {
  * it and, for a job ScadBuddy queued, its output, template, revision, parameters, our
  * render and the tray of each filament slot. Bambuddy has no page per queue item, so the
  * onward link is its queue page. Once ScadBuddy has linked the item's archive, the page
- * goes on to that print (`/prints/{archive_id}`); an item Bambuddy no longer has is said
+ * goes on to that print (`/history/{archive_id}`); an item Bambuddy no longer has is said
  * to be gone, not an error.
  */
 export function QueueItemPage() {
@@ -123,7 +123,7 @@ export function QueueItemPage() {
         <h1 className="text-base font-medium">The queue item could not be read</h1>
         <p className="mt-2 text-sm text-muted-foreground">{state.error?.message}</p>
         <Button asChild variant="outline" className="mt-4">
-          <Link to="/prints">Back to the prints</Link>
+          <Link to={HISTORY_PATH}>Back to History</Link>
         </Button>
       </div>
     )
@@ -141,7 +141,7 @@ function Gone({ itemId }: { itemId: string }) {
         Bambuddy no longer has queue item {itemId}. Someone deleted it, or deleted its archive.
       </p>
       <Button asChild variant="outline" className="mt-4">
-        <Link to="/prints">Back to the prints</Link>
+        <Link to={HISTORY_PATH}>Back to History</Link>
       </Button>
     </div>
   )
@@ -178,8 +178,8 @@ function ItemView({ item }: { item: QueueItem }) {
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-page px-4 py-6">
         <nav aria-label="Breadcrumb" className="mb-2 flex items-baseline gap-1.5 text-xs text-muted-foreground">
-          <Link to="/prints" className="hover:text-foreground">
-            Prints
+          <Link to={HISTORY_PATH} className="hover:text-foreground">
+            History
           </Link>
           <ChevronRightIcon aria-hidden="true" className="size-3 self-center" />
           <span>Queue item {item.id}</span>

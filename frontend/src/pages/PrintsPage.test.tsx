@@ -32,7 +32,7 @@ function Location() {
 function Elsewhere() {
   const navigate = useNavigate()
   return (
-    <button type="button" onClick={() => void navigate('/prints?status=failed')}>
+    <button type="button" onClick={() => void navigate('/history?status=failed')}>
       Navigate elsewhere
     </button>
   )
@@ -55,12 +55,12 @@ async function offered(user: UserEvent, key: string): Promise<string[]> {
   return screen.getAllByRole('option').map((option) => option.textContent ?? '')
 }
 
-function render(route = '/prints') {
+function render(route = '/history') {
   return renderPage(
     <>
       <Routes>
-        <Route path="/prints" element={<PrintsPage />} />
-        <Route path="/prints/:archiveId" element={<PrintRoute />} />
+        <Route path="/history" element={<PrintsPage />} />
+        <Route path="/history/:archiveId" element={<PrintRoute />} />
         <Route path="/m/:slug/prints" element={<TemplatePrintsPage />} />
       </Routes>
       <Location />
@@ -147,7 +147,7 @@ describe('PrintsPage (#310): the global print history', () => {
         } satisfies PrintPage),
       ),
     )
-    const { user } = render('/prints?printer=3')
+    const { user } = render('/history?printer=3')
     expect(await item(35)).toHaveTextContent('Printer 3')
     expect(searchBox()).toHaveValue('printer:3')
     expect(await offered(user, 'printer')).toEqual(['Printer 33'])
@@ -198,11 +198,11 @@ describe('PrintsPage (#310): the global print history', () => {
     await addToQueryBox(user, 'Search prints', 'status:')
     await user.click(await screen.findByRole('option', { name: /^Failed/ }))
     await waitFor(async () => expect(await shown()).toEqual(['36']))
-    expect(location()).toBe('/prints?status=failed')
+    expect(location()).toBe('/history?status=failed')
   })
 
   it('arrives filtered from the URL, and filters by template and printer', async () => {
-    const { user } = render('/prints?printer=2')
+    const { user } = render('/history?printer=2')
     await waitFor(async () => expect(await shown()).toEqual(['37']))
     expect(searchBox()).toHaveValue('printer:2')
 
@@ -211,17 +211,17 @@ describe('PrintsPage (#310): the global print history', () => {
     // #3653 — the templates are searchable, by name or slug.
     await addToQueryBox(user, 'Search prints', 'template:keych')
     await user.click(await screen.findByRole('option', { name: /^Name Keychain/ }))
-    expect(location()).toBe('/prints?slug=name-keychain')
+    expect(location()).toBe('/history?slug=name-keychain')
     expect(searchBox()).toHaveValue('template:name-keychain ')
   })
 
   it('offers a status it does not know, even one named "any", as its own choice (#3674 review)', async () => {
-    const { user } = render('/prints?status=any')
+    const { user } = render('/history?status=any')
     expect(await screen.findByRole('combobox', { name: 'Search prints' })).toHaveValue('status:any')
     await addToQueryBox(user, 'Search prints', ' status:')
     expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(expect.arrayContaining(['any', 'Failed', 'Succeededcompleted']))
     await user.clear(searchBox())
-    expect(location()).toBe('/prints')
+    expect(location()).toBe('/history')
   })
 
   it('filters by date range', async () => {
@@ -231,7 +231,7 @@ describe('PrintsPage (#310): the global print history', () => {
     await user.type(screen.getByLabelText('From'), '2026-09-27')
     await user.click(screen.getByRole('button', { name: 'Apply time range' }))
     await waitFor(async () => expect(await shown()).toEqual(['37', '35']))
-    expect(location()).toBe('/prints?from=2026-09-27')
+    expect(location()).toBe('/history?from=2026-09-27')
     expect(screen.getByRole('button', { name: /^Since Sep 27/ })).toBeInTheDocument()
   })
 
@@ -258,7 +258,7 @@ describe('PrintsPage (#310): the global print history', () => {
     const row = await item(90)
     await user.click(within(row).getByRole('link', { name: 'bracket.3mf' }))
 
-    expect(location()).toBe('/prints?file=89')
+    expect(location()).toBe('/history?file=89')
     await waitFor(async () => expect(await shown()).toEqual(['90']))
     expect(asked.at(-1)).toBe('89')
     expect(searchBox()).toHaveValue('file:89')
@@ -266,21 +266,21 @@ describe('PrintsPage (#310): the global print history', () => {
     await addToQueryBox(user, 'Search prints', ' file:')
     expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['bracket.3mf89'])
     await user.clear(searchBox())
-    expect(location()).toBe('/prints')
+    expect(location()).toBe('/history')
     await waitFor(async () => expect(await shown()).toEqual(['90', '35']))
   })
 
   it('searches by text after a pause, and clears every filter', async () => {
-    const { user } = render('/prints?status=printing')
+    const { user } = render('/history?status=printing')
     await waitFor(async () => expect(await shown()).toEqual(['37']))
     await user.clear(searchBox())
     await addToQueryBox(user, 'Search prints', 'nova')
     await waitFor(async () => expect(await shown()).toEqual(['37']))
-    expect(location()).toBe('/prints?q=nova')
+    expect(location()).toBe('/history?q=nova')
 
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
     await waitFor(async () => expect(await shown()).toHaveLength(4))
-    expect(location()).toBe('/prints')
+    expect(location()).toBe('/history')
     expect(searchBox()).toHaveValue('')
   })
 
@@ -288,10 +288,10 @@ describe('PrintsPage (#310): the global print history', () => {
     const { user } = render()
     await waitFor(async () => expect(await shown()).toHaveLength(4))
     await addToQueryBox(user, 'Search prints', 'nov')
-    expect(location()).toBe('/prints?q=nov')
+    expect(location()).toBe('/history?q=nov')
     await user.click(screen.getByRole('button', { name: 'Navigate elsewhere' }))
     await waitFor(async () => expect(await shown()).toEqual(['36']))
-    expect(location()).toBe('/prints?status=failed')
+    expect(location()).toBe('/history?status=failed')
     expect(searchBox()).toHaveValue('status:failed')
   })
 
@@ -302,12 +302,12 @@ describe('PrintsPage (#310): the global print history', () => {
     await waitFor(async () => expect(await offered(user, 'printer')).toContain('3DP-H2C-0422'))
     await user.click(screen.getByRole('option', { name: /^3DP-H2C-042/ }))
     await waitFor(async () => expect(await shown()).toEqual(['37']))
-    expect(location()).toBe('/prints?printer=2')
+    expect(location()).toBe('/history?printer=2')
     expect(await offered(user, 'printer')).toEqual(['3DP-31B-5981', '3DP-H2C-0422'])
   })
 
   it('says when nothing matches, and offers to clear the filters', async () => {
-    const { user } = render('/prints?q=nothing-like-this')
+    const { user } = render('/history?q=nothing-like-this')
     expect(await screen.findByText('No prints match')).toBeInTheDocument()
     await user.click(screen.getAllByRole('button', { name: 'Clear filters' }).at(-1)!)
     await waitFor(async () => expect(await shown()).toHaveLength(4))
@@ -342,7 +342,7 @@ describe('PrintsPage (#310): the global print history', () => {
     await waitFor(async () => expect(await shown()).toHaveLength(4))
     const view = screen.getByRole('radiogroup', { name: 'View' })
     await user.click(within(view).getByRole('radio', { name: 'List' }))
-    expect(location()).toBe('/prints?view=list')
+    expect(location()).toBe('/history?view=list')
     expect(screen.getByRole('list', { name: 'Prints' })).toHaveAttribute('data-view', 'list')
     expect(localStorage.getItem(PRINTS_VIEW_KEY)).toBe('list')
     await user.click(within(view).getByRole('radio', { name: 'Cards' }))
@@ -444,7 +444,7 @@ describe('PrintsPage (#310): the global print history', () => {
         '/api/v1/prints/35/photos/finish_20260927_015703_93372185.jpg',
       ),
     )
-    expect(location()).toBe('/prints')
+    expect(location()).toBe('/history')
     // The timelapse is a slide of its own.
     await waitFor(() => expect(dialog.querySelectorAll('.yarl__slide').length).toBeGreaterThan(1))
   })
@@ -669,7 +669,7 @@ describe("a library file's print, as an output's (#1751)", () => {
         HttpResponse.json(settled ? queued(52, { stage: 'done', settled: true }) : queued(52)),
       ),
     )
-    render('/prints?file=89')
+    render('/history?file=89')
     const waiting = await screen.findByRole('list', { name: 'Waiting for Bambuddy' })
     intersect(waiting)
     expect(waiting).toHaveTextContent('bracket.3mf')
@@ -686,7 +686,7 @@ describe("a library file's print, as an output's (#1751)", () => {
       only([libraryPrint()]),
       http.get('/api/v1/print/library/:id/progress', () => HttpResponse.json(queued(51))),
     )
-    render('/prints?file=89')
+    render('/history?file=89')
     await waitFor(async () => expect(await shown()).toEqual(['90']))
     expect(screen.queryByRole('list', { name: 'Waiting for Bambuddy' })).not.toBeInTheDocument()
   })
@@ -700,7 +700,7 @@ describe("a library file's print, as an output's (#1751)", () => {
         return HttpResponse.json(queued(52, { stage: 'done', settled: true }))
       }),
     )
-    render('/prints?file=89')
+    render('/history?file=89')
     await waitFor(() => expect(read).toHaveBeenCalled())
     await waitFor(async () => expect(await shown()).toEqual(['90']))
     expect(screen.queryByRole('list', { name: 'Waiting for Bambuddy' })).not.toBeInTheDocument()
@@ -793,19 +793,19 @@ describe('the print route in the app (#310, #311)', () => {
         <App />
         <Location />
       </>,
-      { route: '/prints' },
+      { route: '/history' },
     )
     const failed = await item(36)
     await user.click(within(failed).getByRole('link'))
     expect(await screen.findByRole('heading', { name: 'Reagan' })).toBeInTheDocument()
-    expect(location()).toBe('/prints/36')
+    expect(location()).toBe('/history/36')
     // The detail page's (#311) own way back, not the app's nav link of the same name.
-    expect(within(screen.getByRole('main')).getByRole('link', { name: 'Prints' })).toHaveAttribute('href', '/prints')
+    expect(within(screen.getByRole('main')).getByRole('link', { name: 'History' })).toHaveAttribute('href', '/history')
     expect(screen.getAllByText('Failed').length).toBeGreaterThan(0)
   })
 
   it('says so for a print ScadBuddy does not know', async () => {
-    renderPage(<App />, { route: '/prints/99' })
+    renderPage(<App />, { route: '/history/99' })
     expect(await screen.findByRole('alert')).toHaveTextContent('not a print of any ScadBuddy output')
   })
 
@@ -817,7 +817,7 @@ describe('the print route in the app (#310, #311)', () => {
         return HttpResponse.json({ title: 'Unprocessable Content', status: 422 }, { status: 422 })
       }),
     )
-    renderPage(<App />, { route: '/prints/abc' })
+    renderPage(<App />, { route: '/history/abc' })
     expect(await screen.findByRole('alert')).toHaveTextContent('not a print of any ScadBuddy output')
     expect(asked).toBe(false)
   })
@@ -980,7 +980,7 @@ describe('one list (#3745): the printers above, each print once below', () => {
       'http://bambuddy.local/archives/90',
     )
     const queued = await screen.findByTestId('queue-item-260')
-    expect(within(queued).getByRole('link', { name: 'Bracket.gcode.3mf' })).toHaveAttribute('href', '/prints/queue/260')
+    expect(within(queued).getByRole('link', { name: 'Bracket.gcode.3mf' })).toHaveAttribute('href', '/history/queue/260')
   })
 
   it('shows no printers strip: the printers are on /printers', async () => {
@@ -1057,7 +1057,7 @@ describe('one list (#3745): the printers above, each print once below', () => {
     expect(await screen.findByTestId('print-queue-more')).toHaveTextContent("3 more waiting in Bambuddy's queue.")
     unmount()
 
-    render('/prints?status=failed')
+    render('/history?status=failed')
     await waitFor(async () => expect(await rows()).toEqual(['36']))
     expect(await screen.findByTestId('farm-totals')).toBeInTheDocument()
     expect(screen.queryByTestId('print-queue-more')).toBeNull()
@@ -1071,7 +1071,7 @@ describe('one list (#3745): the printers above, each print once below', () => {
     expect(await screen.findByText('Nothing is waiting to print.')).toBeInTheDocument()
     unmount()
 
-    render('/prints?status=failed')
+    render('/history?status=failed')
     // The totals are the farm's, whatever the list shows.
     expect(await screen.findByTestId('farm-totals')).toBeInTheDocument()
     await waitFor(async () => expect(await rows()).toEqual(['36']))
@@ -1122,7 +1122,7 @@ describe('one list (#3745): the printers above, each print once below', () => {
   })
 
   it('narrows only the archived prints when filtered, with a working one\'s live state in place', async () => {
-    render('/prints?status=printing')
+    render('/history?status=printing')
     await waitFor(async () => expect(await rows()).toEqual(['37']))
     expect(await item(37)).toHaveTextContent('Printing 66% · 54m left')
   })

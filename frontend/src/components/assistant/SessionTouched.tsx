@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
+import { HISTORY_PATH } from '../prints/prints'
 import { USER_ONLY } from '../../agent/dom'
 import { api, ApiError } from '../../api/client'
 import type { SessionResource } from '../../api/types'
@@ -121,11 +122,11 @@ function describe(e: Entry, deletes: ReadonlyMap<string, number>): { name: strin
     case 'output':
       return { name: `${id}${on}`, to: page(editPath(id)) }
     case 'print_run':
-      return { name: id, to: page('/prints') }
+      return { name: id, to: page(HISTORY_PATH) }
     case 'print':
-      return { name: `queue item ${id}`, to: page('/prints') }
+      return { name: `queue item ${id}`, to: page(HISTORY_PATH) }
     case 'print_archive':
-      return { name: `print ${id}`, to: page(`/prints/${encodeURIComponent(id)}`) }
+      return { name: `print ${id}`, to: page(`${HISTORY_PATH}/${encodeURIComponent(id)}`) }
     case 'library':
       // A model's pin goes to the model; the shared checkout, to Settings › Library › Libraries.
       return { name: `${id}${on}`, to: page(e.model ? modelPath(e.model) : '/settings/library/libraries#libraries') }

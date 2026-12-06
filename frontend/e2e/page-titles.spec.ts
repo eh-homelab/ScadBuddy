@@ -25,8 +25,8 @@ test('/orders/profit is the profit report, not an order', async ({ page }) => {
   await expect(page).toHaveTitle(waiting('Profit by model · ScadBuddy'))
 })
 
-test('/prints/queue/260 is the queue item, not a print', async ({ page }) => {
-  await page.goto('/prints/queue/260')
+test('/history/queue/260 is the queue item, not a print', async ({ page }) => {
+  await page.goto('/history/queue/260')
   await expect(page).toHaveTitle(waiting('Bracket.gcode.3mf · ScadBuddy'))
 })
 

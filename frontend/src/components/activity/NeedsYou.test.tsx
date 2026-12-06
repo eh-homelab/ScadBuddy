@@ -95,7 +95,7 @@ describe('NeedsYouSection (#6399)', () => {
       'The tray chosen for this print no longer holds PLA red. Load PLA red into a tray of the right AMS of H2C and the print starts.',
     )
     expect(row).toHaveTextContent('asked 5 min')
-    expect(within(row).getByRole('link', { name: 'Show the print' })).toHaveAttribute('href', '/prints')
+    expect(within(row).getByRole('link', { name: 'Show the print' })).toHaveAttribute('href', '/history')
   })
 
   it('lists the rest when the tray-wait route is a 404', async () => {

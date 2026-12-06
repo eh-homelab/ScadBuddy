@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import type * as Three from 'three'
+import { useLocation } from 'react-router'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { server } from './mocks/server'
 import { renderPage } from './test/utils'
@@ -35,6 +36,12 @@ function settled() {
     })
 }
 
+/** Where the router is: its path, query and hash. */
+function Location() {
+  const location = useLocation()
+  return <output data-testid="location">{`${location.pathname}${location.search}${location.hash}`}</output>
+}
+
 describe('App routes (#2356)', () => {
   it('loads no 3D code for a page that draws none, and loads a page’s own chunk on demand', async () => {
     // From a fresh module graph, so no case before this one has already imported three.
@@ -53,7 +60,7 @@ describe('App routes (#2356)', () => {
   // A lazy page is looked up by its export's name, which no type checks: one renamed
   // would leave its route blank.
   it.each([
-    ['/prints', 'Prints'],
+    ['/history', 'History'],
     ['/m/chunky-name-sign/prints', 'Prints'],
     // #6262 — `/filament` opens on the Spools tab.
     ['/filament', 'Filament'],
@@ -93,6 +100,39 @@ describe('App routes (#2356)', () => {
     const link = within(nav).getByRole('link', { name: 'Printers' })
     await waitFor(() => expect(link).toHaveAttribute('aria-current', 'page'))
     expect(await screen.findByRole('heading', { name: 'Printers', level: 1 })).toBeInTheDocument()
+    await done()
+  })
+
+  it('marks History current on /history/35', async () => {
+    const { App } = await import('./App')
+    const done = settled()
+    renderPage(<App />, { route: '/history/35' })
+    const nav = screen.getByRole('navigation', { name: 'Main' })
+    const link = within(nav).getByRole('link', { name: 'History' })
+    expect(link).toHaveAttribute('href', '/history')
+    await waitFor(() => expect(link).toHaveAttribute('aria-current', 'page'))
+    await done()
+  })
+})
+
+// #9561 — Prints became History; a saved `/prints…` link keeps its path, query and hash.
+describe('the old /prints links', () => {
+  it.each([
+    ['redirects /prints?status=failed&view=list to /history with the same query', '/prints?status=failed&view=list', '/history?status=failed&view=list'],
+    ['redirects /prints/35#photos to /history/35#photos', '/prints/35#photos', '/history/35#photos'],
+    ['redirects /prints/queue/260 to /history/queue/260', '/prints/queue/260', '/history/queue/260'],
+  ])('%s', async (_name, from, to) => {
+    const { App } = await import('./App')
+    const done = settled()
+    renderPage(
+      <>
+        <App />
+        <Location />
+      </>,
+      { route: from },
+    )
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(to))
+    expect(screen.getByTestId('location').textContent).toBe(to)
     await done()
   })
 })

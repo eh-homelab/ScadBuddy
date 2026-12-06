@@ -34,7 +34,7 @@ function awaitedWhere(spool: AwaitedSpool): string | null {
  * on); while the run waits for a cleared plate (`lan_require_plate_clear`, or a run
  * queued on a busy printer, #6871), "Plate is clear" starts the next. A queued run says
  * whether it waits for a running print (`queued_for_print`) or only for an ended print's
- * plate. The print dialog's panel and the Prints page card show it.
+ * plate. The print dialog's panel and the Printers page's selected printer show it.
  *
  * #8683 — a run whose plan forces the colour match waits, before a print, until a tray of
  * the printer holds each spool it chose (`awaiting_spools`): it names each and where it is

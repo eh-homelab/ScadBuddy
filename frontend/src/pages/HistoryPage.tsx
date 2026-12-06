@@ -11,6 +11,7 @@ import { BomTable } from '../components/BomTable'
 import { FileUploadDialog } from '../components/workspace/FileUploadDialog'
 import { ColorStrip } from '../components/ColorStrip'
 import { statusLabel } from '../components/prints/status'
+import { printPath } from '../components/prints/prints'
 import { PrintPicker } from '../components/PrintPicker'
 import { AddToOrderDialog } from '../components/orders/AddToOrderDialog'
 import { SendDialog } from '../components/SendDialog'
@@ -218,7 +219,7 @@ export function HistoryPage() {
   /** #4249 — "Order this": the output becomes a line item of an order. */
   const [orderFor, setOrderFor] = useState<Output | undefined>(undefined)
   /**
-   * #2288 — each output's newest print as the Prints page has it, so a row says how its
+   * #2288 — each output's newest print as the History page has it, so a row says how its
    * print went rather than only that it was queued. Best effort: unread, rows say less.
    * Only the slug's newest 100 prints are read (`/prints` has no filter by output), so an
    * output whose last print is older than those falls back to its queue id, as if it
@@ -724,7 +725,7 @@ function OutputRow({
   /** #2288 — the row's preview, large. */
   onPreview: () => void
   onRenamed: (output: Output) => void
-  /** #2288 — the output's newest print, from the Prints page's own read. */
+  /** #2288 — the output's newest print, from the History page's own read. */
   lastPrint: PrintSummary | undefined
   onDelete: () => void
   bambuddyUrl: string | undefined
@@ -881,7 +882,7 @@ function OutputRow({
             )}
             {lastPrint && (
               <Link
-                to={`/prints/${lastPrint.archive_id}`}
+                to={printPath(lastPrint.archive_id)}
                 className={`underline underline-offset-2 ${PHONE_TAP_LINK} ${printTone(lastPrint.status)}`}
               >
                 {`Last print: ${statusLabel(lastPrint.status)}`}

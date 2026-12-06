@@ -51,7 +51,7 @@ describe('the imported-print renderer', () => {
     expect(screen.getByText('The job’s name')).toBeInTheDocument()
     const lineage = screen.getByRole('list', { name: 'How it was made' })
     const archive = within(lineage).getByRole('link', { name: /^Print/ })
-    expect(archive).toHaveAttribute('href', '/prints/35')
+    expect(archive).toHaveAttribute('href', '/history/35')
     expect(archive).toHaveAttribute('aria-current', 'step')
     expect(within(lineage).getByRole('link', { name: /^Model/ })).toHaveAttribute('href', '/m/name-keychain')
   })
