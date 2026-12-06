@@ -1,6 +1,9 @@
 # Preset forks: source-controlled presets, per-colour forks, and pulls (#9943)
 
-Status: draft for the owner's review, 2026-12-06.
+Status: approved by the owner, 2026-12-06.
+
+Epic #9993 (under #717). Issues, in build order: #9943 (this design), #9989 (the repository and
+history), #9990 (forks and pulls), #9991 (process presets), #9992 (process values per part).
 
 ## Intent
 
@@ -269,8 +272,9 @@ Calls made while writing this down:
 
 ## Left to the builder
 
-- The order of the work. Smallest useful slice: the repository and history for today's filament
-  presets, then forks and pulls, then process presets, then per-part values.
+- The order of the work inside each issue. The issues' order: the repository and history for
+  today's filament presets (#9989), then forks and pulls (#9990), then process presets (#9991),
+  then per-part values (#9992).
 - The per-object key list's source and how it is pinned.
 - The rename of `sb-151`..`sb-154` to the line's name ("DEEPLEE PLA Silk (SB) @H2C") is a
   person's edit, not a migration.
