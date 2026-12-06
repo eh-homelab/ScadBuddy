@@ -2618,7 +2618,7 @@ describe('filament preset write tools (#7204)', () => {
   })
 
   it.each(['filament_preset_copy', 'filament_preset_update', 'filament_preset_restore'])(
-    '%s takes a message of 1 to 2000 characters whose subject is not blank and at most 200 (#9989)',
+    '%s takes a message of 1 to 2000 characters, no NUL, whose subject is not blank and at most 200 (#9989)',
     (name) => {
       const base: Record<string, Record<string, unknown>> = {
         filament_preset_copy: { preset_id: 7, name: 'Mine' },
@@ -2626,7 +2626,7 @@ describe('filament preset write tools (#7204)', () => {
         filament_preset_restore: { preset_id: 7, version: 1, expected_version: 3 },
       }
       const parse = (message: string) => tool(name).parse({ ...base[name], message })
-      for (const bad of ['', ' \nbody', '\r\nbody', 'x'.repeat(201), `${'x'.repeat(201)}\nbody`, `x\n${'y'.repeat(1999)}`]) {
+      for (const bad of ['', ' \nbody', '\r\nbody', '\x1c\x1f　\nbody', 'a\0b', 'subject\nb\0dy', 'x'.repeat(201), `${'x'.repeat(201)}\nbody`, `x\n${'y'.repeat(1999)}`]) {
         expect(() => parse(bad), JSON.stringify(bad.slice(0, 20))).toThrow()
       }
       // Characters, not UTF-16 units: 200 emoji are a 200-character subject, as core counts them.
@@ -2636,6 +2636,19 @@ describe('filament preset write tools (#7204)', () => {
       expect(() => tool(name).parse(base[name])).not.toThrow()
     },
   )
+
+  it("names the message's subject in each write's summary, cut to 80 characters (#9989)", () => {
+    expect(tool('filament_preset_copy').summarize({ preset_id: 7, name: 'Mine', message: 'Start here\r\nThe body' })).toBe(
+      'Copy filament preset 7 as "Mine" with message "Start here"',
+    )
+    expect(tool('filament_preset_update').summarize({ preset_id: 7, expected_version: 3, message: 'Hotter' })).toBe(
+      'Edit filament preset 7 (from version 3) with message "Hotter"',
+    )
+    expect(tool('filament_preset_restore').summarize({ preset_id: 7, version: 1, expected_version: 3, message: '\u{1F600}'.repeat(81) })).toBe(
+      `Restore filament preset 7 to version 1 (from version 3) with message "${'\u{1F600}'.repeat(80)}…"`,
+    )
+    expect(tool('filament_preset_copy').summarize({ preset_id: 7, name: 'Mine' })).toBe('Copy filament preset 7 as "Mine"')
+  })
 
   it('restores a version as a POST with its key and answers the new version (#9989)', async () => {
     let seen: { key: string | null; body: unknown } | undefined

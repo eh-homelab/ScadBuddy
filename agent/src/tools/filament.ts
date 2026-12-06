@@ -76,26 +76,55 @@ async function presetOk<T>(pending: Promise<{ data?: T; error?: unknown; respons
   return ok(Promise.resolve(result), what)
 }
 
+/** Python's whitespace for `str.strip()`, as core's `pythonSpace` spells it: Unicode White_Space, and U+001C to U+001F. */
+const isPythonSpace = (cp: number) =>
+  (cp >= 0x09 && cp <= 0x0d) ||
+  (cp >= 0x1c && cp <= 0x20) ||
+  cp === 0x85 ||
+  cp === 0xa0 ||
+  cp === 0x1680 ||
+  (cp >= 0x2000 && cp <= 0x200a) ||
+  cp === 0x2028 ||
+  cp === 0x2029 ||
+  cp === 0x202f ||
+  cp === 0x205f ||
+  cp === 0x3000
+
+/** A commit message's subject: the text before the first "\n", less one "\r" (`preset_history.py` `split_message`). */
+const subjectOf = (message: string) => message.split('\n', 1)[0]!.replace(/\r$/, '')
+
 /**
  * #9989: a preset write's commit message, as core's `withMessage` checks it
  * (`tools/go/core/internal/filamentpresets/writes.go`): 1 to 2000 characters, counted as code
- * points as Go counts runes; its first line (before the first "\n", less one "\r") is the commit
- * subject, not blank and at most 200 characters.
+ * points as Go counts runes, with no NUL; its first line (`subjectOf`) is the commit subject, not
+ * blank as Python's `str.strip` sees it (`isPythonSpace`) and at most 200 characters.
  */
 const presetMessage = z
   .string()
   .refine((s) => [...s].length >= 1 && [...s].length <= 2000, 'a message is 1 to 2000 characters')
-  .refine((s) => s.split('\n', 1)[0]!.replace(/\r$/, '').trim() !== '', 'the first line, its subject, is blank')
-  .refine((s) => [...s.split('\n', 1)[0]!.replace(/\r$/, '')].length <= 200, 'the first line, its subject, is over 200 characters')
+  .refine((s) => !s.includes('\0'), 'the message holds a NUL character')
+  .refine((s) => ![...subjectOf(s)].every((c) => isPythonSpace(c.codePointAt(0)!)), 'the first line, its subject, is blank')
+  .refine((s) => [...subjectOf(s)].length <= 200, 'the first line, its subject, is over 200 characters')
   .optional()
   .describe(
     'The commit message of the new version: its first line is the subject (at most 200 characters, not blank), ' +
-      'the rest its body; 2000 characters in all',
+      'the rest its body; 2000 characters in all, with no NUL',
   )
 
 const MESSAGE_TEXT =
-  '`message` is the commit message of the version it makes (1 to 2000 characters; its first line, the subject, ' +
-  'not blank and at most 200 characters); without one the commit says what the write did.'
+  '`message` is the commit message of the version it makes (1 to 2000 characters with no NUL; its first line, the ' +
+  'subject, not blank and at most 200 characters); without one the commit says what the write did.'
+
+/** How much of a message's subject a write's summary shows. */
+const SUMMARY_SUBJECT_MAX = 80
+
+/** ` with message "<subject>"` for a write's summary, the subject cut to `SUMMARY_SUBJECT_MAX` characters; empty with no message. */
+const withMessage = (message: string | undefined) => {
+  if (message === undefined) return ''
+  const subject = [...subjectOf(message)]
+  const shown = subject.length > SUMMARY_SUBJECT_MAX ? `${subject.slice(0, SUMMARY_SUBJECT_MAX).join('')}…` : subject.join('')
+  return ` with message "${shown}"`
+}
 
 /** The Go resolve route's problem codes (`tools/go/core/internal/unknowntrays/resolve.go`), #8489. */
 const RESOLVE_CODES = new Set([
@@ -2756,7 +2785,7 @@ const tools: Tool[] = [
     risk: 'outward',
     source: SOURCE,
     routes: [],
-    summarize: ({ preset_id, name }) => `Copy filament preset ${preset_id} as "${name}"`,
+    summarize: ({ preset_id, name, message }) => `Copy filament preset ${preset_id} as "${name}"${withMessage(message)}`,
     handler: async ({ preset_id, ...body }, ctx) =>
       json(
         await presetOk(
@@ -2799,7 +2828,8 @@ const tools: Tool[] = [
     risk: 'outward',
     source: SOURCE,
     routes: [],
-    summarize: ({ preset_id, expected_version }) => `Edit filament preset ${preset_id} (from version ${expected_version})`,
+    summarize: ({ preset_id, expected_version, message }) =>
+      `Edit filament preset ${preset_id} (from version ${expected_version})${withMessage(message)}`,
     handler: async ({ preset_id, ...body }, ctx) =>
       json(
         await presetOk(
@@ -2821,7 +2851,7 @@ const tools: Tool[] = [
       'first with filament_preset_copy. `version` is the version to restore, from the `versions` that ' +
       'filament_preset_get lists. `expected_version` is the `version` you read; a newer one is refused 409 ' +
       '`version_moved` with `current_version`, and nothing is written. ' +
-      '`message` is the commit message of the version it makes (1 to 2000 characters; its first line, the ' +
+      '`message` is the commit message of the version it makes (1 to 2000 characters with no NUL; its first line, the ' +
       'subject, not blank and at most 200 characters); without one it is `Restore sb-<id> to version <n>`. The answer is `changed` (false when the preset already holds that document, so no version is made) and ' +
       'the `preset`. While the setting `filament_preset_mirror` is on, it also writes the new version to ' +
       'Bambuddy through the mirror; filament_preset_mirror sends it again. A repeat of the same call gets the ' +
@@ -2840,8 +2870,8 @@ const tools: Tool[] = [
     risk: 'outward',
     source: SOURCE,
     routes: [],
-    summarize: ({ preset_id, version, expected_version }) =>
-      `Restore filament preset ${preset_id} to version ${version} (from version ${expected_version})`,
+    summarize: ({ preset_id, version, expected_version, message }) =>
+      `Restore filament preset ${preset_id} to version ${version} (from version ${expected_version})${withMessage(message)}`,
     handler: async ({ preset_id, ...body }, ctx) =>
       json(
         await presetOk(

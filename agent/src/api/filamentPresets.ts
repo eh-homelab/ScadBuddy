@@ -41,6 +41,7 @@ export interface FilamentPresetVersion {
   bb_updated_at: string | null
   /** #9989: the version's commit in the presets repository, null until it is committed. */
   commit: string | null
+  /** #9989: the commit message the write stored, or null when its commit uses the default one. */
   message: string | null
 }
 
