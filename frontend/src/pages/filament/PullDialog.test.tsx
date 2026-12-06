@@ -81,7 +81,7 @@ describe('PullDialog', () => {
     const colour = within(dialog).getByRole('radiogroup', { name: 'filament_colour' })
     await user.click(within(colour).getByRole('radio', { name: "Take the base's" }))
     await user.click(within(dialog).getByRole('button', { name: 'Pull' }))
-    expect(await within(dialog).findByText('The write has not finished yet, and it may still run. Try again: a copy or an edit is not done twice.')).toBeInTheDocument()
+    expect(await within(dialog).findByText('The write has not finished yet, and it may still run. Try again: it is not done twice.')).toBeInTheDocument()
     expect(within(colour).getByRole('radio', { name: 'Keep mine' })).toBeDisabled()
     expect(within(dialog).getByRole('textbox', { name: 'Commit message' })).toBeDisabled()
     await user.click(within(dialog).getByRole('button', { name: 'Pull' }))

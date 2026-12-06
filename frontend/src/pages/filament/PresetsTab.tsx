@@ -14,7 +14,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { count } from './plural'
-import { behindText, canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT } from './presetWrites'
+import { BEHIND_TONE, behindText, canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT } from './presetWrites'
 
 const SOURCES: { id: PresetSource; label: string }[] = [
   { id: '3dfp', label: '3DFP' },
@@ -249,7 +249,7 @@ export function PresetsTab() {
                         {row.name}
                       </Link>
                       {behind && row.base && (
-                        <Badge variant="outline" className="border-warn/40 font-normal text-warn" title={`${row.base.ref} is at v${row.base.version}. This fork follows v${row.base_version}.`}>
+                        <Badge variant="outline" className={cn(BEHIND_TONE, 'font-normal')} title={`${row.base.ref} is at v${row.base.version}. This fork follows v${row.base_version}.`}>
                           {behind}
                         </Badge>
                       )}

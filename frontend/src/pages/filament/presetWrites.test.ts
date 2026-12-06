@@ -50,6 +50,12 @@ describe('forkFailure (#9990)', () => {
     expect(forkFailure(problem(409, 'base_moved', { current_base_version: 3 })).text).toBe('The base has a newer version: check its changes and pull again.')
   })
 
+  it('says a pending write in words that fit each fork write', () => {
+    const failure = forkFailure(pending())
+    expect(failure.text).toBe('The write has not finished yet, and it may still run. Try again: it is not done twice.')
+    expect(failure.pending).toBe(true)
+  })
+
   it('keeps the shared texts and flags', () => {
     expect(forkFailure(problem(409, 'version_moved')).moved).toBe(true)
     expect(forkFailure(problem(503, 'writes_not_configured')).off).toBe(true)

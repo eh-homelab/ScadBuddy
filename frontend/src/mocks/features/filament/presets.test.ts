@@ -363,6 +363,20 @@ describe('the preset mocks (#7204)', () => {
       expect(pulled.preset.versions[0]!.message).toBe('Take the new white')
     })
 
+    it('an empty take_base and none are one pull under a key', async () => {
+      expect((await pullPreset(BEHIND_FORK, { expected_version: 1, base_version: 2, take_base: [] }, 'e1')).preset.version).toBe(2)
+      expect(await pullPreset(BEHIND_FORK, { expected_version: 1, base_version: 2 }, 'e1')).toMatchObject({ changed: true, preset: { version: 2 } })
+    })
+
+    it('checks take_base in the order of Go\'s takeBase', async () => {
+      const take = (takeBase: unknown, key: string) => failure(pullPreset(BEHIND_FORK, { expected_version: 1, base_version: 2, take_base: takeBase as string[] }, key))
+      expect(await take('filament_colour', 'b1')).toMatchObject({ status: 422, problem: { code: 'invalid_input', detail: 'take_base: not a list' } })
+      expect(await take([1], 'b2')).toMatchObject({ problem: { detail: 'take_base: not a list of strings' } })
+      expect(await take(['a b'], 'b3')).toMatchObject({ problem: { detail: 'take_base: a b is not a key' } })
+      expect(await take(['filament_colour', 'filament_colour'], 'b4')).toMatchObject({ problem: { detail: 'take_base: filament_colour is named twice' } })
+      expect(await take(Array.from({ length: 501 }, () => 1), 'b5')).toMatchObject({ problem: { detail: 'take_base: at most 500 keys' } })
+    })
+
     it('a stale base version answers base_moved', async () => {
       expect(await failure(pullPreset(BEHIND_FORK, { expected_version: 1, base_version: 1 }, 'k1'))).toMatchObject({ status: 409, problem: { code: 'base_moved', current_base_version: 2 } })
       expect(await failure(pullPreset(BEHIND_FORK, { expected_version: 9, base_version: 2 }, 'k2'))).toMatchObject({ status: 409, problem: { code: 'version_moved', current_version: 1 } })

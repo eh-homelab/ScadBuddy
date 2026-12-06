@@ -39,8 +39,8 @@ import { T } from './seed'
  * `idempotency_key_reused`, as the activity does for one key sent with another body.
  * Key sets are tested against `test-fixtures/filament/preset-wire.json`.
  *
- * #9990 — forks: `FORK_BASE` (a `3dfp` preset at version 2) has two forks, `BEHIND_FORK` pinned
- * at its version 1 (behind, with a conflict on the colour it sets) and `EVEN_FORK` pinned at
+ * #9990 — forks: `FORK_BASE` (a `3dfp` preset at version 2) is the base of `BEHIND_FORK`, pinned
+ * at its version 1 (behind, with a conflict on the colour it sets), and of `EVEN_FORK`, pinned at
  * version 2. A preset's pin is its current version's. The fork, pull, detach and re-base writes
  * merge and compare as `backend/scadbuddy/filament/preset_forks.py` does (`clean`, `merge`,
  * `fork_changes`, `conflicts`, `pulled`, `rebased_own`), refuse as `preset_fork_writes.py`
@@ -51,7 +51,7 @@ const BASE = '/api/v1/filament/presets'
 
 /** The preset whose version 1 has no document: its diff is 409 `document_missing`. */
 export const LOST_PRESET = 4
-/** A `3dfp` preset at version 2 with two forks. */
+/** A `3dfp` preset at version 2, the base of `BEHIND_FORK` and `EVEN_FORK`. */
 export const FORK_BASE = 6
 /** A fork of `FORK_BASE` pinned at its version 1, which sets its own colour: behind, with that colour a conflict. */
 export const BEHIND_FORK = 7
@@ -641,23 +641,33 @@ function applyRebase(one: Seeded, body: PresetRebase): Outcome {
   const base = find(body.base_id)
   if (!base) return refuse(404, 'base_not_found', `no filament preset ${body.base_id}`)
   if (pinOf(one)?.base_id === base.row.id) return refuse(409, 'same_base', `filament preset ${one.row.id} is a fork of filament preset ${base.row.id}: pull it instead`)
+  const chained = chainRefusal(one.row.id, base.row.id)
+  if (chained) return chained
   const baseDoc = currentOf(base)?.document
   if (!baseDoc) return lost(base.row.id)
   const own = { ...rebasedOwn(currentOf(one)?.document ?? {}, baseDoc), [NAME]: one.row.name }
-  const chained = chainRefusal(one.row.id, base.row.id)
-  if (chained) return chained
   const pin = { base_id: base.row.id, base_version: base.row.version, own_keys: sortedKeys([...Object.keys(own), NAME]) }
   addVersion(one, merge(baseDoc, own), 'rebase', body.message ?? `Rebase ${one.row.ref} onto ${base.row.ref} version ${base.row.version}`, pin)
   return { changed: true }
 }
 
-/** `take_base` as Go's pull route checks it: left out or null, else a list of preset keys, at most `MAX_EDIT_KEYS`, none twice. */
+/**
+ * `take_base` as Go's `forkwrites.go` `takeBase` checks it, in its order: left out, null or empty,
+ * else a list of at most `MAX_EDIT_KEYS` items, each a preset key, none twice.
+ */
 function takeBaseRefusal(takeBase: unknown): Response | null {
   if (takeBase === undefined || takeBase === null) return null
-  if (!Array.isArray(takeBase) || takeBase.some((key) => typeof key !== 'string')) return invalid('take_base: not a list of strings')
+  if (!Array.isArray(takeBase)) return invalid('take_base: not a list')
+  if (takeBase.length === 0) return null
   if (takeBase.length > MAX_EDIT_KEYS) return invalid(`take_base: at most ${MAX_EDIT_KEYS} keys`)
-  if (takeBase.some((key: string) => !KEY_PATTERN.test(key))) return invalid('take_base: a key is not a preset key')
-  return new Set(takeBase).size === takeBase.length ? null : invalid('take_base: a key is named twice')
+  const seen = new Set<string>()
+  for (const item of takeBase as unknown[]) {
+    if (typeof item !== 'string') return invalid('take_base: not a list of strings')
+    if (!KEY_PATTERN.test(item)) return invalid(`take_base: ${shown(item)} is not a key`)
+    if (seen.has(item)) return invalid(`take_base: ${shown(item)} is named twice`)
+    seen.add(item)
+  }
+  return null
 }
 
 /**
@@ -756,7 +766,10 @@ export const handlers = [
   http.post(`${BASE}/:id/pull`, async ({ request, params }) => {
     const write = await keyedWrite<PresetPull>(request, params.id, (body) => positiveRefusal(body.expected_version, 'expected_version') ?? positiveRefusal(body.base_version, 'base_version') ?? takeBaseRefusal(body.take_base))
     if (write instanceof Response) return write
-    const { body, one, key } = write
+    const { one, key } = write
+    // Go's `takeBase` reads an empty list as left out, so both are one write under a key.
+    const { take_base: takeBase, ...rest } = write.body
+    const body: PresetPull = takeBase && takeBase.length > 0 ? { ...rest, take_base: takeBase } : rest
     return editedAnswer(one, once('pull', one.row.id, key, body, () => applyPull(one, body)))
   }),
   http.post(`${BASE}/:id/detach`, async ({ request, params }) => {

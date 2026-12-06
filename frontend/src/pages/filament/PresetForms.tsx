@@ -232,7 +232,7 @@ export function EditForm({
     try {
       onSaved(await editPreset(preset.id, sent, key))
     } catch (cause) {
-      const next = forkFailure(cause)
+      const next = (own === null ? writeFailure : forkFailure)(cause)
       if (next.off) onOff()
       else if (next.moved) onMoved(next)
       else {

@@ -219,7 +219,7 @@ export const restorePreset = (id: number, body: PresetRestore, key: string): Pro
 
 /**
  * A pull of the base's version `base_version` (the one the person saw) into a fork at `expected_version`.
- * Each conflict keeps the fork's value unless `take_base` names it. Left out when empty.
+ * Each conflict keeps the fork's value unless `take_base` names it. The server reads an empty `take_base` as left out.
  */
 export interface PresetPull {
   expected_version: number
@@ -244,7 +244,7 @@ export interface PresetRebase {
 /** The most stored presets a chain of forks holds, the whole preset at its root included (`preset_forks.py` `MAX_DEPTH`). */
 export const MAX_FORK_DEPTH = 4
 
-const keyedPost =<T>(path: string, body: unknown, key: string) =>
+const keyedPost = <T>(path: string, body: unknown, key: string) =>
   request<T>(`${PATH}${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'Idempotency-Key': key } })
 
 /** A new manual preset that follows the preset `id` and sets only its name. Answers 201 with the fork, as a copy does. */

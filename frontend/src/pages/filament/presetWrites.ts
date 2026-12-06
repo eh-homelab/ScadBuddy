@@ -6,7 +6,7 @@ export interface WriteFailure {
   text: string
   /** The server has no writes yet (503 `writes_not_configured`): offer no retry. */
   off: boolean
-  /** 503 `preset_write_pending`: the write may still run, so it goes again (a copy, an edit or a restore with the same key and body). */
+  /** 503 `preset_write_pending`: the write may still run, so it goes again with the same key and body (a copy, an edit, a restore, a fork, a pull, a detach or a re-base). */
   pending: boolean
   /** 409 `version_moved`: another edit came first. */
   moved: boolean
@@ -29,6 +29,13 @@ const TEXT: Record<string, string> = {
 
 const IDEMPOTENCY_REQUIRED = 'https://scadbuddy.dev/problems/crud/idempotency-key-required'
 
+/** The `key` a failed call's problem names (`key_refused`, `key_inherited`, `not_a_conflict`), or null. */
+function problemKey(cause: unknown): string | null {
+  if (!(cause instanceof ApiError)) return null
+  const key = (cause.problem as unknown as { key?: unknown }).key
+  return typeof key === 'string' ? key : null
+}
+
 /** Texts that name what the server refused: the key of `key_refused`, the detail of `invalid_input`. */
 function refusal(code: string | null, key: string | null, detail: string): string | null {
   if (code === 'key_refused' && key !== null) return `The key ${key} is not allowed in this edit. Change it or take it out.`
@@ -39,8 +46,7 @@ function refusal(code: string | null, key: string | null, detail: string): strin
 export function writeFailure(cause: unknown): WriteFailure {
   const code = problemCode(cause)
   const own = code ? TEXT[code] : undefined
-  const extra = cause instanceof ApiError ? (cause.problem as unknown as { key?: unknown }) : {}
-  const refusedKey = typeof extra.key === 'string' ? extra.key : null
+  const refusedKey = problemKey(cause)
   const detail = cause instanceof ApiError ? cause.detail.replace(/\.$/, '') : ''
   const required = cause instanceof ApiError && cause.problem.type === IDEMPOTENCY_REQUIRED
   const fallback = cause instanceof ApiError ? cause.detail : 'The write failed. Try again.'
@@ -68,6 +74,7 @@ export function restoreFailure(cause: unknown): WriteFailure {
 }
 
 const FORK_TEXT: Record<string, string> = {
+  preset_write_pending: 'The write has not finished yet, and it may still run. Try again: it is not done twice.',
   not_a_fork: 'This preset is not a fork. It has no base.',
   base_moved: 'The base has a newer version: check its changes and pull again.',
   cycle: 'A preset cannot follow itself or one of its own forks. Choose another base.',
@@ -88,10 +95,15 @@ function forkKeyText(code: string | null, key: string | null): string | null {
 export function forkFailure(cause: unknown): WriteFailure {
   const failure = writeFailure(cause)
   const code = problemCode(cause)
-  const extra = cause instanceof ApiError ? (cause.problem as unknown as { key?: unknown }) : {}
-  const own = forkKeyText(code, typeof extra.key === 'string' ? extra.key : null) ?? FORK_TEXT[code ?? '']
+  const own = forkKeyText(code, problemKey(cause)) ?? FORK_TEXT[code ?? '']
   return own ? { ...failure, text: own } : failure
 }
+
+/**
+ * The tone of a fork that is behind and of a pull's conflict: the brand amber, which asks for a
+ * look, apart from the red of a failure (`text-warn`).
+ */
+export const BEHIND_TONE = 'border-primary/50 text-primary'
 
 /** How far behind its base a fork is, for the chip beside its name; null when it is not behind. */
 export function behindText(row: Pick<PresetRow, 'behind' | 'changes'>): string | null {

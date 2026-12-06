@@ -12,7 +12,7 @@ import { Badge } from '@/components/ui/badge'
 import { CopyForm, EditForm, RestoreDialog, Value, type RestoreTarget } from './PresetForms'
 import { PullDialog } from './PullDialog'
 import { count } from './plural'
-import { canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT } from './presetWrites'
+import { BEHIND_TONE, canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT } from './presetWrites'
 
 /** The key filter is free text only: it has no keys to complete. */
 const NO_KEYS: QueryField[] = []
@@ -66,7 +66,7 @@ function ChangesTable({ label, changes, conflicts = [] }: { label: string; chang
               <th scope="row" className="px-2 py-1.5 font-mono font-normal">
                 <span className="break-all">{change.key}</span>
                 {conflicts.includes(change.key) && (
-                  <Badge variant="outline" className="ml-2 border-primary/50 font-sans font-normal text-primary" title="You set this key, and the base changed it. The pull asks which value to keep.">
+                  <Badge variant="outline" className={cn(BEHIND_TONE, 'ml-2 font-sans font-normal')} title="You set this key, and the base changed it. The pull asks which value to keep.">
                     Conflict
                   </Badge>
                 )}
@@ -390,7 +390,7 @@ function Forks({ preset }: { preset: PresetDetail }) {
             <span className="font-mono text-[12px] text-muted-foreground">{fork.ref}</span>
             <span className="text-muted-foreground tabular-nums">{`follows v${fork.base_version}`}</span>
             {fork.behind && (
-              <Badge variant="outline" className="border-primary/50 font-normal text-primary" title={`This preset is at v${preset.version}. The fork follows v${fork.base_version}.`}>
+              <Badge variant="outline" className={cn(BEHIND_TONE, 'font-normal')} title={`This preset is at v${preset.version}. The fork follows v${fork.base_version}.`}>
                 Behind
               </Badge>
             )}
