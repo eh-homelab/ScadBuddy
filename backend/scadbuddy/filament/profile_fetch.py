@@ -1180,7 +1180,7 @@ def _write_presets(conn: Conn, run: Any, ending: _Ending) -> None:
             ending.written.append(preset_id)
         else:
             preset_id = found["id"]
-            version = version_on(conn, preset_id, **made)
+            version = version_on(conn, preset_id, **made, fork=None)
             if version is not None:
                 ending.written.append(preset_id)
                 keys = w.changed or []

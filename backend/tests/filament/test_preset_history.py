@@ -88,7 +88,14 @@ async def _edit(
     key, sha256 = await keep_document(blobs, document_bytes(doc))
     with pool.connection() as conn, conn.transaction():
         version = version_on(
-            conn, preset_id, name=name, key=key, sha256=sha256, doc=doc, made_by="user:ann"
+            conn,
+            preset_id,
+            name=name,
+            key=key,
+            sha256=sha256,
+            doc=doc,
+            made_by="user:ann",
+            fork=None,
         )
         assert version is not None
         conn.execute(

@@ -19,12 +19,16 @@ from scadbuddy.bambuddy.models import LocalPresetDetail
 from scadbuddy.filament import sb_presets
 from scadbuddy.filament.bb_sync_results import reset_links
 from scadbuddy.filament.models import TypePreset
+from scadbuddy.filament.preset_forks import ForkPin
 from scadbuddy.filament.sb_presets import (
+    Conn,
     FilamentPresetStore,
     adopt_held,
     bambuddy_refs_on,
+    chain_on,
     create_on,
     document_bytes,
+    fork_height_on,
     keep_document,
     refresh_bambuddy,
     version_on,
@@ -241,12 +245,20 @@ async def test_a_new_document_is_a_new_version_of_the_same_preset(
             conn, name="P", source="manual", key=key, sha256=sha256, doc=first, made_by="t"
         )
         assert (
-            version_on(conn, made, name="P", key=key, sha256=sha256, doc=first, made_by="t") is None
+            version_on(
+                conn, made, name="P", key=key, sha256=sha256, doc=first, made_by="t", fork=None
+            )
+            is None
         )
     second = _doc("P", low="205")
     key2, sha2 = await keep_document(blobs, document_bytes(second))
     with pg_pool.connection() as conn, conn.transaction():
-        assert version_on(conn, made, name="P", key=key2, sha256=sha2, doc=second, made_by="t") == 2
+        assert (
+            version_on(
+                conn, made, name="P", key=key2, sha256=sha2, doc=second, made_by="t", fork=None
+            )
+            == 2
+        )
     store = FilamentPresetStore(pg_pool, lambda: blobs)
     got = store.get(made)
     assert got is not None and (got.version, got.sha256) == (2, sha2)
@@ -552,3 +564,129 @@ async def test_a_reset_strips_the_old_bambuddys_ids_from_fetch_runs(
     assert await adopt_held(pg_pool, blobs, held, "n3wn3wn3wn3w") == 1
     (made,) = FilamentPresetStore(pg_pool, lambda: blobs).all()
     assert (made.source, made.type_id) == ("bambuddy", None)
+
+
+async def _made(
+    conn: Conn, blobs: LocalBlobStore, name: str, fork: ForkPin | None = None
+) -> tuple[int, str, str]:
+    """A new manual preset (a fork of ``fork``'s base with it); its id, blob key and
+    sha256."""
+    doc = _doc(name)
+    key, sha256 = await keep_document(blobs, document_bytes(doc))
+    made = create_on(
+        conn,
+        name=name,
+        source="manual",
+        key=key,
+        sha256=sha256,
+        doc=doc,
+        made_by="t",
+        fork=fork,
+    )
+    return made, key, sha256
+
+
+def _pins(conn: Conn, preset_id: int) -> list[tuple[Any, ...]]:
+    """The row's pin, then each version's, in version order."""
+    row = conn.execute(
+        "SELECT base_id, base_version, own_keys FROM filament_presets WHERE id = %s",
+        (preset_id,),
+    ).fetchone()
+    assert row is not None
+    versions = conn.execute(
+        "SELECT version, base_id, base_version, own_keys, pulled"
+        " FROM filament_preset_versions WHERE preset_id = %s ORDER BY version",
+        (preset_id,),
+    ).fetchall()
+    return [tuple(row.values()), *(tuple(v.values()) for v in versions)]
+
+
+async def test_a_fork_is_made_with_its_pin(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        base, _, _ = await _made(conn, blobs, "Base")
+        fork, _, _ = await _made(conn, blobs, "Fork", ForkPin.of(base, 1, []))
+        assert _pins(conn, fork) == [(base, 1, ["name"]), (1, base, 1, ["name"], False)]
+        assert _pins(conn, base) == [(None, None, None), (1, None, None, None, False)]
+    got = FilamentPresetStore(pg_pool, lambda: blobs).get(fork)
+    assert got is not None and (got.base_id, got.base_version, got.own_keys) == (
+        base,
+        1,
+        ["name"],
+    )
+
+
+async def test_a_new_pin_with_the_same_document_is_a_new_version(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        base, _, _ = await _made(conn, blobs, "Base")
+        fork, key, sha256 = await _made(conn, blobs, "Fork", ForkPin.of(base, 1, []))
+        doc = _doc("Fork")
+        assert (
+            version_on(
+                conn, fork, name="Fork", key=key, sha256=sha256, doc=doc, made_by="t", fork=None
+            )
+            == 2
+        )
+        assert _pins(conn, fork) == [
+            (None, None, None),
+            (1, base, 1, ["name"], False),
+            (2, None, None, None, False),
+        ]
+
+
+async def test_the_same_document_and_pin_is_no_version(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        base, _, _ = await _made(conn, blobs, "Base")
+        pin = ForkPin.of(base, 1, ["nozzle_temperature_range_low"])
+        fork, key, sha256 = await _made(conn, blobs, "Fork", pin)
+        doc = _doc("Fork")
+        assert (
+            version_on(
+                conn, fork, name="Fork", key=key, sha256=sha256, doc=doc, made_by="t", fork=pin
+            )
+            is None
+        )
+        assert _pins(conn, fork)[0] == (base, 1, ["name", "nozzle_temperature_range_low"])
+
+
+async def test_a_fork_cannot_pin_a_version_its_base_lacks(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        base, _, _ = await _made(conn, blobs, "Base")
+    with pytest.raises(errors.ForeignKeyViolation), pg_pool.connection() as conn:
+        await _made(conn, blobs, "Fork", ForkPin.of(base, 9, []))
+
+
+async def test_a_base_with_forks_cannot_be_deleted(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        base, _, _ = await _made(conn, blobs, "Base")
+        await _made(conn, blobs, "Fork", ForkPin.of(base, 1, []))
+    with pytest.raises(errors.ForeignKeyViolation), pg_pool.connection() as conn:
+        conn.execute("DELETE FROM filament_presets WHERE id = %s", (base,))
+
+
+async def test_a_fork_is_manual(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        base, _, _ = await _made(conn, blobs, "Base")
+        fork, _, _ = await _made(conn, blobs, "Fork", ForkPin.of(base, 1, []))
+    with pytest.raises(errors.CheckViolation), pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_presets SET source = '3dfp' WHERE id = %s", (fork,))
+
+
+async def test_the_chain_and_the_height(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        a, _, _ = await _made(conn, blobs, "A")
+        b, _, _ = await _made(conn, blobs, "B", ForkPin.of(a, 1, []))
+        c, _, _ = await _made(conn, blobs, "C", ForkPin.of(b, 1, []))
+        assert chain_on(conn, c) == [c, b, a]
+        assert chain_on(conn, a) == [a]
+        assert fork_height_on(conn, a) == 2
+        assert fork_height_on(conn, b) == 1
+        assert fork_height_on(conn, c) == 0

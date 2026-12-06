@@ -536,6 +536,7 @@ async def _edit_once(
             sha256=sha256,
             doc=edited,
             made_by=body.actor,
+            fork=None,
             message=body.message,
         )
         return Replay(
@@ -614,6 +615,7 @@ async def _restore_once(
             sha256=old["sha256"],
             doc=doc,
             made_by=body.actor,
+            fork=None,
             message=message,
         )
         return Replay(

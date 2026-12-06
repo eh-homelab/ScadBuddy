@@ -142,7 +142,9 @@ async def test_a_new_preset_is_created_and_a_changed_one_rewritten_in_place(
     second = {**doc, "nozzle_temperature_range_low": ["200"]}
     key, sha256 = await keep_document(blobs, document_bytes(second))
     with pg_pool.connection() as conn, conn.transaction():
-        version_on(conn, made, name="Silk @H2C", key=key, sha256=sha256, doc=second, made_by="t")
+        version_on(
+            conn, made, name="Silk @H2C", key=key, sha256=sha256, doc=second, made_by="t", fork=None
+        )
     update = respx.put(f"{API}/local-presets/141").mock(
         return_value=httpx.Response(200, json=_preset_json(141, "Silk @H2C"))
     )
@@ -384,7 +386,9 @@ async def test_a_version_written_during_a_create_keeps_the_new_id(
     async def create(name: str, preset_type: str, setting: Any) -> Any:
         answer = await real(name, preset_type, setting)
         with pg_pool.connection() as conn, conn.transaction():
-            version_on(conn, made, name=name, key=key, sha256=sha256, doc=second, made_by="t")
+            version_on(
+                conn, made, name=name, key=key, sha256=sha256, doc=second, made_by="t", fork=None
+            )
         return answer
 
     monkeypatch.setattr(client, "create_local_preset", create)
@@ -489,7 +493,9 @@ async def test_with_only_preset_links_a_url_change_waits_for_the_reset(
     second = {"name": "Only", "nozzle_temperature_range_low": ["200"]}
     key, sha256 = await keep_document(blobs, document_bytes(second))
     with pg_pool.connection() as conn, conn.transaction():
-        version_on(conn, made, name="Only", key=key, sha256=sha256, doc=second, made_by="t")
+        version_on(
+            conn, made, name="Only", key=key, sha256=sha256, doc=second, made_by="t", fork=None
+        )
     listed()
     create = respx.post(f"{API}/local-presets/").mock(
         return_value=httpx.Response(200, json=_preset_json(31, "Only"))
@@ -549,7 +555,9 @@ async def test_the_mirror_keeps_bambuddys_time_of_each_write(
     second = {"name": "Stamped", "nozzle_temperature_range_low": ["200"]}
     key, sha256 = await keep_document(blobs, document_bytes(second))
     with pg_pool.connection() as conn, conn.transaction():
-        version_on(conn, made, name="Stamped", key=key, sha256=sha256, doc=second, made_by="t")
+        version_on(
+            conn, made, name="Stamped", key=key, sha256=sha256, doc=second, made_by="t", fork=None
+        )
     respx.put(f"{API}/local-presets/60").mock(
         return_value=httpx.Response(200, json=_stamped(60, "Stamped", "2026-11-23T09:00:00"))
     )
