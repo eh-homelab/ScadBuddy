@@ -646,19 +646,20 @@ opens every one and seals it again byte for byte).
     again only when the binding maps `idempotency_key`, with the row's own recipients and text,
     and needs the binding (none is `no_messaging_plugin`) but no contact.
   - Filament presets (#7204): `filament_preset_list`, `filament_preset_get` and `filament_preset_diff` (all `read`),
-    and `filament_preset_copy`, `filament_preset_update` and `filament_preset_mirror` (`outward`; a stale edit is `version_moved`, which `presetOk` answers with the current version)
+    and `filament_preset_copy`, `filament_preset_update`, `filament_preset_restore` (#9989) and `filament_preset_mirror` (`outward`; a stale edit or restore is `version_moved`, which `presetOk` answers with the current version)
     in `tools/filament.ts`. They call Go core's routes under `/api/v1/filament/presets`
     (`tools/go/core/internal/filamentpresets`), which Python does not serve, so each has
-    `routes: []`. `filament_preset_copy` and `filament_preset_update` send an `Idempotency-Key`
+    `routes: []`. Copy, update and restore take an optional commit `message`, checked as core checks
+    it (`presetMessage`). `filament_preset_copy`, `filament_preset_update` and `filament_preset_restore` send an `Idempotency-Key`
     (`idempotencyKey(ctx)`, so a repeat of one call gets the first answer; core answers 428 with none);
     `filament_preset_mirror` needs none. Each is outward, so a person approves it first, and each
     writes Bambuddy as well through the mirror while the setting `filament_preset_mirror` is on.
     The codes are core's: 409 `not_manual`, `version_moved` (with `current_version`),
     `document_missing`, `mirror_off`, `not_configured`, `instance_changed` and `not_mirrored`;
-    422 `key_refused`, `invalid_input` and `idempotency_key_reused`; 404 `preset_not_found`;
+    422 `key_refused`, `invalid_input` and `idempotency_key_reused`; 404 `preset_not_found` and `version_not_found`;
     503 `writes_not_configured` (core has no Temporal address) and `preset_write_pending` (the
     write may still run: the descriptions say to read the presets before a repeat). Only a
-    `manual` preset can be updated. A 404 with no `code` means core does not serve the area yet. `presetOk` then
+    `manual` preset can be updated or restored. A 404 with no `code` means core does not serve the area yet. `presetOk` then
     throws a `ToolError` that names the area `filament-presets`. Tests: `test/filament.test.ts`
     and the wire fixture `test-fixtures/filament/preset-wire.json`.
   - The inventory (#7067, `docs/features/inventory.md`): `tools/inventory.ts`, the `inventory_*` tools

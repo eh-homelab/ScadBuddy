@@ -2467,6 +2467,7 @@ describe('filament preset read tools (#7204)', () => {
     })
     const version = keys<FilamentPresetVersion>({
       version: true, sha256: true, made_by: true, made_at: true, fetch_run_id: true, bb_updated_at: true,
+      commit: true, message: true,
     })
     const diff = keys<FilamentPresetDiff>({ preset_id: true, from_version: true, to_version: true, changes: true })
     const change = keys<FilamentPresetKeyChange>({ key: true, before: true, after: true })
@@ -2505,6 +2506,12 @@ describe('filament preset read tools (#7204)', () => {
     )
     await runTool(tool('filament_preset_list'), { type_id: TYPE }, ctx())
     expect(sent).toBe(TYPE.toLowerCase())
+  })
+
+  it("filament_preset_get's description names each version's commit and message (#9989)", () => {
+    for (const word of ['`versions`', '`commit`', '`message`', 'filament_preset_restore']) {
+      expect(tool('filament_preset_get').description, word).toContain(word)
+    }
   })
 
   it('reads a preset and diffs two versions', async () => {
@@ -2560,7 +2567,7 @@ describe('filament preset write tools (#7204)', () => {
     mirror_again_outcome: Record<string, unknown>
   }
   const PRESETS = `${BACKEND}/api/v1/filament/presets`
-  const NAMES = ['filament_preset_copy', 'filament_preset_update', 'filament_preset_mirror']
+  const NAMES = ['filament_preset_copy', 'filament_preset_update', 'filament_preset_mirror', 'filament_preset_restore']
 
   it.each(NAMES)('%s is outward tier, gated, with no OpenAPI route', (name) => {
     expect(tool(name).risk).toBe('outward')
@@ -2585,6 +2592,110 @@ describe('filament preset write tools (#7204)', () => {
     expect(out.isError).toBeFalsy()
     expect(seen?.key).toBeTruthy()
     expect(seen?.body).toEqual({ name: 'Mine' })
+  })
+
+  it('passes a commit message on a copy and an edit (#9989)', async () => {
+    const bodies: unknown[] = []
+    server.use(
+      http.post(`${PRESETS}/7/copy`, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json(wire.detail, { status: 201 })
+      }),
+      http.patch(`${PRESETS}/7`, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json(wire.edited)
+      }),
+    )
+    const copy = tool('filament_preset_copy')
+    await copy.execute(copy.parse({ preset_id: 7, name: 'Mine', message: 'Start from the 3DFP one' }), ctx('outward'))
+    const update = tool('filament_preset_update')
+    const input = { preset_id: 7, expected_version: 3, set: { note: 'x' }, message: 'Hotter\n\nThe first layer lifted.' }
+    await update.execute(update.parse(input), ctx('outward'))
+    expect(bodies).toEqual([
+      { name: 'Mine', message: 'Start from the 3DFP one' },
+      { expected_version: 3, set: { note: 'x' }, message: 'Hotter\n\nThe first layer lifted.' },
+    ])
+  })
+
+  it.each(['filament_preset_copy', 'filament_preset_update', 'filament_preset_restore'])(
+    '%s takes a message of 1 to 2000 characters whose subject is not blank and at most 200 (#9989)',
+    (name) => {
+      const base: Record<string, Record<string, unknown>> = {
+        filament_preset_copy: { preset_id: 7, name: 'Mine' },
+        filament_preset_update: { preset_id: 7, expected_version: 3, name: 'N' },
+        filament_preset_restore: { preset_id: 7, version: 1, expected_version: 3 },
+      }
+      const parse = (message: string) => tool(name).parse({ ...base[name], message })
+      for (const bad of ['', ' \nbody', '\r\nbody', 'x'.repeat(201), `${'x'.repeat(201)}\nbody`, `x\n${'y'.repeat(1999)}`]) {
+        expect(() => parse(bad), JSON.stringify(bad.slice(0, 20))).toThrow()
+      }
+      // Characters, not UTF-16 units: 200 emoji are a 200-character subject, as core counts them.
+      for (const good of ['Hotter', `${'x'.repeat(200)}\n${'y'.repeat(1799)}`, `${'x'.repeat(200)}\r\nbody`, '\u{1F600}'.repeat(200)]) {
+        expect(() => parse(good), JSON.stringify(good.slice(0, 20))).not.toThrow()
+      }
+      expect(() => tool(name).parse(base[name])).not.toThrow()
+    },
+  )
+
+  it('restores a version as a POST with its key and answers the new version (#9989)', async () => {
+    let seen: { key: string | null; body: unknown } | undefined
+    server.use(
+      http.post(`${PRESETS}/7/restore`, async ({ request }) => {
+        seen = { key: request.headers.get('Idempotency-Key'), body: await request.json() }
+        return HttpResponse.json(wire.edited)
+      }),
+    )
+    const restore = tool('filament_preset_restore')
+    const out = await restore.execute(restore.parse({ preset_id: 7, version: 1, expected_version: 3, message: 'Back to v1' }), ctx('outward'))
+    expect(seen?.key).toBeTruthy()
+    expect(seen?.body).toEqual({ version: 1, expected_version: 3, message: 'Back to v1' })
+    expect(firstText(out)).toMatchObject({ changed: true, preset: { id: 7, version: 3 } })
+    expect(restore.summarize({ preset_id: 7, version: 1, expected_version: 3 })).toBe(
+      'Restore filament preset 7 to version 1 (from version 3)',
+    )
+  })
+
+  it('sends no message on a restore that has none, and answers changed false', async () => {
+    let body: unknown
+    server.use(
+      http.post(`${PRESETS}/7/restore`, async ({ request }) => {
+        body = await request.json()
+        return HttpResponse.json({ changed: false, preset: wire.detail })
+      }),
+    )
+    const restore = tool('filament_preset_restore')
+    const out = await restore.execute(restore.parse({ preset_id: 7, version: 3, expected_version: 3 }), ctx('outward'))
+    expect(body).toEqual({ version: 3, expected_version: 3 })
+    expect(firstText(out)).toMatchObject({ changed: false })
+  })
+
+  it('says a stale restore is version_moved and names the current version', async () => {
+    server.use(
+      http.post(`${PRESETS}/7/restore`, () =>
+        HttpResponse.json(
+          { type: 'about:blank', title: 'Conflict', status: 409, code: 'version_moved', detail: 'The preset moved.', current_version: 5 },
+          { status: 409, headers: { 'content-type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    const restore = tool('filament_preset_restore')
+    const stale = restore.execute(restore.parse({ preset_id: 7, version: 1, expected_version: 3 }), ctx('outward'))
+    await expect(stale).rejects.toThrow(/version_moved.*current version is 5/)
+  })
+
+  it('puts the code version_not_found in the ToolError problem field', async () => {
+    server.use(
+      http.post(`${PRESETS}/7/restore`, () =>
+        HttpResponse.json(
+          { type: 'about:blank', title: 'Not Found', status: 404, code: 'version_not_found', detail: 'no version 9' },
+          { status: 404, headers: { 'content-type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    const restore = tool('filament_preset_restore')
+    const run = restore.execute(restore.parse({ preset_id: 7, version: 9, expected_version: 3 }), ctx('outward'))
+    await expect(run).rejects.toMatchObject({ problem: 'version_not_found', status: 404 })
+    await expect(run).rejects.not.toThrow(/not on yet/)
   })
 
   it('sends an edit as a PATCH with its key and answers the new version', async () => {
@@ -2653,12 +2764,19 @@ describe('filament preset write tools (#7204)', () => {
   const ANSWERS: Record<string, string[]> = {
     filament_preset_copy: [
       'invalid_input', 'idempotency_key_reused', 'preset_not_found', 'document_missing',
-      'preset_write_pending', 'writes_not_configured', '422', '404', '503',
+      'preset_write_pending', 'writes_not_configured', '422', '404', '503', '`message`', 'commit',
     ],
     filament_preset_update: [
       'not_manual', 'version_moved', 'current_version', 'key_refused', 'invalid_input', 'idempotency_key_reused',
       'preset_not_found', 'document_missing', 'preset_write_pending', 'writes_not_configured',
       '409', '422', '404', '503', '500', '^[A-Za-z0-9_.-]{1,128}$', 'at most 500', 'credential',
+      '`message`', 'commit',
+    ],
+    filament_preset_restore: [
+      'not_manual', 'version_moved', 'current_version', 'version_not_found', 'invalid_input',
+      'idempotency_key_reused', 'preset_not_found', 'document_missing', 'preset_write_pending',
+      'writes_not_configured', '409', '422', '404', '503', '500', '`changed`', '`message`', 'commit',
+      'Restore sb-<id> to version <n>',
     ],
     filament_preset_mirror: [
       'mirror_off', 'not_configured', 'instance_changed', 'not_mirrored', 'preset_not_found',

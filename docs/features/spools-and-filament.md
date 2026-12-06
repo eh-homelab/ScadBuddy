@@ -308,9 +308,9 @@ The writes need `SCADBUDDY_TEMPORAL_ADDRESS` on the core container. Without it, 
 with the area, the reads serve, no worker starts, and each write answers 503
 `writes_not_configured`. The area name in `SCADBUDDY_CORE_AREAS` and the address are two
 separate settings in the cluster config (eh-homelab/clusters): naming the area does not give
-core an address. The page and the three write tools `filament_preset_copy`,
-`filament_preset_update` and `filament_preset_mirror` (`outward`, so a person approves each)
-are in `frontend/src/pages/filament/` and `agent/src/tools/filament.ts`.
+core an address. The page and the write tools `filament_preset_copy`,
+`filament_preset_update`, `filament_preset_restore` and `filament_preset_mirror` (`outward`, so
+a person approves each) are in `frontend/src/pages/filament/` and `agent/src/tools/filament.ts`.
 
 A fetch writes ScadBuddy only: each file is the type's `3dfp` preset of its key, a changed
 one a new version with its changed keys in the run's notes, and the type's own nozzle range
