@@ -399,20 +399,33 @@ async def _prepared(
     its base (`fork_text`); a version with no pin commits the whole document."""
     bound = asyncio.Semaphore(BLOB_READS)
 
-    async def read(key: str) -> bytes | None:
+    async def read(row: DictRow, reads: bool) -> bytes | None:
+        if not reads:
+            return None
         async with bound:
-            return await read_blob(blobs, key)
+            return await read_blob(blobs, row["blob_key"])
 
-    bodies = await asyncio.gather(*(read(row["blob_key"]) for row in rows))
+    # The row where each preset's fork begins to wait; it and the rows after it need
+    # no document.
+    stops: dict[int, int] = {}
+    for index, row in enumerate(rows):
+        if row["base_id"] is not None and row["base_commit"] is None:
+            stops.setdefault(row["preset_id"], index)
+    bodies = await asyncio.gather(
+        *(
+            read(row, index < stops.get(row["preset_id"], index + 1))
+            for index, row in enumerate(rows)
+        )
+    )
     pending: list[PendingVersion] = []
     bad: set[int] = set()
     waiting: set[int] = set()
-    for row, body in zip(rows, bodies, strict=True):
+    for index, (row, body) in enumerate(zip(rows, bodies, strict=True)):
         preset_id: int = row["preset_id"]
         if preset_id in bad or preset_id in waiting:
             continue
         base_id: int | None = row["base_id"]
-        if base_id is not None and row["base_commit"] is None:
+        if stops.get(preset_id) == index:
             logger.debug(
                 "a filament preset fork version waits for its base version's commit",
                 extra={
@@ -509,8 +522,8 @@ async def commit_all_pending(
     """`commit_pending` in batches of ``limit`` while rows with no commit remain and the
     last batch left fewer of them; how many commits it made. A batch that only found its
     commits in the repository makes none and still counts, since it recorded them; one
-    that records nothing (only versions whose documents are lost are left, or writes
-    added rows as fast) ends it, and the sweep tries again."""
+    that records nothing (only versions whose documents are lost, and forks waiting on
+    them, are left, or writes added rows as fast) ends it, and the sweep tries again."""
     made = 0
     left = await asyncio.to_thread(pending_count, pool)
     while left:

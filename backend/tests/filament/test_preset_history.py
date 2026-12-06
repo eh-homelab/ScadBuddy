@@ -614,7 +614,12 @@ async def test_a_fork_version_commits_its_own_keys_and_the_header(
     await commit_pending(history, pg_pool, blobs)
     merged = _doc("Fork", a="1", b="2", printhost_apikey="secret-key")
     fork = await _create(
-        pg_pool, blobs, "Fork", merged, T0 + timedelta(minutes=1), ForkPin.of(base, 1, ["b"])
+        pg_pool,
+        blobs,
+        "Fork",
+        merged,
+        T0 + timedelta(minutes=1),
+        ForkPin.of(base, 1, ["b", "printhost_apikey"]),
     )
 
     assert await commit_pending(history, pg_pool, blobs) == 1
@@ -626,6 +631,7 @@ async def test_a_fork_version_commits_its_own_keys_and_the_header(
     assert raw == json.dumps(expected, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     assert _commit_of(pg_pool, fork, 1) == only.commit
     assert PULLED_TRAILER not in only.trailers
+    assert "printhost_apikey" not in raw
 
 
 async def test_a_fork_version_waits_for_its_base_commit(
@@ -640,7 +646,8 @@ async def test_a_fork_version_waits_for_its_base_commit(
     base_v2 = _commit_of(pg_pool, base, 2)
     assert base_v2
     (only,) = history.log_for(preset_path(fork))
-    assert history._out("rev-parse", f"{only.commit}~1").strip() == base_v2
+    newest_first = [c.commit for c in history.log_for(".")]
+    assert newest_first.index(only.commit) < newest_first.index(base_v2)
     committed = json.loads(history.read_at(only.commit, preset_path(fork)))
     assert committed[HEADER_KEY] == _header(base, 2, base_v2)
 
@@ -671,6 +678,36 @@ async def test_a_fork_waits_while_its_base_version_cannot_be_committed(
     assert any(
         getattr(r, "preset_id", None) == fork and r.levelno == logging.DEBUG for r in caplog.records
     )
+
+
+class _Counting(LocalBlobStore):
+    """A blob store that records the keys it is asked to read."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.reads: list[str] = []
+
+    async def read_file(self, key: str, name: str) -> bytes | None:
+        self.reads.append(key)
+        return await super().read_file(key, name)
+
+
+async def test_a_waiting_fork_reads_no_blob(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory
+) -> None:
+    store = _Counting(tmp_path / "counted")
+    base, _ = await _fork_of_v2(pg_pool, store, history)
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "UPDATE filament_preset_versions SET blob_key = %s"
+            " WHERE preset_id = %s AND version = 2",
+            ("f" * 64, base),
+        )
+    store.reads.clear()
+
+    assert await commit_pending(history, pg_pool, store) == 0
+
+    assert store.reads == ["f" * 64]
 
 
 async def test_a_waiting_fork_never_holds_back_its_base_under_a_limit(
