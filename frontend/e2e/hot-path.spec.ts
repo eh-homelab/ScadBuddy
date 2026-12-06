@@ -90,6 +90,52 @@ test.describe('native hot path (msw)', () => {
     expect(bambuddy).toEqual([])
   })
 
+  /**
+   * #9984 — a click in the middle of a tray tile picks the tray (#9980,
+   * `FilamentPicker.tsx` `SpoolTile`). jsdom lays nothing out, so only a browser shows
+   * which element is on top under the pointer: here the tile shows both of its spool
+   * links, the SB number and "Needs type".
+   */
+  test('a click in the middle of a tray tile picks the tray, never a spool link', async ({ page, context }) => {
+    const opened: Page[] = []
+    context.on('page', (popup) => opened.push(popup))
+    const dialog = await openDialog(page)
+    // Linking the untagged tray gives its tile an SB number and a "Needs type" badge
+    // (`hotPath.ts` `trayOptions`).
+    const question = dialog.getByTestId('tray-question-0-1')
+    await question.getByRole('button', { name: 'Yes, that one' }).click()
+    await expect(question).toHaveCount(0)
+
+    const slot = dialog.getByTestId('filament-slot-1')
+    await slot.getByTestId('change-slot-1').click()
+    const radio = slot.getByTestId('spool--2')
+    await expect(radio).not.toBeChecked()
+    const tile = slot.locator('label').filter({ has: radio })
+    await expect(tile.getByRole('link', { name: '#2' })).toBeVisible()
+    await expect(tile.getByRole('link', { name: 'Needs type' })).toBeVisible()
+
+    await tile.scrollIntoViewIfNeeded()
+    const box = await tile.boundingBox()
+    expect(box).not.toBeNull()
+    const x = box!.x + box!.width / 2
+    const y = box!.y + box!.height / 2
+    const hit = await tile.evaluate(
+      (label, [px, py]) => {
+        const top = label.ownerDocument.elementFromPoint(px, py)
+        return { inTile: top !== null && label.contains(top), inLink: top?.closest('a') != null }
+      },
+      [x, y] as const,
+    )
+    expect(hit).toEqual({ inTile: true, inLink: false })
+
+    const before = page.url()
+    await page.mouse.click(x, y)
+    await expect(slot.getByTestId('spool--2')).toBeChecked()
+    await expect(dialog.getByTestId('slot-prints-in-1')).toContainText(/pink/i)
+    expect(page.url()).toBe(before)
+    expect(opened).toEqual([])
+  })
+
   test("counts the mock's refusals, and only those", async ({ page }) => {
     const bambuddy = bambuddyCalls(page)
     await page.goto('/prints')
