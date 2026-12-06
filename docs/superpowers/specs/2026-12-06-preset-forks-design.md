@@ -161,6 +161,8 @@ one merge, in Python's write path (`filament/preset_writes.py`), and no second r
   between the base's blob at the pin and the base's current blob (Go core's existing key diff,
   `internal/filamentpresets` `diff.go`, over two stored blobs). `conflicts`: those of them in the
   fork's own keys.
+- `behind`, `changes` and `conflicts` look at the direct base only. A change to a base's own base
+  reaches a fork once the middle preset is pulled; the fork then shows behind its direct base.
 - A pull takes `expected_version` (the fork's) and `take_base` (keys of `conflicts` to take from
   the base; each one taken leaves the fork's own keys). It writes one commit and one version with
   the new pin.
