@@ -14,7 +14,12 @@ it): a kind, an item, a lot received and 1 used, all writes through Temporal to
 scadbuddy-core's worker; the item reads 1 less, and the Activities tab lists
 `inventory.ReceiveLot` and `inventory.Take` as succeeded. `run.sh` fails that run when its
 JSON report (`frontend/test-results/inventory-core.json`) counts no passed test, or a skipped
-or failed one. Its logs go to `frontend/test-results/inventory-core/stack.log`.
+or failed one. Its logs go to `frontend/test-results/inventory-core/stack.log`. On the same
+stack it runs `e2e/real-tower-reach.spec.ts` (#9441, `E2E_TOWER_REACH=1`) under the same
+rule: the dialog's background slice of the Name Keychain sent again with the H2C tower's
+brim 0.5 mm (`BRIM_OVERRUN`) inside x 25, then inside x 325; each slice must complete, and
+its toolpath's tower must reach within 1 mm of that edge. Each tower's measured x extent is
+in the job log (`#9441 left edge:` and `#9441 right edge:`).
 
 ## Layout
 - `e2e-stack/` — the real-stack e2e of the hot path (#4602): `compose.yaml` (ScadBuddy on
@@ -24,7 +29,8 @@ or failed one. Its logs go to `frontend/test-results/inventory-core/stack.log`.
   (the app's `SCADBUDDY_CORE_CRUD_URL`) and its inventory worker on the Temporal queue
   `inventory`; it has no healthcheck, since its image has no curl), `run.sh` (builds, brings up, seeds with
   `seed.sh`, runs `frontend/e2e/real-hot-path.spec.ts` and, on the first stack,
-  `frontend/e2e/inventory-core.spec.ts`, tears down by compose project),
+  `frontend/e2e/inventory-core.spec.ts` and `frontend/e2e/real-tower-reach.spec.ts`
+  (`run_once`), tears down by compose project),
   `fake-printer/` (MQTT and FTPS) and `bambuddy-recorder/`; `seed.sh` makes a spool
   (`new-spool`) for each untagged filled tray in `fake-printer/report.json`, as a set-up
   printer has, or the print is refused with `unknown_spool_loaded` (#7143); their tests are
