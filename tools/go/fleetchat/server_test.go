@@ -321,7 +321,8 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 }
 
-// TestHandlerTooLong sends one byte over MaxText through NewHandler: the
+// TestHandlerTooLong sends one byte over MaxText through NewHandler, and texts
+// of control bytes (the longest JSON escape) at and one byte over MaxText: the
 // request body limit leaves room, so the answer is ErrTooLong, not HTTP 413.
 func TestHandlerTooLong(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -349,5 +350,20 @@ func TestHandlerTooLong(t *testing.T) {
 	}
 	if !res.IsError || !strings.Contains(resultText(res), ErrTooLong.Error()) {
 		t.Fatalf("fleet_send of MaxText+1 bytes: IsError=%v %q; want %q", res.IsError, resultText(res), ErrTooLong)
+	}
+	// A control byte is 6 bytes in the JSON body ("\u0001"), the longest escape: a text of
+	// MaxText of them still fits, and one more is ErrTooLong, not HTTP 413.
+	send := func(n int) (*mcp.CallToolResult, error) {
+		return cs.CallTool(ctx, &mcp.CallToolParams{Name: "fleet_send", Arguments: map[string]any{
+			"session_id": sidA, "channel": "ops", "text": strings.Repeat("\x01", n),
+		}})
+	}
+	if res, err := send(cfg.MaxText); err != nil {
+		t.Fatalf("fleet_send of MaxText control bytes: %v; want sent", err)
+	} else if res.IsError {
+		t.Fatalf("fleet_send of MaxText control bytes: %q; want sent", resultText(res))
+	}
+	if res, err := send(cfg.MaxText + 1); err != nil || !res.IsError || !strings.Contains(resultText(res), ErrTooLong.Error()) {
+		t.Fatalf("fleet_send of MaxText+1 control bytes: %v; want %q", err, ErrTooLong)
 	}
 }

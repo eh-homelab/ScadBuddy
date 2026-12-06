@@ -45,13 +45,15 @@ func newHandler(ctx context.Context, svc *Service, name, version string) (http.H
 	srv, subs := newServer(ctx, svc, name, version, true)
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless: true,
-		// The largest text, with room for its JSON escaping and the envelope.
-		// Text that is mostly control bytes (6x when escaped), or HTML-heavy
-		// text from an encoder that escapes <>&, can get HTTP 413 before
-		// ErrTooLong.
-		MaxRequestBodyBytes: 2*int64(svc.cfg.MaxText) + 1<<20,
+		// The largest text at its longest JSON escape and 1 MiB for the
+		// envelope, so a text over MaxText gets ErrTooLong, never HTTP 413.
+		MaxRequestBodyBytes: textEscapeMax*int64(svc.cfg.MaxText) + 1<<20,
 	}), subs
 }
+
+// textEscapeMax is the most bytes one byte of a text can take in a JSON body:
+// a control byte written as "\u0001".
+const textEscapeMax = 6
 
 // listenProtocol is the first protocol version with subscriptions/listen (SEP-2575).
 const listenProtocol = "2026-07-28"

@@ -217,9 +217,9 @@ func TestStoreErrors(t *testing.T) {
 		{"legacy channel name", 422, "legacy-channel-name", fleetchat.ErrBadChannel},
 	}
 	t.Run("text too long", func(t *testing.T) {
-		s, _ := newStore(t, 422, `{"detail":"text is longer than 16777216 bytes","reason":"text-too-long"}`)
+		s, _ := newStore(t, 422, `{"detail":"text is longer than 5242880 bytes","reason":"text-too-long"}`)
 		_, _, err := s.Send(ctx, sid, fleetchat.Target{Channel: "ops"}, "x")
-		if !errors.Is(err, fleetchat.ErrTooLong) || !strings.Contains(err.Error(), "16777216 bytes") {
+		if !errors.Is(err, fleetchat.ErrTooLong) || !strings.Contains(err.Error(), "5242880 bytes") {
 			t.Fatalf("err %v, want ErrTooLong naming core's limit", err)
 		}
 	})
