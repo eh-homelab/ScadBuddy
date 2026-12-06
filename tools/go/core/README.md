@@ -135,8 +135,9 @@ The document is the zip member `file`. Its credential keys are stripped, as
 `core/credentials.py` strips them. A document that is not read leaves the detail's
 `document` null and names why in `document_error`; the diff answers that code as a problem.
 Each of the detail's `versions` carries `commit`, its commit in the presets' git repository
-`data/presets` (null until Python has committed it), and `message`, the writer's commit message (null for
-the default one), both read from the version's row (#9989).
+`data/presets` (null until Python has committed it), and `message`, the version's stored
+commit message, null when its commit uses the default one (`preset_history.default_message`),
+both read from the version's row (#9989).
 
 ## The preset writes
 
@@ -177,7 +178,7 @@ no row.
   `invalid_input`. The activity checks it again.
 - A restore's body is `{version, expected_version, message?}`, each version a JSON integer
   above 0. Copy, edit and restore take an optional `message` (`writes.go` `withMessage`, as
-  `preset_writes.py` `CommitMessage` checks it): a string of 1 to 2000 characters whose first
+  `preset_writes.py` `CommitMessage` checks it): a string of 1 to 2000 characters, with no NUL, whose first
   line, up to the first `\n` and less one `\r`, is not blank as Python's `str.strip` sees it
   (`pythonSpace`) and is at most 200 characters. Characters are code points. A missing or
   null message is left out of the activity's input.
@@ -189,7 +190,8 @@ no row.
   is a 500 with no message.
 - Copy answers 201 and the new preset's detail; edit and restore answer `{changed, preset}`;
   a send again answers `{outcome, preset}`, `preset` the row. Each is read after the
-  activity's answer, so the new version's `commit` is in the detail's `versions`.
+  activity's answer, and the detail carries each version's `commit` as its row holds it (null
+  while git has not taken it).
 - Without `SCADBUDDY_TEMPORAL_ADDRESS` core still starts with the area, the reads serve, no
   worker runs, and each write answers 503 `writes_not_configured`.
 - The `library` worker is versioned (deployment `scadbuddy-library`). Core's workflow is not,

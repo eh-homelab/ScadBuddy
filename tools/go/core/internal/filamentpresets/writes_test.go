@@ -131,6 +131,7 @@ func TestEditBodyAppliesR7(t *testing.T) {
 		{"a list of numbers", `"set":{"a":[1]}`, invalidInput, ""},
 		{"an unset that is no list", `"unset":"a"`, invalidInput, ""},
 		{"an empty name", `"name":"  "`, invalidInput, ""},
+		{"a name of Python spaces only", `"name":"\u001c\u001f"`, invalidInput, ""},
 		{"a long name", `"name":"` + strings.Repeat("é", 201) + `"`, invalidInput, ""},
 	} {
 		body := `{"expected_version":1`
@@ -522,10 +523,10 @@ func TestEditPassesItsMessage(t *testing.T) {
 	}
 }
 
-// The message rules are preset_writes.py CommitMessage's: 1 to 2000 characters, and its
-// first line (up to the first "\n", less one "\r", preset_history.py split_message) not
+// The message rules are preset_writes.py CommitMessage's: 1 to 2000 characters with no NUL,
+// and its first line (up to the first "\n", less one "\r", preset_history.py split_message) not
 // blank by str.strip and at most 200 characters.
-func TestAMessageThatIsNotTextIsRefused(t *testing.T) {
+func TestAMessageOutsideTheRulesIsRefusedOnEachWrite(t *testing.T) {
 	e := newEnv(t)
 	id := e.preset("manual", "PLA", `{"name":"PLA"}`)
 	e.starter.answer = written(id, 1, true)
@@ -536,6 +537,7 @@ func TestAMessageThatIsNotTextIsRefused(t *testing.T) {
 		quoted("  \nbody"), quoted("\nbody"), quoted("\r\nbody"), quoted("\x1c\x1f　 \nbody"),
 		quoted(strings.Repeat("é", 201)),
 		quoted(strings.Repeat("x", 200) + "\ry\nbody"),
+		quoted("a\x00b"), quoted("subject\nb\x00dy"),
 		quoted("a " + strings.Repeat("x", 200)),
 	}
 	accepted := []string{

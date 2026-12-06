@@ -349,7 +349,8 @@ func keyedID(op, caller, key string, id int64, input jsonv.Object) string {
 }
 
 // nameOf is the body's name as preset_writes.py PresetName checks it: a string of 1 to
-// maxName characters once stripped. It gives the string as sent; the activity strips it.
+// maxName characters once stripped of what Python's str.strip strips (pythonSpace). It gives
+// the string as sent; the activity strips it.
 func nameOf(body jsonv.Object, required bool) (any, *refusal) {
 	v, ok := body.Get("name")
 	if !ok || v == nil {
@@ -362,7 +363,7 @@ func nameOf(body jsonv.Object, required bool) (any, *refusal) {
 	if !isText {
 		return nil, &refusal{code: invalidInput, detail: "name: not a string"}
 	}
-	if n := utf8.RuneCountInString(strings.TrimSpace(s)); n < 1 || n > maxName {
+	if n := utf8.RuneCountInString(strings.TrimFunc(s, pythonSpace)); n < 1 || n > maxName {
 		return nil, &refusal{code: invalidInput, detail: fmt.Sprintf("name: 1 to %d characters", maxName)}
 	}
 	return s, nil
@@ -463,9 +464,10 @@ func positiveField(body jsonv.Object, name string) (json.Number, *refusal) {
 }
 
 // withMessage is input with the body's message after it, as preset_writes.py CommitMessage
-// checks it: a string of 1 to maxMessage characters whose first line, the commit subject, is
-// not blank and at most maxSubject characters. A missing or null message is left out, so the
-// input and its workflow id are what they were before writes took one.
+// checks it: a string of 1 to maxMessage characters, with no NUL (Postgres cannot store one),
+// whose first line, the commit subject, is not blank and at most maxSubject characters. A
+// missing or null message is left out, so the input and its workflow id are what they were
+// before writes took one.
 func withMessage(input, body jsonv.Object) (jsonv.Object, *refusal) {
 	v, ok := body.Get("message")
 	if !ok || v == nil {
@@ -477,6 +479,9 @@ func withMessage(input, body jsonv.Object) (jsonv.Object, *refusal) {
 	}
 	if n := utf8.RuneCountInString(s); n < 1 || n > maxMessage {
 		return nil, &refusal{code: invalidInput, detail: fmt.Sprintf("message: 1 to %d characters", maxMessage)}
+	}
+	if strings.ContainsRune(s, 0) {
+		return nil, &refusal{code: invalidInput, detail: "message: holds a NUL character"}
 	}
 	// preset_history.py split_message: the text before the first "\n", less one "\r".
 	subject, _, _ := strings.Cut(s, "\n")

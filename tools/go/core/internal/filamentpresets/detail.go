@@ -20,7 +20,8 @@ type Version struct {
 	FetchRunID  *string    `json:"fetch_run_id"`
 	BBUpdatedAt *string    `json:"bb_updated_at"`
 	// Commit is the version's commit in the presets' git repository, null until Python has
-	// committed it; Message is the writer's commit message, null for the default one (#9989).
+	// committed it; Message is the version's stored commit message, null when its commit uses
+	// the default one (`preset_history.default_message`) (#9989).
 	Commit  *string `json:"commit"`
 	Message *string `json:"message"`
 }

@@ -1,7 +1,8 @@
 -- #9989: each version of a filament preset is one commit in the git repository
 -- `data/presets` (`filament/preset_history.py`). `commit` is that commit's sha, NULL until
 -- `commit_pending` has committed the version, after the write's transaction; `message` is
--- the writer's commit message, NULL for the default one.
+-- the version's stored commit message, NULL when its commit uses the default one
+-- (`preset_history.default_message`).
 ALTER TABLE filament_preset_versions ADD COLUMN commit text, ADD COLUMN message text;
 
 -- What `commit_pending` reads: the versions with no commit yet, each preset's in
