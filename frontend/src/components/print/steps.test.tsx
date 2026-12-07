@@ -151,6 +151,46 @@ describe('QualityStep', () => {
     expect(screen.getByRole('combobox', { name: /process/i })).toHaveTextContent('0.10mm Standard @BBL H2C 0.2 nozzle')
   })
 
+  // #9991 review: a preset for another nozzle size is named from every size's list.
+  it('names a remembered ScadBuddy process of another nozzle size', () => {
+    const onChange = vi.fn()
+    const props = {
+      size: '0.2', tiers, processes: tiers.map((t) => t.process_name), ownProcesses: [], ownApplied: true,
+      allOwnProcesses: [{ ref: 'sb-9', name: 'Mine for 0.4' }], onChange,
+    }
+    const { rerender } = render(<QualityStep {...props} tier={null} processName="sb-9" />)
+    expect(onChange).toHaveBeenCalledWith({ tier: 'standard', processName: null })
+    rerender(<QualityStep {...props} tier="standard" processName={null} />)
+    expect(
+      screen.getByText('The remembered process Mine for 0.4 is not applied here, so this print uses the standard tier.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(OWN_PROCESSES_OFF_TEXT)).toBeNull()
+  })
+
+  // #9991 review: the note names the dropped process only while the fallback's tier stands.
+  it('drops the note once the tier or the process changes outside the step', () => {
+    const props = {
+      size: '0.2', tiers, processes: tiers.map((t) => t.process_name), ownProcesses: [], ownApplied: false,
+      onChange: vi.fn(),
+    }
+    const note = /The remembered process sb-7 is not applied here/
+    const { rerender } = render(<QualityStep {...props} tier={null} processName="sb-7" />)
+    rerender(<QualityStep {...props} tier="standard" processName={null} />)
+    expect(screen.getByText(note)).toBeInTheDocument()
+    rerender(<QualityStep {...props} tier="fine" processName={null} />)
+    expect(screen.queryByText(note)).toBeNull()
+    rerender(<QualityStep {...props} tier="standard" processName={null} />)
+    expect(screen.queryByText(note)).toBeNull()
+
+    // A process chosen elsewhere (a size change, the agent) ends it too.
+    rerender(<QualityStep {...props} tier={null} processName="sb-7" />)
+    rerender(<QualityStep {...props} tier="standard" processName={null} />)
+    expect(screen.getByText(note)).toBeInTheDocument()
+    rerender(<QualityStep {...props} tier={null} processName="0.10mm Standard @BBL H2C 0.2 nozzle" />)
+    rerender(<QualityStep {...props} tier="standard" processName={null} />)
+    expect(screen.queryByText(note)).toBeNull()
+  })
+
   it('shows no ScadBuddy group when there are none', async () => {
     const user = userEvent.setup()
     render(<QualityStep size="0.2" tiers={tiers} tier="standard" processName={null}

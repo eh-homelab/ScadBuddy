@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, printRunPoll, rackAlgorithmSave } from '../api/client'
 import type { AnalysisRequest, Output, PrinterRow, PrintRunRequest, PrintRunResult } from '../api/types'
 import { analysisReport, openEdgesDiagnostic } from '../mocks/analyzers'
-import { choicesView, queuedResult } from '../mocks/choices'
+import { choicesView, nativeChoicesView, queuedResult } from '../mocks/choices'
 import * as fixtures from '../mocks/fixtures'
 import { setSilkPreview, silkPreview } from '../mocks/features/filamentProfiles'
 import { printersState } from '../mocks/features/printers'
@@ -1836,6 +1836,18 @@ describe('PrintPicker · Printer', () => {
     renderPicker({ onPrinterModel })
     await loaded()
     await waitFor(() => expect(onPrinterModel).toHaveBeenLastCalledWith('H2C'))
+  })
+})
+
+describe("PrintPicker · ScadBuddy's process presets (#9991)", () => {
+  it("names a chosen ScadBuddy process in the summary row by its name, not its ref", async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const { user } = renderPicker()
+    await loaded()
+    await user.click(screen.getByTestId('print-summary-quality-open'))
+    await choose(user, screen.getByLabelText('Process'), 'Strong walls 0.20mm @H2C')
+    expect(screen.getByTestId('print-summary-quality')).toHaveTextContent('Strong walls 0.20mm @H2C')
+    expect(screen.getByTestId('print-summary-quality')).not.toHaveTextContent('sb-32')
   })
 })
 

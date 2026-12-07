@@ -22,6 +22,8 @@ type Props = {
   ownProcesses: OwnProcessOption[]
   /** Whether this print applies them: the choices' `own_process_presets_applied`. */
   ownApplied: boolean
+  /** Every size's own process presets, to name a remembered one this size drops; else `ownProcesses`. */
+  allOwnProcesses?: OwnProcessOption[]
   tier: Tier | null
   processName: string | null
   onChange: (next: { tier: Tier | null; processName: string | null }) => void
@@ -42,7 +44,17 @@ export function processLabel(processName: string | null, own: OwnProcessOption[]
  * opened on (this model's last, else Standard). Here the tier shows as its process, and
  * any of Bambu's processes for the size, or of ScadBuddy's own (#9991), can be chosen instead.
  */
-export function QualityStep({ size, tiers, processes, ownProcesses, ownApplied, tier, processName, onChange }: Props) {
+export function QualityStep({
+  size,
+  tiers,
+  processes,
+  ownProcesses,
+  ownApplied,
+  allOwnProcesses = ownProcesses,
+  tier,
+  processName,
+  onChange,
+}: Props) {
   const selectedProcess = processName ?? tiers.find((t) => t.tier === tier)?.process_name ?? ''
   // A process this size does not offer (remembered from another size, gone from
   // Bambuddy, or a ScadBuddy preset this print cannot apply) would be sent unseen; fall
@@ -52,13 +64,29 @@ export function QualityStep({ size, tiers, processes, ownProcesses, ownApplied, 
     processes.length > 0 &&
     !processes.includes(processName) &&
     !ownProcesses.some((option) => option.ref === processName)
-  // The ScadBuddy preset the fallback dropped, named until a process is chosen by hand.
-  const [dropped, setDropped] = useState<string | null>(null)
+  // The ScadBuddy preset the fallback dropped (`ref`), and the tier it fell back to. It is
+  // named while that fallback stands: until a process is chosen or the tier changes.
+  const [dropped, setDropped] = useState<{ ref: string; label: string; tier: Tier } | null>(null)
   useEffect(() => {
     if (!stale) return
-    if (processName.startsWith('sb-')) setDropped(processLabel(processName, ownProcesses))
-    onChange({ tier: tier ?? 'standard', processName: null })
-  }, [stale, processName, ownProcesses, tier, onChange])
+    const fallback = tier ?? 'standard'
+    if (processName.startsWith('sb-')) {
+      const label = processLabel(processName, allOwnProcesses) ?? processName
+      // The same note keeps its object, so a list passed anew each render sets no state.
+      setDropped((prev) =>
+        prev?.ref === processName && prev.label === label && prev.tier === fallback
+          ? prev
+          : { ref: processName, label, tier: fallback },
+      )
+    }
+    onChange({ tier: fallback, processName: null })
+  }, [stale, processName, allOwnProcesses, tier, onChange])
+  // Until the dialog applies the fallback, `processName` is still the dropped ref.
+  const droppedStands =
+    dropped !== null && (processName === dropped.ref || (processName === null && tier === dropped.tier))
+  useEffect(() => {
+    if (dropped !== null && !droppedStands) setDropped(null)
+  }, [dropped, droppedStands])
 
   return (
     <StepCard title={`Quality — ${size} mm nozzle`}>
@@ -100,9 +128,9 @@ export function QualityStep({ size, tiers, processes, ownProcesses, ownApplied, 
           </SelectContent>
         </Select>
       </div>
-      {dropped !== null && processName === null && (
+      {dropped !== null && droppedStands && processName === null && (
         <p role="status" className="text-xs text-muted-foreground">
-          The remembered process {dropped} is not applied here, so this print uses the {tier ?? 'standard'} tier.
+          The remembered process {dropped.label} is not applied here, so this print uses the {dropped.tier} tier.
         </p>
       )}
       {!ownApplied && <p className="text-xs text-muted-foreground">{OWN_PROCESSES_OFF_TEXT}</p>}

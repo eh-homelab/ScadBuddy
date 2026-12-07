@@ -2185,6 +2185,7 @@ export function PrintPicker({
       processes={choices.processes?.[size] ?? []}
       ownProcesses={choices.own_process_presets?.[size] ?? []}
       ownApplied={choices.own_process_presets_applied}
+      allOwnProcesses={Object.values(choices.own_process_presets ?? {}).flat()}
       tier={tier}
       processName={processName}
       onChange={picker.changeQuality}
