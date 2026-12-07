@@ -270,7 +270,10 @@ function remaining(spool: SpoolOption, trays: boolean): string {
  * anywhere on it but on a link picks it. The button covers the tile's face (its first
  * row), invisible; the spool links sit in the footer row below the face, never over the
  * button, so a click in the middle of the tile picks the tray rather than opening a spool
- * page (#9980). The arrow keys move between tiles (Radix's radio group), and the tile
+ * page (#9980). The footer is one line no taller than a badge (`h-5`, no wrap: a long
+ * footer truncates or clips), and the face is at least the chip's height, so the tile's
+ * centre stays on the face however much the footer holds (#10014). The arrow keys move
+ * between tiles (Radix's radio group), and the tile
  * draws the focus ring. The radio's name is the full sentence a screen reader needs,
  * "PLA Blue in AMS-A slot 1, 812 g left".
  */
@@ -333,16 +336,16 @@ function SpoolTile({
         </span>
       </span>
       {(away || usedBy || spool.sb_number != null || spool.needs_type || (showSides && spool.side)) && (
-        <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+        <span className="flex h-5 min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11px] text-muted-foreground">
           {spool.sb_number != null && (
-            <span className="sb-num" data-testid={`sb-spool-${spool.spool_id}`}>
+            <span className="sb-num shrink-0" data-testid={`sb-spool-${spool.spool_id}`}>
               <SpoolNumberLink spool={spool}>#{spool.sb_number}</SpoolNumberLink>
             </span>
           )}
           <NeedsTypeBadge spool={spool} />
           {showSides && spool.side && <SideBadge side={spool.side} testId={`side-${spool.spool_id}`} />}
-          {away && <span className="truncate">on {spool.loaded?.printer_name ?? 'another printer'}</span>}
-          {usedBy && <span>used by slot {usedBy}</span>}
+          {away && <span className="min-w-0 truncate">on {spool.loaded?.printer_name ?? 'another printer'}</span>}
+          {usedBy && <span className="min-w-0 truncate">used by slot {usedBy}</span>}
         </span>
       )}
     </label>
