@@ -42,7 +42,7 @@ test.describe('print dialog', () => {
     await dialog.getByRole('switch', { name: 'Advanced' }).click()
 
     await dialog.getByRole('radio', { name: /0\.2 mm/ }).check()
-    await choose(page, dialog.getByLabel('Process'), '0.08mm High Quality @BBL H2C 0.2 nozzle')
+    await choose(page, dialog.getByRole('combobox', { name: 'Process' }), '0.08mm High Quality @BBL H2C 0.2 nozzle')
     await dialog.getByRole('button', { name: 'Print', exact: true }).click()
 
     const queued = dialog.getByTestId('queued-items')
@@ -114,10 +114,10 @@ test.describe('print dialog', () => {
 
   test('names a process and a slot preset in Advanced mode', async ({ page }) => {
     const dialog = await openDialog(page)
-    await expect(dialog.getByLabel('Process')).toHaveCount(0)
+    await expect(dialog.getByRole('combobox', { name: 'Process' })).toHaveCount(0)
 
     await dialog.getByRole('switch', { name: 'Advanced' }).click()
-    await choose(page, dialog.getByLabel('Process'), '0.24mm Standard @BBL H2C')
+    await choose(page, dialog.getByRole('combobox', { name: 'Process' }), '0.24mm Standard @BBL H2C')
     await choose(page, dialog.getByLabel('Filament preset for slot 1'), 'Bambu ABS @BBL H2C')
     // High Flow is offered per side, and sliced as High Flow (#484): nothing says otherwise.
     await dialog.getByRole('radio', { name: 'Left High Flow' }).check()
@@ -143,7 +143,7 @@ test.describe('print dialog', () => {
     await noSparse.uncheck()
     await noSparse.check()
 
-    const run = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    const run = page.waitForRequest((request) => request.method() === 'POST' && /\/print\/(outputs|library)\/[^/]+\/run$/.test(request.url()))
     await dialog.getByRole('button', { name: 'Print', exact: true }).click()
     expect((await run).postDataJSON()).toMatchObject({
       prime_tower: { enabled: true, no_sparse_layers: true },
@@ -162,7 +162,7 @@ test.describe('print dialog', () => {
     await top.fill('8')
     await expect(dialog.getByTestId('part-settings-toggle-2')).toContainText('(1 changed)')
 
-    const run = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    const run = page.waitForRequest((request) => request.method() === 'POST' && /\/print\/(outputs|library)\/[^/]+\/run$/.test(request.url()))
     await dialog.getByRole('button', { name: 'Print', exact: true }).click()
     expect((await run).postDataJSON()).toMatchObject({ part_settings: { '2': { top_shell_layers: '8' } } })
     await expect(dialog.getByTestId('queued-items')).toContainText('Queue #')
@@ -188,7 +188,7 @@ test.describe('print dialog', () => {
     await dialog.getByRole('button', { name: 'Slicer settings', exact: true }).click()
     await expect(dialog.getByTestId('print-section-slicer')).toContainText('1 filament setting')
 
-    const run = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    const run = page.waitForRequest((request) => request.method() === 'POST' && /\/print\/(outputs|library)\/[^/]+\/run$/.test(request.url()))
     await dialog.getByRole('button', { name: 'Print', exact: true }).click()
     expect((await run).postDataJSON()).toMatchObject({ filament_settings: { '1': { cooling_slowdown_logic: '1' } } })
     await expect(dialog.getByTestId('queued-items')).toContainText('Queue #')
@@ -205,7 +205,7 @@ test.describe('print dialog', () => {
     await expect(again.getByTestId('simple-filament-settings')).toContainText('slot 1 cooling_slowdown_logic 1')
     await expect(again.getByTestId('simple-filament-settings')).toContainText("Bambuddy's slicer takes none")
     await expect(again.getByTestId('filament-settings-toggle')).toHaveCount(0)
-    const second = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    const second = page.waitForRequest((request) => request.method() === 'POST' && /\/print\/(outputs|library)\/[^/]+\/run$/.test(request.url()))
     await again.getByRole('button', { name: 'Print', exact: true }).click()
     expect((await second).postDataJSON()).not.toHaveProperty('filament_settings')
   })
@@ -214,7 +214,7 @@ test.describe('print dialog', () => {
     const dialog = await openDialog(page)
     await expect(dialog.getByTestId('simple-filament-settings')).toHaveCount(0)
 
-    const run = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    const run = page.waitForRequest((request) => request.method() === 'POST' && /\/print\/(outputs|library)\/[^/]+\/run$/.test(request.url()))
     await dialog.getByRole('button', { name: 'Print', exact: true }).click()
     expect((await run).postDataJSON()).not.toHaveProperty('filament_settings')
     await expect(dialog.getByTestId('queued-items')).toContainText('Queue #')

@@ -498,7 +498,7 @@ test.describe('process values (#9992)', () => {
 
     await page.getByRole('button', { name: 'Fork', exact: true }).click()
     const fork = page.getByRole('form', { name: 'Fork this preset' })
-    await fork.getByRole('textbox', { name: 'Name of the fork' }).fill('Slow PLA, quiet walls')
+    await fork.getByRole('textbox', { name: 'Name' }).fill('Slow PLA, quiet walls')
     await fork.getByRole('button', { name: 'Create fork' }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Slow PLA, quiet walls' })).toBeVisible()
     await expect(processRow(page, 'outer_wall_speed')).toContainText('from sb-3 v3')
