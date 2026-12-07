@@ -42,7 +42,7 @@
     "@temporalio/workflow": "^1.27.0",
     "cron-parser": "5.10.7",
     "hono": "^4.13.23",
-    "jose": "^6.2.18",
+    "jose": "^6.2.19",
     "openapi-fetch": "^0.17.0",
     "quickjs-emscripten": "0.32.0",
     "turndown": "7.2.5",
