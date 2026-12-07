@@ -15,6 +15,15 @@ printer, plate, spools, options and slicer settings (`PrintDetail.print_again`, 
 runs a print run like every other print. See README
 ["The print watcher"](../../README.md#the-print-watcher-4699).
 
+A printing row (a printer's working or paused job) has a Camera | Model switch under its
+picture (`frontend/src/components/prints/JobMedia.tsx`, #9561). It starts on the choice
+stored in `localStorage` under `scadbuddy.prints.jobView`, which is Model until one is
+made; a switch changes that row and the stored choice. Model is the plate's render, with a
+3D view when the print has a preview (`PrintSummary.preview_glb_url`, the detail's
+`preview_glb` file). Camera is offered on the terms of the printer's page (see
+[printer-cameras.md](printer-cameras.md) "Live view"); its stream plays while the row is on
+screen (`frontend/src/lib/useOnScreen.ts`) and stops when the row leaves it.
+
 ## How it works
 
 History reads Bambuddy's archives plus ScadBuddy's own run records. The watcher is a
@@ -33,10 +42,10 @@ is null, or the status `unknown`. What a copy is, and what is unknown, is in
 
 - UI: `frontend/src/pages/PrintsPage.tsx` (`PrintsPage`), `PrintDetailPage.tsx`, `QueueItemPage.tsx`,
   `frontend/src/components/prints/` (LiveJobItem, PrintQueue, PrintHistory,
-  UnsortedImports, ImportPrintDialog); Print again is `PrintDetailPage.tsx` opening
+  UnsortedImports, ImportPrintDialog, JobMedia, MeshPreview); Print again is `PrintDetailPage.tsx` opening
   `frontend/src/components/PrintPicker.tsx` with `again`.
 - Routes: `backend/scadbuddy/api/print_history.py` (`/prints`; Print again's file and seed:
-  `_print_again`, `_again_seed`),
+  `_print_again`, `_again_seed`; the 3D preview's URL: `_preview_glb_url`),
   `backend/scadbuddy/api/print_imports.py:92`, `backend/scadbuddy/api/print_attachments.py:49`,
   `backend/scadbuddy/api/farm.py:31`; stacks: `GET /api/v1/print-groups` and
   `…/{key}/copies` in `tools/go/core/internal/printgroups` (Go only).
@@ -53,8 +62,11 @@ is null, or the status `unknown`. What a copy is, and what is unknown, is in
 
 ## Tests
 
-- Backend: `backend/tests/test_print_watch*.py`, `backend/tests/api/test_print_progress.py`.
+- Backend: `backend/tests/test_print_watch*.py`, `backend/tests/api/test_print_progress.py`,
+  `backend/tests/api/test_print_history.py`.
 - Go: `tools/go/core/internal/printgroups/*_test.go`, `tools/go/core/print_groups_test.go`.
+- Unit: `frontend/src/components/prints/JobMedia.test.tsx`, `frontend/src/lib/useOnScreen.test.ts`,
+  `frontend/src/pages/PrintsPage.test.tsx`.
 - e2e: `frontend/e2e/print-history.spec.ts`, `print-detail.spec.ts`,
   `import-print.spec.ts`, `output-rename.spec.ts`.
 

@@ -1045,6 +1045,37 @@ describe('one list (#3745): the printers above, each print once below', () => {
     )
   })
 
+  // #9561 — Camera | Model on a printing row.
+  it('a printing row switches between its model and its camera', async () => {
+    const { user } = render()
+    const row = await item(37)
+    const show = within(row).getByRole('radiogroup', { name: /^Show for / })
+    expect(within(show).getByRole('radio', { name: 'Model' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(row).getByRole('button', { name: /^Open the 3D view of / })).toBeInTheDocument()
+    intersect(row)
+    await user.click(within(show).getByRole('radio', { name: 'Camera' }))
+    expect(within(row).getByAltText('Live camera of 3DP-77A-114')).toBeInTheDocument()
+    expect(within(row).queryByTestId('job-picture')).toBeNull()
+    await user.click(within(show).getByRole('radio', { name: 'Model' }))
+    expect(within(row).queryByAltText('Live camera of 3DP-77A-114')).toBeNull()
+    expect(within(row).getByTestId('job-picture')).toBeInTheDocument()
+    // A job the history does not list switches too, with no 3D view to offer.
+    const bambuddy = await screen.findByTestId('printer-job-1')
+    expect(within(bambuddy).getByRole('radiogroup', { name: /^Show for / })).toBeInTheDocument()
+    expect(within(bambuddy).queryByRole('button', { name: /3D view/ })).toBeNull()
+  })
+
+  it('a queued row and a finished row have no switch', async () => {
+    render()
+    const queued = await screen.findByTestId('queue-item-259')
+    const finished = await item(35)
+    for (const row of [queued, finished]) {
+      expect(within(row).queryByRole('radiogroup', { name: /^Show for / })).toBeNull()
+      expect(within(row).queryByRole('radio', { name: 'Camera' })).toBeNull()
+    }
+    expect(within(finished).getByRole('button', { name: /^Open media of / })).toBeInTheDocument()
+  })
+
   it('moves a row from queued to printing to finished in place, never two rows at once', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     onTestFinished(() => {

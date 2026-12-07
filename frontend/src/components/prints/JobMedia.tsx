@@ -31,6 +31,9 @@ export function storeJobView(view: JobView): void {
   }
 }
 
+/** A list row's media column, wide enough for the Camera | Model switch under it. */
+export const MEDIA_COLUMN = 'w-36 shrink-0 sm:w-44'
+
 const VIEWS: Array<{ value: JobView; label: string }> = [
   { value: 'camera', label: 'Camera' },
   { value: 'model', label: 'Model' },
