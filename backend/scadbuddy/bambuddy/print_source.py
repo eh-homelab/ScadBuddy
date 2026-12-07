@@ -19,6 +19,8 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, field
@@ -888,10 +890,14 @@ class OutputSource(PrintPipeline):
         return None
 
     async def plate_ids(self, client: BambuddyClient | None) -> list[int]:
+        """The 3MF's plates; a 3MF they cannot be read from is refused
+        (:meth:`_unreadable_error`) on what ``read_filaments`` counts as unreadable too:
+        not a zip, no ``model_settings.config``, not XML, or an entry that cannot be
+        inflated (#10078)."""
         payload = await self._own_3mf()
         try:
             return [plate.index for plate in plates_of(io.BytesIO(payload))]
-        except _UNINFLATABLE as error:
+        except (zipfile.BadZipFile, KeyError, OSError, ET.ParseError, *_UNINFLATABLE) as error:
             raise self._unreadable_error(type(error).__name__) from None
 
     async def fetch_3mf(self, client: BambuddyClient | None) -> bytes | None:

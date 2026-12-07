@@ -116,6 +116,7 @@ from scadbuddy.bambuddy.part_settings import (
     SlotId,
     inexact_part_settings,
     laid_under,
+    non_part_refusal,
     normalised,
     overrides_of,
     parts_set_only,
@@ -1114,8 +1115,9 @@ PART_SETTINGS_SLICED = (
 async def part_settings_refusal(
     source: PrintSource, request: PrintRunRequest, client: BambuddyClient | None
 ) -> str | None:
-    """Why ``request``'s ``part_settings`` cannot print from ``source`` (#5571): it is
-    sliced (:data:`PART_SETTINGS_SLICED`); its 3MF is one nothing can be written into
+    """Why ``request``'s ``part_settings`` cannot print from ``source`` (#5571): a slot
+    sets a key Bambu Studio does not take per part (:func:`non_part_refusal`, #10024); it
+    is sliced (:data:`PART_SETTINGS_SLICED`); its 3MF is one nothing can be written into
     (``layout_of`` ``as_is``: past the caps, sliced, or with no
     ``project_settings.config``; or a library file with no 3MF to lay out), which prints
     as it is, so its copy could never carry them (:data:`PART_SETTINGS_AS_IS`); its
@@ -1132,6 +1134,9 @@ async def part_settings_refusal(
     (``part_settings_slots``, #5637)."""
     if request.part_settings is None:
         return None
+    misplaced = non_part_refusal(request.part_settings)
+    if misplaced is not None:
+        return misplaced
     if source.is_sliced:
         return PART_SETTINGS_SLICED
     try:

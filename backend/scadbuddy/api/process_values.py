@@ -24,6 +24,7 @@ from scadbuddy.core.credentials import strip_credentials
 from scadbuddy.core.problems import ApiError
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.component import SlicingDep
+from scadbuddy.slicing.part_keys import PART_KEYS
 from scadbuddy.slicing.values import values_for
 
 router = APIRouter(prefix="/print/process-values", tags=["print"])
@@ -44,6 +45,10 @@ class ProcessValues(BaseModel):
     #: Every key of the flattened preset with its value: a string, or a list of strings
     #: for a per-extruder-variant option.
     values: dict[str, Any] = Field(default_factory=dict)
+    #: The keys Bambu Studio takes per part (``slicing/part_keys.py`` ``PART_KEYS``,
+    #: #10024): the only keys a print's ``part_settings`` may set. Given whether or not
+    #: the values were read.
+    part_keys: list[str] = Field(default_factory=lambda: sorted(PART_KEYS))
 
 
 @router.post(

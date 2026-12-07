@@ -211,6 +211,32 @@ def test_a_slot_the_output_lacks_is_refused(client: TestClient, model: str) -> N
 
 
 @respx.mock
+def test_a_key_bambu_studio_does_not_take_per_part_is_refused(
+    client: TestClient, model: str
+) -> None:
+    """#10024: a part takes only `PART_KEYS` (Bambu Studio's `PrintRegionConfig`); any
+    other key would change nothing for the part, so the check and the run refuse it,
+    naming the slot and the key."""
+    output_id = prepared(client, model)
+    upload = upload_route()
+    routes()
+    preset_values({})
+    request = {
+        **body(),
+        "part_settings": {"1": {"top_shell_layers": 8, "initial_layer_speed": "20"}},
+    }
+
+    check = client.post(f"/api/v1/print/outputs/{output_id}/check", json=request)
+    response = run_print(client, output_id, json=request)
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail.startswith("part_settings slot 1 sets initial_layer_speed,"), detail
+    assert detail in check.json()["errors"]
+    assert not upload.called
+
+
+@respx.mock
 def test_an_output_that_prints_as_it_is_refuses_part_settings(
     client: TestClient, model: str, paths: DataPaths
 ) -> None:
@@ -613,6 +639,32 @@ def test_a_slicer_setting_keeps_the_filaments_print_wide_value_as_the_baseline(
     assert check["filament_print_wide"] == {"initial_layer_speed": "20"}
 
 
+@native_marks
+def test_the_check_lists_no_host_side_or_credential_print_wide_value(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    """#10082: the slice writes no host-side setting or credential of a filament preset
+    (`presets.py` `with_print_wide`), so the check lists none as a print-wide value: both
+    read the values through `own_presets.split_process_values`, which drops them."""
+    row = lan_row(native_app, fake_lan)
+    values = {
+        **FILAMENT_VALUES,
+        "post_process": "/bin/true",
+        "print_host": "192.0.2.1",
+        "printhost_apikey": "secret",
+        "upload_token": "secret",
+    }
+    on_the_spool(native_app, sb_preset(native_app, pg_conninfo, "Host PLA @H2C", values))
+
+    check = native_check(native_app, make_output(native_app, model), row)
+
+    assert [slot["print_wide"] for slot in check["filament_process_values"]] == [
+        {"initial_layer_speed": "20"},
+        {"initial_layer_speed": "20"},
+    ]
+    assert check["filament_print_wide"] == {"initial_layer_speed": "20"}
+
+
 def _written(native_app: TestClient, output: str, change: Any) -> None:
     """``output``'s model rewritten as the two-colour box and block, then ``change``d."""
     parts = [
@@ -680,6 +732,47 @@ def test_a_native_output_whose_settings_cannot_be_inflated_is_refused(
     for refused in (read, checked):
         assert refused.status_code == 422, refused.text
         assert "cannot be read" in refused.json()["detail"]
+
+
+def _without(payload: bytes, name: str) -> bytes:
+    """``payload``'s zip without its entry ``name``."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(payload)) as source, zipfile.ZipFile(out, "w") as target:
+        for info in source.infolist():
+            if info.filename != name:
+                target.writestr(info, source.read(info))
+    return out.getvalue()
+
+
+#: An output 3MF whose plates `plates_of` cannot read (#10078): not a zip, no
+#: `model_settings.config`, and one that is not XML.
+UNREADABLE_PLATES = {
+    "not-a-zip": lambda payload: b"not a zip",
+    "no-model-settings": lambda payload: _without(payload, MODEL_SETTINGS_NAME),
+    "not-xml": lambda payload: rezipped(payload, {MODEL_SETTINGS_NAME: b"<config"}),
+}
+
+
+@native_marks
+@pytest.mark.parametrize("how", UNREADABLE_PLATES)
+def test_a_native_output_whose_plates_cannot_be_read_is_refused(
+    native_app: TestClient, model: str, fake_lan: FakeLan, how: str
+) -> None:
+    """#10078: an output whose plates cannot be read (`plates_of` raises `BadZipFile`,
+    `KeyError` or `ParseError`) answers the dialog's check with the #10065 refusal that
+    names the file, never a 500."""
+    row = lan_row(native_app, fake_lan)
+    output = make_output(native_app, model)
+    filaments = native_app.get(f"/api/v1/print/outputs/{output}/filaments", params={"printer": row})
+    assert filaments.status_code == 200, filaments.text
+    _written(native_app, output, UNREADABLE_PLATES[how])
+
+    checked = native_app.post(
+        f"/api/v1/print/outputs/{output}/check", json=run_body(row, filaments.json())
+    )
+
+    assert checked.status_code == 422, checked.text
+    assert "cannot be read" in checked.json()["detail"]
 
 
 @native_marks

@@ -34,7 +34,12 @@ from pydantic import (
 )
 
 from scadbuddy.bambuddy.models import ProcessValue
-from scadbuddy.bambuddy.part_settings import ColourParameter, PartSettings
+from scadbuddy.bambuddy.part_settings import (
+    ColourParameter,
+    PartSettings,
+    non_part_keys,
+    non_part_problem,
+)
 from scadbuddy.bambuddy.process_overrides import (
     PROJECT_KEYS,
     ProcessInput,
@@ -469,7 +474,8 @@ class ModelMeta(BaseModel):
     #: The template's slicer settings per colour part (#5626): each key a ``// color``
     #: parameter of its source, each value the settings for the parts of that colour,
     #: with the keys of a print's ``part_settings`` (``bambuddy/part_settings.py``
-    #: ``PartSettings``: any Bambu Studio key, #2998). Not in `ModelPatch` either.
+    #: ``PartSettings``: a key Bambu Studio takes per part, #10024, refused at the print
+    #: by :meth:`Catalogue.part_print_settings`). Not in `ModelPatch` either.
     #: Stored as plain dicts of the settings set, so a plain ``model_dump`` is the
     #: model.json shape (an operation's stored result is sent as it is).
     part_print_settings: dict[ColourParameter, dict[str, ProcessInput]] = Field(
@@ -487,8 +493,9 @@ class ModelMeta(BaseModel):
     @field_validator("part_print_settings", mode="before")
     @classmethod
     def _set_part_print_settings(cls, value: Any) -> Any:
-        """Each parameter's settings read by ``PartSettings``: any key and value (#2998),
-        and only a value that is no setting at all (an object) is refused. Only the
+        """Each parameter's settings read by ``PartSettings``: any value (#2998), and only
+        a value that is no setting at all (an object) is refused here; a key Bambu Studio
+        does not take per part is refused at the print (#10024). Only the
         settings set are kept, and a parameter that sets nothing is dropped."""
         if not isinstance(value, dict):
             return value  # the field's own type check refuses it
@@ -1386,9 +1393,17 @@ class Catalogue:
         refused too, naming it, so a typo never sets nothing in silence. A template
         with a pipeline (whose params need not be ``model.scad``'s) or with no
         ``model.scad`` is only warned about. From the row, when it has one: its
-        ``colour_params`` (NULL where ``model.scad`` could not be read)."""
+        ``colour_params`` (NULL where ``model.scad`` could not be read). A key Bambu
+        Studio does not take per part is refused, naming it (#10024)."""
         meta, row = self._settings_meta(slug)
         declared = meta.part_print_settings
+        for name, raw in declared.items():
+            keys = non_part_keys(raw)
+            if keys:
+                problem = non_part_problem(
+                    f"part_print_settings {name!r}", keys, instead="print_settings"
+                )
+                raise InvalidModelMetaError(slug, problem)
         if declared:
             found: list[str] | None
             if row is not None:

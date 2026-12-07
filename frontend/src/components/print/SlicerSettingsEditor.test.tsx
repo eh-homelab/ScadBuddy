@@ -9,14 +9,25 @@ import { SHOWN_ROWS, SlicerSettingsEditor } from './SlicerSettingsEditor'
 
 const BASELINE = { skirt_loops: '0', enable_prime_tower: '1', outer_wall_speed: ['200', '200'], brim_type: 'auto_brim' }
 
-function Harness({ onValue, baseline = BASELINE }: { onValue: (v: Record<string, unknown>) => void; baseline?: Record<string, unknown> | null }) {
-  const [value, setValue] = useState<Record<string, unknown>>({})
+function Harness({
+  onValue,
+  baseline = BASELINE,
+  only = null,
+  initial = {},
+}: {
+  onValue: (v: Record<string, unknown>) => void
+  baseline?: Record<string, unknown> | null
+  only?: { keys: readonly string[]; note: string } | null
+  initial?: Record<string, unknown>
+}) {
+  const [value, setValue] = useState<Record<string, unknown>>(initial)
   return (
     <SlicerSettingsEditor
       id="slicer-settings"
       title="Slicer settings"
       value={value}
       baseline={baseline}
+      only={only}
       onChange={(next) => {
         setValue(next)
         onValue(next)
@@ -67,6 +78,30 @@ describe('SlicerSettingsEditor (#2998)', () => {
     fireEvent.click(within(list).getByTestId('slicer-settings-add'))
     expect(onValue).toHaveBeenLastCalledWith({ my_own_key: 'anything' })
     expect(within(list).getByTestId('slicer-settings-my_own_key-unknown')).toBeInTheDocument()
+  })
+
+  it('with `only`, lists and adds only those keys, and flags one set outside them (#10024)', () => {
+    const onValue = vi.fn()
+    const only = { keys: ['outer_wall_speed'], note: 'Not per part.' }
+    render(<Harness onValue={onValue} only={only} initial={{ skirt_loops: '3' }} />)
+    const list = open()
+    // The process's other keys are not listed; the one set outside `only` is, with the note.
+    expect(within(list).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(list).queryByTestId('slicer-settings-brim_type-value')).toBeNull()
+    expect(within(list).getByTestId('slicer-settings-skirt_loops-outside')).toHaveTextContent('Not per part.')
+    fireEvent.click(within(list).getByTestId('slicer-settings-skirt_loops-reset'))
+    expect(onValue).toHaveBeenLastCalledWith({})
+
+    fireEvent.change(within(list).getByTestId('slicer-settings-new-key'), { target: { value: 'layer_height' } })
+    fireEvent.change(within(list).getByTestId('slicer-settings-new-value'), { target: { value: '0.1' } })
+    fireEvent.click(within(list).getByTestId('slicer-settings-add'))
+    expect(within(list).getByTestId('slicer-settings-refused')).toHaveTextContent('layer_height: Not per part.')
+    expect(onValue).toHaveBeenCalledTimes(1)
+    // Editing the key clears the refusal.
+    fireEvent.change(within(list).getByTestId('slicer-settings-new-key'), { target: { value: 'outer_wall_speed' } })
+    expect(within(list).queryByTestId('slicer-settings-refused')).toBeNull()
+    fireEvent.click(within(list).getByTestId('slicer-settings-add'))
+    expect(onValue).toHaveBeenLastCalledWith({ outer_wall_speed: '0.1' })
   })
 
   it('draws at most SHOWN_ROWS rows, and says so', () => {
