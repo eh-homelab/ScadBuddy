@@ -17,6 +17,7 @@ import (
 type Row struct {
 	ID                 int64       `json:"id"`
 	Ref                string      `json:"ref"`
+	Kind               string      `json:"kind"`
 	Name               string      `json:"name"`
 	Source             string      `json:"source"`
 	Version            int32       `json:"version"`
@@ -60,7 +61,7 @@ type Row struct {
 // bindings name each by the generated preset_id column (sb_presets.py BINDINGS). A fork's
 // base row and its version at the pin give the base's ref and the two blob keys.
 const selectRows = `
-	SELECT p.id, p.name, p.source, p.version, p.type_id::text, p.printer_model,
+	SELECT p.id, p.kind, p.name, p.source, p.version, p.type_id::text, p.printer_model,
 	       p.nozzle_diameter, p.filament_type, p.filament_colour, p.compatible_printers,
 	       p.sha256, p.bb_preset_id, p.bb_instance, p.mirrored_sha256, p.mirror_error,
 	       p.mirror_error_at, t.n, s.n, p.created_at, p.updated_at, p.blob_key,
@@ -81,7 +82,7 @@ func scanRows(rows pgx.Rows) ([]Row, error) {
 		var mirrored, baseName, baseKey, pinKey *string
 		var baseID *int64
 		var baseVersion *int32
-		if err := rows.Scan(&r.ID, &r.Name, &r.Source, &r.Version, &r.TypeID, &r.PrinterModel,
+		if err := rows.Scan(&r.ID, &r.Kind, &r.Name, &r.Source, &r.Version, &r.TypeID, &r.PrinterModel,
 			&r.NozzleDiameter, &r.FilamentType, &r.FilamentColour, &r.CompatiblePrinters,
 			&r.SHA256, &r.BBPresetID, &r.BBInstance, &mirrored, &r.MirrorError,
 			&r.MirrorErrorAt, &r.UsedByTypes, &r.UsedBySpools, &r.CreatedAt, &r.UpdatedAt,
@@ -90,7 +91,7 @@ func scanRows(rows pgx.Rows) ([]Row, error) {
 			return nil, err
 		}
 		r.Ref = ref(r.ID)
-		r.Mirror = MirrorState(r.Source, r.SHA256, mirrored, r.MirrorError)
+		r.Mirror = MirrorState(r.Kind, r.Source, r.SHA256, mirrored, r.MirrorError)
 		if r.CompatiblePrinters == nil {
 			r.CompatiblePrinters = []string{}
 		}
@@ -110,13 +111,19 @@ func ref(id int64) string { return "sb-" + strconv.FormatInt(id, 10) }
 // sources are filament_presets.source's values.
 var sources = map[string]bool{"3dfp": true, "bambuddy": true, "manual": true}
 
-// List is every preset, by source and type when given ("" for any), in the order
+// kinds are filament_presets.kind's values.
+var kinds = map[string]bool{"filament": true, "process": true}
+
+// List is every preset of kind ("" is filament), by source and type when given ("" for any), in the order
 // lower(name), then id. It has no paging (plan ruling R14). Each fork that is behind has its
 // changes and conflicts from blobs (withForkState).
-func List(ctx context.Context, pool *pgxpool.Pool, blobs Blobs, source, typeID string) ([]Row, error) {
+func List(ctx context.Context, pool *pgxpool.Pool, blobs Blobs, kind, source, typeID string) ([]Row, error) {
+	if kind == "" {
+		kind = "filament"
+	}
 	res, err := pool.Query(ctx, selectRows+`
-		WHERE ($1::text IS NULL OR p.source = $1::text) AND ($2::uuid IS NULL OR p.type_id = $2::uuid)
-		ORDER BY lower(p.name), p.id`, given(source), given(typeID))
+		WHERE p.kind = $1 AND ($2::text IS NULL OR p.source = $2::text) AND ($3::uuid IS NULL OR p.type_id = $3::uuid)
+		ORDER BY lower(p.name), p.id`, kind, given(source), given(typeID))
 	if err != nil {
 		return nil, err
 	}
@@ -129,8 +136,12 @@ func List(ctx context.Context, pool *pgxpool.Pool, blobs Blobs, source, typeID s
 
 func serveList(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, blobs Blobs) {
 	query := r.URL.Query()
-	source, typeID := query.Get("source"), query.Get("type_id")
+	kind, source, typeID := query.Get("kind"), query.Get("source"), query.Get("type_id")
 	var issues []httpx.Issue
+	if query.Has("kind") && !kinds[kind] {
+		issues = append(issues, httpx.Issue{Loc: []string{"query", "kind"},
+			Msg: "kind is one of filament and process"})
+	}
 	if query.Has("source") && !sources[source] {
 		issues = append(issues, httpx.Issue{Loc: []string{"query", "source"},
 			Msg: "source is one of 3dfp, bambuddy and manual"})
@@ -142,7 +153,7 @@ func serveList(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, blobs
 		httpx.WriteProblem(w, r, httpx.Invalid(issues...))
 		return
 	}
-	rows, err := List(r.Context(), pool, blobs, source, typeID)
+	rows, err := List(r.Context(), pool, blobs, kind, source, typeID)
 	if err != nil {
 		failed(w, r, err)
 		return

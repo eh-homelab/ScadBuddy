@@ -177,3 +177,40 @@ func TestAnEmptyListIsAnEmptyArray(t *testing.T) {
 		t.Fatalf("%d %s", status, jsonv.Dumps(body))
 	}
 }
+
+func TestTheListIsFilamentPresetsUnlessAskedForProcess(t *testing.T) {
+	e := newEnv(t)
+	filament := e.preset("manual", "a filament", `{"name":"a filament"}`)
+	process := e.preset("manual", "b process", `{"name":"b process","inherits":"0.20mm Standard @BBL H2C"}`)
+	e.exec(`UPDATE filament_presets SET kind = 'process' WHERE id = $1`, process)
+
+	for query, want := range map[string]struct {
+		id   int64
+		kind string
+		mir  string
+	}{"": {filament, "filament", "pending"}, "?kind=filament": {filament, "filament", "pending"},
+		"?kind=process": {process, "process", "none"}} {
+		status, _, body := e.get(listPath + query)
+		rows, _ := body.([]any)
+		if status != http.StatusOK || len(rows) != 1 || number(rows[0], "id") != fmt.Sprint(want.id) ||
+			field(rows[0], "kind") != want.kind || field(rows[0], "mirror") != want.mir {
+			t.Errorf("%q: %d %s", query, status, jsonv.Dumps(body))
+		}
+	}
+	_, _, detail := e.get(fmt.Sprintf("%s/%d", listPath, process))
+	if field(detail, "kind") != "process" || field(detail, "mirror") != "none" {
+		t.Errorf("detail %s", jsonv.Dumps(detail))
+	}
+}
+
+func TestAnUnknownKindIs422(t *testing.T) {
+	e := newEnv(t)
+	for _, query := range []string{"kind=x", "kind=", "kind=Process"} {
+		status, _, body := e.get(listPath + "?" + query)
+		if status != http.StatusUnprocessableEntity ||
+			!strings.Contains(jsonv.Dumps(body), `"loc":["query","kind"]`) ||
+			!strings.Contains(jsonv.Dumps(body), "kind is one of filament and process") {
+			t.Errorf("%s: %d %s", query, status, jsonv.Dumps(body))
+		}
+	}
+}

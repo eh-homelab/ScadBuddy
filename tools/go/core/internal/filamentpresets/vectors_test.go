@@ -158,19 +158,21 @@ func TestMirrorStateCoversEachCase(t *testing.T) {
 	s, other := "aa", "bb"
 	failure, note := "Bambuddy: 500", "Bambuddy also holds a preset of this name"
 	for _, c := range []struct {
+		kind     string
 		source   string
 		mirrored *string
 		err      *string
 		want     string
 	}{
-		{"bambuddy", &s, nil, "bambuddy_owned"},
-		{"manual", nil, nil, "pending"},
-		{"manual", &other, &failure, "failed"},
-		{"3dfp", &s, nil, "sent"},
-		{"3dfp", &s, &note, "sent"},
+		{"filament", "bambuddy", &s, nil, "bambuddy_owned"},
+		{"filament", "manual", nil, nil, "pending"},
+		{"filament", "manual", &other, &failure, "failed"},
+		{"filament", "3dfp", &s, nil, "sent"},
+		{"filament", "3dfp", &s, &note, "sent"},
+		{"process", "manual", nil, nil, "none"},
 	} {
-		if got := MirrorState(c.source, s, c.mirrored, c.err); got != c.want {
-			t.Errorf("MirrorState(%s, %v, %v) = %s, want %s", c.source, c.mirrored, c.err, got, c.want)
+		if got := MirrorState(c.kind, c.source, s, c.mirrored, c.err); got != c.want {
+			t.Errorf("MirrorState(%s, %s, %v, %v) = %s, want %s", c.kind, c.source, c.mirrored, c.err, got, c.want)
 		}
 	}
 }
