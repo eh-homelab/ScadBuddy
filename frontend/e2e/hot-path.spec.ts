@@ -110,7 +110,8 @@ test.describe('native hot path (msw)', () => {
     await slot.getByTestId('change-slot-1').click()
     const radio = slot.getByTestId('spool--2')
     await expect(radio).not.toBeChecked()
-    const tile = slot.locator('label').filter({ has: radio })
+    // `has` is matched inside each label, so it names the radio from the page, not the slot.
+    const tile = slot.locator('label').filter({ has: page.getByTestId('spool--2') })
     await expect(tile.getByRole('link', { name: '#2' })).toBeVisible()
     await expect(tile.getByRole('link', { name: 'Needs type' })).toBeVisible()
 
