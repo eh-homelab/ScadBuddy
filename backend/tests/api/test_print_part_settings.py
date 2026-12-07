@@ -613,6 +613,32 @@ def test_a_slicer_setting_keeps_the_filaments_print_wide_value_as_the_baseline(
     assert check["filament_print_wide"] == {"initial_layer_speed": "20"}
 
 
+@native_marks
+def test_the_check_lists_no_host_side_or_credential_print_wide_value(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    """#10082: the slice writes no host-side setting or credential of a filament preset
+    (`presets.py` `with_print_wide`), so the check lists none as a print-wide value: both
+    read the values through `own_presets.split_process_values`, which drops them."""
+    row = lan_row(native_app, fake_lan)
+    values = {
+        **FILAMENT_VALUES,
+        "post_process": "/bin/true",
+        "print_host": "192.0.2.1",
+        "printhost_apikey": "secret",
+        "upload_token": "secret",
+    }
+    on_the_spool(native_app, sb_preset(native_app, pg_conninfo, "Host PLA @H2C", values))
+
+    check = native_check(native_app, make_output(native_app, model), row)
+
+    assert [slot["print_wide"] for slot in check["filament_process_values"]] == [
+        {"initial_layer_speed": "20"},
+        {"initial_layer_speed": "20"},
+    ]
+    assert check["filament_print_wide"] == {"initial_layer_speed": "20"}
+
+
 def _written(native_app: TestClient, output: str, change: Any) -> None:
     """``output``'s model rewritten as the two-colour box and block, then ``change``d."""
     parts = [
