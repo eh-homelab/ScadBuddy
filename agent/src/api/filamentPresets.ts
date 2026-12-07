@@ -6,7 +6,9 @@ import type { BackendClient } from './backend.js'
 // written by hand from the routes' JSON, as `test-fixtures/filament/preset-wire.json` shows it.
 
 export type PresetSource = '3dfp' | 'bambuddy' | 'manual'
-export type PresetMirror = 'sent' | 'pending' | 'failed' | 'bambuddy_owned'
+export type PresetMirror = 'sent' | 'pending' | 'failed' | 'bambuddy_owned' | 'none'
+/** #9991: a preset's kind; it never changes. A process preset is never mirrored (`mirror` is `none`). */
+export type PresetKind = 'filament' | 'process'
 
 /** #9990: a fork's base, as core's `BaseRef` writes it; `version` is the base's current version. */
 export interface FilamentPresetBase {
@@ -28,6 +30,7 @@ export interface FilamentPresetFork {
 export interface FilamentPresetRow {
   id: number
   ref: string
+  kind: PresetKind
   name: string
   source: PresetSource
   version: number
@@ -62,6 +65,19 @@ export interface FilamentPresetRow {
   conflicts: string[] | null
   /** #9990: why `changes` could not be read (a document code), else null. */
   changes_error: string | null
+}
+
+/** #9991: a Bambu Studio process preset ScadBuddy can copy, as the system list answers it. */
+export interface SystemPreset {
+  name: string
+  compatible_printers: string[]
+}
+
+export interface FilamentPresetFromSystem {
+  kind: 'process'
+  system_name: string
+  name: string
+  message?: string
 }
 
 export interface FilamentPresetVersion {
@@ -158,9 +174,23 @@ type Failure = { default: { headers: Record<string, unknown>; content: { 'applic
 export interface FilamentPresetPaths {
   '/api/v1/filament/presets': {
     get: {
-      parameters: { query?: { source?: PresetSource; type_id?: string }; header?: never; path?: never; cookie?: never }
+      parameters: { query?: { kind?: PresetKind; source?: PresetSource; type_id?: string }; header?: never; path?: never; cookie?: never }
       requestBody?: never
       responses: { 200: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetRow[] } } } & Failure
+    }
+  }
+  '/api/v1/filament/presets/system': {
+    get: {
+      parameters: { query: { kind: 'process' }; header?: never; path?: never; cookie?: never }
+      requestBody?: never
+      responses: { 200: { headers: Record<string, unknown>; content: { 'application/json': SystemPreset[] } } } & Failure
+    }
+  }
+  '/api/v1/filament/presets/from-system': {
+    post: {
+      parameters: { query?: never; header: { 'Idempotency-Key': string }; path?: never; cookie?: never }
+      requestBody: { content: { 'application/json': FilamentPresetFromSystem } }
+      responses: { 201: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetDetail } } } & Failure
     }
   }
   '/api/v1/filament/presets/{preset_id}': {

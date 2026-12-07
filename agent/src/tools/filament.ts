@@ -48,7 +48,7 @@ const CHIP_FIELDS =
  * #7204: the preset routes are Go's. Until core serves the area `filament-presets`, the path goes on to
  * Python, which answers a 404 with no `code`; a real answer of Go's has one (`preset_not_found`).
  */
-async function presetOk<T>(pending: Promise<{ data?: T; error?: unknown; response: Response }>, what: string): Promise<T> {
+export async function presetOk<T>(pending: Promise<{ data?: T; error?: unknown; response: Response }>, what: string): Promise<T> {
   const result = await pending
   const status = result.response.status
   const problem = result.error as
@@ -110,7 +110,7 @@ const subjectOf = (message: string) => message.split('\n', 1)[0]!.replace(/\r$/,
  * points as Go counts runes, with no NUL; its first line (`subjectOf`) is the commit subject, not
  * blank as Python's `str.strip` sees it (`isPythonSpace`) and at most 200 characters.
  */
-const presetMessage = z
+export const presetMessage = z
   .string()
   .refine((s) => [...s].length >= 1 && [...s].length <= 2000, 'a message is 1 to 2000 characters')
   .refine((s) => !s.includes('\0'), 'the message holds a NUL character')
@@ -122,16 +122,16 @@ const presetMessage = z
       'the rest its body; 2000 characters in all, with no NUL',
   )
 
-const MESSAGE_RULE = '(1 to 2000 characters with no NUL; its first line, the subject, not blank and at most 200 characters)'
+export const MESSAGE_RULE = '(1 to 2000 characters with no NUL; its first line, the subject, not blank and at most 200 characters)'
 
-const MESSAGE_TEXT =
+export const MESSAGE_TEXT =
   `\`message\` is the commit message of the version it makes ${MESSAGE_RULE}; without one the commit says what the write did.`
 
 /** How much of a message's subject a write's summary shows. */
 const SUMMARY_SUBJECT_MAX = 80
 
 /** ` with message "<subject>"` for a write's summary, the subject cut to `SUMMARY_SUBJECT_MAX` characters; empty with no message. */
-const withMessage = (message: string | undefined) => {
+export const withMessage = (message: string | undefined) => {
   if (message === undefined) return ''
   const subject = [...subjectOf(message)]
   const shown = subject.length > SUMMARY_SUBJECT_MAX ? `${subject.slice(0, SUMMARY_SUBJECT_MAX).join('')}…` : subject.join('')

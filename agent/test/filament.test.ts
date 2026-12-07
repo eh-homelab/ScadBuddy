@@ -2446,6 +2446,8 @@ describe('filament preset read tools (#7204)', () => {
     fork_row: Record<string, unknown>
     detail: Record<string, unknown>
     fork_detail: Record<string, unknown>
+    process_row: Record<string, unknown>
+    process_detail: Record<string, unknown>
     diff: Record<string, unknown>
   }
   const PRESETS = `${BACKEND}/api/v1/filament/presets`
@@ -2460,14 +2462,14 @@ describe('filament preset read tools (#7204)', () => {
   it('keeps the hand-written wire types to the keys Go writes (N8)', () => {
     const keys = <T,>(all: Record<keyof T, true>) => Object.keys(all).sort()
     const row = keys<FilamentPresetRow>({
-      id: true, ref: true, name: true, source: true, version: true, type_id: true, printer_model: true,
+      id: true, ref: true, kind: true, name: true, source: true, version: true, type_id: true, printer_model: true,
       nozzle_diameter: true, filament_type: true, filament_colour: true, compatible_printers: true, sha256: true,
       bb_preset_id: true, bb_instance: true, mirror: true, mirror_error: true, mirror_error_at: true,
       used_by_types: true, used_by_spools: true, created_at: true, updated_at: true,
       base: true, base_version: true, own_keys: true, behind: true, changes: true, conflicts: true, changes_error: true,
     })
     const detail = keys<FilamentPresetDetail>({
-      id: true, ref: true, name: true, source: true, version: true, type_id: true, printer_model: true,
+      id: true, ref: true, kind: true, name: true, source: true, version: true, type_id: true, printer_model: true,
       nozzle_diameter: true, filament_type: true, filament_colour: true, compatible_printers: true, sha256: true,
       bb_preset_id: true, bb_instance: true, mirror: true, mirror_error: true, mirror_error_at: true,
       used_by_types: true, used_by_spools: true, created_at: true, updated_at: true,
@@ -2489,6 +2491,8 @@ describe('filament preset read tools (#7204)', () => {
     expect(sorted(wire.fork_row)).toEqual(row)
     expect(sorted(wire.detail)).toEqual(detail)
     expect(sorted(wire.fork_detail)).toEqual(detail)
+    expect(sorted(wire.process_row)).toEqual(row)
+    expect(sorted(wire.process_detail)).toEqual(detail)
     expect(sorted(versions[0]!)).toEqual(version)
     for (const one of wire.fork_detail.versions as object[]) expect(sorted(one)).toEqual(version)
     expect(sorted(wire.fork_row.base as object)).toEqual(base)

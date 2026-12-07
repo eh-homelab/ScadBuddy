@@ -11,6 +11,7 @@ import { farmTools } from './farm.js'
 import { printerTools } from './printers.js'
 import { fileTools } from './files.js'
 import { filamentTools } from './filament.js'
+import { processPresetTools } from './processPresets.js'
 import { filamentPurchasingTools } from './filamentPurchasing.js'
 import { flowTools } from './flows.js'
 import { flowTriggerTools } from './flowTriggers.js'
@@ -81,6 +82,7 @@ export const ALL_TOOLS: readonly Tool[] = [
   ...printerSlotTools,
   ...printerKProfileTools,
   ...filamentTools,
+  ...processPresetTools,
   ...filamentPurchasingTools,
   ...nfcTools,
   ...deviceTools,

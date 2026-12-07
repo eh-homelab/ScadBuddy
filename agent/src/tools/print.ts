@@ -632,7 +632,7 @@ export const PRINT_OUTPUT_INPUT = withSource({
     .optional(),
   nozzles: nozzles.optional().describe('One size for the job; a second entry is the other extruder'),
   tier: tier.optional(),
-  process_name: z.string().max(200).optional().describe('A Bambu process by name, in place of `tier`'),
+  process_name: z.string().max(200).optional().describe('A Bambu process by name or a ScadBuddy process preset as `sb-<id>` (process_preset_list; applied only when ScadBuddy slices, refused `no-process` when Bambuddy slices), in place of `tier`'),
   bed_type: z.string().max(64).optional(),
   // `catchall`, not `z.record`: see `params` in common.ts.
   filament_overrides: z
@@ -814,7 +814,9 @@ export const printTools: Tool[] = [
       "(as get_print_filaments), the model's (or the file's) remembered choices, and its plates by index and " +
       'name (what each holds; `null` when nothing names it; empty, with `plates_error` saying why, when ' +
       'they cannot be read: then report that rather than assume plate 1), which ' +
-      'print_output takes as `plate_id`. What ' +
+      'print_output takes as `plate_id`. `own_process_presets` lists, per nozzle size, the ScadBuddy process ' +
+      'presets that fit it (each chosen as `process_name: "sb-<id>"`), and `own_process_presets_applied` is true only ' +
+      'when ScadBuddy slices the print: where it is false, a ScadBuddy process is not applied. What ' +
       'print_output fills omitted choices from.',
     input: withSource({
       printer_id: z.number().int().optional(),
@@ -874,7 +876,7 @@ export const printTools: Tool[] = [
     input: z.object({
       nozzles: nozzles.optional().describe('As print_output takes them; omit for 0.4 mm standard'),
       tier: tier.optional().describe("Omit for 'standard'"),
-      process_name: z.string().max(200).optional().describe('A Bambu process by name, in place of `tier`'),
+      process_name: z.string().max(200).optional().describe('A Bambu process by name or a ScadBuddy process preset as `sb-<id>` (process_preset_list; applied only when ScadBuddy slices, refused `no-process` when Bambuddy slices), in place of `tier`'),
     }),
     risk: 'read',
     source: "Bambu Studio's process presets, from Bambuddy or the image's profiles",
@@ -1670,7 +1672,7 @@ export const printTools: Tool[] = [
         filament_plan: z.array(slotChoice).optional().describe('Only spools moved off the suggestion'),
         nozzles: z.array(nozzleChoice).max(2).optional(),
         tier: tier.nullable().optional(),
-        process_name: z.string().max(200).nullable().optional().describe('An Advanced-mode Bambu process, in place of a tier'),
+        process_name: z.string().max(200).nullable().optional().describe('An Advanced-mode Bambu process by name or a ScadBuddy process preset as `sb-<id>` (process_preset_list; applied only when ScadBuddy slices, refused `no-process` when Bambuddy slices), in place of a tier'),
         print_sequence: z
           .enum(['by layer', 'by object'])
           .nullable()
