@@ -8,6 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { processLabel } from './processLabel'
 import { StepCard } from './StepCard'
 import { useEffect, useState } from 'react'
 import type { OwnProcessOption, TierOption } from '../../api/types'
@@ -31,12 +32,6 @@ type Props = {
 
 export const OWN_PROCESSES_OFF_TEXT =
   "ScadBuddy's own process presets apply only when ScadBuddy slices, on a printer it reaches over the LAN."
-
-/** A process as a person reads it: a ScadBuddy preset's ref by its name, else the value. */
-export function processLabel(processName: string | null, own: OwnProcessOption[]): string | null {
-  if (processName === null) return null
-  return own.find((option) => option.ref === processName)?.name ?? processName
-}
 
 /**
  * The quality step (#6885): Simple opens it from the summary row's quality cell, and

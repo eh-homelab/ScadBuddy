@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { choose, optionsOf } from '../../test/select'
 import { NozzleStep } from './NozzleStep'
 import { PlateStep } from './PlateStep'
-import { OWN_PROCESSES_OFF_TEXT, QualityStep, processLabel } from './QualityStep'
+import { processLabel } from './processLabel'
+import { OWN_PROCESSES_OFF_TEXT, QualityStep } from './QualityStep'
 
 const installed = [
   { size: '0.2', flow: 'standard' as const, count: 1 },
