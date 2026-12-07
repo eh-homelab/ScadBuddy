@@ -363,8 +363,9 @@ func keyedID(op, caller, key string, id int64, input jsonv.Object) string {
 }
 
 // nameOf is the body's name as preset_writes.py PresetName checks it: a string of 1 to
-// maxName characters once stripped. Pydantic's strip_whitespace trims Unicode White_Space,
-// as strings.TrimSpace does. It gives the string as sent; the activity strips it.
+// maxName characters once stripped, with no NUL (Postgres cannot store one). Pydantic's
+// strip_whitespace trims Unicode White_Space, as strings.TrimSpace does. It gives the string
+// as sent; the activity strips it.
 func nameOf(body jsonv.Object, required bool) (any, *refusal) {
 	v, ok := body.Get("name")
 	if !ok || v == nil {
@@ -379,6 +380,9 @@ func nameOf(body jsonv.Object, required bool) (any, *refusal) {
 	}
 	if n := utf8.RuneCountInString(strings.TrimSpace(s)); n < 1 || n > maxName {
 		return nil, &refusal{code: invalidInput, detail: fmt.Sprintf("name: 1 to %d characters", maxName)}
+	}
+	if strings.ContainsRune(s, 0) {
+		return nil, &refusal{code: invalidInput, detail: "name: holds a NUL character"}
 	}
 	return s, nil
 }
@@ -417,6 +421,9 @@ func editFields(body jsonv.Object) (jsonv.Object, *refusal) {
 		for _, m := range o {
 			if !textOrTexts(m.Value) {
 				return nil, &refusal{code: invalidInput, detail: "set." + shown(m.Key) + ": not a string or a list of strings"}
+			}
+			if holdsNUL(m.Value) {
+				return nil, &refusal{code: invalidInput, detail: "set." + shown(m.Key) + ": holds a NUL character"}
 			}
 		}
 		setKeys = len(o)
@@ -545,6 +552,22 @@ func textOrTexts(v any) bool {
 			}
 		}
 		return true
+	}
+	return false
+}
+
+// holdsNUL says whether a set value (a string or a list of strings) holds a NUL, which
+// preset_writes.py PresetEditInput._values_fit refuses.
+func holdsNUL(v any) bool {
+	switch v := v.(type) {
+	case string:
+		return strings.ContainsRune(v, 0)
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.ContainsRune(s, 0) {
+				return true
+			}
+		}
 	}
 	return false
 }
