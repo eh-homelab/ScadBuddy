@@ -148,6 +148,16 @@ def import_message(origin: str) -> Callable[[int], str]:
     return lambda preset_id: f"Import {sb_ref(preset_id)} from {origin}"
 
 
+def from_system_message(system_name: str, version: str) -> Callable[[int], str]:
+    """The message of a copy of a Bambu system preset's first version, from the new
+    preset's id: ``Copy "<system name>" from Bambu Studio <version>``, the name quoted as
+    JSON and cut short to keep the subject within `MAX_SUBJECT` (`_quoted`)."""
+    prefix, suffix = "Copy ", f" from Bambu Studio {version}"
+    room = MAX_SUBJECT - len(prefix) - len(suffix)
+    message = prefix + _quoted(system_name, room) + suffix
+    return lambda _preset_id: message
+
+
 def restore_message(preset_id: int, version: int) -> str:
     """The message of a version a restore wrote: ``Restore sb-<id> to version <n>``."""
     return f"Restore {sb_ref(preset_id)} to version {version}"

@@ -133,6 +133,7 @@ from scadbuddy.filament.preset_history import sweep_pending
 from scadbuddy.filament.preset_mirror import mirror_after_pull
 from scadbuddy.filament.preset_writes import preset_write_activities
 from scadbuddy.filament.print_uses import PoolPrintUses
+from scadbuddy.filament.process_presets import process_preset_activities
 from scadbuddy.filament.sb_presets import PresetImport, import_from_bambuddy
 from scadbuddy.filament.sensor_notify import SensorNotifyActivities
 from scadbuddy.filament.sensors import PoolSensorNotifications
@@ -2651,6 +2652,7 @@ def _preset_write_activities(state: AppState) -> list[Callable[..., Any]]:
     return [
         *preset_write_activities(*deps).values(),
         *preset_fork_activities(*deps).values(),
+        *process_preset_activities(*deps, lambda: state.components.get(SLICING).profiles).values(),
     ]
 
 
