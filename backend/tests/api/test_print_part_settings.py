@@ -682,6 +682,47 @@ def test_a_native_output_whose_settings_cannot_be_inflated_is_refused(
         assert "cannot be read" in refused.json()["detail"]
 
 
+def _without(payload: bytes, name: str) -> bytes:
+    """``payload``'s zip without its entry ``name``."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(payload)) as source, zipfile.ZipFile(out, "w") as target:
+        for info in source.infolist():
+            if info.filename != name:
+                target.writestr(info, source.read(info))
+    return out.getvalue()
+
+
+#: An output 3MF whose plates `plates_of` cannot read (#10078): not a zip, no
+#: `model_settings.config`, and one that is not XML.
+UNREADABLE_PLATES = {
+    "not-a-zip": lambda payload: b"not a zip",
+    "no-model-settings": lambda payload: _without(payload, MODEL_SETTINGS_NAME),
+    "not-xml": lambda payload: rezipped(payload, {MODEL_SETTINGS_NAME: b"<config"}),
+}
+
+
+@native_marks
+@pytest.mark.parametrize("how", UNREADABLE_PLATES)
+def test_a_native_output_whose_plates_cannot_be_read_is_refused(
+    native_app: TestClient, model: str, fake_lan: FakeLan, how: str
+) -> None:
+    """#10078: an output whose plates cannot be read (`plates_of` raises `BadZipFile`,
+    `KeyError` or `ParseError`) answers the dialog's check with the #10065 refusal that
+    names the file, never a 500."""
+    row = lan_row(native_app, fake_lan)
+    output = make_output(native_app, model)
+    filaments = native_app.get(f"/api/v1/print/outputs/{output}/filaments", params={"printer": row})
+    assert filaments.status_code == 200, filaments.text
+    _written(native_app, output, UNREADABLE_PLATES[how])
+
+    checked = native_app.post(
+        f"/api/v1/print/outputs/{output}/check", json=run_body(row, filaments.json())
+    )
+
+    assert checked.status_code == 422, checked.text
+    assert "cannot be read" in checked.json()["detail"]
+
+
 @native_marks
 def test_a_filament_profiles_setting_beats_the_filaments_part_value(
     native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
