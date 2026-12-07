@@ -211,6 +211,32 @@ def test_a_slot_the_output_lacks_is_refused(client: TestClient, model: str) -> N
 
 
 @respx.mock
+def test_a_key_bambu_studio_does_not_take_per_part_is_refused(
+    client: TestClient, model: str
+) -> None:
+    """#10024: a part takes only `PART_KEYS` (Bambu Studio's `PrintRegionConfig`); any
+    other key would change nothing for the part, so the check and the run refuse it,
+    naming the slot and the key."""
+    output_id = prepared(client, model)
+    upload = upload_route()
+    routes()
+    preset_values({})
+    request = {
+        **body(),
+        "part_settings": {"1": {"top_shell_layers": 8, "initial_layer_speed": "20"}},
+    }
+
+    check = client.post(f"/api/v1/print/outputs/{output_id}/check", json=request)
+    response = run_print(client, output_id, json=request)
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert detail.startswith("part_settings slot 1 sets initial_layer_speed,"), detail
+    assert detail in check.json()["errors"]
+    assert not upload.called
+
+
+@respx.mock
 def test_an_output_that_prints_as_it_is_refuses_part_settings(
     client: TestClient, model: str, paths: DataPaths
 ) -> None:

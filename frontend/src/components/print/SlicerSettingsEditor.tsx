@@ -39,6 +39,12 @@ type Props<T extends Record<string, unknown>> = {
   onOpen?: () => void
   /** The new key field's example. */
   example?: string
+  /**
+   * #10024 — the only keys this list takes, and what a key outside them is told: the list
+   * shows only these, a key outside them is not added, and one already set shows the note
+   * and its Reset. Every key when omitted.
+   */
+  only?: { keys: readonly string[]; note: string } | null
   onChange: (next: T) => void
 }
 
@@ -46,8 +52,8 @@ type Props<T extends Record<string, unknown>> = {
  * #2998 — any Bambu Studio setting, by key (print-flow spec §4 "Any slicer setting").
  * Every key of the resolved process is listed with the value it prints with; a search
  * narrows them by key and "Changed only" shows what this print sets. A key the list lacks
- * is added by name. Nothing is refused: a key the process preset has no value for is sent
- * with a note, and the slicer judges it. Bambu Studio's labels and sections are compiled
+ * is added by name. Only a key outside `only` is refused: a key the process preset has no
+ * value for is sent with a note, and the slicer judges it. Bambu Studio's labels and sections are compiled
  * into its binary and are not in the image, so each row shows its key.
  */
 export function SlicerSettingsEditor<T extends Record<string, unknown>>({
@@ -62,6 +68,7 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
   disabled = false,
   onOpen,
   example = 'skirt_loops',
+  only = null,
   onChange,
 }: Props<T>) {
   const [open, setOpen] = useState(false)
@@ -69,6 +76,9 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
   const [changedOnly, setChangedOnly] = useState(false)
   const [newKey, setNewKey] = useState('')
   const [newValue, setNewValue] = useState('')
+  /** A key `add` refused, said under the new key field until it is edited. */
+  const [refused, setRefused] = useState<string | null>(null)
+  const allowed = useMemo(() => (only === null ? null : new Set(only.keys)), [only])
   /** The field being typed in: its text stays as typed while it has the focus. */
   const [draft, setDraft] = useState<{ key: string; text: string } | null>(null)
   const set = useMemo(
@@ -76,9 +86,10 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
     [value],
   )
   const keys = useMemo(() => {
-    const all = new Set([...Object.keys(baseline ?? {}), ...set.map(([key]) => key)])
+    const listed = Object.keys(baseline ?? {}).filter((key) => allowed === null || allowed.has(key))
+    const all = new Set([...listed, ...set.map(([key]) => key)])
     return [...all].sort((a, b) => a.localeCompare(b))
-  }, [baseline, set])
+  }, [baseline, set, allowed])
   const needle = search.trim().toLowerCase()
   const matching = keys.filter(
     (key) => (!changedOnly || value?.[key] != null) && (needle === '' || key.toLowerCase().includes(needle)),
@@ -90,6 +101,10 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
   function add() {
     const key = newKey.trim()
     if (key === '') return
+    if (allowed !== null && !allowed.has(key)) {
+      setRefused(key)
+      return
+    }
     onChange(withText(value, key, newValue, baseline?.[key], partial))
     setNewKey('')
     setNewValue('')
@@ -151,6 +166,7 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
               const isSet = own !== null && own !== undefined
               const base = baseline?.[key]
               const known = baseline === null || key in baseline
+              const outside = allowed !== null && !allowed.has(key)
               const fieldId = `${id}-${key}`
               return (
                 <div key={key} role="listitem" className="grid gap-1 border-b px-2 py-1.5 last:border-b-0">
@@ -193,7 +209,12 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
                   {base !== undefined && (
                     <p className="text-[11px] text-muted-foreground">{`Process: ${settingText(base)}`}</p>
                   )}
-                  {!known && (
+                  {outside && only && (
+                    <p className="text-[11px] text-warn" data-testid={`${fieldId}-outside`}>
+                      {only.note}
+                    </p>
+                  )}
+                  {!known && !outside && (
                     <p className="text-[11px] text-warn" data-testid={`${fieldId}-unknown`}>
                       Not in the process preset: sent as set, and Bambu Studio judges whether it knows this key.
                     </p>
@@ -215,7 +236,10 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
                 placeholder={`e.g. ${example}`}
                 value={newKey}
                 disabled={disabled}
-                onChange={(event) => setNewKey(event.target.value)}
+                onChange={(event) => {
+                  setNewKey(event.target.value)
+                  setRefused(null)
+                }}
                 className="h-8 w-48 font-mono text-xs"
                 data-testid={`${id}-new-key`}
               />
@@ -250,6 +274,11 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
               Set
             </Button>
           </div>
+          {refused !== null && only && (
+            <p className="text-xs text-warn" role="alert" data-testid={`${id}-refused`}>
+              {`${refused}: ${only.note}`}
+            </p>
+          )}
         </div>
       </CollapsibleContent>
     </Collapsible>

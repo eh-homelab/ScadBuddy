@@ -10,6 +10,7 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
+from scadbuddy.slicing.part_keys import PART_KEYS
 from tests.api.test_filament_profiles import H2C_OUTER_WALL, preset_values
 from tests.api.test_print_choices import h2c_presets
 from tests.api.test_print_filaments import prepared, queue_route, slice_routes
@@ -36,6 +37,7 @@ def test_every_value_of_the_resolved_process_is_answered(client: TestClient) -> 
         "resolved": True,
         "reason": None,
         "values": {"outer_wall_speed": H2C_OUTER_WALL, "skirt_loops": "1"},
+        "part_keys": sorted(PART_KEYS),
     }
 
 
@@ -50,6 +52,8 @@ def test_values_that_cannot_be_read_are_said_not_raised(client: TestClient) -> N
     assert response.status_code == 200, response.text
     assert response.json()["resolved"] is False
     assert response.json()["reason"] == "sidecar_unavailable"
+    # #10024: the part settings editor's keys are known whether or not the values were.
+    assert response.json()["part_keys"] == sorted(PART_KEYS)
 
 
 @respx.mock

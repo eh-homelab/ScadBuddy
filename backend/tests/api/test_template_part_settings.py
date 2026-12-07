@@ -68,6 +68,13 @@ MISDECLARED = [
         "lable_color",
         id="part_print_settings",
     ),
+    # #10024: a part takes only the keys Bambu Studio reads per part.
+    pytest.param(
+        "part_print_settings",
+        {"label_color": {"initial_layer_speed": "20"}},
+        "initial_layer_speed",
+        id="part_print_settings-not-per-part",
+    ),
     # #2998: any key and any value a Bambu config stores is taken now; a JSON object is
     # still no setting's value.
     pytest.param("print_settings", {"infill": {"density": "15%"}}, "infill", id="print_settings"),
@@ -76,8 +83,9 @@ MISDECLARED = [
 
 def misdeclare(paths: DataPaths, model: str, field: str, value: object) -> None:
     """Give ``model`` a ``field`` of ``value`` that the model.json load refuses: a
-    ``part_print_settings`` key that is no colour parameter, or a ``print_settings``
-    value that no setting takes (a JSON object)."""
+    ``part_print_settings`` key that is no colour parameter, or a setting Bambu Studio
+    does not take per part, or a ``print_settings`` value that no setting takes (a JSON
+    object)."""
     meta = json.loads(paths.model_meta(model).read_text(encoding="utf-8"))
     meta[field] = value
     paths.model_meta(model).write_text(json.dumps(meta), encoding="utf-8")

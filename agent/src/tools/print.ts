@@ -398,8 +398,9 @@ export const settingValue = z.union([settingScalar, z.array(settingScalar)])
 
 /**
  * `PrintRunRequest.part_settings` (#5571): Bambu Studio process settings for the parts of one
- * filament slot, written into the laid-out 3MF as per-part overrides. Any key (#2998): the
- * backend's `PartSettings` keeps every key sent, with no allowlist or range check.
+ * filament slot, written into the laid-out 3MF as per-part overrides. Only a key Bambu Studio
+ * takes per part (#10024): the backend refuses any other (422), and `get_process_values` answers
+ * the keys as `part_keys`, so this schema holds no copy of them. No value or range check (#2998).
  */
 const SLOT_KEY = /^[1-9][0-9]*$/
 export const partSettings = z
@@ -413,9 +414,11 @@ export const partSettings = z
   .optional()
   .describe(
     'Slicer settings for the parts of one filament slot (#5571), keyed by slot id (from 1, as `filament_plan`), ' +
-      'e.g. {"2": {"top_shell_layers": 8}} for 8 top layers on slot 2\'s parts only. Any Bambu Studio process key ' +
-      'is accepted, with no allowlist, except the host-side ones (post_process, print_host*), which are dropped (#2998): e.g. top_shell_layers, wall_loops, sparse_infill_density (a number ' +
-      "is a percent), sparse_infill_pattern, ironing_type; the slicer judges each key and value. Each omitted " +
+      'e.g. {"2": {"top_shell_layers": 8}} for 8 top layers on slot 2\'s parts only. Only a key Bambu Studio takes ' +
+      "per part is accepted (#10024: get_process_values' `part_keys`); any other is refused (422), so set it for the " +
+      'whole print in process_overrides. Host-side keys (post_process, print_host*) are dropped (#2998). E.g. ' +
+      'top_shell_layers, wall_loops, sparse_infill_density (a number ' +
+      "is a percent), sparse_infill_pattern, ironing_type; the slicer judges each value. Each omitted " +
       "setting is the process's. An output and a library file take them; a library file's slot is the filament its " +
       "author gave the part, and a setting replaces the part's own value for that key. A slot no printed part of the " +
       'file is made in (one only painted on faces among them) is refused (422). A painted part takes the settings of ' +
@@ -891,8 +894,9 @@ export const printTools: Tool[] = [
     description:
       'Every value of the Bambu Studio process preset these print choices resolve to (#2998): each key and the ' +
       'value it prints with when nothing overrides it, flattened over the preset\'s inherits chain. These are ' +
-      "the keys print_output's `process_overrides` (and part_settings, order_item_quote, remember_model_print_choices) " +
-      'most often set, but any other Bambu Studio key is accepted too: the slicer judges it. `resolved: false` ' +
+      "the keys print_output's `process_overrides` (and order_item_quote, remember_model_print_choices) " +
+      'most often set, but any other Bambu Studio key is accepted too: the slicer judges it. `part_keys` lists the ' +
+      'only keys `part_settings` takes, the ones Bambu Studio takes per part (#10024). `resolved: false` ' +
       'with a `reason` when the values could not be read. Labels and sections are not given: Bambu Studio keeps ' +
       'its option definitions in its binary.',
     input: z.object({

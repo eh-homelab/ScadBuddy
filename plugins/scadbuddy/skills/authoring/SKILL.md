@@ -95,10 +95,12 @@ per part"). Each key is a `// color` parameter of `model.scad`, never a slot num
 "part_print_settings": {"letter_color": {"top_shell_layers": 8}}
 ```
 
-- Any Bambu Studio key (`PartSettings` in `backend/scadbuddy/bambuddy/part_settings.py`,
-  open since #2998): `top_shell_layers`, `sparse_infill_density` (a number is a
-  percent), `ironing_type` or any other. Values are JSON strings, numbers, booleans or
-  lists. No key or range is refused; the slicer judges them.
+- Only a key Bambu Studio takes per part (`backend/scadbuddy/slicing/part_keys.py`
+  `PART_KEYS`, #10024): `top_shell_layers`, `sparse_infill_density` (a number is a
+  percent), `ironing_type` and the other keys of its `PrintRegionConfig`. Any other key
+  (`layer_height`, say) makes the print fail, and the error names it; set it in
+  `print_settings` instead. Values are JSON strings, numbers, booleans or lists. No
+  value or range is refused (#2998); the slicer judges them.
 - A key that is not a `// color` parameter of `model.scad` makes the print fail, and
   the error names the key. A template with a pipeline is only warned about.
 - Each print reads the parameter's value in the output and gives the settings to the

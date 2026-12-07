@@ -2858,6 +2858,7 @@ export function PrintPicker({
                                 // Until a check has read the process's values, a value typed
                                 // could not be told from the process's own.
                                 processValues={processValues.values}
+                                partKeys={processValues.partKeys}
                                 unread={processValues.unread}
                                 loading={processValues.loading}
                                 disabled={!check.processValuesRead}
