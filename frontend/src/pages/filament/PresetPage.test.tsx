@@ -1,6 +1,6 @@
-import { cleanup, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { BEHIND_FORK, DROPPED_PROCESS, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, PROCESS_FORK, PROCESS_PRESET, PROCESS_VALUES, PROCESS_VALUES_FORK, presetsOff, writesOff } from '../../mocks/features/filament/presets'
 import { setProcessValues } from '../../mocks/features/processValues'
 import { server } from '../../mocks/server'
@@ -1168,13 +1168,23 @@ describe('the preset page', () => {
       const NOT_OFFERED = /^Not offered when ScadBuddy slices/
       /** Counts the reads of the process values; each goes on to the mock's own answer. */
       const countReads = () => {
-        const seen = { reads: 0 }
+        const seen = { reads: 0, answered: 0 }
+        const onAnswer = ({ request }: { request: Request }) => {
+          if (new URL(request.url).pathname === '/api/v1/print/process-values') seen.answered += 1
+        }
+        server.events.on('response:mocked', onAnswer)
+        onTestFinished(() => server.events.removeListener('response:mocked', onAnswer))
         server.use(
           http.post('/api/v1/print/process-values', () => {
             seen.reads += 1
           }),
         )
         return seen
+      }
+      /** The read reached the mock and its answer went out; a tick later the page has applied it. */
+      const settled = async (seen: { answered: number }) => {
+        await waitFor(() => expect(seen.answered).toBe(1))
+        await act(() => new Promise((done) => setTimeout(done, 0)))
       }
 
       it('says why while the slicer lists the preset as dropped', async () => {
@@ -1209,6 +1219,7 @@ describe('the preset page', () => {
         const { user } = show(DROPPED_PROCESS)
         expect(await screen.findByText('Process preset')).toBeInTheDocument()
         await waitFor(() => expect(seen.reads).toBe(1))
+        await settled(seen)
         expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument()
         setProcessValues({
           process: { source: 'cloud', id: 'GP004' },
@@ -1225,6 +1236,7 @@ describe('the preset page', () => {
         show(PROCESS_PRESET)
         expect(await screen.findByText('Process preset')).toBeInTheDocument()
         await waitFor(() => expect(seen.reads).toBe(1))
+        await settled(seen)
         expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument()
       })
 
