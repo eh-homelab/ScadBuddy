@@ -119,32 +119,42 @@ async def from_system(
     history: PresetHistory | None = None,
 ) -> PresetWritten:
     """A new ``manual`` ``process`` preset over the system preset ``body.system_name``.
-    Refused without a tree (`NO_SYSTEM_PRESETS`), for a name the tree lacks
+    A key already in the ledger answers its first reply before anything reads the tree.
+    Otherwise refused without a tree (`NO_SYSTEM_PRESETS`), for a name the tree lacks
     (`SYSTEM_PRESET_NOT_FOUND`) and for a copy named as its parent (``invalid_input``: it
     would flatten as a loop). Its message is the writer's, else `from_system_message`. It is
     never mirrored."""
-    if profiles is None:
-        raise _no_tree()
-    listed = await asyncio.to_thread(system_presets, profiles)
-    if body.system_name not in {preset.name for preset in listed}:
-        raise _refused(SYSTEM_PRESET_NOT_FOUND, "no such Bambu Studio process preset")
-    if body.name == body.system_name:
-        msg = "a copy needs a name other than its system preset's"
-        raise _refused(INVALID_INPUT, msg, [{"loc": ["name"], "msg": msg}])
     written = await asyncio.to_thread(_replayed, pool, FROM_SYSTEM_ROUTE, body)
     if written is None:
-        written = await _copied(pool, blobs, profiles, body)
+        if profiles is None:
+            raise _no_tree()
+        listed, version = await asyncio.to_thread(_tree_read, profiles)
+        if body.system_name not in {preset.name for preset in listed}:
+            raise _refused(SYSTEM_PRESET_NOT_FOUND, "no such Bambu Studio process preset")
+        if body.name == body.system_name:
+            msg = "a copy needs a name other than its system preset's"
+            raise _refused(INVALID_INPUT, msg, [{"loc": ["name"], "msg": msg}])
+        written = await _copied(pool, blobs, profiles, version, body)
     commit = await _committed(pool, blobs, history, written)
     return PresetWritten(**written, mirror="off", commit=commit)
 
 
+def _tree_read(profiles: Profiles) -> tuple[list[SystemPreset], str]:
+    """The system list and the tree's version: both read files, so a thread runs this."""
+    return system_presets(profiles), profiles.version
+
+
 async def _copied(
-    pool: ConnectionPool[Conn], blobs: BlobStore, profiles: Profiles, body: PresetFromSystemInput
+    pool: ConnectionPool[Conn],
+    blobs: BlobStore,
+    profiles: Profiles,
+    version: str,
+    body: PresetFromSystemInput,
 ) -> dict[str, Any]:
     flat = await asyncio.to_thread(profiles.process, body.system_name)
     doc = system_copy(body.system_name, body.name, flat)
     key, sha256 = await keep_document(blobs, document_bytes(doc))
-    message = body.message or from_system_message(body.system_name, profiles.version)
+    message = body.message or from_system_message(body.system_name, version)
 
     def run(conn: Conn) -> Replay:
         made = create_on(

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -78,11 +77,12 @@ def test_a_copy_keys_on_a_zero_preset_id() -> None:
     assert FROM_SYSTEM_ROUTE == "POST /filament/presets/from-system"
 
 
-async def test_without_a_tree_it_is_no_system_presets(tmp_path: Path) -> None:
+@pytest.mark.requires_postgres
+async def test_without_a_tree_it_is_no_system_presets(pg_pool: PgPool, tmp_path: Path) -> None:
     activities = process_preset_activities(_unused, _unused, _unused, _unused, lambda: None)
 
     listed = await _refused(activities[SYSTEM_LIST_ACTIVITY]({"kind": "process"}))
-    made = await _refused(from_system(MagicMock(), LocalBlobStore(tmp_path), OFF, None, _input()))
+    made = await _refused(from_system(pg_pool, LocalBlobStore(tmp_path), OFF, None, _input()))
 
     assert listed.type == NO_SYSTEM_PRESETS
     assert made.type == NO_SYSTEM_PRESETS
@@ -125,6 +125,21 @@ async def test_a_repeated_key_makes_one_copy(pg_pool: PgPool, tmp_path: Path) ->
 
     assert again.preset_id == first.preset_id
     assert _count(pg_pool) == before + 1
+
+
+@pytest.mark.requires_postgres
+async def test_a_replayed_key_answers_its_first_reply_when_the_tree_has_dropped_the_name(
+    pg_pool: PgPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    first = await _copy(pg_pool, blobs, _tree())
+    before = _count(pg_pool)
+    monkeypatch.setattr("scadbuddy.filament.process_presets.system_presets", lambda _: [])
+
+    again = await _copy(pg_pool, blobs, _tree())
+
+    assert again.preset_id == first.preset_id
+    assert _count(pg_pool) == before
 
 
 @pytest.mark.requires_postgres

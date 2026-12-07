@@ -56,7 +56,6 @@ from scadbuddy.filament.preset_writes import (
     _current,
     _document_at,
     _editable,
-    _kind_of,
     _locked_row,
     _mirrored,
     _or_replayed,
@@ -193,15 +192,13 @@ async def fork_preset(
     """A new ``manual`` preset that pins ``body.preset_id`` (any source) at the version
     read before the transaction, owns only its name, and keeps the base's printer model
     and nozzle and, with no ``type_id``, its type. Its message is the writer's, else
-    `fork_message`."""
+    `fork_message`. A ``type_id`` on a process base is refused (422 ``invalid_input``)."""
     store = FilamentPresetStore(pool, lambda: blobs)
     written = await asyncio.to_thread(_replayed, pool, FORK_ROUTE, body)
     if written is None:
         written = await _forked(pool, blobs, store, body)
     commit = await _committed(pool, blobs, history, written)
-    mirror = await _mirrored(
-        pool, store, settings, written["preset_id"], await _kind_of(pool, written["preset_id"])
-    )
+    mirror = await _mirrored(pool, store, settings, written["preset_id"])
     return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
@@ -304,9 +301,7 @@ async def pull_preset(
     if written is None:
         written = await _or_replayed(pool, PULL_ROUTE, body, _pull_once(pool, blobs, store, body))
     commit = await _committed(pool, blobs, history, written)
-    mirror = await _mirrored(
-        pool, store, settings, body.preset_id, await _kind_of(pool, body.preset_id)
-    )
+    mirror = await _mirrored(pool, store, settings, body.preset_id)
     return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
@@ -390,9 +385,7 @@ async def detach_preset(
     if written is None:
         written = await _or_replayed(pool, DETACH_ROUTE, body, _detach_once(pool, store, body))
     commit = await _committed(pool, blobs, history, written)
-    mirror = await _mirrored(
-        pool, store, settings, body.preset_id, await _kind_of(pool, body.preset_id)
-    )
+    mirror = await _mirrored(pool, store, settings, body.preset_id)
     return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
@@ -446,9 +439,7 @@ async def rebase_preset(
             pool, REBASE_ROUTE, body, _rebase_once(pool, blobs, store, body)
         )
     commit = await _committed(pool, blobs, history, written)
-    mirror = await _mirrored(
-        pool, store, settings, body.preset_id, await _kind_of(pool, body.preset_id)
-    )
+    mirror = await _mirrored(pool, store, settings, body.preset_id)
     return PresetWritten(**written, mirror=mirror, commit=commit)
 
 

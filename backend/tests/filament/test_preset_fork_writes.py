@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
 import pytest
+import respx
 
 from scadbuddy import main
 from scadbuddy.filament.preset_fork_writes import (
@@ -39,7 +40,7 @@ from scadbuddy.filament.sb_presets import version_on
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.store.local import LocalBlobStore
 from tests.conftest import PgPool
-from tests.filament.test_preset_writes import OFF, Writes, _count, _doc, _make, _refused
+from tests.filament.test_preset_writes import API, OFF, ON, Writes, _count, _doc, _make, _refused
 from tests.filament.test_sb_presets import _type
 
 pytestmark = pytest.mark.requires_postgres
@@ -859,6 +860,31 @@ async def test_a_pull_of_a_process_fork_takes_the_base_changes(
     }
     row = _pin_row(pg_pool, fork)
     assert (row["base_id"], row["base_version"], row["own_keys"]) == (base, 2, ["b", "name"])
+
+
+@respx.mock
+async def test_every_process_write_answers_mirror_off(pg_pool: PgPool, tmp_path: Path) -> None:
+    writes = _writes(pg_pool, tmp_path, ON)
+    listing = respx.get(f"{API}/local-presets/")
+    create = respx.post(f"{API}/local-presets/")
+    base = await _make(pg_pool, writes.blobs, {"name": "Base", "a": "1"}, kind="process")
+    other = await _make(pg_pool, writes.blobs, {"name": "Other", "a": "2"}, kind="process")
+    pulled_fork = (await writes.fork(base, "Pulled", "f1")).preset_id
+    detached_fork = (await writes.fork(base, "Detached", "f2")).preset_id
+    rebased_fork = (await writes.fork(base, "Rebased", "f3")).preset_id
+    edited = await writes.edit(base, "e1", expected_version=1, set={"a": "3"})
+    restored_fork = (await writes.fork(base, "Restored", "f4")).preset_id
+    await writes.edit(restored_fork, "e2", expected_version=1, set={"a": "4"})
+
+    answers = [
+        await writes.pull(pulled_fork, expected_version=1, base_version=edited.version),
+        await writes.detach(detached_fork, expected_version=1),
+        await writes.rebase(rebased_fork, base_id=other, expected_version=1),
+        await writes.restore(restored_fork, version=1, expected_version=2),
+    ]
+
+    assert [answer.mirror for answer in answers] == ["off"] * 4
+    assert not listing.called and not create.called
 
 
 async def test_a_rebase_onto_another_kind_is_kind_mismatch(pg_pool: PgPool, tmp_path: Path) -> None:

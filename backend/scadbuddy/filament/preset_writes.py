@@ -445,14 +445,13 @@ async def _mirrored(
     store: FilamentPresetStore,
     settings: StoredSettings,
     preset_id: int,
-    kind: PresetKind,
 ) -> Mirror:
-    """The preset sent to Bambuddy after the commit, and what came of it (R9, R11). A
-    process preset is never sent: ``off``. Otherwise it is
-    ``failed`` only for an error set at or after the send's start (`failed_since`, as
-    `mirror_again` reads it), else ``pending``: another mirror held `LOCK`, or the links
-    wait for a reset, and the send never ran."""
-    if kind == "process" or not wants_mirror(settings):
+    """The preset sent to Bambuddy after the commit, and what came of it (R9, R11). With
+    no mirror, or for a process preset (never sent), ``off``, and a mirror that is off
+    reads nothing of the preset. Otherwise ``failed`` only for an error set at or after
+    the send's start (`failed_since`, as `mirror_again` reads it), else ``pending``:
+    another mirror held `LOCK`, or the links wait for a reset, and the send never ran."""
+    if not wants_mirror(settings) or await _kind_of(pool, preset_id) == "process":
         return "off"
     start = await asyncio.to_thread(db_now, pool)
     try:
@@ -492,9 +491,7 @@ async def copy_preset(
     if written is None:
         written = await _copied(pool, blobs, store, body)
     commit = await _committed(pool, blobs, history, written)
-    mirror = await _mirrored(
-        pool, store, settings, written["preset_id"], await _kind_of(pool, written["preset_id"])
-    )
+    mirror = await _mirrored(pool, store, settings, written["preset_id"])
     return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
@@ -546,9 +543,7 @@ async def edit_preset(
     if written is None:
         written = await _edited(pool, blobs, store, body)
     commit = await _committed(pool, blobs, history, written)
-    mirror = await _mirrored(
-        pool, store, settings, body.preset_id, await _kind_of(pool, body.preset_id)
-    )
+    mirror = await _mirrored(pool, store, settings, body.preset_id)
     return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
@@ -650,9 +645,7 @@ async def restore_preset(
     if written is None:
         written = await _or_replayed(pool, RESTORE_ROUTE, body, _restore_once(pool, store, body))
     commit = await _committed(pool, blobs, history, written)
-    mirror = await _mirrored(
-        pool, store, settings, body.preset_id, await _kind_of(pool, body.preset_id)
-    )
+    mirror = await _mirrored(pool, store, settings, body.preset_id)
     return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
