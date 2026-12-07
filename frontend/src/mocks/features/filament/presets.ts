@@ -352,15 +352,38 @@ const stripped = (value: unknown): unknown => {
 }
 /** `clean`: the document less its credential keys, at any depth, and the fork header. */
 const clean = (doc: Doc): Doc => Object.fromEntries(Object.entries(stripped(doc) as Doc).filter(([key]) => key !== HEADER_KEY))
-const merge = (base: Doc, own: Doc): Doc => ({ ...clean(base), ...clean(own) })
-const ownOf = (merged: Doc, keys: string[]): Doc => Object.fromEntries(Object.entries(merged).filter(([key]) => keys.includes(key)))
+const PROCESS_OVERRIDES = 'process_overrides'
+const PROCESS_PREFIX = `${PROCESS_OVERRIDES}.`
+const isMap = (value: unknown): value is Doc => value !== null && typeof value === 'object' && !Array.isArray(value)
+/** `flat`: each member of the document's `process_overrides` map as a key of its own, `process_overrides.<key>`, in the map's place. */
+function flat(doc: Doc): Doc {
+  const out: Doc = {}
+  for (const [key, value] of Object.entries(doc)) {
+    if (key === PROCESS_OVERRIDES && isMap(value)) for (const [sub, one] of Object.entries(value)) out[PROCESS_PREFIX + sub] = one
+    else out[key] = value
+  }
+  return out
+}
+/** `nested`: `flat` undone, each dotted key back in one `process_overrides` map, last; no map when there is no dotted key. */
+function nested(doc: Doc): Doc {
+  const out: Doc = {}
+  const values: Doc = {}
+  for (const [key, value] of Object.entries(doc)) {
+    if (key.startsWith(PROCESS_PREFIX)) values[key.slice(PROCESS_PREFIX.length)] = value
+    else out[key] = value
+  }
+  if (Object.keys(values).length) out[PROCESS_OVERRIDES] = values
+  return out
+}
+const merge = (base: Doc, own: Doc): Doc => nested({ ...flat(clean(base)), ...flat(clean(own)) })
+const ownOf = (merged: Doc, keys: string[]): Doc => nested(Object.fromEntries(Object.entries(flat(merged)).filter(([key]) => keys.includes(key))))
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const sortedKeys = (keys: Iterable<string>) => [...new Set(keys)].sort()
 
-/** `fork_changes`: the keys that differ between the base at the pin and now, less `name`. */
+/** `fork_changes`: the keys of `flat` that differ between the base at the pin and now, less `name`. */
 function forkChanges(atPin: Doc, now: Doc): PresetKeyChange[] {
-  const a = clean(atPin)
-  const b = clean(now)
+  const a = flat(clean(atPin))
+  const b = flat(clean(now))
   return sortedKeys([...Object.keys(a), ...Object.keys(b)])
     .filter((key) => key !== NAME && !same(a[key] ?? null, b[key] ?? null))
     .map((key) => ({ key, before: a[key] ?? null, after: b[key] ?? null }))
@@ -368,20 +391,20 @@ function forkChanges(atPin: Doc, now: Doc): PresetKeyChange[] {
 
 const conflictsOf = (changes: PresetKeyChange[], own: string[]) => changes.map((change) => change.key).filter((key) => own.includes(key))
 
-/** `rebased_own`: `name` and each key of the document the base lacks or holds with another value. */
+/** `rebased_own`: `name` and each key of `flat` the base lacks or holds with another value. */
 const rebasedOwn = (doc: Doc, base: Doc): Doc => {
-  const b = clean(base)
-  return Object.fromEntries(Object.entries(clean(doc)).filter(([key, value]) => key === NAME || !(key in b) || !same(b[key], value)))
+  const b = flat(clean(base))
+  return nested(Object.fromEntries(Object.entries(flat(clean(doc))).filter(([key, value]) => key === NAME || !(key in b) || !same(b[key], value))))
 }
 
-/** `pulled`: the fork's own keys, less `take_base`, over the base now; and the new own keys. */
+/** `pulled`: the fork's own keys, less `take_base`, over the base now; and the new own keys (keys of `flat`). */
 function pulledOf(now: Doc, own: Doc, takeBase: string[]): { document: Doc; ownKeys: string[] } {
-  const kept = Object.fromEntries(Object.entries(clean(own)).filter(([key]) => key === NAME || !takeBase.includes(key)))
+  const kept = Object.fromEntries(Object.entries(flat(clean(own))).filter(([key]) => key === NAME || !takeBase.includes(key)))
   return { document: merge(now, kept), ownKeys: sortedKeys([...Object.keys(kept), NAME]) }
 }
 
 /** The pure fork rules, which `presets.test.ts` holds to the vectors that `preset_forks.py`, Go and these share. */
-export const FORK_RULES = { merge, forkChanges, conflictsOf, rebasedOwn, pulledOf }
+export const FORK_RULES = { flat, merge, forkChanges, conflictsOf, rebasedOwn, pulledOf }
 
 /** `chain_on`: the preset and its bases, nearest first. */
 function chainOf(id: number): number[] {
@@ -738,7 +761,7 @@ function applyRebase(one: Seeded, body: PresetRebase): Outcome {
   const baseDoc = currentOf(base)?.document
   if (!baseDoc) return lost(base.row.id)
   const own = { ...rebasedOwn(currentOf(one)?.document ?? {}, baseDoc), [NAME]: one.row.name }
-  const pin = { base_id: base.row.id, base_version: base.row.version, own_keys: sortedKeys([...Object.keys(own), NAME]) }
+  const pin = { base_id: base.row.id, base_version: base.row.version, own_keys: sortedKeys([...Object.keys(flat(own)), NAME]) }
   addVersion(one, merge(baseDoc, own), 'rebase', body.message ?? `Rebase ${one.row.ref} onto ${base.row.ref} version ${base.row.version}`, pin)
   return { changed: true }
 }

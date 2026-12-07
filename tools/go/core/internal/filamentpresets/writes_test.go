@@ -541,6 +541,39 @@ func TestAnEditOfTheHeaderKeyIsRefused(t *testing.T) {
 	}
 }
 
+// Plan ruling 11: a process value is edited by its dotted key, process_overrides.<key>. The
+// bare map, and a sub-key outside [A-Za-z0-9_]{1,111}, are no key of an edit.
+func TestEditFieldsRefusesABareProcessOverrides(t *testing.T) {
+	for _, c := range []struct{ fields, key string }{
+		{`"set":{"process_overrides":{"outer_wall_speed":"150"}}`, "process_overrides"},
+		{`"unset":["process_overrides"]`, "process_overrides"},
+		{`"set":{"process_overrides.":"1"}`, "process_overrides."},
+		{`"set":{"process_overrides.a.b":"1"}`, "process_overrides.a.b"},
+		{`"unset":["process_overrides.a-b"]`, "process_overrides.a-b"},
+	} {
+		_, bad := editFields(jsonv.MustParse(`{"expected_version":1,` + c.fields + `}`).(jsonv.Object))
+		if bad == nil || bad.code != keyRefused || bad.key != c.key {
+			t.Errorf("%s: %+v", c.fields, bad)
+		}
+	}
+	body := `{"expected_version":1,"set":{"process_overrides.outer_wall_speed":"150"},"unset":["process_overrides.bridge_flow"]}`
+	if _, bad := editFields(jsonv.MustParse(body).(jsonv.Object)); bad != nil {
+		t.Errorf("a dotted key: %+v", bad)
+	}
+}
+
+// A credential key is refused as a process value too, by its sub-key's name.
+func TestEditFieldsRefusesACredentialSubKey(t *testing.T) {
+	for _, key := range []string{"process_overrides.printhost_user", "process_overrides.printhost_apikey"} {
+		for _, fields := range []string{`"set":{"` + key + `":"x"}`, `"unset":["` + key + `"]`} {
+			_, bad := editFields(jsonv.MustParse(`{"expected_version":1,` + fields + `}`).(jsonv.Object))
+			if bad == nil || bad.code != keyRefused || bad.key != key {
+				t.Errorf("%s: %+v", fields, bad)
+			}
+		}
+	}
+}
+
 // An edit's workflow id joins a run started before the fork writes: the literal is the id
 // this body had before them.
 func TestAnEditsWorkflowIDIsUnchanged(t *testing.T) {

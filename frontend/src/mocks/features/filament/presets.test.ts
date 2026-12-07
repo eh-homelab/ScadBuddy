@@ -545,7 +545,7 @@ describe('the preset mocks (#7204)', () => {
     it.each(vectors.behind.map((one) => [one.name, one] as const))('changes, conflicts and pull: %s', (_, one) => {
       const changes = FORK_RULES.forkChanges(one.at_pin, one.now)
       expect(changes).toEqual(one.changes)
-      expect(FORK_RULES.conflictsOf(changes, [...Object.keys(FORK_RULES.merge({}, one.own)), 'name'])).toEqual(one.conflicts)
+      expect(FORK_RULES.conflictsOf(changes, [...Object.keys(FORK_RULES.flat(FORK_RULES.merge({}, one.own))), 'name'])).toEqual(one.conflicts)
       const { document, ownKeys } = FORK_RULES.pulledOf(one.now, one.own, one.take_base)
       expect(document).toEqual(one.pulled)
       expect(ownKeys).toEqual(one.pulled_own_keys)

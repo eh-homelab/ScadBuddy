@@ -16,7 +16,39 @@ const (
 	nameKey = "name"
 	// forkReads bounds the base blobs one request reads at once (plan ruling 14).
 	forkReads = 8
+	// processOverrides and processPrefix are filament/preset_forks.py PROCESS_OVERRIDES and
+	// PROCESS_PREFIX: a document's map of process values, and the prefix that names one of
+	// them as a key of its own.
+	processOverrides = "process_overrides"
+	processPrefix    = processOverrides + "."
 )
+
+// Flat is filament/preset_forks.py flat: doc with each member of its processOverrides map as
+// a key of its own, processPrefix and the member's key, in the map's place and in Python's
+// member order. A key met again keeps its first place and takes the later value, as a Python
+// dict does.
+func Flat(doc jsonv.Object) jsonv.Object {
+	out := jsonv.Object{}
+	at := map[string]int{}
+	put := func(key string, v any) {
+		if i, seen := at[key]; seen {
+			out[i].Value = v
+			return
+		}
+		at[key] = len(out)
+		out = append(out, jsonv.Member{Key: key, Value: v})
+	}
+	for _, m := range doc {
+		if values, isObject := m.Value.(jsonv.Object); isObject && m.Key == processOverrides {
+			for _, v := range values {
+				put(processPrefix+v.Key, v.Value)
+			}
+			continue
+		}
+		put(m.Key, m.Value)
+	}
+	return out
+}
 
 // BaseRef is a fork's base preset at its current version.
 type BaseRef struct {
@@ -36,11 +68,11 @@ type ForkRow struct {
 }
 
 // ForkChanges is filament/preset_forks.py fork_changes: the keys that differ between the
-// base at the pin and the base now, by ChangedKeys over both without credential keys, less
-// the name and the fork header (plan ruling 3).
+// base at the pin and the base now, by ChangedKeys over the Flat of both without credential
+// keys, less the name and the fork header (plan ruling 3).
 func ForkChanges(atPin, now jsonv.Object) []KeyChange {
 	out := []KeyChange{}
-	for _, ch := range ChangedKeys(StripCredentials(atPin), StripCredentials(now)) {
+	for _, ch := range ChangedKeys(Flat(StripCredentials(atPin)), Flat(StripCredentials(now))) {
 		if ch.Key != nameKey && ch.Key != headerKey {
 			out = append(out, ch)
 		}

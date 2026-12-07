@@ -617,6 +617,231 @@
         "a",
         "name"
       ]
+    },
+    {
+      "name": "the base changes a process value the fork does not own",
+      "at_pin": {
+        "name": "B",
+        "process_overrides": {
+          "outer_wall_speed": "200",
+          "bridge_flow": "1"
+        }
+      },
+      "now": {
+        "name": "B",
+        "process_overrides": {
+          "outer_wall_speed": "200",
+          "bridge_flow": "0.9"
+        }
+      },
+      "own": {
+        "name": "F",
+        "process_overrides": {
+          "outer_wall_speed": "150"
+        }
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "process_overrides.bridge_flow",
+          "before": "1",
+          "after": "0.9"
+        }
+      ],
+      "conflicts": [],
+      "pulled": {
+        "name": "F",
+        "process_overrides": {
+          "outer_wall_speed": "150",
+          "bridge_flow": "0.9"
+        }
+      },
+      "pulled_own_keys": [
+        "name",
+        "process_overrides.outer_wall_speed"
+      ]
+    },
+    {
+      "name": "the base changes a process value the fork owns",
+      "at_pin": {
+        "name": "B",
+        "process_overrides": {
+          "outer_wall_speed": "200",
+          "bridge_flow": "1"
+        }
+      },
+      "now": {
+        "name": "B",
+        "process_overrides": {
+          "outer_wall_speed": "180",
+          "bridge_flow": "1"
+        }
+      },
+      "own": {
+        "name": "F",
+        "process_overrides": {
+          "outer_wall_speed": "150",
+          "wall_loops": "3"
+        }
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "process_overrides.outer_wall_speed",
+          "before": "200",
+          "after": "180"
+        }
+      ],
+      "conflicts": [
+        "process_overrides.outer_wall_speed"
+      ],
+      "pulled": {
+        "name": "F",
+        "process_overrides": {
+          "outer_wall_speed": "150",
+          "bridge_flow": "1",
+          "wall_loops": "3"
+        }
+      },
+      "pulled_own_keys": [
+        "name",
+        "process_overrides.outer_wall_speed",
+        "process_overrides.wall_loops"
+      ]
+    },
+    {
+      "name": "take the base's for a process value",
+      "at_pin": {
+        "name": "B",
+        "process_overrides": {
+          "outer_wall_speed": "200",
+          "bridge_flow": "1"
+        }
+      },
+      "now": {
+        "name": "B",
+        "process_overrides": {
+          "outer_wall_speed": "180",
+          "bridge_flow": "1"
+        }
+      },
+      "own": {
+        "name": "F",
+        "process_overrides": {
+          "outer_wall_speed": "150",
+          "wall_loops": "3"
+        }
+      },
+      "take_base": [
+        "process_overrides.outer_wall_speed"
+      ],
+      "changes": [
+        {
+          "key": "process_overrides.outer_wall_speed",
+          "before": "200",
+          "after": "180"
+        }
+      ],
+      "conflicts": [
+        "process_overrides.outer_wall_speed"
+      ],
+      "pulled": {
+        "name": "F",
+        "process_overrides": {
+          "outer_wall_speed": "180",
+          "bridge_flow": "1",
+          "wall_loops": "3"
+        }
+      },
+      "pulled_own_keys": [
+        "name",
+        "process_overrides.wall_loops"
+      ]
+    },
+    {
+      "name": "the base drops its process values",
+      "at_pin": {
+        "name": "B",
+        "a": "1",
+        "process_overrides": {
+          "outer_wall_speed": "200"
+        }
+      },
+      "now": {
+        "name": "B",
+        "a": "1"
+      },
+      "own": {
+        "name": "F",
+        "process_overrides": {
+          "bridge_flow": "0.9"
+        }
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "process_overrides.outer_wall_speed",
+          "before": "200",
+          "after": null
+        }
+      ],
+      "conflicts": [],
+      "pulled": {
+        "name": "F",
+        "a": "1",
+        "process_overrides": {
+          "bridge_flow": "0.9"
+        }
+      },
+      "pulled_own_keys": [
+        "name",
+        "process_overrides.bridge_flow"
+      ]
+    },
+    {
+      "name": "a credential key among the process values",
+      "at_pin": {
+        "name": "B",
+        "process_overrides": {
+          "printhost_apikey": "x",
+          "wall_loops": "2"
+        }
+      },
+      "now": {
+        "name": "B",
+        "process_overrides": {
+          "printhost_apikey": "y",
+          "wall_loops": "3"
+        }
+      },
+      "own": {
+        "name": "F",
+        "process_overrides": {
+          "printhost_password": "p",
+          "wall_loops": "4"
+        }
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "process_overrides.wall_loops",
+          "before": "2",
+          "after": "3"
+        }
+      ],
+      "conflicts": [
+        "process_overrides.wall_loops"
+      ],
+      "pulled": {
+        "name": "F",
+        "process_overrides": {
+          "wall_loops": "4"
+        }
+      },
+      "pulled_own_keys": [
+        "name",
+        "process_overrides.wall_loops"
+      ]
     }
   ],
   "chains": [
@@ -694,6 +919,29 @@
       "own": {
         "name": "P",
         "b": "2"
+      }
+    },
+    {
+      "name": "a process value equal to the base's is not own",
+      "doc": {
+        "name": "P",
+        "process_overrides": {
+          "outer_wall_speed": "180",
+          "wall_loops": "3"
+        }
+      },
+      "base": {
+        "name": "B",
+        "process_overrides": {
+          "outer_wall_speed": "180",
+          "bridge_flow": "1"
+        }
+      },
+      "own": {
+        "name": "P",
+        "process_overrides": {
+          "wall_loops": "3"
+        }
       }
     }
   ]

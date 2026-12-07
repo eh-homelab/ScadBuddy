@@ -3,9 +3,12 @@ from __future__ import annotations
 from scadbuddy.filament.preset_forks import (
     ForkPin,
     conflicts,
+    flat,
     fork_changes,
     fork_file,
     merge,
+    nested,
+    own_of,
     pulled,
     rebased_own,
 )
@@ -73,3 +76,62 @@ def test_a_credential_key_is_never_a_change() -> None:
         {"name": "B", "printhost_apikey": "old", "a": "1"},
         {"name": "B", "printhost_apikey": "new", "a": "2"},
     ) == [{"key": "a", "before": "1", "after": "2"}]
+
+
+def test_flat_and_nested_round_trip() -> None:
+    doc = {"name": "F", "process_overrides": {"outer_wall_speed": "200", "wall_loops": ["2"]}}
+    assert flat(doc) == {
+        "name": "F",
+        "process_overrides.outer_wall_speed": "200",
+        "process_overrides.wall_loops": ["2"],
+    }
+    assert nested(flat(doc)) == doc
+    assert nested(flat({"name": "F", "process_overrides": {}})) == {"name": "F"}
+
+
+def test_a_fork_owns_one_process_value() -> None:
+    base = {"name": "B", "process_overrides": {"outer_wall_speed": "200", "bridge_flow": "1"}}
+    own = {"name": "F", "process_overrides.outer_wall_speed": "150"}
+    merged = merge(base, own)
+    assert merged == {
+        "name": "F",
+        "process_overrides": {"outer_wall_speed": "150", "bridge_flow": "1"},
+    }
+    assert own_of(merged, ["name", "process_overrides.outer_wall_speed"]) == {
+        "name": "F",
+        "process_overrides": {"outer_wall_speed": "150"},
+    }
+
+
+def test_a_base_change_of_another_process_value_is_no_conflict() -> None:
+    changes = fork_changes(
+        {"name": "B", "process_overrides": {"outer_wall_speed": "200", "bridge_flow": "1"}},
+        {"name": "B", "process_overrides": {"outer_wall_speed": "200", "bridge_flow": "0.9"}},
+    )
+    assert changes == [{"key": "process_overrides.bridge_flow", "before": "1", "after": "0.9"}]
+    assert conflicts(changes, ["name", "process_overrides.outer_wall_speed"]) == []
+
+
+def test_a_base_change_of_an_owned_process_value_is_a_conflict() -> None:
+    changes = fork_changes(
+        {"name": "B", "process_overrides": {"outer_wall_speed": "200"}},
+        {"name": "B", "process_overrides": {"outer_wall_speed": "180"}},
+    )
+    assert conflicts(changes, ["name", "process_overrides.outer_wall_speed"]) == [
+        "process_overrides.outer_wall_speed"
+    ]
+
+
+def test_a_pull_and_a_rebase_keep_each_process_value_apart() -> None:
+    now = {"name": "B", "process_overrides": {"outer_wall_speed": "180", "bridge_flow": "1"}}
+    own = {"name": "F", "process_overrides": {"outer_wall_speed": "150", "wall_loops": "3"}}
+    assert pulled(now, own, ["process_overrides.outer_wall_speed"]) == (
+        {
+            "name": "F",
+            "process_overrides": {"outer_wall_speed": "180", "bridge_flow": "1", "wall_loops": "3"},
+        },
+        ("name", "process_overrides.wall_loops"),
+    )
+    assert rebased_own(
+        {"name": "P", "process_overrides": {"outer_wall_speed": "180", "wall_loops": "3"}}, now
+    ) == {"name": "P", "process_overrides": {"wall_loops": "3"}}
