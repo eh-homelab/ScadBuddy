@@ -136,6 +136,12 @@ export const approvalTools: Tool[] = [
           claim.usedAt !== undefined &&
           (await pending.release?.(pending_action_id, principal, input, claim.usedAt).catch(() => false))
         ) {
+          // The audit row says the use was given back, so the next confirm's row on this approval reads as the same action sent again.
+          ctx.report?.({
+            detail: `the approval's use was given back, so a confirm sends it again under the same Idempotency-Key: ${
+              err.untrusted === undefined ? err.summary : `${err.summary}: ${err.untrusted}`
+            }`,
+          })
           throw new ToolError(
             `${err.summary} The approval of pending action ${pending_action_id} is kept: call confirm_action again ` +
               'with the same arguments. It sends the same Idempotency-Key, so the action runs at most once.',

@@ -8,7 +8,7 @@ import { type Principal, tiersUpTo } from '../src/auth/principal.js'
 import type { Database } from './support/database.js'
 import { EventLog } from '../src/sessions/eventLog.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
-import { defineTool, idempotencyKey, json, runTool, ToolError } from '../src/tools/registry.js'
+import { defineTool, idempotencyKey, json, runTool, runToolWithOutcome, ToolError } from '../src/tools/registry.js'
 import { z } from 'zod'
 import { appFetch, BACKEND, connect, firstText, INGRESS, services, testApp } from './helpers/mcp.js'
 import { TEST_DATABASE_URL, TEST_DATABASE_URL_ENV, throwawayDatabase } from './support/postgres.js'
@@ -331,18 +331,25 @@ describe.skipIf(!TEST_DATABASE_URL)(
         signal: new AbortController().signal,
         lookup: (name: string) => byName.get(name),
       }
+      let id = ''
       const approve = async () => {
         const prepared = firstText(await runTool(write, { n: 1 }, ctx)) as { pending_action_id: string }
+        id = prepared.pending_action_id
         await approvals.decide(browser, prepared.pending_action_id, true)
         return (args: Record<string, unknown> = { n: 1 }) =>
           runTool(confirmTool, { pending_action_id: prepared.pending_action_id, arguments: args }, ctx)
       }
 
       const confirm = await approve()
-      const pending = await confirm()
+      const run = await runToolWithOutcome(confirmTool, { pending_action_id: id, arguments: { n: 1 } }, ctx)
+      const pending = run.result
       expect(pending.isError).toBe(true)
       expect(firstText(pending)).toContain('preset_write_pending')
       expect(firstText(pending)).toContain('call confirm_action again')
+      // The audit row names the approval, the tool that ran, and the use given back.
+      expect(run).toMatchObject({ outcome: 'error', approvalId: id, ran: { tool: 'pending_write' } })
+      expect(run.detail).toContain("the approval's use was given back")
+      expect(run.detail).toContain('preset_write_pending')
       // Sent again under the same approval, with the same key; then it is used up.
       expect((await confirm()).isError).toBeFalsy()
       expect(keys).toHaveLength(2)
@@ -362,6 +369,43 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(keys[3]).toBe(keys[2])
       expect(firstText(await other())).toContain('already confirmed')
       expect(keys).toHaveLength(4)
+    })
+
+    it('a real preset write that answers 503 preset_write_pending keeps its approval (#9994)', async () => {
+      const keys: Array<string | null> = []
+      const writes: Array<() => Response> = [
+        () => HttpResponse.json({ code: 'preset_write_pending', detail: 'the write may still run' }, { status: 503 }),
+        () => HttpResponse.json({ changed: true, preset: { id: 7, version: 2 } }),
+      ]
+      backend.use(
+        http.get(`${BACKEND}/api/v1/filament/presets/7`, () => HttpResponse.json({ id: 7, kind: 'filament', version: 1 })),
+        http.patch(`${BACKEND}/api/v1/filament/presets/7`, ({ request }) => {
+          keys.push(request.headers.get('idempotency-key'))
+          return writes.shift()!()
+        }),
+      )
+      const update = ALL_TOOLS.find((t) => t.name === 'filament_preset_update')!
+      const confirmTool = ALL_TOOLS.find((t) => t.name === 'confirm_action')!
+      const byName = new Map([update, confirmTool].map((t) => [t.name, t]))
+      const ctx = {
+        ...services({ pending: actions }),
+        principal: principalA,
+        progress: async () => {},
+        signal: new AbortController().signal,
+        lookup: (name: string) => byName.get(name),
+      }
+      const input = { preset_id: 7, expected_version: 1, name: 'PLA tuned' }
+      const prepared = firstText(await runTool(update, input, ctx)) as { pending_action_id: string }
+      await approvals.decide(browser, prepared.pending_action_id, true)
+      const confirm = () => runTool(confirmTool, { pending_action_id: prepared.pending_action_id, arguments: input }, ctx)
+
+      const first = await confirm()
+      expect(first.isError).toBe(true)
+      expect(firstText(first)).toContain('call confirm_action again')
+      expect((await confirm()).isError).toBeFalsy()
+      expect(keys).toHaveLength(2)
+      expect(keys[0]).toBeTruthy()
+      expect(keys[1]).toBe(keys[0])
     })
   },
 )

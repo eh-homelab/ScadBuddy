@@ -1,8 +1,9 @@
 """The agent's classic approvals through its CRUD routes (#5299 step 10, area ``approvals``,
 `api/crud_agent_approvals.py`): only the ``agent`` credential reaches them; a decision is written
 once, with its events and its audit row in its transaction, and never for an expired row; a
-sessionless approval is used once, only by its asker for its input, and that use is given back only as it was made (#9994); an MCP prepare keeps its
-bounds under its lock; and a malformed id names nothing."""
+sessionless approval is used once, only by its asker for its input, and that use is given back
+only as it was made (#9994); an MCP prepare keeps its bounds under its lock; and a malformed id
+names nothing."""
 
 from __future__ import annotations
 
@@ -258,6 +259,10 @@ def test_a_use_is_given_back_only_as_it_was_made(agent: Agent, tables: PgPool) -
     again = agent.post("/approvals/consume", use)["approval"]["consumed_at"]
     assert again is not None
     assert agent.post("/approvals/release", give_back) == {"approval": None}
+    # A withdrawn approval's use is not given back.
+    with tables.connection() as conn:
+        conn.execute("UPDATE ai_approvals SET revoked_at = now() WHERE id = %s", (approval["id"],))
+    assert agent.post("/approvals/release", {**use, "used_at": again}) == {"approval": None}
 
 
 def test_a_prepare_keeps_its_bounds(agent: Agent, tables: PgPool) -> None:
