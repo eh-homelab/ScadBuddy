@@ -639,6 +639,22 @@ async def test_a_detach_keeps_the_document_and_drops_the_pin(
     assert error.type == "not_a_fork"
 
 
+async def test_a_detach_retry_that_races_its_first_run_gets_the_first_reply(
+    pg_pool: PgPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retry's own ledger read ran before the first run committed, so it reaches the
+    write: the preset is no longer a fork, and the answer is the first run's."""
+    writes = _writes(pg_pool, tmp_path)
+    _, fork = await _behind(writes)
+    first = await writes.detach(fork, "same", expected_version=2)
+    monkeypatch.setattr("scadbuddy.filament.preset_fork_writes._replayed", lambda *_: None)
+
+    again = await writes.detach(fork, "same", expected_version=2)
+
+    assert again == first
+    assert again.version == 3
+
+
 async def test_a_rebase_owns_only_what_differs(pg_pool: PgPool, tmp_path: Path) -> None:
     writes = _writes(pg_pool, tmp_path)
     preset = await _make(pg_pool, writes.blobs, {"name": "Mine", "a": "1", "b": "2", "c": "3"})

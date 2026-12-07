@@ -383,10 +383,10 @@ async def _detach_once(
     pool: ConnectionPool[Conn], store: FilamentPresetStore, body: PresetDetachInput
 ) -> dict[str, Any]:
     current, doc = await _current(store, body.preset_id)
+    _editable(body.preset_id, current.source, current.version, body.expected_version)
     base_id = current.base_id
     if base_id is None:
         raise _not_a_fork(body.preset_id)
-    _editable(body.preset_id, current.source, current.version, body.expected_version)
     message = body.message or detach_message(body.preset_id, base_id)
 
     def run(conn: Conn) -> Replay:
