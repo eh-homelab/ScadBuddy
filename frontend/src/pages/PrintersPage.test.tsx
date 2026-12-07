@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { Link, Route, Routes, useLocation } from 'react-router'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
@@ -478,8 +478,18 @@ it('asks Bambuddy for nothing when every shown printer is LAN-only (#10060)', as
   setMockPrinterModel(GARAGE, 'P1S')
   renderPage(<Pages />, { route: '/printers' })
   await screen.findByRole('region', { name: 'Garage' })
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  // The decision is an effect of the render that drew the card; this settles it and its read.
+  await act(async () => {})
   expect(targets).not.toHaveBeenCalled()
+})
+
+it('still shows the hotend usage when the printers read fails and Bambuddy answers (#10063)', async () => {
+  const targets = vi.spyOn(api, 'getBambuddyTargets')
+  setLanLinked(H2C)
+  strip.now = { cards: null, error: 'The printers could not be read.' }
+  renderPage(<Pages />, { route: '/printers' })
+  await screen.findByRole('region', { name: 'Hotend usage for 3DP-31B-598' })
+  expect(targets).toHaveBeenCalledTimes(1)
 })
 
 it('says when there are no printers, and where to add one', async () => {
