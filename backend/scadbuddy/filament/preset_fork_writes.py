@@ -58,6 +58,7 @@ from scadbuddy.filament.preset_writes import (
     _editable,
     _locked_row,
     _mirrored,
+    _not_its_own_parent,
     _or_replayed,
     _parsed,
     _refused,
@@ -216,6 +217,7 @@ async def _forked(
             [{"loc": ["type_id"], "msg": "a process preset has no type"}],
         )
     forked = merge(doc, {NAME: body.name})
+    _not_its_own_parent(base.kind, forked)
     key, sha256 = await keep_document(blobs, document_bytes(forked))
     pin = ForkPin.of(body.preset_id, base.version, [])
     message = body.message or fork_message(body.preset_id, base.version)

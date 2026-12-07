@@ -827,6 +827,20 @@ async def test_a_fork_of_a_process_preset_is_a_process_preset(
     assert made.mirror == "off"
 
 
+async def test_a_process_fork_named_as_its_parent_is_invalid_input(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    doc = {"name": "Draft (ScadBuddy)", "inherits": "Draft"}
+    base = await _make(pg_pool, writes.blobs, doc, kind="process")
+    before = _count(pg_pool)
+
+    error = await _refused(writes.fork(base, "Draft"))
+
+    assert error.type == "invalid_input"
+    assert _count(pg_pool) == before
+
+
 async def test_a_fork_of_a_process_preset_names_no_type(pg_pool: PgPool, tmp_path: Path) -> None:
     writes = _writes(pg_pool, tmp_path)
     base = await _make(pg_pool, writes.blobs, {"name": "Draft"}, kind="process")

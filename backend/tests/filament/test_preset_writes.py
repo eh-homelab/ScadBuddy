@@ -35,6 +35,7 @@ from scadbuddy.filament.preset_writes import (
     COMMIT_READ_TIMEOUT,
     COPY_ACTIVITY,
     EDIT_ACTIVITY,
+    INVALID_INPUT,
     MAX_EDIT_KEYS,
     MIRROR_AGAIN_ACTIVITY,
     PRESET_WRITE_ACTIVITIES,
@@ -1224,6 +1225,50 @@ async def test_a_restore_of_a_process_preset_keeps_its_kind(
     assert (done.version, done.changed) == (3, True)
     assert _row(pg_pool, made)["kind"] == "process"
     assert await _doc(pg_pool, blobs, made) == {"name": "Draft", "wall_loops": "2"}
+
+
+async def test_a_process_copy_named_as_its_parent_is_invalid_input(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    doc = {"name": "Draft (ScadBuddy)", "inherits": "Draft", "wall_loops": "2"}
+    source = await _make(pg_pool, blobs, doc, kind="process")
+    before = _count(pg_pool)
+
+    error = await _refused(Writes(pg_pool, blobs, OFF).copy(source, "Draft"))
+
+    assert error.type == INVALID_INPUT
+    assert "inherits" in str(error)
+    assert _count(pg_pool) == before
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"name": "Draft"}, {"set": {"inherits": "Draft (ScadBuddy)"}}],
+    ids=["a rename", "a set of inherits"],
+)
+async def test_a_process_edit_that_names_it_as_its_parent_is_invalid_input(
+    pg_pool: PgPool, tmp_path: Path, fields: dict[str, Any]
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    doc = {"name": "Draft (ScadBuddy)", "inherits": "Draft", "wall_loops": "2"}
+    made = await _make(pg_pool, blobs, doc, kind="process")
+
+    error = await _refused(Writes(pg_pool, blobs, OFF).edit(made, expected_version=1, **fields))
+
+    assert error.type == INVALID_INPUT
+    assert _row(pg_pool, made)["version"] == 1
+
+
+async def test_a_filament_copy_named_as_its_inherits_is_written(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    source = await _make(pg_pool, blobs, {"name": "Mine", "inherits": "Base"})
+
+    made = await Writes(pg_pool, blobs, OFF).copy(source, "Base")
+
+    assert made.version == 1
 
 
 @respx.mock
