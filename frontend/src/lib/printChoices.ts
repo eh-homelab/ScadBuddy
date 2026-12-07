@@ -1,5 +1,6 @@
 import type {
   ChoicesView,
+  FilamentPresetOption,
   FilamentSettings,
   NozzleChoice,
   PartSettingsMap,
@@ -9,6 +10,7 @@ import type {
   PrintRunRequest,
   PrintSequence,
   ProcessOverrides,
+  SpoolOption,
   SupportsChoice,
 } from '../api/types'
 import { apiParts } from './partSettings'
@@ -33,6 +35,58 @@ export function defaultsOf(choices: ChoicesView): NozzleChoice[] {
 /** A preset's identity as one string, for a `<select>` value. */
 export function refKey(ref: PresetRef): string {
   return `${ref.source}:${ref.id}`
+}
+
+/** A ScadBuddy preset's ref (`backend/scadbuddy/slicing/own_presets.py` `PREFIX`). */
+function ownRef(id: string | null | undefined): boolean {
+  return (id ?? '').startsWith('sb-')
+}
+
+/**
+ * Whether `spool`'s own preset at `size` is a ScadBuddy preset, as the slicer takes it
+ * (`backend/scadbuddy/bambuddy/resolver.py` `resolve`): `null` when the dialog cannot tell
+ * without reading it. A Bambuddy-path row names its preset's ref in `slicer_filament`; a
+ * native row of an SB spool names only the preset's name, which `presets` (the nozzle size's
+ * filament presets the choices list) tells apart.
+ */
+function spoolPresetOwn(spool: SpoolOption, presets: readonly FilamentPresetOption[], size: string): boolean | null {
+  if (ownRef(spool.slicer_filament)) return true
+  // No SB spool: the tray's reported preset, never ScadBuddy's own.
+  if (spool.sb_number == null) return false
+  if (spool.slicer_filament_size && Number(spool.slicer_filament_size) !== Number(size)) return null
+  // No preset for the size: the tray's, else Bambu's Generic.
+  if (!spool.slicer_filament_name) return false
+  if (spool.spool_id > 0 && spool.slicer_filament) return false
+  const named = presets.filter((row) => row.name === spool.slicer_filament_name)
+  if (named.some((row) => row.ref.source === 'local' && ownRef(row.ref.id))) return true
+  return named.length > 0 ? false : null
+}
+
+/**
+ * #9992 — whether a slot of `plan` slices with a ScadBuddy filament preset, the only kind that
+ * sets process values: the slot's chosen preset (`overrides`), else its spool's own. Told from
+ * the choices alone, with no request. `true` when one does, `false` when none does, `null`
+ * when a slot's preset cannot be told or no slot has a spool.
+ */
+export function ownPresetChosen(
+  plan: readonly { slot_id: number; spool_id?: number | null }[],
+  spools: readonly SpoolOption[],
+  overrides: Readonly<Record<string, PresetRef>>,
+  presets: readonly FilamentPresetOption[],
+  size: string,
+): boolean | null {
+  let told = false
+  let unknown = false
+  for (const choice of plan) {
+    const chosen = overrides[String(choice.slot_id)]
+    const spool = spools.find((row) => row.spool_id === choice.spool_id)
+    if (!spool) continue
+    told = true
+    const own = chosen ? chosen.source === 'local' && ownRef(chosen.id) : spoolPresetOwn(spool, presets, size)
+    if (own === true) return true
+    if (own === null) unknown = true
+  }
+  return !told || unknown ? null : false
 }
 
 /**

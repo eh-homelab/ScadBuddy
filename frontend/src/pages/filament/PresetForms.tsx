@@ -313,14 +313,27 @@ export function EditForm({
   onMoved,
   onClose,
   onOff,
+  focusProcess = 0,
 }: {
   preset: PresetDetail
   onSaved: (edited: PresetEdited) => void
   onMoved: (failure: WriteFailure) => void
   onClose: () => void
   onOff: () => void
+  /** Each new value puts the focus in the first empty process value row, or on its add button when there is none. */
+  focusProcess?: number
 }) {
   const key = useFormKey()
+  const processBlock = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (focusProcess === 0) return
+    const block = processBlock.current
+    if (!block) return
+    const empty = [...block.querySelectorAll<HTMLInputElement>(`input[aria-label="${PROCESS_LABELS.key}"]`)].find((input) => input.value === '')
+    const target = empty ?? [...block.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === PROCESS_LABELS.more)
+    target?.focus()
+    target?.scrollIntoView?.({ block: 'center' })
+  }, [focusProcess])
   const document = useMemo<Doc>(() => preset.document ?? {}, [preset.document])
   const split = splitsProcessValues(preset, document)
   const entries = useMemo(() => Object.entries(document).filter(([field]) => !(split && field === PROCESS_OVERRIDES)).sort(([a], [b]) => a.localeCompare(b)), [document, split])
@@ -471,7 +484,7 @@ export function EditForm({
       </div>
       <AddedRows rows={added} onChange={setAdded} labels={SETTING_LABELS} locked={locked} keyPlaceholder="Key" />
       {split && (
-        <div className="flex flex-col gap-2 border-t pt-3">
+        <div ref={processBlock} className="flex flex-col gap-2 border-t pt-3">
           <div className="flex flex-col gap-0.5">
             <span className="text-[13px] font-medium">Process values</span>
             <p className="text-[13px] text-muted-foreground">Applied to prints that ScadBuddy slices while the print dialog's “Apply filament process values” is on. A setting a part can take goes on the parts this filament prints; any other applies to the whole plate. Name a key as Bambu Studio does, such as outer_wall_speed.</p>

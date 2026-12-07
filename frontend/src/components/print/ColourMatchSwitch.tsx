@@ -1,5 +1,6 @@
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { SWITCH_HELP, SWITCH_ROW } from './switchRow'
 
 type Props = {
   value: boolean
@@ -19,7 +20,7 @@ type Props = {
  */
 export function ColourMatchSwitch({ value, onChange, native = false }: Props) {
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+    <div className={SWITCH_ROW}>
       <Switch
         id="print-colour-match"
         checked={value}
@@ -28,7 +29,7 @@ export function ColourMatchSwitch({ value, onChange, native = false }: Props) {
         data-testid="colour-match"
       />
       <Label htmlFor="print-colour-match">Wait for the right colour</Label>
-      <span id="print-colour-match-help" className="text-xs text-muted-foreground">
+      <span id="print-colour-match-help" className={SWITCH_HELP}>
         {native
           ? 'The print waits on the printer until each chosen spool is loaded.'
           : "Bambuddy's queue holds the print until each colour is loaded."}

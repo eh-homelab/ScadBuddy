@@ -1282,15 +1282,48 @@ describe('the preset page', () => {
       expect(within(form).queryByRole('textbox', { name: 'New process key' })).not.toBeInTheDocument()
     })
 
-    it('does not offer "Edit adds them" once writes are off', async () => {
+    it("puts the process values above the document's keys (#10073)", async () => {
+      show(PROCESS_VALUES)
+      const doc = await screen.findByRole('region', { name: 'Document' })
+      const process = within(doc).getByRole('table', { name: 'Process values' })
+      const keys = within(doc).getByRole('table', { name: 'Document keys' })
+      expect(process.compareDocumentPosition(keys) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(within(doc).getByRole('heading', { name: 'Bambu Studio keys' })).toBeInTheDocument()
+    })
+
+    it('the empty state opens the edit at an empty process value row (#10073)', async () => {
       const { user } = show(3)
       const doc = await screen.findByRole('region', { name: 'Document' })
-      expect(await within(doc).findByText(/Edit adds them\./)).toBeInTheDocument()
+      await user.click(await within(doc).findByRole('button', { name: 'Add a process value' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      const row = within(form).getByRole('textbox', { name: 'New process key' })
+      expect(row).toHaveValue('')
+      await waitFor(() => expect(row).toHaveFocus())
+      expect(screen.getByRole('button', { name: 'Edit' })).toHaveAttribute('aria-expanded', 'true')
+    })
+
+    it('the empty state focuses the process value row of an edit already open (#10073)', async () => {
+      const { user } = show(3)
+      const name = (await screen.findByRole('heading', { level: 1 })).textContent
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      expect(within(form).getByRole('textbox', { name: 'New process key' })).not.toHaveFocus()
+      await user.type(within(form).getByRole('textbox', { name: 'Name' }), ' 2')
+      await user.click(within(screen.getByRole('region', { name: 'Document' })).getByRole('button', { name: 'Add a process value' }))
+      // The same form: what was typed stays.
+      expect(within(form).getByRole('textbox', { name: 'Name' })).toHaveValue(`${name} 2`)
+      await waitFor(() => expect(within(form).getByRole('textbox', { name: 'New process key' })).toHaveFocus())
+    })
+
+    it('does not offer "Add a process value" once writes are off', async () => {
+      const { user } = show(3)
+      const doc = await screen.findByRole('region', { name: 'Document' })
+      expect(await within(doc).findByRole('button', { name: 'Add a process value' })).toBeInTheDocument()
       writesOff()
       await user.click(await screen.findByRole('button', { name: 'Restore this version, v1' }))
       await user.click(within(screen.getByRole('alertdialog', { name: 'Restore v1?' })).getByRole('button', { name: 'Restore' }))
       expect(await screen.findByText('Writes are not on yet on this server.')).toBeInTheDocument()
-      expect(within(screen.getByRole('region', { name: 'Document' })).queryByText(/Edit adds them\./)).not.toBeInTheDocument()
+      expect(within(screen.getByRole('region', { name: 'Document' })).queryByRole('button', { name: 'Add a process value' })).not.toBeInTheDocument()
     })
 
     it('an edit sends a dotted process key', async () => {
