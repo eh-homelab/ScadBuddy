@@ -29,8 +29,8 @@ export interface PrintCheckState {
    * they stand now. Only the request's own `part_settings` and `process_overrides` may
    * differ: they do not change the process's values or the filament presets' (#9992), a
    * field typed in must stay enabled, and a value typed in "Slicer settings" is compared
-   * with the values already read. A `process_overrides` key the read was asked with must
-   * still be set (`readFor`). A later check that
+   * with the values already read: the filament values are what the slice takes when the
+   * request's own `process_overrides` set no key (#10069). A later check that
    * failed does not drop them (#5686); another process's values are never used. It is
    * also true for an answer that asked and got no values (`process_part_settings: null`),
    * so the controls turn on, empty; the next check asks again for that case (#5698).
@@ -72,23 +72,6 @@ function processKey(request: string | null): string | null {
   return JSON.stringify(rest)
 }
 
-/** The `process_overrides` keys of a serialised request. */
-function overrideKeys(request: string): string[] {
-  return Object.keys((JSON.parse(request) as PrintRunRequest).process_overrides ?? {})
-}
-
-/**
- * Whether values read for `read` still serve `request`: the same `processKey`, and every
- * `process_overrides` key `read` had still set. The check leaves out a filament per-part
- * value whose key the request's overrides set (#9992), so one taken away is read again; a
- * key added is laid by the dialog (`partSettings.ts` `slotBaselines`).
- */
-function readFor(read: string, request: string): boolean {
-  if (processKey(read) !== processKey(request)) return false
-  const now = new Set(overrideKeys(request))
-  return overrideKeys(read).every((key) => now.has(key))
-}
-
 /**
  * #755, #760 — what the run would refuse for the print the dialog would send, read
  * before Print (`POST …/check`, the run's own pre-upload refusals). The choices
@@ -96,8 +79,8 @@ function readFor(read: string, request: string): boolean {
  * nothing. `processValues` (#5627) asks for the process's part settings too; asking
  * reads again, though the request is the same. They are asked for only until a check
  * has read them for this source and `processKey` (#5686): a settled edit of
- * `part_settings` or `process_overrides` alone does not read the presets again (#9992),
- * unless it takes away an override key the read had (`readFor`).
+ * `part_settings` or `process_overrides` alone does not read the presets again (#9992,
+ * #10069).
  * A check that asked and got none (`process_part_settings: null`: the preset could not
  * be read, or the check refused first) does not count, so the next check asks again.
  * A dialog that stops asking
@@ -133,7 +116,7 @@ export function usePrintCheck(
       known !== null &&
       known.source === own &&
       known.verdict.process_part_settings != null &&
-      readFor(known.request, key)
+      processKey(known.request) === processKey(key)
     const asks = processValues && !has
     const verdict = await sourceApi(current).check(JSON.parse(key) as PrintRunRequest, asks)
     return { source: own, request: key, processValues: asks, verdict }
@@ -148,7 +131,7 @@ export function usePrintCheck(
   const answer = kept?.source === own && wanted !== null ? kept : null
   // Only for the process the choices name now: another nozzle or printer is another process.
   const values =
-    read !== null && read.source === own && wanted !== null && readFor(read.request, wanted) ? read : null
+    read !== null && read.source === own && wanted !== null && processKey(read.request) === processKey(wanted) ? read : null
   const processRead = values !== null
 
   return {

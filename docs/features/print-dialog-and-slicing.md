@@ -48,10 +48,14 @@ cannot be read is left out (`process_values.slot_process_values`); the run's own
 refuses with the reason. Each slot's per-part values also sit under the template's in
 `slot_part_settings` (`print_run._part_baselines`), with a density rounded to fit a control
 named in `slot_inexact`; a slot whose values do not fit a part setting is laid without
-them. `per_part` leaves out what the slice does not write: a key the plan's process
-overrides set (`print_run.planned_process_overrides`, which `plan_run` builds them with:
-the applied filament profiles', the template's `print_settings`, the supports, the tower
-and the request's own) or the template's part settings set for the slot. On a copy with a painted part on the plate, with
+them. Each value is a baseline: what the slice takes when the dialog does not send that
+key (#10069). So `per_part` and `print_wide` leave out a key that a source of the plan's
+process overrides other than the request's own `process_overrides` sets
+(`print_run.planned_process_overrides` with `own=False`: the applied filament profiles',
+the template's `print_settings`, the supports, the tower and the print sequence), and
+`print_wide` leaves out `curr_bed_type` when the plan names a plate type; a key only the
+request's own `process_overrides` set keeps the filament's value. `per_part` also leaves
+out a key the template's part settings set for the slot. On a copy with a painted part on the plate, with
 no `model_settings.config`, or whose parts cannot be written (`render/bambu3mf.py`
 `takes_part_defaults`), the slice writes no per-part value (`FILAMENT_PARTS_SKIPPED`), so
 the check lists no slot's `per_part` value and lays none.
@@ -63,9 +67,9 @@ way, so a change from the quote is refused `requote_needed`; every other request
 check reads the baselines: the switch names each slot's preset and its keys, and "Slicer
 settings" compares with `filament_print_wide` laid over the process's values, so a value
 equal to what the slice takes is not sent. An edit in "Slicer settings" keeps the values
-read and reads no preset again (`usePrintCheck` `readFor`), unless it takes away a key the
-check read them with; a key it adds over a slot's filament per-part value lays the
-process's value for that slot, as the slice does (`lib/partSettings.ts` `slotBaselines`),
+read and reads no preset again (`usePrintCheck` `processKey`); a key it sets over a slot's
+filament per-part value lays the process's value for that slot, as the slice does
+(`lib/partSettings.ts` `slotBaselines`),
 and a rounded filament density is compared as the filament's own value. A change of the
 spools, the switch, the printer or the plate drops them until the next check answers.
 While the values are not read, or `filament_values_unknown` is set, a value equal to a

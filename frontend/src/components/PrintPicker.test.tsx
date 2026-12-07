@@ -1945,6 +1945,32 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     await waitFor(() => expect(field('skirt_loops')).toHaveAttribute('placeholder', '3'))
   })
 
+  it("sends the process's value typed after the baselines were read under a slicer setting (#10069)", async () => {
+    const { hold, release } = filamentBaselines()
+    const checks = watch('POST', '/check')
+    const { user } = renderPicker()
+    const field = await openSlicerSettings()
+    fireEvent.change(field('skirt_loops'), { target: { value: '5' } })
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { skirt_loops: '5' } }))
+    const asked = checks.urls.filter((url) => url.includes('process_values=true')).length
+
+    // A spool change reads the baselines again, with the slicer setting still sent. The
+    // check answers the filament's 3, what the slice takes without that setting.
+    hold.on = true
+    const slot = screen.getByTestId('filament-slot-2')
+    await user.click(within(slot).getByTestId('change-slot-2'))
+    await user.click(within(slot).getByTestId('spool-22'))
+    await waitFor(() => expect(checks.urls.filter((url) => url.includes('process_values=true'))).toHaveLength(asked + 1))
+    expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { skirt_loops: '5' } })
+    release()
+    await waitFor(() => expect(field('skirt_loops')).toHaveAttribute('placeholder', '3'))
+
+    // The process's 0 differs from that baseline, so it is sent.
+    fireEvent.change(field('skirt_loops'), { target: { value: '0' } })
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { skirt_loops: '0' } }))
+    expect(field('skirt_loops')).toHaveValue('0')
+  })
+
   it('shows the switch off and disabled when Bambuddy slices, and keeps what is remembered', async () => {
     const remembered = watch('PUT', '/choices')
     const { user } = renderPicker()

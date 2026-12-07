@@ -558,12 +558,13 @@ def test_a_painted_copy_lays_no_per_part_filament_value(
 
 
 @native_marks
-def test_a_slicer_setting_beats_the_filaments_part_value(
+def test_a_slicer_setting_keeps_the_filaments_part_value_as_the_baseline(
     native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
 ) -> None:
-    """#9992 review I1: the slice writes no per-part filament value for a key the plan's
-    process overrides set, so the check lays none: a part value equal to the filament's
-    is then a change."""
+    """#10069: a baseline is what the slice takes when the dialog does not send the key,
+    so a per-part key the request's own `process_overrides` set still lists the
+    filament's value and lays it on the slot's part settings (the dialog lays the
+    process's value over it while the key is sent, `partSettings.ts` `slotBaselines`)."""
     row = lan_row(native_app, fake_lan)
     own_filament_preset(native_app, pg_conninfo)
 
@@ -574,18 +575,22 @@ def test_a_slicer_setting_beats_the_filaments_part_value(
         process_overrides={"wall_loops": "2"},
     )
 
-    assert [slot["per_part"] for slot in check["filament_process_values"]] == [{}, {}]
+    assert [slot["per_part"] for slot in check["filament_process_values"]] == [
+        {"wall_loops": "4"},
+        {"wall_loops": "4"},
+    ]
     assert check["filament_print_wide"] == {"initial_layer_speed": "20"}
-    assert not check["slot_part_settings"]
+    assert check["slot_part_settings"]["1"]["wall_loops"] == 4
 
 
 @native_marks
-def test_a_slicer_setting_beats_the_filaments_print_wide_value(
+def test_a_slicer_setting_keeps_the_filaments_print_wide_value_as_the_baseline(
     native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
 ) -> None:
-    """#10069: the slice takes no print-wide filament value for a key the plan's process
-    overrides set (`presets.py` `with_print_wide`), so the check lists none, neither per
-    slot nor over the plate; the per-part one still shows."""
+    """#10069: the slot's filament sets `initial_layer_speed` 20. A check read with the
+    request's own 35 still answers 20, the value the slice takes without the key, so a
+    value the person types that equals the process's still differs from the baseline
+    and is sent."""
     row = lan_row(native_app, fake_lan)
     own_filament_preset(native_app, pg_conninfo)
 
@@ -596,12 +601,11 @@ def test_a_slicer_setting_beats_the_filaments_print_wide_value(
         process_overrides={"initial_layer_speed": "35"},
     )
 
-    assert [slot["per_part"] for slot in check["filament_process_values"]] == [
-        {"wall_loops": "4"},
-        {"wall_loops": "4"},
+    assert [slot["print_wide"] for slot in check["filament_process_values"]] == [
+        {"initial_layer_speed": "20"},
+        {"initial_layer_speed": "20"},
     ]
-    assert [slot["print_wide"] for slot in check["filament_process_values"]] == [{}, {}]
-    assert check["filament_print_wide"] == {}
+    assert check["filament_print_wide"] == {"initial_layer_speed": "20"}
 
 
 def _written(native_app: TestClient, output: str, change: Any) -> None:
@@ -670,6 +674,19 @@ def test_a_filament_profiles_setting_beats_the_filaments_part_value(
         {"wall_loops": "4"},
     ]
     assert not [w for w in silk["warnings"] if w["kind"].startswith("profile")]
+
+    # The request's own setting of the same key leaves the profile's in the plan.
+    both = native_check(
+        native_app,
+        output,
+        row,
+        filament_profiles=["silk-pla"],
+        process_overrides={"outer_wall_speed": "45"},
+    )
+    assert [slot["per_part"] for slot in both["filament_process_values"]] == [
+        {"wall_loops": "4"},
+        {"wall_loops": "4"},
+    ]
 
 
 @native_marks
