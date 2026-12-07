@@ -429,7 +429,9 @@ test.describe('process presets (#9991)', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Optimal, three walls' })).toBeVisible()
     await expect(page.getByText('Process preset', { exact: true })).toBeVisible()
     await expect(page.getByText(/^Inherits/)).toHaveText('Inherits 0.16mm Optimal @BBL H2C')
-    await expect(page.getByText(/Bambuddy/)).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Make a copy' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Send again' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Fork for colours…' })).toHaveCount(0)
 
     await saveEdit(page, async (form) => {
       await form.getByRole('textbox', { name: 'New key' }).fill('wall_loops')

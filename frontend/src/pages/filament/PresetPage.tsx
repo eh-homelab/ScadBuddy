@@ -21,10 +21,10 @@ const NO_KEYS: QueryField[] = []
 const SOURCE_LABEL: Record<PresetSource, string> = { '3dfp': '3DFP', bambuddy: 'Bambuddy', manual: 'Manual' }
 const MIRROR_LABEL: Record<PresetMirror, string> = { sent: 'Sent to Bambuddy', pending: 'Not sent to Bambuddy yet', failed: 'Send to Bambuddy failed', bambuddy_owned: 'Owned by Bambuddy', none: 'Not sent to Bambuddy' }
 
-/** #9991 — the Presets tab's process view, where a process preset's page goes back to. */
+/** The Presets tab's process view, where a process preset's page goes back to. */
 const PROCESS_PRESETS = `${filamentLinks.presets}?kind=process`
 
-/** A process preset is never sent to Bambuddy, has no type and is never bound to a type or a spool. */
+/** Whether the page treats the preset as a process preset: it then shows no mirror state, type, use counts, send again or colour forks. */
 const isProcess = (preset: Pick<PresetDetail, 'kind'>) => preset.kind === 'process'
 
 /** The Bambu Studio preset a process preset's document inherits, when it names one. */
@@ -377,13 +377,12 @@ function Document({ preset }: { preset: PresetDetail }) {
   const entries = useMemo(() => Object.entries(preset.document ?? {}).sort(([a], [b]) => a.localeCompare(b)), [preset.document])
   const needle = filter.trim().toLowerCase()
   const shown = needle ? entries.filter(([key]) => key.toLowerCase().includes(needle)) : entries
-  // A process preset's document leaves out what it inherits; the slice reads those keys from the Bambu preset.
   const parent = isProcess(preset) ? inheritsOf(preset) : null
   return (
     <section aria-label="Document" className="flex flex-col gap-2">
       <h2 className="text-sm font-semibold">{`Document, v${preset.version}`}</h2>
       {parent && preset.document !== null && (
-        <p className="text-[13px] text-muted-foreground">{`Each key not listed here comes from ${parent}. The print dialog's “Slicer settings” lists every value.`}</p>
+        <p className="text-[13px] text-muted-foreground">{`The slice reads each key this document does not set from ${parent} and the Bambu presets it inherits. The print dialog's “Slicer settings” lists every value.`}</p>
       )}
       {preset.document === null ? (
         <p className="text-[13px] text-warn">{DOCUMENT_ERROR[preset.document_error ?? ''] ?? 'The document cannot be shown.'}</p>
@@ -849,10 +848,11 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
 }
 
 /**
- * #7204 — one filament preset: its versions with the keys each changed, a compare of any two, the current document, and copy, edit, restore and send again.
- * #9990 — a fork's base and its changes since the pin, with the pull; a base's forks.
- * #9991 — a process preset: its kind and the Bambu preset it inherits, with no mirror, type, use
- * or "Fork for colours".
+ * One preset, filament or process: its versions with the keys each changed, a compare of any
+ * two, the current document, and copy, edit, restore and send again. A fork shows its base and
+ * the base's changes since the pin, with the pull; a base lists its forks. A process preset
+ * shows its kind and the Bambu preset it inherits, with no mirror state, type, use counts, send
+ * again or "Fork for colours".
  */
 export function PresetPage() {
   const { id } = useParams()

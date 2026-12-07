@@ -661,7 +661,7 @@ type BaseChoices = { state: 'loading' } | { state: 'error' } | { state: 'ready';
  * The re-base of a manual preset onto another base. The choices are the listed presets less
  * itself, its forks (and theirs), which the server refuses as a cycle, and the base it follows
  * now, which it refuses as `same_base`. The preset keeps each value that differs from the new base.
- * #9991: only presets of its own kind are listed, as the server refuses a base of another kind
+ * It lists the presets of the preset's own kind, as the server refuses a base of another kind
  * (`kind_mismatch`).
  */
 export function RebaseForm({ preset, onClose, ...calls }: ConfirmProps) {
