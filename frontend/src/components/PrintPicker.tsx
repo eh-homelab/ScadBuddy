@@ -2955,7 +2955,7 @@ export function PrintPicker({
                       <CardContent className="space-y-2">
                       {stale && <p className="text-xs text-muted-foreground">{backfillNote([target])}</p>}
                       <div className="flex flex-wrap items-end gap-2">
-                      <div className="grid min-w-0 flex-1 gap-1.5">
+                      <div className="grid min-w-0 flex-[1_1_14rem] gap-1.5">
                       <Label htmlFor="arrange-for" className="text-xs text-muted-foreground">
                         Arrange for
                       </Label>
