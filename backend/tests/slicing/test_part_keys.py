@@ -74,6 +74,11 @@ def test_region_keys_skips_the_feature_filament_keys() -> None:
     assert "outer_wall_speed" in keys
 
 
+def test_region_keys_names_the_missing_class() -> None:
+    with pytest.raises(ValueError, match="PrintRegionConfig"):
+        _script().region_keys(HEADER.replace("PrintRegionConfig,", "OtherConfig,"))
+
+
 def test_part_keys_hold_region_keys_only() -> None:
     assert {"outer_wall_speed", "bridge_flow", "wall_loops", "sparse_infill_density"} <= (
         part_keys.PART_KEYS

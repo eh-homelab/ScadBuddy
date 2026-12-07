@@ -12,7 +12,8 @@ from typing import Final
 
 BAMBU_STUDIO_VERSION: Final[str] = "02.09.02.62"
 SOURCE: Final[str] = (
-    "https://raw.githubusercontent.com/bambulab/BambuStudio/v02.09.02.62/src/libslic3r/PrintConfig.hpp"
+    "https://raw.githubusercontent.com/bambulab/BambuStudio/"
+    "v02.09.02.62/src/libslic3r/PrintConfig.hpp"
 )
 PART_KEYS: Final[frozenset[str]] = frozenset(
     {

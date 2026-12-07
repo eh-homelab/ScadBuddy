@@ -2,7 +2,7 @@
 """Regenerate ``scadbuddy/slicing/part_keys.py``: the keys Bambu Studio takes per part.
 
 Bambu Studio reads a part's own settings into a ``PrintRegionConfig``
-(``region_config_from_model_volume`` in ``src/libslic3r/PrintApply.cpp``). The keys
+(``region_config_from_model_volume`` in ``src/libslic3r/PrintObject.cpp``). The keys
 that class holds are the option names in ``PRINT_CONFIG_CLASS_DEFINE(PrintRegionConfig,
 …)`` in ``src/libslic3r/PrintConfig.hpp``. This script reads them at a release tag and
 writes them out; nothing is typed in by hand.
@@ -21,7 +21,10 @@ import urllib.request
 from pathlib import Path
 
 OUTPUT = Path(__file__).resolve().parent.parent / "scadbuddy" / "slicing" / "part_keys.py"
-SOURCE_URL = "https://raw.githubusercontent.com/bambulab/BambuStudio/v{version}/src/libslic3r/PrintConfig.hpp"
+SOURCE_URL = (
+    "https://raw.githubusercontent.com/bambulab/BambuStudio/"
+    "v{version}/src/libslic3r/PrintConfig.hpp"
+)
 
 #: The feature filament choices are per-extruder slots of the region, not process values.
 FEATURE_FILAMENT_KEYS = frozenset(
@@ -35,11 +38,16 @@ def region_keys(header: str) -> list[str]:
     """The option names of ``PrintRegionConfig``, in header order."""
     lines = header.splitlines()
     start = next(
-        i
-        for i, line in enumerate(lines)
-        if line.startswith("PRINT_CONFIG_CLASS_DEFINE(")
-        and any(n.strip() == "PrintRegionConfig," for n in lines[i + 1 : i + 3])
+        (
+            i
+            for i, line in enumerate(lines)
+            if line.startswith("PRINT_CONFIG_CLASS_DEFINE(")
+            and any(n.strip() == "PrintRegionConfig," for n in lines[i + 1 : i + 3])
+        ),
+        None,
     )
+    if start is None:
+        raise ValueError("PrintRegionConfig is not defined in the header")
     keys: list[str] = []
     for line in lines[start + 1 :]:
         text = line.strip()
@@ -52,6 +60,7 @@ def region_keys(header: str) -> list[str]:
 
 
 def render(keys: list[str], version: str, source: str) -> str:
+    head, tail = source.split("/v", 1)[0], "v" + source.split("/v", 1)[1]
     body = "".join(f'        "{key}",\n' for key in sorted(set(keys)))
     return (
         f'"""The keys Bambu Studio takes per part.\n\n'
@@ -62,7 +71,7 @@ def render(keys: list[str], version: str, source: str) -> str:
         f"from __future__ import annotations\n\n"
         f"from typing import Final\n\n"
         f'BAMBU_STUDIO_VERSION: Final[str] = "{version}"\n'
-        f'SOURCE: Final[str] = (\n    "{source}"\n)\n'
+        f'SOURCE: Final[str] = (\n    "{head}/"\n    "{tail}"\n)\n'
         f"PART_KEYS: Final[frozenset[str]] = frozenset(\n    {{\n{body}    }}\n)\n"
     )
 
