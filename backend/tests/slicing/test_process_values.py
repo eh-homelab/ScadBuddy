@@ -124,3 +124,45 @@ def test_a_slot_missing_from_volumes_counts_as_zero() -> None:
     values = {1: {"some_key": "a"}, 2: {"some_key": "b"}}
     assert print_wide(values, {2: 1.0}) == {"some_key": "b"}
     assert print_wide(values, {1: 1.0}) == {"some_key": "a"}
+
+
+def test_a_zero_acceleration_or_jerk_is_skipped_for_the_lowest() -> None:
+    """Bambu Studio writes no acceleration or jerk command for 0 (#10069): each
+    `_acceleration` and `_jerk` key's 0 is "the default" or "off", never the most careful."""
+    for key in (
+        "default_acceleration",
+        "initial_layer_acceleration",
+        "travel_acceleration",
+        "prime_tower_acceleration",
+        "default_jerk",
+        "travel_jerk",
+    ):
+        values = {1: {key: "0"}, 2: {key: "500"}, 3: {key: "300"}}
+        assert print_wide(values, {1: 9.0, 2: 1.0, 3: 1.0}) == {key: "300"}, key
+
+
+def test_every_slots_zero_acceleration_stays_zero() -> None:
+    values = {1: {"default_acceleration": "0"}, 2: {"default_acceleration": "0.0"}}
+    assert print_wide(values, {1: 1.0, 2: 9.0}) == {"default_acceleration": "0"}
+
+
+def test_a_zero_is_skipped_position_by_position() -> None:
+    values = {
+        1: {"travel_acceleration": ["0", "6000"]},
+        2: {"travel_acceleration": ["8000", "0"]},
+        3: {"travel_acceleration": ["9000", "0"]},
+    }
+    assert print_wide(values, None) == {"travel_acceleration": ["8000", "6000"]}
+
+
+def test_a_zero_percent_acceleration_is_skipped() -> None:
+    values = {
+        1: {"sparse_infill_acceleration": "0%"},
+        2: {"sparse_infill_acceleration": "80%"},
+    }
+    assert print_wide(values, {1: 9.0, 2: 1.0}) == {"sparse_infill_acceleration": "80%"}
+
+
+def test_a_zero_speed_is_still_the_lowest() -> None:
+    values = {1: {"initial_layer_speed": "0"}, 2: {"initial_layer_speed": "30"}}
+    assert print_wide(values, {1: 1.0, 2: 9.0}) == {"initial_layer_speed": "0"}

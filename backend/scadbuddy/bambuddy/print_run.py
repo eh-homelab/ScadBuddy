@@ -2494,9 +2494,9 @@ async def _filament_values(
 ) -> FilamentBaselines:
     """The process values the slice would take from the slots' ScadBuddy filament
     presets (#9992) and the print-wide ones over the slots, as `slice_prepare` takes
-    them: no per-part one whose key the plan's process overrides set
+    them: no per-part or print-wide one whose key the plan's process overrides set
     (:func:`planned_process_overrides`, from the profiles and supports in
-    ``presets_read``), and none on a copy with a painted part on the plate
+    ``presets_read``), no per-part one on a copy with a painted part on the plate
     (`plate_volumes`), with no ``model_settings.config``, or whose parts cannot be
     written (`takes_part_defaults`). None when it takes none:
     Bambuddy's slicer, the request's switch off, no resolved plate, no ScadBuddy presets
@@ -2556,6 +2556,10 @@ async def _filament_values(
                 "print_check.slot_volumes", _plate_read, payload, plate, defaults, skip
             )
     skipped = read is not None and (read.painted or not takes)
+    # The slice writes no print-wide value over a key the plan states, `curr_bed_type`
+    # among them when the plan names a plate type (`presets.py` `with_print_wide`).
+    stated = skip | ({"curr_bed_type"} if resolved[0].bed_type else set())
+    wide = {slot: {k: v for k, v in own.items() if k not in stated} for slot, own in values.items()}
     slots = [
         SlotProcessValues(
             slot=slot,
@@ -2564,12 +2568,12 @@ async def _filament_values(
             per_part={} if skipped else parts[slot],
             print_wide=print_wide({slot: own}, None),
         )
-        for slot, own in sorted(values.items())
+        for slot, own in sorted(wide.items())
     ]
     listed = [slot for slot in slots if slot.per_part or slot.print_wide]
     if not listed:
         return FilamentBaselines()
-    return FilamentBaselines(listed, print_wide(values, None if read is None else read.volumes))
+    return FilamentBaselines(listed, print_wide(wide, None if read is None else read.volumes))
 
 
 async def _process_part_settings(

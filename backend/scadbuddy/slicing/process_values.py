@@ -2,7 +2,8 @@
 
 A key in `PART_KEYS` is written on the printed parts of its slot. Every other key
 is print-wide, so one value is taken over the plate's slots: the most careful one
-(`CAREFUL`; a fan key has none) when every slot's value is a number, else the slot
+(`CAREFUL`; a fan key has none; a 0 that means the default is skipped, `ZERO_IS_DEFAULT`)
+when every slot's value is a number, else the slot
 with the largest printed volume.
 """
 
@@ -31,6 +32,20 @@ CAREFUL: Final[tuple[tuple[str, Order], ...]] = (
     ("_flow", "lowest"),
     ("_compensation", "largest"),
 )
+
+#: The suffixes whose 0 is no value: for each `_acceleration` and `_jerk` key, Bambu Studio
+#: (v02.09.02.62, read 2026-12-07) writes no command for a 0. `GCodeWriter::set_acceleration_impl`
+#: returns nothing for an acceleration of 0 and `set_jerk_xy` nothing for a jerk under 0.01
+#: (https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/GCodeWriter.cpp).
+#: `GCode::_extrude` takes `default_acceleration` and `default_jerk` for a role whose own
+#: key is 0, and a 0 `default_acceleration` or `default_jerk` turns that control off; a 0
+#: `travel_short_distance_acceleration` uses the travel acceleration (`GCode::travel_to`)
+#: (https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/GCode.cpp).
+#: `PrintConfig.cpp` says the same for `inner_wall_acceleration` and
+#: `prime_tower_acceleration`: "0 means using" the default
+#: (https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/PrintConfig.cpp).
+#: So the most careful value is the lowest non-zero one, and 0 only when every slot's is 0.
+ZERO_IS_DEFAULT: Final[tuple[str, ...]] = ("_acceleration", "_jerk")
 
 
 def careful_order(key: str) -> Order | None:
@@ -105,7 +120,7 @@ def _merge(
 ) -> ProcessValue:
     order = careful_order(key)
     if order is not None and len(setters) > 1:
-        merged = _by_order(order, list(setters.values()))
+        merged = _by_order(order, list(setters.values()), key.endswith(ZERO_IS_DEFAULT))
         if merged is not None:
             return merged
     if len(setters) == 1 or not volumes:
@@ -113,24 +128,31 @@ def _merge(
     return setters[max(setters, key=lambda slot: (volumes.get(slot, 0.0), -slot))]
 
 
-def _by_order(order: Order, candidates: list[ProcessValue]) -> ProcessValue | None:
+def _by_order(
+    order: Order, candidates: list[ProcessValue], zero_is_default: bool
+) -> ProcessValue | None:
     if all(isinstance(c, str) for c in candidates):
         columns = [[c] for c in candidates if isinstance(c, str)]
-        picked = _pick_columns(order, columns)
+        picked = _pick_columns(order, columns, zero_is_default)
         return None if picked is None else picked[0]
     lists = [c for c in candidates if isinstance(c, list)]
     if len(lists) != len(candidates) or len({len(c) for c in lists}) != 1:
         return None
-    return _pick_columns(order, lists)
+    return _pick_columns(order, lists, zero_is_default)
 
 
-def _pick_columns(order: Order, rows: list[list[str]]) -> list[str] | None:
+def _pick_columns(order: Order, rows: list[list[str]], zero_is_default: bool) -> list[str] | None:
+    """Each position's pick over the slots; with ``zero_is_default`` (`ZERO_IS_DEFAULT`)
+    a 0 is left out of the pick while any slot's value there is not 0."""
     picked: list[str] = []
     for column in zip(*rows, strict=True):
         parsed = [_number(text) for text in column]
         numbers = [p for p in parsed if p is not None]
         if len(numbers) != len(parsed) or len({percent for _, percent in numbers}) != 1:
             return None
+        pairs = list(zip(column, numbers, strict=True))
+        if zero_is_default:
+            pairs = [pair for pair in pairs if pair[1][0] != 0] or pairs
         pick = min if order == "lowest" else max
-        picked.append(pick(zip(column, numbers, strict=True), key=lambda t: t[1][0])[0])
+        picked.append(pick(pairs, key=lambda t: t[1][0])[0])
     return picked

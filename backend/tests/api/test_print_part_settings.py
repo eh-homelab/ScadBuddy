@@ -579,6 +579,31 @@ def test_a_slicer_setting_beats_the_filaments_part_value(
     assert not check["slot_part_settings"]
 
 
+@native_marks
+def test_a_slicer_setting_beats_the_filaments_print_wide_value(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    """#10069: the slice takes no print-wide filament value for a key the plan's process
+    overrides set (`presets.py` `with_print_wide`), so the check lists none, neither per
+    slot nor over the plate; the per-part one still shows."""
+    row = lan_row(native_app, fake_lan)
+    own_filament_preset(native_app, pg_conninfo)
+
+    check = native_check(
+        native_app,
+        make_output(native_app, model),
+        row,
+        process_overrides={"initial_layer_speed": "35"},
+    )
+
+    assert [slot["per_part"] for slot in check["filament_process_values"]] == [
+        {"wall_loops": "4"},
+        {"wall_loops": "4"},
+    ]
+    assert [slot["print_wide"] for slot in check["filament_process_values"]] == [{}, {}]
+    assert check["filament_print_wide"] == {}
+
+
 def _written(native_app: TestClient, output: str, change: Any) -> None:
     """``output``'s model rewritten as the two-colour box and block, then ``change``d."""
     parts = [

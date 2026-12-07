@@ -115,7 +115,8 @@ _CREDENTIAL = "is a print host's credential"
 #: ``print_host_webui``, ``printhost_*``, ``host_type``). The ``CLI*ConfigDef`` options
 #: there (``export_*``, ``outputdir``, ``datadir`` …) are command-line flags, which no
 #: preset file sets. Any other key whose name starts ``printhost_`` or ``print_host`` is
-#: stripped too (:func:`is_host_side`).
+#: stripped too (:func:`is_host_side`). Go core's copy, `filamentpresets` `hostSideKeys`, is
+#: held to this one by `tests/fixtures/filament-preset-vectors.json` (#10069).
 HOST_SIDE_KEYS: dict[str, str] = {
     "post_process": _RUNS,
     "filename_format": _WRITES,
