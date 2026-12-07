@@ -34,6 +34,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
+import { cn } from '@/lib/utils'
 import { forkFailure, messageOf, messageProblem, NAME_MAX, restoreFailure, writeFailure, type WriteFailure } from './presetWrites'
 import { PROCESS_OVERRIDES, PROCESS_PREFIX, processValuesOf, splitsProcessValues } from './processValues'
 
@@ -87,10 +88,8 @@ export function Value({ value }: { value: unknown }) {
   return <span className="[overflow-wrap:anywhere]">{typeof value === 'string' ? value : JSON.stringify(value)}</span>
 }
 
-/** A preset name field: the width of the form, capped at a readable width that still shows a long name whole. */
-const NAME_FIELD = 'w-full max-w-2xl'
-/** The width of the name and the commit message fields of a new-preset form. */
-const FIELD_WIDTH = 'w-full sm:w-[32rem]'
+/** A form's name and commit message fields: the width of the form, capped at a readable width that still shows a long name whole. */
+export const FIELD_WIDTH = 'w-full max-w-2xl'
 
 export function Failure({ failure }: { failure: WriteFailure }) {
   return (
@@ -105,7 +104,7 @@ export function CommitMessageField({ value, onChange, disabled }: { value: strin
   const id = useId()
   const problem = messageProblem(value)
   return (
-    <div className="flex flex-col gap-1 text-[13px]">
+    <div className={cn('flex flex-col gap-1 text-[13px]', FIELD_WIDTH)}>
       <div className="flex items-baseline justify-between gap-2">
         <label htmlFor={id} className="font-medium">
           Commit message
@@ -213,9 +212,7 @@ function NewPresetForm({
           {`A name is at most ${NAME_MAX} characters.`}
         </p>
       )}
-      <div className={FIELD_WIDTH}>
-        <CommitMessageField value={message} onChange={setMessage} disabled={locked} />
-      </div>
+      <CommitMessageField value={message} onChange={setMessage} disabled={locked} />
       {failure && <Failure failure={failure} />}
       <div className="flex items-center gap-2">
         <Button type="submit" size="sm" disabled={busy || (frozen === null && (name.trim() === '' || tooLong || messageProblem(message) !== null))}>
@@ -270,6 +267,15 @@ const PROCESS_LABELS: AddedLabels = {
   more: 'Add another process value',
 }
 
+/**
+ * A setting's value: a one-line box with no resize grip, which takes a line for each item once it
+ * holds a list (one item on each line).
+ */
+function ValueBox({ value, className, ...props }: Omit<React.ComponentProps<typeof Textarea>, 'value' | 'rows'> & { value: string }) {
+  const lines = value.split('\n').length
+  return <Textarea {...props} value={value} rows={lines} className={cn('min-h-8 w-full py-1 font-mono text-[13px]', lines === 1 && 'resize-none', className)} />
+}
+
 /** Rows of new keys and their values, each with its Remove button, and a button for one more row. */
 function AddedRows({ rows, onChange, labels, locked, keyPlaceholder }: { rows: Added[]; onChange: (next: Added[]) => void; labels: AddedLabels; locked: boolean; keyPlaceholder: string }) {
   const nextId = useRef(Math.max(0, ...rows.map((row) => row.id)) + 1)
@@ -280,7 +286,7 @@ function AddedRows({ rows, onChange, labels, locked, keyPlaceholder }: { rows: A
       {rows.map((row) => (
         <div key={row.id} className="flex flex-wrap items-start gap-2">
           <Input aria-label={labels.key} placeholder={keyPlaceholder} value={row.key} disabled={locked} onChange={(event) => setRow(row.id, { key: event.target.value })} className="w-full font-mono sm:w-64" />
-          <Textarea aria-label={labels.value} placeholder="Value" value={row.value} rows={1} disabled={locked} onChange={(event) => setRow(row.id, { value: event.target.value })} className="min-h-8 w-full py-1 font-mono text-[13px] sm:w-64" />
+          <ValueBox aria-label={labels.value} placeholder="Value" value={row.value} disabled={locked} onChange={(event) => setRow(row.id, { value: event.target.value })} className="sm:w-64" />
           <Button type="button" variant="outline" size="sm" disabled={locked} aria-label={labels.remove(row.key.trim())} onClick={() => onChange(rows.filter((one) => one.id !== row.id))}>
             Remove
           </Button>
@@ -403,13 +409,11 @@ export function EditForm({
         </th>
         <td className="px-2 py-1.5">
           {editable(value) ? (
-            <Textarea
+            <ValueBox
               aria-label={`Value of ${named}`}
               value={values[field] ?? toText(value)}
               disabled={gone || locked}
-              rows={1}
               onChange={(event) => setValues((was) => ({ ...was, [field]: event.target.value }))}
-              className="min-h-8 py-1 font-mono text-[13px]"
             />
           ) : (
             <span className="text-muted-foreground">This value is not text. Edit it in Bambu Studio.</span>
@@ -443,7 +447,7 @@ export function EditForm({
       </p>
       <label className="flex flex-col gap-1 text-[13px]">
         <span className="font-medium">Name</span>
-        <Input aria-label="Name" value={name} onChange={(event) => setName(event.target.value)} maxLength={200} disabled={locked} className={NAME_FIELD} />
+        <Input aria-label="Name" value={name} onChange={(event) => setName(event.target.value)} maxLength={200} disabled={locked} className={FIELD_WIDTH} />
       </label>
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-3">
@@ -497,9 +501,7 @@ export function EditForm({
           {field}: a list item is empty. Fill it in or delete the line.
         </p>
       ))}
-      <div className="w-full sm:w-[32rem]">
-        <CommitMessageField value={message} onChange={setMessage} disabled={locked} />
-      </div>
+      <CommitMessageField value={message} onChange={setMessage} disabled={locked} />
       {failure && <Failure failure={failure} />}
       <div className="flex items-center gap-2">
         <Button type="submit" size="sm" disabled={busy || (!locked && (nothing || badMessage || name.trim() === '' || emptyItems.length > 0))}>

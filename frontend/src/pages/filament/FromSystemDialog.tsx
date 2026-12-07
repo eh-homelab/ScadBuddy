@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ApiError } from '../../api/client'
 import { charCount, listSystemPresets, presetFromSystem, problemCode, type PresetDetail, type PresetFromSystem, type SystemPreset } from '../../api/filamentPresets'
 import { Button } from '@/components/ui/button'
@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { cn } from '@/lib/utils'
-import { CommitMessageField, Failure } from './PresetForms'
+import { CommitMessageField, Failure, FIELD_WIDTH } from './PresetForms'
 import { cutName, fromSystemFailure, messageOf, messageProblem, NAME_MAX, nozzleSizes, printerModels, WRITES_OFF_TEXT, type WriteFailure } from './presetWrites'
 
 /** The most rows the list draws; a search finds the rest. */
@@ -61,6 +61,7 @@ export function FromSystemDialog({ onMade, onClose }: { onMade: (made: PresetDet
   const [off, setOff] = useState(false)
   const nameId = useId()
   const listId = useId()
+  const searchRef = useRef<HTMLInputElement>(null)
 
   // Each read is the effect's, so its cleanup drops the answer of a read the dialog no longer waits for.
   useEffect(() => {
@@ -135,7 +136,14 @@ export function FromSystemDialog({ onMade, onClose }: { onMade: (made: PresetDet
 
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
-      <DialogContent className="flex max-h-[90vh] flex-col sm:max-w-2xl">
+      <DialogContent
+        className="flex max-h-[90vh] flex-col sm:max-w-2xl"
+        onOpenAutoFocus={(event) => {
+          // The person picks a Bambu process first, so the focus starts in its search.
+          event.preventDefault()
+          searchRef.current?.focus()
+        }}
+      >
         <DialogHeader>
           <DialogTitle>New from a Bambu process</DialogTitle>
           <DialogDescription>
@@ -150,11 +158,12 @@ export function FromSystemDialog({ onMade, onClose }: { onMade: (made: PresetDet
                 Bambu process
               </h3>
               <Input
+                ref={searchRef}
                 type="search"
                 aria-label="Search Bambu processes"
                 placeholder="Layer height, name or printer"
                 value={search}
-                disabled={presets === null || locked}
+                disabled={locked}
                 onChange={(event) => setSearch(event.target.value)}
                 className="h-8 w-full text-[13px] sm:w-64"
               />
@@ -222,7 +231,7 @@ export function FromSystemDialog({ onMade, onClose }: { onMade: (made: PresetDet
                   setNamed(true)
                   setName(event.target.value)
                 }}
-                className="w-full max-w-2xl text-[13px]"
+                className={cn(FIELD_WIDTH, 'text-[13px]')}
               />
               {picked && (
                 <p id={`${nameId}-hint`} className="text-muted-foreground">
@@ -235,9 +244,7 @@ export function FromSystemDialog({ onMade, onClose }: { onMade: (made: PresetDet
                 </p>
               )}
             </div>
-            <div className="w-full sm:w-[32rem]">
-              <CommitMessageField value={message} onChange={setMessage} disabled={locked || off} />
-            </div>
+            <CommitMessageField value={message} onChange={setMessage} disabled={locked || off} />
             {failure && <Failure failure={failure} />}
           </section>
         </div>

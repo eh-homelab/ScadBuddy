@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
 import { noSystemPresets, writePending, writesOff } from '../../mocks/features/filament/presets'
 import { server } from '../../mocks/server'
+import { widthLimits } from '../../test/fieldWidth'
 import { renderPage } from '../../test/utils'
 import { FromSystemDialog } from './FromSystemDialog'
 
@@ -39,6 +40,21 @@ describe('FromSystemDialog', () => {
     expect(within(dialog).getByRole('radio', { name: /@BBL X1C/ })).toBeInTheDocument()
     await user.type(within(dialog).getByRole('searchbox', { name: 'Search Bambu processes' }), 'zzz')
     expect(within(dialog).getByText(/No Bambu process matches/)).toBeInTheDocument()
+  })
+
+  it('opens with the focus in the search box', async () => {
+    const { dialog } = await open()
+    const search = within(dialog).getByRole('searchbox', { name: 'Search Bambu processes' })
+    await waitFor(() => expect(search).toHaveFocus())
+    await within(dialog).findByRole('radio', { name: new RegExp(STANDARD) })
+    expect(search).toHaveFocus()
+  })
+
+  it('gives the commit message the width of the name field', async () => {
+    const { dialog } = await open()
+    const name = within(dialog).getByRole('textbox', { name: 'Name' })
+    expect(widthLimits(name, dialog)).not.toEqual([])
+    expect(widthLimits(within(dialog).getByRole('textbox', { name: 'Commit message' }), dialog)).toEqual(widthLimits(name, dialog))
   })
 
   it('lists the H2C processes first, then the rest, each by name', async () => {
