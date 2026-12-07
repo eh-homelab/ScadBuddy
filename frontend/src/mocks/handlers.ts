@@ -122,6 +122,7 @@ export const NO_MODEL_CHOICES: Required<ModelPrintChoices> = {
   force_colour_match: null,
   process_overrides: null,
   filament_settings: null,
+  filament_process_values: null,
 }
 
 /** The backend's forget rule (`set_model_choices`): the body equals `ModelPrintChoices()`. */

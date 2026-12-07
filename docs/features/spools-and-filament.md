@@ -386,6 +386,20 @@ Copy, edit, restore, fork, pull, detach, re-base (onto a process preset) and the
 as for a filament preset, and its back link opens the process view. The agent's tools are
 `process_preset_*` (`agent/src/tools/processPresets.ts`), with no mirror tool.
 
+A filament preset's process values (#9992, plan
+`docs/superpowers/plans/2026-12-07-process-values-per-part.md`). A filament preset's document
+may hold `process_overrides`, a map of Bambu Studio process keys to a text or a list of
+texts, with no list of allowed keys (#2998). A slice on ScadBuddy's own slicer applies them
+while the print dialog's switch "Apply filament process values" is on
+([print-dialog-and-slicing.md](print-dialog-and-slicing.md)). The page shows them under the
+document as "Process values", one row for each key, and the document's filter narrows them
+too (`PresetPage.tsx` `ProcessValues`). On a fork each row is marked "own" or "from
+sb-<base> v<n>" by its dotted key, `process_overrides.<key>`, which is how `own_keys` names
+it. A process preset has no such section. "Edit" shows them as rows of their own, with "Add
+a process value", and sends each as `process_overrides.<key>` in `set` and `unset`
+(`PresetForms.tsx` `EditForm`). The versions and the compare list each changed value by its
+dotted key (`processValues.ts` `expandProcessChanges`), as the base changes and the pull do.
+
 Go checks the body and then starts core's workflow `LibraryRun`. Its one step is a
 Python activity on the `library` queue (`filament_preset_copy`, `filament_preset_edit`,
 `filament_preset_restore` or `filament_preset_mirror_again`,

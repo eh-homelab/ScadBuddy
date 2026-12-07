@@ -1,7 +1,7 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
-import { BEHIND_FORK, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, PROCESS_FORK, PROCESS_PRESET, presetsOff, writesOff } from '../../mocks/features/filament/presets'
+import { BEHIND_FORK, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, PROCESS_FORK, PROCESS_PRESET, PROCESS_VALUES, PROCESS_VALUES_FORK, presetsOff, writesOff } from '../../mocks/features/filament/presets'
 import { server } from '../../mocks/server'
 import { detachPreset, forkPreset, getPreset, presetFromSystem, type PresetDetach } from '../../api/filamentPresets'
 import { T } from '../../mocks/features/filament/seed'
@@ -1185,6 +1185,100 @@ describe('the preset page', () => {
       expect(await screen.findByText('Saved as v2.')).toBeInTheDocument()
       const row = within(screen.getByRole('region', { name: 'Document' })).getByText('wall_loops').closest('tr')!
       expect(row).toHaveTextContent('3')
+    })
+  })
+
+  describe("a filament preset's process values (#9992)", () => {
+    const processTable = () => within(screen.getByRole('region', { name: 'Document' })).getByRole('table', { name: 'Process values' })
+    const rowOf = (table: HTMLElement, key: string) => within(table).getByText(key, { exact: true }).closest('tr')!
+
+    it("lists a filament preset's process values", async () => {
+      show(PROCESS_VALUES)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Quiet PLA walls' })).toBeInTheDocument()
+      const doc = screen.getByRole('region', { name: 'Document' })
+      expect(within(doc).getByRole('heading', { name: 'Process values' })).toBeInTheDocument()
+      const table = processTable()
+      expect(rowOf(table, 'outer_wall_speed')).toHaveTextContent('120')
+      expect(rowOf(table, 'bridge_flow')).toHaveTextContent('0.9')
+      const keys = within(doc).getByRole('table', { name: 'Document keys' })
+      expect(within(keys).getByText('nozzle_temperature')).toBeInTheDocument()
+      expect(within(keys).queryByText('process_overrides')).not.toBeInTheDocument()
+    })
+
+    it('says a filament preset sets no process values, and a process preset shows no such section', async () => {
+      show(3)
+      const doc = await screen.findByRole('region', { name: 'Document' })
+      expect(await within(doc).findByText('This preset sets no process values.')).toBeInTheDocument()
+      cleanup()
+      show(PROCESS_PRESET)
+      expect(await screen.findByText('Process preset')).toBeInTheDocument()
+      expect(within(screen.getByRole('region', { name: 'Document' })).queryByRole('heading', { name: 'Process values' })).not.toBeInTheDocument()
+    })
+
+    it('an edit sends a dotted process key', async () => {
+      const seen: unknown[] = []
+      server.use(
+        http.patch(`/api/v1/filament/presets/${PROCESS_VALUES}`, async ({ request }) => {
+          seen.push(await request.json())
+          return HttpResponse.json({ changed: true, preset: detail({ id: PROCESS_VALUES, version: 2 }) })
+        }),
+      )
+      const { user } = show(PROCESS_VALUES)
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      expect(within(form).queryByRole('textbox', { name: 'Value of process_overrides' })).not.toBeInTheDocument()
+      const speed = within(form).getByRole('textbox', { name: 'Value of process value outer_wall_speed' })
+      await user.clear(speed)
+      await user.type(speed, '100')
+      await user.click(within(form).getByRole('checkbox', { name: 'Remove process value bridge_flow' }))
+      await user.type(within(form).getByRole('textbox', { name: 'New process key' }), 'inner_wall_speed')
+      await user.type(within(form).getByRole('textbox', { name: 'New process value' }), '150')
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      await waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]).toEqual({
+        expected_version: 1,
+        set: { 'process_overrides.outer_wall_speed': '100', 'process_overrides.inner_wall_speed': '150' },
+        unset: ['process_overrides.bridge_flow'],
+      })
+    })
+
+    it('a saved edit shows the new value, and the versions name each changed process value', async () => {
+      const { user } = show(PROCESS_VALUES)
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      const speed = within(form).getByRole('textbox', { name: 'Value of process value outer_wall_speed' })
+      await user.clear(speed)
+      await user.type(speed, '100')
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      expect(await screen.findByText('Saved as v2. Sent to Bambuddy.')).toBeInTheDocument()
+      expect(rowOf(processTable(), 'outer_wall_speed')).toHaveTextContent('100')
+      const versions = screen.getByRole('list', { name: 'Keys changed in v2' })
+      expect(await within(versions).findByText('process_overrides.outer_wall_speed')).toBeInTheDocument()
+      expect(within(versions).queryByText('process_overrides')).not.toBeInTheDocument()
+      const compare = screen.getByRole('table', { name: 'Changed keys, v1 to v2' })
+      const row = within(compare).getByText('process_overrides.outer_wall_speed').closest('tr')!
+      expect(within(row).getByText('120')).toBeInTheDocument()
+      expect(within(row).getByText('100')).toBeInTheDocument()
+      expect(within(compare).queryByText('process_overrides.bridge_flow')).not.toBeInTheDocument()
+    })
+
+    it('a fork marks its own process value', async () => {
+      const { user } = show(PROCESS_VALUES_FORK)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Quiet PLA walls, slower' })).toBeInTheDocument()
+      const table = processTable()
+      expect(within(rowOf(table, 'outer_wall_speed')).getByText('own')).toBeInTheDocument()
+      expect(rowOf(table, 'outer_wall_speed')).toHaveTextContent('80')
+      expect(within(rowOf(table, 'bridge_flow')).getByText(`from sb-${PROCESS_VALUES} v1`)).toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      expect(within(form).getByRole('checkbox', { name: "Use the base's value for process value outer_wall_speed" })).toBeInTheDocument()
+      expect(within(form).queryByRole('checkbox', { name: /bridge_flow/ })).not.toBeInTheDocument()
+      await user.click(within(form).getByRole('checkbox', { name: "Use the base's value for process value outer_wall_speed" }))
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      expect(await screen.findByText(/^Saved as v2/)).toBeInTheDocument()
+      expect(rowOf(processTable(), 'outer_wall_speed')).toHaveTextContent('120')
+      expect(within(rowOf(processTable(), 'outer_wall_speed')).getByText(`from sb-${PROCESS_VALUES} v1`)).toBeInTheDocument()
     })
   })
 })

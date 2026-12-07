@@ -467,3 +467,58 @@ test.describe('process presets (#9991)', () => {
     await expect(page.getByRole('region', { name: 'Document' }).getByRole('row', { name: /wall_loops/ })).toContainText('4')
   })
 })
+
+test.describe('process values (#9992)', () => {
+  test.skip(
+    !!process.env.E2E_BASE_URL,
+    'msw-backed; the real stack is covered by real-backend.spec.ts',
+  )
+
+  const saveEdit = async (page: Page, fill: (form: Locator) => Promise<void>) => {
+    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    const form = page.getByRole('form', { name: 'Edit preset' })
+    await fill(form)
+    await form.getByRole('button', { name: 'Save edit' }).click()
+    await expect(form).toBeHidden()
+  }
+  const processRow = (page: Page, key: string) =>
+    page.getByRole('region', { name: 'Document' }).getByRole('table', { name: 'Process values' }).getByRole('row', { name: new RegExp(`^${key}\\b`) })
+
+  test('adds outer_wall_speed to a filament preset, forks it, changes it on the base and pulls it', async ({ page }) => {
+    await page.goto('/filament/presets/3')
+    await expect(page.getByRole('heading', { level: 1, name: 'My PLA, slower' })).toBeVisible()
+    await expect(page.getByText('This preset sets no process values.')).toBeVisible()
+
+    await saveEdit(page, async (form) => {
+      await form.getByRole('textbox', { name: 'New process key' }).fill('outer_wall_speed')
+      await form.getByRole('textbox', { name: 'New process value' }).fill('120')
+    })
+    await expect(page.getByText(/^Saved as v3\./)).toBeVisible()
+    await expect(processRow(page, 'outer_wall_speed')).toContainText('120')
+
+    await page.getByRole('button', { name: 'Fork', exact: true }).click()
+    const fork = page.getByRole('form', { name: 'Fork this preset' })
+    await fork.getByRole('textbox', { name: 'Name of the fork' }).fill('Slow PLA, quiet walls')
+    await fork.getByRole('button', { name: 'Create fork' }).click()
+    await expect(page.getByRole('heading', { level: 1, name: 'Slow PLA, quiet walls' })).toBeVisible()
+    await expect(processRow(page, 'outer_wall_speed')).toContainText('from sb-3 v3')
+
+    // The base changes the value the fork takes from it.
+    await page.getByRole('link', { name: 'My PLA, slower' }).click()
+    await expect(page.getByRole('heading', { level: 1, name: 'My PLA, slower' })).toBeVisible()
+    await saveEdit(page, (form) => form.getByRole('textbox', { name: 'Value of process value outer_wall_speed' }).fill('90'))
+    await expect(page.getByText(/^Saved as v4\./)).toBeVisible()
+
+    await page.getByRole('region', { name: 'Forks' }).getByRole('link', { name: 'Slow PLA, quiet walls' }).click()
+    const changes = page.getByRole('region', { name: 'Base changes' })
+    await expect(changes.getByRole('row', { name: /process_overrides\.outer_wall_speed/ })).toContainText('90')
+    await changes.getByRole('button', { name: 'Pull v4' }).click()
+    const pull = page.getByRole('alertdialog', { name: 'Pull sb-3 v4?' })
+    await pull.getByRole('button', { name: 'Pull' }).click()
+    await expect(pull).toBeHidden()
+    await expect(page.getByText(/^Pulled sb-3 v4 as v2\./)).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Base changes' })).toHaveCount(0)
+    await expect(processRow(page, 'outer_wall_speed')).toContainText('90')
+    await expect(processRow(page, 'outer_wall_speed')).toContainText('from sb-3 v4')
+  })
+})

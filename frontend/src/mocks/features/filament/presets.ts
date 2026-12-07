@@ -57,6 +57,9 @@ import { T } from './seed'
  * the image's Bambu processes, which `GET …/system?kind=process` answers, and `POST …/from-system`
  * copies one as `systemcopy.go` and `process_presets.py` do; `noSystemPresets()` is an image with
  * no profile tree (503 `no_system_presets`).
+ *
+ * #9992 — a filament preset's process values: `PROCESS_VALUES` holds a `process_overrides` map and
+ * `PROCESS_VALUES_FORK` owns one of its values by the dotted key `process_overrides.<key>`.
  */
 
 const BASE = '/api/v1/filament/presets'
@@ -73,6 +76,10 @@ export const EVEN_FORK = 8
 export const PROCESS_PRESET = 9
 /** A fork of `PROCESS_PRESET` pinned at its current version. */
 export const PROCESS_FORK = 10
+/** A manual filament preset whose document holds process values (`process_overrides`, #9992). */
+export const PROCESS_VALUES = 11
+/** A fork of `PROCESS_VALUES` pinned at its current version, which sets its own `outer_wall_speed`. */
+export const PROCESS_VALUES_FORK = 12
 
 /** The Bambu Studio version the mock's profile tree is, as a copy's default message names it. */
 const BAMBU_STUDIO_VERSION = '02.05.00.66'
@@ -256,6 +263,25 @@ function seeded(): Seeded[] {
           version: forkVersion(1, SHA(PROCESS_FORK), 1, `Fork sb-${PROCESS_FORK} from sb-${PROCESS_PRESET} version 1`, PROCESS_PRESET),
           document: { name: 'Draft, four walls', ...standard, wall_loops: '4' },
           own_keys: ['name', 'wall_loops'],
+        },
+      ],
+    },
+    {
+      row: row(PROCESS_VALUES, 'manual', { name: 'Quiet PLA walls' }),
+      versions: [
+        {
+          version: version(1, 'copy', SHA(PROCESS_VALUES)),
+          document: { name: 'Quiet PLA walls', nozzle_temperature: ['220'], process_overrides: { bridge_flow: '0.9', outer_wall_speed: '120' } },
+        },
+      ],
+    },
+    {
+      row: row(PROCESS_VALUES_FORK, 'manual', { name: 'Quiet PLA walls, slower' }),
+      versions: [
+        {
+          version: forkVersion(1, SHA(PROCESS_VALUES_FORK), 1, `Fork sb-${PROCESS_VALUES_FORK} from sb-${PROCESS_VALUES} version 1`, PROCESS_VALUES),
+          document: { name: 'Quiet PLA walls, slower', nozzle_temperature: ['220'], process_overrides: { bridge_flow: '0.9', outer_wall_speed: '80' } },
+          own_keys: ['name', 'process_overrides.outer_wall_speed'],
         },
       ],
     },
