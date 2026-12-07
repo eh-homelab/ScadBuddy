@@ -891,7 +891,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   write).
   `slicing/catalogue.py` and `slicing/values.py` give a native run the image's
   presets and a process preset's values in Bambuddy's shapes, with ScadBuddy's own
-  filament presets as `local` `sb-<id>` refs (`Profiles.own`, #7176). No Bambuddy local
+  filament and process presets as `local` `sb-<id>` refs (`Profiles.own`, #7176, #9991). No Bambuddy local
   preset is offered, valued or sliced (#7244, the owner's decision of 2026-11-23: the kept
   copy `held_local_presets` was dropped in #7275; a binding or override
   that names one is refused, `presets.py` `bambuddy_local_refusal`, and the dialog says so,

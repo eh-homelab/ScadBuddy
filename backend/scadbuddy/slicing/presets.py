@@ -20,12 +20,14 @@ Where a preset comes from:
   2026-10-18 against the live ``ghcr.io/maziggy/bambuddy:daily@sha256:99684c2f…`` with
   ``source=cloud&id=GFSB00_22``), so a cloud user preset in the printer or filament slot
   is refused.
-- A ``local`` filament ref ``sb-<id>`` is ScadBuddy's own preset (#7176,
-  :attr:`Profiles.own`, `slicing/own_presets.py`): its current document, flattened over
-  the tree by its ``inherits`` (:meth:`Profiles.flatten_over`), so a parent this Bambu
-  Studio lacks refuses it, naming the parent, rather than slicing a document that the CLI
-  would fill from its defaults. It is never read from Bambuddy. Its key carries the built
-  file's digest in the same ``from_bambuddy`` slot, so a new version slices again.
+- A ``local`` filament or process ref ``sb-<id>`` is ScadBuddy's own preset of that
+  slot's kind (#7176, #9991, :attr:`Profiles.own`, `slicing/own_presets.py`,
+  :func:`own_flat`): its current document, flattened over the tree by its ``inherits``
+  (:meth:`Profiles.flatten_over`), so a parent this Bambu Studio lacks refuses it, naming
+  the parent, rather than slicing a document that the CLI would fill from its defaults.
+  A preset of the other kind is refused as one ScadBuddy does not have. It is never read
+  from Bambuddy. Its key carries the built file's digest in the same ``from_bambuddy``
+  slot, so a new version slices again.
 - Any other ``local`` ref is a Bambuddy local preset, of any slot, and is refused (#7244,
   the owner's decision of 2026-11-23: ScadBuddy owns its presets, and the native slicer
   reads no Bambuddy local preset, from a copy or from Bambuddy). A filament one is
@@ -75,7 +77,7 @@ from scadbuddy.bambuddy.dispatch import SlicePlan, slice_request
 from scadbuddy.bambuddy.models import PresetRef, ProcessValue
 from scadbuddy.bambuddy.process_overrides import without_host_side
 from scadbuddy.core.credentials import strip_credentials
-from scadbuddy.slicing.own_presets import sb_id
+from scadbuddy.slicing.own_presets import PresetKind, sb_id
 from scadbuddy.slicing.profiles import (
     Flat,
     Kind,
@@ -87,6 +89,8 @@ from scadbuddy.slicing.profiles import (
 
 Slot = Literal["printer", "process", "filament"]
 _KINDS: dict[Slot, Kind] = {"printer": "machine", "process": "process", "filament": "filament"}
+#: The kind of ScadBuddy preset each slot reads (#9991); the printer slot reads none.
+_OWN_KINDS: dict[Slot, PresetKind] = {"process": "process", "filament": "filament"}
 
 
 class PresetFiles(BaseModel):
@@ -179,7 +183,7 @@ async def _resolve(
     if ref.source == "local":
         own_id = sb_id(ref.id)
         if own_id is not None:
-            return await _own(slot, ref, own_id, profiles), True
+            return await own_flat(slot, ref, own_id, profiles), True
         raise ProfileError(bambuddy_local_refusal(slot, ref.id))
     name = await names.of(ref) or ref.id
     if slot != "process":
@@ -223,18 +227,20 @@ def bambuddy_local_refusal(slot: str, preset_id: str) -> str:
     return f"{what}: ScadBuddy reads no Bambuddy local preset. Choose one of Bambu Studio's"
 
 
-async def _own(slot: Slot, ref: PresetRef, preset_id: int, profiles: Profiles) -> Flat:
-    """A ScadBuddy preset's file (#7176, `slicing/own_presets.py`): its current document,
-    flattened over the image's tree by its ``inherits`` (the module's docstring). Never
-    read from Bambuddy, with a client or without."""
+async def own_flat(slot: Slot, ref: PresetRef, preset_id: int, profiles: Profiles) -> Flat:
+    """A ScadBuddy preset's file (#7176, #9991, `slicing/own_presets.py`): the current
+    document of the preset of ``slot``'s kind, flattened over the image's tree by its
+    ``inherits`` (the module's docstring). Never read from Bambuddy, with a client or
+    without."""
     what = f"the native slicer cannot read ScadBuddy {slot} preset {ref.id}"
-    if slot != "filament":
-        raise ProfileError(f"{what}: ScadBuddy's own presets are filament presets")
+    kind = _OWN_KINDS.get(slot)
+    if kind is None:
+        raise ProfileError(f"{what}: ScadBuddy's own presets are filament and process presets")
     if profiles.own is None:
         raise ProfileError(f"{what}: this process reads no ScadBuddy presets")
-    doc = (await profiles.own.documents([preset_id])).get(preset_id)
+    doc = (await profiles.own.documents([preset_id], kind)).get(preset_id)
     if doc is None:
-        raise ProfileError(f"{what}: ScadBuddy has no such preset")
+        raise ProfileError(f"{what}: ScadBuddy has no such {kind} preset")
     if not doc:
         raise ProfileError(f"{what}: it holds no settings")
     name = doc.get("name")

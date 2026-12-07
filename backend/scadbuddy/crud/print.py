@@ -1668,9 +1668,10 @@ OWN_PRESET_DOCUMENTS_MAX = 200
 
 
 class RemoteFilamentPresets:
-    """ScadBuddy's own filament presets (#7176, `slicing/own_presets.py` `OwnPresets`)
-    over ``…/print/own-presets`` (area ``own-presets``): what a native run's
-    catalogue and presets read. Reads only. No pool."""
+    """ScadBuddy's own filament and process presets (#7176, #9991,
+    `slicing/own_presets.py` `OwnPresets`) over ``…/print/own-presets`` (area
+    ``own-presets``): what a native run's catalogue and presets read. A row without a
+    ``kind`` (an older API's) is a filament preset. Reads only. No pool."""
 
     def __init__(self, client: CrudClient) -> None:
         self._client = client
@@ -1686,6 +1687,7 @@ class RemoteFilamentPresets:
                 filament_colour=row.get("filament_colour"),
                 compatible_printers=list(row.get("compatible_printers") or []),
                 bb_preset_id=row.get("bb_preset_id"),
+                kind="process" if row.get("kind") == "process" else "filament",
             )
             for row in body
         ]

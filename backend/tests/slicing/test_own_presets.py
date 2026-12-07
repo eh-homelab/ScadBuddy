@@ -17,7 +17,7 @@ from scadbuddy.bambuddy.resolver import resolve
 from scadbuddy.filament.models import EffectivePreset
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.own_presets import OwnRow, PresetKind, facts
-from scadbuddy.slicing.presets import build_presets, needs_bambuddy
+from scadbuddy.slicing.presets import build_presets, native_preset_key, needs_bambuddy
 from scadbuddy.slicing.profiles import ProfileError, Profiles
 from tests.slicing.conftest import PROFILES
 from tests.slicing.test_bambuddy_local_presets import h2c_choices, tray, tray_plan
@@ -34,6 +34,14 @@ SILK: dict[str, Any] = {
     "compatible_printers": [H2C],
     "nozzle_temperature": ["220"],
     "nozzle_temperature_range_low": ["205"],
+}
+
+#: A copy of a system process preset, with one value of its own (#9991 Ruling 5).
+PROCESS: dict[str, Any] = {
+    "name": "Mine",
+    "inherits": "0.20mm Standard @BBL H2C",
+    "compatible_printers": [H2C],
+    "wall_loops": "3",
 }
 
 
@@ -64,6 +72,7 @@ class MemoryOwn:
                     filament_colour=colour,
                     compatible_printers=printers,
                     bb_preset_id=self.bb.get(preset_id),
+                    kind=self.kinds.get(preset_id, "filament"),
                 )
             )
         return out
@@ -99,6 +108,65 @@ async def test_a_scadbuddy_preset_slices_from_its_store(own: MemoryOwn, plan: Sl
     own.docs[12] = {**SILK, "nozzle_temperature": ["225"]}
     again = await build_presets(_plan(plan, "sb-12"), profiles, None)
     assert again.from_bambuddy != files.from_bambuddy
+
+
+def _process(plan: SlicePlan, ref: str) -> SlicePlan:
+    return plan.model_copy(update={"process_preset": PresetRef(source="local", id=ref)})
+
+
+def _process_own(doc: dict[str, Any] = PROCESS) -> MemoryOwn:
+    return MemoryOwn({7: doc}, kinds={7: "process"})
+
+
+async def test_a_scadbuddy_process_preset_slices_over_its_system_parent(plan: SlicePlan) -> None:
+    profiles = Profiles(PROFILES, own=_process_own())
+    files = await build_presets(_process(plan, "sb-7"), profiles, None)
+    flat = json.loads(files.process)
+    assert flat == profiles.process("0.20mm Standard @BBL H2C") | {
+        "name": "Mine",
+        "wall_loops": "3",
+        "curr_bed_type": plan.bed_type,
+    }
+    assert "inherits" not in flat
+    assert "process" in files.from_bambuddy
+    assert not await needs_bambuddy(_process(plan, "sb-7"), profiles)
+
+
+async def test_a_new_process_version_slices_again(plan: SlicePlan) -> None:
+    """A new version's file is keyed by its digest, so the next print never reuses the
+    old version's slice (#9991 Review Focus 5)."""
+    own = _process_own()
+    profiles = Profiles(PROFILES, own=own)
+    process = _process(plan, "sb-7")
+    files = await build_presets(process, profiles, None)
+    own.docs[7] = {**PROCESS, "wall_loops": "4"}
+    again = await build_presets(process, profiles, None)
+    assert again.from_bambuddy["process"] != files.from_bambuddy["process"]
+    version = profiles.version
+    assert native_preset_key(process, 1, version, again.from_bambuddy) != native_preset_key(
+        process, 1, version, files.from_bambuddy
+    )
+
+
+async def test_a_process_preset_in_a_filament_slot_is_refused(plan: SlicePlan) -> None:
+    """Each slot reads its own kind (#9991 Review Focus 4)."""
+    profiles = Profiles(PROFILES, own=_process_own())
+    with pytest.raises(ProfileError, match=r"ScadBuddy has no such filament preset"):
+        await build_presets(_plan(plan, "sb-7"), profiles, None)
+
+
+async def test_a_filament_preset_in_the_process_slot_is_refused(
+    own: MemoryOwn, plan: SlicePlan
+) -> None:
+    profiles = Profiles(PROFILES, own=own)
+    with pytest.raises(ProfileError, match=r"ScadBuddy has no such process preset"):
+        await build_presets(_process(plan, "sb-12"), profiles, None)
+
+
+async def test_the_printer_slot_reads_no_scadbuddy_preset(own: MemoryOwn, plan: SlicePlan) -> None:
+    printer = plan.model_copy(update={"printer_preset": PresetRef(source="local", id="sb-12")})
+    with pytest.raises(ProfileError, match=r"are filament and process presets"):
+        await build_presets(printer, Profiles(PROFILES, own=own), None)
 
 
 async def test_a_scadbuddy_preset_that_is_gone_is_refused(plan: SlicePlan) -> None:

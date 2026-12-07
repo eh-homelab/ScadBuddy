@@ -15,6 +15,7 @@ from scadbuddy.bambuddy.supports import support_overrides
 from scadbuddy.slicing.profiles import ProfileImageError, Profiles
 from scadbuddy.slicing.values import NOT_IN_PROFILES, native_values, values_for
 from tests.slicing.conftest import PROFILES
+from tests.slicing.test_own_presets import PROCESS, SILK, MemoryOwn
 
 LEAF = PresetRef(source="standard", id="leaf")
 
@@ -47,6 +48,24 @@ async def test_a_ref_outside_the_trees_processes_is_unresolved(
     profiles: Profiles, ref: PresetRef
 ) -> None:
     values = await native_values(profiles)(ref)
+    assert values == PresetValues(resolved=False, reason=NOT_IN_PROFILES)
+
+
+async def test_a_scadbuddy_process_presets_values_are_its_flattened_document() -> None:
+    """ScadBuddy's own process preset (#9991): its document over its system parent."""
+    profiles = Profiles(PROFILES, own=MemoryOwn({7: PROCESS}, kinds={7: "process"}))
+    values = await native_values(profiles)(PresetRef(source="local", id="sb-7"))
+    assert values.resolved and values.reason is None
+    assert values.values == profiles.process("0.20mm Standard @BBL H2C") | {
+        "name": "Mine",
+        "wall_loops": "3",
+    }
+
+
+@pytest.mark.parametrize("ref", ["sb-99", "sb-12"], ids=["no-such-preset", "a-filament-preset"])
+async def test_an_unknown_local_process_ref_is_unresolved(ref: str) -> None:
+    profiles = Profiles(PROFILES, own=MemoryOwn({7: PROCESS, 12: SILK}, kinds={7: "process"}))
+    values = await native_values(profiles)(PresetRef(source="local", id=ref))
     assert values == PresetValues(resolved=False, reason=NOT_IN_PROFILES)
 
 

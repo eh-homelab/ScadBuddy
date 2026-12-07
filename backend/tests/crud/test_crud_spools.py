@@ -10,10 +10,11 @@ import inspect
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import httpx
 import pytest
+from fastapi import FastAPI
 
 from scadbuddy.api import crud_print
 from scadbuddy.api.crud_areas import CRUD_AREAS
@@ -31,7 +32,8 @@ from scadbuddy.crud.print import (
     RemoteNativeSlices,
 )
 from scadbuddy.library.settings_store import SettingsStore
-from scadbuddy.slicing.own_presets import OwnRow
+from scadbuddy.slicing.component import SlicingDep
+from scadbuddy.slicing.own_presets import OwnRow, PresetKind
 from scadbuddy.slicing.store import NativeSliceStore, SliceSubjectError
 from scadbuddy.worker import PRINT_CRUD_AREAS
 from tests.conftest import UNUSED_TEMPORAL_ADDRESS
@@ -149,7 +151,9 @@ async def test_the_own_presets_cross_as_the_store_answers() -> None:
         async def rows(self) -> list[OwnRow]:
             return [row]
 
-        async def documents(self, ids: list[int]) -> dict[int, dict[str, Any]]:
+        async def documents(
+            self, ids: list[int], kind: PresetKind = "filament"
+        ) -> dict[int, dict[str, Any]]:
             return {found: {**_HOSTED, "name": "Silk"} for found in ids if found == 12}
 
     slicing = SimpleNamespace(own=Own())
@@ -175,6 +179,40 @@ async def test_the_own_presets_cross_as_the_store_answers() -> None:
     assert set(got) == {12}
     assert not _CREDENTIALS & set(got[12])
     assert got[12]["print_host"] == "octopi.local"
+
+
+async def test_the_own_presets_routes_carry_the_kind() -> None:
+    """A row says its kind, and the documents route reads ``?kind=`` (#9991): left out
+    it is ``filament``, so an older worker's read answers as it did; any other kind is
+    refused."""
+    asked: list[tuple[list[int], PresetKind]] = []
+
+    class Own:
+        async def rows(self) -> list[OwnRow]:
+            return [OwnRow(id=7, name="Mine", sha256="a" * 64, kind="process")]
+
+        async def documents(
+            self, ids: list[int], kind: PresetKind = "filament"
+        ) -> dict[int, dict[str, Any]]:
+            asked.append((list(ids), kind))
+            return {}
+
+    app = FastAPI()
+    app.add_api_route("/own-presets", crud_print.own_filament_presets)
+    app.add_api_route("/own-presets/documents", crud_print.filament_preset_documents)
+    app.dependency_overrides[get_args(SlicingDep)[1].dependency] = lambda: SimpleNamespace(
+        own=Own()
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://api"
+    ) as client:
+        rows = (await client.get("/own-presets")).json()
+        await client.get("/own-presets/documents", params={"id": 7, "kind": "process"})
+        await client.get("/own-presets/documents", params={"id": 7})
+        refused = await client.get("/own-presets/documents", params={"id": 7, "kind": "printer"})
+    assert [row["kind"] for row in rows] == ["process"]
+    assert asked == [([7], "process"), ([7], "filament")]
+    assert refused.status_code == 422
 
 
 async def test_many_own_preset_documents_are_read_in_batches() -> None:

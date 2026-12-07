@@ -17,7 +17,7 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property, partial
@@ -186,12 +186,18 @@ class Catalogue:
                 return PresetRef(source="local", id=alias)
         return None
 
-    def with_own(self, filament: list[PresetChoice], aliases: dict[str, str]) -> Catalogue:
-        """This catalogue with ScadBuddy's own filament presets' rows after its own
-        (``slicing/catalogue.py`` ``with_own``, #7176), and ``aliases`` added to its
-        `local_aliases`."""
+    def with_own(
+        self,
+        filament: list[PresetChoice],
+        aliases: dict[str, str],
+        process: Sequence[PresetChoice] = (),
+    ) -> Catalogue:
+        """This catalogue with ScadBuddy's own filament and process presets' rows after
+        its own (``slicing/catalogue.py`` ``with_own``, #7176, #9991), and ``aliases``
+        added to its `local_aliases`."""
         return dataclasses.replace(
             self,
+            process=[*self.process, *process],
             filament=[*self.filament, *filament],
             local_aliases={**self.local_aliases, **aliases},
         )
