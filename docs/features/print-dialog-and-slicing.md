@@ -41,8 +41,14 @@ and Print again opens on the one the run chose (`RecordedChoices`).
 The check, asked for the baselines (`process_values`), names what the slice would apply:
 `PrintCheck.filament_process_values` (each slot's `per_part` and `print_wide` values) and
 `filament_print_wide` (one value per key over the plate's slots), both `null` when the
-slice applies none or the check covers every plate. Each slot's per-part values also sit
-under the template's in `slot_part_settings` (`print_run._part_baselines`).
+slice applies none (no slot's preset has any, among the other causes `PrintCheck` lists)
+or the check covers every plate. A preset that cannot be read is left out
+(`process_values.slot_process_values`); the run's own slice refuses with the reason. Each
+slot's per-part values also sit under the template's in `slot_part_settings`
+(`print_run._part_baselines`), with a density rounded to fit a control named in
+`slot_inexact`. On a copy with a painted part on the plate the slice writes no per-part
+value (`FILAMENT_PARTS_SKIPPED`), so the check lists no slot's `per_part` value and lays
+none.
 
 The quality step (`components/print/QualityStep.tsx`) chooses the process: the tier's,
 or any process for the nozzle size in its "Bambu" group (`ChoicesView.processes`). On the

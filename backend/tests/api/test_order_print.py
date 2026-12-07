@@ -58,7 +58,6 @@ from tests.api.test_orders import create_order
 from tests.api.test_orders_lifecycle import add_item, problem, quote_and_accept
 from tests.api.test_print_filaments import queue_route, slice_routes
 from tests.api.test_print_library import flow_copy_routes, library_file, one_color
-from tests.api.test_print_preview_native import kek_file  # noqa: F401
 from tests.api.test_print_run_accepted_fixes import _accept as accept_fix
 from tests.api.test_print_run_choices import body, follow_run, run_routes
 from tests.api.test_print_run_native import (
@@ -73,6 +72,7 @@ from tests.api.test_settings_runtime import _state
 from tests.api.test_versions import SECOND, SLUG, put_source, upload
 from tests.orders.test_lifecycle import BY
 from tests.support.fake_slicer import fake_slicer_worker
+from tests.support.native_app import kek_file  # noqa: F401
 from tests.support.operations import press
 from tests.support.sb_rows import seed_app_sb_spools
 

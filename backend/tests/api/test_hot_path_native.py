@@ -13,7 +13,6 @@ follow each answer; a call to Bambuddy fails the test, naming it."""
 
 from __future__ import annotations
 
-import json
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -22,7 +21,6 @@ from typing import Any
 
 import psycopg
 import pytest
-import respx
 import trimesh
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -41,35 +39,40 @@ from scadbuddy.filament.models import (
     EffectivePreset,
     HeldSpool,
     HeldTray,
-    Material,
     SbSpools,
     Spool,
-    SpoolCreate,
     SpoolEventAdd,
     SpoolPresetCreate,
 )
-from scadbuddy.filament.unknown_tray_rows import PoolUnknownTrays, UnknownSpoolRef
-from scadbuddy.library.settings_store import S3Settings
-from scadbuddy.main import create_app
 from scadbuddy.print_library.ids import is_native_id
-from scadbuddy.printers.component import PRINTERS, Printers
-from scadbuddy.printers.models import LanLink, PrinterCreate, PrinterPatch
+from scadbuddy.printers.models import LanLink, PrinterCreate
 from scadbuddy.render.bambu3mf import PlateParts, write_plates_3mf
 from scadbuddy.render.split import ColourPart
 from scadbuddy.workflows import print_activities
-from tests.api.conftest import follow_operation, set_fake_env
+from tests.api.conftest import follow_operation
 from tests.api.test_customers import create as create_customer
 from tests.api.test_library_native import _one_colour, _upload
 from tests.api.test_order_quote import price_book, sliced_plate
 from tests.api.test_orders import create_order
 from tests.api.test_orders_lifecycle import add_item
-from tests.api.test_print_preview_native import _settings, _state, dialog_profiles
-from tests.api.test_print_preview_native import kek_file as kek_file  # the fixture, shared
 from tests.api.test_print_run_choices import follow_run
 from tests.api.test_send import BASE, configure, make_output
-from tests.conftest import write_openscad_3mf
-from tests.support.fake_lan import FakeLan, needs_fake_lan, running_fake_lan
+from tests.support.fake_lan import FakeLan, needs_fake_lan
 from tests.support.fake_slicer import FakeSlicer, fake_slicer_worker
+from tests.support.native_app import (
+    TAGGED,
+    UNTAGGED,
+    app_state,
+    call_in_loop,
+    held_spool,
+    lan_row,
+    printers_of,
+    run_body,
+)
+from tests.support.native_app import fake_lan as fake_lan  # the fixtures, shared
+from tests.support.native_app import kek_file as kek_file
+from tests.support.native_app import native_app as native_app
+from tests.support.native_app import two_colours as two_colours
 from tests.support.no_bambuddy import BambuddyCalledError, forbid_bambuddy
 from tests.support.operations import press
 from tests.support.printers import MERGED_BY
@@ -77,180 +80,11 @@ from tests.support.saved_outputs import rewrite_model
 
 pytestmark = [pytest.mark.requires_postgres, pytest.mark.requires_temporal, *needs_fake_lan]
 
-#: The fake printer's tagged tray (AMS 0 tray 0, its ``report.json``) and untagged one.
-TAGGED_UUID = "5CADB0DDF1A7E5000000000000000001"
-TAGGED = tray_spool_id(0, 0)
-UNTAGGED = tray_spool_id(0, 1)
-
-
-@pytest.fixture
-def two_colours(fake_openscad: str) -> None:
-    """The fake openscad renders two colours, so the plan prints from two trays."""
-    directory = Path(fake_openscad).parent
-    shifted = trimesh.creation.box(extents=(4, 4, 4))
-    shifted.apply_translation((0, 0, 5))
-    drawn = write_openscad_3mf(
-        directory / "drawn-two.3mf",
-        [
-            ("Color 1", "#F5547CFF", trimesh.creation.box(extents=(10, 10, 5))),
-            ("Color 2", "#FFFFFFFF", shifted),
-        ],
-    )
-    set_fake_env(directory, "FAKE_3MF", str(drawn))
-
-
-def tray_profiles(root: Path) -> Path:
-    """The dialog's profile tree (`dialog_profiles`), plus a generic PLA for the H2C's
-    0.4 nozzle under the untagged tray's ``tray_info_idx`` (``GFL99``), as the image's
-    tree has one (Bambu Studio's ``Generic PLA @BBL H2C``)."""
-    dialog_profiles(root)
-    name = "Generic PLA @BBL H2C"
-    doc = {
-        "type": "filament",
-        "name": name,
-        "inherits": "fdm_filament_root",
-        "from": "system",
-        "instantiation": "true",
-        "setting_id": "GFSL99_00",
-        "filament_id": "GFL99",
-        "compatible_printers": ["Bambu Lab H2C 0.4 nozzle"],
-    }
-    (root / "BBL" / "filament" / f"{name}.json").write_text(json.dumps(doc))
-    vendor_file = root / "BBL.json"
-    vendor = json.loads(vendor_file.read_text())
-    vendor["filament_list"].append({"name": name, "sub_path": f"filament/{name}.json"})
-    vendor_file.write_text(json.dumps(vendor))
-    return root
-
-
-@pytest.fixture
-def native_app(
-    request: pytest.FixtureRequest,
-    model: str,
-    settings: Settings,
-    s3: S3Settings,
-    kek_file: Path,
-    tmp_path: Path,
-    two_colours: None,
-) -> Iterator[TestClient]:
-    """The app on the hot path's backends, with Bambuddy configured (`configure`), or,
-    parametrised ``False`` (``indirect``), with no ``bambuddy_url`` at all (AC2)."""
-    profiles = tray_profiles(tmp_path / "profiles")
-    app_settings = _settings(settings, s3, kek_file, profiles, library_backend="native")
-    with respx.mock(assert_all_called=False) as router:
-        # Loopback (moto's S3, the fake slicer's transfers) passes through; Bambuddy is
-        # answered by nothing outside the window, so a call there fails too.
-        router.route(host="127.0.0.1").pass_through()
-        with TestClient(create_app(app_settings)) as client:
-            if getattr(request, "param", True):
-                configure(client)
-            else:
-                assert _state(client).settings_store.load().bambuddy_url is None
-            yield client
-
 
 @pytest.fixture
 def slicer(native_app: TestClient, settings: Settings) -> Iterator[FakeSlicer]:
     with fake_slicer_worker(native_app, settings.temporal_task_queue_slicer) as fake:
         yield fake
-
-
-@pytest.fixture
-def fake_lan(
-    native_app: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[FakeLan]:
-    """The fake printer, run in the app's own loop.
-
-    It answers the print check's unknown-tray read with no trays (#7143). The fake
-    printer reports filled trays with no spool (the untagged ones), and the printer
-    watch's capture records each as an unknown tray, so a check that ran after the
-    capture would refuse and one that ran before it would not: the result would depend on
-    runner speed. These suites test the native hot path; the block has its own tests
-    (`tests/printers/test_unknown_spool_block.py`)."""
-
-    async def no_trays(self: PoolUnknownTrays, printer_id: str) -> list[UnknownSpoolRef]:
-        return []
-
-    monkeypatch.setattr(PoolUnknownTrays, "blocking", no_trays)
-    assert native_app.portal is not None
-    with native_app.portal.wrap_async_context_manager(
-        running_fake_lan(tmp_path / "printer", monkeypatch, print_seconds=2.0)
-    ) as lan:
-        yield lan
-
-
-def _printers(client: TestClient) -> Printers:
-    printers: Printers = _state(client).components.get(PRINTERS)
-    return printers
-
-
-def _call(client: TestClient, fn: Any, *args: Any, **kwargs: Any) -> Any:
-    assert client.portal is not None
-
-    async def run() -> Any:
-        return await fn(*args, **kwargs)
-
-    return client.portal.call(run)
-
-
-def lan_row(
-    client: TestClient,
-    lan: FakeLan,
-    *,
-    preferred_path: str = "native",
-    bambuddy_printer_id: int | None = None,
-) -> str:
-    """A registry row linked to the fake printer over the LAN (and to a Bambuddy printer
-    with ``bambuddy_printer_id``), its watch started, and its first report in."""
-    printers = _printers(client)
-    row = printers.store.create(PrinterCreate(serial=lan.serial, name="Fake H2C", model="H2C"))
-    printers.store.link_lan(
-        row.id,
-        LanLink(host=lan.host, access_code=lan.access_code),
-        cert_sha256=lan.cert_sha256,
-    )
-    if bambuddy_printer_id is not None:
-        printers.store.link_bambuddy(row.id, bambuddy_printer_id, by=MERGED_BY)
-    printers.store.patch(row.id, PrinterPatch(preferred_path=preferred_path))  # type: ignore[arg-type]
-    _call(client, printers.watches.ensure, row.id)
-    deadline = time.monotonic() + 30
-    while printers.reports.get(row.id) is None:
-        assert time.monotonic() < deadline, "the watch wrote no report"
-        time.sleep(0.1)
-    return row.id
-
-
-def held_spool(client: TestClient, *, remaining_g: float = 640.0) -> Spool:
-    """SB spool #N in the tagged tray: pink PLA, weighed, its tag bound (#6262), as a
-    person or the Bambuddy pull leaves it (outside AC1)."""
-    filament: Filament = _state(client).components.get(FILAMENT)
-    pla = next(
-        row.id
-        for row in filament.catalog.list("materials")
-        if isinstance(row, Material) and row.name == "PLA"
-    )
-    spool = filament.spools.create(
-        SpoolCreate(material_id=pla, rgba="#F5547CFF", colour_name="Hot Pink"), actor="test"
-    )
-    filament.spools.add_event(
-        spool.id, SpoolEventAdd(kind="weighed", grams=remaining_g), actor="test"
-    )
-    filament.spools.bind_tag(spool.id, tray_uuid=TAGGED_UUID, kind="bambu_mifare", actor="test")
-    return spool
-
-
-def run_body(row: str, filaments: dict[str, Any]) -> dict[str, Any]:
-    """The dialog's request on the native path: the row, its trays and a 0.4 nozzle."""
-    slots = {slot["slot_id"] for slot in filaments["slots"]}
-    trays = {1: TAGGED, 2: UNTAGGED}
-    return {
-        "printer": row,
-        "copies": 1,
-        "filament_plan": {
-            "slots": [{"slot_id": slot, "spool_id": trays[slot]} for slot in sorted(slots)]
-        },
-        "choices": {"nozzles": [{"size": "0.4"}], "tier": "standard"},
-    }
 
 
 def wait_preview(client: TestClient, output: str, job_id: int) -> dict[str, Any]:
@@ -465,7 +299,7 @@ def _preview_plans(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
 def _own_preset(client: TestClient, spool: Spool) -> None:
     """The spool's own H2C 0.4 preset, over its tray's ``tray_info_idx``."""
-    filament: Filament = _state(client).components.get(FILAMENT)
+    filament: Filament = app_state(client).components.get(FILAMENT)
     own = SpoolPresetCreate(
         printer_model="H2C", nozzle_diameter="0.4", slicer_filament="Generic PLA @BBL H2C"
     )
@@ -558,7 +392,7 @@ def test_the_dialogs_tray_names_the_held_spools_preset(
     nozzle, and that the spool's own row gives it, in the choices and the filament step."""
     row = lan_row(native_app, fake_lan)
     spool = held_spool(native_app)
-    filament: Filament = _state(native_app).components.get(FILAMENT)
+    filament: Filament = app_state(native_app).components.get(FILAMENT)
     own = SpoolPresetCreate(
         printer_model="H2C",
         nozzle_diameter="0.4",
@@ -593,7 +427,7 @@ def test_a_failed_preset_read_leaves_the_dialogs_tray_unnamed(
     presets still answers the choices and the filament step, with no name."""
     row = lan_row(native_app, fake_lan)
     spool = held_spool(native_app)
-    filament: Filament = _state(native_app).components.get(FILAMENT)
+    filament: Filament = app_state(native_app).components.get(FILAMENT)
 
     async def fails(numbers: object) -> object:
         raise psycopg.OperationalError("the server closed the connection")
@@ -623,7 +457,7 @@ def test_the_preview_request_carries_no_spool_hint(
 
     op = _preview(native_app, output, run_body(row, filaments.json()))
 
-    with _state(native_app).settings_store.pool.connection() as conn:
+    with app_state(native_app).settings_store.pool.connection() as conn:
         found = conn.execute("SELECT request FROM operations WHERE id = %s", (op["id"],))
         request = found.fetchone()["request"]
     assert "sb" not in request, request
@@ -681,7 +515,7 @@ def test_a_repeat_under_one_key_is_the_first_answer_after_a_spool_changes(
     two sends of one ``Idempotency-Key`` starts nothing new."""
     row = lan_row(native_app, fake_lan)
     spool = held_spool(native_app)
-    filament: Filament = _state(native_app).components.get(FILAMENT)
+    filament: Filament = app_state(native_app).components.get(FILAMENT)
     output = make_output(native_app, model)
     filaments = native_app.get(f"/api/v1/print/outputs/{output}/filaments", params={"printer": row})
     body = run_body(row, filaments.json())
@@ -902,16 +736,16 @@ def test_a_stale_report_runs_the_bambuddy_path(
     """Review Focus 5: a printer linked both ways, set to ``auto``, whose LAN report is
     two minutes old, prints through Bambuddy (plan 2026-10-16 Task 8's `run_path`): the
     run is not native, and the dialog's reads go to Bambuddy as they always have."""
-    printers = _printers(native_app)
+    printers = printers_of(native_app)
     row = printers.store.create(PrinterCreate(serial="01P00FAKE000002", name="Old H2C"))
     printers.store.link_lan(
         row.id, LanLink(host="10.0.0.9", access_code="12345678"), cert_sha256="ab" * 32
     )
     printers.store.link_bambuddy(row.id, 1, by=MERGED_BY)
     printers.reports.put(row.id, {"gcode_state": "IDLE"}, datetime.now(UTC) - timedelta(minutes=2))
-    settings = _state(native_app).settings_store.load()
+    settings = app_state(native_app).settings_store.load()
 
-    route = _call(
+    route = call_in_loop(
         native_app,
         run_route,
         settings,
@@ -938,7 +772,7 @@ def test_the_first_reads_open_on_the_native_row_with_bambuddy_configured(
     Bambuddy then fails, its problem names the native row to offer instead."""
     row = lan_row(native_app, fake_lan)
     output = make_output(native_app, model)
-    assert _state(native_app).settings_store.load().printer_id is None
+    assert app_state(native_app).settings_store.load().printer_id is None
 
     with forbid_bambuddy(spans, BASE):
         choices = native_app.get(f"/api/v1/print/outputs/{output}/choices")
@@ -959,7 +793,7 @@ def test_the_first_reads_open_on_the_native_row_with_bambuddy_configured(
         # The open answers when the printer read fails, but its first catalogue read is
         # shielded and goes on in the app's loop (`cached_catalogue`, #2906). Stop it
         # here, so its preset reads cannot land in the next window (#6035).
-        _call(native_app, stop_refreshes)
+        call_in_loop(native_app, stop_refreshes)
     assert failed.status_code == 502, failed.text
     assert failed.json()["lan_printers"] == [row]
     with forbid_bambuddy(spans, BASE):
@@ -1087,10 +921,10 @@ def test_a_quote_naming_a_virtual_printer_with_no_target_is_refused_before_it_st
     quote naming one with no target is the check's 422 too."""
     row = lan_row(native_app, fake_lan)
     path, body = _quote_body(native_app, model, row)
-    virtual = _printers(native_app).store.create(
+    virtual = printers_of(native_app).store.create(
         PrinterCreate(serial="09400A391800001", name="H2C virtual", model="H2C")
     )
-    with _printers(native_app).store.pool.connection() as conn:
+    with printers_of(native_app).store.pool.connection() as conn:
         conn.execute(
             "UPDATE printers SET kind = 'bambuddy_virtual', bambuddy_vp_id = 1 WHERE id = %s",
             (virtual.id,),

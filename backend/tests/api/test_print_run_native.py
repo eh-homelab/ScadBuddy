@@ -44,18 +44,17 @@ from tests.api.test_print_preview_native import (
     COPY,
     INPUT,
     _open,
-    _settings,
     _slicing,
     _state,
     copy_routes,
-    dialog_profiles,
 )
-from tests.api.test_print_preview_native import kek_file as kek_file  # the fixture, shared
 from tests.api.test_print_run_choices import allow_reprints, body, follow_run, run_routes
 from tests.api.test_send import API, upload_route
 from tests.bambuddy.conftest import recording
 from tests.printers.conftest import unkeyed
 from tests.support.fake_slicer import FakeSlicer, fake_slicer_worker
+from tests.support.native_app import dialog_profiles, native_settings
+from tests.support.native_app import kek_file as kek_file  # the fixture, shared
 from tests.support.operations import press
 from tests.support.printers import MERGED_BY
 from tests.support.sb_rows import seed_app_sb_spools
@@ -235,7 +234,7 @@ def _app(
     settings: Settings, s3: S3Settings, kek_file: Path, tmp_path: Path, **extra: Any
 ) -> Iterator[TestClient]:
     profiles = dialog_profiles(tmp_path / "profiles")
-    yield from _open(_settings(settings, s3, kek_file, profiles, **extra))
+    yield from _open(native_settings(settings, s3, kek_file, profiles, **extra))
 
 
 @pytest.fixture

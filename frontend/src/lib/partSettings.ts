@@ -46,9 +46,10 @@ export function sentPartSettings(value: PartSettingsMap | null | undefined): Par
 }
 
 /**
- * What slot `slot` prints with when a request sets nothing (#5627, #5626): the check's
- * `slot_part_settings` for it (the template's settings laid over the process's values),
- * else the process's own (`process_part_settings`); `null` while they are unknown.
+ * What slot `slot` prints with when a request sets nothing (#5627, #5626, #9992): the
+ * check's `slot_part_settings` for it (the process's values, the slot's filament per-part
+ * values over them, then the template's settings), else the process's own
+ * (`process_part_settings`); `null` while they are unknown.
  */
 export function slotBaseline(
   slot: string,

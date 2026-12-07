@@ -36,8 +36,9 @@ export interface PrintCheckState {
   /** #5627 — the process's part settings, only while `processValuesRead`; else `null`. */
   processPartSettings: PartSettings | null
   /**
-   * #5627, #5626 — per slot a template sets, the process's values with the template's
-   * laid over them (`slot_part_settings`), only while `processValuesRead`; else `null`.
+   * #5627, #5626, #9992 — per slot a template or the slot's ScadBuddy filament preset
+   * sets, the process's values, the filament's per-part values over them, then the
+   * template's (`slot_part_settings`), only while `processValuesRead`; else `null`.
    */
   slotPartSettings: PartSettingsMap | null
   /** #5627 — the keys of `processPartSettings` rounded to fit a control (`process_inexact`). */

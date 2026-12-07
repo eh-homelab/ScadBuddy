@@ -42,19 +42,15 @@ from tests.api.test_attachment_file_params import _attached
 from tests.api.test_customers import create as create_customer
 from tests.api.test_orders import create_order
 from tests.api.test_orders_lifecycle import add_item
-from tests.api.test_print_preview_native import (
-    _open,
-    _settings,
-    copy_routes,
-    dialog_profiles,
-    kek_file,  # noqa: F401
-)
+from tests.api.test_print_preview_native import _open, copy_routes
 from tests.api.test_print_run_choices import body, run_routes
 from tests.api.test_send import API, configure, make_output, upload_route
 from tests.api.test_settings_runtime import _state
 from tests.api.test_versions import SLUG, put_source, upload
 from tests.conftest import write_openscad_3mf
 from tests.support.fake_slicer import FakeSlicer, fake_slicer_worker
+from tests.support.native_app import dialog_profiles, native_settings
+from tests.support.native_app import kek_file as kek_file  # the fixture, shared
 from tests.support.operations import press
 from tests.support.saved_outputs import rewrite_model
 from tests.support.sb_rows import seed_app_sb_spools
@@ -724,7 +720,7 @@ def test_a_quote_is_refused_before_anything_is_written(bambuddy: TestClient) -> 
 def native(
     settings: Settings,
     s3: S3Settings,
-    kek_file: Path,  # noqa: F811
+    kek_file: Path,
     tmp_path: Path,
     fake_openscad: str,
 ) -> Iterator[tuple[TestClient, FakeSlicer]]:
@@ -736,7 +732,7 @@ def native(
         run_routes()
         copy_routes(router, COPY, b"PK\x03\x04 the item's laid-out copy")
         two_colours(fake_openscad)
-        for client in _open(_settings(settings, s3, kek_file, profiles)):
+        for client in _open(native_settings(settings, s3, kek_file, profiles)):
             seed_app_sb_spools(client)
             configure(client)
             with fake_slicer_worker(client, settings.temporal_task_queue_slicer) as fake:

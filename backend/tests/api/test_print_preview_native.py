@@ -7,11 +7,8 @@ the same routes with ``?slicer=native``."""
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import json
-import os
-import shutil
 import time
 from collections import OrderedDict
 from collections.abc import Iterator
@@ -44,8 +41,9 @@ from tests.api.test_print_filaments import prepared
 from tests.api.test_print_library import flow_copy_routes, library_file, one_color
 from tests.api.test_print_run_choices import body, on_spool, run_routes
 from tests.api.test_send import API, configure, upload_route
-from tests.slicing.conftest import PROFILES
-from tests.support.fake_slicer import INTERNAL, FakeSlicer, fake_slicer_worker
+from tests.support.fake_slicer import FakeSlicer, fake_slicer_worker
+from tests.support.native_app import dialog_profiles, native_settings
+from tests.support.native_app import kek_file as kek_file  # the fixture, shared
 from tests.support.operations import press
 from tests.support.sb_rows import seed_app_sb_spools
 from tests.support.sliced3mf import sliced_3mf
@@ -68,70 +66,6 @@ OBJECT_CONFLICT = (
     " before uploading. (return code -64)"
 )
 NATIVE_SLICES = Path(__file__).parents[1] / "fixtures" / "native_slices"
-#: The presets the recorded H2C catalogue resolves the dialog's choices to (`body()`),
-#: by their setting ids.
-DIALOG_PRESETS = {
-    "machine": ["GM042"],
-    "process": ["GP243"],
-    "filament": ["GFSG00_24", "GFSA05_21", "GFSA00", "GFSL99", "GFSG00"],
-}
-_LISTS = {"machine": "machine_list", "process": "process_list", "filament": "filament_list"}
-_ROOTS = {
-    "machine": "fdm_machine_root",
-    "process": "fdm_process_root",
-    "filament": "fdm_filament_root",
-}
-
-
-def dialog_profiles(root: Path) -> Path:
-    """The test vendor tree, plus one preset per id the dialog's plan names."""
-    shutil.copytree(PROFILES, root)
-    vendor_file = root / "BBL.json"
-    vendor = json.loads(vendor_file.read_text())
-    for kind, ids in DIALOG_PRESETS.items():
-        for setting_id in ids:
-            name = f"Dialog {setting_id}"
-            doc = {
-                "type": kind,
-                "name": name,
-                "inherits": _ROOTS[kind],
-                "from": "system",
-                "instantiation": "true",
-                "setting_id": setting_id,
-            }
-            (root / "BBL" / kind / f"{name}.json").write_text(json.dumps(doc))
-            vendor.setdefault(_LISTS[kind], []).append(
-                {"name": name, "sub_path": f"{kind}/{name}.json"}
-            )
-    vendor_file.write_text(json.dumps(vendor))
-    return root
-
-
-@pytest.fixture
-def kek_file(tmp_path: Path) -> Path:
-    path = tmp_path / "kek"
-    path.write_text(base64.b64encode(os.urandom(32)).decode())
-    return path
-
-
-def _settings(
-    settings: Settings, s3: S3Settings, kek_file: Path, profiles: Path, **extra: Any
-) -> Settings:
-    return settings.model_copy(
-        update={
-            "store_backend": "s3",
-            "store_s3_endpoint": s3.endpoint,
-            "store_s3_bucket": s3.bucket,
-            "store_s3_prefix": s3.prefix,
-            "store_s3_access_key_id": s3.access_key_id,
-            "store_s3_secret_access_key": s3.secret_access_key,
-            "secret_key_file": kek_file,
-            "api_internal_url": INTERNAL,
-            "slicer_backend": "native",
-            "slicer_profiles_dir": profiles,
-            **extra,
-        }
-    )
 
 
 @pytest.fixture
@@ -182,7 +116,7 @@ def native_client(
     profiles = dialog_profiles(tmp_path / "profiles")
     # After `model`: the app commits the template it finds at its start, and on the S3
     # store a render needs that commit's snapshot.
-    yield from _open(_settings(settings, s3, kek_file, profiles))
+    yield from _open(native_settings(settings, s3, kek_file, profiles))
 
 
 @pytest.fixture
@@ -552,7 +486,7 @@ def test_native_without_profiles_is_503(
 ) -> None:
     empty = tmp_path / "no-profiles"
     empty.mkdir()
-    for client in _open(_settings(settings, s3, kek_file, empty)):
+    for client in _open(native_settings(settings, s3, kek_file, empty)):
         output_id = prepared(client, model)
         op = _post(client, output_id)
         assert op["status"] == "failed", op
@@ -618,7 +552,7 @@ def test_the_bambuddy_preview_is_unchanged(
         )
     )
     profiles = dialog_profiles(tmp_path / "profiles")
-    app_settings = _settings(settings, s3, kek_file, profiles, slicer_backend="bambuddy")
+    app_settings = native_settings(settings, s3, kek_file, profiles, slicer_backend="bambuddy")
     for client in _open(app_settings):
         seed_app_sb_spools(client)
         output_id = prepared(client, model)
@@ -637,7 +571,7 @@ def test_native_library_with_native_slicer(
     dialog: respx.MockRouter,
 ) -> None:
     profiles = dialog_profiles(tmp_path / "profiles")
-    app_settings = _settings(settings, s3, kek_file, profiles, library_backend="native")
+    app_settings = native_settings(settings, s3, kek_file, profiles, library_backend="native")
     for client in _open(app_settings):
         seed_app_sb_spools(client)
         with fake_slicer_worker(client, settings.temporal_task_queue_slicer) as fake:
@@ -724,7 +658,7 @@ def test_the_library_preview_on_the_native_slicer(
     profiles = dialog_profiles(tmp_path / "profiles")
     with respx.mock as router:
         router.route(host="127.0.0.1").pass_through()
-        for client in _open(_settings(settings, s3, kek_file, profiles)):
+        for client in _open(native_settings(settings, s3, kek_file, profiles)):
             seed_app_sb_spools(client)
             configure(client)
             one_color(89)
@@ -774,7 +708,7 @@ def test_a_preset_the_image_lacks_is_422(
     vendor = json.loads(vendor_file.read_text())
     vendor["machine_list"] = [e for e in vendor["machine_list"] if e["name"] != "Dialog GM042"]
     vendor_file.write_text(json.dumps(vendor))
-    for client in _open(_settings(settings, s3, kek_file, profiles)):
+    for client in _open(native_settings(settings, s3, kek_file, profiles)):
         seed_app_sb_spools(client)
         op = _post(client, prepared(client, model))
         assert (op["status"], op["error"]["status"]) == ("failed", 422), op
@@ -792,7 +726,7 @@ def test_a_broken_profiles_tree_is_503(
     """Review N-b: a tree the image cannot read is the image's defect, a 503."""
     profiles = dialog_profiles(tmp_path / "profiles")
     (profiles / "BBL" / "process" / "Dialog GP243.json").write_text("{not json")
-    for client in _open(_settings(settings, s3, kek_file, profiles)):
+    for client in _open(native_settings(settings, s3, kek_file, profiles)):
         seed_app_sb_spools(client)
         op = _post(client, prepared(client, model))
         assert (op["status"], op["error"]["status"]) == ("failed", 503), op
@@ -899,7 +833,7 @@ def test_a_native_row_on_the_local_store_is_503(
     """Review N-c: a leftover native row after a switch to ``store_backend=local`` is a
     named 503, not a 500."""
     profiles = dialog_profiles(tmp_path / "profiles")
-    app_settings = _settings(settings, s3, kek_file, profiles, store_backend="local")
+    app_settings = native_settings(settings, s3, kek_file, profiles, store_backend="local")
     for client in _open(app_settings):
         output_id = prepared(client, model)
         store = _slicing(client).store

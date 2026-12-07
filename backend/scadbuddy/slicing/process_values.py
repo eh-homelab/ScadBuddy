@@ -8,6 +8,7 @@ with the largest printed volume.
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Mapping, Sequence
 from typing import Final, Literal
@@ -16,7 +17,9 @@ from scadbuddy.bambuddy.models import PresetRef, ProcessValue
 from scadbuddy.slicing.own_presets import sb_id
 from scadbuddy.slicing.part_keys import PART_KEYS
 from scadbuddy.slicing.presets import own_flat
-from scadbuddy.slicing.profiles import Profiles
+from scadbuddy.slicing.profiles import ProfileError, Profiles
+
+logger = logging.getLogger(__name__)
 
 Order = Literal["lowest", "largest"]
 
@@ -44,13 +47,22 @@ async def slot_process_values(
 ) -> dict[int, dict[str, ProcessValue]]:
     """The process values of each ScadBuddy filament preset among ``refs``, by slot (the
     position from 1, as a plan's slots are); a slot whose preset is not ScadBuddy's own,
-    or has none, is not a key."""
+    or has none, is not a key. An advisory read for the print check: a preset that cannot
+    be read (`own_flat`'s `ProfileError`, the image's `ProfileImageError` among them) is
+    logged and its slot left out, and the run's own slice refuses with the reason."""
     found: dict[int, dict[str, ProcessValue]] = {}
     for slot, ref in enumerate(refs, start=1):
         own_id = sb_id(ref.id) if ref.source == "local" else None
         if own_id is None:
             continue
-        _, values = await own_flat("filament", ref, own_id, profiles)
+        try:
+            _, values = await own_flat("filament", ref, own_id, profiles)
+        except ProfileError as error:
+            logger.info(
+                "a filament preset's process values could not be read",
+                extra={"slot": slot, "ref": ref.id, "error": str(error)},
+            )
+            continue
         if values:
             found[slot] = values
     return found
