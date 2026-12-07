@@ -1,0 +1,176 @@
+import { screen, within } from '@testing-library/react'
+import { HttpResponse, http } from 'msw'
+import { describe, expect, it } from 'vitest'
+import type { PrintGroup, PrintGroupCopy } from '../../api/printGroups'
+import { server } from '../../mocks/server'
+import { renderPage } from '../../test/utils'
+import { PrintStack } from './PrintStack'
+
+const STACK: PrintGroup = {
+  key: 'file:output:aaaa',
+  level: 'file',
+  name: 'Reagan',
+  slug: 'name-keychain',
+  output_id: 'aaaa',
+  library_file_id: null,
+  cover: { kind: 'thumbnail', url: '/api/v1/outputs/aaaa/thumbnail', full_url: '/api/v1/outputs/aaaa/thumbnail' },
+  newest_archive_id: 40,
+  newest_at: '2026-09-28T09:12:00Z',
+  counts: {
+    total: 9,
+    done: 5,
+    failed: 1,
+    cancelled: 0,
+    printing: 1,
+    queued: 2,
+    unknown: 0,
+    success_percent: 83.33,
+    average_seconds: 6420,
+    filament_grams: 96.4,
+  },
+  printers: [
+    { printer: 'h2c-1', printer_id: 1, printer_name: '3DP-31B-598', done: 3, failed: 1, printing: true },
+    { printer: null, printer_id: 2, printer_name: null, done: 2, failed: 0, printing: false },
+  ],
+  counted_all: true,
+}
+
+function copy(fields: Partial<PrintGroupCopy> & Pick<PrintGroupCopy, 'status'>): PrintGroupCopy {
+  return {
+    archive_id: null,
+    run_id: null,
+    subject: 'output:aaaa',
+    output_id: 'aaaa',
+    slug: 'name-keychain',
+    library_file_id: null,
+    output_name: 'Reagan',
+    printer: null,
+    printer_id: 1,
+    printer_name: '3DP-31B-598',
+    started_at: '2026-09-27T04:09:36Z',
+    ended_at: null,
+    seconds: null,
+    filament_grams: null,
+    cover: null,
+    ...fields,
+  }
+}
+
+function render(group: PrintGroup = STACK) {
+  return renderPage(
+    <ul>
+      <PrintStack group={group} view="cards" filters={{}} />
+    </ul>,
+  )
+}
+
+describe('PrintStack (#9561)', () => {
+  it('shows the cover, name and level of a collapsed stack', () => {
+    render()
+    const stack = document.querySelector<HTMLElement>('li[data-group="file:output:aaaa"]')!
+    expect(stack).not.toBeNull()
+    expect(within(stack).getByRole('heading', { name: 'Reagan' })).toBeInTheDocument()
+    expect(within(stack).getByText('Same file')).toBeInTheDocument()
+    expect(stack.querySelector('img')).toHaveAttribute('src', '/api/v1/outputs/aaaa/thumbnail')
+    render({ ...STACK, key: 'family:t1', level: 'family', name: 'Name Keychain', cover: null })
+    expect(screen.getByText('Family')).toBeInTheDocument()
+    expect(screen.getByText('No image')).toBeInTheDocument()
+  })
+
+  it('draws the progress bar with its counts in words', () => {
+    render()
+    const bar = screen.getByRole('img', { name: '5 done, 1 failed, 1 printing, 2 queued' })
+    expect(bar.querySelectorAll('[data-segment]')).toHaveLength(4)
+    // Cancelled copies share the failed segment.
+    render({ ...STACK, counts: { ...STACK.counts, cancelled: 2, unknown: 3 } })
+    expect(
+      screen.getByRole('img', { name: '5 done, 1 failed, 2 cancelled, 1 printing, 2 queued, 3 unknown' }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows the totals: success %, average time and filament', () => {
+    render()
+    const totals = screen.getByTestId('stack-totals')
+    expect(totals).toHaveTextContent('5 done')
+    expect(totals).toHaveTextContent('1 failed')
+    expect(totals).toHaveTextContent('1 printing')
+    expect(totals).toHaveTextContent('2 queued')
+    expect(totals).toHaveTextContent('83% success')
+    expect(totals).toHaveTextContent('avg 1h 47m')
+    expect(totals).toHaveTextContent('96 g')
+    expect(totals).not.toHaveTextContent('unknown')
+  })
+
+  it('shows a dash for success, average and filament with no finished copy, and names unknown copies', () => {
+    render({
+      ...STACK,
+      counts: {
+        ...STACK.counts,
+        done: 0,
+        failed: 0,
+        unknown: 2,
+        success_percent: null,
+        average_seconds: null,
+        filament_grams: null,
+      },
+    })
+    const totals = screen.getByTestId('stack-totals')
+    expect(totals).toHaveTextContent('— success')
+    expect(totals).toHaveTextContent('avg —')
+    expect(totals).toHaveTextContent('— g')
+    expect(totals).toHaveTextContent('2 unknown')
+  })
+
+  it('shows a chip per printer with done and failed, and marks the one printing now', () => {
+    render()
+    const chips = screen.getByRole('list', { name: 'Printers' })
+    const items = within(chips).getAllByRole('listitem')
+    expect(items.map((item) => item.getAttribute('aria-label'))).toEqual([
+      '3DP-31B-598: 3 done, 1 failed, printing now',
+      'Printer 2: 2 done, 0 failed',
+    ])
+    expect(items[0]!.querySelector('[data-printing]')).not.toBeNull()
+    expect(items[1]!.querySelector('[data-printing]')).toBeNull()
+    expect(items.map((item) => item.getAttribute('data-printer'))).toEqual(['h2c-1', '2'])
+  })
+
+  it('expands in place to the copies, happening first, and collapses again', async () => {
+    server.use(
+      http.get('/api/v1/print-groups/:key/copies', ({ params }) => {
+        expect(params['key']).toBe('file:output:aaaa')
+        return HttpResponse.json({
+          items: [
+            copy({ archive_id: 35, status: 'completed', seconds: 6437, filament_grams: 16.36 }),
+            copy({ archive_id: null, run_id: 'r1', status: 'printing', started_at: '2026-09-28T09:12:00Z' }),
+            copy({ archive_id: null, status: 'unknown', printer_id: null, printer_name: null, started_at: null }),
+          ],
+          next_cursor: null,
+        })
+      }),
+    )
+    const { user } = render()
+    const toggle = screen.getByRole('button', { name: 'Show copies' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await user.click(toggle)
+    expect(screen.getByRole('button', { name: 'Hide copies' })).toHaveAttribute('aria-expanded', 'true')
+    const copies = await screen.findByRole('list', { name: 'Copies of Reagan' })
+    const rows = await within(copies).findAllByRole('listitem')
+    expect(rows.map((row) => row.getAttribute('data-status'))).toEqual(['printing', 'completed', 'unknown'])
+    // Only a copy with an archive has a print page.
+    expect(within(rows[1]!).getByRole('link')).toHaveAttribute('href', '/history/35')
+    expect(within(rows[0]!).queryByRole('link')).toBeNull()
+    expect(rows[1]).toHaveTextContent('1h 47m')
+    expect(rows[1]).toHaveTextContent('16.4 g')
+    expect(rows[2]).toHaveTextContent('Unknown')
+
+    await user.click(screen.getByRole('button', { name: 'Hide copies' }))
+    expect(screen.queryByRole('list', { name: 'Copies of Reagan' })).toBeNull()
+  })
+
+  it('says when only the newest copies were counted', () => {
+    render()
+    expect(screen.queryByText('Counted the newest copies only.')).toBeNull()
+    render({ ...STACK, key: 'file:output:bbbb', counted_all: false })
+    expect(screen.getByText('Counted the newest copies only.')).toBeInTheDocument()
+  })
+})
