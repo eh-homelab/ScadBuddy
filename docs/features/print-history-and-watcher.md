@@ -25,7 +25,7 @@ copies, and a copy with an archive links to its print. A filter applies before g
 The stacks come from core's Go routes `GET /api/v1/print-groups` and
 `GET /api/v1/print-groups/{key}/copies` (area `print-groups`, typed by hand in
 `frontend/src/api/printGroups.ts`), over ScadBuddy's own print records. Where core
-answers 404, History stays flat and offers no Group by. See README
+answers 404, History stays flat and hides Group by once a grouped read has answered 404. See README
 ["The print watcher"](../../README.md#the-print-watcher-4699).
 
 ## How it works

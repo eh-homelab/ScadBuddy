@@ -264,7 +264,10 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
   )
   const filtered = isFiltered(query)
   const parts = historyParts(live ?? [], pages.items, filtered)
-  useRefreshOnJobChange(live, pages.refresh)
+  useRefreshOnJobChange(live, () => {
+    pages.refresh()
+    if (grouped) groups.reload()
+  })
   const fileName =
     pages.items.find((print) => query.file !== '' && String(print.library_file_id) === query.file)
       ?.library_file_name ?? null
