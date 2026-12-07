@@ -55,7 +55,7 @@ function When({ at }: { at: string }) {
  */
 function controlsBlocked(host: SessionHost, tmux: SessionTmux): string | null | undefined {
   if (tmux.refused instanceof ApiError && tmux.refused.status === 403)
-    return 'Typing into a session needs you signed in yourself: a token, a delegated session or an anonymous caller cannot.'
+    return 'Typing into a session needs you signed in yourself, or a caller that Settings › Administration › "Who else may do what a signed-in person does" names.'
   if (!tmux.tmux) {
     if (!tmux.refused || (tmux.refused instanceof ApiError && tmux.refused.status === 404)) return null
     return 'Could not read the send settings.'

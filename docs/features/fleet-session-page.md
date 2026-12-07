@@ -30,8 +30,7 @@ four tabs:
   "Type" and "Start Remote Control" at the top (`TmuxControls`). Both go through core's
   `tmux-send`, so they keep its rules: the setting `fleet_tmux_send`, the person check, the
   length limit and the audit. "Start Remote Control" types `/remote-control`. The tab shows a
-  control only where core would take the send. Otherwise it says why: the caller is not a person
-  signed in themselves (core's tmux routes take no anonymous allowance and no token), the session
+  control only where core would take the send. Otherwise it says why: the caller is neither a person signed in themselves nor a caller the setting `person_routes_also_allow` names (core's tmux routes set `auth.Route.PersonAlso`, as the other fleet routes do), the session
   ended or is in no pane, the setting is off, or the machine is not one the person may command.
 
 Above the tabs, the page shows where the session ran (each host's machine, directory, branch and
