@@ -187,7 +187,22 @@ describe('the library routes', () => {
       force_colour_match: null,
       process_overrides: null,
       filament_settings: null,
+      filament_process_values: null,
     })
+  })
+
+  it('remembers whether the filament process values apply (#9992)', async () => {
+    let body: Record<string, unknown> | undefined
+    server.use(
+      http.put(`${LIB}/choices`, async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json({})
+      }),
+    )
+    const t = tool('remember_model_print_choices')
+    await t.execute({ library_file_id: FILE, filament_process_values: false }, ctx())
+    expect(body).toMatchObject({ filament_process_values: false })
+    expect(t.description).toContain('filament_process_values')
   })
 
   it("forgets a library file's remembered choices when given nothing else (#1964)", async () => {
@@ -212,6 +227,7 @@ describe('the library routes', () => {
       force_colour_match: null,
       process_overrides: null,
       filament_settings: null,
+      filament_process_values: null,
     })
     // And the listing says so, rather than sending the user to Settings.
     const listing = tool('get_remembered_choices').description
@@ -425,6 +441,47 @@ describe('print_output on a library file', () => {
       filament_plan: { slots: [{ slot_id: 1, spool_id: 10 }] },
       choices: { tier: 'fine', bed_type: 'Cool Plate' },
     })
+  })
+
+  it('sends filament_process_values false when remembered off, and omits it by default (#9992)', async () => {
+    let body: Record<string, unknown> | undefined
+    let remembered: Record<string, unknown> = { tier: 'fine' }
+    server.use(
+      http.get(`${LIB}/choices`, () =>
+        HttpResponse.json({
+          printer_id: 1,
+          bed_type: 'Cool Plate',
+          filaments: { slots: [{ slot_id: 1, colour_matches: [10] }], suggested: [{ slot_id: 1, spool_id: 10 }] },
+          model_choices: remembered,
+        }),
+      ),
+      http.post(`${LIB}/run`, async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json({ ...running, status: 'succeeded' }, { status: 200 })
+      }),
+    )
+    const t = tool('print_output')
+    await t.execute({ library_file_id: FILE }, ctx())
+    expect(body).not.toHaveProperty('filament_process_values')
+    remembered = { tier: 'fine', filament_process_values: null }
+    await t.execute({ library_file_id: FILE }, ctx())
+    expect(body).not.toHaveProperty('filament_process_values')
+    remembered = { tier: 'fine', filament_process_values: true }
+    await t.execute({ library_file_id: FILE }, ctx())
+    expect(body).not.toHaveProperty('filament_process_values')
+    remembered = { tier: 'fine', filament_process_values: false }
+    await t.execute({ library_file_id: FILE }, ctx())
+    expect(body).toMatchObject({ filament_process_values: false })
+    // Named in the call, it wins over what is remembered.
+    await t.execute({ library_file_id: FILE, filament_process_values: true }, ctx())
+    expect(body).not.toHaveProperty('filament_process_values')
+    remembered = {}
+    await t.execute({ library_file_id: FILE, filament_process_values: false }, ctx())
+    expect(body).toMatchObject({ filament_process_values: false })
+    expect(t.summarize({ library_file_id: FILE, filament_process_values: false })).toContain(
+      'without the filament process values',
+    )
+    expect(t.summarize({ library_file_id: FILE })).not.toContain('filament process values')
   })
 
   it('sends the filament profiles it is told to, and names them in its approval line (#717)', async () => {

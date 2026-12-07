@@ -1158,6 +1158,10 @@ describe('pricing tools (#4250)', () => {
     }
     await tool('order_item_quote').execute({ order_id: ORDER, item_id: ITEM, slice: { ...SLICE, ...setup } }, ctx())
     expect(body).toMatchObject(setup)
+    // #9992: the quote slices with the switch its print will send.
+    await tool('order_item_quote').execute({ order_id: ORDER, item_id: ITEM, slice: { ...SLICE, filament_process_values: false } }, ctx())
+    expect(body).toMatchObject({ filament_process_values: false })
+    expect(z.object(tool('order_item_quote').shape).safeParse({ order_id: ORDER, item_id: ITEM, slice: { ...SLICE, filament_process_values: 'no' } }).success).toBe(false)
     const input = z.object(tool('order_item_quote').shape)
     const args = { order_id: ORDER, item_id: ITEM }
     expect(input.safeParse({ ...args, slice: { ...SLICE, ...setup } }).success).toBe(true)

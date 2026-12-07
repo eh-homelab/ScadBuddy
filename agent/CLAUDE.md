@@ -671,8 +671,13 @@ opens every one and seals it again byte for byte).
     write may still run: the descriptions say to read the presets before a repeat). Core refuses
     an update, restore, pull, detach or re-base of a preset that is not `manual`; a fork's base may be of any
     source. A 404 with no `code` means core does not serve the area yet. `presetOk` then
-    throws a `ToolError` that names the area `filament-presets`. Tests: `test/filament.test.ts`
-    and the wire fixture `test-fixtures/filament/preset-wire.json`.
+    throws a `ToolError` that names the area `filament-presets`. A filament preset's process value
+    (#9992) is the `set` or `unset` key `process_overrides.<key>`, passed to core as given; a bare
+    `process_overrides` is core's 422 `key_refused`. A print's switch "Apply filament process values" is
+    `filament_process_values` on `print_output` (omitted: the remembered choice, else on; sent only
+    when off), `order_item_quote`'s `slice` and `remember_model_print_choices` (`print.ts`
+    `filamentProcessValues`). Tests: `test/filament.test.ts`, `test/libraryPrint.test.ts`,
+    `test/orders.test.ts` and the wire fixture `test-fixtures/filament/preset-wire.json`.
   - Process presets (#9991): `process_preset_list`, `process_preset_get`, `process_preset_diff` and
     `process_preset_system_list` (all `read`), and `process_preset_from_system`, `process_preset_copy`,
     `process_preset_update`, `process_preset_restore`, `process_preset_fork`, `process_preset_pull`,

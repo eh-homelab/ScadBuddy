@@ -2749,6 +2749,27 @@ describe('filament preset write tools (#7204)', () => {
     expect(firstText(out)).toMatchObject({ changed: true, preset: { id: 7, version: 3 } })
   })
 
+  it('passes a dotted process key through as given (#9992)', async () => {
+    let seen: unknown
+    server.use(
+      http.patch(`${PRESETS}/7`, async ({ request }) => {
+        seen = await request.json()
+        return HttpResponse.json(wire.edited)
+      }),
+    )
+    const update = tool('filament_preset_update')
+    const input = {
+      preset_id: 7,
+      expected_version: 3,
+      set: { 'process_overrides.outer_wall_speed': '120', 'process_overrides.wall_loops': ['4'] },
+      unset: ['process_overrides.skirt_loops'],
+    }
+    await update.execute(update.parse(input), ctx('outward'))
+    expect(seen).toEqual({ expected_version: 3, set: input.set, unset: input.unset })
+    expect(update.description).toContain('process_overrides.<key>')
+    expect(update.description).toContain('bare `process_overrides`')
+  })
+
   it('says a stale edit is version_moved and names the current version', async () => {
     server.use(
       http.patch(`${PRESETS}/7`, () =>
