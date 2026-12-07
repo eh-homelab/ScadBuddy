@@ -50,7 +50,7 @@ describe('FromSystemDialog', () => {
     expect(search).toHaveFocus()
   })
 
-  it('filters the list by a term typed before the list arrives (#10080)', async () => {
+  it('filters the list by a term typed before the list arrives (#10074)', async () => {
     let release!: () => void
     const held = new Promise<void>((resolve) => {
       release = resolve

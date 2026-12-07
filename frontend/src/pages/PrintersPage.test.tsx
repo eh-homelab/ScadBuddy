@@ -492,6 +492,18 @@ it('still shows the hotend usage when the printers read fails and Bambuddy answe
   expect(targets).toHaveBeenCalledTimes(1)
 })
 
+it('keeps asking Bambuddy for nothing when a read fails after a good LAN-only read (#10085)', async () => {
+  const targets = vi.spyOn(api, 'getBambuddyTargets')
+  setLanLinked(GARAGE)
+  setMockPrinterModel(GARAGE, 'P1S')
+  strip.now = { cards: [asCard({ ...PRINTERS_NOW[0]!, printer_id: null })], error: 'The printers could not be read.' }
+  renderPage(<Pages />, { route: '/printers' })
+  await screen.findByRole('navigation', { name: 'Printers' })
+  await act(async () => {})
+  expect(screen.getByRole('region', { name: H2C_NAME })).toBeInTheDocument()
+  expect(targets).not.toHaveBeenCalled()
+})
+
 it('says when there are no printers, and where to add one', async () => {
   setPrintersNow([])
   renderPage(<Pages />, { route: '/printers' })

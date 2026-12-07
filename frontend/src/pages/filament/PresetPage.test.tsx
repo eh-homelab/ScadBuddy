@@ -1184,6 +1184,41 @@ describe('the preset page', () => {
         )
       })
 
+      const saveAnEdit = async (user: ReturnType<typeof show>['user']) => {
+        await user.click(await screen.findByRole('button', { name: 'Edit' }))
+        const form = screen.getByRole('form', { name: 'Edit preset' })
+        await user.type(within(form).getByRole('textbox', { name: 'New key' }), 'wall_loops')
+        await user.type(within(form).getByRole('textbox', { name: 'New value' }), '3')
+        await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+        expect(await screen.findByText('Saved as v2.')).toBeInTheDocument()
+      }
+
+      it('reads the drop list again after an edit saves a new version, and drops the line once fixed', async () => {
+        const { user } = show(DROPPED_PROCESS)
+        expect(await screen.findByText(NOT_OFFERED)).toBeInTheDocument()
+        setProcessValues({ process: { source: 'cloud', id: 'GP004' }, resolved: true, values: {}, own_process_presets_dropped: [] })
+        const seen = countReads()
+        await saveAnEdit(user)
+        await waitFor(() => expect(seen.reads).toBe(1))
+        await waitFor(() => expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument())
+      })
+
+      it('shows the line after an edit that breaks the preset', async () => {
+        setProcessValues({ process: { source: 'cloud', id: 'GP004' }, resolved: true, values: {}, own_process_presets_dropped: [] })
+        const { user } = show(DROPPED_PROCESS)
+        expect(await screen.findByText('Process preset')).toBeInTheDocument()
+        await new Promise((done) => setTimeout(done, 50))
+        expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument()
+        setProcessValues({
+          process: { source: 'cloud', id: 'GP004' },
+          resolved: true,
+          values: {},
+          own_process_presets_dropped: [{ ref: `sb-${DROPPED_PROCESS}`, reason: 'preset Retired 0.20mm Standard inherits Gone: no such preset' }],
+        })
+        await saveAnEdit(user)
+        expect((await screen.findByText(NOT_OFFERED)).closest('p')).toHaveTextContent('inherits Gone: no such preset')
+      })
+
       it('says nothing for a process preset the slicer offers', async () => {
         const seen = countReads()
         show(PROCESS_PRESET)

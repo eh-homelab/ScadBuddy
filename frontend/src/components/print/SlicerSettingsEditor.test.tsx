@@ -104,6 +104,20 @@ describe('SlicerSettingsEditor (#2998)', () => {
     expect(onValue).toHaveBeenLastCalledWith({ outer_wall_speed: '0.1' })
   })
 
+  it('with `only` and no baseline read yet, still refuses a key outside them and adds one inside (#10087)', () => {
+    const onValue = vi.fn()
+    render(<Harness onValue={onValue} baseline={null} only={{ keys: ['outer_wall_speed'], note: 'Not per part.' }} />)
+    const list = open()
+    fireEvent.change(within(list).getByTestId('slicer-settings-new-key'), { target: { value: 'layer_height' } })
+    fireEvent.change(within(list).getByTestId('slicer-settings-new-value'), { target: { value: '0.1' } })
+    fireEvent.click(within(list).getByTestId('slicer-settings-add'))
+    expect(within(list).getByTestId('slicer-settings-refused')).toHaveTextContent('layer_height: Not per part.')
+    expect(onValue).not.toHaveBeenCalled()
+    fireEvent.change(within(list).getByTestId('slicer-settings-new-key'), { target: { value: 'outer_wall_speed' } })
+    fireEvent.click(within(list).getByTestId('slicer-settings-add'))
+    expect(onValue).toHaveBeenLastCalledWith({ outer_wall_speed: '0.1' })
+  })
+
   it('draws at most SHOWN_ROWS rows, and says so', () => {
     const many = Object.fromEntries(Array.from({ length: SHOWN_ROWS + 5 }, (_, n) => [`key_${n}`, '1']))
     render(<Harness onValue={vi.fn()} baseline={many} />)
