@@ -80,7 +80,7 @@ export function ForkForColoursDialog({
   const printerModel = opened.printer_model!
   const nozzle = opened.nozzle_diameter!
   const [types, setTypes] = useState<SpoolType[] | null>(null)
-  const [materials, setMaterials] = useState<Map<string, string> | null>(null)
+  const [materials, setMaterials] = useState<Map<string, string[]> | null>(null)
   const [showAll, setShowAll] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [search, setSearch] = useState('')
@@ -101,9 +101,10 @@ export function ForkForColoursDialog({
       (rows) => live && setTypes([...rows].sort((a, b) => colourOf(a).localeCompare(colourOf(b)) || a.code.localeCompare(b.code))),
       () => live && setLoadFailed(true),
     )
-    // A type names its material by id: the names come from the catalog. Without them every type is listed.
-    listCatalog('materials').then(
-      (rows) => live && setMaterials(new Map(rows.map((row) => [row.id, row.name.toLowerCase()]))),
+    // A type names its material by id: the names and aliases come from the catalog, archived rows too
+    // (a type keeps its archived material). Without them every type is listed.
+    listCatalog('materials', { includeArchived: true }).then(
+      (rows) => live && setMaterials(new Map(rows.map((row) => [row.id, [row.name, ...row.aliases].map((one) => one.trim().toLowerCase())]))),
       () => live && setMaterials(new Map()),
     )
     return () => {
@@ -119,7 +120,7 @@ export function ForkForColoursDialog({
     const brand = (types ?? []).find((type) => type.id === opened.type_id)?.brand_id ?? null
     const own = (type: SpoolType) => brand !== null && type.brand_id === brand
     return (types ?? [])
-      .filter((type) => !narrowed || materials?.get(type.material_id) === material)
+      .filter((type) => !narrowed || material !== null && materials?.get(type.material_id)?.includes(material))
       .filter((type) => !needle || [type.code, type.colour_name ?? '', `t-${type.number}`].some((text) => text.toLowerCase().includes(needle)))
       .sort((a, b) => Number(own(b)) - Number(own(a)))
   }, [types, materials, material, narrowed, needle, opened.type_id])

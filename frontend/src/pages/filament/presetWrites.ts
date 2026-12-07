@@ -174,7 +174,7 @@ export const cutName = (name: string) => Array.from(name).slice(0, NAME_MAX).joi
 /**
  * A colour fork's default name: the colour before the name's last ` @` suffix (Bambu Studio's
  * `@<printer> <nozzle>`), else after the name. A name too long for `NAME_MAX` loses the end of
- * its own words, never the colour or the suffix.
+ * its own words; only a colour and suffix that alone exceed `NAME_MAX` lose their end.
  */
 export function colourForkName(presetName: string, colour: string): string {
   const at = presetName.lastIndexOf(' @')

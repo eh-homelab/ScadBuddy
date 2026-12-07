@@ -327,14 +327,14 @@ printer model and a nozzle (`PresetForms.tsx` `ForkForm`, `RebaseForm`, `DetachD
 to its fork, and the fork takes that spool type as its own `type_id`, so the Presets tab's type
 filter lists it under that type. It is a flow in the page over the fork route and `PUT
 /api/v1/filament/types/{type_id}/presets`, with no route of its own. The list shows the types
-whose material is the preset's material (compared without regard to case), the preset's own
+whose material, archived or not, has the preset's material as its name or an alias (compared without regard to case), the preset's own
 type's brand first, then by colour name; "Show all types" shows the rest. A preset with no
 material lists every type and has no switch. Opening the dialog or "Re-base…" closes the
 inline "Fork" form. Each fork is named by default with the type's colour name (or
 `T-<number>`) put before the preset name's last ` @` suffix, `DEEPLEE PLA Silk X @H2C 0.6n`
 and Amethyst giving `DEEPLEE PLA Silk X Amethyst @H2C 0.6n`, and after the name when there is
-no suffix. A name over 200 characters loses the end of the preset's words, never the colour
-or the suffix. The name can be edited. For each type in turn the dialog forks the preset under that
+no suffix. A name over 200 characters loses the end of the preset's words; only a colour and suffix
+that alone exceed 200 characters lose their end. The name can be edited. For each type in turn the dialog forks the preset under that
 type's own `Idempotency-Key`, reads the type, and writes its bindings back with the row for
 the preset's printer model and nozzle set to the fork (added when the type has none) and every
 other row as it was. Each type shows "Forked", "Bound" or its failure. "Try again" runs again
