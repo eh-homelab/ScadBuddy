@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,7 @@ from scadbuddy.filament.process_presets import (
     system_presets,
 )
 from scadbuddy.filament.sb_presets import FilamentPresetStore
-from scadbuddy.slicing.profiles import Profiles
+from scadbuddy.slicing.profiles import Kind, Profiles
 from scadbuddy.store.local import LocalBlobStore
 from tests.conftest import PgPool
 from tests.filament.test_preset_writes import OFF, _count, _refused
@@ -63,6 +64,28 @@ def test_the_system_list_is_the_trees_process_presets() -> None:
     assert names == sorted(names)
     assert SystemPreset(name=SYSTEM, compatible_printers=["Bambu Lab H2C 0.4 nozzle"]) in listed
     assert "fdm_process_root" not in names
+
+
+def test_the_system_list_flattens_no_filament_preset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A copy of the tree under a root of its own, so no catalogue built by another test
+    # answers it.
+    root = tmp_path / "profiles"
+    shutil.copytree(PROFILES, root)
+    read: list[str] = []
+    documents = Profiles.documents
+
+    def counted(self: Profiles, kind: Kind) -> dict[str, dict[str, Any]]:
+        read.append(kind)
+        return documents(self, kind)
+
+    monkeypatch.setattr(Profiles, "documents", counted)
+
+    listed = system_presets(Profiles(root))
+
+    assert "filament" not in read
+    assert listed == system_presets(_tree())
 
 
 def test_the_process_activities_are_registered() -> None:

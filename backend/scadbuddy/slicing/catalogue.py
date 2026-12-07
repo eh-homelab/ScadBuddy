@@ -77,6 +77,9 @@ _built: dict[tuple[Path, str], Catalogue] = {}
 #: A build that failed, by the same key: when, and the error, answered again until
 #: :data:`FAILED_RETRY` has passed, so a broken tree is not rebuilt on every open.
 _failed: dict[tuple[Path, str], tuple[float, ProfileImageError]] = {}
+#: The process rows alone, by the same key, for :func:`native_process_rows` when no
+#: catalogue is built.
+_process_rows: dict[tuple[Path, str], list[PresetChoice]] = {}
 _lock = threading.Lock()
 
 #: How long a failed build is answered from memory before it is tried again.
@@ -107,6 +110,23 @@ def native_catalogue(profiles: Profiles) -> Catalogue:
             raise
         _failed.pop(key, None)
     return built
+
+
+def native_process_rows(profiles: Profiles) -> list[PresetChoice]:
+    """The image's process rows, as :func:`native_catalogue` holds them, without building
+    the rest of it: the built catalogue's when there is one, else the process presets
+    flattened alone and kept per tree and version. So the system list (#9991) on an
+    install whose slices are not native flattens no filament preset. File I/O on a first
+    call: an async caller runs it in a thread."""
+    key = (profiles.root, profiles.version)
+    with _lock:
+        built = _built.get(key)
+        if built is not None:
+            return built.process
+        rows = _process_rows.get(key)
+        if rows is None:
+            rows = _process_rows[key] = _kind_rows(profiles, "process")[0]
+    return rows
 
 
 def slices_native(store: SettingsReader) -> Callable[[], bool]:
@@ -166,33 +186,40 @@ def _build(profiles: Profiles) -> Catalogue:
     rows: dict[Kind, list[PresetChoice]] = {}
     setting_ids: dict[str, dict[str, str]] = {}
     for kind, field in _FIELDS.items():
-        docs = profiles.documents(kind)
-        rows[kind] = []
-        setting_ids[field] = {}
-        refused = 0
-        for name, doc in docs.items():
-            if doc.get("instantiation") == "false":
-                continue
-            try:
-                flat = flatten(name, docs.get)
-            except ProfileError:
-                refused += 1
-                continue
-            rows[kind].append(_row(name, flat))
-            setting_id = flat.get("setting_id")
-            if isinstance(setting_id, str) and setting_id:
-                setting_ids[field][setting_id] = name
-        if refused:
-            logger.warning(
-                "presets the native slicer cannot read are not offered",
-                extra={"kind": kind, "count": refused},
-            )
+        rows[kind], setting_ids[field] = _kind_rows(profiles, kind)
     return Catalogue(
         printer=rows["machine"],
         process=rows["process"],
         filament=rows["filament"],
         native_setting_ids=setting_ids,
     )
+
+
+def _kind_rows(profiles: Profiles, kind: Kind) -> tuple[list[PresetChoice], dict[str, str]]:
+    """Every instantiable ``kind`` preset of the tree flattened, as rows, and their
+    ``setting_id`` -> name map; a preset that does not flatten is left out and counted."""
+    docs = profiles.documents(kind)
+    rows: list[PresetChoice] = []
+    setting_ids: dict[str, str] = {}
+    refused = 0
+    for name, doc in docs.items():
+        if doc.get("instantiation") == "false":
+            continue
+        try:
+            flat = flatten(name, docs.get)
+        except ProfileError:
+            refused += 1
+            continue
+        rows.append(_row(name, flat))
+        setting_id = flat.get("setting_id")
+        if isinstance(setting_id, str) and setting_id:
+            setting_ids[setting_id] = name
+    if refused:
+        logger.warning(
+            "presets the native slicer cannot read are not offered",
+            extra={"kind": kind, "count": refused},
+        )
+    return rows, setting_ids
 
 
 def _first(value: str | list[str] | None) -> str | None:

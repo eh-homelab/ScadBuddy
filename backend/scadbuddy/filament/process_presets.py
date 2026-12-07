@@ -34,7 +34,7 @@ from scadbuddy.filament.preset_writes import (
 )
 from scadbuddy.filament.sb_presets import Conn, create_on, document_bytes, keep_document
 from scadbuddy.library.settings_store import StoredSettings
-from scadbuddy.slicing.catalogue import native_catalogue
+from scadbuddy.slicing.catalogue import native_process_rows
 from scadbuddy.slicing.profiles import Flat, Profiles
 from scadbuddy.store import BlobStore
 
@@ -76,9 +76,9 @@ class PresetFromSystemInput(BaseModel):
 
 
 def system_presets(profiles: Profiles) -> list[SystemPreset]:
-    """The ``standard`` process rows of the tree's catalogue, by name. File I/O, and seconds
-    on the first call per tree: an async caller runs it in a thread."""
-    rows = native_catalogue(profiles).process
+    """The ``standard`` process rows of the tree's catalogue, by name. File I/O on the
+    first call per tree: an async caller runs it in a thread."""
+    rows = native_process_rows(profiles)
     return sorted(
         (
             SystemPreset(name=row.name, compatible_printers=list(row.compatible_printers))
