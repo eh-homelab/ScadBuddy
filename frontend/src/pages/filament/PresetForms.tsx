@@ -88,6 +88,8 @@ export function Value({ value }: { value: unknown }) {
 
 /** A preset name field: the width of the form, capped at a readable width that still shows a long name whole. */
 const NAME_FIELD = 'w-full max-w-2xl'
+/** The width of the name and the commit message fields of a new-preset form. */
+const FIELD_WIDTH = 'w-full sm:w-[32rem]'
 
 export function Failure({ failure }: { failure: WriteFailure }) {
   return (
@@ -154,7 +156,6 @@ function NewPresetForm({
   onOff,
   label,
   intro,
-  nameLabel,
   defaultName,
   submit: submitLabel,
   send,
@@ -162,13 +163,13 @@ function NewPresetForm({
 }: Omit<NewPresetProps, 'preset'> & {
   label: string
   intro: string
-  nameLabel: string
   defaultName: string
   submit: string
   send: (body: CopyBody, key: string) => Promise<PresetDetail>
   failureOf: (cause: unknown) => WriteFailure
 }) {
   const key = useFormKey()
+  const nameId = useId()
   const [name, setName] = useState(defaultName)
   const [message, setMessage] = useState('')
   const [frozen, setFrozen] = useFrozen<CopyBody>()
@@ -198,13 +199,20 @@ function NewPresetForm({
   return (
     <form aria-label={label} onSubmit={submit} className="flex flex-col gap-2 rounded-md border p-3">
       <p className="text-[13px] text-muted-foreground">{intro}</p>
-      <Input aria-label={nameLabel} placeholder="Name" value={name} onChange={(event) => setName(event.target.value)} disabled={locked} aria-invalid={tooLong} className={NAME_FIELD} />
+      <div className={FIELD_WIDTH}>
+        <div className="flex flex-col gap-1 text-[13px]">
+          <label htmlFor={nameId} className="font-medium">
+            Name
+          </label>
+          <Input id={nameId} value={name} onChange={(event) => setName(event.target.value)} disabled={locked} aria-invalid={tooLong} />
+        </div>
+      </div>
       {tooLong && (
         <p role="alert" className="text-[13px] text-warn">
           {`A name is at most ${NAME_MAX} characters.`}
         </p>
       )}
-      <div className="w-full sm:w-[32rem]">
+      <div className={FIELD_WIDTH}>
         <CommitMessageField value={message} onChange={setMessage} disabled={locked} />
       </div>
       {failure && <Failure failure={failure} />}
@@ -227,7 +235,6 @@ export function CopyForm({ preset, ...calls }: NewPresetProps) {
       {...calls}
       label="Make a copy"
       intro="The copy is a manual preset with the same settings. You can edit it."
-      nameLabel="Name of the copy"
       defaultName={`${preset.name} copy`}
       submit="Create copy"
       send={(body, key) => copyPreset(preset.id, body.name, key, body.message)}
@@ -537,7 +544,6 @@ export function ForkForm({ preset, ...calls }: NewPresetProps) {
       {...calls}
       label="Fork this preset"
       intro={`The fork is a manual preset that follows ${preset.ref}. It sets only its name and takes every other value from ${preset.name} until you change it.`}
-      nameLabel="Name of the fork"
       defaultName=""
       submit="Create fork"
       send={(body, key) => forkPreset(preset.id, body.name, key, body.message)}

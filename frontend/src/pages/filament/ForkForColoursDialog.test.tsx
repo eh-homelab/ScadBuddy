@@ -12,7 +12,6 @@ import { ForkForColoursDialog } from './ForkForColoursDialog'
 const problem = (status: number, code: string, detail: string) =>
   HttpResponse.json({ type: 'about:blank', title: detail, status, detail, code }, { status, headers: { 'Content-Type': 'application/problem+json' } })
 
-const BASE_NAME = 'Bambu PLA Matte @H2C 0.4'
 /** The seed's binding of Jade White and Hot Pink for the base's printer and nozzle, which the fork replaces. */
 const H2C_04 = { printer_model: 'H2C', nozzle_diameter: '0.4', slicer_filament: 'GFA00', slicer_filament_name: 'Bambu PLA Basic @BBL H2C' }
 /** Each type's binding for another nozzle or printer, which the run must keep. */
@@ -70,11 +69,54 @@ async function pick(user: ReturnType<typeof renderPage>['user'], dialog: HTMLEle
 const rowOf = (dialog: HTMLElement, colour: string) => within(dialog).getByRole('listitem', { name: new RegExp(colour) })
 
 describe('ForkForColoursDialog', () => {
+  it("lists only the types of the preset's material, its own brand first, then by colour", async () => {
+    const { dialog } = await open()
+    await within(dialog).findByRole('checkbox', { name: /Jade White/ })
+    const boxes = within(dialog).getAllByRole('checkbox').map((box) => box.getAttribute('aria-label'))
+    expect(boxes).toEqual([
+      'Black (BL-PLA-BASIC-BLACK)',
+      'Hot Pink (BL-PLA-BASIC-HOT-PINK)',
+      'Jade White (BL-PLA-BASIC-JADE-WHITE)',
+      'Mistletoe Green (BL-PLA-BASIC-MISTLETOE)',
+      'Black (IN-PLA-BLACK)',
+      'Gold (EL-PLA-SILK-GOLD)',
+    ])
+  })
+
+  it('shows every type with "Show all types"', async () => {
+    const { user, dialog } = await open()
+    await within(dialog).findByRole('checkbox', { name: /Jade White/ })
+    expect(within(dialog).queryByRole('checkbox', { name: /Translucent Orange/ })).not.toBeInTheDocument()
+    await user.click(within(dialog).getByRole('switch', { name: 'Show all types' }))
+    expect(await within(dialog).findByRole('checkbox', { name: /Translucent Orange/ })).toBeInTheDocument()
+    expect(within(dialog).getByRole('checkbox', { name: /Red/ })).toBeInTheDocument()
+  })
+
+  it('still filters by the search within the shown types', async () => {
+    const { user, dialog } = await open()
+    await user.type(await within(dialog).findByRole('searchbox', { name: 'Search types' }), 'orange')
+    expect(await within(dialog).findByText(/No type matches/)).toBeInTheDocument()
+  })
+
+  it('shows every type and no switch for a preset with no material', async () => {
+    const base = await getPreset(FORK_BASE)
+    const { dialog } = await open({ ...base, filament_type: null })
+    expect(await within(dialog).findByRole('checkbox', { name: /Translucent Orange/ })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('switch', { name: 'Show all types' })).not.toBeInTheDocument()
+  })
+
+  it('compares the material without regard to case', async () => {
+    const base = await getPreset(FORK_BASE)
+    const { dialog } = await open({ ...base, filament_type: 'pla' })
+    await within(dialog).findByRole('checkbox', { name: /Jade White/ })
+    expect(within(dialog).queryByRole('checkbox', { name: /Translucent Orange/ })).not.toBeInTheDocument()
+  })
+
   it('names each fork after the preset and the colour, and lets the name be edited', async () => {
     const { user, dialog } = await open()
     await pick(user, dialog, 'jade', /Jade White/)
     const name = within(rowOf(dialog, 'Jade White')).getByRole('textbox', { name: 'Name of the Jade White fork' })
-    expect(name).toHaveValue(`${BASE_NAME} · Jade White`)
+    expect(name).toHaveValue(`Bambu PLA Matte Jade White @H2C 0.4`)
     await user.clear(name)
     await user.type(name, 'Matte Jade')
     expect(name).toHaveValue('Matte Jade')
@@ -111,12 +153,12 @@ describe('ForkForColoursDialog', () => {
     expect(within(rowOf(dialog, 'Jade White')).getByText('Bound')).toBeInTheDocument()
 
     expect(forks.map((one) => one.body)).toEqual([
-      { name: `${BASE_NAME} · Jade White`, type_id: T.JADE },
-      { name: `${BASE_NAME} · Hot Pink`, type_id: T.PINK },
+      { name: `Bambu PLA Matte Jade White @H2C 0.4`, type_id: T.JADE },
+      { name: `Bambu PLA Matte Hot Pink @H2C 0.4`, type_id: T.PINK },
     ])
     expect(new Set(forks.map((one) => one.key)).size).toBe(2)
-    const jade = forkRow(rowOf(dialog, 'Jade White'), `${BASE_NAME} · Jade White`)
-    const pink = forkRow(rowOf(dialog, 'Hot Pink'), `${BASE_NAME} · Hot Pink`)
+    const jade = forkRow(rowOf(dialog, 'Jade White'), `Bambu PLA Matte Jade White @H2C 0.4`)
+    const pink = forkRow(rowOf(dialog, 'Hot Pink'), `Bambu PLA Matte Hot Pink @H2C 0.4`)
     expect(binds).toEqual([
       { typeId: T.JADE, body: [jade, OTHER[T.JADE]] },
       { typeId: T.PINK, body: [pink, OTHER[T.PINK]] },
@@ -136,7 +178,7 @@ describe('ForkForColoursDialog', () => {
     await pick(user, dialog, 'BL-PLA-BASIC-BLACK', /BL-PLA-BASIC-BLACK/)
     await user.click(within(dialog).getByRole('button', { name: 'Fork and bind' }))
     await waitFor(() => expect(within(rowOf(dialog, 'Black')).getByText('Bound')).toBeInTheDocument())
-    expect(binds).toEqual([{ typeId: T.BLACK, body: [forkRow(rowOf(dialog, 'Black'), `${BASE_NAME} · Black`)] }])
+    expect(binds).toEqual([{ typeId: T.BLACK, body: [forkRow(rowOf(dialog, 'Black'), `Bambu PLA Matte Black @H2C 0.4`)] }])
   })
 
   it('says each step in a live region', async () => {
@@ -175,8 +217,8 @@ describe('ForkForColoursDialog', () => {
     expect(forks).toHaveLength(2)
     expect(binds.map((one) => one.typeId)).toEqual([T.JADE, T.PINK, T.PINK])
     const fork: Record<string, ReturnType<typeof forkRow>> = {
-      [T.JADE]: forkRow(rowOf(dialog, 'Jade White'), `${BASE_NAME} · Jade White`),
-      [T.PINK]: forkRow(rowOf(dialog, 'Hot Pink'), `${BASE_NAME} · Hot Pink`),
+      [T.JADE]: forkRow(rowOf(dialog, 'Jade White'), `Bambu PLA Matte Jade White @H2C 0.4`),
+      [T.PINK]: forkRow(rowOf(dialog, 'Hot Pink'), `Bambu PLA Matte Hot Pink @H2C 0.4`),
     }
     for (const bind of binds) expect(bind.body).toEqual([fork[bind.typeId], OTHER[bind.typeId]])
     expect((await getType(T.PINK)).presets.map(({ type_id: _, ...row }) => row)).toEqual([fork[T.PINK], OTHER[T.PINK]])
@@ -213,7 +255,7 @@ describe('ForkForColoursDialog', () => {
     const close = within(dialog.querySelector<HTMLElement>('[data-slot="dialog-footer"]')!).getByRole('button', { name: 'Close' })
     expect(close).toHaveFocus()
     await user.click(close)
-    expect(onClose).toHaveBeenCalledWith({ forks: [expect.objectContaining({ name: `${BASE_NAME} · Jade White` })], unbound: ['Hot Pink'] })
+    expect(onClose).toHaveBeenCalledWith({ forks: [expect.objectContaining({ name: `Bambu PLA Matte Jade White @H2C 0.4` })], unbound: ['Hot Pink'] })
   })
 
   it('hands a server with no writes to the page', async () => {
@@ -232,7 +274,7 @@ describe('ForkForColoursDialog', () => {
     await pick(user, dialog, 'pink', /Hot Pink/)
     await user.click(within(dialog).getByRole('button', { name: 'Fork and bind' }))
     await waitFor(() => expect(onOff).toHaveBeenCalledTimes(1))
-    expect(onClose).toHaveBeenCalledExactlyOnceWith({ forks: [expect.objectContaining({ name: `${BASE_NAME} · Jade White` })], unbound: ['Hot Pink'] })
+    expect(onClose).toHaveBeenCalledExactlyOnceWith({ forks: [expect.objectContaining({ name: `Bambu PLA Matte Jade White @H2C 0.4` })], unbound: ['Hot Pink'] })
     expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(onOff.mock.invocationCallOrder[0]!)
   })
 })

@@ -484,7 +484,7 @@ describe('the preset page', () => {
     it('makes a manual copy and opens it', async () => {
       const { user } = show(1)
       await user.click(await screen.findByRole('button', { name: 'Make a copy' }))
-      const name = screen.getByRole('textbox', { name: 'Name of the copy' })
+      const name = screen.getByRole('textbox', { name: 'Name' })
       expect(name).toHaveValue('Bambu PLA Basic @H2C 0.4 copy')
       await user.clear(name)
       await user.type(name, 'My own PLA')
@@ -946,6 +946,34 @@ describe('the preset page', () => {
       expect(screen.queryByText(/^Fork of/)).not.toBeInTheDocument()
     })
 
+    it('labels the fork name field and gives it the width of the commit message', async () => {
+      const { user } = show(1)
+      await user.click(await screen.findByRole('button', { name: 'Fork' }))
+      const form = screen.getByRole('form', { name: 'Fork this preset' })
+      const name = within(form).getByLabelText('Name')
+      expect(name).toBe(within(form).getByRole('textbox', { name: 'Name' }))
+      expect(within(form).getByText('Name').tagName).toBe('LABEL')
+      const wide = (field: HTMLElement) => field.closest('div[class*="sm:w-"]')
+      expect(wide(name)).not.toBeNull()
+      expect(wide(name)!.className).toBe(wide(within(form).getByLabelText('Commit message'))!.className)
+    })
+
+    it('closes the inline fork form when "Fork for colours" or "Re-base" opens', async () => {
+      const { user } = show(3)
+      const form = () => screen.queryByRole('form', { name: 'Fork this preset' })
+      await user.click(await screen.findByRole('button', { name: 'Fork' }))
+      expect(form()).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Fork for colours…' }))
+      expect(await screen.findByRole('dialog', { name: 'Fork for colours' })).toBeInTheDocument()
+      expect(form()).not.toBeInTheDocument()
+      await user.click(within(screen.getByRole('dialog', { name: 'Fork for colours' })).getByRole('button', { name: 'Cancel' }))
+      await user.click(screen.getByRole('button', { name: 'Fork' }))
+      expect(form()).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Re-base…' }))
+      expect(await screen.findByRole('alertdialog')).toBeInTheDocument()
+      expect(form()).not.toBeInTheDocument()
+    })
+
     it('forks a preset and opens the fork', async () => {
       const seen: unknown[] = []
       server.use(
@@ -958,7 +986,7 @@ describe('the preset page', () => {
       const form = screen.getByRole('form', { name: 'Fork this preset' })
       const create = within(form).getByRole('button', { name: 'Create fork' })
       expect(create).toBeDisabled()
-      await user.type(within(form).getByRole('textbox', { name: 'Name of the fork' }), 'Jade for the slow nozzle')
+      await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'Jade for the slow nozzle')
       await user.click(create)
       expect(await screen.findByRole('heading', { level: 1, name: 'Jade for the slow nozzle' })).toBeInTheDocument()
       expect(screen.getByText(/^Fork of/).closest('p')).toHaveTextContent('Fork of Bambu PLA Basic @H2C 0.4 at v1')
@@ -1085,7 +1113,7 @@ describe('the preset page', () => {
       expect(await screen.findByText('Made 1 fork. This type is not bound to a fork: Hot Pink. Writes are not on yet on this server.')).toBeInTheDocument()
       expect(screen.queryByRole('dialog', { name: 'Fork for colours' })).not.toBeInTheDocument()
       const forks = await screen.findByRole('region', { name: 'Forks' })
-      expect(await within(forks).findByRole('link', { name: 'Bambu PLA Matte @H2C 0.4 · Jade White' })).toBeInTheDocument()
+      expect(await within(forks).findByRole('link', { name: 'Bambu PLA Matte Jade White @H2C 0.4' })).toBeInTheDocument()
     })
 
     it('shows no forks section on a preset with no forks', async () => {
