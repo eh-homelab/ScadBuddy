@@ -11,7 +11,7 @@ import { selectOption } from '../../test/select'
 import { renderPage } from '../../test/utils'
 import { UnsortedImports } from './UnsortedImports'
 
-// #4699 phase 2 — the print watcher's inbox on the Prints page.
+// #4699 phase 2 — the print watcher's inbox on History.
 describe('UnsortedImports', () => {
   beforeEach(() => resetMockState())
   afterEach(() => vi.restoreAllMocks())

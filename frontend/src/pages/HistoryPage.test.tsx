@@ -648,13 +648,13 @@ describe('HistoryPage', () => {
     // Reagan's newest print (archive 36) failed; its earlier one (35) succeeded.
     const reagan = await row('Reagan')
     const outcome = await within(reagan).findByRole('link', { name: 'Last print: Failed' })
-    expect(outcome).toHaveAttribute('href', '/prints/36')
+    expect(outcome).toHaveAttribute('href', '/history/36')
     expect(outcome).not.toHaveClass('text-ok')
     expect(within(reagan).queryByText('queued #4471')).not.toBeInTheDocument()
     // Nova's is still printing; Workshop's archive is gone from Bambuddy.
     expect(await within(await row('Nova')).findByRole('link', { name: 'Last print: Printing' })).toHaveAttribute(
       'href',
-      '/prints/37',
+      '/history/37',
     )
     expect(
       await within(await row('Workshop')).findByRole('link', { name: 'Last print: Deleted in Bambuddy' }),

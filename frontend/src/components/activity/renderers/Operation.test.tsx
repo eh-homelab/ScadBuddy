@@ -73,7 +73,7 @@ describe('the operation renderer', () => {
   it('shows a print archive with a link to its page', async () => {
     await open(opRow('reprint', 'archive:35'))
     const link = await screen.findByRole('link', { name: 'Print #35' })
-    expect(link).toHaveAttribute('href', '/prints/35')
+    expect(link).toHaveAttribute('href', '/history/35')
   })
 
   it('shows a model by its slug', async () => {

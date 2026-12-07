@@ -263,8 +263,8 @@ resource with every way it was touched, grouped by kind, and reads it again when
 the session's status moves or one of its tool calls finishes, so a running turn's
 changes show as they land. Each entry links to its page: a model to `/m/{slug}`, a
 revision to `/m/{slug}?version={commit}`, a preset, asset or render to its model's
-page, an output to `/edit/{id}`, a print run or print to `/prints`, a print archive to
-`/prints/{id}`, a library to its model's page (the shared checkout to Settings › Library › Libraries, `/settings/library/libraries#libraries`; one entry per model it is pinned on) and a
+page, an output to `/edit/{id}`, a print run or print to `/history`, a print archive to
+`/history/{id}`, a library to its model's page (the shared checkout to Settings › Library › Libraries, `/settings/library/libraries#libraries`; one entry per model it is pinned on) and a
 setting to `/settings`; fonts and Bambuddy's projects and files have no page here. A deleted
 resource, anything of a model the session deleted after last touching it (even if it
 made one of that slug again), and an `unclassified` row (shown by its tool) link

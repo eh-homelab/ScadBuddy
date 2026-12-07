@@ -47,12 +47,12 @@ const WORKSHOP = outputs[2]!.id
 function render(archiveId: number | string) {
   return renderPage(
     <Routes>
-      <Route path="/prints/:archiveId" element={<PrintDetailPage />} />
+      <Route path="/history/:archiveId" element={<PrintDetailPage />} />
       <Route path="/edit/:outputId" element={<Landed name="edit" />} />
       <Route path="/m/:slug" element={<Landed name="model" />} />
       <Route path="/m/:slug/versions" element={<Landed name="versions" />} />
     </Routes>,
-    { route: `/prints/${archiveId}` },
+    { route: `/history/${archiveId}` },
   )
 }
 
@@ -60,7 +60,7 @@ function render(archiveId: number | string) {
 function NextPrint() {
   const navigate = useNavigate()
   return (
-    <button type="button" onClick={() => void navigate('/prints/91')}>
+    <button type="button" onClick={() => void navigate('/history/91')}>
       Next print
     </button>
   )
@@ -361,7 +361,7 @@ describe('PrintDetailPage (#311)', () => {
     expect(await screen.findByRole('heading', { name: 'Bambu Spool Lock' })).toBeInTheDocument()
     // #1755 — with no name for the file (gone from Bambuddy), the breadcrumb says what it
     // was, and still leads to every print of it.
-    expect(screen.getByRole('link', { name: 'Bambuddy library file' })).toHaveAttribute('href', '/prints?file=89')
+    expect(screen.getByRole('link', { name: 'Bambuddy library file' })).toHaveAttribute('href', '/history?file=89')
     // #1860 — the section says why it is empty.
     expect(screen.getByRole('region', { name: 'Provenance' })).toHaveTextContent('not a ScadBuddy template')
     expect(screen.queryByRole('link', { name: 'Customize from this' })).not.toBeInTheDocument()
@@ -440,7 +440,7 @@ describe('PrintDetailPage (#311)', () => {
     const { user } = renderPage(
       <Routes>
         <Route
-          path="/prints/:archiveId"
+          path="/history/:archiveId"
           element={
             <>
               <PrintDetailPage />
@@ -449,7 +449,7 @@ describe('PrintDetailPage (#311)', () => {
           }
         />
       </Routes>,
-      { route: '/prints/90' },
+      { route: '/history/90' },
     )
     await user.click(within(await section('Library file')).getByRole('button', { name: 'Show in 3D' }))
     expect(await screen.findByTestId('preview')).toBeInTheDocument()

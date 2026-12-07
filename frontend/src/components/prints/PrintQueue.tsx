@@ -22,7 +22,7 @@ export interface PrintQueueState {
 }
 
 /**
- * #2351 — Bambuddy's print queue for `/prints`: what is waiting to print, whoever
+ * #2351 — Bambuddy's print queue for History (`/history`): what is waiting to print, whoever
  * queued it, read every {@link QUEUE_POLL_MS} while the page is visible, and the farm's
  * totals, once per visit. Read only: the queue is managed in Bambuddy. Nothing is read
  * until `enabled` (#4629: on the hot path's backends, once the person asks).
@@ -97,11 +97,11 @@ export function usePrintQueue(enabled: boolean, started: readonly StartedJob[] |
 }
 
 /**
- * #3745 — what the Prints list says about Bambuddy's queue beside its rows: a link to
+ * #3745 — what the History list says about Bambuddy's queue beside its rows: a link to
  * the queue, a failed read, an empty queue, how many items are left to Bambuddy's page
  * (`tail`), and the farm's totals.
  *
- * #5940 — a `filtered` list shows no queued row (`printRows`), so it says nothing of the
+ * #5940 — a `filtered` list shows no queued row (`historyParts`), so it says nothing of the
  * queue. The farm's totals stay: they describe the farm, not the list, and no filter of
  * the list narrows them.
  */

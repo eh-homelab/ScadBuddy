@@ -118,7 +118,7 @@ const AssistantPanel = lazy(async () => ({
 
 const NAV = [
   { to: '/', label: 'Models', end: true, icon: BoxesIcon },
-  { to: '/prints', label: 'Prints', end: false, icon: PrinterIcon },
+  { to: '/history', label: 'History', end: false, icon: PrinterIcon },
   // #8948 — each printer with its nozzles and slots.
   { to: '/printers', label: 'Printers', end: false, icon: Printer3dIcon },
   { to: '/library', label: 'Library', end: false, icon: LibraryBigIcon },

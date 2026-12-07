@@ -804,7 +804,7 @@ describe('the spool page\'s history (#6269)', () => {
     expect(density).toHaveTextContent('1.24 g/cm³')
     expect(density).not.toHaveTextContent('check the type')
     const timeline = within(history).getByRole('list', { name: 'History of this spool' })
-    expect(within(timeline).getByRole('link', { name: 'Print 41' })).toHaveAttribute('href', '/prints/41')
+    expect(within(timeline).getByRole('link', { name: 'Print 41' })).toHaveAttribute('href', '/history/41')
     expect(within(timeline).getByRole('link', { name: 'Its order' })).toHaveAttribute('href', `/orders/${ORDER_CLOSED}`)
     expect(within(timeline).getByText('Cost per kg: not set → 25.00')).toBeInTheDocument()
     expect(within(timeline).getByText('Assistant')).toBeInTheDocument()

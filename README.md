@@ -63,7 +63,7 @@ multi-colour rules, connecting Bambuddy and each feature.
 - **Delete**: remove a model and its outputs; the source stays in the git history.
 - **Inside Bambuddy**: one click adds ScadBuddy to Bambuddy's sidebar as an External
   Link that opens inside Bambuddy.
-- **Prints ScadBuddy did not start**: the Prints page's **Import print** links such a
+- **Prints ScadBuddy did not start**: History's **Import print** links such a
   print to a model, or to a file of ScadBuddy's own library (#6394), by hand (#4698). The **print watcher** does it with no user step
   (#4699). See [The print watcher](#the-print-watcher-4699).
 
@@ -74,8 +74,8 @@ multi-colour rules, connecting Bambuddy and each feature.
 ## The print watcher (#4699)
 
 The print watcher imports the prints that ScadBuddy did not start. It links each print
-to a model when it is sure. It puts every other print in **Unsorted imports** on the
-Prints page. The code is in `backend/scadbuddy/print_watch/`.
+to a model when it is sure. It puts every other print in **Unsorted imports** on
+History. The code is in `backend/scadbuddy/print_watch/`.
 
 **It is off by default** (`print_auto_import`, `backend/scadbuddy/api/settings.py`).
 Switch it on in Settings › Printing › **Print watcher**
@@ -140,7 +140,7 @@ its model's Prints tab, as an Import print is.
 
 ### Unsorted imports
 
-The Prints page shows **Unsorted imports** when it has prints
+History shows **Unsorted imports** when it has prints
 (`frontend/src/components/prints/UnsortedImports.tsx`). Each print shows the reason and
 the suggested models ("Maybe: …").
 

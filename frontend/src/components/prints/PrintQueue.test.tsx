@@ -12,7 +12,7 @@ import { liveJobs, QUEUE_SHOWN, queueTail, startedOn, type StartedJob } from './
 import { QUEUE_POLL_MS, QueueNotes, usePrintQueue } from './PrintQueue'
 
 /**
- * #3745 — the queue as the Prints page reads it: its notes, and its pending items as
+ * #3745 — the queue as History reads it: its notes, and its pending items as
  * rows of a list. `started` stands for the printers' working jobs.
  */
 function PrintQueue({ started = null }: { started?: StartedJob[] | null }) {
@@ -115,16 +115,16 @@ describe('PrintQueue (#2351)', () => {
 
     // Not archived yet: its queue item page (#3744).
     const keychain = await screen.findByTestId('queue-item-259')
-    expect(within(keychain).getByRole('link', { name: 'Luna keychain' })).toHaveAttribute('href', '/prints/queue/259')
+    expect(within(keychain).getByRole('link', { name: 'Luna keychain' })).toHaveAttribute('href', '/history/queue/259')
     // Archived: its print.
     expect(within(screen.getByTestId('queue-item-261')).getByRole('link', { name: 'Luna again' })).toHaveAttribute(
       'href',
-      '/prints/35',
+      '/history/35',
     )
     // Any other item: ScadBuddy's page of the item (#3744), in the frame, which links on
     // to Bambuddy's queue. Bambuddy has no page per queue item.
     const bracket = within(screen.getByTestId('queue-item-260')).getByRole('link', { name: 'Bracket.gcode.3mf' })
-    expect(bracket).toHaveAttribute('href', '/prints/queue/260')
+    expect(bracket).toHaveAttribute('href', '/history/queue/260')
     expect(bracket).not.toHaveAttribute('target')
   })
 
@@ -132,7 +132,7 @@ describe('PrintQueue (#2351)', () => {
     renderPage(<PrintQueue />)
 
     const bracket = within(await screen.findByTestId('queue-item-260')).getByRole('link', { name: 'Bracket.gcode.3mf' })
-    expect(bracket).toHaveAttribute('href', '/prints/queue/260')
+    expect(bracket).toHaveAttribute('href', '/history/queue/260')
   })
 
   it("shows each row's picture: ScadBuddy's, Bambuddy's, or a placeholder (#3742)", async () => {

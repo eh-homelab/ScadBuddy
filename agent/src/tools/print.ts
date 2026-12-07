@@ -1061,7 +1061,7 @@ export const printTools: Tool[] = [
   }),
 
   // #4942, #4939: a native run's prints still to start. get_print_progress names them
-  // (`lan_run`), as the dialog's panel and the Prints page card do.
+  // (`lan_run`), as the dialog's panel and the Printers page's selected printer do.
   defineTool({
     name: 'stop_print_run',
     label: 'Stop the rest of a LAN print run',

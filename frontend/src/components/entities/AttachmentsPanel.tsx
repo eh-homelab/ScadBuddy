@@ -1,5 +1,6 @@
 import { memo, useRef, useState, type DragEvent } from 'react'
 import { Link } from 'react-router'
+import { HISTORY_PATH } from '../prints/prints'
 import { DownloadIcon, ExternalLinkIcon, PaperclipIcon, PencilIcon, Trash2Icon } from 'lucide-react'
 import { NEW_TAB, downloadBlob } from '../../lib/embed'
 import { formatBytes } from '../../lib/format'
@@ -195,7 +196,7 @@ function PrintFile({ attachment, archiveId }: { attachment: EntityAttachment; ar
         {attachment.filename}
       </span>
       {attachment.caption && <span className="text-muted-foreground">{attachment.caption}</span>}
-      <Link to={`/prints/${encodeURIComponent(archiveId)}`} className="mt-auto inline-flex items-center gap-1 text-[12px] underline underline-offset-4">
+      <Link to={`${HISTORY_PATH}/${encodeURIComponent(archiveId)}`} className="mt-auto inline-flex items-center gap-1 text-[12px] underline underline-offset-4">
         Open the print
       </Link>
     </li>

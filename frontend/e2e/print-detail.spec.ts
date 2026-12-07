@@ -11,7 +11,7 @@ test.describe('print detail', () => {
 
   test('shows the print and plays its timelapse through the Range proxy', async ({ page }) => {
     const timelapse = page.waitForRequest((request) => request.url().endsWith('/api/v1/prints/35/timelapse'))
-    await page.goto('/prints/35')
+    await page.goto('/history/35')
 
     await expect(page.getByRole('heading', { name: 'Reagan', level: 1 })).toBeVisible()
     const outcome = page.getByRole('region', { name: 'Outcome' })
@@ -38,7 +38,7 @@ test.describe('print detail', () => {
   })
 
   test('attaches a photo of the finished print, captions it and puts it in the gallery (#309)', async ({ page }) => {
-    await page.goto('/prints/35')
+    await page.goto('/history/35')
     const section = page.getByRole('region', { name: 'Photos and videos' })
     await section.getByLabel('Choose files').setInputFiles({
       name: 'on-the-desk.png',
@@ -61,7 +61,7 @@ test.describe('print detail', () => {
   })
 
   test('downloads a file and the parameters', async ({ page }) => {
-    await page.goto('/prints/35')
+    await page.goto('/history/35')
     const files = page.getByRole('region', { name: 'Files' })
 
     const sliced = page.waitForEvent('download')
@@ -80,7 +80,7 @@ test.describe('print detail', () => {
 
   // #9480 — Print again is the print dialog on the print's file, seeded with its choices.
   test('prints again through the print dialog', async ({ page }) => {
-    await page.goto('/prints/35')
+    await page.goto('/history/35')
     await page.getByRole('button', { name: 'Print again' }).click()
     const dialog = page.getByRole('dialog', { name: 'Print again' })
     await expect(dialog).toContainText('It opens on what this print chose')
@@ -89,13 +89,13 @@ test.describe('print detail', () => {
   })
 
   test('customizes from the print', async ({ page }) => {
-    await page.goto('/prints/35')
+    await page.goto('/history/35')
     await page.getByRole('link', { name: 'Customize from this' }).click()
     await expect(page).toHaveURL(/\/m\/name-keychain\?from=a{32}/)
   })
 
   test('shows what ScadBuddy still has of a print deleted in Bambuddy', async ({ page }) => {
-    await page.goto('/prints/38')
+    await page.goto('/history/38')
     await expect(page.getByRole('status')).toContainText('deleted in Bambuddy')
     await expect(page.getByRole('region', { name: 'Files' }).getByRole('listitem')).toHaveCount(2)
     // #9480: Print again needs nothing of the archive, only the output.
@@ -104,7 +104,7 @@ test.describe('print detail', () => {
   })
 
   test('works inside Bambuddy’s sandboxed frame', async ({ page, baseURL }) => {
-    const frame = await framed(page, baseURL, '/prints/36')
+    const frame = await framed(page, baseURL, '/history/36')
 
     // Pull a timelapse the printer still has, only once asked.
     const timelapse = frame.getByRole('region', { name: 'Timelapse' })

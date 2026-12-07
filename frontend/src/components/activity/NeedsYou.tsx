@@ -1,5 +1,6 @@
 import { Suspense, lazy, useContext, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router'
+import { HISTORY_PATH } from '../prints/prints'
 import { api, ApiError } from '../../api/client'
 import { USER_ONLY } from '../../agent/dom'
 import { notTakenText } from '../../agent/pendingApprovals'
@@ -276,10 +277,10 @@ export function NeedsYouRow({
       ) : null
     }
     if (item.kind === 'spool-wait') {
-      // Loading the spool answers it; the Prints page names the printer and can stop the run.
+      // Loading the spool answers it; History names the printer and can stop the run.
       return (
         <Button asChild size="sm" variant="outline">
-          <Link to="/prints" onClick={onLeave}>
+          <Link to={HISTORY_PATH} onClick={onLeave}>
             Show the print
           </Link>
         </Button>

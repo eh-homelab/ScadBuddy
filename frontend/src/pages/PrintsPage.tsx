@@ -6,7 +6,7 @@ import { LiveJobItem } from '../components/prints/LiveJobItem'
 import { liveJobs, queueTail, startedOn, type LiveJob } from '../components/prints/liveJobs'
 import { usePrintersNow } from '../components/printers/usePrintersNow'
 import { QueueNotes, usePrintQueue } from '../components/prints/PrintQueue'
-import { PrintHistory } from '../components/prints/PrintHistory'
+import { PrintHistory, PrintsPart, PrintsParts } from '../components/prints/PrintHistory'
 import { lanPrintsActivityPath } from '../components/prints/prints'
 import { UnsortedImports } from '../components/prints/UnsortedImports'
 import { modelPath } from '../lib/deeplink'
@@ -16,9 +16,9 @@ import { useAsync } from '../lib/useAsync'
 import { Button } from '@/components/ui/button'
 
 /**
- * #310 — every print of every template (`/prints`, plan §2.7), and (#3745) every print
+ * #310 — every print of every template (History, `/history`, plan §2.7), and (#3745) every print
  * with no outcome yet, in one list: each print once, its row going from queued to
- * printing to finished in place (`liveJobs`, `printRows`). The printers' own state
+ * printing to finished in place (`liveJobs`, `historyParts`). The printers' own state
  * (camera, HMS errors, plate, run controls) is on `/printers`; a printing row links to
  * its printer there. The page makes the reads it made before: the printers
  * (`usePrintersNow`), Bambuddy's queue (`usePrintQueue`) and the history's pages.
@@ -55,7 +55,7 @@ export function PrintsPage() {
     ),
   )
   const jobs = useMemo(() => liveJobs(now.cards ?? [], queue.items ?? []), [now.cards, queue.items])
-  // A filtered list shows no queued row (`printRows`), so it says nothing of the queue.
+  // A filtered list shows no queued row (`historyParts`), so it says nothing of the queue.
   const [params] = useSearchParams()
   const filtered = isFiltered(parsePrintsQuery(params))
   return (
@@ -63,10 +63,9 @@ export function PrintsPage() {
       <div className="mx-auto max-w-page px-4 py-6">
         <div className="mb-5 flex items-start justify-between gap-3">
           <div>
-            <h1 className="text-lg font-semibold tracking-tight">Prints</h1>
+            <h1 className="text-lg font-semibold tracking-tight">History</h1>
             <p className="mt-0.5 text-[13px] text-subtle">
-              What waits in Bambuddy's queue, what prints now, and every print of a ScadBuddy output, as Bambuddy
-              archived it.
+              What prints now and what waits to print, then every print that has finished, newest first.
             </p>
           </div>
           {bambuddy && (
@@ -98,31 +97,38 @@ export function PrintsPage() {
 
 /**
  * #4629, #3745 — the list before Bambuddy's queue and history are asked for: the
- * printers' working jobs only, from the read the page already made.
+ * printers' working jobs only, from the read the page already made, under Happening.
  */
 function WorkingOnly({ jobs }: { jobs: LiveJob[] }) {
   const [params] = useSearchParams()
   const view = params.has('view') ? parsePrintsQuery(params).view : (readStoredPrintsView() ?? 'cards')
   if (jobs.length === 0) return null
   return (
-    <ul
-      aria-label="Prints"
-      data-view={view}
-      className={
-        view === 'cards' ? 'mb-4 grid grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-3' : 'mb-4 flex flex-col gap-2'
-      }
-    >
-      {jobs.map((job) => (
-        <LiveJobItem key={job.key} job={job} view={view} />
-      ))}
-    </ul>
+    <div className="mb-4">
+      <PrintsParts view={view}>
+        <PrintsPart title="Happening" view={view}>
+          {jobs.map((job) => (
+            <LiveJobItem key={job.key} job={job} view={view} />
+          ))}
+        </PrintsPart>
+      </PrintsParts>
+    </div>
   )
 }
 
-/** #310 — a template's Prints tab (`/m/:slug/prints`): the same list, for this template. */
+/**
+ * #310 — a template's Prints tab (`/m/:slug/prints`): the same list, for this template.
+ * #9561 — its Happening part holds the printers' working jobs of this template
+ * (`scadbuddy.slug`); it does not read Bambuddy's queue.
+ */
 export function TemplatePrintsPage() {
   const { slug = '' } = useParams()
   const model = useAsync(() => api.getModel(slug), [slug])
+  const now = usePrintersNow()
+  const live = useMemo(
+    () => liveJobs(now.cards ?? [], []).filter((job) => job.kind === 'working' && job.card.printer.scadbuddy?.slug === slug),
+    [now.cards, slug],
+  )
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-page px-4 py-6">
@@ -138,7 +144,7 @@ export function TemplatePrintsPage() {
           <h1 className="text-[13px] font-medium">Prints</h1>
         </div>
         <LanPrintsNote slug={slug} />
-        <PrintHistory key={slug} fixedSlug={slug} />
+        <PrintHistory key={slug} fixedSlug={slug} live={live} />
       </div>
     </div>
   )

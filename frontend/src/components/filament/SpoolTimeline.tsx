@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
+import { printPath } from '../prints/prints'
 import type { SpoolEvent, TimelineRow } from '../../api/filament'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { Button } from '@/components/ui/button'
@@ -203,7 +204,7 @@ export function SpoolTimeline({ rows, catalogs, types, hrefs = NO_HREFS }: Props
                   {(orderId || archiveId != null) && (
                     <p className="flex flex-wrap gap-x-3 text-[12px]">
                       {archiveId != null && (
-                        <Link to={`/prints/${archiveId}`} className="underline underline-offset-2 hover:text-foreground">
+                        <Link to={printPath(archiveId)} className="underline underline-offset-2 hover:text-foreground">
                           Print {archiveId}
                         </Link>
                       )}

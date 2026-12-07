@@ -53,7 +53,7 @@ describe('SessionTouched', () => {
       'href',
       '/library?file=1000000002',
     )
-    expect(within(group('Print archives')).getByRole('link', { name: 'print 7' })).toHaveAttribute('href', '/prints/7')
+    expect(within(group('Print archives')).getByRole('link', { name: 'print 7' })).toHaveAttribute('href', '/history/7')
   })
 
   it("keeps one library's pins on different models, and its checkout's removal, apart", async () => {
@@ -101,8 +101,8 @@ describe('SessionTouched', () => {
     )
     expect(within(group('Presets')).getByRole('link', { name: /preset-42/ })).toHaveAttribute('href', '/m/my-bin')
     expect(within(group('Outputs')).getByRole('link', { name: /out-7/ })).toHaveAttribute('href', '/edit/out-7')
-    expect(within(group('Print runs')).getByRole('link', { name: /run-3/ })).toHaveAttribute('href', '/prints')
-    expect(within(group('Prints')).getByRole('link', { name: /991/ })).toHaveAttribute('href', '/prints')
+    expect(within(group('Print runs')).getByRole('link', { name: /run-3/ })).toHaveAttribute('href', '/history')
+    expect(within(group('Prints')).getByRole('link', { name: /991/ })).toHaveAttribute('href', '/history')
     expect(screen.queryByRole('group', { name: 'Assets' })).toBeNull()
   })
 

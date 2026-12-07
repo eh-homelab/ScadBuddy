@@ -1,4 +1,5 @@
 import { Link } from 'react-router'
+import { HISTORY_PATH } from '../prints/prints'
 import type { OutputPlate, PrintProgress, PrintRunResult } from '../../api/types'
 import { plateLabel } from '../../lib/plate'
 import { Badge } from '@/components/ui/badge'
@@ -96,7 +97,7 @@ export function QueuedPanel({ result, printerName, progress, polling, plates = [
                   )}{' '}
                 </span>
               )}
-              <Link to="/prints" className="underline underline-offset-2 hover:text-foreground">
+              <Link to={HISTORY_PATH} className="underline underline-offset-2 hover:text-foreground">
                 Open the queue
               </Link>
             </span>

@@ -8,6 +8,7 @@ import { ActivityPage } from './pages/ActivityPage'
 import { CataloguePage } from './pages/CataloguePage'
 import { FILAMENT_HOME } from './pages/filament/tabs'
 import { MovedPurchasing, MovedPurchasingTab } from './pages/inventory/purchasing/moved'
+import { MovedPrints } from './pages/movedPrints'
 
 // #2356 — every page but the catalogue is its own chunk, so the shell's entry chunk
 // carries no page's dependencies: three.js only loads with a page that draws in 3D.
@@ -129,7 +130,9 @@ export function App() {
         <Route path="m/:slug/history" element={<HistoryPage />} />
         <Route path="m/:slug/versions" element={<VersionsPage />} />
         <Route path="m/:slug/prints" element={<TemplatePrintsPage />} />
-        <Route path="prints" element={<PrintsPage />} />
+        <Route path="history" element={<PrintsPage />} />
+        {/* #9561 — an old `/prints…` address opens the same History page, with its path, query and hash. */}
+        <Route path="prints/*" element={<MovedPrints />} />
         <Route path="printers" element={<PrintersPage />} />
         <Route path="printers/:printerId" element={<PrintersPage />} />
         <Route path="scan" element={<ScanPage />} />
@@ -137,8 +140,8 @@ export function App() {
         <Route path="fleet" element={<FleetPage />} />
         <Route path="fleet/sessions/:id" element={<FleetSessionPage />} />
         <Route path="edit/:outputId" element={<EditPage />} />
-        <Route path="prints/:archiveId" element={<PrintDetailPage />} />
-        <Route path="prints/queue/:itemId" element={<QueueItemPage />} />
+        <Route path="history/:archiveId" element={<PrintDetailPage />} />
+        <Route path="history/queue/:itemId" element={<QueueItemPage />} />
         <Route path="library/*" element={<LibraryPage />} />
         <Route path="filament" element={<Navigate to={FILAMENT_HOME} replace />} />
         <Route path="filament/spools/:id" element={<SpoolPage />} />

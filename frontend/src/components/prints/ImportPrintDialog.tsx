@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
+import { printPath } from './prints'
 import { ApiError, api } from '../../api/client'
 import type { ArchiveOutcome, AutoImport, ImportedPrint, LibraryFileSuggestion, PrintImportRequest } from '../../api/types'
 import { modelPath } from '../../lib/deeplink'
@@ -149,7 +150,7 @@ function ImportDone({ done }: { done: ImportedPrint }) {
         {done.created_model ? ', a new model made from its 3MF' : ''}.
       </p>
       <div className="flex gap-3">
-        <Link className="underline" to={`/prints/${done.archive_id}`}>
+        <Link className="underline" to={printPath(done.archive_id)}>
           Open the print
         </Link>
         {slug && (
@@ -358,7 +359,7 @@ function ImportForm({
             </>
           ) : null}
           .{' '}
-          <Link className="underline" to={`/prints/${archive.id}`}>
+          <Link className="underline" to={printPath(archive.id)}>
             Open the print
           </Link>
         </p>
