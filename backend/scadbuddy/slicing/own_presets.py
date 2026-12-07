@@ -1,11 +1,13 @@
-"""ScadBuddy's own filament presets as the native slicer reads them (#7176, plan
-2026-11-23-scadbuddy-filament-presets.md Decisions 1 and 9).
+"""ScadBuddy's own filament and process presets as the native slicer reads them (#7176,
+plan 2026-11-23-scadbuddy-filament-presets.md Decisions 1 and 9; #9991).
 
-A binding (a type's or a spool's preset row) names one by the ref ``sb-<id>`` in its
-``slicer_filament``: text, as every other ref is, and never digits, so no reader takes it
-for a Bambuddy local preset id. A catalogue offers each as a ``local`` choice with that
-id. The store is `filament/sb_presets.py` ``FilamentPresetStore`` in the API, and
-`crud/print.py` ``RemoteFilamentPresets`` in the print worker. This module imports
+Each is named by the ref ``sb-<id>``: text, as every other ref is, and never digits, so no
+reader takes it for a Bambuddy local preset id. A binding (a type's or a spool's preset
+row) names a filament preset by it in its ``slicer_filament``; a slice plan names a
+process preset by it in a ``local`` ``process_preset``. A catalogue offers each as a
+``local`` choice with that id, in the field of its kind. The store is
+`filament/sb_presets.py` ``FilamentPresetStore`` in the API, and `crud/print.py`
+``RemoteFilamentPresets`` in the print worker. This module imports
 neither, so the resolver and the slicer read refs without the filament package.
 """
 
@@ -54,7 +56,7 @@ class OwnRow:
 
 
 class OwnPresets(Protocol):
-    """What a native run reads of ScadBuddy's filament presets."""
+    """What a native run reads of ScadBuddy's filament and process presets."""
 
     async def rows(self) -> list[OwnRow]:
         """Every preset, without its document."""

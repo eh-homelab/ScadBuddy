@@ -10,13 +10,14 @@ import inspect
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, get_args
+from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
 from scadbuddy.api import crud_print
+from scadbuddy.api.components import getter_for
 from scadbuddy.api.crud_areas import CRUD_AREAS
 from scadbuddy.auth.service_auth import ServiceAuth
 from scadbuddy.core.settings import Settings
@@ -32,7 +33,7 @@ from scadbuddy.crud.print import (
     RemoteNativeSlices,
 )
 from scadbuddy.library.settings_store import SettingsStore
-from scadbuddy.slicing.component import SlicingDep
+from scadbuddy.slicing.component import SLICING
 from scadbuddy.slicing.own_presets import OwnRow, PresetKind
 from scadbuddy.slicing.store import NativeSliceStore, SliceSubjectError
 from scadbuddy.worker import PRINT_CRUD_AREAS
@@ -200,9 +201,7 @@ async def test_the_own_presets_routes_carry_the_kind() -> None:
     app = FastAPI()
     app.add_api_route("/own-presets", crud_print.own_filament_presets)
     app.add_api_route("/own-presets/documents", crud_print.filament_preset_documents)
-    app.dependency_overrides[get_args(SlicingDep)[1].dependency] = lambda: SimpleNamespace(
-        own=Own()
-    )
+    app.dependency_overrides[getter_for(SLICING)] = lambda: SimpleNamespace(own=Own())
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://api"
     ) as client:

@@ -1671,26 +1671,32 @@ class RemoteFilamentPresets:
     """ScadBuddy's own filament and process presets (#7176, #9991,
     `slicing/own_presets.py` `OwnPresets`) over ``…/print/own-presets`` (area
     ``own-presets``): what a native run's catalogue and presets read. A row without a
-    ``kind`` (an older API's) is a filament preset. Reads only. No pool."""
+    ``kind`` (an older API's) is a filament preset; a row of a kind this build does not
+    know is left out. Reads only. No pool."""
 
     def __init__(self, client: CrudClient) -> None:
         self._client = client
 
     async def rows(self) -> list[OwnRow]:
         body = (await self._client.request("GET", f"{BASE}/own-presets")).json()
-        return [
-            OwnRow(
-                id=row["id"],
-                name=row["name"],
-                sha256=row["sha256"],
-                filament_type=row.get("filament_type"),
-                filament_colour=row.get("filament_colour"),
-                compatible_printers=list(row.get("compatible_printers") or []),
-                bb_preset_id=row.get("bb_preset_id"),
-                kind="process" if row.get("kind") == "process" else "filament",
+        out: list[OwnRow] = []
+        for row in body:
+            kind = row.get("kind", "filament")
+            if kind not in ("filament", "process"):
+                continue
+            out.append(
+                OwnRow(
+                    id=row["id"],
+                    name=row["name"],
+                    sha256=row["sha256"],
+                    filament_type=row.get("filament_type"),
+                    filament_colour=row.get("filament_colour"),
+                    compatible_printers=list(row.get("compatible_printers") or []),
+                    bb_preset_id=row.get("bb_preset_id"),
+                    kind=kind,
+                )
             )
-            for row in body
-        ]
+        return out
 
     async def documents(
         self, ids: Collection[int], kind: PresetKind = "filament"

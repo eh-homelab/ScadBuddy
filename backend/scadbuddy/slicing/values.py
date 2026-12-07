@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 
+from scadbuddy.bambuddy.catalogue import Catalogue
 from scadbuddy.bambuddy.client import BambuddyClient, ReadPresetValues, read_once
 from scadbuddy.bambuddy.models import NOT_IN_PROFILES, PresetRef, PresetValues
 from scadbuddy.slicing.catalogue import native_catalogue, with_own
@@ -31,8 +32,10 @@ __all__ = ["NOT_IN_PROFILES", "native_values", "values_for"]
 
 def native_values(profiles: Profiles) -> ReadPresetValues:
     """A reader of process presets' values from ``profiles``, each preset flattened at
-    most once by whoever shares it (as :func:`~scadbuddy.bambuddy.client.read_once`)."""
+    most once by whoever shares it (as :func:`~scadbuddy.bambuddy.client.read_once`).
+    ScadBuddy's own presets are listed at most once per reader, at its first ``sb-`` ref."""
     read: dict[tuple[str, str], PresetValues] = {}
+    with_own_presets: list[Catalogue] = []
 
     async def values(ref: PresetRef) -> PresetValues:
         own_id = sb_id(ref.id) if ref.source == "local" else None
@@ -41,7 +44,9 @@ def native_values(profiles: Profiles) -> ReadPresetValues:
         catalogue = await asyncio.to_thread(native_catalogue, profiles)
         if own_id is not None:
             # ScadBuddy's own presets are read only for a ref to one of them.
-            catalogue = await with_own(catalogue, profiles)
+            if not with_own_presets:
+                with_own_presets.append(await with_own(catalogue, profiles))
+            catalogue = with_own_presets[0]
         native = catalogue.native_ref(ref, "process")
         if native is None:
             return PresetValues(resolved=False, reason=NOT_IN_PROFILES)

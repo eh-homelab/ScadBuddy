@@ -187,7 +187,8 @@ async def test_it_builds_with_no_database_and_holds_no_pool(
 
 async def test_the_own_presets_reader_sends_and_reads_the_kind() -> None:
     """A process preset's documents are asked for by kind (#9991); a filament read sends
-    none, as an older API expects, and a row without a kind reads as a filament preset."""
+    none, as an older API expects, a row without a kind reads as a filament preset, and a
+    row of a kind this build does not know is left out."""
     asked: list[list[tuple[str, str]]] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -195,6 +196,7 @@ async def test_the_own_presets_reader_sends_and_reads_the_kind() -> None:
             rows = [
                 {"id": 7, "name": "Mine", "sha256": "a" * 64, "kind": "process"},
                 {"id": 12, "name": "Silk", "sha256": "b" * 64},
+                {"id": 13, "name": "Later", "sha256": "c" * 64, "kind": "printer"},
             ]
             return httpx.Response(200, json=rows, headers=CRUD_HEADERS)
         asked.append(request.url.params.multi_items())

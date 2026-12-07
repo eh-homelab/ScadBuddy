@@ -12,6 +12,7 @@ from scadbuddy.bambuddy.filament_profiles import profile_overrides
 from scadbuddy.bambuddy.models import PresetRef, PresetValues
 from scadbuddy.bambuddy.prime_tower import PrimeTowerChoice, prime_tower_warnings
 from scadbuddy.bambuddy.supports import support_overrides
+from scadbuddy.slicing.own_presets import OwnRow
 from scadbuddy.slicing.profiles import ProfileImageError, Profiles
 from scadbuddy.slicing.values import NOT_IN_PROFILES, native_values, values_for
 from tests.slicing.conftest import PROFILES
@@ -60,6 +61,25 @@ async def test_a_scadbuddy_process_presets_values_are_its_flattened_document() -
         "name": "Mine",
         "wall_loops": "3",
     }
+
+
+async def test_a_reader_lists_scadbuddys_presets_once() -> None:
+    """On the print worker each listing is a CRUD read: one per reader, not per ref."""
+    own = MemoryOwn(
+        {7: PROCESS, 8: {**PROCESS, "name": "Mine too"}}, kinds={7: "process", 8: "process"}
+    )
+    listed: list[int] = []
+    rows = own.rows
+
+    async def counted() -> list[OwnRow]:
+        listed.append(1)
+        return await rows()
+
+    own.rows = counted  # type: ignore[method-assign]
+    read = native_values(Profiles(PROFILES, own=own))
+    for ref in ("sb-7", "sb-8", "sb-99"):
+        await read(PresetRef(source="local", id=ref))
+    assert len(listed) == 1
 
 
 @pytest.mark.parametrize("ref", ["sb-99", "sb-12"], ids=["no-such-preset", "a-filament-preset"])
