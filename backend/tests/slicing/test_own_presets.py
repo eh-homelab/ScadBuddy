@@ -235,6 +235,18 @@ async def test_an_own_process_named_like_a_system_preset_does_not_offer_it() -> 
     assert catalogue.native_ref(PresetRef(source="standard", id=system), "process") is None
 
 
+async def test_an_own_filament_named_like_a_system_preset_does_not_offer_it() -> None:
+    """The filament side of the same rule (#10067): a `standard` ref to a system filament
+    preset this tree lacks stays unresolved, though a ScadBuddy filament preset carries
+    its name."""
+    system = "Bambu PLA Matte @BBL H2C"
+    catalogue = await catalogue_for(
+        None, native=Profiles(PROFILES, own=MemoryOwn({12: {**SILK, "name": system}}))
+    )
+    assert [row.ref.id for row in catalogue.filament if row.name == system] == ["sb-12"]
+    assert catalogue.native_ref(PresetRef(source="standard", id=system), "filament") is None
+
+
 async def test_a_scadbuddy_preset_that_does_not_flatten_is_not_offered() -> None:
     """Nor does its Bambuddy id fall back to Bambuddy's preset (#7244)."""
     own = MemoryOwn({12: {**SILK, "inherits": "No such parent"}}, bb={12: 7})
