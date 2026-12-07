@@ -41,12 +41,15 @@ from scadbuddy.render.bambu3mf import (
     part_settings_slots,
     printed_part_slots,
     rezipped,
+    set_part_defaults,
     set_part_settings,
+    slot_volumes,
+    with_part_defaults,
     with_part_settings,
     write_bambu_3mf,
 )
 from scadbuddy.render.plate import plate_for
-from scadbuddy.render.split import ColourPart
+from scadbuddy.render.split import ColourPart, Paint
 from tests.support.fixtures import makerworld_path
 
 
@@ -651,3 +654,116 @@ def test_a_nested_object_with_a_part_outside_any_object_is_refused() -> None:
     )
     with pytest.raises(PartSettingsUnwritableError, match="exactly one object"):
         _check_written(ET.fromstring(text), ET.fromstring(text), {2: (("wall_loops", "3"),)})
+
+
+# ── #9992: a slot's defaults, and each slot's printed volume ────────────────────────
+
+DEFAULTED = """<config>
+ <object id="4">
+  <metadata key="extruder" value="1"/>
+  <metadata key="seam_position" value="aligned"/>
+  <part id="1" subtype="normal_part">
+   <metadata key="outer_wall_speed" value="40"/>
+  </part>
+  <part id="2" subtype="normal_part"/>
+  <part id="3" subtype="normal_part">
+   <metadata key="extruder" value="2"/>
+  </part>
+  <part id="4" subtype="negative_part"/>
+ </object>
+</config>
+"""
+
+
+def test_part_defaults_fill_only_unset_keys() -> None:
+    written = set_part_defaults(
+        DEFAULTED, ((1, (("outer_wall_speed", "60"), ("wall_loops", "3"))),)
+    )
+
+    # Part 1 keeps its own speed; its sibling of the slot gets both defaults.
+    assert _part_values(written, "outer_wall_speed") == [(1, ["40"]), (1, ["60"]), (2, [])]
+    assert _part_values(written, "wall_loops") == [(1, ["3"]), (1, ["3"]), (2, [])]
+
+
+def test_an_objects_own_value_beats_the_default() -> None:
+    written = set_part_defaults(DEFAULTED, ((1, (("seam_position", "rear"), ("wall_loops", "3"))),))
+
+    assert _part_values(written, "seam_position") == [(1, []), (1, []), (2, [])]
+    assert 'value="aligned"' in written
+    assert _part_values(written, "wall_loops")[0] == (1, ["3"])
+
+
+def test_skipped_keys_are_not_written() -> None:
+    written = set_part_defaults(
+        DEFAULTED, ((1, (("outer_wall_speed", "60"), ("wall_loops", "3"))),), skip={"wall_loops"}
+    )
+
+    assert _part_values(written, "wall_loops") == [(1, []), (1, []), (2, [])]
+    assert _part_values(written, "outer_wall_speed")[1] == (1, ["60"])
+
+
+def test_defaults_go_only_to_the_slots_parts() -> None:
+    written = set_part_defaults(DEFAULTED, ((2, (("wall_loops", "3"),)),))
+
+    # Only part 3 prints in slot 2; the negative part of the object takes nothing.
+    assert _part_values(written, "wall_loops") == [(1, []), (1, []), (2, ["3"])]
+    assert written.count('key="wall_loops"') == 1
+    assert set_part_defaults(DEFAULTED, ((7, (("wall_loops", "3"),)),)) == DEFAULTED
+    assert set_part_defaults(DEFAULTED, ()) == DEFAULTED
+
+
+def test_a_copy_takes_part_defaults_and_nothing_else_changes(tmp_path: Path) -> None:
+    payload = _two_colours(tmp_path)
+
+    written = with_part_defaults(payload, ((2, (("wall_loops", "4"),)),))
+
+    assert _part_values(_model_settings(written), "wall_loops") == [(1, []), (2, ["4"])]
+    assert with_part_defaults(payload, ()) == payload
+    assert with_part_defaults(without_model_settings(payload), ((2, (("wall_loops", "4"),)),)) == (
+        without_model_settings(payload)
+    )
+    with pytest.raises(PartSettingsUnwritableError):
+        with_part_defaults(b"not a zip", ((2, (("wall_loops", "4"),)),))
+
+
+def test_slot_volumes_sum_each_slots_parts(tmp_path: Path) -> None:
+    payload = _two_colours(tmp_path)
+
+    expected = {1: 40 * 40 * 4, 2: 20 * 20 * 6}
+    assert slot_volumes(payload, 1) == pytest.approx(expected, abs=1e-6)
+    assert slot_volumes(payload, None) == pytest.approx(expected, abs=1e-6)
+    assert slot_volumes(payload, 2) == {}
+
+
+def test_two_parts_of_a_slot_add_up(tmp_path: Path) -> None:
+    payload = _two_colours(tmp_path)
+    settings = _model_settings(payload).replace(
+        'key="extruder" value="2"', 'key="extruder" value="1"'
+    )
+
+    together = rezipped(payload, {MODEL_SETTINGS_NAME: settings.encode()})
+
+    assert slot_volumes(together, 1) == pytest.approx({1: 6400 + 2400}, abs=1e-6)
+
+
+def test_slot_volumes_of_a_painted_file_is_none(tmp_path: Path) -> None:
+    box = trimesh.creation.box((10, 10, 10))
+    codes = ("8",) + ("",) * (len(box.faces) - 1)
+    out = tmp_path / "model.3mf"
+    write_bambu_3mf(
+        [
+            ColourPart(1, "Color 1", "#FF0000", box, Paint(codes, ("#FF0000", "#00FF00"))),
+            ColourPart(2, "Color 2", "#00FF00", trimesh.creation.box((5, 5, 5))),
+        ],
+        out,
+        thumbnails=None,
+    )
+
+    assert slot_volumes(out.read_bytes(), 1) is None
+
+
+def test_slot_volumes_of_a_file_without_settings_or_a_zip_is_none(tmp_path: Path) -> None:
+    payload = _two_colours(tmp_path)
+
+    assert slot_volumes(without_model_settings(payload), 1) is None
+    assert slot_volumes(b"not a zip", None) is None
