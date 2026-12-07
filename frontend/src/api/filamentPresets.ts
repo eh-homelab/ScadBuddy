@@ -7,13 +7,17 @@ import { ApiError, request } from './client'
  * shows it; `agent/src/api/filamentPresets.ts` holds the same shapes.
  */
 
+/** #9991 — a filament preset, or a process preset of ScadBuddy's own (a `manual` one, never sent to Bambuddy). */
+export type PresetKind = 'filament' | 'process'
 export type PresetSource = '3dfp' | 'bambuddy' | 'manual'
-export type PresetMirror = 'sent' | 'pending' | 'failed' | 'bambuddy_owned'
+/** `none`: a process preset, which is never sent to Bambuddy. */
+export type PresetMirror = 'sent' | 'pending' | 'failed' | 'bambuddy_owned' | 'none'
 
 export interface PresetRow {
   id: number
   /** `sb-<id>`. */
   ref: string
+  kind: PresetKind
   name: string
   source: PresetSource
   version: number
@@ -122,8 +126,10 @@ export function problemCode(cause: unknown): string | null {
 /** A 404 with no problem `code`: the server has no such route (the presets area is not switched on). */
 export const routeMissing = (cause: unknown): boolean => cause instanceof ApiError && cause.status === 404 && problemCode(cause) === null
 
-export async function listPresets(query: { source?: PresetSource; typeId?: string } = {}): Promise<PresetList> {
+/** The presets of `kind`; the server answers filament presets when it is left out. */
+export async function listPresets(query: { kind?: PresetKind; source?: PresetSource; typeId?: string } = {}): Promise<PresetList> {
   const params = new URLSearchParams()
+  if (query.kind) params.set('kind', query.kind)
   if (query.source) params.set('source', query.source)
   if (query.typeId) params.set('type_id', query.typeId)
   const text = params.toString()
@@ -259,6 +265,26 @@ export const pullPreset = (id: number, body: PresetPull, key: string): Promise<P
 export const detachPreset = (id: number, body: PresetDetach, key: string): Promise<PresetEdited> => keyedPost<PresetEdited>(`/${id}/detach`, body, key)
 
 export const rebasePreset = (id: number, body: PresetRebase, key: string): Promise<PresetEdited> => keyedPost<PresetEdited>(`/${id}/rebase`, body, key)
+
+/** A Bambu Studio process preset of the image's profile tree, and the printers it names. */
+export interface SystemPreset {
+  name: string
+  compatible_printers: string[]
+}
+
+/** Bambu Studio's process presets. The server reads its profile tree for them, which can take seconds. */
+export const listSystemPresets = (kind: 'process'): Promise<SystemPreset[]> => request<SystemPreset[]>(`${PATH}/system?kind=${kind}`)
+
+/** The body of a copy of a Bambu process: a `manual` process preset that inherits `system_name`, named other than it. */
+export interface PresetFromSystem {
+  kind: 'process'
+  system_name: string
+  name: string
+  message?: string
+}
+
+/** A copy of a Bambu process, keyed as every write is; answers 201 with the new preset. */
+export const presetFromSystem = (body: PresetFromSystem, key: string): Promise<PresetDetail> => keyedPost<PresetDetail>('/from-system', body, key)
 
 /** "Send again" needs no key: the server joins a send that is open. */
 export const mirrorPreset = (id: number): Promise<MirrorAgainResult> => request<MirrorAgainResult>(`${PATH}/${id}/mirror`, { method: 'POST' })

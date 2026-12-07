@@ -83,6 +83,7 @@ const FORK_TEXT: Record<string, string> = {
   depth_exceeded: 'A chain of forks is at its longest. Fork a preset higher up the chain.',
   same_base: 'This preset already follows that base. Pull its changes instead.',
   base_not_found: 'There is no such base preset.',
+  kind_mismatch: 'A filament preset and a process preset cannot follow each other. Choose a base of the same kind.',
 }
 
 /** Texts that name the key of `key_inherited` and `not_a_conflict`. */
@@ -99,6 +100,33 @@ export function forkFailure(cause: unknown): WriteFailure {
   const code = problemCode(cause)
   const own = forkKeyText(code, problemKey(cause)) ?? FORK_TEXT[code ?? '']
   return own ? { ...failure, text: own } : failure
+}
+
+const FROM_SYSTEM_TEXT: Record<string, string> = {
+  preset_write_pending: 'The copy has not finished yet, and it may still run. Try again: it is not made twice.',
+  system_preset_not_found: 'Bambu Studio on this server has no process of that name. Pick another one.',
+  no_system_presets: 'This server has no Bambu Studio presets to copy from.',
+}
+
+/** A failed copy of a Bambu process, or a failed read of the list: as `writeFailure`, with the copy's own words for its codes. */
+export function fromSystemFailure(cause: unknown): WriteFailure {
+  const failure = writeFailure(cause)
+  const code = problemCode(cause)
+  if (code === 'invalid_input' && cause instanceof ApiError && cause.detail) return { ...failure, text: `The copy is not valid: ${cause.detail.replace(/\.$/, '')}.` }
+  const own = FROM_SYSTEM_TEXT[code ?? '']
+  return own ? { ...failure, text: own } : failure
+}
+
+/** A Bambu printer as `<model> <size> mm` (`Bambu Lab H2C 0.4 nozzle` is `H2C 0.4 mm`); any other name as it is. */
+export function printerLabel(printer: string): string {
+  const match = /^Bambu Lab (.+) (\d+(?:\.\d+)?) nozzle$/.exec(printer)
+  return match ? `${match[1]} ${match[2]} mm` : printer
+}
+
+/** The nozzle sizes the printers name, once each, smallest first. */
+export function nozzleSizes(printers: string[]): string[] {
+  const sizes = new Set(printers.map((printer) => /(\d+(?:\.\d+)?) nozzle$/.exec(printer)?.[1]).filter((size): size is string => size !== undefined))
+  return [...sizes].sort((a, b) => Number(a) - Number(b))
 }
 
 /**

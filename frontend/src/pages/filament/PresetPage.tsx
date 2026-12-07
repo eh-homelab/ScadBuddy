@@ -19,7 +19,7 @@ import { BEHIND_TONE, canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT, 
 const NO_KEYS: QueryField[] = []
 
 const SOURCE_LABEL: Record<PresetSource, string> = { '3dfp': '3DFP', bambuddy: 'Bambuddy', manual: 'Manual' }
-const MIRROR_LABEL: Record<PresetMirror, string> = { sent: 'Sent to Bambuddy', pending: 'Not sent to Bambuddy yet', failed: 'Send to Bambuddy failed', bambuddy_owned: 'Owned by Bambuddy' }
+const MIRROR_LABEL: Record<PresetMirror, string> = { sent: 'Sent to Bambuddy', pending: 'Not sent to Bambuddy yet', failed: 'Send to Bambuddy failed', bambuddy_owned: 'Owned by Bambuddy', none: 'Not sent to Bambuddy' }
 
 /** Why the current version's document is not shown (`document_error` of the detail). */
 const DOCUMENT_ERROR: Record<string, string> = {
