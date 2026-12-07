@@ -40,6 +40,8 @@ type ChoicesView struct {
 	own_process_presets ChoicesView_own_process_presetsable
 	// The own_process_presets_applied property
 	own_process_presets_applied *bool
+	// The own_process_presets_dropped property
+	own_process_presets_dropped []DroppedOwnProcessable
 	// The printer_id property
 	printer_id ChoicesView_ChoicesView_printer_idable
 	// The printers property
@@ -483,6 +485,22 @@ func (m *ChoicesView) GetFieldDeserializers() map[string]func(i878a80d2330e89d26
 		}
 		return nil
 	}
+	res["own_process_presets_dropped"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetCollectionOfObjectValues(CreateDroppedOwnProcessFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			res := make([]DroppedOwnProcessable, len(val))
+			for i, v := range val {
+				if v != nil {
+					res[i] = v.(DroppedOwnProcessable)
+				}
+			}
+			m.SetOwnProcessPresetsDropped(res)
+		}
+		return nil
+	}
 	res["printer_id"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreateChoicesView_ChoicesView_printer_idFromDiscriminatorValue)
 		if err != nil {
@@ -632,6 +650,12 @@ func (m *ChoicesView) GetOwnProcessPresets() ChoicesView_own_process_presetsable
 // returns a *bool when successful
 func (m *ChoicesView) GetOwnProcessPresetsApplied() *bool {
 	return m.own_process_presets_applied
+}
+
+// GetOwnProcessPresetsDropped gets the own_process_presets_dropped property value. The own_process_presets_dropped property
+// returns a []DroppedOwnProcessable when successful
+func (m *ChoicesView) GetOwnProcessPresetsDropped() []DroppedOwnProcessable {
+	return m.own_process_presets_dropped
 }
 
 // GetPrinterId gets the printer_id property value. The printer_id property
@@ -786,6 +810,18 @@ func (m *ChoicesView) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6
 			return err
 		}
 	}
+	if m.GetOwnProcessPresetsDropped() != nil {
+		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetOwnProcessPresetsDropped()))
+		for i, v := range m.GetOwnProcessPresetsDropped() {
+			if v != nil {
+				cast[i] = v.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable)
+			}
+		}
+		err := writer.WriteCollectionOfObjectValues("own_process_presets_dropped", cast)
+		if err != nil {
+			return err
+		}
+	}
 	if m.GetPrinters() != nil {
 		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetPrinters()))
 		for i, v := range m.GetPrinters() {
@@ -930,6 +966,11 @@ func (m *ChoicesView) SetOwnProcessPresetsApplied(value *bool) {
 	m.own_process_presets_applied = value
 }
 
+// SetOwnProcessPresetsDropped sets the own_process_presets_dropped property value. The own_process_presets_dropped property
+func (m *ChoicesView) SetOwnProcessPresetsDropped(value []DroppedOwnProcessable) {
+	m.own_process_presets_dropped = value
+}
+
 // SetPrinterId sets the printer_id property value. The printer_id property
 func (m *ChoicesView) SetPrinterId(value ChoicesView_ChoicesView_printer_idable) {
 	m.printer_id = value
@@ -983,6 +1024,7 @@ type ChoicesViewable interface {
 	GetOpeningChoices() PrintChoicesable
 	GetOwnProcessPresets() ChoicesView_own_process_presetsable
 	GetOwnProcessPresetsApplied() *bool
+	GetOwnProcessPresetsDropped() []DroppedOwnProcessable
 	GetPrinterId() ChoicesView_ChoicesView_printer_idable
 	GetPrinters() []Printerable
 	GetProcesses() ChoicesView_processesable
@@ -1005,6 +1047,7 @@ type ChoicesViewable interface {
 	SetOpeningChoices(value PrintChoicesable)
 	SetOwnProcessPresets(value ChoicesView_own_process_presetsable)
 	SetOwnProcessPresetsApplied(value *bool)
+	SetOwnProcessPresetsDropped(value []DroppedOwnProcessable)
 	SetPrinterId(value ChoicesView_ChoicesView_printer_idable)
 	SetPrinters(value []Printerable)
 	SetProcesses(value ChoicesView_processesable)
