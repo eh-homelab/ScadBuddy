@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test'
  * #3818 (plan 2026-10-18 Task 11, AC3 and AC6) — the hot path with no Bambuddy, msw-mocked
  * (`src/mocks/features/hotPath.ts`): render, the print dialog's native slice with its
  * progress, the trays with the SB spools they hold (#6262), a print to a LAN-linked H2C and
- * its row on the Prints page and its state on the Printers page. The mock answers every Bambuddy-only route 409, so any 409
+ * its row on History and its state on the Printers page. The mock answers every Bambuddy-only route 409, so any 409
  * is a component still asking Bambuddy.
  */
 test.describe('native hot path (msw)', () => {

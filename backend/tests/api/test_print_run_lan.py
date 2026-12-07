@@ -1,6 +1,6 @@
 """The controls of a native run's prints still to start: stop the rest (#4942), and say
 the plate is clear (#4939). Each route reads the run's record, then sends its
-``PrintLanSequence`` a cancel or the ``plate_cleared`` signal; the Prints page card
+``PrintLanSequence`` a cancel or the ``plate_cleared`` signal; the Printers page's selected printer
 names the run whose controls they are.
 
 The sequence here is a stand-in execution of the same id on a queue no worker polls:
@@ -682,7 +682,7 @@ def test_the_printers_card_offers_no_clear_while_the_printer_prints(
 def test_the_printers_card_names_the_runs_controls(
     client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
 ) -> None:
-    """The Prints page card of the printer a run waits on: its controls, and, while the
+    """The Printers page's card of the printer a run waits on: its controls, and, while the
     run waits for a clear, the plate warning the Bambuddy path shows too."""
     printer = _printer(client)
     printers: Printers = _state(client).components.get(PRINTERS)

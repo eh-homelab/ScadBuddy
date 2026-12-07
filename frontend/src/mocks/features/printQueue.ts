@@ -91,7 +91,7 @@ export const PRINT_QUEUE: QueueItem[] = [
 /**
  * #3744 — items only the item page reads (`GET /farm/queue/{id}`), beside the queue's
  * own: a ScadBuddy job still waiting, with its output, trays and plate; and a ScadBuddy
- * job already printed and linked, whose page goes on to `/prints/35`. Any other id is an
+ * job already printed and linked, whose page goes on to `/history/35`. Any other id is an
  * item Bambuddy no longer has.
  */
 export const QUEUE_ITEM_ONLY: QueueItem[] = [

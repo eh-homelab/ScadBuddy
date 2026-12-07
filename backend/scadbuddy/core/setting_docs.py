@@ -110,7 +110,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Watcher",
             "Every 5 minutes, it reads the archives Bambuddy made since it was switched on."
             " It links a print to a model only when it is sure; every other print goes to"
-            " Unsorted imports on the Prints page. Only a person can switch it.",
+            " Unsorted imports on History. Only a person can switch it.",
         ),
         "print_auto_import_sources": SettingDoc(
             "Take a print's 3MF from",
