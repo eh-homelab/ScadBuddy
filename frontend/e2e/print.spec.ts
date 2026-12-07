@@ -292,13 +292,17 @@ test.describe('print dialog', () => {
     await expect(dialog.getByRole('button', { name: 'Print', exact: true })).toBeInViewport({ ratio: 1 })
   })
 
-  // #10077 — at phone width the Arrange select was squeezed under the Re-arrange button
-  // instead of the button wrapping below it.
+  // #10077 — at phone width the Re-arrange button wraps below the Arrange select
+  // rather than overlapping it, and the select keeps its width. At desktop width the two share one row.
   test('keeps the Arrange select and its button apart at phone width (#10077)', async ({ page }) => {
     const dialog = await openDialog(page)
-    await page.setViewportSize({ width: 390, height: 844 })
     const select = dialog.getByLabel('Arrange for')
     const button = dialog.getByRole('button', { name: 'Re-arrange for these spools' })
+    await button.scrollIntoViewIfNeeded()
+    const wide = { select: (await select.boundingBox())!, button: (await button.boundingBox())! }
+    expect(wide.select.y < wide.button.y + wide.button.height && wide.button.y < wide.select.y + wide.select.height, 'one row at desktop width').toBe(true)
+    expect(wide.select.x + wide.select.width, 'side by side at desktop width').toBeLessThanOrEqual(wide.button.x)
+    await page.setViewportSize({ width: 390, height: 844 })
     await button.scrollIntoViewIfNeeded()
     const a = (await select.boundingBox())!
     const b = (await button.boundingBox())!
