@@ -178,7 +178,7 @@ export interface FilamentPresetPaths {
   '/api/v1/filament/presets/{preset_id}/copy': {
     post: {
       parameters: { query?: never; header: { 'Idempotency-Key': string }; path: { preset_id: number }; cookie?: never }
-      requestBody: { content: { 'application/json': { name: string; type_id?: string; message?: string } } }
+      requestBody: { content: { 'application/json': { name: string; message?: string } } }
       responses: { 201: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetDetail } } } & Failure
     }
   }
@@ -192,7 +192,7 @@ export interface FilamentPresetPaths {
   '/api/v1/filament/presets/{preset_id}/fork': {
     post: {
       parameters: { query?: never; header: { 'Idempotency-Key': string }; path: { preset_id: number }; cookie?: never }
-      requestBody: { content: { 'application/json': { name: string; message?: string } } }
+      requestBody: { content: { 'application/json': { name: string; type_id?: string; message?: string } } }
       responses: { 201: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetDetail } } } & Failure
     }
   }
