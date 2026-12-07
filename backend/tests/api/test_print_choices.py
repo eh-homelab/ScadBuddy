@@ -68,6 +68,9 @@ def test_choices_offer_every_size_the_rack_and_the_last_plate(
         "process_name": "0.08mm High Quality @BBL H2C 0.2 nozzle",
     }
     assert "0.08mm High Quality @BBL H2C" in body["processes"]["0.4"]
+    # Bambuddy's path applies no ScadBuddy process preset, and says so.
+    assert body["own_process_presets"] == {}
+    assert body["own_process_presets_applied"] is False
     assert body["last_bed_type"] == "Textured PEI Plate"
     # #2366: the H2C's own plates, once each, by Bambu Studio's labels.
     assert body["bed_types"] == ["Engineering Plate", "Textured PEI Plate", "Supertack Plate"]
