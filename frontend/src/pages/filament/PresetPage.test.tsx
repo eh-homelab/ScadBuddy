@@ -5,6 +5,7 @@ import { BEHIND_FORK, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, PROCESS_FO
 import { server } from '../../mocks/server'
 import { detachPreset, forkPreset, getPreset, presetFromSystem, type PresetDetach } from '../../api/filamentPresets'
 import { T } from '../../mocks/features/filament/seed'
+import { widthLimits } from '../../test/fieldWidth'
 import { choose, optionsOf } from '../../test/select'
 import { renderPage } from '../../test/utils'
 import { PresetPage } from './PresetPage'
@@ -735,6 +736,33 @@ describe('the preset page', () => {
       expect(screen.getByText('The document is not in the store, so this preset cannot be edited.')).toBeInTheDocument()
     })
 
+    it('gives the commit message the width of the name field', async () => {
+      const { user } = show(3)
+      const form = await openEdit(user)
+      const name = within(form).getByRole('textbox', { name: 'Name' })
+      expect(widthLimits(name, form)).not.toEqual([])
+      expect(widthLimits(within(form).getByRole('textbox', { name: 'Commit message' }), form)).toEqual(widthLimits(name, form))
+    })
+
+    it('shows a one-line value as one line with no resize grip, and gives a list a line for each item', async () => {
+      const { user } = show(3)
+      const form = await openEdit(user)
+      const temp = within(form).getByRole('textbox', { name: 'Value of nozzle_temperature' })
+      expect(temp).toHaveValue('220')
+      expect(temp).toHaveAttribute('rows', '1')
+      expect(temp).toHaveClass('resize-none')
+      await user.type(temp, '{Enter}230')
+      expect(temp).toHaveAttribute('rows', '2')
+      expect(temp).not.toHaveClass('resize-none')
+      await user.type(within(form).getByRole('textbox', { name: 'New key' }), 'k')
+      const added = within(form).getByRole('textbox', { name: 'New value' })
+      expect(added).toHaveAttribute('rows', '1')
+      expect(added).toHaveClass('resize-none')
+      await user.type(added, 'a{Enter}b')
+      expect(added).toHaveAttribute('rows', '2')
+      expect(added).not.toHaveClass('resize-none')
+    })
+
     it('refuses an empty list item in the form, and sends nothing', async () => {
       const seen = patchBody(() => HttpResponse.json({ changed: true, preset: detail({ id: 3, version: 3 }) }))
       const { user } = show(3)
@@ -953,9 +981,8 @@ describe('the preset page', () => {
       const name = within(form).getByLabelText('Name')
       expect(name).toBe(within(form).getByRole('textbox', { name: 'Name' }))
       expect(within(form).getByText('Name').tagName).toBe('LABEL')
-      const wide = (field: HTMLElement) => field.closest('div[class*="sm:w-"]')
-      expect(wide(name)).not.toBeNull()
-      expect(wide(name)!.className).toBe(wide(within(form).getByLabelText('Commit message'))!.className)
+      expect(widthLimits(name, form)).not.toEqual([])
+      expect(widthLimits(name, form)).toEqual(widthLimits(within(form).getByLabelText('Commit message'), form))
     })
 
     it('closes the inline fork form when "Fork for colours" or "Re-base" opens', async () => {
