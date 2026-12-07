@@ -1,0 +1,208 @@
+package filamentpresets
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/jsonv"
+)
+
+func TestSystemListStartsItsActivity(t *testing.T) {
+	e := newEnv(t)
+	want := `[{"name":"0.20mm Standard @BBL H2C","compatible_printers":["Bambu Lab H2C 0.4 nozzle"]},{"name":"0.28mm Extra Draft","compatible_printers":[]}]`
+	e.starter.answer = func(Write) (json.RawMessage, error) { return json.RawMessage(want), nil }
+	before := time.Now()
+	status, _, body := e.get(systemListPath + "?kind=process")
+	after := time.Now()
+	if status != http.StatusOK || jsonv.Dumps(body) != want {
+		t.Fatalf("%d %s", status, jsonv.Dumps(body))
+	}
+	e.get(systemListPath + "?kind=process")
+	writes := e.starter.started()
+	if len(writes) != 2 {
+		t.Fatalf("%d writes", len(writes))
+	}
+	w := writes[0]
+	if w.Activity != "filament_preset_system_list" || jsonv.Dumps(w.Input) != `{"kind":"process"}` || w.Timeout != 60*time.Second {
+		t.Errorf("%s %s %s", w.Activity, jsonv.Dumps(w.Input), w.Timeout)
+	}
+	id := regexp.MustCompile(`^filament-preset-system-list-[0-9a-f]{32}$`)
+	if !id.MatchString(w.WorkflowID) || !id.MatchString(writes[1].WorkflowID) || w.WorkflowID == writes[1].WorkflowID {
+		t.Errorf("workflow ids %s, %s", w.WorkflowID, writes[1].WorkflowID)
+	}
+	e.starter.mu.Lock()
+	defer e.starter.mu.Unlock()
+	if limit := 70 * time.Second; e.starter.deadlines[0].Before(before.Add(limit)) || e.starter.deadlines[0].After(after.Add(limit)) {
+		t.Errorf("the list waits until %s", e.starter.deadlines[0])
+	}
+}
+
+func TestSystemListRefusesAnotherKind(t *testing.T) {
+	e := newEnv(t)
+	for _, query := range []string{"", "?kind=filament", "?kind=", "?kind=Process"} {
+		status, _, body := e.get(systemListPath + query)
+		problem, _ := body.(jsonv.Object)
+		if status != http.StatusUnprocessableEntity || code(problem) != invalidInput {
+			t.Errorf("%q: %d %s", query, status, jsonv.Dumps(body))
+		}
+	}
+	if n := len(e.starter.started()); n != 0 {
+		t.Errorf("%d writes started", n)
+	}
+}
+
+func TestFromSystemStartsItsActivity(t *testing.T) {
+	e := newEnv(t)
+	made := e.processPreset("Mine", `{"name":"Mine","inherits":"0.20mm Standard @BBL H2C"}`)
+	e.starter.answer = written(made, 1, true)
+	status, detail := e.send(person, http.MethodPost, fromSystemPath, "s1",
+		`{"kind":"process","system_name":"0.20mm Standard @BBL H2C","name":"Mine","message":"Start from Bambu's"}`)
+	if status != http.StatusCreated || number(detail, "id") != fmt.Sprint(made) || field(detail, "kind") != "process" {
+		t.Fatalf("%d %s", status, jsonv.Dumps(detail))
+	}
+	writes := e.starter.started()
+	if len(writes) != 1 {
+		t.Fatalf("%d writes", len(writes))
+	}
+	want := `{"kind":"process","system_name":"0.20mm Standard @BBL H2C","name":"Mine","message":"Start from Bambu's","actor":"user:test#ann","idempotency_key":"s1"}`
+	w := writes[0]
+	if w.Activity != "filament_preset_from_system" || jsonv.Dumps(w.Input) != want || w.Timeout != 60*time.Second {
+		t.Errorf("%s %s %s", w.Activity, jsonv.Dumps(w.Input), w.Timeout)
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "user:test#ann\x1fs1\x1f0\x1f%s", want))
+	if wid := "filament-preset-from-system-" + hex.EncodeToString(sum[:]); w.WorkflowID != wid {
+		t.Errorf("workflow %s, want %s", w.WorkflowID, wid)
+	}
+	e.send(person, http.MethodPost, fromSystemPath, "s2", `{"kind":"process","system_name":"X","name":"Mine","message":null}`)
+	if want := `{"kind":"process","system_name":"X","name":"Mine","actor":"user:test#ann","idempotency_key":"s2"}`; jsonv.Dumps(e.starter.started()[1].Input) != want {
+		t.Errorf("no message: %s", jsonv.Dumps(e.starter.started()[1].Input))
+	}
+}
+
+func TestFromSystemRefusesTheSystemName(t *testing.T) {
+	e := newEnv(t)
+	for _, c := range []struct{ name, body string }{
+		{"the same name", `{"kind":"process","system_name":"0.20mm","name":"0.20mm"}`},
+		{"no kind", `{"system_name":"0.20mm","name":"Mine"}`},
+		{"filament", `{"kind":"filament","system_name":"0.20mm","name":"Mine"}`},
+		{"no system name", `{"kind":"process","name":"Mine"}`},
+		{"an empty system name", `{"kind":"process","system_name":"","name":"Mine"}`},
+		{"a number", `{"kind":"process","system_name":1,"name":"Mine"}`},
+		{"a long system name", `{"kind":"process","system_name":"` + strings.Repeat("é", 201) + `","name":"Mine"}`},
+		{"no name", `{"kind":"process","system_name":"0.20mm"}`},
+		{"a blank name", `{"kind":"process","system_name":"0.20mm","name":"  "}`},
+		{"a bad message", `{"kind":"process","system_name":"0.20mm","name":"Mine","message":1}`},
+		{"no object", `[]`},
+	} {
+		status, problem := e.send(person, http.MethodPost, fromSystemPath, "k", c.body)
+		if status != http.StatusUnprocessableEntity || code(problem) != invalidInput {
+			t.Errorf("%s: %d %s", c.name, status, jsonv.Dumps(problem))
+		}
+	}
+	_, problem := e.send(person, http.MethodPost, fromSystemPath, "k", `{"kind":"process","system_name":"0.20mm","name":"0.20mm"}`)
+	if detail, _ := problem.Get("detail"); detail != "the name is the system preset's own name" {
+		t.Errorf("detail %v", detail)
+	}
+	if n := len(e.starter.started()); n != 0 {
+		t.Errorf("%d writes started", n)
+	}
+}
+
+func TestFromSystemNeedsAKey(t *testing.T) {
+	e := newEnv(t)
+	status, problem := e.send(person, http.MethodPost, fromSystemPath, "", `{"kind":"process","system_name":"0.20mm","name":"Mine"}`)
+	kind, _ := problem.Text("type")
+	if status != http.StatusPreconditionRequired || kind != keyRequiredProblem {
+		t.Errorf("%d %s", status, jsonv.Dumps(problem))
+	}
+	if n := len(e.starter.started()); n != 0 {
+		t.Errorf("%d writes started", n)
+	}
+}
+
+func TestNoSystemPresetsAndSystemPresetNotFoundAreTheirProblems(t *testing.T) {
+	e := newEnv(t)
+	for _, c := range []struct {
+		failure string
+		status  int
+		detail  string
+	}{
+		{"no_system_presets", http.StatusServiceUnavailable, "This server has no Bambu Studio presets to copy from."},
+		{"system_preset_not_found", http.StatusNotFound, "Bambu Studio has no process preset of that name."},
+	} {
+		e.starter.answer = func(Write) (json.RawMessage, error) {
+			return nil, &Failure{Type: c.failure, Message: "from python"}
+		}
+		status, problem := e.send(person, http.MethodPost, fromSystemPath, "k", `{"kind":"process","system_name":"X","name":"Mine"}`)
+		if detail, _ := problem.Get("detail"); status != c.status || code(problem) != c.failure || detail != c.detail {
+			t.Errorf("copy %s: %d %s", c.failure, status, jsonv.Dumps(problem))
+		}
+	}
+	e.starter.answer = func(Write) (json.RawMessage, error) {
+		return nil, &Failure{Type: "no_system_presets", Message: "from python"}
+	}
+	status, _, body := e.get(systemListPath + "?kind=process")
+	problem, _ := body.(jsonv.Object)
+	if status != http.StatusServiceUnavailable || code(problem) != "no_system_presets" {
+		t.Errorf("list: %d %s", status, jsonv.Dumps(body))
+	}
+}
+
+func TestKindMismatchIs409(t *testing.T) {
+	e := newEnv(t)
+	id := e.preset("manual", "PLA", `{"name":"PLA"}`)
+	e.starter.answer = func(Write) (json.RawMessage, error) {
+		return nil, &Failure{Type: "kind_mismatch", Message: "from python"}
+	}
+	status, problem := e.send(person, http.MethodPost, fmt.Sprintf("%s/%d/rebase", listPath, id), "k", `{"base_id":2,"expected_version":1}`)
+	if detail, _ := problem.Get("detail"); status != http.StatusConflict || code(problem) != "kind_mismatch" || detail != "The base is a preset of another kind." {
+		t.Errorf("%d %s", status, jsonv.Dumps(problem))
+	}
+}
+
+func TestNotMirroredSaysAProcessPresetStays(t *testing.T) {
+	e := newEnv(t)
+	id := e.preset("manual", "PLA", `{"name":"PLA"}`)
+	e.starter.answer = func(Write) (json.RawMessage, error) { return nil, &Failure{Type: "not_mirrored"} }
+	status, problem := e.send(person, http.MethodPost, fmt.Sprintf("%s/%d/mirror", listPath, id), "", ``)
+	want := "This preset is not sent to Bambuddy: a Bambuddy preset is Bambuddy's own, and a process preset stays in ScadBuddy."
+	if detail, _ := problem.Get("detail"); status != http.StatusConflict || detail != want {
+		t.Errorf("%d %s", status, jsonv.Dumps(problem))
+	}
+}
+
+func TestTheSystemRoutesAnswer503WithoutTemporal(t *testing.T) {
+	e := newEnvWith(t, nil)
+	status, _, body := e.get(systemListPath + "?kind=process")
+	problem, _ := body.(jsonv.Object)
+	if status != http.StatusServiceUnavailable || code(problem) != writesNotConfigured {
+		t.Errorf("list: %d %s", status, jsonv.Dumps(body))
+	}
+	status, problem = e.send(person, http.MethodPost, fromSystemPath, "k", `{"kind":"process","system_name":"X","name":"Mine"}`)
+	if status != http.StatusServiceUnavailable || code(problem) != writesNotConfigured {
+		t.Errorf("copy: %d %s", status, jsonv.Dumps(problem))
+	}
+	status, problem = e.send(person, http.MethodPost, fromSystemPath, "", `{}`)
+	if status != http.StatusServiceUnavailable || code(problem) != writesNotConfigured {
+		t.Errorf("copy with no key: %d %s", status, jsonv.Dumps(problem))
+	}
+}
+
+func TestTheSystemPathIsNotAPresetID(t *testing.T) {
+	e := newEnv(t)
+	e.starter.answer = func(Write) (json.RawMessage, error) { return json.RawMessage(`[]`), nil }
+	status, _, body := e.get(systemListPath + "?kind=process")
+	if status != http.StatusOK || jsonv.Dumps(body) != "[]" {
+		t.Errorf("%d %s", status, jsonv.Dumps(body))
+	}
+	if n := len(e.starter.started()); n != 1 {
+		t.Errorf("%d writes started", n)
+	}
+}

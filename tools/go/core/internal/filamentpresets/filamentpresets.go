@@ -35,6 +35,9 @@ const (
 	pullPath    = detailPath + "/pull"
 	detachPath  = detailPath + "/detach"
 	rebasePath  = detailPath + "/rebase"
+
+	systemListPath = listPath + "/system"
+	fromSystemPath = listPath + "/from-system"
 )
 
 // Public are the area's routes. newRouter serves them behind the one person-auth gate
@@ -56,8 +59,10 @@ func Public(pool *pgxpool.Pool, blobs Blobs, starter Starter) []auth.Public {
 	writes := &writer{pool: pool, blobs: blobs, starter: starter}
 	return []auth.Public{
 		route(http.MethodGet, listPath, func(w http.ResponseWriter, r *http.Request) { serveList(w, r, pool, blobs) }),
+		route(http.MethodGet, systemListPath, writes.systemList),
 		route(http.MethodGet, detailPath, func(w http.ResponseWriter, r *http.Request) { serveDetail(w, r, pool, blobs) }),
 		route(http.MethodGet, diffPath, func(w http.ResponseWriter, r *http.Request) { serveDiff(w, r, pool, blobs) }),
+		route(http.MethodPost, fromSystemPath, writes.fromSystem),
 		route(http.MethodPost, copyPath, writes.copy),
 		route(http.MethodPatch, detailPath, writes.edit),
 		route(http.MethodPost, mirrorPath, writes.mirror),
@@ -101,6 +106,11 @@ const (
 	invalidInput        = "invalid_input"
 	writePending        = "preset_write_pending"
 	writesNotConfigured = "writes_not_configured"
+
+	// The process presets' codes (filament/process_presets.py) and a re-base across kinds.
+	noSystemPresets      = "no_system_presets"
+	systemPresetNotFound = "system_preset_not_found"
+	kindMismatch         = "kind_mismatch"
 )
 
 var problems = map[string]struct {
@@ -130,12 +140,20 @@ var problems = map[string]struct {
 	mirrorOff:           {http.StatusConflict, "The filament preset mirror is off."},
 	notConfigured:       {http.StatusConflict, "No Bambuddy is configured."},
 	instanceChanged:     {http.StatusConflict, "The Bambuddy URL changed: reset the links before a send."},
-	notMirrored:         {http.StatusConflict, "A Bambuddy preset is Bambuddy's own: it is not sent."},
+	notMirrored:         {http.StatusConflict, "This preset is not sent to Bambuddy: a Bambuddy preset is Bambuddy's own, and a process preset stays in ScadBuddy."},
 	keyReused:           {http.StatusUnprocessableEntity, "This Idempotency-Key was used for another request."},
 	invalidInput:        {http.StatusUnprocessableEntity, "The request is not a valid write."},
 	writePending:        {http.StatusServiceUnavailable, "The write has not answered yet, and it may still run. Send it again with the same Idempotency-Key."},
 	writesNotConfigured: {http.StatusServiceUnavailable, "Preset writes need Temporal, and this server has no address for it."},
+
+	noSystemPresets:      {http.StatusServiceUnavailable, "This server has no Bambu Studio presets to copy from."},
+	systemPresetNotFound: {http.StatusNotFound, "Bambu Studio has no process preset of that name."},
+	kindMismatch:         {http.StatusConflict, "The base is a preset of another kind."},
 }
+
+// ownDetail are the codes whose problem keeps its own detail: the activity's message is for
+// logs, not for the person.
+var ownDetail = map[string]bool{noSystemPresets: true, systemPresetNotFound: true, kindMismatch: true}
 
 // mirrorPendingDetail is the 503 detail of a send again: it takes no key, so it names none.
 const mirrorPendingDetail = "The send did not finish in time and may still run. Read the preset, then send it again."

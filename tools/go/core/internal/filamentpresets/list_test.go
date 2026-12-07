@@ -73,6 +73,15 @@ func (e *env) get(path string) (int, string, any) {
 	return rec.Code, rec.Header().Get("Cache-Control"), v
 }
 
+// processPreset is a preset made as preset(manual, ...) is, of kind process: manual, with
+// no spool type and no Bambuddy preset.
+func (e *env) processPreset(name string, docs ...string) int64 {
+	e.t.Helper()
+	id := e.preset("manual", name, docs...)
+	e.exec(`UPDATE filament_presets SET kind = 'process', type_id = NULL, bb_preset_id = NULL WHERE id = $1`, id)
+	return id
+}
+
 // preset inserts a preset as sb_presets.create_on and version_on write it: the row at the
 // last document's version, one version row and one blob_refs hold per document, and each
 // document kept in the store as its packed blob.
@@ -181,8 +190,7 @@ func TestAnEmptyListIsAnEmptyArray(t *testing.T) {
 func TestTheListIsFilamentPresetsUnlessAskedForProcess(t *testing.T) {
 	e := newEnv(t)
 	filament := e.preset("manual", "a filament", `{"name":"a filament"}`)
-	process := e.preset("manual", "b process", `{"name":"b process","inherits":"0.20mm Standard @BBL H2C"}`)
-	e.exec(`UPDATE filament_presets SET kind = 'process' WHERE id = $1`, process)
+	process := e.processPreset("b process", `{"name":"b process","inherits":"0.20mm Standard @BBL H2C"}`)
 
 	for query, want := range map[string]struct {
 		id   int64
