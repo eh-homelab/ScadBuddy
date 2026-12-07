@@ -2,15 +2,16 @@
 2026-12-06-preset-forks-design.md "Repository").
 
 Postgres stays the record of a preset's versions (``filament_preset_versions``); this
-repository is their history. Each version is one commit of ``<kind>/<id>.json`` (``filament`` or ``process``), named by
-the stable ``sb-<id>`` and never by name, holding the version's document without its
-credential keys (`core/credentials.py`), sorted and indented. A fork version's file holds
-only its own keys and the header naming its base, version and the base version's commit
-(`preset_forks.fork_file`, #9990); it waits until that base version has a commit. A
-version commit carries the trailers ``ScadBuddy-Preset: sb-<id>`` and
-``ScadBuddy-Preset-Version: <n>``, ``ScadBuddy-Agent-Principal: <made_by>`` when
-``made_by`` is one printable token, and ``ScadBuddy-Preset-Pulled: sb-<base>@<n>`` on a
-version a pull wrote; its date is the version's ``made_at``.
+repository is their history. Each version is one commit of ``<kind>/<id>.json``
+(``filament`` or ``process``), named by the stable ``sb-<id>`` and never by name, holding
+the version's document without its credential keys (`core/credentials.py`), sorted and
+indented. A fork version's file holds only its own keys and the header naming its base,
+version and the base version's commit (`preset_forks.fork_file`, #9990); it waits until
+that base version has a commit. A version commit carries the trailers
+``ScadBuddy-Preset: sb-<id>`` and ``ScadBuddy-Preset-Version: <n>``,
+``ScadBuddy-Agent-Principal: <made_by>`` when ``made_by`` is one printable token, and
+``ScadBuddy-Preset-Pulled: sb-<base>@<n>`` on a version a pull wrote; its date is the
+version's ``made_at``.
 
 Git is written after a write's transaction commits, never inside it. :func:`commit_pending`
 commits every version row whose ``commit`` is NULL, oldest first and each preset's in
