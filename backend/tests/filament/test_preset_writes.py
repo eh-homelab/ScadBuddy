@@ -876,6 +876,27 @@ def test_a_message_outside_the_rules_is_invalid_input(message: str) -> None:
     assert _parsed(PresetEditInput, _EDIT | {"name": "A", "message": "x" * 200 + "\nbody"})
 
 
+@pytest.mark.parametrize(
+    ("model", "fields"),
+    [
+        (PresetCopyInput, {"name": "a\x00b"}),
+        (PresetEditInput, {"expected_version": 1, "name": "a\x00b"}),
+        (PresetEditInput, {"expected_version": 1, "set": {"a": "1\x00"}}),
+        (PresetEditInput, {"expected_version": 1, "set": {"a": ["1", "\x002"]}}),
+    ],
+    ids=["copy name", "edit name", "set value", "set list item"],
+)
+def test_a_nul_in_a_name_or_a_set_value_is_invalid_input(
+    model: type[Any], fields: dict[str, Any]
+) -> None:
+    # #9997: Postgres text cannot hold a NUL, so the write would answer 500 at its insert.
+    raw = {"preset_id": 1, "actor": "ann", "idempotency_key": "k"} | fields
+    with pytest.raises(ApplicationError) as caught:
+        _parsed(model, raw)
+    assert caught.value.type == "invalid_input"
+    assert "\x00" not in str(caught.value)
+
+
 @pytest.mark.requires_git
 @respx.mock
 async def test_a_restore_makes_a_new_version_with_the_old_document(

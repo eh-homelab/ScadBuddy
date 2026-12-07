@@ -150,7 +150,19 @@ def _message_fits(message: str) -> str:
     return message
 
 
-PresetName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+def _name_fits(name: str) -> str:
+    """Refuse a name that holds a NUL, which Postgres cannot store (#9997). The name is
+    never in the failure."""
+    if "\x00" in name:
+        raise ValueError("the name holds a NUL character")
+    return name
+
+
+PresetName = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
+    AfterValidator(_name_fits),
+]
 #: A writer's commit message (#9989): the version row keeps it, and its first line is the
 #: commit's subject (`preset_history.split_message`).
 CommitMessage = Annotated[
@@ -210,6 +222,16 @@ class PresetEditInput(BaseModel):
                 raise PydanticCustomError(
                     KEY_REFUSED, "the key {key} cannot be set or unset", {"key": _shown(key)}
                 )
+        return value
+
+    @field_validator("set")
+    @classmethod
+    def _values_fit(cls, value: dict[str, str | list[str]]) -> dict[str, str | list[str]]:
+        """Refuse a value that holds a NUL, which Postgres cannot store (#9997). The value
+        is never in the failure."""
+        for key, item in value.items():
+            if any("\x00" in text for text in ([item] if isinstance(item, str) else item)):
+                raise ValueError(f"the value of {_shown(key)} holds a NUL character")
         return value
 
     @model_validator(mode="after")

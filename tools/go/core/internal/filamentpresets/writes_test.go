@@ -132,6 +132,9 @@ func TestEditBodyAppliesR7(t *testing.T) {
 		{"an unset that is no list", `"unset":"a"`, invalidInput, ""},
 		{"an empty name", `"name":"  "`, invalidInput, ""},
 		{"a long name", `"name":"` + strings.Repeat("é", 201) + `"`, invalidInput, ""},
+		{"a NUL in the name", `"name":"a\u0000b"`, invalidInput, ""},
+		{"a NUL in a set value", `"set":{"a":"1\u0000"}`, invalidInput, ""},
+		{"a NUL in a set list", `"set":{"a":["1","\u00002"]}`, invalidInput, ""},
 	} {
 		body := `{"expected_version":1`
 		if c.fields != "" {
@@ -154,7 +157,7 @@ func TestEditBodyAppliesR7(t *testing.T) {
 			t.Errorf("%s: a write started", body)
 		}
 	}
-	for _, body := range []string{`{}`, `{"name":""}`, `{"name":1}`} {
+	for _, body := range []string{`{}`, `{"name":""}`, `{"name":1}`, `{"name":"a\u0000b"}`} {
 		if status, problem := e.send(person, http.MethodPost, fmt.Sprintf("%s/%d/copy", listPath, id), "k", body); status != http.StatusUnprocessableEntity ||
 			code(problem) != invalidInput {
 			t.Errorf("copy %s: %d %s", body, status, jsonv.Dumps(problem))
