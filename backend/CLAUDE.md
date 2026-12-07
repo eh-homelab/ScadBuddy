@@ -600,7 +600,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `approvals/service.ts` `ApprovalService` SQL: its reads, a pending approval made (with its
   session events), a decision written once (the guarded UPDATE, the span's context the agent
   sends, the session events and the `approval` audit row in one transaction), a prepared action
-  used once by its asker for its input hash, and an MCP prepare's bounds under its advisory lock.
+  used once by its asker for its input hash (that use given back, `approvals/release`, when the action may still run, #9994), and an MCP prepare's bounds under its advisory lock.
   Who may see or decide stays the agent's check. Tests `tests/crud/test_crud_agent_approvals.py`.
   `api/crud_agent_questions.py` (area `questions`) over `agent_data/questions.py` is the agent's
   `gate/questions.ts` `QuestionService` SQL: its reads, a `done` summary's dismissal (the guarded

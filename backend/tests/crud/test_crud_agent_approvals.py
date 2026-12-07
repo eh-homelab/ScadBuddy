@@ -1,7 +1,7 @@
 """The agent's classic approvals through its CRUD routes (#5299 step 10, area ``approvals``,
 `api/crud_agent_approvals.py`): only the ``agent`` credential reaches them; a decision is written
 once, with its events and its audit row in its transaction, and never for an expired row; a
-sessionless approval is used once, only by its asker for its input; an MCP prepare keeps its
+sessionless approval is used once, only by its asker for its input, and that use is given back only as it was made (#9994); an MCP prepare keeps its
 bounds under its lock; and a malformed id names nothing."""
 
 from __future__ import annotations
