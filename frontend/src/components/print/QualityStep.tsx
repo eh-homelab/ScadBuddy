@@ -53,10 +53,10 @@ export function QualityStep({
   const selectedProcess = processName ?? tiers.find((t) => t.tier === tier)?.process_name ?? ''
   // A process this size does not offer (remembered from another size, gone from
   // Bambuddy, or a ScadBuddy preset this print cannot apply) would be sent unseen; fall
-  // back to the tier. An empty list is "not read yet", not "nothing offered".
+  // back to the tier. Both lists empty is "not read yet", not "nothing offered".
   const stale =
     processName !== null &&
-    processes.length > 0 &&
+    processes.length + ownProcesses.length > 0 &&
     !processes.includes(processName) &&
     !ownProcesses.some((option) => option.ref === processName)
   // The ScadBuddy preset the fallback dropped (`ref`), and the tier it fell back to. It is

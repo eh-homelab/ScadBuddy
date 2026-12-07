@@ -1741,6 +1741,16 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
       })
     })
 
+    it('drops it when the choices view has no own_process_presets (an older API)', async () => {
+      const run: { body?: unknown } = {}
+      server.use(choicesView(REMEMBERED, {}), ...capturedRun(run))
+      const result = await tool('print_output').execute({ output_id: OUT }, ctx())
+      expect(run.body).toMatchObject({ choices: { tier: 'fine', process_name: null } })
+      expect(firstText(result)).toMatchObject({
+        process_note: 'The remembered process preset sb-7 does not apply to this print, so it prints at fine quality.',
+      })
+    })
+
     it('keeps it on a native view that lists it for the size', async () => {
       const run: { body?: unknown } = {}
       server.use(

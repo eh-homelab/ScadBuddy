@@ -145,9 +145,12 @@ class Catalogue:
 
     @cached_property
     def _offered(self) -> dict[str, frozenset[str]]:
-        """Each field's preset names, built once per catalogue."""
+        """Each field's ``standard`` preset names, built once per catalogue: a ScadBuddy
+        preset named like a system one does not offer it."""
         return {
-            field: frozenset(row.name for row in getattr(self, field))
+            field: frozenset(
+                row.name for row in getattr(self, field) if row.ref.source == "standard"
+            )
             for field in ("printer", "process", "filament")
         }
 
