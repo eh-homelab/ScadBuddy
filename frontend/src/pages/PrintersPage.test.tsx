@@ -496,8 +496,15 @@ it('keeps asking Bambuddy for nothing when a read fails after a good LAN-only re
   const targets = vi.spyOn(api, 'getBambuddyTargets')
   setLanLinked(GARAGE)
   setMockPrinterModel(GARAGE, 'P1S')
-  strip.now = { cards: [asCard({ ...PRINTERS_NOW[0]!, printer_id: null })], error: 'The printers could not be read.' }
-  renderPage(<Pages />, { route: '/printers' })
+  const lanOnly = asCard({ ...PRINTERS_NOW[0]!, printer_id: null })
+  strip.now = { cards: [lanOnly], error: null }
+  const { rerender } = renderPage(<Pages />, { route: '/printers' })
+  await screen.findByRole('region', { name: H2C_NAME })
+  await act(async () => {})
+  expect(targets).not.toHaveBeenCalled()
+
+  strip.now = { cards: [lanOnly], error: 'The printers could not be read.' }
+  rerender(<Pages />)
   await screen.findByRole('navigation', { name: 'Printers' })
   await act(async () => {})
   expect(screen.getByRole('region', { name: H2C_NAME })).toBeInTheDocument()
