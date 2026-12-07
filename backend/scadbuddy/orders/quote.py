@@ -162,6 +162,9 @@ class SliceQuoteRequest(BaseModel):
     #: Any Bambu Studio filament settings per slot (#9179,
     #: `PrintRunRequest.filament_settings`), recorded and printed as `process_overrides`.
     filament_settings: FilamentSettings | None = None
+    #: "Apply filament process values" (#9992, `PrintRunRequest.filament_process_values`),
+    #: recorded and printed as `process_overrides`.
+    filament_process_values: bool | None = None
     #: Filament profiles (#717, `PrintRunRequest.filament_profiles`), by id (#9091): the
     #: quote slices with them and records them, and the item's print that sends none
     #: prints with them, so a print with Silk PLA's profile can match its quote.
@@ -214,7 +217,7 @@ class ItemSliceQuoteRequest(SliceQuoteRequest):
 #: The fields of a slice quote's request that are its print setup (#4673): what the print
 #: sends to slice what was priced. `filaments` prices and `filament_plan` has a column
 #: of its own; `part_settings` has its own since #5571. `process_overrides` (#2998),
-#: `filament_settings` (#9179), `accepted_fixes` (#9492) and `filament_profiles` (#9091)
+#: `filament_settings` (#9179), `filament_process_values` (#9992), `accepted_fixes` (#9492) and `filament_profiles` (#9091)
 #: are in the `choices` column with the rest, so no migration.
 SETUP_FIELDS = frozenset(
     {
@@ -227,6 +230,7 @@ SETUP_FIELDS = frozenset(
         "print_sequence",
         "process_overrides",
         "filament_settings",
+        "filament_process_values",
         "accepted_fixes",
         "filament_profiles",
     }

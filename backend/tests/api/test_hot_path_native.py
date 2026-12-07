@@ -481,6 +481,51 @@ def _preview(client: TestClient, output: str, body: dict[str, Any]) -> dict[str,
     return op
 
 
+def _preview_with(
+    client: TestClient, model: str, row: str, monkeypatch: pytest.MonkeyPatch, **extra: Any
+) -> Any:
+    """The one plan a preview slice of a fresh output makes, with ``extra`` on its request."""
+    planned = _preview_plans(monkeypatch)
+    output = make_output(client, model)
+    filaments = client.get(f"/api/v1/print/outputs/{output}/filaments", params={"printer": row})
+    assert filaments.status_code == 200, filaments.text
+    _preview(client, output, {**run_body(row, filaments.json()), **extra})
+    (run,) = planned
+    return run.plates[0].plan
+
+
+@pytest.mark.parametrize("extra", [{}, {"filament_process_values": None}])
+def test_a_native_plan_applies_filament_values_by_default(
+    native_app: TestClient,
+    model: str,
+    fake_lan: FakeLan,
+    slicer: FakeSlicer,
+    monkeypatch: pytest.MonkeyPatch,
+    extra: dict[str, Any],
+) -> None:
+    """#9992: a native slice applies each slot's filament preset's process values unless
+    the request turns them off; no choice is on."""
+    row = lan_row(native_app, fake_lan)
+
+    plan = _preview_with(native_app, model, row, monkeypatch, **extra)
+
+    assert plan.filament_process_values is True
+
+
+def test_off_leaves_them_out_of_the_plan(
+    native_app: TestClient,
+    model: str,
+    fake_lan: FakeLan,
+    slicer: FakeSlicer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = lan_row(native_app, fake_lan)
+
+    plan = _preview_with(native_app, model, row, monkeypatch, filament_process_values=False)
+
+    assert plan.filament_process_values is False
+
+
 def test_the_preview_slices_with_the_held_spools_own_preset(
     native_app: TestClient,
     model: str,

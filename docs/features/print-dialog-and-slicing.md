@@ -30,6 +30,15 @@ the remembered ones, or an order item's print its quote's, and names those of th
 output prints. On Bambuddy's slicer Simple leaves them out and says so (#9230). The
 storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes none.
 
+The switch "Apply filament process values" (#9992, `PrintRunRequest.filament_process_values`)
+is on when omitted and is a remembered choice (`ModelPrintChoices.filament_process_values`;
+nothing remembered reads as on). On the native slicer it sets
+`SlicePlan.filament_process_values` (`print_run.plan_run`), so each slot's filament preset's
+process values reach the slice; off, none does. Bambuddy's slicer has no channel for them,
+so its plan never sets the flag, whatever the request says. A quote records the switch with
+its print setup (`orders/quote.py` `SETUP_FIELDS`) and its print takes it from the quote,
+and Print again opens on the one the run chose (`RecordedChoices`).
+
 The quality step (`components/print/QualityStep.tsx`) chooses the process: the tier's,
 or any process for the nozzle size in its "Bambu" group (`ChoicesView.processes`). On the
 native slicer it also has a "ScadBuddy" group, ScadBuddy's own process presets

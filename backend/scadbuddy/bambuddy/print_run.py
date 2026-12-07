@@ -401,6 +401,10 @@ class PrintRunRequest(BaseModel):
     #: Omitted means whatever those and the process say (on, unless the plate prints
     #: one filament).
     prime_tower: PrimeTowerChoice | None = None
+    #: Apply each slot's filament preset's process values (#9992): the "Apply filament
+    #: process values" switch. Omitted is on. Only the native slicer applies them;
+    #: Bambuddy's slicer never does, whatever this says.
+    filament_process_values: bool | None = None
     #: Accepted analyzer fixes this print applies (#284), by the decision id
     #: ``POST /analyzers/fixes/apply`` answered (``accepted_changes[].decision_id`` on a
     #: run). Before the run starts each is checked again against this request: one no
@@ -654,6 +658,7 @@ class RecordedChoices(BaseModel):
     filament_profiles: list[str] = Field(default_factory=list)
     supports: SupportsChoice | None = None
     prime_tower: PrimeTowerChoice | None = None
+    filament_process_values: bool | None = None
 
     @classmethod
     def of(cls, request: PrintRunRequest) -> RecordedChoices:
@@ -665,6 +670,7 @@ class RecordedChoices(BaseModel):
             filament_profiles=request.filament_profiles,
             supports=request.supports,
             prime_tower=request.prime_tower,
+            filament_process_values=request.filament_process_values,
         )
 
 
@@ -4320,6 +4326,7 @@ async def plan_run(
             # #2799: a profile's filament settings go into the matching slots' filament
             # files, which only the native slicer slices with; #9179: the request's own
             # over them, key by key (`prepare_run` refuses them on Bambuddy's slicer).
+            filament_process_values=native_slicing and request.filament_process_values is not False,
             filament_overrides=(
                 merged_filament_settings(
                     slot_filament_overrides(applied_profiles, options, request.filament_plan),

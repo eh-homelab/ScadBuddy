@@ -24,13 +24,16 @@ import trimesh
 from fastapi.testclient import TestClient
 from temporalio.exceptions import ApplicationError
 
+from scadbuddy.bambuddy import preview, print_run
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.outputs import OutputNotFoundError
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.orders import operations as order_operations
 from scadbuddy.orders.lifecycle import QUOTE_HOLDER, Lifecycle
 from scadbuddy.orders.models import Quote
-from scadbuddy.orders.quote import quote_run
+from scadbuddy.orders.operations import preview_request
+from scadbuddy.orders.printing import QUOTED_SETUP, _compared
+from scadbuddy.orders.quote import SliceQuoteRequest, print_setup, quote_run
 from scadbuddy.orders.reference import ResolvedReference
 from scadbuddy.store.content_models import BlobMissingError
 from tests.api.conftest import follow_operation, set_fake_env
@@ -340,6 +343,47 @@ def test_a_quote_records_its_print_setup(bambuddy: TestClient) -> None:
         assert choices["print_sequence"] == "by object"
         assert choices["printer_id"] == shop.request()["printer_id"]
         assert quote["filament_plan"]["slots"] == shop.request()["filament_plan"]["slots"]
+
+
+@pytest.mark.parametrize("asked", [None, True, False])
+def test_bambuddys_slicer_never_sets_the_flag(
+    bambuddy: TestClient, monkeypatch: pytest.MonkeyPatch, asked: bool | None
+) -> None:
+    """#9992: Bambuddy's slicer has no channel for a filament's process values, so the
+    plan of a slice for it never applies them, whatever the request asks."""
+    planned: list[Any] = []
+    plan = print_run.plan_run
+
+    async def plan_spy(*args: Any, **kwargs: Any) -> Any:
+        result = await plan(*args, **kwargs)
+        planned.append(result)
+        return result
+
+    monkeypatch.setattr(preview, "plan_run", plan_spy)
+    BambuddySlices({1: sliced_plate(1, 3600, [12.5, 3.0])})
+    shop = Shop(bambuddy)
+    extra: dict[str, Any] = {} if asked is None else {"filament_process_values": asked}
+
+    started = shop.post(**extra)
+    assert started.status_code == 202, started.text
+    op = follow_operation(bambuddy, started.json(), timeout=120, poll=0.2)
+
+    assert op["status"] == "succeeded", op.get("error")
+    assert [p.plan.filament_process_values for run in planned for p in run.plates] == [False]
+
+
+def test_a_quote_carries_the_switch_to_its_print(bambuddy: TestClient) -> None:
+    """#9992: the quote's slice and its recorded setup hold the switch, and the item's
+    print that sends none prints with it."""
+    request = SliceQuoteRequest.model_validate(
+        Shop(bambuddy).request(filament_process_values=False)
+    )
+    assert preview_request(request).filament_process_values is False
+    assert print_setup(request)["filament_process_values"] is False
+    assert "filament_process_values" in QUOTED_SETUP
+    # Unset and on are one choice, so a print that says on matches a quote that left it out.
+    assert _compared("filament_process_values", None) == _compared("filament_process_values", True)
+    assert _compared("filament_process_values", False) is False
 
 
 def test_a_two_plate_item_is_quoted_on_both_plates(bambuddy: TestClient) -> None:

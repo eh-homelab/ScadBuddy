@@ -447,6 +447,7 @@ QUOTED_SETUP = (
     "print_sequence",
     "process_overrides",
     "filament_settings",
+    "filament_process_values",
     "accepted_fixes",
     "filament_profiles",
 )
@@ -498,13 +499,16 @@ def _compared(key: str, value: Any) -> Any:
     """``value`` as it slices: supports off is off whatever type or angle rides along
     (``supports.wanted_settings``; #5720 review), no accepted fixes are none, recorded
     as null (a quote from before #9492) or as an empty list, and no filament profiles are
-    none, null (a quote from before #9091) or empty; profiles keep their order."""
+    none, null (a quote from before #9091) or empty; profiles keep their order. Unset and
+    on are one choice (#9992)."""
     if key == "supports" and isinstance(value, dict) and value.get("enabled") is False:
         return {"enabled": False}
     if key == "accepted_fixes":
         return sorted(value or [])
     if key == "filament_profiles":
         return list(value or [])
+    if key == "filament_process_values":
+        return value is not False
     return value
 
 
