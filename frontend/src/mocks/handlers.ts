@@ -125,7 +125,7 @@ export const MOCK_FILAMENT_PRINT_WIDE: NonNullable<PrintCheck['filament_print_wi
  */
 export function mockFilamentValues(asked: boolean, body: PrintRunRequest): Partial<PrintCheck> {
   if (!asked || body.filament_process_values === false) return {}
-  const slotOne = body.choices.filament_overrides?.['1']
+  const slotOne = body.choices?.filament_overrides?.['1']
   if (slotOne && slotOne.id !== MOCK_FILAMENT_PROCESS_VALUES[0]!.ref) return {}
   return { filament_process_values: MOCK_FILAMENT_PROCESS_VALUES, filament_print_wide: MOCK_FILAMENT_PRINT_WIDE }
 }
