@@ -441,7 +441,7 @@ test.describe('process presets (#9991)', () => {
 
     await page.getByRole('button', { name: 'Fork', exact: true }).click()
     const fork = page.getByRole('form', { name: 'Fork this preset' })
-    await fork.getByRole('textbox', { name: 'Name of the fork' }).fill('Optimal, light infill')
+    await fork.getByRole('textbox', { name: 'Name' }).fill('Optimal, light infill')
     await fork.getByRole('button', { name: 'Create fork' }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Optimal, light infill' })).toBeVisible()
     await expect(page.getByText('Fork of Optimal, three walls at v2')).toBeVisible()
