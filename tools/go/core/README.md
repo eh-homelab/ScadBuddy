@@ -95,6 +95,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `unknown-trays` | those, and `POST /api/v1/filament/unknown-trays/{id}/dismiss` and `POST …/{id}/resolve` (public). Go writes no spool here (#7143): the resolve runs Python's activity `filament_resolve_unknown_tray` on queue `library` ("The unknown-tray resolve") |
 | `filament-presets` † | Public, class `api`: `GET /api/v1/filament/presets` (`?source=`, `?type_id=`), `GET …/presets/{preset_id}` and `GET …/presets/{preset_id}/diff` (`?from_version=`, `?to_version=`); the writes `POST …/presets/{preset_id}/copy`, `PATCH …/presets/{preset_id}`, `POST …/presets/{preset_id}/restore` (#9989), `POST …/presets/{preset_id}/mirror`, and a fork's `POST …/presets/{preset_id}/fork`, `…/pull`, `…/detach` and `…/rebase` (#9990), each a Python activity on queue `library` ("The preset writes"). `POST …/presets/bambuddy-import` stays Python's. Go writes no preset row (#7204) |
 | `customer-merge` | Public, class `api` (`internal/customers`, #8701): `GET /api/v1/customers/{id}/duplicates`, the customers not archived that share an email contact with it, and `POST /api/v1/customers/{id}/merge` `{from_customer_id}`, which moves that customer's orders, contacts, addresses and storefront accounts to `{id}` in one transaction, writes each moved order's `order.customer_set` row, archives it with `merged_into`, and after the commit publishes `order.changed` per moved order. The package comment has the locks. A merge sent again after it ran answers `already_merged`. Python has no handler for either path, so the customer page's merge offer is shown only where core serves the area |
+| `print-groups` | Public, class `api` (`internal/printgroups`, #9561): `GET /api/v1/print-groups?by=file\|family`, the print history grouped into stacks with each group's counts, and `GET /api/v1/print-groups/{key}/copies`, one stack's copies, both from ScadBuddy's own print records with no call to Bambuddy ("Print groups"). Python has no handler for either path |
 | `relay-lease` | Caller `camera-relay` (`callerPackages`): `POST /api/v1/internal/crud/camera-relay/lease` `{holder, address, action}` (`internal/camerarelay`, #8717): the camera relays' one lease, table `camera_relay_leases`, 20 s from the database's clock. `acquire` takes it when it is free, expired or the holder's (so it also renews); `release` deletes the holder's. The answer is `{held, holder, address, expires_at}`. Python has no handler for it |
 | `invoice-files` † | Caller `intake`: `POST /api/v1/internal/crud/intake/invoice-files/{invoice_id}/read` `{sha256}` (`internal/invoicefiles`, #8774): a presigned GET of the invoice's file for 5 minutes, `{url, size, sha256, media_type}` (`test-fixtures/inventory/invoice-text-wire.json` `file_read`), over the blob store in process. The size and SHA-256 are the blob row's (`blobstore.Blobs.Ref`). Refusals, each code in the problem's `reason`: 404 `invoice_not_found`, 404 `invoice_file_not_found` (no file, or no blob row), 409 `file_changed` (the file is not that SHA-256), 409 `store_not_s3` (a store or a row that is not S3, or S3 settings not fully set; the detail says which). The URL is in the answer's body only; the route logs nothing. The intake worker's other routes are Python's (`api/crud_intake.py`); Python has no handler for this one |
 | `invoice-proposals` † | Public, class `api`: `POST /api/v1/inventory/invoices/{invoice_id}/proposal` `{colours?: {"<code>": {name, rgba}}}` (`internal/invoiceproposal`, #8774): what an invoice's PDF says, as lines a draft takes, with nothing written. It reads the file's blob row (`blobstore.Blobs.Ref`) and runs the intake worker's activity `invoice_text_read` through the library run's workflow, one attempt with a 90 s timeout, on `SCADBUDDY_TEMPORAL_TASK_QUEUE_CUSTOMER_FILES`, run id `invoice-text:<sha256>`, so two proposals of one file share a run. It parses the text (`internal/invoiceparse`) and looks up each Bambu colour code once through Python's `GET /api/v1/filament/bambu-colour-codes?code=`; a colour the body gives for a code is used instead, its colours written `#RRGGBBAA` in upper case. A filament line with a colour proposes a spool type (`spooltype.go`), with `properties` `{colour_code}`, which the confirm writes on the type's item. The answer is 200 `{outcome, reason, detail, parser, supplier_name, header, lines}`: `outcome` `read`, or `unread` with a `reason` of the text read's failure (`test-fixtures/inventory/invoice-text-wire.json` `reasons`, any other type `unreadable`), `invoice_file_not_found`, `not_a_pdf`, or the parser's `no_parser`, `does_not_add_up` or `unsupported`. Each line carries `variant_id`, `refill`, `colour` and `line`, an `InvoiceLineInput` for `PUT …/lines`. Refusals, each with its `code`: 404 `invoice_not_found`, 409 `invoice_confirmed`, 422 `bad_input`, 503 `proposal_pending` (the read did not answer in time and may still run; a repeat joins it), 503 `proposal_not_configured` (no `SCADBUDDY_TEMPORAL_ADDRESS`), 503 `colour_table_missing`. Python has no handler for it |
@@ -1546,6 +1547,63 @@ mounts its routes on the same gate there. `filament-presets` does this: it reads
 vectors `backend/tests/fixtures/auth-vectors.json` hold the two ports equal: the backend's
 `tests/auth/test_auth_vectors.py` writes them from Python's own functions
 (`UPDATE_AUTH_VECTORS=1`), and `internal/auth/vectors_test.go` checks Go against them.
+
+## Print groups (#9561)
+
+Area `print-groups` (`internal/printgroups`) is the Prints page's stacks: the print history
+grouped by the same file or by template family, each group with its counts, and the copies
+of one group. It reads ScadBuddy's own print records only, with the API's role. It makes no
+call to Bambuddy, and it answers with no Bambuddy configured. Python has no handler for
+either path, so the page offers "Group by" only where core serves the area (a 404 means
+not served).
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/print-groups?by=file\|family` | `{items, next_cursor}`: one group per key, newest copy first, at most `limit` (12 by default, at most 50) |
+| `GET /api/v1/print-groups/{key}/copies` | `{items, next_cursor}`: the group's copies, newest first, at most `limit` (50 by default, at most 200). A key that does not parse is a 422; a key with no copies is an empty page |
+
+Both take `slug` or `library_file_id` (a scope; both together is a 422), `status`,
+`printer_id` (Bambuddy's id), `printer` (the registry's uuid), `from` and `to` (UTC days),
+`q` (the output's name, slug and parameters, the link's name, the library file's name) and
+`cursor` (opaque; one this route did not give is a 422). The filters are SQL in
+`store.go` `readCopies`.
+
+What a copy is (`store.go` `copiesSQL`):
+
+- Each LAN start in `print_runs.result.lan`, with the archive `lan_print_archives` records
+  for it, if any. Its status is its own `ended`, else the run's outcome when it is the
+  run's last start. Its seconds and grams follow `orders/archives.py` `lan_facts`, for that
+  start alone: the end is its `ended_at`, else the ledger's report-timed end, else (the
+  last start) the outcome's `settled_at`; the grams are its sliced grams when it printed to
+  the end, else what the ledger booked when every use ended applied.
+- Each archive owned by a link (`print_links`, owner by `_OWNER_ORDER`) that no start
+  names: Bambuddy's queue. Its run comes from `print_sends.run_id`, and the run's one
+  outcome is each of its archives' status. Its grams are the `bb_usage` `print_ended`
+  events whose `data.bb_archive_id` is the archive.
+- With no narrowing filter (a scope is not one): each send no link names and not `gone`,
+  and each plate in a run's `lan_waiting` or `handed_waiting` while the run has no
+  `lan_stopped` and no outcome. These are `queued`.
+
+A link of an output whose row is gone is skipped. `print_lan_imports` is not read.
+
+What is unknown: a copy with no outcome is `printing` while its run is newer than
+`OpenRunWindow`, else `unknown`, as is an import's copy, which has no run. A Bambuddy-queue
+copy has null `seconds`. A copy whose records hold no grams has null `filament_grams`.
+`counts.unknown` counts the unknown copies, and `success_percent` leaves them out. A
+group's `filament_grams` is null when no copy reports grams.
+
+Families: `templates.meta.upstream.id` of the templates with origin `mine`, followed to
+the root as `library/families.py` does. A template whose `model.json` Postgres could not
+store (null `meta`, a `meta_error`) is its own root here, logged and counted.
+
+One request reads at most `MaxCopies` copies, newest first; past it, every group's
+`counted_all` is false and one warning is logged. `Enricher` (`enrich.go`) is the seam where
+an integration could fill unknown facts; core sets none.
+
+Spans: the server span carries `scadbuddy.print_groups.copies`, `…groups` (the list),
+`…capped`, `…unknown` and `…family_unreadable` (by family); its children are
+`print_groups.read`, `print_groups.enrich` (with an enricher) and `print_groups.group` (the
+list).
 
 ## Devices (#8244)
 
