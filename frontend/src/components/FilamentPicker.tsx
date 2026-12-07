@@ -344,8 +344,16 @@ function SpoolTile({
           )}
           <NeedsTypeBadge spool={spool} />
           {showSides && spool.side && <SideBadge side={spool.side} testId={`side-${spool.spool_id}`} />}
-          {away && <span className="min-w-0 truncate">on {spool.loaded?.printer_name ?? 'another printer'}</span>}
-          {usedBy && <span className="min-w-0 truncate">used by slot {usedBy}</span>}
+          {away && (
+            <span className="min-w-0 truncate" title={`on ${spool.loaded?.printer_name ?? 'another printer'}`}>
+              on {spool.loaded?.printer_name ?? 'another printer'}
+            </span>
+          )}
+          {usedBy && (
+            <span className="min-w-0 truncate" title={`used by slot ${usedBy}`}>
+              used by slot {usedBy}
+            </span>
+          )}
         </span>
       )}
     </label>
