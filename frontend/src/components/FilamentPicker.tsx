@@ -299,6 +299,7 @@ function SpoolTile({
   const tray = trays && spool.tray_only === true
   const name = colourName(spool, tray)
   const code = trayCode(spool)
+  const makeBrand = [spool.material, tray ? null : spool.brand].filter(Boolean).join(' · ')
   const left = remaining(spool, tray)
   const where = tray ? null : loadedLabel(spool, printerId)
   const away = !tray && spool.loaded && printerId != null && spool.loaded.printer_id !== printerId
@@ -325,9 +326,11 @@ function SpoolTile({
         />
         <SpoolChip spool={spool} grams size="row" />
         <span className="min-w-0 flex-1">
-          <span className={cn('block truncate font-medium', matches || checked ? 'text-foreground' : '')}>{name}</span>
-          <span className="block truncate text-[11px] text-muted-foreground">
-            {[spool.material, tray ? null : spool.brand].filter(Boolean).join(' · ')}
+          <span className={cn('block truncate font-medium', matches || checked ? 'text-foreground' : '')} title={name}>
+            {name}
+          </span>
+          <span className="block truncate text-[11px] text-muted-foreground" title={makeBrand}>
+            {makeBrand}
           </span>
         </span>
         <span className="flex shrink-0 flex-col items-end gap-0.5 text-[11px] text-muted-foreground">

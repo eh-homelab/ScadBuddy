@@ -306,6 +306,15 @@ describe('FilamentPicker', () => {
     const tile = within(slot(1)).getByTestId('spool-21').closest('label') as HTMLElement
     expect(within(tile).getByTitle('on Workshop X1C Long Name')).toBeInTheDocument()
     expect(within(tile).getByTitle('used by slot 2')).toBeInTheDocument()
+
+    // Every truncating span in the tile, the colour name and the material · brand line too,
+    // carries a title that is exactly the text it renders.
+    const clipped = Array.from(tile.querySelectorAll<HTMLElement>('.truncate'))
+    expect(clipped.length).toBeGreaterThanOrEqual(4)
+    for (const el of clipped) {
+      expect(el.textContent).not.toBe('')
+      expect(el).toHaveAttribute('title', el.textContent ?? '')
+    }
   })
 
   it('restores the suggested filaments', async () => {
