@@ -13,6 +13,12 @@ type PrintCheck struct {
 	additionalData map[string]any
 	// The errors property
 	errors []string
+	// The filament_print_wide property
+	filament_print_wide i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	// The filament_process_values property
+	filament_process_values []SlotProcessValuesable
+	// The filament_values_unknown property
+	filament_values_unknown *bool
 	// The nozzle_plan property
 	nozzle_plan NozzlePlanable
 	// The objects property
@@ -25,6 +31,8 @@ type PrintCheck struct {
 	process_part_settings PartSettingsable
 	// The rack property
 	rack RackPickViewable
+	// The slot_inexact property
+	slot_inexact PrintCheck_slot_inexactable
 	// The slot_part_settings property
 	slot_part_settings i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	// The unknown_trays property
@@ -131,6 +139,8 @@ type PrintCheck_PrintCheck_objectsable interface {
 func NewPrintCheck() *PrintCheck {
 	m := &PrintCheck{}
 	m.SetAdditionalData(make(map[string]any))
+	filament_values_unknownValue := false
+	m.SetFilamentValuesUnknown(&filament_values_unknownValue)
 	return m
 }
 
@@ -169,6 +179,42 @@ func (m *PrintCheck) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 				}
 			}
 			m.SetErrors(res)
+		}
+		return nil
+	}
+	res["filament_print_wide"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.CreateUntypedNodeFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFilamentPrintWide(val.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable))
+		}
+		return nil
+	}
+	res["filament_process_values"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetCollectionOfObjectValues(CreateSlotProcessValuesFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			res := make([]SlotProcessValuesable, len(val))
+			for i, v := range val {
+				if v != nil {
+					res[i] = v.(SlotProcessValuesable)
+				}
+			}
+			m.SetFilamentProcessValues(res)
+		}
+		return nil
+	}
+	res["filament_values_unknown"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFilamentValuesUnknown(val)
 		}
 		return nil
 	}
@@ -238,6 +284,16 @@ func (m *PrintCheck) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		return nil
 	}
+	res["slot_inexact"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreatePrintCheck_slot_inexactFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSlotInexact(val.(PrintCheck_slot_inexactable))
+		}
+		return nil
+	}
 	res["slot_part_settings"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.CreateUntypedNodeFromDiscriminatorValue)
 		if err != nil {
@@ -283,6 +339,24 @@ func (m *PrintCheck) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 	return res
 }
 
+// GetFilamentPrintWide gets the filament_print_wide property value. The filament_print_wide property
+// returns a UntypedNodeable when successful
+func (m *PrintCheck) GetFilamentPrintWide() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable {
+	return m.filament_print_wide
+}
+
+// GetFilamentProcessValues gets the filament_process_values property value. The filament_process_values property
+// returns a []SlotProcessValuesable when successful
+func (m *PrintCheck) GetFilamentProcessValues() []SlotProcessValuesable {
+	return m.filament_process_values
+}
+
+// GetFilamentValuesUnknown gets the filament_values_unknown property value. The filament_values_unknown property
+// returns a *bool when successful
+func (m *PrintCheck) GetFilamentValuesUnknown() *bool {
+	return m.filament_values_unknown
+}
+
 // GetNozzlePlan gets the nozzle_plan property value. The nozzle_plan property
 // returns a NozzlePlanable when successful
 func (m *PrintCheck) GetNozzlePlan() NozzlePlanable {
@@ -319,6 +393,12 @@ func (m *PrintCheck) GetRack() RackPickViewable {
 	return m.rack
 }
 
+// GetSlotInexact gets the slot_inexact property value. The slot_inexact property
+// returns a PrintCheck_slot_inexactable when successful
+func (m *PrintCheck) GetSlotInexact() PrintCheck_slot_inexactable {
+	return m.slot_inexact
+}
+
 // GetSlotPartSettings gets the slot_part_settings property value. The slot_part_settings property
 // returns a UntypedNodeable when successful
 func (m *PrintCheck) GetSlotPartSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable {
@@ -341,6 +421,30 @@ func (m *PrintCheck) GetWarnings() []FilamentWarningable {
 func (m *PrintCheck) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
 	if m.GetErrors() != nil {
 		err := writer.WriteCollectionOfStringValues("errors", m.GetErrors())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("filament_print_wide", m.GetFilamentPrintWide())
+		if err != nil {
+			return err
+		}
+	}
+	if m.GetFilamentProcessValues() != nil {
+		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetFilamentProcessValues()))
+		for i, v := range m.GetFilamentProcessValues() {
+			if v != nil {
+				cast[i] = v.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable)
+			}
+		}
+		err := writer.WriteCollectionOfObjectValues("filament_process_values", cast)
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteBoolValue("filament_values_unknown", m.GetFilamentValuesUnknown())
 		if err != nil {
 			return err
 		}
@@ -377,6 +481,12 @@ func (m *PrintCheck) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c
 	}
 	{
 		err := writer.WriteObjectValue("rack", m.GetRack())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("slot_inexact", m.GetSlotInexact())
 		if err != nil {
 			return err
 		}
@@ -430,6 +540,21 @@ func (m *PrintCheck) SetErrors(value []string) {
 	m.errors = value
 }
 
+// SetFilamentPrintWide sets the filament_print_wide property value. The filament_print_wide property
+func (m *PrintCheck) SetFilamentPrintWide(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable) {
+	m.filament_print_wide = value
+}
+
+// SetFilamentProcessValues sets the filament_process_values property value. The filament_process_values property
+func (m *PrintCheck) SetFilamentProcessValues(value []SlotProcessValuesable) {
+	m.filament_process_values = value
+}
+
+// SetFilamentValuesUnknown sets the filament_values_unknown property value. The filament_values_unknown property
+func (m *PrintCheck) SetFilamentValuesUnknown(value *bool) {
+	m.filament_values_unknown = value
+}
+
 // SetNozzlePlan sets the nozzle_plan property value. The nozzle_plan property
 func (m *PrintCheck) SetNozzlePlan(value NozzlePlanable) {
 	m.nozzle_plan = value
@@ -460,6 +585,11 @@ func (m *PrintCheck) SetRack(value RackPickViewable) {
 	m.rack = value
 }
 
+// SetSlotInexact sets the slot_inexact property value. The slot_inexact property
+func (m *PrintCheck) SetSlotInexact(value PrintCheck_slot_inexactable) {
+	m.slot_inexact = value
+}
+
 // SetSlotPartSettings sets the slot_part_settings property value. The slot_part_settings property
 func (m *PrintCheck) SetSlotPartSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable) {
 	m.slot_part_settings = value
@@ -479,22 +609,30 @@ type PrintCheckable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.AdditionalDataHolder
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetErrors() []string
+	GetFilamentPrintWide() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	GetFilamentProcessValues() []SlotProcessValuesable
+	GetFilamentValuesUnknown() *bool
 	GetNozzlePlan() NozzlePlanable
 	GetObjects() PrintCheck_PrintCheck_objectsable
 	GetPrimeTower() TowerCheckable
 	GetProcessInexact() []string
 	GetProcessPartSettings() PartSettingsable
 	GetRack() RackPickViewable
+	GetSlotInexact() PrintCheck_slot_inexactable
 	GetSlotPartSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	GetUnknownTrays() []UnknownSpoolRefable
 	GetWarnings() []FilamentWarningable
 	SetErrors(value []string)
+	SetFilamentPrintWide(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
+	SetFilamentProcessValues(value []SlotProcessValuesable)
+	SetFilamentValuesUnknown(value *bool)
 	SetNozzlePlan(value NozzlePlanable)
 	SetObjects(value PrintCheck_PrintCheck_objectsable)
 	SetPrimeTower(value TowerCheckable)
 	SetProcessInexact(value []string)
 	SetProcessPartSettings(value PartSettingsable)
 	SetRack(value RackPickViewable)
+	SetSlotInexact(value PrintCheck_slot_inexactable)
 	SetSlotPartSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
 	SetUnknownTrays(value []UnknownSpoolRefable)
 	SetWarnings(value []FilamentWarningable)

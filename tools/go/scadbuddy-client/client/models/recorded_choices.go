@@ -15,6 +15,8 @@ type RecordedChoices struct {
 	choices PrintChoicesable
 	// What the dialog submits: one spool per slot, and how hard to insist on it. “force_colour_match“ becomes “force_color_match“ on every override, which is the flag Bambuddy's scheduler reads to require an exact type+colour match rather than merely preferring one. It is on by default (#6218): with it off, the scheduler can print a part in the wrong colour when the right one is not loaded; with it on, Bambuddy holds the queue item until a tray of the right colour is loaded. A caller may still send “False“. “ids“ says what a positive “spool_id“ names (#6262 F14): “"sb"“ an SB spool's number, what every picker offers since Task 7 and every client sends; “"bb"“ (the default, so a plan from before it reads as it was meant: an in-flight run's input, an older client) a Bambuddy spool id, mapped to its linked SB spool's number where it is read (:func:`sb_plan`). A negative id is a tray chosen for itself either way.
 	filament_plan FilamentPlanable
+	// The filament_process_values property
+	filament_process_values RecordedChoices_RecordedChoices_filament_process_valuesable
 	// The filament_profiles property
 	filament_profiles []string
 	// A sparse overlay on “PrintQueueItemCreate“'s option fields. “extra="forbid"“ on purpose: a misspelled option must 422 rather than be remembered under a name nothing will ever read.
@@ -25,6 +27,92 @@ type RecordedChoices struct {
 	print_sequence RecordedChoices_RecordedChoices_print_sequenceable
 	// The supports property
 	supports SupportsChoiceable
+}
+
+// RecordedChoices_RecordedChoices_filament_process_values composed type wrapper for classes bool, RecordedChoices_filament_process_valuesMember1able
+type RecordedChoices_RecordedChoices_filament_process_values struct {
+	// Composed type representation for type bool
+	boolean *bool
+	// Composed type representation for type RecordedChoices_filament_process_valuesMember1able
+	recordedChoices_filament_process_valuesMember1 RecordedChoices_filament_process_valuesMember1able
+}
+
+// NewRecordedChoices_RecordedChoices_filament_process_values instantiates a new RecordedChoices_RecordedChoices_filament_process_values and sets the default values.
+func NewRecordedChoices_RecordedChoices_filament_process_values() *RecordedChoices_RecordedChoices_filament_process_values {
+	m := &RecordedChoices_RecordedChoices_filament_process_values{}
+	return m
+}
+
+// CreateRecordedChoices_RecordedChoices_filament_process_valuesFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateRecordedChoices_RecordedChoices_filament_process_valuesFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewRecordedChoices_RecordedChoices_filament_process_values()
+	if parseNode != nil {
+		if val, err := parseNode.GetBoolValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetBoolean(val)
+		} else if val, err := parseNode.GetObjectValue(CreateRecordedChoices_filament_process_valuesMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(RecordedChoices_filament_process_valuesMember1able); ok {
+				result.SetRecordedChoicesFilamentProcessValuesMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetBoolean gets the boolean property value. Composed type representation for type bool
+// returns a *bool when successful
+func (m *RecordedChoices_RecordedChoices_filament_process_values) GetBoolean() *bool {
+	return m.boolean
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *RecordedChoices_RecordedChoices_filament_process_values) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *RecordedChoices_RecordedChoices_filament_process_values) GetIsComposedType() bool {
+	return true
+}
+
+// GetRecordedChoicesFilamentProcessValuesMember1 gets the RecordedChoices_filament_process_valuesMember1 property value. Composed type representation for type RecordedChoices_filament_process_valuesMember1able
+// returns a RecordedChoices_filament_process_valuesMember1able when successful
+func (m *RecordedChoices_RecordedChoices_filament_process_values) GetRecordedChoicesFilamentProcessValuesMember1() RecordedChoices_filament_process_valuesMember1able {
+	return m.recordedChoices_filament_process_valuesMember1
+}
+
+// Serialize serializes information the current object
+func (m *RecordedChoices_RecordedChoices_filament_process_values) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetBoolean() != nil {
+		err := writer.WriteBoolValue("", m.GetBoolean())
+		if err != nil {
+			return err
+		}
+	} else if m.GetRecordedChoicesFilamentProcessValuesMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetRecordedChoicesFilamentProcessValuesMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetBoolean sets the boolean property value. Composed type representation for type bool
+func (m *RecordedChoices_RecordedChoices_filament_process_values) SetBoolean(value *bool) {
+	m.boolean = value
+}
+
+// SetRecordedChoicesFilamentProcessValuesMember1 sets the RecordedChoices_filament_process_valuesMember1 property value. Composed type representation for type RecordedChoices_filament_process_valuesMember1able
+func (m *RecordedChoices_RecordedChoices_filament_process_values) SetRecordedChoicesFilamentProcessValuesMember1(value RecordedChoices_filament_process_valuesMember1able) {
+	m.recordedChoices_filament_process_valuesMember1 = value
 }
 
 // RecordedChoices_RecordedChoices_print_sequence composed type wrapper for classes RecordedChoices_print_sequenceMember1able, string
@@ -113,6 +201,14 @@ func (m *RecordedChoices_RecordedChoices_print_sequence) SetString(value *string
 	m.string = value
 }
 
+type RecordedChoices_RecordedChoices_filament_process_valuesable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetBoolean() *bool
+	GetRecordedChoicesFilamentProcessValuesMember1() RecordedChoices_filament_process_valuesMember1able
+	SetBoolean(value *bool)
+	SetRecordedChoicesFilamentProcessValuesMember1(value RecordedChoices_filament_process_valuesMember1able)
+}
+
 type RecordedChoices_RecordedChoices_print_sequenceable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetRecordedChoicesPrintSequenceMember1() RecordedChoices_print_sequenceMember1able
@@ -167,6 +263,16 @@ func (m *RecordedChoices) GetFieldDeserializers() map[string]func(i878a80d2330e8
 		}
 		if val != nil {
 			m.SetFilamentPlan(val.(FilamentPlanable))
+		}
+		return nil
+	}
+	res["filament_process_values"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateRecordedChoices_RecordedChoices_filament_process_valuesFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFilamentProcessValues(val.(RecordedChoices_RecordedChoices_filament_process_valuesable))
 		}
 		return nil
 	}
@@ -235,6 +341,12 @@ func (m *RecordedChoices) GetFilamentPlan() FilamentPlanable {
 	return m.filament_plan
 }
 
+// GetFilamentProcessValues gets the filament_process_values property value. The filament_process_values property
+// returns a RecordedChoices_RecordedChoices_filament_process_valuesable when successful
+func (m *RecordedChoices) GetFilamentProcessValues() RecordedChoices_RecordedChoices_filament_process_valuesable {
+	return m.filament_process_values
+}
+
 // GetFilamentProfiles gets the filament_profiles property value. The filament_profiles property
 // returns a []string when successful
 func (m *RecordedChoices) GetFilamentProfiles() []string {
@@ -275,6 +387,12 @@ func (m *RecordedChoices) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0
 	}
 	{
 		err := writer.WriteObjectValue("filament_plan", m.GetFilamentPlan())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("filament_process_values", m.GetFilamentProcessValues())
 		if err != nil {
 			return err
 		}
@@ -333,6 +451,11 @@ func (m *RecordedChoices) SetFilamentPlan(value FilamentPlanable) {
 	m.filament_plan = value
 }
 
+// SetFilamentProcessValues sets the filament_process_values property value. The filament_process_values property
+func (m *RecordedChoices) SetFilamentProcessValues(value RecordedChoices_RecordedChoices_filament_process_valuesable) {
+	m.filament_process_values = value
+}
+
 // SetFilamentProfiles sets the filament_profiles property value. The filament_profiles property
 func (m *RecordedChoices) SetFilamentProfiles(value []string) {
 	m.filament_profiles = value
@@ -363,6 +486,7 @@ type RecordedChoicesable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetChoices() PrintChoicesable
 	GetFilamentPlan() FilamentPlanable
+	GetFilamentProcessValues() RecordedChoices_RecordedChoices_filament_process_valuesable
 	GetFilamentProfiles() []string
 	GetOptions() PrintOptionsable
 	GetPrimeTower() PrimeTowerChoiceable
@@ -370,6 +494,7 @@ type RecordedChoicesable interface {
 	GetSupports() SupportsChoiceable
 	SetChoices(value PrintChoicesable)
 	SetFilamentPlan(value FilamentPlanable)
+	SetFilamentProcessValues(value RecordedChoices_RecordedChoices_filament_process_valuesable)
 	SetFilamentProfiles(value []string)
 	SetOptions(value PrintOptionsable)
 	SetPrimeTower(value PrimeTowerChoiceable)
