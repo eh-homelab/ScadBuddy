@@ -1708,6 +1708,70 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
     })
   })
 
+  describe('a remembered ScadBuddy process preset (#9991)', () => {
+    const REMEMBERED = { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'fine', process_name: 'sb-7' }
+
+    it("falls back to the remembered tier on Bambuddy's view, and says so", async () => {
+      const run: { body?: unknown } = {}
+      server.use(
+        choicesView(REMEMBERED, { own_process_presets: {}, own_process_presets_applied: false }),
+        ...capturedRun(run),
+      )
+      const result = await tool('print_output').execute({ output_id: OUT }, ctx())
+      expect(result.isError).toBeFalsy()
+      expect(run.body).toMatchObject({ choices: { tier: 'fine', process_name: null } })
+      expect(firstText(result)).toMatchObject({
+        process_note: 'The remembered process preset sb-7 does not apply to this print, so it prints at fine quality.',
+      })
+    })
+
+    it('falls back to standard on a native view that does not list it', async () => {
+      const run: { body?: unknown } = {}
+      server.use(
+        choicesView(
+          { ...REMEMBERED, tier: null },
+          { own_process_presets: { '0.4': [{ ref: 'sb-8', name: 'Other' }] }, own_process_presets_applied: true },
+        ),
+        ...capturedRun(run),
+      )
+      const result = await tool('print_output').execute({ output_id: OUT }, ctx())
+      expect(run.body).toMatchObject({ choices: { tier: 'standard', process_name: null } })
+      expect(firstText(result)).toMatchObject({
+        process_note: 'The remembered process preset sb-7 does not apply to this print, so it prints at standard quality.',
+      })
+    })
+
+    it('keeps it on a native view that lists it for the size', async () => {
+      const run: { body?: unknown } = {}
+      server.use(
+        choicesView(REMEMBERED, {
+          own_process_presets: { '0.4': [{ ref: 'sb-7', name: 'Mine' }] },
+          own_process_presets_applied: true,
+        }),
+        ...capturedRun(run),
+      )
+      const result = await tool('print_output').execute({ output_id: OUT }, ctx())
+      expect(run.body).toMatchObject({ choices: { tier: null, process_name: 'sb-7' } })
+      expect(firstText(result)).not.toHaveProperty('process_note')
+    })
+
+    it('sends an explicit sb- process_name as given, for the backend to refuse', async () => {
+      const run: { body?: unknown } = {}
+      server.use(
+        choicesView(REMEMBERED, { own_process_presets: {}, own_process_presets_applied: false }),
+        ...capturedRun(run, {
+          status: 'failed',
+          may_have_queued: false,
+          error: { status: 422, detail: 'no-process: sb-9 is applied only when ScadBuddy slices' },
+        }),
+      )
+      const result = await runTool({ ...tool('print_output'), gated: false }, { output_id: OUT, process_name: 'sb-9' }, ctx())
+      expect(run.body).toMatchObject({ choices: { tier: null, process_name: 'sb-9' } })
+      expect(result.isError).toBe(true)
+      expect(firstText(result)).toContain('no-process')
+    })
+  })
+
   it('drops a remembered spool whose colour no longer fits the slot (#933)', async () => {
     const run: { body?: unknown } = {}
     server.use(

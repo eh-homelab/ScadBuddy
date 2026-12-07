@@ -683,7 +683,9 @@ opens every one and seals it again byte for byte).
     refuse one of another `kind` with a `ToolError` that names the `filament_preset_*` twin. Their answers carry
     `ui_path` as the filament presets' do. There is no mirror tool: the mirror selects `kind = 'filament'` only
     (`backend/tests/filament/test_preset_mirror.py` `test_a_process_preset_is_never_mirrored`). A print chooses one as `process_name: "sb-<id>"`, applied only when ScadBuddy
-    slices (`print.ts`; `get_print_choices` answers `own_process_presets` and `own_process_presets_applied`). The
+    slices (`print.ts`; `get_print_choices` answers `own_process_presets` and `own_process_presets_applied`); `print_output`
+    drops a remembered one that `own_process_presets` does not list for the size, prints at the remembered tier and
+    says so in `process_note`, and sends an explicit one as given. The
     new codes are `kind_mismatch`, `system_preset_not_found` and `no_system_presets`. Tests:
     `test/processPresets.test.ts`.
   - The inventory (#7067, `docs/features/inventory.md`): `tools/inventory.ts`, the `inventory_*` tools
