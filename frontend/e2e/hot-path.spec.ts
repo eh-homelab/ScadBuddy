@@ -92,7 +92,7 @@ test.describe('native hot path (msw)', () => {
   })
 
   /**
-   * #9984 — a click in the middle of a tray tile picks the tray (#9980,
+   * #9984 — a click in the middle of a tray tile picks the tray (#9980, #10014,
    * `FilamentPicker.tsx` `SpoolTile`). jsdom lays nothing out, so only a browser shows
    * which element is on top under the pointer: here the tile shows both of its spool
    * links, the SB number and "Needs type".
@@ -116,10 +116,10 @@ test.describe('native hot path (msw)', () => {
     await expect(tile.getByRole('link', { name: '#2' })).toBeVisible()
     await expect(tile.getByRole('link', { name: 'Needs type' })).toBeVisible()
 
-    // The middle of the tile is its face, the box the invisible radio fills (swatch, name,
-    // code, grams). The links sit in the footer under it, which wraps in this tile.
+    // The middle of the whole tile, footer included. The footer that holds the links is
+    // one line, so the middle stays on the face, the box the invisible radio fills.
     await tile.scrollIntoViewIfNeeded()
-    const box = await radio.boundingBox()
+    const box = await tile.boundingBox()
     expect(box).not.toBeNull()
     const x = box!.x + box!.width / 2
     const y = box!.y + box!.height / 2
