@@ -90,6 +90,13 @@ describe('QualityStep', () => {
     expect(onChange).toHaveBeenCalledWith({ tier: 'standard', processName: null })
   })
 
+  it('drops a remembered ScadBuddy process this size does not offer when only its own list is read', () => {
+    const onChange = vi.fn()
+    render(<QualityStep size="0.2" tiers={tiers} tier={null} processName="sb-7" processes={[]}
+      ownProcesses={[{ ref: 'sb-8', name: 'Other' }]} ownApplied onChange={onChange} />)
+    expect(onChange).toHaveBeenCalledWith({ tier: 'standard', processName: null })
+  })
+
   it('leaves a listed process alone, and waits for the list before judging', () => {
     const onChange = vi.fn()
     const { rerender } = render(<QualityStep size="0.2" tiers={tiers} tier={null}
