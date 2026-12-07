@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { MockActivityEnvironment } from '@temporalio/testing'
 import { http, HttpResponse } from 'msw'
 import { z } from 'zod'
 import { setupServer } from 'msw/node'
@@ -8,7 +9,10 @@ import { NOT_A_TOOL } from '../src/tools/coverage.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
 import { composeNotice } from '../src/tools/orders.js'
 import type { Tool, ToolContext } from '../src/tools/registry.js'
-import { ToolError } from '../src/tools/registry.js'
+import { effectiveTool, ToolError } from '../src/tools/registry.js'
+import { toolActivities, toolCallActivities } from '../src/temporal/toolActivities.js'
+import { toolCallActivity } from '../src/temporal/toolCall.js'
+import { TOOL_TIER_ACTIVITY } from '../src/temporal/toolTier.js'
 import { BACKEND, firstText, services } from './helpers/mcp.js'
 import { memoryWorkspace } from './helpers/workspace.js'
 
@@ -1118,6 +1122,48 @@ describe('pricing tools (#4250)', () => {
     expect(posted).toBe(1)
   })
 
+  it("sends the quote's filament process values switch from the durable call activity, as in classic mode (#9992)", async () => {
+    let body: Record<string, unknown> | undefined
+    server.use(
+      http.post(`${BACKEND}/api/v1/orders/${ORDER}/items/${ITEM}/quote`, async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json({ id: OPERATION, status: 'running' }, { status: 202 })
+      }),
+      http.get(`${BACKEND}/api/v1/operations/${OPERATION}`, () =>
+        HttpResponse.json({ id: OPERATION, status: 'succeeded', result: QUOTE }),
+      ),
+    )
+    const name = 'order_item_quote'
+    const svc = services()
+    const calls = toolCallActivities(ALL_TOOLS, {
+      services: svc,
+      sessions: { ownerOf: async () => ({ kind: 'browser', id: 'browser', label: 'You' }) },
+      approvals: { approved: async () => true },
+    })
+    const env = new MockActivityEnvironment({
+      activityId: 'call',
+      workflowExecution: { workflowId: 'session-0b6c1e4e-7d3a-4f5e-9a51-3f1c2d4e5f60-call-toolu_1', runId: 'call-run' },
+      activityType: toolCallActivity(name),
+      taskQueue: 'agent-tools',
+    })
+    const input = { order_id: ORDER, item_id: ITEM, slice: { ...SLICE, filament_process_values: false } }
+    const result = (await env.run(calls[toolCallActivity(name)]!, { tool: name, input })) as { ok: boolean }
+    expect(result.ok).toBe(true)
+    expect(body).toMatchObject({ filament_process_values: false })
+    // The durable session asks the same tier as a classic call has.
+    const tiers = toolActivities(ALL_TOOLS, { services: svc, sessions: { ownerOf: async () => undefined } })
+    const tierEnv = new MockActivityEnvironment({
+      activityId: 'tier-1',
+      workflowExecution: { workflowId: 'session-0b6c1e4e-7d3a-4f5e-9a51-3f1c2d4e5f60', runId: 'run-1' },
+      activityType: TOOL_TIER_ACTIVITY,
+      taskQueue: 'agent-tools',
+    })
+    expect(await tierEnv.run(tiers[TOOL_TIER_ACTIVITY]!, { tool: name })).toEqual({
+      tier: (await effectiveTool(tool(name), svc)).risk,
+      disabled: false,
+    })
+  })
+
   it('quotes from a slice: sends a key, follows the 202 to the quote', async () => {
     const keys: (string | null)[] = []
     let body: unknown
@@ -1158,12 +1204,12 @@ describe('pricing tools (#4250)', () => {
     }
     await tool('order_item_quote').execute({ order_id: ORDER, item_id: ITEM, slice: { ...SLICE, ...setup } }, ctx())
     expect(body).toMatchObject(setup)
-    // #9992: the quote slices with the switch its print will send.
-    await tool('order_item_quote').execute({ order_id: ORDER, item_id: ITEM, slice: { ...SLICE, filament_process_values: false } }, ctx())
-    expect(body).toMatchObject({ filament_process_values: false })
-    expect(z.object(tool('order_item_quote').shape).safeParse({ order_id: ORDER, item_id: ITEM, slice: { ...SLICE, filament_process_values: 'no' } }).success).toBe(false)
     const input = z.object(tool('order_item_quote').shape)
     const args = { order_id: ORDER, item_id: ITEM }
+    // #9992: the quote slices with the switch its print will send.
+    await tool('order_item_quote').execute({ ...args, slice: { ...SLICE, filament_process_values: false } }, ctx())
+    expect(body).toMatchObject({ filament_process_values: false })
+    expect(input.safeParse({ ...args, slice: { ...SLICE, filament_process_values: 'no' } }).success).toBe(false)
     expect(input.safeParse({ ...args, slice: { ...SLICE, ...setup } }).success).toBe(true)
     expect(input.safeParse({ ...args, slice: { ...SLICE, print_sequence: 'by plate' } }).success).toBe(false)
     expect(input.safeParse({ ...args, slice: { ...SLICE, supports: { enabled: true, threshold_angle: 91 } } }).success).toBe(false)
