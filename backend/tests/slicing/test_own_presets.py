@@ -16,7 +16,7 @@ from scadbuddy.bambuddy.models import PresetRef
 from scadbuddy.bambuddy.resolver import resolve
 from scadbuddy.filament.models import EffectivePreset
 from scadbuddy.slicing.catalogue import catalogue_for
-from scadbuddy.slicing.own_presets import OwnRow, PresetKind, facts
+from scadbuddy.slicing.own_presets import OwnRow, PresetKind, facts, split_process_values
 from scadbuddy.slicing.presets import build_presets, native_preset_key, needs_bambuddy
 from scadbuddy.slicing.profiles import ProfileError, Profiles
 from tests.slicing.conftest import PROFILES
@@ -294,3 +294,39 @@ def test_bambuddys_path_takes_the_mirrors_id() -> None:
         overridden=False,
     )
     assert other.for_bambuddy() == "GFSA00"
+
+
+def test_split_process_values_drops_reserved_keys() -> None:
+    """The values a slice may use: a host-side key, a credential, a part's structure and
+    the feature filaments are dropped, as for every other process value."""
+    values = {
+        "outer_wall_speed": "150",
+        "wall_loops": ["3"],
+        "post_process": "/bin/sh",
+        "printhost_apikey": "s",
+        "extruder": "2",
+        "wall_filament": "2",
+        "sparse_infill_filament": "2",
+        "solid_infill_filament": "2",
+    }
+
+    doc, kept = split_process_values({**SILK, "process_overrides": values}, where="sb-12")
+
+    assert doc == SILK
+    assert kept == {"outer_wall_speed": "150", "wall_loops": ["3"]}
+    assert split_process_values(SILK, where="sb-12") == (SILK, {})
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"wall_loops": {"a": "3"}},
+        {"wall_loops": 3},
+        {"wall_loops": ["3", 4]},
+        ["wall_loops"],
+    ],
+    ids=["map value", "number", "list with a number", "not a map"],
+)
+def test_split_process_values_refuses_a_map_value(values: Any) -> None:
+    with pytest.raises(ProfileError, match="sb-12"):
+        split_process_values({**SILK, "process_overrides": values}, where="sb-12")

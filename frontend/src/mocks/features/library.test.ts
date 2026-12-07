@@ -11,6 +11,7 @@ describe('library print check mock (#755)', () => {
       warnings: [],
       rack: null,
       process_part_settings: null,
+      filament_values_unknown: false,
       prime_tower: { conflicts: [], fix: null },
     })
   })

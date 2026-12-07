@@ -24,13 +24,15 @@ import trimesh
 from fastapi.testclient import TestClient
 from temporalio.exceptions import ApplicationError
 
+from scadbuddy.bambuddy import preview, print_run
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.outputs import OutputNotFoundError
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.orders import operations as order_operations
 from scadbuddy.orders.lifecycle import QUOTE_HOLDER, Lifecycle
 from scadbuddy.orders.models import Quote
-from scadbuddy.orders.quote import quote_run
+from scadbuddy.orders.operations import preview_request
+from scadbuddy.orders.quote import SliceQuoteRequest, print_setup, quote_run
 from scadbuddy.orders.reference import ResolvedReference
 from scadbuddy.store.content_models import BlobMissingError
 from tests.api.conftest import follow_operation, set_fake_env
@@ -39,19 +41,15 @@ from tests.api.test_attachment_file_params import _attached
 from tests.api.test_customers import create as create_customer
 from tests.api.test_orders import create_order
 from tests.api.test_orders_lifecycle import add_item
-from tests.api.test_print_preview_native import (
-    _open,
-    _settings,
-    copy_routes,
-    dialog_profiles,
-    kek_file,  # noqa: F401
-)
+from tests.api.test_print_preview_native import _open, copy_routes
 from tests.api.test_print_run_choices import body, run_routes
 from tests.api.test_send import API, configure, make_output, upload_route
 from tests.api.test_settings_runtime import _state
 from tests.api.test_versions import SLUG, put_source, upload
 from tests.conftest import write_openscad_3mf
 from tests.support.fake_slicer import FakeSlicer, fake_slicer_worker
+from tests.support.native_app import dialog_profiles, native_settings
+from tests.support.native_app import kek_file as kek_file  # the fixture, shared
 from tests.support.operations import press
 from tests.support.saved_outputs import rewrite_model
 from tests.support.sb_rows import seed_app_sb_spools
@@ -340,6 +338,44 @@ def test_a_quote_records_its_print_setup(bambuddy: TestClient) -> None:
         assert choices["print_sequence"] == "by object"
         assert choices["printer_id"] == shop.request()["printer_id"]
         assert quote["filament_plan"]["slots"] == shop.request()["filament_plan"]["slots"]
+
+
+@pytest.mark.parametrize("asked", [None, True, False])
+def test_bambuddys_slicer_never_sets_the_flag(
+    bambuddy: TestClient, monkeypatch: pytest.MonkeyPatch, asked: bool | None
+) -> None:
+    """#9992: Bambuddy's slicer has no channel for a filament's process values, so the
+    plan of a slice for it never applies them, whatever the request asks."""
+    planned: list[Any] = []
+    plan = print_run.plan_run
+
+    async def plan_spy(*args: Any, **kwargs: Any) -> Any:
+        result = await plan(*args, **kwargs)
+        planned.append(result)
+        return result
+
+    monkeypatch.setattr(preview, "plan_run", plan_spy)
+    BambuddySlices({1: sliced_plate(1, 3600, [12.5, 3.0])})
+    shop = Shop(bambuddy)
+    extra: dict[str, Any] = {} if asked is None else {"filament_process_values": asked}
+
+    started = shop.post(**extra)
+    assert started.status_code == 202, started.text
+    op = follow_operation(bambuddy, started.json(), timeout=120, poll=0.2)
+
+    assert op["status"] == "succeeded", op.get("error")
+    assert [p.plan.filament_process_values for run in planned for p in run.plates] == [False]
+
+
+def test_a_quote_carries_the_switch_to_its_print(bambuddy: TestClient) -> None:
+    """#9992: the quote's slice and its recorded setup hold the switch (the item's print
+    compares it: `test_order_print.py`
+    `test_the_filament_values_switch_is_part_of_the_quotes_setup`)."""
+    request = SliceQuoteRequest.model_validate(
+        Shop(bambuddy).request(filament_process_values=False)
+    )
+    assert preview_request(request).filament_process_values is False
+    assert print_setup(request)["filament_process_values"] is False
 
 
 def test_a_two_plate_item_is_quoted_on_both_plates(bambuddy: TestClient) -> None:
@@ -680,7 +716,7 @@ def test_a_quote_is_refused_before_anything_is_written(bambuddy: TestClient) -> 
 def native(
     settings: Settings,
     s3: S3Settings,
-    kek_file: Path,  # noqa: F811
+    kek_file: Path,
     tmp_path: Path,
     fake_openscad: str,
 ) -> Iterator[tuple[TestClient, FakeSlicer]]:
@@ -692,7 +728,7 @@ def native(
         run_routes()
         copy_routes(router, COPY, b"PK\x03\x04 the item's laid-out copy")
         two_colours(fake_openscad)
-        for client in _open(_settings(settings, s3, kek_file, profiles)):
+        for client in _open(native_settings(settings, s3, kek_file, profiles)):
             seed_app_sb_spools(client)
             configure(client)
             with fake_slicer_worker(client, settings.temporal_task_queue_slicer) as fake:

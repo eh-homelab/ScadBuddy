@@ -28,6 +28,7 @@ from scadbuddy.bambuddy.errors import is_transient
 from scadbuddy.bambuddy.models import LibraryFile
 from scadbuddy.bambuddy.print_run import NATIVE_SLICER_UNAVAILABLE, PlannedRun
 from scadbuddy.bambuddy.print_source import MAX_DOWNLOAD_BYTES
+from scadbuddy.bambuddy.process_overrides import joined_text
 from scadbuddy.bambuddy.runs import PrintRunError, hold_run_file
 from scadbuddy.bambuddy.send import folder_listing, same_bytes
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
@@ -39,9 +40,17 @@ from scadbuddy.print_library.copies import left_unrecorded
 from scadbuddy.print_library.ids import is_native_id
 from scadbuddy.print_library.native import NativeLibrary, blob_key
 from scadbuddy.print_library.reads import reads_for
+from scadbuddy.render.bambu3mf import PartSettingsUnwritableError, plate_volumes, with_part_defaults
 from scadbuddy.slicing.component import NO_CONTENT_STORE, Slicing
 from scadbuddy.slicing.models import SlicePlateInput
-from scadbuddy.slicing.presets import build_presets, native_preset_key, needs_bambuddy
+from scadbuddy.slicing.presets import (
+    PresetFiles,
+    build_presets,
+    native_preset_key,
+    needs_bambuddy,
+    with_print_wide,
+)
+from scadbuddy.slicing.process_values import per_part, print_wide
 from scadbuddy.slicing.profiles import ProfileError, ProfileImageError
 from scadbuddy.slicing.start import start_native_slice
 from scadbuddy.slicing.store import HOLDER, NativeSlice, SliceSubjectError
@@ -80,6 +89,14 @@ COPY_CHANGED = "The copy changed while the slice started: slice again."
 #: put with (`api/internal_library.py` `PUT_ROUTE_LIMIT`, #7499): one past it is no
 #: copy ScadBuddy laid out, and could fill the spool's volume.
 MAX_INPUT_BYTES = MAX_DOWNLOAD_BYTES + LAYOUT_HEADROOM
+#: The slice's warning when the copy's parts cannot take the filament presets' per-part
+#: process values (#9992): a part on the plate is painted, the file has no
+#: ``model_settings.config``, or its parts cannot be written. Its print-wide values still
+#: apply.
+FILAMENT_PARTS_SKIPPED = (
+    "The filament presets' per-part process values were not applied: this file's parts"
+    " are painted or cannot be written."
+)
 
 
 #: What `_refused` names besides the plan's own refusals (Task 13 review M3): a slice
@@ -222,7 +239,13 @@ class SliceActivities:
                 raise _refused(str(error), status=UNAVAILABLE) from None
             except ProfileError as error:
                 raise _refused(str(error)) from None
-        built = native_preset_key(input.plan, input.plate_id, profiles.version, files.from_bambuddy)
+        built = native_preset_key(
+            input.plan,
+            input.plate_id,
+            profiles.version,
+            files.from_bambuddy,
+            files.filament_process_values,
+        )
         if built != input.preset_key:
             # What Bambuddy holds for a preset (a process preset's values, a local
             # preset's document) changed since the start keyed this slice.
@@ -230,9 +253,17 @@ class SliceActivities:
                 "A preset Bambuddy holds changed while the slice started: slice again.",
                 status=AGAIN,
             )
+        process = files.process
+        if files.filament_process_values:
+            defaulted, process, warnings = await self._filament_values(content, input, key, files)
+            if defaulted != key:
+                key = defaulted
+                await self._hold(content, key, input.slice_id)
+            if warnings:
+                await self.slicing.store.warn(input.slice_id, warnings)
         documents = [
             ("machine.json", files.machine),
-            ("process.json", files.process),
+            ("process.json", process),
             *((f"filament_{i}.json", doc) for i, doc in enumerate(files.filaments, start=1)),
         ]
         keys: list[str] = []
@@ -244,6 +275,51 @@ class SliceActivities:
             return await self._minted(transfers, input, key, keys)
         except TransferUnavailableError as error:
             raise _refused(str(error), status=UNAVAILABLE) from None
+
+    @staticmethod
+    async def _filament_values(
+        content: ContentStore, input: SliceWorkflowInput, key: str, files: PresetFiles
+    ) -> tuple[str, bytes, list[str]]:
+        """The input's key, the process file and the prepare's warnings with the filament
+        presets' process values applied (#9992): each slot's per-part ones as defaults on
+        its printed parts, in a ``slice`` blob of its own when that changes the copy, and
+        the print-wide ones in the process file. A plan's process override beats both.
+        Per-part values need no slot volumes. They are skipped, with
+        `FILAMENT_PARTS_SKIPPED`, for a copy with a painted part on the plate
+        (`plate_volumes`), which prints in several slots' filaments, for a copy with no
+        ``model_settings.config``, and for one whose ``model_settings.config`` cannot
+        take them (`with_part_defaults`); the print-wide values still apply."""
+        stat = await content.stat(key)
+        if stat is None:
+            raise _refused(
+                f"library file {input.library_file_id} is no longer stored", status=AGAIN
+            )
+        copy = await content.read(stat.ref)
+        plan = input.plan
+        values = files.filament_process_values
+        read = await asyncio.to_thread(
+            plate_volumes, copy, None if plan.whole_file else input.plate_id
+        )
+        process = with_print_wide(files.process, print_wide(values, read.volumes), plan)
+        defaults = tuple(
+            (slot, tuple((k, joined_text(v)) for k, v in sorted(own.items())))
+            for slot, own in sorted(per_part(values).items())
+            if own
+        )
+        if not defaults:
+            return key, process, []
+        if read.painted or not read.settings:
+            return key, process, [FILAMENT_PARTS_SKIPPED]
+        try:
+            written = await asyncio.to_thread(
+                with_part_defaults, copy, defaults, skip=frozenset(plan.process_overrides)
+            )
+        except PartSettingsUnwritableError:
+            return key, process, [FILAMENT_PARTS_SKIPPED]
+        if written == copy:
+            return key, process, []
+        ref = await content.put("slice", written, name="input.3mf", scope=_SCOPE)
+        return f"slice-{ref.sha256}", process, []
 
     @staticmethod
     async def _minted(
@@ -294,7 +370,10 @@ class SliceActivities:
                 return await self._failed(input.slice_id, LOST_PUT)
             # Held at once: nothing keeps it between the PUT and this (Ruling C5).
             await self._hold(transfers.content, key, input.slice_id)
-            return await self._completed(input.slice_id, key, input.output.warnings)
+            # The prepare's own warnings (`SliceActivities._filament_values`) go first.
+            kept = await self.slicing.store.warnings(input.slice_id)
+            warnings = [*kept, *(w for w in input.output.warnings if w not in kept)]
+            return await self._completed(input.slice_id, key, warnings)
         if input.reused_blob_key is not None:
             # Not timed: a reuse slices nothing, and would pull the slices' p50 down.
             return await self._completed(

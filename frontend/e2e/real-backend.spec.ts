@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { deleteModel, idempotencyKey } from './operations'
+import { zipEntries } from './zip'
 
 /**
  * The real stack: a real OpenSCAD behind the real FastAPI app, no msw anywhere.
@@ -395,44 +396,15 @@ test.describe('real backend', () => {
 })
 
 /**
- * A 3MF is a zip. Rather than pull in a zip library for one assertion, the central
- * directory is walked directly and the stored entries are read; Bambu's writer stores
- * the model parts deflated, so only their names and the `extruder` assignments in
- * `Metadata/model_settings.config` are needed — and that file is small enough to
- * inflate with zlib from node's own standard library.
+ * The download's part names and their `extruder` assignments in
+ * `Metadata/model_settings.config`, and its mesh files (`zip.ts` reads the 3MF's zip).
  */
 async function readBambu3mf(
   path: string,
 ): Promise<{ parts: string[]; extruders: number[]; meshes: string[] }> {
   const { readFile } = await import('node:fs/promises')
-  const { inflateRawSync } = await import('node:zlib')
   const buffer = await readFile(path)
-
-  const entries = new Map<string, Buffer>()
-  // End of central directory: scan back for its signature.
-  let eocd = buffer.length - 22
-  while (eocd >= 0 && buffer.readUInt32LE(eocd) !== 0x06054b50) eocd -= 1
-  expect(eocd, 'the download is not a zip').toBeGreaterThanOrEqual(0)
-
-  let offset = buffer.readUInt32LE(eocd + 16)
-  const count = buffer.readUInt16LE(eocd + 10)
-  for (let i = 0; i < count; i += 1) {
-    const method = buffer.readUInt16LE(offset + 10)
-    const compressed = buffer.readUInt32LE(offset + 20)
-    const nameLength = buffer.readUInt16LE(offset + 28)
-    const extraLength = buffer.readUInt16LE(offset + 30)
-    const commentLength = buffer.readUInt16LE(offset + 32)
-    const local = buffer.readUInt32LE(offset + 42)
-    const name = buffer.toString('utf8', offset + 46, offset + 46 + nameLength)
-
-    const localName = buffer.readUInt16LE(local + 26)
-    const localExtra = buffer.readUInt16LE(local + 28)
-    const start = local + 30 + localName + localExtra
-    const raw = buffer.subarray(start, start + compressed)
-    entries.set(name, method === 8 ? inflateRawSync(raw) : Buffer.from(raw))
-
-    offset += 46 + nameLength + extraLength + commentLength
-  }
+  const entries = zipEntries(buffer)
 
   const settings = entries.get('Metadata/model_settings.config')?.toString('utf8') ?? ''
   // Only the <part> blocks, not the object's own inherited extruder metadata.

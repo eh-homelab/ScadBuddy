@@ -27,14 +27,7 @@ from scadbuddy.orders.served_library import STOREFRONT_FOLDER
 from scadbuddy.orders.storefront.slice_profile import StorefrontSliceProfile
 from tests.api.test_hot_path_native import (  # noqa: F401  (fixtures)
     NO_BAMBUDDY,
-    fake_lan,
-    held_spool,
-    kek_file,
-    lan_row,
-    native_app,
-    run_body,
     slicer,
-    two_colours,
 )
 from tests.api.test_order_print import answered
 from tests.api.test_print_run_choices import follow_run
@@ -53,6 +46,15 @@ from tests.api.test_storefront_file_prices import add, priced, submit
 from tests.api.test_storefront_renders import CrudCaller
 from tests.support.fake_lan import FakeLan, needs_fake_lan
 from tests.support.fake_slicer import FakeSlicer
+from tests.support.native_app import (  # noqa: F401  (fixtures)
+    fake_lan,
+    held_spool,
+    kek_file,
+    lan_row,
+    native_app,
+    run_body,
+    two_colours,
+)
 from tests.support.operations import press
 from tests.support.sb_rows import seed_app_type
 

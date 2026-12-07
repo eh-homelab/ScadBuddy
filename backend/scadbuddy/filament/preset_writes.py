@@ -57,11 +57,21 @@ from pydantic_core import PydanticCustomError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from scadbuddy.bambuddy.process_overrides import is_host_side
 from scadbuddy.core.credentials import is_credential
 from scadbuddy.core.gitrepo import MAX_SUBJECT
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.idempotency import Replay, idempotent_write, stored
-from scadbuddy.filament.preset_forks import HEADER_KEY, NAME, ForkPin, merge, own_of
+from scadbuddy.filament.preset_forks import (
+    HEADER_KEY,
+    NAME,
+    PROCESS_PREFIX,
+    ForkPin,
+    flat,
+    merge,
+    nested,
+    own_of,
+)
 from scadbuddy.filament.preset_history import (
     PresetHistory,
     commit_written,
@@ -88,7 +98,7 @@ from scadbuddy.filament.sb_presets import (
     version_on,
 )
 from scadbuddy.library.settings_store import StoredSettings
-from scadbuddy.slicing.own_presets import PresetKind
+from scadbuddy.slicing.own_presets import PROCESS_OVERRIDES, PresetKind
 from scadbuddy.store import BlobStore
 
 logger = logging.getLogger(__name__)
@@ -121,6 +131,10 @@ COMMIT_READ_TIMEOUT: Final = 2.0
 MAX_EDIT_KEYS: Final = 500
 #: The shape of a key an edit may set or unset (R7).
 KEY: Final = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+#: The shape of a process value's own key, the part of its key after `PROCESS_PREFIX`
+#: (#9992 Ruling 11), so the whole key fits `KEY`: 110 is `KEY`'s 128 less
+#: ``len("process_overrides.")``.
+PROCESS_SUB_KEY: Final = re.compile(r"^[A-Za-z0-9_]{1,110}$")
 
 NOT_MANUAL: Final = "not_manual"
 VERSION_MOVED: Final = "version_moved"
@@ -142,6 +156,17 @@ SHOWN_KEY: Final = 64
 def _shown(key: str) -> str:
     """``key`` as a failure shows it: the first ``SHOWN_KEY`` characters, then an ellipsis."""
     return key if len(key) <= SHOWN_KEY else key[:SHOWN_KEY] + "\u2026"
+
+
+def _key_allowed(key: str) -> bool:
+    """Whether an edit may set or unset ``key`` (R7). A process value is set by its
+    dotted key, `PROCESS_PREFIX` and its own key (#9992 Ruling 11): never the bare
+    `PROCESS_OVERRIDES` map, nor an own key outside `PROCESS_SUB_KEY`, a credential or a
+    host-side key (`process_overrides.is_host_side`), which no slice takes."""
+    if not KEY.match(key) or key in (NAME, HEADER_KEY, PROCESS_OVERRIDES) or is_credential(key):
+        return False
+    sub = key.removeprefix(PROCESS_PREFIX)
+    return sub == key or (PROCESS_SUB_KEY.match(sub) is not None and not is_host_side(sub))
 
 
 def _message_fits(message: str) -> str:
@@ -226,7 +251,7 @@ class PresetEditInput(BaseModel):
         for key in value:
             if not isinstance(key, str):
                 continue
-            if not KEY.match(key) or key in (NAME, HEADER_KEY) or is_credential(key):
+            if not _key_allowed(key):
                 raise PydanticCustomError(
                     KEY_REFUSED, "the key {key} cannot be set or unset", {"key": _shown(key)}
                 )
@@ -333,6 +358,18 @@ def _editable(preset_id: int, source: str, version: int, expected: int) -> None:
         raise _refused(
             VERSION_MOVED, f"filament preset {preset_id} is at version {version} now", version
         )
+
+
+def _no_process_values(kind: str, body: PresetEditInput) -> None:
+    """Refuse an edit of a process preset that sets or unsets a process value: those are a
+    filament preset's (#9992 Ruling 11)."""
+    if kind != "process":
+        return
+    for field, keys in (("set", list(body.set)), ("unset", body.unset)):
+        named = [key for key in keys if key.startswith(PROCESS_PREFIX)]
+        if named:
+            msg = f"a process preset holds no filament process value such as {_shown(named[0])}"
+            raise _refused(INVALID_INPUT, msg, [{"loc": [field], "msg": msg}])
 
 
 def _not_its_own_parent(kind: str, doc: dict[str, Any]) -> None:
@@ -601,10 +638,13 @@ async def _edit_once(
     current, doc = await _current(store, body.preset_id)
     # Before the document is kept: an edit at a version it never read writes nothing.
     _editable(body.preset_id, current.source, current.version, body.expected_version)
+    _no_process_values(current.kind, body)
     name = body.name if body.name is not None else current.name
     fork: ForkPin | None = None
     if current.base_id is None or current.base_version is None:
-        edited = {k: v for k, v in doc.items() if k not in body.unset} | body.set | {NAME: name}
+        # Each process value by its dotted key (`flat`), back in its map after (`nested`).
+        kept = {k: v for k, v in flat(doc).items() if k not in body.unset}
+        edited = nested(kept | body.set | {NAME: name})
     else:
         # A fork's document is the base's at the pin under its own keys (Rulings 1 and 2).
         own_keys = current.own_keys or []
@@ -617,7 +657,8 @@ async def _edit_once(
                     _shown(unset),
                 )
         at_pin = await _document_at(pool, store, current.base_id, current.base_version)
-        own = {k: v for k, v in own_of(doc, own_keys).items() if k not in body.unset}
+        # Flat, so the pin owns each process value by its dotted key.
+        own = {k: v for k, v in flat(own_of(doc, own_keys)).items() if k not in body.unset}
         own |= body.set | {NAME: name}
         edited = merge(at_pin, own)
         fork = ForkPin.of(current.base_id, current.base_version, own)

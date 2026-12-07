@@ -31,6 +31,7 @@ from scadbuddy.filament.preset_forks import (
     NAME,
     ForkPin,
     conflicts,
+    flat,
     fork_changes,
     merge,
     own_of,
@@ -477,7 +478,7 @@ async def _rebase_once(
         raise _refused(DOCUMENT_MISSING, f"the document of filament preset {body.base_id} is lost")
     own = rebased_own(doc, base_doc) | {NAME: current.name}
     rebased = merge(base_doc, own)
-    fork = ForkPin.of(body.base_id, base.version, own)
+    fork = ForkPin.of(body.base_id, base.version, flat(own))
     key, sha256 = await keep_document(blobs, document_bytes(rebased))
     message = body.message or rebase_message(body.preset_id, body.base_id, base.version)
 

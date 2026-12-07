@@ -81,6 +81,23 @@ describe('RememberedChoicesPanel · library files (#1754)', () => {
     expect(screen.getByText('draft quality')).toBeInTheDocument()
   })
 
+  // #9992: on is the default, so only a remembered "off" is named.
+  it('describes a remembered off switch', async () => {
+    server.use(
+      http.get('/api/v1/settings/remembered', () =>
+        HttpResponse.json({
+          model_print_choices: {
+            'library:89': { tier: 'fine', filament_process_values: false },
+            'library:9999': { tier: 'draft', filament_process_values: true },
+          },
+        }),
+      ),
+    )
+    renderPage(<RememberedChoicesPanel targets={null} />)
+    expect(await screen.findByText('fine quality · no filament process values')).toBeInTheDocument()
+    expect(screen.getByText('draft quality')).toBeInTheDocument()
+  })
+
   // #9991 Ruling 3: no name lookup here, so a ScadBuddy process shows by its ref.
   it('names a remembered ScadBuddy process by its ref', async () => {
     server.use(

@@ -118,6 +118,7 @@ from scadbuddy.render.bambu3mf import (
     laid_out_plates,
     parse_model,
     read_project_settings,
+    signed_volume,
 )
 from scadbuddy.render.glb import BoundingBox
 from scadbuddy.render.jobs import UNCOLOURED_WARNING
@@ -496,13 +497,6 @@ def _face_geometry(vertices: FloatArray, faces: IntArray) -> tuple[FloatArray, F
     return normals, length / 2.0
 
 
-def _signed_volume(vertices: FloatArray, faces: IntArray) -> float:
-    corners = vertices[faces]
-    return float(
-        np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])).sum() / 6.0
-    )
-
-
 def _nearest_hits(
     origins: FloatArray, directions: FloatArray, triangles: FloatArray, skip: IntArray
 ) -> FloatArray:
@@ -757,7 +751,7 @@ def weak_joints(
         low, high = float(corners[:, :, 2].min()), float(corners[:, :, 2].max())
         if high - low < WEAK_WINDOW_MM + WEAK_LAYER_MM:
             continue
-        volume = abs(_signed_volume(vertices, faces))
+        volume = abs(signed_volume(vertices, faces))
         if volume >= WEAK_MIN_VOLUME_MM3:
             candidates.append((volume, members, vertices, faces, corners, low, high))
     candidates.sort(key=lambda c: c[0], reverse=True)
@@ -920,7 +914,7 @@ def analyze_geometry(
             result.open_edges = int(open_mask.sum())
             result.non_manifold_edges = int(bad_mask.sum())
             if result.open_edges == 0 and result.non_manifold_edges == 0:
-                result.volume_mm3 = abs(_signed_volume(vertices, faces))
+                result.volume_mm3 = abs(signed_volume(vertices, faces))
             checks: tuple[tuple[npt.NDArray[np.bool_], EdgeKind], ...] = (
                 (open_mask, "open"),
                 (bad_mask, "non_manifold"),

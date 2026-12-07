@@ -2141,7 +2141,11 @@ def test_the_check_gives_the_runs_choice_refusal_word_for_word(
         "process_part_settings": None,
         "slot_part_settings": None,
         "process_inexact": [],
+        "slot_inexact": {},
         "prime_tower": None,
+        "filament_process_values": None,
+        "filament_print_wide": None,
+        "filament_values_unknown": False,
     }
     assert not uploaded.called
     assert not sliced.called

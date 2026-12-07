@@ -57,6 +57,9 @@ import { T } from './seed'
  * the image's Bambu processes, which `GET …/system?kind=process` answers, and `POST …/from-system`
  * copies one as `systemcopy.go` and `process_presets.py` do; `noSystemPresets()` is an image with
  * no profile tree (503 `no_system_presets`).
+ *
+ * #9992 — a filament preset's process values: `PROCESS_VALUES` holds a `process_overrides` map and
+ * `PROCESS_VALUES_FORK` owns one of its values by the dotted key `process_overrides.<key>`.
  */
 
 const BASE = '/api/v1/filament/presets'
@@ -73,6 +76,10 @@ export const EVEN_FORK = 8
 export const PROCESS_PRESET = 9
 /** A fork of `PROCESS_PRESET` pinned at its current version. */
 export const PROCESS_FORK = 10
+/** A manual filament preset whose document holds process values (`process_overrides`, #9992). */
+export const PROCESS_VALUES = 11
+/** A fork of `PROCESS_VALUES` pinned at its current version, which sets its own `outer_wall_speed`. */
+export const PROCESS_VALUES_FORK = 12
 
 /** The Bambu Studio version the mock's profile tree is, as a copy's default message names it. */
 const BAMBU_STUDIO_VERSION = '02.05.00.66'
@@ -259,6 +266,25 @@ function seeded(): Seeded[] {
         },
       ],
     },
+    {
+      row: row(PROCESS_VALUES, 'manual', { name: 'Quiet PLA walls' }),
+      versions: [
+        {
+          version: version(1, 'copy', SHA(PROCESS_VALUES)),
+          document: { name: 'Quiet PLA walls', nozzle_temperature: ['220'], process_overrides: { bridge_flow: '0.9', outer_wall_speed: '120' } },
+        },
+      ],
+    },
+    {
+      row: row(PROCESS_VALUES_FORK, 'manual', { name: 'Quiet PLA walls, slower' }),
+      versions: [
+        {
+          version: forkVersion(1, SHA(PROCESS_VALUES_FORK), 1, `Fork sb-${PROCESS_VALUES_FORK} from sb-${PROCESS_VALUES} version 1`, PROCESS_VALUES),
+          document: { name: 'Quiet PLA walls, slower', nozzle_temperature: ['220'], process_overrides: { bridge_flow: '0.9', outer_wall_speed: '80' } },
+          own_keys: ['name', 'process_overrides.outer_wall_speed'],
+        },
+      ],
+    },
   ]
 }
 
@@ -352,15 +378,40 @@ const stripped = (value: unknown): unknown => {
 }
 /** `clean`: the document less its credential keys, at any depth, and the fork header. */
 const clean = (doc: Doc): Doc => Object.fromEntries(Object.entries(stripped(doc) as Doc).filter(([key]) => key !== HEADER_KEY))
-const merge = (base: Doc, own: Doc): Doc => ({ ...clean(base), ...clean(own) })
-const ownOf = (merged: Doc, keys: string[]): Doc => Object.fromEntries(Object.entries(merged).filter(([key]) => keys.includes(key)))
+const PROCESS_OVERRIDES = 'process_overrides'
+const PROCESS_PREFIX = `${PROCESS_OVERRIDES}.`
+const isMap = (value: unknown): value is Doc => value !== null && typeof value === 'object' && !Array.isArray(value)
+/** `flat`: each member of the document's `process_overrides` map as a key of its own, `process_overrides.<key>`, in the map's place. */
+function flat(doc: Doc): Doc {
+  const out: Doc = {}
+  for (const [key, value] of Object.entries(doc)) {
+    if (key === PROCESS_OVERRIDES && isMap(value)) for (const [sub, one] of Object.entries(value)) out[PROCESS_PREFIX + sub] = one
+    else out[key] = value
+  }
+  return out
+}
+/** `nested`: `flat` undone, each dotted key back in one `process_overrides` map, last; no map when there is no dotted key. */
+function nested(doc: Doc): Doc {
+  const out: Doc = {}
+  const values: Doc = {}
+  for (const [key, value] of Object.entries(doc)) {
+    if (key.startsWith(PROCESS_PREFIX)) values[key.slice(PROCESS_PREFIX.length)] = value
+    else out[key] = value
+  }
+  // A non-map `process_overrides` beside dotted keys is replaced; the slice refuses a non-map one.
+  if (Object.keys(values).length) out[PROCESS_OVERRIDES] = values
+  return out
+}
+/** `merge`: cleaned after `nested`, so a dotted credential key is stripped in its map too. */
+const merge = (base: Doc, own: Doc): Doc => clean(nested({ ...flat(base), ...flat(own) }))
+const ownOf = (merged: Doc, keys: string[]): Doc => nested(Object.fromEntries(Object.entries(flat(merged)).filter(([key]) => keys.includes(key))))
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const sortedKeys = (keys: Iterable<string>) => [...new Set(keys)].sort()
 
-/** `fork_changes`: the keys that differ between the base at the pin and now, less `name`. */
+/** `fork_changes`: the keys of `flat` that differ between the base at the pin and now, less `name`. */
 function forkChanges(atPin: Doc, now: Doc): PresetKeyChange[] {
-  const a = clean(atPin)
-  const b = clean(now)
+  const a = flat(clean(atPin))
+  const b = flat(clean(now))
   return sortedKeys([...Object.keys(a), ...Object.keys(b)])
     .filter((key) => key !== NAME && !same(a[key] ?? null, b[key] ?? null))
     .map((key) => ({ key, before: a[key] ?? null, after: b[key] ?? null }))
@@ -368,20 +419,20 @@ function forkChanges(atPin: Doc, now: Doc): PresetKeyChange[] {
 
 const conflictsOf = (changes: PresetKeyChange[], own: string[]) => changes.map((change) => change.key).filter((key) => own.includes(key))
 
-/** `rebased_own`: `name` and each key of the document the base lacks or holds with another value. */
+/** `rebased_own`: `name` and each key of `flat` the base lacks or holds with another value. */
 const rebasedOwn = (doc: Doc, base: Doc): Doc => {
-  const b = clean(base)
-  return Object.fromEntries(Object.entries(clean(doc)).filter(([key, value]) => key === NAME || !(key in b) || !same(b[key], value)))
+  const b = flat(clean(base))
+  return nested(Object.fromEntries(Object.entries(flat(clean(doc))).filter(([key, value]) => key === NAME || !(key in b) || !same(b[key], value))))
 }
 
-/** `pulled`: the fork's own keys, less `take_base`, over the base now; and the new own keys. */
+/** `pulled`: the fork's own keys, less `take_base`, over the base now; and the new own keys (keys of `flat`). */
 function pulledOf(now: Doc, own: Doc, takeBase: string[]): { document: Doc; ownKeys: string[] } {
-  const kept = Object.fromEntries(Object.entries(clean(own)).filter(([key]) => key === NAME || !takeBase.includes(key)))
+  const kept = Object.fromEntries(Object.entries(flat(clean(own))).filter(([key]) => key === NAME || !takeBase.includes(key)))
   return { document: merge(now, kept), ownKeys: sortedKeys([...Object.keys(kept), NAME]) }
 }
 
 /** The pure fork rules, which `presets.test.ts` holds to the vectors that `preset_forks.py`, Go and these share. */
-export const FORK_RULES = { merge, forkChanges, conflictsOf, rebasedOwn, pulledOf }
+export const FORK_RULES = { flat, merge, forkChanges, conflictsOf, rebasedOwn, pulledOf }
 
 /** `chain_on`: the preset and its bases, nearest first. */
 function chainOf(id: number): number[] {
@@ -452,6 +503,10 @@ const KEY_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/
 const MAX_EDIT_KEYS = 500
 const CREDENTIAL_KEYS = new Set(['printhost_apikey', 'printhost_password', 'printhost_user'])
 const CREDENTIAL_PARTS = ['apikey', 'password', 'secret', 'token']
+/** `processKeyAllowed` of Go: never the bare map, and a process value's sub-key is `[A-Za-z0-9_]{1,110}` and no credential; 110 is `KEY_PATTERN`'s 128 less `process_overrides.`. */
+const PROCESS_SUB_KEY = /^[A-Za-z0-9_]{1,110}$/
+const processKeyAllowed = (key: string) =>
+  key !== PROCESS_OVERRIDES && (!key.startsWith(PROCESS_PREFIX) || (PROCESS_SUB_KEY.test(key.slice(PROCESS_PREFIX.length)) && !isCredential(key.slice(PROCESS_PREFIX.length))))
 /** `IsCredential` of Go: U+0130 is spelled as Python lowers it (an "i" and a combining dot above) before the lowercase. */
 const isCredential = (key: string) => {
   const lowered = key.replaceAll('\u0130', 'i\u0307').toLowerCase()
@@ -516,7 +571,7 @@ function editRefusal(body: PresetEdit): Response | null {
   const setKeys = set && typeof set === 'object' && !Array.isArray(set) ? Object.keys(set) : []
   const unsetKeys = Array.isArray(unset) ? unset.filter((item): item is string => typeof item === 'string') : []
   for (const field of [...setKeys, ...unsetKeys]) {
-    if (!KEY_PATTERN.test(field) || field === NAME || field === HEADER_KEY || isCredential(field)) return keyRefused(field)
+    if (!KEY_PATTERN.test(field) || field === NAME || field === HEADER_KEY || isCredential(field) || !processKeyAllowed(field)) return keyRefused(field)
   }
   if (!Number.isInteger(body.expected_version) || body.expected_version < 1) return invalid('expected_version: the field is required, as an integer')
   const nameProblem = nameRefusal(body.name, false)
@@ -622,6 +677,9 @@ function applyRestore(one: Seeded, body: PresetRestore): Outcome {
 
 /** `_edit_once`: a whole preset's document edited, or a fork's own keys edited over its base at the pin (an inherited key cannot be unset). */
 function applyEdit(one: Seeded, body: PresetEdit): Outcome {
+  // `_no_process_values`: a process value is a filament preset's (#9992).
+  const named = [...Object.keys(body.set ?? {}), ...(body.unset ?? [])].find((key) => key.startsWith(PROCESS_PREFIX))
+  if (one.row.kind === 'process' && named !== undefined) return refuse(422, 'invalid_input', `a process preset holds no filament process value such as ${shown(named)}`)
   const current = currentOf(one)?.document ?? {}
   const pin = pinOf(one)
   const name = body.name?.trim() ?? one.row.name
@@ -632,16 +690,18 @@ function applyEdit(one: Seeded, body: PresetEdit): Outcome {
     if (inherited !== undefined) return refuse(422, 'key_inherited', `the key ${shown(inherited)} comes from the base`, { key: shown(inherited) })
     const atPin = versionOf(find(pin.base_id)!, pin.base_version)?.document
     if (!atPin) return lost(pin.base_id)
-    const own = ownOf(current, pin.own_keys)
+    // Flat, so the pin owns each process value by its dotted key.
+    const own = flat(ownOf(current, pin.own_keys))
     for (const key of body.unset ?? []) delete own[key]
     Object.assign(own, body.set ?? {}, { [NAME]: name })
     document = merge(atPin, own)
     next = { ...pin, own_keys: sortedKeys([...Object.keys(own), NAME]) }
   } else {
-    document = { ...current }
-    if (body.name !== undefined) document.name = name
-    for (const [key, value] of Object.entries(body.set ?? {})) document[key] = value
-    for (const key of body.unset ?? []) delete document[key]
+    const kept = flat(current)
+    if (body.name !== undefined) kept.name = name
+    for (const [key, value] of Object.entries(body.set ?? {})) kept[key] = value
+    for (const key of body.unset ?? []) delete kept[key]
+    document = nested(kept)
   }
   if (same(document, current) && name === one.row.name && same(next, pin)) return { changed: false }
   addVersion(one, document, 'edit', body.message ?? null, next)
@@ -738,7 +798,7 @@ function applyRebase(one: Seeded, body: PresetRebase): Outcome {
   const baseDoc = currentOf(base)?.document
   if (!baseDoc) return lost(base.row.id)
   const own = { ...rebasedOwn(currentOf(one)?.document ?? {}, baseDoc), [NAME]: one.row.name }
-  const pin = { base_id: base.row.id, base_version: base.row.version, own_keys: sortedKeys([...Object.keys(own), NAME]) }
+  const pin = { base_id: base.row.id, base_version: base.row.version, own_keys: sortedKeys([...Object.keys(flat(own)), NAME]) }
   addVersion(one, merge(baseDoc, own), 'rebase', body.message ?? `Rebase ${one.row.ref} onto ${base.row.ref} version ${base.row.version}`, pin)
   return { changed: true }
 }
@@ -789,7 +849,7 @@ function once<T>(op: string, id: number, key: string, body: unknown, make: () =>
 
 /** `systemcopy.go` `fromSystem`: the body's checks in Go's order. */
 function fromSystemRefusal(body: Partial<Record<keyof PresetFromSystem, unknown>>): Response | null {
-  if (body.kind !== 'process') return invalid('kind is process')
+  if (body.kind !== 'filament' && body.kind !== 'process') return invalid('kind is filament or process')
   const systemName = body.system_name
   if (typeof systemName !== 'string') return invalid('system_name: the field is required, as a string')
   const length = charCount(systemName)
@@ -875,7 +935,8 @@ export const handlers = [
     const refusal = fromSystemRefusal(body) ?? pendingAnswer() ?? reusedAnswer()
     if (refusal) return refusal
     if (noTree) return noTreeAnswer()
-    const system = SYSTEM_PRESETS.find((one) => one.name === body.system_name)
+    // The mock holds process system presets only, so a filament copy finds none.
+    const system = body.kind === 'process' ? SYSTEM_PRESETS.find((one) => one.name === body.system_name) : undefined
     if (!system) return problem(404, 'system_preset_not_found', 'Bambu Studio has no process preset of that name.')
     const made = once('from-system', 0, key, body, () => madeFromSystem(system, (body.name as string).trim(), body.message as string | undefined))
     return HttpResponse.json(detailOf(made), { status: 201 })

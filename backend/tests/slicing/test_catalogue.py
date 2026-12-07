@@ -406,6 +406,24 @@ async def test_warming_reads_the_own_presets_so_a_check_reads_none(
     assert [c.ref.id for c in catalogue.filament if c.ref.source == "local"] == ["sb-12"]
 
 
+async def test_the_catalogue_offers_a_preset_with_process_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A filament preset's process values (#9992) are taken out before it is flattened,
+    so the preset is offered; one whose values are not text is not."""
+    monkeypatch.setattr(native, "_flattens", {})
+    own = MemoryOwn(
+        {
+            12: {**SILK, "process_overrides": {"outer_wall_speed": "150", "wall_loops": ["3"]}},
+            13: {**SILK, "name": "Bad", "process_overrides": {"wall_loops": {"a": "3"}}},
+        }
+    )
+    catalogue = await catalogue_for(None, native=Profiles(PROFILES, own=own))
+    assert [
+        (row.ref.id, row.nozzle_temp_min) for row in catalogue.filament if row.ref.source == "local"
+    ] == [("sb-12", 205)]
+
+
 async def test_the_catalogue_offers_a_process_preset_for_the_nozzles_its_parent_fits() -> None:
     """A ScadBuddy process preset is a ``local`` process row (#9991), fitting the printers
     its flattened document names, here its parent's. One whose parent the tree lacks is

@@ -7,8 +7,9 @@ type Props = {
   /** This print's settings for the slot's parts; each unset one is the slot's default. */
   value: PartSettings | undefined
   /**
-   * What the slot prints with when this print sets nothing: the process's values with the
-   * template's `part_print_settings` (#5626) for the slot laid over them (the check's
+   * What the slot prints with when this print sets nothing: the process's values, the
+   * slot's filament per-part values over them (#9992), and the template's
+   * `part_print_settings` (#5626) for the slot over those (the check's
    * `slot_part_settings`, else `process_part_settings`); `null` while unknown.
    */
   baseline: PartSettings | null
@@ -24,6 +25,11 @@ type Props = {
   loading?: boolean
   /** Held until a check has read the process's values. */
   disabled?: boolean
+  /**
+   * #9992 — the baseline may lack filament values the slice applies: a value typed equal
+   * to it is kept and sent (`SlicerSettingsEditor` `partial`).
+   */
+  partial?: boolean
   /** The disclosure opened: the dialog then asks for the process's values. */
   onOpen?: () => void
   onChange: (next: PartSettings) => void
@@ -33,8 +39,8 @@ type Props = {
  * #5627, #2998 — "Settings for this colour": the slicer settings a print sets on the parts
  * of one filament slot (print-flow spec §4 "Settings per part (#5571)"). The same list as
  * the whole print's "Slicer settings": every key of the process, searchable, with any other
- * key added by name. Each row shows the slot's default (the template's for the slot over
- * the process's value), and only a setting changed from it is sent. Nothing is refused.
+ * key added by name. Each row shows the slot's default (`baseline`), and only a setting
+ * changed from it is sent. Nothing is refused.
  */
 export function PartSettingsDisclosure({
   slotId,
@@ -45,6 +51,7 @@ export function PartSettingsDisclosure({
   unread = null,
   loading = false,
   disabled = false,
+  partial = false,
   onOpen,
   onChange,
 }: Props) {
@@ -65,6 +72,7 @@ export function PartSettingsDisclosure({
       unread={unread}
       loading={loading}
       disabled={disabled}
+      partial={partial}
       onOpen={onOpen}
       onChange={onChange}
     />

@@ -1196,6 +1196,32 @@ def test_print_again_opens_on_the_output_with_what_its_run_chose(
     assert seed["process_overrides"] == {"wall_loops": "3"}
 
 
+@respx.mock
+def test_print_again_opens_on_the_switch(client: TestClient, model: str) -> None:
+    """#9992: Print again opens with "Apply filament process values" as the run chose it."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35, printer_id=1, queue_item_id=7, plate_id=1)
+    queued_run(
+        client,
+        output_id,
+        model,
+        PrintRunResult(
+            library_file_id=1,
+            copies=1,
+            queue_item_ids=[7],
+            request=CHOSEN.model_copy(update={"filament_process_values": False}),
+        ),
+    )
+    respx.get(f"{API}/archives/35").mock(return_value=httpx.Response(404))
+    respx.get(f"{API}/archives/35/runs").mock(return_value=httpx.Response(404))
+    mock_bambuddy_lists()
+
+    again = client.get("/api/v1/prints/35").json()["print_again"]
+
+    assert again["seed"]["filament_process_values"] is False
+
+
 @pytest.mark.parametrize("kept", [True, False])
 @respx.mock
 def test_print_again_opens_on_the_runs_sliced_file_while_the_library_has_it(

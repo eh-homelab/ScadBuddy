@@ -109,6 +109,22 @@ export const MOCK_PROCESS_PARTS: NonNullable<PrintCheck['process_part_settings']
   ironing_type: 'no ironing',
 }
 
+/**
+ * #9992 — the filament values the check answers with the baselines while the switch is
+ * on: slot 1's ScadBuddy filament preset sets one print-wide value. The backend answers
+ * none on Bambuddy's slicer, which the dialog's switch shows off there.
+ */
+export const MOCK_FILAMENT_PROCESS_VALUES: NonNullable<PrintCheck['filament_process_values']> = [
+  { slot: 1, ref: 'sb-41', name: 'PLA Speedy @H2C', per_part: {}, print_wide: { skirt_loops: '2' } },
+]
+export const MOCK_FILAMENT_PRINT_WIDE: NonNullable<PrintCheck['filament_print_wide']> = { skirt_loops: '2' }
+
+/** #9992 — the check's filament values, for a check that `asked` for the baselines. */
+export function mockFilamentValues(asked: boolean, body: PrintRunRequest): Partial<PrintCheck> {
+  if (!asked || body.filament_process_values === false) return {}
+  return { filament_process_values: MOCK_FILAMENT_PROCESS_VALUES, filament_print_wide: MOCK_FILAMENT_PRINT_WIDE }
+}
+
 /** `ModelPrintChoices()` on the backend: every field at its default. */
 export const NO_MODEL_CHOICES: Required<ModelPrintChoices> = {
   printer_id: null,
@@ -122,6 +138,7 @@ export const NO_MODEL_CHOICES: Required<ModelPrintChoices> = {
   force_colour_match: null,
   process_overrides: null,
   filament_settings: null,
+  filament_process_values: null,
 }
 
 /** The backend's forget rule (`set_model_choices`): the body equals `ModelPrintChoices()`. */
@@ -134,6 +151,7 @@ export function isNoModelChoices(choices: ModelPrintChoices): boolean {
     choices.process_name == null &&
     choices.print_sequence == null &&
     choices.force_colour_match == null &&
+    choices.filament_process_values == null &&
     !Object.keys(choices.process_overrides ?? {}).length &&
     !Object.keys(choices.filament_settings ?? {}).length
   )
@@ -3697,6 +3715,7 @@ export const handlers = [
       errors: [...(rack.errors ?? []), ...unknownTrays.map((tray) => `Printer has an unknown spool in ${tray.slot}: link it on the Filament page first.`)],
       ...(unknownTrays.length > 0 ? { unknown_trays: unknownTrays } : {}),
       process_part_settings: asked ? MOCK_PROCESS_PARTS : null,
+      ...mockFilamentValues(asked, body),
       // #6758 — the prime tower judged before the slice.
       prime_tower: mockTowerCheck(body),
     })

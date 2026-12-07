@@ -7,16 +7,36 @@ from __future__ import annotations
 import io
 import zipfile
 from pathlib import Path
+from typing import Any
 
+import psycopg
 import pytest
 import respx
+import trimesh
 from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
 
+from scadbuddy.bambuddy import print_run
 from scadbuddy.bambuddy.print_run import PART_SETTINGS_SLICED, PrintRunRequest
+from scadbuddy.bambuddy.process_overrides import MAX_PROCESS_VALUE_LENGTH
 from scadbuddy.bambuddy.send import PART_SETTINGS_AS_IS, PART_SETTINGS_UNWRITABLE
 from scadbuddy.core.paths import DataPaths
+from scadbuddy.filament.component import FILAMENT, Filament
+from scadbuddy.filament.models import SpoolPresetCreate
+from scadbuddy.filament.sb_presets import create_on, document_bytes, keep_document
 from scadbuddy.orders.quote import SliceQuoteRequest
-from scadbuddy.render.bambu3mf import MODEL_SETTINGS_NAME, layout_of
+from scadbuddy.render.bambu3mf import (
+    MODEL_SETTINGS_NAME,
+    PlateParts,
+    layout_of,
+    rezipped,
+    write_bambu_3mf,
+    write_plates_3mf,
+)
+from scadbuddy.render.split import ColourPart, Paint
+from scadbuddy.slicing import process_values
+from scadbuddy.slicing.component import SLICING, Slicing
+from scadbuddy.slicing.profiles import ProfileError, ProfileImageError, Profiles
 from tests.api.test_filament_profiles import preset_values
 from tests.api.test_print_filaments import prepared, queue_route, slice_routes
 from tests.api.test_print_library import (
@@ -29,8 +49,16 @@ from tests.api.test_print_library import (
 )
 from tests.api.test_print_run_choices import body, run_print, run_routes
 from tests.api.test_print_supports import routes
-from tests.api.test_send import _uploaded_3mf, configure, upload_route
+from tests.api.test_send import _uploaded_3mf, configure, make_output, upload_route
+from tests.api.test_template_part_settings import declare
 from tests.bambuddy.test_part_settings import author_two_colours, without_project_settings
+from tests.slicing.conftest import PROFILES
+from tests.support.fake_lan import FakeLan, needs_fake_lan
+from tests.support.native_app import app_state, held_spool, lan_row, run_body
+from tests.support.native_app import fake_lan as fake_lan  # the fixtures the native check runs on
+from tests.support.native_app import kek_file as kek_file
+from tests.support.native_app import native_app as native_app
+from tests.support.native_app import two_colours as two_colours
 from tests.support.saved_outputs import rewrite_model
 
 pytestmark = [pytest.mark.requires_postgres, pytest.mark.usefixtures("recorded_sb_spools")]
@@ -329,3 +357,408 @@ def test_a_quote_takes_the_same_settings_as_the_print() -> None:
     settings = {"1": {"top_shell_layers": 8}}
     run = PrintRunRequest.model_validate({**body(), "part_settings": settings})
     assert quote.part_settings == run.part_settings
+
+
+#: A ScadBuddy filament preset's process values: `wall_loops` is a part setting
+#: (`PART_KEYS`), `initial_layer_speed` a print-wide one.
+FILAMENT_VALUES = {"wall_loops": "4", "initial_layer_speed": "20"}
+
+
+def native_marks(test: Any) -> Any:
+    """What a test on the native app (`native_app`, `fake_lan`) needs."""
+    for mark in (pytest.mark.requires_temporal, *needs_fake_lan):
+        test = mark(test)
+    return test
+
+
+def sb_preset(
+    client: TestClient,
+    conninfo: str,
+    name: str,
+    values: dict[str, str],
+    *,
+    inherits: str = "Generic PLA @BBL H2C",
+) -> str:
+    """A ScadBuddy filament preset for the H2C's 0.4 nozzle over ``inherits``, with
+    ``values`` as its process values; its ref."""
+    state = app_state(client)
+    doc: dict[str, Any] = {
+        "name": name,
+        "inherits": inherits,
+        "compatible_printers": ["Bambu Lab H2C 0.4 nozzle"],
+        "process_overrides": values,
+    }
+    assert client.portal is not None
+
+    async def keep() -> tuple[str, str]:
+        return await keep_document(state.store.blobs, document_bytes(doc))
+
+    key, sha256 = client.portal.call(keep)
+    with psycopg.connect(conninfo, row_factory=dict_row, autocommit=True) as conn:
+        preset_id = create_on(
+            conn, name=name, source="manual", key=key, sha256=sha256, doc=doc, made_by="test"
+        )
+    return f"sb-{preset_id}"
+
+
+def on_the_spool(client: TestClient, ref: str) -> None:
+    """``ref`` as the tagged tray's spool's preset for the H2C's 0.4 nozzle."""
+    filament: Filament = app_state(client).components.get(FILAMENT)
+    own = SpoolPresetCreate(printer_model="H2C", nozzle_diameter="0.4", slicer_filament=ref)
+    assert filament.spools.set_presets(held_spool(client).id, [own], actor="test") is not None
+
+
+def own_filament_preset(client: TestClient, conninfo: str) -> str:
+    """A ScadBuddy preset with `FILAMENT_VALUES` on the tagged tray's spool; its ref."""
+    ref = sb_preset(client, conninfo, "Fast PLA @H2C", FILAMENT_VALUES)
+    on_the_spool(client, ref)
+    return ref
+
+
+def native_check(client: TestClient, output: str, row: str, **extra: Any) -> dict[str, Any]:
+    """The native dialog's check of ``output``, asking for the baselines."""
+    filaments = client.get(f"/api/v1/print/outputs/{output}/filaments", params={"printer": row})
+    assert filaments.status_code == 200, filaments.text
+    request = {**run_body(row, filaments.json()), **extra}
+    checked = client.post(f"/api/v1/print/outputs/{output}/check{WITH_VALUES}", json=request)
+    assert checked.status_code == 200, checked.text
+    answer: dict[str, Any] = checked.json()
+    return answer
+
+
+@native_marks
+def test_the_check_baselines_carry_the_filament_values(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    """#9992: the check names each slot's filament values and the plate's print-wide ones,
+    and the slot's part settings open on the filament's per-part value."""
+    row = lan_row(native_app, fake_lan)
+    ref = own_filament_preset(native_app, pg_conninfo)
+
+    check = native_check(native_app, make_output(native_app, model), row)
+
+    # Both slots of the two-colour output slice with this preset here, so both are listed
+    # and the print-wide value is the one they share.
+    slot_one, slot_two = check["filament_process_values"]
+    for slot, listed in ((1, slot_one), (2, slot_two)):
+        assert listed == {
+            "slot": slot,
+            "ref": ref,
+            "name": "Fast PLA @H2C",
+            "per_part": {"wall_loops": "4"},
+            "print_wide": {"initial_layer_speed": "20"},
+        }
+    assert check["filament_print_wide"] == {"initial_layer_speed": "20"}
+    assert check["slot_part_settings"]["1"]["wall_loops"] == 4
+    assert check["slot_inexact"] == {}
+
+
+@native_marks
+def test_two_presets_merge_their_print_wide_values_as_the_slice_does(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    """Each slot is listed with its own preset's values, and the print-wide value is the
+    careful one over the slots (`initial_layer_speed` the lowest), not the first slot's."""
+    row = lan_row(native_app, fake_lan)
+    fast = sb_preset(
+        native_app, pg_conninfo, "Fast PLA @H2C", {"wall_loops": "4", "initial_layer_speed": "30"}
+    )
+    careful = sb_preset(native_app, pg_conninfo, "Careful PLA @H2C", {"initial_layer_speed": "20"})
+    on_the_spool(native_app, fast)
+    override = {"2": {"source": "local", "id": careful}}
+
+    check = native_check(
+        native_app,
+        make_output(native_app, model),
+        row,
+        choices={"nozzles": [{"size": "0.4"}], "tier": "standard", "filament_overrides": override},
+    )
+
+    assert check["filament_process_values"] == [
+        {
+            "slot": 1,
+            "ref": fast,
+            "name": "Fast PLA @H2C",
+            "per_part": {"wall_loops": "4"},
+            "print_wide": {"initial_layer_speed": "30"},
+        },
+        {
+            "slot": 2,
+            "ref": careful,
+            "name": "Careful PLA @H2C",
+            "per_part": {},
+            "print_wide": {"initial_layer_speed": "20"},
+        },
+    ]
+    assert check["filament_print_wide"] == {"initial_layer_speed": "20"}
+    assert check["slot_part_settings"]["1"]["wall_loops"] == 4
+    assert "2" not in check["slot_part_settings"]
+
+
+@native_marks
+def test_the_templates_value_beats_the_filaments(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str, paths: DataPaths
+) -> None:
+    """The template's `part_print_settings` lie over the filament's per-part values: slot
+    1's `wall_loops` is the template's 3, slot 2's the filament's 4."""
+    row = lan_row(native_app, fake_lan)
+    own_filament_preset(native_app, pg_conninfo)
+    output = make_output(native_app, model)
+    declare(native_app, paths, model, output)
+
+    check = native_check(native_app, output, row)
+
+    parts = check["slot_part_settings"]
+    assert parts["1"]["wall_loops"] == 3
+    assert parts["1"]["top_shell_layers"] == 8
+    assert parts["2"]["wall_loops"] == 4
+    # The slice skips a key the part states, so slot 1's filament value is not listed.
+    per_part = {slot["slot"]: slot["per_part"] for slot in check["filament_process_values"]}
+    assert per_part == {1: {}, 2: {"wall_loops": "4"}}
+
+
+@native_marks
+def test_a_rounded_filament_density_is_named_inexact(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    """A fractional filament density opens the control on the whole percent, and the
+    check names it, so that number typed is still a change (as `process_inexact`)."""
+    row = lan_row(native_app, fake_lan)
+    ref = sb_preset(native_app, pg_conninfo, "Sparse PLA @H2C", {"sparse_infill_density": "15.5%"})
+    on_the_spool(native_app, ref)
+
+    check = native_check(native_app, make_output(native_app, model), row)
+
+    assert check["slot_part_settings"]["1"]["sparse_infill_density"] == 16
+    assert check["slot_inexact"] == {"1": ["sparse_infill_density"], "2": ["sparse_infill_density"]}
+
+
+@native_marks
+def test_a_painted_copy_lays_no_per_part_filament_value(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    """The slice writes no per-part filament value on a copy with a painted part on the
+    plate (`FILAMENT_PARTS_SKIPPED`), so the check lays none; print-wide ones still show."""
+    row = lan_row(native_app, fake_lan)
+    own_filament_preset(native_app, pg_conninfo)
+    output = make_output(native_app, model)
+    box = trimesh.creation.box((10, 10, 10))
+    codes = ("8",) + ("",) * (len(box.faces) - 1)
+    parts = [
+        ColourPart(1, "Color 1", "#F5547C", box, Paint(codes, ("#F5547C", "#FFFFFF"))),
+        ColourPart(2, "Color 2", "#FFFFFF", trimesh.creation.box((5, 5, 5))),
+    ]
+    rewrite_model(native_app, output, lambda path: write_bambu_3mf(parts, path, thumbnails=None))
+
+    check = native_check(native_app, output, row)
+
+    assert [slot["per_part"] for slot in check["filament_process_values"]] == [{}, {}]
+    assert check["filament_print_wide"] == {"initial_layer_speed": "20"}
+    assert not check["slot_part_settings"]
+
+
+@native_marks
+def test_a_slicer_setting_beats_the_filaments_part_value(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    """#9992 review I1: the slice writes no per-part filament value for a key the plan's
+    process overrides set, so the check lays none: a part value equal to the filament's
+    is then a change."""
+    row = lan_row(native_app, fake_lan)
+    own_filament_preset(native_app, pg_conninfo)
+
+    check = native_check(
+        native_app,
+        make_output(native_app, model),
+        row,
+        process_overrides={"wall_loops": "2"},
+    )
+
+    assert [slot["per_part"] for slot in check["filament_process_values"]] == [{}, {}]
+    assert check["filament_print_wide"] == {"initial_layer_speed": "20"}
+    assert not check["slot_part_settings"]
+
+
+def _written(native_app: TestClient, output: str, change: Any) -> None:
+    """``output``'s model rewritten as the two-colour box and block, then ``change``d."""
+    parts = [
+        ColourPart(1, "Color 1", "#F5547C", trimesh.creation.box((10, 10, 10))),
+        ColourPart(2, "Color 2", "#FFFFFF", trimesh.creation.box((5, 5, 5))),
+    ]
+
+    def write(path: Path) -> None:
+        write_bambu_3mf(parts, path, thumbnails=None)
+        path.write_bytes(change(path.read_bytes()))
+
+    rewrite_model(native_app, output, write)
+
+
+def _nested(payload: bytes) -> bytes:
+    """``payload`` with a nested object in its `model_settings.config`, which the slice's
+    part write refuses (`_check_written`)."""
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        text = archive.read(MODEL_SETTINGS_NAME).decode()
+    nested = text.replace(
+        '  <part id="1"', '  <object id="9">\n   <part id="7"/>\n  </object>\n  <part id="1"', 1
+    )
+    assert nested != text
+    return rezipped(payload, {MODEL_SETTINGS_NAME: nested.encode()})
+
+
+@native_marks
+def test_a_copy_whose_parts_cannot_be_written_lays_no_part_value(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    """#9992 review M9: the slice writes no per-part filament value into a copy whose
+    parts it cannot write (`takes_part_defaults`, which also answers no for a copy with
+    no `model_settings.config`), so the check lays none; the print-wide ones still show."""
+    row = lan_row(native_app, fake_lan)
+    own_filament_preset(native_app, pg_conninfo)
+    output = make_output(native_app, model)
+    _written(native_app, output, _nested)
+
+    check = native_check(native_app, output, row)
+
+    assert [slot["per_part"] for slot in check["filament_process_values"]] == [{}, {}]
+    assert check["filament_print_wide"] == {"initial_layer_speed": "20"}
+    assert not check["slot_part_settings"]
+
+
+@native_marks
+def test_a_filament_profiles_setting_beats_the_filaments_part_value(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    """#9992 review N2: the plan's process overrides hold each applied filament profile's
+    settings too (Silk PLA sets `outer_wall_speed`), so the slice writes no per-part
+    filament value for that key, and the check lays none."""
+    row = lan_row(native_app, fake_lan)
+    values = {"outer_wall_speed": "40", "wall_loops": "4"}
+    on_the_spool(native_app, sb_preset(native_app, pg_conninfo, "Slow PLA @H2C", values))
+    output = make_output(native_app, model)
+
+    plain = native_check(native_app, output, row)
+    silk = native_check(native_app, output, row, filament_profiles=["silk-pla"])
+
+    assert [slot["per_part"] for slot in plain["filament_process_values"]] == [values, values]
+    assert [slot["per_part"] for slot in silk["filament_process_values"]] == [
+        {"wall_loops": "4"},
+        {"wall_loops": "4"},
+    ]
+    assert not [w for w in silk["warnings"] if w["kind"].startswith("profile")]
+
+
+@native_marks
+def test_a_filament_value_past_the_part_settings_bounds_keeps_the_check(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    """#9992 review M5: the baseline read is advisory, so a filament per-part value that
+    no part setting may hold lays that slot without the filament's values, never a 500."""
+    row = lan_row(native_app, fake_lan)
+    long = "9" * (MAX_PROCESS_VALUE_LENGTH + 1)
+    ref = sb_preset(native_app, pg_conninfo, "Long PLA @H2C", {"outer_wall_speed": long})
+    on_the_spool(native_app, ref)
+
+    check = native_check(native_app, make_output(native_app, model), row)
+
+    assert check["filament_process_values"][0]["per_part"] == {"outer_wall_speed": long}
+    assert not check["slot_part_settings"]
+    assert check["slot_inexact"] == {}
+
+
+@native_marks
+def test_a_check_of_two_plates_says_the_filament_values_are_unknown(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    """#9992 review I2: each plate has its own slots, so a check of two plates lays no
+    filament value, and says the slice may apply some it did not read."""
+    row = lan_row(native_app, fake_lan)
+    own_filament_preset(native_app, pg_conninfo)
+    output = make_output(native_app, model)
+    box, block = trimesh.creation.box((10, 10, 10)), trimesh.creation.box((5, 5, 5))
+    plates = [
+        PlateParts((ColourPart(1, "Color 1", "#F5547C", box),), (1,)),
+        PlateParts((ColourPart(2, "Color 2", "#FFFFFF", block),), (2,)),
+    ]
+    rewrite_model(
+        native_app,
+        output,
+        lambda path: write_plates_3mf(plates, ["#F5547C", "#FFFFFF"], path, thumbnails=None),
+    )
+
+    check = native_check(native_app, output, row, plate_ids=[1, 2])
+
+    assert check["filament_values_unknown"] is True
+    assert check["filament_process_values"] is None
+    assert check["filament_print_wide"] is None
+    one = native_check(native_app, output, row, plate_ids=[1])
+    assert one["filament_values_unknown"] is False
+    assert one["filament_print_wide"] == {"initial_layer_speed": "20"}
+
+
+@native_marks
+@pytest.mark.parametrize("error", [ProfileError, ProfileImageError])
+def test_an_unreadable_filament_preset_keeps_the_check(
+    native_app: TestClient,
+    model: str,
+    fake_lan: FakeLan,
+    pg_conninfo: str,
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[ProfileError],
+) -> None:
+    """The baseline read is advisory: a preset whose file cannot be read (deleted, not
+    flattening over the image's tree, no image) leaves its slot out and the check still
+    answers, as a failed read of the process's values does."""
+    row = lan_row(native_app, fake_lan)
+    own_filament_preset(native_app, pg_conninfo)
+
+    async def unreadable(*_: object) -> None:
+        raise error("the native slicer cannot read it")
+
+    monkeypatch.setattr(process_values, "own_flat", unreadable)
+
+    check = native_check(native_app, make_output(native_app, model), row)
+
+    assert check["filament_process_values"] is None
+    assert check["filament_print_wide"] is None
+    assert "1" not in (check["slot_part_settings"] or {})
+
+
+@native_marks
+def test_the_check_names_no_values_when_off(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    row = lan_row(native_app, fake_lan)
+    own_filament_preset(native_app, pg_conninfo)
+
+    check = native_check(
+        native_app, make_output(native_app, model), row, filament_process_values=False
+    )
+
+    assert check["filament_process_values"] is None
+    assert check["filament_print_wide"] is None
+    assert "1" not in (check["slot_part_settings"] or {})
+
+
+@respx.mock
+def test_the_check_names_none_on_bambuddys_slicer(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bambuddy's slicer applies no filament process values, even where the image's tree
+    and ScadBuddy's presets are there (as in the image) and a slot's preset has some (a
+    stand-in read answers them here)."""
+    slicing: Slicing = app_state(client).components.get(SLICING)
+    slicing.__dict__["profiles"] = Profiles(PROFILES, own=slicing.own)
+
+    async def values(refs: Any, profiles: Any) -> dict[int, dict[str, str]]:
+        return {1: dict(FILAMENT_VALUES)}
+
+    monkeypatch.setattr(print_run, "slot_process_values", values)
+    output_id = prepared(client, model)
+    routes()
+    preset_values({"top_shell_layers": "5"})
+
+    check = client.post(f"/api/v1/print/outputs/{output_id}/check{WITH_VALUES}", json=body())
+
+    assert check.status_code == 200, check.text
+    assert check.json()["filament_process_values"] is None
+    assert check.json()["filament_print_wide"] is None

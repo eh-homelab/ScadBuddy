@@ -54,7 +54,7 @@ def native_values(profiles: Profiles) -> ReadPresetValues:
         if key not in read:
             try:
                 flat: Flat = (
-                    await own_flat("process", native, own_id, profiles)
+                    (await own_flat("process", native, own_id, profiles))[0]
                     if own_id is not None
                     else await asyncio.to_thread(profiles.process, native.id)
                 )

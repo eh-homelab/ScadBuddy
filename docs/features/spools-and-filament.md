@@ -369,7 +369,9 @@ of Bambu Studio's process presets:
   name equal to the system name is 422 `invalid_input`. The default commit message is
   `Copy "<system name>" from Bambu Studio <version>`
   (`backend/scadbuddy/filament/process_presets.py`,
-  `tools/go/core/internal/filamentpresets/systemcopy.go`).
+  `tools/go/core/internal/filamentpresets/systemcopy.go`). With `kind: "filament"` (#9992) it
+  makes a `manual` filament preset the same way, over one of the tree's instantiable filament
+  presets, and mirrors it as any manual filament preset.
 
 The slice reads each key the document does not set from the inherited Bambu preset. The
 print dialog offers process presets when ScadBuddy slices, not on Bambuddy's path
@@ -383,6 +385,20 @@ Bambu preset. It has no mirror state, "Send again", type, use counts or "Fork fo
 Copy, edit, restore, fork, pull, detach, re-base (onto a process preset) and the compare are
 as for a filament preset, and its back link opens the process view. The agent's tools are
 `process_preset_*` (`agent/src/tools/processPresets.ts`), with no mirror tool.
+
+A filament preset's process values (#9992, plan
+`docs/superpowers/plans/2026-12-07-process-values-per-part.md`). A filament preset's document
+may hold `process_overrides`, a map of Bambu Studio process keys to a text or a list of
+texts, with no list of allowed keys (#2998). A slice on ScadBuddy's own slicer applies them
+while the print dialog's switch "Apply filament process values" is on
+([print-dialog-and-slicing.md](print-dialog-and-slicing.md)). The page shows them under the
+document as "Process values", one row for each key, and the document's filter narrows them
+too (`PresetPage.tsx` `ProcessValues`). On a fork each row is marked "own" or "from
+sb-<base> v<n>" by its dotted key, `process_overrides.<key>`, which is how `own_keys` names
+it. A process preset has no such section. "Edit" shows them as rows of their own, with "Add
+a process value", and sends each as `process_overrides.<key>` in `set` and `unset`
+(`PresetForms.tsx` `EditForm`). The versions and the compare list each changed value by its
+dotted key (`processValues.ts` `expandProcessChanges`), as the base changes and the pull do.
 
 Go checks the body and then starts core's workflow `LibraryRun`. Its one step is a
 Python activity on the `library` queue (`filament_preset_copy`, `filament_preset_edit`,
@@ -412,7 +428,10 @@ The codes (each is the problem's `code`): 404 `preset_not_found` and `version_no
 `version_moved` (with `current_version`), `document_missing`, `mirror_off`, `not_configured`,
 `instance_changed` and `not_mirrored`; 422 `key_refused` (with the `key`; the key is `name`, a
 print-host credential key, a key that does not match `[A-Za-z0-9_.-]{1,128}`, or a key that is both set
-and unset), `invalid_input` and `idempotency_key_reused`; 503 `preset_write_pending` and
+and unset; for a filament process value, #9992, the bare `process_overrides`, or a
+`process_overrides.<key>` whose `<key>` does not match `[A-Za-z0-9_]{1,110}` or is a credential
+key, and in the activity a host-side key too), `invalid_input` (also a process value on a
+process preset) and `idempotency_key_reused`; 503 `preset_write_pending` and
 `writes_not_configured`. An edit sets and unsets at most 500 keys, and a `set` value is a
 string or a list of strings (an empty list is allowed). A name is 1 to 200 characters.
 

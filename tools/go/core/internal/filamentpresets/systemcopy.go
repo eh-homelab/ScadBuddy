@@ -21,8 +21,10 @@ const (
 	fromSystemActivity = "filament_preset_from_system"
 	systemListBound    = 30 * time.Second
 
-	// processKind is the kind the system routes take.
-	processKind = "process"
+	// processKind is the kind the system list takes; a copy also takes filamentKind
+	// (plan #9992 ruling 16).
+	processKind  = "process"
+	filamentKind = "filament"
 )
 
 // systemPending is the 503 detail of a list that did not answer: it takes no key.
@@ -75,15 +77,16 @@ func (x *writer) systemList(w http.ResponseWriter, r *http.Request) {
 	answer(w, r, rows)
 }
 
-// fromSystem makes a manual process preset over a Bambu Studio one, as
-// process_presets.py PresetFromSystemInput takes it, and answers as a copy does.
+// fromSystem makes a manual filament or process preset over a Bambu Studio one of its kind,
+// as process_presets.py PresetFromSystemInput takes it, and answers as a copy does.
 func (x *writer) fromSystem(w http.ResponseWriter, r *http.Request) {
 	key, body, ok := x.beginBody(w, r, true)
 	if !ok {
 		return
 	}
-	if v, _ := body.Get("kind"); v != processKind {
-		refuse(w, r, &refusal{code: invalidInput, detail: "kind is process"})
+	kind, _ := body.Get("kind")
+	if kind != processKind && kind != filamentKind {
+		refuse(w, r, &refusal{code: invalidInput, detail: "kind is filament or process"})
 		return
 	}
 	system, _ := body.Get("system_name")
@@ -105,7 +108,7 @@ func (x *writer) fromSystem(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, &refusal{code: invalidInput, detail: "the name is the system preset's own name"})
 		return
 	}
-	input := jsonv.Object{{Key: "kind", Value: processKind}, {Key: "system_name", Value: systemName}, {Key: "name", Value: name}}
+	input := jsonv.Object{{Key: "kind", Value: kind}, {Key: "system_name", Value: systemName}, {Key: "name", Value: name}}
 	input, bad = withMessage(input, body)
 	if bad != nil {
 		refuse(w, r, bad)

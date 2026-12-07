@@ -24,7 +24,7 @@ function request(size: Size): PrintRunRequest {
 }
 
 function verdict(error: string): PrintCheck {
-  return { errors: [error], warnings: [], rack: null }
+  return { errors: [error], warnings: [], rack: null, filament_values_unknown: false }
 }
 
 async function settle(ms = 0) {
@@ -134,6 +134,7 @@ describe('usePrintCheck', () => {
     const parts = (top: number): PrintCheck => ({
       errors: [],
       warnings: [],
+      filament_values_unknown: false,
       rack: null,
       process_part_settings: { top_shell_layers: top },
     })
@@ -166,7 +167,7 @@ describe('usePrintCheck', () => {
   })
 
   it("asks for the process's values only until they are read for this process (#5686)", async () => {
-    const parts: PrintCheck = { errors: [], warnings: [], rack: null, process_part_settings: { top_shell_layers: 5 } }
+    const parts: PrintCheck = { errors: [], warnings: [], rack: null, filament_values_unknown: false, process_part_settings: { top_shell_layers: 5 } }
     check.mockResolvedValue(parts)
     const { result, rerender } = renderHook(
       ({ size, top }: { size: Size; top?: number }) =>
@@ -196,10 +197,90 @@ describe('usePrintCheck', () => {
     expect(check.mock.calls[2]![2]).toBe(true)
   })
 
+  it('keeps the filament values across a slicer-setting edit and reads no preset again (#9992)', async () => {
+    const baselines: PrintCheck = {
+      errors: [],
+      warnings: [],
+      rack: null,
+      filament_values_unknown: false,
+      process_part_settings: { top_shell_layers: 5 },
+      filament_process_values: [{ slot: 1, ref: 'sb-41', name: 'PLA Speedy @H2C', per_part: {}, print_wide: { skirt_loops: '3' } }],
+      filament_print_wide: { skirt_loops: '3' },
+    }
+    check.mockResolvedValue(baselines)
+    const { result, rerender } = renderHook(
+      ({ overrides, off }: { overrides?: Record<string, string>; off?: boolean }) =>
+        usePrintCheck(
+          SOURCE,
+          {
+            ...request('0.4'),
+            ...(overrides === undefined ? {} : { process_overrides: overrides }),
+            ...(off ? { filament_process_values: false } : {}),
+          },
+          true,
+        ),
+      { initialProps: {} as { overrides?: Record<string, string>; off?: boolean } },
+    )
+    await settle()
+    expect(result.current.filamentPrintWide).toEqual({ skirt_loops: '3' })
+
+    // A slicer setting typed in: the values hold at once, and the next check reads no preset.
+    rerender({ overrides: { wall_loops: '4' } })
+    expect(result.current.filamentPrintWide).toEqual({ skirt_loops: '3' })
+    expect(result.current.filamentProcessValues).toHaveLength(1)
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(check).toHaveBeenCalledTimes(2)
+    expect(check.mock.calls[1]![2]).toBe(false)
+    expect(result.current.filamentPrintWide).toEqual({ skirt_loops: '3' })
+
+    // The switch decides them: switched off, they are dropped until the next check answers.
+    check.mockResolvedValue({ ...baselines, filament_process_values: null, filament_print_wide: null })
+    rerender({ overrides: { wall_loops: '4' }, off: true })
+    expect(result.current.filamentPrintWide).toBeNull()
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(check.mock.calls[2]![2]).toBe(true)
+  })
+
+  it('reads the presets again when a slicer setting it read them with is taken away (#9992)', async () => {
+    // The check leaves out a filament per-part value whose key a slicer setting sets, so
+    // values read with that setting do not serve a request without it.
+    check.mockResolvedValue({
+      errors: [],
+      warnings: [],
+      rack: null,
+      filament_values_unknown: false,
+      process_part_settings: { top_shell_layers: 5 },
+    })
+    const { result, rerender } = renderHook(
+      ({ overrides }: { overrides?: Record<string, string> }) =>
+        usePrintCheck(
+          SOURCE,
+          { ...request('0.4'), ...(overrides === undefined ? {} : { process_overrides: overrides }) },
+          true,
+        ),
+      { initialProps: { overrides: { wall_loops: '3' } } as { overrides?: Record<string, string> } },
+    )
+    await settle()
+    expect(result.current.processValuesRead).toBe(true)
+
+    // Another key added: the values hold, and no preset is read again.
+    rerender({ overrides: { wall_loops: '3', skirt_loops: '2' } })
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(result.current.processValuesRead).toBe(true)
+    expect(check.mock.calls.at(-1)![2]).toBe(false)
+
+    // The key they were read with taken away: read again.
+    rerender({ overrides: { skirt_loops: '2' } })
+    expect(result.current.processValuesRead).toBe(false)
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(check.mock.calls.at(-1)![2]).toBe(true)
+    expect(result.current.processValuesRead).toBe(true)
+  })
+
   it("asks again after a check that could not read the process's values (#5686)", async () => {
     check
-      .mockResolvedValueOnce({ errors: [], warnings: [], rack: null, process_part_settings: null })
-      .mockResolvedValueOnce({ errors: [], warnings: [], rack: null, process_part_settings: { top_shell_layers: 5 } })
+      .mockResolvedValueOnce({ errors: [], warnings: [], rack: null, filament_values_unknown: false, process_part_settings: null })
+      .mockResolvedValueOnce({ errors: [], warnings: [], rack: null, filament_values_unknown: false, process_part_settings: { top_shell_layers: 5 } })
     const { result, rerender } = renderHook(
       ({ top }: { top?: number }) =>
         usePrintCheck(
@@ -222,7 +303,7 @@ describe('usePrintCheck', () => {
   })
 
   it("reads the process's values again when the dialog opens again (#5698)", async () => {
-    check.mockResolvedValue({ errors: [], warnings: [], rack: null, process_part_settings: { top_shell_layers: 5 } })
+    check.mockResolvedValue({ errors: [], warnings: [], rack: null, filament_values_unknown: false, process_part_settings: { top_shell_layers: 5 } })
     const { rerender } = renderHook(({ asks }: { asks: boolean }) => usePrintCheck(SOURCE, request('0.4'), asks), {
       initialProps: { asks: true },
     })
@@ -239,7 +320,7 @@ describe('usePrintCheck', () => {
   })
 
   it('keeps the values when a late answer for a source left behind lands (#5686)', async () => {
-    check.mockResolvedValue({ errors: [], warnings: [], rack: null, process_part_settings: { top_shell_layers: 5 } })
+    check.mockResolvedValue({ errors: [], warnings: [], rack: null, filament_values_unknown: false, process_part_settings: { top_shell_layers: 5 } })
     let answer!: (value: PrintCheck) => void
     vi.spyOn(api, 'checkLibraryPrint').mockReturnValue(new Promise((resolve) => (answer = resolve)))
     const { result, rerender } = renderHook(({ source }) => usePrintCheck(source, request('0.4'), true), {
@@ -253,14 +334,14 @@ describe('usePrintCheck', () => {
     rerender({ source: SOURCE })
     expect(result.current.processPartSettings).toEqual({ top_shell_layers: 5 })
 
-    answer({ errors: [], warnings: [], rack: null, process_part_settings: { top_shell_layers: 9 } })
+    answer({ errors: [], warnings: [], rack: null, filament_values_unknown: false, process_part_settings: { top_shell_layers: 9 } })
     await settle()
     expect(result.current.processValuesRead).toBe(true)
     expect(result.current.processPartSettings).toEqual({ top_shell_layers: 5 })
   })
 
   it("keeps the process's values when a re-check fails, but never another process's (#5686)", async () => {
-    const parts: PrintCheck = { errors: [], warnings: [], rack: null, process_part_settings: { top_shell_layers: 5 } }
+    const parts: PrintCheck = { errors: [], warnings: [], rack: null, filament_values_unknown: false, process_part_settings: { top_shell_layers: 5 } }
     check.mockResolvedValueOnce(parts)
     const { result, rerender } = renderHook(
       ({ size, top }: { size: Size; top?: number }) =>

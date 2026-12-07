@@ -55,6 +55,7 @@ import {
   samePartSettings,
   sentPartSettings,
   slotBaseline,
+  slotBaselines,
   withoutDefaults,
   withoutSeededDefaults,
 } from '../lib/partSettings'
@@ -87,6 +88,7 @@ import { printRunBody, problemWarnings, useRunPrint } from '../lib/useRunPrint'
 import { FilamentPicker, WarningList } from './FilamentPicker'
 import { AdvancedSwitch } from './print/AdvancedSwitch'
 import { ColourMatchSwitch } from './print/ColourMatchSwitch'
+import { FilamentValuesSwitch } from './print/FilamentValuesSwitch'
 import { AnalyzerPanel } from './print/AnalyzerPanel'
 import { CopiesField } from './print/CopiesField'
 import { FooterStatus } from './print/FooterStatus'
@@ -713,7 +715,8 @@ export function PrintPicker({
   const takesParts = source !== undefined && choices !== null && !sliced
   /**
    * #5627 — a slot's "Settings for this colour" was opened: from then on the check also
-   * reads the process's part settings, which a dialog that never opens one does not pay for.
+   * reads the process's part settings, which a dialog that opens neither one nor "Slicer
+   * settings" does not pay for.
    */
   const [partsOpened, setPartsOpened] = useState(false)
   /**
@@ -765,6 +768,27 @@ export function PrintPicker({
     }
     action()
   }
+
+  /**
+   * #9992 — "Apply filament process values": what this model or file remembers, else on.
+   * Reset as the colour match is (`useFilamentPlan`): by a new source, or by a read that
+   * remembers something else. `filamentValuesChoice` is what the requests send and Remember
+   * keeps: `null` while this print cannot choose (a sliced file, or Bambuddy's slicer).
+   */
+  const filamentValuesRead = choices === null ? undefined : (choices.model_choices?.filament_process_values ?? null)
+  const [filamentValues, setFilamentValues] = useState(true)
+  const filamentValuesApplied = useRef<{ key: string | undefined; read: boolean | null } | null>(null)
+  useEffect(() => {
+    if (filamentValuesRead === undefined) return
+    const last = filamentValuesApplied.current
+    if (last && last.key === picker.sourceKey && last.read === filamentValuesRead) return
+    filamentValuesApplied.current = { key: picker.sourceKey, read: filamentValuesRead }
+    setFilamentValues(filamentValuesRead ?? true)
+  }, [picker.sourceKey, filamentValuesRead])
+  const valuesApplied = choices?.own_process_presets_applied ?? false
+  const filamentValuesChoice = sliced || !valuesApplied ? null : filamentValues
+  /** What the check, the background slice and the quotes send for it: `false` only when off. */
+  const sentFilamentValues = filamentValuesChoice === false ? { filament_process_values: false } : {}
 
   // null until the user sets it, so a remembered quantity is not overridden by the
   // box's own starting value (#124).
@@ -1202,6 +1226,7 @@ export function PrintPicker({
     plan,
     planChanged,
     forceColourMatch,
+    filamentProcessValues: filamentValuesChoice,
     copies,
     projectId,
     folderId,
@@ -1529,14 +1554,43 @@ export function PrintPicker({
             sentProcess,
             sentFilament,
           ),
+          // #9992: the filament presets' process values change what the run slices.
+          ...sentFilamentValues,
         }
       : null
-  const check = usePrintCheck(source, checkRequest, takesParts && partsOpened)
+  // #9992: the slicer settings compare with the filament presets' print-wide values, which
+  // the check reads with the process's.
+  const check = usePrintCheck(source, checkRequest, takesParts && (partsOpened || slicerOpened))
   /** #2998 — every value of the resolved process, which both settings lists show. */
   const processValues = useProcessValues(open && !sliced && (slicerOpened || partsOpened), printChoices)
   const processParts = check.processPartSettings
-  const slotParts = check.slotPartSettings
   const inexact = check.processInexact
+  /** #9992 — the keys "Slicer settings" sets, as one value for the memo below. */
+  const overriddenKeys = Object.keys(sentProcess ?? {})
+    .sort()
+    .join('\n')
+  /**
+   * #9992 — each slot's baseline as the slice lays the filament values now
+   * (`slotBaselines`): `slotParts` as shown, `comparedParts` as a setting is compared.
+   */
+  const { shown: slotParts, compared: comparedParts } = useMemo(
+    () =>
+      slotBaselines(
+        check.slotPartSettings,
+        processParts,
+        check.filamentProcessValues,
+        check.slotInexact,
+        overriddenKeys === '' ? [] : overriddenKeys.split('\n'),
+      ),
+    [check.slotPartSettings, processParts, check.filamentProcessValues, check.slotInexact, overriddenKeys],
+  )
+  /**
+   * #9992 — the baselines may lack filament values the slice applies: the check has not
+   * read them for these choices, or it covers several plates. A value typed equal to a
+   * baseline is then kept and sent, in "Slicer settings" and in each slot's settings, and
+   * a remembered one is not dropped.
+   */
+  const keepEqual = filamentValuesChoice === true && (!check.processValuesRead || check.filamentValuesUnknown)
   /**
    * #5627 — an item's print with settings other than its accepted quote's. A setting equal
    * to its slot's default changes nothing, so it is left out on both sides.
@@ -1545,8 +1599,8 @@ export function PrintPicker({
     itemPrint !== undefined &&
     takesParts &&
     !samePartSettings(
-      withoutDefaults(picker.partSettings, processParts, slotParts, inexact),
-      withoutDefaults(itemPrint.quoted, processParts, slotParts, inexact),
+      withoutDefaults(picker.partSettings, processParts, comparedParts, inexact),
+      withoutDefaults(itemPrint.quoted, processParts, comparedParts, inexact),
     )
   /**
    * #5627 — once the process's values are read, a remembered or quoted setting equal to
@@ -1555,12 +1609,12 @@ export function PrintPicker({
    */
   const { setPartSettings: dropProcessValues, seededParts } = picker
   useEffect(() => {
-    if (processParts === null) return
+    if (processParts === null || keepEqual) return
     dropProcessValues((current) => {
-      const next = withoutSeededDefaults(current, seededParts, processParts, slotParts, inexact)
+      const next = withoutSeededDefaults(current, seededParts, processParts, comparedParts, inexact)
       return samePartSettings(next, current) ? current : next
     })
-  }, [processParts, slotParts, inexact, seededParts, dropProcessValues])
+  }, [processParts, comparedParts, inexact, seededParts, dropProcessValues, keepEqual])
   /**
    * #2169 — the choices on screen, sliced in the background once the check finds nothing
    * the run would refuse. A run of the same choices queues that slice.
@@ -1817,6 +1871,9 @@ export function PrintPicker({
     // This runs after the choices read settles; a later re-read of the same remembered
     // value keeps the seeded flag (`useFilamentPlan` resets only on a new source or value).
     if (typeof seededPlan?.force_colour_match === 'boolean') setForceColourMatch(seededPlan.force_colour_match)
+    // #9992: the seed's switch; a whole seed that leaves it out had it on.
+    if (typeof seed.filament_process_values === 'boolean') setFilamentValues(seed.filament_process_values)
+    else if (!('partial' in seeded && seeded.partial)) setFilamentValues(true)
     const inventory = new Set((filaments.spools ?? []).map((spool) => spool.spool_id))
     setPlan((current) =>
       current.map((choice) => {
@@ -1930,6 +1987,9 @@ export function PrintPicker({
     if (!sameJson(itemSeed.process_overrides ?? null, sentProcess)) unquotedSetup.push('slicer settings')
     // #9294: a quote's filament settings that Bambuddy's slicer refuses have a notice of their own.
     if (!quoteFilamentRefused && !sameJson(itemSeed.filament_settings ?? null, sentFilament)) unquotedSetup.push('filament settings')
+    // #9992: unset and on are one choice, as `_compared` reads them.
+    if (filamentValuesChoice !== null && (itemSeed.filament_process_values !== false) !== filamentValuesChoice)
+      unquotedSetup.push('filament process values')
   }
   /**
    * #9492, #9545 — the accepted analyzer fixes this item's print sends, which are not its
@@ -1962,6 +2022,7 @@ export function PrintPicker({
       registryPrinter,
       plan,
       forceColourMatch,
+      filamentProcessValues: filamentValuesChoice,
       printChoices,
       copies,
       plate,
@@ -2052,6 +2113,8 @@ export function PrintPicker({
         ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
         // #9179: and any filament setting by key, per slot.
         ...(sentFilament === null ? {} : { filament_settings: sentFilament }),
+        // #9992: and the filament presets' process values switched off.
+        ...sentFilamentValues,
         // #9492: the accepted analyzer fixes, which the quote slices with and records.
         ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
         ...(designInputs === null ? {} : { inputs: designInputs }),
@@ -2085,6 +2148,7 @@ export function PrintPicker({
         ...(primeTower === null ? {} : { prime_tower: primeTower }),
         ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
         ...(sentFilament === null ? {} : { filament_settings: sentFilament }),
+        ...sentFilamentValues,
         ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
       })
       close()
@@ -2120,6 +2184,9 @@ export function PrintPicker({
         // #9179: the filament settings follow the same rule. Simple sends the quote's,
         // never the remembered ones (#9230).
         ...(sliced ? {} : { filament_settings: sentFilament }),
+        // #9992: the switch as shown, on as well as off, so a quote's off is never printed
+        // unseen; another than the quote's is refused `requote_needed`.
+        ...(filamentValuesChoice === null ? {} : { filament_process_values: filamentValuesChoice }),
         // #9492, #9545: the accepted analyzer fixes Checks holds, only when `fixesUnquoted`
         // (the server refuses them `requote_needed`); none sent applies the quote's.
         ...(fixesUnquoted && checksFixes !== null ? { accepted_fixes: [...checksFixes] } : {}),
@@ -2787,13 +2854,14 @@ export function PrintPicker({
                                 slotId={slotId}
                                 value={picker.partSettings[String(slotId)]}
                                 baseline={slotBaseline(String(slotId), processParts, slotParts)}
-                                compared={comparedBaseline(String(slotId), processParts, slotParts, inexact)}
+                                compared={comparedBaseline(String(slotId), processParts, comparedParts, inexact)}
                                 // Until a check has read the process's values, a value typed
                                 // could not be told from the process's own.
                                 processValues={processValues.values}
                                 unread={processValues.unread}
                                 loading={processValues.loading}
                                 disabled={!check.processValuesRead}
+                                partial={keepEqual}
                                 onOpen={() => setPartsOpened(true)}
                                 onChange={(next) => picker.setSlotPartSettings(slotId, next)}
                               />
@@ -2806,6 +2874,15 @@ export function PrintPicker({
                   {/* #6218, #8683: on both paths; a native run waits in its own queue. */}
                   {filaments && (
                     <ColourMatchSwitch value={forceColourMatch} onChange={setForceColourMatch} native={native} />
+                  )}
+                  {/* #9992: a sliced file prints as it was sliced, so it takes no filament values. */}
+                  {filaments && !sliced && (
+                    <FilamentValuesSwitch
+                      checked={filamentValues}
+                      onChange={setFilamentValues}
+                      applied={valuesApplied}
+                      slots={check.filamentProcessValues}
+                    />
                   )}
                   {partsUnquoted && (
                     <p className="text-sm text-muted-foreground" role="status" data-testid="part-settings-unquoted">
@@ -3203,8 +3280,17 @@ export function PrintPicker({
                             baseline={
                               processValues.values === null
                                 ? null
-                                : { ...processValues.values, ...(given?.kind === 'output' ? printSettings : {}) }
+                                : {
+                                    ...processValues.values,
+                                    // #9992: the filament presets' print-wide values, over the process's,
+                                    // while the slice takes them.
+                                    ...(filamentValuesChoice === true ? (check.filamentPrintWide ?? {}) : {}),
+                                    ...(given?.kind === 'output' ? printSettings : {}),
+                                  }
                             }
+                            // #9992: while the check has not read the filament values, a value equal
+                            // to the process's may differ from the filament's, so it is sent.
+                            partial={keepEqual}
                             unread={processValues.unread}
                             loading={processValues.loading}
                             onOpen={() => setSlicerOpened(true)}

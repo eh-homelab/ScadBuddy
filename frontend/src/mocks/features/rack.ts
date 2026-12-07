@@ -35,6 +35,7 @@ export function mockRackCheck(manual: number | null): PrintCheck {
   const position = picked?.position ?? 4
   return {
     errors,
+    filament_values_unknown: false,
     warnings: [],
     rack: {
       group_id: null,

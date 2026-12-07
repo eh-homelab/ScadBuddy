@@ -2034,6 +2034,7 @@ function printOf(
         part_settings: null,
         process_overrides: null,
         filament_settings: null,
+        filament_process_values: null,
       },
     },
     // The summary's own fields went in above; these are the detail's, a disjoint set.

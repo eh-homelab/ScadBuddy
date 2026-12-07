@@ -35,6 +35,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { forkFailure, messageOf, messageProblem, NAME_MAX, restoreFailure, writeFailure, type WriteFailure } from './presetWrites'
+import { PROCESS_OVERRIDES, PROCESS_PREFIX, processValuesOf, splitsProcessValues } from './processValues'
 
 /** The key filter is free text only: it has no keys to complete. */
 const NO_KEYS: QueryField[] = []
@@ -249,10 +250,56 @@ interface Added {
   value: string
 }
 
+/** The labels of one group of new keys: the settings, or the process values (#9992). */
+interface AddedLabels {
+  title: string
+  key: string
+  value: string
+  /** The accessible name of a row's Remove button, from the key typed in it. */
+  remove: (key: string) => string
+  more: string
+}
+
+const SETTING_LABELS: AddedLabels = { title: 'Add a setting', key: 'New key', value: 'New value', remove: (key) => `Remove setting ${key || 'new setting'}`, more: 'Add another' }
+
+const PROCESS_LABELS: AddedLabels = {
+  title: 'Add a process value',
+  key: 'New process key',
+  value: 'New process value',
+  remove: (key) => `Remove process value ${key || 'new process value'}`,
+  more: 'Add another process value',
+}
+
+/** Rows of new keys and their values, each with its Remove button, and a button for one more row. */
+function AddedRows({ rows, onChange, labels, locked, keyPlaceholder }: { rows: Added[]; onChange: (next: Added[]) => void; labels: AddedLabels; locked: boolean; keyPlaceholder: string }) {
+  const nextId = useRef(Math.max(0, ...rows.map((row) => row.id)) + 1)
+  const setRow = (id: number, patch: Partial<Added>) => onChange(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)))
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-[13px] font-medium">{labels.title}</span>
+      {rows.map((row) => (
+        <div key={row.id} className="flex flex-wrap items-start gap-2">
+          <Input aria-label={labels.key} placeholder={keyPlaceholder} value={row.key} disabled={locked} onChange={(event) => setRow(row.id, { key: event.target.value })} className="w-full font-mono sm:w-64" />
+          <Textarea aria-label={labels.value} placeholder="Value" value={row.value} rows={1} disabled={locked} onChange={(event) => setRow(row.id, { value: event.target.value })} className="min-h-8 w-full py-1 font-mono text-[13px] sm:w-64" />
+          <Button type="button" variant="outline" size="sm" disabled={locked} aria-label={labels.remove(row.key.trim())} onClick={() => onChange(rows.filter((one) => one.id !== row.id))}>
+            Remove
+          </Button>
+        </div>
+      ))}
+      <div>
+        <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => onChange([...rows, { id: nextId.current++, key: '', value: '' }])}>
+          {labels.more}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 /**
  * The edit of a manual preset: the name, the value of each key, keys to remove and keys to add.
  * On a fork, a key it sets itself can go back to the base's value, and a key it takes from the
- * base has no remove (the server refuses that unset as `key_inherited`).
+ * base has no remove (the server refuses that unset as `key_inherited`). A filament preset's
+ * process values (#9992) are rows of their own, which set and unset `process_overrides.<key>`.
  */
 export function EditForm({
   preset,
@@ -269,12 +316,16 @@ export function EditForm({
 }) {
   const key = useFormKey()
   const document = useMemo<Doc>(() => preset.document ?? {}, [preset.document])
-  const entries = useMemo(() => Object.entries(document).sort(([a], [b]) => a.localeCompare(b)), [document])
+  const split = splitsProcessValues(preset, document)
+  const entries = useMemo(() => Object.entries(document).filter(([field]) => !(split && field === PROCESS_OVERRIDES)).sort(([a], [b]) => a.localeCompare(b)), [document, split])
+  // Each process value by the key the edit sends for it, `process_overrides.<key>`.
+  const processEntries = useMemo<[string, unknown][]>(() => (split ? processValuesOf(document).map(([key, value]) => [PROCESS_PREFIX + key, value]) : []), [document, split])
   const [name, setName] = useState(preset.name)
+  // Keyed by the key the edit sends: a process value by its dotted key.
   const [values, setValues] = useState<Record<string, string>>({})
   const [removed, setRemoved] = useState<Set<string>>(new Set())
   const [added, setAdded] = useState<Added[]>([{ id: 0, key: '', value: '' }])
-  const nextAddedId = useRef(1)
+  const [addedProcess, setAddedProcess] = useState<Added[]>([{ id: 0, key: '', value: '' }])
   const [filter, setFilter] = useState('')
   const [message, setMessage] = useState('')
   const [frozen, setFrozen] = useFrozen<PresetEdit>()
@@ -283,16 +334,21 @@ export function EditForm({
   const locked = frozen !== null
   const own = useMemo(() => (preset.own_keys === null ? null : new Set(preset.own_keys)), [preset.own_keys])
 
+  // Every key a row shows, by the key the edit sends.
+  const current = useMemo<Doc>(() => Object.fromEntries([...entries, ...processEntries]), [entries, processEntries])
+
   const body = useMemo<PresetEdit>(() => {
     const set: Record<string, string | string[]> = {}
     for (const [field, text] of Object.entries(values)) {
-      const was = document[field]
+      const was = current[field]
       if (removed.has(field) || !editable(was) || text === toText(was)) continue
       set[field] = fromText(was, text)
     }
-    for (const row of added) {
-      const field = row.key.trim()
-      if (field && row.value !== '') set[field] = fromText(undefined, row.value)
+    for (const [rows, prefix] of [[added, ''], [addedProcess, PROCESS_PREFIX]] as const) {
+      for (const row of rows) {
+        const field = row.key.trim()
+        if (field && row.value !== '') set[prefix + field] = fromText(undefined, row.value)
+      }
     }
     const edit: PresetEdit = { expected_version: preset.version }
     if (name.trim() !== preset.name) edit.name = name.trim()
@@ -301,13 +357,14 @@ export function EditForm({
     const sent = messageOf(message)
     if (sent !== undefined) edit.message = sent
     return edit
-  }, [values, removed, added, name, message, document, preset.name, preset.version])
+  }, [values, removed, added, addedProcess, name, message, current, preset.name, preset.version])
 
   const nothing = body.name === undefined && !body.set && !body.unset
   const badMessage = messageProblem(message) !== null
   const emptyItems = Object.entries(body.set ?? {}).filter(([, value]) => hasEmptyItem(value)).map(([field]) => field)
   const needle = filter.trim().toLowerCase()
   const shown = needle ? entries.filter(([field]) => field.toLowerCase().includes(needle)) : entries
+  const shownProcess = needle ? processEntries.filter(([field]) => field.slice(PROCESS_PREFIX.length).toLowerCase().includes(needle)) : processEntries
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -336,7 +393,46 @@ export function EditForm({
       return next
     })
 
-  const setAddedRow = (id: number, patch: Partial<Added>) => setAdded((was) => was.map((row) => (row.id === id ? { ...row, ...patch } : row)))
+  /** One key's row: `field` is the key the edit sends, `label` the key shown, `named` its name in the controls' labels. */
+  const settingRow = (field: string, value: unknown, label: string, named: string) => {
+    const gone = removed.has(field)
+    return (
+      <tr key={field} className="border-t align-top first:border-t-0">
+        <th scope="row" className="w-1/3 px-2 py-1.5 font-mono font-normal break-all">
+          {label}
+        </th>
+        <td className="px-2 py-1.5">
+          {editable(value) ? (
+            <Textarea
+              aria-label={`Value of ${named}`}
+              value={values[field] ?? toText(value)}
+              disabled={gone || locked}
+              rows={1}
+              onChange={(event) => setValues((was) => ({ ...was, [field]: event.target.value }))}
+              className="min-h-8 py-1 font-mono text-[13px]"
+            />
+          ) : (
+            <span className="text-muted-foreground">This value is not text. Edit it in Bambu Studio.</span>
+          )}
+        </td>
+        <td className="px-2 py-1.5">
+          {own === null ? (
+            <label className="flex items-center gap-1.5 whitespace-nowrap">
+              <Checkbox aria-label={`Remove ${named}`} checked={gone} disabled={locked} onCheckedChange={(on) => toggle(field, on === true)} />
+              Remove
+            </label>
+          ) : field === 'name' ? null : own.has(field) ? (
+            <label className="flex items-center gap-1.5 whitespace-nowrap">
+              <Checkbox aria-label={`Use the base's value for ${named}`} checked={gone} disabled={locked} onCheckedChange={(on) => toggle(field, on === true)} />
+              Use the base&apos;s value
+            </label>
+          ) : (
+            <span className="whitespace-nowrap text-muted-foreground">{`From ${preset.base?.ref ?? 'the base'}`}</span>
+          )}
+        </td>
+      </tr>
+    )
+  }
 
   return (
     <form aria-label="Edit preset" onSubmit={submit} className="flex flex-col gap-3 rounded-md border p-3">
@@ -359,46 +455,8 @@ export function EditForm({
         <div className="max-h-96 overflow-y-auto rounded-md border">
           <table aria-label="Settings to edit" className="w-full text-left text-[13px]">
             <tbody>
-              {shown.map(([field, value]) => {
-                const gone = removed.has(field)
-                return (
-                  <tr key={field} className="border-t align-top first:border-t-0">
-                    <th scope="row" className="w-1/3 px-2 py-1.5 font-mono font-normal break-all">
-                      {field}
-                    </th>
-                    <td className="px-2 py-1.5">
-                      {editable(value) ? (
-                        <Textarea
-                          aria-label={`Value of ${field}`}
-                          value={values[field] ?? toText(value)}
-                          disabled={gone || locked}
-                          rows={1}
-                          onChange={(event) => setValues((was) => ({ ...was, [field]: event.target.value }))}
-                          className="min-h-8 py-1 font-mono text-[13px]"
-                        />
-                      ) : (
-                        <span className="text-muted-foreground">This value is not text. Edit it in Bambu Studio.</span>
-                      )}
-                    </td>
-                    <td className="px-2 py-1.5">
-                      {own === null ? (
-                        <label className="flex items-center gap-1.5 whitespace-nowrap">
-                          <Checkbox aria-label={`Remove ${field}`} checked={gone} disabled={locked} onCheckedChange={(on) => toggle(field, on === true)} />
-                          Remove
-                        </label>
-                      ) : field === 'name' ? null : own.has(field) ? (
-                        <label className="flex items-center gap-1.5 whitespace-nowrap">
-                          <Checkbox aria-label={`Use the base's value for ${field}`} checked={gone} disabled={locked} onCheckedChange={(on) => toggle(field, on === true)} />
-                          Use the base&apos;s value
-                        </label>
-                      ) : (
-                        <span className="whitespace-nowrap text-muted-foreground">{`From ${preset.base?.ref ?? 'the base'}`}</span>
-                      )}
-                    </td>
-                  </tr>
-                )
-              })}
-              {shown.length === 0 && (
+              {shown.map(([field, value]) => settingRow(field, value, field, field))}
+              {shown.length === 0 && shownProcess.length === 0 && (
                 <tr>
                   <td className="px-2 py-3 text-muted-foreground">{entries.length === 0 ? 'The document has no keys.' : `No key matches “${filter.trim()}”.`}</td>
                 </tr>
@@ -407,23 +465,33 @@ export function EditForm({
           </table>
         </div>
       </div>
-      <div className="flex flex-col gap-2">
-        <span className="text-[13px] font-medium">Add a setting</span>
-        {added.map((row) => (
-          <div key={row.id} className="flex flex-wrap items-start gap-2">
-            <Input aria-label="New key" placeholder="Key" value={row.key} disabled={locked} onChange={(event) => setAddedRow(row.id, { key: event.target.value })} className="w-full font-mono sm:w-64" />
-            <Textarea aria-label="New value" placeholder="Value" value={row.value} rows={1} disabled={locked} onChange={(event) => setAddedRow(row.id, { value: event.target.value })} className="min-h-8 w-full py-1 font-mono text-[13px] sm:w-64" />
-            <Button type="button" variant="outline" size="sm" disabled={locked} aria-label={`Remove setting ${row.key.trim() || 'new setting'}`} onClick={() => setAdded((was) => was.filter((one) => one.id !== row.id))}>
-              Remove
-            </Button>
+      <AddedRows rows={added} onChange={setAdded} labels={SETTING_LABELS} locked={locked} keyPlaceholder="Key" />
+      {split && (
+        <div className="flex flex-col gap-2 border-t pt-3">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[13px] font-medium">Process values</span>
+            <p className="text-[13px] text-muted-foreground">Applied to prints that ScadBuddy slices while the print dialog's “Apply filament process values” is on. A setting a part can take goes on the parts this filament prints; any other applies to the whole plate. Name a key as Bambu Studio does, such as outer_wall_speed.</p>
           </div>
-        ))}
-        <div>
-          <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => setAdded((was) => [...was, { id: nextAddedId.current++, key: '', value: '' }])}>
-            Add another
-          </Button>
+          {processEntries.length > 0 && (
+            <div className="max-h-72 overflow-y-auto rounded-md border">
+              <table aria-label="Process values to edit" className="w-full text-left text-[13px]">
+                <tbody>
+                  {shownProcess.map(([field, value]) => {
+                    const key = field.slice(PROCESS_PREFIX.length)
+                    return settingRow(field, value, key, `process value ${key}`)
+                  })}
+                  {shownProcess.length === 0 && (
+                    <tr>
+                      <td className="px-2 py-3 text-muted-foreground">{`No process value matches “${filter.trim()}”.`}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <AddedRows rows={addedProcess} onChange={setAddedProcess} labels={PROCESS_LABELS} locked={locked} keyPlaceholder="outer_wall_speed" />
         </div>
-      </div>
+      )}
       {emptyItems.map((field) => (
         <p key={field} role="alert" className="text-[13px] text-warn">
           {field}: a list item is empty. Fill it in or delete the line.

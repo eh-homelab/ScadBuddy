@@ -130,13 +130,15 @@ export function setupPhrase(args: {
   print_sequence?: string | undefined
   process_overrides?: Record<string, unknown> | undefined
   filament_settings?: Record<string, Record<string, unknown>> | undefined
+  filament_process_values?: boolean | undefined
 }): string {
   return (
     supportsPhrase(args.supports) +
     towerPhrase(args.prime_tower) +
     (args.print_sequence === undefined ? '' : `, printed ${args.print_sequence}`) +
     processOverridesPhrase(args.process_overrides) +
-    filamentSettingsPhrase(args.filament_settings)
+    filamentSettingsPhrase(args.filament_settings) +
+    (args.filament_process_values === false ? ', without the filament process values' : '')
   )
 }
 
@@ -607,6 +609,14 @@ export const primeTowerChoice = z
       'else the process (on whenever a plate uses more than one filament).',
   )
 
+/** #9992: "Apply filament process values", the switch the dialog, the quote and the remembered choice share. */
+export const filamentProcessValues = z
+  .boolean()
+  .describe(
+    "Whether a filament preset's process values (its `process_overrides.<key>` settings) reach the slice, per part and " +
+      'per slot (#9992). Off, none does. Only the native slicer applies them. Omit for the default, on',
+  )
+
 export const PRINT_OUTPUT_INPUT = withSource({
   printer_id: z.number().int().optional(),
   printer: registryPrinter
@@ -671,6 +681,13 @@ export const PRINT_OUTPUT_INPUT = withSource({
   part_settings: partSettings,
   process_overrides: processOverrides,
   filament_settings: filamentSettings,
+  filament_process_values: filamentProcessValues
+    .optional()
+    .describe(
+      "Whether a filament preset's process values apply to this print (#9992). Omitted, it is what the model or file " +
+        'remembers (get_print_choices `model_choices.filament_process_values`) when the call leaves another choice to the ' +
+        'dialog, else on. Sent only when off.',
+    ),
   move_prime_tower: z
     .boolean()
     .optional()
@@ -792,6 +809,7 @@ function printSummary(args: PrintOutputArgs, printerName?: string, lan = false):
     `${partSettingsPhrase(args.part_settings)}` +
     `${processOverridesPhrase(args.process_overrides)}` +
     `${filamentSettingsPhrase(args.filament_settings)}` +
+    `${args.filament_process_values === false ? ', without the filament process values' : ''}` +
     `${args.move_prime_tower ? ', moving the prime tower to a free spot when the slicer would refuse it' : ''}` +
     `${args.accepted_fixes?.length ? `, applying ${args.accepted_fixes.length} accepted analyzer fix${args.accepted_fixes.length === 1 ? '' : 'es'} (${args.accepted_fixes.join(', ')})` : ''}` +
     `${defaulted ? ' (other choices as the print dialog opens)' : ''}`
@@ -814,7 +832,8 @@ export const printTools: Tool[] = [
       'Everything the print dialog offers for an output, or a Bambuddy library file (`library_file_id`), in ' +
       'one read: printers (and the one chosen), the installed nozzles, quality tiers and Bambu processes per ' +
       'nozzle size, filament presets per size, plate types with the one last printed on, the filament step ' +
-      "(as get_print_filaments), the model's (or the file's) remembered choices, and its plates by index and " +
+      "(as get_print_filaments), the model's (or the file's) remembered choices (`filament_process_values` among them, #9992: " +
+      'null or true is on), and its plates by index and ' +
       'name (what each holds; `null` when nothing names it; empty, with `plates_error` saying why, when ' +
       'they cannot be read: then report that rather than assume plate 1), which ' +
       'print_output takes as `plate_id`. `own_process_presets` lists, per nozzle size, the ScadBuddy process ' +
@@ -1657,7 +1676,7 @@ export const printTools: Tool[] = [
       'the slicer settings per filament slot (`part_settings`, #5627), whether the print waits for ' +
       'each slot\'s colour (`force_colour_match`, #6218, #8683; nothing remembered is on), and any Bambu Studio ' +
       'process settings (`process_overrides`, #2998: every key accepted, the slicer judges it) and filament settings per ' +
-      'slot (`filament_settings`, #9179). Replaces the entry whole: an omitted ' +
+      'slot (`filament_settings`, #9179), and whether the filament presets\' process values apply (`filament_process_values`, #9992; nothing remembered is on). Replaces the entry whole: an omitted ' +
       'part is forgotten, and passing nothing forgets them all (get_print_choices shows the current ' +
       '`model_choices`). Settings per slot are kept per model or library file only, never by set_print_options: ' +
       "a slot number names one file's colour.",
@@ -1697,6 +1716,10 @@ export const printTools: Tool[] = [
             "every key but the host-side ones is accepted, and the slicer judges it. They win over a filament profile's. " +
             'Omit to forget them.',
         ),
+        filament_process_values: filamentProcessValues
+          .nullable()
+          .optional()
+          .describe("Whether a filament preset's process values apply (#9992); omit or null for the default, on"),
       })
       .refine((o) => (o.slug === undefined) !== (o.library_file_id === undefined), {
         message: 'name one: slug or library_file_id',
@@ -1718,6 +1741,7 @@ export const printTools: Tool[] = [
         force_colour_match,
         process_overrides,
         filament_settings,
+        filament_process_values,
       },
       { backend },
     ) => {
@@ -1733,6 +1757,7 @@ export const printTools: Tool[] = [
         force_colour_match: force_colour_match ?? null,
         process_overrides: process_overrides ?? null,
         filament_settings: filament_settings ?? null,
+        filament_process_values: filament_process_values ?? null,
       }
       if (library_file_id !== undefined) {
         return json(
@@ -1940,6 +1965,8 @@ export const printTools: Tool[] = [
       let slots = args.filament_plan?.slots
       // #6218: what the model or file remembers, else on.
       let forceColourMatch = args.filament_plan?.force_colour_match
+      // #9992: on unless named off in the call or remembered off.
+      let processValues = args.filament_process_values
       let chosenTier: z.infer<typeof tier> | null | undefined = args.tier
       let processName: string | null | undefined = args.process_name
       // Why a remembered process was dropped, for the answer.
@@ -1968,6 +1995,7 @@ export const printTools: Tool[] = [
         bedType ??= view.bed_type
         const last = view.model_choices
         forceColourMatch ??= last?.force_colour_match ?? true
+        processValues ??= last?.filament_process_values ?? true
         const remembered = last?.nozzles ?? []
         // With nothing remembered, the printer's defaults: one flow for both sides, High
         // Flow when either side has a High Flow nozzle of the size (#1895, #4272). A
@@ -2066,6 +2094,8 @@ export const printTools: Tool[] = [
         ...(args.process_overrides === undefined ? {} : { process_overrides: args.process_overrides }),
         // #9179: any filament setting per slot, as given.
         ...(args.filament_settings === undefined ? {} : { filament_settings: args.filament_settings }),
+        // #9992: sent only when off; the backend's default is on.
+        ...(processValues === false ? { filament_process_values: false } : {}),
         ...(args.accepted_fixes?.length ? { accepted_fixes: args.accepted_fixes } : {}),
         request_id: requestId,
       }

@@ -66,7 +66,12 @@ const (
 	maxKeyChars = 200
 )
 
-var editKey = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+var (
+	editKey = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+	// processSubKey is the sub-key of a process value's key, process_overrides.<sub-key>
+	// (preset_writes.py PROCESS_SUB_KEY), so the whole key fits editKey: 110 is editKey's 128 less len("process_overrides.").
+	processSubKey = regexp.MustCompile(`^[A-Za-z0-9_]{1,110}$`)
+)
 
 // The problem types of crud/idempotency.py: KEY_REQUIRED_PROBLEM and KEY_PROBLEM.
 const (
@@ -395,6 +400,17 @@ func nameOf(body jsonv.Object, required bool) (any, *refusal) {
 	return s, nil
 }
 
+// processKeyAllowed is false for the bare processOverrides, and for a process value's key
+// (processPrefix and a sub-key) whose sub-key is outside processSubKey or names a credential
+// (plan ruling 11). Any other key passes.
+func processKeyAllowed(key string) bool {
+	if key == processOverrides {
+		return false
+	}
+	sub, isProcess := strings.CutPrefix(key, processPrefix)
+	return !isProcess || processSubKey.MatchString(sub) && !IsCredential(sub)
+}
+
 // editFields are the edit's fields in PresetEditInput's order, checked as its validators
 // check them (R7): a refused key of set, then of unset, first; then each field's shape;
 // then the edit as a whole.
@@ -403,7 +419,7 @@ func editFields(body jsonv.Object) (jsonv.Object, *refusal) {
 	unset, hasUnset := body.Get("unset")
 	for _, v := range []any{set, unset} {
 		for _, key := range keysOf(v) {
-			if !editKey.MatchString(key) || key == nameKey || key == headerKey || IsCredential(key) {
+			if !editKey.MatchString(key) || key == nameKey || key == headerKey || IsCredential(key) || !processKeyAllowed(key) {
 				return nil, &refusal{code: keyRefused, key: shown(key)}
 			}
 		}

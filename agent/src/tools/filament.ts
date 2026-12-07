@@ -2851,7 +2851,9 @@ const tools: Tool[] = [
       'any other one first with filament_preset_copy. `expected_version` is the `version` you read; a newer one ' +
       'is refused 409 `version_moved` with `current_version`, and nothing is written. `name` renames it (1 to ' +
       '200 characters). `set` gives settings by key; a value is a string or a list of strings. `unset` lists the ' +
-      'keys to remove. A key matches `^[A-Za-z0-9_.-]{1,128}$`. `set` and `unset` hold at most 500 keys together. ' +
+      'keys to remove. A process value (a Bambu Studio process key, applied per part, #9992) is the key ' +
+      '`process_overrides.<key>`, for example `process_overrides.outer_wall_speed`; a bare `process_overrides` is ' +
+      'refused 422 `key_refused`. A key matches `^[A-Za-z0-9_.-]{1,128}$`. `set` and `unset` hold at most 500 keys together. ' +
       'An edit needs a `name`, a `set` or an `unset`. `name` and credential keys are refused as keys. ' +
       'On a fork, a `set` key becomes one the fork sets itself, and an `unset` of such a key gives it the ' +
       "base's value again; an `unset` of a key the fork does not set is refused 422 `key_inherited` (with the " +

@@ -342,6 +342,12 @@ _MANY = {f"k{i}": "1" for i in range(MAX_EDIT_KEYS + 1)}
         {"set": {"a": "1"}, "unset": ["a"]},
         {"set": _MANY},
         {},
+        {"set": {"process_overrides": {"wall_loops": "3"}}},
+        {"unset": ["process_overrides"]},
+        {"set": {"process_overrides.": "1"}},
+        {"set": {"process_overrides.a.b": "1"}},
+        {"unset": ["process_overrides.a-b"]},
+        {"set": {"process_overrides." + "k" * 111: "1"}},
     ],
     ids=[
         "name",
@@ -354,6 +360,12 @@ _MANY = {f"k{i}": "1" for i in range(MAX_EDIT_KEYS + 1)}
         "both",
         "501",
         "empty edit",
+        "bare process_overrides",
+        "unset bare process_overrides",
+        "empty sub-key",
+        "dotted sub-key",
+        "dashed sub-key",
+        "111 sub-key (the whole key is past KEY's 128)",
     ],
 )
 def test_refused_keys(fields: dict[str, Any]) -> None:
@@ -361,6 +373,67 @@ def test_refused_keys(fields: dict[str, Any]) -> None:
         PresetEditInput.model_validate(
             {"preset_id": 1, "expected_version": 1, "actor": "ann", "idempotency_key": "k"} | fields
         )
+
+
+def test_a_process_value_key_is_its_dotted_key_up_to_128_characters() -> None:
+    key = "process_overrides." + "k" * 110
+    edit = PresetEditInput.model_validate(
+        {"preset_id": 1, "expected_version": 1, "actor": "ann", "idempotency_key": "k"}
+        | {"set": {key: "1"}, "unset": ["process_overrides.bridge_flow"]}
+    )
+    assert len(key) == 128
+    assert edit.set == {key: "1"}
+
+
+async def test_an_edit_sets_and_unsets_a_process_value(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Mine", "a": "1"})
+    writes = Writes(pg_pool, blobs, OFF)
+
+    await writes.edit(
+        made,
+        "e1",
+        expected_version=1,
+        set={"process_overrides.outer_wall_speed": "150", "process_overrides.wall_loops": ["3"]},
+    )
+    assert await _doc(pg_pool, blobs, made) == {
+        "name": "Mine",
+        "a": "1",
+        "process_overrides": {"outer_wall_speed": "150", "wall_loops": ["3"]},
+    }
+    await writes.edit(made, "e2", expected_version=2, unset=["process_overrides.wall_loops"])
+    assert await _doc(pg_pool, blobs, made) == {
+        "name": "Mine",
+        "a": "1",
+        "process_overrides": {"outer_wall_speed": "150"},
+    }
+
+    done = await writes.edit(
+        made, "e3", expected_version=3, unset=["process_overrides.outer_wall_speed"]
+    )
+
+    assert (done.version, done.changed) == (4, True)
+    assert await _doc(pg_pool, blobs, made) == {"name": "Mine", "a": "1"}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"set": {"process_overrides.wall_loops": "3"}}, {"unset": ["process_overrides.wall_loops"]}],
+    ids=["set", "unset"],
+)
+async def test_a_process_preset_refuses_process_values(
+    pg_pool: PgPool, tmp_path: Path, fields: dict[str, Any]
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Draft", "wall_loops": "2"}, kind="process")
+    before = blobs.keys()
+
+    error = await _refused(Writes(pg_pool, blobs, OFF).edit(made, expected_version=1, **fields))
+
+    assert error.type == INVALID_INPUT
+    assert "process preset" in str(error)
+    assert _row(pg_pool, made)["version"] == 1
+    assert blobs.keys() == before
 
 
 def test_a_copy_name_is_one_to_two_hundred_characters() -> None:
@@ -595,8 +668,19 @@ _RESTORE = {
         # Refused before the type check, so the value is never in a failure.
         ({"set": {"printhost_apikey": 12345}}, "printhost_apikey"),
         ({"unset": ["my_token", 7]}, "my_token"),
+        ({"set": {"process_overrides.printhost_user": "u"}}, "process_overrides.printhost_user"),
+        ({"set": {"process_overrides.post_process": "x"}}, "process_overrides.post_process"),
+        ({"unset": ["process_overrides.print_host"]}, "process_overrides.print_host"),
     ],
-    ids=["credential", "both", "credential not a string", "unset not all strings"],
+    ids=[
+        "credential",
+        "both",
+        "credential not a string",
+        "unset not all strings",
+        "credential process value",
+        "host-side process value",
+        "unset host-side process value",
+    ],
 )
 async def test_an_edit_activity_refuses_a_refused_key_once(
     fields: dict[str, Any], key: str

@@ -122,9 +122,9 @@ func TestForkChangesMatchPython(t *testing.T) {
 func TestConflictsMatchPython(t *testing.T) {
 	for _, c := range casesOf(t, forkVectors(t), "behind") {
 		atPin, now := member(c, "at_pin").(jsonv.Object), member(c, "now").(jsonv.Object)
-		// The vectors' own keys are Python's sorted({*clean(own), "name"}).
+		// The vectors' own keys are Python's sorted({*flat(clean(own)), "name"}).
 		own := []string{"name"}
-		for _, m := range StripCredentials(member(c, "own").(jsonv.Object)) {
+		for _, m := range Flat(StripCredentials(member(c, "own").(jsonv.Object))) {
 			if m.Key != "name" && m.Key != headerKey {
 				own = append(own, m.Key)
 			}

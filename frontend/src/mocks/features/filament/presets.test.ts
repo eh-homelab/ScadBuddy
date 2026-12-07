@@ -132,6 +132,34 @@ describe('the preset mocks (#7204)', () => {
       expect(again.preset.version).toBe(3)
     })
 
+    it('edit a process value by its dotted key, and drop the map with its last value (#9992)', async () => {
+      const set = await editPreset(3, { expected_version: 2, set: { 'process_overrides.outer_wall_speed': '150' } }, 'e1')
+      expect(set.preset.document).toMatchObject({ process_overrides: { outer_wall_speed: '150' } })
+      expect(set.preset.document).not.toHaveProperty(['process_overrides.outer_wall_speed'])
+      const unset = await editPreset(3, { expected_version: 3, unset: ['process_overrides.outer_wall_speed'] }, 'e2')
+      expect(unset.preset.document).not.toHaveProperty('process_overrides')
+    })
+
+    it.each([
+      ['the bare map', { unset: ['process_overrides'] }, 'process_overrides'],
+      ['a sub-key of 111 characters (the whole key is past 128)', { set: { [`process_overrides.${'k'.repeat(111)}`]: '1' } }, `process_overrides.${'k'.repeat(46)}…`],
+      ['a dotted sub-key', { set: { 'process_overrides.a.b': '1' } }, 'process_overrides.a.b'],
+      ['a credential sub-key', { set: { 'process_overrides.printhost_user': 'u' } }, 'process_overrides.printhost_user'],
+    ])('refuse %s of process_overrides as key_refused, as Go does', async (_what, body, key) => {
+      const cause = await failure(editPreset(3, { expected_version: 2, ...body } as PresetEdit, 'k'))
+      expect(cause).toMatchObject({ status: 422, problem: { code: 'key_refused', key } })
+    })
+
+    it('refuse a process value on a process preset as invalid_input, as the activity does', async () => {
+      const cause = await failure(editPreset(PROCESS_PRESET, { expected_version: 1, set: { 'process_overrides.wall_loops': '3' } }, 'k'))
+      expect(cause).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+    })
+
+    it('take a process value whose sub-key is 110 characters', async () => {
+      const edited = await editPreset(3, { expected_version: 2, set: { [`process_overrides.${'k'.repeat(110)}`]: '1' } }, 'k')
+      expect(edited.changed).toBe(true)
+    })
+
     it('send a failed preset again, and say in_sync for a sent one', async () => {
       const result = await mirrorPreset(3)
       expect(result.outcome).toBe('sent')
@@ -431,6 +459,14 @@ describe('the preset mocks (#7204)', () => {
       expect(edited.preset).toMatchObject({ base_version: 1, own_keys: ['name', 'nozzle_temperature'], document: { nozzle_temperature: ['230'], filament_colour: ['#FFFFFF'] } })
     })
 
+    it('an edit of a fork owns a process value by its dotted key, through later edits (#9992)', async () => {
+      await editPreset(BEHIND_FORK, { expected_version: 1, set: { 'process_overrides.outer_wall_speed': '150' } }, 'e1')
+      await editPreset(BEHIND_FORK, { expected_version: 2, name: 'Renamed' }, 'e2')
+      const edited = await editPreset(BEHIND_FORK, { expected_version: 3, name: 'Renamed again' }, 'e3')
+      expect(edited.preset.own_keys).toEqual(['filament_colour', 'name', 'process_overrides.outer_wall_speed'])
+      expect(edited.preset.document).toMatchObject({ process_overrides: { outer_wall_speed: '150' } })
+    })
+
     it('a detach keeps the document and drops the pin; a rebase owns only what differs', async () => {
       const detached = await detachPreset(BEHIND_FORK, { expected_version: 1 }, 'd1')
       expect(detached.preset).toMatchObject({ version: 2, base: null, base_version: null, own_keys: null, behind: false })
@@ -505,7 +541,9 @@ describe('the preset mocks (#7204)', () => {
       const [system] = await listSystemPresets('process')
       const from = (body: object, key = 'k') => failure(presetFromSystem(body as Parameters<typeof presetFromSystem>[0], key))
       expect(await from({ kind: 'process', system_name: system!.name, name: ` ${system!.name} ` })).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
-      expect(await from({ kind: 'filament', system_name: system!.name, name: 'x' })).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+      expect(await from({ kind: 'rubber', system_name: system!.name, name: 'x' })).toMatchObject({ status: 422, problem: { code: 'invalid_input', detail: 'kind is filament or process' } })
+      expect(await from({ kind: 'filament', system_name: system!.name, name: ' ' + system!.name })).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+      expect(await from({ kind: 'filament', system_name: system!.name, name: 'x' })).toMatchObject({ status: 404, problem: { code: 'system_preset_not_found' } })
       expect(await from({ kind: 'process', system_name: 'No such process', name: 'x' })).toMatchObject({ status: 404, problem: { code: 'system_preset_not_found' } })
       const response = await fetch('/api/v1/filament/presets/from-system', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } })
       expect(response.status).toBe(428)
@@ -545,7 +583,7 @@ describe('the preset mocks (#7204)', () => {
     it.each(vectors.behind.map((one) => [one.name, one] as const))('changes, conflicts and pull: %s', (_, one) => {
       const changes = FORK_RULES.forkChanges(one.at_pin, one.now)
       expect(changes).toEqual(one.changes)
-      expect(FORK_RULES.conflictsOf(changes, [...Object.keys(FORK_RULES.merge({}, one.own)), 'name'])).toEqual(one.conflicts)
+      expect(FORK_RULES.conflictsOf(changes, [...Object.keys(FORK_RULES.flat(FORK_RULES.merge({}, one.own))), 'name'])).toEqual(one.conflicts)
       const { document, ownKeys } = FORK_RULES.pulledOf(one.now, one.own, one.take_base)
       expect(document).toEqual(one.pulled)
       expect(ownKeys).toEqual(one.pulled_own_keys)
@@ -557,6 +595,11 @@ describe('the preset mocks (#7204)', () => {
 
     it.each(vectors.rebases.map((one) => [one.name, one] as const))('re-base: %s', (_, one) => {
       expect(FORK_RULES.rebasedOwn(one.doc, one.base)).toEqual(one.own)
+    })
+
+    it('merge strips a dotted credential key in its map (#9992)', () => {
+      const merged = FORK_RULES.merge({ name: 'B', process_overrides: { wall_loops: '2' } }, { name: 'F', 'process_overrides.printhost_user': 'u' })
+      expect(merged).toEqual({ name: 'F', process_overrides: { wall_loops: '2' } })
     })
   })
 })

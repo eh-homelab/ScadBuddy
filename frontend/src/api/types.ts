@@ -222,6 +222,8 @@ export type FilamentSettings = NonNullable<PrintRunRequest['filament_settings']>
 export type ProcessValues = Schemas['ProcessValues']
 /** #755, #760 — what the run would refuse for the dialog's choices, before Print. */
 export type PrintCheck = Schemas['PrintCheck']
+/** #9992 — one slot's ScadBuddy filament preset and the process values a slice takes from it. */
+export type SlotProcessValues = Schemas['SlotProcessValues']
 /** #6758 — the prime tower judged before the slice, with its fix as process overrides. */
 export type TowerCheck = Schemas['TowerCheck']
 export type TowerConflict = Schemas['TowerConflict']

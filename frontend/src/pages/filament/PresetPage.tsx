@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { ForkForColoursDialog, type ColoursOutcome } from './ForkForColoursDialog'
 import { CopyForm, DetachDialog, EditForm, ForkForm, RebaseForm, RestoreDialog, Value, type RestoreTarget } from './PresetForms'
+import { expandProcessChanges, PROCESS_OVERRIDES, PROCESS_PREFIX, processValuesOf, splitsProcessValues } from './processValues'
 import { PullDialog } from './PullDialog'
 import { count } from './plural'
 import { BEHIND_TONE, canSendAgain, OUTCOME_TEXT, printerLabel, sendFailure, WRITES_OFF_TEXT, type WriteFailure } from './presetWrites'
@@ -140,7 +141,7 @@ function useDiffCache(id: number) {
       if (asked.current.has(key)) return
       asked.current.add(key)
       diffPreset(id, from, to).then(
-        (diff) => setResults((was) => new Map(was).set(key, { diff })),
+        (diff) => setResults((was) => new Map(was).set(key, { diff: { ...diff, changes: expandProcessChanges(diff.changes) } })),
         (cause: unknown) => {
           asked.current.delete(key)
           setResults((was) => new Map(was).set(key, { error: diffMessage(cause) }))
@@ -370,13 +371,73 @@ function Compare({ preset, diffs }: { preset: PresetDetail; diffs: Diffs }) {
   )
 }
 
-function Document({ preset }: { preset: PresetDetail }) {
+/** A fork's mark of one key: "own", or the base and version it comes from. `field` is the key as `own_keys` names it. */
+function OwnCell({ own, field, inherited }: { own: Set<string>; field: string; inherited: string | null }) {
+  return (
+    <td className="w-px px-2 py-1.5 text-right whitespace-nowrap">
+      {own.has(field) ? <Badge variant="outline" className="font-normal">own</Badge> : <span className="text-muted-foreground">{inherited}</span>}
+    </td>
+  )
+}
+
+/**
+ * A filament preset's process values (#9992): one row for each key of `process_overrides`, marked
+ * on a fork by its dotted key. The filter of the document narrows them too.
+ */
+function ProcessValues({ preset, values, query, own, inherited, off }: { preset: PresetDetail; values: [string, unknown][]; query: string; own: Set<string> | null; inherited: string | null; off: boolean }) {
+  const needle = query.toLowerCase()
+  const shown = needle ? values.filter(([key]) => key.toLowerCase().includes(needle)) : values
+  return (
+    <div className="flex flex-col gap-1.5 pt-2">
+      <div className="flex flex-wrap items-baseline gap-x-3">
+        <h3 className="text-[13px] font-semibold">Process values</h3>
+        {values.length > 0 && <span className="text-[13px] text-muted-foreground tabular-nums">{needle ? `${shown.length} of ${count(values.length, 'value')}` : count(values.length, 'value')}</span>}
+      </div>
+      <p className="max-w-prose text-[13px] text-muted-foreground">
+        Bambu Studio process settings for prints that ScadBuddy slices while the print dialog's “Apply filament process values” is on. A setting a part can take goes on the parts this filament prints. Any other setting applies to the whole plate, which takes the most careful value of its filaments. A value the print dialog or the template sets wins.
+      </p>
+      {values.length === 0 ? (
+        <p className="text-[13px] text-muted-foreground">
+          <span>This preset sets no process values.</span>
+          {preset.source === 'manual' && !off && <span> Edit adds them.</span>}
+        </p>
+      ) : (
+        <div className="overflow-x-auto rounded-md border">
+          <table aria-label="Process values" className="w-full text-left text-[13px]">
+            <tbody>
+              {shown.map(([key, value]) => (
+                <tr key={key} className="border-t first:border-t-0 align-top">
+                  <th scope="row" className="w-1/3 px-2 py-1.5 font-mono font-normal break-all">{key}</th>
+                  <td className="px-2 py-1.5"><Value value={value} /></td>
+                  {own && <OwnCell own={own} field={PROCESS_PREFIX + key} inherited={inherited} />}
+                </tr>
+              ))}
+              {shown.length === 0 && (
+                <tr>
+                  <td colSpan={own ? 3 : 2} className="px-2 py-3 text-muted-foreground">{`No process value matches “${query}”.`}</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Document({ preset, off }: { preset: PresetDetail; off: boolean }) {
   const [filter, setFilter] = useState('')
   const own = useMemo(() => (preset.own_keys === null ? null : new Set(preset.own_keys)), [preset.own_keys])
   const inherited = preset.base && `from ${preset.base.ref} v${preset.base_version}`
-  const entries = useMemo(() => Object.entries(preset.document ?? {}).sort(([a], [b]) => a.localeCompare(b)), [preset.document])
+  const split = preset.document !== null && splitsProcessValues(preset, preset.document)
+  const entries = useMemo(
+    () => Object.entries(preset.document ?? {}).filter(([key]) => !(split && key === PROCESS_OVERRIDES)).sort(([a], [b]) => a.localeCompare(b)),
+    [preset.document, split],
+  )
+  const processValues = useMemo(() => (split ? processValuesOf(preset.document!) : []), [preset.document, split])
   const needle = filter.trim().toLowerCase()
   const shown = needle ? entries.filter(([key]) => key.toLowerCase().includes(needle)) : entries
+  const processMatches = needle !== '' && processValues.some(([key]) => key.toLowerCase().includes(needle))
   const parent = isProcess(preset) ? inheritsOf(preset) : null
   return (
     <section aria-label="Document" className="flex flex-col gap-2">
@@ -401,18 +462,10 @@ function Document({ preset }: { preset: PresetDetail }) {
                   <tr key={key} className="border-t first:border-t-0 align-top">
                     <th scope="row" className="w-1/3 px-2 py-1.5 font-mono font-normal break-all">{key}</th>
                     <td className="px-2 py-1.5"><Value value={value} /></td>
-                    {own && (
-                      <td className="w-px px-2 py-1.5 text-right whitespace-nowrap">
-                        {own.has(key) ? (
-                          <Badge variant="outline" className="font-normal">own</Badge>
-                        ) : (
-                          <span className="text-muted-foreground">{inherited}</span>
-                        )}
-                      </td>
-                    )}
+                    {own && <OwnCell own={own} field={key} inherited={inherited} />}
                   </tr>
                 ))}
-                {shown.length === 0 && (
+                {shown.length === 0 && !processMatches && (
                   <tr>
                     <td colSpan={own ? 3 : 2} className="px-2 py-3 text-muted-foreground">{entries.length === 0 ? 'The document has no keys.' : `No key matches “${filter.trim()}”.`}</td>
                   </tr>
@@ -420,6 +473,7 @@ function Document({ preset }: { preset: PresetDetail }) {
               </tbody>
             </table>
           </div>
+          {split && <ProcessValues preset={preset} values={processValues} query={filter.trim()} own={own} inherited={inherited} off={off} />}
         </>
       )}
     </section>
@@ -841,7 +895,7 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
           onRestore={manual ? (version) => setRestoring({ version, expected: preset.version, pinNote: restorePinNote(preset, version) }) : undefined}
         />
         <Compare key={`compare-${preset.version}`} preset={preset} diffs={diffs} />
-        <Document key={`document-${preset.version}`} preset={preset} />
+        <Document key={`document-${preset.version}`} preset={preset} off={off} />
       </div>
     </Shell>
   )

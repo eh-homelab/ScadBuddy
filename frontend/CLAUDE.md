@@ -499,7 +499,10 @@ same way, `vite.config.ts`).
   "Fork for colours", and its back link opens the process view. `RebaseForm` lists the presets
   of the preset's own kind. The mock's process presets are `PROCESS_PRESET` and its fork
   `PROCESS_FORK`, its Bambu processes `SYSTEM_PRESETS`, and `noSystemPresets()` is an image with
-  no profile tree. The feature doc is
+  no profile tree. A filament preset's process values (#9992, `process_overrides`) are a
+  section of the page's document and rows of `EditForm` of their own, edited by the dotted key
+  `process_overrides.<key>` (`processValues.ts`); the mock's are `PROCESS_VALUES` and its fork
+  `PROCESS_VALUES_FORK`. The feature doc is
   [spools-and-filament.md](../docs/features/spools-and-filament.md). A copy, an edit of a manual preset, a restore of one of its older versions (#9989, `RestoreDialog`, with an optional commit message that the copy and edit forms take too, `presetWrites.ts` `messageProblem`) and "Send again" (shown for a `failed` or `pending` mirror, on the tab and the page) are `PresetForms.tsx` and `presetWrites.ts`: one `Idempotency-Key` for each opened form or restore confirm (1 to 200 characters; each write but a send again needs it), sent again after a 503 `preset_write_pending` with the body first sent, the form's fields locked; clearing a whole list text sends `[]`, and only an empty item inside a non-empty list is refused in the form; a 409 `version_moved` reads the preset again; a 503 `writes_not_configured` says writes are not on yet (`writesOff()` in the mock: core has no `SCADBUDDY_TEMPORAL_ADDRESS`). The mock checks as Go's `writes.go` does: the path id, then the writes, then the key (428 with none, 422 `invalid_input` for a length outside 1 to 200), then the body, and its `isCredential` is Go's rule, U+0130 included. A 404 with no `code` means Python answered
   because core does not serve the area yet. The tab then shows "Presets are not on yet on
   this server." in place of the table, and the page shows it in place of the versions and the

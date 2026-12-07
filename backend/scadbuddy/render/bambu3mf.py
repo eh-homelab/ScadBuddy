@@ -8,9 +8,10 @@ import re
 import tempfile
 import uuid
 import zipfile
+import zlib
 from array import array
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, Any, Literal
@@ -652,6 +653,15 @@ def project_settings(
         settings["wipe_tower_no_sparse_layers"] = _flag(no_sparse_layers)
     _set_towers(settings, [placement.tower for placement in placements])
     return json.dumps(settings, indent=4) + "\n"
+
+
+def signed_volume(vertices: np.ndarray, faces: np.ndarray) -> float:
+    """The signed volume of a closed mesh: the sum of each triangle's tetrahedron
+    against the origin."""
+    corners = vertices[faces]
+    return float(
+        np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])).sum() / 6.0
+    )
 
 
 def _flag(value: bool) -> str:
@@ -1619,14 +1629,9 @@ def with_plate_settings(payload: bytes, settings: PlateOverrides | None) -> byte
     :class:`PartSettingsUnwritableError` as :func:`with_part_settings` does."""
     if not settings:
         return payload
-    try:
-        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-            if MODEL_SETTINGS_NAME not in archive.namelist():
-                return payload
-            raw = _read_capped(archive, MODEL_SETTINGS_NAME, MAX_MODEL_SETTINGS_BYTES)
-        text = raw.decode("utf-8")
-    except (zipfile.BadZipFile, ValueError) as error:
-        raise PartSettingsUnwritableError(str(error)) from error
+    text = _model_settings_text(payload)
+    if text is None:
+        return payload
     written = set_plate_settings(text, settings)
     if written == text:
         return payload
@@ -1674,12 +1679,14 @@ _VALUE_ATTRIBUTE = re.compile(r'\svalue="([^"<>]*+)"')
 
 @dataclass(frozen=True)
 class _Part:
-    """One ``<part>`` as written: ``inner`` is ``None`` for a self-closing one."""
+    """One ``<part>`` as written: ``inner`` is ``None`` for a self-closing one.
+    ``object_keys`` are the keys its object states outside its parts."""
 
     text: str
     open_tag: str
     inner: str | None
     close: str
+    object_keys: frozenset[str] = frozenset()
 
 
 def _parsed_model_settings(model_settings: str) -> ET.Element:
@@ -1737,17 +1744,31 @@ def _written_extruder(text: str) -> int | None:
     return None
 
 
+def _written_keys(text: str) -> frozenset[str]:
+    """The ``key`` of every ``<metadata>`` child of ``text`` (a run of sibling elements),
+    read with ElementTree, as :func:`_check_written` reads them. Raises
+    :class:`PartSettingsUnwritableError` for text that is not well-formed."""
+    try:
+        wrapper = ET.fromstring(f"<w>{text}</w>")
+    except ET.ParseError as error:
+        raise PartSettingsUnwritableError("a part or object is not well-formed") from error
+    return frozenset(m.get("key", "") for m in wrapper.findall("metadata"))
+
+
 def _each_part(model_settings: str, part: Callable[[_Part, int | None, bool], str]) -> str:
     """``model_settings`` with every ``<part>`` replaced by ``part(found, slot, printed)``:
     its slot is its ``extruder`` metadata, else its object's; ``printed`` is false for a
-    negative part or a modifier. Only :func:`set_part_settings` writes with it; slots are
-    read with ElementTree (:func:`printed_part_slots`), and what it wrote is checked so."""
+    negative part or a modifier. :func:`set_part_settings` and
+    :func:`set_part_defaults` write with it; slots are read with ElementTree
+    (:func:`printed_part_slots`), and what it wrote is checked so."""
 
     def object_block(match: re.Match[str]) -> str:
         head, body, tail = match.groups()
         # The object's own extruder is its metadata outside its parts, before them or
         # after, as ElementTree reads its children (#5646).
-        own = _written_extruder(_PART_BLOCK.sub("", body))
+        outside = _PART_BLOCK.sub("", body)
+        own = _written_extruder(outside)
+        object_keys = _written_keys(outside)
 
         def part_block(found: re.Match[str]) -> str:
             closed = found.group("self")
@@ -1762,7 +1783,7 @@ def _each_part(model_settings: str, part: Callable[[_Part, int | None, bool], st
             subtype = _SUBTYPE.search(tag)
             printed = subtype is None or subtype.group(1) == "normal_part"
             slot = _written_extruder(inner or "")
-            written = _Part(found.group(0), tag, inner, close)
+            written = _Part(found.group(0), tag, inner, close, object_keys)
             return part(written, slot if slot is not None else own, printed)
 
         return head + _PART_BLOCK.sub(part_block, body) + tail
@@ -1808,40 +1829,79 @@ def set_part_settings(model_settings: str, overrides: PartOverrides) -> str:
 
     def part(found: _Part, slot: int | None, printed: bool) -> str:
         settings = wanted.get(slot or 0) if printed else None
-        if not settings:
-            return found.text
-        if found.inner is None:
-            # `<part …/>` as `<part …>` and `</part>`, indented as the writer's parts are.
-            open_tag, inner, close = found.open_tag[:-2].rstrip() + ">", "\n", "  </part>"
-        else:
-            open_tag, inner, close = found.open_tag, found.inner, found.close
-        # Each key as it is written below (`quoteattr`), so a key with `&`, `<` or `"`
-        # is matched again and replaced; the value in either quote `quoteattr` uses.
-        keys = "|".join(re.escape(quoteattr(key)) for key, _ in settings)
-        # It starts only where a run of blanks starts, so a long run is scanned once.
-        inner = re.sub(
-            rf"(?<![ \t])[ \t]*+<metadata key=(?:{keys}) value=(?:\"[^\"]*+\"|'[^']*+')"
-            r"\s*+/>[ \t]*+\r?\n?",
-            "",
-            inner,
-        )
-        indent = re.search(r"\n([ \t]*+)<metadata", inner)
-        pad = indent.group(1) if indent is not None else "   "
-        lines = "".join(
-            f"{pad}<metadata key={quoteattr(key)} value={quoteattr(value)}/>\n"
-            for key, value in settings
-        )
-        if not inner.endswith("\n"):
-            inner += "\n"
-        return f"{open_tag}{inner}{lines}{close}"
+        return _with_settings(found, settings) if settings else found.text
 
     written = _each_part(model_settings, part)
     _check_written(_parsed_model_settings(model_settings), _parsed_model_settings(written), wanted)
     return written
 
 
+def _with_settings(found: _Part, settings: Sequence[tuple[str, str]]) -> str:
+    """``found`` carrying ``settings`` as ``<metadata>``, each replacing a value the part
+    stated for its key."""
+    if found.inner is None:
+        # `<part …/>` as `<part …>` and `</part>`, indented as the writer's parts are.
+        open_tag, inner, close = found.open_tag[:-2].rstrip() + ">", "\n", "  </part>"
+    else:
+        open_tag, inner, close = found.open_tag, found.inner, found.close
+    # Each key as it is written below (`quoteattr`), so a key with `&`, `<` or `"`
+    # is matched again and replaced; the value in either quote `quoteattr` uses.
+    keys = "|".join(re.escape(quoteattr(key)) for key, _ in settings)
+    # It starts only where a run of blanks starts, so a long run is scanned once.
+    inner = re.sub(
+        rf"(?<![ \t])[ \t]*+<metadata key=(?:{keys}) value=(?:\"[^\"]*+\"|'[^']*+')"
+        r"\s*+/>[ \t]*+\r?\n?",
+        "",
+        inner,
+    )
+    indent = re.search(r"\n([ \t]*+)<metadata", inner)
+    pad = indent.group(1) if indent is not None else "   "
+    lines = "".join(
+        f"{pad}<metadata key={quoteattr(key)} value={quoteattr(value)}/>\n"
+        for key, value in settings
+    )
+    if not inner.endswith("\n"):
+        inner += "\n"
+    return f"{open_tag}{inner}{lines}{close}"
+
+
+def set_part_defaults(
+    model_settings: str, defaults: PartOverrides, *, skip: Collection[str] = ()
+) -> str:
+    """``model_settings`` with each printed part of a slot in ``defaults`` carrying that
+    slot's settings as :func:`set_part_settings` writes them, except a key the part, its
+    object (outside its parts) or ``skip`` has: a default never replaces a value a copy
+    states (#9992). The text is rewritten and read back as :func:`set_part_settings`
+    does, so :class:`PartSettingsUnwritableError` is raised for a part that did not take
+    its keys, or took another slot's."""
+    _parsed_model_settings(model_settings)
+    wanted = dict(defaults)
+    refused = frozenset(skip)
+
+    def part(found: _Part, slot: int | None, printed: bool) -> str:
+        settings = wanted.get(slot or 0) if printed else None
+        if not settings:
+            return found.text
+        stated = refused | found.object_keys | _written_keys(found.inner or "")
+        unset = tuple((key, value) for key, value in settings if key not in stated)
+        return _with_settings(found, unset) if unset else found.text
+
+    written = _each_part(model_settings, part)
+    _check_written(
+        _parsed_model_settings(model_settings),
+        _parsed_model_settings(written),
+        wanted,
+        defaults_skip=refused,
+    )
+    return written
+
+
 def _check_written(
-    before: ET.Element, after: ET.Element, wanted: Mapping[int, tuple[tuple[str, str], ...]]
+    before: ET.Element,
+    after: ET.Element,
+    wanted: Mapping[int, tuple[tuple[str, str], ...]],
+    *,
+    defaults_skip: frozenset[str] | None = None,
 ) -> None:
     """Raise :class:`PartSettingsUnwritableError` unless each part of ``after`` is its
     part of ``before`` with its own slot's settings, read with ElementTree: a printed
@@ -1850,7 +1910,9 @@ def _check_written(
     another slot than ElementTree does is refused, whether it lacks its settings or
     took another slot's (#5646). A file with a part that is not in exactly one object
     (a nested object, or a part outside any object) is refused too, because the parts
-    of ``after`` and ``before`` could not be paired (#5656)."""
+    of ``after`` and ``before`` could not be paired (#5656). With ``defaults_skip`` the
+    settings are defaults (:func:`set_part_defaults`): a key the part or its object had
+    before, or in ``defaults_skip``, keeps the values it had."""
     keys = {key for settings in wanted.values() for key, _ in settings}
 
     def values(element: ET.Element, key: str) -> list[str | None]:
@@ -1869,32 +1931,76 @@ def _check_written(
         raise PartSettingsUnwritableError("a part is not in exactly one object")
     if len(in_order) != sum(1 for _ in before.iter("part")):
         raise PartSettingsUnwritableError("the parts changed in the write")
+    owners = {part: obj for obj in before.iter("object") for part in obj.iter("part")}
     for (element, slot, printed), old in zip(parts, before.iter("part"), strict=True):
         own = dict(wanted.get(slot, ())) if printed and slot is not None else {}
+        if defaults_skip is not None:
+            own = {
+                key: value
+                for key, value in own.items()
+                if key not in defaults_skip
+                and not values(old, key)
+                and not values(owners[old], key)
+            }
         for key in keys:
             expected = [own[key]] if key in own else values(old, key)
             if values(element, key) != expected:
                 raise PartSettingsUnwritableError(f"a part of slot {slot} did not take {key}")
 
 
-def with_part_settings(payload: bytes, overrides: PartOverrides | None) -> bytes:
-    """``payload`` with :func:`set_part_settings` applied to its
-    ``model_settings.config``; unchanged with no overrides or no such file. Raises
-    :class:`PartSettingsUnwritableError` for a ``model_settings.config`` past
-    :data:`MAX_MODEL_SETTINGS_BYTES` (read in chunks, never past it), not UTF-8, or one
-    :func:`set_part_settings` refuses."""
-    if not overrides:
-        return payload
+def _model_settings_text(payload: bytes) -> str | None:
+    """``payload``'s ``model_settings.config`` as text, to be written into and rezipped
+    (:func:`rezipped`); ``None`` with no such file. Raises
+    :class:`PartSettingsUnwritableError` for an archive whose entries declare more than
+    :data:`MAX_UNCOMPRESSED_BYTES` in all, since the rezip inflates each entry it does
+    not copy raw, for a ``model_settings.config`` past
+    :data:`MAX_MODEL_SETTINGS_BYTES` (read in chunks, never past it), not UTF-8, or not
+    a zip."""
     try:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             if MODEL_SETTINGS_NAME not in archive.namelist():
-                return payload
+                return None
+            if sum(info.file_size for info in archive.infolist()) > MAX_UNCOMPRESSED_BYTES:
+                raise PartSettingsUnwritableError(
+                    f"the archive inflates past {MAX_UNCOMPRESSED_BYTES} bytes"
+                )
             raw = _read_capped(archive, MODEL_SETTINGS_NAME, MAX_MODEL_SETTINGS_BYTES)
-        text = raw.decode("utf-8")
+        return raw.decode("utf-8")
+    except PartSettingsUnwritableError:
+        raise
     except (zipfile.BadZipFile, ValueError) as error:
         raise PartSettingsUnwritableError(str(error)) from error
-    changed = set_part_settings(text, overrides).encode("utf-8")
-    return rezipped(payload, {MODEL_SETTINGS_NAME: changed})
+
+
+def _with_model_settings(payload: bytes, change: Callable[[str], str]) -> bytes:
+    """``payload`` with ``change`` applied to its ``model_settings.config``; unchanged
+    with no such file. Raises :class:`PartSettingsUnwritableError` as
+    :func:`_model_settings_text` does, and whatever ``change`` raises."""
+    text = _model_settings_text(payload)
+    if text is None:
+        return payload
+    return rezipped(payload, {MODEL_SETTINGS_NAME: change(text).encode("utf-8")})
+
+
+def with_part_settings(payload: bytes, overrides: PartOverrides | None) -> bytes:
+    """``payload`` with :func:`set_part_settings` applied to its
+    ``model_settings.config``; unchanged with no overrides or no such file. Raises
+    :class:`PartSettingsUnwritableError` as :func:`_with_model_settings` does, or for one
+    :func:`set_part_settings` refuses."""
+    if not overrides:
+        return payload
+    return _with_model_settings(payload, lambda text: set_part_settings(text, overrides))
+
+
+def with_part_defaults(
+    payload: bytes, defaults: PartOverrides, *, skip: Collection[str] = ()
+) -> bytes:
+    """``payload`` with :func:`set_part_defaults` applied to its
+    ``model_settings.config``; unchanged with no defaults or no such file. Raises
+    :class:`PartSettingsUnwritableError` as :func:`with_part_settings` does."""
+    if not defaults:
+        return payload
+    return _with_model_settings(payload, lambda text: set_part_defaults(text, defaults, skip=skip))
 
 
 #: Bambu Studio's full project_settings.config is ~80 KB; more is not one, but a zip bomb.
@@ -2654,6 +2760,237 @@ def part_settings_slots(payload: bytes) -> set[int] | None:
     return printed_part_slots(text)
 
 
+#: The most triangles :func:`slot_volumes` reads from one file. A file past it has no
+#: volumes, and a caller falls back to the slot order it uses without them.
+MAX_VOLUME_TRIANGLES = 1_000_000
+
+
+def _metadata_value(element: ET.Element, key: str) -> str | None:
+    return next((m.get("value") for m in element.findall("metadata") if m.get("key") == key), None)
+
+
+def _scale(transform: str | None) -> float:
+    """How much a component's ``transform`` scales a volume: the absolute determinant of
+    its 3 by 3 part, 1 without one."""
+    values = [float(value) for value in (transform or "").split()]
+    return (
+        abs(float(np.linalg.det(np.array(values[:9]).reshape(3, 3)))) if len(values) == 12 else 1.0
+    )
+
+
+def slot_volumes(payload: bytes, plate_id: int | None) -> dict[int, float] | None:
+    """Each slot's summed mesh volume (mm³) of its printed parts on plate ``plate_id``
+    (every plate for ``None``), a part counted once per instance of its object on the
+    plate (#9992). A part's slot is :func:`printed_part_slots`'; its mesh is the object
+    with the part's id in the model file its object's component names, scaled by that
+    component's transform. A slot with no part on the plate is not a key.
+
+    ``None`` when the volumes cannot be told: a painted file (a slot is also painted onto
+    faces), a file with no ``model_settings.config`` or a part whose mesh is not found, a
+    nested object, or one past a read cap (:data:`MAX_MODEL_SETTINGS_BYTES`,
+    :data:`MAX_UNCOMPRESSED_BYTES`, :data:`MAX_VOLUME_TRIANGLES`), or not readable."""
+    return plate_volumes(payload, plate_id).volumes
+
+
+@dataclass(frozen=True)
+class PlateVolumes:
+    """What :func:`plate_volumes` read of a plate's printed parts."""
+
+    #: Each slot's summed mesh volume (mm³), as :func:`slot_volumes` gives it.
+    volumes: dict[int, float] | None
+    #: Whether a printed part is painted, so it prints in more than its own slot's
+    #: filament. When a cap or an unreadable mesh stops the parse, any painting in the
+    #: file's entries counts (:func:`_painted_anywhere`).
+    painted: bool
+    #: Whether the file has a ``model_settings.config``: without one no part can take a
+    #: setting, and :func:`with_part_defaults` leaves the file unchanged.
+    settings: bool = True
+
+
+#: What :mod:`zipfile` raises for an entry it cannot inflate, besides
+#: :class:`zipfile.BadZipFile`: a corrupt deflate stream (:class:`zlib.error`), a
+#: truncated one (:class:`EOFError`), an encrypted entry (:class:`RuntimeError`) or an
+#: unknown compression method (:class:`NotImplementedError`).
+_UNINFLATABLE = (zlib.error, EOFError, RuntimeError, NotImplementedError)
+
+
+def plate_volumes(payload: bytes, plate_id: int | None) -> PlateVolumes:
+    """:func:`slot_volumes`, and whether a printed part on the plate is painted, from
+    the one parse of the plate's meshes (#9992): a painted part prints in several slots'
+    filaments, so no one slot's per-part settings may set it. A file that is not a zip,
+    with no ``model_settings.config`` (``settings`` false) or with a nested object
+    counts as not painted: :func:`with_part_defaults` refuses the first and the last,
+    and leaves the second unchanged. An entry that cannot be inflated counts as
+    painted, since painting is not ruled out."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            if MODEL_SETTINGS_NAME not in archive.namelist():
+                return PlateVolumes(None, painted=False, settings=False)
+            raw = _read_capped(archive, MODEL_SETTINGS_NAME, MAX_MODEL_SETTINGS_BYTES)
+            settings = _parsed_model_settings(raw.decode("utf-8"))
+            try:
+                return _slot_volumes(archive, settings, plate_id)
+            except (PaintCodeTooLongError, *_UNINFLATABLE):
+                return PlateVolumes(None, painted=True)
+            except (zipfile.BadZipFile, KeyError, ValueError, ET.ParseError):
+                # A cap or an unreadable mesh stopped the parse before it saw every part.
+                return PlateVolumes(None, painted=_painted_anywhere(archive))
+    except _UNINFLATABLE:
+        return PlateVolumes(None, painted=True)
+    except (zipfile.BadZipFile, KeyError, ValueError, ET.ParseError):
+        return PlateVolumes(None, painted=False, settings=False)
+
+
+def takes_part_defaults(
+    payload: bytes, defaults: PartOverrides, *, skip: Collection[str] = ()
+) -> bool:
+    """Whether :func:`with_part_defaults` writes ``defaults`` into ``payload``'s parts:
+    false for a file with no ``model_settings.config``, one whose
+    ``model_settings.config`` cannot be inflated (:data:`_UNINFLATABLE`, which
+    :func:`plate_volumes` counts as painted), or one it refuses
+    (:class:`PartSettingsUnwritableError`). The text is written and checked as
+    :func:`set_part_defaults` does, but not rezipped."""
+    try:
+        text = _model_settings_text(payload)
+    except (PartSettingsUnwritableError, *_UNINFLATABLE):
+        return False
+    if text is None:
+        return False
+    try:
+        set_part_defaults(text, defaults, skip=skip)
+    except PartSettingsUnwritableError:
+        return False
+    return True
+
+
+#: A painted triangle's attribute, Bambu Studio's (:data:`PAINT_ATTRIBUTE`) or
+#: PrusaSlicer's (:data:`_PRUSA_PAINT`), with a value that is not empty, in either
+#: quote and with blanks around ``=`` as XML allows.
+_PAINTED = re.compile(
+    rb"""(?:%s(?<=\s%s)|mmu_segmentation)\s*=\s*["'][^"']""" % ((PAINT_ATTRIBUTE.encode(),) * 2)
+)
+#: The entries :func:`_painted_anywhere` does not scan: images hold no mesh.
+_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp")
+#: The bytes of one read kept for the next, so an attribute split across two reads is
+#: still found.
+_PAINTED_OVERLAP = 64
+
+
+def _painted_anywhere(archive: zipfile.ZipFile) -> bool:
+    """Whether an entry of ``archive`` holds a painted triangle (:data:`_PAINTED`), found
+    by scanning its bytes in :data:`_CHUNK` reads rather than parsing them. Every entry
+    but an image is scanned, since a component's ``p:path`` may name a mesh entry by any
+    name. True too when the entries inflate past :data:`MAX_UNCOMPRESSED_BYTES` in all,
+    or one cannot be read: painting that cannot be ruled out counts."""
+    total = 0
+    try:
+        for info in archive.infolist():
+            if info.is_dir() or info.filename.lower().endswith(_IMAGE_SUFFIXES):
+                continue
+            tail = b""
+            with archive.open(info) as entry:
+                while chunk := entry.read(_CHUNK):
+                    total += len(chunk)
+                    if total > MAX_UNCOMPRESSED_BYTES:
+                        return True
+                    window = tail + chunk
+                    if _PAINTED.search(window):
+                        return True
+                    tail = window[-_PAINTED_OVERLAP:]
+    except (zipfile.BadZipFile, ValueError, *_UNINFLATABLE):
+        return True
+    return False
+
+
+def _slot_volumes(
+    archive: zipfile.ZipFile, settings: ET.Element, plate_id: int | None
+) -> PlateVolumes:
+    instances: Counter[str] = Counter()
+    for plate in settings.iter("plate"):
+        if plate_id is None or _metadata_value(plate, "plater_id") == str(plate_id):
+            for instance in plate.iter("model_instance"):
+                instances[_metadata_value(instance, "object_id") or ""] += 1
+    owners = {part: obj for obj in settings.iter("object") for part in obj.iter("part")}
+    # A nested object, or a part outside any object, would count a part twice or never:
+    # `_check_written` refuses the same files.
+    if len(owners) != sum(1 for _ in settings.iter("part")) or any(
+        obj.find(".//object") is not None for obj in settings.iter("object")
+    ):
+        return PlateVolumes(None, painted=False)
+    wanted = [
+        (part, slot, instances[owners[part].get("id", "")])
+        for part, slot in _printed_parts(settings)
+        if instances[owners[part].get("id", "")]
+    ]
+    volumes: dict[int, float] = {}
+    if not wanted:
+        return PlateVolumes(volumes, painted=False)
+    triangles, size = MAX_VOLUME_TRIANGLES, MAX_UNCOMPRESSED_BYTES
+    models: dict[str, ParsedModel] = {}
+
+    def model(name: str) -> ParsedModel:
+        nonlocal triangles, size
+        if name not in models:
+            found = parse_model(
+                archive, name, size, max_triangles=triangles, max_vertices=3 * triangles
+            )
+            triangles -= sum(len(arrays.faces) for arrays in found.meshes.values())
+            size -= archive.getinfo(name).file_size
+            models[name] = found
+        return models[name]
+
+    root = model(ROOT_MODEL_NAME).root
+    objects = {obj.get("id"): obj for obj in root.iter(f"{{{CORE_NS}}}object")}
+    item_scale: dict[str | None, float] = {}
+    for item in root.iter(f"{{{CORE_NS}}}item"):
+        item_scale.setdefault(item.get("objectid"), _scale(item.get("transform")))
+    # Each part is read past one whose mesh is not found, so a painted part after it is
+    # still seen.
+    found_all = True
+    painted = False
+    for part, slot, count in wanted:
+        part_id = part.get("id")
+        owner = owners[part].get("id")
+        parent = objects.get(owner)
+        component = next(
+            (
+                c
+                for c in (parent.iter(f"{{{CORE_NS}}}component") if parent is not None else ())
+                if c.get("objectid") == part_id
+            ),
+            None,
+        )
+        if component is None:
+            found_all = False
+            continue
+        path = (component.get(f"{{{PRODUCTION_NS}}}path") or "").lstrip("/") or ROOT_MODEL_NAME
+        if path not in archive.namelist():
+            found_all = False
+            continue
+        found = model(path)
+        mesh = next(
+            (
+                m
+                for o in found.root.iter(f"{{{CORE_NS}}}object")
+                if o.get("id") == part_id
+                for m in o.iter(_MESH)
+            ),
+            None,
+        )
+        arrays = found.meshes.get(mesh) if mesh is not None else None
+        if arrays is None:
+            found_all = False
+            continue
+        if arrays.paint or arrays.prusa_painted:
+            painted = True
+            continue
+        volume = abs(signed_volume(arrays.vertices, arrays.faces))
+        volumes[slot] = volumes.get(slot, 0.0) + (
+            volume * _scale(component.get("transform")) * item_scale.get(owner, 1.0) * count
+        )
+    return PlateVolumes(volumes if found_all and not painted else None, painted=painted)
+
+
 #: The colour an STL is wrapped in: it carries none, and a print recolors it for its
 #: spool (#476).
 STL_COLOUR = "#FFFFFF"
@@ -2714,5 +3051,19 @@ def rezipped(payload: bytes, changed: Mapping[str, bytes]) -> bytes:
             ):
                 copy_raw(source, info, out, date_time=ZIP_TIMESTAMP)
                 continue
-            out.writestr(entry, changed[name] if name in changed else archive.read(info))
+            out.writestr(entry, changed[name] if name in changed else _inflated(archive, info))
     return buffer.getvalue()
+
+
+def _inflated(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+    """``info``'s bytes, inflated in :data:`_CHUNK` reads, which :mod:`zipfile` stops at
+    the entry's declared size. ``archive.read`` inflates the whole compressed stream in
+    one call before it trims to that size, so a small entry declared over a bomb takes
+    its full inflated size in memory: measured 2026-12-06 on CPython 3.12.3, an entry
+    declared at 10 bytes over 200 MiB of deflated zeros peaked at 437 MiB under
+    ``tracemalloc`` with ``read`` and at 2 MiB in these reads."""
+    data = bytearray()
+    with archive.open(info) as entry:
+        while chunk := entry.read(_CHUNK):
+            data += chunk
+    return bytes(data)

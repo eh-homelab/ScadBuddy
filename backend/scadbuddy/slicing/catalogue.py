@@ -54,7 +54,7 @@ from scadbuddy.bambuddy.catalogue import Catalogue, PresetChoice, _catalogue
 from scadbuddy.bambuddy.client import BambuddyClient
 from scadbuddy.bambuddy.models import PresetRef
 from scadbuddy.bambuddy.slot_presets import is_slot_preset
-from scadbuddy.slicing.own_presets import OwnRow, PresetKind, sb_ref
+from scadbuddy.slicing.own_presets import OwnRow, PresetKind, sb_ref, split_process_values
 from scadbuddy.slicing.profiles import (
     Flat,
     Kind,
@@ -378,9 +378,12 @@ def _own_answered_for(row: OwnRow) -> tuple[str, str, PresetKind]:
 
 def _own_flattens_over(profiles: Profiles, row: OwnRow, doc: dict[str, Any]) -> _Flattened:
     """Whether ``doc``, ``row``'s document, flattens over the tree, and what the
-    catalogue's row takes from the flattened preset."""
+    catalogue's row takes from the flattened preset. A filament preset's process values
+    are taken out first (`split_process_values`), as the slice takes them out."""
     answered_for = _own_answered_for(row)
     try:
+        if row.kind == "filament":
+            doc, _ = split_process_values(doc, where=f"filament preset {sb_ref(row.id)}")
         flat = profiles.flatten_over(row.kind, row.name, doc)
     except ProfileImageError:
         raise
