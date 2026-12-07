@@ -38,6 +38,11 @@ process values reach the slice; off, none does. Bambuddy's slicer has no channel
 so its plan never sets the flag, whatever the request says. A quote records the switch with
 its print setup (`orders/quote.py` `SETUP_FIELDS`) and its print takes it from the quote,
 and Print again opens on the one the run chose (`RecordedChoices`).
+The check, asked for the baselines (`process_values`), names what the slice would apply:
+`PrintCheck.filament_process_values` (each slot's `per_part` and `print_wide` values) and
+`filament_print_wide` (one value per key over the plate's slots), both `null` when the
+slice applies none or the check covers every plate. Each slot's per-part values also sit
+under the template's in `slot_part_settings` (`print_run._part_baselines`).
 
 The quality step (`components/print/QualityStep.tsx`) chooses the process: the tier's,
 or any process for the nozzle size in its "Bambu" group (`ChoicesView.processes`). On the

@@ -9,11 +9,14 @@ with the largest printed volume.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Final, Literal
 
-from scadbuddy.bambuddy.models import ProcessValue
+from scadbuddy.bambuddy.models import PresetRef, ProcessValue
+from scadbuddy.slicing.own_presets import sb_id
 from scadbuddy.slicing.part_keys import PART_KEYS
+from scadbuddy.slicing.presets import own_flat
+from scadbuddy.slicing.profiles import Profiles
 
 Order = Literal["lowest", "largest"]
 
@@ -34,6 +37,23 @@ def careful_order(key: str) -> Order | None:
         if key.endswith(suffix):
             return order
     return None
+
+
+async def slot_process_values(
+    refs: Sequence[PresetRef], profiles: Profiles
+) -> dict[int, dict[str, ProcessValue]]:
+    """The process values of each ScadBuddy filament preset among ``refs``, by slot (the
+    position from 1, as a plan's slots are); a slot whose preset is not ScadBuddy's own,
+    or has none, is not a key."""
+    found: dict[int, dict[str, ProcessValue]] = {}
+    for slot, ref in enumerate(refs, start=1):
+        own_id = sb_id(ref.id) if ref.source == "local" else None
+        if own_id is None:
+            continue
+        _, values = await own_flat("filament", ref, own_id, profiles)
+        if values:
+            found[slot] = values
+    return found
 
 
 def per_part(

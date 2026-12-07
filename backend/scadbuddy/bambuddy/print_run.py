@@ -246,10 +246,13 @@ from scadbuddy.render.bambu3mf import (
     PartSettingsUnwritableError,
     part_settings_slots,
     plate_overrides,
+    plate_volumes,
     stated_tower_off,
 )
 from scadbuddy.render.plate import plate_for
 from scadbuddy.slicing.catalogue import catalogue_for
+from scadbuddy.slicing.own_presets import sb_ref
+from scadbuddy.slicing.process_values import per_part, print_wide, slot_process_values
 from scadbuddy.slicing.profiles import ProfileError, ProfileImageError, Profiles
 from scadbuddy.slicing.values import values_for
 
@@ -1180,6 +1183,18 @@ async def run_part_settings(
     return laid_under(await template_part_settings(source, client), request.part_settings)
 
 
+class SlotProcessValues(BaseModel):
+    """The process values of the ScadBuddy filament preset ``ref`` (named ``name``) in
+    ``slot`` (#9992), sorted as a slice sorts them (`slicing/process_values.py`): the
+    ones written on the slot's printed parts, and the print-wide ones."""
+
+    slot: int
+    ref: str
+    name: str
+    per_part: dict[str, ProcessValue]
+    print_wide: dict[str, ProcessValue]
+
+
 class PrintCheck(BaseModel):
     """What the run would refuse for the dialog's choices before Print (#755, #760).
     ``errors`` holds the run's 422 detail word for word (#758 review); ``warnings`` what
@@ -1221,6 +1236,16 @@ class PrintCheck(BaseModel):
     #: request chooses (#6758, :func:`check_tower`), with a fix the dialog and the agent
     #: send as process overrides. ``None`` when there is no tower to judge.
     prime_tower: TowerCheck | None = None
+    #: The process values of each slot's ScadBuddy filament preset that the slice applies
+    #: (#9992), for the plate the check covers; only a slot that has some is listed.
+    #: ``None`` when the slice applies none: the request turned them off, the slicer is
+    #: Bambuddy's, the check covers every plate at once, it did not ask for the
+    #: baselines (``process_values``), or no copy is read.
+    filament_process_values: list[SlotProcessValues] | None = None
+    #: The print-wide values the slice takes of those, one per key over the plate's
+    #: slots (`slicing/process_values.py` `print_wide`); ``None`` as
+    #: :attr:`filament_process_values`.
+    filament_print_wide: dict[str, ProcessValue] | None = None
 
     _parts_set_only = model_serializer(mode="wrap")(
         lambda self, handler: parts_set_only(
@@ -1574,8 +1599,9 @@ async def _slot_errors(
     reads: SbSpoolReads | None = None,
     printer_reads: PrinterReads | None = None,
     early_presets: EarlyPresets | None = None,
-) -> list[str]:
-    """The run's slot refusals for ``request``, judged before anything is uploaded for it
+) -> tuple[list[str], list[Resolved]]:
+    """The run's slot refusals for ``request`` (with each plate's resolution, which the
+    check's filament baselines read), judged before anything is uploaded for it
     (#1050): read from a copy Bambuddy already has, which has the same slots as the one
     the run prints, as :func:`filament_options` reads them. An output's slots and a
     library file's are read from the file itself (#2720, #2550); with neither and no copy
@@ -1589,10 +1615,10 @@ async def _slot_errors(
     (`resolve_plates` ``early``)."""
     if source.is_sliced or prepared.catalogue is None:
         # Nothing resolves a preset for a sliced file (#2671); Bambuddy maps its slots.
-        return []
+        return [], []
     read_file = await source.file_read_already(client)
     if read_file is None:
-        return []
+        return [], []
     per_plate = await gather_plate_options(
         client,
         library_file_id=read_file.id,
@@ -1615,7 +1641,7 @@ async def _slot_errors(
             with_trays(options, prepared.printer_status, prepared.printer_id)
             for options in per_plate
         ]
-    _, errors = await resolve_plates(
+    resolved, errors = await resolve_plates(
         client,
         prepared.plate_ids,
         per_plate,
@@ -1625,7 +1651,7 @@ async def _slot_errors(
         presets=presets,
         early=None if native else early_presets,
     )
-    return errors
+    return errors, resolved
 
 
 def _names_a_printer(
@@ -1914,7 +1940,7 @@ async def check_print(
         # The run's 422 after its upload (#1050): every slot refusal, joined as it joins
         # them.
         with span("print_check.slot_errors"):
-            slot_errors = await _slot_errors(
+            slot_errors, resolved = await _slot_errors(
                 client,
                 source,
                 request,
@@ -1960,7 +1986,25 @@ async def check_print(
     with span("print_check.tower"):
         prime_tower = await check_tower(client, source, request, prepared.printer_model)
     # Last, so the reads above (`read` keeps each preset's answer) are not made again.
-    baselines = await _part_baselines(source, process, read, client) if process_values else {}
+    baselines = (
+        await _part_baselines(
+            source,
+            process,
+            read,
+            client,
+            await _filament_values(
+                source,
+                client,
+                request,
+                prepared,
+                resolved,
+                profiles,
+                native_slicing=settings.slicer_backend == "native",
+            ),
+        )
+        if process_values
+        else {}
+    )
     return PrintCheck(
         errors=errors,
         objects=objects,
@@ -2200,7 +2244,7 @@ async def _native_check(
     else:
         errors = []
     with span("print_check.slot_errors"):
-        slot_errors = await _slot_errors(
+        slot_errors, resolved = await _slot_errors(
             None,
             source,
             request,
@@ -2227,7 +2271,19 @@ async def _native_check(
     with span("print_check.tower"):
         prime_tower = await check_tower(None, source, request, prepared.printer_model)
     # Last, so the reads above (`read` keeps each preset's answer) are not made again.
-    baselines = await _part_baselines(source, process, read, None) if process_values else {}
+    baselines = (
+        await _part_baselines(
+            source,
+            process,
+            read,
+            None,
+            await _filament_values(
+                source, None, request, prepared, resolved, profiles, native_slicing=True
+            ),
+        )
+        if process_values
+        else {}
+    )
     return PrintCheck(
         errors=errors,
         objects=objects,
@@ -2262,10 +2318,13 @@ async def _part_baselines(
     process: PresetRef | None,
     read: ReadPresetValues,
     client: BambuddyClient | None,
+    filament: tuple[list[SlotProcessValues], dict[str, ProcessValue]] | None = None,
 ) -> dict[str, Any]:
     """``PrintCheck.process_part_settings`` and ``slot_part_settings`` (#5627): what each
     slot prints with when the request sets nothing, which the dialog's controls open on
-    and compare against."""
+    and compare against: the process's values, each slot's filament preset's per-part
+    values over them (``filament``, #9992), and the template's over those. Also the
+    check's filament values."""
     with span("print_check.process_part_settings"):
         read_parts = await _process_part_settings(source, process, read)
     process_parts, inexact = read_parts if read_parts else (None, [])
@@ -2274,18 +2333,94 @@ async def _part_baselines(
         with span("print_check.template_part_settings"):
             template = await template_part_settings(source, client)
     under = process_parts.model_dump(exclude_none=True) if process_parts else {}
+    from_filament = {
+        slot.slot: _filament_part_settings(slot.per_part)
+        for slot in (filament[0] if filament else [])
+        if slot.per_part
+    }
+    slots = sorted({*(template or {}), *from_filament}) if process_parts else []
     return {
         "process_part_settings": process_parts,
         "process_inexact": inexact,
         "slot_part_settings": (
             {
-                slot: PartSettings(**{**under, **settings.model_dump(exclude_none=True)})
-                for slot, settings in template.items()
+                slot: PartSettings(
+                    **{
+                        **under,
+                        **from_filament.get(slot, {}),
+                        **(
+                            template[slot].model_dump(exclude_none=True)
+                            if template and slot in template
+                            else {}
+                        ),
+                    }
+                )
+                for slot in slots
             }
-            if template
-            else None
+            or None
         ),
+        "filament_process_values": filament[0] if filament else None,
+        "filament_print_wide": filament[1] if filament else None,
     }
+
+
+def _filament_part_settings(values: Mapping[str, ProcessValue]) -> dict[str, Any]:
+    """A slot's per-part filament values as the dialog's part settings: the named
+    fields as the process's own are read (`process_part_settings`), every other key as
+    it is."""
+    named = process_part_settings(values).model_dump(exclude_none=True)
+    others = {k: v for k, v in values.items() if k not in PartSettings.model_fields}
+    return {**named, **others}
+
+
+async def _filament_values(
+    source: PrintSource,
+    client: BambuddyClient | None,
+    request: PrintRunRequest,
+    prepared: PreparedRun,
+    resolved: list[Resolved],
+    profiles: Profiles | None,
+    *,
+    native_slicing: bool,
+) -> tuple[list[SlotProcessValues], dict[str, ProcessValue]] | None:
+    """The process values the slice would take from the slots' ScadBuddy filament
+    presets (#9992) and the print-wide ones over the slots, as `slice_prepare` takes
+    them. ``None`` when it takes none: Bambuddy's slicer, the request's switch off, a
+    check of every plate at once (each plate has its own slots), or no resolved plate."""
+    if (
+        not native_slicing
+        or profiles is None
+        or request.filament_process_values is False
+        or len(prepared.plate_ids) != 1
+        or len(resolved) != 1
+    ):
+        return None
+    with span("print_check.filament_process_values"):
+        values = await slot_process_values(resolved[0].filament_presets, profiles)
+        if not values or profiles.own is None:
+            return [], {}
+        names = {sb_ref(row.id): row.name for row in await profiles.own.rows()}
+        volumes = None
+        if len(values) > 1:
+            payload = await source.fetched_3mf(client)
+            if payload is not None:
+                plate = None if source.slices_whole_file else prepared.plate_ids[0]
+                read_volumes = await traced_thread(
+                    "print_check.slot_volumes", plate_volumes, payload, plate
+                )
+                volumes = read_volumes.volumes
+    refs = resolved[0].filament_presets
+    slots = [
+        SlotProcessValues(
+            slot=slot,
+            ref=refs[slot - 1].id,
+            name=names.get(refs[slot - 1].id, refs[slot - 1].id),
+            per_part=per_part({slot: own})[slot],
+            print_wide=print_wide({slot: own}, None),
+        )
+        for slot, own in sorted(values.items())
+    ]
+    return slots, print_wide(values, volumes)
 
 
 async def _process_part_settings(
