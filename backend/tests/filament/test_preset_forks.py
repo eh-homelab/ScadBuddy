@@ -28,6 +28,12 @@ def test_a_credential_key_never_merges() -> None:
     )
 
 
+def test_a_dotted_credential_key_never_merges() -> None:
+    base = {"name": "B", "process_overrides": {"wall_loops": "2"}}
+    own = {"name": "F", "process_overrides.printhost_user": "u"}
+    assert merge(base, own) == {"name": "F", "process_overrides": {"wall_loops": "2"}}
+
+
 def test_name_is_never_a_change() -> None:
     assert fork_changes({"name": "Old", "a": "1"}, {"name": "New", "a": "1"}) == []
 

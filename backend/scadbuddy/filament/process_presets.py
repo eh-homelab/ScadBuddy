@@ -2,11 +2,12 @@
 activities on the ``library`` queue (plan `docs/superpowers/plans/2026-12-06-process-presets.md`).
 
 The system list is read from the image's tree (`slicing/profiles.py` `Profiles`), which Go
-core has no copy of. A copy is a ``process`` preset over a system one: its document is
-``{name, inherits, compatible_printers}`` and the slice flattens it over the tree
-(`Profiles.flatten_over`). It shares the helpers of `preset_writes.py` (`_parsed`, `_write`,
-`_committed`). Each refusal is a non-retryable `ApplicationError` whose ``type`` is one of the
-codes below or of `preset_writes.py`.
+core has no copy of. A copy is a ``process`` or, since #9992 (Ruling 16), a ``filament``
+preset over a system one of its kind: its document is ``{name, inherits,
+compatible_printers}`` and the slice flattens it over the tree (`Profiles.flatten_over`). It
+shares the helpers of `preset_writes.py` (`_parsed`, `_write`, `_committed`, `_mirrored`).
+Each refusal is a non-retryable `ApplicationError` whose ``type`` is one of the codes below or
+of `preset_writes.py`.
 """
 
 from __future__ import annotations
@@ -27,14 +28,22 @@ from scadbuddy.filament.preset_writes import (
     PresetName,
     PresetWritten,
     _committed,
+    _mirrored,
     _parsed,
     _refused,
     _replayed,
     _write,
 )
-from scadbuddy.filament.sb_presets import Conn, create_on, document_bytes, keep_document
+from scadbuddy.filament.sb_presets import (
+    Conn,
+    FilamentPresetStore,
+    create_on,
+    document_bytes,
+    keep_document,
+)
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.slicing.catalogue import native_process_rows
+from scadbuddy.slicing.own_presets import PresetKind
 from scadbuddy.slicing.profiles import Flat, Profiles
 from scadbuddy.store import BlobStore
 
@@ -60,10 +69,10 @@ class SystemListInput(BaseModel):
 
 
 class PresetFromSystemInput(BaseModel):
-    """A copy of the system preset ``system_name`` named ``name``. It names no preset, so
-    its ledger key is the actor's and the key's alone (``preset_id`` is 0)."""
+    """A copy of the system preset ``system_name`` of ``kind`` named ``name``. It names no
+    preset, so its ledger key is the actor's and the key's alone (``preset_id`` is 0)."""
 
-    kind: Literal["process"]
+    kind: PresetKind
     system_name: str = Field(min_length=1, max_length=200)
     name: PresetName
     message: CommitMessage | None = None
@@ -87,6 +96,16 @@ def system_presets(profiles: Profiles) -> list[SystemPreset]:
         ),
         key=lambda preset: preset.name,
     )
+
+
+def system_filaments(profiles: Profiles) -> set[str]:
+    """The names of the tree's instantiable filament presets, as the catalogue offers them
+    (`slicing/catalogue.py` `_kind_rows`). File I/O: an async caller runs it in a thread."""
+    return {
+        name
+        for name, doc in profiles.documents("filament").items()
+        if doc.get("instantiation") != "false"
+    }
 
 
 def system_copy(system_name: str, name: str, flat: Flat) -> dict[str, Any]:
@@ -118,30 +137,37 @@ async def from_system(
     body: PresetFromSystemInput,
     history: PresetHistory | None = None,
 ) -> PresetWritten:
-    """A new ``manual`` ``process`` preset over the system preset ``body.system_name``.
-    A key already in the ledger answers its first reply before anything reads the tree.
-    Otherwise refused without a tree (`NO_SYSTEM_PRESETS`), for a name the tree lacks
+    """A new ``manual`` preset of ``body.kind`` over the system preset
+    ``body.system_name`` of that kind. A key already in the ledger answers its first reply
+    before anything reads the tree. Otherwise refused without a tree (`NO_SYSTEM_PRESETS`),
+    for a name the tree lacks among its instantiable presets of the kind
     (`SYSTEM_PRESET_NOT_FOUND`) and for a copy named as its parent (``invalid_input``: it
-    would flatten as a loop). Its message is the writer's, else `from_system_message`. It is
-    never mirrored."""
+    would flatten as a loop). Its message is the writer's, else `from_system_message`. A
+    filament copy is mirrored as any manual filament preset (`_mirrored`); a process copy
+    never is."""
     written = await asyncio.to_thread(_replayed, pool, FROM_SYSTEM_ROUTE, body)
     if written is None:
         if profiles is None:
             raise _no_tree()
-        listed, version = await asyncio.to_thread(_tree_read, profiles)
-        if body.system_name not in {preset.name for preset in listed}:
-            raise _refused(SYSTEM_PRESET_NOT_FOUND, "no such Bambu Studio process preset")
+        names, version = await asyncio.to_thread(_tree_read, profiles, body.kind)
+        if body.system_name not in names:
+            raise _refused(SYSTEM_PRESET_NOT_FOUND, f"no such Bambu Studio {body.kind} preset")
         if body.name == body.system_name:
             msg = "a copy needs a name other than its system preset's"
             raise _refused(INVALID_INPUT, msg, [{"loc": ["name"], "msg": msg}])
         written = await _copied(pool, blobs, profiles, version, body)
     commit = await _committed(pool, blobs, history, written)
-    return PresetWritten(**written, mirror="off", commit=commit)
+    store = FilamentPresetStore(pool, lambda: blobs)
+    mirror = await _mirrored(pool, store, settings, written["preset_id"])
+    return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
-def _tree_read(profiles: Profiles) -> tuple[list[SystemPreset], str]:
-    """The system list and the tree's version: both read files, so a thread runs this."""
-    return system_presets(profiles), profiles.version
+def _tree_read(profiles: Profiles, kind: PresetKind) -> tuple[set[str], str]:
+    """The names of the tree's system presets of ``kind`` and the tree's version: both read
+    files, so a thread runs this."""
+    if kind == "filament":
+        return system_filaments(profiles), profiles.version
+    return {preset.name for preset in system_presets(profiles)}, profiles.version
 
 
 async def _copied(
@@ -151,7 +177,8 @@ async def _copied(
     version: str,
     body: PresetFromSystemInput,
 ) -> dict[str, Any]:
-    flat = await asyncio.to_thread(profiles.process, body.system_name)
+    read = profiles.filament if body.kind == "filament" else profiles.process
+    flat = await asyncio.to_thread(read, body.system_name)
     doc = system_copy(body.system_name, body.name, flat)
     key, sha256 = await keep_document(blobs, document_bytes(doc))
     message = body.message or from_system_message(body.system_name, version)
@@ -166,7 +193,7 @@ async def _copied(
             doc=doc,
             made_by=body.actor,
             message=message,
-            kind="process",
+            kind=body.kind,
         )
         return Replay(201, {"preset_id": made, "version": 1, "changed": True})
 

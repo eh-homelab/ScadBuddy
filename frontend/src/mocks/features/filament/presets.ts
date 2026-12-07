@@ -372,10 +372,12 @@ function nested(doc: Doc): Doc {
     if (key.startsWith(PROCESS_PREFIX)) values[key.slice(PROCESS_PREFIX.length)] = value
     else out[key] = value
   }
+  // A non-map `process_overrides` beside dotted keys is replaced; the slice refuses a non-map one.
   if (Object.keys(values).length) out[PROCESS_OVERRIDES] = values
   return out
 }
-const merge = (base: Doc, own: Doc): Doc => nested({ ...flat(clean(base)), ...flat(clean(own)) })
+/** `merge`: cleaned after `nested`, so a dotted credential key is stripped in its map too. */
+const merge = (base: Doc, own: Doc): Doc => clean(nested({ ...flat(base), ...flat(own) }))
 const ownOf = (merged: Doc, keys: string[]): Doc => nested(Object.fromEntries(Object.entries(flat(merged)).filter(([key]) => keys.includes(key))))
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const sortedKeys = (keys: Iterable<string>) => [...new Set(keys)].sort()
@@ -475,6 +477,10 @@ const KEY_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/
 const MAX_EDIT_KEYS = 500
 const CREDENTIAL_KEYS = new Set(['printhost_apikey', 'printhost_password', 'printhost_user'])
 const CREDENTIAL_PARTS = ['apikey', 'password', 'secret', 'token']
+/** `processKeyAllowed` of Go: never the bare map, and a process value's sub-key is `[A-Za-z0-9_]{1,110}` and no credential. */
+const PROCESS_SUB_KEY = /^[A-Za-z0-9_]{1,110}$/
+const processKeyAllowed = (key: string) =>
+  key !== PROCESS_OVERRIDES && (!key.startsWith(PROCESS_PREFIX) || (PROCESS_SUB_KEY.test(key.slice(PROCESS_PREFIX.length)) && !isCredential(key.slice(PROCESS_PREFIX.length))))
 /** `IsCredential` of Go: U+0130 is spelled as Python lowers it (an "i" and a combining dot above) before the lowercase. */
 const isCredential = (key: string) => {
   const lowered = key.replaceAll('\u0130', 'i\u0307').toLowerCase()
@@ -539,7 +545,7 @@ function editRefusal(body: PresetEdit): Response | null {
   const setKeys = set && typeof set === 'object' && !Array.isArray(set) ? Object.keys(set) : []
   const unsetKeys = Array.isArray(unset) ? unset.filter((item): item is string => typeof item === 'string') : []
   for (const field of [...setKeys, ...unsetKeys]) {
-    if (!KEY_PATTERN.test(field) || field === NAME || field === HEADER_KEY || isCredential(field)) return keyRefused(field)
+    if (!KEY_PATTERN.test(field) || field === NAME || field === HEADER_KEY || isCredential(field) || !processKeyAllowed(field)) return keyRefused(field)
   }
   if (!Number.isInteger(body.expected_version) || body.expected_version < 1) return invalid('expected_version: the field is required, as an integer')
   const nameProblem = nameRefusal(body.name, false)
@@ -645,6 +651,9 @@ function applyRestore(one: Seeded, body: PresetRestore): Outcome {
 
 /** `_edit_once`: a whole preset's document edited, or a fork's own keys edited over its base at the pin (an inherited key cannot be unset). */
 function applyEdit(one: Seeded, body: PresetEdit): Outcome {
+  // `_no_process_values`: a process value is a filament preset's (#9992).
+  const named = [...Object.keys(body.set ?? {}), ...(body.unset ?? [])].find((key) => key.startsWith(PROCESS_PREFIX))
+  if (one.row.kind === 'process' && named !== undefined) return refuse(422, 'invalid_input', `a process preset holds no filament process value such as ${shown(named)}`)
   const current = currentOf(one)?.document ?? {}
   const pin = pinOf(one)
   const name = body.name?.trim() ?? one.row.name
@@ -655,16 +664,18 @@ function applyEdit(one: Seeded, body: PresetEdit): Outcome {
     if (inherited !== undefined) return refuse(422, 'key_inherited', `the key ${shown(inherited)} comes from the base`, { key: shown(inherited) })
     const atPin = versionOf(find(pin.base_id)!, pin.base_version)?.document
     if (!atPin) return lost(pin.base_id)
-    const own = ownOf(current, pin.own_keys)
+    // Flat, so the pin owns each process value by its dotted key.
+    const own = flat(ownOf(current, pin.own_keys))
     for (const key of body.unset ?? []) delete own[key]
     Object.assign(own, body.set ?? {}, { [NAME]: name })
     document = merge(atPin, own)
     next = { ...pin, own_keys: sortedKeys([...Object.keys(own), NAME]) }
   } else {
-    document = { ...current }
-    if (body.name !== undefined) document.name = name
-    for (const [key, value] of Object.entries(body.set ?? {})) document[key] = value
-    for (const key of body.unset ?? []) delete document[key]
+    const kept = flat(current)
+    if (body.name !== undefined) kept.name = name
+    for (const [key, value] of Object.entries(body.set ?? {})) kept[key] = value
+    for (const key of body.unset ?? []) delete kept[key]
+    document = nested(kept)
   }
   if (same(document, current) && name === one.row.name && same(next, pin)) return { changed: false }
   addVersion(one, document, 'edit', body.message ?? null, next)

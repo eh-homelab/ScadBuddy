@@ -542,14 +542,17 @@ func TestAnEditOfTheHeaderKeyIsRefused(t *testing.T) {
 }
 
 // Plan ruling 11: a process value is edited by its dotted key, process_overrides.<key>. The
-// bare map, and a sub-key outside [A-Za-z0-9_]{1,111}, are no key of an edit.
+// bare map, and a sub-key outside [A-Za-z0-9_]{1,110}, are no key of an edit: the whole key
+// stays within 128 characters.
 func TestEditFieldsRefusesABareProcessOverrides(t *testing.T) {
+	long := "process_overrides." + strings.Repeat("k", 111)
 	for _, c := range []struct{ fields, key string }{
 		{`"set":{"process_overrides":{"outer_wall_speed":"150"}}`, "process_overrides"},
 		{`"unset":["process_overrides"]`, "process_overrides"},
 		{`"set":{"process_overrides.":"1"}`, "process_overrides."},
 		{`"set":{"process_overrides.a.b":"1"}`, "process_overrides.a.b"},
 		{`"unset":["process_overrides.a-b"]`, "process_overrides.a-b"},
+		{`"set":{"` + long + `":"1"}`, long[:shownKey] + "…"},
 	} {
 		_, bad := editFields(jsonv.MustParse(`{"expected_version":1,` + c.fields + `}`).(jsonv.Object))
 		if bad == nil || bad.code != keyRefused || bad.key != c.key {
@@ -559,6 +562,13 @@ func TestEditFieldsRefusesABareProcessOverrides(t *testing.T) {
 	body := `{"expected_version":1,"set":{"process_overrides.outer_wall_speed":"150"},"unset":["process_overrides.bridge_flow"]}`
 	if _, bad := editFields(jsonv.MustParse(body).(jsonv.Object)); bad != nil {
 		t.Errorf("a dotted key: %+v", bad)
+	}
+	if !processSubKey.MatchString(strings.Repeat("k", 110)) || processSubKey.MatchString(strings.Repeat("k", 111)) {
+		t.Errorf("a sub-key is 1 to 110 characters")
+	}
+	at110 := `{"expected_version":1,"set":{"process_overrides.` + strings.Repeat("k", 110) + `":"1"}}`
+	if _, bad := editFields(jsonv.MustParse(at110).(jsonv.Object)); bad != nil {
+		t.Errorf("a 110-character sub-key: %+v", bad)
 	}
 }
 

@@ -282,6 +282,55 @@ async def test_unsetting_an_own_key_takes_the_base_value_back(
     assert _pin_row(pg_pool, fork)["own_keys"] == ["name"]
 
 
+async def test_an_edit_of_a_fork_owns_each_process_value_it_sets(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    """A fork owns a process value by its dotted key, never the whole map: the base's
+    other values still read through, and an unset takes the base's value back."""
+    writes = _writes(pg_pool, tmp_path)
+    values = {"outer_wall_speed": "200", "bridge_flow": "1"}
+    base = await _make(pg_pool, writes.blobs, {"name": "Base", "process_overrides": values})
+    fork = (await writes.fork(base, "Fork")).preset_id
+
+    await writes.edit(
+        fork, "e1", expected_version=1, set={"process_overrides.outer_wall_speed": "150"}
+    )
+    await writes.edit(fork, "e2", expected_version=2, name="Fork 2")
+    await writes.edit(fork, "e3", expected_version=3, name="Fork 3")
+
+    assert await _doc(pg_pool, writes.blobs, fork) == {
+        "name": "Fork 3",
+        "process_overrides": {"outer_wall_speed": "150", "bridge_flow": "1"},
+    }
+    assert _pin_row(pg_pool, fork)["own_keys"] == ["name", "process_overrides.outer_wall_speed"]
+
+    done = await writes.edit(
+        fork, "e4", expected_version=4, set={"process_overrides.wall_loops": "3"}
+    )
+
+    assert (done.version, done.changed) == (5, True)
+    assert await _doc(pg_pool, writes.blobs, fork) == {
+        "name": "Fork 3",
+        "process_overrides": {"outer_wall_speed": "150", "bridge_flow": "1", "wall_loops": "3"},
+    }
+    owned = ["name", "process_overrides.outer_wall_speed", "process_overrides.wall_loops"]
+    assert _pin_row(pg_pool, fork)["own_keys"] == owned
+    fifth = _version_row(pg_pool, fork, 5)
+    assert fifth is not None and fifth["own_keys"] == owned
+
+    await writes.edit(fork, "e5", expected_version=5, unset=["process_overrides.outer_wall_speed"])
+
+    assert await _doc(pg_pool, writes.blobs, fork) == {
+        "name": "Fork 3",
+        "process_overrides": {"outer_wall_speed": "200", "bridge_flow": "1", "wall_loops": "3"},
+    }
+    assert _pin_row(pg_pool, fork)["own_keys"] == ["name", "process_overrides.wall_loops"]
+    error = await _refused(
+        writes.edit(fork, "e6", expected_version=6, unset=["process_overrides.bridge_flow"])
+    )
+    assert error.type == "key_inherited"
+
+
 async def test_unsetting_an_inherited_key_is_key_inherited(pg_pool: PgPool, tmp_path: Path) -> None:
     writes = _writes(pg_pool, tmp_path)
     base = await _make(pg_pool, writes.blobs, {"name": "Base", "a": "1"})
@@ -679,6 +728,24 @@ async def test_a_rebase_owns_only_what_differs(pg_pool: PgPool, tmp_path: Path) 
         False,
         f"Rebase sb-{preset} onto sb-{base} version 1",
     )
+
+
+async def test_a_rebase_owns_each_process_value_that_differs(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    mine = {"name": "Mine", "process_overrides": {"outer_wall_speed": "150", "bridge_flow": "1"}}
+    preset = await _make(pg_pool, writes.blobs, mine)
+    theirs = {"name": "Base", "process_overrides": {"outer_wall_speed": "200", "bridge_flow": "1"}}
+    base = await _make(pg_pool, writes.blobs, theirs)
+
+    await writes.rebase(preset, base_id=base, expected_version=1)
+
+    assert await _doc(pg_pool, writes.blobs, preset) == mine
+    owned = ["name", "process_overrides.outer_wall_speed"]
+    assert _pin_row(pg_pool, preset)["own_keys"] == owned
+    rebased = _version_row(pg_pool, preset, 2)
+    assert rebased is not None and rebased["own_keys"] == owned
 
 
 async def test_a_rebase_onto_itself_or_its_fork_is_cycle(pg_pool: PgPool, tmp_path: Path) -> None:

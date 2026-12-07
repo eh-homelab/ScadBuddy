@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+import httpx
 import pytest
+import respx
 
 from scadbuddy.filament.preset_writes import INVALID_INPUT, _ledger_key
 from scadbuddy.filament.process_presets import (
@@ -26,7 +29,7 @@ from scadbuddy.filament.sb_presets import FilamentPresetStore
 from scadbuddy.slicing.profiles import Kind, Profiles
 from scadbuddy.store.local import LocalBlobStore
 from tests.conftest import PgPool
-from tests.filament.test_preset_writes import OFF, _count, _refused
+from tests.filament.test_preset_writes import API, OFF, ON, _count, _refused
 from tests.slicing.conftest import PROFILES
 
 SYSTEM = "0.20mm Standard @BBL H2C"
@@ -183,3 +186,65 @@ async def test_a_copy_named_like_its_parent_is_invalid_input(
     error = await _refused(_copy(pg_pool, LocalBlobStore(tmp_path / "b"), _tree(), name=SYSTEM))
 
     assert error.type == INVALID_INPUT
+
+
+FILAMENT_SYSTEM = "Bambu PLA Basic @BBL H2C"
+
+
+@pytest.mark.requires_postgres
+@respx.mock
+async def test_from_system_copies_a_filament_preset(pg_pool: PgPool, tmp_path: Path) -> None:
+    """Ruling 16 of #9992: a copy of a Bambu system filament preset is a ``filament``
+    preset over it, and is mirrored as any manual preset."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    respx.get(f"{API}/local-presets/").mock(
+        return_value=httpx.Response(200, json={"filament": [], "printer": [], "process": []})
+    )
+    create = respx.post(f"{API}/local-presets/").mock(
+        return_value=httpx.Response(
+            200, json={"id": 41, "name": "My PLA", "preset_type": "filament", "source": "local"}
+        )
+    )
+    body = PresetFromSystemInput(
+        kind="filament",
+        system_name=FILAMENT_SYSTEM,
+        name="My PLA",
+        actor="ann",
+        idempotency_key="f1",
+    )
+
+    written = await from_system(pg_pool, blobs, ON, _tree(), body)
+
+    assert (written.version, written.changed, written.mirror) == (1, True, "sent")
+    with pg_pool.connection() as conn:
+        row = conn.execute(
+            "SELECT kind, source, blob_key, bb_preset_id FROM filament_presets WHERE id = %s",
+            (written.preset_id,),
+        ).fetchone()
+    assert row is not None
+    assert (row["kind"], row["source"], row["bb_preset_id"]) == ("filament", "manual", 41)
+    doc = {
+        "name": "My PLA",
+        "inherits": FILAMENT_SYSTEM,
+        "compatible_printers": ["Bambu Lab H2C 0.4 nozzle"],
+    }
+    assert await FilamentPresetStore(pg_pool, lambda: blobs).read(row["blob_key"]) == doc
+    assert json.loads(create.calls[0].request.content)["setting"] == doc
+
+
+@pytest.mark.requires_postgres
+@pytest.mark.parametrize(
+    ("kind", "system"),
+    [("filament", "Bambu PLA Basic @base"), ("filament", SYSTEM), ("process", FILAMENT_SYSTEM)],
+    ids=["not instantiable", "a process preset", "a filament preset"],
+)
+async def test_from_system_takes_a_system_preset_of_its_own_kind(
+    pg_pool: PgPool, tmp_path: Path, kind: Literal["filament", "process"], system: str
+) -> None:
+    body = PresetFromSystemInput(
+        kind=kind, system_name=system, name="Mine", actor="ann", idempotency_key="k"
+    )
+
+    error = await _refused(from_system(pg_pool, LocalBlobStore(tmp_path / "b"), OFF, _tree(), body))
+
+    assert error.type == SYSTEM_PRESET_NOT_FOUND

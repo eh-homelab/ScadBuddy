@@ -68,8 +68,9 @@ const (
 
 var (
 	editKey = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
-	// processSubKey is the sub-key of a process value's key, process_overrides.<sub-key>.
-	processSubKey = regexp.MustCompile(`^[A-Za-z0-9_]{1,111}$`)
+	// processSubKey is the sub-key of a process value's key, process_overrides.<sub-key>
+	// (preset_writes.py PROCESS_SUB_KEY), so the whole key fits editKey.
+	processSubKey = regexp.MustCompile(`^[A-Za-z0-9_]{1,110}$`)
 )
 
 // The problem types of crud/idempotency.py: KEY_REQUIRED_PROBLEM and KEY_PROBLEM.

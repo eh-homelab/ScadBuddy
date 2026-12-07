@@ -369,7 +369,9 @@ of Bambu Studio's process presets:
   name equal to the system name is 422 `invalid_input`. The default commit message is
   `Copy "<system name>" from Bambu Studio <version>`
   (`backend/scadbuddy/filament/process_presets.py`,
-  `tools/go/core/internal/filamentpresets/systemcopy.go`).
+  `tools/go/core/internal/filamentpresets/systemcopy.go`). With `kind: "filament"` (#9992) it
+  makes a `manual` filament preset the same way, over one of the tree's instantiable filament
+  presets, and mirrors it as any manual filament preset.
 
 The slice reads each key the document does not set from the inherited Bambu preset. The
 print dialog offers process presets when ScadBuddy slices, not on Bambuddy's path
@@ -412,7 +414,10 @@ The codes (each is the problem's `code`): 404 `preset_not_found` and `version_no
 `version_moved` (with `current_version`), `document_missing`, `mirror_off`, `not_configured`,
 `instance_changed` and `not_mirrored`; 422 `key_refused` (with the `key`; the key is `name`, a
 print-host credential key, a key that does not match `[A-Za-z0-9_.-]{1,128}`, or a key that is both set
-and unset), `invalid_input` and `idempotency_key_reused`; 503 `preset_write_pending` and
+and unset; for a filament process value, #9992, the bare `process_overrides`, or a
+`process_overrides.<key>` whose `<key>` does not match `[A-Za-z0-9_]{1,110}` or is a credential
+key, and in the activity a host-side key too), `invalid_input` (also a process value on a
+process preset) and `idempotency_key_reused`; 503 `preset_write_pending` and
 `writes_not_configured`. An edit sets and unsets at most 500 keys, and a `set` value is a
 string or a list of strings (an empty list is allowed). A name is 1 to 200 characters.
 

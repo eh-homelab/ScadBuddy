@@ -13,13 +13,12 @@ from dataclasses import dataclass
 from typing import Any, Final, TypedDict
 
 from scadbuddy.core.credentials import strip_credentials
-from scadbuddy.slicing.own_presets import sb_ref
+from scadbuddy.slicing.own_presets import PROCESS_OVERRIDES, sb_ref
 
 HEADER_KEY: Final = "_scadbuddy"
 NAME: Final = "name"
 MAX_DEPTH: Final = 4
-PROCESS_OVERRIDES: Final = "process_overrides"
-PROCESS_PREFIX: Final = "process_overrides."
+PROCESS_PREFIX: Final = f"{PROCESS_OVERRIDES}."
 
 
 @dataclass(frozen=True)
@@ -69,12 +68,15 @@ def nested(doc: Mapping[str, Any]) -> dict[str, Any]:
         else:
             out[k] = v
     if values:
+        # A non-map `PROCESS_OVERRIDES` beside dotted keys is replaced; the slice refuses a
+        # non-map one (`slicing/own_presets.py` `split_process_values`).
         out[PROCESS_OVERRIDES] = values
     return out
 
 
 def merge(base: Mapping[str, Any], own: Mapping[str, Any]) -> dict[str, Any]:
-    return nested(flat(clean(base)) | flat(clean(own)))
+    # Cleaned after `nested`, so a dotted credential key is stripped in its map too.
+    return clean(nested(flat(base) | flat(own)))
 
 
 def own_of(merged: Mapping[str, Any], own_keys: Iterable[str]) -> dict[str, Any]:

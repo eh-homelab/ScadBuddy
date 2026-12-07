@@ -86,12 +86,34 @@ func TestFromSystemStartsItsActivity(t *testing.T) {
 	}
 }
 
+// Plan #9992 ruling 16: a copy of a Bambu system filament preset goes to the same activity,
+// with kind filament.
+func TestFromSystemTakesFilament(t *testing.T) {
+	e := newEnv(t)
+	made := e.preset("manual", "My PLA", `{"name":"My PLA","inherits":"Bambu PLA Basic @BBL H2C"}`)
+	e.starter.answer = written(made, 1, true)
+	status, detail := e.send(person, http.MethodPost, fromSystemPath, "f1",
+		`{"kind":"filament","system_name":"Bambu PLA Basic @BBL H2C","name":"My PLA"}`)
+	if status != http.StatusCreated || number(detail, "id") != fmt.Sprint(made) || field(detail, "kind") != "filament" {
+		t.Fatalf("%d %s", status, jsonv.Dumps(detail))
+	}
+	writes := e.starter.started()
+	want := `{"kind":"filament","system_name":"Bambu PLA Basic @BBL H2C","name":"My PLA","actor":"user:test#ann","idempotency_key":"f1"}`
+	if len(writes) != 1 || writes[0].Activity != "filament_preset_from_system" || jsonv.Dumps(writes[0].Input) != want {
+		t.Fatalf("%+v", writes)
+	}
+	status, problem := e.send(person, http.MethodPost, fromSystemPath, "f2", `{"kind":"machine","system_name":"X","name":"Mine"}`)
+	if detail, _ := problem.Get("detail"); status != http.StatusUnprocessableEntity || detail != "kind is filament or process" {
+		t.Errorf("%d %s", status, jsonv.Dumps(problem))
+	}
+}
+
 func TestFromSystemRefusesTheSystemName(t *testing.T) {
 	e := newEnv(t)
 	for _, c := range []struct{ name, body string }{
 		{"the same name", `{"kind":"process","system_name":"0.20mm","name":"0.20mm"}`},
 		{"no kind", `{"system_name":"0.20mm","name":"Mine"}`},
-		{"filament", `{"kind":"filament","system_name":"0.20mm","name":"Mine"}`},
+		{"another kind", `{"kind":"machine","system_name":"0.20mm","name":"Mine"}`},
 		{"no system name", `{"kind":"process","name":"Mine"}`},
 		{"an empty system name", `{"kind":"process","system_name":"","name":"Mine"}`},
 		{"a number", `{"kind":"process","system_name":1,"name":"Mine"}`},

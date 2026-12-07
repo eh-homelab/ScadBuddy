@@ -23,6 +23,7 @@ from scadbuddy.filament.bb_sync_results import ResetRefusedError, reset_links, r
 from scadbuddy.filament.preset_mirror import (
     LOCK,
     MirrorAgain,
+    for_outside,
     instance_of,
     mirror_again,
     mirror_pending,
@@ -157,6 +158,32 @@ async def test_a_new_preset_is_created_and_a_changed_one_rewritten_in_place(
     assert json.loads(update.calls[0].request.content) == {"name": "Silk @H2C", "setting": second}
     assert create.call_count == 1
     assert _row(pg_pool, made)["mirrored_sha256"] == sha256
+
+
+@respx.mock
+async def test_the_mirror_never_sends_process_values(
+    pg_pool: PgPool, tmp_path: Path, client: BambuddyClient
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    doc = {"name": "Silk @H2C", "filament_type": ["PLA"]}
+    made = await _make(pg_pool, blobs, doc | {"process_overrides": {"outer_wall_speed": "150"}})
+    listed()
+    create = respx.post(f"{API}/local-presets/").mock(
+        return_value=httpx.Response(200, json=_preset_json(141, "Silk @H2C"))
+    )
+
+    assert await mirror_with(client, pg_pool, store, HERE) == 1
+
+    assert json.loads(create.calls[0].request.content)["setting"] == doc
+    row = _row(pg_pool, made)
+    assert row["mirrored_sha256"] == row["sha256"]
+
+
+def test_for_outside_drops_only_the_process_values() -> None:
+    doc = {"name": "A", "process_overrides": {"wall_loops": "3"}, "nozzle_temperature": ["220"]}
+    assert for_outside(doc) == {"name": "A", "nozzle_temperature": ["220"]}
+    assert for_outside({"name": "A"}) == {"name": "A"}
 
 
 @respx.mock

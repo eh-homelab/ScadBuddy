@@ -16,9 +16,9 @@ const (
 	nameKey = "name"
 	// forkReads bounds the base blobs one request reads at once (plan ruling 14).
 	forkReads = 8
-	// processOverrides and processPrefix are filament/preset_forks.py PROCESS_OVERRIDES and
-	// PROCESS_PREFIX: a document's map of process values, and the prefix that names one of
-	// them as a key of its own.
+	// processOverrides and processPrefix are slicing/own_presets.py PROCESS_OVERRIDES and
+	// filament/preset_forks.py PROCESS_PREFIX: a document's map of process values, and the
+	// prefix that names one of them as a key of its own.
 	processOverrides = "process_overrides"
 	processPrefix    = processOverrides + "."
 )
