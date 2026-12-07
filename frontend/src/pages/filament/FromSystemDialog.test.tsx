@@ -28,16 +28,28 @@ function watch() {
 }
 
 describe('FromSystemDialog', () => {
-  it('lists each Bambu process with the nozzle sizes its printers name, and searches them', async () => {
+  it('lists each Bambu process with the printer models and nozzle sizes its printers name, and searches them', async () => {
     const { user, dialog } = await open()
     const standard = await within(dialog).findByRole('radio', { name: new RegExp(STANDARD) })
-    expect(standard).toHaveAccessibleName(`${STANDARD} 0.4 mm`)
-    expect(within(dialog).getByRole('radio', { name: /0\.28mm Extra Draft @BBL H2C/ })).toHaveAccessibleName('0.28mm Extra Draft @BBL H2C 0.4 mm, 0.6 mm')
+    expect(standard).toHaveAccessibleName(`${STANDARD} H2C 0.4 mm`)
+    expect(within(dialog).getByRole('radio', { name: /0\.28mm Extra Draft @BBL H2C/ })).toHaveAccessibleName('0.28mm Extra Draft @BBL H2C H2C 0.4 mm, 0.6 mm')
+    expect(within(dialog).getByRole('radio', { name: /@BBL X1C/ })).toHaveAccessibleName('0.20mm Standard @BBL X1C X1 Carbon, X1, P1S 0.4 mm')
     await user.type(within(dialog).getByRole('searchbox', { name: 'Search Bambu processes' }), 'x1c')
     expect(within(dialog).getAllByRole('radio')).toHaveLength(1)
     expect(within(dialog).getByRole('radio', { name: /@BBL X1C/ })).toBeInTheDocument()
     await user.type(within(dialog).getByRole('searchbox', { name: 'Search Bambu processes' }), 'zzz')
     expect(within(dialog).getByText(/No Bambu process matches/)).toBeInTheDocument()
+  })
+
+  it('lists the H2C processes first, then the rest, each by name', async () => {
+    const { dialog } = await open()
+    await within(dialog).findByRole('radio', { name: new RegExp(STANDARD) })
+    const names = within(dialog)
+      .getAllByRole('radio')
+      .map((radio) => radio.getAttribute('value'))
+    expect(names.at(-1)).toBe('0.20mm Standard @BBL X1C')
+    const h2c = names.slice(0, -1)
+    expect(h2c).toEqual([...h2c].sort())
   })
 
   it('copies a Bambu process and opens it', async () => {

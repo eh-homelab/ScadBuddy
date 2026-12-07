@@ -123,6 +123,11 @@ export function printerLabel(printer: string): string {
   return match ? `${match[1]} ${match[2]} mm` : printer
 }
 
+/** The printer models the printers name (`Bambu Lab H2C 0.4 nozzle` is `H2C`), once each, in their order; any other name as it is. */
+export function printerModels(printers: string[]): string[] {
+  return [...new Set(printers.map((printer) => /^Bambu Lab (.+) \d+(?:\.\d+)? nozzle$/.exec(printer)?.[1] ?? printer))]
+}
+
 /** The nozzle sizes the printers name, once each, smallest first. */
 export function nozzleSizes(printers: string[]): string[] {
   const sizes = new Set(printers.map((printer) => /(\d+(?:\.\d+)?) nozzle$/.exec(printer)?.[1]).filter((size): size is string => size !== undefined))

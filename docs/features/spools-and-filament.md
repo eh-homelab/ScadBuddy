@@ -376,8 +376,8 @@ print dialog offers process presets when ScadBuddy slices, not on Bambuddy's pat
 ([print-dialog-and-slicing.md](print-dialog-and-slicing.md)). The Presets tab has a "Filament
 | Process" switch (`?kind=process`). The process view lists each process preset with its
 printers, forks under their base, and "New from a Bambu process" (`FromSystemDialog.tsx`: a
-searchable list of the system presets, a name and an optional commit message; the copy opens
-its page). A process preset's page is `PresetPage.tsx`. It says "Process preset", its printers
+searchable list of the system presets, each with its printer models and nozzle sizes, the
+H2C's first; a name and an optional commit message; the copy opens its page). A process preset's page is `PresetPage.tsx`. It says "Process preset", its printers
 and "Inherits <system name>", and its document does not show the values it inherits from the
 Bambu preset. It has no mirror state, "Send again", type, use counts or "Fork for colours".
 Copy, edit, restore, fork, pull, detach, re-base (onto a process preset) and the compare are

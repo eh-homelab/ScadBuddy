@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { cn } from '@/lib/utils'
 import { CommitMessageField, Failure } from './PresetForms'
-import { cutName, fromSystemFailure, messageOf, messageProblem, NAME_MAX, nozzleSizes, WRITES_OFF_TEXT, type WriteFailure } from './presetWrites'
+import { cutName, fromSystemFailure, messageOf, messageProblem, NAME_MAX, nozzleSizes, printerModels, WRITES_OFF_TEXT, type WriteFailure } from './presetWrites'
 
 /** The most rows the list draws; a search finds the rest. */
 const SHOWN_MAX = 100
@@ -19,6 +19,12 @@ const sizesText = (preset: SystemPreset) => {
   const sizes = nozzleSizes(preset.compatible_printers)
   return sizes.length > 0 ? sizes.map((size) => `${size} mm`).join(', ') : 'No nozzle named'
 }
+
+const modelsText = (preset: SystemPreset) => printerModels(preset.compatible_printers).join(', ')
+
+/** The H2C's processes first, since a print offers only those, then the rest; each part by name. */
+const forH2C = (preset: SystemPreset) => preset.compatible_printers.some((printer) => printer.startsWith('Bambu Lab H2C '))
+const byPrinterThenName = (a: SystemPreset, b: SystemPreset) => Number(forH2C(b)) - Number(forH2C(a)) || a.name.localeCompare(b.name)
 
 /** The words a search matches: the name and each printer the preset names. */
 const searchDoc = (preset: SystemPreset) => [preset.name, ...preset.compatible_printers].join(' ').toLowerCase()
@@ -81,7 +87,8 @@ export function FromSystemDialog({ onMade, onClose }: { onMade: (made: PresetDet
   }, [reads])
 
   const needle = search.trim().toLowerCase()
-  const matches = useMemo(() => (presets ?? []).filter((preset) => !needle || searchDoc(preset).includes(needle)), [presets, needle])
+  const sorted = useMemo(() => [...(presets ?? [])].sort(byPrinterThenName), [presets])
+  const matches = useMemo(() => sorted.filter((preset) => !needle || searchDoc(preset).includes(needle)), [sorted, needle])
   const shown = matches.slice(0, SHOWN_MAX)
 
   const locked = busy || frozen !== null
@@ -178,12 +185,17 @@ export function FromSystemDialog({ onMade, onClose }: { onMade: (made: PresetDet
                         htmlFor={`${id}-radio`}
                         className={cn('flex cursor-pointer items-center gap-2.5 px-3 py-1.5 text-[13px] hover:bg-muted/40', picked === preset.name && 'bg-primary/5', locked && 'cursor-not-allowed')}
                       >
-                        <RadioGroupItem value={preset.name} id={`${id}-radio`} aria-labelledby={`${id}-name ${id}-sizes`} />
+                        <RadioGroupItem value={preset.name} id={`${id}-radio`} aria-labelledby={`${id}-name ${id}-models ${id}-sizes`} />
                         <span id={`${id}-name`} className="min-w-0 font-medium [overflow-wrap:anywhere]">
                           {preset.name}
                         </span>
-                        <span id={`${id}-sizes`} className="ml-auto shrink-0 text-[12px] text-muted-foreground tabular-nums" title={preset.compatible_printers.join('\n')}>
-                          {sizesText(preset)}
+                        <span className="ml-auto flex shrink-0 items-baseline gap-2 text-[12px] text-muted-foreground" title={preset.compatible_printers.join('\n')}>
+                          <span id={`${id}-models`} className={cn('max-w-[12rem] truncate', forH2C(preset) && 'text-foreground')}>
+                            {modelsText(preset)}
+                          </span>
+                          <span id={`${id}-sizes`} className="tabular-nums">
+                            {sizesText(preset)}
+                          </span>
                         </span>
                       </label>
                     )

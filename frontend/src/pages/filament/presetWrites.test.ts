@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api/client'
-import { behindText, colourForkName, forkFailure, fromSystemFailure, NAME_MAX, nozzleSizes, printerLabel, SEND_PENDING_TEXT, sendFailure, writeFailure } from './presetWrites'
+import { behindText, colourForkName, forkFailure, fromSystemFailure, NAME_MAX, nozzleSizes, printerLabel, printerModels, SEND_PENDING_TEXT, sendFailure, writeFailure } from './presetWrites'
 
 function pending() {
   return new ApiError({ title: 'Unavailable', status: 503, detail: 'not done yet', code: 'preset_write_pending' } as never)
@@ -109,5 +109,9 @@ describe('printers and nozzles (#9991)', () => {
 
   it('lists the nozzle sizes the printers name, once each, smallest first', () => {
     expect(nozzleSizes(['Bambu Lab H2C 0.6 nozzle', 'Bambu Lab X1C 0.4 nozzle', 'Bambu Lab H2C 0.4 nozzle', 'Other'])).toEqual(['0.4', '0.6'])
+  })
+
+  it('lists the printer models the printers name, once each, in their order', () => {
+    expect(printerModels(['Bambu Lab H2C 0.4 nozzle', 'Bambu Lab X1 Carbon 0.4 nozzle', 'Bambu Lab H2C 0.6 nozzle', 'Other'])).toEqual(['H2C', 'X1 Carbon', 'Other'])
   })
 })
