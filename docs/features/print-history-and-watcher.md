@@ -12,7 +12,20 @@ file of ScadBuddy's own library by hand (**Import print**, `backend/scadbuddy/ap
 seen on Bambuddy or on LAN-only printers. Print again opens the print dialog on a past
 print's own sliced file, else on its output or library file, seeded with that print's
 printer, plate, spools, options and slicer settings (`PrintDetail.print_again`, #9480), and
-runs a print run like every other print. See README
+runs a print run like every other print.
+
+**Group by** (None, Same file, Family; `?group=file|family`, remembered in
+`scadbuddy.prints.group`, #9561) stacks Happened while Happening stays flat. Same file is
+one output or one library file; Family is a template, its duplicates through `upstream`
+and their copies. A collapsed stack (`frontend/src/components/prints/PrintStack.tsx`)
+shows the newest copy's cover, a bar of done, failed and cancelled, printing and queued
+copies, the totals (a dash where the records give no success, average or filament, and
+the copies of unknown outcome named), and a chip per printer; it expands in place to its
+copies, and a copy with an archive links to its print. A filter applies before grouping.
+The stacks come from core's Go routes `GET /api/v1/print-groups` and
+`GET /api/v1/print-groups/{key}/copies` (area `print-groups`, typed by hand in
+`frontend/src/api/printGroups.ts`), over ScadBuddy's own print records. Where core
+answers 404, History stays flat and offers no Group by. See README
 ["The print watcher"](../../README.md#the-print-watcher-4699).
 
 ## How it works
