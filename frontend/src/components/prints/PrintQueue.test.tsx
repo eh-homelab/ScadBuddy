@@ -12,7 +12,7 @@ import { liveJobs, QUEUE_SHOWN, queueTail, startedOn, type StartedJob } from './
 import { QUEUE_POLL_MS, QueueNotes, usePrintQueue } from './PrintQueue'
 
 /**
- * #3745 — the queue as the Prints page reads it: its notes, and its pending items as
+ * #3745 — the queue as History reads it: its notes, and its pending items as
  * rows of a list. `started` stands for the printers' working jobs.
  */
 function PrintQueue({ started = null }: { started?: StartedJob[] | null }) {

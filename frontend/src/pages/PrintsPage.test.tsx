@@ -1219,7 +1219,7 @@ describe("Bambuddy's lists on the hot path (#4629)", () => {
   })
 })
 
-describe('Unsorted imports on the Prints page (#4699)', () => {
+describe('Unsorted imports on History (#4699)', () => {
   it("shows the print watcher's inbox, read from ScadBuddy only, before Bambuddy's lists are asked for", async () => {
     setHotPath(true)
     render()

@@ -88,7 +88,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "lan_require_plate_clear": SettingDoc(
             "Wait for a cleared plate between prints over the LAN",
             "On, a run of several plates or copies sent over the LAN waits after each print"
-            " until someone says the plate is clear, on the Prints page, in the print dialog"
+            " until someone says the plate is clear, on the Printers page, in the print dialog"
             " or through the assistant. Off, the next print starts once the printer has"
             " finished, as Bambuddy's queue does by default. A run keeps the setting it"
             ' started with. With it and "Queue when the printer is busy" both on, a printer'
@@ -99,7 +99,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Queue when the printer is busy",
             "On, a print sent over the LAN first reads the printer. When it is printing, or"
             " holds a print whose plate must be cleared, nothing is sent: the print waits in"
-            " ScadBuddy's queue (the Prints page) and starts once the printer has finished and"
+            " ScadBuddy's queue (History) and starts once the printer has finished and"
             " someone says the plate is clear. Off, the print is sent at once, and a busy"
             " printer refuses it. A run keeps the setting it started with. A print that"
             " waited for its spools to be loaded reads the printer again before it starts,"

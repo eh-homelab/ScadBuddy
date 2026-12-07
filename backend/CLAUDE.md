@@ -1689,7 +1689,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `archive_run_plates`) orders as `_OWNER_ORDER` does.
   Only a source the listing finds is read. A printer file is kept as a Bambuddy library
   file in the inbox folder. A model's delete forgets its imports (`delete_models`).
-  Agent `get_print_sources` and `import_print`; frontend: the Prints page's "Import
+  Agent `get_print_sources` and `import_print`; frontend: History's "Import
   print" (`components/prints/ImportPrintDialog.tsx`, the unlinked archives through
   `PastPrintsPicker` `unlinkedOnly`), mocks `src/mocks/features/printImports.ts`.
 - The print watcher (#4699, phase 1; the design and the later phases are comments on
@@ -1749,7 +1749,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   The activity repair restores `print_auto_import` rows from `print_auto_imports`
   (`activity/index.py` `_RepairSource`, keyed by `archive_id`, timed by `seen_at`). The
   frontend: Settings › Printing › Print watcher (`pages/settings/sections/print-watcher.tsx`)
-  and the Prints page's "Unsorted imports" (`components/prints/UnsortedImports.tsx`, which
+  and History's "Unsorted imports" (`components/prints/UnsortedImports.tsx`, which
   opens `ImportPrintDialog` with `start`, the watcher's recorded source chosen); mocks
   `src/mocks/features/printWatch.ts`.
   Phase 3, the LAN nudge (`print_watch/nudge.py`): a printer's LAN watch hands each job
