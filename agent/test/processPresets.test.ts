@@ -270,6 +270,59 @@ describe('process preset tools (#9991)', () => {
     expect(posted).toBe(false)
   })
 
+  it.each([
+    ['filament_preset_update', { preset_id: 21, expected_version: 1, name: 'B' }, 'update', 'patch', ''],
+    ['filament_preset_copy', { preset_id: 21, name: 'B' }, 'copy', 'post', '/copy'],
+    ['filament_preset_restore', { preset_id: 21, version: 1, expected_version: 2 }, 'restore', 'post', '/restore'],
+    ['filament_preset_fork', { preset_id: 21, name: 'B' }, 'fork', 'post', '/fork'],
+    ['filament_preset_pull', { preset_id: 21, expected_version: 2, base_version: 3 }, 'pull', 'post', '/pull'],
+    ['filament_preset_detach', { preset_id: 21, expected_version: 2 }, 'detach', 'post', '/detach'],
+    ['filament_preset_rebase', { preset_id: 21, base_id: 22, expected_version: 2 }, 'rebase', 'post', '/rebase'],
+  ] as const)('%s refuses a process preset, names its process twin and sends no write', async (name, input, verb, method, path) => {
+    let written = false
+    const wrote = () => {
+      written = true
+      return HttpResponse.json(wire.edited)
+    }
+    server.use(
+      http.get(`${PRESETS}/21`, () => HttpResponse.json(wire.process_detail)),
+      method === 'patch' ? http.patch(`${PRESETS}/21`, wrote) : http.post(`${PRESETS}/21${path}`, wrote),
+    )
+    const t = tool(name)
+    await expect(t.execute(t.parse(input), ctx())).rejects.toThrow(new RegExp(`process_preset_${verb}`))
+    expect(written).toBe(false)
+    expect(t.description, name).toContain(`process_preset_${verb}`)
+  })
+
+  it('writes a filament preset with a filament tool after reading its kind', async () => {
+    let read = false
+    server.use(
+      http.get(`${PRESETS}/7`, () => {
+        read = true
+        return HttpResponse.json(wire.detail)
+      }),
+      http.post(`${PRESETS}/7/copy`, () => HttpResponse.json(wire.detail, { status: 201 })),
+    )
+    const t = tool('filament_preset_copy')
+    const out = await t.execute(t.parse({ preset_id: 7, name: 'B' }), ctx())
+    expect(out.isError).toBeFalsy()
+    expect(read).toBe(true)
+  })
+
+  it('refuses a filament preset in process_preset_diff, naming filament_preset_diff, and diffs nothing', async () => {
+    let diffed = false
+    server.use(
+      http.get(`${PRESETS}/7`, () => HttpResponse.json(wire.detail)),
+      http.get(`${PRESETS}/7/diff`, () => {
+        diffed = true
+        return HttpResponse.json(wire.diff)
+      }),
+    )
+    const diff = tool('process_preset_diff')
+    await expect(diff.execute(diff.parse({ preset_id: 7 }), ctx())).rejects.toThrow(/filament_preset_diff/)
+    expect(diffed).toBe(false)
+  })
+
   it('does not claim kind_mismatch on a write that cannot answer it', () => {
     for (const name of WRITES.filter((n) => n !== 'process_preset_rebase')) {
       expect(tool(name).description, name).not.toContain('kind_mismatch')

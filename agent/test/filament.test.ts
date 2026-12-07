@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
-import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest'
 import { z } from 'zod'
 import type {
   FilamentPresetBase,
@@ -2589,6 +2589,8 @@ describe('filament preset write tools (#7204)', () => {
   }
   const PRESETS = `${BACKEND}/api/v1/filament/presets`
   const NAMES = ['filament_preset_copy', 'filament_preset_update', 'filament_preset_mirror', 'filament_preset_restore']
+  // #9991: each write by id reads the preset's kind first.
+  beforeEach(() => server.use(http.get(`${PRESETS}/:preset_id`, () => HttpResponse.json(wire.detail))))
 
   it.each(NAMES)('%s is outward tier, gated, with no OpenAPI route', (name) => {
     expect(tool(name).risk).toBe('outward')
@@ -2859,6 +2861,8 @@ describe('filament preset fork tools (#9990)', () => {
   }
   const PRESETS = `${BACKEND}/api/v1/filament/presets`
   const NAMES = ['filament_preset_fork', 'filament_preset_pull', 'filament_preset_detach', 'filament_preset_rebase']
+  // #9991: each write by id reads the preset's kind first.
+  beforeEach(() => server.use(http.get(`${PRESETS}/:preset_id`, () => HttpResponse.json(wire.fork_detail))))
   const INPUTS: Record<string, Record<string, unknown>> = {
     filament_preset_fork: { preset_id: 7, name: 'Red' },
     filament_preset_pull: { preset_id: 12, expected_version: 2, base_version: 3 },
