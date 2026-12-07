@@ -1,4 +1,4 @@
-import { ChevronLeftIcon, GitForkIcon } from 'lucide-react'
+import { ChevronLeftIcon, GitForkIcon, LayersIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError } from '../../api/client'
@@ -13,13 +13,28 @@ import { ForkForColoursDialog, type ColoursOutcome } from './ForkForColoursDialo
 import { CopyForm, DetachDialog, EditForm, ForkForm, RebaseForm, RestoreDialog, Value, type RestoreTarget } from './PresetForms'
 import { PullDialog } from './PullDialog'
 import { count } from './plural'
-import { BEHIND_TONE, canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT, type WriteFailure } from './presetWrites'
+import { BEHIND_TONE, canSendAgain, OUTCOME_TEXT, printerLabel, sendFailure, WRITES_OFF_TEXT, type WriteFailure } from './presetWrites'
 
 /** The key filter is free text only: it has no keys to complete. */
 const NO_KEYS: QueryField[] = []
 
 const SOURCE_LABEL: Record<PresetSource, string> = { '3dfp': '3DFP', bambuddy: 'Bambuddy', manual: 'Manual' }
-const MIRROR_LABEL: Record<PresetMirror, string> = { sent: 'Sent to Bambuddy', pending: 'Not sent to Bambuddy yet', failed: 'Send to Bambuddy failed', bambuddy_owned: 'Owned by Bambuddy' }
+const MIRROR_LABEL: Record<PresetMirror, string> = { sent: 'Sent to Bambuddy', pending: 'Not sent to Bambuddy yet', failed: 'Send to Bambuddy failed', bambuddy_owned: 'Owned by Bambuddy', none: 'Not sent to Bambuddy' }
+
+/** The Presets tab's process view, where a process preset's page goes back to. */
+const PROCESS_PRESETS = `${filamentLinks.presets}?kind=process`
+
+/** Whether the page treats the preset as a process preset: it then shows no mirror state, type, use counts, send again or colour forks. */
+const isProcess = (preset: Pick<PresetDetail, 'kind'>) => preset.kind === 'process'
+
+/** The Bambu Studio preset a process preset's document inherits, when it names one. */
+function inheritsOf(preset: PresetDetail): string | null {
+  const inherits = preset.document?.inherits
+  return typeof inherits === 'string' && inherits !== '' ? inherits : null
+}
+
+/** What a write's notice says of the mirror after the new version: nothing for a process preset. */
+const mirrorNote = (preset: PresetDetail) => (isProcess(preset) ? '' : ` ${MIRROR_LABEL[preset.mirror]}.`)
 
 /** Why the current version's document is not shown (`document_error` of the detail). */
 const DOCUMENT_ERROR: Record<string, string> = {
@@ -362,9 +377,13 @@ function Document({ preset }: { preset: PresetDetail }) {
   const entries = useMemo(() => Object.entries(preset.document ?? {}).sort(([a], [b]) => a.localeCompare(b)), [preset.document])
   const needle = filter.trim().toLowerCase()
   const shown = needle ? entries.filter(([key]) => key.toLowerCase().includes(needle)) : entries
+  const parent = isProcess(preset) ? inheritsOf(preset) : null
   return (
     <section aria-label="Document" className="flex flex-col gap-2">
       <h2 className="text-sm font-semibold">{`Document, v${preset.version}`}</h2>
+      {parent && preset.document !== null && (
+        <p className="text-[13px] text-muted-foreground">{`The slice reads each key this document does not set from ${parent} and the Bambu presets it inherits. The print dialog's “Slicer settings” lists every value.`}</p>
+      )}
       {preset.document === null ? (
         <p className="text-[13px] text-warn">{DOCUMENT_ERROR[preset.document_error ?? ''] ?? 'The document cannot be shown.'}</p>
       ) : (
@@ -456,12 +475,13 @@ function Forks({ preset }: { preset: PresetDetail }) {
   )
 }
 
-function Shell({ children }: { children: React.ReactNode }) {
+/** The page around a preset. `process` sends the back link to the process presets. */
+function Shell({ process = false, children }: { process?: boolean; children: React.ReactNode }) {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-page px-4 py-6">
-        <Link to={filamentLinks.presets} className="mb-3 inline-flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground">
-          <ChevronLeftIcon className="size-3.5" /> Presets
+        <Link to={process ? PROCESS_PRESETS : filamentLinks.presets} className="mb-3 inline-flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground">
+          <ChevronLeftIcon className="size-3.5" /> {process ? 'Process presets' : 'Presets'}
         </Link>
         {children}
       </div>
@@ -545,7 +565,7 @@ function Actions({
   const landed = (edited: PresetEdited, text: string) => {
     closeDialog()
     onPreset(edited.preset)
-    setNotice({ text: edited.changed ? `${text} as v${edited.preset.version}. ${MIRROR_LABEL[edited.preset.mirror]}.` : 'Nothing changed. No new version was made.', tone: 'ok' })
+    setNotice({ text: edited.changed ? `${text} as v${edited.preset.version}.${mirrorNote(edited.preset)}` : 'Nothing changed. No new version was made.', tone: 'ok' })
     setFocusNotice((was) => was + 1)
   }
   const confirmMoved = (failure: WriteFailure) => {
@@ -564,7 +584,8 @@ function Actions({
   }
 
   const manual = preset.source === 'manual'
-  const coloursOffered = preset.printer_model !== null && preset.nozzle_diameter !== null
+  // A colour fork binds a spool type, which a process preset never is.
+  const coloursOffered = !isProcess(preset) && preset.printer_model !== null && preset.nozzle_diameter !== null
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -617,7 +638,7 @@ function Actions({
             Detach
           </Button>
         )}
-        {canSendAgain(preset) && (
+        {!isProcess(preset) && canSendAgain(preset) && (
           <Button type="button" variant="outline" size="sm" disabled={off || sending} onClick={sendAgain}>
             Send again
           </Button>
@@ -693,7 +714,7 @@ function Actions({
           onSaved={(edited) => {
             setPanel(null)
             onPreset(edited.preset)
-            setNotice({ text: edited.changed ? `Saved as v${edited.preset.version}. ${MIRROR_LABEL[edited.preset.mirror]}.` : 'Nothing changed. No new version was made.', tone: 'ok' })
+            setNotice({ text: edited.changed ? `Saved as v${edited.preset.version}.${mirrorNote(edited.preset)}` : 'Nothing changed. No new version was made.', tone: 'ok' })
           }}
         />
       )}
@@ -715,7 +736,7 @@ function Actions({
             onPreset(restored.preset)
             setNotice({
               text: restored.changed
-                ? `Restored v${restoring.version.version} as v${restored.preset.version}. ${MIRROR_LABEL[restored.preset.mirror]}.`
+                ? `Restored v${restoring.version.version} as v${restored.preset.version}.${mirrorNote(restored.preset)}`
                 : 'That version is the same as the current one. No new version was made.',
               tone: 'ok',
             })
@@ -740,7 +761,7 @@ function Actions({
             onPreset(pulled.preset)
             setNotice({
               text: pulled.changed
-                ? `Pulled ${pulled.preset.base?.ref} v${pulled.preset.base_version} as v${pulled.preset.version}. ${MIRROR_LABEL[pulled.preset.mirror]}.`
+                ? `Pulled ${pulled.preset.base?.ref} v${pulled.preset.base_version} as v${pulled.preset.version}.${mirrorNote(pulled.preset)}`
                 : 'Nothing changed. No new version was made.',
               tone: 'ok',
             })
@@ -761,23 +782,27 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
   const [pulling, setPulling] = useState(false)
   const closePull = useCallback(() => setPulling(false), [])
   const manual = preset.source === 'manual'
-  const where = [preset.printer_model, preset.nozzle_diameter && `${preset.nozzle_diameter} mm`, preset.filament_type].filter(Boolean).join(', ')
+  const process = isProcess(preset)
+  const where = process
+    ? preset.compatible_printers.map(printerLabel).join(', ')
+    : [preset.printer_model, preset.nozzle_diameter && `${preset.nozzle_diameter} mm`, preset.filament_type].filter(Boolean).join(', ')
+  const parent = process ? inheritsOf(preset) : null
   return (
-    <Shell>
+    <Shell process={process}>
       <header className="mb-4 flex flex-col gap-1">
         <h1 className="text-lg font-semibold tracking-tight">{preset.name}</h1>
         <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[13px] text-muted-foreground">
-          <span>{SOURCE_LABEL[preset.source]}</span>
+          {process ? <span className="font-medium text-foreground">Process preset</span> : <span>{SOURCE_LABEL[preset.source]}</span>}
           <span className="tabular-nums">{`v${preset.version}`}</span>
           <span className="font-mono">{preset.ref}</span>
           {where && <span>{where}</span>}
-          {preset.type_id && (
+          {!process && preset.type_id && (
             <Link to={filamentLinks.type(preset.type_id)} className="underline-offset-4 hover:underline">
               Type
             </Link>
           )}
-          <span className={cn(preset.mirror === 'failed' && 'font-medium text-warn')}>{MIRROR_LABEL[preset.mirror]}</span>
-          <span className="tabular-nums">{`Used by ${count(preset.used_by_types, 'type')}, ${count(preset.used_by_spools, 'spool')}`}</span>
+          {!process && <span className={cn(preset.mirror === 'failed' && 'font-medium text-warn')}>{MIRROR_LABEL[preset.mirror]}</span>}
+          {!process && <span className="tabular-nums">{`Used by ${count(preset.used_by_types, 'type')}, ${count(preset.used_by_spools, 'spool')}`}</span>}
         </p>
         {preset.base && (
           <p className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-muted-foreground">
@@ -791,7 +816,16 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
             </span>
           </p>
         )}
-        {preset.mirror_error && <p className="text-[13px] text-muted-foreground">{preset.mirror_error}</p>}
+        {parent && (
+          <p className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-muted-foreground" title="A Bambu Studio process preset. The slice takes each key this preset does not set from it.">
+            <LayersIcon aria-hidden className="size-3.5" />
+            <span>
+              {'Inherits '}
+              <span className="font-medium text-foreground">{parent}</span>
+            </span>
+          </p>
+        )}
+        {!process && preset.mirror_error && <p className="text-[13px] text-muted-foreground">{preset.mirror_error}</p>}
       </header>
       <div className="mb-6">
         <Actions preset={preset} onPreset={onPreset} reload={reload} off={off} onOff={() => setOff(true)} restoring={restoring} onRestoreClose={closeRestore} pulling={pulling} onPullClose={closePull} />
@@ -814,8 +848,11 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
 }
 
 /**
- * #7204 — one filament preset: its versions with the keys each changed, a compare of any two, the current document, and copy, edit, restore and send again.
- * #9990 — a fork's base and its changes since the pin, with the pull; a base's forks.
+ * One preset, filament or process: its versions with the keys each changed, a compare of any
+ * two, the current document, and copy, edit, restore and send again. A fork shows its base and
+ * the base's changes since the pin, with the pull; a base lists its forks. A process preset
+ * shows its kind and the Bambu preset it inherits, with no mirror state, type, use counts, send
+ * again or "Fork for colours".
  */
 export function PresetPage() {
   const { id } = useParams()

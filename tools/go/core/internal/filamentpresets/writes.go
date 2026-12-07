@@ -81,6 +81,7 @@ var activityCodes = map[string]bool{
 	notConfigured: true, instanceChanged: true, notMirrored: true,
 	keyInherited: true, notAFork: true, baseMoved: true, cycle: true, depthExceeded: true, sameBase: true,
 	notAConflict: true, baseNotFound: true, typeNotFound: true,
+	noSystemPresets: true, systemPresetNotFound: true, kindMismatch: true,
 }
 
 // Edited is the answer of an edit, a restore, a pull, a detach and a re-base: whether it
@@ -252,45 +253,52 @@ func (x *writer) mirror(w http.ResponseWriter, r *http.Request) {
 	answer(w, r, MirrorAgainOutcome{Outcome: outcome, Preset: withForkState(r.Context(), x.blobs, []Row{*row})[0]})
 }
 
-// begin checks what every write checks before its body: the path's preset id, a Temporal,
-// and (keyed) the Idempotency-Key, 428 when it is missing (R12). Then it reads the body as
-// a JSON object, when keyed. ok is false when it has answered.
+// begin checks what every write on a preset checks before its body: the path's preset id,
+// then beginBody. ok is false when it has answered.
 func (x *writer) begin(w http.ResponseWriter, r *http.Request, keyed bool) (id int64, key string, body jsonv.Object, ok bool) {
 	id, ok = presetID(r)
 	if !ok {
 		writeCode(w, r, presetNotFound)
 		return 0, "", nil, false
 	}
+	key, body, ok = x.beginBody(w, r, keyed)
+	return id, key, body, ok
+}
+
+// beginBody checks what a write with no path id checks: a Temporal, and (keyed) the
+// Idempotency-Key, 428 when it is missing (R12). Then it reads the body as a JSON object,
+// when keyed. ok is false when it has answered.
+func (x *writer) beginBody(w http.ResponseWriter, r *http.Request, keyed bool) (key string, body jsonv.Object, ok bool) {
 	if x.starter == nil {
 		writeCode(w, r, writesNotConfigured)
-		return 0, "", nil, false
+		return "", nil, false
 	}
 	if !keyed {
-		return id, "", nil, true
+		return "", nil, true
 	}
 	values := r.Header.Values("Idempotency-Key")
 	if len(values) == 0 {
 		httpx.WriteProblem(w, r, &httpx.Problem{Status: http.StatusPreconditionRequired, Type: keyRequiredProblem,
 			Detail: "This write needs an Idempotency-Key header. Nothing was done."})
-		return 0, "", nil, false
+		return "", nil, false
 	}
 	key = values[0]
 	if n := utf8.RuneCountInString(key); n < 1 || n > maxKeyChars {
 		refuse(w, r, &refusal{code: invalidInput, detail: fmt.Sprintf("the Idempotency-Key is 1 to %d characters", maxKeyChars)})
-		return 0, "", nil, false
+		return "", nil, false
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, DocumentLimit))
 	if err != nil {
 		refuse(w, r, &refusal{code: invalidInput, detail: "the body is not readable, or larger than 1 MiB"})
-		return 0, "", nil, false
+		return "", nil, false
 	}
 	v, err := jsonv.Parse(raw)
 	body, isObject := v.(jsonv.Object)
 	if err != nil || !isObject {
 		refuse(w, r, &refusal{code: invalidInput, detail: "the body is not a JSON object"})
-		return 0, "", nil, false
+		return "", nil, false
 	}
-	return id, key, body, true
+	return key, body, true
 }
 
 // run starts write with its timeout, its bound plus activityMargin, and waits for it at most

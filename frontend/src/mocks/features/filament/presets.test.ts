@@ -1,9 +1,25 @@
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { ApiError } from '../../../api/client'
-import { copyPreset, detachPreset, diffPreset, editPreset, forkPreset, getPreset, listPresets, mirrorPreset, pullPreset, rebasePreset, restorePreset, routeMissing, type PresetEdit } from '../../../api/filamentPresets'
+import {
+  copyPreset,
+  detachPreset,
+  diffPreset,
+  editPreset,
+  forkPreset,
+  getPreset,
+  listPresets,
+  listSystemPresets,
+  mirrorPreset,
+  presetFromSystem,
+  pullPreset,
+  rebasePreset,
+  restorePreset,
+  routeMissing,
+  type PresetEdit,
+} from '../../../api/filamentPresets'
 import { resetMockState } from '../../handlers'
-import { BEHIND_FORK, EVEN_FORK, FORK_BASE, FORK_RULES, LOST_PRESET, keyReused, mirrorShows, presetsOff, writePending, writesOff } from './presets'
+import { BEHIND_FORK, EVEN_FORK, FORK_BASE, FORK_RULES, LOST_PRESET, PROCESS_FORK, PROCESS_PRESET, keyReused, mirrorShows, noSystemPresets, presetsOff, writePending, writesOff } from './presets'
 import { T } from './seed'
 
 // #7204 — the preset mocks answer as `tools/go/core/internal/filamentpresets` does.
@@ -13,6 +29,8 @@ const wire = JSON.parse(readFileSync(`${import.meta.dirname}/../../../../../test
   fork_row: object
   detail: { versions: object[]; forks: object[] }
   fork_detail: object
+  process_row: object
+  process_detail: object
   edited: object
   mirror_again_outcome: object
   diff: { changes: object[] }
@@ -440,6 +458,79 @@ describe('the preset mocks (#7204)', () => {
       writesOff()
       expect(await failure(forkPreset(FORK_BASE, 'x', 'k'))).toMatchObject({ status: 503, problem: { code: 'writes_not_configured' } })
       expect(await failure(pullPreset(BEHIND_FORK, { expected_version: 1, base_version: 2 }, 'k'))).toMatchObject({ status: 503, problem: { code: 'writes_not_configured' } })
+    })
+  })
+
+  describe('process presets (#9991)', () => {
+    it('the list answers by kind', async () => {
+      const filament = await listPresets()
+      expect(filament.rows.length).toBeGreaterThan(0)
+      expect(filament.rows.every((row) => row.kind === 'filament')).toBe(true)
+      expect((await listPresets({ kind: 'filament' })).rows).toEqual(filament.rows)
+      const { rows } = await listPresets({ kind: 'process' })
+      expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining([PROCESS_PRESET, PROCESS_FORK]))
+      for (const row of rows) {
+        expect(row).toMatchObject({ kind: 'process', source: 'manual', type_id: null, printer_model: null, bb_preset_id: null, mirror: 'none' })
+        expect(keys(row)).toEqual(keys(wire.process_row))
+      }
+      expect(keys(await getPreset(PROCESS_PRESET))).toEqual(keys(wire.process_detail))
+      expect(rows.find((row) => row.id === PROCESS_FORK)).toMatchObject({ base: { id: PROCESS_PRESET }, behind: false })
+      const response = await fetch('/api/v1/filament/presets?kind=resin')
+      expect(response.status).toBe(422)
+    })
+
+    it('lists the Bambu process presets with their printers', async () => {
+      const presets = await listSystemPresets('process')
+      expect(presets.length).toBeGreaterThan(1)
+      for (const preset of presets) expect(keys(preset)).toEqual(['compatible_printers', 'name'])
+      noSystemPresets()
+      expect(await failure(listSystemPresets('process'))).toMatchObject({ status: 503, problem: { code: 'no_system_presets' } })
+    })
+
+    it('from-system makes a manual process preset that inherits the system one', async () => {
+      const [system] = await listSystemPresets('process')
+      const made = await presetFromSystem({ kind: 'process', system_name: system!.name, name: 'My standard' }, 'fs1')
+      expect(keys(made)).toEqual(keys(wire.process_detail))
+      expect(made).toMatchObject({ kind: 'process', source: 'manual', version: 1, name: 'My standard', mirror: 'none', compatible_printers: system!.compatible_printers })
+      expect(made.document).toEqual({ name: 'My standard', inherits: system!.name, compatible_printers: system!.compatible_printers })
+      expect(made.versions[0]!.message).toBe(`Copy ${JSON.stringify(system!.name)} from Bambu Studio 02.05.00.66`)
+      expect((await presetFromSystem({ kind: 'process', system_name: system!.name, name: 'My standard' }, 'fs1')).id).toBe(made.id)
+      expect((await listPresets({ kind: 'process' })).rows.filter((row) => row.name === 'My standard')).toHaveLength(1)
+      expect((await listPresets()).rows.some((row) => row.name === 'My standard')).toBe(false)
+      const named = await presetFromSystem({ kind: 'process', system_name: system!.name, name: 'With a message', message: 'Mine' }, 'fs2')
+      expect(named.versions[0]!.message).toBe('Mine')
+    })
+
+    it('refuses a from-system as Go and the activity do', async () => {
+      const [system] = await listSystemPresets('process')
+      const from = (body: object, key = 'k') => failure(presetFromSystem(body as Parameters<typeof presetFromSystem>[0], key))
+      expect(await from({ kind: 'process', system_name: system!.name, name: ` ${system!.name} ` })).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+      expect(await from({ kind: 'filament', system_name: system!.name, name: 'x' })).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+      expect(await from({ kind: 'process', system_name: 'No such process', name: 'x' })).toMatchObject({ status: 404, problem: { code: 'system_preset_not_found' } })
+      const response = await fetch('/api/v1/filament/presets/from-system', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } })
+      expect(response.status).toBe(428)
+      writePending()
+      expect(await from({ kind: 'process', system_name: system!.name, name: 'x' })).toMatchObject({ status: 503, problem: { code: 'preset_write_pending' } })
+      resetMockState()
+      noSystemPresets()
+      expect(await from({ kind: 'process', system_name: system!.name, name: 'x' })).toMatchObject({ status: 503, problem: { code: 'no_system_presets' } })
+      writesOff()
+      expect(await from({ kind: 'process', system_name: system!.name, name: 'x' })).toMatchObject({ status: 503, problem: { code: 'writes_not_configured' } })
+    })
+
+    it('a rebase across kinds is kind_mismatch', async () => {
+      const cause = await failure(rebasePreset(3, { base_id: PROCESS_PRESET, expected_version: 2 }, 'k1'))
+      expect(cause).toMatchObject({ status: 409, problem: { code: 'kind_mismatch' } })
+      expect((await getPreset(3)).version).toBe(2)
+    })
+
+    it('a write keeps a process preset unmirrored, and a send again is not_mirrored', async () => {
+      const edited = await editPreset(PROCESS_PRESET, { expected_version: 1, set: { wall_loops: '3' } }, 'w1')
+      expect(edited.preset).toMatchObject({ kind: 'process', mirror: 'none', version: 2 })
+      const fork = await forkPreset(PROCESS_PRESET, 'Process fork', 'w2')
+      expect(fork).toMatchObject({ kind: 'process', mirror: 'none', type_id: null })
+      expect(await failure(forkPreset(PROCESS_PRESET, 'Typed', 'w3', undefined, T.ORANGE))).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+      expect(await failure(mirrorPreset(PROCESS_PRESET))).toMatchObject({ status: 409, problem: { code: 'not_mirrored' } })
     })
   })
 

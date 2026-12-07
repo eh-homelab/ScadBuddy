@@ -24,6 +24,7 @@ from scadbuddy.bambuddy.resolver import (
     TIERS,
     NozzleChoice,
     PrintChoices,
+    choice_errors,
     printer_preset_name,
     resolve,
 )
@@ -440,6 +441,73 @@ def test_a_process_for_another_size_is_refused() -> None:
         {},
     )
     assert [e.kind for e in resolved.errors] == ["no-process"]
+
+
+def _with_own_process(
+    catalogue: Catalogue, ref: str, name: str, *sizes: str, native: bool
+) -> Catalogue:
+    own = row("local", ref, name, *sizes)
+    return dataclasses.replace(
+        catalogue,
+        process=[*catalogue.process, own],
+        native_setting_ids={"process": {}} if native else None,
+    )
+
+
+def _process_for(choices: PrintChoices, catalogue: Catalogue) -> Any:
+    return resolve(options(BASIC), plan(1), choices, catalogue, {})
+
+
+def test_a_scadbuddy_process_resolves_by_its_ref() -> None:
+    catalogue = _with_own_process(recorded(), "sb-7", "Mine", "0.4", native=True)
+    resolved = _process_for(
+        PrintChoices(nozzles=[NozzleChoice(size="0.4")], process_name="sb-7"), catalogue
+    )
+    assert resolved.process_preset == PresetRef(source="local", id="sb-7")
+    assert not [e for e in resolved.errors if e.kind == "no-process"]
+
+
+def test_a_renamed_scadbuddy_process_still_resolves_by_its_ref() -> None:
+    choices = PrintChoices(nozzles=[NozzleChoice(size="0.4")], process_name="sb-7")
+    before = _with_own_process(recorded(), "sb-7", "Mine", "0.4", native=True)
+    after = _with_own_process(recorded(), "sb-7", "Renamed", "0.4", native=True)
+    expected = PresetRef(source="local", id="sb-7")
+    assert _process_for(choices, before).process_preset == expected
+    assert _process_for(choices, after).process_preset == expected
+
+
+def test_a_name_names_bambus_process_first() -> None:
+    catalogue = _with_own_process(
+        recorded(), "sb-7", "0.20mm Standard @BBL H2C", "0.4", native=True
+    )
+    catalogue = _with_own_process(catalogue, "sb-8", "Only Mine", "0.4", native=True)
+    standard = PrintChoices(
+        nozzles=[NozzleChoice(size="0.4")], process_name="0.20mm Standard @BBL H2C"
+    )
+    assert _process_for(standard, catalogue).process_preset == PresetRef(source="cloud", id="GP252")
+    mine = PrintChoices(nozzles=[NozzleChoice(size="0.4")], process_name="Only Mine")
+    assert _process_for(mine, catalogue).process_preset == PresetRef(source="local", id="sb-8")
+
+
+def test_a_scadbuddy_process_on_bambuddys_catalogue_is_no_process() -> None:
+    catalogue = _with_own_process(recorded(), "sb-7", "Mine", "0.4", native=False)
+    resolved = _process_for(
+        PrintChoices(nozzles=[NozzleChoice(size="0.4")], process_name="sb-7"), catalogue
+    )
+    assert resolved.process_preset is None
+    errors = [e for e in resolved.errors if e.kind == "no-process"]
+    assert [e.message for e in errors] == [
+        "ScadBuddy process preset sb-7 is applied only when ScadBuddy slices: "
+        "choose one of Bambuddy's processes."
+    ]
+
+
+def test_a_scadbuddy_process_that_does_not_fit_the_nozzle_is_no_process() -> None:
+    catalogue = _with_own_process(recorded(), "sb-7", "Mine", "0.6", native=True)
+    choices = PrintChoices(nozzles=[NozzleChoice(size="0.4")], process_name="sb-7")
+    assert [e.message for e in choice_errors(choices, catalogue)] == [
+        "ScadBuddy process preset sb-7 is not one ScadBuddy has for a 0.4 mm nozzle."
+    ]
 
 
 def test_colours_and_bed_type_pass_through() -> None:

@@ -303,6 +303,8 @@ export type ProfilePreview = Schemas['ProfilePreview']
 export type NozzleChoice = Schemas['NozzleChoice']
 export type InstalledNozzle = Schemas['InstalledNozzle']
 export type TierOption = Schemas['TierOption']
+/** #9991 — one of ScadBuddy's own process presets, chosen by its `sb-<id>` ref. */
+export type OwnProcessOption = Schemas['OwnProcessOption']
 export type PrintOptions = Schemas['PrintOptions']
 export type PrintOptionsView = Schemas['PrintOptionsView']
 export type PrintOptionsState = Schemas['PrintOptionsState']

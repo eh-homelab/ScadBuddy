@@ -528,6 +528,9 @@ def test_the_dialogs_tray_names_the_held_spools_preset(
 
     assert choices.status_code == 200, choices.text
     assert filaments.status_code == 200, filaments.text
+    # The native slicer applies ScadBuddy's own process presets (none are saved here).
+    assert choices.json()["own_process_presets"] == {}
+    assert choices.json()["own_process_presets_applied"] is True
     for read in (choices.json()["filaments"], filaments.json()):
         (held,) = [option for option in read["spools"] if option["sb_number"] == spool.number]
         # The size the name was read for, so the dialog states it only for that size.

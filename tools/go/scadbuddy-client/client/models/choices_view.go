@@ -30,12 +30,16 @@ type ChoicesView struct {
 	lan_printers []string
 	// The last_bed_type property
 	last_bed_type ChoicesView_ChoicesView_last_bed_typeable
-	// What the print dialog last chose for one model (#78). “printer“ is the registry printer it printed on (#5167). “printer_id“ is not stored: a load gives the Bambuddy printer that “printer“ links, and a save of a “printer_id“ with no “printer“ keeps the registry printer that links it. “filament_plan“ is only a plan the user moved off the auto-match: a spool no longer in the inventory is dropped by the picker, which then falls back to the auto-match for that slot. “nozzles“, “tier“ and “process_name“ are the spool-first dialog's own choices (spec 2026-09-27 §7). “print_sequence“ is its Print sequence (#4970), “None“ for the template's or the process's. “part_settings“ are its slicer settings per filament slot (#5627, “bambuddy/part_settings.py“), a model's or a library file's (#5628). Kept per model or file only, never at the print options' global or printer scope, since a slot number means one file's colour. “force_colour_match“ is the spool step's "Wait for the right colour" (#6218), kept beside the spools it applies to; “None“ is nothing remembered, which the dialog and the agent read as on. “process_overrides“ are its "Slicer settings" (#2998, “bambuddy/process_overrides.py“): any Bambu Studio process key, kept in the stored jsonb with the rest, so no migration. “filament_settings“ are its filament settings by key per slot (#9179), kept the same way. All default to "nothing remembered", so a settings file written before them still loads; an empty “nozzles“ means the dialog's default.
+	// What the print dialog last chose for one model (#78). “printer“ is the registry printer it printed on (#5167). “printer_id“ is not stored: a load gives the Bambuddy printer that “printer“ links, and a save of a “printer_id“ with no “printer“ keeps the registry printer that links it. “filament_plan“ is only a plan the user moved off the auto-match: a spool no longer in the inventory is dropped by the picker, which then falls back to the auto-match for that slot. “nozzles“, “tier“ and “process_name“ are the spool-first dialog's own choices (spec 2026-09-27 §7); “process_name“ is a process's name or a ScadBuddy process preset's “sb-<id>“ ref. “print_sequence“ is its Print sequence (#4970), “None“ for the template's or the process's. “part_settings“ are its slicer settings per filament slot (#5627, “bambuddy/part_settings.py“), a model's or a library file's (#5628). Kept per model or file only, never at the print options' global or printer scope, since a slot number means one file's colour. “force_colour_match“ is the spool step's "Wait for the right colour" (#6218), kept beside the spools it applies to; “None“ is nothing remembered, which the dialog and the agent read as on. “process_overrides“ are its "Slicer settings" (#2998, “bambuddy/process_overrides.py“): any Bambu Studio process key, kept in the stored jsonb with the rest, so no migration. “filament_settings“ are its filament settings by key per slot (#9179), kept the same way. All default to "nothing remembered", so a settings file written before them still loads; an empty “nozzles“ means the dialog's default.
 	model_choices ModelPrintChoicesable
 	// The nozzle_sizes property
 	nozzle_sizes []string
 	// The opening_choices property
 	opening_choices PrintChoicesable
+	// The own_process_presets property
+	own_process_presets ChoicesView_own_process_presetsable
+	// The own_process_presets_applied property
+	own_process_presets_applied *bool
 	// The printer_id property
 	printer_id ChoicesView_ChoicesView_printer_idable
 	// The printers property
@@ -246,6 +250,8 @@ func NewChoicesView() *ChoicesView {
 	m.SetAdditionalData(make(map[string]any))
 	bed_typeValue := "Textured PEI Plate"
 	m.SetBedType(&bed_typeValue)
+	own_process_presets_appliedValue := false
+	m.SetOwnProcessPresetsApplied(&own_process_presets_appliedValue)
 	rack_algorithmValue := LEAST_USED_CHOICESVIEW_RACK_ALGORITHM
 	m.SetRackAlgorithm(&rack_algorithmValue)
 	return m
@@ -457,6 +463,26 @@ func (m *ChoicesView) GetFieldDeserializers() map[string]func(i878a80d2330e89d26
 		}
 		return nil
 	}
+	res["own_process_presets"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateChoicesView_own_process_presetsFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetOwnProcessPresets(val.(ChoicesView_own_process_presetsable))
+		}
+		return nil
+	}
+	res["own_process_presets_applied"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetOwnProcessPresetsApplied(val)
+		}
+		return nil
+	}
 	res["printer_id"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreateChoicesView_ChoicesView_printer_idFromDiscriminatorValue)
 		if err != nil {
@@ -578,7 +604,7 @@ func (m *ChoicesView) GetLastBedType() ChoicesView_ChoicesView_last_bed_typeable
 	return m.last_bed_type
 }
 
-// GetModelChoices gets the model_choices property value. What the print dialog last chose for one model (#78). “printer“ is the registry printer it printed on (#5167). “printer_id“ is not stored: a load gives the Bambuddy printer that “printer“ links, and a save of a “printer_id“ with no “printer“ keeps the registry printer that links it. “filament_plan“ is only a plan the user moved off the auto-match: a spool no longer in the inventory is dropped by the picker, which then falls back to the auto-match for that slot. “nozzles“, “tier“ and “process_name“ are the spool-first dialog's own choices (spec 2026-09-27 §7). “print_sequence“ is its Print sequence (#4970), “None“ for the template's or the process's. “part_settings“ are its slicer settings per filament slot (#5627, “bambuddy/part_settings.py“), a model's or a library file's (#5628). Kept per model or file only, never at the print options' global or printer scope, since a slot number means one file's colour. “force_colour_match“ is the spool step's "Wait for the right colour" (#6218), kept beside the spools it applies to; “None“ is nothing remembered, which the dialog and the agent read as on. “process_overrides“ are its "Slicer settings" (#2998, “bambuddy/process_overrides.py“): any Bambu Studio process key, kept in the stored jsonb with the rest, so no migration. “filament_settings“ are its filament settings by key per slot (#9179), kept the same way. All default to "nothing remembered", so a settings file written before them still loads; an empty “nozzles“ means the dialog's default.
+// GetModelChoices gets the model_choices property value. What the print dialog last chose for one model (#78). “printer“ is the registry printer it printed on (#5167). “printer_id“ is not stored: a load gives the Bambuddy printer that “printer“ links, and a save of a “printer_id“ with no “printer“ keeps the registry printer that links it. “filament_plan“ is only a plan the user moved off the auto-match: a spool no longer in the inventory is dropped by the picker, which then falls back to the auto-match for that slot. “nozzles“, “tier“ and “process_name“ are the spool-first dialog's own choices (spec 2026-09-27 §7); “process_name“ is a process's name or a ScadBuddy process preset's “sb-<id>“ ref. “print_sequence“ is its Print sequence (#4970), “None“ for the template's or the process's. “part_settings“ are its slicer settings per filament slot (#5627, “bambuddy/part_settings.py“), a model's or a library file's (#5628). Kept per model or file only, never at the print options' global or printer scope, since a slot number means one file's colour. “force_colour_match“ is the spool step's "Wait for the right colour" (#6218), kept beside the spools it applies to; “None“ is nothing remembered, which the dialog and the agent read as on. “process_overrides“ are its "Slicer settings" (#2998, “bambuddy/process_overrides.py“): any Bambu Studio process key, kept in the stored jsonb with the rest, so no migration. “filament_settings“ are its filament settings by key per slot (#9179), kept the same way. All default to "nothing remembered", so a settings file written before them still loads; an empty “nozzles“ means the dialog's default.
 // returns a ModelPrintChoicesable when successful
 func (m *ChoicesView) GetModelChoices() ModelPrintChoicesable {
 	return m.model_choices
@@ -594,6 +620,18 @@ func (m *ChoicesView) GetNozzleSizes() []string {
 // returns a PrintChoicesable when successful
 func (m *ChoicesView) GetOpeningChoices() PrintChoicesable {
 	return m.opening_choices
+}
+
+// GetOwnProcessPresets gets the own_process_presets property value. The own_process_presets property
+// returns a ChoicesView_own_process_presetsable when successful
+func (m *ChoicesView) GetOwnProcessPresets() ChoicesView_own_process_presetsable {
+	return m.own_process_presets
+}
+
+// GetOwnProcessPresetsApplied gets the own_process_presets_applied property value. The own_process_presets_applied property
+// returns a *bool when successful
+func (m *ChoicesView) GetOwnProcessPresetsApplied() *bool {
+	return m.own_process_presets_applied
 }
 
 // GetPrinterId gets the printer_id property value. The printer_id property
@@ -736,6 +774,18 @@ func (m *ChoicesView) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6
 			return err
 		}
 	}
+	{
+		err := writer.WriteObjectValue("own_process_presets", m.GetOwnProcessPresets())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteBoolValue("own_process_presets_applied", m.GetOwnProcessPresetsApplied())
+		if err != nil {
+			return err
+		}
+	}
 	if m.GetPrinters() != nil {
 		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetPrinters()))
 		for i, v := range m.GetPrinters() {
@@ -855,7 +905,7 @@ func (m *ChoicesView) SetLastBedType(value ChoicesView_ChoicesView_last_bed_type
 	m.last_bed_type = value
 }
 
-// SetModelChoices sets the model_choices property value. What the print dialog last chose for one model (#78). “printer“ is the registry printer it printed on (#5167). “printer_id“ is not stored: a load gives the Bambuddy printer that “printer“ links, and a save of a “printer_id“ with no “printer“ keeps the registry printer that links it. “filament_plan“ is only a plan the user moved off the auto-match: a spool no longer in the inventory is dropped by the picker, which then falls back to the auto-match for that slot. “nozzles“, “tier“ and “process_name“ are the spool-first dialog's own choices (spec 2026-09-27 §7). “print_sequence“ is its Print sequence (#4970), “None“ for the template's or the process's. “part_settings“ are its slicer settings per filament slot (#5627, “bambuddy/part_settings.py“), a model's or a library file's (#5628). Kept per model or file only, never at the print options' global or printer scope, since a slot number means one file's colour. “force_colour_match“ is the spool step's "Wait for the right colour" (#6218), kept beside the spools it applies to; “None“ is nothing remembered, which the dialog and the agent read as on. “process_overrides“ are its "Slicer settings" (#2998, “bambuddy/process_overrides.py“): any Bambu Studio process key, kept in the stored jsonb with the rest, so no migration. “filament_settings“ are its filament settings by key per slot (#9179), kept the same way. All default to "nothing remembered", so a settings file written before them still loads; an empty “nozzles“ means the dialog's default.
+// SetModelChoices sets the model_choices property value. What the print dialog last chose for one model (#78). “printer“ is the registry printer it printed on (#5167). “printer_id“ is not stored: a load gives the Bambuddy printer that “printer“ links, and a save of a “printer_id“ with no “printer“ keeps the registry printer that links it. “filament_plan“ is only a plan the user moved off the auto-match: a spool no longer in the inventory is dropped by the picker, which then falls back to the auto-match for that slot. “nozzles“, “tier“ and “process_name“ are the spool-first dialog's own choices (spec 2026-09-27 §7); “process_name“ is a process's name or a ScadBuddy process preset's “sb-<id>“ ref. “print_sequence“ is its Print sequence (#4970), “None“ for the template's or the process's. “part_settings“ are its slicer settings per filament slot (#5627, “bambuddy/part_settings.py“), a model's or a library file's (#5628). Kept per model or file only, never at the print options' global or printer scope, since a slot number means one file's colour. “force_colour_match“ is the spool step's "Wait for the right colour" (#6218), kept beside the spools it applies to; “None“ is nothing remembered, which the dialog and the agent read as on. “process_overrides“ are its "Slicer settings" (#2998, “bambuddy/process_overrides.py“): any Bambu Studio process key, kept in the stored jsonb with the rest, so no migration. “filament_settings“ are its filament settings by key per slot (#9179), kept the same way. All default to "nothing remembered", so a settings file written before them still loads; an empty “nozzles“ means the dialog's default.
 func (m *ChoicesView) SetModelChoices(value ModelPrintChoicesable) {
 	m.model_choices = value
 }
@@ -868,6 +918,16 @@ func (m *ChoicesView) SetNozzleSizes(value []string) {
 // SetOpeningChoices sets the opening_choices property value. The opening_choices property
 func (m *ChoicesView) SetOpeningChoices(value PrintChoicesable) {
 	m.opening_choices = value
+}
+
+// SetOwnProcessPresets sets the own_process_presets property value. The own_process_presets property
+func (m *ChoicesView) SetOwnProcessPresets(value ChoicesView_own_process_presetsable) {
+	m.own_process_presets = value
+}
+
+// SetOwnProcessPresetsApplied sets the own_process_presets_applied property value. The own_process_presets_applied property
+func (m *ChoicesView) SetOwnProcessPresetsApplied(value *bool) {
+	m.own_process_presets_applied = value
 }
 
 // SetPrinterId sets the printer_id property value. The printer_id property
@@ -921,6 +981,8 @@ type ChoicesViewable interface {
 	GetModelChoices() ModelPrintChoicesable
 	GetNozzleSizes() []string
 	GetOpeningChoices() PrintChoicesable
+	GetOwnProcessPresets() ChoicesView_own_process_presetsable
+	GetOwnProcessPresetsApplied() *bool
 	GetPrinterId() ChoicesView_ChoicesView_printer_idable
 	GetPrinters() []Printerable
 	GetProcesses() ChoicesView_processesable
@@ -941,6 +1003,8 @@ type ChoicesViewable interface {
 	SetModelChoices(value ModelPrintChoicesable)
 	SetNozzleSizes(value []string)
 	SetOpeningChoices(value PrintChoicesable)
+	SetOwnProcessPresets(value ChoicesView_own_process_presetsable)
+	SetOwnProcessPresetsApplied(value *bool)
 	SetPrinterId(value ChoicesView_ChoicesView_printer_idable)
 	SetPrinters(value []Printerable)
 	SetProcesses(value ChoicesView_processesable)

@@ -1407,7 +1407,8 @@ def build_print_deps(settings: Settings, crud: CrudClient | None = None) -> Prin
         read_run=run_reader(lan, bambuddy_client, links, uploads=uploads),
     )
     # The image's profiles, read once for the dialog's starts and the runs' reuse keys,
-    # with ScadBuddy's own filament presets (#7176); no Bambuddy local preset (#7244).
+    # with ScadBuddy's own filament and process presets (#7176, #9991); no Bambuddy local
+    # preset (#7244).
     native = native_slice_starter(
         settings,
         Profiles.installed(settings.slicer_profiles_dir, own=RemoteFilamentPresets(crud)),

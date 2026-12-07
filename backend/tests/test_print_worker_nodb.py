@@ -29,7 +29,7 @@ from temporalio.testing import ActivityEnvironment
 
 from scadbuddy import worker as worker_module
 from scadbuddy.auth.exchange import BootstrapVerifier
-from scadbuddy.auth.service_auth import ExchangeReader, ServiceCredentialConfigError
+from scadbuddy.auth.service_auth import ExchangeReader, ServiceAuth, ServiceCredentialConfigError
 from scadbuddy.auth.service_credentials import ServiceCredentialStore
 from scadbuddy.bambuddy import operations as bambuddy_operations
 from scadbuddy.bambuddy import send
@@ -37,6 +37,8 @@ from scadbuddy.bambuddy.output_reader import OutputNaming, RemoteBlobs
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
 from scadbuddy.core.settings import NoDatabaseSettings, Settings
 from scadbuddy.crud import listener
+from scadbuddy.crud.client import CrudClient
+from scadbuddy.crud.guard import CRUD_HEADERS
 from scadbuddy.crud.print import (
     RemoteBbPull,
     RemoteFilamentPresets,
@@ -64,7 +66,7 @@ from scadbuddy.workflows.print_models import (
     SlicedSource,
 )
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS
-from tests.crud.crud_support import print_crud_app, static_print_crud
+from tests.crud.crud_support import FixedToken, print_crud_app, static_print_crud
 from tests.printers.conftest import KEK
 from tests.slicing.conftest import PROFILES
 from tests.support.fake_lan import FakeLan, needs_fake_lan, running_fake_lan
@@ -181,6 +183,38 @@ async def test_it_builds_with_no_database_and_holds_no_pool(
     finally:
         await deps.aclose()
     assert not settings.data_dir.exists()
+
+
+async def test_the_own_presets_reader_sends_and_reads_the_kind() -> None:
+    """A process preset's documents are asked for by kind (#9991); a filament read sends
+    none, as an older API expects, a row without a kind reads as a filament preset, and a
+    row of a kind this build does not know is left out."""
+    asked: list[list[tuple[str, str]]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/own-presets"):
+            rows = [
+                {"id": 7, "name": "Mine", "sha256": "a" * 64, "kind": "process"},
+                {"id": 12, "name": "Silk", "sha256": "b" * 64},
+                {"id": 13, "name": "Later", "sha256": "c" * 64, "kind": "printer"},
+            ]
+            return httpx.Response(200, json=rows, headers=CRUD_HEADERS)
+        asked.append(request.url.params.multi_items())
+        return httpx.Response(200, json={"7": {"name": "Mine"}}, headers=CRUD_HEADERS)
+
+    client = CrudClient(
+        "http://api", "print", ServiceAuth(FixedToken()), transport=httpx.MockTransport(answer)
+    )
+    try:
+        remote = RemoteFilamentPresets(client)
+        rows = await remote.rows()
+        got = await remote.documents([7], "process")
+        await remote.documents([12])
+    finally:
+        await client.aclose()
+    assert [(row.id, row.kind) for row in rows] == [(7, "process"), (12, "filament")]
+    assert got == {7: {"name": "Mine"}}
+    assert asked == [[("id", "7"), ("kind", "process")], [("id", "12")]]
 
 
 async def test_a_native_slice_starts_through_the_api(

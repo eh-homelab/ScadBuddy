@@ -83,7 +83,7 @@ would not repeat, so each takes an ``Idempotency-Key`` and runs with its ledger 
 one transaction. A LAN start's picks delete the earlier pick's rows and insert the new
 ones: that is one route, one transaction here (plan D6), never several calls.
 
-ScadBuddy's own filament presets (area ``own-presets``, #7176) are
+ScadBuddy's own filament and process presets (area ``own-presets``, #7176, #9991) are
 `filament/sb_presets.py` `FilamentPresetStore`'s reads, for `RemoteFilamentPresets`:
 ``…/own-presets`` and ``…/own-presets/documents``.
 
@@ -305,6 +305,7 @@ from scadbuddy.rack.component import RackUsageDep
 from scadbuddy.rack.usage import PickedHotend, RackUsageStore
 from scadbuddy.slicing.component import SlicingDep
 from scadbuddy.slicing.models import TransferUrl
+from scadbuddy.slicing.own_presets import PresetKind
 from scadbuddy.slicing.store import NativeSlice, SliceSubjectError
 from scadbuddy.slicing.transfer import (
     READ_TTL,
@@ -1784,8 +1785,8 @@ class PrintUsesSettled(BaseModel):
 
 
 class FilamentPresetRow(BaseModel):
-    """One of ScadBuddy's own filament presets as a native run's catalogue reads it
-    (`slicing/own_presets.py` `OwnRow`, #7176)."""
+    """One of ScadBuddy's own filament or process presets as a native run's catalogue
+    reads it (`slicing/own_presets.py` `OwnRow`, #7176, #9991)."""
 
     id: int
     name: str
@@ -1794,6 +1795,7 @@ class FilamentPresetRow(BaseModel):
     filament_colour: str | None = None
     compatible_printers: list[str] = Field(default_factory=list)
     bb_preset_id: int | None = None
+    kind: PresetKind = "filament"
 
 
 class SliceStartAsk(BaseModel):
@@ -2214,8 +2216,8 @@ async def end_sensor_notification(
 
 @router.get("/own-presets", name="crud_print_own_presets")
 async def own_filament_presets(slicing: SlicingDep) -> list[FilamentPresetRow]:
-    """ScadBuddy's own filament presets, without their documents (area
-    ``own-presets``, #7176)."""
+    """ScadBuddy's own filament and process presets, without their documents (area
+    ``own-presets``, #7176, #9991)."""
     return [FilamentPresetRow(**vars(row)) for row in await slicing.own.rows()]
 
 
@@ -2223,11 +2225,12 @@ async def own_filament_presets(slicing: SlicingDep) -> list[FilamentPresetRow]:
 async def filament_preset_documents(
     slicing: SlicingDep,
     id: Annotated[list[int], Query(default_factory=list, max_length=OWN_PRESET_DOCUMENTS_MAX)],
+    kind: PresetKind = "filament",
 ) -> dict[int, dict[str, Any]]:
-    """The current documents of ScadBuddy's filament presets ``id``, each without
+    """The current documents of ScadBuddy's ``kind`` presets ``id`` (#9991), each without
     print-host credential keys (`core/credentials.py` `strip_credentials`, applied as the
-    store reads them); an id with no preset is left out."""
-    documents = await slicing.own.documents(id)
+    store reads them); an id with no preset of ``kind`` is left out."""
+    documents = await slicing.own.documents(id, kind)
     return {found: strip_credentials(doc) for found, doc in documents.items()}
 
 

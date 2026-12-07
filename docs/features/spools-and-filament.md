@@ -345,6 +345,45 @@ many forks it made and which types are not bound. A 503 `writes_not_configured` 
 dialog and says that writes are not on; after a fork an earlier type made, the notice also says
 what was made and not bound, and the page reads the preset again.
 
+Process presets (#9991, plan `docs/superpowers/plans/2026-12-06-process-presets.md`). Each
+preset has a `kind`, `filament` or `process`, set when the preset is made. A process preset
+holds slicer process settings, and an edit sets its keys as for a filament preset, with no list
+of allowed keys (#2998). It is `manual`, with no spool type and no Bambuddy id (the CHECK
+`filament_presets_process_manual`), and a binding to a spool type or spool that names one is 422
+`preset_unknown` (the foreign key on `(preset_id, preset_kind)`). It stays in ScadBuddy: the
+mirror selects filament presets only (`preset_mirror.py`, tested by
+`test_a_process_preset_is_never_mirrored`), its mirror state is `none`, and a send again of it is
+409 `not_mirrored`. The list takes `?kind=` (`filament` or `process`; left out, it is
+`filament`), and the routes by id serve both kinds. A fork has its base's kind, and a re-base
+onto a preset of the other kind is 409 `kind_mismatch`. A process preset starts as a copy of one
+of Bambu Studio's process presets:
+
+- `GET /api/v1/filament/presets/system?kind=process` lists the image's Bambu Studio process
+  presets, each with its `compatible_printers`. Go starts the Python activity
+  `filament_preset_system_list` under `LibraryRun`, as for the writes; an image with no profile
+  tree is 503 `no_system_presets`.
+- `POST /api/v1/filament/presets/from-system` (body `{kind: "process", system_name, name,
+  message?}`, with an `Idempotency-Key`) makes a `manual` process preset at version 1 whose
+  document is `{name, inherits: <system name>, compatible_printers}`. It answers 201 and the
+  new preset's detail. A system name the tree lacks is 404 `system_preset_not_found`, and a
+  name equal to the system name is 422 `invalid_input`. The default commit message is
+  `Copy "<system name>" from Bambu Studio <version>`
+  (`backend/scadbuddy/filament/process_presets.py`,
+  `tools/go/core/internal/filamentpresets/systemcopy.go`).
+
+The slice reads each key the document does not set from the inherited Bambu preset. The
+print dialog offers process presets when ScadBuddy slices, not on Bambuddy's path
+([print-dialog-and-slicing.md](print-dialog-and-slicing.md)). The Presets tab has a "Filament
+| Process" switch (`?kind=process`). The process view lists each process preset with its
+printers, forks under their base, and "New from a Bambu process" (`FromSystemDialog.tsx`: a
+searchable list of the system presets, each with its printer models and nozzle sizes, the
+H2C's first; a name and an optional commit message; the copy opens its page). A process preset's page is `PresetPage.tsx`. It says "Process preset", its printers
+and "Inherits <system name>", and its document does not show the values it inherits from the
+Bambu preset. It has no mirror state, "Send again", type, use counts or "Fork for colours".
+Copy, edit, restore, fork, pull, detach, re-base (onto a process preset) and the compare are
+as for a filament preset, and its back link opens the process view. The agent's tools are
+`process_preset_*` (`agent/src/tools/processPresets.ts`), with no mirror tool.
+
 Go checks the body and then starts core's workflow `LibraryRun`. Its one step is a
 Python activity on the `library` queue (`filament_preset_copy`, `filament_preset_edit`,
 `filament_preset_restore` or `filament_preset_mirror_again`,

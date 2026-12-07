@@ -34,7 +34,7 @@ from scadbuddy.filament.sb_presets import (
     version_on,
 )
 from scadbuddy.filament.types import PresetUnknownError, SpoolTypeStore
-from scadbuddy.slicing.own_presets import sb_id, sb_ref
+from scadbuddy.slicing.own_presets import PresetKind, sb_id, sb_ref
 from scadbuddy.store.local import LocalBlobStore
 from tests.conftest import PgPool
 from tests.filament.test_bambuddy_pull import _filament
@@ -567,10 +567,14 @@ async def test_a_reset_strips_the_old_bambuddys_ids_from_fetch_runs(
 
 
 async def _made(
-    conn: Conn, blobs: LocalBlobStore, name: str, fork: ForkPin | None = None
+    conn: Conn,
+    blobs: LocalBlobStore,
+    name: str,
+    fork: ForkPin | None = None,
+    kind: PresetKind = "filament",
 ) -> tuple[int, str, str]:
-    """A new manual preset (a fork of ``fork``'s base with it); its id, blob key and
-    sha256."""
+    """A new manual preset (a fork of ``fork``'s base with it, of ``kind``); its id, blob
+    key and sha256."""
     doc = _doc(name)
     key, sha256 = await keep_document(blobs, document_bytes(doc))
     made = create_on(
@@ -582,6 +586,7 @@ async def _made(
         doc=doc,
         made_by="t",
         fork=fork,
+        kind=kind,
     )
     return made, key, sha256
 
@@ -764,3 +769,70 @@ async def test_the_chain_and_the_height(pg_pool: PgPool, tmp_path: Path) -> None
         assert fork_height_on(conn, a) == 2
         assert fork_height_on(conn, b) == 1
         assert fork_height_on(conn, c) == 0
+
+
+async def test_a_preset_is_a_filament_preset_unless_made_a_process_one(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        filament, _, _ = await _made(conn, blobs, "F")
+        process, _, _ = await _made(conn, blobs, "P", kind="process")
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    assert {p.id: p.kind for p in store.all()} == {filament: "filament", process: "process"}
+    assert {r.id: r.kind for r in await store.rows()} == {
+        filament: "filament",
+        process: "process",
+    }
+
+
+@pytest.mark.parametrize(
+    "column, value",
+    [("source", "'3dfp'"), ("type_id", "TYPE"), ("bb_preset_id", "7")],
+)
+async def test_a_process_preset_is_manual_with_no_type_or_bambuddy_id(
+    pg_pool: PgPool, tmp_path: Path, column: str, value: str
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        process, _, _ = await _made(conn, blobs, "P", kind="process")
+    if value == "TYPE":
+        value = f"'{_type(pg_pool, 'PLA-K')}'"
+    with pytest.raises(errors.CheckViolation) as caught, pg_pool.connection() as conn:
+        conn.execute(f"UPDATE filament_presets SET {column} = {value} WHERE id = %s", (process,))
+    assert caught.value.diag.constraint_name == "filament_presets_process_manual"
+
+
+async def test_a_fork_is_of_its_bases_kind(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        base, _, _ = await _made(conn, blobs, "Base")
+        process_base, _, _ = await _made(conn, blobs, "PBase", kind="process")
+    with (
+        pytest.raises(errors.ForeignKeyViolation),
+        pg_pool.connection() as conn,
+        conn.transaction(),
+    ):
+        await _made(conn, blobs, "PFork", ForkPin.of(base, 1, []), kind="process")
+    with pg_pool.connection() as conn, conn.transaction():
+        await _made(conn, blobs, "PFork", ForkPin.of(process_base, 1, []), kind="process")
+
+
+async def test_a_binding_cannot_name_a_process_preset(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        process, _, _ = await _made(conn, blobs, "P", kind="process")
+    type_id = _type(pg_pool, "PLA-Q")
+    with pytest.raises(PresetUnknownError):
+        _bind(pg_pool, type_id, sb_ref(process))
+    assert _bindings(pg_pool, type_id) == []
+
+
+async def test_documents_read_only_the_kind_asked(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        filament, _, _ = await _made(conn, blobs, "F")
+        process, _, _ = await _made(conn, blobs, "P", kind="process")
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    assert set(await store.documents([filament, process])) == {filament}
+    assert set(await store.documents([filament, process], "process")) == {process}

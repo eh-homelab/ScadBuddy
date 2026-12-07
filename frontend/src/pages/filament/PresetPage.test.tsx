@@ -1,9 +1,9 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
-import { BEHIND_FORK, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, presetsOff, writesOff } from '../../mocks/features/filament/presets'
+import { BEHIND_FORK, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, PROCESS_FORK, PROCESS_PRESET, presetsOff, writesOff } from '../../mocks/features/filament/presets'
 import { server } from '../../mocks/server'
-import { detachPreset, forkPreset, getPreset, type PresetDetach } from '../../api/filamentPresets'
+import { detachPreset, forkPreset, getPreset, presetFromSystem, type PresetDetach } from '../../api/filamentPresets'
 import { T } from '../../mocks/features/filament/seed'
 import { choose, optionsOf } from '../../test/select'
 import { renderPage } from '../../test/utils'
@@ -1120,6 +1120,71 @@ describe('the preset page', () => {
       show(3)
       expect(await screen.findByRole('heading', { level: 1, name: 'My PLA, slower' })).toBeInTheDocument()
       expect(screen.queryByRole('region', { name: 'Forks' })).not.toBeInTheDocument()
+    })
+  })
+
+  describe('process presets (#9991)', () => {
+    it("a process preset's page names its kind and what it inherits", async () => {
+      show(PROCESS_PRESET)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Draft 0.20mm Standard @H2C' })).toBeInTheDocument()
+      expect(screen.getByText('Process preset')).toBeInTheDocument()
+      expect(screen.getByText(/^Inherits/).closest('p')).toHaveTextContent('Inherits 0.20mm Standard @BBL H2C')
+      expect(screen.getByText('H2C 0.4 mm')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Process presets' })).toHaveAttribute('href', '/filament/presets?kind=process')
+      expect(screen.queryByText('Not sent to Bambuddy')).not.toBeInTheDocument()
+      expect(screen.queryByText(/^Used by/)).not.toBeInTheDocument()
+      expect(screen.queryByText('Manual')).not.toBeInTheDocument()
+    })
+
+    it('names no parent when the document inherits no name', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ kind: 'process', mirror: 'none', document: { name: 'Stub', inherits: ['not a name'] } }))))
+      show(3)
+      expect(await screen.findByText('Process preset')).toBeInTheDocument()
+      expect(screen.queryByText(/^Inherits/)).not.toBeInTheDocument()
+    })
+
+    it('a process preset offers no send and no Fork for colours', async () => {
+      // The fields a filament preset shows them for are set, so only the kind hides them.
+      server.use(
+        http.get('/api/v1/filament/presets/3', () =>
+          HttpResponse.json(
+            detail({ kind: 'process', mirror: 'failed', mirror_error: 'Bambuddy said no', type_id: T.JADE, printer_model: 'H2C', nozzle_diameter: '0.4', document: { name: 'Stub', inherits: '0.20mm Standard @BBL H2C' } }),
+          ),
+        ),
+      )
+      show(3)
+      expect(await screen.findByText('Process preset')).toBeInTheDocument()
+      for (const name of ['Make a copy', 'Edit', 'Fork', 'Re-base…']) expect(screen.getByRole('button', { name })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Fork for colours…' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: 'Type' })).not.toBeInTheDocument()
+      expect(screen.queryByText('Send to Bambuddy failed')).not.toBeInTheDocument()
+      expect(screen.queryByText('Bambuddy said no')).not.toBeInTheDocument()
+    })
+
+    it('a re-base of a process preset offers only process presets', async () => {
+      const other = await presetFromSystem({ kind: 'process', system_name: '0.16mm Optimal @BBL H2C', name: 'Fine walls' }, 'key-fine')
+      const { user } = show(PROCESS_FORK)
+      await user.click(await screen.findByRole('button', { name: 'Re-base…' }))
+      const dialog = screen.getByRole('alertdialog', { name: 'Re-base Draft, four walls' })
+      const pick = within(dialog).getByRole('combobox', { name: 'New base' })
+      await waitFor(() => expect(pick).toBeEnabled())
+      expect(await optionsOf(user, pick)).toEqual([`Fine walls${other.ref} v1`])
+      await choose(user, pick, /Fine walls/)
+      await user.click(within(dialog).getByRole('button', { name: 'Re-base' }))
+      expect(await screen.findByText(`Re-based onto ${other.ref} v1 as v2.`)).toBeInTheDocument()
+    })
+
+    it('an edit of a process preset sets any key', async () => {
+      const { user } = show(PROCESS_PRESET)
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      await user.type(within(form).getByRole('textbox', { name: 'New key' }), 'wall_loops')
+      await user.type(within(form).getByRole('textbox', { name: 'New value' }), '3')
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      expect(await screen.findByText('Saved as v2.')).toBeInTheDocument()
+      const row = within(screen.getByRole('region', { name: 'Document' })).getByText('wall_loops').closest('tr')!
+      expect(row).toHaveTextContent('3')
     })
   })
 })

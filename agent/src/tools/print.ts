@@ -270,8 +270,11 @@ export function followed(run: PrintRun) {
 }
 
 /** A failed run is the tool's error, in the backend's own words; a running one says how to follow it. */
-function runOutcome(run: PrintRun, ctx: ToolContext, tower?: TowerAnswer) {
-  const extra = tower === undefined ? {} : { prime_tower: tower }
+function runOutcome(run: PrintRun, ctx: ToolContext, tower?: TowerAnswer, processNote?: string) {
+  const extra = {
+    ...(tower === undefined ? {} : { prime_tower: tower }),
+    ...(processNote === undefined ? {} : { process_note: processNote }),
+  }
   if (run.status === 'failed') {
     const error = run.error
     // #6758: a slice the prime tower failed names the way to move it first.
@@ -632,7 +635,7 @@ export const PRINT_OUTPUT_INPUT = withSource({
     .optional(),
   nozzles: nozzles.optional().describe('One size for the job; a second entry is the other extruder'),
   tier: tier.optional(),
-  process_name: z.string().max(200).optional().describe('A Bambu process by name, in place of `tier`'),
+  process_name: z.string().max(200).optional().describe('A Bambu process by name or a ScadBuddy process preset as `sb-<id>` (process_preset_list; applied only when ScadBuddy slices, refused `no-process` when Bambuddy slices), in place of `tier`'),
   bed_type: z.string().max(64).optional(),
   // `catchall`, not `z.record`: see `params` in common.ts.
   filament_overrides: z
@@ -814,7 +817,9 @@ export const printTools: Tool[] = [
       "(as get_print_filaments), the model's (or the file's) remembered choices, and its plates by index and " +
       'name (what each holds; `null` when nothing names it; empty, with `plates_error` saying why, when ' +
       'they cannot be read: then report that rather than assume plate 1), which ' +
-      'print_output takes as `plate_id`. What ' +
+      'print_output takes as `plate_id`. `own_process_presets` lists, per nozzle size, the ScadBuddy process ' +
+      'presets that fit it (each chosen as `process_name: "sb-<id>"`), and `own_process_presets_applied` is true only ' +
+      'when ScadBuddy slices the print: where it is false, a ScadBuddy process is not applied. What ' +
       'print_output fills omitted choices from.',
     input: withSource({
       printer_id: z.number().int().optional(),
@@ -874,7 +879,7 @@ export const printTools: Tool[] = [
     input: z.object({
       nozzles: nozzles.optional().describe('As print_output takes them; omit for 0.4 mm standard'),
       tier: tier.optional().describe("Omit for 'standard'"),
-      process_name: z.string().max(200).optional().describe('A Bambu process by name, in place of `tier`'),
+      process_name: z.string().max(200).optional().describe('A Bambu process by name or a ScadBuddy process preset as `sb-<id>` (process_preset_list; applied only when ScadBuddy slices, refused `no-process` when Bambuddy slices), in place of `tier`'),
     }),
     risk: 'read',
     source: "Bambu Studio's process presets, from Bambuddy or the image's profiles",
@@ -1670,7 +1675,7 @@ export const printTools: Tool[] = [
         filament_plan: z.array(slotChoice).optional().describe('Only spools moved off the suggestion'),
         nozzles: z.array(nozzleChoice).max(2).optional(),
         tier: tier.nullable().optional(),
-        process_name: z.string().max(200).nullable().optional().describe('An Advanced-mode Bambu process, in place of a tier'),
+        process_name: z.string().max(200).nullable().optional().describe('An Advanced-mode Bambu process by name or a ScadBuddy process preset as `sb-<id>` (process_preset_list; applied only when ScadBuddy slices, refused `no-process` when Bambuddy slices), in place of a tier'),
         print_sequence: z
           .enum(['by layer', 'by object'])
           .nullable()
@@ -1841,7 +1846,8 @@ export const printTools: Tool[] = [
       "the way the print dialog opens: the chosen printer, the model's (or file's) remembered nozzles, tier or " +
       "process and spools (else 0.4 mm with one flow for both sides, High Flow when either side has a High Flow " +
       "nozzle of that size and Standard otherwise, the Standard tier and the suggested spools), and the printer's " +
-      'preselected plate type. A choice the backend cannot resolve (mixed nozzle sizes, a slot with no ' +
+      'preselected plate type. A remembered ScadBuddy process preset (`sb-<id>`) that this print cannot apply falls ' +
+      'back to the remembered tier, and `process_note` in the answer says so. A choice the backend cannot resolve (mixed nozzle sizes, a slot with no ' +
       'spool or preset) is refused before anything is sliced. `project_id` files the print under a Bambuddy ' +
       'project: omit it for the default project (`last_project_id`), or pass null for "No project". ' +
       '`folder_id` (from list_print_projects\' `folders`) puts the 3MF in a library folder of no project ' +
@@ -1936,6 +1942,8 @@ export const printTools: Tool[] = [
       let forceColourMatch = args.filament_plan?.force_colour_match
       let chosenTier: z.infer<typeof tier> | null | undefined = args.tier
       let processName: string | null | undefined = args.process_name
+      // Why a remembered process was dropped, for the answer.
+      let processNote: string | undefined
       if (processName !== undefined) chosenTier = null
       // Fill what was left out the way the dialog does (frontend PrintPicker
       // `seedDialog`, spool-first spec §7), from the one read the dialog opens
@@ -1970,6 +1978,18 @@ export const printTools: Tool[] = [
         if (chosenTier === undefined && processName === undefined) {
           // A remembered process belongs to the remembered nozzle size.
           processName = remembered.length > 0 && args.nozzles === undefined ? (last?.process_name ?? null) : null
+          // A remembered ScadBuddy process preset this print cannot apply (Bambuddy slices,
+          // or the size no longer offers it) falls back to the tier, as the dialog's
+          // QualityStep `stale` does: a remembered process is never required.
+          const size = chosenNozzles[0]?.size
+          if (
+            processName?.startsWith('sb-') &&
+            !(size !== undefined && view.own_process_presets?.[size]?.some((option) => option.ref === processName))
+          ) {
+            const fallback = last?.tier ?? 'standard'
+            processNote = `The remembered process preset ${processName} does not apply to this print, so it prints at ${fallback} quality.`
+            processName = null
+          }
           chosenTier = processName ? null : (last?.tier ?? 'standard')
         }
         if (slots === undefined) {
@@ -2077,7 +2097,7 @@ export const printTools: Tool[] = [
           "shows the print once it starts; check it and Bambuddy's queue before printing again, as calling " +
           'print_output again would be a second print.',
       )
-      return runOutcome(await waitForRun(ctx, started), ctx, tower)
+      return runOutcome(await waitForRun(ctx, started), ctx, tower, processNote)
     },
   }),
 

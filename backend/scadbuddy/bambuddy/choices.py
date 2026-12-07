@@ -62,6 +62,7 @@ from scadbuddy.printers.virtual_dispatch import VirtualTarget, virtual_targets
 from scadbuddy.rack.usage import RackUsage, record_seen
 from scadbuddy.render.plate import bed_types_for
 from scadbuddy.slicing.catalogue import catalogue_for
+from scadbuddy.slicing.own_presets import sb_id
 from scadbuddy.slicing.profiles import Profiles
 
 if TYPE_CHECKING:
@@ -100,6 +101,13 @@ class TierOption(BaseModel):
     process_name: str
 
 
+class OwnProcessOption(BaseModel):
+    """One of ScadBuddy's own process presets, chosen by its ``sb-<id>`` ref."""
+
+    ref: str
+    name: str
+
+
 class FilamentPresetOption(BaseModel):
     """One row of Advanced mode's per-slot override: all the dialog reads of a preset."""
 
@@ -120,6 +128,12 @@ class ChoicesView(BaseModel):
     default_nozzles: list[NozzleChoice] = Field(default_factory=lambda: default_nozzles(None))
     tiers: dict[str, list[TierOption]] = Field(default_factory=dict)
     processes: dict[str, list[str]] = Field(default_factory=dict)
+    #: ScadBuddy's own process presets, by size and name: listed apart from ``processes``,
+    #: and empty unless ``own_process_presets_applied``.
+    own_process_presets: dict[str, list[OwnProcessOption]] = Field(default_factory=dict)
+    #: Whether a run with this view's catalogue applies ScadBuddy's process presets: true
+    #: on the native slicer, false on Bambuddy's path, which never reads one.
+    own_process_presets_applied: bool = False
     #: The plates the chosen printer's model takes, by ``curr_bed_type`` (#2366); every
     #: plate for a model the profiles do not know.
     bed_types: list[str] = Field(default_factory=lambda: list(bed_types_for(None)))
@@ -314,6 +328,7 @@ async def choices_for(
             printer_id=printer_id,
             rack=rack,
             reads=reads,
+            own_applied=native is not None,
         )
     finally:
         # A failed source or printer list answers without the catalogue; a catalogue
@@ -333,6 +348,7 @@ async def _choices(
     printer_id: int | None,
     rack: RackUsage | None,
     reads: SbSpoolReads | None,
+    own_applied: bool,
 ) -> ChoicesView:
     loaded, listed = await asyncio.gather(source, client.printers(), return_exceptions=True)
     ready = settled(loaded)
@@ -385,6 +401,7 @@ async def _choices(
         last=last,
         model=next((row.model for row in printers if row.id == printer_id), None),
         remembered=remembered,
+        own_applied=own_applied,
     )
 
 
@@ -400,18 +417,32 @@ def _view(
     last: str | None,
     model: str | None,
     remembered: ModelPrintChoices | None,
+    own_applied: bool,
     registry_printer: str | None = None,
 ) -> ChoicesView:
+    fits = {size: f"Bambu Lab H2C {size} nozzle" for size in SIZES}
     processes = {
         size: sorted(
             {
                 row.name
                 for row in catalogue.process
-                if f"Bambu Lab H2C {size} nozzle" in row.compatible_printers
+                if sb_id(row.ref.id) is None and printer in row.compatible_printers
             }
         )
-        for size in SIZES
+        for size, printer in fits.items()
     }
+    own = {
+        size: sorted(
+            (
+                OwnProcessOption(ref=row.ref.id, name=row.name)
+                for row in catalogue.process
+                if sb_id(row.ref.id) is not None and printer in row.compatible_printers
+            ),
+            key=lambda option: (option.name.lower(), option.ref),
+        )
+        for size, printer in fits.items()
+    }
+    offered = {size: found for size, found in own.items() if found} if own_applied else {}
     bed = dialog_bed_type(settings, last=last, printer=registry_printer, printer_id=printer_id)
     bed_types = list(bed_types_for(model))
     return ChoicesView(
@@ -426,6 +457,8 @@ def _view(
             for size, names in TIERS.items()
         },
         processes=processes,
+        own_process_presets=offered,
+        own_process_presets_applied=own_applied,
         last_bed_type=last,
         bed_type=bed,
         opening_choices=opening_choices(remembered, status, bed),
@@ -489,6 +522,7 @@ async def native_choices_for(
         last=None,
         model=route.row.model,
         remembered=remembered,
+        own_applied=True,
         registry_printer=route.row.id,
     )
 

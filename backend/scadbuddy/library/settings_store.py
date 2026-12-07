@@ -364,7 +364,8 @@ class ModelPrintChoices(BaseModel):
     dropped by the picker, which then falls back to the auto-match for that slot.
 
     ``nozzles``, ``tier`` and ``process_name`` are the spool-first dialog's own choices
-    (spec 2026-09-27 §7). ``print_sequence`` is its Print sequence (#4970), ``None`` for
+    (spec 2026-09-27 §7); ``process_name`` is a process's name or a ScadBuddy process
+    preset's ``sb-<id>`` ref. ``print_sequence`` is its Print sequence (#4970), ``None`` for
     the template's or the process's. ``part_settings`` are its slicer settings per
     filament slot (#5627, ``bambuddy/part_settings.py``), a model's or a library file's
     (#5628). Kept per model or file only, never at the print options' global or printer

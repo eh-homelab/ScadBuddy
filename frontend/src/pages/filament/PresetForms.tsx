@@ -661,6 +661,8 @@ type BaseChoices = { state: 'loading' } | { state: 'error' } | { state: 'ready';
  * The re-base of a manual preset onto another base. The choices are the listed presets less
  * itself, its forks (and theirs), which the server refuses as a cycle, and the base it follows
  * now, which it refuses as `same_base`. The preset keeps each value that differs from the new base.
+ * It lists the presets of the preset's own kind, as the server refuses a base of another kind
+ * (`kind_mismatch`).
  */
 export function RebaseForm({ preset, onClose, ...calls }: ConfirmProps) {
   const [opened] = useState(preset)
@@ -669,14 +671,18 @@ export function RebaseForm({ preset, onClose, ...calls }: ConfirmProps) {
   const [message, setMessage] = useState('')
   const write = useConfirmWrite<PresetRebase>((body, key) => rebasePreset(opened.id, body, key), calls)
   const nowBase = opened.base?.id
+  // A server that does not know kinds answers filament presets, with no `kind`.
+  const kind = opened.kind ?? 'filament'
 
   useEffect(() => {
     let live = true
-    listPresets().then(
+    listPresets(kind === 'process' ? { kind } : {}).then(
       ({ rows }) => {
         if (!live) return
         const below = forksBelow(opened.id, rows)
-        const offered = rows.filter((row) => row.id !== opened.id && row.id !== nowBase && !below.has(row.id)).sort((a, b) => a.name.localeCompare(b.name))
+        const offered = rows
+          .filter((row) => (row.kind ?? 'filament') === kind && row.id !== opened.id && row.id !== nowBase && !below.has(row.id))
+          .sort((a, b) => a.name.localeCompare(b.name))
         setChoices({ state: 'ready', rows: offered })
       },
       () => live && setChoices({ state: 'error' }),
@@ -684,7 +690,7 @@ export function RebaseForm({ preset, onClose, ...calls }: ConfirmProps) {
     return () => {
       live = false
     }
-  }, [opened.id, nowBase])
+  }, [opened.id, nowBase, kind])
 
   const base = choices.state === 'ready' ? choices.rows.find((row) => String(row.id) === picked) : undefined
   const rebase = () => {

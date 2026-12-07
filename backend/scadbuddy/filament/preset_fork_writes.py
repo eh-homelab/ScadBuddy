@@ -46,6 +46,7 @@ from scadbuddy.filament.preset_history import (
 )
 from scadbuddy.filament.preset_writes import (
     DOCUMENT_MISSING,
+    INVALID_INPUT,
     KEY,
     MAX_EDIT_KEYS,
     CommitMessage,
@@ -57,6 +58,7 @@ from scadbuddy.filament.preset_writes import (
     _editable,
     _locked_row,
     _mirrored,
+    _not_its_own_parent,
     _or_replayed,
     _parsed,
     _refused,
@@ -102,6 +104,8 @@ NOT_A_CONFLICT: Final = "not_a_conflict"
 BASE_NOT_FOUND: Final = "base_not_found"
 #: A fork's ``type_id`` that names no spool type.
 TYPE_NOT_FOUND: Final = "type_not_found"
+#: A re-base across the two kinds of preset: a filament preset and a process one.
+KIND_MISMATCH: Final = "kind_mismatch"
 
 
 class PresetForkInput(BaseModel):
@@ -189,7 +193,7 @@ async def fork_preset(
     """A new ``manual`` preset that pins ``body.preset_id`` (any source) at the version
     read before the transaction, owns only its name, and keeps the base's printer model
     and nozzle and, with no ``type_id``, its type. Its message is the writer's, else
-    `fork_message`."""
+    `fork_message`. A ``type_id`` on a process base is refused (422 ``invalid_input``)."""
     store = FilamentPresetStore(pool, lambda: blobs)
     written = await asyncio.to_thread(_replayed, pool, FORK_ROUTE, body)
     if written is None:
@@ -206,7 +210,14 @@ async def _forked(
     body: PresetForkInput,
 ) -> dict[str, Any]:
     base, doc = await _current(store, body.preset_id)
+    if body.type_id is not None and base.kind == "process":
+        raise _refused(
+            INVALID_INPUT,
+            f"filament preset {body.preset_id} is a process preset: a fork of it has no type",
+            [{"loc": ["type_id"], "msg": "a process preset has no type"}],
+        )
     forked = merge(doc, {NAME: body.name})
+    _not_its_own_parent(base.kind, forked)
     key, sha256 = await keep_document(blobs, document_bytes(forked))
     pin = ForkPin.of(body.preset_id, base.version, [])
     message = body.message or fork_message(body.preset_id, base.version)
@@ -238,6 +249,7 @@ async def _forked(
             nozzle_diameter=row["nozzle_diameter"],
             message=message,
             fork=pin,
+            kind=row["kind"],
         )
         return Replay(201, {"preset_id": made, "version": 1, "changed": True})
 
@@ -419,9 +431,9 @@ async def rebase_preset(
     """A ``manual`` preset made a fork of ``body.base_id`` at the base's version read
     before the transaction (Rulings 6 and 7): it owns its name and each key the base lacks
     or holds with another value, and takes the keys only the base has. Refused onto
-    itself or a preset below it (`CYCLE`), past `MAX_DEPTH` (`DEPTH_EXCEEDED`), onto the
-    base it has (`SAME_BASE`) or a missing one (`BASE_NOT_FOUND`). Its message is the
-    writer's, else `rebase_message`."""
+    itself or a preset below it (`CYCLE`), onto the other kind (`KIND_MISMATCH`), past
+    `MAX_DEPTH` (`DEPTH_EXCEEDED`), onto the base it has (`SAME_BASE`) or a missing one
+    (`BASE_NOT_FOUND`). Its message is the writer's, else `rebase_message`."""
     store = FilamentPresetStore(pool, lambda: blobs)
     written = await asyncio.to_thread(_replayed, pool, REBASE_ROUTE, body)
     if written is None:
@@ -446,6 +458,12 @@ async def _rebase_once(
     base = await asyncio.to_thread(store.get, body.base_id)
     if base is None:
         raise _base_not_found(body.base_id)
+    if base.kind != current.kind:
+        raise _refused(
+            KIND_MISMATCH,
+            f"filament preset {body.preset_id} is a {current.kind} preset"
+            f" and sb-{body.base_id} a {base.kind} one",
+        )
     if current.base_id == body.base_id:
         raise _refused(
             SAME_BASE,

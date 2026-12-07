@@ -2,15 +2,16 @@
 2026-12-06-preset-forks-design.md "Repository").
 
 Postgres stays the record of a preset's versions (``filament_preset_versions``); this
-repository is their history. Each version is one commit of ``filament/<id>.json``, named by
-the stable ``sb-<id>`` and never by name, holding the version's document without its
-credential keys (`core/credentials.py`), sorted and indented. A fork version's file holds
-only its own keys and the header naming its base, version and the base version's commit
-(`preset_forks.fork_file`, #9990); it waits until that base version has a commit. A
-version commit carries the trailers ``ScadBuddy-Preset: sb-<id>`` and
-``ScadBuddy-Preset-Version: <n>``, ``ScadBuddy-Agent-Principal: <made_by>`` when
-``made_by`` is one printable token, and ``ScadBuddy-Preset-Pulled: sb-<base>@<n>`` on a
-version a pull wrote; its date is the version's ``made_at``.
+repository is their history. Each version is one commit of ``<kind>/<id>.json``
+(``filament`` or ``process``), named by the stable ``sb-<id>`` and never by name, holding
+the version's document without its credential keys (`core/credentials.py`), sorted and
+indented. A fork version's file holds only its own keys and the header naming its base,
+version and the base version's commit (`preset_forks.fork_file`, #9990); it waits until
+that base version has a commit. A version commit carries the trailers
+``ScadBuddy-Preset: sb-<id>`` and ``ScadBuddy-Preset-Version: <n>``,
+``ScadBuddy-Agent-Principal: <made_by>`` when ``made_by`` is one printable token, and
+``ScadBuddy-Preset-Pulled: sb-<base>@<n>`` on a version a pull wrote; its date is the
+version's ``made_at``.
 
 Git is written after a write's transaction commits, never inside it. :func:`commit_pending`
 commits every version row whose ``commit`` is NULL, oldest first and each preset's in
@@ -63,7 +64,7 @@ from scadbuddy.core.gitrepo import (
 from scadbuddy.filament.preset_forks import ForkPin, fork_file
 from scadbuddy.filament.rfid_push import acquire_lock
 from scadbuddy.orders.attachments import read_blob
-from scadbuddy.slicing.own_presets import sb_ref
+from scadbuddy.slicing.own_presets import PresetKind, sb_ref
 from scadbuddy.store import BlobStore
 
 logger = logging.getLogger(__name__)
@@ -101,9 +102,9 @@ _FORMAT = "--format=format:%x1e%H%x1f%aI%x1f%s" + "".join(
 )
 
 
-def preset_path(preset_id: int) -> str:
-    """A filament preset's file in the repository."""
-    return f"filament/{preset_id}.json"
+def preset_path(preset_id: int, kind: PresetKind = "filament") -> str:
+    """A preset's file in the repository: ``<kind>/<id>.json``."""
+    return f"{kind}/{preset_id}.json"
 
 
 def file_text(document: bytes) -> str:
@@ -145,6 +146,16 @@ def import_message(origin: str) -> Callable[[int], str]:
     ``Import sb-<id> from <origin>``. `sb_presets.create_on` learns the id only from its
     insert, so it takes this and calls it with the new id."""
     return lambda preset_id: f"Import {sb_ref(preset_id)} from {origin}"
+
+
+def from_system_message(system_name: str, version: str) -> Callable[[int], str]:
+    """The message of a copy of a Bambu system preset's first version, from the new
+    preset's id: ``Copy "<system name>" from Bambu Studio <version>``, the name quoted as
+    JSON and cut short to keep the subject within `MAX_SUBJECT` (`_quoted`)."""
+    prefix, suffix = "Copy ", f" from Bambu Studio {version}"
+    room = MAX_SUBJECT - len(prefix) - len(suffix)
+    message = prefix + _quoted(system_name, room) + suffix
+    return lambda _preset_id: message
 
 
 def restore_message(preset_id: int, version: int) -> str:
@@ -223,6 +234,7 @@ class PendingVersion:
     text: str
     #: ``sb-<base>@<n>`` on a version a pull wrote, its `PULLED_TRAILER`; else None.
     pulled_from: str | None = None
+    kind: PresetKind = "filament"
 
 
 class PresetHistory(GitRepo):
@@ -273,7 +285,7 @@ class PresetHistory(GitRepo):
         return made
 
     def _commit_version_locked(self, pending: PendingVersion) -> str:
-        path = preset_path(pending.preset_id)
+        path = preset_path(pending.preset_id, pending.kind)
         target = self.root / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(pending.text, encoding="utf-8")
@@ -362,10 +374,10 @@ def _pending_rows(pool: ConnectionPool[Conn], limit: int, skipped: list[int]) ->
     version's commit, ``base_commit`` (NULL while that version has none)."""
     with pool.connection() as conn:
         return conn.execute(
-            "SELECT preset_id, version, blob_key, made_by, made_at, message, name, base_id,"
+            "SELECT preset_id, version, blob_key, made_by, made_at, message, name, kind, base_id,"
             " base_version, own_keys, pulled, base_commit FROM ("
             " SELECT v.preset_id, v.version, v.blob_key, v.made_by, v.made_at, v.message,"
-            " p.name, v.base_id, v.base_version, v.own_keys, v.pulled,"
+            " p.name, p.kind, v.base_id, v.base_version, v.own_keys, v.pulled,"
             " b.commit AS base_commit,"
             " max(v.made_at) OVER (PARTITION BY v.preset_id ORDER BY v.version"
             " ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS due"
@@ -461,6 +473,7 @@ async def _prepared(
                 made_by=row["made_by"],
                 message=default_message(preset_id, row["version"], row["name"], row["message"]),
                 text=text,
+                kind=row["kind"],
                 pulled_from=(
                     f"{sb_ref(base_id)}@{row['base_version']}"
                     if base_id is not None and row["pulled"]

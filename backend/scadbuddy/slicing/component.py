@@ -47,9 +47,10 @@ class Slicing:
 
     @cached_property
     def own(self) -> FilamentPresetStore:
-        """ScadBuddy's own filament presets (#7176); the blob store is asked at each read,
-        as it is set after the components are built, and the configured Bambuddy at each
-        list, so a catalogue maps only that Bambuddy's preset ids (#7223)."""
+        """ScadBuddy's own filament and process presets (#7176, #9991); the blob store is
+        asked at each read, as it is set after the components are built, and the
+        configured Bambuddy at each list, so a catalogue maps only that Bambuddy's preset
+        ids (#7223)."""
         settings = self.core.settings_store
 
         def instance() -> str | None:
@@ -60,8 +61,8 @@ class Slicing:
 
     @cached_property
     def profiles(self) -> Profiles | None:
-        """The image's tree, with ScadBuddy's own filament presets (#7176). No Bambuddy
-        local preset is read (#7244)."""
+        """The image's tree, with ScadBuddy's own filament and process presets (#7176,
+        #9991). No Bambuddy local preset is read (#7244)."""
         return Profiles.installed(self.core.settings.slicer_profiles_dir, own=self.own)
 
     @cached_property

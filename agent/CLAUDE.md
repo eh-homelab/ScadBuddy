@@ -655,7 +655,8 @@ opens every one and seals it again byte for byte).
     `routes: []`. The writes other than the mirror take an optional commit `message`, checked as core checks
     it (`presetMessage`), and send an `Idempotency-Key`
     (`idempotencyKey(ctx)`, so a repeat of one call gets the first answer; core answers 428 with none);
-    `filament_preset_mirror` needs none. They are outward (`test/filament.test.ts` checks the tier in
+    `filament_preset_mirror` needs none. Each write by `preset_id` but the mirror reads the preset first and refuses a
+    process preset with a `ToolError` that names its `process_preset_*` twin (#9991). They are outward (`test/filament.test.ts` checks the tier in
     classic and durable modes), so a person approves them first, and they write Bambuddy as well
     through the mirror while the setting `filament_preset_mirror` is on.
     A pull's `take_base` names the conflicts that take the base's value; `filament_preset_get` and
@@ -672,6 +673,22 @@ opens every one and seals it again byte for byte).
     source. A 404 with no `code` means core does not serve the area yet. `presetOk` then
     throws a `ToolError` that names the area `filament-presets`. Tests: `test/filament.test.ts`
     and the wire fixture `test-fixtures/filament/preset-wire.json`.
+  - Process presets (#9991): `process_preset_list`, `process_preset_get`, `process_preset_diff` and
+    `process_preset_system_list` (all `read`), and `process_preset_from_system`, `process_preset_copy`,
+    `process_preset_update`, `process_preset_restore`, `process_preset_fork`, `process_preset_pull`,
+    `process_preset_detach` and `process_preset_rebase` (`outward`) in `tools/processPresets.ts`. A process
+    preset is a `filament_presets` row of `kind` `process`, so the tools call the same Go routes as the filament
+    preset tools (`routes: []`; `presetOk`, `presetMessage` and `withMessage` are `tools/filament.ts`'s), with
+    `?kind=process` on the list and `GET …/presets/system?kind=process` and `POST …/presets/from-system` for
+    Bambu's own process presets. `process_preset_get`, `process_preset_diff` and every write that takes a `preset_id` read the preset first and
+    refuse one of another `kind` with a `ToolError` that names the `filament_preset_*` twin. Their answers carry
+    `ui_path` as the filament presets' do. There is no mirror tool: the mirror selects `kind = 'filament'` only
+    (`backend/tests/filament/test_preset_mirror.py` `test_a_process_preset_is_never_mirrored`). A print chooses one as `process_name: "sb-<id>"`, applied only when ScadBuddy
+    slices (`print.ts`; `get_print_choices` answers `own_process_presets` and `own_process_presets_applied`); `print_output`
+    drops a remembered one that `own_process_presets` does not list for the size, prints at the remembered tier and
+    says so in `process_note`, and sends an explicit one as given. The
+    new codes are `kind_mismatch`, `system_preset_not_found` and `no_system_presets`. Tests:
+    `test/processPresets.test.ts`.
   - The inventory (#7067, `docs/features/inventory.md`): `tools/inventory.ts`, the `inventory_*` tools
     (kinds, items, lots, units, moves, and `inventory_operation_get`, which reads a write that answered 202), `read` for the lists and gets and
     `write` for the rest, `inventory_lot_recost` included (Ruling 8); each answer but that one's carries `ui_path`

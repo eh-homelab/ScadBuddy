@@ -88,6 +88,7 @@ from scadbuddy.filament.sb_presets import (
     version_on,
 )
 from scadbuddy.library.settings_store import StoredSettings
+from scadbuddy.slicing.own_presets import PresetKind
 from scadbuddy.store import BlobStore
 
 logger = logging.getLogger(__name__)
@@ -132,6 +133,8 @@ KEY_INHERITED: Final = "key_inherited"
 KEY_REUSED: Final = "idempotency_key_reused"
 #: An input that is not a copy, an edit or a restore, for a reason other than a key.
 INVALID_INPUT: Final = "invalid_input"
+#: The key of a preset's document that names the preset it is flattened over.
+INHERITS: Final = "inherits"
 
 SHOWN_KEY: Final = 64
 
@@ -332,6 +335,18 @@ def _editable(preset_id: int, source: str, version: int, expected: int) -> None:
         )
 
 
+def _not_its_own_parent(kind: str, doc: dict[str, Any]) -> None:
+    """Refuse a process preset's document whose ``name`` is the preset its ``inherits``
+    names: the slice reads it as a loop (`Profiles.flatten_over`), so the print dialog
+    would not offer it (#9991). A filament preset's document is not checked."""
+    if kind == "process" and doc.get(INHERITS) is not None and doc.get(INHERITS) == doc.get(NAME):
+        msg = (
+            "a process preset's name must differ from the preset it inherits:"
+            " the slice would read it as a loop"
+        )
+        raise _refused(INVALID_INPUT, msg, [{"loc": ["name"], "msg": msg}])
+
+
 async def _current(
     store: FilamentPresetStore, preset_id: int
 ) -> tuple[FilamentPreset, dict[str, Any]]:
@@ -348,7 +363,7 @@ async def _current(
 def _locked_row(conn: Conn, preset_id: int) -> dict[str, Any]:
     lock_presets_on(conn)
     row = conn.execute(
-        "SELECT source, version, type_id, printer_model, nozzle_diameter"
+        "SELECT source, version, type_id, printer_model, nozzle_diameter, kind"
         " FROM filament_presets WHERE id = %s FOR UPDATE",
         (preset_id,),
     ).fetchone()
@@ -426,17 +441,31 @@ async def _committed(
         return None
 
 
+async def _kind_of(pool: ConnectionPool[Conn], preset_id: int) -> PresetKind:
+    """The kind of the preset a write has made or changed."""
+
+    def read() -> PresetKind:
+        with pool.connection() as conn:
+            row = conn.execute(
+                "SELECT kind FROM filament_presets WHERE id = %s", (preset_id,)
+            ).fetchone()
+        return "filament" if row is None else row["kind"]
+
+    return await asyncio.to_thread(read)
+
+
 async def _mirrored(
     pool: ConnectionPool[Conn],
     store: FilamentPresetStore,
     settings: StoredSettings,
     preset_id: int,
 ) -> Mirror:
-    """The preset sent to Bambuddy after the commit, and what came of it (R9, R11). It is
-    ``failed`` only for an error set at or after the send's start (`failed_since`, as
-    `mirror_again` reads it), else ``pending``: another mirror held `LOCK`, or the links
-    wait for a reset, and the send never ran."""
-    if not wants_mirror(settings):
+    """What came of sending the preset to Bambuddy after the commit (R9, R11). ``off``
+    with no mirror, or for a process preset (never sent); a mirror that is off reads
+    nothing of the preset. Otherwise ``failed`` only for an error set at or after
+    the send's start (`failed_since`, as `mirror_again` reads it), else ``pending``:
+    another mirror held `LOCK`, or the links wait for a reset, and the send never ran."""
+    if not wants_mirror(settings) or await _kind_of(pool, preset_id) == "process":
         return "off"
     start = await asyncio.to_thread(db_now, pool)
     try:
@@ -486,8 +515,9 @@ async def _copied(
     store: FilamentPresetStore,
     body: PresetCopyInput,
 ) -> dict[str, Any]:
-    _, doc = await _current(store, body.preset_id)
+    source, doc = await _current(store, body.preset_id)
     copied = {**doc, "name": body.name}
+    _not_its_own_parent(source.kind, copied)
     key, sha256 = await keep_document(blobs, document_bytes(copied))
 
     def run(conn: Conn) -> Replay:
@@ -504,6 +534,7 @@ async def _copied(
             printer_model=row["printer_model"],
             nozzle_diameter=row["nozzle_diameter"],
             message=body.message,
+            kind=row["kind"],
         )
         return Replay(201, {"preset_id": made, "version": 1, "changed": True})
 
@@ -590,6 +621,7 @@ async def _edit_once(
         own |= body.set | {NAME: name}
         edited = merge(at_pin, own)
         fork = ForkPin.of(current.base_id, current.base_version, own)
+    _not_its_own_parent(current.kind, edited)
     key, sha256 = await keep_document(blobs, document_bytes(edited))
 
     def run(conn: Conn) -> Replay:
