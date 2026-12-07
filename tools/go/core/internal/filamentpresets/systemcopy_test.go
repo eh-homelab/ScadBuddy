@@ -132,25 +132,25 @@ func TestNoSystemPresetsAndSystemPresetNotFoundAreTheirProblems(t *testing.T) {
 	for _, c := range []struct {
 		failure string
 		status  int
-		detail  string
 	}{
-		{"no_system_presets", http.StatusServiceUnavailable, "This server has no Bambu Studio presets to copy from."},
-		{"system_preset_not_found", http.StatusNotFound, "Bambu Studio has no process preset of that name."},
+		{"no_system_presets", http.StatusServiceUnavailable},
+		{"system_preset_not_found", http.StatusNotFound},
 	} {
+		message := "the activity's words for " + c.failure
 		e.starter.answer = func(Write) (json.RawMessage, error) {
-			return nil, &Failure{Type: c.failure, Message: "from python"}
+			return nil, &Failure{Type: c.failure, Message: message}
 		}
 		status, problem := e.send(person, http.MethodPost, fromSystemPath, "k", `{"kind":"process","system_name":"X","name":"Mine"}`)
-		if detail, _ := problem.Get("detail"); status != c.status || code(problem) != c.failure || detail != c.detail {
+		if detail, _ := problem.Get("detail"); status != c.status || code(problem) != c.failure || detail != message {
 			t.Errorf("copy %s: %d %s", c.failure, status, jsonv.Dumps(problem))
 		}
 	}
 	e.starter.answer = func(Write) (json.RawMessage, error) {
-		return nil, &Failure{Type: "no_system_presets", Message: "from python"}
+		return nil, &Failure{Type: "no_system_presets", Message: "the activity's words"}
 	}
 	status, _, body := e.get(systemListPath + "?kind=process")
 	problem, _ := body.(jsonv.Object)
-	if status != http.StatusServiceUnavailable || code(problem) != "no_system_presets" {
+	if detail, _ := problem.Get("detail"); status != http.StatusServiceUnavailable || code(problem) != "no_system_presets" || detail != "the activity's words" {
 		t.Errorf("list: %d %s", status, jsonv.Dumps(body))
 	}
 }
@@ -159,21 +159,22 @@ func TestKindMismatchIs409(t *testing.T) {
 	e := newEnv(t)
 	id := e.preset("manual", "PLA", `{"name":"PLA"}`)
 	e.starter.answer = func(Write) (json.RawMessage, error) {
-		return nil, &Failure{Type: "kind_mismatch", Message: "from python"}
+		return nil, &Failure{Type: "kind_mismatch", Message: "filament preset 2 is a process preset"}
 	}
 	status, problem := e.send(person, http.MethodPost, fmt.Sprintf("%s/%d/rebase", listPath, id), "k", `{"base_id":2,"expected_version":1}`)
-	if detail, _ := problem.Get("detail"); status != http.StatusConflict || code(problem) != "kind_mismatch" || detail != "The base is a preset of another kind." {
+	if detail, _ := problem.Get("detail"); status != http.StatusConflict || code(problem) != "kind_mismatch" || detail != "filament preset 2 is a process preset" {
 		t.Errorf("%d %s", status, jsonv.Dumps(problem))
 	}
 }
 
-func TestNotMirroredSaysAProcessPresetStays(t *testing.T) {
+func TestNotMirroredServesTheActivitysMessage(t *testing.T) {
 	e := newEnv(t)
 	id := e.preset("manual", "PLA", `{"name":"PLA"}`)
-	e.starter.answer = func(Write) (json.RawMessage, error) { return nil, &Failure{Type: "not_mirrored"} }
+	e.starter.answer = func(Write) (json.RawMessage, error) {
+		return nil, &Failure{Type: "not_mirrored", Message: "filament preset 1 is a process preset"}
+	}
 	status, problem := e.send(person, http.MethodPost, fmt.Sprintf("%s/%d/mirror", listPath, id), "", ``)
-	want := "This preset is not sent to Bambuddy: a Bambuddy preset is Bambuddy's own, and a process preset stays in ScadBuddy."
-	if detail, _ := problem.Get("detail"); status != http.StatusConflict || detail != want {
+	if detail, _ := problem.Get("detail"); status != http.StatusConflict || code(problem) != "not_mirrored" || detail != "filament preset 1 is a process preset" {
 		t.Errorf("%d %s", status, jsonv.Dumps(problem))
 	}
 }

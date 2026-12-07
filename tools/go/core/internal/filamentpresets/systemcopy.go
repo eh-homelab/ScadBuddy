@@ -15,13 +15,13 @@ import (
 )
 
 // The process presets' activities (filament/process_presets.py SYSTEM_LIST_ACTIVITY and
-// FROM_SYSTEM_ACTIVITY). The list reads the profile tree, which takes seconds on its first call.
+// FROM_SYSTEM_ACTIVITY). systemListBound is how long the list may take to read the profile tree.
 const (
 	systemListActivity = "filament_preset_system_list"
 	fromSystemActivity = "filament_preset_from_system"
 	systemListBound    = 30 * time.Second
 
-	// processKind is the one kind the system routes take.
+	// processKind is the kind the system routes take.
 	processKind = "process"
 )
 
@@ -42,7 +42,7 @@ func (x *writer) systemList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("kind") != processKind {
-		refuse(w, r, &refusal{code: invalidInput, detail: "kind: process"})
+		refuse(w, r, &refusal{code: invalidInput, detail: "kind is process"})
 		return
 	}
 	var suffix [16]byte
@@ -83,7 +83,7 @@ func (x *writer) fromSystem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if v, _ := body.Get("kind"); v != processKind {
-		refuse(w, r, &refusal{code: invalidInput, detail: "kind: process"})
+		refuse(w, r, &refusal{code: invalidInput, detail: "kind is process"})
 		return
 	}
 	system, _ := body.Get("system_name")

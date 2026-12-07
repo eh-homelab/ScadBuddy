@@ -151,10 +151,6 @@ var problems = map[string]struct {
 	kindMismatch:         {http.StatusConflict, "The base is a preset of another kind."},
 }
 
-// ownDetail are the codes whose problem keeps its own detail: the activity's message is for
-// logs, not for the person.
-var ownDetail = map[string]bool{noSystemPresets: true, systemPresetNotFound: true, kindMismatch: true}
-
 // mirrorPendingDetail is the 503 detail of a send again: it takes no key, so it names none.
 const mirrorPendingDetail = "The send did not finish in time and may still run. Read the preset, then send it again."
 

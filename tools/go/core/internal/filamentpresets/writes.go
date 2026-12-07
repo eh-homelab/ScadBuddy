@@ -336,11 +336,7 @@ func (x *writer) run(w http.ResponseWriter, r *http.Request, write Write, bound 
 				extra = append(extra, httpx.Field{Key: "key", Value: key})
 			}
 		}
-		message := f.Message
-		if ownDetail[f.Type] {
-			message = ""
-		}
-		writeCodeDetail(w, r, f.Type, message, extra...)
+		writeCodeDetail(w, r, f.Type, f.Message, extra...)
 	default:
 		slog.ErrorContext(r.Context(), "a filament preset write failed", "workflow_id", write.WorkflowID,
 			"type", f.Type, "message", f.Message)
