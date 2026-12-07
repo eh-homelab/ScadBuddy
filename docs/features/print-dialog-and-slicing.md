@@ -49,8 +49,9 @@ refuses with the reason. Each slot's per-part values also sit under the template
 `slot_part_settings` (`print_run._part_baselines`), with a density rounded to fit a control
 named in `slot_inexact`; a slot whose values do not fit a part setting is laid without
 them. `per_part` leaves out what the slice does not write: a key the plan's process
-overrides set (the request's `process_overrides`, the template's `print_settings`) or the
-template's part settings set for the slot. On a copy with a painted part on the plate, with
+overrides set (`print_run.planned_process_overrides`, which `plan_run` builds them with:
+the applied filament profiles', the template's `print_settings`, the supports, the tower
+and the request's own) or the template's part settings set for the slot. On a copy with a painted part on the plate, with
 no `model_settings.config`, or whose parts cannot be written (`render/bambu3mf.py`
 `takes_part_defaults`), the slice writes no per-part value (`FILAMENT_PARTS_SKIPPED`), so
 the check lists no slot's `per_part` value and lays none.

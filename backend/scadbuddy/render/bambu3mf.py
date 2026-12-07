@@ -2845,13 +2845,18 @@ def takes_part_defaults(
     payload: bytes, defaults: PartOverrides, *, skip: Collection[str] = ()
 ) -> bool:
     """Whether :func:`with_part_defaults` writes ``defaults`` into ``payload``'s parts:
-    false for a file with no ``model_settings.config``, or one it refuses
+    false for a file with no ``model_settings.config``, one whose
+    ``model_settings.config`` cannot be inflated (:data:`_UNINFLATABLE`, which
+    :func:`plate_volumes` counts as painted), or one it refuses
     (:class:`PartSettingsUnwritableError`). The text is written and checked as
     :func:`set_part_defaults` does, but not rezipped."""
     try:
         text = _model_settings_text(payload)
-        if text is None:
-            return False
+    except (PartSettingsUnwritableError, *_UNINFLATABLE):
+        return False
+    if text is None:
+        return False
+    try:
         set_part_defaults(text, defaults, skip=skip)
     except PartSettingsUnwritableError:
         return False

@@ -19,6 +19,7 @@ import pytest
 import trimesh
 from pydantic import ValidationError
 
+from scadbuddy.bambuddy import print_run
 from scadbuddy.bambuddy.part_settings import (
     PartSettings,
     inexact_part_settings,
@@ -828,7 +829,7 @@ def test_the_painting_scan_reads_every_spelling_and_every_mesh_entry(
     assert not plate_volumes(_respelled(two_colours(tmp_path)), 1).painted
 
 
-def _broken(payload: bytes, name: str, how: str) -> bytes:
+def uninflatable(payload: bytes, name: str, how: str) -> bytes:
     """``payload`` with entry ``name`` made one :mod:`zipfile` cannot inflate: an unknown
     compression method or the encrypted flag in its central directory record, or a
     deflate stream that starts with a reserved block type."""
@@ -854,14 +855,18 @@ def _broken(payload: bytes, name: str, how: str) -> bytes:
     raise AssertionError(f"{name} is not in the central directory")
 
 
-@pytest.mark.parametrize("how", ["method", "encrypted", "corrupt"])
+#: The ways :func:`uninflatable` breaks an entry.
+UNINFLATABLE = ("method", "encrypted", "corrupt")
+
+
+@pytest.mark.parametrize("how", UNINFLATABLE)
 @pytest.mark.parametrize("name", ["3D/Objects/object_1.model", MODEL_SETTINGS_NAME])
 def test_an_entry_that_cannot_be_inflated_counts_as_painted(
     tmp_path: Path, name: str, how: str
 ) -> None:
     """#9992 review M3: :mod:`zipfile`'s other errors fail closed, as painted, rather than
     escaping the slice's prepare or the check."""
-    payload = _broken(two_colours(tmp_path), name, how)
+    payload = uninflatable(two_colours(tmp_path), name, how)
 
     assert plate_volumes(payload, 1) == bambu3mf.PlateVolumes(None, painted=True)
 
@@ -881,6 +886,23 @@ def test_a_file_that_takes_part_defaults(tmp_path: Path) -> None:
     assert not takes_part_defaults(without_model_settings(payload), defaults)
     assert not takes_part_defaults(nested, defaults)
     assert not takes_part_defaults(b"not a zip", defaults)
+    # #9992 review M3: an uninflatable `model_settings.config`, as `plate_volumes` reads it.
+    for how in UNINFLATABLE:
+        assert not takes_part_defaults(uninflatable(payload, MODEL_SETTINGS_NAME, how), defaults)
+
+
+@pytest.mark.parametrize("how", UNINFLATABLE)
+def test_the_checks_plate_read_keeps_a_copy_it_cannot_inflate(tmp_path: Path, how: str) -> None:
+    """#9992 review M3: the check's read of a copy (`print_run._plate_read`) whose
+    `model_settings.config` cannot be inflated answers painted and takes no part value,
+    as the slice skips them, rather than raising into a 500."""
+    payload = uninflatable(two_colours(tmp_path), MODEL_SETTINGS_NAME, how)
+    defaults = ((2, (("wall_loops", "4"),)),)
+
+    read, takes = print_run._plate_read(payload, 1, defaults, frozenset())
+
+    assert read == bambu3mf.PlateVolumes(None, painted=True)
+    assert not takes
 
 
 def test_slot_volumes_of_a_file_without_settings_or_a_zip_is_none(tmp_path: Path) -> None:

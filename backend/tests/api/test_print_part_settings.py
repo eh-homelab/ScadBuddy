@@ -625,6 +625,29 @@ def test_a_copy_whose_parts_cannot_be_written_lays_no_part_value(
 
 
 @native_marks
+def test_a_filament_profiles_setting_beats_the_filaments_part_value(
+    native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
+) -> None:
+    """#9992 review N2: the plan's process overrides hold each applied filament profile's
+    settings too (Silk PLA sets `outer_wall_speed`), so the slice writes no per-part
+    filament value for that key, and the check lays none."""
+    row = lan_row(native_app, fake_lan)
+    values = {"outer_wall_speed": "40", "wall_loops": "4"}
+    on_the_spool(native_app, sb_preset(native_app, pg_conninfo, "Slow PLA @H2C", values))
+    output = make_output(native_app, model)
+
+    plain = native_check(native_app, output, row)
+    silk = native_check(native_app, output, row, filament_profiles=["silk-pla"])
+
+    assert [slot["per_part"] for slot in plain["filament_process_values"]] == [values, values]
+    assert [slot["per_part"] for slot in silk["filament_process_values"]] == [
+        {"wall_loops": "4"},
+        {"wall_loops": "4"},
+    ]
+    assert not [w for w in silk["warnings"] if w["kind"].startswith("profile")]
+
+
+@native_marks
 def test_a_filament_value_past_the_part_settings_bounds_keeps_the_check(
     native_app: TestClient, model: str, fake_lan: FakeLan, pg_conninfo: str
 ) -> None:
