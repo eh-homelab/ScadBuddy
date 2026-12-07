@@ -47,9 +47,10 @@ const DROP_READ_CHOICES: PrintChoices = { nozzles: [{ size: '0.4', flow: 'standa
  * is read, for a preset it offers, for no `ref`, and when the read fails or is not served (a
  * Bambuddy slicer lists none: it applies no ScadBuddy process preset).
  */
-function useDropReason(ref: string | null): string | null {
+function useDropReason(ref: string | null, version: number): string | null {
   const [reason, setReason] = useState<string | null>(null)
   useEffect(() => {
+    setReason(null)
     if (ref === null) return
     let live = true
     api.processValues(DROP_READ_CHOICES).then(
@@ -62,7 +63,7 @@ function useDropReason(ref: string | null): string | null {
     return () => {
       live = false
     }
-  }, [ref])
+  }, [ref, version])
   return reason
 }
 
@@ -892,7 +893,7 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
     ? preset.compatible_printers.map(printerLabel).join(', ')
     : [preset.printer_model, preset.nozzle_diameter && `${preset.nozzle_diameter} mm`, preset.filament_type].filter(Boolean).join(', ')
   const parent = process ? inheritsOf(preset) : null
-  const dropped = useDropReason(process ? preset.ref : null)
+  const dropped = useDropReason(process ? preset.ref : null, preset.version)
   return (
     <Shell process={process}>
       <header className="mb-4 flex flex-col gap-1">
