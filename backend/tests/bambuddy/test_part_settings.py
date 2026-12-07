@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import time
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -32,10 +34,12 @@ from scadbuddy.bambuddy.send import (
     _laid_out_for,
 )
 from scadbuddy.core.problems import ApiError
+from scadbuddy.render import bambu3mf
 from scadbuddy.render.bambu3mf import (
     MAX_MODEL_SETTINGS_BYTES,
     MODEL_SETTINGS_NAME,
     PROJECT_SETTINGS_NAME,
+    ROOT_MODEL_NAME,
     PartSettingsUnwritableError,
     layout_of,
     part_settings_slots,
@@ -767,3 +771,162 @@ def test_slot_volumes_of_a_file_without_settings_or_a_zip_is_none(tmp_path: Path
 
     assert slot_volumes(without_model_settings(payload), 1) is None
     assert slot_volumes(b"not a zip", None) is None
+
+
+def _edited(
+    payload: bytes,
+    *,
+    root: Callable[[str], str] = lambda text: text,
+    settings: Callable[[str], str] = lambda text: text,
+) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        old_root = archive.read(ROOT_MODEL_NAME).decode()
+    return rezipped(
+        payload,
+        {
+            ROOT_MODEL_NAME: root(old_root).encode(),
+            MODEL_SETTINGS_NAME: settings(_model_settings(payload)).encode(),
+        },
+    )
+
+
+CUBES = {1: 40 * 40 * 4, 2: 20 * 20 * 6}
+
+
+def test_a_components_scale_scales_its_volume(tmp_path: Path) -> None:
+    scaled = _edited(
+        _two_colours(tmp_path),
+        root=lambda text: re.sub(
+            r'(objectid="2"[^>]*transform=")[^"]*', r"\g<1>2 0 0 0 2 0 0 0 2 0 0 0", text
+        ),
+    )
+
+    assert slot_volumes(scaled, 1) == pytest.approx({1: CUBES[1], 2: CUBES[2] * 8}, abs=1e-6)
+
+
+def test_a_build_items_scale_scales_every_part(tmp_path: Path) -> None:
+    resized = _edited(
+        _two_colours(tmp_path),
+        root=lambda text: re.sub(
+            r'(<item [^>]*transform=")[^"]*', r"\g<1>2 0 0 0 2 0 0 0 2 128 128 2", text
+        ),
+    )
+
+    assert slot_volumes(resized, None) == pytest.approx(
+        {1: CUBES[1] * 8, 2: CUBES[2] * 8}, abs=1e-6
+    )
+
+
+def test_each_instance_of_an_object_counts(tmp_path: Path) -> None:
+    twice = _edited(
+        _two_colours(tmp_path),
+        settings=lambda text: text.replace(
+            "  </model_instance>\n",
+            "  </model_instance>\n  <model_instance>\n"
+            '   <metadata key="object_id" value="3"/>\n'
+            '   <metadata key="instance_id" value="1"/>\n  </model_instance>\n',
+        ),
+    )
+
+    assert slot_volumes(twice, 1) == pytest.approx({1: CUBES[1] * 2, 2: CUBES[2] * 2}, abs=1e-6)
+
+
+def _two_plates(tmp_path: Path) -> bytes:
+    """Slot 1's cube is object 3 on plate 1, slot 2's cube object 4 on plate 2."""
+
+    def root(text: str) -> str:
+        second = re.search(r"    <component[^>]*objectid=\"2\"[^>]*/>\n", text)
+        assert second is not None
+        text = text.replace(second.group(0), "")
+        return text.replace(
+            "  </object>\n </resources>",
+            f'  </object>\n  <object id="4" type="model">\n   <components>\n{second.group(0)}'
+            "   </components>\n  </object>\n </resources>",
+        )
+
+    def settings(text: str) -> str:
+        part = re.search(r'  <part id="2".*?</part>\n', text, re.DOTALL)
+        assert part is not None
+        text = text.replace(part.group(0), "").replace(
+            " </object>\n <plate>",
+            f' </object>\n <object id="4">\n  <metadata key="extruder" value="2"/>\n'
+            f"{part.group(0)} </object>\n <plate>",
+        )
+        return text.replace(
+            "</plate>\n",
+            "</plate>\n <plate>\n"
+            '  <metadata key="plater_id" value="2"/>\n'
+            "  <model_instance>\n"
+            '   <metadata key="object_id" value="4"/>\n'
+            "  </model_instance>\n </plate>\n",
+        )
+
+    return _edited(_two_colours(tmp_path), root=root, settings=settings)
+
+
+def test_a_plates_volumes_are_its_objects(tmp_path: Path) -> None:
+    payload = _two_plates(tmp_path)
+
+    assert slot_volumes(payload, 1) == pytest.approx({1: CUBES[1]}, abs=1e-6)
+    assert slot_volumes(payload, 2) == pytest.approx({2: CUBES[2]}, abs=1e-6)
+    assert slot_volumes(payload, None) == pytest.approx(CUBES, abs=1e-6)
+
+
+def test_the_triangle_cap_leaves_no_volumes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = _two_colours(tmp_path)
+    monkeypatch.setattr(bambu3mf, "MAX_VOLUME_TRIANGLES", 12)
+
+    assert slot_volumes(payload, 1) is None
+
+    monkeypatch.setattr(bambu3mf, "MAX_VOLUME_TRIANGLES", 24)
+    assert slot_volumes(payload, 1) == pytest.approx(CUBES, abs=1e-6)
+
+
+def test_a_part_in_the_root_model_is_read_without_a_path(tmp_path: Path) -> None:
+    payload = _two_colours(tmp_path)
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        meshes = {
+            number: re.search(
+                r"<mesh>.*</mesh>",
+                archive.read(f"3D/Objects/object_{number}.model").decode(),
+                re.DOTALL,
+            )
+            for number in (1, 2)
+        }
+
+    def root(text: str) -> str:
+        text = re.sub(r' p:path="[^"]*"', "", text)
+        objects = "".join(
+            f'  <object id="{number}" type="model">\n   {found.group(0)}\n  </object>\n'
+            for number, found in meshes.items()
+            if found is not None
+        )
+        return text.replace('  <object id="3"', objects + '  <object id="3"', 1)
+
+    inline = _edited(payload, root=root)
+
+    assert slot_volumes(inline, 1) == pytest.approx(CUBES, abs=1e-6)
+
+
+def test_a_nested_object_has_no_volumes(tmp_path: Path) -> None:
+    nested = _edited(
+        _two_colours(tmp_path),
+        settings=lambda text: text.replace(
+            '  <part id="1"', '  <object id="9">\n   <part id="7"/>\n  </object>\n  <part id="1"', 1
+        ),
+    )
+
+    assert slot_volumes(nested, 1) is None
+
+
+def test_a_single_quoted_key_is_read_as_stated() -> None:
+    quoted = DEFAULTED.replace(
+        '<metadata key="outer_wall_speed" value="40"/>',
+        "<metadata key='outer_wall_speed' value='40'/>",
+    )
+
+    written = set_part_defaults(quoted, ((1, (("outer_wall_speed", "60"),)),))
+
+    assert _part_values(written, "outer_wall_speed") == [(1, ["40"]), (1, ["60"]), (2, [])]

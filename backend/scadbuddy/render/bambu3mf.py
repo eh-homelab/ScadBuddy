@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO, Any, Literal
 from xml.etree import ElementTree as ET
-from xml.sax.saxutils import escape, quoteattr, unescape
+from xml.sax.saxutils import escape, quoteattr
 
 import numpy as np
 import trimesh
@@ -652,6 +652,15 @@ def project_settings(
         settings["wipe_tower_no_sparse_layers"] = _flag(no_sparse_layers)
     _set_towers(settings, [placement.tower for placement in placements])
     return json.dumps(settings, indent=4) + "\n"
+
+
+def signed_volume(vertices: np.ndarray, faces: np.ndarray) -> float:
+    """The signed volume of a closed mesh: the sum of each triangle's tetrahedron
+    against the origin."""
+    corners = vertices[faces]
+    return float(
+        np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])).sum() / 6.0
+    )
 
 
 def _flag(value: bool) -> str:
@@ -1740,15 +1749,20 @@ def _written_extruder(text: str) -> int | None:
 
 
 def _written_keys(text: str) -> frozenset[str]:
-    """The ``key`` of every ``<metadata>`` tag in ``text``."""
-    found = (_KEY_ATTRIBUTE.search(tag.group(0)) for tag in _METADATA_TAG.finditer(text))
-    return frozenset(unescape(key.group(1)) for key in found if key is not None)
+    """The ``key`` of every ``<metadata>`` child of ``text`` (a run of sibling elements),
+    read with ElementTree, as :func:`_check_written` reads them. Raises
+    :class:`PartSettingsUnwritableError` for text that is not well-formed."""
+    try:
+        wrapper = ET.fromstring(f"<w>{text}</w>")
+    except ET.ParseError as error:
+        raise PartSettingsUnwritableError("a part or object is not well-formed") from error
+    return frozenset(m.get("key", "") for m in wrapper.findall("metadata"))
 
 
 def _each_part(model_settings: str, part: Callable[[_Part, int | None, bool], str]) -> str:
     """``model_settings`` with every ``<part>`` replaced by ``part(found, slot, printed)``:
     its slot is its ``extruder`` metadata, else its object's; ``printed`` is false for a
-    negative part or a modifier. Only :func:`set_part_settings` and
+    negative part or a modifier. :func:`set_part_settings` and
     :func:`set_part_defaults` write with it; slots are read with ElementTree
     (:func:`printed_part_slots`), and what it wrote is checked so."""
 
@@ -2758,8 +2772,8 @@ def slot_volumes(payload: bytes, plate_id: int | None) -> dict[int, float] | Non
     component's transform. A slot with no part on the plate is not a key.
 
     ``None`` when the volumes cannot be told: a painted file (a slot is also painted onto
-    faces), a file with no ``model_settings.config`` or a part whose mesh is not found,
-    or one past a read cap (:data:`MAX_MODEL_SETTINGS_BYTES`,
+    faces), a file with no ``model_settings.config`` or a part whose mesh is not found, a
+    nested object, or one past a read cap (:data:`MAX_MODEL_SETTINGS_BYTES`,
     :data:`MAX_UNCOMPRESSED_BYTES`, :data:`MAX_VOLUME_TRIANGLES`), or not readable."""
     try:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
@@ -2781,6 +2795,12 @@ def _slot_volumes(
             for instance in plate.iter("model_instance"):
                 instances[_metadata_value(instance, "object_id") or ""] += 1
     owners = {part: obj for obj in settings.iter("object") for part in obj.iter("part")}
+    # A nested object, or a part outside any object, would count a part twice or never:
+    # `_check_written` refuses the same files.
+    if len(owners) != sum(1 for _ in settings.iter("part")) or any(
+        obj.find(".//object") is not None for obj in settings.iter("object")
+    ):
+        return None
     wanted = [
         (part, slot, instances[owners[part].get("id", "")])
         for part, slot in _printed_parts(settings)
@@ -2805,9 +2825,13 @@ def _slot_volumes(
 
     root = model(ROOT_MODEL_NAME).root
     objects = {obj.get("id"): obj for obj in root.iter(f"{{{CORE_NS}}}object")}
+    item_scale: dict[str | None, float] = {}
+    for item in root.iter(f"{{{CORE_NS}}}item"):
+        item_scale.setdefault(item.get("objectid"), _scale(item.get("transform")))
     for part, slot, count in wanted:
         part_id = part.get("id")
-        parent = objects.get(owners[part].get("id"))
+        owner = owners[part].get("id")
+        parent = objects.get(owner)
         component = next(
             (
                 c
@@ -2834,12 +2858,9 @@ def _slot_volumes(
         arrays = found.meshes.get(mesh) if mesh is not None else None
         if arrays is None or arrays.paint or arrays.prusa_painted:
             return None
-        corners = arrays.vertices[arrays.faces]
-        signed = (
-            np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])).sum() / 6.0
-        )
+        volume = abs(signed_volume(arrays.vertices, arrays.faces))
         volumes[slot] = volumes.get(slot, 0.0) + (
-            abs(float(signed)) * _scale(component.get("transform")) * count
+            volume * _scale(component.get("transform")) * item_scale.get(owner, 1.0) * count
         )
     return volumes
 
