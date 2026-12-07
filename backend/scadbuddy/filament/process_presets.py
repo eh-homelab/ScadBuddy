@@ -2,7 +2,7 @@
 activities on the ``library`` queue (plan `docs/superpowers/plans/2026-12-06-process-presets.md`).
 
 The system list is read from the image's tree (`slicing/profiles.py` `Profiles`), which Go
-core has no copy of. A copy is a ``process`` or, since #9992 (Ruling 16), a ``filament``
+core has no copy of. A copy is a ``process`` or a ``filament`` (#9992 Ruling 16)
 preset over a system one of its kind: its document is ``{name, inherits,
 compatible_printers}`` and the slice flattens it over the tree (`Profiles.flatten_over`). It
 shares the helpers of `preset_writes.py` (`_parsed`, `_write`, `_committed`, `_mirrored`).

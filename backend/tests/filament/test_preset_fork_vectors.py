@@ -211,6 +211,20 @@ def _chain() -> dict[str, Any]:
     return {"name": "a chain of 4", "whole": whole, "owns": owns, "merged": merged}
 
 
+def _dotted_credential_chain() -> dict[str, Any]:
+    whole: dict[str, Any] = {"name": "B", "process_overrides": {"wall_loops": "2"}}
+    owns: list[dict[str, Any]] = [{"name": "F", "process_overrides.printhost_user": "u"}]
+    merged = whole
+    for own in owns:
+        merged = merge(merged, own)
+    return {
+        "name": "a dotted credential key in an own is dropped",
+        "whole": whole,
+        "owns": owns,
+        "merged": merged,
+    }
+
+
 REBASES: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
     ("keys only the base has join", {"name": "P", "a": "1"}, {"name": "B", "a": "1", "b": "2"}),
     (
@@ -229,7 +243,7 @@ REBASES: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
 def build() -> dict[str, Any]:
     return {
         "behind": [_behind(*case) for case in BEHIND],
-        "chains": [_chain()],
+        "chains": [_chain(), _dotted_credential_chain()],
         "rebases": [
             {"name": n, "doc": d, "base": b, "own": rebased_own(d, b)} for n, d, b in REBASES
         ],

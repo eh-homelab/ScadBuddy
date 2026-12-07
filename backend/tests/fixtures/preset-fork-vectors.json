@@ -878,6 +878,27 @@
         "c": "1",
         "d": "5"
       }
+    },
+    {
+      "name": "a dotted credential key in an own is dropped",
+      "whole": {
+        "name": "B",
+        "process_overrides": {
+          "wall_loops": "2"
+        }
+      },
+      "owns": [
+        {
+          "name": "F",
+          "process_overrides.printhost_user": "u"
+        }
+      ],
+      "merged": {
+        "name": "F",
+        "process_overrides": {
+          "wall_loops": "2"
+        }
+      }
     }
   ],
   "rebases": [

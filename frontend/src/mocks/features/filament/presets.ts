@@ -477,7 +477,7 @@ const KEY_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/
 const MAX_EDIT_KEYS = 500
 const CREDENTIAL_KEYS = new Set(['printhost_apikey', 'printhost_password', 'printhost_user'])
 const CREDENTIAL_PARTS = ['apikey', 'password', 'secret', 'token']
-/** `processKeyAllowed` of Go: never the bare map, and a process value's sub-key is `[A-Za-z0-9_]{1,110}` and no credential. */
+/** `processKeyAllowed` of Go: never the bare map, and a process value's sub-key is `[A-Za-z0-9_]{1,110}` and no credential; 110 is `KEY_PATTERN`'s 128 less `process_overrides.`. */
 const PROCESS_SUB_KEY = /^[A-Za-z0-9_]{1,110}$/
 const processKeyAllowed = (key: string) =>
   key !== PROCESS_OVERRIDES && (!key.startsWith(PROCESS_PREFIX) || (PROCESS_SUB_KEY.test(key.slice(PROCESS_PREFIX.length)) && !isCredential(key.slice(PROCESS_PREFIX.length))))
@@ -823,7 +823,7 @@ function once<T>(op: string, id: number, key: string, body: unknown, make: () =>
 
 /** `systemcopy.go` `fromSystem`: the body's checks in Go's order. */
 function fromSystemRefusal(body: Partial<Record<keyof PresetFromSystem, unknown>>): Response | null {
-  if (body.kind !== 'process') return invalid('kind is process')
+  if (body.kind !== 'filament' && body.kind !== 'process') return invalid('kind is filament or process')
   const systemName = body.system_name
   if (typeof systemName !== 'string') return invalid('system_name: the field is required, as a string')
   const length = charCount(systemName)
@@ -909,7 +909,8 @@ export const handlers = [
     const refusal = fromSystemRefusal(body) ?? pendingAnswer() ?? reusedAnswer()
     if (refusal) return refusal
     if (noTree) return noTreeAnswer()
-    const system = SYSTEM_PRESETS.find((one) => one.name === body.system_name)
+    // The mock holds process system presets only, so a filament copy finds none.
+    const system = body.kind === 'process' ? SYSTEM_PRESETS.find((one) => one.name === body.system_name) : undefined
     if (!system) return problem(404, 'system_preset_not_found', 'Bambu Studio has no process preset of that name.')
     const made = once('from-system', 0, key, body, () => madeFromSystem(system, (body.name as string).trim(), body.message as string | undefined))
     return HttpResponse.json(detailOf(made), { status: 201 })

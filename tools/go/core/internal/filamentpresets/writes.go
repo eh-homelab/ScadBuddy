@@ -69,7 +69,7 @@ const (
 var (
 	editKey = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 	// processSubKey is the sub-key of a process value's key, process_overrides.<sub-key>
-	// (preset_writes.py PROCESS_SUB_KEY), so the whole key fits editKey.
+	// (preset_writes.py PROCESS_SUB_KEY), so the whole key fits editKey: 110 is editKey's 128 less len("process_overrides.").
 	processSubKey = regexp.MustCompile(`^[A-Za-z0-9_]{1,110}$`)
 )
 

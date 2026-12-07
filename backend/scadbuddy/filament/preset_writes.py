@@ -132,7 +132,8 @@ MAX_EDIT_KEYS: Final = 500
 #: The shape of a key an edit may set or unset (R7).
 KEY: Final = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 #: The shape of a process value's own key, the part of its key after `PROCESS_PREFIX`
-#: (#9992 Ruling 11), so the whole key fits `KEY`.
+#: (#9992 Ruling 11), so the whole key fits `KEY`: 110 is `KEY`'s 128 less
+#: ``len("process_overrides.")``.
 PROCESS_SUB_KEY: Final = re.compile(r"^[A-Za-z0-9_]{1,110}$")
 
 NOT_MANUAL: Final = "not_manual"

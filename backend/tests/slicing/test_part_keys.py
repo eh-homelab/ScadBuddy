@@ -10,6 +10,7 @@ from types import ModuleType
 
 import pytest
 
+from scadbuddy.bambuddy.process_overrides import FEATURE_FILAMENT_KEYS
 from scadbuddy.slicing import part_keys
 from scadbuddy.slicing.profiles import Profiles
 from tests.conftest import SLICER_PROFILES_DIR
@@ -100,3 +101,7 @@ def test_part_keys_match_the_image() -> None:
     profiles = Profiles.installed(SLICER_PROFILES_DIR)
     assert profiles is not None
     assert profiles.version == part_keys.BAMBU_STUDIO_VERSION
+
+
+def test_the_generator_keeps_the_same_feature_filament_keys() -> None:
+    assert frozenset(FEATURE_FILAMENT_KEYS) == _script().FEATURE_FILAMENT_KEYS

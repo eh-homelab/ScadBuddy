@@ -142,7 +142,7 @@ describe('the preset mocks (#7204)', () => {
 
     it.each([
       ['the bare map', { unset: ['process_overrides'] }, 'process_overrides'],
-      ['a sub-key of 111 characters', { set: { [`process_overrides.${'k'.repeat(111)}`]: '1' } }, `process_overrides.${'k'.repeat(46)}…`],
+      ['a sub-key of 111 characters (the whole key is past 128)', { set: { [`process_overrides.${'k'.repeat(111)}`]: '1' } }, `process_overrides.${'k'.repeat(46)}…`],
       ['a dotted sub-key', { set: { 'process_overrides.a.b': '1' } }, 'process_overrides.a.b'],
       ['a credential sub-key', { set: { 'process_overrides.printhost_user': 'u' } }, 'process_overrides.printhost_user'],
     ])('refuse %s of process_overrides as key_refused, as Go does', async (_what, body, key) => {
@@ -541,7 +541,9 @@ describe('the preset mocks (#7204)', () => {
       const [system] = await listSystemPresets('process')
       const from = (body: object, key = 'k') => failure(presetFromSystem(body as Parameters<typeof presetFromSystem>[0], key))
       expect(await from({ kind: 'process', system_name: system!.name, name: ` ${system!.name} ` })).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
-      expect(await from({ kind: 'filament', system_name: system!.name, name: 'x' })).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+      expect(await from({ kind: 'rubber', system_name: system!.name, name: 'x' })).toMatchObject({ status: 422, problem: { code: 'invalid_input', detail: 'kind is filament or process' } })
+      expect(await from({ kind: 'filament', system_name: system!.name, name: ' ' + system!.name })).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+      expect(await from({ kind: 'filament', system_name: system!.name, name: 'x' })).toMatchObject({ status: 404, problem: { code: 'system_preset_not_found' } })
       expect(await from({ kind: 'process', system_name: 'No such process', name: 'x' })).toMatchObject({ status: 404, problem: { code: 'system_preset_not_found' } })
       const response = await fetch('/api/v1/filament/presets/from-system', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } })
       expect(response.status).toBe(428)

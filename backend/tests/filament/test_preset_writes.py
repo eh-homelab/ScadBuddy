@@ -365,7 +365,7 @@ _MANY = {f"k{i}": "1" for i in range(MAX_EDIT_KEYS + 1)}
         "empty sub-key",
         "dotted sub-key",
         "dashed sub-key",
-        "111 sub-key",
+        "111 sub-key (the whole key is past KEY's 128)",
     ],
 )
 def test_refused_keys(fields: dict[str, Any]) -> None:

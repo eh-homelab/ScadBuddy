@@ -20,6 +20,7 @@ from typing import Any, Final, Literal, Protocol
 
 from scadbuddy.bambuddy.models import ProcessValue
 from scadbuddy.bambuddy.process_overrides import (
+    FEATURE_FILAMENT_KEYS,
     PART_STRUCTURE_KEYS,
     without_host_side,
     without_reserved,
@@ -32,14 +33,6 @@ PresetKind = Literal["filament", "process"]
 
 #: A filament preset's map of process values (#9992): a ScadBuddy key, never a slicer one.
 PROCESS_OVERRIDES: Final = "process_overrides"
-#: The feature filament choices: which filament prints a region's walls or infill, a
-#: part's structure and not a process value. Bambu Studio's
-#: ``apply_to_print_region_config`` skips them on a part (``PrintObject.cpp`` at
-#: v02.09.02.62).
-FEATURE_FILAMENT_KEYS: Final = frozenset(
-    {"wall_filament", "sparse_infill_filament", "solid_infill_filament"}
-)
-
 #: What a ScadBuddy preset's ref starts with.
 PREFIX: Final = "sb-"
 _REF = re.compile(r"sb-([1-9][0-9]{0,17})")
@@ -113,7 +106,7 @@ def split_process_values(
                 f"{where}: the process value {key} is not a string or a list of strings"
             )
     kept = without_reserved(
-        strip_credentials(values), PART_STRUCTURE_KEYS | FEATURE_FILAMENT_KEYS, where=where
+        strip_credentials(values), PART_STRUCTURE_KEYS | set(FEATURE_FILAMENT_KEYS), where=where
     )
     return rest, without_host_side(kept, where=where)
 
