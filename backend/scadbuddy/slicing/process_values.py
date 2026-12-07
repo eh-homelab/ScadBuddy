@@ -48,6 +48,10 @@ CAREFUL: Final[tuple[tuple[str, Order], ...]] = (
 ZERO_IS_DEFAULT: Final[tuple[str, ...]] = ("_acceleration", "_jerk")
 
 
+#: The revision of the filament-values merge rule. Raise it whenever the merge rule changes.
+MERGE_REVISION: Final = 2
+
+
 def careful_order(key: str) -> Order | None:
     if "fan" in key.split("_"):
         return None
