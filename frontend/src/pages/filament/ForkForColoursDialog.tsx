@@ -230,7 +230,7 @@ export function ForkForColoursDialog({
                 ) : types === null || materials === null ? (
                   <p className="px-3 py-2 text-[13px] text-muted-foreground">Loading spool types…</p>
                 ) : shown.length === 0 ? (
-                  <p className="px-3 py-2 text-[13px] text-muted-foreground">{types.length === 0 ? 'There are no spool types yet.' : `No type matches “${search.trim()}”.`}</p>
+                  <p className="px-3 py-2 text-[13px] text-muted-foreground">{types.length === 0 ? 'There are no spool types yet.' : !needle && narrowed ? `No ${opened.filament_type?.trim()} type yet. Turn on "Show all types" to see the rest.` : `No type matches “${search.trim()}”.`}</p>
                 ) : (
                   <ul className="divide-y">
                     {shown.map((type) => (
