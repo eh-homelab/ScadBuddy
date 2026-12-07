@@ -282,8 +282,9 @@ class SliceActivities:
         presets' process values applied (#9992): each slot's per-part ones as defaults on
         its printed parts, in a ``slice`` blob of its own when that changes the copy, and
         the print-wide ones in the process file. A plan's process override beats both.
-        Per-part values are skipped, with `FILAMENT_PARTS_SKIPPED`, when the copy's parts
-        cannot be read."""
+        Per-part values need no slot volumes; they are skipped, with
+        `FILAMENT_PARTS_SKIPPED`, when the copy's ``model_settings.config`` cannot
+        take them."""
         stat = await content.stat(key)
         if stat is None:
             raise _refused(
@@ -303,8 +304,6 @@ class SliceActivities:
         )
         if not defaults:
             return key, process, []
-        if volumes is None:
-            return key, process, [FILAMENT_PARTS_SKIPPED]
         try:
             written = await asyncio.to_thread(
                 with_part_defaults, copy, defaults, skip=frozenset(plan.process_overrides)
