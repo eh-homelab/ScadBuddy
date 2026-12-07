@@ -119,9 +119,14 @@ export const MOCK_FILAMENT_PROCESS_VALUES: NonNullable<PrintCheck['filament_proc
 ]
 export const MOCK_FILAMENT_PRINT_WIDE: NonNullable<PrintCheck['filament_print_wide']> = { skirt_loops: '2' }
 
-/** #9992 — the check's filament values, for a check that `asked` for the baselines. */
+/**
+ * #9992 — the check's filament values, for a check that `asked` for the baselines: none once
+ * slot 1 is given another preset than `sb-41`.
+ */
 export function mockFilamentValues(asked: boolean, body: PrintRunRequest): Partial<PrintCheck> {
   if (!asked || body.filament_process_values === false) return {}
+  const slotOne = body.choices?.filament_overrides?.['1']
+  if (slotOne && slotOne.id !== MOCK_FILAMENT_PROCESS_VALUES[0]!.ref) return {}
   return { filament_process_values: MOCK_FILAMENT_PROCESS_VALUES, filament_print_wide: MOCK_FILAMENT_PRINT_WIDE }
 }
 

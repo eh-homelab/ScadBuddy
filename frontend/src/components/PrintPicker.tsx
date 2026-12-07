@@ -59,7 +59,7 @@ import {
   withoutDefaults,
   withoutSeededDefaults,
 } from '../lib/partSettings'
-import { dumpedChoices, printChoicesOf, sliceOverrides } from '../lib/printChoices'
+import { dumpedChoices, ownPresetChosen, printChoicesOf, sliceOverrides } from '../lib/printChoices'
 import {
   filamentChangedCount,
   filamentSettingsText,
@@ -2882,6 +2882,13 @@ export function PrintPicker({
                       onChange={setFilamentValues}
                       applied={valuesApplied}
                       slots={check.filamentProcessValues}
+                      ownPresets={ownPresetChosen(
+                        plan,
+                        filaments.spools ?? [],
+                        overrides,
+                        choices?.filament_presets?.[size] ?? [],
+                        size,
+                      )}
                     />
                   )}
                   {partsUnquoted && (

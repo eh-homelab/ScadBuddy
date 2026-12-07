@@ -384,11 +384,11 @@ function OwnCell({ own, field, inherited }: { own: Set<string>; field: string; i
  * A filament preset's process values (#9992): one row for each key of `process_overrides`, marked
  * on a fork by its dotted key. The filter of the document narrows them too.
  */
-function ProcessValues({ preset, values, query, own, inherited, off }: { preset: PresetDetail; values: [string, unknown][]; query: string; own: Set<string> | null; inherited: string | null; off: boolean }) {
+function ProcessValues({ values, query, own, inherited, onAdd }: { values: [string, unknown][]; query: string; own: Set<string> | null; inherited: string | null; onAdd?: () => void }) {
   const needle = query.toLowerCase()
   const shown = needle ? values.filter(([key]) => key.toLowerCase().includes(needle)) : values
   return (
-    <div className="flex flex-col gap-1.5 pt-2">
+    <div className="flex flex-col gap-1.5 pb-2">
       <div className="flex flex-wrap items-baseline gap-x-3">
         <h3 className="text-[13px] font-semibold">Process values</h3>
         {values.length > 0 && <span className="text-[13px] text-muted-foreground tabular-nums">{needle ? `${shown.length} of ${count(values.length, 'value')}` : count(values.length, 'value')}</span>}
@@ -397,10 +397,14 @@ function ProcessValues({ preset, values, query, own, inherited, off }: { preset:
         Bambu Studio process settings for prints that ScadBuddy slices while the print dialog's “Apply filament process values” is on. A setting a part can take goes on the parts this filament prints. Any other setting applies to the whole plate, which takes the most careful value of its filaments. A value the print dialog or the template sets wins.
       </p>
       {values.length === 0 ? (
-        <p className="text-[13px] text-muted-foreground">
-          <span>This preset sets no process values.</span>
-          {preset.source === 'manual' && !off && <span> Edit adds them.</span>}
-        </p>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <p className="text-[13px] text-muted-foreground">This preset sets no process values.</p>
+          {onAdd && (
+            <Button type="button" variant="outline" size="sm" onClick={onAdd}>
+              Add a process value
+            </Button>
+          )}
+        </div>
       ) : (
         <div className="overflow-x-auto rounded-md border">
           <table aria-label="Process values" className="w-full text-left text-[13px]">
@@ -425,7 +429,8 @@ function ProcessValues({ preset, values, query, own, inherited, off }: { preset:
   )
 }
 
-function Document({ preset, off }: { preset: PresetDetail; off: boolean }) {
+/** `onAddProcess` opens the edit at an empty process value row: unset when the preset cannot be edited or writes are off. */
+function Document({ preset, onAddProcess }: { preset: PresetDetail; onAddProcess?: () => void }) {
   const [filter, setFilter] = useState('')
   const own = useMemo(() => (preset.own_keys === null ? null : new Set(preset.own_keys)), [preset.own_keys])
   const inherited = preset.base && `from ${preset.base.ref} v${preset.base_version}`
@@ -455,6 +460,8 @@ function Document({ preset, off }: { preset: PresetDetail; off: boolean }) {
             </div>
             <span className="text-[13px] text-muted-foreground tabular-nums">{needle ? `${shown.length} of ${entries.length} keys` : `${entries.length} keys`}</span>
           </div>
+          {split && <ProcessValues values={processValues} query={filter.trim()} own={own} inherited={inherited} onAdd={onAddProcess} />}
+          {split && <h3 className="text-[13px] font-semibold">Bambu Studio keys</h3>}
           <div className="overflow-x-auto rounded-md border">
             <table aria-label="Document keys" className="w-full text-left text-[13px]">
               <tbody>
@@ -473,7 +480,6 @@ function Document({ preset, off }: { preset: PresetDetail; off: boolean }) {
               </tbody>
             </table>
           </div>
-          {split && <ProcessValues preset={preset} values={processValues} query={filter.trim()} own={own} inherited={inherited} off={off} />}
         </>
       )}
     </section>
@@ -558,12 +564,20 @@ function Actions({
   onRestoreClose,
   pulling,
   onPullClose,
+  panel,
+  setPanel,
+  focusProcess,
 }: {
   preset: PresetDetail
   onPreset: (next: PresetDetail) => void
   reload: () => void
   off: boolean
   onOff: () => void
+  /** The open form; the page holds it so the document's "Add a process value" can open the edit. */
+  panel: Panel
+  setPanel: (next: Panel) => void
+  /** Passed to the edit form: each new value focuses its empty process value row. */
+  focusProcess: number
   /** The version a person chose to restore: the confirm is open while it is set. */
   restoring: RestoreTarget | null
   onRestoreClose: () => void
@@ -572,7 +586,6 @@ function Actions({
   onPullClose: () => void
 }) {
   const navigate = useNavigate()
-  const [panel, setPanel] = useState<'copy' | 'edit' | 'fork' | null>(null)
   const [dialog, setDialog] = useState<'detach' | 'rebase' | 'colours' | null>(null)
   const closeDialog = () => setDialog(null)
   // The base a detach leaves, kept from its opening: a reload after a 503 may show the preset detached.
@@ -758,6 +771,7 @@ function Actions({
         <EditForm
           key="edit"
           preset={preset}
+          focusProcess={focusProcess}
           onClose={() => setPanel(null)}
           onOff={writesOff}
           onMoved={(failure) => {
@@ -827,8 +841,13 @@ function Actions({
   )
 }
 
+type Panel = 'copy' | 'edit' | 'fork' | null
+
 function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: (next: PresetDetail) => void; reload: () => void }) {
   const diffs = useDiffCache(preset.id)
+  const [panel, setPanel] = useState<Panel>(null)
+  // Bumped by the document's "Add a process value": the edit form focuses an empty process value row.
+  const [focusProcess, setFocusProcess] = useState(0)
   // The server has no writes (503 `writes_not_configured`): every write button is off.
   const [off, setOff] = useState(false)
   const [restoring, setRestoring] = useState<RestoreTarget | null>(null)
@@ -882,7 +901,23 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
         {!process && preset.mirror_error && <p className="text-[13px] text-muted-foreground">{preset.mirror_error}</p>}
       </header>
       <div className="mb-6">
-        <Actions preset={preset} onPreset={onPreset} reload={reload} off={off} onOff={() => setOff(true)} restoring={restoring} onRestoreClose={closeRestore} pulling={pulling} onPullClose={closePull} />
+        <Actions
+          preset={preset}
+          onPreset={onPreset}
+          reload={reload}
+          off={off}
+          onOff={() => setOff(true)}
+          restoring={restoring}
+          onRestoreClose={closeRestore}
+          pulling={pulling}
+          onPullClose={closePull}
+          panel={panel}
+          setPanel={(next) => {
+            setPanel(next)
+            setFocusProcess(0)
+          }}
+          focusProcess={focusProcess}
+        />
       </div>
       <div className="flex flex-col gap-6">
         {preset.base && preset.behind && <BaseChanges preset={preset} off={off} onPull={() => setPulling(true)} />}
@@ -895,7 +930,18 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
           onRestore={manual ? (version) => setRestoring({ version, expected: preset.version, pinNote: restorePinNote(preset, version) }) : undefined}
         />
         <Compare key={`compare-${preset.version}`} preset={preset} diffs={diffs} />
-        <Document key={`document-${preset.version}`} preset={preset} off={off} />
+        <Document
+          key={`document-${preset.version}`}
+          preset={preset}
+          onAddProcess={
+            manual && !off
+              ? () => {
+                  setPanel('edit')
+                  setFocusProcess((was) => was + 1)
+                }
+              : undefined
+          }
+        />
       </div>
     </Shell>
   )

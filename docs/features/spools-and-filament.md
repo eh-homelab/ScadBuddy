@@ -391,9 +391,12 @@ A filament preset's process values (#9992, plan
 may hold `process_overrides`, a map of Bambu Studio process keys to a text or a list of
 texts, with no list of allowed keys (#2998). A slice on ScadBuddy's own slicer applies them
 while the print dialog's switch "Apply filament process values" is on
-([print-dialog-and-slicing.md](print-dialog-and-slicing.md)). The page shows them under the
-document as "Process values", one row for each key, and the document's filter narrows them
-too (`PresetPage.tsx` `ProcessValues`). On a fork each row is marked "own" or "from
+([print-dialog-and-slicing.md](print-dialog-and-slicing.md)). The page shows them as
+"Process values" above the document's other keys ("Bambu Studio keys"), one row for each key,
+and the document's filter narrows them too (`PresetPage.tsx` `ProcessValues`). A preset with
+none says so, and while it can be edited (a manual preset, with writes on) its "Add a process
+value" opens "Edit" with the focus in the empty process value row (`EditForm`
+`focusProcess`). On a fork each row is marked "own" or "from
 sb-<base> v<n>" by its dotted key, `process_overrides.<key>`, which is how `own_keys` names
 it. A process preset has no such section. "Edit" shows them as rows of their own, with "Add
 a process value", and sends each as `process_overrides.<key>` in `set` and `unset`

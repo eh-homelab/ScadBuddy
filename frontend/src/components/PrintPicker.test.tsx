@@ -26,7 +26,7 @@ import { startTracing } from '../lib/tracing'
 import { installTestTracing } from '../test/tracing'
 import { renderPage } from '../test/utils'
 import { PrintPicker } from './PrintPicker'
-import { FILAMENT_VALUES_OFF_TEXT } from './print/FilamentValuesSwitch'
+import { FILAMENT_VALUES_NONE_TEXT, FILAMENT_VALUES_OFF_TEXT } from './print/FilamentValuesSwitch'
 import { chooseProject, openPicker } from '../test/projectPicker'
 import { choose, optionDisabled, optionNames } from '../test/select'
 
@@ -2059,6 +2059,28 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     expect(start.mock.calls[0]![0]).toMatchObject({ filament_process_values: true })
   })
 
+  it("says \"may\" while a chosen spool's preset is ScadBuddy's, read from the choices alone (#10073)", async () => {
+    const spools = (nativeChoicesView.filaments?.spools ?? []).map((row) =>
+      row.spool_id === 21 ? { ...row, sb_number: 21, slicer_filament: 'sb-41', slicer_filament_name: 'PLA Speedy @H2C' } : row,
+    )
+    const view = { ...nativeChoicesView, filaments: { ...nativeChoicesView.filaments!, spools } }
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(view)))
+    const checks = watch('POST', '/check')
+    const { user } = renderPicker()
+    await loaded()
+    expect(
+      screen.getByText("A spool's ScadBuddy filament preset may give the slice its filament process values."),
+    ).toBeInTheDocument()
+    // The text came from the choices: no check had asked for the presets' values.
+    expect(checks.urls.filter((url) => url.includes('process_values=true'))).toHaveLength(0)
+
+    // Slot 1 takes another spool, whose preset is Bambu's: none of the spools' presets sets any.
+    const slot = await screen.findByTestId('filament-slot-1')
+    await user.click(within(slot).getByTestId('change-slot-1'))
+    await user.click(within(slot).getByTestId('spool-26'))
+    expect(await screen.findByText(FILAMENT_VALUES_NONE_TEXT)).toBeInTheDocument()
+  })
+
   it('the switch is on by default and sends nothing', async () => {
     server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
     const checks = watch('POST', '/check')
@@ -2068,9 +2090,8 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     await loaded()
     expect(filamentSwitch()).toHaveAttribute('aria-checked', 'true')
     expect(filamentSwitch()).toBeEnabled()
-    expect(
-      screen.getByText("A spool's ScadBuddy filament preset may give the slice its filament process values."),
-    ).toBeInTheDocument()
+    // #10073 — every suggested spool's preset is Bambu's, so none can carry process values.
+    expect(screen.getByText(FILAMENT_VALUES_NONE_TEXT)).toBeInTheDocument()
     // Print does not wait for the debounced check, so wait for one here.
     await waitFor(() => expect(checks.bodies.length).toBeGreaterThan(0))
 

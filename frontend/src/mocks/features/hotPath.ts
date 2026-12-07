@@ -138,6 +138,9 @@ const noBambuddy = () =>
     { status: 409, headers: { 'Content-Type': 'application/problem+json', [NO_BAMBUDDY_HEADER]: '1' } },
   )
 
+/** #9992 — ScadBuddy's filament preset of the tagged tray's spool, `MOCK_FILAMENT_PROCESS_VALUES`' slot 1. */
+const SPEEDY = { ref: { source: 'local', id: 'sb-41' }, name: 'PLA Speedy @H2C', filament_type: 'PLA' } as const
+
 /** The SB spool in the tagged tray (#6262): found by its tag, Bambu Lab Blue, #1. */
 const TAGGED_SPOOL = '7a2c1f0e-0000-4000-8000-000000000001'
 
@@ -152,6 +155,10 @@ function trayOptions(): SpoolOption[] {
       brand: 'Bambu Lab',
       color_name: 'Blue',
       slicer_filament: 'GFA05',
+      // #9992 — its type's preset is ScadBuddy's own, the one whose values the check answers.
+      slicer_filament_name: SPEEDY.name,
+      slicer_filament_from: 'type',
+      slicer_filament_size: '0.4',
       remaining_g: 812,
       label_weight_g: 1000,
       loaded: loaded(0),
@@ -305,6 +312,7 @@ function hotChoices(): ChoicesView {
     printer_id: HERE,
     printers: [{ ...(nativeChoicesView.printers ?? [])[0]!, id: HERE, name: HOT_PRINTER.name, model: 'H2C' }],
     filaments: hotFilaments(),
+    filament_presets: { ...nativeChoicesView.filament_presets, '0.4': [...(nativeChoicesView.filament_presets?.['0.4'] ?? []), SPEEDY] },
     model_choices: { printer_id: null, filament_plan: [] },
     // The server's word that a run on the H2C goes over the LAN (`print_run.lan_printers`).
     lan_printers: [HOT_PRINTER.id],

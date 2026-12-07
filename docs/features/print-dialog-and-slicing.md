@@ -57,7 +57,13 @@ no `model_settings.config`, or whose parts cannot be written (`render/bambu3mf.p
 the check lists no slot's `per_part` value and lays none.
 The dialog shows the switch under the spools (`components/print/FilamentValuesSwitch.tsx`),
 shown off and disabled with a note while `ChoicesView.own_process_presets_applied` is
-false (what is remembered stays as it is). An order item's print sends the switch either
+false (what is remembered stays as it is). Its help sits under its label, as "Wait for the
+right colour"'s does (`components/print/switchRow.ts`). Before the baselines are read, the
+dialog tells from its choices alone whether a chosen slot slices with a ScadBuddy filament
+preset, the only kind that holds process values (`lib/printChoices.ts` `ownPresetChosen`: the
+slot's chosen preset, else its spool's own, an `sb-` ref or a name the nozzle size's
+`filament_presets` give an `sb-` ref); when none does, the switch says "None of these spools'
+presets sets process values." in place of "may". An order item's print sends the switch either
 way, so a change from the quote is refused `requote_needed`; every other request sends
 `false` only when it is off. Once "Slicer settings" or a slot's settings is opened, the
 check reads the baselines: the switch names each slot's preset and its keys, and "Slicer
