@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { http } from 'msw'
+import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
 import { noSystemPresets, writePending, writesOff } from '../../mocks/features/filament/presets'
 import { server } from '../../mocks/server'
@@ -92,6 +92,71 @@ describe('FromSystemDialog', () => {
     await waitFor(() => expect(onMade).toHaveBeenCalledTimes(1))
     expect(sent).toHaveLength(2)
     expect(sent[1]).toEqual(sent[0])
+  })
+
+  it('sends the same key and body again after an answer that was lost', async () => {
+    // Registered before `watch`, which then sees each send first.
+    server.use(http.post('/api/v1/filament/presets/from-system', () => HttpResponse.error(), { once: true }))
+    const sent = watch()
+    const { user, dialog, onMade } = await open()
+    await user.click(await within(dialog).findByRole('radio', { name: new RegExp(STANDARD) }))
+    await user.click(within(dialog).getByRole('button', { name: 'Copy process' }))
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument()
+    // The copy may have run: the fields are fixed, so the retry sends the same body.
+    expect(within(dialog).getByRole('textbox', { name: 'Name' })).toBeDisabled()
+    await user.click(within(dialog).getByRole('button', { name: 'Copy process' }))
+    await waitFor(() => expect(onMade).toHaveBeenCalledTimes(1))
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toEqual(sent[0])
+  })
+
+  it('takes a new key after a refusal, so another pick can be copied', async () => {
+    server.use(
+      http.post(
+        '/api/v1/filament/presets/from-system',
+        () =>
+          HttpResponse.json(
+            { type: 'about:blank', title: 'Not found', status: 404, detail: 'Bambu Studio has no process preset of that name.', code: 'system_preset_not_found' },
+            { status: 404, headers: { 'Content-Type': 'application/problem+json' } },
+          ),
+        { once: true },
+      ),
+    )
+    const sent = watch()
+    const { user, dialog, onMade } = await open()
+    await user.click(await within(dialog).findByRole('radio', { name: new RegExp(STANDARD) }))
+    await user.click(within(dialog).getByRole('button', { name: 'Copy process' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Bambu Studio on this server has no process of that name.')
+    // The refusal is final: the fields stay open for another pick.
+    await user.click(within(dialog).getByRole('radio', { name: /0\.16mm Optimal @BBL H2C/ }))
+    await user.click(within(dialog).getByRole('button', { name: 'Copy process' }))
+    await waitFor(() => expect(onMade).toHaveBeenCalledTimes(1))
+    expect(sent).toHaveLength(2)
+    expect(sent[1]!.body).toMatchObject({ system_name: '0.16mm Optimal @BBL H2C' })
+    expect(sent[1]!.key).not.toBe(sent[0]!.key)
+  })
+
+  it('holds "Read again" while the list is read', async () => {
+    noSystemPresets()
+    const { user, dialog } = await open()
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('This server has no Bambu Studio presets to copy from.')
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    server.use(
+      http.get(
+        '/api/v1/filament/presets/system',
+        async () => {
+          await answered
+          return undefined
+        },
+        { once: true },
+      ),
+    )
+    noSystemPresets(false)
+    await user.click(within(dialog).getByRole('button', { name: 'Read again' }))
+    expect(within(dialog).getByRole('button', { name: /Read/ })).toBeDisabled()
+    answer()
+    expect(await within(dialog).findByRole('radio', { name: new RegExp(STANDARD) })).toBeInTheDocument()
   })
 
   it('says why the list cannot be read, and reads it again', async () => {

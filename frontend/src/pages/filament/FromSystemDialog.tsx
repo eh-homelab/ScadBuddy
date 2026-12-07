@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react'
-import { charCount, listSystemPresets, presetFromSystem, type PresetDetail, type PresetFromSystem, type SystemPreset } from '../../api/filamentPresets'
+import { useEffect, useId, useMemo, useState } from 'react'
+import { ApiError } from '../../api/client'
+import { charCount, listSystemPresets, presetFromSystem, problemCode, type PresetDetail, type PresetFromSystem, type SystemPreset } from '../../api/filamentPresets'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -23,15 +24,26 @@ const sizesText = (preset: SystemPreset) => {
 const searchDoc = (preset: SystemPreset) => [preset.name, ...preset.compatible_printers].join(' ').toLowerCase()
 
 /**
+ * A failure after which no copy can come of the try: a 4xx refusal, or a 503 that says the server
+ * has no tree or no writes. Any other failure (`preset_write_pending`, a lost answer, which the client
+ * gives as status 0, or a 5xx with no such code) may still make the copy.
+ */
+const isFinal = (cause: unknown) =>
+  cause instanceof ApiError && ((cause.status >= 400 && cause.status < 500) || problemCode(cause) === 'no_system_presets' || problemCode(cause) === 'writes_not_configured')
+
+/**
  * #9991 — a process preset of ScadBuddy's own over a Bambu Studio process: pick the process,
- * name the copy, then "Copy process". The copy inherits every value from the Bambu process. One
- * `Idempotency-Key` for the dialog's life; after a 503 `preset_write_pending` the fields are
- * fixed, so "Copy process" sends the same body again and the server makes the copy once.
+ * name the copy, then "Copy process". The copy inherits every value from the Bambu process. After a
+ * failure that may still make the copy (`isFinal` false) the fields are fixed, so "Copy process"
+ * sends the same body under the same `Idempotency-Key` and the server makes the copy once. After a
+ * final refusal the fields open again under a new key, so another pick is not a reused key.
  */
 export function FromSystemDialog({ onMade, onClose }: { onMade: (made: PresetDetail) => void; onClose: () => void }) {
-  const [key] = useState(() => crypto.randomUUID())
+  const [key, setKey] = useState(() => crypto.randomUUID())
   const [presets, setPresets] = useState<SystemPreset[] | null>(null)
   const [loadFailure, setLoadFailure] = useState<WriteFailure | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [reads, setReads] = useState(0)
   const [search, setSearch] = useState('')
   const [picked, setPicked] = useState<string | null>(null)
   const [name, setName] = useState('')
@@ -44,24 +56,29 @@ export function FromSystemDialog({ onMade, onClose }: { onMade: (made: PresetDet
   const nameId = useId()
   const listId = useId()
 
-  const read = useCallback(() => {
+  // Each read is the effect's, so its cleanup drops the answer of a read the dialog no longer waits for.
+  useEffect(() => {
     let live = true
-    setPresets(null)
-    setLoadFailure(null)
+    setLoading(true)
     listSystemPresets('process').then(
-      (rows) => live && setPresets(rows),
+      (rows) => {
+        if (!live) return
+        setPresets(rows)
+        setLoadFailure(null)
+        setLoading(false)
+      },
       (cause: unknown) => {
         if (!live) return
         const next = fromSystemFailure(cause)
         setLoadFailure(next)
         if (next.off) setOff(true)
+        setLoading(false)
       },
     )
     return () => {
       live = false
     }
-  }, [])
-  useEffect(read, [read])
+  }, [reads])
 
   const needle = search.trim().toLowerCase()
   const matches = useMemo(() => (presets ?? []).filter((preset) => !needle || searchDoc(preset).includes(needle)), [presets, needle])
@@ -99,7 +116,12 @@ export function FromSystemDialog({ onMade, onClose }: { onMade: (made: PresetDet
       const next = fromSystemFailure(cause)
       if (next.off) setOff(true)
       setFailure(next.off ? { ...next, text: WRITES_OFF_TEXT } : next)
-      if (next.pending) setFrozen(body)
+      if (isFinal(cause)) {
+        setKey(crypto.randomUUID())
+        setFrozen(null)
+      } else {
+        setFrozen(body)
+      }
       setBusy(false)
     }
   }
@@ -137,8 +159,8 @@ export function FromSystemDialog({ onMade, onClose }: { onMade: (made: PresetDet
                     {loadFailure.off ? WRITES_OFF_TEXT : loadFailure.text}
                   </p>
                   {!loadFailure.off && (
-                    <Button type="button" variant="outline" size="sm" onClick={read}>
-                      Read again
+                    <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => setReads((count) => count + 1)}>
+                      {loading ? 'Reading…' : 'Read again'}
                     </Button>
                   )}
                 </div>

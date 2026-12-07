@@ -870,6 +870,8 @@ export const handlers = [
     if (chars < 1 || chars > MAX_KEY_CHARS) return invalid(`the Idempotency-Key is 1 to ${MAX_KEY_CHARS} characters`)
     const body = await bodyOf<Partial<Record<keyof PresetFromSystem, unknown>>>(request)
     if (body instanceof Response) return body
+    // Go checks only the body; the activity gives pending, reused and no tree. Their order here
+    // (pending and reused before no tree) is the mock's choice.
     const refusal = fromSystemRefusal(body) ?? pendingAnswer() ?? reusedAnswer()
     if (refusal) return refusal
     if (noTree) return noTreeAnswer()

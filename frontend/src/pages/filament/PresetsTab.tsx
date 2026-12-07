@@ -1,5 +1,5 @@
 import { CopyPlusIcon, GitForkIcon, XIcon } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
 import { listTypes } from '../../api/filament'
@@ -118,6 +118,61 @@ function NameCell({ row, depth }: { row: PresetRow; depth: number }) {
 }
 
 const KIND_LABEL: Record<PresetKind, string> = { filament: 'Filament', process: 'Process' }
+
+/** A column after Name; `end` puts its head and cells on the right, for numbers. */
+interface Column {
+  label: string
+  end?: boolean
+}
+
+const FILAMENT_COLUMNS: Column[] = [
+  { label: 'Source' },
+  { label: 'Type' },
+  { label: 'Printer' },
+  { label: 'Version', end: true },
+  { label: 'Bambuddy' },
+  { label: 'Bambuddy id', end: true },
+  { label: 'Used by', end: true },
+]
+
+const PROCESS_COLUMNS: Column[] = [{ label: 'Printers' }, { label: 'Version', end: true }]
+
+/** The table of either kind: Name, then `columns`, a row per preset with each fork under its base, and `empty` when no row shows. */
+function PresetTable({ columns, shown, cells, empty }: { columns: Column[]; shown: PresetRow[]; cells: (row: PresetRow) => ReactNode; empty: string }) {
+  return (
+    <div className="relative overflow-x-auto rounded-md border">
+      <table aria-label="Presets" className="w-full text-left text-[13px]">
+        <thead className="bg-muted/50 text-muted-foreground">
+          <tr>
+            <th scope="col" className="px-2 py-1.5 font-medium">
+              Name
+            </th>
+            {columns.map((column) => (
+              <th key={column.label} scope="col" className={cn('px-2 py-1.5 font-medium', column.end && 'text-right')}>
+                {column.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {forkTree(shown).map(({ row, depth }) => (
+            <tr key={row.id} data-preset={row.id} data-depth={depth} className="border-t">
+              <NameCell row={row} depth={depth} />
+              {cells(row)}
+            </tr>
+          ))}
+          {shown.length === 0 && (
+            <tr className="border-t">
+              <td colSpan={columns.length + 1} className="px-2 py-3 text-muted-foreground">
+                {empty}
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  )
+}
 
 /**
  * #7204 — the Presets tab: ScadBuddy's own filament presets, from the three sources, with where
@@ -302,99 +357,61 @@ export function PresetsTab() {
   const needle = search.trim().toLowerCase()
   // A server that does not know kinds answers filament presets, with no `kind`, whatever the switch asks for.
   const shown = rows.filter((row) => (row.kind ?? 'filament') === kind && (!source || row.source === source) && (!needle || searchDoc(row).includes(needle)))
-  if (isProcess)
-    return (
-      <section aria-label="Presets" className="flex flex-col gap-2">
-        {searchRow}
-        <div className="relative overflow-x-auto rounded-md border">
-          <table aria-label="Presets" className="w-full text-left text-[13px]">
-            <thead className="bg-muted/50 text-muted-foreground">
-              <tr>
-                <th scope="col" className="px-2 py-1.5 font-medium">Name</th>
-                <th scope="col" className="px-2 py-1.5 font-medium">Printers</th>
-                <th scope="col" className="px-2 py-1.5 text-right font-medium">Version</th>
-              </tr>
-            </thead>
-            <tbody>
-              {forkTree(shown).map(({ row, depth }) => (
-                <tr key={row.id} data-preset={row.id} data-depth={depth} className="border-t">
-                  <NameCell row={row} depth={depth} />
-                  <td className="px-2 py-1.5">{printersText(row) || <span className="text-muted-foreground">None named</span>}</td>
-                  <td className="px-2 py-1.5 text-right tabular-nums">{`v${row.version}`}</td>
-                </tr>
-              ))}
-              {shown.length === 0 && (
-                <tr className="border-t">
-                  <td colSpan={3} className="px-2 py-3 text-muted-foreground">
-                    {needle ? `No preset matches “${search}”.` : 'No process presets yet. Copy a Bambu process to make one.'}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    )
   return (
     <section aria-label="Presets" className="flex flex-col gap-2">
       {searchRow}
-      {notice && (
+      {notice && !isProcess && (
         <p role={notice.warn ? 'alert' : 'status'} className={cn('text-[13px]', notice.warn ? 'text-warn' : 'text-muted-foreground')}>
           {notice.text}
         </p>
       )}
-      <div className="relative overflow-x-auto rounded-md border">
-        <table aria-label="Presets" className="w-full text-left text-[13px]">
-          <thead className="bg-muted/50 text-muted-foreground">
-            <tr>
-              <th scope="col" className="px-2 py-1.5 font-medium">Name</th>
-              <th scope="col" className="px-2 py-1.5 font-medium">Source</th>
-              <th scope="col" className="px-2 py-1.5 font-medium">Type</th>
-              <th scope="col" className="px-2 py-1.5 font-medium">Printer</th>
-              <th scope="col" className="px-2 py-1.5 text-right font-medium">Version</th>
-              <th scope="col" className="px-2 py-1.5 font-medium">Bambuddy</th>
-              <th scope="col" className="px-2 py-1.5 text-right font-medium">Bambuddy id</th>
-              <th scope="col" className="px-2 py-1.5 text-right font-medium">Used by</th>
-            </tr>
-          </thead>
-          <tbody>
-            {forkTree(shown).map(({ row, depth }) => (
-              <tr key={row.id} data-preset={row.id} data-depth={depth} className="border-t">
-                <NameCell row={row} depth={depth} />
-                <td className="px-2 py-1.5">{SOURCE_LABEL[row.source]}</td>
-                <td className="px-2 py-1.5">
-                  {row.type_id ? (
-                    <Link to={filamentLinks.type(row.type_id)} aria-label={typeCodes.get(row.type_id) ?? `Type ${row.type_id}`} className="underline-offset-4 hover:underline">
-                      {typeCodes.get(row.type_id) ?? shortId(row.type_id)}
-                    </Link>
-                  ) : (
-                    <span className="text-muted-foreground" aria-label="No type">—</span>
-                  )}
-                </td>
-                <td className="px-2 py-1.5">{[row.printer_model, row.nozzle_diameter && `${row.nozzle_diameter} mm`].filter(Boolean).join(', ')}</td>
-                <td className="px-2 py-1.5 text-right tabular-nums">{`v${row.version}`}</td>
-                <td className="px-2 py-1.5">
-                  <MirrorState row={row} />
-                  {canSendAgain(row) && !writesOff && (
-                    <Button type="button" variant="outline" size="sm" className="mt-1" disabled={sending !== null} onClick={() => sendAgain(row)}>
-                      Send again
-                    </Button>
-                  )}
-                </td>
-                <td className="px-2 py-1.5 text-right tabular-nums">{row.bb_preset_id ?? <span className="text-muted-foreground">None</span>}</td>
-                <td className="px-2 py-1.5 text-right tabular-nums">{`${count(row.used_by_types, 'type')}, ${count(row.used_by_spools, 'spool')}`}</td>
-              </tr>
-            ))}
-            {shown.length === 0 && (
-              <tr className="border-t">
-                <td colSpan={8} className="px-2 py-3 text-muted-foreground">
-                  {rows.length === 0 ? (typeId ? 'No preset has this type.' : 'No presets yet. Fetch a profile on a type, or pull from Bambuddy.') : needle ? `No preset matches “${search}”.` : 'No preset has this source.'}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      {isProcess ? (
+        <PresetTable
+          columns={PROCESS_COLUMNS}
+          shown={shown}
+          empty={needle ? `No preset matches “${search}”.` : 'No process presets yet. Copy a Bambu process to make one.'}
+          cells={(row) => (
+            <>
+              <td className="px-2 py-1.5">{printersText(row) || <span className="text-muted-foreground">None named</span>}</td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{`v${row.version}`}</td>
+            </>
+          )}
+        />
+      ) : (
+        <PresetTable
+          columns={FILAMENT_COLUMNS}
+          shown={shown}
+          empty={rows.length === 0 ? (typeId ? 'No preset has this type.' : 'No presets yet. Fetch a profile on a type, or pull from Bambuddy.') : needle ? `No preset matches “${search}”.` : 'No preset has this source.'}
+          cells={(row) => (
+            <>
+              <td className="px-2 py-1.5">{SOURCE_LABEL[row.source]}</td>
+              <td className="px-2 py-1.5">
+                {row.type_id ? (
+                  <Link to={filamentLinks.type(row.type_id)} aria-label={typeCodes.get(row.type_id) ?? `Type ${row.type_id}`} className="underline-offset-4 hover:underline">
+                    {typeCodes.get(row.type_id) ?? shortId(row.type_id)}
+                  </Link>
+                ) : (
+                  <span className="text-muted-foreground" aria-label="No type">
+                    —
+                  </span>
+                )}
+              </td>
+              <td className="px-2 py-1.5">{[row.printer_model, row.nozzle_diameter && `${row.nozzle_diameter} mm`].filter(Boolean).join(', ')}</td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{`v${row.version}`}</td>
+              <td className="px-2 py-1.5">
+                <MirrorState row={row} />
+                {canSendAgain(row) && !writesOff && (
+                  <Button type="button" variant="outline" size="sm" className="mt-1" disabled={sending !== null} onClick={() => sendAgain(row)}>
+                    Send again
+                  </Button>
+                )}
+              </td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{row.bb_preset_id ?? <span className="text-muted-foreground">None</span>}</td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{`${count(row.used_by_types, 'type')}, ${count(row.used_by_spools, 'spool')}`}</td>
+            </>
+          )}
+        />
+      )}
     </section>
   )
 }
