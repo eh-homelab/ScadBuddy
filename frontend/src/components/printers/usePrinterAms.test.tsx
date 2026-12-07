@@ -7,7 +7,7 @@ import { H2C, amsFor, setMockAms } from '../../mocks/features/printerAmsSlots'
 import { setLanLinked } from '../../mocks/features/printers'
 import { getRealtime } from '../../lib/realtime'
 import { server } from '../../mocks/server'
-import { NOW_SIGNAL_MS } from '../prints/NowPrinting'
+import { NOW_SIGNAL_MS } from './usePrintersNow'
 import { usePrinterAms } from './usePrinterAms'
 
 const GARAGE = '00000000-0000-4000-8000-0000000000aa'

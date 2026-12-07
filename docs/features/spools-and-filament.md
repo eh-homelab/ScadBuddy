@@ -344,9 +344,9 @@ uses; nothing about them is sent to the printer or to Bambuddy.
 
 A printer's AMS slots (#7153, moved off Bambuddy by #7276, same plan, Task 8) are read from
 the printer's latest LAN report, and shown on the Printers page (`/printers`,
-`frontend/src/pages/PrintersPage.tsx`, #8948): one card per printer
-(`frontend/src/components/printers/PrinterCard.tsx`), with its nozzles and a swatch per slot.
-Settings › Printers keeps the K-profiles and links to the printer's card. A printer with no LAN
+`frontend/src/pages/PrintersPage.tsx`, #8948): a list of the printers and the selected printer's card (`/printers/<id>`,
+`frontend/src/components/printers/PrinterCard.tsx`), with its nozzles and a swatch per slot.
+Settings › Printers keeps the K-profiles and links to the printer's page. A printer with no LAN
 link shows no slots, only a line that says why and a link to Settings › Printers: its slots
 come only from a LAN report, and ScadBuddy reads no new data from Bambuddy. This is a ruled
 change from the spec (`docs/superpowers/specs/2026-11-30-printers-page-slots-design.md`), which

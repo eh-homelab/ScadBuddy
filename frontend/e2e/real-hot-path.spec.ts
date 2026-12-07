@@ -123,8 +123,8 @@ test.describe('native hot path (real stack)', () => {
     await expect(dialog.getByTestId('queued-items')).toContainText('over the LAN', { timeout: 120_000 })
     await dialog.getByRole('button', { name: 'Done' }).click()
 
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Prints' }).click()
-    const now = page.getByTestId('now-printing')
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Printers' }).click()
+    const now = page.getByRole('navigation', { name: 'Printers' })
     await expect(now.getByText('H2C', { exact: true })).toBeVisible()
     await expect(now).toContainText(/finished/i, { timeout: 180_000 })
 

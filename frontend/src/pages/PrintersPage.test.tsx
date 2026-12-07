@@ -1,15 +1,16 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { Link } from 'react-router'
+import { Link, Route, Routes, useLocation } from 'react-router'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { api } from '../api/client'
 import type { AmsUnitView } from '../api/types'
 import type { NowCard } from '../components/prints/nowCards'
-import type * as NowPrinting from '../components/prints/NowPrinting'
+import type * as PrintersNow from '../components/printers/usePrintersNow'
 import { server } from '../mocks/server'
 import { H2C, ONE_NOZZLE_UNITS, amsFor, dryingHt, setMockAms } from '../mocks/features/printerAmsSlots'
 import { setLanLinked, setMockPrinterModel } from '../mocks/features/printers'
 import { PRINTERS_NOW, setPrintersNow } from '../mocks/features/printersNow'
+import { NARROW_QUERY } from '../lib/useMediaQuery'
 import { renderPage } from '../test/utils'
 import { PrintersPage } from './PrintersPage'
 
@@ -24,8 +25,8 @@ const H2C_NAME = '3DP-31B-598'
  * Undefined: the real read.
  */
 const strip = vi.hoisted(() => ({ now: undefined as { cards: NowCard[] | null; error: string | null } | undefined }))
-vi.mock('../components/prints/NowPrinting', async (importOriginal) => {
-  const real = await importOriginal<typeof NowPrinting>()
+vi.mock('../components/printers/usePrintersNow', async (importOriginal) => {
+  const real = await importOriginal<typeof PrintersNow>()
   return {
     ...real,
     usePrintersNow: () => {
@@ -35,24 +36,49 @@ vi.mock('../components/prints/NowPrinting', async (importOriginal) => {
   }
 })
 
+const SPARE = '00000000-0000-4000-8000-000000000003'
+
+function Where() {
+  const { pathname, hash } = useLocation()
+  return <output data-testid="where">{pathname + hash}</output>
+}
+
+/** The page at both of its routes, with the address on show. */
+function Pages() {
+  return (
+    <>
+      <Routes>
+        <Route path="/printers" element={<PrintersPage />} />
+        <Route path="/printers/:printerId" element={<PrintersPage />} />
+      </Routes>
+      <Where />
+    </>
+  )
+}
+
+const asCard = (printer: NowCard['printer'], stale: string | null = null): NowCard => ({ printer, seenAt: 1, stale })
+const rows = () => screen.getByRole('navigation', { name: 'Printers' })
+
 const card = (name: string) => screen.findByRole('region', { name })
 const swatches = (within_: HTMLElement) => within(within_).findAllByRole('button', { name: /^AMS-A slot \d/ })
 
 afterEach(() => {
   strip.now = undefined
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   // jsdom has no scrollIntoView; a test that adds one takes it away again here.
   delete (Element.prototype as Partial<Element>).scrollIntoView
 })
 
-it('shows one card per printer, each with its own model and slots', async () => {
+it("shows the selected printer's own model and slots", async () => {
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
   setLanLinked(GARAGE)
   setMockPrinterModel(GARAGE, 'P1S')
   setMockAms(GARAGE, { units: ONE_NOZZLE_UNITS, nozzles: [{ extruder: 0, diameter: '0.4', nozzle_type: null, active: false }] })
-  renderPage(<PrintersPage />)
+  const { user } = renderPage(<Pages />, { route: '/printers' })
 
+  await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/printers\/./))
   expect(await screen.findByRole('heading', { name: 'Printers', level: 1 })).toBeInTheDocument()
   const h2c = await card(H2C_NAME)
   expect(await within(h2c).findByText('H2C')).toBeInTheDocument()
@@ -63,6 +89,8 @@ it('shows one card per printer, each with its own model and slots', async () => 
   expect(within(h2c).getByRole('group', { name: 'AMS-A' })).toBeInTheDocument()
   expect(within(h2c).getByRole('group', { name: 'External' })).toBeInTheDocument()
 
+  expect(screen.queryByRole('region', { name: 'Garage' })).toBeNull()
+  await user.click(within(rows()).getByTestId(`printer-row-${GARAGE}`))
   const garage = await card('Garage')
   expect(await within(garage).findByText('P1S')).toBeInTheDocument()
   expect(within(garage).getByText('Nozzle 0.4 mm')).toBeInTheDocument()
@@ -76,19 +104,16 @@ it('names no side on a one-nozzle printer', async () => {
   setLanLinked(H2C)
   setLanLinked(GARAGE)
   setMockAms(GARAGE, { units: ONE_NOZZLE_UNITS, nozzles: [{ extruder: 0, diameter: '0.4', nozzle_type: null, active: false }] })
-  renderPage(<PrintersPage />)
+  renderPage(<Pages />, { route: `/printers/${GARAGE}` })
 
   const garage = await card('Garage')
   expect(await swatches(garage)).toHaveLength(4)
   expect(within(garage).queryByText(/Right|Left/)).toBeNull()
-  // The H2C's swatches name the side each slot feeds.
-  const h2c = await card(H2C_NAME)
-  expect(within((await swatches(h2c))[0]!).getByText('Right')).toBeInTheDocument()
 })
 
 it('says why a printer with no LAN link shows no slots', async () => {
   setPrintersNow([PRINTERS_NOW[0]!])
-  renderPage(<PrintersPage />)
+  renderPage(<Pages />, { route: '/printers' })
 
   const h2c = await card(H2C_NAME)
   expect(
@@ -105,7 +130,7 @@ it('says why a printer with no LAN link shows no slots', async () => {
 it('marks a slot whose preset does not match its spool', async () => {
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
-  renderPage(<PrintersPage />)
+  renderPage(<Pages />, { route: '/printers' })
 
   const [first, second] = await swatches(await card(H2C_NAME))
   expect(within(second!).getByRole('img', { name: 'Preset does not match the spool' })).toBeInTheDocument()
@@ -130,7 +155,7 @@ it('shows the remaining filament', async () => {
     },
   ]
   setMockAms(H2C, { units })
-  renderPage(<PrintersPage />)
+  renderPage(<Pages />, { route: '/printers' })
 
   const [first, second, third] = await swatches(await card(H2C_NAME))
   expect(within(first!).getByText('640 g')).toBeInTheDocument()
@@ -142,39 +167,208 @@ it('shows the remaining filament', async () => {
 it('shows an empty slot as empty', async () => {
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
-  renderPage(<PrintersPage />)
+  renderPage(<Pages />, { route: '/printers' })
 
   const fourth = (await swatches(await card(H2C_NAME)))[3]!
   expect(within(fourth).getByText('Empty')).toBeInTheDocument()
 })
 
-it("scrolls the address's printer into view once its card is drawn, and again once its slots are read", async () => {
-  const scrolled: Element[] = []
-  Element.prototype.scrollIntoView = function (this: Element) {
-    scrolled.push(this)
-  }
-  setLanLinked(H2C)
-  setLanLinked(GARAGE)
-  renderPage(<PrintersPage />, { route: `/printers#printer-${GARAGE}` })
+it('lists every printer and shows the first that needs attention', async () => {
+  const spare = asCard({ ...PRINTERS_NOW[2]!, camera_live: false })
+  const h2c = asCard({ ...PRINTERS_NOW[0]!, id: H2C })
+  strip.now = { cards: [spare, h2c], error: null }
+  renderPage(<Pages />, { route: '/printers' })
 
-  const garage = await card('Garage')
-  await swatches(garage)
-  await waitFor(() => expect(scrolled.map((element) => element.id)).toEqual([`printer-${GARAGE}`, `printer-${GARAGE}`]))
+  expect(await card(H2C_NAME)).toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: 'Spare' })).toBeNull()
+  expect(within(rows()).getAllByRole('link')).toHaveLength(2)
+  // The choice is written to the address, so a later read cannot move it.
+  await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(`/printers/${H2C}`))
 })
 
-it('scrolls to the hotend usage once it draws, and again as the cards above it grow', async () => {
+it('keeps the shown printer when another printer comes to need attention', async () => {
+  const calm = { hms: [], activity: 'idle' as const, awaiting_plate_clear: false, error: null }
+  const spare = asCard({ ...PRINTERS_NOW[2]!, ...calm, camera_live: false })
+  const h2c = asCard({ ...PRINTERS_NOW[0]!, ...calm, id: H2C })
+  strip.now = { cards: [spare, h2c], error: null }
+  const { rerender } = renderPage(<Pages />, { route: '/printers' })
+  expect(await card('Spare')).toBeInTheDocument()
+
+  strip.now = { cards: [spare, asCard({ ...h2c.printer, activity: 'paused' })], error: null }
+  rerender(<Pages />)
+  expect(await card('Spare')).toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: H2C_NAME })).toBeNull()
+  expect(screen.getByTestId('where')).toHaveTextContent(`/printers/${SPARE}`)
+})
+
+it('keeps the hash when it writes the chosen printer to the address', async () => {
+  strip.now = { cards: [asCard({ ...PRINTERS_NOW[0]!, id: H2C })], error: null }
+  renderPage(<Pages />, { route: '/printers#hotend-usage' })
+  await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(`/printers/${H2C}#hotend-usage`))
+})
+
+it('opens a printer from the list, with its id in the URL', async () => {
+  const spare = asCard({ ...PRINTERS_NOW[2]!, camera_live: false })
+  const h2c = asCard({ ...PRINTERS_NOW[0]!, id: H2C })
+  strip.now = { cards: [spare, h2c], error: null }
+  const { user } = renderPage(<Pages />, { route: '/printers' })
+  await card(H2C_NAME)
+
+  await user.click(within(rows()).getByTestId(`printer-row-${SPARE}`))
+  expect(await card('Spare')).toBeInTheDocument()
+  expect(screen.getByTestId('where')).toHaveTextContent(`/printers/${SPARE}`)
+  expect(screen.getByTestId(`printer-row-${SPARE}`)).toHaveAttribute('aria-current', 'page')
+  expect(screen.getByTestId(`printer-row-${H2C}`)).not.toHaveAttribute('aria-current')
+})
+
+it("redirects an old #printer-<id> link to the printer's address", async () => {
+  setPrintersNow([PRINTERS_NOW[0]!])
+  renderPage(<Pages />, { route: '/printers#printer-abc' })
+
+  await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/printers\/abc$/))
+})
+
+it('ignores a hash that does not name a printer', async () => {
+  setPrintersNow([PRINTERS_NOW[0]!])
+  renderPage(<Pages />, { route: '/printers#%E0%A4%A' })
+
+  expect(await card(H2C_NAME)).toBeInTheDocument()
+  await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(`/printers/${PRINTERS_NOW[0]!.id}#`))
+})
+
+it("plays one live camera: the selected printer's", async () => {
+  const live = (id: string, name: string) =>
+    asCard({ ...PRINTERS_NOW[2]!, id, name, camera_live: true, activity: 'idle' })
+  strip.now = { cards: [live(H2C, 'One'), live(GARAGE, 'Two'), live(SPARE, 'Three')], error: null }
+  const { user } = renderPage(<Pages />, { route: '/printers' })
+
+  await card('One')
+  expect(screen.getAllByTestId('live-player')).toHaveLength(1)
+  await user.click(within(rows()).getByTestId(`printer-row-${GARAGE}`))
+  await card('Two')
+  expect(screen.getAllByTestId('live-player')).toHaveLength(1)
+})
+
+it('round-trips a printer id with a slash, a space and a #', async () => {
+  const odd = 'a/b c#d'
+  const encoded = 'a%2Fb%20c%23d'
+  const other = asCard({ ...PRINTERS_NOW[2]!, camera_live: false })
+  const one = asCard({ ...PRINTERS_NOW[2]!, id: odd, name: 'Odd', camera_live: false })
+  strip.now = { cards: [other, one], error: null }
+  const { user } = renderPage(<Pages />, { route: '/printers' })
+  await user.click(await screen.findByTestId(`printer-row-${odd}`))
+
+  expect(await card('Odd')).toBeInTheDocument()
+  expect(screen.getByTestId('where')).toHaveTextContent(`/printers/${encoded}`)
+  expect(screen.getByTestId(`printer-row-${odd}`)).toHaveAttribute('aria-current', 'page')
+})
+
+it('opens an address that carries an encoded id', async () => {
+  const odd = 'a/b c#d'
+  strip.now = { cards: [asCard({ ...PRINTERS_NOW[2]!, id: odd, name: 'Odd', camera_live: false })], error: null }
+  renderPage(<Pages />, { route: `/printers/${encodeURIComponent(odd)}` })
+
+  expect(await card('Odd')).toBeInTheDocument()
+})
+
+it('says so when the printer in the URL is not listed, and keeps the list', async () => {
+  strip.now = { cards: [asCard({ ...PRINTERS_NOW[0]!, id: H2C })], error: null }
+  renderPage(<Pages />, { route: '/printers/a-gone' })
+
+  expect(await screen.findByText('No printer a-gone is listed.')).toBeInTheDocument()
+  expect(screen.getByTestId(`printer-row-${H2C}`)).toBeInTheDocument()
+  expect(screen.queryByRole('region')).toBeNull()
+})
+
+it('drops the camera when the selected printer leaves the read', async () => {
+  const live = (id: string, name: string) =>
+    asCard({ ...PRINTERS_NOW[2]!, id, name, camera_live: true, activity: 'idle' })
+  strip.now = { cards: [live(H2C, 'One'), live(GARAGE, 'Two')], error: null }
+  const { rerender } = renderPage(<Pages />, { route: `/printers/${H2C}` })
+  await card('One')
+  expect(screen.getAllByTestId('live-player')).toHaveLength(1)
+
+  strip.now = { cards: [live(GARAGE, 'Two')], error: null }
+  rerender(<Pages />)
+  expect(await screen.findByText(`No printer ${H2C} is listed.`)).toBeInTheDocument()
+  expect(screen.queryByTestId('live-player')).toBeNull()
+  expect(screen.getByTestId(`printer-row-${GARAGE}`)).toBeInTheDocument()
+})
+
+it('keeps a selected printer the read lost or failed as a stale card, with no camera', async () => {
+  const live = (id: string, name: string, stale: string | null = null) =>
+    asCard({ ...PRINTERS_NOW[2]!, id, name, camera_live: true, activity: 'idle' }, stale)
+  strip.now = { cards: [live(H2C, 'One'), live(GARAGE, 'Two')], error: null }
+  const { rerender } = renderPage(<Pages />, { route: `/printers/${H2C}` })
+  await card('One')
+  expect(screen.getAllByTestId('live-player')).toHaveLength(1)
+
+  strip.now = {
+    cards: [live(H2C, 'One', 'Bambuddy did not list this printer in the last read.'), live(GARAGE, 'Two')],
+    error: 'The printers could not be read.',
+  }
+  rerender(<Pages />)
+  await waitFor(() => expect(screen.queryByTestId('live-player')).toBeNull())
+  expect(within(await card('One')).getByText(/Bambuddy did not list this printer/)).toBeInTheDocument()
+  expect(screen.getByTestId(`printer-row-${H2C}`)).toHaveAttribute('aria-current', 'page')
+  expect(screen.getByTestId(`printer-row-${GARAGE}`)).toBeInTheDocument()
+})
+
+it('shows no crash for an address with an id when no printer is listed', async () => {
+  strip.now = { cards: [], error: null }
+  renderPage(<Pages />, { route: '/printers/a-gone' })
+
+  expect(await screen.findByText('ScadBuddy knows no printers yet.')).toBeInTheDocument()
+})
+
+it("shows each row's percent, HMS count, plate warning and last seen", async () => {
+  const printing = asCard({ ...PRINTERS_NOW[1]!, id: SPARE, name: 'Busy', progress: 66.4 })
+  const hms = asCard({ ...PRINTERS_NOW[0]!, id: H2C })
+  const plate = asCard({ ...PRINTERS_NOW[2]!, id: GARAGE, name: 'Plated', awaiting_plate_clear: true })
+  const gone = asCard({ ...PRINTERS_NOW[2]!, id: 'gone', name: 'Gone' }, 'Bambuddy did not list this printer in the last read.')
+  strip.now = { cards: [printing, hms, plate, gone], error: null }
+  renderPage(<Pages />, { route: '/printers' })
+
+  await card(H2C_NAME)
+  expect(within(screen.getByTestId(`printer-row-${SPARE}`)).getByText('66%')).toBeInTheDocument()
+  expect(within(screen.getByTestId(`printer-row-${H2C}`)).getByText('2 errors')).toBeInTheDocument()
+  expect(within(screen.getByTestId(`printer-row-${GARAGE}`)).getByText('Clear the plate')).toBeInTheDocument()
+  expect(within(screen.getByTestId('printer-row-gone')).getByText(/^Last seen at/)).toBeInTheDocument()
+})
+
+it('on a narrow screen shows the list, then the printer alone with a link back', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === NARROW_QUERY,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+  strip.now = { cards: [asCard({ ...PRINTERS_NOW[0]!, id: H2C })], error: null }
+  const { user } = renderPage(<Pages />, { route: '/printers' })
+
+  await user.click(await screen.findByTestId(`printer-row-${H2C}`))
+  expect(await card(H2C_NAME)).toBeInTheDocument()
+  expect(screen.queryByRole('navigation', { name: 'Printers' })).toBeNull()
+  const back = screen.getByRole('link', { name: 'All printers' })
+  expect(back).toHaveAttribute('href', '/printers')
+
+  await user.click(back)
+  expect(await screen.findByTestId(`printer-row-${H2C}`)).toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: H2C_NAME })).toBeNull()
+})
+
+it('scrolls to the hotend usage once it draws, and again as the card above it grows', async () => {
   // Each scroll, and whether the rack had drawn by then: a scroll to a section still empty is lost.
   const scrolled: string[] = []
   Element.prototype.scrollIntoView = function (this: Element) {
     const drawn = this.querySelector('[aria-label^="Hotend usage for"]') && !(this as HTMLElement).hidden
     scrolled.push(`${this.id}:${drawn ? 'drawn' : 'empty'}`)
   }
+  setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
-  setLanLinked(GARAGE)
-  renderPage(<PrintersPage />, { route: '/printers#hotend-usage' })
+  renderPage(<Pages />, { route: '/printers#hotend-usage' })
 
   await screen.findByRole('region', { name: 'Hotend usage for 3DP-31B-598' })
-  await swatches(await card('Garage'))
   await swatches(await card(H2C_NAME))
   await waitFor(() => expect(scrolled).toContain('hotend-usage:drawn'))
   expect(scrolled.every((one) => one === 'hotend-usage:drawn')).toBe(true)
@@ -190,19 +384,19 @@ it.each([
   Element.prototype.scrollIntoView = function (this: Element) {
     scrolled.push(this.id)
   }
+  setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
-  setLanLinked(GARAGE)
-  // The Garage's slots answer only after the person has scrolled.
+  // The H2C's slots answer only after the person has scrolled.
   let release!: () => void
   const held = new Promise<void>((resolve) => (release = resolve))
-  const real = await api.printerAms(GARAGE)
+  const real = await api.printerAms(H2C)
   server.use(
-    http.get(`/api/v1/printers/${GARAGE}/ams`, async () => {
+    http.get(`/api/v1/printers/${H2C}/ams`, async () => {
       await held
       return HttpResponse.json(real)
     }),
   )
-  renderPage(<PrintersPage />, { route: '/printers#hotend-usage' })
+  renderPage(<Pages />, { route: '/printers#hotend-usage' })
 
   await screen.findByRole('region', { name: 'Hotend usage for 3DP-31B-598' })
   await waitFor(() => expect(scrolled).toContain('hotend-usage'))
@@ -210,33 +404,8 @@ it.each([
   const before = scrolled.length
 
   release()
-  await swatches(await card('Garage'))
+  await swatches(await card(H2C_NAME))
   expect(scrolled).toHaveLength(before)
-})
-
-it('scrolls again when the person follows a link to the same printer after scrolling away (#9778)', async () => {
-  const scrolled: string[] = []
-  Element.prototype.scrollIntoView = function (this: Element) {
-    scrolled.push(this.id)
-  }
-  setLanLinked(H2C)
-  setLanLinked(GARAGE)
-  const target = `printer-${GARAGE}`
-  const { user } = renderPage(
-    <>
-      <Link to={{ hash: target }}>Garage slots</Link>
-      <PrintersPage />
-    </>,
-    { route: `/printers#${target}` },
-  )
-
-  await swatches(await card('Garage'))
-  await waitFor(() => expect(scrolled).toEqual([target, target]))
-  window.dispatchEvent(new WheelEvent('wheel', { deltaY: 400 }))
-
-  await user.click(screen.getByRole('link', { name: 'Garage slots' }))
-  await waitFor(() => expect(scrolled.length).toBeGreaterThan(2))
-  expect(new Set(scrolled)).toEqual(new Set([target]))
 })
 
 it('scrolls again to the hotend usage when the person follows its link a second time (#9778)', async () => {
@@ -249,7 +418,7 @@ it('scrolls again to the hotend usage when the person follows its link a second 
   renderPage(
     <>
       <Link to={{ hash: 'hotend-usage' }}>Hotend usage</Link>
-      <PrintersPage />
+      <Pages />
     </>,
     { route: '/printers#hotend-usage' },
   )
@@ -278,7 +447,7 @@ it('shows no hotend usage heading at any point when no printer has a rack', asyn
   )
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
-  renderPage(<PrintersPage />)
+  renderPage(<Pages />, { route: '/printers' })
   const section = () => document.getElementById('hotend-usage')
 
   await swatches(await card(H2C_NAME))
@@ -293,22 +462,9 @@ it('shows no hotend usage heading at any point when no printer has a rack', asyn
   expect(screen.queryByRole('heading', { name: 'Hotend usage' })).toBeNull()
 })
 
-it('ignores a hash that does not decode', async () => {
-  const scrolled: Element[] = []
-  Element.prototype.scrollIntoView = function (this: Element) {
-    scrolled.push(this)
-  }
-  setPrintersNow([PRINTERS_NOW[0]!])
-  setLanLinked(H2C)
-  renderPage(<PrintersPage />, { route: '/printers#%E0%A4%A' })
-
-  await swatches(await card(H2C_NAME))
-  expect(scrolled).toEqual([])
-})
-
 it('says when there are no printers, and where to add one', async () => {
   setPrintersNow([])
-  renderPage(<PrintersPage />)
+  renderPage(<Pages />, { route: '/printers' })
 
   expect(await screen.findByText('ScadBuddy knows no printers yet.')).toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'Add one in Settings › Printers' })).toHaveAttribute(
@@ -321,12 +477,12 @@ it('closes the slot dialog when its printer leaves the list, and shows no old vi
   setLanLinked(H2C)
   const h2cCard: NowCard = { printer: PRINTERS_NOW[0]!, seenAt: 0, stale: null }
   strip.now = { cards: [h2cCard], error: null }
-  const { user, rerender } = renderPage(<PrintersPage />)
+  const { user, rerender } = renderPage(<Pages />, { route: '/printers' })
   await user.click((await swatches(await card(H2C_NAME)))[2]!)
   expect(await screen.findByRole('dialog', { name: `AMS-A slot 3 on ${H2C_NAME}` })).toBeInTheDocument()
 
   strip.now = { cards: [], error: null }
-  rerender(<PrintersPage />)
+  rerender(<Pages />)
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(screen.queryByRole('region', { name: H2C_NAME })).toBeNull()
 
@@ -345,7 +501,7 @@ it('closes the slot dialog when its printer leaves the list, and shows no old vi
     ),
   )
   strip.now = { cards: [h2cCard], error: null }
-  rerender(<PrintersPage />)
+  rerender(<Pages />)
   const back = await card(H2C_NAME)
   expect(within(back).getByText('Reading the slots')).toBeInTheDocument()
   expect(within(back).queryAllByRole('button', { name: /^AMS-A slot \d/ })).toHaveLength(0)
@@ -359,7 +515,7 @@ it('closes the slot dialog when its printer leaves the list, and shows no old vi
 it('renames an AMS unit on its card', async () => {
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
-  const { user } = renderPage(<PrintersPage />)
+  const { user } = renderPage(<Pages />, { route: '/printers' })
   const h2c = await card(H2C_NAME)
   await user.click(await within(h2c).findByRole('button', { name: 'Rename AMS-A' }))
   await user.type(within(h2c).getByRole('textbox', { name: 'Label for AMS-A' }), 'Left AMS')
@@ -382,7 +538,7 @@ it('clears a unit label with an empty field', async () => {
   }
   server.events.on('request:start', listen)
   onTestFinished(() => void server.events.removeListener('request:start', listen))
-  const { user } = renderPage(<PrintersPage />)
+  const { user } = renderPage(<Pages />, { route: '/printers' })
   const h2c = await card(H2C_NAME)
   await user.click(await within(h2c).findByRole('button', { name: 'Rename AMS-A' }))
   await user.clear(within(h2c).getByRole('textbox', { name: 'Label for AMS-A' }))
@@ -403,7 +559,7 @@ it('sends nothing for an empty field on a unit with no label', async () => {
   }
   server.events.on('request:start', listen)
   onTestFinished(() => void server.events.removeListener('request:start', listen))
-  const { user } = renderPage(<PrintersPage />)
+  const { user } = renderPage(<Pages />, { route: '/printers' })
   const h2c = await card(H2C_NAME)
   await user.click(await within(h2c).findByRole('button', { name: 'Rename AMS-A' }))
   await user.click(within(h2c).getByRole('button', { name: 'Save' }))
@@ -421,7 +577,7 @@ it('says when a label names no place', async () => {
       HttpResponse.json({ ams_id: 0, label: 'Left AMS', place: null, place_problem: 'no_ams_kind' }),
     ),
   )
-  const { user } = renderPage(<PrintersPage />)
+  const { user } = renderPage(<Pages />, { route: '/printers' })
   const h2c = await card(H2C_NAME)
   await user.click(await within(h2c).findByRole('button', { name: 'Rename AMS-A' }))
   await user.type(within(h2c).getByRole('textbox', { name: 'Label for AMS-A' }), 'Left AMS')
@@ -434,7 +590,7 @@ it('says when a label names no place', async () => {
 it("shows each unit's humidity and temperature, and its level as a code", async () => {
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
-  renderPage(<PrintersPage />)
+  renderPage(<Pages />, { route: '/printers' })
 
   const unit = await within(await card(H2C_NAME)).findByRole('group', { name: 'AMS-A' })
   expect(within(unit).getByText('29% humidity')).toBeInTheDocument()
@@ -447,7 +603,7 @@ it('marks a drying unit with its time left, its job and its codes', async () => 
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
   setMockAms(H2C, { units: [...amsFor(H2C).units, dryingHt()] })
-  renderPage(<PrintersPage />)
+  renderPage(<Pages />, { route: '/printers' })
 
   const ht = await within(await card(H2C_NAME)).findByRole('group', { name: 'HT-A' })
   expect(ht).toHaveClass('ring-1')
@@ -473,7 +629,7 @@ it("folds the printer's sensors under its units: both nozzles, the bed, the cham
     ],
     sensors: { bed: { temp: 40, target: 55 } },
   })
-  const { user } = renderPage(<PrintersPage />)
+  const { user } = renderPage(<Pages />, { route: '/printers' })
 
   const h2c = await card(H2C_NAME)
   const toggle = await within(h2c).findByRole('button', { name: 'Sensors: Right 180 °C, Left 34 °C, bed 40 °C, chamber 32 °C' })

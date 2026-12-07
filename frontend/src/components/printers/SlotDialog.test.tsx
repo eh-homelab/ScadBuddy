@@ -11,6 +11,17 @@ import { PRINTERS_NOW, setPrintersNow } from '../../mocks/features/printersNow'
 import { mockSettings } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { PrintersPage } from '../../pages/PrintersPage'
+import { Route, Routes } from 'react-router'
+
+/** The Printers page at both of its routes: with no id it goes to the chosen printer's. */
+function Printers() {
+  return (
+    <Routes>
+      <Route path="/printers" element={<PrintersPage />} />
+      <Route path="/printers/:printerId" element={<PrintersPage />} />
+    </Routes>
+  )
+}
 import { renderPage } from '../../test/utils'
 import { clearToasts, getToasts } from '../../lib/toast'
 import { REMEMBER_ATTEMPTS } from './presetMemory'
@@ -50,7 +61,7 @@ const swatch = async (label: string) => within(await card()).findByRole('button'
 
 /** Renders the page and opens the swatch of `label`; answers the dialog. */
 async function open(label: string) {
-  const view = renderPage(<PrintersPage />)
+  const view = renderPage(<Printers />, { route: '/printers' })
   await view.user.click(await swatch(label))
   const dialog = await screen.findByRole('dialog', { name: `${label} on ${H2C_NAME}` })
   return { ...view, dialog }
@@ -169,7 +180,7 @@ it('with the toggle off writes no spool preset', async () => {
 })
 
 it('keeps the configured slot when an older read lands late', async () => {
-  const { user } = renderPage(<PrintersPage />)
+  const { user } = renderPage(<Printers />, { route: '/printers' })
   const third = await swatch('AMS-A slot 3')
   // The slots as they are now: the read the dialog starts answers this, once released.
   const before = await api.printerAms(H2C)
@@ -215,7 +226,7 @@ it('opens Advanced when the printer has no model', async () => {
 
 it('opens locked while the AMS is busy, and unlocks when its read answers', async () => {
   setAmsBusy(true)
-  const { user } = renderPage(<PrintersPage />)
+  const { user } = renderPage(<Printers />, { route: '/printers' })
   const third = await swatch('AMS-A slot 3')
   setAmsBusy(false)
   let release!: () => void
@@ -513,7 +524,7 @@ it('builds the written view on a read that landed while the configure ran', asyn
       await held
     }),
   )
-  const { user } = renderPage(<PrintersPage />)
+  const { user } = renderPage(<Printers />, { route: '/printers' })
   const third = await swatch('AMS-A slot 3')
   const fourth = await swatch('AMS-A slot 4')
   await user.click(third)
@@ -536,7 +547,7 @@ it('builds the written view on a read that landed while the configure ran', asyn
 
 it('drops the old spool’s mismatch when another spool sets the slot', async () => {
   await withSlot(2, { spool_id: '00000000-0000-4000-8000-0000000000e9', spool_number: 9, spool_preset_id: 'GFA01', preset_mismatch: true })
-  const { user } = renderPage(<PrintersPage />)
+  const { user } = renderPage(<Printers />, { route: '/printers' })
   const third = await swatch('AMS-A slot 3')
   expect(within(third).getByRole('img', { name: 'Preset does not match the spool' })).toBeInTheDocument()
   await user.click(third)
@@ -699,7 +710,7 @@ it('fills the temperatures from an older version of a ScadBuddy preset', async (
 it('drops the mismatch once the spool remembers the sent preset', async () => {
   setMockSuggested(BASIC)
   await withSlot(2, { spool_id: S3, spool_number: 3, spool_preset_id: 'GFA00', preset_mismatch: true })
-  const { user } = renderPage(<PrintersPage />)
+  const { user } = renderPage(<Printers />, { route: '/printers' })
   const third = await swatch('AMS-A slot 3')
   expect(within(third).getByRole('img', { name: 'Preset does not match the spool' })).toBeInTheDocument()
   await user.click(third)
@@ -729,7 +740,7 @@ it('builds the remembered view on a read that landed after the configure answere
       await held
     }),
   )
-  const { user } = renderPage(<PrintersPage />)
+  const { user } = renderPage(<Printers />, { route: '/printers' })
   const third = await swatch('AMS-A slot 3')
   const fourth = await swatch('AMS-A slot 4')
   await user.click(third)

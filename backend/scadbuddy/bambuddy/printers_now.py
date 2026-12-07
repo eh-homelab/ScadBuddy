@@ -149,7 +149,7 @@ class PrinterNow(BaseModel):
     #: (`bambuddy/pictures.py`). ``None`` when there is none: a LAN card asks Bambuddy
     #: nothing, so only ScadBuddy's own job there has one.
     picture: str | None = None
-    #: The camera dialog shows the live view (#7330): the printer is recorded and the
+    #: The Printers page shows the live view (#7330): the printer is recorded and the
     #: live edge is set up (`api/camera.py` `PrinterCamera.live`).
     camera_live: bool = False
 

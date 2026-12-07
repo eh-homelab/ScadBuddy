@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../../api/client'
 import type { AmsView } from '../../api/types'
 import { useSubscription } from '../../lib/realtime'
-import { NOW_POLL_MS, NOW_SIGNAL_MS } from '../prints/NowPrinting'
+import { NOW_POLL_MS, NOW_SIGNAL_MS } from './usePrintersNow'
 
 export type AmsRead =
   | { state: 'loading' }
