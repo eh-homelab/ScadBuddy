@@ -104,7 +104,7 @@ export function ForkForColoursDialog({
     // A type names its material by id: the names and aliases come from the catalog, archived rows too
     // (a type keeps its archived material). Without them every type is listed.
     listCatalog('materials', { includeArchived: true }).then(
-      (rows) => live && setMaterials(new Map(rows.map((row) => [row.id, [row.name, ...row.aliases].map((one) => one.trim().toLowerCase())]))),
+      (rows) => live && setMaterials(new Map(rows.map((row) => [row.id, [row.name, ...(row.aliases ?? [])].map((one) => one.trim().toLowerCase())]))),
       () => live && setMaterials(new Map()),
     )
     return () => {
