@@ -16,7 +16,8 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from scadbuddy.api.deps import SettingsStoreDep
-from scadbuddy.bambuddy.client import client_for
+from scadbuddy.bambuddy.choices import DroppedOwnProcess, dropped_own_processes
+from scadbuddy.bambuddy.client import maybe_client
 from scadbuddy.bambuddy.models import PresetRef
 from scadbuddy.bambuddy.process_overrides import without_host_side
 from scadbuddy.bambuddy.resolver import PrintChoices, process_preset_for
@@ -49,6 +50,9 @@ class ProcessValues(BaseModel):
     #: #10024): the only keys a print's ``part_settings`` may set. Given whether or not
     #: the values were read.
     part_keys: list[str] = Field(default_factory=lambda: sorted(PART_KEYS))
+    #: On ``native``, ScadBuddy's own process presets the slicer does not offer, with why
+    #: (#10020), which a process preset's page shows; empty on Bambuddy's path.
+    own_process_presets_dropped: list[DroppedOwnProcess] = Field(default_factory=list)
 
 
 @router.post(
@@ -65,21 +69,33 @@ async def process_values(
     too; the slicer judges it."""
     settings = store.load()
     native = slicing.profiles if settings.slicer_backend == "native" else None
-    async with client_for(settings) as client:
-        reach = None if native is not None else client
+    async with maybe_client(settings, native=native is not None) as reach:
         try:
-            process = process_preset_for(body.choices, await catalogue_for(reach, native=native))
+            catalogue = await catalogue_for(reach, native=native)
         except ApiError as error:
             return ProcessValues(reason=f"the presets could not be read: {error.detail}")
+        dropped = dropped_own_processes(catalogue)
+        process = process_preset_for(body.choices, catalogue)
         if process is None:
-            return ProcessValues(reason="no process preset resolves for these choices")
+            return ProcessValues(
+                reason="no process preset resolves for these choices",
+                own_process_presets_dropped=dropped,
+            )
         try:
             answer = await values_for(reach, native=native)(process)
         except ApiError as error:
-            return ProcessValues(process=process, reason=f"the read failed: {error.detail}")
+            return ProcessValues(
+                process=process,
+                reason=f"the read failed: {error.detail}",
+                own_process_presets_dropped=dropped,
+            )
     # As every other preset read (#6291 review): no print-host credential and no
     # host-side setting reaches the browser.
     values = without_host_side(strip_credentials(answer.values), where="process_values")
     return ProcessValues(
-        process=process, resolved=answer.resolved, reason=answer.reason, values=values
+        process=process,
+        resolved=answer.resolved,
+        reason=answer.reason,
+        values=values,
+        own_process_presets_dropped=dropped,
     )

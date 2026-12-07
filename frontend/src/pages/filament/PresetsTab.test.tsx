@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { listTypes } from '../../api/filament'
 import { listPresets } from '../../api/filamentPresets'
-import { BEHIND_FORK, EVEN_FORK, FORK_BASE, mirrorShows, presetsOff, PROCESS_FORK, PROCESS_PRESET, writesOff } from '../../mocks/features/filament/presets'
+import { BEHIND_FORK, DROPPED_PROCESS, EVEN_FORK, FORK_BASE, mirrorShows, presetsOff, PROCESS_FORK, PROCESS_PRESET, writesOff } from '../../mocks/features/filament/presets'
 import { T } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
 import { http, HttpResponse } from 'msw'
@@ -232,7 +232,7 @@ describe('the Presets tab', () => {
       expect(screen.queryByRole('button', { name: 'New from a Bambu process' })).not.toBeInTheDocument()
       await user.click(screen.getByRole('radio', { name: 'Process' }))
       expect(screen.getByRole('radio', { name: 'Process' })).toHaveAttribute('aria-checked', 'true')
-      await waitFor(() => expect(presetRows(screen.getByRole('table', { name: 'Presets' })).map((row) => Number(row.dataset.preset))).toEqual([PROCESS_PRESET, PROCESS_FORK]))
+      await waitFor(() => expect(presetRows(screen.getByRole('table', { name: 'Presets' })).map((row) => Number(row.dataset.preset))).toEqual([PROCESS_PRESET, PROCESS_FORK, DROPPED_PROCESS]))
       // A fork sits under its base, as for filament.
       const fork = rowOf(presetRows(await presets()), PROCESS_FORK)
       expect(fork.dataset.depth).toBe('1')
@@ -262,7 +262,7 @@ describe('the Presets tab', () => {
     it('opens on the process list from the URL', async () => {
       renderPage(<PresetsTab />, { route: '/?kind=process' })
       const rows = presetRows(await presets())
-      expect(rows.map((row) => Number(row.dataset.preset))).toEqual([PROCESS_PRESET, PROCESS_FORK])
+      expect(rows.map((row) => Number(row.dataset.preset))).toEqual([PROCESS_PRESET, PROCESS_FORK, DROPPED_PROCESS])
     })
 
     it('a process preset row shows no type or mirror', async () => {

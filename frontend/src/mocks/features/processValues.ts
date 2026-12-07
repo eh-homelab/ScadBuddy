@@ -1,5 +1,6 @@
 import { HttpResponse, http } from 'msw'
 import type { ProcessValues } from '../../api/types'
+import { DROPPED_PROCESS, DROPPED_PROCESS_REASON } from './filament/presets'
 
 /**
  * #2998 — a few keys of a flattened Bambu H2C process preset (`0.20mm Standard @BBL H2C`),
@@ -36,7 +37,13 @@ export const PART_KEYS = [
 ]
 
 function initial(): ProcessValues {
-  return { process: { source: 'cloud', id: 'GP004' }, resolved: true, values: PROCESS_VALUES, part_keys: PART_KEYS }
+  return {
+    process: { source: 'cloud', id: 'GP004' },
+    resolved: true,
+    values: PROCESS_VALUES,
+    part_keys: PART_KEYS,
+    own_process_presets_dropped: [{ ref: `sb-${DROPPED_PROCESS}`, reason: DROPPED_PROCESS_REASON }],
+  }
 }
 
 let answer: ProcessValues = initial()

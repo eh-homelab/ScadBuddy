@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -281,6 +282,8 @@ class _Flattened(NamedTuple):
     nozzle_temp_max: int | None = None
     #: The flattened ``compatible_printers``: a process preset fits these (#9991).
     compatible_printers: tuple[str, ...] = ()
+    #: Why it does not flatten (:func:`drop_reason`), when it does not (#10020).
+    reason: str | None = None
 
 
 #: Whether each of ScadBuddy's presets flattens over a tree, by the tree's root and
@@ -305,8 +308,8 @@ async def with_own(image: Catalogue, profiles: Profiles) -> Catalogue:
         return image
     own_rows = await own.rows()
     root, version = profiles.root, await asyncio.to_thread(lambda: profiles.version)
-    offered = await _own_choices(own_rows, profiles, root, version)
-    if not offered:
+    offered, dropped = await _own_choices(own_rows, profiles, root, version)
+    if not offered and not dropped:
         return image
     shown = {choice.ref.id for choice in offered}
     aliases = {
@@ -319,17 +322,20 @@ async def with_own(image: Catalogue, profiles: Profiles) -> Catalogue:
         [choice for choice in offered if kinds[choice.ref.id] == "filament"],
         aliases,
         process=[choice for choice in offered if kinds[choice.ref.id] == "process"],
+        dropped=dropped,
     )
 
 
 async def _own_choices(
     rows: list[OwnRow], profiles: Profiles, root: Path, version: str
-) -> list[PresetChoice]:
+) -> tuple[list[PresetChoice], dict[str, str]]:
     """ScadBuddy's own presets (#7176, #9991) the native slicer can read, as ``local``
     rows. A filament row fits the printers its row names; a process row, those its
-    flattened document names (a copy of a system preset inherits its parent's)."""
+    flattened document names (a copy of a system preset inherits its parent's). Beside
+    them, each process preset that does not flatten, by ``sb-<id>`` ref, with why
+    (#10020)."""
     if not rows or profiles.own is None:
-        return []
+        return [], {}
     unknown = [
         row
         for row in rows
@@ -347,12 +353,17 @@ async def _own_choices(
             _flattens[(root, version, sb_ref(row.id))] = (
                 await asyncio.to_thread(_own_flattens_over, profiles, row, doc)
                 if doc
-                else _Flattened(_own_answered_for(row), False)
+                else _Flattened(_own_answered_for(row), False, reason="it holds no settings")
             )
     offered: list[PresetChoice] = []
+    dropped: dict[str, str] = {}
     for row in rows:
         found = _flattens.get((root, version, sb_ref(row.id)))
-        if found is None or found.answered_for != _own_answered_for(row) or not found.ok:
+        if found is None or found.answered_for != _own_answered_for(row):
+            continue
+        if not found.ok:
+            if row.kind == "process":
+                dropped[sb_ref(row.id)] = found.reason or "it does not flatten"
             continue
         if is_slot_preset(row.name):
             continue
@@ -369,7 +380,18 @@ async def _own_choices(
                 nozzle_temp_max=found.nozzle_temp_max,
             )
         )
-    return offered
+    return offered, dropped
+
+
+#: An absolute path of two or more parts, not inside a word ("PLA/PETG" is not one).
+_PATH = re.compile(r"(?<![\w.])/(?:[\w.@+-]+/)+[\w.@+-]+")
+
+
+def drop_reason(error: ProfileError, root: Path) -> str:
+    """``error``'s text for a person (#10020): a path under the tree ``root`` as its part
+    below the root, and any other absolute path as its file name."""
+    text = str(error).replace(f"{root}/", "")
+    return _PATH.sub(lambda found: Path(found.group()).name, text)
 
 
 def _own_answered_for(row: OwnRow) -> tuple[str, str, PresetKind]:
@@ -387,8 +409,8 @@ def _own_flattens_over(profiles: Profiles, row: OwnRow, doc: dict[str, Any]) -> 
         flat = profiles.flatten_over(row.kind, row.name, doc)
     except ProfileImageError:
         raise
-    except ProfileError:
-        return _Flattened(answered_for, False)
+    except ProfileError as error:
+        return _Flattened(answered_for, False, reason=drop_reason(error, profiles.root))
     printers = flat.get("compatible_printers")
     return _Flattened(
         answered_for,

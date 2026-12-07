@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import cast
@@ -9,6 +10,7 @@ import pytest
 from scadbuddy.bambuddy.catalogue import Catalogue, PresetChoice
 from scadbuddy.bambuddy.choices import (
     ChoicesView,
+    DroppedOwnProcess,
     OwnProcessOption,
     _view,
     installed_nozzles,
@@ -277,6 +279,17 @@ def test_the_native_view_lists_scadbuddy_processes_apart() -> None:
     assert view.own_process_presets["0.4"] == [OwnProcessOption(ref="sb-7", name="Mine")]
     assert view.processes["0.4"] == ["0.20mm Standard @BBL H2C"]
     assert view.own_process_presets_applied is True
+
+
+def test_the_native_view_says_why_a_process_preset_is_dropped() -> None:
+    """#10020: each of ScadBuddy's process presets the catalogue drops, with why."""
+    catalogue = dataclasses.replace(
+        _catalogue_with_own_process(), own_dropped={"sb-8": "preset Orphan inherits X"}
+    )
+    assert _view_of(catalogue, own_applied=True).own_process_presets_dropped == [
+        DroppedOwnProcess(ref="sb-8", reason="preset Orphan inherits X")
+    ]
+    assert _view_of(catalogue, own_applied=False).own_process_presets_dropped == []
 
 
 def test_bambuddys_view_says_scadbuddy_processes_are_not_applied() -> None:

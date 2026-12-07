@@ -108,6 +108,23 @@ class OwnProcessOption(BaseModel):
     name: str
 
 
+class DroppedOwnProcess(BaseModel):
+    """One of ScadBuddy's own process presets the native slicer does not offer (#10020)."""
+
+    #: Its ``sb-<id>`` ref.
+    ref: str
+    #: Why: the error the profile tree gave when the preset was flattened over it.
+    reason: str
+
+
+def dropped_own_processes(catalogue: Catalogue) -> list[DroppedOwnProcess]:
+    """``catalogue``'s `Catalogue.own_dropped`, by ref."""
+    return [
+        DroppedOwnProcess(ref=ref, reason=reason)
+        for ref, reason in sorted(catalogue.own_dropped.items())
+    ]
+
+
 class FilamentPresetOption(BaseModel):
     """One row of Advanced mode's per-slot override: all the dialog reads of a preset."""
 
@@ -134,6 +151,9 @@ class ChoicesView(BaseModel):
     #: Whether a run with this view's catalogue applies ScadBuddy's process presets: true
     #: on the native slicer, false on Bambuddy's path, which never reads one.
     own_process_presets_applied: bool = False
+    #: ScadBuddy's own process presets the native slicer does not offer, with why
+    #: (#10020); empty unless ``own_process_presets_applied``.
+    own_process_presets_dropped: list[DroppedOwnProcess] = Field(default_factory=list)
     #: The plates the chosen printer's model takes, by ``curr_bed_type`` (#2366); every
     #: plate for a model the profiles do not know.
     bed_types: list[str] = Field(default_factory=lambda: list(bed_types_for(None)))
@@ -459,6 +479,7 @@ def _view(
         processes=processes,
         own_process_presets=offered,
         own_process_presets_applied=own_applied,
+        own_process_presets_dropped=dropped_own_processes(catalogue) if own_applied else [],
         last_bed_type=last,
         bed_type=bed,
         opening_choices=opening_choices(remembered, status, bed),

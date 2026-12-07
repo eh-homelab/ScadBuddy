@@ -38,6 +38,8 @@ def test_every_value_of_the_resolved_process_is_answered(client: TestClient) -> 
         "reason": None,
         "values": {"outer_wall_speed": H2C_OUTER_WALL, "skirt_loops": "1"},
         "part_keys": sorted(PART_KEYS),
+        # Bambuddy's path applies no ScadBuddy process preset, so it drops none (#10020).
+        "own_process_presets_dropped": [],
     }
 
 

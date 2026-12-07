@@ -1,7 +1,8 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
-import { BEHIND_FORK, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, PROCESS_FORK, PROCESS_PRESET, PROCESS_VALUES, PROCESS_VALUES_FORK, presetsOff, writesOff } from '../../mocks/features/filament/presets'
+import { BEHIND_FORK, DROPPED_PROCESS, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, PROCESS_FORK, PROCESS_PRESET, PROCESS_VALUES, PROCESS_VALUES_FORK, presetsOff, writesOff } from '../../mocks/features/filament/presets'
+import { setProcessValues } from '../../mocks/features/processValues'
 import { server } from '../../mocks/server'
 import { detachPreset, forkPreset, getPreset, presetFromSystem, type PresetDetach } from '../../api/filamentPresets'
 import { T } from '../../mocks/features/filament/seed'
@@ -1163,6 +1164,59 @@ describe('the preset page', () => {
       expect(screen.queryByText('Manual')).not.toBeInTheDocument()
     })
 
+    describe('why the native slicer does not offer it (#10020)', () => {
+      const NOT_OFFERED = /^Not offered when ScadBuddy slices/
+      /** Counts the reads of the process values; each goes on to the mock's own answer. */
+      const countReads = () => {
+        const seen = { reads: 0 }
+        server.use(
+          http.post('/api/v1/print/process-values', () => {
+            seen.reads += 1
+          }),
+        )
+        return seen
+      }
+
+      it('says why while the slicer lists the preset as dropped', async () => {
+        show(DROPPED_PROCESS)
+        expect((await screen.findByText(NOT_OFFERED)).closest('p')).toHaveTextContent(
+          'Not offered when ScadBuddy slices: preset Retired 0.20mm Standard inherits 0.20mm Standard @BBL X1E: no such preset',
+        )
+      })
+
+      it('says nothing for a process preset the slicer offers', async () => {
+        const seen = countReads()
+        show(PROCESS_PRESET)
+        expect(await screen.findByText('Process preset')).toBeInTheDocument()
+        await waitFor(() => expect(seen.reads).toBe(1))
+        expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument()
+      })
+
+      it('says nothing when the read is not served', async () => {
+        server.use(http.post('/api/v1/print/process-values', () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })))
+        show(DROPPED_PROCESS)
+        expect(await screen.findByText('Process preset')).toBeInTheDocument()
+        await new Promise((done) => setTimeout(done, 50))
+        expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument()
+      })
+
+      it("says nothing on Bambuddy's slicer, which applies no ScadBuddy process preset", async () => {
+        setProcessValues({ process: { source: 'cloud', id: 'GP004' }, resolved: true, values: {}, own_process_presets_dropped: [] })
+        show(DROPPED_PROCESS)
+        expect(await screen.findByText('Process preset')).toBeInTheDocument()
+        await new Promise((done) => setTimeout(done, 50))
+        expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument()
+      })
+
+      it('does not read it for a filament preset', async () => {
+        const seen = countReads()
+        show(3)
+        expect(await screen.findByRole('heading', { level: 1, name: 'My PLA, slower' })).toBeInTheDocument()
+        await new Promise((done) => setTimeout(done, 50))
+        expect(seen.reads).toBe(0)
+      })
+    })
+
     it('names no parent when the document inherits no name', async () => {
       server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ kind: 'process', mirror: 'none', document: { name: 'Stub', inherits: ['not a name'] } }))))
       show(3)
@@ -1196,7 +1250,7 @@ describe('the preset page', () => {
       const dialog = screen.getByRole('alertdialog', { name: 'Re-base Draft, four walls' })
       const pick = within(dialog).getByRole('combobox', { name: 'New base' })
       await waitFor(() => expect(pick).toBeEnabled())
-      expect(await optionsOf(user, pick)).toEqual([`Fine walls${other.ref} v1`])
+      expect(await optionsOf(user, pick)).toEqual([`Fine walls${other.ref} v1`, `Retired 0.20mm Standardsb-${DROPPED_PROCESS} v1`])
       await choose(user, pick, /Fine walls/)
       await user.click(within(dialog).getByRole('button', { name: 'Re-base' }))
       expect(await screen.findByText(`Re-based onto ${other.ref} v1 as v2.`)).toBeInTheDocument()

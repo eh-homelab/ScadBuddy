@@ -497,8 +497,10 @@ same way, `vite.config.ts`).
   `PresetPage.tsx` (`isProcess`): it says "Process preset" and "Inherits <system name>" (from
   the document's `inherits`), hides the mirror state, "Send again", the type, the use counts and
   "Fork for colours", and its back link opens the process view. `RebaseForm` lists the presets
-  of the preset's own kind. The mock's process presets are `PROCESS_PRESET` and its fork
-  `PROCESS_FORK`, its Bambu processes `SYSTEM_PRESETS`, and `noSystemPresets()` is an image with
+  of the preset's own kind. While the native slicer drops a process preset, its page says why
+  (#10020, `useDropReason`, from `POST /print/process-values` `own_process_presets_dropped`). The
+  mock's process presets are `PROCESS_PRESET`, its fork `PROCESS_FORK` and `DROPPED_PROCESS`,
+  which the mock's process values list as dropped, its Bambu processes `SYSTEM_PRESETS`, and `noSystemPresets()` is an image with
   no profile tree. A filament preset's process values (#9992, `process_overrides`) are a
   section of the page's document and rows of `EditForm` of their own, edited by the dotted key
   `process_overrides.<key>` (`processValues.ts`); the mock's are `PROCESS_VALUES` and its fork
