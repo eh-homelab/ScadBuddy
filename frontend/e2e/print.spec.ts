@@ -292,6 +292,21 @@ test.describe('print dialog', () => {
     await expect(dialog.getByRole('button', { name: 'Print', exact: true })).toBeInViewport({ ratio: 1 })
   })
 
+  // #10077 — at phone width the Arrange select was squeezed under the Re-arrange button
+  // instead of the button wrapping below it.
+  test('keeps the Arrange select and its button apart at phone width (#10077)', async ({ page }) => {
+    const dialog = await openDialog(page)
+    await page.setViewportSize({ width: 390, height: 844 })
+    const select = dialog.getByLabel('Arrange for')
+    const button = dialog.getByRole('button', { name: 'Re-arrange for these spools' })
+    await button.scrollIntoViewIfNeeded()
+    const a = (await select.boundingBox())!
+    const b = (await button.boundingBox())!
+    const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y
+    expect(apart, `select ${JSON.stringify(a)} and button ${JSON.stringify(b)} do not overlap`).toBe(true)
+    expect(a.width, 'the select stays wide enough to read').toBeGreaterThanOrEqual(200)
+  })
+
   // #944 — at phone width every slot's fieldset and spool rows ran past the screen's
   // right edge, cutting off the grams, the "rests on" badge and the "prints in" colour.
   test('keeps the slots and spool rows inside the screen at phone width', async ({ page }) => {
