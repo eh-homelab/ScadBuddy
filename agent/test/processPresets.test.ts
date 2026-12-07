@@ -181,7 +181,7 @@ describe('process preset tools (#9991)', () => {
     await update.execute(update.parse(input), ctx())
     expect(seen?.key).toBeTruthy()
     expect(seen?.body).toEqual({ expected_version: 1, set: { layer_height: '0.16' }, unset: ['x'], message: 'Finer' })
-    expect(update.summarize(update.parse(input))).toBe('Edit process preset 21 (from version 1) with message "Finer"')
+    expect(update.summarize(update.parse(input))).toBe('Edit process preset sb-21 (from version 1) with message "Finer"')
   })
 
   it.each([
@@ -207,6 +207,7 @@ describe('process preset tools (#9991)', () => {
   ])('%s posts its body with an Idempotency-Key', async (name, input, path, body, status) => {
     let seen: { key: string | null; body: unknown } | undefined
     server.use(
+      http.get(`${PRESETS}/21`, () => HttpResponse.json(wire.process_detail)),
       http.post(`${PRESETS}/${path}`, async ({ request }) => {
         seen = { key: request.headers.get('Idempotency-Key'), body: await request.json() }
         return HttpResponse.json(status === 201 ? wire.process_detail : wire.edited, { status })
@@ -246,5 +247,68 @@ describe('process preset tools (#9991)', () => {
     server.use(http.get(`${PRESETS}/system`, () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })))
     const t = tool('process_preset_system_list')
     await expect(t.execute(t.parse({}), ctx())).rejects.toThrow(/filament-presets/)
+  })
+
+  it.each([
+    ['process_preset_copy', { preset_id: 7, name: 'B' }, 'copy'],
+    ['process_preset_restore', { preset_id: 7, version: 1, expected_version: 2 }, 'restore'],
+    ['process_preset_fork', { preset_id: 7, name: 'B' }, 'fork'],
+    ['process_preset_pull', { preset_id: 7, expected_version: 2, base_version: 3 }, 'pull'],
+    ['process_preset_detach', { preset_id: 7, expected_version: 2 }, 'detach'],
+    ['process_preset_rebase', { preset_id: 7, base_id: 22, expected_version: 2 }, 'rebase'],
+  ])('%s refuses a filament preset, names its filament twin and sends no write', async (name, input, verb) => {
+    let posted = false
+    server.use(
+      http.get(`${PRESETS}/7`, () => HttpResponse.json(wire.detail)),
+      http.post(`${PRESETS}/7/${verb}`, () => {
+        posted = true
+        return HttpResponse.json(wire.edited)
+      }),
+    )
+    const t = tool(name)
+    await expect(t.execute(t.parse(input), ctx())).rejects.toThrow(new RegExp(`filament_preset_${verb}`))
+    expect(posted).toBe(false)
+  })
+
+  it('does not claim kind_mismatch on a write that cannot answer it', () => {
+    for (const name of WRITES.filter((n) => n !== 'process_preset_rebase')) {
+      expect(tool(name).description, name).not.toContain('kind_mismatch')
+    }
+  })
+
+  it('names one form of a preset in every summary', () => {
+    const inputs: Record<string, Record<string, unknown>> = {
+      process_preset_copy: { preset_id: 21, name: 'B' },
+      process_preset_update: { preset_id: 21, expected_version: 1, name: 'B' },
+      process_preset_restore: { preset_id: 21, version: 1, expected_version: 2 },
+      process_preset_fork: { preset_id: 21, name: 'B' },
+      process_preset_pull: { preset_id: 21, expected_version: 2, base_version: 3 },
+      process_preset_detach: { preset_id: 21, expected_version: 2 },
+      process_preset_rebase: { preset_id: 21, base_id: 22, expected_version: 2 },
+    }
+    for (const [name, input] of Object.entries(inputs)) {
+      expect(tool(name).summarize(tool(name).parse(input)), name).toContain('process preset sb-21')
+    }
+  })
+
+  it('names the system list problems of the Go route', () => {
+    const d = tool('process_preset_system_list').description
+    for (const word of ['no_system_presets', 'writes_not_configured', 'in time']) expect(d).toContain(word)
+  })
+
+  it('gives each process preset its page as ui_path, and names the list page', async () => {
+    server.use(
+      http.get(PRESETS, () => HttpResponse.json([wire.process_row])),
+      http.get(`${PRESETS}/21`, () => HttpResponse.json(wire.process_detail)),
+      http.post(`${PRESETS}/21/detach`, () => HttpResponse.json({ changed: true, preset: wire.process_detail })),
+    )
+    const list = await tool('process_preset_list').execute(tool('process_preset_list').parse({}), ctx())
+    expect(firstText(list)).toMatchObject([{ id: 21, ui_path: '/filament/presets/21' }])
+    expect(tool('process_preset_list').description).toContain('/filament/presets?kind=process')
+    const one = await tool('process_preset_get').execute(tool('process_preset_get').parse({ preset_id: 21 }), ctx())
+    expect(firstText(one)).toMatchObject({ id: 21, ui_path: '/filament/presets/21' })
+    const detach = tool('process_preset_detach')
+    const out = await detach.execute(detach.parse({ preset_id: 21, expected_version: 2 }), ctx())
+    expect(firstText(out)).toMatchObject({ changed: true, preset: { id: 21, ui_path: '/filament/presets/21' } })
   })
 })

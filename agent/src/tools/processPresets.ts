@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { filamentPresetClient } from '../api/filamentPresets.js'
+import { linkingTools } from './filamentLinks.js'
 import { MESSAGE_RULE, MESSAGE_TEXT, presetMessage, presetOk, withMessage } from './filament.js'
 import { defineTool, idempotencyKey, json, ToolError, type Tool, type ToolContext } from './registry.js'
 
@@ -12,42 +13,41 @@ const SOURCE = "ScadBuddy's own process presets"
 
 const CHOSEN =
   'A ScadBuddy process preset is chosen in a print as `process_name: "sb-<id>"` (its `ref`) and applies ' +
-  "only when ScadBuddy slices the print; on Bambuddy's path it is refused. A process preset is never sent to Bambuddy."
+  "only when ScadBuddy slices the print; on Bambuddy's path it is refused. A process preset is not sent to Bambuddy."
 
 const WRITE_END =
   ' A repeat of the same call gets the first answer. Only a person-approved call writes. Writes ScadBuddy. Approved first.'
 
 const COMMON_CODES =
-  '422 `invalid_input`, 422 `idempotency_key_reused`, 404 `preset_not_found`, 409 `kind_mismatch` (the preset or its ' +
-  'base is a filament preset), 409 `document_missing`, 503 `writes_not_configured`, and 503 `preset_write_pending` ' +
+  '422 `invalid_input`, 422 `idempotency_key_reused`, 404 `preset_not_found`, 409 `document_missing`, 503 `writes_not_configured`, and 503 `preset_write_pending` ' +
   '(the write may still run: read the presets before you repeat it). Any other failure is 500.'
 
 const id = z.number().int().positive()
 const expected = z.number().int().positive().describe('The `version` you read; a newer one is refused `version_moved`')
 
 /** The preset's detail, read first: a tool for process presets must not touch a filament preset. */
-async function processDetail(ctx: ToolContext, preset_id: number) {
+async function processDetail(ctx: ToolContext, preset_id: number, twin: string) {
   const detail = await presetOk(
     filamentPresetClient(ctx.backend).GET('/api/v1/filament/presets/{preset_id}', { params: { path: { preset_id } } }),
     `read process preset ${preset_id}`,
   )
   if (detail.kind !== 'process') {
     throw new ToolError(
-      `preset ${preset_id} is a ${detail.kind} preset, not a process preset: use filament_preset_get and the filament_preset_* tools for it`,
+      `preset ${preset_id} is a ${detail.kind} preset, not a process preset: use ${twin} for it`,
     )
   }
   return detail
 }
 
-export const processPresetTools: Tool[] = [
+const tools: Tool[] = [
   defineTool({
     name: 'process_preset_list',
     label: 'List process presets',
     description:
       "ScadBuddy's own process presets (#9991), by name. A row is one preset, as filament_preset_list shows it: " +
       '`id`, `ref` (`sb-<id>`), `kind` (`process`), `name`, `source` (`manual`), `version`, `compatible_printers`, ' +
-      '`mirror` (`none`: a process preset is never sent to Bambuddy), and, on a fork, `base`, `base_version`, ' +
-      '`own_keys`, `behind`, `changes` and `conflicts`. ' +
+      '`mirror` (`none`: a process preset is not sent to Bambuddy), and, on a fork, `base`, `base_version`, ' +
+      '`own_keys`, `behind`, `changes` and `conflicts`. The list page is `/filament/presets?kind=process`. ' +
       CHOSEN +
       ' Writes nothing.',
     input: z.object({}),
@@ -77,7 +77,7 @@ export const processPresetTools: Tool[] = [
     risk: 'read',
     source: SOURCE,
     routes: [],
-    handler: async ({ preset_id }, ctx) => json(await processDetail(ctx, preset_id)),
+    handler: async ({ preset_id }, ctx) => json(await processDetail(ctx, preset_id, 'filament_preset_get')),
   }),
 
   defineTool({
@@ -111,8 +111,9 @@ export const processPresetTools: Tool[] = [
     label: "List Bambu Studio's process presets",
     description:
       "The Bambu Studio process presets in ScadBuddy's slicer image that process_preset_from_system can copy (#9991): " +
-      '`name` and `compatible_printers` each, by name. 503 `no_system_presets` (this server has no Bambu Studio ' +
-      'presets). The first read after a start can take seconds. Writes nothing.',
+      '`name` and `compatible_printers` each, by name. Problems: 503 `no_system_presets` (this server has no Bambu Studio ' +
+      'presets), 503 `writes_not_configured` (core has no Temporal address), and 503 with no such code when the list ' +
+      'did not answer in time (try again; the first read after a start can take seconds). Writes nothing.',
     input: z.object({}),
     risk: 'read',
     source: SOURCE,
@@ -175,17 +176,19 @@ export const processPresetTools: Tool[] = [
     risk: 'outward',
     source: SOURCE,
     routes: [],
-    summarize: ({ preset_id, name, message }) => `Copy process preset ${preset_id} as "${name}"${withMessage(message)}`,
-    handler: async ({ preset_id, ...body }, ctx) =>
-      json(
-        await presetOk(
-          filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/copy', {
-            params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
-            body,
-          }),
-          `copy process preset ${preset_id}`,
-        ),
-      ),
+    summarize: ({ preset_id, name, message }) => `Copy process preset sb-${preset_id} as "${name}"${withMessage(message)}`,
+    handler: async ({ preset_id, ...body }, ctx) => {
+      await processDetail(ctx, preset_id, 'filament_preset_copy')
+      return json(
+          await presetOk(
+            filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/copy', {
+              params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
+              body,
+            }),
+            `copy process preset ${preset_id}`,
+          ),
+      )
+    },
   }),
 
   defineTool({
@@ -218,9 +221,9 @@ export const processPresetTools: Tool[] = [
     source: SOURCE,
     routes: [],
     summarize: ({ preset_id, expected_version, message }) =>
-      `Edit process preset ${preset_id} (from version ${expected_version})${withMessage(message)}`,
+      `Edit process preset sb-${preset_id} (from version ${expected_version})${withMessage(message)}`,
     handler: async ({ preset_id, ...body }, ctx) => {
-      await processDetail(ctx, preset_id)
+      await processDetail(ctx, preset_id, 'filament_preset_get')
       return json(
         await presetOk(
           filamentPresetClient(ctx.backend).PATCH('/api/v1/filament/presets/{preset_id}', {
@@ -254,17 +257,19 @@ export const processPresetTools: Tool[] = [
     source: SOURCE,
     routes: [],
     summarize: ({ preset_id, version, expected_version, message }) =>
-      `Restore process preset ${preset_id} to version ${version} (from version ${expected_version})${withMessage(message)}`,
-    handler: async ({ preset_id, ...body }, ctx) =>
-      json(
-        await presetOk(
-          filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/restore', {
-            params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
-            body,
-          }),
-          `restore process preset ${preset_id} to version ${body.version}`,
-        ),
-      ),
+      `Restore process preset sb-${preset_id} to version ${version} (from version ${expected_version})${withMessage(message)}`,
+    handler: async ({ preset_id, ...body }, ctx) => {
+      await processDetail(ctx, preset_id, 'filament_preset_restore')
+      return json(
+          await presetOk(
+            filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/restore', {
+              params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
+              body,
+            }),
+            `restore process preset ${preset_id} to version ${body.version}`,
+          ),
+      )
+    },
   }),
 
   defineTool({
@@ -286,16 +291,18 @@ export const processPresetTools: Tool[] = [
     source: SOURCE,
     routes: [],
     summarize: ({ preset_id, name, message }) => `Fork process preset sb-${preset_id} as "${name}"${withMessage(message)}`,
-    handler: async ({ preset_id, ...body }, ctx) =>
-      json(
-        await presetOk(
-          filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/fork', {
-            params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
-            body,
-          }),
-          `fork process preset ${preset_id}`,
-        ),
-      ),
+    handler: async ({ preset_id, ...body }, ctx) => {
+      await processDetail(ctx, preset_id, 'filament_preset_fork')
+      return json(
+          await presetOk(
+            filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/fork', {
+              params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
+              body,
+            }),
+            `fork process preset ${preset_id}`,
+          ),
+      )
+    },
   }),
 
   defineTool({
@@ -332,16 +339,18 @@ export const processPresetTools: Tool[] = [
         taken === 0 ? "keeping the fork's value for every conflict" : `taking the base's value for ${taken === 1 ? '1 key' : `${taken} keys`}`
       return `Pull base version ${base_version} into process preset sb-${preset_id} (from version ${expected_version}), ${took}${withMessage(message)}`
     },
-    handler: async ({ preset_id, ...body }, ctx) =>
-      json(
-        await presetOk(
-          filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/pull', {
-            params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
-            body,
-          }),
-          `pull into process preset ${preset_id}`,
-        ),
-      ),
+    handler: async ({ preset_id, ...body }, ctx) => {
+      await processDetail(ctx, preset_id, 'filament_preset_pull')
+      return json(
+          await presetOk(
+            filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/pull', {
+              params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
+              body,
+            }),
+            `pull into process preset ${preset_id}`,
+          ),
+      )
+    },
   }),
 
   defineTool({
@@ -363,16 +372,18 @@ export const processPresetTools: Tool[] = [
     routes: [],
     summarize: ({ preset_id, expected_version, message }) =>
       `Detach process preset sb-${preset_id} from its base (from version ${expected_version})${withMessage(message)}`,
-    handler: async ({ preset_id, ...body }, ctx) =>
-      json(
-        await presetOk(
-          filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/detach', {
-            params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
-            body,
-          }),
-          `detach process preset ${preset_id}`,
-        ),
-      ),
+    handler: async ({ preset_id, ...body }, ctx) => {
+      await processDetail(ctx, preset_id, 'filament_preset_detach')
+      return json(
+          await presetOk(
+            filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/detach', {
+              params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
+              body,
+            }),
+            `detach process preset ${preset_id}`,
+          ),
+      )
+    },
   }),
 
   defineTool({
@@ -396,15 +407,27 @@ export const processPresetTools: Tool[] = [
     routes: [],
     summarize: ({ preset_id, base_id, expected_version, message }) =>
       `Rebase process preset sb-${preset_id} onto sb-${base_id} (from version ${expected_version})${withMessage(message)}`,
-    handler: async ({ preset_id, ...body }, ctx) =>
-      json(
-        await presetOk(
-          filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/rebase', {
-            params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
-            body,
-          }),
-          `re-base process preset ${preset_id} onto ${body.base_id}`,
-        ),
-      ),
+    handler: async ({ preset_id, ...body }, ctx) => {
+      await processDetail(ctx, preset_id, 'filament_preset_rebase')
+      return json(
+          await presetOk(
+            filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/rebase', {
+              params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
+              body,
+            }),
+            `re-base process preset ${preset_id} onto ${body.base_id}`,
+          ),
+      )
+    },
   }),
 ]
+
+/** #9991: a process preset's page is the filament preset page, which serves both kinds; each answer carries `ui_path`. */
+export const processPresetTools: Tool[] = linkingTools(tools, {
+  process_preset_list: 'preset',
+  process_preset_get: 'preset',
+  process_preset_fork: 'preset',
+  process_preset_pull: 'preset',
+  process_preset_detach: 'preset',
+  process_preset_rebase: 'preset',
+})

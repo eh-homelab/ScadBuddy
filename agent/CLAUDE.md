@@ -679,9 +679,10 @@ opens every one and seals it again byte for byte).
     preset is a `filament_presets` row of `kind` `process`, so the tools call the same Go routes as the filament
     preset tools (`routes: []`; `presetOk`, `presetMessage` and `withMessage` are `tools/filament.ts`'s), with
     `?kind=process` on the list and `GET …/presets/system?kind=process` and `POST …/presets/from-system` for
-    Bambu's own process presets. `process_preset_get` and `process_preset_update` read the preset first and refuse
-    one of another `kind` with a `ToolError` that names `filament_preset_get`. There is no mirror tool: a process
-    preset is never sent to Bambuddy. A print chooses one as `process_name: "sb-<id>"`, applied only when ScadBuddy
+    Bambu's own process presets. `process_preset_get` and every write that takes a `preset_id` read the preset first and
+    refuse one of another `kind` with a `ToolError` that names the `filament_preset_*` twin. Their answers carry
+    `ui_path` as the filament presets' do. There is no mirror tool: the mirror selects `kind = 'filament'` only
+    (`backend/tests/filament/test_preset_mirror.py` `test_a_process_preset_is_never_mirrored`). A print chooses one as `process_name: "sb-<id>"`, applied only when ScadBuddy
     slices (`print.ts`; `get_print_choices` answers `own_process_presets` and `own_process_presets_applied`). The
     new codes are `kind_mismatch`, `system_preset_not_found` and `no_system_presets`. Tests:
     `test/processPresets.test.ts`.
