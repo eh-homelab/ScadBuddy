@@ -115,19 +115,21 @@ test.describe('native hot path (msw)', () => {
     await expect(tile.getByRole('link', { name: '#2' })).toBeVisible()
     await expect(tile.getByRole('link', { name: 'Needs type' })).toBeVisible()
 
+    // The middle of the tile is its face, the box the invisible radio fills (swatch, name,
+    // code, grams). The links sit in the footer under it, which wraps in this tile.
     await tile.scrollIntoViewIfNeeded()
-    const box = await tile.boundingBox()
+    const box = await radio.boundingBox()
     expect(box).not.toBeNull()
     const x = box!.x + box!.width / 2
     const y = box!.y + box!.height / 2
     const hit = await tile.evaluate(
       (label, [px, py]) => {
         const top = label.ownerDocument.elementFromPoint(px, py)
-        return { inTile: top !== null && label.contains(top), inLink: top?.closest('a') != null }
+        return { inTile: top !== null && label.contains(top), link: top?.closest('a')?.textContent ?? null }
       },
       [x, y] as const,
     )
-    expect(hit).toEqual({ inTile: true, inLink: false })
+    expect(hit).toEqual({ inTile: true, link: null })
 
     const before = page.url()
     await page.mouse.click(x, y)
