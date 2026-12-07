@@ -384,7 +384,7 @@ function OwnCell({ own, field, inherited }: { own: Set<string>; field: string; i
  * A filament preset's process values (#9992): one row for each key of `process_overrides`, marked
  * on a fork by its dotted key. The filter of the document narrows them too.
  */
-function ProcessValues({ preset, values, query, own, inherited }: { preset: PresetDetail; values: [string, unknown][]; query: string; own: Set<string> | null; inherited: string | null }) {
+function ProcessValues({ preset, values, query, own, inherited, off }: { preset: PresetDetail; values: [string, unknown][]; query: string; own: Set<string> | null; inherited: string | null; off: boolean }) {
   const needle = query.toLowerCase()
   const shown = needle ? values.filter(([key]) => key.toLowerCase().includes(needle)) : values
   return (
@@ -394,12 +394,12 @@ function ProcessValues({ preset, values, query, own, inherited }: { preset: Pres
         {values.length > 0 && <span className="text-[13px] text-muted-foreground tabular-nums">{needle ? `${shown.length} of ${count(values.length, 'value')}` : count(values.length, 'value')}</span>}
       </div>
       <p className="max-w-prose text-[13px] text-muted-foreground">
-        Bambu Studio process settings this filament adds to a print that ScadBuddy slices: on the parts it prints when the setting can differ by part, else on the whole plate. A value set in the print dialog wins.
+        Bambu Studio process settings for prints that ScadBuddy slices while the print dialog's “Apply filament process values” is on. A setting a part can take goes on the parts this filament prints. Any other setting applies to the whole plate, which takes the most careful value of its filaments. A value the print dialog or the template sets wins.
       </p>
       {values.length === 0 ? (
         <p className="text-[13px] text-muted-foreground">
           <span>This preset sets no process values.</span>
-          {preset.source === 'manual' && <span> Edit adds them.</span>}
+          {preset.source === 'manual' && !off && <span> Edit adds them.</span>}
         </p>
       ) : (
         <div className="overflow-x-auto rounded-md border">
@@ -425,7 +425,7 @@ function ProcessValues({ preset, values, query, own, inherited }: { preset: Pres
   )
 }
 
-function Document({ preset }: { preset: PresetDetail }) {
+function Document({ preset, off }: { preset: PresetDetail; off: boolean }) {
   const [filter, setFilter] = useState('')
   const own = useMemo(() => (preset.own_keys === null ? null : new Set(preset.own_keys)), [preset.own_keys])
   const inherited = preset.base && `from ${preset.base.ref} v${preset.base_version}`
@@ -437,6 +437,7 @@ function Document({ preset }: { preset: PresetDetail }) {
   const processValues = useMemo(() => (split ? processValuesOf(preset.document!) : []), [preset.document, split])
   const needle = filter.trim().toLowerCase()
   const shown = needle ? entries.filter(([key]) => key.toLowerCase().includes(needle)) : entries
+  const processMatches = needle !== '' && processValues.some(([key]) => key.toLowerCase().includes(needle))
   const parent = isProcess(preset) ? inheritsOf(preset) : null
   return (
     <section aria-label="Document" className="flex flex-col gap-2">
@@ -464,7 +465,7 @@ function Document({ preset }: { preset: PresetDetail }) {
                     {own && <OwnCell own={own} field={key} inherited={inherited} />}
                   </tr>
                 ))}
-                {shown.length === 0 && (
+                {shown.length === 0 && !processMatches && (
                   <tr>
                     <td colSpan={own ? 3 : 2} className="px-2 py-3 text-muted-foreground">{entries.length === 0 ? 'The document has no keys.' : `No key matches “${filter.trim()}”.`}</td>
                   </tr>
@@ -472,7 +473,7 @@ function Document({ preset }: { preset: PresetDetail }) {
               </tbody>
             </table>
           </div>
-          {split && <ProcessValues preset={preset} values={processValues} query={filter.trim()} own={own} inherited={inherited} />}
+          {split && <ProcessValues preset={preset} values={processValues} query={filter.trim()} own={own} inherited={inherited} off={off} />}
         </>
       )}
     </section>
@@ -894,7 +895,7 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
           onRestore={manual ? (version) => setRestoring({ version, expected: preset.version, pinNote: restorePinNote(preset, version) }) : undefined}
         />
         <Compare key={`compare-${preset.version}`} preset={preset} diffs={diffs} />
-        <Document key={`document-${preset.version}`} preset={preset} />
+        <Document key={`document-${preset.version}`} preset={preset} off={off} />
       </div>
     </Shell>
   )

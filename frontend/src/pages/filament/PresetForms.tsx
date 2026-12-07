@@ -456,7 +456,7 @@ export function EditForm({
           <table aria-label="Settings to edit" className="w-full text-left text-[13px]">
             <tbody>
               {shown.map(([field, value]) => settingRow(field, value, field, field))}
-              {shown.length === 0 && (
+              {shown.length === 0 && shownProcess.length === 0 && (
                 <tr>
                   <td className="px-2 py-3 text-muted-foreground">{entries.length === 0 ? 'The document has no keys.' : `No key matches “${filter.trim()}”.`}</td>
                 </tr>
@@ -470,7 +470,7 @@ export function EditForm({
         <div className="flex flex-col gap-2 border-t pt-3">
           <div className="flex flex-col gap-0.5">
             <span className="text-[13px] font-medium">Process values</span>
-            <p className="text-[13px] text-muted-foreground">Bambu Studio process settings this filament adds to a print that ScadBuddy slices. Name a key as Bambu Studio does, such as outer_wall_speed.</p>
+            <p className="text-[13px] text-muted-foreground">Applied to prints that ScadBuddy slices while the print dialog's “Apply filament process values” is on. A setting a part can take goes on the parts this filament prints; any other applies to the whole plate. Name a key as Bambu Studio does, such as outer_wall_speed.</p>
           </div>
           {processEntries.length > 0 && (
             <div className="max-h-72 overflow-y-auto rounded-md border">

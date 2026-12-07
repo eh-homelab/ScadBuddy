@@ -1215,6 +1215,45 @@ describe('the preset page', () => {
       expect(within(screen.getByRole('region', { name: 'Document' })).queryByRole('heading', { name: 'Process values' })).not.toBeInTheDocument()
     })
 
+    it('explains how the slice applies the values, and names the switch', async () => {
+      show(PROCESS_VALUES)
+      const doc = await screen.findByRole('region', { name: 'Document' })
+      const text = within(doc).getByText(/Apply filament process values/).textContent!
+      expect(text).toContain('whole plate')
+      expect(text).toContain('most careful value')
+      expect(text).toContain('template')
+    })
+
+    it('does not say a filter matches no key while process values match it', async () => {
+      const { user } = show(PROCESS_VALUES)
+      const doc = await screen.findByRole('region', { name: 'Document' })
+      await user.type(within(doc).getByRole('combobox', { name: 'Filter keys' }), 'bridge_flow')
+      expect(within(doc).queryByText(/No key matches/)).not.toBeInTheDocument()
+      expect(rowOf(processTable(), 'bridge_flow')).toBeInTheDocument()
+      await user.clear(within(doc).getByRole('combobox', { name: 'Filter keys' }))
+      await user.type(within(doc).getByRole('combobox', { name: 'Filter keys' }), 'zzz')
+      expect(within(doc).getByText('No key matches “zzz”.')).toBeInTheDocument()
+    })
+
+    it('an edit form of a process preset has no process values block', async () => {
+      const { user } = show(PROCESS_PRESET)
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      expect(within(form).queryByText('Process values')).not.toBeInTheDocument()
+      expect(within(form).queryByRole('textbox', { name: 'New process key' })).not.toBeInTheDocument()
+    })
+
+    it('does not offer "Edit adds them" once writes are off', async () => {
+      const { user } = show(3)
+      const doc = await screen.findByRole('region', { name: 'Document' })
+      expect(await within(doc).findByText(/Edit adds them\./)).toBeInTheDocument()
+      writesOff()
+      await user.click(await screen.findByRole('button', { name: 'Restore this version, v1' }))
+      await user.click(within(screen.getByRole('alertdialog', { name: 'Restore v1?' })).getByRole('button', { name: 'Restore' }))
+      expect(await screen.findByText('Writes are not on yet on this server.')).toBeInTheDocument()
+      expect(within(screen.getByRole('region', { name: 'Document' })).queryByText(/Edit adds them\./)).not.toBeInTheDocument()
+    })
+
     it('an edit sends a dotted process key', async () => {
       const seen: unknown[] = []
       server.use(
