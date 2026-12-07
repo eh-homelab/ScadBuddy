@@ -16,7 +16,7 @@ runs a print run like every other print. See README
 ["The print watcher"](../../README.md#the-print-watcher-4699).
 
 A printing row (a printer's working or paused job) has a Camera | Model switch under its
-picture (`frontend/src/components/prints/JobMedia.tsx`, #9561). It starts on the choice
+picture when its printer's camera can be shown (`frontend/src/components/prints/JobMedia.tsx`, #9561). It starts on the choice
 stored in `localStorage` under `scadbuddy.prints.jobView`, which is Model until one is
 made; a switch changes that row and the stored choice. Model is the plate's render, with a
 3D view when the print has a preview (`PrintSummary.preview_glb_url`, the detail's
