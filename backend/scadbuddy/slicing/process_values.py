@@ -2,12 +2,13 @@
 
 A key in `PART_KEYS` is written on the printed parts of its slot. Every other key
 is print-wide, so one value is taken over the plate's slots: the most careful one
-(`CAREFUL`) when every slot's value is a number, else the slot with the largest
-printed volume.
+(`CAREFUL`; a fan key has none) when every slot's value is a number, else the slot
+with the largest printed volume.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Final, Literal
 
@@ -27,6 +28,8 @@ CAREFUL: Final[tuple[tuple[str, Order], ...]] = (
 
 
 def careful_order(key: str) -> Order | None:
+    if "fan" in key.split("_"):
+        return None
     for suffix, order in CAREFUL:
         if key.endswith(suffix):
             return order
@@ -53,10 +56,14 @@ def print_wide(
 
 def _number(text: str) -> tuple[float, bool] | None:
     percent = text.endswith("%")
+    digits = text[:-1] if percent else text
+    if "_" in digits:
+        return None
     try:
-        return float(text[:-1] if percent else text), percent
+        number = float(digits)
     except ValueError:
         return None
+    return (number, percent) if math.isfinite(number) else None
 
 
 def _merge(
