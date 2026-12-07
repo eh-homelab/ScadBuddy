@@ -315,7 +315,7 @@ test.describe("a filament preset's forks (#9990)", () => {
     await page.goto('/filament/presets/3')
     await page.getByRole('button', { name: 'Fork', exact: true }).click()
     const form = page.getByRole('form', { name: 'Fork this preset' })
-    await form.getByRole('textbox', { name: 'Name of the fork' }).fill('Slow PLA, red')
+    await form.getByRole('textbox', { name: 'Name' }).fill('Slow PLA, red')
     await form.getByRole('button', { name: 'Create fork' }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Slow PLA, red' })).toBeVisible()
     await expect(page.getByText('Fork of My PLA, slower at v2')).toBeVisible()
@@ -370,7 +370,7 @@ test.describe("a filament preset's forks (#9990)", () => {
     await dialog.getByRole('checkbox', { name: /Jade White/ }).click()
     await search.fill('pink')
     await dialog.getByRole('checkbox', { name: /Hot Pink/ }).click()
-    await expect(dialog.getByRole('textbox', { name: 'Name of the Hot Pink fork' })).toHaveValue('Bambu PLA Matte @H2C 0.4 · Hot Pink')
+    await expect(dialog.getByRole('textbox', { name: 'Name of the Hot Pink fork' })).toHaveValue('Bambu PLA Matte Hot Pink @H2C 0.4')
 
     await dialog.getByRole('button', { name: 'Fork and bind' }).click()
     const jade = dialog.getByRole('listitem', { name: /Jade White/ })
@@ -384,8 +384,8 @@ test.describe("a filament preset's forks (#9990)", () => {
     await expect(dialog).toBeHidden()
     await expect(page.getByText(/^Made 2 forks\./)).toBeVisible()
     const forks = page.getByRole('region', { name: 'Forks' })
-    await expect(forks.getByRole('link', { name: 'Bambu PLA Matte @H2C 0.4 · Jade White' })).toBeVisible()
-    await expect(forks.getByRole('link', { name: 'Bambu PLA Matte @H2C 0.4 · Hot Pink' })).toBeVisible()
+    await expect(forks.getByRole('link', { name: 'Bambu PLA Matte Jade White @H2C 0.4' })).toBeVisible()
+    await expect(forks.getByRole('link', { name: 'Bambu PLA Matte Hot Pink @H2C 0.4' })).toBeVisible()
 
     // Jade White's page: one H2C 0.4 row, the fork's, and its 0.6 row as it was.
     await page.getByRole('link', { name: 'Type', exact: true }).click()

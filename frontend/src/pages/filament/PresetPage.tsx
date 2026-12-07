@@ -588,6 +588,7 @@ function Actions({
             disabled={off}
             onClick={() => {
               coloursReport.current = null
+              setPanel(null)
               setDialog('colours')
             }}
           >
@@ -595,7 +596,10 @@ function Actions({
           </Button>
         )}
         {manual && (
-          <Button type="button" variant="outline" size="sm" disabled={off} onClick={() => setDialog('rebase')}>
+          <Button type="button" variant="outline" size="sm" disabled={off} onClick={() => {
+              setPanel(null)
+              setDialog('rebase')
+            }}>
             Re-base…
           </Button>
         )}

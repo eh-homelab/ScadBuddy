@@ -2,7 +2,7 @@ import { CheckIcon, GitForkIcon } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
-import { getType, listTypes, setTypePresets, type SpoolType, type TypePresetInput } from '../../api/filament'
+import { getType, listCatalog, listTypes, setTypePresets, type SpoolType, type TypePresetInput } from '../../api/filament'
 import { charCount, forkPreset, type PresetDetail } from '../../api/filamentPresets'
 import { RgbaSwatch } from '../../components/filament/RgbaSwatch'
 import { filamentLinks } from '../../lib/filamentLinks'
@@ -10,15 +10,16 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import { count } from './plural'
-import { cutName, forkFailure, NAME_MAX } from './presetWrites'
+import { colourForkName, forkFailure, NAME_MAX } from './presetWrites'
 
 /** The colour a type is called by: its colour name, else its number. */
 const colourOf = (type: Pick<SpoolType, 'colour_name' | 'number'>) => type.colour_name?.trim() || `T-${type.number}`
 
-/** A fork's default name: the preset's name and the type's colour, cut to the server's limit. */
-const forkNameFor = (presetName: string, type: Pick<SpoolType, 'colour_name' | 'number'>) => cutName(`${presetName} · ${colourOf(type)}`)
+/** A fork's default name: the type's colour put before the preset name's ` @` suffix. */
+const forkNameFor = (presetName: string, type: Pick<SpoolType, 'colour_name' | 'number'>) => colourForkName(presetName, colourOf(type))
 
 /**
  * Where one type is: its fork made (`fork`), its binding written (`bound`), and the last step's
@@ -79,6 +80,8 @@ export function ForkForColoursDialog({
   const printerModel = opened.printer_model!
   const nozzle = opened.nozzle_diameter!
   const [types, setTypes] = useState<SpoolType[] | null>(null)
+  const [materials, setMaterials] = useState<Map<string, string> | null>(null)
+  const [showAll, setShowAll] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [search, setSearch] = useState('')
   const [picked, setPicked] = useState<SpoolType[]>([])
@@ -98,16 +101,28 @@ export function ForkForColoursDialog({
       (rows) => live && setTypes([...rows].sort((a, b) => colourOf(a).localeCompare(colourOf(b)) || a.code.localeCompare(b.code))),
       () => live && setLoadFailed(true),
     )
+    // A type names its material by id: the names come from the catalog. Without them every type is listed.
+    listCatalog('materials').then(
+      (rows) => live && setMaterials(new Map(rows.map((row) => [row.id, row.name.toLowerCase()]))),
+      () => live && setMaterials(new Map()),
+    )
     return () => {
       live = false
     }
   }, [])
 
+  const material = opened.filament_type?.trim().toLowerCase() || null
+  const canNarrow = material !== null && materials !== null && materials.size > 0
+  const narrowed = canNarrow && !showAll
   const needle = search.trim().toLowerCase()
-  const shown = useMemo(
-    () => (types ?? []).filter((type) => !needle || [type.code, type.colour_name ?? '', `t-${type.number}`].some((text) => text.toLowerCase().includes(needle))),
-    [types, needle],
-  )
+  const shown = useMemo(() => {
+    const brand = (types ?? []).find((type) => type.id === opened.type_id)?.brand_id ?? null
+    const own = (type: SpoolType) => brand !== null && type.brand_id === brand
+    return (types ?? [])
+      .filter((type) => !narrowed || materials?.get(type.material_id) === material)
+      .filter((type) => !needle || [type.code, type.colour_name ?? '', `t-${type.number}`].some((text) => text.toLowerCase().includes(needle)))
+      .sort((a, b) => Number(own(b)) - Number(own(a)))
+  }, [types, materials, material, narrowed, needle, opened.type_id])
   const isPicked = (id: string) => picked.some((one) => one.id === id)
   const toggle = (type: SpoolType, on: boolean) => {
     if (on) {
@@ -199,6 +214,12 @@ export function ForkForColoursDialog({
                 <h3 id="fork-colours-types" className="text-[13px] font-medium">
                   Spool types
                 </h3>
+                {canNarrow && (
+                  <label className="flex items-center gap-2 text-[13px]">
+                    <Switch size="sm" checked={showAll} onCheckedChange={setShowAll} aria-label="Show all types" />
+                    Show all types
+                  </label>
+                )}
                 <Input type="search" aria-label="Search types" placeholder="Colour, code or T-number" value={search} onChange={(event) => setSearch(event.target.value)} className="h-8 w-full text-[13px] sm:w-64" />
               </div>
               <div className="max-h-56 overflow-y-auto rounded-md border">
@@ -206,10 +227,10 @@ export function ForkForColoursDialog({
                   <p role="alert" className="px-3 py-2 text-[13px] text-warn">
                     The spool types could not be loaded. Close this and try again.
                   </p>
-                ) : types === null ? (
+                ) : types === null || materials === null ? (
                   <p className="px-3 py-2 text-[13px] text-muted-foreground">Loading spool types…</p>
                 ) : shown.length === 0 ? (
-                  <p className="px-3 py-2 text-[13px] text-muted-foreground">{types.length === 0 ? 'There are no spool types yet.' : `No type matches “${search.trim()}”.`}</p>
+                  <p className="px-3 py-2 text-[13px] text-muted-foreground">{types.length === 0 ? 'There are no spool types yet.' : !needle && narrowed ? `No ${opened.filament_type?.trim()} type yet. Turn on "Show all types" to see the rest.` : `No type matches “${search.trim()}”.`}</p>
                 ) : (
                   <ul className="divide-y">
                     {shown.map((type) => (

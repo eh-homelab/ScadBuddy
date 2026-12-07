@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api/client'
-import { behindText, forkFailure, SEND_PENDING_TEXT, sendFailure, writeFailure } from './presetWrites'
+import { behindText, colourForkName, forkFailure, NAME_MAX, SEND_PENDING_TEXT, sendFailure, writeFailure } from './presetWrites'
 
 function pending() {
   return new ApiError({ title: 'Unavailable', status: 503, detail: 'not done yet', code: 'preset_write_pending' } as never)
@@ -59,5 +59,26 @@ describe('forkFailure (#9990)', () => {
   it('keeps the shared texts and flags', () => {
     expect(forkFailure(problem(409, 'version_moved')).moved).toBe(true)
     expect(forkFailure(problem(503, 'writes_not_configured')).off).toBe(true)
+  })
+})
+
+describe('colourForkName', () => {
+  it('puts the colour before the last " @" suffix', () => {
+    expect(colourForkName('DEEPLEE PLA Silk X @H2C 0.6n', 'Amethyst')).toBe('DEEPLEE PLA Silk X Amethyst @H2C 0.6n')
+    expect(colourForkName('A @B @C', 'Red')).toBe('A @B Red @C')
+  })
+
+  it('appends the colour with a space when there is no suffix', () => {
+    expect(colourForkName('Signal PLA', 'Amethyst')).toBe('Signal PLA Amethyst')
+  })
+
+  it('cuts the name part and keeps the suffix when the name is too long', () => {
+    const name = colourForkName(`${'x'.repeat(250)} @H2C 0.6n`, 'Amethyst')
+    expect(Array.from(name)).toHaveLength(NAME_MAX)
+    expect(name.endsWith(' Amethyst @H2C 0.6n')).toBe(true)
+  })
+
+  it('cuts the end of a name with no suffix', () => {
+    expect(Array.from(colourForkName('🎨'.repeat(250), 'Red'))).toHaveLength(NAME_MAX)
   })
 })

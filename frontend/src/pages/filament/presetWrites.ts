@@ -138,6 +138,18 @@ export const NAME_MAX = 200
 /** A name cut to `NAME_MAX` code points, so a surrogate pair is never split. */
 export const cutName = (name: string) => Array.from(name).slice(0, NAME_MAX).join('')
 
+/**
+ * A colour fork's default name: the colour before the name's last ` @` suffix (Bambu Studio's
+ * `@<printer> <nozzle>`), else after the name. A name too long for `NAME_MAX` loses the end of
+ * its own words, never the colour or the suffix.
+ */
+export function colourForkName(presetName: string, colour: string): string {
+  const at = presetName.lastIndexOf(' @')
+  const head = at === -1 ? presetName : presetName.slice(0, at)
+  const tail = ` ${colour}${at === -1 ? '' : presetName.slice(at)}`
+  return Array.from(head).slice(0, Math.max(0, NAME_MAX - Array.from(tail).length)).join('') + cutName(tail)
+}
+
 /** The message to send: none for an empty field. */
 export const messageOf = (text: string): string | undefined => (isBlank(text) ? undefined : text)
 
