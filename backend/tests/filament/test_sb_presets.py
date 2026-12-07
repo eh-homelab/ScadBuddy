@@ -798,8 +798,9 @@ async def test_a_process_preset_is_manual_with_no_type_or_bambuddy_id(
         process, _, _ = await _made(conn, blobs, "P", kind="process")
     if value == "TYPE":
         value = f"'{_type(pg_pool, 'PLA-K')}'"
-    with pytest.raises(errors.CheckViolation), pg_pool.connection() as conn:
+    with pytest.raises(errors.CheckViolation) as caught, pg_pool.connection() as conn:
         conn.execute(f"UPDATE filament_presets SET {column} = {value} WHERE id = %s", (process,))
+    assert caught.value.diag.constraint_name == "filament_presets_process_manual"
 
 
 async def test_a_fork_is_of_its_bases_kind(pg_pool: PgPool, tmp_path: Path) -> None:

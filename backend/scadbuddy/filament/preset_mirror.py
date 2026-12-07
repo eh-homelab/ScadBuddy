@@ -453,8 +453,9 @@ async def mirror_again(
 ) -> MirrorAgain:
     """Send preset ``preset_id`` to Bambuddy now (`mirror_with`), bounded by ``timeout``.
     A refusal is a non-retryable `ApplicationError` of type `PRESET_NOT_FOUND`,
-    `NOT_MIRRORED` (a ``bambuddy`` or a process preset is not sent), `MIRROR_OFF`, `NOT_CONFIGURED`
-    or `INSTANCE_CHANGED` (the links wait for a reset, #6773), and calls no Bambuddy."""
+    `NOT_MIRRORED` (a ``bambuddy`` preset or a process preset is not sent), `MIRROR_OFF`,
+    `NOT_CONFIGURED` or `INSTANCE_CHANGED` (the links wait for a reset, #6773), and calls no
+    Bambuddy."""
     found = await asyncio.to_thread(_source_of, pool, preset_id)
     if found is None:
         raise _refused(PRESET_NOT_FOUND, f"no filament preset {preset_id}")

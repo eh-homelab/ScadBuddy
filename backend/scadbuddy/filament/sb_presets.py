@@ -228,9 +228,9 @@ def create_on(
     fork: ForkPin | None = None,
     kind: PresetKind = "filament",
 ) -> int:
-    """A new preset of ``kind`` at version 1, its blob ``key`` held, with ``message`` for its commit
-    (`preset_history.py`) and ``fork``'s pin on the row and the version; its id. On
-    ``conn``, in the caller's transaction."""
+    """A new preset of ``kind`` at version 1, its blob ``key`` held, with ``message`` for
+    its commit (`preset_history.py`) and ``fork``'s pin on the row and the version; its id.
+    On ``conn``, in the caller's transaction."""
     _lock(conn)
     filament_type, colour, printers = facts(doc)
     base_id, base_version, own_keys = _pin(fork)

@@ -270,16 +270,19 @@ async def test_a_process_preset_is_never_mirrored(
     blobs = LocalBlobStore(tmp_path / "blobs")
     store = FilamentPresetStore(pg_pool, lambda: blobs)
     made = await _make(pg_pool, blobs, {"name": "Draft 0.2"}, source="manual", kind="process")
+    beside = await _make(pg_pool, blobs, {"name": "Plain PLA"}, source="manual")
     listed()
     create = respx.post(f"{API}/local-presets/").mock(
-        return_value=httpx.Response(200, json=_preset_json(1, "Draft 0.2"))
+        return_value=httpx.Response(200, json=_preset_json(1, "Plain PLA"))
     )
 
-    assert await mirror_pending(pg_pool, store, ON) == 0
+    assert await mirror_pending(pg_pool, store, ON) == 1
     assert await mirror_with(client, pg_pool, store, HERE) == 0
 
-    assert create.call_count == 0
+    assert create.call_count == 1
+    assert json.loads(create.calls[0].request.content)["setting"] == {"name": "Plain PLA"}
     assert _row(pg_pool, made)["mirrored_sha256"] is None
+    assert _row(pg_pool, beside)["mirrored_sha256"] is not None
 
 
 async def test_the_setting_or_no_bambuddy_turns_it_off(pg_pool: PgPool, tmp_path: Path) -> None:
