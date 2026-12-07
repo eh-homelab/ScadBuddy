@@ -50,6 +50,27 @@ describe('FromSystemDialog', () => {
     expect(search).toHaveFocus()
   })
 
+  it('filters the list by a term typed before the list arrives (#10080)', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/filament/presets/system', async () => {
+        await held
+        return undefined
+      }),
+    )
+    const { user, dialog } = await open()
+    const search = within(dialog).getByRole('searchbox', { name: 'Search Bambu processes' })
+    expect(search).toBeEnabled()
+    await user.type(search, 'x1c')
+    expect(within(dialog).queryByRole('radio')).not.toBeInTheDocument()
+    release()
+    await within(dialog).findByRole('radio', { name: /@BBL X1C/ })
+    expect(within(dialog).getAllByRole('radio')).toHaveLength(1)
+  })
+
   it('gives the commit message the width of the name field', async () => {
     const { dialog } = await open()
     const name = within(dialog).getByRole('textbox', { name: 'Name' })
