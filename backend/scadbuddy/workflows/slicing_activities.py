@@ -222,7 +222,13 @@ class SliceActivities:
                 raise _refused(str(error), status=UNAVAILABLE) from None
             except ProfileError as error:
                 raise _refused(str(error)) from None
-        built = native_preset_key(input.plan, input.plate_id, profiles.version, files.from_bambuddy)
+        built = native_preset_key(
+            input.plan,
+            input.plate_id,
+            profiles.version,
+            files.from_bambuddy,
+            files.filament_process_values,
+        )
         if built != input.preset_key:
             # What Bambuddy holds for a preset (a process preset's values, a local
             # preset's document) changed since the start keyed this slice.

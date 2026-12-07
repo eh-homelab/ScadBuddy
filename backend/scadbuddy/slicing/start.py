@@ -19,7 +19,7 @@ from scadbuddy.bambuddy.client import BambuddyClient
 from scadbuddy.bambuddy.dispatch import SlicePlan
 from scadbuddy.core.settings import Settings
 from scadbuddy.slicing.models import SliceProgress
-from scadbuddy.slicing.presets import build_presets, native_preset_key
+from scadbuddy.slicing.presets import PresetFiles, build_presets, native_preset_key
 from scadbuddy.slicing.profiles import Profiles
 from scadbuddy.slicing.store import NativeSlice, NativeSliceStore, native_workflow_id
 from scadbuddy.workflows.commands import SHORT_TASK_TIMEOUT
@@ -138,7 +138,9 @@ async def native_slice_key(
     slice was recorded under (Task 13). A `ProfileError` propagates."""
     profiles = starter.profiles
     files = await build_presets(plan, profiles, client)
-    return native_preset_key(plan, plate_id, profiles.version, files.from_bambuddy)
+    return native_preset_key(
+        plan, plate_id, profiles.version, files.from_bambuddy, files.filament_process_values
+    )
 
 
 class NativeSliceKeys:
@@ -149,20 +151,25 @@ class NativeSliceKeys:
     def __init__(self, starter: NativeSliceStarter, client: BambuddyClient | None) -> None:
         self.starter = starter
         self.client = client
-        self._held: dict[str, asyncio.Task[dict[str, str]]] = {}
+        self._held: dict[str, asyncio.Task[PresetFiles]] = {}
 
     async def key(self, plan: SlicePlan, plate_id: int) -> str:
         built = plan.model_dump_json()
         task = self._held.get(built)
         if task is None:
-            task = asyncio.ensure_future(self._from_bambuddy(plan))
+            task = asyncio.ensure_future(self._build(plan))
             self._held[built] = task
         held = await asyncio.shield(task)
-        return native_preset_key(plan, plate_id, self.starter.profiles.version, held)
+        return native_preset_key(
+            plan,
+            plate_id,
+            self.starter.profiles.version,
+            held.from_bambuddy,
+            held.filament_process_values,
+        )
 
-    async def _from_bambuddy(self, plan: SlicePlan) -> dict[str, str]:
-        files = await build_presets(plan, self.starter.profiles, self.client)
-        return files.from_bambuddy
+    async def _build(self, plan: SlicePlan) -> PresetFiles:
+        return await build_presets(plan, self.starter.profiles, self.client)
 
 
 async def _has_execution(temporal: Client, workflow_id: str) -> bool:
