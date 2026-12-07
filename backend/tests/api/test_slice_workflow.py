@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 import pytest
 import respx
+import trimesh
 from fastapi.testclient import TestClient
 from temporalio.api.enums.v1 import EventType, RetryState
 from temporalio.client import Client, WorkflowFailureError
@@ -38,11 +39,14 @@ from scadbuddy.main import create_app
 from scadbuddy.print_library.component import PRINT_LIBRARY
 from scadbuddy.print_library.ids import NATIVE_ID_BASE
 from scadbuddy.print_library.native import NativeLibrary, blob_key
+from scadbuddy.render.bambu3mf import with_part_settings, write_bambu_3mf
+from scadbuddy.render.split import ColourPart, Paint
 from scadbuddy.slicing.component import SLICING, Slicing
 from scadbuddy.slicing.models import SliceProgress
-from scadbuddy.slicing.presets import native_preset_key
+from scadbuddy.slicing.presets import build_presets, native_preset_key
 from scadbuddy.slicing.profiles import ProfileError
 from scadbuddy.slicing.start import (
+    native_slice_key,
     slice_progress,
     start_native_slice,
     stop_lost_native_slices,
@@ -53,9 +57,12 @@ from scadbuddy.store.content import ContentStore, sweep_content
 from scadbuddy.store.content_models import BlobScope
 from scadbuddy.workflows.commands import SHORT_TASK_TIMEOUT
 from scadbuddy.workflows.slicing import SLICE_RETRY, SliceWorkflow
+from scadbuddy.workflows.slicing_activities import FILAMENT_PARTS_SKIPPED
 from scadbuddy.workflows.slicing_models import SLICE_PLATE, SliceWorkflowInput
 from tests.api.test_send import API, configure
+from tests.bambuddy.test_part_settings import _model_settings, _part_values, _two_colours
 from tests.slicing.conftest import PROFILES
+from tests.slicing.test_own_presets import SILK, MemoryOwn
 from tests.support.fake_slicer import INTERNAL, SLICED, FakeSlicer, fake_slicer_worker
 
 pytestmark = [pytest.mark.requires_postgres, pytest.mark.requires_temporal]
@@ -989,3 +996,231 @@ def test_a_native_id_where_the_native_library_does_not_serve_is_refused(
         " serve here"
     )
     assert slicer.calls == 0
+
+
+# -- #9992: the filament presets' process values ----------------------------------------
+
+#: A two-colour copy (slot 1 a 40x40x4 base, slot 2 a 20x20x6 block) under two ids.
+VALUES_COPY = 45
+VALUES_OTHER = 46
+#: Slot 1's preset: a part key, a speed set print-wide and a key with no careful order.
+ONE: dict[str, Any] = {
+    **SILK,
+    "name": "One",
+    "process_overrides": {
+        "outer_wall_speed": "100",
+        "initial_layer_speed": "30",
+        "brim_width": "3",
+    },
+}
+TWO: dict[str, Any] = {
+    **SILK,
+    "name": "Two",
+    "process_overrides": {
+        "outer_wall_speed": "150",
+        "initial_layer_speed": "50",
+        "brim_width": "5",
+    },
+}
+VALUES_PLAN = PLAN.model_copy(
+    update={
+        "filament_presets": [
+            PresetRef(source="local", id="sb-1"),
+            PresetRef(source="local", id="sb-2"),
+        ],
+        "filament_process_values": True,
+    }
+)
+
+
+def _with_values(client: TestClient, router: respx.MockRouter, copy: bytes) -> None:
+    """Bambuddy serves ``copy`` as `VALUES_COPY` and `VALUES_OTHER`; the slice reads
+    ScadBuddy's presets 1 (`ONE`) and 2 (`TWO`) from memory."""
+    for file_id in (VALUES_COPY, VALUES_OTHER):
+        router.get(f"{API}/library/files/{file_id}/download").mock(
+            return_value=httpx.Response(200, content=copy)
+        )
+    profiles = _slicing(client).profiles
+    assert profiles is not None
+    profiles.own = MemoryOwn({1: ONE, 2: TWO})
+
+
+def _sliced(slicer: FakeSlicer) -> tuple[bytes, dict[str, Any]]:
+    """The input 3MF and the process file the last slice downloaded."""
+    downloaded = slicer.downloads[-1]
+    process: dict[str, Any] = json.loads(downloaded[2])
+    return downloaded[0], process
+
+
+def _built_process(client: TestClient, plan: SlicePlan) -> dict[str, Any]:
+    """The process file `build_presets` makes for ``plan``, before the prepare's values."""
+    profiles = _slicing(client).profiles
+    assert profiles is not None
+
+    async def build() -> dict[str, Any]:
+        process: dict[str, Any] = json.loads((await build_presets(plan, profiles, None)).process)
+        return process
+
+    return _call(client, build)
+
+
+def test_each_slot_gets_its_own_presets_part_values(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    copy = _two_colours(tmp_path)
+    _with_values(slice_client, bambuddy, copy)
+
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    assert row.warnings == ["a warning"]
+    sent, _ = _sliced(slicer)
+    assert sent != copy
+    written = _model_settings(sent)
+    assert _part_values(written, "outer_wall_speed") == [(1, ["100"]), (2, ["150"])]
+    # A print-wide key goes on no part.
+    assert _part_values(written, "initial_layer_speed") == [(1, []), (2, [])]
+    # The input is a held blob of its own; the row keeps the copy's sha.
+    sha = hashlib.sha256(copy).hexdigest()
+    assert row.input_sha256 == sha
+    assert {f"slice-{sha}", f"slice-{hashlib.sha256(sent).hexdigest()}"} <= _holds(
+        slice_client, row
+    )
+
+
+def test_the_dialogs_part_setting_wins(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    copy = with_part_settings(_two_colours(tmp_path), ((1, (("outer_wall_speed", "77"),)),))
+    _with_values(slice_client, bambuddy, copy)
+
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    sent, _ = _sliced(slicer)
+    assert _part_values(_model_settings(sent), "outer_wall_speed") == [(1, ["77"]), (2, ["150"])]
+
+
+def test_a_plan_override_beats_the_filament_value(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    _with_values(slice_client, bambuddy, _two_colours(tmp_path))
+    plan = VALUES_PLAN.model_copy(
+        update={"process_overrides": {"outer_wall_speed": "90", "initial_layer_speed": "20"}}
+    )
+
+    row = _slice(slice_client, VALUES_COPY, plan=plan)
+
+    assert row.status == "completed", row.failure
+    sent, process = _sliced(slicer)
+    # Per part: no default is written, so the process file's override applies.
+    assert _part_values(_model_settings(sent), "outer_wall_speed") == [(1, []), (2, [])]
+    assert process["outer_wall_speed"] == ["90", "90"]
+    # Print-wide: the plan's value, never the filament's.
+    assert process["initial_layer_speed"] == "20"
+    assert process["brim_width"] == "3"
+
+
+def test_print_wide_values_go_into_the_process_file(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    _with_values(slice_client, bambuddy, _two_colours(tmp_path))
+
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    _, process = _sliced(slicer)
+    built = _built_process(slice_client, VALUES_PLAN)
+    # The lowest speed of the slots; a key with no order takes the larger slot's (slot 1).
+    assert process == {**built, "initial_layer_speed": "30", "brim_width": "3"}
+    # A part key is not written print-wide.
+    assert process["outer_wall_speed"] == ["200", "200"]
+
+
+def test_off_applies_nothing(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    copy = _two_colours(tmp_path)
+    _with_values(slice_client, bambuddy, copy)
+    off = VALUES_PLAN.model_copy(update={"filament_process_values": False})
+
+    row = _slice(slice_client, VALUES_COPY, plan=off)
+
+    assert row.status == "completed", row.failure
+    sent, process = _sliced(slicer)
+    assert sent == copy
+    assert f"slice-{hashlib.sha256(copy).hexdigest()}" in _holds(slice_client, row)
+    assert process == _built_process(slice_client, off)
+    assert "initial_layer_speed" not in process
+    assert "/filament_values_" not in row.preset_key
+
+
+def test_a_painted_copy_takes_print_wide_values_only(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    box = trimesh.creation.box((10, 10, 10))
+    codes = ("8",) + ("",) * (len(box.faces) - 1)
+    out = tmp_path / "painted.3mf"
+    write_bambu_3mf(
+        [
+            ColourPart(1, "Color 1", "#FF0000", box, Paint(codes, ("#FF0000", "#00FF00"))),
+            ColourPart(2, "Color 2", "#00FF00", trimesh.creation.box((5, 5, 5))),
+        ],
+        out,
+        thumbnails=None,
+    )
+    copy = out.read_bytes()
+    _with_values(slice_client, bambuddy, copy)
+
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    assert row.warnings == [FILAMENT_PARTS_SKIPPED, "a warning"]
+    sent, process = _sliced(slicer)
+    assert sent == copy
+    assert process["initial_layer_speed"] == "30"
+    # With no volumes, a key with no order takes the lowest slot's value.
+    assert process["brim_width"] == "3"
+
+
+def test_a_reuse_keeps_the_copys_sha(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    copy = _two_colours(tmp_path)
+    _with_values(slice_client, bambuddy, copy)
+    first = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+    assert first.status == "completed", first.failure
+    calls = slicer.calls
+
+    second = _slice(slice_client, VALUES_OTHER, plan=VALUES_PLAN)
+
+    assert second.status == "completed", second.failure
+    assert first.input_sha256 == second.input_sha256 == hashlib.sha256(copy).hexdigest()
+    assert second.sliced_blob_key == first.sliced_blob_key
+    assert second.warnings == first.warnings
+    assert slicer.calls == calls
+
+
+def test_the_start_key_is_the_prepare_key_with_values(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    """The key the start names a slice by is the one `slice_prepare` builds, filament
+    process values included (#9992 Ruling 9): a drift would refuse every such slice."""
+    _with_values(slice_client, bambuddy, _two_colours(tmp_path))
+    starter = _slicing(slice_client).starter
+    assert starter is not None
+    profiles = starter.profiles
+
+    async def keys() -> tuple[str, str]:
+        files = await build_presets(VALUES_PLAN, profiles, None)
+        prepared = native_preset_key(
+            VALUES_PLAN, 1, profiles.version, files.from_bambuddy, files.filament_process_values
+        )
+        return await native_slice_key(starter, VALUES_PLAN, 1, None), prepared
+
+    started, prepared = _call(slice_client, keys)
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    assert row.preset_key == started == prepared
+    assert "/filament_values_1=" in started and "/filament_values_2=" in started

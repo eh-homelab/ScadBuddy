@@ -368,6 +368,20 @@ async def build_presets(
     )
 
 
+def with_print_wide(process: bytes, values: Mapping[str, ProcessValue], plan: SlicePlan) -> bytes:
+    """``process``, the file :func:`build_presets` made for ``plan``, with the filament
+    presets' print-wide process ``values`` written over it (#9992). A key the plan sets
+    (its ``process_overrides``, or ``curr_bed_type`` by its plate type) keeps the plan's
+    value, and no host-side setting or credential is written."""
+    stated = set(plan.process_overrides)
+    if plan.bed_type:
+        stated.add("curr_bed_type")
+    flat = apply_overrides(
+        json.loads(process), {key: value for key, value in values.items() if key not in stated}
+    )
+    return _document(_host_safe(flat, "filament process values"))
+
+
 #: How :func:`~scadbuddy.slicing.profiles.flatten` reads the image's presets, in every
 #: native slice's key: raised when a change to it changes the files a plan slices with.
 #: 2 applies ``include`` (#4714).
