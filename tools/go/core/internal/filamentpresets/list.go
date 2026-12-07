@@ -114,9 +114,9 @@ var sources = map[string]bool{"3dfp": true, "bambuddy": true, "manual": true}
 // kinds are filament_presets.kind's values.
 var kinds = map[string]bool{"filament": true, "process": true}
 
-// List is every preset of kind ("" is filament), by source and type when given ("" for any), in the order
-// lower(name), then id. It has no paging (plan ruling R14). Each fork that is behind has its
-// changes and conflicts from blobs (withForkState).
+// List is every preset of kind ("" is filament), by source and type when given ("" for
+// any), in the order lower(name), then id. It has no paging (plan ruling R14). Each fork
+// that is behind has its changes and conflicts from blobs (withForkState).
 func List(ctx context.Context, pool *pgxpool.Pool, blobs Blobs, kind, source, typeID string) ([]Row, error) {
 	if kind == "" {
 		kind = "filament"
