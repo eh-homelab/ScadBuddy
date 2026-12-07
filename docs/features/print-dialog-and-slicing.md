@@ -39,7 +39,9 @@ with nothing in it is not shown. On Bambuddy's path
 (`own_process_presets_applied` false) there is no such group, and the step says that
 ScadBuddy's own process presets apply only when ScadBuddy slices. A remembered process
 the size does not offer, a ScadBuddy one there included, falls back to the tier and is
-never sent; for a ScadBuddy one the step says which tier this print uses instead.
+never sent; for a ScadBuddy one the step says which tier this print uses instead. The
+agent's `print_output` does the same with a remembered ScadBuddy one and says so in its
+answer's `process_note`; a ScadBuddy one it is given by hand is sent as given.
 Settings' remembered choices show a ScadBuddy process by its ref.
 
 The printer is a choice in the summary row, in Simple and in Advanced. While Bambuddy is
