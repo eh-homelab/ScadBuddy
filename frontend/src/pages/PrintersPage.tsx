@@ -59,7 +59,8 @@ function legacyTarget(hash: string): string | null {
 export function PrintersPage() {
   const { cards, error } = usePrintersNow()
   // Bambuddy's targets are read only for a shown printer it knows: a LAN-only page makes no Bambuddy call.
-  const bambuddyLinked = (cards ?? []).some((card) => card.printer.printer_id !== null)
+  // A failed printers read lists none, so it asks as well: Bambuddy may still answer.
+  const bambuddyLinked = cards === null ? error !== null : cards.some((card) => card.printer.printer_id !== null)
   const targets = useAsync(
     () => (bambuddyLinked ? api.getBambuddyTargets().catch(() => null) : Promise.resolve(null)),
     [bambuddyLinked],

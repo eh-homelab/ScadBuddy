@@ -11,6 +11,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { catalogKey } from '@/lib/catalogKey'
 import { cn } from '@/lib/utils'
 import { count } from './plural'
 import { colourForkName, forkFailure, NAME_MAX } from './presetWrites'
@@ -104,7 +105,7 @@ export function ForkForColoursDialog({
     // A type names its material by id: the names and aliases come from the catalog, archived rows too
     // (a type keeps its archived material). Without them every type is listed.
     listCatalog('materials', { includeArchived: true }).then(
-      (rows) => live && setMaterials(new Map(rows.map((row) => [row.id, [row.name, ...(row.aliases ?? [])].map((one) => one.trim().toLowerCase())]))),
+      (rows) => live && setMaterials(new Map(rows.map((row) => [row.id, [row.name, ...(row.aliases ?? [])].map(catalogKey)]))),
       () => live && setMaterials(new Map()),
     )
     return () => {
@@ -112,7 +113,7 @@ export function ForkForColoursDialog({
     }
   }, [])
 
-  const material = opened.filament_type?.trim().toLowerCase() || null
+  const material = catalogKey(opened.filament_type ?? '') || null
   const canNarrow = material !== null && materials !== null && materials.size > 0
   const narrowed = canNarrow && !showAll
   const needle = search.trim().toLowerCase()

@@ -127,6 +127,18 @@ describe('ForkForColoursDialog', () => {
     expect(within(dialog).queryByRole('checkbox', { name: /Translucent Orange/ })).not.toBeInTheDocument()
   })
 
+  it("matches the preset's material by the catalog's key, not by its lower case (#10062)", async () => {
+    // `PLA-CF` and `PLA CF` share a key; `PLA+` reads as `PLA Plus`.
+    await setCatalogAliases('materials', M.PLA, ['PLA CF', 'PLA Plus'])
+    const base = await getPreset(FORK_BASE)
+    for (const type of ['PLA-CF', 'PLA+']) {
+      const { dialog, unmount } = await open({ ...base, filament_type: type })
+      expect(await within(dialog).findByRole('checkbox', { name: /Jade White/ })).toBeInTheDocument()
+      expect(within(dialog).queryByRole('checkbox', { name: /Translucent Orange/ })).not.toBeInTheDocument()
+      unmount()
+    }
+  })
+
   it('names each fork after the preset and the colour, and lets the name be edited', async () => {
     const { user, dialog } = await open()
     await pick(user, dialog, 'jade', /Jade White/)

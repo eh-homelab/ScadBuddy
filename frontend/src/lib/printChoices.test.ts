@@ -46,6 +46,12 @@ describe('ownPresetChosen (#10073)', () => {
     expect(chosen(trayRow(SPEEDY.name, '0.2'))).toBeNull()
   })
 
+  it("cannot tell a native SB spool on a Bambu system preset: its stored name lacks the listed name's suffix (#10081)", () => {
+    // The resolver adds ` @BBL H2C` when it looks the preset up (`bambuddy/resolver.py` `_fits`); the list
+    // names it with the suffix, so a name read without it finds no row and the dialog keeps its hedged text.
+    expect(chosen(trayRow('Bambu PLA Basic'))).toBeNull()
+  })
+
   it("a tray with no SB spool takes the tray's preset, never ScadBuddy's", () => {
     expect(chosen({ spool_id: -2, material: 'PLA', slicer_filament: 'GFA00', tray_only: true })).toBe(false)
   })
