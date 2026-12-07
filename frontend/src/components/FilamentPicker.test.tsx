@@ -284,6 +284,30 @@ describe('FilamentPicker', () => {
     expect(within(slot(1)).getByTestId('spool-21')).toBeChecked()
   })
 
+  // #10017 — the footer is one line that does not wrap, so a crowded tile can shrink these
+  // spans to an ellipsis; the full text stays reachable through `title`.
+  it('keeps the full text of a crowded tile footer in titles (#10017)', async () => {
+    const spools = (wired.spools ?? []).map((spool) =>
+      spool.spool_id === 21
+        ? {
+            ...spool,
+            sb_number: 7,
+            sb_spool_id: 'crowded',
+            needs_type: true,
+            side: 'L' as const,
+            loaded: { printer_id: 99, printer_name: 'Workshop X1C Long Name', ams_id: 0, tray_id: 1 },
+          }
+        : spool,
+    )
+    const { user } = open({ ...wired, spools })
+    await expand(user, 2)
+    await user.click(within(slot(2)).getByTestId('spool-21'))
+
+    const tile = within(slot(1)).getByTestId('spool-21').closest('label') as HTMLElement
+    expect(within(tile).getByTitle('on Workshop X1C Long Name')).toBeInTheDocument()
+    expect(within(tile).getByTitle('used by slot 2')).toBeInTheDocument()
+  })
+
   it('restores the suggested filaments', async () => {
     const { user } = open()
     await expand(user, 2)
