@@ -42,6 +42,7 @@ from scadbuddy.bambuddy.models import FilamentRequirement, FilamentRequirements
 from scadbuddy.bambuddy.process_overrides import FEATURE_FILAMENT_KEYS
 from scadbuddy.render.bambu3mf import (
     _GCODE,
+    _UNINFLATABLE,
     MAX_SETTINGS_BYTES,
     MODEL_SETTINGS_NAME,
     PROJECT_SETTINGS_NAME,
@@ -460,7 +461,8 @@ def read_filaments(
     payload: BinaryIO, budget: ReadBudget | None = None, *, sliced: bool = False
 ) -> LocalFilaments:
     """``payload``'s filament slots, as :class:`LocalFilaments`. A file that is not a
-    3MF, or whose settings cannot be read, is :class:`UnreadableFilamentsError`; so is
+    3MF, or whose settings cannot be read or inflated (``_UNINFLATABLE``, #10065), is
+    :class:`UnreadableFilamentsError`; so is
     one with G-code in it unless ``sliced`` says it is a sliced file (#2671), which is
     then read with its :class:`SlicedProfile`, and must hold G-code."""
     try:
@@ -485,7 +487,7 @@ def read_filaments(
         raise UnreadableFilamentsError("the file is not a 3MF archive") from None
     except ArchiveTooLargeError as error:
         raise UnreadableFilamentsError(str(error)) from None
-    except (KeyError, OSError, EOFError) as error:
+    except (KeyError, OSError, *_UNINFLATABLE) as error:
         reason = type(error).__name__
         raise UnreadableFilamentsError(f"the 3MF could not be read ({reason})") from None
     return LocalFilaments(project=project, sliced=used, plate_slots=plate_slots, profile=profile)

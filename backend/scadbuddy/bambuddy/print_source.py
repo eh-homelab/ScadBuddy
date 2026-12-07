@@ -71,6 +71,7 @@ from scadbuddy.print_library.copies import NATIVE_PROJECT_REFUSAL, ensure_native
 from scadbuddy.print_library.ids import is_native_id
 from scadbuddy.print_library.reads import LibraryReads, NativeCopies, reads_of
 from scadbuddy.render.bambu3mf import (
+    _UNINFLATABLE,
     MAX_UNCOMPRESSED_BYTES,
     FilamentMap,
     PartOverrides,
@@ -832,7 +833,8 @@ class OutputSource(PrintPipeline):
     part_settings: PartSettingsMap | None = None
     #: The 3MF's filament slots, once :meth:`read_local` has read them (#2720).
     local: LocalFilaments | None = None
-    _local_unreadable: bool = field(default=False, repr=False)
+    #: Why :meth:`read_local` could not read the slots, once it tried.
+    _unreadable: str | None = field(default=None, repr=False)
     #: The output's 3MF, read once for every reader of it in a request (#2780 review).
     #: Held as long as the source lives: a request's, or one activity's in the print
     #: and preview-slice workflows (print_activities ``_output_source``), each of which
@@ -887,7 +889,10 @@ class OutputSource(PrintPipeline):
 
     async def plate_ids(self, client: BambuddyClient | None) -> list[int]:
         payload = await self._own_3mf()
-        return [plate.index for plate in plates_of(io.BytesIO(payload))]
+        try:
+            return [plate.index for plate in plates_of(io.BytesIO(payload))]
+        except _UNINFLATABLE as error:
+            raise self._unreadable_error(type(error).__name__) from None
 
     async def fetch_3mf(self, client: BambuddyClient | None) -> bytes | None:
         return await self._own_3mf()
@@ -896,29 +901,46 @@ class OutputSource(PrintPipeline):
         """The slots are the output's own 3MF's (#2720): reading them needs no copy in
         Bambuddy, whose upload (the 3MF laid out for the printer) kept an output's first
         dialog waiting ~20 s. Every copy of the output has the same slots. Only a 3MF
-        they cannot be read from is uploaded, for Bambuddy to read."""
+        they cannot be read from is uploaded, for Bambuddy to read; a native run, which
+        has no ``client``, refuses it instead (:meth:`_unreadable_refusal`)."""
         if await self.read_local() is not None:
             return ReadFile(None)
-        return await PrintPipeline.file_to_read(self, client)
+        return await PrintPipeline.file_to_read(self, self._unreadable_refusal(client))
 
     async def file_read_already(self, client: BambuddyClient | None) -> ReadFile | None:
         if await self.read_local() is not None:
             return ReadFile(None)
-        return await PrintPipeline.file_read_already(self, client)
+        return await PrintPipeline.file_read_already(self, self._unreadable_refusal(client))
 
     async def read_local(self) -> LocalFilaments | None:
         """The 3MF's slots, read once (:attr:`local`); ``None`` when unreadable."""
-        if self.local is None and not self._local_unreadable:
+        if self.local is None and self._unreadable is None:
             payload = await self._own_3mf()
             try:
                 self.local = await asyncio.to_thread(read_filaments, io.BytesIO(payload))
             except UnreadableFilamentsError as error:
                 logger.info(
-                    "could not read the output's filament slots; Bambuddy is asked instead",
+                    "could not read the output's filament slots",
                     extra={"output_id": self.meta.id, "reason": str(error)},
                 )
-                self._local_unreadable = True
+                self._unreadable = str(error)
         return self.local
+
+    def _unreadable_refusal(self, client: BambuddyClient | None) -> BambuddyClient:
+        """``client``, for Bambuddy to read a 3MF :meth:`read_local` could not. A native run
+        has none (#10065), so it gets :meth:`_unreadable_error`, never a Bambuddy read."""
+        if client is None:
+            raise self._unreadable_error(self._unreadable or "unknown reason")
+        return client
+
+    def _unreadable_error(self, reason: str) -> ApiError:
+        """The 422 for a 3MF ScadBuddy cannot read (#10065): it names the file and what to
+        do, as a library file the dialog cannot print is refused (:func:`_refusal`)."""
+        return ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"The 3MF of {download_filename(self.meta)} cannot be read ({reason}), so it"
+            " cannot be printed. Render the model again to make a new copy.",
+        )
 
 
 #: A sliced file: queued as it is, never sliced again (#2671).

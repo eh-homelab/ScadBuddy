@@ -51,7 +51,12 @@ from tests.api.test_print_run_choices import body, run_print, run_routes
 from tests.api.test_print_supports import routes
 from tests.api.test_send import _uploaded_3mf, configure, make_output, upload_route
 from tests.api.test_template_part_settings import declare
-from tests.bambuddy.test_part_settings import author_two_colours, without_project_settings
+from tests.bambuddy.test_part_settings import (
+    UNINFLATABLE,
+    author_two_colours,
+    uninflatable,
+    without_project_settings,
+)
 from tests.slicing.conftest import PROFILES
 from tests.support.fake_lan import FakeLan, needs_fake_lan
 from tests.support.native_app import app_state, held_spool, lan_row, run_body
@@ -622,6 +627,30 @@ def test_a_copy_whose_parts_cannot_be_written_lays_no_part_value(
     assert [slot["per_part"] for slot in check["filament_process_values"]] == [{}, {}]
     assert check["filament_print_wide"] == {"initial_layer_speed": "20"}
     assert not check["slot_part_settings"]
+
+
+@native_marks
+@pytest.mark.parametrize("how", UNINFLATABLE)
+def test_a_native_output_whose_settings_cannot_be_inflated_is_refused(
+    native_app: TestClient, model: str, fake_lan: FakeLan, how: str
+) -> None:
+    """#10065: an output whose `model_settings.config` cannot be inflated answers the
+    dialog's filament read and its check with a refusal that names the file, never a 500,
+    and the native run reaches no Bambuddy read."""
+    row = lan_row(native_app, fake_lan)
+    output = make_output(native_app, model)
+    filaments = native_app.get(f"/api/v1/print/outputs/{output}/filaments", params={"printer": row})
+    assert filaments.status_code == 200, filaments.text
+    _written(native_app, output, lambda payload: uninflatable(payload, MODEL_SETTINGS_NAME, how))
+
+    read = native_app.get(f"/api/v1/print/outputs/{output}/filaments", params={"printer": row})
+    checked = native_app.post(
+        f"/api/v1/print/outputs/{output}/check", json=run_body(row, filaments.json())
+    )
+
+    for refused in (read, checked):
+        assert refused.status_code == 422, refused.text
+        assert "cannot be read" in refused.json()["detail"]
 
 
 @native_marks
