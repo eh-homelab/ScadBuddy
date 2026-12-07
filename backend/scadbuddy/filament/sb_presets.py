@@ -1,4 +1,5 @@
-"""ScadBuddy's own filament presets (#7176, plan 2026-11-23-scadbuddy-filament-presets.md).
+"""ScadBuddy's own filament presets (#7176, plan 2026-11-23-scadbuddy-filament-presets.md),
+and its process presets in the same table, by ``kind`` (#9991).
 
 ScadBuddy is the record of a filament preset. A preset is a row of ``filament_presets``
 whose current document is a blob (``blob_refs`` holder `HOLDER`, holder id

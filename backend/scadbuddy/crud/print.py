@@ -49,9 +49,9 @@ watch's `settle_lan_ended`, whose one long activity repeats `WriteKeys`' keys ac
 attempts. The watch's call is bounded by `WATCH_CALL_BUDGET`. ``spool_history`` is the
 API's (the rack usage route).
 
-`RemoteFilamentPresets` is ScadBuddy's own filament presets (area ``own-presets``,
-#7176): the rows and documents a native run reads, from `filament/sb_presets.py`
-`FilamentPresetStore` on the API.
+`RemoteFilamentPresets` is ScadBuddy's own filament and process presets (area
+``own-presets``, #7176, #9991): the rows and documents a native run reads, from
+`filament/sb_presets.py` `FilamentPresetStore` on the API.
 
 `RemoteNativeSlices` is `slicing/store.py` `NativeSliceStore` (Q30, #5298 Task 31) for
 the method the print worker calls: a native slice's ``start``. It holds no pool, and is not

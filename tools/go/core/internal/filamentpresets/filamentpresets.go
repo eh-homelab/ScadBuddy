@@ -1,7 +1,8 @@
-// Package filamentpresets is ScadBuddy's own filament presets in Go (#7204, area
-// filament-presets): the list, one preset with its versions and current document, and the
-// keys that changed between two versions, and the writes: copy, edit, restore, send again,
-// and a fork's fork, pull, detach and re-base. A preset's document is a blob, read through
+// Package filamentpresets is ScadBuddy's own filament and process presets in Go (#7204,
+// #9991, area filament-presets): the list, one preset with its versions and current
+// document, and the keys that changed between two versions, and the writes: copy, edit,
+// restore, send again, and a fork's fork, pull, detach and re-base. Bambu Studio's own
+// process presets are listed, and one is copied as a process preset (systemcopy.go). A preset's document is a blob, read through
 // internal/blobstore's OpenKey. Go writes no row here: each write is a Python activity on
 // the library queue (filament/preset_writes.py, preset_fork_writes.py), which Go starts
 // through a Starter and whose answer it reads back (writes.go, forkwrites.go).
