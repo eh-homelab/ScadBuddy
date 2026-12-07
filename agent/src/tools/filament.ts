@@ -2925,20 +2925,26 @@ const tools: Tool[] = [
     description:
       'Fork a filament preset (#9990): a new `manual` preset named `name` (1 to 200 characters) that follows ' +
       "this one, its base, at the base's current version. The base may be of any source. The fork sets only " +
-      "its name itself, and takes the base's type, printer model and nozzle; edit it with " +
+      "its name itself, and takes the base's printer model and nozzle, and its spool type unless you give " +
+      "`type_id` (a type's `id` from filament_type_list); edit it with " +
       'filament_preset_update to set its own values, and pull what the base changes later with ' +
       'filament_preset_pull. It answers the fork at version 1 as filament_preset_get does. While the setting ' +
       '`filament_preset_mirror` is on, it also writes the fork to Bambuddy through the mirror; ' +
       'filament_preset_mirror sends it again. ' +
       '`message` is the commit message of the version it makes ' + MESSAGE_RULE + '; without one it is ' +
       '`Fork sb-<id> from sb-<base> version <n>`. A repeat of the same call gets the first answer. Problems, ' +
-      'each with a `code`: 404 `preset_not_found` (no such base), 409 `depth_exceeded` (the base is at the ' +
-      "end of the longest chain of forks allowed), 409 `document_missing` (the store lost the base's " +
+      'each with a `code`: 404 `preset_not_found` (no such base), 404 `type_not_found` (no such type), 409 ' +
+      "`depth_exceeded` (the base is at the end of the longest chain of forks allowed), 409 `document_missing` (the store lost the base's " +
       'document), 422 `invalid_input` (the name, the message or the call is not valid), 422 ' +
       '`idempotency_key_reused`, 503 `writes_not_configured`, and 503 `preset_write_pending` (the write may ' +
       'still run: read the presets before you repeat it). Any other failure is 500. Writes ScadBuddy, and ' +
       'Bambuddy through the mirror. Approved first.',
-    input: z.object({ preset_id: z.number().int().positive(), name: z.string().min(1).max(200), message: presetMessage }),
+    input: z.object({
+      preset_id: z.number().int().positive(),
+      name: z.string().min(1).max(200),
+      type_id: z.string().uuid().optional().describe("The fork's spool type: a type's `id`; omit to keep the base's"),
+      message: presetMessage,
+    }),
     risk: 'outward',
     source: SOURCE,
     routes: [],
@@ -3055,8 +3061,7 @@ const tools: Tool[] = [
       'version. The preset then sets itself its name and each key of its document that the base lacks or ' +
       'holds with another value; the keys only the base has join its document. Its next version shows the ' +
       'result. `expected_version` is the `version` you read; a newer one is refused 409 `version_moved` with ' +
-      '`current_version`, and nothing is written. `message` is the commit message of the version it makes (1 ' +
-      'to 2000 characters with no NUL; its first line, the subject, not blank and at most 200 characters); ' +
+      '`current_version`, and nothing is written. `message` is the commit message of the version it makes ' + MESSAGE_RULE + '; ' +
       'without one it is `Rebase sb-<id> onto sb-<base> version <n>`. The answer is `changed` and the ' +
       '`preset`. While the setting `filament_preset_mirror` is on, it also writes the new version to Bambuddy ' +
       'through the mirror; filament_preset_mirror sends it again. A repeat of the same call gets the first ' +

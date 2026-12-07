@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -48,10 +49,20 @@ class ForkWrites(Writes):
     """The writes of `Writes`, and the fork."""
 
     async def fork(
-        self, preset_id: int, name: str, key: str = "f1", message: str | None = None
+        self,
+        preset_id: int,
+        name: str,
+        key: str = "f1",
+        message: str | None = None,
+        type_id: UUID | None = None,
     ) -> Any:
         body = PresetForkInput(
-            preset_id=preset_id, name=name, message=message, actor="ann", idempotency_key=key
+            preset_id=preset_id,
+            name=name,
+            type_id=type_id,
+            message=message,
+            actor="ann",
+            idempotency_key=key,
         )
         return await fork_preset(self.pool, self.blobs, self.settings, body, self.history)
 
@@ -167,6 +178,30 @@ async def test_a_fork_is_a_manual_preset_of_the_base_document_and_its_name(
     assert first is not None
     assert (first["base_id"], first["base_version"], first["own_keys"]) == (base, 1, ["name"])
     assert first["message"] == f"Fork sb-{made.preset_id} from sb-{base} version 1"
+
+
+async def test_a_fork_takes_the_given_type_else_the_bases(pg_pool: PgPool, tmp_path: Path) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base_type = _type(pg_pool, "PLA-BASE")
+    own_type = _type(pg_pool, "PLA-RED")
+    base = await _make(pg_pool, writes.blobs, {"name": "Base"}, type_id=base_type)
+
+    given = await writes.fork(base, "Red", "t1", type_id=own_type)
+    kept = await writes.fork(base, "Plain", "t2")
+
+    assert _pin_row(pg_pool, given.preset_id)["type_id"] == own_type
+    assert _pin_row(pg_pool, kept.preset_id)["type_id"] == base_type
+
+
+async def test_a_fork_of_an_unknown_type_is_type_not_found(pg_pool: PgPool, tmp_path: Path) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Base"})
+    before = _count(pg_pool)
+
+    error = await _refused(writes.fork(base, "Red", type_id=uuid4()))
+
+    assert error.type == "type_not_found"
+    assert _count(pg_pool) == before
 
 
 async def test_a_fork_keeps_the_writers_message(pg_pool: PgPool, tmp_path: Path) -> None:

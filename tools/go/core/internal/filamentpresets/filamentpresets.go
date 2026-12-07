@@ -92,6 +92,7 @@ const (
 	sameBase            = "same_base"
 	notAConflict        = "not_a_conflict"
 	baseNotFound        = "base_not_found"
+	typeNotFound        = "type_not_found"
 	mirrorOff           = "mirror_off"
 	notConfigured       = "not_configured"
 	instanceChanged     = "instance_changed"
@@ -121,10 +122,11 @@ var problems = map[string]struct {
 	notAFork:            {http.StatusConflict, "The preset is not a fork."},
 	baseMoved:           {http.StatusConflict, "The base has a newer version than the one pulled."},
 	cycle:               {http.StatusConflict, "That base would make a cycle of forks."},
-	depthExceeded:       {http.StatusConflict, "A chain of forks holds at most four presets."},
+	depthExceeded:       {http.StatusConflict, "A chain of forks is at its longest."},
 	sameBase:            {http.StatusConflict, "The fork already has that base."},
 	notAConflict:        {http.StatusUnprocessableEntity, "That key is not a conflict of the pull."},
 	baseNotFound:        {http.StatusNotFound, "No filament preset has the base's id."},
+	typeNotFound:        {http.StatusNotFound, "No spool type has that id."},
 	mirrorOff:           {http.StatusConflict, "The filament preset mirror is off."},
 	notConfigured:       {http.StatusConflict, "No Bambuddy is configured."},
 	instanceChanged:     {http.StatusConflict, "The Bambuddy URL changed: reset the links before a send."},

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/jsonv"
 )
 
@@ -17,9 +18,20 @@ const (
 )
 
 // fork makes a manual preset that pins the path's preset as its base, as
-// preset_fork_writes.py PresetForkInput takes it, and answers as a copy does.
+// preset_fork_writes.py PresetForkInput takes it, and answers as a copy does. The body's
+// optional type_id, a spool type's UUID, is the fork's type; without one the fork has its
+// base's.
 func (x *writer) fork(w http.ResponseWriter, r *http.Request) {
-	x.newPreset(w, r, "fork", forkActivity)
+	x.newPreset(w, r, "fork", forkActivity, func(body jsonv.Object) (jsonv.Object, *refusal) {
+		v, ok := body.Get("type_id")
+		if !ok || v == nil {
+			return nil, nil
+		}
+		if s, isText := v.(string); !isText || !crud.IsUUID(s) {
+			return nil, &refusal{code: invalidInput, detail: "type_id: a UUID"}
+		}
+		return jsonv.Object{{Key: "type_id", Value: v}}, nil
+	})
 }
 
 // pull moves a fork's pin to its base's version base_version, taking the base's value of

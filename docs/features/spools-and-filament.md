@@ -295,8 +295,10 @@ and for a fork that is behind the keys the base changed since the pin (`changes`
 them the fork sets (`conflicts`). The fork writes take an `Idempotency-Key` and a `message`,
 as the copy and the edit do:
 
-- `POST /api/v1/filament/presets/{preset_id}/fork` (body `{name}`) makes a fork of the preset
-  at its current version that sets only its name. It answers 201 and the fork's detail.
+- `POST /api/v1/filament/presets/{preset_id}/fork` (body `{name, type_id?}`) makes a fork of the
+  preset at its current version that sets only its name. The fork has the spool type `type_id`
+  when given (404 `type_not_found` for an unknown one), else the base's. It answers 201 and the
+  fork's detail.
 - `POST …/{preset_id}/pull` (body `{expected_version, base_version, take_base?}`) moves the
   fork's pin to `base_version`, the base's version the person saw (409 `base_moved` when the
   base has moved on since). Each conflict keeps the fork's value unless `take_base` names it
@@ -322,7 +324,8 @@ printer model and a nozzle (`PresetForms.tsx` `ForkForm`, `RebaseForm`, `DetachD
 `ForkForColoursDialog.tsx`).
 
 "Fork for colours" makes one fork for each spool type the person picks and binds each type
-to its fork. It is a flow in the page over the fork route and `PUT
+to its fork, and the fork takes that spool type as its own `type_id`, so the Presets tab's type
+filter lists it under that type. It is a flow in the page over the fork route and `PUT
 /api/v1/filament/types/{type_id}/presets`, with no route of its own. Each fork is named
 `<preset name> · <the type's colour name, or T-<number>>` by default, cut to 200 characters,
 and the name can be edited. For each type in turn the dialog forks the preset under that

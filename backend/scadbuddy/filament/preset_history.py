@@ -21,7 +21,8 @@ on two replicas at once commit each version once.
 
 Each write path runs :func:`commit_written` after its transaction
 (`preset_writes.py`'s copy, edit and restore, `preset_fork_writes.py`'s fork, pull, detach and
-re-base, `profile_fetch.import_run`, and `sb_presets.py`'s `refresh_bambuddy` and `adopt_held`); a failure there is logged and never fails the write.
+re-base, `profile_fetch.import_run`, and `sb_presets.py`'s `refresh_bambuddy` and
+`adopt_held`); a failure there is logged and never fails the write.
 The API's start runs :func:`backfill_at_start` (`slicing/component.py`), and the
 housekeeping sweep ``PRESET_HISTORY_SWEEP`` runs :func:`sweep_pending`
 (`workflows/housekeeping.py`), so a version a write left without its commit gets it; the

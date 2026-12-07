@@ -50,6 +50,33 @@ func TestForkStartsItsActivity(t *testing.T) {
 	}
 }
 
+func TestForkPassesTheTypeOnlyWhenSent(t *testing.T) {
+	e := newEnv(t)
+	base := e.preset("3dfp", "PLA", `{"name":"PLA"}`)
+	fork := e.preset("manual", "Mine", `{"name":"Mine"}`)
+	e.starter.answer = written(fork, 1, true)
+	path := fmt.Sprintf("%s/%d/fork", listPath, base)
+	const typeID = "2f1b7c9e-4d3a-4b5c-8e6f-0a1b2c3d4e5f"
+	e.send(person, http.MethodPost, path, "t1", `{"name":"Mine","type_id":"`+typeID+`"}`)
+	e.send(person, http.MethodPost, path, "t2", `{"name":"Mine","type_id":null}`)
+	writes := e.starter.started()
+	if len(writes) != 2 {
+		t.Fatalf("%d writes", len(writes))
+	}
+	want := fmt.Sprintf(`{"preset_id":%d,"name":"Mine","type_id":"%s","actor":"user:test#ann","idempotency_key":"t1"}`, base, typeID)
+	if got := jsonv.Dumps(writes[0].Input); got != want {
+		t.Errorf("with a type: %s", got)
+	}
+	if want := fmt.Sprintf(`{"preset_id":%d,"name":"Mine","actor":"user:test#ann","idempotency_key":"t2"}`, base); jsonv.Dumps(writes[1].Input) != want {
+		t.Errorf("null type: %s", jsonv.Dumps(writes[1].Input))
+	}
+	for _, body := range []string{`{"name":"Mine","type_id":"nope"}`, `{"name":"Mine","type_id":1}`} {
+		if status, problem := e.send(person, http.MethodPost, path, "t3", body); status != http.StatusUnprocessableEntity || code(problem) != invalidInput {
+			t.Errorf("%s: %d %s", body, status, jsonv.Dumps(problem))
+		}
+	}
+}
+
 func TestForkRefusesABadBody(t *testing.T) {
 	e := newEnv(t)
 	id := e.preset("3dfp", "PLA", `{"name":"PLA"}`)
@@ -248,6 +275,7 @@ func TestTheForkWritesMapTheirFailureTypes(t *testing.T) {
 		{Failure{Type: "depth_exceeded", Message: "a chain of forks holds at most 4 filament presets"}, http.StatusConflict},
 		{Failure{Type: "same_base", Message: "filament preset 1 is already the base"}, http.StatusConflict},
 		{Failure{Type: "base_not_found", Message: "no filament preset 9"}, http.StatusNotFound},
+		{Failure{Type: "type_not_found", Message: "no spool type 2f1b7c9e"}, http.StatusNotFound},
 		{Failure{Type: "version_moved", Message: "at 4", Detail: json.RawMessage(`4`)}, http.StatusConflict},
 	} {
 		failure := c.failure

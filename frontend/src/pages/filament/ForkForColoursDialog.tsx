@@ -149,7 +149,7 @@ export function ForkForColoursDialog({
       put(type.id, { running: true, failure: null })
       if (!fork) {
         try {
-          fork = await forkPreset(opened.id, (names[type.id] ?? '').trim(), keyOf(type.id))
+          fork = await forkPreset(opened.id, (names[type.id] ?? '').trim(), keyOf(type.id), undefined, type.id)
           put(type.id, { fork })
         } catch (cause) {
           const failure = forkFailure(cause)

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from typing import Annotated, Any, Final
+from uuid import UUID
 
 from psycopg_pool import ConnectionPool
 from pydantic import AfterValidator, BaseModel, Field
@@ -99,13 +100,17 @@ SAME_BASE: Final = "same_base"
 #: A pull's ``take_base`` key that is not a conflict (detail: the key, `_shown`).
 NOT_A_CONFLICT: Final = "not_a_conflict"
 BASE_NOT_FOUND: Final = "base_not_found"
+#: A fork's ``type_id`` that names no spool type.
+TYPE_NOT_FOUND: Final = "type_not_found"
 
 
 class PresetForkInput(BaseModel):
-    """A fork of the preset ``preset_id`` (the base) named ``name``."""
+    """A fork of the preset ``preset_id`` (the base) named ``name``, of the spool type
+    ``type_id`` when given, else of the base's."""
 
     preset_id: int
     name: PresetName
+    type_id: UUID | None = None
     message: CommitMessage | None = None
     actor: str
     idempotency_key: str
@@ -182,8 +187,9 @@ async def fork_preset(
     history: PresetHistory | None = None,
 ) -> PresetWritten:
     """A new ``manual`` preset that pins ``body.preset_id`` (any source) at the version
-    read before the transaction, owns only its name, and keeps the base's type, printer
-    model and nozzle. Its message is the writer's, else `fork_message`."""
+    read before the transaction, owns only its name, and keeps the base's printer model
+    and nozzle and, with no ``type_id``, its type. Its message is the writer's, else
+    `fork_message`."""
     store = FilamentPresetStore(pool, lambda: blobs)
     written = await asyncio.to_thread(_replayed, pool, FORK_ROUTE, body)
     if written is None:
@@ -209,6 +215,16 @@ async def _forked(
         row = _locked_row(conn, body.preset_id)
         if len(chain_on(conn, body.preset_id)) + 1 > MAX_DEPTH:
             raise _too_deep()
+        type_id = row["type_id"]
+        if body.type_id is not None:
+            if (
+                conn.execute(
+                    "SELECT 1 FROM filament_spool_types WHERE id = %s", (body.type_id,)
+                ).fetchone()
+                is None
+            ):
+                raise _refused(TYPE_NOT_FOUND, f"no spool type {body.type_id}")
+            type_id = body.type_id
         made = create_on(
             conn,
             name=body.name,
@@ -217,7 +233,7 @@ async def _forked(
             sha256=sha256,
             doc=forked,
             made_by=body.actor,
-            type_id=row["type_id"],
+            type_id=type_id,
             printer_model=row["printer_model"],
             nozzle_diameter=row["nozzle_diameter"],
             message=message,

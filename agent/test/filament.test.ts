@@ -2890,6 +2890,13 @@ describe('filament preset fork tools (#9990)', () => {
     ['filament_preset_fork', { preset_id: 7, name: 'Red' }, '7/fork', { name: 'Red' }, 201],
     [
       'filament_preset_fork',
+      { preset_id: 7, name: 'Red', type_id: '2f1b7c9e-4d3a-4b5c-8e6f-0a1b2c3d4e5f' },
+      '7/fork',
+      { name: 'Red', type_id: '2f1b7c9e-4d3a-4b5c-8e6f-0a1b2c3d4e5f' },
+      201,
+    ],
+    [
+      'filament_preset_fork',
       { preset_id: 7, name: 'Red', message: 'Red from the base' },
       '7/fork',
       { name: 'Red', message: 'Red from the base' },

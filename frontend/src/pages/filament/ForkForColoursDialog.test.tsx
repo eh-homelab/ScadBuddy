@@ -110,7 +110,10 @@ describe('ForkForColoursDialog', () => {
     await waitFor(() => expect(within(rowOf(dialog, 'Hot Pink')).getByText('Bound')).toBeInTheDocument())
     expect(within(rowOf(dialog, 'Jade White')).getByText('Bound')).toBeInTheDocument()
 
-    expect(forks.map((one) => one.body)).toEqual([{ name: `${BASE_NAME} · Jade White` }, { name: `${BASE_NAME} · Hot Pink` }])
+    expect(forks.map((one) => one.body)).toEqual([
+      { name: `${BASE_NAME} · Jade White`, type_id: T.JADE },
+      { name: `${BASE_NAME} · Hot Pink`, type_id: T.PINK },
+    ])
     expect(new Set(forks.map((one) => one.key)).size).toBe(2)
     const jade = forkRow(rowOf(dialog, 'Jade White'), `${BASE_NAME} · Jade White`)
     const pink = forkRow(rowOf(dialog, 'Hot Pink'), `${BASE_NAME} · Hot Pink`)

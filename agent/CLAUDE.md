@@ -665,7 +665,7 @@ opens every one and seals it again byte for byte).
     `document_missing`, `mirror_off`, `not_configured`, `instance_changed`, `not_mirrored`, `not_a_fork`,
     `base_moved` (with `current_base_version`), `cycle`, `depth_exceeded` and `same_base`;
     422 `key_refused`, `key_inherited` and `not_a_conflict` (each with the `key`), `invalid_input` and
-    `idempotency_key_reused`; 404 `preset_not_found`, `version_not_found` and `base_not_found`;
+    `idempotency_key_reused`; 404 `preset_not_found`, `version_not_found`, `base_not_found` and `type_not_found` (a fork's `type_id`);
     503 `writes_not_configured` (core has no Temporal address) and `preset_write_pending` (the
     write may still run: the descriptions say to read the presets before a repeat). Core refuses
     an update, restore, pull, detach or re-base of a preset that is not `manual`; a fork's base may be of any

@@ -247,9 +247,12 @@ export const MAX_FORK_DEPTH = 4
 const keyedPost = <T>(path: string, body: unknown, key: string) =>
   request<T>(`${PATH}${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'Idempotency-Key': key } })
 
-/** A new manual preset that follows the preset `id` and sets only its name. Answers 201 with the fork, as a copy does. */
-export const forkPreset = (id: number, name: string, key: string, message?: string): Promise<PresetDetail> =>
-  keyedPost<PresetDetail>(`/${id}/fork`, message === undefined ? { name } : { name, message }, key)
+/**
+ * A new manual preset that follows the preset `id` and sets only its name. Answers 201 with the fork, as a copy does.
+ * The fork has the spool type `typeId` when given, else the base's.
+ */
+export const forkPreset = (id: number, name: string, key: string, message?: string, typeId?: string): Promise<PresetDetail> =>
+  keyedPost<PresetDetail>(`/${id}/fork`, { name, ...(typeId === undefined ? {} : { type_id: typeId }), ...(message === undefined ? {} : { message }) }, key)
 
 export const pullPreset = (id: number, body: PresetPull, key: string): Promise<PresetEdited> => keyedPost<PresetEdited>(`/${id}/pull`, body, key)
 

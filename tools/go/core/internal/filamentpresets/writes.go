@@ -80,7 +80,7 @@ var activityCodes = map[string]bool{
 	keyRefused: true, keyReused: true, invalidInput: true, mirrorOff: true,
 	notConfigured: true, instanceChanged: true, notMirrored: true,
 	keyInherited: true, notAFork: true, baseMoved: true, cycle: true, depthExceeded: true, sameBase: true,
-	notAConflict: true, baseNotFound: true,
+	notAConflict: true, baseNotFound: true, typeNotFound: true,
 }
 
 // Edited is the answer of an edit, a restore, a pull, a detach and a re-base: whether it
@@ -111,7 +111,7 @@ type refusal struct {
 }
 
 func (x *writer) copy(w http.ResponseWriter, r *http.Request) {
-	x.newPreset(w, r, "copy", copyActivity)
+	x.newPreset(w, r, "copy", copyActivity, nil)
 }
 
 func (x *writer) edit(w http.ResponseWriter, r *http.Request) {
@@ -136,8 +136,8 @@ func (x *writer) restore(w http.ResponseWriter, r *http.Request) {
 
 // newPreset runs a write that makes a manual preset from the path's preset, a copy or a
 // fork: the preset id, the name, the message, the actor and the key, keyed by op. It
-// answers the new preset with 201.
-func (x *writer) newPreset(w http.ResponseWriter, r *http.Request, op, activity string) {
+// answers the new preset with 201. A write's own fields come from extra, when it has any.
+func (x *writer) newPreset(w http.ResponseWriter, r *http.Request, op, activity string, extra func(jsonv.Object) (jsonv.Object, *refusal)) {
 	id, key, body, ok := x.begin(w, r, true)
 	if !ok {
 		return
@@ -147,7 +147,16 @@ func (x *writer) newPreset(w http.ResponseWriter, r *http.Request, op, activity 
 		refuse(w, r, bad)
 		return
 	}
-	result, ok := x.keyedRun(w, r, op, activity, id, key, body, jsonv.Object{{Key: "preset_id", Value: id}, {Key: "name", Value: name}})
+	input := jsonv.Object{{Key: "preset_id", Value: id}, {Key: "name", Value: name}}
+	if extra != nil {
+		more, bad := extra(body)
+		if bad != nil {
+			refuse(w, r, bad)
+			return
+		}
+		input = append(input, more...)
+	}
+	result, ok := x.keyedRun(w, r, op, activity, id, key, body, input)
 	if !ok {
 		return
 	}
