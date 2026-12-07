@@ -38,6 +38,7 @@ from scadbuddy.bambuddy.subject import PrintSubject, library_slug
 from scadbuddy.bambuddy.uploads import LibraryCopy, SlicedCopy
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.problems import ApiError
+from scadbuddy.library.outputs import OutputStore
 from scadbuddy.print_library.ids import NATIVE_ID_BASE
 from scadbuddy.printers.lan_models import LanStarted
 from tests.api.test_send import API, BASE, configure, make_output
@@ -158,7 +159,67 @@ def test_a_linked_print_is_listed_with_its_summary(client: TestClient, model: st
         # make_output renders width 12; the template's default is 10.
         "params_diff": {"width": 12},
         "run_count": 1,
+        "preview_glb_url": f"/api/v1/outputs/{output_id}/preview.glb",
     }
+
+
+@respx.mock
+def test_a_print_lists_its_3d_preview_url(client: TestClient, model: str) -> None:
+    """#9561: the URL the detail's ``preview_glb`` file has, so a printing row can open
+    the 3D view without the detail."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35)
+    link_library(client, 89, 90)
+    mock_archive(35)
+    mock_archive(90, plate_id=2, timelapse_path=None)
+    mock_detail_reads()
+    library_file_route(89)
+
+    listed = client.get("/api/v1/prints")
+
+    assert listed.status_code == 200, listed.text
+    urls = {item["archive_id"]: item["preview_glb_url"] for item in listed.json()["items"]}
+    assert urls == {
+        35: f"/api/v1/outputs/{output_id}/preview.glb",
+        90: "/api/v1/print/library/89/preview.glb?plate=2",
+    }
+    for archive_id, url in urls.items():
+        detail = client.get(f"/api/v1/prints/{archive_id}").json()
+        assert detail["preview_glb_url"] == url
+        assert {"kind": "preview_glb", "url": url}.items() <= next(
+            file for file in detail["files"] if file["kind"] == "preview_glb"
+        ).items()
+
+
+@respx.mock
+def test_a_print_whose_output_has_no_preview_has_none(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35)
+    mock_archive(35)
+    monkeypatch.setattr(OutputStore, "has_role", lambda self, _id, role: role != "preview")
+
+    [summary] = client.get("/api/v1/prints").json()["items"]
+
+    assert summary["preview_glb_url"] is None
+
+
+@respx.mock
+def test_a_sliced_library_files_print_has_no_preview(client: TestClient) -> None:
+    """#2671: a sliced file has no mesh ScadBuddy reads, so its preview would be a 422."""
+    configure(client)
+    link_library(client, 89, 90)
+    mock_archive(90, timelapse_path=None)
+    library_file_route(89, filename="bracket.gcode.3mf", file_type="gcode.3mf")
+
+    listed = client.get("/api/v1/prints", params={"library_file_id": 89})
+
+    assert listed.status_code == 200, listed.text
+    [summary] = listed.json()["items"]
+    assert summary["preview_glb_url"] is None
 
 
 @respx.mock
@@ -2220,7 +2281,11 @@ def link_library(client: TestClient, file_id: int, archive_id: int) -> None:
 
 
 def library_file_route(
-    file_id: int, *, deleted: bool = False, filename: str = "bracket.3mf"
+    file_id: int,
+    *,
+    deleted: bool = False,
+    filename: str = "bracket.3mf",
+    file_type: str = "3mf",
 ) -> respx.Route:
     # The detail names the printed plate from the file's plates (#2055); none by default.
     respx.get(f"{API}/library/files/{file_id}/plates").mock(
@@ -2239,7 +2304,7 @@ def library_file_route(
                 json={
                     "id": file_id,
                     "filename": filename,
-                    "file_type": "3mf",
+                    "file_type": file_type,
                     "file_size": 1234,
                 },
             )

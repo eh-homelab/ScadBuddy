@@ -1940,6 +1940,7 @@ function printOf(
     attachment_count: 0,
     params_diff: { name: output.params?.['name'] ?? '' },
     run_count: 1,
+    preview_glb_url: `/api/v1/outputs/${output.id}/preview.glb`,
     ...fields,
   }
   return {
