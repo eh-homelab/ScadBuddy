@@ -1315,6 +1315,19 @@ describe('the preset page', () => {
       await waitFor(() => expect(within(form).getByRole('textbox', { name: 'New process key' })).toHaveFocus())
     })
 
+    it('the empty state moves the focus to the add-another button once the empty process value row holds text (#10081)', async () => {
+      const { user } = show(3)
+      await user.click(await within(await screen.findByRole('region', { name: 'Document' })).findByRole('button', { name: 'Add a process value' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      const row = within(form).getByRole('textbox', { name: 'New process key' })
+      await waitFor(() => expect(row).toHaveFocus())
+      await user.type(row, 'bridge_flow')
+      await user.click(within(screen.getByRole('region', { name: 'Document' })).getByRole('button', { name: 'Add a process value' }))
+      // No empty row is left, so the focus goes to the button that adds one; no row is added for it.
+      await waitFor(() => expect(within(form).getByRole('button', { name: 'Add another process value' })).toHaveFocus())
+      expect(within(form).getAllByRole('textbox', { name: 'New process key' })).toHaveLength(1)
+    })
+
     it('does not offer "Add a process value" once writes are off', async () => {
       const { user } = show(3)
       const doc = await screen.findByRole('region', { name: 'Document' })
