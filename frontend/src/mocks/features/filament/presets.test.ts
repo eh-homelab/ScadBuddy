@@ -4,6 +4,7 @@ import { ApiError } from '../../../api/client'
 import { copyPreset, detachPreset, diffPreset, editPreset, forkPreset, getPreset, listPresets, mirrorPreset, pullPreset, rebasePreset, restorePreset, routeMissing, type PresetEdit } from '../../../api/filamentPresets'
 import { resetMockState } from '../../handlers'
 import { BEHIND_FORK, EVEN_FORK, FORK_BASE, FORK_RULES, LOST_PRESET, keyReused, mirrorShows, presetsOff, writePending, writesOff } from './presets'
+import { T } from './seed'
 
 // #7204 — the preset mocks answer as `tools/go/core/internal/filamentpresets` does.
 
@@ -394,6 +395,13 @@ describe('the preset mocks (#7204)', () => {
       const fourth = await forkPreset(third.id, 'Fourth', 'f2')
       expect(await failure(forkPreset(fourth.id, 'Fifth', 'f3'))).toMatchObject({ status: 409, problem: { code: 'depth_exceeded' } })
       expect((await listPresets()).rows.some((row) => row.name === 'Fifth')).toBe(false)
+    })
+
+    it('a fork for another spool type takes that type, and an unknown type is type_not_found', async () => {
+      const orange = await forkPreset(FORK_BASE, 'Orange', 't1', undefined, T.ORANGE)
+      expect((await listPresets()).rows.find((row) => row.id === orange.id)?.type_id).toBe(T.ORANGE)
+      expect(await failure(forkPreset(FORK_BASE, 'Nowhere', 't2', undefined, 'no-such-type'))).toMatchObject({ status: 404, problem: { code: 'type_not_found' } })
+      expect((await listPresets()).rows.some((row) => row.name === 'Nowhere')).toBe(false)
     })
 
     it('an edit of a fork owns what it sets, and refuses to unset a key it inherits', async () => {

@@ -18,6 +18,7 @@ import {
   type PresetSource,
   type PresetVersion,
 } from '../../../api/filamentPresets'
+import { hasMockType } from './index'
 import { T } from './seed'
 
 /**
@@ -584,6 +585,7 @@ function applyFork(base: Seeded, name: string, message: string | undefined, type
   const doc = currentOf(base)?.document
   if (!doc) return lost(base.row.id)
   if (chainOf(base.row.id).length + 1 > MAX_FORK_DEPTH) return tooDeep()
+  if (typeId !== undefined && !hasMockType(typeId)) return refuse(404, 'type_not_found', `no spool type ${typeId}`)
   const id = Math.max(...presets.map((p) => p.row.id)) + 1
   const fork: Seeded = {
     row: { ...base.row, id, ref: `sb-${id}`, name, type_id: typeId ?? base.row.type_id, source: 'manual', version: 1, sha256: SHA(id), bb_preset_id: null, bb_instance: null, mirror: 'sent', mirror_error: null, mirror_error_at: null, used_by_types: 0, used_by_spools: 0, created_at: NOW, updated_at: NOW },
