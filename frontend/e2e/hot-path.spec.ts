@@ -91,6 +91,55 @@ test.describe('native hot path (msw)', () => {
     expect(bambuddy).toEqual([])
   })
 
+  /**
+   * #9984 — a click in the middle of a tray tile picks the tray (#9980,
+   * `FilamentPicker.tsx` `SpoolTile`). jsdom lays nothing out, so only a browser shows
+   * which element is on top under the pointer: here the tile shows both of its spool
+   * links, the SB number and "Needs type".
+   */
+  test('a click in the middle of a tray tile picks the tray, never a spool link', async ({ page, context }) => {
+    const opened: Page[] = []
+    context.on('page', (popup) => opened.push(popup))
+    const dialog = await openDialog(page)
+    // Linking the untagged tray gives its tile an SB number and a "Needs type" badge
+    // (`hotPath.ts` `trayOptions`).
+    const question = dialog.getByTestId('tray-question-0-1')
+    await question.getByRole('button', { name: 'Yes, that one' }).click()
+    await expect(question).toHaveCount(0)
+
+    const slot = dialog.getByTestId('filament-slot-1')
+    await slot.getByTestId('change-slot-1').click()
+    const radio = slot.getByTestId('spool--2')
+    await expect(radio).not.toBeChecked()
+    // `has` is matched inside each label, so it names the radio from the page, not the slot.
+    const tile = slot.locator('label').filter({ has: page.getByTestId('spool--2') })
+    await expect(tile.getByRole('link', { name: '#2' })).toBeVisible()
+    await expect(tile.getByRole('link', { name: 'Needs type' })).toBeVisible()
+
+    // The middle of the tile is its face, the box the invisible radio fills (swatch, name,
+    // code, grams). The links sit in the footer under it, which wraps in this tile.
+    await tile.scrollIntoViewIfNeeded()
+    const box = await radio.boundingBox()
+    expect(box).not.toBeNull()
+    const x = box!.x + box!.width / 2
+    const y = box!.y + box!.height / 2
+    const hit = await tile.evaluate(
+      (label, [px, py]) => {
+        const top = label.ownerDocument.elementFromPoint(px, py)
+        return { inTile: top !== null && label.contains(top), link: top?.closest('a')?.textContent ?? null }
+      },
+      [x, y] as const,
+    )
+    expect(hit).toEqual({ inTile: true, link: null })
+
+    const before = page.url()
+    await page.mouse.click(x, y)
+    await expect(slot.getByTestId('spool--2')).toBeChecked()
+    await expect(dialog.getByTestId('slot-prints-in-1')).toContainText(/pink/i)
+    expect(page.url()).toBe(before)
+    expect(opened).toEqual([])
+  })
+
   test("counts the mock's refusals, and only those", async ({ page }) => {
     const bambuddy = bambuddyCalls(page)
     await page.goto('/printers')
