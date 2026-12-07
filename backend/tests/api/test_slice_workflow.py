@@ -1240,9 +1240,11 @@ def test_off_applies_nothing(
     assert "/filament_values_" not in row.preset_key
 
 
-def test_a_painted_copy_takes_part_values_too(
+def test_a_painted_copy_takes_print_wide_values_only(
     slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
 ) -> None:
+    """A painted part prints in several slots' filaments, so no one slot's per-part
+    values may set it: the copy is sliced as it is, with the warning."""
     box = trimesh.creation.box((10, 10, 10))
     codes = ("8",) + ("",) * (len(box.faces) - 1)
     out = tmp_path / "painted.3mf"
@@ -1260,10 +1262,9 @@ def test_a_painted_copy_takes_part_values_too(
     row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
 
     assert row.status == "completed", row.failure
-    # A painted file has no slot volumes, but its parts take the values all the same.
-    assert row.warnings == ["a warning"]
+    assert row.warnings == [FILAMENT_PARTS_SKIPPED, "a warning"]
     sent, process = _sliced(slicer)
-    assert part_values(model_settings(sent), "outer_wall_speed") == [(1, ["100"]), (2, ["150"])]
+    assert sent == copy
     assert process["initial_layer_speed"] == "30"
     # With no volumes, a key with no order takes the lowest slot's value.
     assert process["brim_width"] == "3"

@@ -43,6 +43,7 @@ from scadbuddy.render.bambu3mf import (
     PartSettingsUnwritableError,
     layout_of,
     part_settings_slots,
+    plate_volumes,
     printed_part_slots,
     rezipped,
     set_part_defaults,
@@ -50,6 +51,7 @@ from scadbuddy.render.bambu3mf import (
     slot_volumes,
     with_part_defaults,
     with_part_settings,
+    with_plate_settings,
     write_bambu_3mf,
 )
 from scadbuddy.render.plate import plate_for
@@ -692,6 +694,29 @@ def test_a_copy_takes_part_defaults_and_nothing_else_changes(tmp_path: Path) -> 
         with_part_defaults(b"not a zip", ((2, (("wall_loops", "4"),)),))
 
 
+def test_an_archive_declared_past_the_cap_is_not_rezipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rezip inflates each entry it does not copy raw, so the entries' declared sizes
+    are summed against the archive's cap before any is."""
+    payload = two_colours(tmp_path)
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        declared = sum(info.file_size for info in archive.infolist())
+    monkeypatch.setattr(bambu3mf, "MAX_UNCOMPRESSED_BYTES", declared - 1)
+
+    with pytest.raises(PartSettingsUnwritableError, match="inflates past"):
+        with_part_defaults(payload, ((2, (("wall_loops", "4"),)),))
+    with pytest.raises(PartSettingsUnwritableError, match="inflates past"):
+        with_part_settings(payload, ((2, (("wall_loops", "4"),)),))
+    with pytest.raises(PartSettingsUnwritableError, match="inflates past"):
+        with_plate_settings(payload, (("bed_type", "Textured PEI Plate"),))
+
+    monkeypatch.setattr(bambu3mf, "MAX_UNCOMPRESSED_BYTES", declared)
+    assert part_values(
+        model_settings(with_part_defaults(payload, ((2, (("wall_loops", "4"),)),))), "wall_loops"
+    ) == [(1, []), (2, ["4"])]
+
+
 def test_slot_volumes_sum_each_slots_parts(tmp_path: Path) -> None:
     payload = two_colours(tmp_path)
 
@@ -712,10 +737,11 @@ def test_two_parts_of_a_slot_add_up(tmp_path: Path) -> None:
     assert slot_volumes(together, 1) == pytest.approx({1: 6400 + 2400}, abs=1e-6)
 
 
-def test_slot_volumes_of_a_painted_file_is_none(tmp_path: Path) -> None:
+def _painted(tmp_path: Path) -> bytes:
+    """Slot 1 a box with one face painted in slot 2's filament, and slot 2 a box."""
     box = trimesh.creation.box((10, 10, 10))
     codes = ("8",) + ("",) * (len(box.faces) - 1)
-    out = tmp_path / "model.3mf"
+    out = tmp_path / "painted.3mf"
     write_bambu_3mf(
         [
             ColourPart(1, "Color 1", "#FF0000", box, Paint(codes, ("#FF0000", "#00FF00"))),
@@ -724,8 +750,47 @@ def test_slot_volumes_of_a_painted_file_is_none(tmp_path: Path) -> None:
         out,
         thumbnails=None,
     )
+    return out.read_bytes()
 
-    assert slot_volumes(out.read_bytes(), 1) is None
+
+def test_slot_volumes_of_a_painted_file_is_none(tmp_path: Path) -> None:
+    assert slot_volumes(_painted(tmp_path), 1) is None
+
+
+def test_plate_volumes_tell_a_painted_part(tmp_path: Path) -> None:
+    assert plate_volumes(_painted(tmp_path), 1) == bambu3mf.PlateVolumes(None, painted=True)
+    plain = plate_volumes(two_colours(tmp_path), 1)
+    assert not plain.painted
+    assert plain.volumes == pytest.approx({1: 40 * 40 * 4, 2: 20 * 20 * 6}, abs=1e-6)
+    assert plate_volumes(b"not a zip", None) == bambu3mf.PlateVolumes(None, painted=False)
+
+
+def test_plate_volumes_past_the_triangle_cap_scan_for_painting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parse stops at the cap before it reads every part, so the model entries'
+    bytes are scanned for a painted triangle instead."""
+    monkeypatch.setattr(bambu3mf, "MAX_VOLUME_TRIANGLES", 5)
+
+    assert plate_volumes(_painted(tmp_path), 1) == bambu3mf.PlateVolumes(None, painted=True)
+    assert plate_volumes(two_colours(tmp_path), 1) == bambu3mf.PlateVolumes(None, painted=False)
+
+
+def test_the_painting_scan_finds_an_attribute_split_across_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bambu3mf, "MAX_VOLUME_TRIANGLES", 5)
+    payload = _painted(tmp_path)
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        entry = next(
+            archive.read(name)
+            for name in archive.namelist()
+            if name.endswith(".model") and b'paint_color="8"' in archive.read(name)
+        )
+    # A read ends inside the attribute's name.
+    monkeypatch.setattr(bambu3mf, "_CHUNK", entry.index(b'paint_color="8"') + 4)
+
+    assert plate_volumes(payload, 1).painted
 
 
 def test_slot_volumes_of_a_file_without_settings_or_a_zip_is_none(tmp_path: Path) -> None:

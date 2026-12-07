@@ -40,7 +40,7 @@ from scadbuddy.print_library.copies import left_unrecorded
 from scadbuddy.print_library.ids import is_native_id
 from scadbuddy.print_library.native import NativeLibrary, blob_key
 from scadbuddy.print_library.reads import reads_for
-from scadbuddy.render.bambu3mf import PartSettingsUnwritableError, slot_volumes, with_part_defaults
+from scadbuddy.render.bambu3mf import PartSettingsUnwritableError, plate_volumes, with_part_defaults
 from scadbuddy.slicing.component import NO_CONTENT_STORE, Slicing
 from scadbuddy.slicing.models import SlicePlateInput
 from scadbuddy.slicing.presets import (
@@ -90,7 +90,7 @@ COPY_CHANGED = "The copy changed while the slice started: slice again."
 #: copy ScadBuddy laid out, and could fill the spool's volume.
 MAX_INPUT_BYTES = MAX_DOWNLOAD_BYTES + LAYOUT_HEADROOM
 #: The slice's warning when the copy's parts cannot take the filament presets' per-part
-#: process values (#9992): its print-wide values still apply.
+#: process values (#9992), a painted part among them: its print-wide values still apply.
 FILAMENT_PARTS_SKIPPED = (
     "The filament presets' per-part process values were not applied: this file's parts"
     " cannot be read."
@@ -282,9 +282,11 @@ class SliceActivities:
         presets' process values applied (#9992): each slot's per-part ones as defaults on
         its printed parts, in a ``slice`` blob of its own when that changes the copy, and
         the print-wide ones in the process file. A plan's process override beats both.
-        Per-part values need no slot volumes; they are skipped, with
-        `FILAMENT_PARTS_SKIPPED`, when the copy's ``model_settings.config`` cannot
-        take them."""
+        Per-part values need no slot volumes. They are skipped, with
+        `FILAMENT_PARTS_SKIPPED`, for a copy with a painted part on the plate
+        (`plate_volumes`), which prints in several slots' filaments, and for a copy whose
+        ``model_settings.config`` cannot take them (`with_part_defaults`); the print-wide
+        values still apply."""
         stat = await content.stat(key)
         if stat is None:
             raise _refused(
@@ -293,10 +295,10 @@ class SliceActivities:
         copy = await content.read(stat.ref)
         plan = input.plan
         values = files.filament_process_values
-        volumes = await asyncio.to_thread(
-            slot_volumes, copy, None if plan.whole_file else input.plate_id
+        read = await asyncio.to_thread(
+            plate_volumes, copy, None if plan.whole_file else input.plate_id
         )
-        process = with_print_wide(files.process, print_wide(values, volumes), plan)
+        process = with_print_wide(files.process, print_wide(values, read.volumes), plan)
         defaults = tuple(
             (slot, tuple((k, joined_text(v)) for k, v in sorted(own.items())))
             for slot, own in sorted(per_part(values).items())
@@ -304,6 +306,8 @@ class SliceActivities:
         )
         if not defaults:
             return key, process, []
+        if read.painted:
+            return key, process, [FILAMENT_PARTS_SKIPPED]
         try:
             written = await asyncio.to_thread(
                 with_part_defaults, copy, defaults, skip=frozenset(plan.process_overrides)

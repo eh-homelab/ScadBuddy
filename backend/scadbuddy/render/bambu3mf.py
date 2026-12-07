@@ -1628,14 +1628,9 @@ def with_plate_settings(payload: bytes, settings: PlateOverrides | None) -> byte
     :class:`PartSettingsUnwritableError` as :func:`with_part_settings` does."""
     if not settings:
         return payload
-    try:
-        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-            if MODEL_SETTINGS_NAME not in archive.namelist():
-                return payload
-            raw = _read_capped(archive, MODEL_SETTINGS_NAME, MAX_MODEL_SETTINGS_BYTES)
-        text = raw.decode("utf-8")
-    except (zipfile.BadZipFile, ValueError) as error:
-        raise PartSettingsUnwritableError(str(error)) from error
+    text = _model_settings_text(payload)
+    if text is None:
+        return payload
     written = set_plate_settings(text, settings)
     if written == text:
         return payload
@@ -1952,19 +1947,37 @@ def _check_written(
                 raise PartSettingsUnwritableError(f"a part of slot {slot} did not take {key}")
 
 
-def _with_model_settings(payload: bytes, change: Callable[[str], str]) -> bytes:
-    """``payload`` with ``change`` applied to its ``model_settings.config``; unchanged
-    with no such file. Raises :class:`PartSettingsUnwritableError` for one past
-    :data:`MAX_MODEL_SETTINGS_BYTES` (read in chunks, never past it) or not UTF-8, and
-    whatever ``change`` raises."""
+def _model_settings_text(payload: bytes) -> str | None:
+    """``payload``'s ``model_settings.config`` as text, to be written into and rezipped
+    (:func:`rezipped`); ``None`` with no such file. Raises
+    :class:`PartSettingsUnwritableError` for an archive whose entries declare more than
+    :data:`MAX_UNCOMPRESSED_BYTES` in all, since the rezip inflates each entry it does
+    not copy raw, for a ``model_settings.config`` past
+    :data:`MAX_MODEL_SETTINGS_BYTES` (read in chunks, never past it), not UTF-8, or not
+    a zip."""
     try:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             if MODEL_SETTINGS_NAME not in archive.namelist():
-                return payload
+                return None
+            if sum(info.file_size for info in archive.infolist()) > MAX_UNCOMPRESSED_BYTES:
+                raise PartSettingsUnwritableError(
+                    f"the archive inflates past {MAX_UNCOMPRESSED_BYTES} bytes"
+                )
             raw = _read_capped(archive, MODEL_SETTINGS_NAME, MAX_MODEL_SETTINGS_BYTES)
-        text = raw.decode("utf-8")
+        return raw.decode("utf-8")
+    except PartSettingsUnwritableError:
+        raise
     except (zipfile.BadZipFile, ValueError) as error:
         raise PartSettingsUnwritableError(str(error)) from error
+
+
+def _with_model_settings(payload: bytes, change: Callable[[str], str]) -> bytes:
+    """``payload`` with ``change`` applied to its ``model_settings.config``; unchanged
+    with no such file. Raises :class:`PartSettingsUnwritableError` as
+    :func:`_model_settings_text` does, and whatever ``change`` raises."""
+    text = _model_settings_text(payload)
+    if text is None:
+        return payload
     return rezipped(payload, {MODEL_SETTINGS_NAME: change(text).encode("utf-8")})
 
 
@@ -2775,20 +2788,82 @@ def slot_volumes(payload: bytes, plate_id: int | None) -> dict[int, float] | Non
     faces), a file with no ``model_settings.config`` or a part whose mesh is not found, a
     nested object, or one past a read cap (:data:`MAX_MODEL_SETTINGS_BYTES`,
     :data:`MAX_UNCOMPRESSED_BYTES`, :data:`MAX_VOLUME_TRIANGLES`), or not readable."""
+    return plate_volumes(payload, plate_id).volumes
+
+
+@dataclass(frozen=True)
+class PlateVolumes:
+    """What :func:`plate_volumes` read of a plate's printed parts."""
+
+    #: Each slot's summed mesh volume (mm³), as :func:`slot_volumes` gives it.
+    volumes: dict[int, float] | None
+    #: Whether a printed part is painted, so it prints in more than its own slot's
+    #: filament. When a cap or an unreadable mesh stops the parse, any painting in the
+    #: file's model entries counts (:func:`_painted_anywhere`).
+    painted: bool
+
+
+def plate_volumes(payload: bytes, plate_id: int | None) -> PlateVolumes:
+    """:func:`slot_volumes`, and whether a printed part on the plate is painted, from
+    the one parse of the plate's meshes (#9992): a painted part prints in several slots'
+    filaments, so no one slot's per-part settings may set it. A file that is not a zip,
+    with no ``model_settings.config`` or with a nested object counts as not painted:
+    :func:`with_part_defaults` leaves the first unchanged and refuses the others."""
     try:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             if MODEL_SETTINGS_NAME not in archive.namelist():
-                return None
+                return PlateVolumes(None, painted=False)
             raw = _read_capped(archive, MODEL_SETTINGS_NAME, MAX_MODEL_SETTINGS_BYTES)
             settings = _parsed_model_settings(raw.decode("utf-8"))
-            return _slot_volumes(archive, settings, plate_id)
+            try:
+                return _slot_volumes(archive, settings, plate_id)
+            except PaintCodeTooLongError:
+                return PlateVolumes(None, painted=True)
+            except (zipfile.BadZipFile, KeyError, ValueError, ET.ParseError):
+                # A cap or an unreadable mesh stopped the parse before it saw every part.
+                return PlateVolumes(None, painted=_painted_anywhere(archive))
     except (zipfile.BadZipFile, KeyError, ValueError, ET.ParseError):
-        return None
+        return PlateVolumes(None, painted=False)
+
+
+#: A painted triangle's attribute, Bambu Studio's (:data:`PAINT_ATTRIBUTE`) or
+#: PrusaSlicer's (:data:`_PRUSA_PAINT`), with a value that is not empty.
+_PAINTED = re.compile(
+    rb'(?:%s(?<=\s%s)|mmu_segmentation)="[^"]' % ((PAINT_ATTRIBUTE.encode(),) * 2)
+)
+#: The bytes of one read kept for the next, so an attribute split across two reads is
+#: still found.
+_PAINTED_OVERLAP = 64
+
+
+def _painted_anywhere(archive: zipfile.ZipFile) -> bool:
+    """Whether a ``.model`` entry of ``archive`` holds a painted triangle (:data:`_PAINTED`),
+    found by scanning its bytes in :data:`_CHUNK` reads rather than parsing them. True
+    too when the entries inflate past :data:`MAX_UNCOMPRESSED_BYTES` in all, or one
+    cannot be read: painting that cannot be ruled out counts."""
+    total = 0
+    try:
+        for info in archive.infolist():
+            if not info.filename.endswith(".model"):
+                continue
+            tail = b""
+            with archive.open(info) as entry:
+                while chunk := entry.read(_CHUNK):
+                    total += len(chunk)
+                    if total > MAX_UNCOMPRESSED_BYTES:
+                        return True
+                    window = tail + chunk
+                    if _PAINTED.search(window):
+                        return True
+                    tail = window[-_PAINTED_OVERLAP:]
+    except (zipfile.BadZipFile, ValueError):
+        return True
+    return False
 
 
 def _slot_volumes(
     archive: zipfile.ZipFile, settings: ET.Element, plate_id: int | None
-) -> dict[int, float] | None:
+) -> PlateVolumes:
     instances: Counter[str] = Counter()
     for plate in settings.iter("plate"):
         if plate_id is None or _metadata_value(plate, "plater_id") == str(plate_id):
@@ -2800,7 +2875,7 @@ def _slot_volumes(
     if len(owners) != sum(1 for _ in settings.iter("part")) or any(
         obj.find(".//object") is not None for obj in settings.iter("object")
     ):
-        return None
+        return PlateVolumes(None, painted=False)
     wanted = [
         (part, slot, instances[owners[part].get("id", "")])
         for part, slot in _printed_parts(settings)
@@ -2808,7 +2883,7 @@ def _slot_volumes(
     ]
     volumes: dict[int, float] = {}
     if not wanted:
-        return volumes
+        return PlateVolumes(volumes, painted=False)
     triangles, size = MAX_VOLUME_TRIANGLES, MAX_UNCOMPRESSED_BYTES
     models: dict[str, ParsedModel] = {}
 
@@ -2828,6 +2903,10 @@ def _slot_volumes(
     item_scale: dict[str | None, float] = {}
     for item in root.iter(f"{{{CORE_NS}}}item"):
         item_scale.setdefault(item.get("objectid"), _scale(item.get("transform")))
+    # Each part is read past one whose mesh is not found, so a painted part after it is
+    # still seen.
+    found_all = True
+    painted = False
     for part, slot, count in wanted:
         part_id = part.get("id")
         owner = owners[part].get("id")
@@ -2841,10 +2920,12 @@ def _slot_volumes(
             None,
         )
         if component is None:
-            return None
+            found_all = False
+            continue
         path = (component.get(f"{{{PRODUCTION_NS}}}path") or "").lstrip("/") or ROOT_MODEL_NAME
         if path not in archive.namelist():
-            return None
+            found_all = False
+            continue
         found = model(path)
         mesh = next(
             (
@@ -2856,13 +2937,17 @@ def _slot_volumes(
             None,
         )
         arrays = found.meshes.get(mesh) if mesh is not None else None
-        if arrays is None or arrays.paint or arrays.prusa_painted:
-            return None
+        if arrays is None:
+            found_all = False
+            continue
+        if arrays.paint or arrays.prusa_painted:
+            painted = True
+            continue
         volume = abs(signed_volume(arrays.vertices, arrays.faces))
         volumes[slot] = volumes.get(slot, 0.0) + (
             volume * _scale(component.get("transform")) * item_scale.get(owner, 1.0) * count
         )
-    return volumes
+    return PlateVolumes(volumes if found_all and not painted else None, painted=painted)
 
 
 #: The colour an STL is wrapped in: it carries none, and a print recolors it for its
@@ -2925,5 +3010,19 @@ def rezipped(payload: bytes, changed: Mapping[str, bytes]) -> bytes:
             ):
                 copy_raw(source, info, out, date_time=ZIP_TIMESTAMP)
                 continue
-            out.writestr(entry, changed[name] if name in changed else archive.read(info))
+            out.writestr(entry, changed[name] if name in changed else _inflated(archive, info))
     return buffer.getvalue()
+
+
+def _inflated(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+    """``info``'s bytes, inflated in :data:`_CHUNK` reads, which :mod:`zipfile` stops at
+    the entry's declared size. ``archive.read`` inflates the whole compressed stream in
+    one call before it trims to that size, so a small entry declared over a bomb takes
+    its full inflated size in memory: measured 2026-12-06 on CPython 3.12.3, an entry
+    declared at 10 bytes over 200 MiB of deflated zeros peaked at 437 MiB under
+    ``tracemalloc`` with ``read`` and at 2 MiB in these reads."""
+    data = bytearray()
+    with archive.open(info) as entry:
+        while chunk := entry.read(_CHUNK):
+            data += chunk
+    return bytes(data)
