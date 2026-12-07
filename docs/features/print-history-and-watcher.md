@@ -18,6 +18,13 @@ housekeeping sweep (`housekeeping_auto_import_prints`) that links new archives t
 models; a LAN job start nudges it at once. LAN-only printers' jobs come from
 `printer_reports` through the `LanAutoImport` workflow.
 
+Stacks (#9561): core's area `print-groups` groups the history by the same file or by
+template family, with each group's counts, and lists one group's copies. It reads only
+ScadBuddy's own records (`print_links`, `print_sends`, `print_runs`, `print_outcomes`,
+`lan_print_archives`, `filament_spool_events`), never Bambuddy. A fact those records lack
+is null, or the status `unknown`. What a copy is, and what is unknown, is in
+[core's README, "Print groups"](../../tools/go/core/README.md#print-groups-9561).
+
 ## Code
 
 - UI: `frontend/src/pages/PrintsPage.tsx:38`, `PrintDetailPage.tsx`, `QueueItemPage.tsx`,
@@ -27,7 +34,8 @@ models; a LAN job start nudges it at once. LAN-only printers' jobs come from
 - Routes: `backend/scadbuddy/api/print_history.py` (`/prints`; Print again's file and seed:
   `_print_again`, `_again_seed`),
   `backend/scadbuddy/api/print_imports.py:92`, `backend/scadbuddy/api/print_attachments.py:49`,
-  `backend/scadbuddy/api/farm.py:31`.
+  `backend/scadbuddy/api/farm.py:31`; stacks: `GET /api/v1/print-groups` and
+  `…/{key}/copies` in `tools/go/core/internal/printgroups` (Go only).
 - Watcher: `backend/scadbuddy/print_watch/sweep.py`, `nudge.py`, `lan.py:298`;
   `backend/scadbuddy/workflows/lan_auto_import.py:80`.
 
@@ -42,6 +50,7 @@ models; a LAN job start nudges it at once. LAN-only printers' jobs come from
 ## Tests
 
 - Backend: `backend/tests/test_print_watch*.py`, `backend/tests/api/test_print_progress.py`.
+- Go: `tools/go/core/internal/printgroups/*_test.go`, `tools/go/core/print_groups_test.go`.
 - e2e: `frontend/e2e/print-history.spec.ts`, `print-detail.spec.ts`,
   `import-print.spec.ts`, `output-rename.spec.ts`.
 
