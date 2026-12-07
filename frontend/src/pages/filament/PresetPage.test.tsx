@@ -1205,9 +1205,10 @@ describe('the preset page', () => {
 
       it('shows the line after an edit that breaks the preset', async () => {
         setProcessValues({ process: { source: 'cloud', id: 'GP004' }, resolved: true, values: {}, own_process_presets_dropped: [] })
+        const seen = countReads()
         const { user } = show(DROPPED_PROCESS)
         expect(await screen.findByText('Process preset')).toBeInTheDocument()
-        await new Promise((done) => setTimeout(done, 50))
+        await waitFor(() => expect(seen.reads).toBe(1))
         expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument()
         setProcessValues({
           process: { source: 'cloud', id: 'GP004' },
