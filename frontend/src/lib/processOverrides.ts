@@ -53,16 +53,19 @@ export function sameOverrides(
  * prints with (`baseline`), is unset, so only a change is sent. Over a list baseline (a
  * per-extruder option), text with commas is sent as a list, so the backend sets each
  * position on its own (`slicing/presets.py` `apply_overrides`); one value with no comma
- * stays a string, which sets every position.
+ * stays a string, which sets every position. With `keepEqual` (#9992: the baseline may
+ * still lack values laid over it), text equal to the baseline is kept and sent.
  */
 export function withText<T extends Record<string, unknown>>(
   settings: T | undefined,
   key: string,
   text: string | null,
   baseline: unknown,
+  keepEqual = false,
 ): T {
   const next: Record<string, unknown> = { ...(settings ?? {}) }
-  if (text === null || text === '' || (baseline !== undefined && text === settingText(baseline))) delete next[key]
+  const unchanged = !keepEqual && baseline !== undefined && text === settingText(baseline)
+  if (text === null || text === '' || unchanged) delete next[key]
   else next[key] = Array.isArray(baseline) && text.includes(',') ? text.split(',').map((item) => item.trim()) : text
   return next as T
 }

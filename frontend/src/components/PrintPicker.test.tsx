@@ -3,7 +3,7 @@ import { HttpResponse, delay, http } from 'msw'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, printRunPoll, rackAlgorithmSave } from '../api/client'
-import type { AnalysisRequest, Output, PrinterRow, PrintRunRequest, PrintRunResult } from '../api/types'
+import type { AnalysisRequest, OrderItemPrintRequest, Output, PrinterRow, PrintRunRequest, PrintRunResult } from '../api/types'
 import { analysisReport, openEdgesDiagnostic } from '../mocks/analyzers'
 import { choicesView, nativeChoicesView, queuedResult } from '../mocks/choices'
 import * as fixtures from '../mocks/fixtures'
@@ -1855,6 +1855,210 @@ describe("PrintPicker · ScadBuddy's process presets (#9991)", () => {
 describe('PrintPicker · "Apply filament process values" (#9992)', () => {
   const filamentSwitch = () => screen.getByRole('switch', { name: 'Apply filament process values' })
 
+  /** Checks that answer the baselines with slot 1's filament values; each is held while `hold.on`. */
+  function filamentBaselines() {
+    const hold = { on: false, waiting: [] as (() => void)[] }
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/check', async ({ request }) => {
+        if (hold.on) await new Promise<void>((resolve) => hold.waiting.push(resolve))
+        const asked = new URL(request.url).searchParams.get('process_values') === 'true'
+        return HttpResponse.json({
+          errors: [],
+          warnings: [],
+          ...(asked
+            ? {
+                process_part_settings: {},
+                filament_process_values: [
+                  {
+                    slot: 1,
+                    ref: 'sb-41',
+                    name: 'PLA Speedy @H2C',
+                    per_part: { outer_wall_speed: ['250', '250'] },
+                    print_wide: { skirt_loops: '3' },
+                  },
+                ],
+                filament_print_wide: { skirt_loops: '3' },
+              }
+            : {}),
+        })
+      }),
+    )
+    const release = () => {
+      hold.on = false
+      for (const resolve of hold.waiting.splice(0)) resolve()
+    }
+    return { hold, release }
+  }
+
+  async function openSlicerSettings() {
+    await loaded()
+    await showAdvanced()
+    fireEvent.click(await screen.findByTestId('slicer-settings-toggle'))
+    const list = await screen.findByTestId('slicer-settings')
+    const field = (key: string) => within(list).getByTestId(`slicer-settings-${key}-value`)
+    // The process says 0; the filament preset's print-wide value 3 is what the slice uses.
+    await waitFor(() => expect(field('skirt_loops')).toHaveAttribute('placeholder', '3'))
+    return field
+  }
+
+  it('keeps the filament values over a slicer-setting edit, and reads no preset again', async () => {
+    const { hold, release } = filamentBaselines()
+    const checks = watch('POST', '/check')
+    renderPicker()
+    const field = await openSlicerSettings()
+    const asked = checks.urls.filter((url) => url.includes('process_values=true')).length
+
+    hold.on = true
+    fireEvent.change(field('wall_loops'), { target: { value: '4' } })
+    // At once, and while the check for the edit is out: still the filament's 3.
+    expect(field('skirt_loops')).toHaveAttribute('placeholder', '3')
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { wall_loops: '4' } }))
+    expect(field('skirt_loops')).toHaveAttribute('placeholder', '3')
+
+    // The process's 0, typed while that check is out, differs from the filament's 3: it is sent.
+    fireEvent.change(field('skirt_loops'), { target: { value: '0' } })
+    release()
+    await waitFor(() =>
+      expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { wall_loops: '4', skirt_loops: '0' } }),
+    )
+    expect(field('skirt_loops')).toHaveAttribute('placeholder', '3')
+    // A slicer setting does not decide the presets' values, so no later check reads them.
+    expect(checks.urls.filter((url) => url.includes('process_values=true'))).toHaveLength(asked)
+  })
+
+  it('sends a value equal to the process while a spool change has the filament values read again', async () => {
+    const { hold, release } = filamentBaselines()
+    const checks = watch('POST', '/check')
+    const { user } = renderPicker()
+    const field = await openSlicerSettings()
+
+    hold.on = true
+    const slot = screen.getByTestId('filament-slot-2')
+    await user.click(within(slot).getByTestId('change-slot-2'))
+    await user.click(within(slot).getByTestId('spool-22'))
+    // The spools decide the filament values: until the check answers, the process's 0 is
+    // not known to be what the slice takes, so it is still sent.
+    fireEvent.change(field('skirt_loops'), { target: { value: '0' } })
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { skirt_loops: '0' } }))
+    release()
+    await waitFor(() => expect(field('skirt_loops')).toHaveAttribute('placeholder', '3'))
+  })
+
+  it('shows the switch off and disabled when Bambuddy slices, and keeps what is remembered', async () => {
+    const remembered = watch('PUT', '/choices')
+    const { user } = renderPicker()
+    await loaded()
+    // On by default, but Bambuddy's slicer takes no filament values: shown off.
+    expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(filamentSwitch()).toBeDisabled()
+
+    const slot = await screen.findByTestId('filament-slot-2')
+    await user.click(within(slot).getByTestId('change-slot-2'))
+    await user.click(within(slot).getByTestId('spool-22'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await waitFor(() => expect(remembered.bodies).toHaveLength(1))
+    expect(remembered.bodies[0]).not.toHaveProperty('filament_process_values')
+  })
+
+  it("opens on Print again's switch, and keeps the remembered one when the print names none", async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...nativeChoicesView,
+          model_choices: { printer_id: null, filament_plan: [], filament_process_values: false },
+        }),
+      ),
+    )
+    const again = (seed: Partial<PrintRunRequest>) =>
+      renderPage(<PrintPicker open source={{ kind: 'output', output }} again={{ seed }} onClose={vi.fn()} onRan={vi.fn()} />)
+    const first = again({ printer_id: 1, plate_id: 1, copies: 1, filament_process_values: true })
+    await loaded()
+    await waitFor(() => expect(filamentSwitch()).toHaveAttribute('aria-checked', 'true'))
+    first.unmount()
+
+    again({ printer_id: 1, plate_id: 1, copies: 1 })
+    await loaded()
+    // The print's own seed is partial: a switch it names none of stays as remembered.
+    await waitFor(() => expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false'))
+  })
+
+  it("opens a batch step on its seed's switch, and on when a whole seed names none", async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...nativeChoicesView,
+          model_choices: { printer_id: null, filament_plan: [], filament_process_values: false },
+        }),
+      ),
+    )
+    const step = (seed: PrintRunRequest) =>
+      renderPage(
+        <PrintPicker
+          open
+          source={{ kind: 'output', output }}
+          onClose={vi.fn()}
+          onRan={vi.fn()}
+          batch={{
+            title: 'File 1 of 2',
+            strip: () => null,
+            seed,
+            seedIsOwn: true,
+            seedSlots: [],
+            onBack: null,
+            onSkip: vi.fn(),
+            onNext: vi.fn(),
+            onJump: vi.fn(),
+            last: false,
+            busy: false,
+          }}
+        />,
+      )
+    const seed = { printer_id: 1, plate_id: 1, copies: 1 } as PrintRunRequest
+    const first = step({ ...seed, filament_process_values: false })
+    await loaded()
+    await waitFor(() => expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false'))
+    first.unmount()
+
+    // A whole seed that leaves it out was chosen with the switch on, whatever is remembered.
+    step(seed)
+    await loaded()
+    await waitFor(() => expect(filamentSwitch()).toHaveAttribute('aria-checked', 'true'))
+  })
+
+  it("sends an order item's switch as shown, on as well as off, and names a change from the quote", async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const start = vi.fn<(body: OrderItemPrintRequest) => Promise<void>>(() => Promise.resolve())
+    const seed = {
+      printer_id: 1,
+      choices: { nozzles: [{ size: '0.4', flow: 'standard' }] },
+      all_plates: true,
+      filament_process_values: false,
+    } as PrintRunRequest
+    const { user } = renderPage(
+      <PrintPicker
+        open
+        source={{ kind: 'output', output }}
+        onClose={vi.fn()}
+        onRan={vi.fn()}
+        itemPrint={{ orderId: 'o1', itemId: 'i1', seed, start }}
+      />,
+    )
+    await loaded()
+    // The quote was off: the dialog opens off, and that is no change.
+    await waitFor(() => expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(screen.getByTestId('run-item-print')).toBeEnabled())
+    // The seed names no tier, so the notice may name the quality; never the switch.
+    expect(screen.queryByTestId('setup-unquoted')?.textContent ?? '').not.toContain('filament process values')
+
+    await user.click(filamentSwitch())
+    await waitFor(() => expect(screen.getByTestId('setup-unquoted')).toHaveTextContent(/filament process values/))
+    await user.click(screen.getByTestId('run-item-print'))
+    await waitFor(() => expect(start).toHaveBeenCalled())
+    expect(start.mock.calls[0]![0]).toMatchObject({ filament_process_values: true })
+  })
+
   it('the switch is on by default and sends nothing', async () => {
     server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
     const checks = watch('POST', '/check')
@@ -1864,6 +2068,9 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     await loaded()
     expect(filamentSwitch()).toHaveAttribute('aria-checked', 'true')
     expect(filamentSwitch()).toBeEnabled()
+    expect(
+      screen.getByText("A spool's ScadBuddy filament preset may give the slice its filament process values."),
+    ).toBeInTheDocument()
 
     // A spool other than the suggestion, so the print remembers its choices.
     const slot = await screen.findByTestId('filament-slot-2')
@@ -1943,48 +2150,17 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
   })
 
   it('sends a print-wide value equal to the process but not to the filament', async () => {
-    server.use(
-      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
-      http.post('/api/v1/print/outputs/:id/check', ({ request }) => {
-        const asked = new URL(request.url).searchParams.get('process_values') === 'true'
-        return HttpResponse.json({
-          errors: [],
-          warnings: [],
-          ...(asked
-            ? {
-                process_part_settings: {},
-                filament_process_values: [
-                  {
-                    slot: 1,
-                    ref: 'sb-41',
-                    name: 'PLA Speedy @H2C',
-                    per_part: { outer_wall_speed: ['250', '250'] },
-                    print_wide: { skirt_loops: '3' },
-                  },
-                ],
-                filament_print_wide: { skirt_loops: '3' },
-              }
-            : {}),
-        })
-      }),
-    )
+    filamentBaselines()
     const checks = watch('POST', '/check')
     renderPicker()
-    await loaded()
-    await showAdvanced()
-    fireEvent.click(await screen.findByTestId('slicer-settings-toggle'))
-    const list = await screen.findByTestId('slicer-settings')
-    // The process says 0; the filament preset's print-wide value 3 is what the slice uses.
-    await waitFor(() =>
-      expect(within(list).getByTestId('slicer-settings-skirt_loops-value')).toHaveAttribute('placeholder', '3'),
-    )
+    const field = await openSlicerSettings()
     const named = screen.getByTestId('filament-values-slots')
-    expect(named).toHaveTextContent('Slot 1')
-    expect(named).toHaveTextContent('PLA Speedy @H2C')
+    // NozzlePlan's form of a slot: "Slot N: name".
+    expect(named).toHaveTextContent('Slot 1: PLA Speedy @H2C')
     expect(named).toHaveTextContent('outer_wall_speed')
     expect(named).toHaveTextContent('skirt_loops')
 
-    fireEvent.change(within(list).getByTestId('slicer-settings-skirt_loops-value'), { target: { value: '0' } })
+    fireEvent.change(field('skirt_loops'), { target: { value: '0' } })
     await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { skirt_loops: '0' } }))
   })
 })

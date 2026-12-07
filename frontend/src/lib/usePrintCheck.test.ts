@@ -196,6 +196,49 @@ describe('usePrintCheck', () => {
     expect(check.mock.calls[2]![2]).toBe(true)
   })
 
+  it('keeps the filament values across a slicer-setting edit and reads no preset again (#9992)', async () => {
+    const baselines: PrintCheck = {
+      errors: [],
+      warnings: [],
+      rack: null,
+      process_part_settings: { top_shell_layers: 5 },
+      filament_process_values: [{ slot: 1, ref: 'sb-41', name: 'PLA Speedy @H2C', per_part: {}, print_wide: { skirt_loops: '3' } }],
+      filament_print_wide: { skirt_loops: '3' },
+    }
+    check.mockResolvedValue(baselines)
+    const { result, rerender } = renderHook(
+      ({ overrides, off }: { overrides?: Record<string, string>; off?: boolean }) =>
+        usePrintCheck(
+          SOURCE,
+          {
+            ...request('0.4'),
+            ...(overrides === undefined ? {} : { process_overrides: overrides }),
+            ...(off ? { filament_process_values: false } : {}),
+          },
+          true,
+        ),
+      { initialProps: {} as { overrides?: Record<string, string>; off?: boolean } },
+    )
+    await settle()
+    expect(result.current.filamentPrintWide).toEqual({ skirt_loops: '3' })
+
+    // A slicer setting typed in: the values hold at once, and the next check reads no preset.
+    rerender({ overrides: { wall_loops: '4' } })
+    expect(result.current.filamentPrintWide).toEqual({ skirt_loops: '3' })
+    expect(result.current.filamentProcessValues).toHaveLength(1)
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(check).toHaveBeenCalledTimes(2)
+    expect(check.mock.calls[1]![2]).toBe(false)
+    expect(result.current.filamentPrintWide).toEqual({ skirt_loops: '3' })
+
+    // The switch decides them: switched off, they are dropped until the next check answers.
+    check.mockResolvedValue({ ...baselines, filament_process_values: null, filament_print_wide: null })
+    rerender({ overrides: { wall_loops: '4' }, off: true })
+    expect(result.current.filamentPrintWide).toBeNull()
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(check.mock.calls[2]![2]).toBe(true)
+  })
+
   it("asks again after a check that could not read the process's values (#5686)", async () => {
     check
       .mockResolvedValueOnce({ errors: [], warnings: [], rack: null, process_part_settings: null })

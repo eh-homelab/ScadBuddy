@@ -3255,11 +3255,15 @@ export function PrintPicker({
                                 ? null
                                 : {
                                     ...processValues.values,
-                                    // #9992: the filament presets' print-wide values, over the process's.
-                                    ...(check.filamentPrintWide ?? {}),
+                                    // #9992: the filament presets' print-wide values, over the process's,
+                                    // while the slice takes them.
+                                    ...(filamentValuesChoice === true ? (check.filamentPrintWide ?? {}) : {}),
                                     ...(given?.kind === 'output' ? printSettings : {}),
                                   }
                             }
+                            // #9992: until the check has read them for these choices, a value equal
+                            // to the process's may differ from the filament's, so it is sent.
+                            partial={filamentValuesChoice === true && !check.processValuesRead}
                             unread={processValues.unread}
                             loading={processValues.loading}
                             onOpen={() => setSlicerOpened(true)}

@@ -41,6 +41,7 @@ import { keychainGlb } from '../glb'
 import { H2C_FILE, H2C_FILENAME, H2C_NOZZLES, h2cFilaments, h2cPlan } from '../h2c'
 import {
   MOCK_PROCESS_PARTS,
+  mockFilamentValues,
   mockLibraryChoices,
   mockLibraryOutput,
   mockSettings,
@@ -547,6 +548,7 @@ export const handlers = [
       warnings: [],
       rack: null,
       process_part_settings: asked ? MOCK_PROCESS_PARTS : null,
+      ...mockFilamentValues(asked, body),
       // #6758 — the prime tower judged before the slice.
       prime_tower: mockTowerCheck(body),
     } satisfies PrintCheck)

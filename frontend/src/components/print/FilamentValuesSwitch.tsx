@@ -22,15 +22,17 @@ function slotKeys(slot: SlotProcessValues): string[] {
 /**
  * #9992 — the request's `filament_process_values`. On (the default), each slot's ScadBuddy
  * filament preset sets its process values in the slice; off, none does. Remembered per
- * model or library file. Bambuddy's slicer takes none, so there it is disabled.
+ * model or library file. Bambuddy's slicer takes none, so there it shows off, disabled.
  */
 export function FilamentValuesSwitch({ checked, onChange, applied, slots = null }: Props) {
-  const named = applied && checked ? (slots ?? []).filter((slot) => slotKeys(slot).length > 0) : []
+  // Where none can apply it shows off; `checked` (what is remembered) is kept as it is.
+  const on = applied && checked
+  const named = on ? (slots ?? []).filter((slot) => slotKeys(slot).length > 0) : []
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <Switch
         id="print-filament-values"
-        checked={checked}
+        checked={on}
         disabled={!applied}
         onCheckedChange={onChange}
         aria-describedby="print-filament-values-help"
@@ -41,17 +43,17 @@ export function FilamentValuesSwitch({ checked, onChange, applied, slots = null 
         {!applied
           ? FILAMENT_VALUES_OFF_TEXT
           : checked
-            ? "Each spool's ScadBuddy filament preset sets its own slicer values."
-            : 'No filament preset changes the slicer values.'}
+            ? "A spool's ScadBuddy filament preset may give the slice its filament process values."
+            : 'The slice takes no filament process values.'}
       </span>
       {named.length > 0 && (
         <ul className="grid w-full gap-0.5 text-xs text-muted-foreground" data-testid="filament-values-slots">
           {named.map((slot) => (
             <li key={slot.slot}>
               <span className="text-foreground">
-                Slot {slot.slot}, {slot.name}
+                Slot {slot.slot}: {slot.name}
               </span>
-              : <span className="font-mono break-all">{slotKeys(slot).join(', ')}</span>
+              <span className="block font-mono break-all">{slotKeys(slot).join(', ')}</span>
             </li>
           ))}
         </ul>

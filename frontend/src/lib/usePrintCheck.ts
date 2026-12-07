@@ -26,8 +26,10 @@ export interface PrintCheckState {
   reload: () => void
   /**
    * #5627 — a check of this source read the process's part settings for the choices as
-   * they stand now. Only the request's own `part_settings` may differ: they do not change
-   * the process's values, and a field typed in must stay enabled. A later check that
+   * they stand now. Only the request's own `part_settings` and `process_overrides` may
+   * differ: they do not change the process's values or the filament presets' (#9992), a
+   * field typed in must stay enabled, and a value typed in "Slicer settings" is compared
+   * with the values already read. A later check that
    * failed does not drop them (#5686); another process's values are never used. It is
    * also true for an answer that asked and got no values (`process_part_settings: null`),
    * so the controls turn on, empty; the next check asks again for that case (#5698).
@@ -52,10 +54,13 @@ export interface PrintCheckState {
   filamentPrintWide: NonNullable<PrintCheck['filament_print_wide']> | null
 }
 
-/** The request without its `part_settings`: what decides the process's values. */
+/**
+ * The request without its `part_settings` and `process_overrides`: what decides the
+ * process's values and the filament presets' (#9992).
+ */
 function processKey(request: string | null): string | null {
   if (request === null) return null
-  const { part_settings: _ignored, ...rest } = JSON.parse(request) as PrintRunRequest
+  const { part_settings: _parts, process_overrides: _overrides, ...rest } = JSON.parse(request) as PrintRunRequest
   return JSON.stringify(rest)
 }
 
@@ -66,9 +71,10 @@ function processKey(request: string | null): string | null {
  * nothing. `processValues` (#5627) asks for the process's part settings too; asking
  * reads again, though the request is the same. They are asked for only until a check
  * has read them for this source and `processKey` (#5686): a settled edit of
- * `part_settings` alone does not read the preset again. A check that asked and got none
- * (`process_part_settings: null`: the preset could not be read, or the check refused
- * first) does not count, so the next check asks again. A dialog that stops asking
+ * `part_settings` or `process_overrides` alone does not read the presets again (#9992).
+ * A check that asked and got none (`process_part_settings: null`: the preset could not
+ * be read, or the check refused first) does not count, so the next check asks again.
+ * A dialog that stops asking
  * (it closed, it has no source, its source takes no settings per part, or its choices
  * are not loaded) drops what was read, so it reads the preset again when it asks again.
  */

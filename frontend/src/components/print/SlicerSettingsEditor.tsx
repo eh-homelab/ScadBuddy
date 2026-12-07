@@ -29,6 +29,11 @@ type Props<T extends Record<string, unknown>> = {
   unread?: string | null
   /** The values are being read. */
   loading?: boolean
+  /**
+   * #9992 — `baseline` may still lack values laid over it (a check is reading them): a
+   * value typed equal to it is kept and sent, since the slice may take another.
+   */
+  partial?: boolean
   disabled?: boolean
   /** The disclosure opened: the dialog then reads the process's values. */
   onOpen?: () => void
@@ -53,6 +58,7 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
   baseline,
   unread = null,
   loading = false,
+  partial = false,
   disabled = false,
   onOpen,
   example = 'skirt_loops',
@@ -79,12 +85,12 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
   )
   const rows = matching.slice(0, SHOWN_ROWS)
   const changed = changedCount(value)
-  const update = (key: string, text: string | null) => onChange(withText(value, key, text, baseline?.[key]))
+  const update = (key: string, text: string | null) => onChange(withText(value, key, text, baseline?.[key], partial))
 
   function add() {
     const key = newKey.trim()
     if (key === '') return
-    onChange(withText(value, key, newValue, baseline?.[key]))
+    onChange(withText(value, key, newValue, baseline?.[key], partial))
     setNewKey('')
     setNewValue('')
     setSearch(key)

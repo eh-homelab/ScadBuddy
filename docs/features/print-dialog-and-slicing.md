@@ -50,11 +50,16 @@ slot's per-part values also sit under the template's in `slot_part_settings`
 value (`FILAMENT_PARTS_SKIPPED`), so the check lists no slot's `per_part` value and lays
 none.
 The dialog shows the switch under the spools (`components/print/FilamentValuesSwitch.tsx`),
-disabled with a note while `ChoicesView.own_process_presets_applied` is false, and sends
+shown off and disabled with a note while `ChoicesView.own_process_presets_applied` is
+false (what is remembered stays as it is). An order item's print sends the switch either
+way, so a change from the quote is refused `requote_needed`; every other request sends
 `false` only when it is off. Once "Slicer settings" or a slot's settings is opened, the
 check reads the baselines: the switch names each slot's preset and its keys, and "Slicer
 settings" compares with `filament_print_wide` laid over the process's values, so a value
-equal to what the slice takes is not sent.
+equal to what the slice takes is not sent. An edit in "Slicer settings" keeps the values
+read and reads no preset again (`usePrintCheck` `processKey`); a change of the spools, the
+switch, the printer or the plate drops them until the next check answers, and meanwhile a
+value equal to the process's is sent (`SlicerSettingsEditor` `partial`).
 
 The quality step (`components/print/QualityStep.tsx`) chooses the process: the tier's,
 or any process for the nozzle size in its "Bambu" group (`ChoicesView.processes`). On the
