@@ -24,57 +24,96 @@ type Version struct {
 	// the default one (`preset_history.default_message`) (#9989).
 	Commit  *string `json:"commit"`
 	Message *string `json:"message"`
+	// BaseID and BaseVersion are the pin the version was written with, null for a whole
+	// version; Pulled is whether a pull from the base wrote it (#9990).
+	BaseID      *int64 `json:"base_id"`
+	BaseVersion *int32 `json:"base_version"`
+	Pulled      bool   `json:"pulled"`
 }
 
-// Detail is one preset: its row, its versions newest first, and the current version's
-// document without credential keys (plan ruling R15). Document is nil and DocumentError
-// names why when the document was not read.
+// Detail is one preset: its row, its versions newest first, the current version's
+// document without credential keys (plan ruling R15), and the presets that fork it, by
+// name. Document is nil and DocumentError names why when the document was not read.
 type Detail struct {
 	Row
 	Versions      []Version `json:"versions"`
 	Document      any       `json:"document"`
 	DocumentError *string   `json:"document_error"`
+	Forks         []ForkRow `json:"forks"`
 }
 
 var errNoPreset = errors.New("no such filament preset")
 
-// read is the preset's row and versions, in one read-only snapshot.
-func read(ctx context.Context, pool *pgxpool.Pool, id int64) (*Row, []Version, error) {
+// read is the preset's row, versions and forks, in one read-only snapshot.
+func read(ctx context.Context, pool *pgxpool.Pool, id int64) (*Row, []Version, []ForkRow, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	res, err := tx.Query(ctx, selectRows+` WHERE p.id = $1`, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	rows, err := scanRows(res)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if len(rows) == 0 {
-		return nil, nil, errNoPreset
+		return nil, nil, nil, errNoPreset
 	}
-	res, err = tx.Query(ctx, `
-		SELECT version, sha256, made_by, made_at, fetch_run_id::text, bb_updated_at, commit, message
+	versions, err := readVersions(ctx, tx, id)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	forks, err := readForks(ctx, tx, id)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return &rows[0], versions, forks, nil
+}
+
+func readVersions(ctx context.Context, tx pgx.Tx, id int64) ([]Version, error) {
+	res, err := tx.Query(ctx, `
+		SELECT version, sha256, made_by, made_at, fetch_run_id::text, bb_updated_at, commit, message,
+		       base_id, base_version, pulled
 		FROM filament_preset_versions WHERE preset_id = $1 ORDER BY version DESC`, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer res.Close()
 	versions := []Version{}
 	for res.Next() {
 		var v Version
-		if err := res.Scan(&v.Version, &v.SHA256, &v.MadeBy, &v.MadeAt, &v.FetchRunID, &v.BBUpdatedAt, &v.Commit, &v.Message); err != nil {
-			return nil, nil, err
+		if err := res.Scan(&v.Version, &v.SHA256, &v.MadeBy, &v.MadeAt, &v.FetchRunID, &v.BBUpdatedAt, &v.Commit, &v.Message,
+			&v.BaseID, &v.BaseVersion, &v.Pulled); err != nil {
+			return nil, err
 		}
 		versions = append(versions, v)
 	}
-	if err := res.Err(); err != nil {
-		return nil, nil, err
+	return versions, res.Err()
+}
+
+// readForks is the presets that pin preset id as their base, in the list's order.
+func readForks(ctx context.Context, tx pgx.Tx, id int64) ([]ForkRow, error) {
+	res, err := tx.Query(ctx, `
+		SELECT f.id, f.name, f.base_version, f.base_version < p.version
+		FROM filament_presets f JOIN filament_presets p ON p.id = f.base_id
+		WHERE f.base_id = $1 ORDER BY lower(f.name), f.id`, id)
+	if err != nil {
+		return nil, err
 	}
-	return &rows[0], versions, nil
+	defer res.Close()
+	forks := []ForkRow{}
+	for res.Next() {
+		var f ForkRow
+		if err := res.Scan(&f.ID, &f.Name, &f.BaseVersion, &f.Behind); err != nil {
+			return nil, err
+		}
+		f.Ref = ref(f.ID)
+		forks = append(forks, f)
+	}
+	return forks, res.Err()
 }
 
 func serveDetail(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, blobs Blobs) {
@@ -101,13 +140,15 @@ func answerDetail(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, bl
 }
 
 // detailOf is preset id's Detail, or errNoPreset. A document that was not read is a
-// DocumentError, not an error.
+// DocumentError, not an error, and a fork's base document that was not read is a
+// ChangesError (withForkState).
 func detailOf(r *http.Request, pool *pgxpool.Pool, blobs Blobs, id int64) (*Detail, error) {
-	row, versions, err := read(r.Context(), pool, id)
+	row, versions, forks, err := read(r.Context(), pool, id)
 	if err != nil {
 		return nil, err
 	}
-	detail := Detail{Row: *row, Versions: versions}
+	rows := withForkState(r.Context(), blobs, []Row{*row})
+	detail := Detail{Row: rows[0], Versions: versions, Forks: forks}
 	doc, code, err := readDocument(r.Context(), blobs, row.blobKey)
 	if code == "" && err != nil {
 		return nil, err

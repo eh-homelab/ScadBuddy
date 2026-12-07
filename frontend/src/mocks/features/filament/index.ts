@@ -167,6 +167,7 @@ export function locationExists(id: string): boolean {
 
 /** #7169 — the spool types, archived ones too, for the inventory mock's `nextItemNumber`. */
 export const mockTypes = (): readonly { number: number }[] => state.types
+export const hasMockType = (id: string): boolean => state.types.some((one) => one.id === id)
 
 /** #8683 — the SB numbers a native print run waits for (`GET /spools?awaited=true`); none by default. */
 let awaitedNumbers: number[] = []

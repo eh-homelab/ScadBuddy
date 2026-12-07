@@ -1,4 +1,4 @@
-"""Filament presets' git repository, ``data/presets`` (#9989): each version row of
+"""Filament presets' git repository, ``data/filament-presets`` (#9989): each version row of
 ``filament_preset_versions`` becomes one commit, and the row keeps its sha."""
 
 from __future__ import annotations
@@ -19,15 +19,21 @@ from temporalio.testing import ActivityEnvironment
 from scadbuddy import main
 from scadbuddy.core.gitrepo import MAX_SUBJECT, GitError, GitTimeoutError, RepoHold
 from scadbuddy.filament import preset_history
+from scadbuddy.filament.preset_forks import HEADER_KEY, ForkPin
 from scadbuddy.filament.preset_history import (
     BACKFILL_LOCK,
     PRESET_TRAILER,
     PRESET_VERSION_TRAILER,
+    PULLED_TRAILER,
     PresetHistory,
     backfill_at_start,
     commit_all_pending,
     commit_pending,
+    detach_message,
+    fork_message,
     preset_path,
+    pull_message,
+    rebase_message,
 )
 from scadbuddy.filament.rfid_push import try_lock_on
 from scadbuddy.filament.sb_presets import create_on, document_bytes, keep_document, version_on
@@ -64,12 +70,24 @@ def _doc(name: str, low: str = "210", **over: Any) -> dict[str, Any]:
 
 
 async def _create(
-    pool: PgPool, blobs: LocalBlobStore, name: str, doc: dict[str, Any], at: datetime
+    pool: PgPool,
+    blobs: LocalBlobStore,
+    name: str,
+    doc: dict[str, Any],
+    at: datetime,
+    fork: ForkPin | None = None,
 ) -> int:
     key, sha256 = await keep_document(blobs, document_bytes(doc))
     with pool.connection() as conn, conn.transaction():
         made = create_on(
-            conn, name=name, source="manual", key=key, sha256=sha256, doc=doc, made_by="user:ann"
+            conn,
+            name=name,
+            source="manual",
+            key=key,
+            sha256=sha256,
+            doc=doc,
+            made_by="user:ann",
+            fork=fork,
         )
         conn.execute(
             "UPDATE filament_preset_versions SET made_at = %s WHERE preset_id = %s", (at, made)
@@ -84,11 +102,21 @@ async def _edit(
     name: str,
     doc: dict[str, Any],
     at: datetime,
+    fork: ForkPin | None = None,
+    pulled: bool = False,
 ) -> int:
     key, sha256 = await keep_document(blobs, document_bytes(doc))
     with pool.connection() as conn, conn.transaction():
         version = version_on(
-            conn, preset_id, name=name, key=key, sha256=sha256, doc=doc, made_by="user:ann"
+            conn,
+            preset_id,
+            name=name,
+            key=key,
+            sha256=sha256,
+            doc=doc,
+            made_by="user:ann",
+            fork=fork,
+            pulled=pulled,
         )
         assert version is not None
         conn.execute(
@@ -543,3 +571,217 @@ async def test_the_sweep_waits_out_a_held_write_lock_with_a_warning(
     [record] = [r for r in caplog.records if r.name == "scadbuddy.main"]
     assert record.levelno == logging.WARNING
     assert record.exc_info is None
+
+
+def _commit_of(pool: PgPool, preset_id: int, version: int) -> str | None:
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT commit FROM filament_preset_versions WHERE preset_id = %s AND version = %s",
+            (preset_id, version),
+        ).fetchone()
+    assert row is not None
+    found: str | None = row["commit"]
+    return found
+
+
+def _header(base: int, version: int, commit: str | None) -> dict[str, Any]:
+    return {"base": f"sb-{base}", "base_version": version, "base_commit": commit}
+
+
+async def _fork_of_v2(
+    pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> tuple[int, int]:
+    """sb-<base> v1 committed and v2 pending, made at T0+5m; sb-<fork> v1 pinned to the
+    base's v2, made earlier, at T0+1m, so it comes first in the order."""
+    base = await _create(pool, blobs, "Base", _doc("Base", b="1"), T0)
+    await commit_pending(history, pool, blobs)
+    await _edit(pool, blobs, base, "Base", _doc("Base", b="3"), T0 + timedelta(minutes=5))
+    fork = await _create(
+        pool,
+        blobs,
+        "Fork",
+        _doc("Fork", b="2"),
+        T0 + timedelta(minutes=1),
+        ForkPin.of(base, 2, ["b"]),
+    )
+    return base, fork
+
+
+async def test_a_fork_version_commits_its_own_keys_and_the_header(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> None:
+    base = await _create(pg_pool, blobs, "Base", _doc("Base", a="1", b="1"), T0)
+    await commit_pending(history, pg_pool, blobs)
+    merged = _doc("Fork", a="1", b="2", printhost_apikey="secret-key")
+    fork = await _create(
+        pg_pool,
+        blobs,
+        "Fork",
+        merged,
+        T0 + timedelta(minutes=1),
+        ForkPin.of(base, 1, ["b", "printhost_apikey"]),
+    )
+
+    assert await commit_pending(history, pg_pool, blobs) == 1
+
+    (only,) = history.log_for(preset_path(fork))
+    raw = history.read_at(only.commit, preset_path(fork)).decode()
+    header = _header(base, 1, _commit_of(pg_pool, base, 1))
+    expected = {HEADER_KEY: header, "b": "2", "name": "Fork"}
+    assert raw == json.dumps(expected, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    assert _commit_of(pg_pool, fork, 1) == only.commit
+    assert PULLED_TRAILER not in only.trailers
+    assert "printhost_apikey" not in raw
+
+
+async def test_a_fork_version_waits_for_its_base_commit(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> None:
+    """The fork comes first in the order and waits for its base version's commit, which
+    the same run makes; the run then reads the fork again."""
+    base, fork = await _fork_of_v2(pg_pool, blobs, history)
+
+    assert await commit_pending(history, pg_pool, blobs) == 2
+
+    base_v2 = _commit_of(pg_pool, base, 2)
+    assert base_v2
+    (only,) = history.log_for(preset_path(fork))
+    newest_first = [c.commit for c in history.log_for(".")]
+    assert newest_first.index(only.commit) < newest_first.index(base_v2)
+    committed = json.loads(history.read_at(only.commit, preset_path(fork)))
+    assert committed[HEADER_KEY] == _header(base, 2, base_v2)
+
+
+async def test_a_fork_waits_while_its_base_version_cannot_be_committed(
+    pg_pool: PgPool,
+    blobs: LocalBlobStore,
+    history: PresetHistory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The base version's blob is lost: the base is logged at warning, and its fork waits
+    with a debug line only."""
+    base, fork = await _fork_of_v2(pg_pool, blobs, history)
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "UPDATE filament_preset_versions SET blob_key = %s"
+            " WHERE preset_id = %s AND version = 2",
+            ("f" * 64, base),
+        )
+
+    with caplog.at_level(logging.DEBUG, logger="scadbuddy.filament.preset_history"):
+        assert await commit_pending(history, pg_pool, blobs) == 0
+
+    assert _commit_of(pg_pool, fork, 1) is None
+    assert history.log_for(preset_path(fork)) == []
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert [getattr(r, "preset_id", None) for r in warnings] == [base]
+    assert any(
+        getattr(r, "preset_id", None) == fork and r.levelno == logging.DEBUG for r in caplog.records
+    )
+
+
+class _Counting(LocalBlobStore):
+    """A blob store that records the keys it is asked to read."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.reads: list[str] = []
+
+    async def read_file(self, key: str, name: str) -> bytes | None:
+        self.reads.append(key)
+        return await super().read_file(key, name)
+
+
+async def test_a_waiting_fork_reads_no_blob(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory
+) -> None:
+    store = _Counting(tmp_path / "counted")
+    base, _ = await _fork_of_v2(pg_pool, store, history)
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "UPDATE filament_preset_versions SET blob_key = %s"
+            " WHERE preset_id = %s AND version = 2",
+            ("f" * 64, base),
+        )
+    store.reads.clear()
+
+    assert await commit_pending(history, pg_pool, store) == 0
+
+    assert store.reads == ["f" * 64]
+
+
+async def test_a_waiting_fork_never_holds_back_its_base_under_a_limit(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> None:
+    """With a limit of one, the waiting fork is the first row read: the run passes it and
+    commits its base; the next run commits the fork."""
+    base, fork = await _fork_of_v2(pg_pool, blobs, history)
+
+    assert await commit_pending(history, pg_pool, blobs, limit=1) == 1
+    assert _commit_of(pg_pool, base, 2)
+    assert _commit_of(pg_pool, fork, 1) is None
+
+    assert await commit_pending(history, pg_pool, blobs, limit=1) == 1
+    assert _commit_of(pg_pool, fork, 1)
+
+
+async def test_a_pull_carries_its_trailer(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> None:
+    base = await _create(pg_pool, blobs, "Base", _doc("Base", b="1"), T0)
+    await _edit(pg_pool, blobs, base, "Base", _doc("Base", b="3"), T0 + timedelta(minutes=1))
+    fork = await _create(
+        pg_pool,
+        blobs,
+        "Fork",
+        _doc("Fork", b="2"),
+        T0 + timedelta(minutes=2),
+        ForkPin.of(base, 1, ["b"]),
+    )
+    await _edit(
+        pg_pool,
+        blobs,
+        fork,
+        "Fork",
+        _doc("Fork", b="3"),
+        T0 + timedelta(minutes=3),
+        fork=ForkPin.of(base, 2, []),
+        pulled=True,
+    )
+
+    await commit_pending(history, pg_pool, blobs)
+
+    log = history.log_for(preset_path(fork))
+    assert log[0].trailers[PULLED_TRAILER] == f"sb-{base}@2"
+    assert PULLED_TRAILER not in log[1].trailers
+    committed = json.loads(history.read_at(log[0].commit, preset_path(fork)))
+    header = _header(base, 2, _commit_of(pg_pool, base, 2))
+    assert committed == {HEADER_KEY: header, "name": "Fork"}
+
+
+async def test_a_detached_version_commits_the_whole_document(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> None:
+    base = await _create(pg_pool, blobs, "Base", _doc("Base", a="1", b="1"), T0)
+    merged = _doc("Fork", a="1", b="2")
+    fork = await _create(
+        pg_pool, blobs, "Fork", merged, T0 + timedelta(minutes=1), ForkPin.of(base, 1, ["b"])
+    )
+    await _edit(pg_pool, blobs, fork, "Fork", merged, T0 + timedelta(minutes=2), fork=None)
+
+    assert await commit_pending(history, pg_pool, blobs) == 3
+
+    log = history.log_for(preset_path(fork))
+    assert [c.trailers[PRESET_VERSION_TRAILER] for c in log] == ["2", "1"]
+    raw = history.read_at(log[0].commit, preset_path(fork)).decode()
+    assert raw == json.dumps(merged, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    assert HEADER_KEY in json.loads(history.read_at(log[1].commit, preset_path(fork)))
+
+
+def test_the_fork_messages() -> None:
+    assert fork_message(1, 4)(2) == "Fork sb-2 from sb-1 version 4"
+    assert pull_message(2, 1, 5, 0, 0) == "Pull sb-1 v5 into sb-2"
+    assert pull_message(2, 1, 5, 0, 3) == "Pull sb-1 v5 into sb-2, kept 0 of 3 conflicts"
+    assert pull_message(2, 1, 5, 2, 3) == "Pull sb-1 v5 into sb-2, kept 2 of 3 conflicts"
+    assert detach_message(2, 1) == "Detach sb-2 from sb-1"
+    assert rebase_message(2, 1, 6) == "Rebase sb-2 onto sb-1 version 6"

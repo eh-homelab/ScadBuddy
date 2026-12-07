@@ -1,13 +1,16 @@
-"""Filament presets' own git repository, ``data/presets`` (#9989, spec
+"""Filament presets' own git repository, ``data/filament-presets`` (#9989, spec
 2026-12-06-preset-forks-design.md "Repository").
 
 Postgres stays the record of a preset's versions (``filament_preset_versions``); this
 repository is their history. Each version is one commit of ``filament/<id>.json``, named by
 the stable ``sb-<id>`` and never by name, holding the version's document without its
-credential keys (`core/credentials.py`), sorted and indented. A version commit carries
-the trailers ``ScadBuddy-Preset: sb-<id>`` and ``ScadBuddy-Preset-Version: <n>``, and
-``ScadBuddy-Agent-Principal: <made_by>`` when ``made_by`` is one printable token; its date
-is the version's ``made_at``.
+credential keys (`core/credentials.py`), sorted and indented. A fork version's file holds
+only its own keys and the header naming its base, version and the base version's commit
+(`preset_forks.fork_file`, #9990); it waits until that base version has a commit. A
+version commit carries the trailers ``ScadBuddy-Preset: sb-<id>`` and
+``ScadBuddy-Preset-Version: <n>``, ``ScadBuddy-Agent-Principal: <made_by>`` when
+``made_by`` is one printable token, and ``ScadBuddy-Preset-Pulled: sb-<base>@<n>`` on a
+version a pull wrote; its date is the version's ``made_at``.
 
 Git is written after a write's transaction commits, never inside it. :func:`commit_pending`
 commits every version row whose ``commit`` is NULL, oldest first and each preset's in
@@ -17,8 +20,9 @@ never committed again; each chunk's lookup and its commits share the write lock,
 on two replicas at once commit each version once.
 
 Each write path runs :func:`commit_written` after its transaction
-(`preset_writes.py`'s copy, edit and restore, `profile_fetch.import_run`, and `sb_presets.py`'s
-`refresh_bambuddy` and `adopt_held`); a failure there is logged and never fails the write.
+(`preset_writes.py`'s copy, edit and restore, `preset_fork_writes.py`'s fork, pull, detach and
+re-base, `profile_fetch.import_run`, and `sb_presets.py`'s `refresh_bambuddy` and
+`adopt_held`); a failure there is logged and never fails the write.
 The API's start runs :func:`backfill_at_start` (`slicing/component.py`), and the
 housekeeping sweep ``PRESET_HISTORY_SWEEP`` runs :func:`sweep_pending`
 (`workflows/housekeeping.py`), so a version a write left without its commit gets it; the
@@ -31,11 +35,11 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from psycopg import Connection
 from psycopg.rows import DictRow
@@ -56,6 +60,7 @@ from scadbuddy.core.gitrepo import (
     RepoCoordinator,
     is_control,
 )
+from scadbuddy.filament.preset_forks import ForkPin, fork_file
 from scadbuddy.filament.rfid_push import acquire_lock
 from scadbuddy.orders.attachments import read_blob
 from scadbuddy.slicing.own_presets import sb_ref
@@ -67,6 +72,8 @@ Conn = Connection[DictRow]
 
 PRESET_TRAILER: Final = "ScadBuddy-Preset"
 PRESET_VERSION_TRAILER: Final = "ScadBuddy-Preset-Version"
+#: On a version a pull wrote: the base and its version pulled, ``sb-<base>@<n>``.
+PULLED_TRAILER: Final = "ScadBuddy-Preset-Pulled"
 #: How many version documents :func:`commit_pending` reads from the blob store at once.
 BLOB_READS: Final = 8
 #: How many versions :meth:`PresetHistory.commit_versions` commits under one hold of the
@@ -88,7 +95,7 @@ WRITE_COMMIT_LIMIT: Final = 20
 #: Where an import's versions came from, in their commit messages (:func:`import_message`).
 FROM_3DFP: Final = "3DFP"
 FROM_BAMBUDDY: Final = "Bambuddy"
-_TRAILERS = (PRESET_TRAILER, PRESET_VERSION_TRAILER, PRINCIPAL_TRAILER)
+_TRAILERS = (PRESET_TRAILER, PRESET_VERSION_TRAILER, PRINCIPAL_TRAILER, PULLED_TRAILER)
 _FORMAT = "--format=format:%x1e%H%x1f%aI%x1f%s" + "".join(
     f"%x1f%(trailers:key={key},valueonly,separator=%x2c)" for key in _TRAILERS
 )
@@ -103,11 +110,25 @@ def file_text(document: bytes) -> str:
     """A stored document as the repository keeps it: without credential keys, sorted,
     indented by two, one newline at the end. ``ValueError`` for bytes that are not a JSON
     object."""
+    return _dumped(_stripped_document(document))
+
+
+def fork_text(document: bytes, pin: ForkPin, base_commit: str) -> str:
+    """A fork version's stored document as the repository keeps it: its own keys and the
+    header naming its base (`preset_forks.fork_file`), dumped as `file_text` dumps a
+    document. ``ValueError`` for bytes that are not a JSON object."""
+    return _dumped(fork_file(_stripped_document(document), pin, base_commit))
+
+
+def _stripped_document(document: bytes) -> dict[str, Any]:
     found = json.loads(document)
     if not isinstance(found, dict):
         raise ValueError("the document is not a JSON object")
-    stripped = strip_credentials(found)
-    return json.dumps(stripped, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    return strip_credentials(found)
+
+
+def _dumped(document: Mapping[str, Any]) -> str:
+    return json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
 def default_message(preset_id: int, version: int, name: str, message: str | None) -> str:
@@ -129,6 +150,35 @@ def import_message(origin: str) -> Callable[[int], str]:
 def restore_message(preset_id: int, version: int) -> str:
     """The message of a version a restore wrote: ``Restore sb-<id> to version <n>``."""
     return f"Restore {sb_ref(preset_id)} to version {version}"
+
+
+def fork_message(base_id: int, base_version: int) -> Callable[[int], str]:
+    """The message of a fork's first version, from the fork's id:
+    ``Fork sb-<id> from sb-<base> version <n>``; `sb_presets.create_on` calls it with the
+    new id."""
+    return lambda preset_id: (
+        f"Fork {sb_ref(preset_id)} from {sb_ref(base_id)} version {base_version}"
+    )
+
+
+def pull_message(preset_id: int, base_id: int, base_version: int, kept: int, conflicts: int) -> str:
+    """The message of a version a pull wrote: ``Pull sb-<base> v<n> into sb-<id>``, and
+    ``, kept <k> of <c> conflicts`` when the pull had conflicts."""
+    message = f"Pull {sb_ref(base_id)} v{base_version} into {sb_ref(preset_id)}"
+    if conflicts:
+        message += f", kept {kept} of {conflicts} conflicts"
+    return message
+
+
+def detach_message(preset_id: int, base_id: int) -> str:
+    """The message of a version a detach wrote: ``Detach sb-<id> from sb-<base>``."""
+    return f"Detach {sb_ref(preset_id)} from {sb_ref(base_id)}"
+
+
+def rebase_message(preset_id: int, base_id: int, base_version: int) -> str:
+    """The message of a version a rebase wrote:
+    ``Rebase sb-<id> onto sb-<base> version <n>``."""
+    return f"Rebase {sb_ref(preset_id)} onto {sb_ref(base_id)} version {base_version}"
 
 
 def split_message(message: str) -> tuple[str, str | None]:
@@ -171,10 +221,12 @@ class PendingVersion:
     made_by: str | None
     message: str
     text: str
+    #: ``sb-<base>@<n>`` on a version a pull wrote, its `PULLED_TRAILER`; else None.
+    pulled_from: str | None = None
 
 
 class PresetHistory(GitRepo):
-    """The git repository under ``data/presets``."""
+    """The git repository under ``data/filament-presets``."""
 
     label = "preset history"
 
@@ -231,6 +283,8 @@ class PresetHistory(GitRepo):
         ]
         if pending.made_by is not None and _PRINCIPAL.fullmatch(pending.made_by):
             trailers.append(f"{PRINCIPAL_TRAILER}: {pending.made_by}")
+        if pending.pulled_from is not None:
+            trailers.append(f"{PULLED_TRAILER}: {pending.pulled_from}")
         subject, body = split_message(pending.message)
         sha = self._commit_locked(
             subject,
@@ -304,14 +358,20 @@ def _pending_rows(pool: ConnectionPool[Conn], limit: int, skipped: list[int]) ->
     first and each preset's in version order. A version is due at the newest ``made_at``
     of its preset's pending versions up to it: ``made_at`` is the transaction's start and
     the number is taken later, so v(n+1) can be older than v(n). So a limit never takes
-    a version without the ones before it."""
+    a version without the ones before it. A fork version comes with its pin and its base
+    version's commit, ``base_commit`` (NULL while that version has none)."""
     with pool.connection() as conn:
         return conn.execute(
-            "SELECT preset_id, version, blob_key, made_by, made_at, message, name FROM ("
+            "SELECT preset_id, version, blob_key, made_by, made_at, message, name, base_id,"
+            " base_version, own_keys, pulled, base_commit FROM ("
             " SELECT v.preset_id, v.version, v.blob_key, v.made_by, v.made_at, v.message,"
-            " p.name, max(v.made_at) OVER (PARTITION BY v.preset_id ORDER BY v.version"
+            " p.name, v.base_id, v.base_version, v.own_keys, v.pulled,"
+            " b.commit AS base_commit,"
+            " max(v.made_at) OVER (PARTITION BY v.preset_id ORDER BY v.version"
             " ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS due"
             " FROM filament_preset_versions v JOIN filament_presets p ON p.id = v.preset_id"
+            " LEFT JOIN filament_preset_versions b"
+            " ON b.preset_id = v.base_id AND b.version = v.base_version"
             " WHERE v.commit IS NULL AND v.preset_id <> ALL(%s)"
             ") pending ORDER BY due, preset_id, version LIMIT %s",
             (skipped, limit),
@@ -330,26 +390,62 @@ def _recorder(pool: ConnectionPool[Conn]) -> Callable[[PendingVersion, str], Non
     return record
 
 
-async def _prepared(rows: list[DictRow], blobs: BlobStore) -> tuple[list[PendingVersion], set[int]]:
-    """The rows with their files, in order; and the presets left out from a version whose
-    document is missing or will not parse, with each later version of them."""
+async def _prepared(
+    rows: list[DictRow], blobs: BlobStore
+) -> tuple[list[PendingVersion], set[int], set[int]]:
+    """The rows with their files, in order; the presets left out from a version whose
+    document is missing or will not parse, with each later version of them; and the
+    presets left out from a fork version whose base version has no commit yet, with each
+    later version of them. A fork version's file is its own keys under the header naming
+    its base (`fork_text`); a version with no pin commits the whole document."""
     bound = asyncio.Semaphore(BLOB_READS)
 
-    async def read(key: str) -> bytes | None:
+    async def read(row: DictRow, reads: bool) -> bytes | None:
+        if not reads:
+            return None
         async with bound:
-            return await read_blob(blobs, key)
+            return await read_blob(blobs, row["blob_key"])
 
-    bodies = await asyncio.gather(*(read(row["blob_key"]) for row in rows))
+    # The row where each preset's fork begins to wait; it and the rows after it need
+    # no document.
+    stops: dict[int, int] = {}
+    for index, row in enumerate(rows):
+        if row["base_id"] is not None and row["base_commit"] is None:
+            stops.setdefault(row["preset_id"], index)
+    bodies = await asyncio.gather(
+        *(
+            read(row, index < stops.get(row["preset_id"], index + 1))
+            for index, row in enumerate(rows)
+        )
+    )
     pending: list[PendingVersion] = []
     bad: set[int] = set()
-    for row, body in zip(rows, bodies, strict=True):
+    waiting: set[int] = set()
+    for index, (row, body) in enumerate(zip(rows, bodies, strict=True)):
         preset_id: int = row["preset_id"]
-        if preset_id in bad:
+        if preset_id in bad or preset_id in waiting:
+            continue
+        base_id: int | None = row["base_id"]
+        if stops.get(preset_id) == index:
+            logger.debug(
+                "a filament preset fork version waits for its base version's commit",
+                extra={
+                    "preset_id": preset_id,
+                    "version": row["version"],
+                    "base_id": base_id,
+                    "base_version": row["base_version"],
+                },
+            )
+            waiting.add(preset_id)
             continue
         try:
             if body is None:
                 raise ValueError("the blob store holds no document")
-            text = file_text(body)
+            if base_id is None:
+                text = file_text(body)
+            else:
+                pin = ForkPin(base_id, row["base_version"], tuple(row["own_keys"]))
+                text = fork_text(body, pin, row["base_commit"])
         except ValueError as error:
             logger.warning(
                 "a filament preset version's document cannot be committed; its preset waits",
@@ -365,9 +461,14 @@ async def _prepared(rows: list[DictRow], blobs: BlobStore) -> tuple[list[Pending
                 made_by=row["made_by"],
                 message=default_message(preset_id, row["version"], row["name"], row["message"]),
                 text=text,
+                pulled_from=(
+                    f"{sb_ref(base_id)}@{row['base_version']}"
+                    if base_id is not None and row["pulled"]
+                    else None
+                ),
             )
         )
-    return pending, bad
+    return pending, bad, waiting
 
 
 async def commit_pending(
@@ -378,19 +479,32 @@ async def commit_pending(
     made. A version whose commit is already in the repository is recorded, not committed
     again. A version whose document is missing or will not parse is logged and left with
     its preset's later versions, and the rows are read again without that preset, so it
-    never holds back the others."""
-    skipped: set[int] = set()
+    never holds back the others.
+
+    A fork version whose base version has no commit yet waits with its preset's later
+    versions. After a round that recorded commits, the waiting presets are read again,
+    since that round may have committed their bases; after a round that recorded none,
+    they are left out of the reads, as a bad preset is, until a round records commits
+    again, so they never hold back the rest of the limit."""
+    bad: set[int] = set()
+    stuck: set[int] = set()
     made = 0
     room = limit
     while room > 0:
-        rows = await asyncio.to_thread(_pending_rows, pool, room, sorted(skipped))
-        pending, bad = await _prepared(rows, blobs)
+        asked = room
+        rows = await asyncio.to_thread(_pending_rows, pool, asked, sorted(bad | stuck))
+        pending, bad_now, waiting = await _prepared(rows, blobs)
+        bad |= bad_now
         if pending:
             made += await asyncio.to_thread(history.commit_versions, pending, _recorder(pool))
-        if not bad or len(rows) < room:
+            room -= len(pending)
+            if waiting or stuck:
+                stuck = set()
+                continue
+        else:
+            stuck |= waiting
+        if not (bad_now or waiting) or len(rows) < asked:
             break
-        skipped |= bad
-        room -= len(pending)
     return made
 
 
@@ -409,8 +523,8 @@ async def commit_all_pending(
     """`commit_pending` in batches of ``limit`` while rows with no commit remain and the
     last batch left fewer of them; how many commits it made. A batch that only found its
     commits in the repository makes none and still counts, since it recorded them; one
-    that records nothing (only versions whose documents are lost are left, or writes
-    added rows as fast) ends it, and the sweep tries again."""
+    that records nothing (only versions whose documents are lost, and forks waiting on
+    them, are left, or writes added rows as fast) ends it, and the sweep tries again."""
     made = 0
     left = await asyncio.to_thread(pending_count, pool)
     while left:

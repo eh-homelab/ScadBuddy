@@ -1,16 +1,19 @@
-import { ChevronLeftIcon } from 'lucide-react'
+import { ChevronLeftIcon, GitForkIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError } from '../../api/client'
-import { diffPreset, getPreset, mirrorPreset, problemCode, routeMissing, subjectOf, type PresetDetail, type PresetDiff, type PresetKeyChange, type PresetMirror, type PresetSource, type PresetVersion } from '../../api/filamentPresets'
+import { diffPreset, getPreset, mirrorPreset, problemCode, routeMissing, subjectOf, type PresetDetail, type PresetDiff, type PresetEdited, type PresetKeyChange, type PresetMirror, type PresetSource, type PresetVersion } from '../../api/filamentPresets'
 import { QueryBox, type QueryField } from '../../components/search/QueryBox'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
-import { CopyForm, EditForm, RestoreDialog, type RestoreTarget } from './PresetForms'
+import { Badge } from '@/components/ui/badge'
+import { ForkForColoursDialog, type ColoursOutcome } from './ForkForColoursDialog'
+import { CopyForm, DetachDialog, EditForm, ForkForm, RebaseForm, RestoreDialog, Value, type RestoreTarget } from './PresetForms'
+import { PullDialog } from './PullDialog'
 import { count } from './plural'
-import { canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT } from './presetWrites'
+import { BEHIND_TONE, canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT, type WriteFailure } from './presetWrites'
 
 /** The key filter is free text only: it has no keys to complete. */
 const NO_KEYS: QueryField[] = []
@@ -25,6 +28,18 @@ const DOCUMENT_ERROR: Record<string, string> = {
   document_unreadable: 'The document of this version cannot be read.',
   store_not_configured: 'The blob store is not set up, so the document cannot be read.',
   store_unavailable: 'The blob store did not answer. Reload to try again.',
+}
+
+/**
+ * Why a behind fork's base changes are not shown (`changes_error`): the base's documents at the
+ * pin and now are read, not the fork's own.
+ */
+function baseChangesError(code: string | null, pin: number | null, now: number): string {
+  const which = `The base's document at v${pin} or v${now}`
+  if (code === 'document_missing') return `${which} is not in the store.`
+  if (code === 'document_too_large') return `${which} is too large to compare.`
+  if (code === 'document_unreadable') return `${which} cannot be read.`
+  return DOCUMENT_ERROR[code ?? ''] ?? 'The changes of the base cannot be shown.'
 }
 
 /** Why a diff failed (its problem `code`). */
@@ -45,43 +60,51 @@ const diffMessage = (cause: unknown) => {
 
 const date = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
-/** A document value: a string as it is, a list as one line for each item, anything else as JSON. */
-function Value({ value }: { value: unknown }) {
-  if (value === null || value === undefined) return <span className="text-muted-foreground">Not set</span>
-  if (Array.isArray(value)) {
-    if (value.length === 0) return <span className="text-muted-foreground">Empty list</span>
-    return (
-      <ul className="flex flex-col">
-        {value.map((item, at) => (
-          <li key={at} className="break-all">
-            {typeof item === 'string' ? item : JSON.stringify(item)}
-          </li>
-        ))}
-      </ul>
-    )
-  }
-  return <span className="break-all">{typeof value === 'string' ? value : JSON.stringify(value)}</span>
+/**
+ * One side of a changed key. Below `sm` the table stacks each row, so the cell names its side
+ * itself; from `sm` up the column header names it and the label is hidden.
+ */
+function ChangeSide({ side, value }: { side: 'Before' | 'After'; value: unknown }) {
+  return (
+    <td className="px-2 py-1.5 max-sm:flex max-sm:gap-3 max-sm:px-0 max-sm:py-0.5">
+      <span className="w-12 shrink-0 text-muted-foreground sm:hidden">{side}</span>
+      <div className="min-w-0">
+        <Value value={value} />
+      </div>
+    </td>
+  )
 }
 
-/** The keys that changed between two versions: before and after. */
-function ChangesTable({ label, changes }: { label: string; changes: PresetKeyChange[] }) {
+/**
+ * The keys that changed between two versions: before and after. Each key in `conflicts` is marked.
+ * From `sm` up it is a table of fixed columns; below `sm` each row stacks: the key, then Before
+ * and After, each labelled.
+ */
+function ChangesTable({ label, changes, conflicts = [] }: { label: string; changes: PresetKeyChange[]; conflicts?: string[] }) {
   if (changes.length === 0) return <p className="text-[13px] text-muted-foreground">No key changed.</p>
   return (
-    <div className="overflow-x-auto rounded-md border">
-      <table aria-label={label} className="w-full text-left text-[13px]">
-        <thead className="bg-muted/50 text-muted-foreground">
+    <div className="rounded-md border">
+      <table aria-label={label} className="w-full text-left text-[13px] max-sm:block sm:table-fixed">
+        <thead className="bg-muted/50 text-muted-foreground max-sm:hidden">
           <tr>
-            <th scope="col" className="px-2 py-1.5 font-medium">Key</th>
+            <th scope="col" className="w-[34%] px-2 py-1.5 font-medium">Key</th>
             <th scope="col" className="px-2 py-1.5 font-medium">Before</th>
             <th scope="col" className="px-2 py-1.5 font-medium">After</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="max-sm:block">
           {changes.map((change) => (
-            <tr key={change.key} className="border-t align-top">
-              <th scope="row" className="px-2 py-1.5 font-mono font-normal">{change.key}</th>
-              <td className="px-2 py-1.5"><Value value={change.before} /></td>
-              <td className="px-2 py-1.5"><Value value={change.after} /></td>
+            <tr key={change.key} className={cn('border-t align-top max-sm:block max-sm:px-2.5 max-sm:py-2 max-sm:first:border-t-0', conflicts.includes(change.key) && 'bg-primary/5')}>
+              <th scope="row" className="px-2 py-1.5 font-mono font-normal max-sm:block max-sm:px-0 max-sm:pt-0 max-sm:pb-1 max-sm:font-medium">
+                <span className="[overflow-wrap:anywhere]">{change.key}</span>
+                {conflicts.includes(change.key) && (
+                  <Badge variant="outline" className={cn(BEHIND_TONE, 'ml-2 font-sans font-normal')} title="You set this key, and the base changed it. The pull asks which value to keep.">
+                    Conflict
+                  </Badge>
+                )}
+              </th>
+              <ChangeSide side="Before" value={change.before} />
+              <ChangeSide side="After" value={change.after} />
             </tr>
           ))}
         </tbody>
@@ -128,20 +151,43 @@ function useDiffCache(id: number) {
 
 type Diffs = ReturnType<typeof useDiffCache>
 
+/**
+ * The ref of the base a version followed: the server's `ref` when it is the preset's base now. A
+ * version row carries only the id, so a base the preset followed before a re-base is `sb-<id>`.
+ */
+const baseRefOf = (preset: PresetDetail, baseId: number) => (preset.base?.id === baseId ? preset.base.ref : `sb-${baseId}`)
+
+/** What restoring `version` does to the preset's pin: a restore brings the version's pin back with its settings. */
+function restorePinNote(preset: PresetDetail, version: PresetVersion): string | null {
+  if (version.base_id === null) return preset.base ? `It no longer follows ${preset.base.ref}.` : null
+  if (version.base_id === preset.base?.id && version.base_version === preset.base_version) return null
+  return `It follows ${baseRefOf(preset, version.base_id)} at v${version.base_version} again.`
+}
+
 /** How many versions show their changed keys at first, and how many more each "Show more" adds. */
 const PAGE = 10
+
+/** A short hash after the word that says what it names, the whole hash in the title. */
+function ShortHash({ what, hash, digits, title }: { what: string; hash: string; digits: number; title: string }) {
+  return (
+    <span className="text-muted-foreground">
+      {`${what} `}
+      <span className="font-mono text-[12px] text-foreground/80" title={title}>
+        {hash.slice(0, digits)}
+      </span>
+    </span>
+  )
+}
 
 /** A version's commit: its first 7 hex digits as text (there is no commit page to link to), the whole sha in the title. */
 function Commit({ commit }: { commit: string | null }) {
   if (commit === null) return <span className="text-muted-foreground">Not committed yet</span>
-  return (
-    <span className="text-muted-foreground">
-      {'commit '}
-      <span className="font-mono text-[12px] text-foreground/80" title={commit}>
-        {commit.slice(0, 7)}
-      </span>
-    </span>
-  )
+  return <ShortHash what="commit" hash={commit} digits={7} title={commit} />
+}
+
+/** A version's document: the first 8 hex digits of its sha256, named, so it does not read as a second commit. */
+function DocumentHash({ sha256 }: { sha256: string }) {
+  return <ShortHash what="document" hash={sha256} digits={8} title={`Document sha256 ${sha256}`} />
 }
 
 /** A version's commit message: the subject on its own line, then the rest of the message as written. */
@@ -189,7 +235,14 @@ function Versions({ preset, diffs, onRestore, off }: { preset: PresetDetail; dif
                     <span className="text-muted-foreground">{date(one.made_at)}</span>
                     {one.made_by && <span className="text-muted-foreground">{`by ${one.made_by}`}</span>}
                     <Commit commit={one.commit} />
-                    <span className="font-mono text-[12px] text-muted-foreground" title={`Document sha256 ${one.sha256}`}>{one.sha256.slice(0, 8)}</span>
+                    <DocumentHash sha256={one.sha256} />
+                    {one.base_id !== null && (
+                      <span className="inline-flex items-center gap-1 text-muted-foreground" title={`This version follows ${baseRefOf(preset, one.base_id)} at v${one.base_version}`}>
+                        <GitForkIcon aria-hidden className="size-3" />
+                        {`${baseRefOf(preset, one.base_id)} v${one.base_version}`}
+                      </span>
+                    )}
+                    {one.pulled && <Badge variant="secondary" className="font-normal">pulled</Badge>}
                   </div>
                   {one.message !== null && <Message message={one.message} />}
                 </div>
@@ -304,6 +357,8 @@ function Compare({ preset, diffs }: { preset: PresetDetail; diffs: Diffs }) {
 
 function Document({ preset }: { preset: PresetDetail }) {
   const [filter, setFilter] = useState('')
+  const own = useMemo(() => (preset.own_keys === null ? null : new Set(preset.own_keys)), [preset.own_keys])
+  const inherited = preset.base && `from ${preset.base.ref} v${preset.base_version}`
   const entries = useMemo(() => Object.entries(preset.document ?? {}).sort(([a], [b]) => a.localeCompare(b)), [preset.document])
   const needle = filter.trim().toLowerCase()
   const shown = needle ? entries.filter(([key]) => key.toLowerCase().includes(needle)) : entries
@@ -327,11 +382,20 @@ function Document({ preset }: { preset: PresetDetail }) {
                   <tr key={key} className="border-t first:border-t-0 align-top">
                     <th scope="row" className="w-1/3 px-2 py-1.5 font-mono font-normal break-all">{key}</th>
                     <td className="px-2 py-1.5"><Value value={value} /></td>
+                    {own && (
+                      <td className="w-px px-2 py-1.5 text-right whitespace-nowrap">
+                        {own.has(key) ? (
+                          <Badge variant="outline" className="font-normal">own</Badge>
+                        ) : (
+                          <span className="text-muted-foreground">{inherited}</span>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
                 {shown.length === 0 && (
                   <tr>
-                    <td className="px-2 py-3 text-muted-foreground">{entries.length === 0 ? 'The document has no keys.' : `No key matches “${filter.trim()}”.`}</td>
+                    <td colSpan={own ? 3 : 2} className="px-2 py-3 text-muted-foreground">{entries.length === 0 ? 'The document has no keys.' : `No key matches “${filter.trim()}”.`}</td>
                   </tr>
                 )}
               </tbody>
@@ -339,6 +403,55 @@ function Document({ preset }: { preset: PresetDetail }) {
           </div>
         </>
       )}
+    </section>
+  )
+}
+
+/** A fork that is behind: what changed in its base since the pin, its conflicts marked, and the pull. */
+function BaseChanges({ preset, off, onPull }: { preset: PresetDetail; off: boolean; onPull: () => void }) {
+  const base = preset.base!
+  return (
+    <section aria-labelledby="preset-base-changes" className="flex flex-col gap-2 rounded-md border border-primary/30 p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <h2 id="preset-base-changes" className="text-sm font-semibold">Base changes</h2>
+        <span className="text-[13px] text-muted-foreground tabular-nums">{`${base.ref} is at v${base.version}. This fork follows v${preset.base_version}.`}</span>
+      </div>
+      {preset.changes === null ? (
+        <p className="text-[13px] text-warn">{baseChangesError(preset.changes_error, preset.base_version, base.version)}</p>
+      ) : (
+        <ChangesTable label={`Changes in ${base.ref} since v${preset.base_version}`} changes={preset.changes} conflicts={preset.conflicts ?? []} />
+      )}
+      <div>
+        <Button type="button" size="sm" disabled={off || preset.source !== 'manual'} onClick={onPull}>
+          {`Pull v${base.version}`}
+        </Button>
+      </div>
+    </section>
+  )
+}
+
+/** The forks that follow this preset, each linked, with the ones behind marked. */
+function Forks({ preset }: { preset: PresetDetail }) {
+  return (
+    <section aria-labelledby="preset-forks" className="flex flex-col gap-2">
+      <h2 id="preset-forks" className="text-sm font-semibold">Forks</h2>
+      <ul className="flex flex-col gap-1 text-[13px]">
+        {preset.forks.map((fork) => (
+          <li key={fork.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <GitForkIcon aria-hidden className="size-3.5 text-muted-foreground" />
+            <Link to={filamentLinks.preset(fork.id)} className="font-medium underline-offset-4 hover:underline">
+              {fork.name}
+            </Link>
+            <span className="font-mono text-[12px] text-muted-foreground">{fork.ref}</span>
+            <span className="text-muted-foreground tabular-nums">{`follows v${fork.base_version}`}</span>
+            {fork.behind && (
+              <Badge variant="outline" className={cn(BEHIND_TONE, 'font-normal')} title={`This preset is at v${preset.version}. The fork follows v${fork.base_version}.`}>
+                Behind
+              </Badge>
+            )}
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }
@@ -369,6 +482,8 @@ function Actions({
   onOff,
   restoring,
   onRestoreClose,
+  pulling,
+  onPullClose,
 }: {
   preset: PresetDetail
   onPreset: (next: PresetDetail) => void
@@ -378,9 +493,18 @@ function Actions({
   /** The version a person chose to restore: the confirm is open while it is set. */
   restoring: RestoreTarget | null
   onRestoreClose: () => void
+  /** The pull dialog is open. */
+  pulling: boolean
+  onPullClose: () => void
 }) {
   const navigate = useNavigate()
-  const [panel, setPanel] = useState<'copy' | 'edit' | null>(null)
+  const [panel, setPanel] = useState<'copy' | 'edit' | 'fork' | null>(null)
+  const [dialog, setDialog] = useState<'detach' | 'rebase' | 'colours' | null>(null)
+  const closeDialog = () => setDialog(null)
+  // The base a detach leaves, kept from its opening: a reload after a 503 may show the preset detached.
+  const detachFrom = useRef('')
+  // What "Fork for colours" reported as it closed, kept in the notice when writes go off mid-run.
+  const coloursReport = useRef<string | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [sending, setSending] = useState(false)
   // A restore closes its confirm, whose opener may be gone with the old version list: the
@@ -394,7 +518,9 @@ function Actions({
   const writesOff = () => {
     onOff()
     setPanel(null)
+    setDialog(null)
     onRestoreClose()
+    onPullClose()
     setNotice({ text: WRITES_OFF_TEXT, tone: 'warn' })
   }
 
@@ -415,7 +541,30 @@ function Actions({
     }
   }
 
+  /** A write a confirm made: the page shows the new preset and says what changed, with the focus on the notice. */
+  const landed = (edited: PresetEdited, text: string) => {
+    closeDialog()
+    onPreset(edited.preset)
+    setNotice({ text: edited.changed ? `${text} as v${edited.preset.version}. ${MIRROR_LABEL[edited.preset.mirror]}.` : 'Nothing changed. No new version was made.', tone: 'ok' })
+    setFocusNotice((was) => was + 1)
+  }
+  const confirmMoved = (failure: WriteFailure) => {
+    closeDialog()
+    setNotice({ text: failure.text, tone: 'warn' })
+    setFocusNotice((was) => was + 1)
+    reload()
+  }
+
+  /** What "Fork for colours" made and which types it did not bind; nothing when it did neither. */
+  const coloursNotice = ({ forks, unbound }: ColoursOutcome): string | null => {
+    if (forks.length === 0 && unbound.length === 0) return null
+    const made = `Made ${count(forks.length, 'fork')}.`
+    if (unbound.length === 0) return `${made} Each type slices with its own fork on the ${preset.printer_model} with the ${preset.nozzle_diameter} mm nozzle.`
+    return `${made} ${unbound.length === 1 ? 'This type is' : 'These types are'} not bound to a fork: ${unbound.join(', ')}.`
+  }
+
   const manual = preset.source === 'manual'
+  const coloursOffered = preset.printer_model !== null && preset.nozzle_diameter !== null
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -425,6 +574,43 @@ function Actions({
         {manual && (
           <Button type="button" variant="outline" size="sm" disabled={off || preset.document === null} aria-expanded={panel === 'edit'} onClick={() => setPanel(panel === 'edit' ? null : 'edit')}>
             Edit
+          </Button>
+        )}
+        <Button type="button" variant="outline" size="sm" disabled={off} aria-expanded={panel === 'fork'} onClick={() => setPanel(panel === 'fork' ? null : 'fork')}>
+          <GitForkIcon aria-hidden className="size-3.5" />
+          Fork
+        </Button>
+        {coloursOffered && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={off}
+            onClick={() => {
+              coloursReport.current = null
+              setDialog('colours')
+            }}
+          >
+            Fork for colours…
+          </Button>
+        )}
+        {manual && (
+          <Button type="button" variant="outline" size="sm" disabled={off} onClick={() => setDialog('rebase')}>
+            Re-base…
+          </Button>
+        )}
+        {manual && preset.base && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={off}
+            onClick={() => {
+              detachFrom.current = preset.base?.ref ?? ''
+              setDialog('detach')
+            }}
+          >
+            Detach
           </Button>
         )}
         {canSendAgain(preset) && (
@@ -447,6 +633,46 @@ function Actions({
           onClose={() => setPanel(null)}
           onOff={writesOff}
           onMade={(copy) => navigate(filamentLinks.preset(copy.id))}
+        />
+      )}
+      {panel === 'fork' && <ForkForm key="fork" preset={preset} onClose={() => setPanel(null)} onOff={writesOff} onMade={(fork) => navigate(filamentLinks.preset(fork.id))} />}
+      {dialog === 'detach' && (
+        <DetachDialog preset={preset} onClose={closeDialog} onOff={writesOff} onPending={reload} onMoved={confirmMoved} onDone={(done) => landed(done, `Detached from ${detachFrom.current}`)} />
+      )}
+      {dialog === 'rebase' && (
+        <RebaseForm
+          preset={preset}
+          onClose={closeDialog}
+          onOff={writesOff}
+          onPending={reload}
+          onMoved={confirmMoved}
+          onDone={(done) => landed(done, `Re-based onto ${done.preset.base?.ref} v${done.preset.base_version}`)}
+        />
+      )}
+      {dialog === 'colours' && (
+        <ForkForColoursDialog
+          preset={preset}
+          onOff={() => {
+            const before = coloursReport.current
+            writesOff()
+            if (before) setNotice({ text: `${before} ${WRITES_OFF_TEXT}`, tone: 'warn' })
+          }}
+          onClose={(outcome) => {
+            closeDialog()
+            const text = coloursNotice(outcome)
+            coloursReport.current = text
+            if (text) {
+              setNotice({ text, tone: outcome.unbound.length > 0 ? 'warn' : 'ok' })
+              setFocusNotice((was) => was + 1)
+            }
+            reload()
+          }}
+          onDone={(forks) => {
+            closeDialog()
+            setNotice({ text: coloursNotice({ forks, unbound: [] })!, tone: 'ok' })
+            setFocusNotice((was) => was + 1)
+            reload()
+          }}
         />
       )}
       {panel === 'edit' && (
@@ -493,6 +719,31 @@ function Actions({
           }}
         />
       )}
+      {pulling && (
+        <PullDialog
+          preset={preset}
+          onClose={onPullClose}
+          onOff={writesOff}
+          onPending={reload}
+          onMoved={(failure) => {
+            onPullClose()
+            setNotice({ text: failure.text, tone: 'warn' })
+            setFocusNotice((was) => was + 1)
+            reload()
+          }}
+          onPulled={(pulled) => {
+            onPullClose()
+            onPreset(pulled.preset)
+            setNotice({
+              text: pulled.changed
+                ? `Pulled ${pulled.preset.base?.ref} v${pulled.preset.base_version} as v${pulled.preset.version}. ${MIRROR_LABEL[pulled.preset.mirror]}.`
+                : 'Nothing changed. No new version was made.',
+              tone: 'ok',
+            })
+            setFocusNotice((was) => was + 1)
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -503,6 +754,8 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
   const [off, setOff] = useState(false)
   const [restoring, setRestoring] = useState<RestoreTarget | null>(null)
   const closeRestore = useCallback(() => setRestoring(null), [])
+  const [pulling, setPulling] = useState(false)
+  const closePull = useCallback(() => setPulling(false), [])
   const manual = preset.source === 'manual'
   const where = [preset.printer_model, preset.nozzle_diameter && `${preset.nozzle_diameter} mm`, preset.filament_type].filter(Boolean).join(', ')
   return (
@@ -522,18 +775,32 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
           <span className={cn(preset.mirror === 'failed' && 'font-medium text-warn')}>{MIRROR_LABEL[preset.mirror]}</span>
           <span className="tabular-nums">{`Used by ${count(preset.used_by_types, 'type')}, ${count(preset.used_by_spools, 'spool')}`}</span>
         </p>
+        {preset.base && (
+          <p className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-muted-foreground">
+            <GitForkIcon aria-hidden className="size-3.5" />
+            <span>
+              {'Fork of '}
+              <Link to={filamentLinks.preset(preset.base.id)} className="font-medium text-foreground underline-offset-4 hover:underline">
+                {preset.base.name}
+              </Link>
+              <span className="tabular-nums">{` at v${preset.base_version}`}</span>
+            </span>
+          </p>
+        )}
         {preset.mirror_error && <p className="text-[13px] text-muted-foreground">{preset.mirror_error}</p>}
       </header>
       <div className="mb-6">
-        <Actions preset={preset} onPreset={onPreset} reload={reload} off={off} onOff={() => setOff(true)} restoring={restoring} onRestoreClose={closeRestore} />
+        <Actions preset={preset} onPreset={onPreset} reload={reload} off={off} onOff={() => setOff(true)} restoring={restoring} onRestoreClose={closeRestore} pulling={pulling} onPullClose={closePull} />
       </div>
       <div className="flex flex-col gap-6">
+        {preset.base && preset.behind && <BaseChanges preset={preset} off={off} onPull={() => setPulling(true)} />}
+        {preset.forks.length > 0 && <Forks preset={preset} />}
         <Versions
           key={`versions-${preset.version}`}
           preset={preset}
           diffs={diffs}
           off={off}
-          onRestore={manual ? (version) => setRestoring({ version, expected: preset.version }) : undefined}
+          onRestore={manual ? (version) => setRestoring({ version, expected: preset.version, pinNote: restorePinNote(preset, version) }) : undefined}
         />
         <Compare key={`compare-${preset.version}`} preset={preset} diffs={diffs} />
         <Document key={`document-${preset.version}`} preset={preset} />
@@ -542,7 +809,10 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
   )
 }
 
-/** #7204 — one filament preset: its versions with the keys each changed, a compare of any two, the current document, and copy, edit, restore and send again. */
+/**
+ * #7204 — one filament preset: its versions with the keys each changed, a compare of any two, the current document, and copy, edit, restore and send again.
+ * #9990 — a fork's base and its changes since the pin, with the pull; a base's forks.
+ */
 export function PresetPage() {
   const { id } = useParams()
   const [load, setLoad] = useState<{ id: string | undefined; value: Load }>({ id, value: { state: 'loading' } })

@@ -1,0 +1,700 @@
+{
+  "behind": [
+    {
+      "name": "a value changes",
+      "at_pin": {
+        "name": "B",
+        "a": "1",
+        "b": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": "2",
+        "b": "1"
+      },
+      "own": {
+        "name": "F",
+        "a": "9"
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": "2"
+        }
+      ],
+      "conflicts": [
+        "a"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": "9",
+        "b": "1"
+      },
+      "pulled_own_keys": [
+        "a",
+        "name"
+      ]
+    },
+    {
+      "name": "a list changes length",
+      "at_pin": {
+        "name": "B",
+        "t": [
+          "220"
+        ]
+      },
+      "now": {
+        "name": "B",
+        "t": [
+          "220",
+          "230"
+        ]
+      },
+      "own": {
+        "name": "F",
+        "t": [
+          "250"
+        ]
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "t",
+          "before": [
+            "220"
+          ],
+          "after": [
+            "220",
+            "230"
+          ]
+        }
+      ],
+      "conflicts": [
+        "t"
+      ],
+      "pulled": {
+        "name": "F",
+        "t": [
+          "250"
+        ]
+      },
+      "pulled_own_keys": [
+        "name",
+        "t"
+      ]
+    },
+    {
+      "name": "the base removes a key",
+      "at_pin": {
+        "name": "B",
+        "a": "1",
+        "b": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": "1"
+      },
+      "own": {
+        "name": "F"
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "b",
+          "before": "1",
+          "after": null
+        }
+      ],
+      "conflicts": [],
+      "pulled": {
+        "name": "F",
+        "a": "1"
+      },
+      "pulled_own_keys": [
+        "name"
+      ]
+    },
+    {
+      "name": "the base removes a key the fork sets",
+      "at_pin": {
+        "name": "B",
+        "a": "1",
+        "b": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": "1"
+      },
+      "own": {
+        "name": "F",
+        "b": "5"
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "b",
+          "before": "1",
+          "after": null
+        }
+      ],
+      "conflicts": [
+        "b"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": "1",
+        "b": "5"
+      },
+      "pulled_own_keys": [
+        "b",
+        "name"
+      ]
+    },
+    {
+      "name": "the fork sets the base's value",
+      "at_pin": {
+        "name": "B",
+        "a": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": "2"
+      },
+      "own": {
+        "name": "F",
+        "a": "2"
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": "2"
+        }
+      ],
+      "conflicts": [
+        "a"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": "2"
+      },
+      "pulled_own_keys": [
+        "a",
+        "name"
+      ]
+    },
+    {
+      "name": "a credential key",
+      "at_pin": {
+        "name": "B",
+        "printhost_apikey": "old",
+        "a": "1"
+      },
+      "now": {
+        "name": "B",
+        "printhost_apikey": "new",
+        "a": "2"
+      },
+      "own": {
+        "name": "F",
+        "print_host": "h",
+        "printhost_password": "p"
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": "2"
+        }
+      ],
+      "conflicts": [],
+      "pulled": {
+        "name": "F",
+        "a": "2",
+        "print_host": "h"
+      },
+      "pulled_own_keys": [
+        "name",
+        "print_host"
+      ]
+    },
+    {
+      "name": "the base renames itself",
+      "at_pin": {
+        "name": "B",
+        "a": "1"
+      },
+      "now": {
+        "name": "B2",
+        "a": "1"
+      },
+      "own": {
+        "name": "F"
+      },
+      "take_base": [],
+      "changes": [],
+      "conflicts": [],
+      "pulled": {
+        "name": "F",
+        "a": "1"
+      },
+      "pulled_own_keys": [
+        "name"
+      ]
+    },
+    {
+      "name": "keys beyond ASCII sort by code point",
+      "at_pin": {
+        "name": "B",
+        "é": "1",
+        "z": "1",
+        "Z": "1"
+      },
+      "now": {
+        "name": "B",
+        "é": "2",
+        "z": "2",
+        "Z": "2"
+      },
+      "own": {
+        "name": "F",
+        "é": "9"
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "Z",
+          "before": "1",
+          "after": "2"
+        },
+        {
+          "key": "z",
+          "before": "1",
+          "after": "2"
+        },
+        {
+          "key": "é",
+          "before": "1",
+          "after": "2"
+        }
+      ],
+      "conflicts": [
+        "é"
+      ],
+      "pulled": {
+        "name": "F",
+        "é": "9",
+        "z": "2",
+        "Z": "2"
+      },
+      "pulled_own_keys": [
+        "name",
+        "é"
+      ]
+    },
+    {
+      "name": "nothing changed",
+      "at_pin": {
+        "name": "B",
+        "a": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": "1"
+      },
+      "own": {
+        "name": "F",
+        "a": "9"
+      },
+      "take_base": [],
+      "changes": [],
+      "conflicts": [],
+      "pulled": {
+        "name": "F",
+        "a": "9"
+      },
+      "pulled_own_keys": [
+        "a",
+        "name"
+      ]
+    },
+    {
+      "name": "take the base's for one of two conflicts",
+      "at_pin": {
+        "name": "B",
+        "a": "1",
+        "b": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": "2",
+        "b": "2"
+      },
+      "own": {
+        "name": "F",
+        "a": "9",
+        "b": "9"
+      },
+      "take_base": [
+        "a"
+      ],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": "2"
+        },
+        {
+          "key": "b",
+          "before": "1",
+          "after": "2"
+        }
+      ],
+      "conflicts": [
+        "a",
+        "b"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": "2",
+        "b": "9"
+      },
+      "pulled_own_keys": [
+        "b",
+        "name"
+      ]
+    },
+    {
+      "name": "a credential key nested in a value",
+      "at_pin": {
+        "name": "B",
+        "a": "1",
+        "o": {
+          "printhost_apikey": "x",
+          "k": "1"
+        },
+        "l": [
+          {
+            "password": "p"
+          }
+        ]
+      },
+      "now": {
+        "name": "B",
+        "a": "2",
+        "o": {
+          "printhost_apikey": "y",
+          "k": "2"
+        },
+        "l": [
+          {
+            "password": "q"
+          }
+        ]
+      },
+      "own": {
+        "name": "F",
+        "o": {
+          "printhost_apikey": "z",
+          "k": "9"
+        }
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": "2"
+        },
+        {
+          "key": "o",
+          "before": {
+            "k": "1"
+          },
+          "after": {
+            "k": "2"
+          }
+        }
+      ],
+      "conflicts": [
+        "o"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": "2",
+        "o": {
+          "k": "9"
+        },
+        "l": [
+          {}
+        ]
+      },
+      "pulled_own_keys": [
+        "name",
+        "o"
+      ]
+    },
+    {
+      "name": "the base sets a key to null",
+      "at_pin": {
+        "name": "B",
+        "a": "1",
+        "b": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": null,
+        "b": "1"
+      },
+      "own": {
+        "name": "F",
+        "a": "9"
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": null
+        }
+      ],
+      "conflicts": [
+        "a"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": "9",
+        "b": "1"
+      },
+      "pulled_own_keys": [
+        "a",
+        "name"
+      ]
+    },
+    {
+      "name": "the base drops a key the pin held as null",
+      "at_pin": {
+        "name": "B",
+        "a": null,
+        "b": "1"
+      },
+      "now": {
+        "name": "B",
+        "b": "1"
+      },
+      "own": {
+        "name": "F",
+        "a": "9"
+      },
+      "take_base": [],
+      "changes": [],
+      "conflicts": [],
+      "pulled": {
+        "name": "F",
+        "b": "1",
+        "a": "9"
+      },
+      "pulled_own_keys": [
+        "a",
+        "name"
+      ]
+    },
+    {
+      "name": "the fork holds null for a key the base changes",
+      "at_pin": {
+        "name": "B",
+        "a": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": "2"
+      },
+      "own": {
+        "name": "F",
+        "a": null
+      },
+      "take_base": [],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": "2"
+        }
+      ],
+      "conflicts": [
+        "a"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": null
+      },
+      "pulled_own_keys": [
+        "a",
+        "name"
+      ]
+    },
+    {
+      "name": "take the base's for name",
+      "at_pin": {
+        "name": "B",
+        "a": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": "2"
+      },
+      "own": {
+        "name": "F",
+        "a": "9"
+      },
+      "take_base": [
+        "name"
+      ],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": "2"
+        }
+      ],
+      "conflicts": [
+        "a"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": "9"
+      },
+      "pulled_own_keys": [
+        "a",
+        "name"
+      ]
+    },
+    {
+      "name": "take the base's for a key the fork does not own",
+      "at_pin": {
+        "name": "B",
+        "a": "1",
+        "b": "1"
+      },
+      "now": {
+        "name": "B",
+        "a": "2",
+        "b": "2"
+      },
+      "own": {
+        "name": "F",
+        "a": "9"
+      },
+      "take_base": [
+        "b",
+        "x"
+      ],
+      "changes": [
+        {
+          "key": "a",
+          "before": "1",
+          "after": "2"
+        },
+        {
+          "key": "b",
+          "before": "1",
+          "after": "2"
+        }
+      ],
+      "conflicts": [
+        "a"
+      ],
+      "pulled": {
+        "name": "F",
+        "a": "9",
+        "b": "2"
+      },
+      "pulled_own_keys": [
+        "a",
+        "name"
+      ]
+    }
+  ],
+  "chains": [
+    {
+      "name": "a chain of 4",
+      "whole": {
+        "name": "Root",
+        "a": "1",
+        "b": "1",
+        "c": "1"
+      },
+      "owns": [
+        {
+          "name": "One",
+          "a": "2"
+        },
+        {
+          "name": "Two",
+          "b": "3"
+        },
+        {
+          "name": "Three",
+          "a": "4",
+          "d": "5",
+          "_scadbuddy": {
+            "base": "sb-3"
+          }
+        }
+      ],
+      "merged": {
+        "name": "Three",
+        "a": "4",
+        "b": "3",
+        "c": "1",
+        "d": "5"
+      }
+    }
+  ],
+  "rebases": [
+    {
+      "name": "keys only the base has join",
+      "doc": {
+        "name": "P",
+        "a": "1"
+      },
+      "base": {
+        "name": "B",
+        "a": "1",
+        "b": "2"
+      },
+      "own": {
+        "name": "P"
+      }
+    },
+    {
+      "name": "a key equal to the base's is not own",
+      "doc": {
+        "name": "P",
+        "a": "1",
+        "b": "2",
+        "c": [
+          "1",
+          "2"
+        ]
+      },
+      "base": {
+        "name": "B",
+        "a": "1",
+        "b": "3",
+        "c": [
+          "1",
+          "2"
+        ]
+      },
+      "own": {
+        "name": "P",
+        "b": "2"
+      }
+    }
+  ]
+}

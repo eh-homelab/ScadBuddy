@@ -79,10 +79,12 @@ var activityCodes = map[string]bool{
 	presetNotFound: true, versionNotFound: true, documentMissing: true, notManual: true, versionMoved: true,
 	keyRefused: true, keyReused: true, invalidInput: true, mirrorOff: true,
 	notConfigured: true, instanceChanged: true, notMirrored: true,
+	keyInherited: true, notAFork: true, baseMoved: true, cycle: true, depthExceeded: true, sameBase: true,
+	notAConflict: true, baseNotFound: true, typeNotFound: true,
 }
 
-// Edited is the answer of an edit and of a restore: whether it made a version, and the
-// preset now.
+// Edited is the answer of an edit, a restore, a pull, a detach and a re-base: whether it
+// made a version, and the preset now.
 type Edited struct {
 	Changed bool    `json:"changed"`
 	Preset  *Detail `json:"preset"`
@@ -109,6 +111,33 @@ type refusal struct {
 }
 
 func (x *writer) copy(w http.ResponseWriter, r *http.Request) {
+	x.newPreset(w, r, "copy", copyActivity, nil)
+}
+
+func (x *writer) edit(w http.ResponseWriter, r *http.Request) {
+	x.keyedEdit(w, r, "edit", editActivity, editFields)
+}
+
+// restore makes an old version's document the preset's next version (#9989), as
+// preset_writes.py PresetRestoreInput takes it, and answers as an edit does.
+func (x *writer) restore(w http.ResponseWriter, r *http.Request) {
+	x.keyedEdit(w, r, "restore", restoreActivity, func(body jsonv.Object) (jsonv.Object, *refusal) {
+		version, bad := positiveField(body, "version")
+		if bad != nil {
+			return nil, bad
+		}
+		expected, bad := expectedVersion(body)
+		if bad != nil {
+			return nil, bad
+		}
+		return jsonv.Object{{Key: "version", Value: version}, {Key: "expected_version", Value: expected}}, nil
+	})
+}
+
+// newPreset runs a write that makes a manual preset from the path's preset, a copy or a
+// fork: the preset id, the name, the message, the actor and the key, keyed by op. It
+// answers the new preset with 201. A write's own fields come from extra, when it has any.
+func (x *writer) newPreset(w http.ResponseWriter, r *http.Request, op, activity string, extra func(jsonv.Object) (jsonv.Object, *refusal)) {
 	id, key, body, ok := x.begin(w, r, true)
 	if !ok {
 		return
@@ -119,13 +148,15 @@ func (x *writer) copy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := jsonv.Object{{Key: "preset_id", Value: id}, {Key: "name", Value: name}}
-	if input, bad = withMessage(input, body); bad != nil {
-		refuse(w, r, bad)
-		return
+	if extra != nil {
+		more, bad := extra(body)
+		if bad != nil {
+			refuse(w, r, bad)
+			return
+		}
+		input = append(input, more...)
 	}
-	caller := libraryrun.Actor(auth.CallerOf(r.Context()))
-	input = append(input, jsonv.Member{Key: "actor", Value: caller}, jsonv.Member{Key: "idempotency_key", Value: key})
-	result, ok := x.run(w, r, Write{WorkflowID: keyedID("copy", caller, key, id, input), Activity: copyActivity, Input: input}, writeMirrorBound, "")
+	result, ok := x.keyedRun(w, r, op, activity, id, key, body, input)
 	if !ok {
 		return
 	}
@@ -139,60 +170,38 @@ func (x *writer) copy(w http.ResponseWriter, r *http.Request) {
 	answerDetail(w, r, x.pool, x.blobs, out.PresetID, http.StatusCreated)
 }
 
-func (x *writer) edit(w http.ResponseWriter, r *http.Request) {
+// keyedEdit runs a write that answers Edited: the preset id, the body's fields, the
+// message, the actor and the key, keyed by op.
+func (x *writer) keyedEdit(w http.ResponseWriter, r *http.Request, op, activity string, fieldsOf func(jsonv.Object) (jsonv.Object, *refusal)) {
 	id, key, body, ok := x.begin(w, r, true)
 	if !ok {
 		return
 	}
-	fields, bad := editFields(body)
+	fields, bad := fieldsOf(body)
 	if bad != nil {
 		refuse(w, r, bad)
 		return
 	}
-	input, bad := withMessage(append(jsonv.Object{{Key: "preset_id", Value: id}}, fields...), body)
-	if bad != nil {
-		refuse(w, r, bad)
-		return
-	}
-	caller := libraryrun.Actor(auth.CallerOf(r.Context()))
-	input = append(input, jsonv.Member{Key: "actor", Value: caller}, jsonv.Member{Key: "idempotency_key", Value: key})
-	result, ok := x.run(w, r, Write{WorkflowID: keyedID("edit", caller, key, id, input), Activity: editActivity, Input: input}, writeMirrorBound, "")
+	result, ok := x.keyedRun(w, r, op, activity, id, key, body, append(jsonv.Object{{Key: "preset_id", Value: id}}, fields...))
 	if ok {
 		x.answerEdited(w, r, id, result)
 	}
 }
 
-// restore makes an old version's document the preset's next version (#9989), as
-// preset_writes.py PresetRestoreInput takes it, and answers as an edit does.
-func (x *writer) restore(w http.ResponseWriter, r *http.Request) {
-	id, key, body, ok := x.begin(w, r, true)
-	if !ok {
-		return
-	}
-	version, bad := positiveField(body, "version")
+// keyedRun adds the body's message, the actor and the key to input, and runs activity
+// under the workflow id keyedID gives for op.
+func (x *writer) keyedRun(w http.ResponseWriter, r *http.Request, op, activity string, id int64, key string, body, input jsonv.Object) (json.RawMessage, bool) {
+	input, bad := withMessage(input, body)
 	if bad != nil {
 		refuse(w, r, bad)
-		return
-	}
-	expected, bad := expectedVersion(body)
-	if bad != nil {
-		refuse(w, r, bad)
-		return
-	}
-	input, bad := withMessage(jsonv.Object{{Key: "preset_id", Value: id}, {Key: "version", Value: version}, {Key: "expected_version", Value: expected}}, body)
-	if bad != nil {
-		refuse(w, r, bad)
-		return
+		return nil, false
 	}
 	caller := libraryrun.Actor(auth.CallerOf(r.Context()))
 	input = append(input, jsonv.Member{Key: "actor", Value: caller}, jsonv.Member{Key: "idempotency_key", Value: key})
-	result, ok := x.run(w, r, Write{WorkflowID: keyedID("restore", caller, key, id, input), Activity: restoreActivity, Input: input}, writeMirrorBound, "")
-	if ok {
-		x.answerEdited(w, r, id, result)
-	}
+	return x.run(w, r, Write{WorkflowID: keyedID(op, caller, key, id, input), Activity: activity, Input: input}, writeMirrorBound, "")
 }
 
-// answerEdited answers an edit's or a restore's result as Edited: whether it made a version,
+// answerEdited answers the result of a write that answers Edited: whether it made a version,
 // and the preset read again, whose versions carry each one's commit.
 func (x *writer) answerEdited(w http.ResponseWriter, r *http.Request, id int64, result json.RawMessage) {
 	var out struct {
@@ -230,7 +239,7 @@ func (x *writer) mirror(w http.ResponseWriter, r *http.Request) {
 		unreadable(w, r, result)
 		return
 	}
-	row, _, err := read(r.Context(), x.pool, id)
+	row, _, _, err := read(r.Context(), x.pool, id)
 	if errors.Is(err, errNoPreset) {
 		writeCode(w, r, presetNotFound)
 		return
@@ -239,7 +248,8 @@ func (x *writer) mirror(w http.ResponseWriter, r *http.Request) {
 		failed(w, r, err)
 		return
 	}
-	answer(w, r, MirrorAgainOutcome{Outcome: outcome, Preset: *row})
+	// The row carries a behind fork's changes and conflicts, as the list and the detail do.
+	answer(w, r, MirrorAgainOutcome{Outcome: outcome, Preset: withForkState(r.Context(), x.blobs, []Row{*row})[0]})
 }
 
 // begin checks what every write checks before its body: the path's preset id, a Temporal,
@@ -303,12 +313,16 @@ func (x *writer) run(w http.ResponseWriter, r *http.Request, write Write, bound 
 	case activityCodes[f.Type]:
 		var extra []httpx.Field
 		switch f.Type {
-		case versionMoved:
+		case versionMoved, baseMoved:
+			name := "current_version"
+			if f.Type == baseMoved {
+				name = "current_base_version"
+			}
 			var current int64
 			if json.Unmarshal(f.Detail, &current) == nil {
-				extra = append(extra, httpx.Field{Key: "current_version", Value: current})
+				extra = append(extra, httpx.Field{Key: name, Value: current})
 			}
-		case keyRefused:
+		case keyRefused, keyInherited, notAConflict:
 			var key string
 			if json.Unmarshal(f.Detail, &key) == nil {
 				extra = append(extra, httpx.Field{Key: "key", Value: key})
@@ -377,7 +391,7 @@ func editFields(body jsonv.Object) (jsonv.Object, *refusal) {
 	unset, hasUnset := body.Get("unset")
 	for _, v := range []any{set, unset} {
 		for _, key := range keysOf(v) {
-			if !editKey.MatchString(key) || key == "name" || IsCredential(key) {
+			if !editKey.MatchString(key) || key == nameKey || key == headerKey || IsCredential(key) {
 				return nil, &refusal{code: keyRefused, key: shown(key)}
 			}
 		}

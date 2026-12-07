@@ -1,9 +1,11 @@
 import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
-import { LOST_PRESET, mirrorShows, presetsOff, writesOff } from '../../mocks/features/filament/presets'
+import { BEHIND_FORK, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, presetsOff, writesOff } from '../../mocks/features/filament/presets'
 import { server } from '../../mocks/server'
-import { choose } from '../../test/select'
+import { detachPreset, forkPreset, getPreset, type PresetDetach } from '../../api/filamentPresets'
+import { T } from '../../mocks/features/filament/seed'
+import { choose, optionsOf } from '../../test/select'
 import { renderPage } from '../../test/utils'
 import { PresetPage } from './PresetPage'
 
@@ -34,9 +36,17 @@ const detail = (over: Record<string, unknown>) => ({
   used_by_spools: 0,
   created_at: '2026-11-26T10:00:00Z',
   updated_at: '2026-11-26T10:00:00Z',
-  versions: [{ version: 1, sha256: 'a', made_by: null, made_at: '2026-11-26T10:00:00Z', fetch_run_id: null, bb_updated_at: null, commit: null, message: null }],
+  base: null,
+  base_version: null,
+  own_keys: null,
+  behind: false,
+  changes: null,
+  conflicts: null,
+  changes_error: null,
+  versions: [{ version: 1, sha256: 'a', made_by: null, made_at: '2026-11-26T10:00:00Z', fetch_run_id: null, bb_updated_at: null, commit: null, message: null, base_id: null, base_version: null, pulled: false }],
   document: {},
   document_error: null,
+  forks: [],
   ...over,
 })
 
@@ -62,6 +72,18 @@ describe('the preset page', () => {
     const row = within(table).getByText('nozzle_temperature').closest('tr')!
     expect(within(row).getByText('220')).toBeInTheDocument()
     expect(within(row).getByText('215')).toBeInTheDocument()
+  })
+
+  it('labels each side of a changed key in its own cell, for the stacked rows of a narrow screen', async () => {
+    const { user } = show(3)
+    const compare = await screen.findByRole('region', { name: 'Compare versions' })
+    await choose(user, within(compare).getByRole('combobox', { name: 'From' }), 'v1')
+    await choose(user, within(compare).getByRole('combobox', { name: 'To' }), 'v2')
+    const table = await within(compare).findByRole('table', { name: 'Changed keys, v1 to v2' })
+    expect(within(table).getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['Key', 'Before', 'After'])
+    const [before, after] = within(within(table).getByText('nozzle_temperature').closest('tr')!).getAllByRole('cell')
+    expect(before).toHaveTextContent(/^Before215$/)
+    expect(after).toHaveTextContent(/^After220$/)
   })
 
   it("shows the current document's keys with a filter box", async () => {
@@ -157,7 +179,7 @@ describe('the preset page', () => {
     expect(await screen.findByText('There is no such preset.')).toBeInTheDocument()
   })
 
-  const versionsOf = (numbers: number[]) => numbers.map((version) => ({ version, sha256: `a${version}`, made_by: null, made_at: '2026-11-26T10:00:00Z', fetch_run_id: null, bb_updated_at: null, commit: null, message: null }))
+  const versionsOf = (numbers: number[]) => numbers.map((version) => ({ version, sha256: `a${version}`, made_by: null, made_at: '2026-11-26T10:00:00Z', fetch_run_id: null, bb_updated_at: null, commit: null, message: null, base_id: null, base_version: null, pulled: false }))
 
   it('asks for the changed keys of the newest 10 versions until Show more is clicked', async () => {
     const numbers = Array.from({ length: 12 }, (_, at) => 12 - at)
@@ -235,8 +257,18 @@ describe('the preset page', () => {
       const commit = within(v2).getByText('3b18e51')
       expect(commit).toHaveAttribute('title', '3b18e5120c4d9f7a6e1b0c2d3e4f5a6b7c8d9e0f')
       expect(commit.closest('a')).toBeNull()
+      expect(commit.parentElement).toHaveTextContent(/^commit 3b18e51$/)
       const v1 = await versionItem(1)
       expect(within(v1).getByText('Not committed yet')).toBeInTheDocument()
+    })
+
+    it("names each version's document hash, so it does not read as a second commit", async () => {
+      show(3)
+      const v2 = await versionItem(2)
+      const sha = '32'.padStart(64, 'a')
+      const hash = within(v2).getByText(sha.slice(0, 8))
+      expect(hash).toHaveAttribute('title', `Document sha256 ${sha}`)
+      expect(hash.parentElement).toHaveTextContent(new RegExp(`^document ${sha.slice(0, 8)}$`))
     })
 
     it('offers no restore on the current version or on a preset that is not manual', async () => {
@@ -356,6 +388,57 @@ describe('the preset page', () => {
       const dialog = await openRestore(user)
       await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
       expect(await within(dialog).findByText(text)).toBeInTheDocument()
+    })
+
+    it.each([
+      ['cycle', 'This restore would make the preset follow itself or one of its own forks. Restore another version.'],
+      ['depth_exceeded', 'This restore would make a chain of forks that is at its longest. Restore another version.'],
+    ] as const)('says %s in its own words in the dialog', async (code, text) => {
+      restoreBody(() => problem(409, code, 'filament preset 5 is a base of filament preset 3'))
+      const { user } = show(3)
+      const dialog = await openRestore(user)
+      await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
+      expect(await within(dialog).findByText(text)).toBeInTheDocument()
+    })
+
+    describe('the pin', () => {
+      const pinned = (current: { id: number; version: number } | null, old: { id: number; version: number } | null) => {
+        const versions = versionsOf([2, 1]).map((one) => (one.version === 1 && old ? { ...one, base_id: old.id, base_version: old.version } : one))
+        server.use(
+          http.get('/api/v1/filament/presets/3', () =>
+            HttpResponse.json(
+              detail({
+                version: 2,
+                versions,
+                base: current && { id: current.id, ref: `sb-${current.id}`, name: 'Base', version: 9 },
+                base_version: current?.version ?? null,
+                own_keys: current && ['name'],
+              }),
+            ),
+          ),
+        )
+      }
+
+      it('says a restore of a whole version detaches a fork', async () => {
+        pinned({ id: 6, version: 2 }, null)
+        const { user } = show(3)
+        const dialog = await openRestore(user)
+        expect(within(dialog).getByText(/It no longer follows sb-6\.$/)).toBeInTheDocument()
+      })
+
+      it('says a restore re-attaches a preset, or moves the pin, to the version before', async () => {
+        pinned(null, { id: 6, version: 1 })
+        const { user } = show(3)
+        const dialog = await openRestore(user)
+        expect(within(dialog).getByText(/It follows sb-6 at v1 again\.$/)).toBeInTheDocument()
+      })
+
+      it('says nothing of the pin when the restore leaves it as it is', async () => {
+        pinned({ id: 6, version: 1 }, { id: 6, version: 1 })
+        const { user } = show(3)
+        const dialog = await openRestore(user)
+        expect(within(dialog).queryByText(/follows/)).not.toBeInTheDocument()
+      })
     })
 
     it('refuses a restore message whose first line is over 200 characters, and sends nothing', async () => {
@@ -709,6 +792,306 @@ describe('the preset page', () => {
       const { user } = show(3)
       await user.click(await screen.findByRole('button', { name: 'Send again' }))
       expect(await screen.findByText(text)).toBeInTheDocument()
+    })
+  })
+
+  describe('forks (#9990)', () => {
+    const rowOf = (table: HTMLElement, key: string) => within(table).getByText(key).closest('tr')!
+
+    it("shows a fork's base and marks inherited values", async () => {
+      show(BEHIND_FORK)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Signal Red PLA Matte' })).toBeInTheDocument()
+      const base = screen.getByRole('link', { name: 'Bambu PLA Matte @H2C 0.4' })
+      expect(base).toHaveAttribute('href', `/filament/presets/${FORK_BASE}`)
+      expect(base.closest('p')).toHaveTextContent('Fork of Bambu PLA Matte @H2C 0.4 at v1')
+
+      const doc = within(screen.getByRole('region', { name: 'Document' })).getByRole('table', { name: 'Document keys' })
+      expect(within(rowOf(doc, 'filament_colour')).getByText('own')).toBeInTheDocument()
+      expect(within(rowOf(doc, 'nozzle_temperature')).getByText(`from sb-${FORK_BASE} v1`)).toBeInTheDocument()
+
+      const versions = await screen.findByRole('list', { name: 'Versions' })
+      expect(within(versions).getByText(`sb-${FORK_BASE} v1`)).toBeInTheDocument()
+      expect(within(versions).queryByText('pulled')).not.toBeInTheDocument()
+
+      const changes = screen.getByRole('region', { name: 'Base changes' })
+      const table = within(changes).getByRole('table', { name: `Changes in sb-${FORK_BASE} since v1` })
+      expect(within(rowOf(table, 'filament_colour')).getByText('Conflict')).toBeInTheDocument()
+      expect(within(rowOf(table, 'nozzle_temperature')).queryByText('Conflict')).not.toBeInTheDocument()
+      expect(within(rowOf(table, 'nozzle_temperature')).getByText('225')).toBeInTheDocument()
+      expect(within(changes).getByRole('button', { name: 'Pull v2' })).toBeInTheDocument()
+    })
+
+    it('shows no base changes on a fork that is not behind', async () => {
+      show(EVEN_FORK)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Arctic Blue PLA Matte' })).toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Base changes' })).not.toBeInTheDocument()
+    })
+
+    it('pulls the base and marks the new version as pulled', async () => {
+      const { user } = show(BEHIND_FORK)
+      await user.click(await screen.findByRole('button', { name: 'Pull v2' }))
+      const dialog = screen.getByRole('alertdialog', { name: `Pull sb-${FORK_BASE} v2?` })
+      await user.click(within(dialog).getByRole('button', { name: 'Pull' }))
+      expect(await screen.findByText(`Pulled sb-${FORK_BASE} v2 as v2. Sent to Bambuddy.`)).toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Base changes' })).not.toBeInTheDocument()
+      const versions = await screen.findByRole('list', { name: 'Versions' })
+      const v2 = (Array.from(versions.children) as HTMLElement[]).find((item) => within(item).queryByText('v2'))!
+      expect(within(v2).getByText(`sb-${FORK_BASE} v2`)).toBeInTheDocument()
+      expect(within(v2).getByText('pulled')).toBeInTheDocument()
+      const doc = within(screen.getByRole('region', { name: 'Document' })).getByRole('table', { name: 'Document keys' })
+      expect(within(rowOf(doc, 'nozzle_temperature')).getByText('225')).toBeInTheDocument()
+      expect(within(rowOf(doc, 'filament_colour')).getByText('#C12E1F')).toBeInTheDocument()
+    })
+
+    const forkAt = (baseVersion: number, changes: { key: string; before: unknown; after: unknown }[], conflicts: string[]) =>
+      detail({
+        id: BEHIND_FORK,
+        ref: `sb-${BEHIND_FORK}`,
+        name: 'Signal Red PLA Matte',
+        base: { id: FORK_BASE, ref: `sb-${FORK_BASE}`, name: 'Bambu PLA Matte @H2C 0.4', version: baseVersion },
+        base_version: 1,
+        own_keys: ['filament_colour', 'name'],
+        behind: true,
+        changes,
+        conflicts,
+        versions: [{ version: 1, sha256: 'a', made_by: 'fork', made_at: '2026-11-26T10:00:00Z', fetch_run_id: null, bb_updated_at: null, commit: null, message: null, base_id: FORK_BASE, base_version: 1, pulled: false }],
+        document: { name: 'Signal Red PLA Matte', nozzle_temperature: ['220'], filament_colour: ['#C12E1F'] },
+      })
+
+    it('reloads and shows the new changes when the base moved again', async () => {
+      let reads = 0
+      const sent: unknown[] = []
+      const colour = { key: 'filament_colour', before: ['#FFFFFF'], after: ['#F5F5F5'] }
+      server.use(
+        http.get(`/api/v1/filament/presets/${BEHIND_FORK}`, () => {
+          reads += 1
+          return HttpResponse.json(reads === 1 ? forkAt(2, [colour], ['filament_colour']) : forkAt(3, [colour, { key: 'hot_plate_temp', before: ['55'], after: ['60'] }], ['filament_colour']))
+        }),
+        http.post(`/api/v1/filament/presets/${BEHIND_FORK}/pull`, async ({ request }) => {
+          sent.push(await request.json())
+          return problem(409, 'base_moved', 'the base is at version 3 now', { current_base_version: 3 })
+        }),
+      )
+      const { user } = show(BEHIND_FORK)
+      await user.click(await screen.findByRole('button', { name: 'Pull v2' }))
+      await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Pull' }))
+      const moved = 'The base has a newer version: check its changes and pull again.'
+      expect(await screen.findByText(moved)).toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      const changes = await screen.findByRole('region', { name: 'Base changes' })
+      expect(await within(changes).findByRole('button', { name: 'Pull v3' })).toBeInTheDocument()
+      expect(within(changes).getByText('hot_plate_temp')).toBeInTheDocument()
+      expect(reads).toBe(2)
+      // The notice outlives the second read and holds the focus.
+      expect(screen.getByText(moved)).toHaveFocus()
+
+      await user.click(within(changes).getByRole('button', { name: 'Pull v3' }))
+      const dialog = screen.getByRole('alertdialog', { name: `Pull sb-${FORK_BASE} v3?` })
+      const choice = within(dialog).getByRole('radiogroup', { name: 'filament_colour' })
+      expect(within(choice).getByRole('radio', { name: 'Keep mine' })).toBeChecked()
+      await user.click(within(dialog).getByRole('button', { name: 'Pull' }))
+      await waitFor(() => expect(sent).toHaveLength(2))
+      expect(sent[1]).toEqual({ expected_version: 1, base_version: 3 })
+    })
+
+    it('says why the base changes cannot be shown, and still offers the pull', async () => {
+      server.use(http.get(`/api/v1/filament/presets/${BEHIND_FORK}`, () => HttpResponse.json({ ...forkAt(2, [], []), changes: null, conflicts: null, changes_error: 'store_unavailable' })))
+      show(BEHIND_FORK)
+      const changes = await screen.findByRole('region', { name: 'Base changes' })
+      expect(within(changes).getByText('The blob store did not answer. Reload to try again.')).toBeInTheDocument()
+      expect(within(changes).getByRole('button', { name: 'Pull v2' })).toBeInTheDocument()
+    })
+
+    it("names the base's documents, not the fork's, when one is missing", async () => {
+      server.use(http.get(`/api/v1/filament/presets/${BEHIND_FORK}`, () => HttpResponse.json({ ...forkAt(2, [], []), changes: null, conflicts: null, changes_error: 'document_missing' })))
+      show(BEHIND_FORK)
+      const changes = await screen.findByRole('region', { name: 'Base changes' })
+      expect(within(changes).getByText("The base's document at v1 or v2 is not in the store.")).toBeInTheDocument()
+    })
+
+    it('an edit of a fork offers no remove for an inherited key', async () => {
+      const { user } = show(BEHIND_FORK)
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      expect(within(form).queryByRole('checkbox', { name: /nozzle_temperature/ })).not.toBeInTheDocument()
+      expect(within(form).queryByRole('checkbox', { name: /^Remove / })).not.toBeInTheDocument()
+      await user.click(within(form).getByRole('checkbox', { name: "Use the base's value for filament_colour" }))
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      expect(await screen.findByText(/^Saved as v2/)).toBeInTheDocument()
+      const doc = within(screen.getByRole('region', { name: 'Document' })).getByRole('table', { name: 'Document keys' })
+      expect(within(rowOf(doc, 'filament_colour')).getByText('#FFFFFF')).toBeInTheDocument()
+      expect(within(rowOf(doc, 'filament_colour')).getByText(`from sb-${FORK_BASE} v1`)).toBeInTheDocument()
+    })
+
+    it("says in the fork's words that a key comes from the base", async () => {
+      server.use(http.patch(`/api/v1/filament/presets/${BEHIND_FORK}`, () => problem(422, 'key_inherited', 'the key comes from the base', { key: 'filament_colour' })))
+      const { user } = show(BEHIND_FORK)
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      await user.click(within(form).getByRole('checkbox', { name: "Use the base's value for filament_colour" }))
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      expect(await within(form).findByText('The key filament_colour comes from the base, so it cannot be removed. Set your own value, or detach the preset first.')).toBeInTheDocument()
+    })
+
+    it("the base's page lists its forks", async () => {
+      show(FORK_BASE)
+      const forks = await screen.findByRole('region', { name: 'Forks' })
+      const behind = within(forks).getByRole('link', { name: 'Signal Red PLA Matte' })
+      expect(behind).toHaveAttribute('href', `/filament/presets/${BEHIND_FORK}`)
+      expect(within(behind.closest('li')!).getByText('Behind')).toBeInTheDocument()
+      const even = within(forks).getByRole('link', { name: 'Arctic Blue PLA Matte' })
+      expect(even).toHaveAttribute('href', `/filament/presets/${EVEN_FORK}`)
+      expect(within(even.closest('li')!).queryByText('Behind')).not.toBeInTheDocument()
+      expect(screen.queryByText(/^Fork of/)).not.toBeInTheDocument()
+    })
+
+    it('forks a preset and opens the fork', async () => {
+      const seen: unknown[] = []
+      server.use(
+        http.post('/api/v1/filament/presets/1/fork', async ({ request }) => {
+          seen.push(await request.clone().json())
+        }),
+      )
+      const { user } = show(1)
+      await user.click(await screen.findByRole('button', { name: 'Fork' }))
+      const form = screen.getByRole('form', { name: 'Fork this preset' })
+      const create = within(form).getByRole('button', { name: 'Create fork' })
+      expect(create).toBeDisabled()
+      await user.type(within(form).getByRole('textbox', { name: 'Name of the fork' }), 'Jade for the slow nozzle')
+      await user.click(create)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Jade for the slow nozzle' })).toBeInTheDocument()
+      expect(screen.getByText(/^Fork of/).closest('p')).toHaveTextContent('Fork of Bambu PLA Basic @H2C 0.4 at v1')
+      expect(seen).toEqual([{ name: 'Jade for the slow nozzle' }])
+    })
+
+    it('detaches a fork after a confirm', async () => {
+      const { user } = show(BEHIND_FORK)
+      await user.click(await screen.findByRole('button', { name: 'Detach' }))
+      const dialog = screen.getByRole('alertdialog', { name: `Detach from sb-${FORK_BASE}?` })
+      expect(dialog).toHaveTextContent(`It keeps its values and no longer follows sb-${FORK_BASE}.`)
+      await user.click(within(dialog).getByRole('button', { name: 'Detach' }))
+      expect(await screen.findByText(`Detached from sb-${FORK_BASE} as v2. Sent to Bambuddy.`)).toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(screen.queryByText(/^Fork of/)).not.toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Base changes' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Detach' })).not.toBeInTheDocument()
+    })
+
+    it('keeps the detach open when a reload after a 503 shows it landed, and says so on the retry', async () => {
+      let calls = 0
+      server.use(
+        http.post(`/api/v1/filament/presets/${BEHIND_FORK}/detach`, async ({ request }) => {
+          calls += 1
+          // The second call is the detach that lands behind the 503: the mock runs it.
+          if (calls === 2) return undefined
+          if (calls === 1) {
+            await detachPreset(BEHIND_FORK, (await request.clone().json()) as PresetDetach, 'landed-behind-the-503')
+            return problem(503, 'preset_write_pending', 'not done yet')
+          }
+          return HttpResponse.json({ changed: true, preset: await getPreset(BEHIND_FORK) })
+        }),
+      )
+      const { user } = show(BEHIND_FORK)
+      await user.click(await screen.findByRole('button', { name: 'Detach' }))
+      const dialog = screen.getByRole('alertdialog', { name: `Detach from sb-${FORK_BASE}?` })
+      await user.click(within(dialog).getByRole('button', { name: 'Detach' }))
+      expect(await within(dialog).findByText(/The write has not finished yet/)).toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByText(/^Fork of/)).not.toBeInTheDocument())
+      expect(dialog).toBeInTheDocument()
+      await user.click(within(dialog).getByRole('button', { name: 'Detach' }))
+      expect(await screen.findByText(new RegExp(`^Detached from sb-${FORK_BASE} as v2\\.`))).toBeInTheDocument()
+      expect(calls).toBe(3)
+    })
+
+    it('offers no detach on a preset that is not a fork', async () => {
+      show(3)
+      expect(await screen.findByRole('button', { name: 'Fork' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Detach' })).not.toBeInTheDocument()
+    })
+
+    it('re-bases a preset onto another and offers neither itself nor its forks', async () => {
+      await forkPreset(3, 'Child of my PLA', 'key-child')
+      const { user } = show(3)
+      await user.click(await screen.findByRole('button', { name: 'Re-base…' }))
+      const dialog = screen.getByRole('alertdialog', { name: 'Re-base My PLA, slower' })
+      const pick = within(dialog).getByRole('combobox', { name: 'New base' })
+      await waitFor(() => expect(pick).toBeEnabled())
+      const offered = await optionsOf(user, pick)
+      expect(offered.some((name) => name.includes('Bambu PLA Basic @H2C 0.4'))).toBe(true)
+      expect(offered.some((name) => name.includes('My PLA, slower'))).toBe(false)
+      expect(offered.some((name) => name.includes('Child of my PLA'))).toBe(false)
+      expect(within(dialog).getByRole('button', { name: 'Re-base' })).toBeDisabled()
+      await choose(user, pick, /Bambu PLA Basic @H2C 0.4/)
+      expect(dialog).toHaveTextContent('The keys only the base has join this preset.')
+      await user.click(within(dialog).getByRole('button', { name: 'Re-base' }))
+      expect(await screen.findByText('Re-based onto sb-1 v1 as v3. Sent to Bambuddy.')).toBeInTheDocument()
+      expect(screen.getByText(/^Fork of/).closest('p')).toHaveTextContent('Fork of Bambu PLA Basic @H2C 0.4 at v1')
+    })
+
+    it('offers no re-base on a preset that is not manual', async () => {
+      show(1)
+      expect(await screen.findByRole('button', { name: 'Fork' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Re-base…' })).not.toBeInTheDocument()
+    })
+
+    it('offers "Fork for colours" on a preset with a printer model and a nozzle', async () => {
+      const { user } = show(3)
+      await user.click(await screen.findByRole('button', { name: 'Fork for colours…' }))
+      expect(await screen.findByRole('dialog', { name: 'Fork for colours' })).toBeInTheDocument()
+    })
+
+    it('is not offered on a preset with no printer model', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ printer_model: null, nozzle_diameter: '0.4' }))))
+      show(3)
+      expect(await screen.findByRole('button', { name: 'Fork' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Fork for colours…' })).not.toBeInTheDocument()
+    })
+
+    it('is not offered on a preset with no nozzle', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ printer_model: 'H2C', nozzle_diameter: null }))))
+      show(3)
+      expect(await screen.findByRole('button', { name: 'Fork' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Fork for colours…' })).not.toBeInTheDocument()
+    })
+
+    it('says which types "Fork for colours" did not bind when it is closed', async () => {
+      server.use(http.put(`/api/v1/filament/types/${T.JADE}/presets`, () => problem(422, 'invalid_input', 'the row is not valid')))
+      const { user } = show(FORK_BASE)
+      await user.click(await screen.findByRole('button', { name: 'Fork for colours…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Fork for colours' })
+      await user.type(within(dialog).getByRole('searchbox', { name: 'Search types' }), 'jade')
+      await user.click(await within(dialog).findByRole('checkbox', { name: /Jade White/ }))
+      await user.click(within(dialog).getByRole('button', { name: 'Fork and bind' }))
+      expect(await within(dialog).findByText(/the row is not valid/)).toBeInTheDocument()
+      await user.click(within(dialog.querySelector<HTMLElement>('[data-slot="dialog-footer"]')!).getByRole('button', { name: 'Close' }))
+      const notice = await screen.findByText('Made 1 fork. This type is not bound to a fork: Jade White.')
+      expect(notice).toHaveFocus()
+    })
+
+    it('says what "Fork for colours" made, and lists it, when writes go off mid-run', async () => {
+      let forked = 0
+      server.use(http.post(`/api/v1/filament/presets/${FORK_BASE}/fork`, () => (++forked === 2 ? problem(503, 'writes_not_configured', 'writes are off') : undefined)))
+      const { user } = show(FORK_BASE)
+      await user.click(await screen.findByRole('button', { name: 'Fork for colours…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Fork for colours' })
+      const search = within(dialog).getByRole('searchbox', { name: 'Search types' })
+      await user.type(search, 'jade')
+      await user.click(await within(dialog).findByRole('checkbox', { name: /Jade White/ }))
+      await user.clear(search)
+      await user.type(search, 'pink')
+      await user.click(await within(dialog).findByRole('checkbox', { name: /Hot Pink/ }))
+      await user.click(within(dialog).getByRole('button', { name: 'Fork and bind' }))
+      expect(await screen.findByText('Made 1 fork. This type is not bound to a fork: Hot Pink. Writes are not on yet on this server.')).toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: 'Fork for colours' })).not.toBeInTheDocument()
+      const forks = await screen.findByRole('region', { name: 'Forks' })
+      expect(await within(forks).findByRole('link', { name: 'Bambu PLA Matte @H2C 0.4 · Jade White' })).toBeInTheDocument()
+    })
+
+    it('shows no forks section on a preset with no forks', async () => {
+      show(3)
+      expect(await screen.findByRole('heading', { level: 1, name: 'My PLA, slower' })).toBeInTheDocument()
+      expect(screen.queryByRole('region', { name: 'Forks' })).not.toBeInTheDocument()
     })
   })
 })

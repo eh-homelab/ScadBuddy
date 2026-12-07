@@ -25,8 +25,9 @@ restore (#9989) keeps no blob: its new version holds the old version's. A copy, 
 and a restore take the writer's commit message (`CommitMessage`).
 After the commit the version goes to the presets' git repository
 (`preset_history.commit_written`, #9989), and the reply's ``commit`` is read back from its
-row, both within one `WRITE_COMMIT_TIMEOUT`: None while git has not taken it, and a git
-failure, the bound running out or a failed read never fails the write. Then the
+row within `COMMIT_READ_TIMEOUT`, after the git step's own `WRITE_COMMIT_TIMEOUT`: None
+while git has not taken it, and a git failure, a bound running out or a failed read never
+fails the write. Then the
 preset goes to Bambuddy (`mirror_pending`), bounded by `WRITE_MIRROR_TIMEOUT` (R11). A
 mirror failure never fails the write (Decision 11).
 
@@ -40,7 +41,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable, Coroutine
-from typing import Annotated, Any, Final, Literal, Self
+from typing import Annotated, Any, Final, Literal, Protocol, Self
 
 from psycopg_pool import ConnectionPool
 from pydantic import (
@@ -60,7 +61,7 @@ from scadbuddy.core.credentials import is_credential
 from scadbuddy.core.gitrepo import MAX_SUBJECT
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.idempotency import Replay, idempotent_write, stored
-from scadbuddy.filament import preset_history
+from scadbuddy.filament.preset_forks import HEADER_KEY, NAME, ForkPin, merge, own_of
 from scadbuddy.filament.preset_history import (
     PresetHistory,
     commit_written,
@@ -113,6 +114,8 @@ MAX_MESSAGE: Final = 2000
 
 #: The bound on the mirror after a write (R11); past it the outcome is ``pending``.
 WRITE_MIRROR_TIMEOUT: Final = 30.0
+#: The bound on reading a written version's commit back from its row, after the git step.
+COMMIT_READ_TIMEOUT: Final = 2.0
 #: The most keys one edit sets plus unsets (R7).
 MAX_EDIT_KEYS: Final = 500
 #: The shape of a key an edit may set or unset (R7).
@@ -123,6 +126,8 @@ VERSION_MOVED: Final = "version_moved"
 VERSION_NOT_FOUND: Final = "version_not_found"
 DOCUMENT_MISSING: Final = "document_missing"
 KEY_REFUSED: Final = "key_refused"
+#: An edit's unset of a key a fork does not own (detail: the key).
+KEY_INHERITED: Final = "key_inherited"
 #: An idempotency key sent again with another body (`crud/idempotency.py` `KEY_PROBLEM`).
 KEY_REUSED: Final = "idempotency_key_reused"
 #: An input that is not a copy, an edit or a restore, for a reason other than a key.
@@ -206,7 +211,7 @@ class PresetEditInput(BaseModel):
         for key in value:
             if not isinstance(key, str):
                 continue
-            if not KEY.match(key) or key == "name" or is_credential(key):
+            if not KEY.match(key) or key in (NAME, HEADER_KEY) or is_credential(key):
                 raise PydanticCustomError(
                     KEY_REFUSED, "the key {key} cannot be set or unset", {"key": _shown(key)}
                 )
@@ -240,13 +245,21 @@ def _refused(type_: str, message: str, *details: Any) -> ApplicationError:
     return ApplicationError(message, *details, type=type_, non_retryable=True)
 
 
-#: A write run once per actor, key and preset (R12).
-Keyed = PresetCopyInput | PresetEditInput | PresetRestoreInput
+class Keyed(Protocol):
+    """A write run once per actor, key and preset (R12)."""
+
+    @property
+    def preset_id(self) -> int: ...
+    @property
+    def message(self) -> str | None: ...
+    @property
+    def actor(self) -> str: ...
+    @property
+    def idempotency_key(self) -> str: ...
+    def model_dump(self, *, mode: str, exclude: set[str]) -> dict[str, Any]: ...
 
 
-def _parsed[Input: (PresetCopyInput, PresetEditInput, PresetMirrorInput, PresetRestoreInput)](
-    model: type[Input], raw: Any
-) -> Input:
+def _parsed[Input: BaseModel](model: type[Input], raw: Any) -> Input:
     """``raw`` as ``model``: a value that is not a JSON object is ``invalid_input``, a
     refused key is ``key_refused`` (its key the detail), any other fault ``invalid_input``
     (each fault's ``loc`` and ``msg`` the detail). The failure holds no input value: it
@@ -322,6 +335,18 @@ def _locked_row(conn: Conn, preset_id: int) -> dict[str, Any]:
     return row
 
 
+def _reply(preset_id: int, current: int, version: int | None) -> Replay:
+    """A version write's reply: the new version, or the current one when none was written."""
+    return Replay(
+        200,
+        {
+            "preset_id": preset_id,
+            "version": current if version is None else version,
+            "changed": version is not None,
+        },
+    )
+
+
 def _write(
     pool: ConnectionPool[Conn],
     route: str,
@@ -355,20 +380,20 @@ async def _committed(
     history: PresetHistory | None,
     written: dict[str, Any],
 ) -> str | None:
-    """The written version committed to ``history`` after the transaction, and its commit
-    read back from its row, both within one `WRITE_COMMIT_TIMEOUT`. A failed read or the
-    bound running out is logged and answers None: the write stands."""
-
-    async def commit_and_read() -> str | None:
-        await commit_written(history, pool, blobs)
-        return await asyncio.to_thread(_commit_of, pool, written["preset_id"], written["version"])
-
+    """The written version committed to ``history`` after the transaction (within
+    `WRITE_COMMIT_TIMEOUT`), then its commit read back from its row within its own
+    `COMMIT_READ_TIMEOUT`, so a git step that takes most of its bound still answers its
+    sha. A failed read or the bound running out is logged and answers None: the write
+    stands."""
+    await commit_written(history, pool, blobs)
     try:
-        return await asyncio.wait_for(commit_and_read(), preset_history.WRITE_COMMIT_TIMEOUT)
+        return await asyncio.wait_for(
+            asyncio.to_thread(_commit_of, pool, written["preset_id"], written["version"]),
+            COMMIT_READ_TIMEOUT,
+        )
     except TimeoutError:
         logger.warning(
-            "committing and reading a filament preset version's commit ran past the write's"
-            " bound; the write stands"
+            "reading a filament preset version's commit ran past its bound; the write stands"
         )
         return None
     except Exception as error:
@@ -472,7 +497,9 @@ async def edit_preset(
 ) -> PresetWritten:
     """``body``'s patch of a ``manual`` preset as its next version (R3, R5), refused when
     the preset is no longer at ``expected_version``. A patch that changes nothing writes
-    no version (``changed`` false)."""
+    no version (``changed`` false). On a fork (#9990) the patch changes its own keys over
+    the base's document at the pin, which it keeps; an unset of a key it does not own is
+    `KEY_INHERITED`."""
     store = FilamentPresetStore(pool, lambda: blobs)
     written = await asyncio.to_thread(_replayed, pool, EDIT_ROUTE, body)
     if written is None:
@@ -522,7 +549,25 @@ async def _edit_once(
     # Before the document is kept: an edit at a version it never read writes nothing.
     _editable(body.preset_id, current.source, current.version, body.expected_version)
     name = body.name if body.name is not None else current.name
-    edited = {k: v for k, v in doc.items() if k not in body.unset} | body.set | {"name": name}
+    fork: ForkPin | None = None
+    if current.base_id is None or current.base_version is None:
+        edited = {k: v for k, v in doc.items() if k not in body.unset} | body.set | {NAME: name}
+    else:
+        # A fork's document is the base's at the pin under its own keys (Rulings 1 and 2).
+        own_keys = current.own_keys or []
+        for unset in body.unset:
+            if unset not in own_keys:
+                raise _refused(
+                    KEY_INHERITED,
+                    f"filament preset {body.preset_id} does not own {_shown(unset)}:"
+                    " detach it to drop the key",
+                    _shown(unset),
+                )
+        at_pin = await _document_at(pool, store, current.base_id, current.base_version)
+        own = {k: v for k, v in own_of(doc, own_keys).items() if k not in body.unset}
+        own |= body.set | {NAME: name}
+        edited = merge(at_pin, own)
+        fork = ForkPin.of(current.base_id, current.base_version, own)
     key, sha256 = await keep_document(blobs, document_bytes(edited))
 
     def run(conn: Conn) -> Replay:
@@ -536,16 +581,10 @@ async def _edit_once(
             sha256=sha256,
             doc=edited,
             made_by=body.actor,
+            fork=fork,
             message=body.message,
         )
-        return Replay(
-            200,
-            {
-                "preset_id": body.preset_id,
-                "version": row["version"] if version is None else version,
-                "changed": version is not None,
-            },
-        )
+        return _reply(body.preset_id, row["version"], version)
 
     return await asyncio.to_thread(_write, pool, EDIT_ROUTE, body, run)
 
@@ -560,7 +599,9 @@ async def restore_preset(
     """``body.version``'s document of a ``manual`` preset as its next version (#9989),
     refused when the preset is no longer at ``expected_version``. The new version holds
     the old version's blob; its message is the writer's, else `restore_message`. A
-    restore of the document the preset holds writes no version (``changed`` false)."""
+    restore of the document and the pin the preset holds writes no version (``changed``
+    false). The new version takes the old version's fork pin too (#9990), after
+    `preset_fork_writes.check_chain_on`; an old version with no pin detaches a fork."""
     store = FilamentPresetStore(pool, lambda: blobs)
     written = await asyncio.to_thread(_replayed, pool, RESTORE_ROUTE, body)
     if written is None:
@@ -571,16 +612,39 @@ async def restore_preset(
 
 
 def _version_of(pool: ConnectionPool[Conn], preset_id: int, version: int) -> dict[str, Any]:
-    """The blob key and sha256 of one version of a preset, or ``version_not_found``."""
+    """The blob key, sha256 and pin (``base_id``, ``base_version``, ``own_keys``) of one
+    version of a preset, or ``version_not_found``."""
     with pool.connection() as conn:
         row = conn.execute(
-            "SELECT blob_key, sha256 FROM filament_preset_versions"
+            "SELECT blob_key, sha256, base_id, base_version, own_keys"
+            " FROM filament_preset_versions"
             " WHERE preset_id = %s AND version = %s",
             (preset_id, version),
         ).fetchone()
     if row is None:
         raise _refused(VERSION_NOT_FOUND, f"filament preset {preset_id} has no version {version}")
     return dict(row)
+
+
+async def _document_at(
+    pool: ConnectionPool[Conn], store: FilamentPresetStore, preset_id: int, version: int
+) -> dict[str, Any]:
+    """One version's document of a preset, or the refusal."""
+    old = await asyncio.to_thread(_version_of, pool, preset_id, version)
+    return await _version_document(store, preset_id, version, old)
+
+
+async def _version_document(
+    store: FilamentPresetStore, preset_id: int, version: int, old: dict[str, Any]
+) -> dict[str, Any]:
+    """The document of the version row ``old`` (`_version_of`), or ``document_missing``."""
+    doc = await store.read(old["blob_key"])
+    if doc is None:
+        raise _refused(
+            DOCUMENT_MISSING,
+            f"the document of filament preset {preset_id} version {version} is lost",
+        )
+    return doc
 
 
 async def _restore_once(
@@ -591,20 +655,26 @@ async def _restore_once(
         raise _refused(PRESET_NOT_FOUND, f"no filament preset {body.preset_id}")
     _editable(body.preset_id, current.source, current.version, body.expected_version)
     old = await asyncio.to_thread(_version_of, pool, body.preset_id, body.version)
-    doc = await store.read(old["blob_key"])
-    if doc is None:
-        raise _refused(
-            DOCUMENT_MISSING,
-            f"the document of filament preset {body.preset_id} version {body.version} is lost",
-        )
+    doc = await _version_document(store, body.preset_id, body.version, old)
     named = doc.get("name")
     # The row takes the old document's name (R6); one with none keeps the current name.
     name = named if isinstance(named, str) and named.strip() else current.name
     message = body.message or restore_message(body.preset_id, body.version)
+    # A fork's version brings its pin back; a whole version on a fork detaches it.
+    fork = (
+        None
+        if old["base_id"] is None
+        else ForkPin.of(old["base_id"], old["base_version"], old["own_keys"])
+    )
 
     def run(conn: Conn) -> Replay:
+        # preset_fork_writes imports this module.
+        from scadbuddy.filament.preset_fork_writes import check_chain_on
+
         row = _locked_row(conn, body.preset_id)
         _editable(body.preset_id, row["source"], row["version"], body.expected_version)
+        if fork is not None:
+            check_chain_on(conn, body.preset_id, fork.base_id)
         # `version_on` holds the old blob again under the new version's holder id.
         version = version_on(
             conn,
@@ -614,16 +684,10 @@ async def _restore_once(
             sha256=old["sha256"],
             doc=doc,
             made_by=body.actor,
+            fork=fork,
             message=message,
         )
-        return Replay(
-            200,
-            {
-                "preset_id": body.preset_id,
-                "version": row["version"] if version is None else version,
-                "changed": version is not None,
-            },
-        )
+        return _reply(body.preset_id, row["version"], version)
 
     return await asyncio.to_thread(_write, pool, RESTORE_ROUTE, body, run)
 

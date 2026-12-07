@@ -4,8 +4,10 @@ import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import type {
+  FilamentPresetBase,
   FilamentPresetDetail,
   FilamentPresetDiff,
+  FilamentPresetFork,
   FilamentPresetKeyChange,
   FilamentPresetRow,
   FilamentPresetVersion,
@@ -16,7 +18,9 @@ import { toolActivities, toolCallActivities } from '../src/temporal/toolActiviti
 import { toolCallActivity } from '../src/temporal/toolCall.js'
 import { withUiPaths } from '../src/tools/filamentLinks.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
-import { runTool, type Tool, type ToolContext } from '../src/tools/registry.js'
+import { MockActivityEnvironment } from '@temporalio/testing'
+import { TOOL_TIER_ACTIVITY } from '../src/temporal/toolTier.js'
+import { effectiveTool, runTool, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { BACKEND, firstText, services } from './helpers/mcp.js'
 
 // #6261: the filament catalogs (backend/scadbuddy/api/filament.py).
@@ -2438,7 +2442,9 @@ describe('filament_spool_upsert quantity and copy_of', () => {
 describe('filament preset read tools (#7204)', () => {
   const wire = JSON.parse(readFileSync(`${import.meta.dirname}/../../test-fixtures/filament/preset-wire.json`, 'utf8')) as {
     row: Record<string, unknown>
+    fork_row: Record<string, unknown>
     detail: Record<string, unknown>
+    fork_detail: Record<string, unknown>
     diff: Record<string, unknown>
   }
   const PRESETS = `${BACKEND}/api/v1/filament/presets`
@@ -2457,26 +2463,36 @@ describe('filament preset read tools (#7204)', () => {
       nozzle_diameter: true, filament_type: true, filament_colour: true, compatible_printers: true, sha256: true,
       bb_preset_id: true, bb_instance: true, mirror: true, mirror_error: true, mirror_error_at: true,
       used_by_types: true, used_by_spools: true, created_at: true, updated_at: true,
+      base: true, base_version: true, own_keys: true, behind: true, changes: true, conflicts: true, changes_error: true,
     })
     const detail = keys<FilamentPresetDetail>({
       id: true, ref: true, name: true, source: true, version: true, type_id: true, printer_model: true,
       nozzle_diameter: true, filament_type: true, filament_colour: true, compatible_printers: true, sha256: true,
       bb_preset_id: true, bb_instance: true, mirror: true, mirror_error: true, mirror_error_at: true,
       used_by_types: true, used_by_spools: true, created_at: true, updated_at: true,
-      versions: true, document: true, document_error: true,
+      base: true, base_version: true, own_keys: true, behind: true, changes: true, conflicts: true, changes_error: true,
+      versions: true, document: true, document_error: true, forks: true,
     })
     const version = keys<FilamentPresetVersion>({
       version: true, sha256: true, made_by: true, made_at: true, fetch_run_id: true, bb_updated_at: true,
-      commit: true, message: true,
+      commit: true, message: true, base_id: true, base_version: true, pulled: true,
     })
+    const base = keys<FilamentPresetBase>({ id: true, ref: true, name: true, version: true })
+    const fork = keys<FilamentPresetFork>({ id: true, ref: true, name: true, base_version: true, behind: true })
     const diff = keys<FilamentPresetDiff>({ preset_id: true, from_version: true, to_version: true, changes: true })
     const change = keys<FilamentPresetKeyChange>({ key: true, before: true, after: true })
     const sorted = (o: object) => Object.keys(o).sort()
     const versions = wire.detail.versions as object[]
     const changes = wire.diff.changes as object[]
     expect(sorted(wire.row)).toEqual(row)
+    expect(sorted(wire.fork_row)).toEqual(row)
     expect(sorted(wire.detail)).toEqual(detail)
+    expect(sorted(wire.fork_detail)).toEqual(detail)
     expect(sorted(versions[0]!)).toEqual(version)
+    for (const one of wire.fork_detail.versions as object[]) expect(sorted(one)).toEqual(version)
+    expect(sorted(wire.fork_row.base as object)).toEqual(base)
+    expect(sorted((wire.detail.forks as object[])[0]!)).toEqual(fork)
+    expect(sorted((wire.fork_row.changes as object[])[0]!)).toEqual(change)
     expect(sorted(wire.diff)).toEqual(diff)
     expect(sorted(changes[0]!)).toEqual(change)
   })
@@ -2822,6 +2838,246 @@ describe('filament preset write tools (#7204)', () => {
   })
 
   it('the preset write tools run in durable mode', () => {
+    const deps = { services: services(), sessions: { ownerOf: async () => undefined } }
+    const activities = toolActivities(ALL_TOOLS, deps)
+    const calls = toolCallActivities(ALL_TOOLS, deps)
+    for (const name of NAMES) {
+      expect(activities[name]).toBeTypeOf('function')
+      expect(calls[toolCallActivity(name)]).toBeTypeOf('function')
+    }
+  })
+})
+
+describe('filament preset fork tools (#9990)', () => {
+  const wire = JSON.parse(readFileSync(`${import.meta.dirname}/../../test-fixtures/filament/preset-wire.json`, 'utf8')) as {
+    fork_detail: Record<string, unknown>
+  }
+  const PRESETS = `${BACKEND}/api/v1/filament/presets`
+  const NAMES = ['filament_preset_fork', 'filament_preset_pull', 'filament_preset_detach', 'filament_preset_rebase']
+  const INPUTS: Record<string, Record<string, unknown>> = {
+    filament_preset_fork: { preset_id: 7, name: 'Red' },
+    filament_preset_pull: { preset_id: 12, expected_version: 2, base_version: 3 },
+    filament_preset_detach: { preset_id: 12, expected_version: 2 },
+    filament_preset_rebase: { preset_id: 12, base_id: 9, expected_version: 2 },
+  }
+  const edited = { changed: true, preset: wire.fork_detail }
+  const problem = (status: number, body: Record<string, unknown>) =>
+    HttpResponse.json(
+      { type: 'about:blank', title: 'x', status, ...body },
+      { status, headers: { 'content-type': 'application/problem+json' } },
+    )
+
+  it.each(NAMES)('%s is outward tier, gated, with no OpenAPI route', (name) => {
+    expect(tool(name).risk).toBe('outward')
+    expect(tool(name).gated).toBe(true)
+    expect(tool(name).routes).toEqual([])
+  })
+
+  it.each(NAMES)('%s answers the outward tier in classic mode and from the durable tool_tier activity', async (name) => {
+    const svc = services()
+    expect((await effectiveTool(tool(name), svc)).risk).toBe('outward')
+    const activities = toolActivities(ALL_TOOLS, { services: svc, sessions: { ownerOf: async () => undefined } })
+    const env = new MockActivityEnvironment({
+      activityId: 'tier-1',
+      workflowExecution: { workflowId: 'session-0b6c1e4e-7d3a-4f5e-9a51-3f1c2d4e5f60', runId: 'run-1' },
+      activityType: TOOL_TIER_ACTIVITY,
+      taskQueue: 'agent-tools',
+    })
+    expect(await env.run(activities[TOOL_TIER_ACTIVITY]!, { tool: name })).toEqual({ tier: 'outward', disabled: false })
+  })
+
+  it.each([
+    ['filament_preset_fork', { preset_id: 7, name: 'Red' }, '7/fork', { name: 'Red' }, 201],
+    [
+      'filament_preset_fork',
+      { preset_id: 7, name: 'Red', type_id: '2f1b7c9e-4d3a-4b5c-8e6f-0a1b2c3d4e5f' },
+      '7/fork',
+      { name: 'Red', type_id: '2f1b7c9e-4d3a-4b5c-8e6f-0a1b2c3d4e5f' },
+      201,
+    ],
+    [
+      'filament_preset_fork',
+      { preset_id: 7, name: 'Red', message: 'Red from the base' },
+      '7/fork',
+      { name: 'Red', message: 'Red from the base' },
+      201,
+    ],
+    ['filament_preset_pull', { preset_id: 12, expected_version: 2, base_version: 3 }, '12/pull', { expected_version: 2, base_version: 3 }, 200],
+    [
+      'filament_preset_pull',
+      { preset_id: 12, expected_version: 2, base_version: 3, take_base: ['nozzle_temperature'], message: 'Take the hotter one' },
+      '12/pull',
+      { expected_version: 2, base_version: 3, take_base: ['nozzle_temperature'], message: 'Take the hotter one' },
+      200,
+    ],
+    ['filament_preset_detach', { preset_id: 12, expected_version: 2 }, '12/detach', { expected_version: 2 }, 200],
+    [
+      'filament_preset_rebase',
+      { preset_id: 12, base_id: 9, expected_version: 2, message: 'Onto the matte one' },
+      '12/rebase',
+      { base_id: 9, expected_version: 2, message: 'Onto the matte one' },
+      200,
+    ],
+  ])('%s posts %j to its path with a key and the body as given', async (name, input, path, body, status) => {
+    let seen: { key: string | null; body: unknown } | undefined
+    server.use(
+      http.post(`${PRESETS}/${path}`, async ({ request }) => {
+        seen = { key: request.headers.get('Idempotency-Key'), body: await request.json() }
+        return HttpResponse.json(status === 201 ? wire.fork_detail : edited, { status })
+      }),
+    )
+    const t = tool(name)
+    const out = await t.execute(t.parse(input), ctx('outward'))
+    expect(out.isError).toBeFalsy()
+    expect(seen?.key).toBeTruthy()
+    expect(seen?.body).toEqual(body)
+  })
+
+  it('links the fork, its base, its forks and the preset of a pull', async () => {
+    server.use(
+      http.post(`${PRESETS}/7/fork`, () => HttpResponse.json(wire.fork_detail, { status: 201 })),
+      http.post(`${PRESETS}/12/pull`, () => HttpResponse.json(edited)),
+    )
+    const fork = tool('filament_preset_fork')
+    const forked = await fork.execute(fork.parse(INPUTS.filament_preset_fork), ctx('outward'))
+    expect(firstText(forked)).toMatchObject({
+      id: 12,
+      ui_path: '/filament/presets/12',
+      base: { id: 7, ui_path: '/filament/presets/7' },
+      forks: [{ id: 15, ui_path: '/filament/presets/15' }],
+    })
+    const pull = tool('filament_preset_pull')
+    const pulled = await pull.execute(pull.parse(INPUTS.filament_preset_pull), ctx('outward'))
+    expect(firstText(pulled)).toMatchObject({ changed: true, preset: { id: 12, ui_path: '/filament/presets/12' } })
+  })
+
+  it('says a pull whose base moved is base_moved and names the base version', async () => {
+    server.use(http.post(`${PRESETS}/12/pull`, () => problem(409, { code: 'base_moved', detail: 'moved', current_base_version: 4 })))
+    const pull = tool('filament_preset_pull')
+    const run = pull.execute(pull.parse(INPUTS.filament_preset_pull), ctx('outward'))
+    await expect(run).rejects.toThrow(/base_moved.*base's current version is 4/)
+    await expect(run).rejects.toMatchObject({ problem: 'base_moved', status: 409 })
+  })
+
+  it('names no base version when base_moved has none', async () => {
+    server.use(http.post(`${PRESETS}/12/pull`, () => problem(409, { code: 'base_moved', detail: 'moved' })))
+    const pull = tool('filament_preset_pull')
+    const run = pull.execute(pull.parse(INPUTS.filament_preset_pull), ctx('outward'))
+    await expect(run).rejects.toThrow(/base_moved/)
+    await expect(run).rejects.not.toThrow(/current version|undefined|NaN/)
+  })
+
+  it.each([
+    ['key_inherited', 'filament_preset_update', { preset_id: 12, expected_version: 2, unset: ['nozzle_temperature'] }],
+    ['not_a_conflict', 'filament_preset_pull', { preset_id: 12, expected_version: 2, base_version: 3, take_base: ['nozzle_temperature'] }],
+  ])('names the key of a %s refusal', async (code, name, input) => {
+    server.use(
+      http.patch(`${PRESETS}/12`, () => problem(422, { code, key: 'nozzle_temperature' })),
+      http.post(`${PRESETS}/12/pull`, () => problem(422, { code, key: 'nozzle_temperature' })),
+    )
+    const t = tool(name)
+    const run = t.execute(t.parse(input), ctx('outward'))
+    await expect(run).rejects.toThrow(/The key is "nozzle_temperature"/)
+    await expect(run).rejects.toMatchObject({ problem: code, status: 422 })
+  })
+
+  it.each(NAMES)('%s names the area filament-presets on a 404 with no code', async (name) => {
+    server.use(http.post(/\/api\/v1\/filament\/presets\/\d+\/\w+$/, () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })))
+    const t = tool(name)
+    const run = t.execute(t.parse(INPUTS[name]), ctx('outward'))
+    await expect(run).rejects.toThrow('the presets routes are not on yet on this server (core area filament-presets)')
+  })
+
+  it('names what each write does in its summary', () => {
+    expect(tool('filament_preset_fork').summarize({ preset_id: 7, name: 'Red' })).toBe('Fork sb-7 as "Red"')
+    expect(tool('filament_preset_fork').summarize({ preset_id: 7, name: 'Red', message: 'Why\nbody' })).toBe(
+      'Fork sb-7 as "Red" with message "Why"',
+    )
+    const pull = tool('filament_preset_pull')
+    expect(pull.summarize({ preset_id: 12, expected_version: 2, base_version: 3 })).toBe(
+      "Pull base version 3 into sb-12 (from version 2), keeping the fork's value for every conflict",
+    )
+    expect(pull.summarize({ preset_id: 12, expected_version: 2, base_version: 3, take_base: ['a'] })).toBe(
+      "Pull base version 3 into sb-12 (from version 2), taking the base's value for 1 key",
+    )
+    expect(pull.summarize({ preset_id: 12, expected_version: 2, base_version: 3, take_base: ['a', 'b'], message: 'M' })).toBe(
+      'Pull base version 3 into sb-12 (from version 2), taking the base\'s value for 2 keys with message "M"',
+    )
+    expect(tool('filament_preset_detach').summarize({ preset_id: 12, expected_version: 2 })).toBe(
+      'Detach sb-12 from its base (from version 2)',
+    )
+    expect(tool('filament_preset_rebase').summarize({ preset_id: 12, base_id: 9, expected_version: 2 })).toBe(
+      'Rebase sb-12 onto sb-9 (from version 2)',
+    )
+  })
+
+  it('takes at most 500 take_base keys, a name of 1 to 200 characters and a checked message', () => {
+    const pull = tool('filament_preset_pull')
+    const at = (n: number) => ({ ...INPUTS.filament_preset_pull, take_base: Array.from({ length: n }, (_, i) => `k${i}`) })
+    expect(() => pull.parse(at(500))).not.toThrow()
+    expect(() => pull.parse(at(501))).toThrow()
+    const fork = tool('filament_preset_fork')
+    expect(() => fork.parse({ preset_id: 7, name: '' })).toThrow()
+    expect(() => fork.parse({ preset_id: 7, name: 'x'.repeat(201) })).toThrow()
+    expect(() => fork.parse({ preset_id: 7, name: 'x'.repeat(200) })).not.toThrow()
+    for (const name of NAMES) {
+      expect(() => tool(name).parse({ ...INPUTS[name], message: ' \nbody' }), name).toThrow()
+      expect(() => tool(name).parse({ ...INPUTS[name], message: 'Why' }), name).not.toThrow()
+    }
+  })
+
+  const CODES: Record<string, string[]> = {
+    filament_preset_fork: [
+      'preset_not_found', 'depth_exceeded', 'document_missing', 'invalid_input', 'idempotency_key_reused',
+      'writes_not_configured', 'preset_write_pending', '409', '422', '404', '503', '500', '`message`',
+    ],
+    filament_preset_pull: [
+      'not_a_fork', 'not_manual', 'version_moved', 'current_version', 'base_moved', 'current_base_version',
+      'not_a_conflict', 'base_not_found', 'preset_not_found', 'document_missing', 'invalid_input',
+      'idempotency_key_reused', 'writes_not_configured', 'preset_write_pending', '`take_base`', '`base.version`',
+      '`changed`', '409', '422', '404', '503', '500', '`message`',
+    ],
+    filament_preset_detach: [
+      'not_a_fork', 'not_manual', 'version_moved', 'current_version', 'preset_not_found', 'document_missing',
+      'invalid_input', 'idempotency_key_reused', 'writes_not_configured', 'preset_write_pending',
+      '`changed`', '409', '422', '404', '503', '500', '`message`',
+    ],
+    filament_preset_rebase: [
+      'not_manual', 'version_moved', 'current_version', 'cycle', 'depth_exceeded', 'same_base', 'base_not_found',
+      'preset_not_found', 'document_missing', 'invalid_input', 'idempotency_key_reused', 'writes_not_configured',
+      'preset_write_pending', '`changed`', '409', '422', '404', '503', '500', '`message`',
+    ],
+    filament_preset_update: ['key_inherited'],
+    filament_preset_restore: ['cycle', 'depth_exceeded'],
+  }
+  it.each(Object.entries(CODES))('the description of %s names its problem codes', (name, words) => {
+    for (const word of words) expect(tool(name).description, word).toContain(word)
+  })
+
+  it.each(NAMES)('%s says a person approves it first, and that it writes Bambuddy through the mirror', (name) => {
+    expect(tool(name).description).toContain('Approved first.')
+    expect(tool(name).description).toContain('filament_preset_mirror')
+  })
+
+  it("filament_preset_get's description names the fork fields and how a pull takes the base", () => {
+    const words = [
+      '`base`', '`base_version`', '`own_keys`', '`behind`', '`changes`', '`conflicts`', '`changes_error`', '`forks`',
+      '`base_id`', '`pulled`', '`take_base`', '`base.version`', 'filament_preset_pull',
+    ]
+    for (const word of words) expect(tool('filament_preset_get').description, word).toContain(word)
+    for (const word of ['`base`', '`behind`', 'filament_preset_fork']) {
+      expect(tool('filament_preset_list').description, word).toContain(word)
+    }
+  })
+
+  it('the fork writes touch no recorded kind', () => {
+    for (const name of NAMES) {
+      expect(TOUCHES_NOTHING.has(name)).toBe(true)
+      expect(EXTRACTORS[name]).toBeUndefined()
+    }
+  })
+
+  it('the fork write tools run in durable mode', () => {
     const deps = { services: services(), sessions: { ownerOf: async () => undefined } }
     const activities = toolActivities(ALL_TOOLS, deps)
     const calls = toolCallActivities(ALL_TOOLS, deps)

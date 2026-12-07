@@ -522,6 +522,44 @@ func TestEditPassesItsMessage(t *testing.T) {
 	}
 }
 
+// The fork header is filament/preset_forks.py HEADER_KEY, which preset_writes.py
+// PresetEditInput refuses as it refuses the name.
+func TestAnEditOfTheHeaderKeyIsRefused(t *testing.T) {
+	e := newEnv(t)
+	id := e.preset("manual", "PLA", `{"name":"PLA"}`)
+	for _, fields := range []string{`"set":{"_scadbuddy":"x"}`, `"set":{"_scadbuddy":{"base":1}}`, `"unset":["_scadbuddy"]`} {
+		status, problem := e.send(person, http.MethodPatch, fmt.Sprintf("%s/%d", listPath, id), "k", `{"expected_version":1,`+fields+`}`)
+		if got, _ := problem.Get("key"); status != http.StatusUnprocessableEntity || code(problem) != keyRefused || got != "_scadbuddy" {
+			t.Errorf("%s: %d %s", fields, status, jsonv.Dumps(problem))
+		}
+	}
+	if n := len(e.starter.started()); n != 0 {
+		t.Errorf("%d writes started", n)
+	}
+}
+
+// An edit's workflow id joins a run started before the fork writes: the literal is the id
+// this body had before them.
+func TestAnEditsWorkflowIDIsUnchanged(t *testing.T) {
+	v, err := jsonv.Parse([]byte(`{"expected_version":3,"name":"PLA 2","set":{"z":"1","a":["2","3"]},"unset":["b"],"message":"Hotter"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := v.(jsonv.Object)
+	fields, bad := editFields(body)
+	if bad != nil {
+		t.Fatal(bad)
+	}
+	input, bad := withMessage(append(jsonv.Object{{Key: "preset_id", Value: int64(7)}}, fields...), body)
+	if bad != nil {
+		t.Fatal(bad)
+	}
+	input = append(input, jsonv.Member{Key: "actor", Value: "user:test#ann"}, jsonv.Member{Key: "idempotency_key", Value: "e1"})
+	if got, want := keyedID("edit", "user:test#ann", "e1", 7, input), "filament-preset-edit-885e887ff974534c621c0a08899b6160c9b1230592aaf17d3fbc52d25662f849"; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+}
+
 // The message rules are preset_writes.py CommitMessage's: 1 to 2000 characters with no NUL,
 // and its first line (up to the first "\n", less one "\r", preset_history.py split_message) not
 // blank by str.strip and at most 200 characters.

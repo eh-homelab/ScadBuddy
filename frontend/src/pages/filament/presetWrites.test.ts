@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api/client'
-import { SEND_PENDING_TEXT, sendFailure, writeFailure } from './presetWrites'
+import { behindText, forkFailure, SEND_PENDING_TEXT, sendFailure, writeFailure } from './presetWrites'
 
 function pending() {
   return new ApiError({ title: 'Unavailable', status: 503, detail: 'not done yet', code: 'preset_write_pending' } as never)
@@ -12,5 +12,52 @@ describe('sendFailure', () => {
     const failure = sendFailure(pending())
     expect(failure.text).toBe(SEND_PENDING_TEXT)
     expect(failure.pending).toBe(true)
+  })
+})
+
+describe('behindText (#9990)', () => {
+  const row = (behind: boolean, keys: string[] | null) => ({ behind, changes: keys?.map((key) => ({ key, before: null, after: null })) ?? null })
+
+  it('says how many changes a fork is behind, or Behind when it lists none', () => {
+    expect(behindText(row(false, []))).toBeNull()
+    expect(behindText(row(false, null))).toBeNull()
+    expect(behindText(row(true, ['a']))).toBe('1 change behind')
+    expect(behindText(row(true, ['a', 'b']))).toBe('2 changes behind')
+    expect(behindText(row(true, []))).toBe('Behind')
+    expect(behindText(row(true, null))).toBe('Behind')
+  })
+})
+
+describe('forkFailure (#9990)', () => {
+  const problem = (status: number, code: string, extra: Record<string, unknown> = {}) => new ApiError({ title: 'x', status, detail: 'the detail.', code, ...extra } as never)
+
+  it.each(['not_a_fork', 'base_moved', 'cycle', 'depth_exceeded', 'same_base', 'base_not_found'])('has its own text for %s', (code) => {
+    const text = forkFailure(problem(409, code)).text
+    expect(text).not.toBe(writeFailure(problem(409, code)).text)
+    expect(text).toMatch(/\.$/)
+  })
+
+  it('names the key of key_inherited and not_a_conflict', () => {
+    expect(forkFailure(problem(422, 'key_inherited', { key: 'nozzle_temperature' })).text).toBe(
+      'The key nozzle_temperature comes from the base, so it cannot be removed. Set your own value, or detach the preset first.',
+    )
+    expect(forkFailure(problem(422, 'not_a_conflict', { key: 'nozzle_temperature' })).text).toBe(
+      'The key nozzle_temperature is not a conflict of this pull. Load the preset again and check its changes.',
+    )
+  })
+
+  it('says base_moved in the words of the pull', () => {
+    expect(forkFailure(problem(409, 'base_moved', { current_base_version: 3 })).text).toBe('The base has a newer version: check its changes and pull again.')
+  })
+
+  it('says a pending write in words that fit each fork write', () => {
+    const failure = forkFailure(pending())
+    expect(failure.text).toBe('The write has not finished yet, and it may still run. Try again: it is not done twice.')
+    expect(failure.pending).toBe(true)
+  })
+
+  it('keeps the shared texts and flags', () => {
+    expect(forkFailure(problem(409, 'version_moved')).moved).toBe(true)
+    expect(forkFailure(problem(503, 'writes_not_configured')).off).toBe(true)
   })
 })

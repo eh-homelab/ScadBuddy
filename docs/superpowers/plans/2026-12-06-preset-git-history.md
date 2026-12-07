@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Every version of every ScadBuddy filament preset is one commit in the git repository `data/presets`, with its author and message, and a person or the agent can restore an old version as a new one.
+**Goal:** Every version of every ScadBuddy filament preset is one commit in the git repository `data/filament-presets`, with its author and message, and a person or the agent can restore an old version as a new one.
 
 **Architecture:** Postgres stays the record of versions (`filament_preset_versions`); every write path already ends in `sb_presets.create_on` or `version_on`. After a write's transaction commits, `commit_pending` commits each version row that has no commit yet, in order, and stores its sha on the row. The same function backfills at the API's start and runs as a housekeeping sweep, so a crash between a write and its commit is repaired. Go core reads `commit` and `message` from the version rows; it never reads git. Restore is a new `library` activity run by Go's `LibraryRun`, as copy and edit are.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Repository root `data/presets` (`core/paths.py` `presets`), a `GitRepo` subclass `PresetHistory` modelled on `flows/repository.py` `FlowHistory`; every API replica commits to the one repository on the share, under a Postgres repo coordinator.
+- Repository root `data/filament-presets` (`core/paths.py` `presets`), a `GitRepo` subclass `PresetHistory` modelled on `flows/repository.py` `FlowHistory`; every API replica commits to the one repository on the share, under a Postgres repo coordinator.
 - Layout: `filament/<id>.json` by the stable `sb-<id>`, never by name. The file is the version's stored document, `json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n"`.
 - Trailers: `ScadBuddy-Preset: sb-<id>`, `ScadBuddy-Preset-Version: <n>`, and `ScadBuddy-Agent-Principal: <made_by>` (`core/authorship.py` `PRINCIPAL_TRAILER`) when `made_by` is one printable token. The commit date is the version's `made_at`.
 - A commit message is the writer's `message`, else one that says what the write did: `Create sb-<id> "<name>"`, `Edit sb-<id> "<name>"`, `Restore sb-<id> to version <n>`, `Import sb-<id> from 3DFP`, `Import sb-<id> from Bambuddy`.
@@ -89,12 +89,12 @@ def test_a_credential_key_never_reaches_the_file(...):
 
 - [ ] **Step 4: Run them; they pass.**
 
-- [ ] **Step 5: Commit** — `feat(filament): preset versions as commits in data/presets (#9989)`.
+- [ ] **Step 5: Commit** — `feat(filament): preset versions as commits in data/filament-presets (#9989)`.
 
 ### Task 2: Every write path commits; backfill at start; the sweep
 
 **Files:**
-- Modify: `backend/scadbuddy/filament/preset_writes.py` (after `_write` commits, before the mirror), `backend/scadbuddy/filament/profile_fetch.py` (`import_run`, after its transaction), `backend/scadbuddy/filament/sb_presets.py` (`import_presets`, `refresh_bambuddy`, `adopt_held`: after their transactions), `backend/scadbuddy/slicing/component.py` (start: one `commit_pending` loop until it returns 0, beside `adopt_at_start`, on one replica by a try-lock like `ADOPT_LOCK`), `backend/scadbuddy/workflows/housekeeping.py` (`PRESET_HISTORY_SWEEP = "housekeeping_commit_preset_versions"` in `SWEEPS`), `backend/scadbuddy/main.py` (the `PresetHistory` on the app state, passed to the preset write activities and the sweep), `backend/CLAUDE.md` (the `sb_presets.py` entry: one sentence on `data/presets` and `commit_pending`)
+- Modify: `backend/scadbuddy/filament/preset_writes.py` (after `_write` commits, before the mirror), `backend/scadbuddy/filament/profile_fetch.py` (`import_run`, after its transaction), `backend/scadbuddy/filament/sb_presets.py` (`import_presets`, `refresh_bambuddy`, `adopt_held`: after their transactions), `backend/scadbuddy/slicing/component.py` (start: one `commit_pending` loop until it returns 0, beside `adopt_at_start`, on one replica by a try-lock like `ADOPT_LOCK`), `backend/scadbuddy/workflows/housekeeping.py` (`PRESET_HISTORY_SWEEP = "housekeeping_commit_preset_versions"` in `SWEEPS`), `backend/scadbuddy/main.py` (the `PresetHistory` on the app state, passed to the preset write activities and the sweep), `backend/CLAUDE.md` (the `sb_presets.py` entry: one sentence on `data/filament-presets` and `commit_pending`)
 - Test: `backend/tests/filament/test_preset_writes.py`, `test_presets_import.py`, `tests/test_housekeeping*.py` (whichever lists `SWEEPS`)
 
 **Interfaces:**

@@ -50,7 +50,7 @@ class Filament:
     profile_table: Callable[[], DensityTable | None] = lambda: None
     #: ScadBuddy's own filament presets (#7176); ``None`` in a test that builds no store.
     own_presets: FilamentPresetStore | None = None
-    #: Their versions' git repository, ``data/presets`` (#9989); the API's start makes it
+    #: Their versions' git repository, ``data/filament-presets`` (#9989); the API's start makes it
     #: (`slicing/component.py`). ``None`` in a test that builds none.
     history: PresetHistory | None = None
 

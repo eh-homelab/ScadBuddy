@@ -6,7 +6,7 @@ export interface WriteFailure {
   text: string
   /** The server has no writes yet (503 `writes_not_configured`): offer no retry. */
   off: boolean
-  /** 503 `preset_write_pending`: the write may still run, so it goes again (a copy, an edit or a restore with the same key and body). */
+  /** 503 `preset_write_pending`: the write may still run, so it goes again with the same key and body (a copy, an edit, a restore, a fork, a pull, a detach or a re-base). */
   pending: boolean
   /** 409 `version_moved`: another edit came first. */
   moved: boolean
@@ -29,6 +29,13 @@ const TEXT: Record<string, string> = {
 
 const IDEMPOTENCY_REQUIRED = 'https://scadbuddy.dev/problems/crud/idempotency-key-required'
 
+/** The `key` a failed call's problem names (`key_refused`, `key_inherited`, `not_a_conflict`), or null. */
+function problemKey(cause: unknown): string | null {
+  if (!(cause instanceof ApiError)) return null
+  const key = (cause.problem as unknown as { key?: unknown }).key
+  return typeof key === 'string' ? key : null
+}
+
 /** Texts that name what the server refused: the key of `key_refused`, the detail of `invalid_input`. */
 function refusal(code: string | null, key: string | null, detail: string): string | null {
   if (code === 'key_refused' && key !== null) return `The key ${key} is not allowed in this edit. Change it or take it out.`
@@ -39,8 +46,7 @@ function refusal(code: string | null, key: string | null, detail: string): strin
 export function writeFailure(cause: unknown): WriteFailure {
   const code = problemCode(cause)
   const own = code ? TEXT[code] : undefined
-  const extra = cause instanceof ApiError ? (cause.problem as unknown as { key?: unknown }) : {}
-  const refusedKey = typeof extra.key === 'string' ? extra.key : null
+  const refusedKey = problemKey(cause)
   const detail = cause instanceof ApiError ? cause.detail.replace(/\.$/, '') : ''
   const required = cause instanceof ApiError && cause.problem.type === IDEMPOTENCY_REQUIRED
   const fallback = cause instanceof ApiError ? cause.detail : 'The write failed. Try again.'
@@ -58,6 +64,8 @@ const RESTORE_TEXT: Record<string, string> = {
   not_manual: 'Only a manual preset can be restored. Make a copy first.',
   version_not_found: 'There is no such version of this preset.',
   document_missing: 'The settings of that version are not in the store, so it cannot be restored.',
+  cycle: 'This restore would make the preset follow itself or one of its own forks. Restore another version.',
+  depth_exceeded: 'This restore would make a chain of forks that is at its longest. Restore another version.',
 }
 
 /** A failed restore: as `writeFailure`, with the restore's own words for its codes. */
@@ -65,6 +73,46 @@ export function restoreFailure(cause: unknown): WriteFailure {
   const failure = writeFailure(cause)
   const own = RESTORE_TEXT[problemCode(cause) ?? '']
   return own ? { ...failure, text: own } : failure
+}
+
+const FORK_TEXT: Record<string, string> = {
+  preset_write_pending: 'The write has not finished yet, and it may still run. Try again: it is not done twice.',
+  not_a_fork: 'This preset is not a fork. It has no base.',
+  base_moved: 'The base has a newer version: check its changes and pull again.',
+  cycle: 'A preset cannot follow itself or one of its own forks. Choose another base.',
+  depth_exceeded: 'A chain of forks is at its longest. Fork a preset higher up the chain.',
+  same_base: 'This preset already follows that base. Pull its changes instead.',
+  base_not_found: 'There is no such base preset.',
+}
+
+/** Texts that name the key of `key_inherited` and `not_a_conflict`. */
+function forkKeyText(code: string | null, key: string | null): string | null {
+  if (key === null) return null
+  if (code === 'key_inherited') return `The key ${key} comes from the base, so it cannot be removed. Set your own value, or detach the preset first.`
+  if (code === 'not_a_conflict') return `The key ${key} is not a conflict of this pull. Load the preset again and check its changes.`
+  return null
+}
+
+/** A failed fork, pull, detach or re-base, or an edit of a fork: as `writeFailure`, with the forks' own words for their codes. */
+export function forkFailure(cause: unknown): WriteFailure {
+  const failure = writeFailure(cause)
+  const code = problemCode(cause)
+  const own = forkKeyText(code, problemKey(cause)) ?? FORK_TEXT[code ?? '']
+  return own ? { ...failure, text: own } : failure
+}
+
+/**
+ * The tone of a fork that is behind and of a pull's conflict: the brand amber, which asks for a
+ * look, apart from the red of a failure (`text-warn`).
+ */
+export const BEHIND_TONE = 'border-primary/50 text-primary'
+
+/** How far behind its base a fork is, for the chip beside its name; null when it is not behind. */
+export function behindText(row: Pick<PresetRow, 'behind' | 'changes'>): string | null {
+  if (!row.behind) return null
+  const changed = row.changes?.length ?? 0
+  if (changed === 0) return 'Behind'
+  return changed === 1 ? '1 change behind' : `${changed} changes behind`
 }
 
 /**
@@ -83,6 +131,12 @@ export function messageProblem(text: string): string | null {
   if (subjectLength > SUBJECT_MAX) return `The first line, the summary, is at most ${SUBJECT_MAX} characters. It has ${subjectLength}.`
   return null
 }
+
+/** The most characters a preset name holds, counted in code points as the server counts them. */
+export const NAME_MAX = 200
+
+/** A name cut to `NAME_MAX` code points, so a surrogate pair is never split. */
+export const cutName = (name: string) => Array.from(name).slice(0, NAME_MAX).join('')
 
 /** The message to send: none for an empty field. */
 export const messageOf = (text: string): string | undefined => (isBlank(text) ? undefined : text)

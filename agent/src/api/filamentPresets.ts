@@ -8,6 +8,23 @@ import type { BackendClient } from './backend.js'
 export type PresetSource = '3dfp' | 'bambuddy' | 'manual'
 export type PresetMirror = 'sent' | 'pending' | 'failed' | 'bambuddy_owned'
 
+/** #9990: a fork's base, as core's `BaseRef` writes it; `version` is the base's current version. */
+export interface FilamentPresetBase {
+  id: number
+  ref: string
+  name: string
+  version: number
+}
+
+/** #9990: a fork of a preset, as its detail's `forks` lists it (core's `ForkRow`). */
+export interface FilamentPresetFork {
+  id: number
+  ref: string
+  name: string
+  base_version: number
+  behind: boolean
+}
+
 export interface FilamentPresetRow {
   id: number
   ref: string
@@ -30,6 +47,21 @@ export interface FilamentPresetRow {
   used_by_spools: number
   created_at: string
   updated_at: string
+  /** #9990: the base a fork pins, and the base's version it pins; both null on a whole preset. */
+  base: FilamentPresetBase | null
+  base_version: number | null
+  /** #9990: the keys a fork sets itself; null on a whole preset. */
+  own_keys: string[] | null
+  /** #9990: true when the base has a version past the pin. */
+  behind: boolean
+  /**
+   * #9990: the base's changes since the pin, and the changed keys the fork sets itself: empty when it is
+   * not behind, null on a whole preset or when they were not read.
+   */
+  changes: FilamentPresetKeyChange[] | null
+  conflicts: string[] | null
+  /** #9990: why `changes` could not be read (a document code), else null. */
+  changes_error: string | null
 }
 
 export interface FilamentPresetVersion {
@@ -43,12 +75,18 @@ export interface FilamentPresetVersion {
   commit: string | null
   /** #9989: the commit message the write stored, or null when its commit uses the default one. */
   message: string | null
+  /** #9990: the base and base version this version pinned, both null on a whole version. */
+  base_id: number | null
+  base_version: number | null
+  /** #9990: true when a pull made this version. */
+  pulled: boolean
 }
 
 export interface FilamentPresetDetail extends FilamentPresetRow {
   versions: FilamentPresetVersion[]
   document: Record<string, unknown> | null
   document_error: string | null
+  forks: FilamentPresetFork[]
 }
 
 export interface FilamentPresetKeyChange {
@@ -88,7 +126,33 @@ export interface FilamentPresetRestore {
   message?: string
 }
 
-type Problem = { code?: string; detail?: string; title?: string; current_version?: number }
+/** #9990: a fork's pull. `base_version` is the base's version the caller read; `take_base` the conflicts to take from it. */
+export interface FilamentPresetPull {
+  expected_version: number
+  base_version: number
+  take_base?: string[]
+  message?: string
+}
+
+export interface FilamentPresetDetach {
+  expected_version: number
+  message?: string
+}
+
+export interface FilamentPresetRebase {
+  base_id: number
+  expected_version: number
+  message?: string
+}
+
+type Problem = {
+  code?: string
+  detail?: string
+  title?: string
+  current_version?: number
+  current_base_version?: number
+  key?: string
+}
 type Failure = { default: { headers: Record<string, unknown>; content: { 'application/problem+json': Problem } } }
 
 export interface FilamentPresetPaths {
@@ -114,7 +178,7 @@ export interface FilamentPresetPaths {
   '/api/v1/filament/presets/{preset_id}/copy': {
     post: {
       parameters: { query?: never; header: { 'Idempotency-Key': string }; path: { preset_id: number }; cookie?: never }
-      requestBody: { content: { 'application/json': { name: string; message?: string } } }
+      requestBody: { content: { 'application/json': { name: string; type_id?: string; message?: string } } }
       responses: { 201: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetDetail } } } & Failure
     }
   }
@@ -122,6 +186,34 @@ export interface FilamentPresetPaths {
     post: {
       parameters: { query?: never; header: { 'Idempotency-Key': string }; path: { preset_id: number }; cookie?: never }
       requestBody: { content: { 'application/json': FilamentPresetRestore } }
+      responses: { 200: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetEdited } } } & Failure
+    }
+  }
+  '/api/v1/filament/presets/{preset_id}/fork': {
+    post: {
+      parameters: { query?: never; header: { 'Idempotency-Key': string }; path: { preset_id: number }; cookie?: never }
+      requestBody: { content: { 'application/json': { name: string; message?: string } } }
+      responses: { 201: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetDetail } } } & Failure
+    }
+  }
+  '/api/v1/filament/presets/{preset_id}/pull': {
+    post: {
+      parameters: { query?: never; header: { 'Idempotency-Key': string }; path: { preset_id: number }; cookie?: never }
+      requestBody: { content: { 'application/json': FilamentPresetPull } }
+      responses: { 200: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetEdited } } } & Failure
+    }
+  }
+  '/api/v1/filament/presets/{preset_id}/detach': {
+    post: {
+      parameters: { query?: never; header: { 'Idempotency-Key': string }; path: { preset_id: number }; cookie?: never }
+      requestBody: { content: { 'application/json': FilamentPresetDetach } }
+      responses: { 200: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetEdited } } } & Failure
+    }
+  }
+  '/api/v1/filament/presets/{preset_id}/rebase': {
+    post: {
+      parameters: { query?: never; header: { 'Idempotency-Key': string }; path: { preset_id: number }; cookie?: never }
+      requestBody: { content: { 'application/json': FilamentPresetRebase } }
       responses: { 200: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetEdited } } } & Failure
     }
   }

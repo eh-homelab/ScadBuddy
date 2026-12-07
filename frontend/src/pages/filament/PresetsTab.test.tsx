@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { listTypes } from '../../api/filament'
 import { listPresets } from '../../api/filamentPresets'
-import { mirrorShows, presetsOff, writesOff } from '../../mocks/features/filament/presets'
+import { BEHIND_FORK, EVEN_FORK, FORK_BASE, mirrorShows, presetsOff, writesOff } from '../../mocks/features/filament/presets'
 import { T } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
 import { http, HttpResponse } from 'msw'
@@ -161,6 +161,53 @@ describe('the Presets tab', () => {
     await user.click(within(rowOf(presetRows(await presets()), failed.id)).getByRole('button', { name: 'Send again' }))
     expect(await screen.findByText('Writes are not on yet on this server.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument()
+  })
+
+  describe('forks (#9990)', () => {
+    it('lists each fork under its base, with how far behind it is', async () => {
+      renderPage(<PresetsTab />)
+      const rows = presetRows(await presets())
+      const ids = rows.map((row) => Number(row.dataset.preset))
+      const at = ids.indexOf(FORK_BASE)
+      // By name the forks would sort apart from their base; under it they sit in name order.
+      expect(ids.slice(at, at + 3)).toEqual([FORK_BASE, EVEN_FORK, BEHIND_FORK])
+      const behind = rowOf(rows, BEHIND_FORK)
+      expect(behind.dataset.depth).toBe('1')
+      expect(within(behind).getByRole('img', { name: 'Fork of Bambu PLA Matte @H2C 0.4 at v1' })).toBeInTheDocument()
+      expect(within(behind).getByText('2 changes behind')).toBeInTheDocument()
+      const even = rowOf(rows, EVEN_FORK)
+      expect(within(even).getByRole('img', { name: 'Fork of Bambu PLA Matte @H2C 0.4 at v2' })).toBeInTheDocument()
+      expect(within(even).queryByText(/behind/i)).not.toBeInTheDocument()
+      expect(rowOf(rows, FORK_BASE).dataset.depth).toBe('0')
+      expect(within(rowOf(rows, FORK_BASE)).queryByRole('img', { name: /^Fork of/ })).not.toBeInTheDocument()
+    })
+
+    it('a fork whose base is filtered out stays in the list', async () => {
+      renderPage(<PresetsTab />, { route: '/?source=manual' })
+      const rows = presetRows(await presets())
+      const { rows: all } = await listPresets()
+      const manual = all.filter((row) => row.source === 'manual').map((row) => row.id)
+      // The server's order is by name; with the base not listed, each fork keeps its place in it.
+      expect(rows.map((row) => Number(row.dataset.preset))).toEqual(manual)
+      expect(manual).toContain(BEHIND_FORK)
+      const behind = rowOf(rows, BEHIND_FORK)
+      expect(behind.dataset.depth).toBe('0')
+      expect(within(behind).getByRole('img', { name: 'Fork of Bambu PLA Matte @H2C 0.4 at v1' })).toBeInTheDocument()
+      expect(within(behind).getByText('2 changes behind')).toBeInTheDocument()
+    })
+
+    it('a behind fork with no listed change says Behind', async () => {
+      const { rows: all } = await listPresets()
+      server.use(
+        http.get('/api/v1/filament/presets', () =>
+          HttpResponse.json(all.map((row) => (row.id === BEHIND_FORK ? { ...row, changes: [], conflicts: [] } : row.id === EVEN_FORK ? { ...row, behind: true, changes: null, conflicts: null, changes_error: 'document_missing' } : row))),
+        ),
+      )
+      renderPage(<PresetsTab />)
+      const rows = presetRows(await presets())
+      expect(within(rowOf(rows, BEHIND_FORK)).getByText('Behind')).toBeInTheDocument()
+      expect(within(rowOf(rows, EVEN_FORK)).getByText('Behind')).toBeInTheDocument()
+    })
   })
 
   it('says a failed send again in active words', async () => {

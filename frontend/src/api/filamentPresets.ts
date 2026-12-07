@@ -33,6 +33,37 @@ export interface PresetRow {
   used_by_spools: number
   created_at: string
   updated_at: string
+  /** The preset a fork follows, at the base's current version; null for a whole preset. */
+  base: PresetBaseRef | null
+  /** The base's version the fork is pinned to. */
+  base_version: number | null
+  /** The keys the fork sets itself (always `name`); null for a whole preset. */
+  own_keys: string[] | null
+  /** The base has a newer version than the pin. */
+  behind: boolean
+  /** The keys that differ between the base at the pin and now: empty when not behind, null for a whole preset or when the base's documents were not read. */
+  changes: PresetKeyChange[] | null
+  /** The changed keys the fork sets itself: null or empty where `changes` is. */
+  conflicts: string[] | null
+  /** Why `changes` is null on a behind fork: the document code of the base's read. */
+  changes_error: string | null
+}
+
+export interface PresetBaseRef {
+  id: number
+  ref: string
+  name: string
+  /** The base's current version. */
+  version: number
+}
+
+/** A fork of a preset, as the base's detail lists it, by name. */
+export interface PresetForkRow {
+  id: number
+  ref: string
+  name: string
+  base_version: number
+  behind: boolean
 }
 
 export interface PresetVersion {
@@ -42,16 +73,22 @@ export interface PresetVersion {
   made_at: string
   fetch_run_id: string | null
   bb_updated_at: string | null
-  /** The version's commit in `data/presets` (40 hex), or null until git has committed it. */
+  /** The version's commit in `data/filament-presets` (40 hex), or null until git has committed it. */
   commit: string | null
   /** The commit message the write stored, or null when it stored none and the commit took the default one. */
   message: string | null
+  /** The base and its version this version was pinned to, or null for a whole preset's version. */
+  base_id: number | null
+  base_version: number | null
+  /** A pull wrote this version. */
+  pulled: boolean
 }
 
 export interface PresetDetail extends PresetRow {
   versions: PresetVersion[]
   document: Record<string, unknown> | null
   document_error: string | null
+  forks: PresetForkRow[]
 }
 
 export interface PresetKeyChange {
@@ -166,7 +203,7 @@ export interface MirrorAgainResult {
 }
 
 /**
- * The writes. A copy, an edit and a restore need an `Idempotency-Key`: one for each opened form, sent again
+ * The writes. Each one but "Send again" needs an `Idempotency-Key`: one for each opened form, sent again
  * unchanged after a 503 `preset_write_pending`. A copy answers 201 with the new preset.
  */
 export const copyPreset = (id: number, name: string, key: string, message?: string): Promise<PresetDetail> =>
@@ -179,6 +216,49 @@ export const editPreset = (id: number, body: PresetEdit, key: string): Promise<P
 /** A restore of a manual preset's old version as its next version, keyed as an edit is. `changed` is false when that version's document is the current one. */
 export const restorePreset = (id: number, body: PresetRestore, key: string): Promise<PresetEdited> =>
   request<PresetEdited>(`${PATH}/${id}/restore`, { method: 'POST', body: JSON.stringify(body), headers: { 'Idempotency-Key': key } })
+
+/**
+ * A pull of the base's version `base_version` (the one the person saw) into a fork at `expected_version`.
+ * Each conflict keeps the fork's value unless `take_base` names it. The server reads an empty `take_base` as left out.
+ */
+export interface PresetPull {
+  expected_version: number
+  base_version: number
+  take_base?: string[]
+  message?: string
+}
+
+/** A detach: the fork's document as a whole preset, with no base. */
+export interface PresetDetach {
+  expected_version: number
+  message?: string
+}
+
+/** A re-base of a manual preset onto `base_id`: it keeps the keys that differ from that base. */
+export interface PresetRebase {
+  base_id: number
+  expected_version: number
+  message?: string
+}
+
+/** The most stored presets a chain of forks holds, the whole preset at its root included (`preset_forks.py` `MAX_DEPTH`). */
+export const MAX_FORK_DEPTH = 4
+
+const keyedPost = <T>(path: string, body: unknown, key: string) =>
+  request<T>(`${PATH}${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'Idempotency-Key': key } })
+
+/**
+ * A new manual preset that follows the preset `id` and sets only its name. Answers 201 with the fork, as a copy does.
+ * The fork has the spool type `typeId` when given, else the base's.
+ */
+export const forkPreset = (id: number, name: string, key: string, message?: string, typeId?: string): Promise<PresetDetail> =>
+  keyedPost<PresetDetail>(`/${id}/fork`, { name, ...(typeId === undefined ? {} : { type_id: typeId }), ...(message === undefined ? {} : { message }) }, key)
+
+export const pullPreset = (id: number, body: PresetPull, key: string): Promise<PresetEdited> => keyedPost<PresetEdited>(`/${id}/pull`, body, key)
+
+export const detachPreset = (id: number, body: PresetDetach, key: string): Promise<PresetEdited> => keyedPost<PresetEdited>(`/${id}/detach`, body, key)
+
+export const rebasePreset = (id: number, body: PresetRebase, key: string): Promise<PresetEdited> => keyedPost<PresetEdited>(`/${id}/rebase`, body, key)
 
 /** "Send again" needs no key: the server joins a send that is open. */
 export const mirrorPreset = (id: number): Promise<MirrorAgainResult> => request<MirrorAgainResult>(`${PATH}/${id}/mirror`, { method: 'POST' })

@@ -16,7 +16,7 @@
 #                  on its own wiring only, not on the Dockerfile, which it never reads.
 #   frontend       the `frontend` and `frontend-unit` jobs: frontend/ and what its
 #                  lint, typecheck, build and unit tests read (the backend's API spec,
-#                  models/, test-fixtures/, the storefront edge test). The msw
+#                  models/, test-fixtures/, the storefront edge test, the preset fork vectors). The msw
 #                  Playwright suite (`frontend-e2e`) is e2e and runs on every change
 #                  but a docs-only one.
 #   agent          the `agent` job: agent/ and what its tests and images read (the
@@ -56,7 +56,7 @@ ci_wiring='\.github/workflows/ci\.yml$|\.github/scripts/(select-lanes|changed-pa
 android="^(app/|$ci_wiring)"
 # The backend files that make the API spec `pnpm gen:api` exports (not its tests).
 api_spec='backend/(scadbuddy/|scripts/|pyproject\.toml$|uv\.lock$)'
-frontend="^(frontend/|models/|test-fixtures/|$api_spec|backend/tests/storefront/|scripts/gen-api-request-defaults\.mjs$|tools/go/core/internal/inventory/routes/problems\.go$|$ci_wiring)"
+frontend="^(frontend/|models/|test-fixtures/|$api_spec|backend/tests/storefront/|backend/tests/fixtures/preset-fork-vectors\.json$|scripts/gen-api-request-defaults\.mjs$|tools/go/core/internal/inventory/routes/problems\.go$|$ci_wiring)"
 agent="^(agent/|plugins/|frontend/src/(agent|api)/|models/|test-fixtures/|$api_spec|scripts/gen-api-request-defaults\.mjs$|workers/playwright-mcp/|docs/superpowers/specs/2026-09-22-scadbuddy-design\.md$|$wiring)"
 image_extra='^(frontend/|deploy/cups/|scripts/gen-api-request-defaults\.mjs$|tools/go/|go\.work(\.sum)?$|vendor/|\.github/scripts/(bambuddy-fs-live|fonts-probe)\.sh$)'
 

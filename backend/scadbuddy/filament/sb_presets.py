@@ -55,6 +55,7 @@ from scadbuddy.bambuddy.models import LocalPresetDetail
 from scadbuddy.core.credentials import strip_credentials
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament.bb_sync_nudge import instance_for
+from scadbuddy.filament.preset_forks import ForkPin
 from scadbuddy.filament.preset_history import (
     FROM_BAMBUDDY,
     PresetHistory,
@@ -161,6 +162,11 @@ class FilamentPreset(BaseModel):
     #: failure: the untracked copy a lost create left in Bambuddy (`preset_mirror._mirrored`).
     mirror_error: str | None
     mirror_error_at: datetime | None
+    #: The pin of a fork (`preset_forks.py`): the base preset, the base's version it
+    #: follows and the keys it sets itself; all three ``None`` on a preset that is no fork.
+    base_id: int | None
+    base_version: int | None
+    own_keys: list[str] | None
     created_at: datetime
     updated_at: datetime
 
@@ -216,16 +222,20 @@ def create_on(
     bb_updated_at: str | None = None,
     mirrored_sha256: str | None = None,
     message: Message = None,
+    fork: ForkPin | None = None,
 ) -> int:
     """A new preset at version 1, its blob ``key`` held, with ``message`` for its commit
-    (`preset_history.py`); its id. On ``conn``, in the caller's transaction."""
+    (`preset_history.py`) and ``fork``'s pin on the row and the version; its id. On
+    ``conn``, in the caller's transaction."""
     _lock(conn)
     filament_type, colour, printers = facts(doc)
+    base_id, base_version, own_keys = _pin(fork)
     row = conn.execute(
         "INSERT INTO filament_presets (name, source, type_id, printer_model, nozzle_diameter,"
         " tdfp_id, fetch_run_id, blob_key, sha256, filament_type, filament_colour,"
-        " compatible_printers, bb_preset_id, bb_instance, bb_updated_at, mirrored_sha256)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        " compatible_printers, bb_preset_id, bb_instance, bb_updated_at, mirrored_sha256,"
+        " base_id, base_version, own_keys)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
         " RETURNING id",
         (
             name,
@@ -244,15 +254,29 @@ def create_on(
             bb_instance,
             bb_updated_at,
             mirrored_sha256,
+            base_id,
+            base_version,
+            own_keys,
         ),
     ).fetchone()
     assert row is not None
     preset_id: int = row["id"]
     conn.execute(
         "INSERT INTO filament_preset_versions (preset_id, version, blob_key, sha256,"
-        " fetch_run_id, bb_updated_at, made_by, message)"
-        " VALUES (%s, 1, %s, %s, %s, %s, %s, %s)",
-        (preset_id, key, sha256, fetch_run_id, bb_updated_at, made_by, _text(message, preset_id)),
+        " fetch_run_id, bb_updated_at, made_by, message, base_id, base_version, own_keys)"
+        " VALUES (%s, 1, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            preset_id,
+            key,
+            sha256,
+            fetch_run_id,
+            bb_updated_at,
+            made_by,
+            _text(message, preset_id),
+            base_id,
+            base_version,
+            own_keys,
+        ),
     )
     _hold(conn, key, preset_id, 1)
     return preset_id
@@ -267,21 +291,27 @@ def version_on(
     sha256: str,
     doc: dict[str, Any],
     made_by: str,
+    fork: ForkPin | None,
+    pulled: bool = False,
     fetch_run_id: UUID | None = None,
     bb_updated_at: str | None = None,
     message: Message = None,
 ) -> int | None:
-    """``doc`` (kept as blob ``key``) as the preset's next version, with ``message`` for
-    its commit (`preset_history.py`); that version, or
-    ``None`` when the preset holds this document already (its ``bb_updated_at`` is still
-    moved to the one given, so a refresh does not read it again). On ``conn``, in the
-    caller's transaction, under the preset's row lock."""
+    """``doc`` (kept as blob ``key``) as the preset's next version, with ``fork``'s pin
+    (``None`` for no fork) on the row and the version, ``pulled`` marking a pull from the
+    base, and ``message`` for its commit (`preset_history.py`); that version, or ``None``
+    when the preset holds this document and this pin already (its ``bb_updated_at`` is
+    still moved to the one given, so a refresh does not read it again). On ``conn``, in
+    the caller's transaction, under the preset's row lock."""
     row = conn.execute(
-        "SELECT version, sha256 FROM filament_presets WHERE id = %s FOR UPDATE", (preset_id,)
+        "SELECT version, sha256, base_id, base_version, own_keys FROM filament_presets"
+        " WHERE id = %s FOR UPDATE",
+        (preset_id,),
     ).fetchone()
     if row is None:
         raise LookupError(f"no filament preset {preset_id}")
-    if row["sha256"] == sha256:
+    pin = _pin(fork)
+    if row["sha256"] == sha256 and (row["base_id"], row["base_version"], row["own_keys"]) == pin:
         if bb_updated_at is not None:
             conn.execute(
                 "UPDATE filament_presets SET bb_updated_at = %s WHERE id = %s",
@@ -294,7 +324,8 @@ def version_on(
         "UPDATE filament_presets SET name = %s, version = %s, blob_key = %s, sha256 = %s,"
         " filament_type = %s, filament_colour = %s, compatible_printers = %s,"
         " fetch_run_id = COALESCE(%s, fetch_run_id),"
-        " bb_updated_at = COALESCE(%s, bb_updated_at), updated_at = now() WHERE id = %s",
+        " bb_updated_at = COALESCE(%s, bb_updated_at), base_id = %s, base_version = %s,"
+        " own_keys = %s, updated_at = now() WHERE id = %s",
         (
             name,
             version,
@@ -305,13 +336,15 @@ def version_on(
             printers,
             fetch_run_id,
             bb_updated_at,
+            *pin,
             preset_id,
         ),
     )
     conn.execute(
         "INSERT INTO filament_preset_versions (preset_id, version, blob_key, sha256,"
-        " fetch_run_id, bb_updated_at, made_by, message)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        " fetch_run_id, bb_updated_at, made_by, message, base_id, base_version, own_keys,"
+        " pulled)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             preset_id,
             version,
@@ -321,10 +354,52 @@ def version_on(
             bb_updated_at,
             made_by,
             _text(message, preset_id),
+            *pin,
+            pulled,
         ),
     )
     _hold(conn, key, preset_id, version)
     return version
+
+
+def _pin(fork: ForkPin | None) -> tuple[int | None, int | None, list[str] | None]:
+    """``fork`` as the columns ``base_id``, ``base_version`` and ``own_keys``."""
+    if fork is None:
+        return None, None, None
+    return fork.base_id, fork.base_version, list(fork.own_keys)
+
+
+def chain_on(conn: Conn, preset_id: int) -> list[int]:
+    """The preset and its bases, nearest first: the preset, its base, that one's base, and
+    so on."""
+    rows = conn.execute(
+        "WITH RECURSIVE chain (id, base_id, depth) AS ("
+        " SELECT id, base_id, 0 FROM filament_presets WHERE id = %s"
+        " UNION ALL"
+        " SELECT p.id, p.base_id, c.depth + 1 FROM filament_presets p"
+        " JOIN chain c ON p.id = c.base_id"
+        ") CYCLE id SET looped USING path"
+        " SELECT id FROM chain WHERE NOT looped ORDER BY depth",
+        (preset_id,),
+    ).fetchall()
+    return [row["id"] for row in rows]
+
+
+def fork_height_on(conn: Conn, preset_id: int) -> int:
+    """How many fork levels hang below the preset: 0 with no fork, 1 with forks that have
+    none of their own, and so on."""
+    row = conn.execute(
+        "WITH RECURSIVE below (id, depth) AS ("
+        " SELECT id, 0 FROM filament_presets WHERE id = %s"
+        " UNION ALL"
+        " SELECT p.id, b.depth + 1 FROM filament_presets p JOIN below b ON p.base_id = b.id"
+        ") CYCLE id SET looped USING path"
+        " SELECT COALESCE(max(depth), 0) AS height FROM below WHERE NOT looped",
+        (preset_id,),
+    ).fetchone()
+    assert row is not None
+    height: int = row["height"]
+    return height
 
 
 def _text(message: Message, preset_id: int) -> str | None:
@@ -573,6 +648,7 @@ def _take_version(
             sha256=sha256,
             doc=doc,
             made_by="bambuddy",
+            fork=None,
             bb_updated_at=detail.updated_at,
             message=import_message(FROM_BAMBUDDY),
         )

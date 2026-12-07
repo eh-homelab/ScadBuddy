@@ -43,6 +43,8 @@ from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.store.local import LocalBlobStore
 from tests.conftest import PgPool
 from tests.filament.test_bambuddy_pull import _filament
+from tests.filament.test_preset_fork_writes import ForkWrites
+from tests.filament.test_preset_writes import OFF
 from tests.filament.test_sb_presets import MemoryPresets, _bind, _held, _type
 
 pytestmark = pytest.mark.requires_postgres
@@ -142,7 +144,9 @@ async def test_a_new_preset_is_created_and_a_changed_one_rewritten_in_place(
     second = {**doc, "nozzle_temperature_range_low": ["200"]}
     key, sha256 = await keep_document(blobs, document_bytes(second))
     with pg_pool.connection() as conn, conn.transaction():
-        version_on(conn, made, name="Silk @H2C", key=key, sha256=sha256, doc=second, made_by="t")
+        version_on(
+            conn, made, name="Silk @H2C", key=key, sha256=sha256, doc=second, made_by="t", fork=None
+        )
     update = respx.put(f"{API}/local-presets/141").mock(
         return_value=httpx.Response(200, json=_preset_json(141, "Silk @H2C"))
     )
@@ -150,6 +154,72 @@ async def test_a_new_preset_is_created_and_a_changed_one_rewritten_in_place(
     assert json.loads(update.calls[0].request.content) == {"name": "Silk @H2C", "setting": second}
     assert create.call_count == 1
     assert _row(pg_pool, made)["mirrored_sha256"] == sha256
+
+
+@respx.mock
+async def test_a_fork_is_mirrored_as_its_merged_document(
+    pg_pool: PgPool, tmp_path: Path, client: BambuddyClient
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    writes = ForkWrites(pg_pool, blobs, OFF)
+    base = await _make(
+        pg_pool, blobs, {"name": "Base", "a": "1", "b": "1"}, bb_id=50, instance=HERE
+    )
+    fork = (await writes.fork(base, "Fork")).preset_id
+    await writes.edit(fork, expected_version=1, set={"b": "9"})
+    respx.put(f"{API}/local-presets/50").mock(
+        return_value=httpx.Response(200, json=_preset_json(50, "Base"))
+    )
+    listed()
+    create = respx.post(f"{API}/local-presets/").mock(
+        return_value=httpx.Response(200, json=_preset_json(141, "Fork"))
+    )
+
+    assert await mirror_with(client, pg_pool, store, HERE) == 2
+
+    assert json.loads(create.calls[0].request.content) == {
+        "name": "Fork",
+        "preset_type": "filament",
+        "setting": {"name": "Fork", "a": "1", "b": "9"},
+    }
+    row = _row(pg_pool, fork)
+    assert (row["bb_preset_id"], row["mirrored_sha256"]) == (141, row["sha256"])
+
+
+@respx.mock
+async def test_a_base_edit_sends_nothing_for_its_forks(
+    pg_pool: PgPool, tmp_path: Path, client: BambuddyClient
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    writes = ForkWrites(pg_pool, blobs, OFF)
+    base = await _make(
+        pg_pool, blobs, {"name": "Base", "a": "1"}, source="manual", bb_id=50, instance=HERE
+    )
+    fork = (await writes.fork(base, "Fork")).preset_id
+    base_put = respx.put(f"{API}/local-presets/50").mock(
+        return_value=httpx.Response(200, json=_preset_json(50, "Base"))
+    )
+    listed()
+    fork_create = respx.post(f"{API}/local-presets/").mock(
+        return_value=httpx.Response(200, json=_preset_json(60, "Fork"))
+    )
+    fork_put = respx.put(f"{API}/local-presets/60").mock(
+        return_value=httpx.Response(200, json=_preset_json(60, "Fork"))
+    )
+    assert await mirror_with(client, pg_pool, store, HERE) == 2
+    await writes.edit(base, expected_version=1, set={"a": "2"})
+
+    assert await mirror_with(client, pg_pool, store, HERE) == 1
+
+    assert (base_put.call_count, fork_create.call_count, fork_put.call_count) == (2, 1, 0)
+    assert json.loads(base_put.calls[1].request.content) == {
+        "name": "Base",
+        "setting": {"name": "Base", "a": "2"},
+    }
+    row = _row(pg_pool, fork)
+    assert row["mirrored_sha256"] == row["sha256"]
 
 
 @respx.mock
@@ -384,7 +454,9 @@ async def test_a_version_written_during_a_create_keeps_the_new_id(
     async def create(name: str, preset_type: str, setting: Any) -> Any:
         answer = await real(name, preset_type, setting)
         with pg_pool.connection() as conn, conn.transaction():
-            version_on(conn, made, name=name, key=key, sha256=sha256, doc=second, made_by="t")
+            version_on(
+                conn, made, name=name, key=key, sha256=sha256, doc=second, made_by="t", fork=None
+            )
         return answer
 
     monkeypatch.setattr(client, "create_local_preset", create)
@@ -489,7 +561,9 @@ async def test_with_only_preset_links_a_url_change_waits_for_the_reset(
     second = {"name": "Only", "nozzle_temperature_range_low": ["200"]}
     key, sha256 = await keep_document(blobs, document_bytes(second))
     with pg_pool.connection() as conn, conn.transaction():
-        version_on(conn, made, name="Only", key=key, sha256=sha256, doc=second, made_by="t")
+        version_on(
+            conn, made, name="Only", key=key, sha256=sha256, doc=second, made_by="t", fork=None
+        )
     listed()
     create = respx.post(f"{API}/local-presets/").mock(
         return_value=httpx.Response(200, json=_preset_json(31, "Only"))
@@ -549,7 +623,9 @@ async def test_the_mirror_keeps_bambuddys_time_of_each_write(
     second = {"name": "Stamped", "nozzle_temperature_range_low": ["200"]}
     key, sha256 = await keep_document(blobs, document_bytes(second))
     with pg_pool.connection() as conn, conn.transaction():
-        version_on(conn, made, name="Stamped", key=key, sha256=sha256, doc=second, made_by="t")
+        version_on(
+            conn, made, name="Stamped", key=key, sha256=sha256, doc=second, made_by="t", fork=None
+        )
     respx.put(f"{API}/local-presets/60").mock(
         return_value=httpx.Response(200, json=_stamped(60, "Stamped", "2026-11-23T09:00:00"))
     )

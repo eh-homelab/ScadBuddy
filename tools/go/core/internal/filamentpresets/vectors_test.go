@@ -15,8 +15,21 @@ import (
 // (tests/filament/test_filament_preset_vectors.py), read with its members' order kept.
 func vectors(t *testing.T) jsonv.Object {
 	t.Helper()
+	return fixture(t, "filament-preset-vectors.json")
+}
+
+// forkVectors is backend/tests/fixtures/preset-fork-vectors.json, which Python's own
+// filament/preset_forks.py rules write (tests/filament/test_preset_fork_vectors.py).
+func forkVectors(t *testing.T) jsonv.Object {
+	t.Helper()
+	return fixture(t, "preset-fork-vectors.json")
+}
+
+// fixture is backend/tests/fixtures/<name>, read with its members' order kept.
+func fixture(t *testing.T, name string) jsonv.Object {
+	t.Helper()
 	_, file, _, _ := runtime.Caller(0)
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(file), "../../../../../backend/tests/fixtures/filament-preset-vectors.json"))
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(file), "../../../../../backend/tests/fixtures", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +42,12 @@ func vectors(t *testing.T) jsonv.Object {
 
 func cases(t *testing.T, name string) []jsonv.Object {
 	t.Helper()
-	list, _ := vectors(t).Get(name)
+	return casesOf(t, vectors(t), name)
+}
+
+func casesOf(t *testing.T, all jsonv.Object, name string) []jsonv.Object {
+	t.Helper()
+	list, _ := all.Get(name)
 	var out []jsonv.Object
 	for _, c := range list.([]any) {
 		out = append(out, c.(jsonv.Object))
@@ -76,6 +94,48 @@ func TestChangedKeysMatchPython(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("ChangedKeys(%s, %s) = %v, Python says %v", jsonv.Dumps(old), jsonv.Dumps(nu), got, want)
+		}
+	}
+}
+
+// changesText is changes as Python's json.dumps writes a list of KeyChange.
+func changesText(changes []KeyChange) string {
+	if changes == nil {
+		return "null"
+	}
+	out := []any{}
+	for _, ch := range changes {
+		out = append(out, jsonv.Object{{Key: "key", Value: ch.Key}, {Key: "before", Value: ch.Before}, {Key: "after", Value: ch.After}})
+	}
+	return jsonv.Dumps(out)
+}
+
+func TestForkChangesMatchPython(t *testing.T) {
+	for _, c := range casesOf(t, forkVectors(t), "behind") {
+		atPin, now := member(c, "at_pin").(jsonv.Object), member(c, "now").(jsonv.Object)
+		if got, want := changesText(ForkChanges(atPin, now)), jsonv.Dumps(member(c, "changes")); got != want {
+			t.Errorf("%s: ForkChanges\n got %s\nwant %s", member(c, "name"), got, want)
+		}
+	}
+}
+
+func TestConflictsMatchPython(t *testing.T) {
+	for _, c := range casesOf(t, forkVectors(t), "behind") {
+		atPin, now := member(c, "at_pin").(jsonv.Object), member(c, "now").(jsonv.Object)
+		// The vectors' own keys are Python's sorted({*clean(own), "name"}).
+		own := []string{"name"}
+		for _, m := range StripCredentials(member(c, "own").(jsonv.Object)) {
+			if m.Key != "name" && m.Key != headerKey {
+				own = append(own, m.Key)
+			}
+		}
+		slices.Sort(own)
+		want := []string{}
+		for _, k := range member(c, "conflicts").([]any) {
+			want = append(want, k.(string))
+		}
+		if got := Conflicts(ForkChanges(atPin, now), own); got == nil || !slices.Equal(got, want) {
+			t.Errorf("%s: Conflicts = %#v, Python says %v", member(c, "name"), got, want)
 		}
 	}
 }

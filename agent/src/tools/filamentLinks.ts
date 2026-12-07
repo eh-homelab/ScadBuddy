@@ -84,6 +84,8 @@ function ownPath(kind: LinkKind, row: Row): string | null {
 const NESTED: Partial<Record<LinkKind, Record<string, LinkKind>>> = {
   invoice: { lines: 'invoice_line' },
   location: { children: 'location', path: 'location', spools: 'spool' },
+  // #9990: a write's `{changed, preset}`, a fork's base and a preset's forks.
+  preset: { preset: 'preset', base: 'preset', forks: 'preset' },
   price_sheet_row: { product: 'product' },
   line_candidates: { costed: 'spool', uncosted: 'spool' },
 }

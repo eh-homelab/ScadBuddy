@@ -20,7 +20,46 @@
     "used_by_types": 1,
     "used_by_spools": 2,
     "created_at": "2026-11-26T10:00:00Z",
-    "updated_at": "2026-11-26T12:30:00.123456Z"
+    "updated_at": "2026-11-26T12:30:00.123456Z",
+    "base": null,
+    "base_version": null,
+    "own_keys": null,
+    "behind": false,
+    "changes": null,
+    "conflicts": null,
+    "changes_error": null
+  },
+  "fork_row": {
+    "id": 12,
+    "ref": "sb-12",
+    "name": "Bambu PLA Basic @H2C 0.4 Red",
+    "source": "manual",
+    "version": 2,
+    "type_id": "5d0c8f1e-0000-4000-8000-000000009990",
+    "printer_model": "Bambu Lab H2C",
+    "nozzle_diameter": "0.4",
+    "filament_type": "PLA",
+    "filament_colour": "#C12E1F",
+    "compatible_printers": ["Bambu Lab H2C 0.4 nozzle"],
+    "sha256": "b4e2d1ef0c7f5d3b9e8a6f4c2b1d0f9e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d",
+    "bb_preset_id": null,
+    "bb_instance": null,
+    "mirror": "pending",
+    "mirror_error": null,
+    "mirror_error_at": null,
+    "used_by_types": 1,
+    "used_by_spools": 0,
+    "created_at": "2026-12-06T10:00:00Z",
+    "updated_at": "2026-12-06T11:00:00.654321Z",
+    "base": {"id": 7, "ref": "sb-7", "name": "Bambu PLA Basic @H2C 0.4", "version": 3},
+    "base_version": 2,
+    "own_keys": ["filament_colour", "name"],
+    "behind": true,
+    "changes": [
+      {"key": "nozzle_temperature", "before": ["215"], "after": ["220"]}
+    ],
+    "conflicts": [],
+    "changes_error": null
   },
   "detail": {
     "id": 7,
@@ -44,6 +83,13 @@
     "used_by_spools": 2,
     "created_at": "2026-11-26T10:00:00Z",
     "updated_at": "2026-11-26T12:30:00.123456Z",
+    "base": null,
+    "base_version": null,
+    "own_keys": null,
+    "behind": false,
+    "changes": null,
+    "conflicts": null,
+    "changes_error": null,
     "versions": [
       {
         "version": 3,
@@ -53,14 +99,89 @@
         "fetch_run_id": "5d0c8f1e-0000-4000-8000-0000000072aa",
         "bb_updated_at": null,
         "commit": "0123456789abcdef0123456789abcdef01234567",
-        "message": null
+        "message": null,
+        "base_id": null,
+        "base_version": null,
+        "pulled": false
       }
     ],
     "document": {
       "name": "Bambu PLA Basic @H2C 0.4",
       "nozzle_temperature": ["220"]
     },
-    "document_error": null
+    "document_error": null,
+    "forks": [
+      {"id": 12, "ref": "sb-12", "name": "Bambu PLA Basic @H2C 0.4 Red", "base_version": 2, "behind": true}
+    ]
+  },
+  "fork_detail": {
+    "id": 12,
+    "ref": "sb-12",
+    "name": "Bambu PLA Basic @H2C 0.4 Red",
+    "source": "manual",
+    "version": 2,
+    "type_id": "5d0c8f1e-0000-4000-8000-000000009990",
+    "printer_model": "Bambu Lab H2C",
+    "nozzle_diameter": "0.4",
+    "filament_type": "PLA",
+    "filament_colour": "#C12E1F",
+    "compatible_printers": ["Bambu Lab H2C 0.4 nozzle"],
+    "sha256": "b4e2d1ef0c7f5d3b9e8a6f4c2b1d0f9e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d",
+    "bb_preset_id": null,
+    "bb_instance": null,
+    "mirror": "pending",
+    "mirror_error": null,
+    "mirror_error_at": null,
+    "used_by_types": 1,
+    "used_by_spools": 0,
+    "created_at": "2026-12-06T10:00:00Z",
+    "updated_at": "2026-12-06T11:00:00.654321Z",
+    "base": {"id": 7, "ref": "sb-7", "name": "Bambu PLA Basic @H2C 0.4", "version": 3},
+    "base_version": 2,
+    "own_keys": ["filament_colour", "name"],
+    "behind": true,
+    "changes": [
+      {"key": "nozzle_temperature", "before": ["215"], "after": ["220"]}
+    ],
+    "conflicts": [],
+    "changes_error": null,
+    "versions": [
+      {
+        "version": 2,
+        "sha256": "b4e2d1ef0c7f5d3b9e8a6f4c2b1d0f9e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d",
+        "made_by": "person@example.com",
+        "made_at": "2026-12-06T11:00:00.654321Z",
+        "fetch_run_id": null,
+        "bb_updated_at": null,
+        "commit": null,
+        "message": "Pull sb-7 v2 into sb-12",
+        "base_id": 7,
+        "base_version": 2,
+        "pulled": true
+      },
+      {
+        "version": 1,
+        "sha256": "c5f3e2a01d8a6e4caf9b7a5d3c2e1a0f9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e",
+        "made_by": "person@example.com",
+        "made_at": "2026-12-06T10:00:00Z",
+        "fetch_run_id": null,
+        "bb_updated_at": null,
+        "commit": "fedcba9876543210fedcba9876543210fedcba98",
+        "message": "Fork sb-12 from sb-7 version 1",
+        "base_id": 7,
+        "base_version": 1,
+        "pulled": false
+      }
+    ],
+    "document": {
+      "name": "Bambu PLA Basic @H2C 0.4 Red",
+      "filament_colour": ["#C12E1F"],
+      "nozzle_temperature": ["215"]
+    },
+    "document_error": null,
+    "forks": [
+      {"id": 15, "ref": "sb-15", "name": "Bambu PLA Basic @H2C 0.4 Red matte", "base_version": 2, "behind": false}
+    ]
   },
   "diff": {
     "preset_id": 7,
@@ -96,6 +217,13 @@
       "used_by_spools": 2,
       "created_at": "2026-11-26T10:00:00Z",
       "updated_at": "2026-11-26T12:30:00.123456Z",
+      "base": null,
+      "base_version": null,
+      "own_keys": null,
+      "behind": false,
+      "changes": null,
+      "conflicts": null,
+      "changes_error": null,
       "versions": [
         {
           "version": 3,
@@ -105,7 +233,10 @@
           "fetch_run_id": "5d0c8f1e-0000-4000-8000-0000000072aa",
           "bb_updated_at": null,
           "commit": "0123456789abcdef0123456789abcdef01234567",
-          "message": null
+          "message": null,
+          "base_id": null,
+          "base_version": null,
+          "pulled": false
         }
       ],
       "document": {
@@ -114,7 +245,10 @@
           "220"
         ]
       },
-      "document_error": null
+      "document_error": null,
+      "forks": [
+        {"id": 12, "ref": "sb-12", "name": "Bambu PLA Basic @H2C 0.4 Red", "base_version": 2, "behind": true}
+      ]
     }
   },
   "mirror_again_outcome": {
@@ -142,7 +276,14 @@
       "used_by_types": 1,
       "used_by_spools": 2,
       "created_at": "2026-11-26T10:00:00Z",
-      "updated_at": "2026-11-26T12:30:00.123456Z"
+      "updated_at": "2026-11-26T12:30:00.123456Z",
+      "base": null,
+      "base_version": null,
+      "own_keys": null,
+      "behind": false,
+      "changes": null,
+      "conflicts": null,
+      "changes_error": null
     }
   }
 }
