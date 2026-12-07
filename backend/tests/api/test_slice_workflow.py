@@ -67,6 +67,7 @@ from scadbuddy.workflows.slicing import SLICE_RETRY, SliceWorkflow
 from scadbuddy.workflows.slicing_activities import FILAMENT_PARTS_SKIPPED
 from scadbuddy.workflows.slicing_models import SLICE_PLATE, SliceWorkflowInput
 from tests.api.test_send import API, configure
+from tests.bambuddy.test_part_settings import without_model_settings
 from tests.slicing.conftest import PROFILES
 from tests.slicing.test_own_presets import SILK, MemoryOwn
 from tests.support.fake_slicer import INTERNAL, SLICED, FakeSlicer, fake_slicer_worker
@@ -1196,6 +1197,23 @@ def test_a_copy_whose_parts_cannot_be_written_keeps_the_input_and_the_print_wide
     assert sent == copy
     assert process["initial_layer_speed"] == "30"
     assert process["brim_width"] == "3"
+
+
+def test_a_copy_with_no_model_settings_says_its_part_values_were_skipped(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    """A copy with no `model_settings.config` has no part to take the per-part values, so
+    the slice says it skipped them; the print-wide values still apply (#9992 review M8)."""
+    copy = without_model_settings(two_colours(tmp_path))
+    _with_values(slice_client, bambuddy, copy)
+
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    assert row.warnings == [FILAMENT_PARTS_SKIPPED, "a warning"]
+    sent, process = _sliced(slicer)
+    assert sent == copy
+    assert process["initial_layer_speed"] == "30"
 
 
 def test_a_copy_with_no_volumes_still_gets_its_part_values(

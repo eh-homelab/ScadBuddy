@@ -8,6 +8,7 @@ import re
 import tempfile
 import uuid
 import zipfile
+import zlib
 from array import array
 from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
@@ -2799,52 +2800,87 @@ class PlateVolumes:
     volumes: dict[int, float] | None
     #: Whether a printed part is painted, so it prints in more than its own slot's
     #: filament. When a cap or an unreadable mesh stops the parse, any painting in the
-    #: file's model entries counts (:func:`_painted_anywhere`).
+    #: file's entries counts (:func:`_painted_anywhere`).
     painted: bool
+    #: Whether the file has a ``model_settings.config``: without one no part can take a
+    #: setting, and :func:`with_part_defaults` leaves the file unchanged.
+    settings: bool = True
+
+
+#: What :mod:`zipfile` raises for an entry it cannot inflate, besides
+#: :class:`zipfile.BadZipFile`: a corrupt deflate stream (:class:`zlib.error`), a
+#: truncated one (:class:`EOFError`), an encrypted entry (:class:`RuntimeError`) or an
+#: unknown compression method (:class:`NotImplementedError`).
+_UNINFLATABLE = (zlib.error, EOFError, RuntimeError, NotImplementedError)
 
 
 def plate_volumes(payload: bytes, plate_id: int | None) -> PlateVolumes:
     """:func:`slot_volumes`, and whether a printed part on the plate is painted, from
     the one parse of the plate's meshes (#9992): a painted part prints in several slots'
     filaments, so no one slot's per-part settings may set it. A file that is not a zip,
-    with no ``model_settings.config`` or with a nested object counts as not painted:
-    :func:`with_part_defaults` leaves the first unchanged and refuses the others."""
+    with no ``model_settings.config`` (``settings`` false) or with a nested object
+    counts as not painted: :func:`with_part_defaults` refuses the first and the last,
+    and leaves the second unchanged. An entry that cannot be inflated counts as
+    painted, since painting is not ruled out."""
     try:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             if MODEL_SETTINGS_NAME not in archive.namelist():
-                return PlateVolumes(None, painted=False)
+                return PlateVolumes(None, painted=False, settings=False)
             raw = _read_capped(archive, MODEL_SETTINGS_NAME, MAX_MODEL_SETTINGS_BYTES)
             settings = _parsed_model_settings(raw.decode("utf-8"))
             try:
                 return _slot_volumes(archive, settings, plate_id)
-            except PaintCodeTooLongError:
+            except (PaintCodeTooLongError, *_UNINFLATABLE):
                 return PlateVolumes(None, painted=True)
             except (zipfile.BadZipFile, KeyError, ValueError, ET.ParseError):
                 # A cap or an unreadable mesh stopped the parse before it saw every part.
                 return PlateVolumes(None, painted=_painted_anywhere(archive))
+    except _UNINFLATABLE:
+        return PlateVolumes(None, painted=True)
     except (zipfile.BadZipFile, KeyError, ValueError, ET.ParseError):
-        return PlateVolumes(None, painted=False)
+        return PlateVolumes(None, painted=False, settings=False)
+
+
+def takes_part_defaults(
+    payload: bytes, defaults: PartOverrides, *, skip: Collection[str] = ()
+) -> bool:
+    """Whether :func:`with_part_defaults` writes ``defaults`` into ``payload``'s parts:
+    false for a file with no ``model_settings.config``, or one it refuses
+    (:class:`PartSettingsUnwritableError`). The text is written and checked as
+    :func:`set_part_defaults` does, but not rezipped."""
+    try:
+        text = _model_settings_text(payload)
+        if text is None:
+            return False
+        set_part_defaults(text, defaults, skip=skip)
+    except PartSettingsUnwritableError:
+        return False
+    return True
 
 
 #: A painted triangle's attribute, Bambu Studio's (:data:`PAINT_ATTRIBUTE`) or
-#: PrusaSlicer's (:data:`_PRUSA_PAINT`), with a value that is not empty.
+#: PrusaSlicer's (:data:`_PRUSA_PAINT`), with a value that is not empty, in either
+#: quote and with blanks around ``=`` as XML allows.
 _PAINTED = re.compile(
-    rb'(?:%s(?<=\s%s)|mmu_segmentation)="[^"]' % ((PAINT_ATTRIBUTE.encode(),) * 2)
+    rb"""(?:%s(?<=\s%s)|mmu_segmentation)\s*=\s*["'][^"']""" % ((PAINT_ATTRIBUTE.encode(),) * 2)
 )
+#: The entries :func:`_painted_anywhere` does not scan: images hold no mesh.
+_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp")
 #: The bytes of one read kept for the next, so an attribute split across two reads is
 #: still found.
 _PAINTED_OVERLAP = 64
 
 
 def _painted_anywhere(archive: zipfile.ZipFile) -> bool:
-    """Whether a ``.model`` entry of ``archive`` holds a painted triangle (:data:`_PAINTED`),
-    found by scanning its bytes in :data:`_CHUNK` reads rather than parsing them. True
-    too when the entries inflate past :data:`MAX_UNCOMPRESSED_BYTES` in all, or one
-    cannot be read: painting that cannot be ruled out counts."""
+    """Whether an entry of ``archive`` holds a painted triangle (:data:`_PAINTED`), found
+    by scanning its bytes in :data:`_CHUNK` reads rather than parsing them. Every entry
+    but an image is scanned, since a component's ``p:path`` may name a mesh entry by any
+    name. True too when the entries inflate past :data:`MAX_UNCOMPRESSED_BYTES` in all,
+    or one cannot be read: painting that cannot be ruled out counts."""
     total = 0
     try:
         for info in archive.infolist():
-            if not info.filename.endswith(".model"):
+            if info.is_dir() or info.filename.lower().endswith(_IMAGE_SUFFIXES):
                 continue
             tail = b""
             with archive.open(info) as entry:
@@ -2856,7 +2892,7 @@ def _painted_anywhere(archive: zipfile.ZipFile) -> bool:
                     if _PAINTED.search(window):
                         return True
                     tail = window[-_PAINTED_OVERLAP:]
-    except (zipfile.BadZipFile, ValueError):
+    except (zipfile.BadZipFile, ValueError, *_UNINFLATABLE):
         return True
     return False
 

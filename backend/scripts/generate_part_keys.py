@@ -60,7 +60,8 @@ def region_keys(header: str) -> list[str]:
 
 
 def render(keys: list[str], version: str, source: str) -> str:
-    head, tail = source.split("/v", 1)[0], "v" + source.split("/v", 1)[1]
+    head, _, rest = source.partition("/v")
+    tail = "v" + rest
     body = "".join(f'        "{key}",\n' for key in sorted(set(keys)))
     return (
         f'"""The keys Bambu Studio takes per part.\n\n'

@@ -90,10 +90,12 @@ COPY_CHANGED = "The copy changed while the slice started: slice again."
 #: copy ScadBuddy laid out, and could fill the spool's volume.
 MAX_INPUT_BYTES = MAX_DOWNLOAD_BYTES + LAYOUT_HEADROOM
 #: The slice's warning when the copy's parts cannot take the filament presets' per-part
-#: process values (#9992), a painted part among them: its print-wide values still apply.
+#: process values (#9992): a part on the plate is painted, the file has no
+#: ``model_settings.config``, or its parts cannot be written. Its print-wide values still
+#: apply.
 FILAMENT_PARTS_SKIPPED = (
     "The filament presets' per-part process values were not applied: this file's parts"
-    " cannot be read."
+    " are painted or cannot be written."
 )
 
 
@@ -284,9 +286,9 @@ class SliceActivities:
         the print-wide ones in the process file. A plan's process override beats both.
         Per-part values need no slot volumes. They are skipped, with
         `FILAMENT_PARTS_SKIPPED`, for a copy with a painted part on the plate
-        (`plate_volumes`), which prints in several slots' filaments, and for a copy whose
-        ``model_settings.config`` cannot take them (`with_part_defaults`); the print-wide
-        values still apply."""
+        (`plate_volumes`), which prints in several slots' filaments, for a copy with no
+        ``model_settings.config``, and for one whose ``model_settings.config`` cannot
+        take them (`with_part_defaults`); the print-wide values still apply."""
         stat = await content.stat(key)
         if stat is None:
             raise _refused(
@@ -306,7 +308,7 @@ class SliceActivities:
         )
         if not defaults:
             return key, process, []
-        if read.painted:
+        if read.painted or not read.settings:
             return key, process, [FILAMENT_PARTS_SKIPPED]
         try:
             written = await asyncio.to_thread(

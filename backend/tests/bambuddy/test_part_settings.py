@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import struct
 import time
 import zipfile
 from collections.abc import Callable
@@ -49,6 +50,7 @@ from scadbuddy.render.bambu3mf import (
     set_part_defaults,
     set_part_settings,
     slot_volumes,
+    takes_part_defaults,
     with_part_defaults,
     with_part_settings,
     with_plate_settings,
@@ -762,7 +764,10 @@ def test_plate_volumes_tell_a_painted_part(tmp_path: Path) -> None:
     plain = plate_volumes(two_colours(tmp_path), 1)
     assert not plain.painted
     assert plain.volumes == pytest.approx({1: 40 * 40 * 4, 2: 20 * 20 * 6}, abs=1e-6)
-    assert plate_volumes(b"not a zip", None) == bambu3mf.PlateVolumes(None, painted=False)
+    assert plate_volumes(b"not a zip", None) == bambu3mf.PlateVolumes(
+        None, painted=False, settings=False
+    )
+    assert not plate_volumes(without_model_settings(two_colours(tmp_path)), 1).settings
 
 
 def test_plate_volumes_past_the_triangle_cap_scan_for_painting(
@@ -791,6 +796,91 @@ def test_the_painting_scan_finds_an_attribute_split_across_reads(
     monkeypatch.setattr(bambu3mf, "_CHUNK", entry.index(b'paint_color="8"') + 4)
 
     assert plate_volumes(payload, 1).painted
+
+
+def _respelled(payload: bytes) -> bytes:
+    """``payload`` with its painted attribute spelled as XML also allows (single quotes,
+    blanks around ``=``) and its first mesh entry named with no ``.model`` suffix."""
+    old, new = "3D/Objects/object_1.model", "3D/Objects/object_1.mesh"
+    buffer = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(payload)) as archive,
+        zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as out,
+    ):
+        for info in archive.infolist():
+            data = archive.read(info)
+            if info.filename == ROOT_MODEL_NAME:
+                data = data.replace(f"/{old}".encode(), f"/{new}".encode())
+            data = data.replace(b'paint_color="8"', b"paint_color = '8'")
+            out.writestr(new if info.filename == old else info.filename, data)
+    return buffer.getvalue()
+
+
+def test_the_painting_scan_reads_every_spelling_and_every_mesh_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9992 review M4: the scan finds a painted attribute in single quotes with blanks
+    around ``=``, in an entry a component names by any name."""
+    monkeypatch.setattr(bambu3mf, "MAX_VOLUME_TRIANGLES", 5)
+    payload = _respelled(_painted(tmp_path))
+
+    assert plate_volumes(payload, 1).painted
+    assert not plate_volumes(_respelled(two_colours(tmp_path)), 1).painted
+
+
+def _broken(payload: bytes, name: str, how: str) -> bytes:
+    """``payload`` with entry ``name`` made one :mod:`zipfile` cannot inflate: an unknown
+    compression method or the encrypted flag in its central directory record, or a
+    deflate stream that starts with a reserved block type."""
+    data = bytearray(payload)
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        info = archive.getinfo(name)
+        start = archive.start_dir
+    if how == "corrupt":
+        name_length, extra_length = struct.unpack_from("<HH", data, info.header_offset + 26)
+        data[info.header_offset + 30 + name_length + extra_length] = 0xFF
+        return bytes(data)
+    at = start
+    while data[at : at + 4] == b"PK\x01\x02":
+        lengths = struct.unpack_from("<HHH", data, at + 28)
+        if data[at + 46 : at + 46 + lengths[0]].decode() == name:
+            if how == "method":
+                struct.pack_into("<H", data, at + 10, 99)
+            else:
+                flags = struct.unpack_from("<H", data, at + 8)[0]
+                struct.pack_into("<H", data, at + 8, flags | 0x1)
+            return bytes(data)
+        at += 46 + sum(lengths)
+    raise AssertionError(f"{name} is not in the central directory")
+
+
+@pytest.mark.parametrize("how", ["method", "encrypted", "corrupt"])
+@pytest.mark.parametrize("name", ["3D/Objects/object_1.model", MODEL_SETTINGS_NAME])
+def test_an_entry_that_cannot_be_inflated_counts_as_painted(
+    tmp_path: Path, name: str, how: str
+) -> None:
+    """#9992 review M3: :mod:`zipfile`'s other errors fail closed, as painted, rather than
+    escaping the slice's prepare or the check."""
+    payload = _broken(two_colours(tmp_path), name, how)
+
+    assert plate_volumes(payload, 1) == bambu3mf.PlateVolumes(None, painted=True)
+
+
+def test_a_file_that_takes_part_defaults(tmp_path: Path) -> None:
+    """#9992 review M9: what the check reads before it lays a slot's per-part values."""
+    payload = two_colours(tmp_path)
+    defaults = ((2, (("wall_loops", "4"),)),)
+    nested = _edited(
+        payload,
+        settings=lambda text: text.replace(
+            '  <part id="1"', '  <object id="9">\n   <part id="7"/>\n  </object>\n  <part id="1"', 1
+        ),
+    )
+
+    assert takes_part_defaults(payload, defaults)
+    assert not takes_part_defaults(without_model_settings(payload), defaults)
+    assert not takes_part_defaults(nested, defaults)
+    assert not takes_part_defaults(b"not a zip", defaults)
 
 
 def test_slot_volumes_of_a_file_without_settings_or_a_zip_is_none(tmp_path: Path) -> None:

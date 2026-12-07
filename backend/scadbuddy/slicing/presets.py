@@ -437,12 +437,13 @@ def native_preset_key(
     for number, values in sorted(plan.filament_overrides.items()):
         if values:
             # Each value as JSON, as the process overrides are (#2804).
-            key += f"/filament_{number}=" + ",".join(
-                f"{k}={json.dumps(v)}" for k, v in sorted(values.items())
-            )
+            key += f"/filament_{number}=" + _joined(values)
     for number, process_values in sorted((filament_values or {}).items()):
         if process_values:
-            key += f"/filament_values_{number}=" + ",".join(
-                f"{k}={json.dumps(v)}" for k, v in sorted(process_values.items())
-            )
+            key += f"/filament_values_{number}=" + _joined(process_values)
     return key + f"/flatten={FLATTEN_REVISION}"
+
+
+def _joined(values: Mapping[str, ProcessValue]) -> str:
+    """``values`` as a slice key writes them: each key and its JSON value, sorted by key."""
+    return ",".join(f"{k}={json.dumps(v)}" for k, v in sorted(values.items()))

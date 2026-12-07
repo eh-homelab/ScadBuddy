@@ -377,9 +377,8 @@ class ModelPrintChoices(BaseModel):
     jsonb with the rest, so no migration. ``filament_settings`` are its filament settings
     by key per slot (#9179), kept the same way. ``filament_process_values`` is its "Apply
     filament process values" switch (#9992); ``None`` is nothing remembered, which reads as
-    on. All default to "nothing remembered", so a
-    settings file written before them still loads; an empty ``nozzles`` means the
-    dialog's default.
+    on. All default to "nothing remembered", so a settings file written before them still
+    loads; an empty ``nozzles`` means the dialog's default.
     """
 
     printer_id: int | None = None

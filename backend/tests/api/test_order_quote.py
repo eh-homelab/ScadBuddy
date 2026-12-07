@@ -32,7 +32,6 @@ from scadbuddy.orders import operations as order_operations
 from scadbuddy.orders.lifecycle import QUOTE_HOLDER, Lifecycle
 from scadbuddy.orders.models import Quote
 from scadbuddy.orders.operations import preview_request
-from scadbuddy.orders.printing import QUOTED_SETUP, _compared
 from scadbuddy.orders.quote import SliceQuoteRequest, print_setup, quote_run
 from scadbuddy.orders.reference import ResolvedReference
 from scadbuddy.store.content_models import BlobMissingError
@@ -369,17 +368,14 @@ def test_bambuddys_slicer_never_sets_the_flag(
 
 
 def test_a_quote_carries_the_switch_to_its_print(bambuddy: TestClient) -> None:
-    """#9992: the quote's slice and its recorded setup hold the switch, and the item's
-    print that sends none prints with it."""
+    """#9992: the quote's slice and its recorded setup hold the switch (the item's print
+    compares it: `test_order_print.py`
+    `test_the_filament_values_switch_is_part_of_the_quotes_setup`)."""
     request = SliceQuoteRequest.model_validate(
         Shop(bambuddy).request(filament_process_values=False)
     )
     assert preview_request(request).filament_process_values is False
     assert print_setup(request)["filament_process_values"] is False
-    assert "filament_process_values" in QUOTED_SETUP
-    # Unset and on are one choice, so a print that says on matches a quote that left it out.
-    assert _compared("filament_process_values", None) == _compared("filament_process_values", True)
-    assert _compared("filament_process_values", False) is False
 
 
 def test_a_two_plate_item_is_quoted_on_both_plates(bambuddy: TestClient) -> None:

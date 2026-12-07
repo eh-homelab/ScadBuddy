@@ -217,8 +217,9 @@ class ItemSliceQuoteRequest(SliceQuoteRequest):
 #: The fields of a slice quote's request that are its print setup (#4673): what the print
 #: sends to slice what was priced. `filaments` prices and `filament_plan` has a column
 #: of its own; `part_settings` has its own since #5571. `process_overrides` (#2998),
-#: `filament_settings` (#9179), `filament_process_values` (#9992), `accepted_fixes` (#9492) and `filament_profiles` (#9091)
-#: are in the `choices` column with the rest, so no migration.
+#: `filament_settings` (#9179), `filament_process_values` (#9992), `accepted_fixes`
+#: (#9492) and `filament_profiles` (#9091) are in the `choices` column with the rest, so
+#: no migration.
 SETUP_FIELDS = frozenset(
     {
         "printer_id",
