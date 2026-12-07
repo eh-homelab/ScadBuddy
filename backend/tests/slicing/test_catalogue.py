@@ -16,11 +16,13 @@ from typing import Any, cast
 
 import pytest
 
+from scadbuddy.api.process_values import ProcessValuesRequest, process_values
 from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan, SlotNeed, SpoolOption
 from scadbuddy.bambuddy.models import PresetRef, SlotChoice
 from scadbuddy.bambuddy.resolver import NozzleChoice, PrintChoices, resolve
 from scadbuddy.bambuddy.trays import tray_spool_id
 from scadbuddy.filament.models import EffectivePreset
+from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.slicing import catalogue as native
 from scadbuddy.slicing import profiles as profiles_module
 from scadbuddy.slicing.catalogue import (
@@ -31,7 +33,7 @@ from scadbuddy.slicing.catalogue import (
     warm_catalogue,
 )
 from scadbuddy.slicing.component import COMPONENT as SLICING_COMPONENT
-from scadbuddy.slicing.profiles import Kind, ProfileImageError, Profiles, flatten
+from scadbuddy.slicing.profiles import Kind, ProfileError, ProfileImageError, Profiles, flatten
 from tests.bambuddy.conftest import recording
 from tests.conftest import SLICER_PROFILES_DIR
 from tests.slicing.conftest import PROFILES
@@ -445,6 +447,59 @@ async def test_the_catalogue_offers_a_process_preset_for_the_nozzles_its_parent_
     assert not [row for row in catalogue.filament if row.ref.source == "local"]
     assert catalogue.native_ref(mine, "process") == mine
     assert catalogue.native_ref(mine, "filament") is None
+
+
+async def test_the_catalogue_says_why_it_drops_a_process_preset() -> None:
+    """A ScadBuddy process preset the tree cannot flatten is listed with the flatten
+    error (#10020); one it offers is not listed."""
+    own = MemoryOwn(
+        {
+            7: PROCESS,
+            8: {**PROCESS, "name": "Orphan", "inherits": "No such parent"},
+        },
+        kinds={7: "process", 8: "process"},
+    )
+    catalogue = await catalogue_for(None, native=Profiles(PROFILES, own=own))
+    assert catalogue.own_dropped == {
+        "sb-8": "preset Orphan inherits No such parent: no such preset"
+    }
+
+
+async def test_the_catalogue_lists_a_dropped_process_preset_when_it_offers_none() -> None:
+    own = MemoryOwn(
+        {8: {**PROCESS, "name": "Orphan", "inherits": "No such parent"}}, kinds={8: "process"}
+    )
+    catalogue = await catalogue_for(None, native=Profiles(PROFILES, own=own))
+    assert list(catalogue.own_dropped) == ["sb-8"]
+
+
+async def test_the_process_values_read_says_why_a_process_preset_is_dropped() -> None:
+    """The read a process preset's page makes (#10020): on the native slicer, with no
+    Bambuddy configured, it lists the dropped preset beside the values it resolved."""
+    own = MemoryOwn(
+        {8: {**PROCESS, "name": "Orphan", "inherits": "No such parent"}}, kinds={8: "process"}
+    )
+    store = SimpleNamespace(load=lambda: StoredSettings(slicer_backend="native"))
+    slicing = SimpleNamespace(profiles=Profiles(PROFILES, own=own))
+    answer = await process_values(
+        ProcessValuesRequest(choices=h2c_choices()),
+        cast("Any", store),
+        cast("Any", slicing),
+    )
+    assert answer.resolved
+    assert [(row.ref, row.reason) for row in answer.own_process_presets_dropped] == [
+        ("sb-8", "preset Orphan inherits No such parent: no such preset")
+    ]
+
+
+def test_a_drop_reason_names_no_path_of_the_tree(tmp_path: Path) -> None:
+    root = tmp_path / "slicer-profiles"
+    error = ProfileError(
+        f"the profile file {root / 'BBL'}.json is not an object, nor /opt/x/BBL/process/a.json"
+    )
+    assert native.drop_reason(error, root) == (
+        "the profile file BBL.json is not an object, nor a.json"
+    )
 
 
 def test_warming_without_a_tree_does_nothing() -> None:

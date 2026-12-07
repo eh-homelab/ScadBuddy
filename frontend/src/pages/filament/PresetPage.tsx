@@ -1,7 +1,8 @@
-import { ChevronLeftIcon, GitForkIcon, LayersIcon } from 'lucide-react'
+import { ChevronLeftIcon, CircleSlashIcon, GitForkIcon, LayersIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { ApiError } from '../../api/client'
+import { api, ApiError } from '../../api/client'
+import type { PrintChoices } from '../../api/types'
 import { diffPreset, getPreset, mirrorPreset, problemCode, routeMissing, subjectOf, type PresetDetail, type PresetDiff, type PresetEdited, type PresetKeyChange, type PresetMirror, type PresetSource, type PresetVersion } from '../../api/filamentPresets'
 import { QueryBox, type QueryField } from '../../components/search/QueryBox'
 import { filamentLinks } from '../../lib/filamentLinks'
@@ -32,6 +33,37 @@ const isProcess = (preset: Pick<PresetDetail, 'kind'>) => preset.kind === 'proce
 function inheritsOf(preset: PresetDetail): string | null {
   const inherits = preset.document?.inherits
   return typeof inherits === 'string' && inherits !== '' ? inherits : null
+}
+
+/**
+ * The choices the drop read sends: the list of dropped presets does not depend on them, so any
+ * choices that resolve do (the server's defaults, one 0.4 mm nozzle).
+ */
+const DROP_READ_CHOICES: PrintChoices = { nozzles: [{ size: '0.4', flow: 'standard' }], tier: 'standard', bed_type: 'Textured PEI Plate' }
+
+/**
+ * Why the native slicer does not offer the process preset `ref` (#10020), read once from the
+ * process values read, which lists ScadBuddy's process presets the slicer drops. `null` while it
+ * is read, for a preset it offers, for no `ref`, and when the read fails or is not served (a
+ * Bambuddy slicer lists none: it applies no ScadBuddy process preset).
+ */
+function useDropReason(ref: string | null): string | null {
+  const [reason, setReason] = useState<string | null>(null)
+  useEffect(() => {
+    if (ref === null) return
+    let live = true
+    api.processValues(DROP_READ_CHOICES).then(
+      (answer) => {
+        const found = answer.own_process_presets_dropped?.find((row) => row.ref === ref)
+        if (live && found) setReason(found.reason)
+      },
+      () => undefined,
+    )
+    return () => {
+      live = false
+    }
+  }, [ref])
+  return reason
 }
 
 /** What a write's notice says of the mirror after the new version: nothing for a process preset. */
@@ -860,6 +892,7 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
     ? preset.compatible_printers.map(printerLabel).join(', ')
     : [preset.printer_model, preset.nozzle_diameter && `${preset.nozzle_diameter} mm`, preset.filament_type].filter(Boolean).join(', ')
   const parent = process ? inheritsOf(preset) : null
+  const dropped = useDropReason(process ? preset.ref : null)
   return (
     <Shell process={process}>
       <header className="mb-4 flex flex-col gap-1">
@@ -898,7 +931,15 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
             </span>
           </p>
         )}
-        {!process && preset.mirror_error && <p className="text-[13px] text-muted-foreground">{preset.mirror_error}</p>}
+        {dropped && (
+          <p className="flex items-start gap-x-1.5 text-[13px] text-muted-foreground" title="The print dialog does not list it while ScadBuddy's slicer cannot read it.">
+            <CircleSlashIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warn" />
+            <span>
+              <span className="font-medium text-warn">Not offered when ScadBuddy slices:</span> {dropped}
+            </span>
+          </p>
+        )}
+        {!process && preset.mirror_error &&<p className="text-[13px] text-muted-foreground">{preset.mirror_error}</p>}
       </header>
       <div className="mb-6">
         <Actions

@@ -121,6 +121,9 @@ class Catalogue:
     #: offers, to that preset's ``sb-<id>`` (#7176), so a ``local`` ref to that id (a
     #: remembered choice) resolves to the ScadBuddy preset.
     local_aliases: dict[str, str] = field(default_factory=dict)
+    #: On the image's own catalogue, each of ScadBuddy's process presets it does not
+    #: offer because the tree cannot flatten it, by ``sb-<id>`` ref, with why (#10020).
+    own_dropped: dict[str, str] = field(default_factory=dict)
 
     @property
     def is_native(self) -> bool:
@@ -194,15 +197,17 @@ class Catalogue:
         filament: list[PresetChoice],
         aliases: dict[str, str],
         process: Sequence[PresetChoice] = (),
+        dropped: dict[str, str] | None = None,
     ) -> Catalogue:
         """This catalogue with ScadBuddy's own filament and process presets' rows after
-        its own (``slicing/catalogue.py`` ``with_own``, #7176, #9991), and ``aliases``
-        added to its `local_aliases`."""
+        its own (``slicing/catalogue.py`` ``with_own``, #7176, #9991), ``aliases``
+        added to its `local_aliases` and ``dropped`` to its `own_dropped`."""
         return dataclasses.replace(
             self,
             process=[*self.process, *process],
             filament=[*self.filament, *filament],
             local_aliases={**self.local_aliases, **aliases},
+            own_dropped={**self.own_dropped, **(dropped or {})},
         )
 
     def names(self) -> dict[tuple[str, str], str]:

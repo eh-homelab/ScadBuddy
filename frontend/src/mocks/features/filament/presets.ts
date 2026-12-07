@@ -56,7 +56,8 @@ import { T } from './seed'
  * fork of it has no type, and a re-base across kinds is 409 `kind_mismatch`. `SYSTEM_PRESETS` is
  * the image's Bambu processes, which `GET …/system?kind=process` answers, and `POST …/from-system`
  * copies one as `systemcopy.go` and `process_presets.py` do; `noSystemPresets()` is an image with
- * no profile tree (503 `no_system_presets`).
+ * no profile tree (503 `no_system_presets`). `DROPPED_PROCESS` inherits a Bambu process the tree
+ * lacks, so `POST /print/process-values` (`mocks/features/processValues.ts`) lists it as dropped (#10020).
  *
  * #9992 — a filament preset's process values: `PROCESS_VALUES` holds a `process_overrides` map and
  * `PROCESS_VALUES_FORK` owns one of its values by the dotted key `process_overrides.<key>`.
@@ -80,6 +81,10 @@ export const PROCESS_FORK = 10
 export const PROCESS_VALUES = 11
 /** A fork of `PROCESS_VALUES` pinned at its current version, which sets its own `outer_wall_speed`. */
 export const PROCESS_VALUES_FORK = 12
+/** A process preset over a Bambu process the tree lacks, which the native slicer does not offer (#10020). */
+export const DROPPED_PROCESS = 13
+/** Why the native slicer drops `DROPPED_PROCESS`, as `POST /print/process-values` lists it. */
+export const DROPPED_PROCESS_REASON = 'preset Retired 0.20mm Standard inherits 0.20mm Standard @BBL X1E: no such preset'
 
 /** The Bambu Studio version the mock's profile tree is, as a copy's default message names it. */
 const BAMBU_STUDIO_VERSION = '02.05.00.66'
@@ -282,6 +287,15 @@ function seeded(): Seeded[] {
           version: forkVersion(1, SHA(PROCESS_VALUES_FORK), 1, `Fork sb-${PROCESS_VALUES_FORK} from sb-${PROCESS_VALUES} version 1`, PROCESS_VALUES),
           document: { name: 'Quiet PLA walls, slower', nozzle_temperature: ['220'], process_overrides: { bridge_flow: '0.9', outer_wall_speed: '80' } },
           own_keys: ['name', 'process_overrides.outer_wall_speed'],
+        },
+      ],
+    },
+    {
+      row: processRow(DROPPED_PROCESS, 'Retired 0.20mm Standard'),
+      versions: [
+        {
+          version: version(1, 'api', SHA(DROPPED_PROCESS)),
+          document: { name: 'Retired 0.20mm Standard', inherits: '0.20mm Standard @BBL X1E', compatible_printers: h2c('0.4') },
         },
       ],
     },

@@ -386,6 +386,19 @@ Copy, edit, restore, fork, pull, detach, re-base (onto a process preset) and the
 as for a filament preset, and its back link opens the process view. The agent's tools are
 `process_preset_*` (`agent/src/tools/processPresets.ts`), with no mirror tool.
 
+A process preset whose document does not flatten over the image's tree (its `inherits` names a
+Bambu process the tree lacks, or a loop) is not offered when ScadBuddy slices
+(`backend/scadbuddy/slicing/catalogue.py` `_own_choices`), and a remembered ref to it falls back
+to the tier (#10020). The catalogue keeps why, the flatten error with the tree's paths taken
+out (`drop_reason`), as `Catalogue.own_dropped`. Two reads list it as
+`own_process_presets_dropped`, each row a `ref` and a `reason`: the dialog's choices
+(`ChoicesView`, empty unless `own_process_presets_applied`) and `POST /print/process-values`
+(empty on Bambuddy's path, which reads no ScadBuddy process preset). On `native` that read no
+longer needs Bambuddy configured. A process preset's page reads `POST /print/process-values`
+once (`PresetPage.tsx` `useDropReason`) and, while its ref is listed, shows "Not offered when
+ScadBuddy slices: <reason>" under the header; a failed or unserved read shows nothing. The mock's
+`DROPPED_PROCESS` is such a preset.
+
 A filament preset's process values (#9992, plan
 `docs/superpowers/plans/2026-12-07-process-values-per-part.md`). A filament preset's document
 may hold `process_overrides`, a map of Bambu Studio process keys to a text or a list of
