@@ -442,6 +442,7 @@ def _view(
         )
         for size, printer in fits.items()
     }
+    offered = {size: found for size, found in own.items() if found} if own_applied else {}
     bed = dialog_bed_type(settings, last=last, printer=registry_printer, printer_id=printer_id)
     bed_types = list(bed_types_for(model))
     return ChoicesView(
@@ -456,9 +457,7 @@ def _view(
             for size, names in TIERS.items()
         },
         processes=processes,
-        own_process_presets={size: found for size, found in own.items() if found}
-        if own_applied
-        else {},
+        own_process_presets=offered,
         own_process_presets_applied=own_applied,
         last_bed_type=last,
         bed_type=bed,

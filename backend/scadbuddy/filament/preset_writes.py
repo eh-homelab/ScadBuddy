@@ -446,9 +446,9 @@ async def _mirrored(
     settings: StoredSettings,
     preset_id: int,
 ) -> Mirror:
-    """The preset sent to Bambuddy after the commit, and what came of it (R9, R11). With
-    no mirror, or for a process preset (never sent), ``off``, and a mirror that is off
-    reads nothing of the preset. Otherwise ``failed`` only for an error set at or after
+    """What came of sending the preset to Bambuddy after the commit (R9, R11). ``off``
+    with no mirror, or for a process preset (never sent); a mirror that is off reads
+    nothing of the preset. Otherwise ``failed`` only for an error set at or after
     the send's start (`failed_since`, as `mirror_again` reads it), else ``pending``:
     another mirror held `LOCK`, or the links wait for a reset, and the send never ran."""
     if not wants_mirror(settings) or await _kind_of(pool, preset_id) == "process":

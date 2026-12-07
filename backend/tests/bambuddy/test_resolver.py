@@ -484,8 +484,7 @@ def test_a_name_names_bambus_process_first() -> None:
     standard = PrintChoices(
         nozzles=[NozzleChoice(size="0.4")], process_name="0.20mm Standard @BBL H2C"
     )
-    assert _process_for(standard, catalogue).process_preset != PresetRef(source="local", id="sb-7")
-    assert _process_for(standard, catalogue).process_preset is not None
+    assert _process_for(standard, catalogue).process_preset == PresetRef(source="cloud", id="GP252")
     mine = PrintChoices(nozzles=[NozzleChoice(size="0.4")], process_name="Only Mine")
     assert _process_for(mine, catalogue).process_preset == PresetRef(source="local", id="sb-8")
 
