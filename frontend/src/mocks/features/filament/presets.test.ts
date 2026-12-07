@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { ApiError } from '../../../api/client'
 import { copyPreset, detachPreset, diffPreset, editPreset, forkPreset, getPreset, listPresets, mirrorPreset, pullPreset, rebasePreset, restorePreset, routeMissing, type PresetEdit } from '../../../api/filamentPresets'
 import { resetMockState } from '../../handlers'
-import { BEHIND_FORK, EVEN_FORK, FORK_BASE, LOST_PRESET, keyReused, mirrorShows, presetsOff, writePending, writesOff } from './presets'
+import { BEHIND_FORK, EVEN_FORK, FORK_BASE, FORK_RULES, LOST_PRESET, keyReused, mirrorShows, presetsOff, writePending, writesOff } from './presets'
 
 // #7204 — the preset mocks answer as `tools/go/core/internal/filamentpresets` does.
 
@@ -432,6 +432,32 @@ describe('the preset mocks (#7204)', () => {
       writesOff()
       expect(await failure(forkPreset(FORK_BASE, 'x', 'k'))).toMatchObject({ status: 503, problem: { code: 'writes_not_configured' } })
       expect(await failure(pullPreset(BEHIND_FORK, { expected_version: 1, base_version: 2 }, 'k'))).toMatchObject({ status: 503, problem: { code: 'writes_not_configured' } })
+    })
+  })
+
+  describe('the fork rules, held to the shared vectors (#9990)', () => {
+    type Doc = Record<string, unknown>
+    const vectors = JSON.parse(readFileSync(`${import.meta.dirname}/../../../../../backend/tests/fixtures/preset-fork-vectors.json`, 'utf8')) as {
+      behind: { name: string; at_pin: Doc; now: Doc; own: Doc; take_base: string[]; changes: unknown[]; conflicts: string[]; pulled: Doc; pulled_own_keys: string[] }[]
+      chains: { name: string; whole: Doc; owns: Doc[]; merged: Doc }[]
+      rebases: { name: string; doc: Doc; base: Doc; own: Doc }[]
+    }
+
+    it.each(vectors.behind.map((one) => [one.name, one] as const))('changes, conflicts and pull: %s', (_, one) => {
+      const changes = FORK_RULES.forkChanges(one.at_pin, one.now)
+      expect(changes).toEqual(one.changes)
+      expect(FORK_RULES.conflictsOf(changes, [...Object.keys(FORK_RULES.merge({}, one.own)), 'name'])).toEqual(one.conflicts)
+      const { document, ownKeys } = FORK_RULES.pulledOf(one.now, one.own, one.take_base)
+      expect(document).toEqual(one.pulled)
+      expect(ownKeys).toEqual(one.pulled_own_keys)
+    })
+
+    it.each(vectors.chains.map((one) => [one.name, one] as const))('merge along a chain: %s', (_, one) => {
+      expect(one.owns.reduce((merged, own) => FORK_RULES.merge(merged, own), one.whole)).toEqual(one.merged)
+    })
+
+    it.each(vectors.rebases.map((one) => [one.name, one] as const))('re-base: %s', (_, one) => {
+      expect(FORK_RULES.rebasedOwn(one.doc, one.base)).toEqual(one.own)
     })
   })
 })

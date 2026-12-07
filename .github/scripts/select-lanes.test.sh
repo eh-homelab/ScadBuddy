@@ -69,6 +69,7 @@ expect "false false false false false false false false" README.md
 # `frontend` job runs.
 expect "true false false true false false false false" backend/tests/test_settings.py
 expect "true false false true false true false false" backend/tests/storefront/test_real_build.py
+expect "true false false true false true false false" backend/tests/fixtures/preset-fork-vectors.json
 expect "false false false true false true true false" frontend/src/agent/chat/protocol.ts
 expect "false false false true false true true false" frontend/src/api/sessionTurn.ts
 expect "false false false true false true false false" frontend/src/components/Nav.tsx

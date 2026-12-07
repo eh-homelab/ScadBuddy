@@ -277,8 +277,14 @@ const pinOf = (one: Seeded) => pinOfVersion(currentOf(one))
 const NAME = 'name'
 const HEADER_KEY = '_scadbuddy'
 
-/** `clean`: the document less its credential keys and the fork header (the mock's documents hold no nested objects). */
-const clean = (doc: Doc): Doc => Object.fromEntries(Object.entries(doc).filter(([key]) => key !== HEADER_KEY && !isCredential(key)))
+/** `strip_credentials`: the value less every credential key, in nested objects and in lists too. */
+const stripped = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(stripped)
+  if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).filter(([key]) => !isCredential(key)).map(([key, one]) => [key, stripped(one)]))
+  return value
+}
+/** `clean`: the document less its credential keys, at any depth, and the fork header. */
+const clean = (doc: Doc): Doc => Object.fromEntries(Object.entries(stripped(doc) as Doc).filter(([key]) => key !== HEADER_KEY))
 const merge = (base: Doc, own: Doc): Doc => ({ ...clean(base), ...clean(own) })
 const ownOf = (merged: Doc, keys: string[]): Doc => Object.fromEntries(Object.entries(merged).filter(([key]) => keys.includes(key)))
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
@@ -300,6 +306,15 @@ const rebasedOwn = (doc: Doc, base: Doc): Doc => {
   const b = clean(base)
   return Object.fromEntries(Object.entries(clean(doc)).filter(([key, value]) => key === NAME || !(key in b) || !same(b[key], value)))
 }
+
+/** `pulled`: the fork's own keys, less `take_base`, over the base now; and the new own keys. */
+function pulledOf(now: Doc, own: Doc, takeBase: string[]): { document: Doc; ownKeys: string[] } {
+  const kept = Object.fromEntries(Object.entries(clean(own)).filter(([key]) => key === NAME || !takeBase.includes(key)))
+  return { document: merge(now, kept), ownKeys: sortedKeys([...Object.keys(kept), NAME]) }
+}
+
+/** The pure fork rules, which `presets.test.ts` holds to the vectors that `preset_forks.py`, Go and these share. */
+export const FORK_RULES = { merge, forkChanges, conflictsOf, rebasedOwn, pulledOf }
 
 /** `chain_on`: the preset and its bases, nearest first. */
 function chainOf(id: number): number[] {
@@ -565,13 +580,13 @@ function applyEdit(one: Seeded, body: PresetEdit): Outcome {
 }
 
 /** `_forked`: a manual preset that follows the base at its current version and owns only its name. */
-function applyFork(base: Seeded, name: string, message: string | undefined): Seeded | Refused {
+function applyFork(base: Seeded, name: string, message: string | undefined, typeId: string | undefined): Seeded | Refused {
   const doc = currentOf(base)?.document
   if (!doc) return lost(base.row.id)
   if (chainOf(base.row.id).length + 1 > MAX_FORK_DEPTH) return tooDeep()
   const id = Math.max(...presets.map((p) => p.row.id)) + 1
   const fork: Seeded = {
-    row: { ...base.row, id, ref: `sb-${id}`, name, source: 'manual', version: 1, sha256: SHA(id), bb_preset_id: null, bb_instance: null, mirror: 'sent', mirror_error: null, mirror_error_at: null, used_by_types: 0, used_by_spools: 0, created_at: NOW, updated_at: NOW },
+    row: { ...base.row, id, ref: `sb-${id}`, name, type_id: typeId ?? base.row.type_id, source: 'manual', version: 1, sha256: SHA(id), bb_preset_id: null, bb_instance: null, mirror: 'sent', mirror_error: null, mirror_error_at: null, used_by_types: 0, used_by_spools: 0, created_at: NOW, updated_at: NOW },
     versions: [
       {
         version: {
@@ -615,10 +630,10 @@ function applyPull(one: Seeded, body: PresetPull): Outcome {
   const notOne = takeBase.find((key) => !conflicting.includes(key))
   if (notOne !== undefined) return refuse(422, 'not_a_conflict', `${shown(notOne)} is not a conflict of filament preset ${one.row.id}`, { key: shown(notOne) })
   if (body.base_version === pin.base_version) return { changed: false }
-  const kept = Object.fromEntries(Object.entries(clean(ownOf(currentOf(one)?.document ?? {}, pin.own_keys))).filter(([key]) => key === NAME || !takeBase.includes(key)))
+  const { document: pulledDocument, ownKeys } = pulledOf(now, ownOf(currentOf(one)?.document ?? {}, pin.own_keys), takeBase)
   const keptConflicts = conflicting.length - takeBase.length
   const message = body.message ?? `Pull ${base.row.ref} v${body.base_version} into ${one.row.ref}${conflicting.length ? `, kept ${keptConflicts} of ${conflicting.length} conflicts` : ''}`
-  addVersion(one, merge(now, kept), 'pull', message, { base_id: base.row.id, base_version: body.base_version, own_keys: sortedKeys([...Object.keys(kept), NAME]) }, { pulled: true })
+  addVersion(one, pulledDocument, 'pull', message, { base_id: base.row.id, base_version: body.base_version, own_keys: ownKeys }, { pulled: true })
   return { changed: true }
 }
 
@@ -757,10 +772,10 @@ export const handlers = [
     return editedAnswer(one, result)
   }),
   http.post(`${BASE}/:id/fork`, async ({ request, params }) => {
-    const write = await keyedWrite<{ name?: string; message?: string }>(request, params.id, (body) => nameRefusal(body.name, true))
+    const write = await keyedWrite<{ name?: string; type_id?: string; message?: string }>(request, params.id, (body) => nameRefusal(body.name, true))
     if (write instanceof Response) return write
     const { body, one, key } = write
-    const made = once('fork', one.row.id, key, body, () => applyFork(one, (body.name as string).trim(), body.message))
+    const made = once('fork', one.row.id, key, body, () => applyFork(one, (body.name as string).trim(), body.message, body.type_id))
     return 'refused' in made ? problem(...made.refused) : HttpResponse.json(detailOf(made), { status: 201 })
   }),
   http.post(`${BASE}/:id/pull`, async ({ request, params }) => {
