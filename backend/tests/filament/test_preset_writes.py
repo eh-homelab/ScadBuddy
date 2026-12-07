@@ -177,7 +177,7 @@ def _row(pool: PgPool, preset_id: int) -> dict[str, Any]:
     with pool.connection() as conn:
         row = conn.execute(
             "SELECT name, source, version, blob_key, type_id, printer_model, nozzle_diameter,"
-            " tdfp_id, bb_preset_id, mirrored_sha256 FROM filament_presets WHERE id = %s",
+            " tdfp_id, bb_preset_id, mirrored_sha256, kind FROM filament_presets WHERE id = %s",
             (preset_id,),
         ).fetchone()
     assert row is not None
@@ -1166,3 +1166,76 @@ async def test_a_write_answers_no_commit_when_the_read_back_runs_past_its_bound(
 
     assert (done.version, done.changed, done.commit) == (2, True, None)
     assert _row(pg_pool, made)["version"] == 2
+
+
+async def test_a_copy_of_a_process_preset_is_a_process_preset(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    source = await _make(pg_pool, blobs, {"name": "Draft", "wall_loops": "2"}, kind="process")
+
+    made = await Writes(pg_pool, blobs, OFF).copy(source, "Draft too")
+
+    row = _row(pg_pool, made.preset_id)
+    assert (row["kind"], row["source"], row["type_id"], row["bb_preset_id"]) == (
+        "process",
+        "manual",
+        None,
+        None,
+    )
+    assert await _doc(pg_pool, blobs, made.preset_id) == {"name": "Draft too", "wall_loops": "2"}
+
+
+@pytest.mark.requires_git
+async def test_an_edit_of_a_process_preset_sets_any_key(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Draft", "wall_loops": "2"}, kind="process")
+
+    done = await Writes(pg_pool, blobs, OFF, history).edit(
+        made, expected_version=1, set={"wall_loops": "3", "bridge_flow": "0.9"}
+    )
+
+    assert (done.version, done.changed) == (2, True)
+    assert await _doc(pg_pool, blobs, made) == {
+        "name": "Draft",
+        "wall_loops": "3",
+        "bridge_flow": "0.9",
+    }
+    assert done.commit is not None
+    path = preset_path(made, "process")
+    assert path == f"process/{made}.json"
+    assert json.loads(history.read_at(done.commit, path))["wall_loops"] == "3"
+    assert history.log_for(path)[0].commit == done.commit
+    assert history.log_for(preset_path(made)) == []
+
+
+async def test_a_restore_of_a_process_preset_keeps_its_kind(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Draft", "wall_loops": "2"}, kind="process")
+    writes = Writes(pg_pool, blobs, OFF)
+    await writes.edit(made, expected_version=1, set={"wall_loops": "3"})
+
+    done = await writes.restore(made, version=1, expected_version=2)
+
+    assert (done.version, done.changed) == (3, True)
+    assert _row(pg_pool, made)["kind"] == "process"
+    assert await _doc(pg_pool, blobs, made) == {"name": "Draft", "wall_loops": "2"}
+
+
+@respx.mock
+async def test_a_process_write_answers_mirror_off(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Draft", "wall_loops": "2"}, kind="process")
+    listing = respx.get(f"{API}/local-presets/")
+    create = respx.post(f"{API}/local-presets/")
+    writes = Writes(pg_pool, blobs, ON)
+
+    edited = await writes.edit(made, expected_version=1, set={"wall_loops": "3"})
+    copied = await writes.copy(made, "Draft too")
+
+    assert (edited.mirror, copied.mirror) == ("off", "off")
+    assert not listing.called and not create.called

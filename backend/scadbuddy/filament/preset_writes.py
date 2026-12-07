@@ -88,6 +88,7 @@ from scadbuddy.filament.sb_presets import (
     version_on,
 )
 from scadbuddy.library.settings_store import StoredSettings
+from scadbuddy.slicing.own_presets import PresetKind
 from scadbuddy.store import BlobStore
 
 logger = logging.getLogger(__name__)
@@ -348,7 +349,7 @@ async def _current(
 def _locked_row(conn: Conn, preset_id: int) -> dict[str, Any]:
     lock_presets_on(conn)
     row = conn.execute(
-        "SELECT source, version, type_id, printer_model, nozzle_diameter"
+        "SELECT source, version, type_id, printer_model, nozzle_diameter, kind"
         " FROM filament_presets WHERE id = %s FOR UPDATE",
         (preset_id,),
     ).fetchone()
@@ -426,17 +427,32 @@ async def _committed(
         return None
 
 
+async def _kind_of(pool: ConnectionPool[Conn], preset_id: int) -> PresetKind:
+    """The kind of the preset a write has made or changed."""
+
+    def read() -> PresetKind:
+        with pool.connection() as conn:
+            row = conn.execute(
+                "SELECT kind FROM filament_presets WHERE id = %s", (preset_id,)
+            ).fetchone()
+        return "filament" if row is None else row["kind"]
+
+    return await asyncio.to_thread(read)
+
+
 async def _mirrored(
     pool: ConnectionPool[Conn],
     store: FilamentPresetStore,
     settings: StoredSettings,
     preset_id: int,
+    kind: PresetKind,
 ) -> Mirror:
-    """The preset sent to Bambuddy after the commit, and what came of it (R9, R11). It is
+    """The preset sent to Bambuddy after the commit, and what came of it (R9, R11). A
+    process preset is never sent: ``off``. Otherwise it is
     ``failed`` only for an error set at or after the send's start (`failed_since`, as
     `mirror_again` reads it), else ``pending``: another mirror held `LOCK`, or the links
     wait for a reset, and the send never ran."""
-    if not wants_mirror(settings):
+    if kind == "process" or not wants_mirror(settings):
         return "off"
     start = await asyncio.to_thread(db_now, pool)
     try:
@@ -476,7 +492,9 @@ async def copy_preset(
     if written is None:
         written = await _copied(pool, blobs, store, body)
     commit = await _committed(pool, blobs, history, written)
-    mirror = await _mirrored(pool, store, settings, written["preset_id"])
+    mirror = await _mirrored(
+        pool, store, settings, written["preset_id"], await _kind_of(pool, written["preset_id"])
+    )
     return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
@@ -504,6 +522,7 @@ async def _copied(
             printer_model=row["printer_model"],
             nozzle_diameter=row["nozzle_diameter"],
             message=body.message,
+            kind=row["kind"],
         )
         return Replay(201, {"preset_id": made, "version": 1, "changed": True})
 
@@ -527,7 +546,9 @@ async def edit_preset(
     if written is None:
         written = await _edited(pool, blobs, store, body)
     commit = await _committed(pool, blobs, history, written)
-    mirror = await _mirrored(pool, store, settings, body.preset_id)
+    mirror = await _mirrored(
+        pool, store, settings, body.preset_id, await _kind_of(pool, body.preset_id)
+    )
     return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
@@ -629,7 +650,9 @@ async def restore_preset(
     if written is None:
         written = await _or_replayed(pool, RESTORE_ROUTE, body, _restore_once(pool, store, body))
     commit = await _committed(pool, blobs, history, written)
-    mirror = await _mirrored(pool, store, settings, body.preset_id)
+    mirror = await _mirrored(
+        pool, store, settings, body.preset_id, await _kind_of(pool, body.preset_id)
+    )
     return PresetWritten(**written, mirror=mirror, commit=commit)
 
 
