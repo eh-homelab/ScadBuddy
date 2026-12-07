@@ -1,10 +1,10 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
-import { getType, setTypePresets, type TypePresetInput } from '../../api/filament'
+import { getType, setCatalogAliases, setTypePresets, upsertCatalog, type TypePresetInput } from '../../api/filament'
 import { getPreset, type PresetDetail } from '../../api/filamentPresets'
 import { FORK_BASE } from '../../mocks/features/filament/presets'
-import { T } from '../../mocks/features/filament/seed'
+import { M, T } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
 import { ForkForColoursDialog } from './ForkForColoursDialog'
@@ -109,6 +109,21 @@ describe('ForkForColoursDialog', () => {
     const base = await getPreset(FORK_BASE)
     const { dialog } = await open({ ...base, filament_type: 'pla' })
     await within(dialog).findByRole('checkbox', { name: /Jade White/ })
+    expect(within(dialog).queryByRole('checkbox', { name: /Translucent Orange/ })).not.toBeInTheDocument()
+  })
+
+  it("lists the types of the preset's material after that material was archived", async () => {
+    await upsertCatalog('materials', { archived: true } as never, M.PLA)
+    const { dialog } = await open()
+    expect(await within(dialog).findByRole('checkbox', { name: /Jade White/ })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('checkbox', { name: /Translucent Orange/ })).not.toBeInTheDocument()
+  })
+
+  it("lists the types of the material that has the preset's material as an alias", async () => {
+    await setCatalogAliases('materials', M.PLA, ['PLA-CF'])
+    const base = await getPreset(FORK_BASE)
+    const { dialog } = await open({ ...base, filament_type: 'pla-cf' })
+    expect(await within(dialog).findByRole('checkbox', { name: /Jade White/ })).toBeInTheDocument()
     expect(within(dialog).queryByRole('checkbox', { name: /Translucent Orange/ })).not.toBeInTheDocument()
   })
 

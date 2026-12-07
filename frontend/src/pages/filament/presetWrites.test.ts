@@ -78,6 +78,12 @@ describe('colourForkName', () => {
     expect(name.endsWith(' Amethyst @H2C 0.6n')).toBe(true)
   })
 
+  it('cuts the end of the colour and suffix when they alone exceed NAME_MAX', () => {
+    const name = colourForkName(`Base @${'s'.repeat(250)}`, 'Amethyst')
+    expect(Array.from(name)).toHaveLength(NAME_MAX)
+    expect(name.startsWith(' Amethyst @')).toBe(true)
+  })
+
   it('cuts the end of a name with no suffix', () => {
     expect(Array.from(colourForkName('🎨'.repeat(250), 'Red'))).toHaveLength(NAME_MAX)
   })
