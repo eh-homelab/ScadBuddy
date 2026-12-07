@@ -2071,6 +2071,8 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     expect(
       screen.getByText("A spool's ScadBuddy filament preset may give the slice its filament process values."),
     ).toBeInTheDocument()
+    // Print does not wait for the debounced check, so wait for one here.
+    await waitFor(() => expect(checks.bodies.length).toBeGreaterThan(0))
 
     // A spool other than the suggestion, so the print remembers its choices.
     const slot = await screen.findByTestId('filament-slot-2')

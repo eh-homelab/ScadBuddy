@@ -1727,6 +1727,8 @@ SLICE_SUBJECT = "slice-subject"
 NATIVE_SLICES_API_ONLY = (
     "running",
     "prepared",
+    "warn",
+    "warnings",
     "finish",
     "lost",
     "stop_lost",
