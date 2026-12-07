@@ -49,6 +49,12 @@ slot's per-part values also sit under the template's in `slot_part_settings`
 `slot_inexact`. On a copy with a painted part on the plate the slice writes no per-part
 value (`FILAMENT_PARTS_SKIPPED`), so the check lists no slot's `per_part` value and lays
 none.
+The dialog shows the switch under the spools (`components/print/FilamentValuesSwitch.tsx`),
+disabled with a note while `ChoicesView.own_process_presets_applied` is false, and sends
+`false` only when it is off. Once "Slicer settings" or a slot's settings is opened, the
+check reads the baselines: the switch names each slot's preset and its keys, and "Slicer
+settings" compares with `filament_print_wide` laid over the process's values, so a value
+equal to what the slice takes is not sent.
 
 The quality step (`components/print/QualityStep.tsx`) chooses the process: the tier's,
 or any process for the nozzle size in its "Bambu" group (`ChoicesView.processes`). On the

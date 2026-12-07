@@ -135,6 +135,7 @@ export function isNoModelChoices(choices: ModelPrintChoices): boolean {
     choices.process_name == null &&
     choices.print_sequence == null &&
     choices.force_colour_match == null &&
+    choices.filament_process_values == null &&
     !Object.keys(choices.process_overrides ?? {}).length &&
     !Object.keys(choices.filament_settings ?? {}).length
   )

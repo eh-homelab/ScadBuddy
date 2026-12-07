@@ -26,6 +26,7 @@ import { startTracing } from '../lib/tracing'
 import { installTestTracing } from '../test/tracing'
 import { renderPage } from '../test/utils'
 import { PrintPicker } from './PrintPicker'
+import { FILAMENT_VALUES_OFF_TEXT } from './print/FilamentValuesSwitch'
 import { chooseProject, openPicker } from '../test/projectPicker'
 import { choose, optionDisabled, optionNames } from '../test/select'
 
@@ -377,9 +378,9 @@ describe('PrintPicker', () => {
 
   it('shows the Advanced process list only when toggled', async () => {
     renderPicker()
-    expect(screen.queryByLabelText(/process/i)).toBeNull()
+    expect(screen.queryByLabelText(/^process$/i)).toBeNull()
     fireEvent.click(await screen.findByRole('switch', { name: /advanced/i }))
-    expect(screen.getByLabelText(/process/i)).toBeInTheDocument()
+    expect(screen.getByLabelText(/^process$/i)).toBeInTheDocument()
   })
 
   it('sends the whole run request, with the plan the server suggested', async () => {
@@ -1848,6 +1849,143 @@ describe("PrintPicker · ScadBuddy's process presets (#9991)", () => {
     await choose(user, screen.getByLabelText('Process'), 'Strong walls 0.20mm @H2C')
     expect(screen.getByTestId('print-summary-quality')).toHaveTextContent('Strong walls 0.20mm @H2C')
     expect(screen.getByTestId('print-summary-quality')).not.toHaveTextContent('sb-32')
+  })
+})
+
+describe('PrintPicker · "Apply filament process values" (#9992)', () => {
+  const filamentSwitch = () => screen.getByRole('switch', { name: 'Apply filament process values' })
+
+  it('the switch is on by default and sends nothing', async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const checks = watch('POST', '/check')
+    const runs = watch('POST', '/run')
+    const remembered = watch('PUT', '/choices')
+    const { user } = renderPicker()
+    await loaded()
+    expect(filamentSwitch()).toHaveAttribute('aria-checked', 'true')
+    expect(filamentSwitch()).toBeEnabled()
+
+    // A spool other than the suggestion, so the print remembers its choices.
+    const slot = await screen.findByTestId('filament-slot-2')
+    await user.click(within(slot).getByTestId('change-slot-2'))
+    await user.click(within(slot).getByTestId('spool-22'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await screen.findByTestId('queued-items')
+    await waitFor(() => expect(remembered.bodies).toHaveLength(1))
+
+    expect(checks.bodies.length).toBeGreaterThan(0)
+    for (const body of checks.bodies) expect(body).not.toHaveProperty('filament_process_values')
+    expect(runs.bodies[0]).not.toHaveProperty('filament_process_values')
+    expect(remembered.bodies[0]).not.toHaveProperty('filament_process_values')
+  })
+
+  it('off sends filament_process_values false and remembers it', async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const checks = watch('POST', '/check')
+    const runs = watch('POST', '/run')
+    const remembered = watch('PUT', '/choices')
+    const { user } = renderPicker()
+    await loaded()
+
+    await user.click(filamentSwitch())
+    expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false')
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ filament_process_values: false }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await screen.findByTestId('queued-items')
+    await waitFor(() => expect(remembered.bodies).toHaveLength(1))
+
+    expect(runs.bodies[0]).toMatchObject({ filament_process_values: false })
+    expect(remembered.bodies[0]).toMatchObject({ filament_process_values: false })
+  })
+
+  it('opens on a remembered off switch', async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...nativeChoicesView,
+          model_choices: { printer_id: null, filament_plan: [], filament_process_values: false },
+        }),
+      ),
+    )
+    const runs = watch('POST', '/run')
+    const { user } = renderPicker()
+    await loaded()
+    await waitFor(() => expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await waitFor(() => expect(runs.bodies).toHaveLength(1))
+    expect(runs.bodies[0]).toMatchObject({ filament_process_values: false })
+  })
+
+  it('says filament values are not applied when Bambuddy slices', async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...choicesView,
+          model_choices: { printer_id: null, filament_plan: [], filament_process_values: false },
+        }),
+      ),
+    )
+    const checks = watch('POST', '/check')
+    const runs = watch('POST', '/run')
+    const { user } = renderPicker()
+    await loaded()
+    expect(filamentSwitch()).toBeDisabled()
+    expect(screen.getByText(FILAMENT_VALUES_OFF_TEXT)).toBeInTheDocument()
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await waitFor(() => expect(runs.bodies).toHaveLength(1))
+    for (const body of checks.bodies) expect(body).not.toHaveProperty('filament_process_values')
+    expect(runs.bodies[0]).not.toHaveProperty('filament_process_values')
+  })
+
+  it('sends a print-wide value equal to the process but not to the filament', async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/check', ({ request }) => {
+        const asked = new URL(request.url).searchParams.get('process_values') === 'true'
+        return HttpResponse.json({
+          errors: [],
+          warnings: [],
+          ...(asked
+            ? {
+                process_part_settings: {},
+                filament_process_values: [
+                  {
+                    slot: 1,
+                    ref: 'sb-41',
+                    name: 'PLA Speedy @H2C',
+                    per_part: { outer_wall_speed: ['250', '250'] },
+                    print_wide: { skirt_loops: '3' },
+                  },
+                ],
+                filament_print_wide: { skirt_loops: '3' },
+              }
+            : {}),
+        })
+      }),
+    )
+    const checks = watch('POST', '/check')
+    renderPicker()
+    await loaded()
+    await showAdvanced()
+    fireEvent.click(await screen.findByTestId('slicer-settings-toggle'))
+    const list = await screen.findByTestId('slicer-settings')
+    // The process says 0; the filament preset's print-wide value 3 is what the slice uses.
+    await waitFor(() =>
+      expect(within(list).getByTestId('slicer-settings-skirt_loops-value')).toHaveAttribute('placeholder', '3'),
+    )
+    const named = screen.getByTestId('filament-values-slots')
+    expect(named).toHaveTextContent('Slot 1')
+    expect(named).toHaveTextContent('PLA Speedy @H2C')
+    expect(named).toHaveTextContent('outer_wall_speed')
+    expect(named).toHaveTextContent('skirt_loops')
+
+    fireEvent.change(within(list).getByTestId('slicer-settings-skirt_loops-value'), { target: { value: '0' } })
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { skirt_loops: '0' } }))
   })
 })
 
@@ -6003,7 +6141,10 @@ describe('PrintPicker · the registry printer it names', () => {
       await loaded()
       // Bambuddy's default project, never the native "template's folder".
       await waitFor(() => expect(screen.getByTestId('print-filed-under')).toHaveTextContent('Filed under: Gridfinity Bins'))
-      expect(screen.queryByText(/over the LAN/)).not.toBeInTheDocument()
+      // #9992: the filament values switch's own note names the LAN on Bambuddy's slicer.
+      expect(
+        screen.queryByText(/over the LAN/, { ignore: 'script, style, #print-filament-values-help' }),
+      ).not.toBeInTheDocument()
       await user.click(screen.getByRole('switch', { name: 'Advanced' }))
       expect(await screen.findByRole('combobox', { name: /Project/ })).toBeInTheDocument()
       expect(screen.queryByRole('combobox', { name: 'Folder' })).not.toBeInTheDocument()

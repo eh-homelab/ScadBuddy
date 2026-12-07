@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { PartSettings, PartSettingsMap, PrintCheck, PrintRunRequest } from '../api/types'
+import type { PartSettings, PartSettingsMap, PrintCheck, PrintRunRequest, SlotProcessValues } from '../api/types'
 import { sourceApi, sourceKey, type PrintSource } from './printSource'
 import { ANALYSIS_DEBOUNCE_MS } from './useAnalysis'
 import { useAsync } from './useAsync'
@@ -43,6 +43,13 @@ export interface PrintCheckState {
   slotPartSettings: PartSettingsMap | null
   /** #5627 — the keys of `processPartSettings` rounded to fit a control (`process_inexact`). */
   processInexact: readonly string[]
+  /**
+   * #9992 — each slot's ScadBuddy filament preset and its process values, read with the
+   * process's (`filament_process_values`); `null` when the slice takes none or they are not read.
+   */
+  filamentProcessValues: SlotProcessValues[] | null
+  /** #9992 — the print-wide values the slice takes of those (`filament_print_wide`), or `null`. */
+  filamentPrintWide: NonNullable<PrintCheck['filament_print_wide']> | null
 }
 
 /** The request without its `part_settings`: what decides the process's values. */
@@ -122,5 +129,7 @@ export function usePrintCheck(
     processPartSettings: values?.verdict.process_part_settings ?? null,
     processInexact: values?.verdict.process_inexact ?? [],
     slotPartSettings: (values?.verdict.slot_part_settings as PartSettingsMap | null | undefined) ?? null,
+    filamentProcessValues: values?.verdict.filament_process_values ?? null,
+    filamentPrintWide: values?.verdict.filament_print_wide ?? null,
   }
 }
