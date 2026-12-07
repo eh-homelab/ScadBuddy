@@ -30,6 +30,18 @@ the remembered ones, or an order item's print its quote's, and names those of th
 output prints. On Bambuddy's slicer Simple leaves them out and says so (#9230). The
 storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes none.
 
+The quality step (`components/print/QualityStep.tsx`) chooses the process: the tier's,
+or any process for the nozzle size in its "Bambu" group (`ChoicesView.processes`). On the
+native slicer it also has a "ScadBuddy" group, ScadBuddy's own process presets
+(`ChoicesView.own_process_presets`, #9991), each sent as its `sb-<id>` ref in
+`process_name` and shown by its name, also in the summary row (`processLabel`). A group
+with nothing in it is not shown. On Bambuddy's path
+(`own_process_presets_applied` false) there is no such group, and the step says that
+ScadBuddy's own process presets apply only when ScadBuddy slices. A remembered process
+the size does not offer, a ScadBuddy one there included, falls back to the tier and is
+never sent; for a ScadBuddy one the step says which tier this print uses instead.
+Settings' remembered choices show a ScadBuddy process by its ref.
+
 The printer is a choice in the summary row, in Simple and in Advanced. While Bambuddy is
 set up, the list also holds Bambuddy's virtual printers, each by its own name with its
 mode beside it (#9494, the owner's decision of 2026-12-01, which reverses #4972). The

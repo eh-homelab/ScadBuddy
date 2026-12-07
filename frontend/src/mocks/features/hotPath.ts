@@ -15,7 +15,7 @@ import type {
   TraySpoolLink,
   UnknownTray,
 } from '../../api/types'
-import { choicesView } from '../choices'
+import { nativeChoicesView } from '../choices'
 import * as fixtures from '../fixtures'
 import { mockSettings } from '../handlers'
 import { announcePreviewSlice, emitRealtime } from '../realtime'
@@ -301,9 +301,9 @@ export function hotFilaments(): FilamentOptions {
 
 function hotChoices(): ChoicesView {
   return {
-    ...choicesView,
+    ...nativeChoicesView,
     printer_id: HERE,
-    printers: [{ ...(choicesView.printers ?? [])[0]!, id: HERE, name: HOT_PRINTER.name, model: 'H2C' }],
+    printers: [{ ...(nativeChoicesView.printers ?? [])[0]!, id: HERE, name: HOT_PRINTER.name, model: 'H2C' }],
     filaments: hotFilaments(),
     model_choices: { printer_id: null, filament_plan: [] },
     // The server's word that a run on the H2C goes over the LAN (`print_run.lan_printers`).

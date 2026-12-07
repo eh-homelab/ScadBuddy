@@ -1,10 +1,10 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { choose, optionsOf } from '../../test/select'
 import { NozzleStep } from './NozzleStep'
 import { PlateStep } from './PlateStep'
-import { QualityStep } from './QualityStep'
+import { OWN_PROCESSES_OFF_TEXT, QualityStep, processLabel } from './QualityStep'
 
 const installed = [
   { size: '0.2', flow: 'standard' as const, count: 1 },
@@ -70,7 +70,7 @@ describe('QualityStep', () => {
     const user = userEvent.setup()
     const onChange = vi.fn()
     render(<QualityStep size="0.2" tiers={tiers} tier="fine" processName={null}
-      processes={tiers.map((t) => t.process_name)} onChange={onChange} />)
+      processes={tiers.map((t) => t.process_name)} ownProcesses={[]} ownApplied onChange={onChange} />)
     const select = screen.getByRole('combobox', { name: /process/i })
     expect(select).toHaveTextContent('0.08mm High Quality @BBL H2C 0.2 nozzle')
     await choose(user, select, '0.10mm Standard @BBL H2C 0.2 nozzle')
@@ -85,18 +85,81 @@ describe('QualityStep', () => {
     const onChange = vi.fn()
     render(<QualityStep size="0.2" tiers={tiers} tier={null}
       processName="0.20mm Standard @BBL H2C" processes={tiers.map((t) => t.process_name)}
-      onChange={onChange} />)
+      ownProcesses={[]} ownApplied onChange={onChange} />)
     expect(onChange).toHaveBeenCalledWith({ tier: 'standard', processName: null })
   })
 
   it('leaves a listed process alone, and waits for the list before judging', () => {
     const onChange = vi.fn()
     const { rerender } = render(<QualityStep size="0.2" tiers={tiers} tier={null}
-      processName="0.08mm High Quality @BBL H2C 0.2 nozzle" processes={[]} onChange={onChange} />)
+      processName="0.08mm High Quality @BBL H2C 0.2 nozzle" processes={[]} ownProcesses={[]} ownApplied
+      onChange={onChange} />)
     rerender(<QualityStep size="0.2" tiers={tiers} tier={null}
       processName="0.08mm High Quality @BBL H2C 0.2 nozzle"
-      processes={tiers.map((t) => t.process_name)} onChange={onChange} />)
+      processes={tiers.map((t) => t.process_name)} ownProcesses={[]} ownApplied onChange={onChange} />)
     expect(onChange).not.toHaveBeenCalled()
+  })
+
+  // #9991 Ruling 3: a ScadBuddy process preset is chosen by its `sb-<id>` ref.
+  it("offers ScadBuddy's processes beside Bambu's and sends the ref", async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<QualityStep size="0.2" tiers={tiers} tier="standard" processName={null}
+      processes={tiers.map((t) => t.process_name)} ownProcesses={[{ ref: 'sb-7', name: 'Mine 0.2' }]} ownApplied
+      onChange={onChange} />)
+    const select = screen.getByRole('combobox', { name: /process/i })
+    await user.click(select)
+    const bambu = await screen.findByRole('group', { name: 'Bambu' })
+    expect(within(bambu).getAllByRole('option').map((option) => option.textContent)).toEqual(
+      tiers.map((t) => t.process_name),
+    )
+    const own = screen.getByRole('group', { name: 'ScadBuddy' })
+    expect(within(own).getAllByRole('option').map((option) => option.textContent)).toEqual(['Mine 0.2'])
+    await user.click(within(own).getByRole('option', { name: 'Mine 0.2' }))
+    expect(onChange).toHaveBeenLastCalledWith({ tier: null, processName: 'sb-7' })
+    expect(screen.queryByText(OWN_PROCESSES_OFF_TEXT)).toBeNull()
+  })
+
+  // #9991 Review Focus 2: the ref stays, the name moves with a rename.
+  it('shows a chosen ScadBuddy process by its name', () => {
+    const onChange = vi.fn()
+    const own = [{ ref: 'sb-7', name: 'Renamed' }]
+    render(<QualityStep size="0.2" tiers={tiers} tier={null} processName="sb-7"
+      processes={tiers.map((t) => t.process_name)} ownProcesses={own} ownApplied onChange={onChange} />)
+    expect(screen.getByRole('combobox', { name: /process/i })).toHaveTextContent('Renamed')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(processLabel('sb-7', own)).toBe('Renamed')
+    expect(processLabel('0.20mm Standard @BBL H2C', own)).toBe('0.20mm Standard @BBL H2C')
+    expect(processLabel(null, own)).toBeNull()
+  })
+
+  // #9991 Review Focus 1: Bambuddy's path cannot apply one, so the step falls back to the
+  // tier, says which process it dropped, and never sends the ref.
+  it('says a remembered ScadBuddy process is not applied when Bambuddy slices', () => {
+    const onChange = vi.fn()
+    const props = {
+      size: '0.2', tiers, processes: tiers.map((t) => t.process_name), ownProcesses: [], ownApplied: false, onChange,
+    }
+    const { rerender } = render(<QualityStep {...props} tier={null} processName="sb-7" />)
+    expect(onChange).toHaveBeenCalledWith({ tier: 'standard', processName: null })
+    rerender(<QualityStep {...props} tier="standard" processName={null} />)
+    expect(screen.getByText(OWN_PROCESSES_OFF_TEXT)).toBeInTheDocument()
+    expect(
+      screen.getByText('The remembered process sb-7 is not applied here, so this print uses the standard tier.'),
+    ).toBeInTheDocument()
+    expect(onChange).not.toHaveBeenCalledWith(expect.objectContaining({ processName: 'sb-7' }))
+    expect(screen.getByRole('combobox', { name: /process/i })).toHaveTextContent('0.10mm Standard @BBL H2C 0.2 nozzle')
+  })
+
+  it('shows no ScadBuddy group when there are none', async () => {
+    const user = userEvent.setup()
+    render(<QualityStep size="0.2" tiers={tiers} tier="standard" processName={null}
+      processes={tiers.map((t) => t.process_name)} ownProcesses={[]} ownApplied onChange={vi.fn()} />)
+    await user.click(screen.getByRole('combobox', { name: /process/i }))
+    expect(await screen.findByRole('group', { name: 'Bambu' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'ScadBuddy' })).toBeNull()
+    expect(screen.queryByText(OWN_PROCESSES_OFF_TEXT)).toBeNull()
+    expect(screen.queryByText(/The remembered process/)).toBeNull()
   })
 })
 

@@ -116,7 +116,7 @@ import { SlicerDefaults } from './print/SlicerDefaults'
 import { FilamentSettingsEditor, SlicerSettingsEditor } from './print/SlicerSettingsEditor'
 import { SlicedSettings } from './print/SlicedSettings'
 import { slicedEstimate } from '../lib/slicedEstimate'
-import { QualityStep } from './print/QualityStep'
+import { QualityStep, processLabel } from './print/QualityStep'
 import { QueuedPanel } from './print/QueuedPanel'
 import { PlateClearNotice } from './print/PlateClearNotice'
 import { RackNozzleLine, RackNozzleStep } from './print/RackNozzle'
@@ -2183,6 +2183,8 @@ export function PrintPicker({
       size={size}
       tiers={choices.tiers?.[size] ?? []}
       processes={choices.processes?.[size] ?? []}
+      ownProcesses={choices.own_process_presets?.[size] ?? []}
+      ownApplied={choices.own_process_presets_applied}
       tier={tier}
       processName={processName}
       onChange={picker.changeQuality}
@@ -2281,7 +2283,7 @@ export function PrintPicker({
       ? `${size} mm, ${nozzles.map((nozzle, side) => `${side === 0 ? 'left' : 'right'} ${flowWord(nozzle.flow)}`).join(', ')}`
       : `${size} mm ${flowWord(flows[0])}`
   const qualityValue =
-    processName ??
+    processLabel(processName, choices?.own_process_presets?.[size] ?? []) ??
     choices?.tiers?.[size]?.find((entry) => entry.tier === tier)?.process_name ??
     (tier === 'fine' ? 'Fine' : tier === 'draft' ? 'Draft' : 'Standard')
   const lastBedType = choices?.last_bed_type ?? null
