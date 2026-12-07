@@ -1,13 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it } from 'vitest'
 import { z } from 'zod'
 import type {
   FilamentPresetBase,
   FilamentPresetDetail,
   FilamentPresetDiff,
   FilamentPresetFork,
+  FilamentPresetPaths,
   FilamentPresetKeyChange,
   FilamentPresetRow,
   FilamentPresetVersion,
@@ -2866,6 +2867,16 @@ describe('filament preset fork tools (#9990)', () => {
       { type: 'about:blank', title: 'x', status, ...body },
       { status, headers: { 'content-type': 'application/problem+json' } },
     )
+
+  it('puts type_id on the fork route body and not on the copy route body (checked by pnpm typecheck)', () => {
+    type Body<P extends keyof FilamentPresetPaths> = FilamentPresetPaths[P] extends {
+      post: { requestBody: { content: { 'application/json': infer B } } }
+    }
+      ? B
+      : never
+    expectTypeOf<Body<'/api/v1/filament/presets/{preset_id}/fork'>>().toHaveProperty('type_id')
+    expectTypeOf<Body<'/api/v1/filament/presets/{preset_id}/copy'>>().not.toHaveProperty('type_id')
+  })
 
   it.each(NAMES)('%s is outward tier, gated, with no OpenAPI route', (name) => {
     expect(tool(name).risk).toBe('outward')
