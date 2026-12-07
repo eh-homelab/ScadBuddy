@@ -462,6 +462,26 @@ it('shows no hotend usage heading at any point when no printer has a rack', asyn
   expect(screen.queryByRole('heading', { name: 'Hotend usage' })).toBeNull()
 })
 
+it('asks Bambuddy for its targets once a shown printer is linked to Bambuddy (#10060)', async () => {
+  const targets = vi.spyOn(api, 'getBambuddyTargets')
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  renderPage(<Pages />, { route: '/printers' })
+  await swatches(await card(H2C_NAME))
+  await waitFor(() => expect(targets).toHaveBeenCalledTimes(1))
+})
+
+it('asks Bambuddy for nothing when every shown printer is LAN-only (#10060)', async () => {
+  const targets = vi.spyOn(api, 'getBambuddyTargets')
+  setPrintersNow([])
+  setLanLinked(GARAGE)
+  setMockPrinterModel(GARAGE, 'P1S')
+  renderPage(<Pages />, { route: '/printers' })
+  await screen.findByRole('region', { name: 'Garage' })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(targets).not.toHaveBeenCalled()
+})
+
 it('says when there are no printers, and where to add one', async () => {
   setPrintersNow([])
   renderPage(<Pages />, { route: '/printers' })

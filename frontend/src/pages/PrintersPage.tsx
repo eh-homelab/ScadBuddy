@@ -50,14 +50,20 @@ function legacyTarget(hash: string): string | null {
  * address goes to `/printers/<id>`. A swatch opens the slot's dialog (`SlotDialog`).
  *
  * Below, each rack hotend's use (`HotendUsagePanel`), read from Bambuddy's printers; with no
- * Bambuddy, or no rack, the section does not show. `#hotend-usage` scrolls to it once it
+ * printer linked to Bambuddy (the page then asks Bambuddy nothing), or no rack, the section
+ * does not show. `#hotend-usage` scrolls to it once it
  * draws, and again once the selected card's slots are read, as the card above it grows then.
  * Once the person scrolls, clicks or presses a key, the page scrolls no more until the next
  * navigation, one to the same address included.
  */
 export function PrintersPage() {
   const { cards, error } = usePrintersNow()
-  const targets = useAsync(() => api.getBambuddyTargets().catch(() => null), [])
+  // Bambuddy's targets are read only for a shown printer it knows: a LAN-only page makes no Bambuddy call.
+  const bambuddyLinked = (cards ?? []).some((card) => card.printer.printer_id !== null)
+  const targets = useAsync(
+    () => (bambuddyLinked ? api.getBambuddyTargets().catch(() => null) : Promise.resolve(null)),
+    [bambuddyLinked],
+  )
   const { hash, key } = useLocation()
   const { printerId: addressed } = useParams()
   const narrow = useMediaQuery(NARROW_QUERY)
