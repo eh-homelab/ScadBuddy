@@ -584,6 +584,19 @@ func TestEditFieldsRefusesACredentialSubKey(t *testing.T) {
 	}
 }
 
+// A host-side key is refused as a process value, by its sub-key's name, as Python's
+// preset_writes.py _key_allowed refuses it (#10069).
+func TestEditFieldsRefusesAHostSideSubKey(t *testing.T) {
+	for _, key := range []string{"process_overrides.post_process", "process_overrides.Filename_Format", "process_overrides.printhost_port", "process_overrides.print_host_webui"} {
+		for _, fields := range []string{`"set":{"` + key + `":"x"}`, `"unset":["` + key + `"]`} {
+			_, bad := editFields(jsonv.MustParse(`{"expected_version":1,` + fields + `}`).(jsonv.Object))
+			if bad == nil || bad.code != keyRefused || bad.key != key {
+				t.Errorf("%s: %+v", fields, bad)
+			}
+		}
+	}
+}
+
 // An edit's workflow id joins a run started before the fork writes: the literal is the id
 // this body had before them.
 func TestAnEditsWorkflowIDIsUnchanged(t *testing.T) {

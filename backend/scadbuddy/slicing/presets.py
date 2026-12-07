@@ -417,7 +417,8 @@ def native_preset_key(
     A slot's filament process values (:attr:`PresetFiles.filament_process_values`) follow
     those, each as JSON, when it has any (#9992 Ruling 9): they change the slice but no
     file here, and ``from_bambuddy["process"]`` digests the process file without them, so
-    a plan without them keys as it did before.
+    a plan without them keys as it did before. Their segments start with
+    :data:`~scadbuddy.slicing.process_values.MERGE_REVISION`, the merge rule's revision.
 
     :data:`FLATTEN_REVISION` ends it (#4714): the image's version does not change when
     :func:`~scadbuddy.slicing.profiles.flatten` does, and a slice flattened before
@@ -438,9 +439,14 @@ def native_preset_key(
         if values:
             # Each value as JSON, as the process overrides are (#2804).
             key += f"/filament_{number}=" + _joined(values)
-    for number, process_values in sorted((filament_values or {}).items()):
-        if process_values:
-            key += f"/filament_values_{number}=" + _joined(process_values)
+    merged = {n: v for n, v in sorted((filament_values or {}).items()) if v}
+    if merged:
+        # Imported here: process_values imports this module.
+        from scadbuddy.slicing import process_values as merge_rule
+
+        key += f"/filament_values_rev={merge_rule.MERGE_REVISION}"
+    for number, process_values in merged.items():
+        key += f"/filament_values_{number}=" + _joined(process_values)
     return key + f"/flatten={FLATTEN_REVISION}"
 
 

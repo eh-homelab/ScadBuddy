@@ -401,14 +401,15 @@ func nameOf(body jsonv.Object, required bool) (any, *refusal) {
 }
 
 // processKeyAllowed is false for the bare processOverrides, and for a process value's key
-// (processPrefix and a sub-key) whose sub-key is outside processSubKey or names a credential
-// (plan ruling 11). Any other key passes.
+// (processPrefix and a sub-key) whose sub-key is outside processSubKey, names a credential
+// (plan ruling 11) or is host-side (isHostSide), as preset_writes.py _key_allowed refuses
+// it. Any other key passes.
 func processKeyAllowed(key string) bool {
 	if key == processOverrides {
 		return false
 	}
 	sub, isProcess := strings.CutPrefix(key, processPrefix)
-	return !isProcess || processSubKey.MatchString(sub) && !IsCredential(sub)
+	return !isProcess || processSubKey.MatchString(sub) && !IsCredential(sub) && !isHostSide(sub)
 }
 
 // editFields are the edit's fields in PresetEditInput's order, checked as its validators

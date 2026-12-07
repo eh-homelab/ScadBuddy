@@ -1,6 +1,7 @@
 package filamentpresets
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -68,6 +69,24 @@ func TestIsCredentialMatchesPython(t *testing.T) {
 		key, want := member(c, "key").(string), member(c, "credential").(bool)
 		if got := IsCredential(key); got != want {
 			t.Errorf("IsCredential(%q) = %v, Python says %v", key, got, want)
+		}
+	}
+}
+
+// hostSideKeys is Python's HOST_SIDE_KEYS, and each key is host-side as Python's
+// is_host_side says (#10069).
+func TestIsHostSideMatchesPython(t *testing.T) {
+	want := []string{}
+	for _, k := range member(vectors(t), "host_side_list").([]any) {
+		want = append(want, k.(string))
+	}
+	if got := slices.Sorted(maps.Keys(hostSideKeys)); !slices.Equal(got, want) {
+		t.Errorf("hostSideKeys = %v, Python's HOST_SIDE_KEYS = %v", got, want)
+	}
+	for _, c := range cases(t, "host_side_keys") {
+		key, want := member(c, "key").(string), member(c, "host_side").(bool)
+		if got := isHostSide(key); got != want {
+			t.Errorf("isHostSide(%q) = %v, Python says %v", key, got, want)
 		}
 	}
 }

@@ -1197,10 +1197,11 @@ async def run_part_settings(
 class SlotProcessValues(BaseModel):
     """The process values of the ScadBuddy filament preset ``ref`` (named ``name``) in
     ``slot`` (#9992), sorted as a slice sorts them (`slicing/process_values.py`): the
-    ones written on the slot's printed parts, and the print-wide ones. A per-part value
-    the slice skips is not in ``per_part``: one whose key the plan's process overrides
-    set (:func:`planned_process_overrides`), or the template's ``part_print_settings``
-    set for the slot."""
+    ones written on the slot's printed parts, and the print-wide ones, as the slice
+    takes them when the request's own ``process_overrides`` set no key (#10069). A
+    value the slice skips is left out: one whose key another source of the plan's
+    process overrides sets (:func:`planned_process_overrides` with ``own=False``), and
+    a per-part one the template's ``part_print_settings`` set for the slot."""
 
     slot: int
     ref: str
@@ -2077,6 +2078,9 @@ class PresetReads:
     from_profiles: dict[str, ProcessValue]
     #: The supports as process overrides (`support_overrides`).
     supports: dict[str, ProcessValue]
+    #: The supports as the plan takes them when the request's own ``process_overrides``
+    #: set no key: what :func:`_filament_values` compares against (#10069).
+    unasked_supports: dict[str, ProcessValue]
 
 
 async def _preset_reads(
@@ -2100,15 +2104,15 @@ async def _preset_reads(
             read=read,
             native_slicer=settings.slicer_backend == "native",
         )
+    wanted = wanted_settings(source.print_settings, request.supports)
+    asked = without_overridden(wanted, request.overrides())
     with span("print_check.support_overrides"):
-        shaped, supports = await support_overrides(
-            client,
-            process,
-            without_overridden(
-                wanted_settings(source.print_settings, request.supports),
-                request.overrides(),
-            ),
-            read=read,
+        shaped, supports = await support_overrides(client, process, asked, read=read)
+        # Read again from `read`'s answer only when the request's overrides took some out.
+        unasked = (
+            shaped
+            if asked == wanted
+            else (await support_overrides(client, process, wanted, read=read))[0]
         )
     with span("print_check.prime_tower_warnings"):
         tower = await prime_tower_warnings(
@@ -2120,6 +2124,7 @@ async def _preset_reads(
         warnings=[*profiles.warnings, *supports, *tower, *overridden],
         from_profiles=profiles.process,
         supports=shaped,
+        unasked_supports=unasked,
     )
 
 
@@ -2494,9 +2499,14 @@ async def _filament_values(
 ) -> FilamentBaselines:
     """The process values the slice would take from the slots' ScadBuddy filament
     presets (#9992) and the print-wide ones over the slots, as `slice_prepare` takes
-    them: no per-part one whose key the plan's process overrides set
-    (:func:`planned_process_overrides`, from the profiles and supports in
-    ``presets_read``), and none on a copy with a painted part on the plate
+    them when the request's own ``process_overrides`` (the dialog's "Slicer settings")
+    set no key: each is the baseline a value the person types is compared with
+    (#10069). So no per-part or print-wide one whose key the plan sets from another
+    source (:func:`planned_process_overrides` with ``own=False``: the filament
+    profiles and supports in ``presets_read``, the template's ``print_settings``, the
+    prime tower, the print sequence), and no print-wide ``curr_bed_type`` when the
+    plan names a plate type; a key only the request's overrides set keeps the
+    filament's value. No per-part one on a copy with a painted part on the plate
     (`plate_volumes`), with no ``model_settings.config``, or whose parts cannot be
     written (`takes_part_defaults`). None when it takes none:
     Bambuddy's slicer, the request's switch off, no resolved plate, no ScadBuddy presets
@@ -2532,8 +2542,9 @@ async def _filament_values(
                 source,
                 request,
                 from_profiles=presets_read.from_profiles,
-                supports=presets_read.supports,
+                supports=presets_read.unasked_supports,
                 stated_off=stated_off,
+                own=False,
             )
         )
         names = {sb_ref(row.id): row.name for row in await own_presets.rows()}
@@ -2556,6 +2567,10 @@ async def _filament_values(
                 "print_check.slot_volumes", _plate_read, payload, plate, defaults, skip
             )
     skipped = read is not None and (read.painted or not takes)
+    # The slice writes no print-wide value over a key the plan states, `curr_bed_type`
+    # among them when the plan names a plate type (`presets.py` `with_print_wide`).
+    stated = skip | ({"curr_bed_type"} if resolved[0].bed_type else set())
+    wide = {slot: {k: v for k, v in own.items() if k not in stated} for slot, own in values.items()}
     slots = [
         SlotProcessValues(
             slot=slot,
@@ -2564,12 +2579,12 @@ async def _filament_values(
             per_part={} if skipped else parts[slot],
             print_wide=print_wide({slot: own}, None),
         )
-        for slot, own in sorted(values.items())
+        for slot, own in sorted(wide.items())
     ]
     listed = [slot for slot in slots if slot.per_part or slot.print_wide]
     if not listed:
         return FilamentBaselines()
-    return FilamentBaselines(listed, print_wide(values, None if read is None else read.volumes))
+    return FilamentBaselines(listed, print_wide(wide, None if read is None else read.volumes))
 
 
 async def _process_part_settings(
@@ -4328,13 +4343,16 @@ def planned_process_overrides(
     from_profiles: Mapping[str, ProcessValue],
     supports: Mapping[str, ProcessValue],
     stated_off: bool,
+    own: bool = True,
 ) -> dict[str, ProcessValue]:
     """``SlicePlan.process_overrides``, each source over the ones before it: the applied
     filament profiles' (``from_profiles``, `profile_overrides`), the template's
     ``print_settings``, the shaped ``supports`` (`support_overrides`), the tower a file
     states off (``stated_off``, `file_tower_overrides`), the request's tower and
-    ``print_sequence``, then the request's own ``process_overrides``. The print check
-    skips a filament per-part value whose key this sets, as the slice does (#9992)."""
+    ``print_sequence``, then the request's own ``process_overrides``. With ``own``
+    false, the plan as it would be if the request's ``process_overrides`` set no key:
+    the print check's filament baselines skip a key this sets (#10069)."""
+    overrides = request.overrides() if own else {}
     dropped = template_keys_dropped(request.prime_tower)
     return {
         **from_profiles,
@@ -4346,11 +4364,11 @@ def planned_process_overrides(
             if (k not in SUPPORT_KEYS or isinstance(v, list)) and k not in dropped
         },
         **supports,
-        **file_tower_overrides(stated_off, request.prime_tower, request.overrides()),
+        **file_tower_overrides(stated_off, request.prime_tower, overrides),
         **prime_tower_overrides(request.prime_tower),
         **({} if request.print_sequence is None else {"print_sequence": request.print_sequence}),
         # #2998: any setting the request names, over everything above.
-        **request.overrides(),
+        **overrides,
     }
 
 

@@ -241,9 +241,9 @@ describe('usePrintCheck', () => {
     expect(check.mock.calls[2]![2]).toBe(true)
   })
 
-  it('reads the presets again when a slicer setting it read them with is taken away (#9992)', async () => {
-    // The check leaves out a filament per-part value whose key a slicer setting sets, so
-    // values read with that setting do not serve a request without it.
+  it('keeps the values when a slicer setting it read them with is taken away (#10069)', async () => {
+    // The check's baselines are what the slice takes without the request's own slicer
+    // settings, so values read with one serve the request without it.
     check.mockResolvedValue({
       errors: [],
       warnings: [],
@@ -263,17 +263,10 @@ describe('usePrintCheck', () => {
     await settle()
     expect(result.current.processValuesRead).toBe(true)
 
-    // Another key added: the values hold, and no preset is read again.
-    rerender({ overrides: { wall_loops: '3', skirt_loops: '2' } })
-    await settle(ANALYSIS_DEBOUNCE_MS)
-    expect(result.current.processValuesRead).toBe(true)
-    expect(check.mock.calls.at(-1)![2]).toBe(false)
-
-    // The key they were read with taken away: read again.
     rerender({ overrides: { skirt_loops: '2' } })
-    expect(result.current.processValuesRead).toBe(false)
+    expect(result.current.processValuesRead).toBe(true)
     await settle(ANALYSIS_DEBOUNCE_MS)
-    expect(check.mock.calls.at(-1)![2]).toBe(true)
+    expect(check.mock.calls.at(-1)![2]).toBe(false)
     expect(result.current.processValuesRead).toBe(true)
   })
 

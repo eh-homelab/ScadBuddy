@@ -693,3 +693,16 @@ def test_a_plan_without_values_keys_as_before(plan: SlicePlan) -> None:
     assert native_preset_key(plan, 1, "02.08.02.61") == literal
     assert native_preset_key(plan, 1, "02.08.02.61", None, {}) == literal
     assert native_preset_key(plan, 1, "02.08.02.61", None, {1: {}}) == literal
+
+
+def test_the_merge_rule_revision_is_in_a_key_with_values_only(
+    plan: SlicePlan, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scadbuddy.slicing import process_values
+
+    values = {1: {"outer_wall_acceleration": "0"}}
+    before = native_preset_key(plan, 1, "02.08.02.61", None, values)
+    without = native_preset_key(plan, 1, "02.08.02.61")
+    monkeypatch.setattr(process_values, "MERGE_REVISION", process_values.MERGE_REVISION + 1)
+    assert native_preset_key(plan, 1, "02.08.02.61", None, values) != before
+    assert native_preset_key(plan, 1, "02.08.02.61") == without

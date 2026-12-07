@@ -91,8 +91,9 @@ export interface SlotBaselines {
  * filament per-part values (`filament`, the check's `filament_process_values`) now:
  * - a key a "Slicer settings" value sets (`overridden`) is one the slice writes no filament
  *   default for, so the slot falls back to the process's value (`process`), as it does
- *   for every key the filament leaves alone. The check is not read again after such an
- *   edit (`usePrintCheck`), so the dialog lays this itself.
+ *   for every key the filament leaves alone. The check lists the filament's value for
+ *   such a key too (what the slice takes when the key is not sent, #10069), so the
+ *   dialog lays this itself.
  * - a key the check rounded to fit a control (`inexact`, its `slot_inexact`) is compared
  *   against the filament's own value: a density of 15.5% shows 16, but 16 is a change.
  * The check leaves out of `filament` a key the template sets for the slot, which the
