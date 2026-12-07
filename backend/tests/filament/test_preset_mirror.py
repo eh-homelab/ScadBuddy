@@ -40,6 +40,7 @@ from scadbuddy.filament.sb_presets import (
     version_on,
 )
 from scadbuddy.library.settings_store import StoredSettings
+from scadbuddy.slicing.own_presets import PresetKind
 from scadbuddy.store.local import LocalBlobStore
 from tests.conftest import PgPool
 from tests.filament.test_bambuddy_pull import _filament
@@ -89,6 +90,7 @@ async def _make(
     source: str = "3dfp",
     bb_id: int | None = None,
     instance: str | None = None,
+    kind: PresetKind = "filament",
 ) -> int:
     key, sha256 = await keep_document(blobs, document_bytes(doc))
     with pool.connection() as conn, conn.transaction():
@@ -102,6 +104,7 @@ async def _make(
             made_by="t",
             bb_preset_id=bb_id,
             bb_instance=instance,
+            kind=kind,
         )
 
 
@@ -258,6 +261,25 @@ async def test_a_refusal_is_kept_on_the_preset_and_bambuddys_own_are_never_sent(
     row = _row(pg_pool, refused)
     assert row["mirror_error"] is not None and row["mirrored_sha256"] is None
     assert _row(pg_pool, theirs)["mirror_error"] is None
+
+
+@respx.mock
+async def test_a_process_preset_is_never_mirrored(
+    pg_pool: PgPool, tmp_path: Path, client: BambuddyClient
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    made = await _make(pg_pool, blobs, {"name": "Draft 0.2"}, source="manual", kind="process")
+    listed()
+    create = respx.post(f"{API}/local-presets/").mock(
+        return_value=httpx.Response(200, json=_preset_json(1, "Draft 0.2"))
+    )
+
+    assert await mirror_pending(pg_pool, store, ON) == 0
+    assert await mirror_with(client, pg_pool, store, HERE) == 0
+
+    assert create.call_count == 0
+    assert _row(pg_pool, made)["mirrored_sha256"] is None
 
 
 async def test_the_setting_or_no_bambuddy_turns_it_off(pg_pool: PgPool, tmp_path: Path) -> None:
@@ -1026,3 +1048,18 @@ async def test_send_again_past_its_timeout_is_pending(pg_pool: PgPool, tmp_path:
 
     assert await _again(pg_pool, blobs, made, timeout=0.05) == "pending"
     assert _row(pg_pool, made)["mirrored_sha256"] is None
+
+
+async def test_sending_a_process_preset_again_is_not_mirrored(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Draft 0.2"}, source="manual", kind="process")
+
+    with pytest.raises(ApplicationError) as refused:
+        await _again(pg_pool, blobs, made)
+
+    assert refused.value.type == "not_mirrored"
+    assert refused.value.message == (
+        f"filament preset {made} is a process preset: it is not sent to Bambuddy"
+    )

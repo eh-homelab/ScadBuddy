@@ -122,7 +122,7 @@ def _pending(
         return conn.execute(
             "SELECT id, name, blob_key, sha256, bb_preset_id, bb_instance, mirror_create_floor"
             " FROM filament_presets"
-            " WHERE source IN ('3dfp', 'manual')"
+            " WHERE source IN ('3dfp', 'manual') AND kind = 'filament'"
             " AND (mirrored_sha256 IS DISTINCT FROM sha256"
             " OR (bb_preset_id IS NOT NULL AND bb_instance IS DISTINCT FROM %(instance)s"
             " AND bb_instance IS NOT NULL))"
@@ -415,12 +415,13 @@ def _refused(type_: str, message: str) -> ApplicationError:
     return ApplicationError(message, type=type_, non_retryable=True)
 
 
-def _source_of(pool: ConnectionPool[Conn], preset_id: int) -> str | None:
+def _source_of(pool: ConnectionPool[Conn], preset_id: int) -> tuple[str, str] | None:
+    """The preset's ``source`` and ``kind``."""
     with pool.connection() as conn:
         row = conn.execute(
-            "SELECT source FROM filament_presets WHERE id = %s", (preset_id,)
+            "SELECT source, kind FROM filament_presets WHERE id = %s", (preset_id,)
         ).fetchone()
-    return None if row is None else str(row["source"])
+    return None if row is None else (str(row["source"]), str(row["kind"]))
 
 
 def db_now(pool: ConnectionPool[Conn]) -> datetime:
@@ -452,11 +453,17 @@ async def mirror_again(
 ) -> MirrorAgain:
     """Send preset ``preset_id`` to Bambuddy now (`mirror_with`), bounded by ``timeout``.
     A refusal is a non-retryable `ApplicationError` of type `PRESET_NOT_FOUND`,
-    `NOT_MIRRORED` (a ``bambuddy`` preset is Bambuddy's), `MIRROR_OFF`, `NOT_CONFIGURED`
+    `NOT_MIRRORED` (a ``bambuddy`` or a process preset is not sent), `MIRROR_OFF`, `NOT_CONFIGURED`
     or `INSTANCE_CHANGED` (the links wait for a reset, #6773), and calls no Bambuddy."""
-    source = await asyncio.to_thread(_source_of, pool, preset_id)
-    if source is None:
+    found = await asyncio.to_thread(_source_of, pool, preset_id)
+    if found is None:
         raise _refused(PRESET_NOT_FOUND, f"no filament preset {preset_id}")
+    source, kind = found
+    if kind == "process":
+        raise _refused(
+            NOT_MIRRORED,
+            f"filament preset {preset_id} is a process preset: it is not sent to Bambuddy",
+        )
     if source == "bambuddy":
         raise _refused(NOT_MIRRORED, f"filament preset {preset_id} is Bambuddy's own")
     instance = instance_of(settings)
