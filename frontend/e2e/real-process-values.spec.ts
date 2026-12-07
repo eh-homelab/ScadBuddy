@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
+import { lanDialog, pinkAndWhite, savedKeychain, settledSlice } from './realDialog'
 import { zipEntries } from './zip'
 
 /**
@@ -22,7 +23,8 @@ import { zipEntries } from './zip'
  * of the slots (`slicing/process_values.py` `CAREFUL`): the lowest `initial_layer_speed`,
  * the pulled one, and the largest `elefant_foot_compensation`; and slot 1's own filament
  * setting `nozzle_temperature`. The second sends `filament_process_values: false`: no part
- * holds the fork's speed, and `initial_layer_speed` is the process preset's.
+ * holds the fork's speed, and `initial_layer_speed` and `elefant_foot_compensation` are the
+ * process preset's.
  *
  * `e2e-stack/run.sh` runs this file once, on its first stack, after the hot path, with:
  *
@@ -35,10 +37,6 @@ import { zipEntries } from './zip'
  *                           (http://127.0.0.1:18082)
  */
 const coreUrl = process.env.E2E_CORE_URL ?? 'http://127.0.0.1:18082'
-
-/** The fake printer's trays (`e2e-stack/fake-printer/report.json`), as `real-hot-path.spec.ts` names them. */
-const PINK = 'PLA pink in AMS-A slot 1'
-const WHITE = 'PLA white in AMS-A slot 2'
 
 /** The values the presets are given (`process_overrides.<key>`, Ruling 11). */
 const LINE = {
@@ -192,43 +190,19 @@ test.describe("a filament preset's process values on a real slice (real stack)",
       elefant_foot_compensation: '0.2',
     })
 
-    // The dialog's own choices, as `real-hot-path.spec.ts` makes them: slot 2 on the pink
-    // tray, slot 1 on the white, changed by hand where the dialog suggests a shelf spool
-    // the fake printer never loads. Each background slice's body is kept; the last is the
-    // plan on screen once none runs.
-    await page.goto('/')
-    await page.getByRole('link', { name: /Name Keychain/ }).first().click()
-    const generate = page.getByTestId('generate')
-    await expect(generate).toBeEnabled({ timeout: 180_000 })
-    await generate.click()
-    await expect(page.getByText(/^Saved /)).toBeVisible({ timeout: 180_000 })
-
+    // The dialog's own choices (`realDialog.ts`): slot 2 on the pink tray, slot 1 on the
+    // white. Each background slice's body is kept; the last is the plan on screen once none
+    // runs.
+    await savedKeychain(page)
     let sliced: { path: string; body: Record<string, unknown> } | null = null
     page.on('request', (sent) => {
       if (sent.method() === 'POST' && /\/print\/outputs\/[^/]+\/preview-slice$/.test(new URL(sent.url()).pathname)) {
         sliced = { path: new URL(sent.url()).pathname, body: sent.postDataJSON() as Record<string, unknown> }
       }
     })
-    await page.getByTestId('print').click()
-    const dialog = page.getByRole('dialog', { name: 'Print' })
-    await expect(dialog.getByText('ScadBuddy slices it and sends it to the printer over the LAN.')).toBeVisible({
-      timeout: 60_000,
-    })
-    const first = dialog.getByTestId('filament-slot-1')
-    const second = dialog.getByTestId('filament-slot-2')
-    await expect(second.getByRole('radio', { name: new RegExp(PINK, 'i') })).toBeChecked({ timeout: 60_000 })
-    const white = first.getByRole('radio', { name: new RegExp(WHITE, 'i') })
-    const shelf = first.getByRole('radio', { name: /Neon City/i, checked: true })
-    await expect(first.getByRole('radio', { name: new RegExp(`${WHITE}|Neon City`, 'i'), checked: true })).toBeVisible({
-      timeout: 60_000,
-    })
-    if ((await shelf.count()) > 0) {
-      await first.getByTestId('change-slot-1').click()
-      await white.click()
-    }
-    await expect(white).toBeChecked()
-    await expect(dialog.getByTestId('slice-time')).toHaveText(/\d/, { timeout: 300_000 })
-    await expect(dialog.getByTestId('slice-status')).toHaveCount(0, { timeout: 300_000 })
+    const dialog = await lanDialog(page)
+    await pinkAndWhite(dialog)
+    await settledSlice(dialog)
     const asked = sliced as { path: string; body: Record<string, unknown> } | null
     expect(asked, "the dialog's background slice").not.toBeNull()
     if (!asked) return
@@ -272,21 +246,20 @@ test.describe("a filament preset's process values on a real slice (real stack)",
       const id = run.id
       // To the end of its print: the run queued it, the printer finished it. A plate-clear
       // hold (`lan_require_plate_clear`, or a printer that holds an ended print) is answered.
-      await expect
-        .poll(
-          async () => {
-            run = (await (await request.get(`/api/v1/print/runs/${id}`)).json()) as Run
-            if (run.status === 'failed') return `failed: ${JSON.stringify(run.error)}`
-            if (run.result?.lan_awaiting_clear) await request.post(`/api/v1/print/runs/${id}/plate-cleared`)
-            const progress = (await (await request.get(`${output}/progress`)).json()) as {
-              run_id?: string
-              stage?: string
-            } | null
-            return progress?.run_id === id ? progress.stage : 'not started'
-          },
-          { message: `the ${label} print`, timeout: 600_000, intervals: [2_000] },
-        )
-        .toBe('done')
+      // A failed run fails the test at once.
+      const until = Date.now() + 600_000
+      for (let stage = 'not started'; stage !== 'done'; ) {
+        expect(Date.now(), `the ${label} print reached no end (last stage: ${stage})`).toBeLessThan(until)
+        await new Promise((resolve) => setTimeout(resolve, 2_000))
+        run = (await (await request.get(`/api/v1/print/runs/${id}`)).json()) as Run
+        expect(run.status, `the ${label} print: ${JSON.stringify(run.error)}`).not.toBe('failed')
+        if (run.result?.lan_awaiting_clear) await request.post(`/api/v1/print/runs/${id}/plate-cleared`)
+        const progress = (await (await request.get(`${output}/progress`)).json()) as {
+          run_id?: string
+          stage?: string
+        } | null
+        stage = progress?.run_id === id ? (progress.stage ?? 'none') : 'not started'
+      }
       const file = (run as Run).result?.sliced_library_file_id
       expect(file, `the ${label} print's sliced library file`).toBeTruthy()
       const download = await request.get(`/api/v1/print/library/${file}/file`)
@@ -338,5 +311,9 @@ test.describe("a filament preset's process values on a real slice (real stack)",
     expect(new Set(numbers(off.settings.initial_layer_speed)), "initial_layer_speed: the process preset's").toEqual(
       new Set(numbers(processPreset.initial_layer_speed)),
     )
+    expect(
+      new Set(numbers(off.settings.elefant_foot_compensation)),
+      "elefant_foot_compensation: the process preset's",
+    ).toEqual(new Set(numbers(processPreset.elefant_foot_compensation)))
   })
 })

@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
+import { lanDialog, PINK, pinkAndWhite, savedKeychain, settledSlice, WHITE } from './realDialog'
 
 /**
  * #3818 (plan 2026-10-18 Task 13, AC1 and AC2) — the native hot path against a real stack
@@ -34,14 +35,6 @@ interface Received {
   refused: { url: string; reason: string }[]
 }
 
-/**
- * The fake printer's trays (`e2e-stack/fake-printer/report.json`) by the dialog's label,
- * with the global tray id `ams_mapping` names for each: AMS `k` tray `t` is `4k + t`
- * (OpenBambuAPI `mqtt.md`, `print.project_file`). AMS 0 tray 0 is the tagged one.
- */
-const PINK = { label: 'PLA pink in AMS-A slot 1', tray: 0 }
-const WHITE = { label: 'PLA white in AMS-A slot 2', tray: 1 }
-
 async function recorded(request: APIRequestContext): Promise<unknown[]> {
   return (await (await request.get(`${recorderUrl}/__recorded`)).json()) as unknown[]
 }
@@ -61,23 +54,13 @@ test.describe('native hot path (real stack)', () => {
   }) => {
     test.setTimeout(600_000)
 
-    await page.goto('/')
-    await page.getByRole('link', { name: /Name Keychain/ }).first().click()
     // A real OpenSCAD render, then the output it saves.
-    await expect(page.getByTestId('bbox-readout')).toContainText('mm', { timeout: 180_000 })
-    const generate = page.getByTestId('generate')
-    await expect(generate).toBeEnabled({ timeout: 180_000 })
-    await generate.click()
-    await expect(page.getByText(/^Saved /)).toBeVisible({ timeout: 180_000 })
+    await savedKeychain(page)
     // AC1, so far: the render and the output it saved asked Bambuddy nothing. Soft, so a
     // call here is named and the walk still shows what else asks.
     if (mode === 'recorder') expect.soft(await recorded(request), 'Bambuddy calls before the dialog').toEqual([])
 
-    await page.getByTestId('print').click()
-    const dialog = page.getByRole('dialog', { name: 'Print' })
-    await expect(dialog.getByText('ScadBuddy slices it and sends it to the printer over the LAN.')).toBeVisible({
-      timeout: 60_000,
-    })
+    const dialog = await lanDialog(page)
 
     // The trays are the fake printer's report. Slot 2 (#FF1493) is matched to the pink
     // tray. No tray matches slot 1 (#0047BB). The tile names a tray by the SB spool's
@@ -87,27 +70,21 @@ test.describe('native hot path (real stack)', () => {
     // The native slicer worker's progress bar: watched before the dialog's choices are
     // in, so a quick slice cannot finish before it is looked for.
     const progress = page.getByTestId('slice-progress').waitFor({ timeout: 300_000 })
-    await expect(second.getByRole('radio', { name: new RegExp(PINK.label, 'i') })).toBeChecked({ timeout: 60_000 })
     if (mode === 'recorder') {
       // The seed's refresh pulled the recorder's spools into ScadBuddy, and its "Neon City"
       // (`e2e-stack/bambuddy-recorder/answers/inventory-spools.json`) is #0047BB, on the
       // shelf. A native run offers shelf spools and suggests a colour match among them
-      // (#8683, PR #8738), and the run would wait for it to be loaded. The fake printer
-      // never loads it, so slot 1 is changed by hand to the white tray.
-      await expect(first.getByRole('radio', { name: /Neon City/i })).toBeChecked()
+      // (#8683, PR #8738), and the run would wait for it to be loaded.
+      await expect(first.getByRole('radio', { name: /Neon City/i })).toBeChecked({ timeout: 60_000 })
       await expect(first).toContainText('into the printer before this prints')
-      await first.getByTestId('change-slot-1').click()
-      await first.getByRole('radio', { name: new RegExp(WHITE.label, 'i') }).click()
     }
-    // With no shelf spool of slot 1's colour (`unset`), the suggestion takes a free loaded
-    // tray, the white, rather than leaving the slot empty (#6885), and only after every
-    // slot had its match, so it never takes slot 2's pink (#8264).
-    await expect(first.getByRole('radio', { name: new RegExp(WHITE.label, 'i') })).toBeChecked()
+    // The fake printer never loads the shelf spool, so `pinkAndWhite` changes slot 1 to the
+    // white tray. With no shelf spool of slot 1's colour (`unset`), the suggestion takes a
+    // free loaded tray, the white, rather than leaving the slot empty (#6885), and only after
+    // every slot had its match, so it never takes slot 2's pink (#8264).
+    await pinkAndWhite(dialog)
     await progress
-    await expect(dialog.getByTestId('slice-time')).toHaveText(/\d/, { timeout: 300_000 })
-    // The slice shown is of the plan on screen: none runs and the one shown is not out of
-    // date (`usePreviewSlice` `stale`).
-    await expect(dialog.getByTestId('slice-status')).toHaveCount(0, { timeout: 300_000 })
+    await settledSlice(dialog)
 
     // The tagged tray holds the SB spool capture made from its RFID tag (#7143), its `#N`
     // read from Postgres, not from Bambuddy. With the recorder the seed's refresh then
@@ -136,6 +113,8 @@ test.describe('native hot path (real stack)', () => {
     const start = starts[0]?.print
     expect(start, 'the project_file command').toBeDefined()
     if (!start) return
+    // `ams_mapping` names a tray by its global id: AMS `k` tray `t` is `4k + t` (OpenBambuAPI
+    // `mqtt.md`, `print.project_file`).
     expect(start.ams_mapping).toEqual([WHITE.tray, PINK.tray])
     expect(received.ftps).toHaveLength(1)
     expect(received.ftps[0].md5).toBe(start.md5?.toLowerCase())
