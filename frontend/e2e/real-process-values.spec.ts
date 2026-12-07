@@ -289,7 +289,7 @@ test.describe("a filament preset's process values on a real slice (real stack)",
         .toBe('done')
       const file = (run as Run).result?.sliced_library_file_id
       expect(file, `the ${label} print's sliced library file`).toBeTruthy()
-      const download = await request.get(`/api/v1/print/library/files/${file}/download`)
+      const download = await request.get(`/api/v1/print/library/${file}/file`)
       expect(download.status(), `the ${label} print's sliced file`).toBe(200)
       const entries = zipEntries(await download.body())
       const model = entries.get('Metadata/model_settings.config')?.toString('utf8') ?? ''
