@@ -237,6 +237,29 @@ def test_a_prepared_approval_is_used_once_by_its_asker(agent: Agent, tables: PgP
     assert agent.post("/approvals/consume", use) == {"approval": None}
 
 
+def test_a_use_is_given_back_only_as_it_was_made(agent: Agent, tables: PgPool) -> None:
+    """#9994: a confirm whose action may still run gives its use back, and only that use."""
+    body = {"approval": _new(None), "per_principal": 5, "total": 50, "evict_reason": "full"}
+    approval = agent.post("/approvals/create-prepared", body)["approval"]
+    agent.post("/approvals/settle", _settle(approval["id"]))
+    use = {"id": approval["id"], "by": {"kind": "bearer", "id": "agent-1"}, "input_hash": HASH}
+    used_at = agent.post("/approvals/consume", use)["approval"]["consumed_at"]
+    give_back = {**use, "used_at": used_at}
+    for refused in (
+        {**give_back, "used_at": "2026-01-01T00:00:00Z"},
+        {**give_back, "input_hash": "b" * 64},
+        {**give_back, "by": {"kind": "bearer", "id": "agent-2"}},
+        {**give_back, "id": "../x"},
+    ):
+        assert agent.post("/approvals/release", refused) == {"approval": None}
+    assert agent.post("/approvals/release", give_back)["approval"]["consumed_at"] is None
+    # Given back once: the approval is used again, and the old use is not given back twice.
+    assert agent.post("/approvals/release", give_back) == {"approval": None}
+    again = agent.post("/approvals/consume", use)["approval"]["consumed_at"]
+    assert again is not None
+    assert agent.post("/approvals/release", give_back) == {"approval": None}
+
+
 def test_a_prepare_keeps_its_bounds(agent: Agent, tables: PgPool) -> None:
     def prepare(by: dict[str, str], traces: list[str] | None = None) -> Any:
         body = {

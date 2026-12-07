@@ -8,7 +8,7 @@ import { type Principal, tiersUpTo } from '../src/auth/principal.js'
 import type { Database } from './support/database.js'
 import { EventLog } from '../src/sessions/eventLog.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
-import { defineTool, json, runTool } from '../src/tools/registry.js'
+import { defineTool, idempotencyKey, json, runTool, ToolError } from '../src/tools/registry.js'
 import { z } from 'zod'
 import { appFetch, BACKEND, connect, firstText, INGRESS, services, testApp } from './helpers/mcp.js'
 import { TEST_DATABASE_URL, TEST_DATABASE_URL_ENV, throwawayDatabase } from './support/postgres.js'
@@ -302,6 +302,66 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(firstText(res)).toContain('lowered_send no longer needs approval')
       expect(firstText(res)).toContain('call lowered_send directly')
       expect(ran).toEqual([])
+    })
+
+    it('an action that may still run keeps its approval: confirmed again, it sends the same Idempotency-Key (#9994)', async () => {
+      const keys: string[] = []
+      const answers: Array<'pending' | 'failed' | 'ok'> = ['pending', 'ok', 'pending', 'failed']
+      const write = defineTool({
+        name: 'pending_write',
+        label: 'pending_write',
+        description: 'test: an outward write whose first answer says it may still run',
+        input: z.object({ n: z.number() }),
+        risk: 'outward',
+        routes: [],
+        handler: async (_args, ctx) => {
+          keys.push(idempotencyKey(ctx))
+          const answer = answers.shift()
+          if (answer === 'pending') throw new ToolError('the write failed (HTTP 503, preset_write_pending).', 503, 'may still run', 'preset_write_pending')
+          if (answer === 'failed') throw new ToolError('the write failed (HTTP 500).', 500)
+          return json({ ok: true })
+        },
+      })
+      const confirmTool = ALL_TOOLS.find((t) => t.name === 'confirm_action')!
+      const byName = new Map([write, confirmTool].map((t) => [t.name, t]))
+      const ctx = {
+        ...services({ pending: actions }),
+        principal: principalA,
+        progress: async () => {},
+        signal: new AbortController().signal,
+        lookup: (name: string) => byName.get(name),
+      }
+      const approve = async () => {
+        const prepared = firstText(await runTool(write, { n: 1 }, ctx)) as { pending_action_id: string }
+        await approvals.decide(browser, prepared.pending_action_id, true)
+        return (args: Record<string, unknown> = { n: 1 }) =>
+          runTool(confirmTool, { pending_action_id: prepared.pending_action_id, arguments: args }, ctx)
+      }
+
+      const confirm = await approve()
+      const pending = await confirm()
+      expect(pending.isError).toBe(true)
+      expect(firstText(pending)).toContain('preset_write_pending')
+      expect(firstText(pending)).toContain('call confirm_action again')
+      // Sent again under the same approval, with the same key; then it is used up.
+      expect((await confirm()).isError).toBeFalsy()
+      expect(keys).toHaveLength(2)
+      expect(keys[1]).toBe(keys[0])
+      const replay = await confirm()
+      expect(replay.isError).toBe(true)
+      expect(firstText(replay)).toContain('already confirmed')
+      expect(keys).toHaveLength(2)
+
+      // Another approval sends another key, and any other failure keeps the approval used.
+      const other = await approve()
+      expect((await other()).isError).toBe(true)
+      expect(keys[2]).not.toBe(keys[0])
+      const failed = await other()
+      expect(failed.isError).toBe(true)
+      expect(firstText(failed)).not.toContain('call confirm_action again')
+      expect(keys[3]).toBe(keys[2])
+      expect(firstText(await other())).toContain('already confirmed')
+      expect(keys).toHaveLength(4)
     })
   },
 )

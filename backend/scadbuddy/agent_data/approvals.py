@@ -14,6 +14,7 @@ prepares' bounds under one advisory lock.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal
 
 from psycopg import Connection
@@ -339,6 +340,25 @@ def consume(
         (approval_id, by["kind"], by["id"], digest),
     ).fetchone()
     return used
+
+
+def release(
+    conn: Connection[Any], approval_id: str, by: dict[str, str], digest: str, used_at: datetime
+) -> dict[str, Any] | None:
+    """Gives back the one use ``consume`` made at ``used_at`` (#9994), when the action answered
+    that it may still run: its asker's, for its input, while approved and not withdrawn. A later
+    use is never given back. ``used_at`` is matched to the millisecond, as the agent reads it."""
+    if not gate._is_uuid(approval_id):
+        return None
+    freed: dict[str, Any] | None = conn.execute(
+        "UPDATE ai_approvals SET consumed_at = NULL WHERE id = %s AND session_id IS NULL"
+        " AND requested_by_kind = %s AND requested_by_id = %s AND input_hash = %s"
+        " AND decision = 'approved' AND revoked_at IS NULL"
+        " AND date_trunc('milliseconds', consumed_at) = date_trunc('milliseconds', %s::timestamptz)"
+        f" RETURNING {COLUMNS}",
+        (approval_id, by["kind"], by["id"], digest, used_at),
+    ).fetchone()
+    return freed
 
 
 def create_prepared(
