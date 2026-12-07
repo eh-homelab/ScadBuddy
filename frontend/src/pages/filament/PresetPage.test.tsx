@@ -1235,6 +1235,18 @@ describe('the preset page', () => {
       expect(within(doc).getByText('No key matches “zzz”.')).toBeInTheDocument()
     })
 
+    it("an edit form's filter that matches only process values does not say no key matches", async () => {
+      const { user } = show(PROCESS_VALUES)
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      await user.type(within(form).getByRole('combobox', { name: 'Filter keys to edit' }), 'bridge_flow')
+      expect(within(form).queryByText(/No key matches/)).not.toBeInTheDocument()
+      expect(within(form).getByRole('textbox', { name: 'Value of process value bridge_flow' })).toBeInTheDocument()
+      await user.clear(within(form).getByRole('combobox', { name: 'Filter keys to edit' }))
+      await user.type(within(form).getByRole('combobox', { name: 'Filter keys to edit' }), 'zzz')
+      expect(within(form).getByText('No key matches “zzz”.')).toBeInTheDocument()
+    })
+
     it('an edit form of a process preset has no process values block', async () => {
       const { user } = show(PROCESS_PRESET)
       await user.click(await screen.findByRole('button', { name: 'Edit' }))

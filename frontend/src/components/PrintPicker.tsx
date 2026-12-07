@@ -55,6 +55,7 @@ import {
   samePartSettings,
   sentPartSettings,
   slotBaseline,
+  slotBaselines,
   withoutDefaults,
   withoutSeededDefaults,
 } from '../lib/partSettings'
@@ -1563,8 +1564,33 @@ export function PrintPicker({
   /** #2998 — every value of the resolved process, which both settings lists show. */
   const processValues = useProcessValues(open && !sliced && (slicerOpened || partsOpened), printChoices)
   const processParts = check.processPartSettings
-  const slotParts = check.slotPartSettings
   const inexact = check.processInexact
+  /** #9992 — the keys "Slicer settings" sets, as one value for the memo below. */
+  const overriddenKeys = Object.keys(sentProcess ?? {})
+    .sort()
+    .join('\n')
+  /**
+   * #9992 — each slot's baseline as the slice lays the filament values now
+   * (`slotBaselines`): `slotParts` as shown, `comparedParts` as a setting is compared.
+   */
+  const { shown: slotParts, compared: comparedParts } = useMemo(
+    () =>
+      slotBaselines(
+        check.slotPartSettings,
+        processParts,
+        check.filamentProcessValues,
+        check.slotInexact,
+        overriddenKeys === '' ? [] : overriddenKeys.split('\n'),
+      ),
+    [check.slotPartSettings, processParts, check.filamentProcessValues, check.slotInexact, overriddenKeys],
+  )
+  /**
+   * #9992 — the baselines may lack filament values the slice applies: the check has not
+   * read them for these choices, or it covers several plates. A value typed equal to a
+   * baseline is then kept and sent, in "Slicer settings" and in each slot's settings, and
+   * a remembered one is not dropped.
+   */
+  const keepEqual = filamentValuesChoice === true && (!check.processValuesRead || check.filamentValuesUnknown)
   /**
    * #5627 — an item's print with settings other than its accepted quote's. A setting equal
    * to its slot's default changes nothing, so it is left out on both sides.
@@ -1573,8 +1599,8 @@ export function PrintPicker({
     itemPrint !== undefined &&
     takesParts &&
     !samePartSettings(
-      withoutDefaults(picker.partSettings, processParts, slotParts, inexact),
-      withoutDefaults(itemPrint.quoted, processParts, slotParts, inexact),
+      withoutDefaults(picker.partSettings, processParts, comparedParts, inexact),
+      withoutDefaults(itemPrint.quoted, processParts, comparedParts, inexact),
     )
   /**
    * #5627 — once the process's values are read, a remembered or quoted setting equal to
@@ -1583,12 +1609,12 @@ export function PrintPicker({
    */
   const { setPartSettings: dropProcessValues, seededParts } = picker
   useEffect(() => {
-    if (processParts === null) return
+    if (processParts === null || keepEqual) return
     dropProcessValues((current) => {
-      const next = withoutSeededDefaults(current, seededParts, processParts, slotParts, inexact)
+      const next = withoutSeededDefaults(current, seededParts, processParts, comparedParts, inexact)
       return samePartSettings(next, current) ? current : next
     })
-  }, [processParts, slotParts, inexact, seededParts, dropProcessValues])
+  }, [processParts, comparedParts, inexact, seededParts, dropProcessValues, keepEqual])
   /**
    * #2169 — the choices on screen, sliced in the background once the check finds nothing
    * the run would refuse. A run of the same choices queues that slice.
@@ -2828,13 +2854,14 @@ export function PrintPicker({
                                 slotId={slotId}
                                 value={picker.partSettings[String(slotId)]}
                                 baseline={slotBaseline(String(slotId), processParts, slotParts)}
-                                compared={comparedBaseline(String(slotId), processParts, slotParts, inexact)}
+                                compared={comparedBaseline(String(slotId), processParts, comparedParts, inexact)}
                                 // Until a check has read the process's values, a value typed
                                 // could not be told from the process's own.
                                 processValues={processValues.values}
                                 unread={processValues.unread}
                                 loading={processValues.loading}
                                 disabled={!check.processValuesRead}
+                                partial={keepEqual}
                                 onOpen={() => setPartsOpened(true)}
                                 onChange={(next) => picker.setSlotPartSettings(slotId, next)}
                               />
@@ -3261,9 +3288,9 @@ export function PrintPicker({
                                     ...(given?.kind === 'output' ? printSettings : {}),
                                   }
                             }
-                            // #9992: until the check has read them for these choices, a value equal
+                            // #9992: while the check has not read the filament values, a value equal
                             // to the process's may differ from the filament's, so it is sent.
-                            partial={filamentValuesChoice === true && !check.processValuesRead}
+                            partial={keepEqual}
                             unread={processValues.unread}
                             loading={processValues.loading}
                             onOpen={() => setSlicerOpened(true)}

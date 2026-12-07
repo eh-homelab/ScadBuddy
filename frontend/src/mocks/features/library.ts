@@ -537,6 +537,7 @@ export const handlers = [
         errors: [],
         warnings: [],
         rack: null,
+        filament_values_unknown: false,
         nozzle_plan: h2cPlan(body),
         prime_tower: mockTowerCheck(body),
       } satisfies PrintCheck)
@@ -549,6 +550,7 @@ export const handlers = [
       rack: null,
       process_part_settings: asked ? MOCK_PROCESS_PARTS : null,
       ...mockFilamentValues(asked, body),
+      filament_values_unknown: false,
       // #6758 — the prime tower judged before the slice.
       prime_tower: mockTowerCheck(body),
     } satisfies PrintCheck)

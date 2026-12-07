@@ -1,4 +1,4 @@
-import type { PartSettings, PartSettingsMap } from '../api/types'
+import type { PartSettings, PartSettingsMap, SlotProcessValues } from '../api/types'
 
 import type { PrintRunRequest } from '../api/types'
 import { settingText } from './processOverrides'
@@ -76,6 +76,53 @@ export function comparedBaseline(
   return Object.fromEntries(
     Object.entries(baseline).filter(([key, setting]) => !(inexact.includes(key) && process?.[key] === setting)),
   ) as PartSettings
+}
+
+/** The slots' baselines as the dialog shows them, and as a setting is compared against them. */
+export interface SlotBaselines {
+  /** What each slot prints with, for `slotBaseline`. */
+  shown: PartSettingsMap | null
+  /** The same, with each filament value the check rounded put back as it is, for `comparedBaseline`. */
+  compared: PartSettingsMap | null
+}
+
+/**
+ * #9992 — the check's `slot_part_settings` (`slots`) as the slice applies the slots'
+ * filament per-part values (`filament`, the check's `filament_process_values`) now:
+ * - a key a "Slicer settings" value sets (`overridden`) is one the slice writes no filament
+ *   default for, so the slot falls back to the process's value (`process`), as it does
+ *   for every key the filament leaves alone. The check is not read again after such an
+ *   edit (`usePrintCheck`), so the dialog lays this itself.
+ * - a key the check rounded to fit a control (`inexact`, its `slot_inexact`) is compared
+ *   against the filament's own value: a density of 15.5% shows 16, but 16 is a change.
+ * The check leaves out of `filament` a key the template sets for the slot, which the
+ * slice does not write either.
+ */
+export function slotBaselines(
+  slots: PartSettingsMap | null | undefined,
+  process: PartSettings | null | undefined,
+  filament: readonly SlotProcessValues[] | null | undefined,
+  inexact: Readonly<Record<string, readonly string[]>> = {},
+  overridden: readonly string[] = [],
+): SlotBaselines {
+  if (!slots) return { shown: null, compared: null }
+  const shown: PartSettingsMap = { ...slots }
+  const compared: PartSettingsMap = { ...slots }
+  for (const { slot: number, per_part: own } of filament ?? []) {
+    const slot = String(number)
+    const settings = slots[slot]
+    if (settings === undefined) continue
+    const next: Record<string, unknown> = { ...settings }
+    for (const key of Object.keys(own)) {
+      if (!overridden.includes(key)) continue
+      if (process?.[key] != null) next[key] = process[key]
+      else delete next[key]
+    }
+    shown[slot] = next as PartSettings
+    const rounded = (inexact[slot] ?? []).filter((key) => key in own && !overridden.includes(key))
+    compared[slot] = { ...next, ...Object.fromEntries(rounded.map((key) => [key, own[key]])) } as PartSettings
+  }
+  return { shown, compared }
 }
 
 /**

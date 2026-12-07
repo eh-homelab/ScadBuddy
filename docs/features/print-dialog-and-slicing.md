@@ -41,14 +41,19 @@ and Print again opens on the one the run chose (`RecordedChoices`).
 The check, asked for the baselines (`process_values`), names what the slice would apply:
 `PrintCheck.filament_process_values` (each slot's `per_part` and `print_wide` values) and
 `filament_print_wide` (one value per key over the plate's slots), both `null` when the
-slice applies none (no slot's preset has any, among the other causes `PrintCheck` lists)
-or the check covers every plate. A preset that cannot be read is left out
-(`process_values.slot_process_values`); the run's own slice refuses with the reason. Each
-slot's per-part values also sit under the template's in `slot_part_settings`
-(`print_run._part_baselines`), with a density rounded to fit a control named in
-`slot_inexact`. On a copy with a painted part on the plate the slice writes no per-part
-value (`FILAMENT_PARTS_SKIPPED`), so the check lists no slot's `per_part` value and lays
-none.
+slice applies none (no slot's preset has any, among the other causes `PrintCheck` lists).
+A check of several plates reads none, since each plate has its own slots, and sets
+`filament_values_unknown` when a slot's preset on one of them has some. A preset that
+cannot be read is left out (`process_values.slot_process_values`); the run's own slice
+refuses with the reason. Each slot's per-part values also sit under the template's in
+`slot_part_settings` (`print_run._part_baselines`), with a density rounded to fit a control
+named in `slot_inexact`; a slot whose values do not fit a part setting is laid without
+them. `per_part` leaves out what the slice does not write: a key the plan's process
+overrides set (the request's `process_overrides`, the template's `print_settings`) or the
+template's part settings set for the slot. On a copy with a painted part on the plate, with
+no `model_settings.config`, or whose parts cannot be written (`render/bambu3mf.py`
+`takes_part_defaults`), the slice writes no per-part value (`FILAMENT_PARTS_SKIPPED`), so
+the check lists no slot's `per_part` value and lays none.
 The dialog shows the switch under the spools (`components/print/FilamentValuesSwitch.tsx`),
 shown off and disabled with a note while `ChoicesView.own_process_presets_applied` is
 false (what is remembered stays as it is). An order item's print sends the switch either
@@ -57,9 +62,14 @@ way, so a change from the quote is refused `requote_needed`; every other request
 check reads the baselines: the switch names each slot's preset and its keys, and "Slicer
 settings" compares with `filament_print_wide` laid over the process's values, so a value
 equal to what the slice takes is not sent. An edit in "Slicer settings" keeps the values
-read and reads no preset again (`usePrintCheck` `processKey`); a change of the spools, the
-switch, the printer or the plate drops them until the next check answers, and meanwhile a
-value equal to the process's is sent (`SlicerSettingsEditor` `partial`).
+read and reads no preset again (`usePrintCheck` `readFor`), unless it takes away a key the
+check read them with; a key it adds over a slot's filament per-part value lays the
+process's value for that slot, as the slice does (`lib/partSettings.ts` `slotBaselines`),
+and a rounded filament density is compared as the filament's own value. A change of the
+spools, the switch, the printer or the plate drops them until the next check answers.
+While the values are not read, or `filament_values_unknown` is set, a value equal to a
+baseline is sent, in "Slicer settings" and in a slot's settings (`PrintPicker`
+`keepEqual`, `SlicerSettingsEditor` `partial`).
 
 The quality step (`components/print/QualityStep.tsx`) chooses the process: the tier's,
 or any process for the nozzle size in its "Bambu" group (`ChoicesView.processes`). On the

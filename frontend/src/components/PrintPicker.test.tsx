@@ -2149,6 +2149,112 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     expect(runs.bodies[0]).not.toHaveProperty('filament_process_values')
   })
 
+  /** Checks that answer the baselines with `asked` laid over the process's own `wall_loops` 2. */
+  function baselines(asked: Record<string, unknown>) {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/check', ({ request }) =>
+        HttpResponse.json({
+          errors: [],
+          warnings: [],
+          ...(new URL(request.url).searchParams.get('process_values') === 'true'
+            ? { process_part_settings: { wall_loops: 2 }, ...asked }
+            : {}),
+        }),
+      ),
+    )
+  }
+
+  /** Opens slot 1's settings once the check has read the baselines; its field by key. */
+  async function openSlotOne() {
+    fireEvent.click(await screen.findByTestId('part-settings-toggle-1'))
+    const list = await screen.findByTestId('part-settings-1')
+    const field = (key: string) => within(list).getByTestId(`part-settings-1-${key}-value`)
+    await waitFor(() => expect(field('wall_loops')).toBeEnabled())
+    return field
+  }
+
+  const slotOne = (perPart: Record<string, string>) => ({
+    slot: 1,
+    ref: 'sb-41',
+    name: 'PLA Speedy @H2C',
+    per_part: perPart,
+    print_wide: {},
+  })
+
+  it("sends a slot's value equal to the filament's when a slicer setting sets the key (review I1)", async () => {
+    baselines({
+      slot_part_settings: { '1': { wall_loops: 4 } },
+      filament_process_values: [slotOne({ wall_loops: '4' })],
+      filament_print_wide: {},
+    })
+    const checks = watch('POST', '/check')
+    renderPicker()
+    await loaded()
+    await showAdvanced()
+    fireEvent.click(await screen.findByTestId('slicer-settings-toggle'))
+    const field = await openSlotOne()
+    await waitFor(() => expect(field('wall_loops')).toHaveAttribute('placeholder', '4'))
+    const slicer = await screen.findByTestId('slicer-settings')
+    fireEvent.change(within(slicer).getByTestId('slicer-settings-wall_loops-value'), { target: { value: '3' } })
+
+    // The slice writes no filament default for a key a slicer setting sets: the slot
+    // prints the process's 2 under the print-wide 3, so the filament's 4 is a change.
+    await waitFor(() => expect(field('wall_loops')).toHaveAttribute('placeholder', '2'))
+    fireEvent.change(field('wall_loops'), { target: { value: '4' } })
+    await waitFor(() =>
+      expect(checks.bodies.at(-1)).toMatchObject({
+        process_overrides: { wall_loops: '3' },
+        part_settings: { '1': { wall_loops: '4' } },
+      }),
+    )
+  })
+
+  it('keeps a value equal to the baseline while the check covers several plates (review I2)', async () => {
+    baselines({ filament_values_unknown: true })
+    const checks = watch('POST', '/check')
+    renderPicker()
+    await loaded()
+    await showAdvanced()
+    fireEvent.click(await screen.findByTestId('slicer-settings-toggle'))
+    const field = await openSlotOne()
+    const slicer = await screen.findByTestId('slicer-settings')
+    const wide = within(slicer).getByTestId('slicer-settings-skirt_loops-value')
+    await waitFor(() => expect(wide).toHaveAttribute('placeholder', '0'))
+
+    // A plate's filament values may differ from the process's: both values are sent.
+    fireEvent.change(wide, { target: { value: '0' } })
+    fireEvent.change(field('wall_loops'), { target: { value: '2' } })
+    await waitFor(() =>
+      expect(checks.bodies.at(-1)).toMatchObject({
+        process_overrides: { skirt_loops: '0' },
+        part_settings: { '1': { wall_loops: '2' } },
+      }),
+    )
+  })
+
+  it("sends a slot's rounded filament density as a change (review M6)", async () => {
+    baselines({
+      slot_part_settings: { '1': { wall_loops: 2, sparse_infill_density: 16 } },
+      slot_inexact: { '1': ['sparse_infill_density'] },
+      filament_process_values: [slotOne({ sparse_infill_density: '15.5%' })],
+      filament_print_wide: {},
+    })
+    const checks = watch('POST', '/check')
+    renderPicker()
+    await loaded()
+    const field = await openSlotOne()
+    await waitFor(() => expect(field('sparse_infill_density')).toHaveAttribute('placeholder', '15.5%'))
+
+    // The check rounds it to 16 for a control, but the slot prints 15.5%: 16 is sent, 15.5% is not.
+    fireEvent.change(field('sparse_infill_density'), { target: { value: '16' } })
+    await waitFor(() =>
+      expect(checks.bodies.at(-1)).toMatchObject({ part_settings: { '1': { sparse_infill_density: '16' } } }),
+    )
+    fireEvent.change(field('sparse_infill_density'), { target: { value: '15.5%' } })
+    await waitFor(() => expect(checks.bodies.at(-1)).not.toHaveProperty('part_settings'))
+  })
+
   it('sends a print-wide value equal to the process but not to the filament', async () => {
     filamentBaselines()
     const checks = watch('POST', '/check')
