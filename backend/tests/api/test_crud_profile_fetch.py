@@ -38,7 +38,14 @@ from scadbuddy.filament.models import (
 )
 from scadbuddy.filament.preset_history import PRESET_VERSION_TRAILER, preset_path
 from scadbuddy.filament.profile_fetch import HOLDER, ProfileFetches
-from scadbuddy.filament.sb_presets import create_on, document_bytes, keep_document
+from scadbuddy.filament.sb_presets import (
+    NAME_TRIES,
+    NamedDocuments,
+    create_on,
+    document_bytes,
+    keep_document,
+    likely_name,
+)
 from scadbuddy.orders.attachments import blob_path
 from scadbuddy.printers.component import PRINTERS
 from tests.api.test_send import API, configure
@@ -736,10 +743,30 @@ def _manual(fetch: Fetch, name: str) -> int:
         )
 
 
+#: A re-fetched file renamed to the name of a preset `_manual` makes (#10096, #10100).
+RENAMED = export(
+    "0.4", name="Taken PLA+", filament_settings_id=["Taken PLA+"], nozzle_temperature=["225"]
+)
+
+
+def _refetch_renamed(fetch: Fetch, key: str) -> tuple[Any, respx.Route]:
+    """A new run of ``fetch``'s type that fetched `RENAMED`, imported under ``key``; the
+    import's reply and the mirror's rewrite of Bambuddy's preset 41."""
+    _next_run(fetch)
+    assert fetch.put(RENAMED, nozzle="0.4").status_code == 204
+    updated = respx.put(f"{API}/local-presets/41").mock(
+        return_value=httpx.Response(200, json={"id": 41, "name": "any", "preset_type": "filament"})
+    )
+    return fetch.import_(ONLY_04, key=key), updated
+
+
 @respx.mock
 def test_a_refetch_renamed_to_a_taken_name_keeps_the_presets_name(fetch: Fetch) -> None:
     """#10096: a re-fetch never fails on a name. A file whose new name another preset has
-    is the preset's next version under the name it has, and a note names that preset."""
+    is the preset's next version under the name it has, and a note names that preset.
+    #10100: the version's document carries that name too, in ``name`` and
+    ``filament_settings_id``, so the version and its document agree, and the mirror sends
+    that name to Bambuddy."""
     [body] = put_all(fetch, ["0.4"])
     mirror(first_id=41)
     no_k_profiles()
@@ -747,28 +774,168 @@ def test_a_refetch_renamed_to_a_taken_name_keeps_the_presets_name(fetch: Fetch) 
     [first] = own_presets(fetch)
     taken = _manual(fetch, "Taken PLA+")
 
-    _next_run(fetch)
-    renamed = export("0.4", name="Taken PLA+", nozzle_temperature=["225"])
-    assert fetch.put(renamed, nozzle="0.4").status_code == 204
-    respx.put(f"{API}/local-presets/41").mock(
-        return_value=httpx.Response(
-            200, json={"id": 41, "name": name_of(body), "preset_type": "filament"}
-        )
-    )
-
-    r = fetch.import_(ONLY_04, key="k2")
+    r, updated = _refetch_renamed(fetch, "k2")
 
     assert r.status_code == 200, r.text
     assert r.json()["missing"] == ONLY_04_MISSING
     assert r.json()["notes"] == [
         f"H2C 0.4 mm: sb-{first['id']} keeps its name {name_of(body)}: filament preset"
         f" sb-{taken} already has the name Taken PLA+",
-        f"H2C 0.4 mm: version 2 of {name_of(body)}; changed name, nozzle_temperature",
+        f"H2C 0.4 mm: version 2 of {name_of(body)}; changed nozzle_temperature",
     ]
     now = next(p for p in own_presets(fetch) if p["id"] == first["id"])
     assert (now["name"], now["version"]) == (name_of(body), 2)
-    assert own_doc(fetch, now)["nozzle_temperature"] == ["225"]
+    doc = own_doc(fetch, now)
+    assert doc["nozzle_temperature"] == ["225"]
+    assert (doc["name"], doc["filament_settings_id"]) == (name_of(body), [name_of(body)])
     assert fetch.presets() == [("H2C", "0.4", f"sb-{first['id']}", name_of(body))]
+    sent = json.loads(updated.calls.last.request.content)
+    assert (sent["name"], sent["setting"]["name"]) == (name_of(body), name_of(body))
+
+
+@respx.mock
+def test_a_kept_name_is_taken_once_it_is_free(fetch: Fetch) -> None:
+    """#10100: a preset that kept its name takes the file's name at the next re-fetch of
+    the same file once no other preset has it."""
+    put_all(fetch, ["0.4"])
+    mirror(first_id=41)
+    no_k_profiles()
+    assert fetch.import_(ONLY_04).status_code == 200
+    [first] = own_presets(fetch)
+    taken = _manual(fetch, "Taken PLA+")
+    r, _ = _refetch_renamed(fetch, "k2")
+    assert r.status_code == 200, r.text
+    with _state(fetch.client).settings_store.pool.connection() as conn:
+        conn.execute("UPDATE filament_presets SET name = 'Other' WHERE id = %s", (taken,))
+
+    r, _ = _refetch_renamed(fetch, "k3")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["notes"] == [
+        "H2C 0.4 mm: version 3 of Taken PLA+; changed filament_settings_id, name"
+    ]
+    now = next(p for p in own_presets(fetch) if p["id"] == first["id"])
+    assert (now["name"], now["version"]) == ("Taken PLA+", 3)
+    doc = own_doc(fetch, now)
+    assert (doc["name"], doc["filament_settings_id"]) == ("Taken PLA+", ["Taken PLA+"])
+    assert fetch.presets() == [("H2C", "0.4", f"sb-{first['id']}", "Taken PLA+")]
+
+
+def _count_writes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The ending each try of the import's transaction wrote (`_write_presets`)."""
+    endings: list[Any] = []
+    write = profile_fetch._write_presets
+
+    def counted(conn: Any, run: Any, ending: Any) -> None:
+        endings.append(ending)
+        write(conn, run, ending)
+
+    monkeypatch.setattr(profile_fetch, "_write_presets", counted)
+    return endings
+
+
+@respx.mock
+def test_a_name_taken_after_the_guess_is_kept_and_written_again(
+    fetch: Fetch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10100: another preset takes the file's new name between the read that guessed the
+    preset takes it (`likely_name`) and the write. The write's transaction decides the
+    preset's own name, for which no document was kept (`NameMovedError`); the import keeps
+    one and writes again on a fresh copy of its ending, so its notes, presets and written
+    presets hold each entry once, and the version and its document hold the kept name."""
+    bodies = put_all(fetch, ["0.2", "0.4"])
+    mirror(first_id=41)
+    no_k_profiles()
+    assert fetch.import_(BOTH_OTHERS).status_code == 200
+    first = {p["nozzle_diameter"]: p for p in own_presets(fetch)}
+    _next_run(fetch)
+    assert fetch.put(export("0.2", nozzle_temperature=["225"]), nozzle="0.2").status_code == 204
+    assert fetch.put(RENAMED, nozzle="0.4").status_code == 204
+    respx.put(url__regex=rf"{re.escape(API)}/local-presets/\d+").mock(
+        side_effect=lambda request: httpx.Response(
+            200,
+            json={
+                "id": int(request.url.path.rsplit("/", 1)[1]),
+                "name": "any",
+                "preset_type": "filament",
+            },
+        )
+    )
+    taken: list[int] = []
+
+    def guess_then_take(pool: Any, preset_id: int, name: str) -> str:
+        guessed = likely_name(pool, preset_id, name)
+        if name == "Taken PLA+":
+            taken.append(_manual(fetch, name))
+        return guessed
+
+    monkeypatch.setattr(profile_fetch, "likely_name", guess_then_take)
+    endings = _count_writes(monkeypatch)
+
+    r = fetch.import_(BOTH_OTHERS, key="k2")
+
+    assert r.status_code == 200, r.text
+    assert len(endings) == 2 and endings[0] is not endings[1]
+    own_02, own_04 = first["0.2"], first["0.4"]
+    assert endings[1].written == [own_02["id"], own_04["id"]]
+    name_02, name_04 = name_of(bodies[0]), name_of(bodies[1])
+    notes = r.json()["notes"]
+    assert notes[:2] == [
+        f"H2C 0.2 mm: version 2 of {name_02}; changed nozzle_temperature",
+        f"H2C 0.4 mm: sb-{own_04['id']} keeps its name {name_04}: filament preset"
+        f" sb-{taken[0]} already has the name Taken PLA+",
+    ]
+    assert len(notes) == 3 and notes[2].startswith(f"H2C 0.4 mm: version 2 of {name_04}")
+    assert r.json()["presets"] == 2
+    now = next(p for p in own_presets(fetch) if p["id"] == own_04["id"])
+    assert (now["name"], now["version"]) == (name_04, 2)
+    doc = own_doc(fetch, now)
+    assert (doc["name"], doc["filament_settings_id"]) == (name_04, [name_04])
+    assert fetch.presets() == [
+        ("H2C", "0.2", f"sb-{own_02['id']}", name_02),
+        ("H2C", "0.4", f"sb-{own_04['id']}", name_04),
+    ]
+
+
+@respx.mock
+def test_a_name_that_keeps_moving_fails_the_import(
+    fetch: Fetch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10100: a preset renamed after each document is kept, so each transaction decides a
+    name with no document (`NameMovedError`), is written `NAME_TRIES` times and then not at
+    all: the import call fails (the CRUD guard answers 500), and the run and the preset
+    stay as they were."""
+    put_all(fetch, ["0.4"])
+    mirror(first_id=41)
+    no_k_profiles()
+    assert fetch.import_(ONLY_04).status_code == 200
+    [first] = own_presets(fetch)
+    _manual(fetch, "Taken PLA+")
+    keep = NamedDocuments.keep
+    renames = itertools.count(1)
+
+    async def keep_then_rename(self: NamedDocuments, blobs: Any, *names: str) -> None:
+        await keep(self, blobs, *names)
+        with _state(fetch.client).settings_store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE filament_presets SET name = %s WHERE id = %s",
+                (f"Moved {next(renames)}", first["id"]),
+            )
+
+    monkeypatch.setattr(NamedDocuments, "keep", keep_then_rename)
+    endings = _count_writes(monkeypatch)
+
+    r, _ = _refetch_renamed(fetch, "k2")
+
+    assert r.status_code == 500
+    assert len(endings) == NAME_TRIES
+    now = next(p for p in own_presets(fetch) if p["id"] == first["id"])
+    assert (now["name"], now["version"]) == (f"Moved {NAME_TRIES}", 1)
+    assert fetch.run().status == "running"
+
+
+#: The keys a run of the 0.2 and 0.4 mm files did not fetch.
+BOTH_OTHERS = [{"printer_model": "H2C", "nozzle": n, "reason": "x"} for n in ("0.6", "0.8")]
 
 
 ONLY_04_MISSING = [
@@ -809,6 +976,38 @@ def test_a_second_type_of_the_same_file_takes_the_first_types_preset(fetch: Fetc
     ]
     assert own_presets(fetch) == [first]
     assert second.presets() == [("H2C", "0.4", f"sb-{first['id']}", name_of(body))]
+
+
+@respx.mock
+def test_a_refetch_of_a_shared_preset_names_the_other_types(fetch: Fetch) -> None:
+    """#10100: a re-fetch that writes a new version of a preset another spool type shares
+    (`_same_file`) says that type slices with the new version too."""
+    [body] = put_all(fetch, ["0.4"])
+    mirror(first_id=41)
+    no_k_profiles()
+    assert fetch.import_(ONLY_04).status_code == 200
+    [first] = own_presets(fetch)
+    second = _second_type(fetch)
+    put_all(second, ["0.4"])
+    assert second.import_(ONLY_04, key="k2").status_code == 200
+
+    _next_run(fetch)
+    assert fetch.put(export("0.4", nozzle_temperature=["225"]), nozzle="0.4").status_code == 204
+    respx.put(f"{API}/local-presets/41").mock(
+        return_value=httpx.Response(
+            200, json={"id": 41, "name": name_of(body), "preset_type": "filament"}
+        )
+    )
+    r = fetch.import_(ONLY_04, key="k3")
+
+    assert r.status_code == 200, r.text
+    ref = f"sb-{first['id']}"
+    assert r.json()["notes"] == [
+        f"H2C 0.4 mm: version 2 of {name_of(body)}; changed nozzle_temperature",
+        f"H2C 0.4 mm: {ref} is also the preset of spool type PLA-TWO, which slices with"
+        " version 2 now",
+    ]
+    assert second.presets() == [("H2C", "0.4", ref, name_of(body))]
 
 
 @respx.mock
