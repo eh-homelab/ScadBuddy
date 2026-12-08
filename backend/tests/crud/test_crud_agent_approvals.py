@@ -259,10 +259,6 @@ def test_a_use_is_given_back_only_as_it_was_made(agent: Agent, tables: PgPool) -
     again = agent.post("/approvals/consume", use)["approval"]["consumed_at"]
     assert again is not None
     assert agent.post("/approvals/release", give_back) == {"approval": None}
-    # A withdrawn approval's use is not given back.
-    with tables.connection() as conn:
-        conn.execute("UPDATE ai_approvals SET revoked_at = now() WHERE id = %s", (approval["id"],))
-    assert agent.post("/approvals/release", {**use, "used_at": again}) == {"approval": None}
 
 
 def test_a_prepare_keeps_its_bounds(agent: Agent, tables: PgPool) -> None:

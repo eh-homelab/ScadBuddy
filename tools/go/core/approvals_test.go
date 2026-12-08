@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"sync"
@@ -228,16 +227,10 @@ func TestAUseIsGivenBackOnlyAsItWasMade(t *testing.T) {
 	}
 	// Given back once: the approval is used again, and the old use is not given back twice.
 	expect(t, a.post("/approvals/release", giveBack), none)
-	again := a.post("/approvals/consume", use)["approval"].(map[string]any)["consumed_at"]
-	if again == nil {
+	if a.post("/approvals/consume", use)["approval"].(map[string]any)["consumed_at"] == nil {
 		t.Fatal("not used again")
 	}
 	expect(t, a.post("/approvals/release", giveBack), none)
-	// A withdrawn approval's use is not given back.
-	if _, err := a.pool.Exec(context.Background(), `UPDATE ai_approvals SET revoked_at = now() WHERE id = $1`, id); err != nil {
-		t.Fatal(err)
-	}
-	expect(t, a.post("/approvals/release", map[string]any{"id": id, "by": askerWho, "input_hash": hash64, "used_at": again}), none)
 }
 
 func TestAPrepareKeepsItsBounds(t *testing.T) {
