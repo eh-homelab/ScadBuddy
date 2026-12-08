@@ -31,7 +31,9 @@ import { T } from './seed'
  * message), and a `manual` one whose first version has no document (`LOST_PRESET`).
  * `presetsOff()` is the server before the area is switched on: a bare 404, with no `code`, on
  * every path (plan N5). The writes (copy, edit, restore, send again) answer as `writes.go` does:
- * 428 with no `Idempotency-Key`, 409 `version_moved` and `not_manual`, and 503
+ * 428 with no `Idempotency-Key`, 409 `version_moved` and `not_manual`, 409 `name_taken` with
+ * `preset_ref` for a copy, an edit, a restore or a fork that would give a name another preset of
+ * the kind has (#10093, `nameTaken`), and 503
  * `writes_not_configured` after `writesOff()`. The checks run in Go's order: the key (428) first,
  * then the body (R7: 422 `key_refused` and `invalid_input`, and a commit message as `withMessage`
  * checks it), then the preset (404), `not_manual` and `version_moved`; a restore then answers 404
@@ -663,6 +665,15 @@ const notAFork = (one: Seeded) => refuse(409, 'not_a_fork', `filament preset ${o
 const lost = (id: number) => refuse(409, 'document_missing', `the document of filament preset ${id} is lost`)
 const tooDeep = () => refuse(409, 'depth_exceeded', `a chain of forks holds at most ${MAX_FORK_DEPTH} filament presets`)
 
+/** `name_free_on` (#10093): 409 `name_taken` when another preset of `kind` than `but` has `name`, the oldest named in `preset_ref`. */
+function nameTaken(name: string, kind: PresetKind, but?: number): Refused | null {
+  const holder = presets.filter((p) => p.row.kind === kind && p.row.name === name && p.row.id !== but).sort((a, b) => a.row.id - b.row.id)[0]
+  return holder ? refuse(409, 'name_taken', `Another ${kind} preset, ${holder.row.ref}, has this name: choose another name.`, { preset_ref: holder.row.ref }) : null
+}
+
+/** `_renamed_free`: a new name for `one` that no other preset of its kind has; a name it already shares is kept. */
+const renameRefusal = (one: Seeded, name: string): Refused | null => (name === one.row.name ? null : nameTaken(name, one.row.kind, one.row.id))
+
 /** `_editable`: a manual preset still at the version the writer saw. */
 const notEditable = (one: Seeded, expected: number): Refused | null =>
   one.row.source !== 'manual' ? refuse(409, 'not_manual', 'only a manual preset can be changed') : expected !== one.row.version ? versionMoved(one) : null
@@ -680,12 +691,15 @@ function applyRestore(one: Seeded, body: PresetRestore): Outcome {
   if (!old) return refuse(404, 'version_not_found', `filament preset ${one.row.id} has no version ${body.version}`)
   if (!old.document) return refuse(409, 'document_missing', `the document of filament preset ${one.row.id} version ${body.version} is lost`)
   const pin = pinOfVersion(old)
+  const named = old.document.name
+  const name = typeof named === 'string' && named.trim() ? named : one.row.name
+  const taken = renameRefusal(one, name)
+  if (taken) return taken
   if (same(old.document, currentOf(one)?.document ?? null) && same(pin, pinOf(one))) return { changed: false }
   const chained = pin && chainRefusal(one.row.id, pin.base_id)
   if (chained) return chained
-  const named = old.document.name
   addVersion(one, { ...old.document }, 'restore', body.message ?? `Restore ${one.row.ref} to version ${body.version}`, pin, { sha: old.version.sha256 })
-  one.row = { ...one.row, name: typeof named === 'string' && named.trim() ? named : one.row.name }
+  one.row = { ...one.row, name }
   return { changed: true }
 }
 
@@ -717,6 +731,8 @@ function applyEdit(one: Seeded, body: PresetEdit): Outcome {
     for (const key of body.unset ?? []) delete kept[key]
     document = nested(kept)
   }
+  const taken = renameRefusal(one, name)
+  if (taken) return taken
   if (same(document, current) && name === one.row.name && same(next, pin)) return { changed: false }
   addVersion(one, document, 'edit', body.message ?? null, next)
   one.row = { ...one.row, name }
@@ -732,6 +748,8 @@ function applyFork(base: Seeded, name: string, message: string | undefined, type
     return refuse(422, 'invalid_input', `filament preset ${base.row.id} is a process preset: a fork of it has no type`)
   }
   if (typeId !== undefined && !hasMockType(typeId)) return refuse(404, 'type_not_found', `no spool type ${typeId}`)
+  const taken = nameTaken(name, base.row.kind)
+  if (taken) return taken
   const id = Math.max(...presets.map((p) => p.row.id)) + 1
   const fork: Seeded = {
     row: { ...base.row, id, ref: `sb-${id}`, name, type_id: typeId ?? base.row.type_id, source: 'manual', version: 1, sha256: SHA(id), bb_preset_id: null, bb_instance: null, mirror: mirrorAfter(base.row.kind), mirror_error: null, mirror_error_at: null, used_by_types: 0, used_by_spools: 0, created_at: NOW, updated_at: NOW },
@@ -967,7 +985,9 @@ export const handlers = [
     if (late) return late
     const one = find(params.id)
     if (!one) return problem(404, 'preset_not_found', 'no such preset')
-    const made = once('copy', one.row.id, began.key, body, () => {
+    const made = once('copy', one.row.id, began.key, body, (): Seeded | Refused => {
+      const taken = nameTaken(name, one.row.kind)
+      if (taken) return taken
       const id = Math.max(...presets.map((p) => p.row.id)) + 1
       const current = one.versions.find((v) => v.version.version === one.row.version)
       const document: Doc = { ...(current?.document ?? {}), name }
@@ -983,7 +1003,7 @@ export const handlers = [
       presets.push(copy)
       return copy
     })
-    return HttpResponse.json(detailOf(made), { status: 201 })
+    return 'refused' in made ? problem(...made.refused) : HttpResponse.json(detailOf(made), { status: 201 })
   }),
   http.patch(`${BASE}/:id`, async ({ request, params }) => {
     const began = begin(request, params.id, true)

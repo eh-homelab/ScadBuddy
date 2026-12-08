@@ -4,7 +4,7 @@ import { describe, expect, it, onTestFinished } from 'vitest'
 import { BEHIND_FORK, DROPPED_PROCESS, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, PROCESS_FORK, PROCESS_PRESET, PROCESS_VALUES, PROCESS_VALUES_FORK, presetsOff, writesOff } from '../../mocks/features/filament/presets'
 import { setProcessValues } from '../../mocks/features/processValues'
 import { server } from '../../mocks/server'
-import { detachPreset, forkPreset, getPreset, presetFromSystem, type PresetDetach } from '../../api/filamentPresets'
+import { copyPreset, detachPreset, editPreset, forkPreset, getPreset, presetFromSystem, type PresetDetach } from '../../api/filamentPresets'
 import { T } from '../../mocks/features/filament/seed'
 import { widthLimits } from '../../test/fieldWidth'
 import { choose, optionsOf } from '../../test/select'
@@ -403,6 +403,15 @@ describe('the preset page', () => {
       expect(await within(dialog).findByText(text)).toBeInTheDocument()
     })
 
+    it("says so when the old version's name is another preset's (409 name_taken, #10093)", async () => {
+      await editPreset(3, { expected_version: 2, name: 'Renamed PLA' }, 'rename')
+      const copy = await copyPreset(1, 'My PLA, slower', 'copy')
+      const { user } = show(3)
+      const dialog = await openRestore(user)
+      await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(`Another filament preset, ${copy.ref}, has this name: choose another name.`)
+    })
+
     describe('the pin', () => {
       const pinned = (current: { id: number; version: number } | null, old: { id: number; version: number } | null) => {
         const versions = versionsOf([2, 1]).map((one) => (one.version === 1 && old ? { ...one, base_id: old.id, base_version: old.version } : one))
@@ -728,6 +737,42 @@ describe('the preset page', () => {
       await user.type(within(form).getByRole('textbox', { name: 'New value' }), 'v')
       await user.click(within(form).getByRole('button', { name: 'Save edit' }))
       expect(await within(form).findByText('The change is not valid: an edit needs a name, a key to set or a key to unset.')).toBeInTheDocument()
+    })
+
+    describe('a name another preset has (409 name_taken, #10093)', () => {
+      const TAKEN = 'Another filament preset, sb-2, has this name: choose another name.'
+
+      it('says so in the copy form', async () => {
+        const { user } = show(1)
+        await user.click(await screen.findByRole('button', { name: 'Make a copy' }))
+        const name = screen.getByRole('textbox', { name: 'Name' })
+        await user.clear(name)
+        await user.type(name, 'Bambuddy PETG HF')
+        await user.click(screen.getByRole('button', { name: 'Create copy' }))
+        expect(await screen.findByRole('alert')).toHaveTextContent(TAKEN)
+        expect(screen.getByRole('heading', { level: 1, name: 'Bambu PLA Basic @H2C 0.4' })).toBeInTheDocument()
+      })
+
+      it('says so in the edit form', async () => {
+        const { user } = show(3)
+        const form = await openEdit(user)
+        const name = within(form).getByRole('textbox', { name: 'Name' })
+        await user.clear(name)
+        await user.type(name, 'Bambuddy PETG HF')
+        await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+        expect(await within(form).findByRole('alert')).toHaveTextContent(TAKEN)
+      })
+
+      it('says so in the fork form', async () => {
+        const { user } = show(1)
+        await user.click(await screen.findByRole('button', { name: 'Fork' }))
+        const form = screen.getByRole('form', { name: 'Fork this preset' })
+        const name = within(form).getByRole('textbox', { name: 'Name' })
+        await user.clear(name)
+        await user.type(name, 'Bambuddy PETG HF')
+        await user.click(within(form).getByRole('button', { name: 'Create fork' }))
+        expect(await within(form).findByRole('alert')).toHaveTextContent(TAKEN)
+      })
     })
 
     it('says why Edit is off when the preset has no document', async () => {

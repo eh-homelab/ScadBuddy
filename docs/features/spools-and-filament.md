@@ -274,9 +274,15 @@ A name names one preset of its kind (#10093). A copy, a copy of a Bambu preset, 
 edit or a restore that would give a preset a name another filament preset (or, for a process
 preset, another process preset) has is 409 `name_taken`, with that preset's ref as
 `preset_ref`. An edit that keeps a name the preset already shares is written. The Bambuddy
-import does not adopt a preset whose name is taken: its bindings keep Bambuddy's id. A 3DFP
-fetch makes no preset for a file whose name is taken: that key is `missing` and the run
-`partial` (`backend/scadbuddy/filament/sb_presets.py` `name_free_on`). Presets that shared a
+import does not adopt a preset whose name is taken: its bindings keep Bambuddy's id, and the
+API's start warns about those ids apart from the ids Bambuddy does not hold. A 3DFP fetch
+makes no preset for a file whose name is taken: that key is `missing` and the run `partial`,
+except when the name is another spool type's preset fetched from the same file with the same
+values, which the type is then bound to (#10096; `backend/scadbuddy/filament/sb_presets.py`
+`name_free_on`). A refresh never fails on a name (#10096): when Bambuddy renames a preset it
+owns, or a 3DFP re-fetch renames a file, to a name another preset has, the preset keeps its
+name and takes the rest of the new version; the refresh logs a warning, and the fetch a note,
+that names the preset with that name (`sb_presets.py` `kept_name_on`). Presets that shared a
 name before this rule stay as they are. The print dialog lists each ScadBuddy preset by its
 `sb-` ref, and a name two of them share shows with the ref after it
 (`backend/scadbuddy/bambuddy/choices.py` `filament_presets_by_size`,

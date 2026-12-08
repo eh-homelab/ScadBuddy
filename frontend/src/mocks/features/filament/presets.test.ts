@@ -349,6 +349,25 @@ describe('the preset mocks (#7204)', () => {
       })
     })
 
+    it('answer 409 name_taken with preset_ref for a copy, an edit, a restore or a fork to a name another preset has (#10093)', async () => {
+      const takenBy = (ref: string) => ({ status: 409, detail: `Another filament preset, ${ref}, has this name: choose another name.`, problem: { code: 'name_taken', preset_ref: ref } })
+      expect(await failure(copyPreset(1, 'Bambuddy PETG HF', 'c1'))).toMatchObject(takenBy('sb-2'))
+      expect(await failure(forkPreset(1, 'Bambuddy PETG HF', 'f1'))).toMatchObject(takenBy('sb-2'))
+      expect(await failure(editPreset(3, { expected_version: 2, name: 'Bambuddy PETG HF' }, 'e1'))).toMatchObject(takenBy('sb-2'))
+      // A restore takes the old version's name: v1's, once a copy has it.
+      expect(await editPreset(3, { expected_version: 2, name: 'Renamed PLA' }, 'e2')).toMatchObject({ changed: true, preset: { version: 3 } })
+      const copy = await copyPreset(1, 'My PLA, slower', 'c2')
+      expect(await failure(restorePreset(3, { version: 1, expected_version: 3 }, 'r1'))).toMatchObject(takenBy(copy.ref))
+      // A process preset's name is of another kind, and a preset keeps a name it has.
+      expect((await copyPreset(1, 'Draft 0.20mm Standard @H2C', 'c3')).name).toBe('Draft 0.20mm Standard @H2C')
+      expect(await editPreset(3, { expected_version: 3, name: 'Renamed PLA', set: { nozzle_temperature: '230' } }, 'e3')).toMatchObject({ changed: true })
+      expect(await failure(copyPreset(PROCESS_FORK, 'Draft 0.20mm Standard @H2C', 'c4'))).toMatchObject({
+        status: 409,
+        detail: `Another process preset, sb-${PROCESS_PRESET}, has this name: choose another name.`,
+        problem: { code: 'name_taken', preset_ref: `sb-${PROCESS_PRESET}` },
+      })
+    })
+
     it('answer 503 writes_not_configured on every write while writesOff() is on', async () => {
       writesOff()
       expect(await failure(mirrorPreset(3))).toMatchObject({ status: 503, problem: { code: 'writes_not_configured' } })
