@@ -906,7 +906,8 @@ def test_a_name_that_keeps_moving_skips_that_preset_and_imports_the_rest(
     name with no document (`NameMovedError`), is written `NAME_TRIES` times, and the last
     try skips it with a warning that names it and a missing key. The rest of the file's
     keys are written and the run ends ``partial``; the skipped preset stays as it was, for
-    the next fetch."""
+    the next fetch. #10109: the type's binding of the skipped key (a name a person gave it
+    here) stays as it was too."""
     bodies = put_all(fetch, ["0.2", "0.4"])
     mirror(first_id=41)
     no_k_profiles()
@@ -914,6 +915,18 @@ def test_a_name_that_keeps_moving_skips_that_preset_and_imports_the_rest(
     first = {p["nozzle_diameter"]: p for p in own_presets(fetch)}
     own_02, own_04 = first["0.2"], first["0.4"]
     _manual(fetch, "Taken PLA+")
+    binding = (
+        "SELECT * FROM filament_spool_type_presets"
+        " WHERE type_id = %s AND printer_model = 'H2C' AND nozzle_diameter = '0.4'"
+    )
+    with _state(fetch.client).settings_store.pool.connection() as conn:
+        conn.execute(
+            "UPDATE filament_spool_type_presets SET slicer_filament_name = 'Picked by hand'"
+            " WHERE type_id = %s AND printer_model = 'H2C' AND nozzle_diameter = '0.4'",
+            (fetch.type_id,),
+        )
+    [bound_04] = fetch.rows(binding, fetch.type_id)
+    assert bound_04["slicer_filament"] == f"sb-{own_04['id']}"
     _next_run(fetch)
     assert fetch.put(export("0.2", nozzle_temperature=["225"]), nozzle="0.2").status_code == 204
     assert fetch.put(RENAMED, nozzle="0.4").status_code == 204
@@ -964,8 +977,9 @@ def test_a_name_that_keeps_moving_skips_that_preset_and_imports_the_rest(
     )
     assert fetch.presets() == [
         ("H2C", "0.2", f"sb-{own_02['id']}", name_of(bodies[0])),
-        ("H2C", "0.4", f"sb-{own_04['id']}", name_of(bodies[1])),
+        ("H2C", "0.4", f"sb-{own_04['id']}", "Picked by hand"),
     ]
+    assert fetch.rows(binding, fetch.type_id) == [bound_04]
     [warned] = [
         r for r in caplog.records if r.getMessage().startswith("a 3DFP preset was not refreshed")
     ]
