@@ -1368,3 +1368,75 @@ async def test_a_process_write_answers_mirror_off(pg_pool: PgPool, tmp_path: Pat
 
     assert (edited.mirror, copied.mirror) == ("off", "off")
     assert not listing.called and not create.called
+
+
+# --- #10093: a name names one preset of its kind ------------------------------------
+
+
+def _rename(pool: PgPool, preset_id: int, name: str) -> None:
+    """``preset_id`` named ``name`` as data written before #10093 may be, past the writes'
+    check."""
+    with pool.connection() as conn:
+        conn.execute("UPDATE filament_presets SET name = %s WHERE id = %s", (name, preset_id))
+
+
+async def test_a_copy_to_a_name_another_preset_has_is_name_taken(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    taken = await _make(pg_pool, blobs, {"name": "Inland Blue @H2C"}, source="bambuddy")
+    source = await _make(pg_pool, blobs, {"name": "Other @H2C"})
+
+    error = await _refused(Writes(pg_pool, blobs, OFF).copy(source, " Inland Blue @H2C "))
+
+    assert error.type == "name_taken"
+    assert error.details == (f"sb-{taken}",)
+    assert "Inland Blue" not in str(error)
+    assert _count(pg_pool) == 2
+
+
+async def test_a_copy_to_a_name_only_a_preset_of_the_other_kind_has_is_written(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    await _make(pg_pool, blobs, {"name": "Draft"}, kind="process")
+    source = await _make(pg_pool, blobs, {"name": "Silk @H2C"})
+
+    made = await Writes(pg_pool, blobs, OFF).copy(source, "Draft")
+
+    assert _row(pg_pool, made.preset_id)["name"] == "Draft"
+
+
+async def test_an_edit_or_a_restore_to_a_taken_name_is_name_taken(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    taken = await _make(pg_pool, blobs, {"name": "Taken"})
+    made = await _make(pg_pool, blobs, {"name": "Mine", "a": "1"})
+    writes = Writes(pg_pool, blobs, OFF)
+
+    error = await _refused(writes.edit(made, expected_version=1, name="Taken"))
+    assert (error.type, error.details) == ("name_taken", (f"sb-{taken}",))
+
+    # Version 1 was named "Mine"; a preset named so since makes the restore of it refused.
+    await writes.edit(made, "e2", expected_version=1, name="Renamed")
+    _rename(pg_pool, taken, "Mine")
+    error = await _refused(writes.restore(made, version=1, expected_version=2))
+    assert (error.type, error.details) == ("name_taken", (f"sb-{taken}",))
+    assert _row(pg_pool, made)["name"] == "Renamed"
+
+
+async def test_a_preset_that_already_shares_its_name_is_still_edited(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    """Data written before #10093 is neither renamed nor locked: an edit that keeps the
+    shared name is written."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    await _make(pg_pool, blobs, {"name": "Shared"}, source="bambuddy")
+    made = await _make(pg_pool, blobs, {"name": "Mine", "a": "1"})
+    _rename(pg_pool, made, "Shared")
+
+    done = await Writes(pg_pool, blobs, OFF).edit(made, expected_version=1, set={"a": "2"})
+
+    assert (done.version, done.changed) == (2, True)
+    assert _row(pg_pool, made)["name"] == "Shared"

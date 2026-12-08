@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import type { SlotNeed, SpoolOption } from '../../api/types'
+import type { FilamentPresetOption, SlotNeed, SpoolOption } from '../../api/types'
+import { presetLabels } from '../../lib/printChoices'
 import { SlotPreset } from './SlotPreset'
 
 const slot: SlotNeed = { slot_id: 1, material: 'PLA', colour: '#000000', used_grams: null, colour_matches: [] }
@@ -54,5 +55,29 @@ describe('SlotPreset (#9094)', () => {
   it('keeps the plain label while no spool is chosen', () => {
     expect(show(undefined)).toHaveTextContent("The spool's own preset")
     expect(screen.queryByTestId('slot-preset-from-1')).toBeNull()
+  })
+
+  it('tells apart two presets that share a name by their refs (#10093)', () => {
+    const shared = 'Inland PLA+/Pro Blue (3DFP tSyCloTJg) @H2C'
+    const presets: FilamentPresetOption[] = [
+      { ref: { source: 'local', id: 'sb-147' }, name: shared, filament_type: 'PLA' },
+      { ref: { source: 'local', id: 'sb-2' }, name: shared, filament_type: 'PLA+' },
+      { ref: { source: 'cloud', id: 'GFSA00' }, name: 'Bambu PLA Basic @BBL H2C', filament_type: 'PLA' },
+    ]
+    const spool: SpoolOption = { ...silk, slicer_filament: 'GFL99', slicer_filament_name: shared, slicer_filament_ref: 'sb-147' }
+    expect(presetLabels(presets)).toEqual(new Map([
+      ['local:sb-147', `${shared} (sb-147)`],
+      ['local:sb-2', `${shared} (sb-2)`],
+      ['cloud:GFSA00', 'Bambu PLA Basic @BBL H2C'],
+    ]))
+    render(<SlotPreset slot={slot} presets={presets} chosen={undefined} size="0.4" spool={spool} onChange={vi.fn()} />)
+    expect(screen.getByLabelText('Filament preset for slot 1')).toHaveTextContent(`Spool's preset: ${shared} (sb-147)`)
+  })
+
+  it("names the spool's preset by its name alone when no other preset shares it", () => {
+    const presets: FilamentPresetOption[] = [{ ref: { source: 'local', id: 'sb-151' }, name: silk.slicer_filament_name! }]
+    render(<SlotPreset slot={slot} presets={presets} chosen={undefined} size="0.4" spool={{ ...silk, slicer_filament_ref: 'sb-151' }} onChange={vi.fn()} />)
+    expect(screen.getByLabelText('Filament preset for slot 1')).toHaveTextContent(`Spool's preset: ${silk.slicer_filament_name}`)
+    expect(screen.getByLabelText('Filament preset for slot 1')).not.toHaveTextContent('(sb-151)')
   })
 })

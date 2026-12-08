@@ -203,6 +203,37 @@ def lock_presets_on(conn: Conn) -> None:
     _lock(conn)
 
 
+class NameTakenError(Exception):
+    """A write would give a preset a name another preset of its kind has (#10093): a name
+    names one preset, so a list that shows presets by name never shows one for another.
+    ``holder`` is that other preset's id. The message never holds the name."""
+
+    def __init__(self, kind: PresetKind, holder: int) -> None:
+        super().__init__(f"{kind} preset {sb_ref(holder)} already has this name")
+        self.kind, self.holder = kind, holder
+
+
+def name_holder_on(
+    conn: Conn, name: str, kind: PresetKind, *, but: int | None = None
+) -> int | None:
+    """The id of a preset of ``kind`` named ``name``, other than ``but``, or ``None``
+    (#10093). Under `LOCK`, so no write names one meanwhile. Rows that shared a name before
+    #10093 stay as they are: the oldest is answered."""
+    row = conn.execute(
+        "SELECT id FROM filament_presets WHERE name = %s AND kind = %s"
+        " AND id IS DISTINCT FROM %s ORDER BY id LIMIT 1",
+        (name, kind, but),
+    ).fetchone()
+    return None if row is None else int(row["id"])
+
+
+def name_free_on(conn: Conn, name: str, kind: PresetKind, *, but: int | None = None) -> None:
+    """Raise `NameTakenError` when `name_holder_on` answers a preset."""
+    holder = name_holder_on(conn, name, kind, but=but)
+    if holder is not None:
+        raise NameTakenError(kind, holder)
+
+
 def _lock(conn: Conn) -> None:
     conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (LOCK,))
 
@@ -231,8 +262,10 @@ def create_on(
 ) -> int:
     """A new preset of ``kind`` at version 1, its blob ``key`` held, with ``message`` for
     its commit (`preset_history.py`) and ``fork``'s pin on the row and the version; its id.
-    On ``conn``, in the caller's transaction."""
+    `NameTakenError` when another preset of ``kind`` has ``name`` (#10093). On ``conn``, in
+    the caller's transaction."""
     _lock(conn)
+    name_free_on(conn, name, kind)
     filament_type, colour, printers = facts(doc)
     base_id, base_version, own_keys = _pin(fork)
     row = conn.execute(
@@ -713,6 +746,13 @@ async def adopt_held(
 
         try:
             made += await asyncio.to_thread(_adopt_one, pool, detail, doc, key, sha256, instance)
+        except NameTakenError as error:
+            # A name names one preset (#10093): the bindings keep the Bambuddy id, which
+            # the print dialog names, until a person renames one of the two.
+            logger.warning(
+                "a Bambuddy local preset was not adopted: a ScadBuddy preset has its name",
+                extra={"bb_preset_id": bb_id, "preset": sb_ref(error.holder)},
+            )
         except Exception as error:
             # One preset ScadBuddy cannot hold (a name past the column's CHECK) never stops
             # the ids after it; its bindings keep the Bambuddy id, and the next refresh

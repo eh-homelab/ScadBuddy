@@ -43,10 +43,21 @@ function ownRef(id: string | null | undefined): boolean {
 }
 
 /**
+ * #10093 — each preset's label by `refKey`: its name, and its ref after the name when another
+ * preset of `presets` has the same name, since two ScadBuddy presets may share one.
+ */
+export function presetLabels(presets: readonly FilamentPresetOption[]): Map<string, string> {
+  const counts = new Map<string, number>()
+  for (const row of presets) counts.set(row.name, (counts.get(row.name) ?? 0) + 1)
+  return new Map(presets.map((row) => [refKey(row.ref), (counts.get(row.name) ?? 0) > 1 ? `${row.name} (${row.ref.id})` : row.name]))
+}
+
+/**
  * Whether `spool`'s own preset at `size` is a ScadBuddy preset, as the slicer takes it
  * (`backend/scadbuddy/bambuddy/resolver.py` `resolve`): `null` when the dialog cannot tell
  * without reading it. A Bambuddy-path row names its preset's ref in `slicer_filament`; a
- * native row of an SB spool names only the preset's name, which `presets` (the nozzle size's
+ * native row of an SB spool names a ScadBuddy preset's ref in `slicer_filament_ref`, and a
+ * server without that field names only the preset's name, which `presets` (the nozzle size's
  * filament presets the choices list) tells apart.
  */
 function spoolPresetOwn(spool: SpoolOption, presets: readonly FilamentPresetOption[], size: string): boolean | null {
@@ -57,6 +68,8 @@ function spoolPresetOwn(spool: SpoolOption, presets: readonly FilamentPresetOpti
   // No preset for the size: the tray's, else Bambu's Generic.
   if (!spool.slicer_filament_name) return false
   if (spool.spool_id > 0 && spool.slicer_filament) return false
+  // The server names a ScadBuddy preset by its ref, as two of them may share a name (#10093).
+  if (spool.slicer_filament_ref !== undefined) return ownRef(spool.slicer_filament_ref)
   const named = presets.filter((row) => row.name === spool.slicer_filament_name)
   if (named.some((row) => row.ref.source === 'local' && ownRef(row.ref.id))) return true
   return named.length > 0 ? false : null

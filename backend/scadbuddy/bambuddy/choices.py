@@ -167,7 +167,7 @@ class ChoicesView(BaseModel):
     opening_choices: PrintChoices | None = None
     filaments: FilamentOptions
     #: Task 9 R5 — the filament presets each nozzle size takes, for Advanced mode's
-    #: per-slot override. One row per name, the resolver's preferred tier winning.
+    #: per-slot override (`filament_presets_by_size`).
     filament_presets: dict[str, list[FilamentPresetOption]] = Field(default_factory=dict)
     #: What this model last printed with (#78), so the dialog reopens on those spools.
     model_choices: ModelPrintChoices = Field(default_factory=ModelPrintChoices)
@@ -192,6 +192,10 @@ class ChoicesView(BaseModel):
 
 
 def filament_presets_by_size(catalogue: Catalogue) -> dict[str, list[FilamentPresetOption]]:
+    """The filament presets each nozzle size takes, by name. A name in several of Bambu's
+    tiers is one row, the resolver's preferred tier winning; each of ScadBuddy's own
+    presets is a row of its own, keyed by its ``sb-`` ref, since two of them may share a
+    name (#10093)."""
     out: dict[str, list[FilamentPresetOption]] = {}
     for size in SIZES:
         printer = f"Bambu Lab H2C {size} nozzle"
@@ -199,14 +203,15 @@ def filament_presets_by_size(catalogue: Catalogue) -> dict[str, list[FilamentPre
         for row in catalogue.filament:
             if printer not in row.compatible_printers:
                 continue
-            held = best.get(row.name)
+            key = row.ref.id if sb_id(row.ref.id) is not None else f"name:{row.name}"
+            held = best.get(key)
             if held is None or _SOURCE_ORDER.get(row.ref.source, 9) < _SOURCE_ORDER.get(
                 held.ref.source, 9
             ):
-                best[row.name] = row
+                best[key] = row
         out[size] = [
             FilamentPresetOption(ref=row.ref, name=row.name, filament_type=row.filament_type)
-            for row in sorted(best.values(), key=lambda row: row.name.lower())
+            for row in sorted(best.values(), key=lambda row: (row.name.lower(), row.ref.id))
         ]
     return out
 

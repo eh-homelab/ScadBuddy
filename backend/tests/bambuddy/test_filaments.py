@@ -30,6 +30,7 @@ from scadbuddy.bambuddy.filaments import (
     FilamentOptions,
     FilamentPlan,
     SlotNeed,
+    SpoolOption,
     across_plates,
     build_options,
     check,
@@ -37,6 +38,8 @@ from scadbuddy.bambuddy.filaments import (
     colours_match,
     gather_options,
     gather_plate_options,
+    name_held_presets,
+    name_presets,
     normalise_colour,
     queue_filaments,
     sb_plan,
@@ -1226,6 +1229,44 @@ def test_an_option_names_its_spools_preset_for_the_chosen_nozzle() -> None:
     assert named() == ("BambuPLASilk", "Bambu PLA Silk")
     assert named("0.6") == ("BambuPLASilk0.6", "Bambu PLA Silk 0.6")
     assert named("0.2") == (None, None)
+
+
+def test_an_option_names_its_spools_scadbuddy_preset_by_its_ref() -> None:
+    """#10093: two ScadBuddy presets may share a name, so an option carries the ``sb-``
+    ref of its SB spool's preset for the nozzle (`slicer_filament_ref`) beside the name:
+    a native tray's too, whose ``slicer_filament`` stays its ``tray_info_idx``. A preset
+    that is not ScadBuddy's has no such ref."""
+    shared = "Inland PLA+/Pro Blue (3DFP tSyCloTJg) @H2C"
+
+    def preset(ref: str, name: str) -> EffectivePreset:
+        return EffectivePreset(
+            printer_model="H2C",
+            nozzle_diameter="0.4",
+            slicer_filament=ref,
+            slicer_filament_name=name,
+            overridden=False,
+        )
+
+    own = FilamentInventorySpool(spool=sb_spool(89), presets=[preset("sb-147", shared)])
+    bambu = FilamentInventorySpool(
+        spool=sb_spool(3), presets=[preset("GFSA00", "Bambu PLA Basic @BBL H2C")]
+    )
+    built = build_options(library_file_id=62, rows=[own, bambu], requirements=[])
+    refs = {option.spool_id: option.slicer_filament_ref for option in built.spools}
+    assert refs == {89: "sb-147", 3: None}
+
+    named = name_presets(built, [own, bambu], "0.4")
+    assert {option.spool_id: option.slicer_filament_ref for option in named.spools} == refs
+
+    tray = SpoolOption(
+        spool_id=-1, material="PLA", slicer_filament="GFL99", sb_number=89, tray_only=True
+    )
+    held = name_held_presets(
+        FilamentOptions(library_file_id=None, spools=[tray]), {89: own.presets}, "0.4"
+    )
+    [option] = held.spools
+    assert (option.slicer_filament, option.slicer_filament_name) == ("GFL99", shared)
+    assert option.slicer_filament_ref == "sb-147"
 
 
 def test_a_translucent_sb_spool_is_no_match_for_an_opaque_slot_on_bambuddys_path() -> None:

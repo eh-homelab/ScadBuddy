@@ -13,6 +13,7 @@ from scadbuddy.bambuddy.choices import (
     DroppedOwnProcess,
     OwnProcessOption,
     _view,
+    filament_presets_by_size,
     installed_nozzles,
     last_bed_type,
     nozzle_warning,
@@ -297,3 +298,40 @@ def test_bambuddys_view_says_scadbuddy_processes_are_not_applied() -> None:
     assert view.own_process_presets == {}
     assert view.processes["0.4"] == ["0.20mm Standard @BBL H2C"]
     assert view.own_process_presets_applied is False
+
+
+def test_two_own_presets_of_one_name_are_both_offered_by_their_refs() -> None:
+    """#10093: two ScadBuddy presets share a name (prod's sb-2, adopted from Bambuddy, and
+    sb-147, a 3DFP fetch). The list keys them by ``sb-`` ref, so both are offered, while
+    one name in several of Bambu's tiers is still offered once."""
+    printer = "Bambu Lab H2C 0.4 nozzle"
+    shared = "Inland PLA+/Pro Blue (3DFP tSyCloTJg) @H2C"
+    bambu = "Bambu PLA Basic @BBL H2C"
+
+    def row(ref: PresetRef, name: str, material: str) -> PresetChoice:
+        return PresetChoice(
+            ref=ref,
+            name=name,
+            filament_type=material,
+            compatible_printers=[printer],
+        )
+
+    catalogue = Catalogue(
+        printer=[],
+        process=[],
+        filament=[
+            row(PresetRef(source="standard", id=bambu), bambu, "PLA"),
+            row(PresetRef(source="cloud", id="GFSA00"), bambu, "PLA"),
+            row(PresetRef(source="local", id="sb-2"), shared, "PLA+"),
+            row(PresetRef(source="local", id="sb-147"), shared, "PLA"),
+        ],
+        native_setting_ids={},
+    )
+    offered = [
+        (row.ref.source, row.ref.id, row.name) for row in filament_presets_by_size(catalogue)["0.4"]
+    ]
+    assert offered == [
+        ("cloud", "GFSA00", bambu),
+        ("local", "sb-147", shared),
+        ("local", "sb-2", shared),
+    ]

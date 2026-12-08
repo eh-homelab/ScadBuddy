@@ -836,3 +836,25 @@ async def test_documents_read_only_the_kind_asked(pg_pool: PgPool, tmp_path: Pat
     store = FilamentPresetStore(pg_pool, lambda: blobs)
     assert set(await store.documents([filament, process])) == {filament}
     assert set(await store.documents([filament, process], "process")) == {process}
+
+
+async def test_an_adoption_to_a_taken_name_is_refused(pg_pool: PgPool, tmp_path: Path) -> None:
+    """#10093: a Bambuddy local preset named as one of ScadBuddy's own is not adopted; its
+    bindings keep Bambuddy's id, and the ids after it are still adopted."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        own, _, _ = await _made(conn, blobs, "Inland Blue @H2C")
+    held = MemoryPresets()
+    taken, kept = _type(pg_pool, "PLA-T"), _type(pg_pool, "PLA-K")
+    await held.keep(_held(5, "Inland Blue @H2C", "2026-11-20T01:00:00"))
+    await held.keep(_held(9, "Kept", "2026-11-20T01:00:00"))
+    _bind(pg_pool, taken, "5")
+    _bind(pg_pool, kept, "9")
+
+    assert await adopt_held(pg_pool, blobs, held) == 1
+
+    assert _bindings(pg_pool, taken) == [("5", None)]
+    [(ref, _)] = _bindings(pg_pool, kept)
+    assert sb_id(ref) not in (None, own)
+    names = [p.name for p in FilamentPresetStore(pg_pool, lambda: blobs).all()]
+    assert sorted(names) == ["Inland Blue @H2C", "Kept"]

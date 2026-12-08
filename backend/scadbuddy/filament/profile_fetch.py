@@ -65,6 +65,7 @@ from scadbuddy.filament.sb_presets import (
     document_bytes,
     keep_document,
     lock_presets_on,
+    name_holder_on,
     version_on,
 )
 from scadbuddy.filament.types import SpoolTypeStore, list_edit
@@ -1168,6 +1169,20 @@ def _write_presets(conn: Conn, run: Any, ending: _Ending) -> None:
             message=import_message(FROM_3DFP),
         )
         if found is None:
+            holder = name_holder_on(conn, f.name, "filament")
+            if holder is not None:
+                # A name names one preset (#10093): the key is missing, as a file the site
+                # did not give is, until a person renames one of the two.
+                ending.missing.append(
+                    MissingKey(
+                        printer_model=f.printer_model,
+                        nozzle_diameter=f.nozzle,
+                        reason=f"filament preset {sb_ref(holder)} already has this name",
+                    )
+                )
+                if ending.status == "imported":
+                    ending.status = "partial"
+                continue
             preset_id = create_on(
                 conn,
                 source="3dfp",

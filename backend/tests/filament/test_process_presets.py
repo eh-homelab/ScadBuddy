@@ -248,3 +248,14 @@ async def test_from_system_takes_a_system_preset_of_its_own_kind(
     error = await _refused(from_system(pg_pool, LocalBlobStore(tmp_path / "b"), OFF, _tree(), body))
 
     assert error.type == SYSTEM_PRESET_NOT_FOUND
+
+
+async def test_a_copy_to_a_taken_name_is_name_taken(pg_pool: PgPool, tmp_path: Path) -> None:
+    """#10093: a name names one preset of its kind."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    first = await _copy(pg_pool, blobs, _tree(), name="Mine", key="k1")
+
+    error = await _refused(_copy(pg_pool, blobs, _tree(), name="Mine", key="k2"))
+
+    assert (error.type, error.details) == ("name_taken", (f"sb-{first.preset_id}",))
+    assert _count(pg_pool) == 1

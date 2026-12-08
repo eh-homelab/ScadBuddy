@@ -270,6 +270,19 @@ The Presets view's writes (plan R2, R7, R11, R12, P21 to P25; restore and commit
   answers 200 and `{outcome, preset}`. `outcome` is `sent`, `failed`, `busy`, `in_sync` or
   `pending`.
 
+A name names one preset of its kind (#10093). A copy, a copy of a Bambu preset, a fork, an
+edit or a restore that would give a preset a name another filament preset (or, for a process
+preset, another process preset) has is 409 `name_taken`, with that preset's ref as
+`preset_ref`. An edit that keeps a name the preset already shares is written. The Bambuddy
+import does not adopt a preset whose name is taken: its bindings keep Bambuddy's id. A 3DFP
+fetch makes no preset for a file whose name is taken: that key is `missing` and the run
+`partial` (`backend/scadbuddy/filament/sb_presets.py` `name_free_on`). Presets that shared a
+name before this rule stay as they are. The print dialog lists each ScadBuddy preset by its
+`sb-` ref, and a name two of them share shows with the ref after it
+(`backend/scadbuddy/bambuddy/choices.py` `filament_presets_by_size`,
+`frontend/src/lib/printChoices.ts` `presetLabels`); a spool's preset is shown by its
+`slicer_filament_ref` (`bambuddy/filaments.py` `SpoolOption`).
+
 Copy, edit and restore take an optional `message`, the version's commit message: 1 to 2000
 characters with no NUL, whose first line is not blank and is at most 200 characters, else 422
 `invalid_input`. The detail's `versions` carry each version's `commit` and `message`.

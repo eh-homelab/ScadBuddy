@@ -38,6 +38,7 @@ from scadbuddy.filament.models import (
 )
 from scadbuddy.filament.preset_history import PRESET_VERSION_TRAILER, preset_path
 from scadbuddy.filament.profile_fetch import HOLDER, ProfileFetches
+from scadbuddy.filament.sb_presets import create_on, document_bytes, keep_document
 from scadbuddy.orders.attachments import blob_path
 from scadbuddy.printers.component import PRINTERS
 from tests.api.test_send import API, configure
@@ -692,6 +693,36 @@ def test_a_missing_key_makes_the_run_partial(fetch: Fetch) -> None:
     run = fetch.run()
     assert (run.status, [m.model_dump() for m in run.missing]) == ("partial", missing)
     assert [p[1] for p in fetch.presets()] == ["0.4", "0.6", "0.8"]
+
+
+@respx.mock
+def test_a_file_named_as_another_preset_is_not_made_a_second_one(fetch: Fetch) -> None:
+    """#10093: a name names one preset. A fetched file whose name another of ScadBuddy's
+    filament presets has (prod's sb-2, adopted from Bambuddy) makes no preset: its key is
+    missing, naming that preset, and the run is partial."""
+    state = _state(fetch.client)
+    name = name_of(export("0.4"))
+    doc = {"name": name, "filament_type": ["PLA+"]}
+    key, sha256 = asyncio.run(keep_document(state.store.blobs, document_bytes(doc)))
+    with state.settings_store.pool.connection() as conn, conn.transaction():
+        taken = create_on(
+            conn, name=name, source="bambuddy", key=key, sha256=sha256, doc=doc, made_by="t"
+        )
+    put_all(fetch)
+    mirror()
+    no_k_profiles()
+
+    r = fetch.import_()
+
+    assert r.status_code == 200, r.text
+    reason = f"filament preset sb-{taken} already has this name"
+    assert (r.json()["status"], r.json()["presets"], r.json()["missing"]) == (
+        "partial",
+        3,
+        [{"printer_model": "H2C", "nozzle_diameter": "0.4", "reason": reason}],
+    )
+    assert [p["name"] for p in own_presets(fetch)].count(name) == 1
+    assert [p[1] for p in fetch.presets()] == ["0.2", "0.6", "0.8"]
 
 
 @respx.mock

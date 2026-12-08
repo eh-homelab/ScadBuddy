@@ -91,14 +91,16 @@ from scadbuddy.filament.sb_presets import (
     Conn,
     FilamentPreset,
     FilamentPresetStore,
+    NameTakenError,
     create_on,
     document_bytes,
     keep_document,
     lock_presets_on,
+    name_free_on,
     version_on,
 )
 from scadbuddy.library.settings_store import StoredSettings
-from scadbuddy.slicing.own_presets import PROCESS_OVERRIDES, PresetKind
+from scadbuddy.slicing.own_presets import PROCESS_OVERRIDES, PresetKind, sb_ref
 from scadbuddy.store import BlobStore
 
 logger = logging.getLogger(__name__)
@@ -147,6 +149,8 @@ KEY_INHERITED: Final = "key_inherited"
 KEY_REUSED: Final = "idempotency_key_reused"
 #: An input that is not a copy, an edit or a restore, for a reason other than a key.
 INVALID_INPUT: Final = "invalid_input"
+#: A new name that another preset of the same kind has (#10093; detail: its ``sb-`` ref).
+NAME_TAKEN: Final = "name_taken"
 #: The key of a preset's document that names the preset it is flattened over.
 INHERITS: Final = "inherits"
 
@@ -400,13 +404,21 @@ async def _current(
 def _locked_row(conn: Conn, preset_id: int) -> dict[str, Any]:
     lock_presets_on(conn)
     row = conn.execute(
-        "SELECT source, version, type_id, printer_model, nozzle_diameter, kind"
+        "SELECT name, source, version, type_id, printer_model, nozzle_diameter, kind"
         " FROM filament_presets WHERE id = %s FOR UPDATE",
         (preset_id,),
     ).fetchone()
     if row is None:
         raise _refused(PRESET_NOT_FOUND, f"no filament preset {preset_id}")
     return row
+
+
+def _renamed_free(conn: Conn, preset_id: int, row: dict[str, Any], name: str) -> None:
+    """`NameTakenError` when ``name`` is a new name for preset ``preset_id`` (its locked
+    ``row``) that another preset of its kind has (#10093). A preset that already shares
+    its name keeps it."""
+    if name != row["name"]:
+        name_free_on(conn, name, row["kind"], but=preset_id)
 
 
 def _reply(preset_id: int, current: int, version: int | None) -> Replay:
@@ -427,13 +439,21 @@ def _write(
     body: Keyed,
     run: Callable[[Conn], Replay],
 ) -> dict[str, Any]:
-    """``run`` once per actor, key and preset (R12): its reply's body, or the stored one."""
+    """``run`` once per actor, key and preset (R12): its reply's body, or the stored one.
+    A name another preset of the kind has is `NAME_TAKEN` (#10093)."""
     key, asked = _ledger_key(body)
     with pool.connection() as conn:
         try:
             reply = idempotent_write(conn, "filament", key, route, asked, lambda: run(conn))
         except ApiError as error:
             raise _refused(KEY_REUSED, error.detail) from None
+        except NameTakenError as error:
+            raise _refused(
+                NAME_TAKEN,
+                f"Another {error.kind} preset, {sb_ref(error.holder)}, has this name:"
+                " choose another name.",
+                sb_ref(error.holder),
+            ) from None
     written: dict[str, Any] = reply.body
     return written
 
@@ -668,6 +688,7 @@ async def _edit_once(
     def run(conn: Conn) -> Replay:
         row = _locked_row(conn, body.preset_id)
         _editable(body.preset_id, row["source"], row["version"], body.expected_version)
+        _renamed_free(conn, body.preset_id, row, name)
         version = version_on(
             conn,
             body.preset_id,
@@ -768,6 +789,7 @@ async def _restore_once(
 
         row = _locked_row(conn, body.preset_id)
         _editable(body.preset_id, row["source"], row["version"], body.expected_version)
+        _renamed_free(conn, body.preset_id, row, name)
         if fork is not None:
             check_chain_on(conn, body.preset_id, fork.base_id)
         # `version_on` holds the old blob again under the new version's holder id.
