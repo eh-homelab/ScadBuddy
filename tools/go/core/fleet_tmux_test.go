@@ -283,6 +283,18 @@ func TestTheSettingLetsTheCallersItNamesGiveTmuxCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, strings.HasPrefix(row, "write token "+id+" of "), true)
+	// A delegated session the setting names types the text, audited as that session for its principal.
+	s2 := uuid()
+	l.inTmux(s2)
+	if got := l.do("POST", sendPath(s2), object("machine_id", machineID, "text", "hi"),
+		personCookie(l.delegated(alice))); got.status != 200 {
+		t.Fatalf("delegated send: %d %s", got.status, got.raw)
+	}
+	if err := l.pool.QueryRow(context.Background(), `SELECT principal_id || ' | ' || principal_label FROM ai_audit
+		WHERE action = 'fleet.tmux-send' AND principal_label NOT LIKE 'write token %'`).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, strings.HasPrefix(row, alice+" | delegated session of "), true)
 	// A machine's token and a service are never a person.
 	for name, with := range map[string]func(*http.Request){
 		"the machine's token": bearer(l.token),
