@@ -807,7 +807,8 @@ def _take_version(
                 extra={"preset": sb_ref(preset_id), "holder": sb_ref(holder)},
             )
         if version is not None:
-            # Bambuddy holds this document, under the name it gave: it is its own.
+            # The document is Bambuddy's own. Bambuddy holds it under the name it gave,
+            # which is not this version's name when the preset kept its name.
             conn.execute(
                 "UPDATE filament_presets SET mirrored_sha256 = %s WHERE id = %s",
                 (sha256, preset_id),

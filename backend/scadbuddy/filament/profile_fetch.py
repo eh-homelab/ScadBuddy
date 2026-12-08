@@ -1170,7 +1170,8 @@ async def _changed_keys(
     """The keys of ``doc`` that differ from ``current``'s document, ``doc`` under the name
     its write is likely to give it (`likely_name`). Read before the write takes the
     presets' lock, so the note it makes is best-effort: a version written meanwhile is
-    compared against the one read here."""
+    compared against the one read here, and after a write under another name
+    (`NameMovedError`) ``name`` and ``filament_settings_id`` can be listed or left out wrongly."""
     old = await own.read(current.blob_key) or {}
     return sorted(k for k in {*old, *doc} if old.get(k) != doc.get(k))
 
