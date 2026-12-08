@@ -282,7 +282,15 @@ values, which the type is then bound to (#10096; `backend/scadbuddy/filament/sb_
 `name_free_on`). A refresh never fails on a name (#10096): when Bambuddy renames a preset it
 owns, or a 3DFP re-fetch renames a file, to a name another preset has, the preset keeps its
 name and takes the rest of the new version; the refresh logs a warning, and the fetch a note,
-that names the preset with that name (`sb_presets.py` `kept_name_on`). Presets that shared a
+that names the preset with that name (`sb_presets.py` `kept_name_on`). The version's document
+holds the kept name too, in `name` and in each `filament_settings_id` entry that held the
+file's name, so the version and its document agree and a restore of it gives that name
+(#10100, `sb_presets.py` `NamedDocuments`). The mirror then sends a fetched preset to Bambuddy
+under the kept name, as ScadBuddy cannot hold two presets with one name. A kept name catches
+up: a Bambuddy preset keeps the `bb_updated_at` it had, so each refresh reads it again, and the
+next refresh or re-fetch after the other preset gives the name up takes it. When a re-fetch
+writes a new version of a preset that another spool type shares (a type of the same file,
+above), its notes name those types. Presets that shared a
 name before this rule stay as they are. The print dialog lists each ScadBuddy preset by its
 `sb-` ref, and a name two of them share shows with the ref after it
 (`backend/scadbuddy/bambuddy/choices.py` `filament_presets_by_size`,

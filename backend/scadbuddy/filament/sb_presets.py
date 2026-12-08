@@ -41,6 +41,7 @@ import io
 import json
 import logging
 from collections.abc import Callable, Collection
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Literal, Protocol
 from uuid import UUID
@@ -238,8 +239,8 @@ def kept_name_on(conn: Conn, preset_id: int, name: str) -> tuple[str, int | None
     """The name a refresh writes for preset ``preset_id`` (#10096): ``name`` and ``None``
     when it is the preset's own name or no other preset of its kind has it; else the
     preset's current name and the id of the preset that has ``name``. A refresh (a
-    Bambuddy edit, a 3DFP re-fetch) keeps the rest of its document either way. Under
-    `LOCK`."""
+    Bambuddy edit, a 3DFP re-fetch) writes the rest of its document either way, under the
+    name answered (`NamedDocuments`). Under `LOCK`."""
     row = conn.execute(
         "SELECT name, kind FROM filament_presets WHERE id = %s", (preset_id,)
     ).fetchone()
@@ -249,6 +250,77 @@ def kept_name_on(conn: Conn, preset_id: int, name: str) -> tuple[str, int | None
         return name, None
     holder = name_holder_on(conn, name, row["kind"], but=preset_id)
     return (name, None) if holder is None else (row["name"], holder)
+
+
+def likely_name(pool: ConnectionPool[Conn], preset_id: int, name: str) -> str:
+    """The name `kept_name_on` answers now, read without `LOCK`: a guess at the name a
+    refresh's transaction will decide, so its document can be kept before it."""
+    with pool.connection() as conn:
+        return kept_name_on(conn, preset_id, name)[0]
+
+
+#: The field of a filament preset's document, besides ``name``, that holds the preset's own
+#: name: Bambu Studio's user preset files carry it, a list of one entry per filament.
+SETTINGS_ID: Final = "filament_settings_id"
+
+
+def named_document(doc: dict[str, Any], name: str) -> dict[str, Any]:
+    """A copy of ``doc`` whose ``name`` is ``name``, and whose `SETTINGS_ID` entries that
+    held ``doc``'s own name hold ``name`` (#10100)."""
+    own = doc.get("name")
+    named = {**doc, "name": name}
+    ids = named.get(SETTINGS_ID)
+    if isinstance(ids, str) and ids == own:
+        named[SETTINGS_ID] = name
+    elif isinstance(ids, list):
+        named[SETTINGS_ID] = [name if entry == own else entry for entry in ids]
+    return named
+
+
+class NameMovedError(Exception):
+    """The name a refresh's transaction decided (`kept_name_on`) has no document kept for
+    it in ``named``: the caller keeps one (`NamedDocuments.keep`) and writes again."""
+
+    def __init__(self, named: NamedDocuments, name: str) -> None:
+        super().__init__("a preset's name moved since its document was kept")
+        self.named, self.name = named, name
+
+
+@dataclass
+class NamedDocuments:
+    """A refreshed document under each name its write may give it (#10100): ``wanted``,
+    the name it brings, or the preset's own name when another preset has ``wanted``
+    (`kept_name_on`). The name the version keeps is the one its document holds, so the
+    version's row and its document agree, and a restore of it gives that name. Each
+    name's document is kept as a blob before the write's transaction (`keep`), which
+    takes the one of the name it decides (`blob`)."""
+
+    doc: dict[str, Any]
+    wanted: str
+    kept: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+    def document(self, name: str) -> dict[str, Any]:
+        """The document under ``name``: ``doc`` itself under ``wanted``."""
+        return self.doc if name == self.wanted else named_document(self.doc, name)
+
+    async def keep(self, blobs: BlobStore, *names: str) -> None:
+        """The document under each of ``names`` kept as a blob (`keep_document`)."""
+        for name in names:
+            if name not in self.kept:
+                self.kept[name] = await keep_document(blobs, document_bytes(self.document(name)))
+
+    def blob(self, name: str) -> tuple[str, str]:
+        """The key and sha256 of the document under ``name``; `NameMovedError` when
+        none was kept."""
+        try:
+            return self.kept[name]
+        except KeyError:
+            raise NameMovedError(self, name) from None
+
+
+#: How many times a refresh keeps a document under a name its transaction decided and
+#: writes again (`NameMovedError`) before it gives up until the next refresh.
+NAME_TRIES: Final = 3
 
 
 def _lock(conn: Conn) -> None:
@@ -697,40 +769,70 @@ def _take_version(
     pool: ConnectionPool[Conn],
     preset_id: int,
     detail: LocalPresetDetail,
-    doc: dict[str, Any],
-    key: str,
-    sha256: str,
+    named: NamedDocuments,
 ) -> bool:
     """Bambuddy's edit of ``bambuddy`` preset ``preset_id`` as its next version; whether
     the document changed. A new name another preset of its kind has is not taken: the
-    preset keeps its name, takes the rest, and a warning names that preset (#10096)."""
+    preset keeps its name, takes the rest under that name (`NamedDocuments`), and a
+    warning names that preset (#10096). Such a preset keeps the ``bb_updated_at`` it had,
+    so each refresh reads it again and takes the new name once it is free (#10100).
+    `NameMovedError` when ``named`` holds no document for the name decided."""
     with pool.connection() as conn, conn.transaction():
         _lock(conn)
         name, holder = kept_name_on(conn, preset_id, detail.name)
-        if holder is not None:
-            logger.warning(
-                "a Bambuddy preset kept its name: another ScadBuddy preset has its new one",
-                extra={"preset": sb_ref(preset_id), "holder": sb_ref(holder)},
-            )
+        key, sha256 = named.blob(name)
+        stamp = conn.execute(
+            "SELECT bb_updated_at FROM filament_presets WHERE id = %s", (preset_id,)
+        ).fetchone()
         version = version_on(
             conn,
             preset_id,
             name=name,
             key=key,
             sha256=sha256,
-            doc=doc,
+            doc=named.document(name),
             made_by="bambuddy",
             fork=None,
             bb_updated_at=detail.updated_at,
             message=import_message(FROM_BAMBUDDY),
         )
+        if holder is not None and stamp is not None:
+            conn.execute(
+                "UPDATE filament_presets SET bb_updated_at = %s WHERE id = %s",
+                (stamp["bb_updated_at"], preset_id),
+            )
+        if holder is not None and version is not None:
+            logger.warning(
+                "a Bambuddy preset kept its name: another ScadBuddy preset has its new one",
+                extra={"preset": sb_ref(preset_id), "holder": sb_ref(holder)},
+            )
         if version is not None:
-            # Bambuddy holds this document: it is its own.
+            # Bambuddy holds this document, under the name it gave: it is its own.
             conn.execute(
                 "UPDATE filament_presets SET mirrored_sha256 = %s WHERE id = %s",
                 (sha256, preset_id),
             )
         return version is not None
+
+
+async def _take_named(
+    pool: ConnectionPool[Conn],
+    blobs: BlobStore,
+    preset_id: int,
+    detail: LocalPresetDetail,
+    named: NamedDocuments,
+    name: str,
+) -> bool:
+    """`_take_version` with ``named`` kept under ``name`` first, and under the name its
+    transaction decided when that differs, at most `NAME_TRIES` times."""
+    for _ in range(NAME_TRIES - 1):
+        await named.keep(blobs, name)
+        try:
+            return await asyncio.to_thread(_take_version, pool, preset_id, detail, named)
+        except NameMovedError as moved:
+            name = moved.name
+    await named.keep(blobs, name)
+    return await asyncio.to_thread(_take_version, pool, preset_id, detail, named)
 
 
 async def adopt_held(
@@ -843,14 +945,13 @@ async def refresh_bambuddy(
         detail = docs.get(p["bb_preset_id"])
         if detail is None or not detail.setting:
             continue
-        doc = dict(detail.setting)
-        body = document_bytes(doc)
+        named = NamedDocuments(dict(detail.setting), detail.name)
+        name = await asyncio.to_thread(likely_name, pool, p["id"], detail.name)
+        body = document_bytes(named.document(name))
         if detail.updated_at is None and hashlib.sha256(body).hexdigest() == p["sha256"]:
             # With no stamp, every refresh reads it: an unchanged document writes no blob.
             continue
-        key, sha256 = await keep_document(blobs, body)
-
-        changed += await asyncio.to_thread(_take_version, pool, p["id"], detail, doc, key, sha256)
+        changed += await _take_named(pool, blobs, p["id"], detail, named, name)
     if changed:
         await commit_written(history, pool, blobs)
     return changed
