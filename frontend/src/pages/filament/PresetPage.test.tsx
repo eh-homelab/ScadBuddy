@@ -1242,17 +1242,21 @@ describe('the preset page', () => {
 
       it('says nothing when the read is not served', async () => {
         server.use(http.post('/api/v1/print/process-values', () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })))
+        const seen = countReads()
         show(DROPPED_PROCESS)
         expect(await screen.findByText('Process preset')).toBeInTheDocument()
-        await new Promise((done) => setTimeout(done, 50))
+        await waitFor(() => expect(seen.reads).toBe(1))
+        await settled(seen)
         expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument()
       })
 
       it("says nothing on Bambuddy's slicer, which applies no ScadBuddy process preset", async () => {
         setProcessValues({ process: { source: 'cloud', id: 'GP004' }, resolved: true, values: {}, own_process_presets_dropped: [] })
+        const seen = countReads()
         show(DROPPED_PROCESS)
         expect(await screen.findByText('Process preset')).toBeInTheDocument()
-        await new Promise((done) => setTimeout(done, 50))
+        await waitFor(() => expect(seen.reads).toBe(1))
+        await settled(seen)
         expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument()
       })
 
