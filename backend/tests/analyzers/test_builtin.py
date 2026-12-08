@@ -131,6 +131,8 @@ def test_a_flat_ceiling_is_past_the_default_support_threshold_with_a_fix() -> No
         (AnalysisRequest(process_overrides={"enable_support": " On "}), False),
         (AnalysisRequest(process_overrides={"enable_support": "ENABLED"}), False),
         (AnalysisRequest(process_overrides={"enable_support": "\ton\n"}), False),
+        # The trim is the C locale's: a non-breaking space stays, so the value is not "on".
+        (AnalysisRequest(process_overrides={"enable_support": "\u00a0on"}), True),
         (AnalysisRequest(process_overrides={"enable_support": "0"}), True),
         # A list goes to the slicer as joined text (`process_overrides.joined_text`).
         (AnalysisRequest(process_overrides={"enable_support": ["1"]}), False),
