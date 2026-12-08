@@ -832,6 +832,31 @@ async def test_a_preset_that_kept_its_name_proves_it_by_the_version_it_took(
     assert (done.kept, _row(pg_pool, preset_id)["bb_instance"]) == (True, HERE)
 
 
+async def test_a_rename_only_edit_that_kept_its_name_proves_it_by_bambuddys_time(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    """#10109: Bambuddy renamed a ``bambuddy`` preset to a name another ScadBuddy preset
+    has, with no other edit. Under the name it kept, the document is the one it holds, so
+    the refresh writes no version, and the row keeps its old stamp (#10100). The current
+    version still records Bambuddy's ``updated_at`` of that read, so the proof times the
+    preset by it: listed at that time, it proves the same Bambuddy, and a reset with
+    ``expect_kept`` keeps the links."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    held = MemoryPresets()
+    preset_id, _ = await _kept_by_bambuddy(pg_pool, blobs, held, edited=False)
+    assert await refresh_bambuddy(pg_pool, blobs, held) == 0
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_presets SET bb_instance = %s WHERE id = %s", (OLD, preset_id))
+    _links_name(pg_pool, OLD)
+    assert _stamp_of(pg_pool, preset_id) == "2026-11-20T01:00:00"
+    presets = _catalogue(_stamped(7, "Inland Blue @H2C", "2026-11-23T02:00:00"))
+
+    preview = reset_preview(_filament(pg_pool), HERE, ([], []), presets=presets)
+    assert (preview.same_bambuddy, preview.changed_since_pull) == (True, False)
+    done = reset_links(_filament(pg_pool), OLD, HERE, ([], []), presets=presets, expect_kept=True)
+    assert (done.kept, _row(pg_pool, preset_id)["bb_instance"]) == (True, HERE)
+
+
 async def test_untimed_preset_links_prove_nothing(pg_pool: PgPool, tmp_path: Path) -> None:
     """Presets the mirror sent before it kept Bambuddy's time have no stamp: at least
     half the links must be timed on both sides, as for spools, or nothing is proven."""

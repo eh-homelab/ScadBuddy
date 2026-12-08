@@ -785,9 +785,9 @@ def _preset_links(conn: Conn, instance: str | None) -> dict[int, datetime | None
     Bambuddy id with Bambuddy's ``updated_at`` as ScadBuddy last took it (``bb_updated_at``):
     the mirror's last write, or for a preset imported from Bambuddy, its last import. A
     ``bambuddy`` preset that kept its name keeps the stamp it had on its row
-    (`sb_presets._take_version`), and the version it took holds Bambuddy's, so a
-    ``bambuddy`` preset's time is the later of its row's and its current version's
-    (#10105)."""
+    (`sb_presets._take_version`), and its current version holds Bambuddy's of the last
+    read, also after a rename only, which writes no version (#10109), so a ``bambuddy``
+    preset's time is the later of its row's and its current version's (#10105)."""
     links: dict[int, datetime | None] = {}
     for row in conn.execute(
         "SELECT p.bb_preset_id, p.bb_updated_at,"

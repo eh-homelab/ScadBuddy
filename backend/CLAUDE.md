@@ -1170,7 +1170,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   same rule over Bambuddy's local presets and each preset's `bb_updated_at` (Bambuddy's `updated_at`
   as ScadBuddy last took it: the mirror's last write, or for a preset imported from Bambuddy,
   its last import that took Bambuddy's name; a preset that kept its name keeps the stamp it
-  had, and the proof takes the later of that and its version's, `_preset_links`, #10105),
+  had, and the proof takes the later of that and its current version's, which holds
+  Bambuddy's of the last refresh also after a rename only, `_preset_links`, #10105, #10109),
   `wants_preset_listing`, #7343), a reset with `expect_kept: true` reads them
   again and, while that holds, deletes nothing, records the configured instance and answers
   `kept: true` (and `configured_instance`); else 409 `proof_changed`, nothing written. The dry run's `changed_since_pull` is

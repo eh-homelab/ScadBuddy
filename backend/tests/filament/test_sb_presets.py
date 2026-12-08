@@ -888,25 +888,21 @@ async def test_a_version_cannot_take_a_name_another_preset_has(
 
 
 async def _kept_by_bambuddy(
-    pg_pool: PgPool, blobs: LocalBlobStore, held: MemoryPresets
+    pg_pool: PgPool, blobs: LocalBlobStore, held: MemoryPresets, *, edited: bool = True
 ) -> tuple[int, int]:
     """A ``bambuddy`` preset "Mine" (Bambuddy's 7), which Bambuddy then renamed to the name
-    of a manual preset made meanwhile; the ids of both. Bambuddy's rename is not read yet."""
+    of a manual preset made meanwhile, and with ``edited`` also edited; the ids of both.
+    Bambuddy's rename is not read yet."""
     await held.keep(_held(7, "Mine", "2026-11-20T01:00:00"))
     _bind(pg_pool, _type(pg_pool, "PLA-B"), "7")
     await adopt_held(pg_pool, blobs, held)
     (preset,) = FilamentPresetStore(pg_pool, lambda: blobs).all()
     with pg_pool.connection() as conn, conn.transaction():
         taken, _, _ = await _made(conn, blobs, "Inland Blue @H2C")
-    await held.keep(
-        _held(
-            7,
-            "Inland Blue @H2C",
-            "2026-11-23T02:00:00",
-            low="205",
-            filament_settings_id=["Inland Blue @H2C"],
-        )
+    edit: dict[str, Any] = (
+        {"low": "205", "filament_settings_id": ["Inland Blue @H2C"]} if edited else {}
     )
+    await held.keep(_held(7, "Inland Blue @H2C", "2026-11-23T02:00:00", **edit))
     return preset.id, taken
 
 

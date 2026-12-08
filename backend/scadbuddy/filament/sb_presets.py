@@ -776,7 +776,10 @@ def _take_version(
     the document changed. A new name another preset of its kind has is not taken: the
     preset keeps its name, takes the rest under that name (`NamedDocuments`), and a
     warning names that preset (#10096). Such a preset keeps the ``bb_updated_at`` it had,
-    so each refresh reads it again and takes the new name once it is free (#10100).
+    so each refresh reads it again and takes the new name once it is free (#10100). Its
+    current version records Bambuddy's ``updated_at`` of this read, also when the document
+    did not change (a rename only), so the proof of the same Bambuddy reads it
+    (`bb_sync_results._preset_links`, #10109).
     `NameMovedError` when ``named`` holds no document for the name decided."""
     with pool.connection() as conn, conn.transaction():
         _lock(conn)
@@ -801,6 +804,14 @@ def _take_version(
             conn.execute(
                 "UPDATE filament_presets SET bb_updated_at = %s WHERE id = %s",
                 (stamp["bb_updated_at"], preset_id),
+            )
+        if holder is not None and version is None and detail.updated_at is not None:
+            # The current version holds Bambuddy's document as of this read.
+            conn.execute(
+                "UPDATE filament_preset_versions v SET bb_updated_at = %s"
+                " FROM filament_presets p"
+                " WHERE p.id = %s AND v.preset_id = p.id AND v.version = p.version",
+                (detail.updated_at, preset_id),
             )
         if holder is not None and version is not None:
             logger.warning(
