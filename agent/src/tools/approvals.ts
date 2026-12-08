@@ -134,6 +134,9 @@ export const approvalTools: Tool[] = [
         let released = false
         try {
           released = (await pending.release?.(pending_action_id, principal, input, claim.usedAt)) === true
+          // The store found no used row to give back (a concurrent release, an expired approval) or has no release:
+          // the approval stays used, and the audit row says so.
+          if (!released) ctx.report?.({ detail: `the approval's use was not given back, so it stays used: ${failure}` })
         } catch (releaseErr) {
           // The API is down or does not serve the release route yet (a rolling deploy): the approval stays used,
           // and the audit row says why.
