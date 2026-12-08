@@ -129,18 +129,24 @@ export const approvalTools: Tool[] = [
         // One key per approval, so a confirm sent again joins the first run's write.
         return await tool.execute(input, { ...ctx, callKey: confirmKey(claim.action.id), approvedByPerson: claim.byPerson === true })
       } catch (err) {
-        if (
-          err instanceof ToolError &&
-          err.problem !== undefined &&
-          MAY_STILL_RUN.has(err.problem) &&
-          claim.usedAt !== undefined &&
-          (await pending.release?.(pending_action_id, principal, input, claim.usedAt).catch(() => false))
-        ) {
+        if (!(err instanceof ToolError && err.problem !== undefined && MAY_STILL_RUN.has(err.problem) && claim.usedAt !== undefined)) throw err
+        const failure = err.untrusted === undefined ? err.summary : `${err.summary}: ${err.untrusted}`
+        let released = false
+        try {
+          released = (await pending.release?.(pending_action_id, principal, input, claim.usedAt)) === true
+        } catch (releaseErr) {
+          // The API is down or does not serve the release route yet (a rolling deploy): the approval stays used,
+          // and the audit row says why.
+          ctx.report?.({
+            detail: `the approval's use could not be given back (${
+              releaseErr instanceof Error ? releaseErr.message : String(releaseErr)
+            }), so it stays used: ${failure}`,
+          })
+        }
+        if (released) {
           // The audit row says the use was given back, so the next confirm's row on this approval reads as the same action sent again.
           ctx.report?.({
-            detail: `the approval's use was given back, so a confirm sends it again under the same Idempotency-Key: ${
-              err.untrusted === undefined ? err.summary : `${err.summary}: ${err.untrusted}`
-            }`,
+            detail: `the approval's use was given back, so a confirm sends it again under the same Idempotency-Key: ${failure}`,
           })
           throw new ToolError(
             `${err.summary} The approval of pending action ${pending_action_id} is kept: call confirm_action again ` +

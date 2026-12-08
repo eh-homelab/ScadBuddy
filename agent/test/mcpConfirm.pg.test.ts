@@ -371,6 +371,59 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(keys).toHaveLength(4)
     })
 
+    it('a release that fails keeps the approval used, and the audit row says why (#10098)', async () => {
+      const routes = new SqlApprovals(db.sql)
+      routes.release = async () => {
+        throw new Error('a prepared action given back failed (HTTP 404)')
+      }
+      const failing = new ApprovalService({
+        routes,
+        events: new EventLog(new PgEventRows(db.sql)),
+        hashKey: () => Buffer.alloc(32, 3),
+        grants: async (p) => grants.has(p.id),
+      })
+      const failingActions = new ApprovalActions(failing, { perPrincipal: 3, total: 5 })
+      let runs = 0
+      const write = defineTool({
+        name: 'pending_write',
+        label: 'pending_write',
+        description: 'test: an outward write that answers it may still run',
+        input: z.object({ n: z.number() }),
+        risk: 'outward',
+        routes: [],
+        handler: async () => {
+          runs += 1
+          throw new ToolError('the write failed (HTTP 503, preset_write_pending).', 503, 'may still run', 'preset_write_pending')
+        },
+      })
+      const confirmTool = ALL_TOOLS.find((t) => t.name === 'confirm_action')!
+      const byName = new Map([write, confirmTool].map((t) => [t.name, t]))
+      const ctx = {
+        ...services({ pending: failingActions }),
+        principal: principalA,
+        progress: async () => {},
+        signal: new AbortController().signal,
+        lookup: (name: string) => byName.get(name),
+      }
+      const prepared = firstText(await runTool(write, { n: 1 }, ctx)) as { pending_action_id: string }
+      await failing.decide(browser, prepared.pending_action_id, true)
+      const args = { pending_action_id: prepared.pending_action_id, arguments: { n: 1 } }
+
+      const run = await runToolWithOutcome(confirmTool, args, ctx)
+      expect(run.result.isError).toBe(true)
+      expect(firstText(run.result)).toContain('preset_write_pending')
+      expect(firstText(run.result)).not.toContain('call confirm_action again')
+      expect(run).toMatchObject({ outcome: 'error', approvalId: prepared.pending_action_id, ran: { tool: 'pending_write' } })
+      expect(run.detail).toContain("the approval's use could not be given back")
+      expect(run.detail).toContain('HTTP 404')
+      expect(run.detail).toContain('preset_write_pending')
+      // The approval stays used: a second confirm is refused and runs nothing.
+      const replay = await runTool(confirmTool, args, ctx)
+      expect(replay.isError).toBe(true)
+      expect(firstText(replay)).toContain('already confirmed')
+      expect(runs).toBe(1)
+    })
+
     it('a real preset write that answers 503 preset_write_pending keeps its approval (#9994)', async () => {
       const keys: Array<string | null> = []
       const writes: Array<() => Response> = [
