@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import itertools
 import json
+import logging
 import re
 import threading
 import time
@@ -826,9 +827,9 @@ def _count_writes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     endings: list[Any] = []
     write = profile_fetch._write_presets
 
-    def counted(conn: Any, run: Any, ending: Any) -> None:
+    def counted(conn: Any, run: Any, ending: Any, **kw: Any) -> None:
         endings.append(ending)
-        write(conn, run, ending)
+        write(conn, run, ending, **kw)
 
     monkeypatch.setattr(profile_fetch, "_write_presets", counted)
     return endings
@@ -898,40 +899,77 @@ def test_a_name_taken_after_the_guess_is_kept_and_written_again(
 
 
 @respx.mock
-def test_a_name_that_keeps_moving_fails_the_import(
-    fetch: Fetch, monkeypatch: pytest.MonkeyPatch
+def test_a_name_that_keeps_moving_skips_that_preset_and_imports_the_rest(
+    fetch: Fetch, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """#10100: a preset renamed after each document is kept, so each transaction decides a
-    name with no document (`NameMovedError`), is written `NAME_TRIES` times and then not at
-    all: the import call fails (the CRUD guard answers 500), and the run and the preset
-    stay as they were."""
-    put_all(fetch, ["0.4"])
+    """#10105: a preset renamed after each document is kept, so each transaction decides a
+    name with no document (`NameMovedError`), is written `NAME_TRIES` times, and the last
+    try skips it with a warning that names it and a missing key. The rest of the file's
+    keys are written and the run ends ``partial``; the skipped preset stays as it was, for
+    the next fetch."""
+    bodies = put_all(fetch, ["0.2", "0.4"])
     mirror(first_id=41)
     no_k_profiles()
-    assert fetch.import_(ONLY_04).status_code == 200
-    [first] = own_presets(fetch)
+    assert fetch.import_(BOTH_OTHERS).status_code == 200
+    first = {p["nozzle_diameter"]: p for p in own_presets(fetch)}
+    own_02, own_04 = first["0.2"], first["0.4"]
     _manual(fetch, "Taken PLA+")
+    _next_run(fetch)
+    assert fetch.put(export("0.2", nozzle_temperature=["225"]), nozzle="0.2").status_code == 204
+    assert fetch.put(RENAMED, nozzle="0.4").status_code == 204
+    respx.put(url__regex=rf"{re.escape(API)}/local-presets/\d+").mock(
+        side_effect=lambda request: httpx.Response(
+            200,
+            json={
+                "id": int(request.url.path.rsplit("/", 1)[1]),
+                "name": "any",
+                "preset_type": "filament",
+            },
+        )
+    )
     keep = NamedDocuments.keep
     renames = itertools.count(1)
 
     async def keep_then_rename(self: NamedDocuments, blobs: Any, *names: str) -> None:
         await keep(self, blobs, *names)
-        with _state(fetch.client).settings_store.pool.connection() as conn:
-            conn.execute(
-                "UPDATE filament_presets SET name = %s WHERE id = %s",
-                (f"Moved {next(renames)}", first["id"]),
-            )
+        if self.wanted == "Taken PLA+":
+            with _state(fetch.client).settings_store.pool.connection() as conn:
+                conn.execute(
+                    "UPDATE filament_presets SET name = %s WHERE id = %s",
+                    (f"Moved {next(renames)}", own_04["id"]),
+                )
 
     monkeypatch.setattr(NamedDocuments, "keep", keep_then_rename)
     endings = _count_writes(monkeypatch)
 
-    r, _ = _refetch_renamed(fetch, "k2")
+    with caplog.at_level(logging.WARNING, logger=profile_fetch.__name__):
+        r = fetch.import_(BOTH_OTHERS, key="k2")
 
-    assert r.status_code == 500
+    assert r.status_code == 200, r.text
     assert len(endings) == NAME_TRIES
-    now = next(p for p in own_presets(fetch) if p["id"] == first["id"])
-    assert (now["name"], now["version"]) == (f"Moved {NAME_TRIES}", 1)
-    assert fetch.run().status == "running"
+    assert endings[-1].written == [own_02["id"]]
+    assert r.json()["status"] == "partial"
+    assert {
+        "printer_model": "H2C",
+        "nozzle_diameter": "0.4",
+        "reason": f"filament preset sb-{own_04['id']} was renamed while this fetch wrote it:"
+        " fetch again",
+    } in r.json()["missing"]
+    assert fetch.run().status == "partial"
+    presets = {p["id"]: p for p in own_presets(fetch)}
+    assert presets[own_02["id"]]["version"] == 2
+    assert (presets[own_04["id"]]["name"], presets[own_04["id"]]["version"]) == (
+        f"Moved {NAME_TRIES}",
+        1,
+    )
+    assert fetch.presets() == [
+        ("H2C", "0.2", f"sb-{own_02['id']}", name_of(bodies[0])),
+        ("H2C", "0.4", f"sb-{own_04['id']}", name_of(bodies[1])),
+    ]
+    [warned] = [
+        r for r in caplog.records if r.getMessage().startswith("a 3DFP preset was not refreshed")
+    ]
+    assert vars(warned)["preset"] == f"sb-{own_04['id']}"
 
 
 #: The keys a run of the 0.2 and 0.4 mm files did not fetch.

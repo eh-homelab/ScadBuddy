@@ -908,7 +908,7 @@ async def _import_once(
     prepared = await _import(state, row, failures, printers)
     first_presets: list[bool] = []
 
-    def finish(ending: _Ending) -> Replay:
+    def finish(ending: _Ending, last: bool = False) -> Replay:
         with pool.connection() as conn, traced_transaction(conn):
             again = idempotent(conn, "profile-fetch", key, IMPORT_ROUTE, asked)
             if again is not None:
@@ -923,7 +923,7 @@ async def _import_once(
                     "SELECT 1 FROM filament_spool_type_presets WHERE type_id = %s LIMIT 1",
                     (type_id,),
                 ).fetchone()
-                _write_presets(conn, now, ending)
+                _write_presets(conn, now, ending, last=last)
                 first_presets.append(had is None and bool(ending.presets))
                 with list_edit(conn, type_id, "presets", by):
                     SpoolTypeStore.merge_presets(conn, type_id, ending.presets)
@@ -962,8 +962,9 @@ async def _import_once(
             # A name decided under the lock had no document kept (#10100): keep it, again.
             await moved.named.keep(state.store.blobs, moved.name)
     else:
+        # The last try skips a preset whose name moved again (#10105).
         ending = _attempt(prepared)
-        done = await asyncio.to_thread(finish, ending)
+        done = await asyncio.to_thread(finish, ending, True)
     if ending.written:
         # The versions to git after the commit (#9989); a failure never fails the import.
         await commit_written(state.components.get(FILAMENT).history, pool, state.store.blobs)
@@ -1180,11 +1181,13 @@ async def _changed_keys(
 MAX_NAMED_KEYS: Final = 12
 
 
-def _write_presets(conn: Conn, run: Any, ending: _Ending) -> None:
+def _write_presets(conn: Conn, run: Any, ending: _Ending, *, last: bool = False) -> None:
     """Each of ``ending.writes`` made the type's ScadBuddy preset of its key: a new
     ``3dfp`` preset, or a new version of the one there when the document changed
     (Decision 3), each a note. Fills ``ending.presets`` and ``ending.written``. On
-    ``conn``, in the end's transaction."""
+    ``conn``, in the end's transaction. `NameMovedError` when a preset's name decided here
+    has no document kept; with ``last`` (the last of `NAME_TRIES`), that preset is skipped
+    instead, with a warning and a missing key, and the next fetch writes it (#10105)."""
     # The presets' lock first, as an adoption takes it, so one making this key's
     # preset meanwhile is seen here, never a unique violation.
     lock_presets_on(conn)
@@ -1245,7 +1248,26 @@ def _write_presets(conn: Conn, run: Any, ending: _Ending) -> None:
             # A re-fetch never fails on a name (#10096): a new name another preset has
             # is not taken, and the rest of the file is, under the name kept (#10100).
             name, holder = kept_name_on(conn, preset_id, f.name)
-            key, sha256 = w.named.blob(name)
+            try:
+                key, sha256 = w.named.blob(name)
+            except NameMovedError:
+                if not last:
+                    raise
+                logger.warning(
+                    "a 3DFP preset was not refreshed: its name moved at each try",
+                    extra={"preset": sb_ref(preset_id), "tries": NAME_TRIES},
+                )
+                ending.missing.append(
+                    MissingKey(
+                        printer_model=f.printer_model,
+                        nozzle_diameter=f.nozzle,
+                        reason=f"filament preset {sb_ref(preset_id)} was renamed while this"
+                        " fetch wrote it: fetch again",
+                    )
+                )
+                if ending.status == "imported":
+                    ending.status = "partial"
+                continue
             if holder is not None:
                 ending.notes.append(
                     f"{f.printer_model} {f.nozzle} mm: {sb_ref(preset_id)} keeps its name"

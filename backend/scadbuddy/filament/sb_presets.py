@@ -319,7 +319,8 @@ class NamedDocuments:
 
 
 #: How many times a refresh keeps a document under a name its transaction decided and
-#: writes again (`NameMovedError`) before it gives up until the next refresh.
+#: writes again (`NameMovedError`). After the last, it skips that preset with a warning
+#: that names it and writes the rest; the next refresh tries it again.
 NAME_TRIES: Final = 3
 
 
@@ -825,15 +826,20 @@ async def _take_named(
     name: str,
 ) -> bool:
     """`_take_version` with ``named`` kept under ``name`` first, and under the name its
-    transaction decided when that differs, at most `NAME_TRIES` times."""
-    for _ in range(NAME_TRIES - 1):
+    transaction decided when that differs, at most `NAME_TRIES` times. When the name moves
+    at each try, the preset is skipped with a warning (``False``): its ``bb_updated_at``
+    stays, so the next refresh reads it again."""
+    for _ in range(NAME_TRIES):
         await named.keep(blobs, name)
         try:
             return await asyncio.to_thread(_take_version, pool, preset_id, detail, named)
         except NameMovedError as moved:
             name = moved.name
-    await named.keep(blobs, name)
-    return await asyncio.to_thread(_take_version, pool, preset_id, detail, named)
+    logger.warning(
+        "a Bambuddy preset was not refreshed: its name moved at each try",
+        extra={"preset": sb_ref(preset_id), "tries": NAME_TRIES},
+    )
+    return False
 
 
 async def adopt_held(
