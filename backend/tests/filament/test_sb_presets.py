@@ -28,7 +28,6 @@ from scadbuddy.filament.sb_presets import (
     Conn,
     FilamentPresetStore,
     NamedDocuments,
-    NameMovedError,
     NameTakenError,
     adopt_held,
     bambuddy_refs_on,
@@ -1032,46 +1031,64 @@ async def test_a_name_freed_after_the_guess_is_kept_and_taken_on_a_second_try(
     )
 
 
-async def test_a_name_that_keeps_moving_fails_the_refresh_step(
+async def test_a_name_that_keeps_moving_skips_that_preset_and_refreshes_the_rest(
     pg_pool: PgPool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """#10100: a preset renamed after each document is kept, so each transaction decides a
+    """#10105: a preset renamed after each document is kept, so each transaction decides a
     name with no document (`NameMovedError`), is written `NAME_TRIES` times and then
-    not at all: the import's refresh step fails, and the import logs it and raises."""
+    skipped with a warning that names it. The refresh goes on: another preset Bambuddy
+    edited takes its version, and the import does not fail. The skipped preset keeps its
+    ``bb_updated_at``, so the next refresh takes it."""
     blobs = LocalBlobStore(tmp_path / "blobs")
     held = MemoryPresets()
     preset_id, _ = await _kept_by_bambuddy(pg_pool, blobs, held)
+    await held.keep(_held(9, "Second", "2026-11-20T01:00:00"))
+    _bind(pg_pool, _type(pg_pool, "PLA-S"), "9")
+    assert await adopt_held(pg_pool, blobs, held) == 1
+    second = next(
+        p for p in FilamentPresetStore(pg_pool, lambda: blobs).all() if p.bb_preset_id == 9
+    )
+    await held.keep(_held(9, "Second", "2026-11-23T03:00:00", low="200"))
     keep = NamedDocuments.keep
     renames = itertools.count(1)
 
     async def keep_then_rename(self: NamedDocuments, kept_in: Any, *names: str) -> None:
         await keep(self, kept_in, *names)
-        with pg_pool.connection() as conn:
-            conn.execute(
-                "UPDATE filament_presets SET name = %s WHERE id = %s",
-                (f"Mine {next(renames)}", preset_id),
-            )
+        if self.wanted == "Inland Blue @H2C":
+            with pg_pool.connection() as conn:
+                conn.execute(
+                    "UPDATE filament_presets SET name = %s WHERE id = %s",
+                    (f"Mine {next(renames)}", preset_id),
+                )
 
     monkeypatch.setattr(NamedDocuments, "keep", keep_then_rename)
     takes = _count_takes(monkeypatch)
 
-    with (
-        caplog.at_level(logging.WARNING, logger=sb_presets.__name__),
-        pytest.raises(NameMovedError),
-    ):
-        await import_presets(pg_pool, blobs, held)
+    with caplog.at_level(logging.WARNING, logger=sb_presets.__name__):
+        done = await import_presets(pg_pool, blobs, held)
 
-    assert takes == ["Mine", "Mine,Mine 1", "Mine,Mine 1,Mine 2"]
-    assert len(takes) == NAME_TRIES
-    now = FilamentPresetStore(pg_pool, lambda: blobs).get(preset_id)
+    assert (done.updated, done.adopted) == (1, 0)
+    assert [t for t in takes if t != "Second"] == ["Mine", "Mine,Mine 1", "Mine,Mine 1,Mine 2"]
+    assert len(takes) == NAME_TRIES + 1
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    now = store.get(preset_id)
     assert now is not None
     assert (now.name, now.version, now.bb_updated_at) == ("Mine 3", 1, "2026-11-20T01:00:00")
+    other = store.get(second.id)
+    assert other is not None
+    assert (other.version, other.bb_updated_at) == (2, "2026-11-23T03:00:00")
     [warned] = [r for r in caplog.records if r.levelno == logging.WARNING]
-    assert warned.getMessage() == "a step of the Bambuddy preset import failed"
-    assert (vars(warned)["step"], vars(warned)["error"]) == ("refresh_bambuddy", "NameMovedError")
+    assert warned.getMessage() == "a Bambuddy preset was not refreshed: its name moved at each try"
+    assert vars(warned)["preset"] == sb_ref(preset_id)
+
+    monkeypatch.undo()
+    assert await refresh_bambuddy(pg_pool, blobs, held) == 1
+    now = store.get(preset_id)
+    assert now is not None
+    assert (now.name, now.version) == ("Mine 3", 2)
 
 
 def test_a_named_document_renames_its_own_name_fields() -> None:

@@ -38,6 +38,7 @@ from scadbuddy.filament.sb_presets import (
     create_on,
     document_bytes,
     keep_document,
+    refresh_bambuddy,
     version_on,
 )
 from scadbuddy.library.settings_store import StoredSettings
@@ -47,7 +48,7 @@ from tests.conftest import PgPool
 from tests.filament.test_bambuddy_pull import _filament
 from tests.filament.test_preset_fork_writes import ForkWrites
 from tests.filament.test_preset_writes import OFF
-from tests.filament.test_sb_presets import MemoryPresets, _bind, _held, _type
+from tests.filament.test_sb_presets import MemoryPresets, _bind, _held, _kept_by_bambuddy, _type
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -806,6 +807,29 @@ async def test_a_preset_imported_from_bambuddy_proves_it_by_its_import_time(
             reset_links(_filament(pg_pool), OLD, HERE, ([], []), presets=presets, expect_kept=True)
         assert refused.value.code == "proof_changed"
         assert _instance(pg_pool) == OLD
+
+
+async def test_a_preset_that_kept_its_name_proves_it_by_the_version_it_took(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    """#10105: a ``bambuddy`` preset that kept its name keeps the ``bb_updated_at`` it had,
+    so each refresh reads it again (#10100). The proof times it by the version it took,
+    Bambuddy's ``updated_at`` then: listed at that time, it proves the same Bambuddy, and a
+    reset with ``expect_kept`` keeps the links."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    held = MemoryPresets()
+    preset_id, _ = await _kept_by_bambuddy(pg_pool, blobs, held)
+    assert await refresh_bambuddy(pg_pool, blobs, held) == 1
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_presets SET bb_instance = %s WHERE id = %s", (OLD, preset_id))
+    _links_name(pg_pool, OLD)
+    assert _stamp_of(pg_pool, preset_id) == "2026-11-20T01:00:00"
+    presets = _catalogue(_stamped(7, "Inland Blue @H2C", "2026-11-23T02:00:00"))
+
+    preview = reset_preview(_filament(pg_pool), HERE, ([], []), presets=presets)
+    assert (preview.same_bambuddy, preview.changed_since_pull) == (True, False)
+    done = reset_links(_filament(pg_pool), OLD, HERE, ([], []), presets=presets, expect_kept=True)
+    assert (done.kept, _row(pg_pool, preset_id)["bb_instance"]) == (True, HERE)
 
 
 async def test_untimed_preset_links_prove_nothing(pg_pool: PgPool, tmp_path: Path) -> None:
