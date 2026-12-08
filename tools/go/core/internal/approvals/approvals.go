@@ -86,6 +86,7 @@ func (a *Approvals) Routes() []crud.Route {
 		{Method: "POST", Path: "/approvals/create-prepared", Handle: a.createPrepared},
 		{Method: "POST", Path: "/approvals/settle", Handle: a.settle},
 		{Method: "POST", Path: "/approvals/consume", Handle: a.consume},
+		{Method: "POST", Path: "/approvals/release", Handle: a.release},
 	}
 }
 
@@ -574,4 +575,42 @@ func (a *Approvals) consume(r *http.Request, _ crud.Params) (any, error) {
 		return nil, err
 	}
 	return oneAnswer{used}, nil
+}
+
+// release gives back the one use consume made at used_at (#9994), when the action answered that
+// it may still run: its asker's, for its input, while approved and not withdrawn. A later use is
+// never given back. used_at is matched to the millisecond, as the agent reads it.
+func (a *Approvals) release(r *http.Request, _ crud.Params) (any, error) {
+	b, err := crud.ReadBody(r, "id", "by", "input_hash", "used_at")
+	if err != nil {
+		return nil, err
+	}
+	id := b.Text("id", 0, gate.NameMax)
+	var kind, who string
+	if n := b.Need("by", "kind", "id"); n != nil {
+		kind, who = n.Text("kind", 0, gate.NameMax), n.Text("id", 0, gate.NameMax)
+		n.Done()
+	}
+	hash := b.Text("input_hash", 0, gate.NameMax)
+	usedAt := b.Time("used_at")
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	if !audit.IsUUID(id) {
+		return oneAnswer{}, nil
+	}
+	var freed *Row
+	err = pgx.BeginFunc(r.Context(), a.Pool, func(tx pgx.Tx) error {
+		freed, err = one(r.Context(), tx, `UPDATE ai_approvals SET consumed_at = NULL
+			WHERE id = $1::text::uuid AND session_id IS NULL AND requested_by_kind = $2
+			AND requested_by_id = $3 AND input_hash = $4 AND decision = 'approved'
+			AND revoked_at IS NULL
+			AND date_trunc('milliseconds', consumed_at) = date_trunc('milliseconds', $5::timestamptz)
+			RETURNING `+columns, id, kind, who, hash, usedAt)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return oneAnswer{freed}, nil
 }

@@ -31,6 +31,8 @@ export type Claim =
       action: PreparedAction
       /** Whether a person decided it in the ScadBuddy UI (decider `browser`), not a grant holder (#959). */
       byPerson?: boolean
+      /** When this claim used the approval (ISO), what `release` gives back (#9994). */
+      usedAt?: string
     }
   | { status: 'pending'; action: PreparedAction }
   | { status: 'refused'; reason: string }
@@ -56,6 +58,11 @@ export interface OutwardActions {
    * exact input that was approved; otherwise says why not.
    */
   claim(id: string, principal: Principal, input: Record<string, unknown>): Promise<Claim>
+  /**
+   * Gives back the use a claim made at `usedAt` (#9994), when its action answered that it may
+   * still run, so a confirm can send it again; whether it was given back.
+   */
+  release?(id: string, principal: Principal, input: Record<string, unknown>, usedAt: string): Promise<boolean>
 }
 
 /**

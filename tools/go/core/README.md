@@ -86,7 +86,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `flows` | `GET /flow-runs/{id}/starter`, `…/queue`, `…/steps`, `/flow-runs/waiting`, `/flow-runs/parent-hop-approvals`, `/flow-decisions`, `/flow-grants/in-force`, `POST /flow-runs/parent-hop/waiting` |
 | `gate` | `POST` `/gate/open`, `…/grant`, `…/deny`, `…/resolve`, `…/decide`; `GET` `/gate/response` |
 | `pending-input` | `/pending-input/*`: the open entries, responses, traces, the orphan sweep and a call's recorded approval |
-| `approvals` | `/approvals/*`: the classic approvals read, made, settled once and used once |
+| `approvals` | `/approvals/*`: the classic approvals read, made, settled once and used once (a use given back by `/approvals/release` when the action may still run, #9994) |
 | `questions` | `/questions/*`: the `done` summaries read, dismissed and posted, and the attention count |
 | `escalations` | `/escalations/*`: a flow run's calls passed up, denied, moved, delivered, and a run's entries |
 | `audit` | `POST` `/audit/record`, `…/list`, `…/prune` |

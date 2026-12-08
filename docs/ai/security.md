@@ -337,7 +337,12 @@ the UI approval". As built:
   `decision = 'approved'`, not consumed, not revoked, and `usable_until > now()`. Two
   confirms cannot both win. A replay, another principal, a changed input, a denial or an
   expiry is refused and nothing is sent. The approval is used up before the tool runs,
-  so a call that then fails is not retried on the same approval.
+  so a call that then fails is not retried on the same approval, unless the tool answered a
+  code in `MAY_STILL_RUN` (`agent/src/tools/approvals.ts`; `preset_write_pending`): then the
+  confirm gives back that one use (`ApprovalService.releasePrepared`, matched on its
+  `consumed_at` to the millisecond, only while approved and not revoked), and a later
+  `confirm_action` with the same arguments sends it again with the same Idempotency-Key
+  (`confirm:<approval id>`), so the action runs at most once (#9994).
 - **No database.** `main.ts` falls back to the in-memory `PendingActionStore`
   ([`agent/src/tools/pending.ts`](../../agent/src/tools/pending.ts)). Nothing can approve
   its actions, so its `confirm_action` always refuses.
