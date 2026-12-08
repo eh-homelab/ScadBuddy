@@ -234,6 +234,23 @@ def name_free_on(conn: Conn, name: str, kind: PresetKind, *, but: int | None = N
         raise NameTakenError(kind, holder)
 
 
+def kept_name_on(conn: Conn, preset_id: int, name: str) -> tuple[str, int | None]:
+    """The name a refresh writes for preset ``preset_id`` (#10096): ``name`` and ``None``
+    when it is the preset's own name or no other preset of its kind has it; else the
+    preset's current name and the id of the preset that has ``name``. A refresh (a
+    Bambuddy edit, a 3DFP re-fetch) keeps the rest of its document either way. Under
+    `LOCK`."""
+    row = conn.execute(
+        "SELECT name, kind FROM filament_presets WHERE id = %s", (preset_id,)
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"no filament preset {preset_id}")
+    if row["name"] == name:
+        return name, None
+    holder = name_holder_on(conn, name, row["kind"], but=preset_id)
+    return (name, None) if holder is None else (row["name"], holder)
+
+
 def _lock(conn: Conn) -> None:
     conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (LOCK,))
 
@@ -340,11 +357,13 @@ def version_on(
     (``None`` for no fork) on the row and the version, ``pulled`` marking a pull from the
     base, and ``message`` for its commit (`preset_history.py`); that version, or ``None``
     when the preset holds this document and this pin already (its ``bb_updated_at`` is
-    still moved to the one given, so a refresh does not read it again). On ``conn``, in
-    the caller's transaction, under the preset's row lock."""
+    still moved to the one given, so a refresh does not read it again).
+    `NameTakenError` when ``name`` is a new name for the preset that another preset of its
+    kind has (#10093, #10096). On ``conn``, in the caller's transaction, under the preset's
+    row lock."""
     row = conn.execute(
-        "SELECT version, sha256, base_id, base_version, own_keys FROM filament_presets"
-        " WHERE id = %s FOR UPDATE",
+        "SELECT name, kind, version, sha256, base_id, base_version, own_keys"
+        " FROM filament_presets WHERE id = %s FOR UPDATE",
         (preset_id,),
     ).fetchone()
     if row is None:
@@ -357,6 +376,8 @@ def version_on(
                 (bb_updated_at, preset_id),
             )
         return None
+    if name != row["name"]:
+        name_free_on(conn, name, row["kind"], but=preset_id)
     version: int = row["version"] + 1
     filament_type, colour, printers = facts(doc)
     conn.execute(
@@ -681,12 +702,20 @@ def _take_version(
     sha256: str,
 ) -> bool:
     """Bambuddy's edit of ``bambuddy`` preset ``preset_id`` as its next version; whether
-    the document changed."""
+    the document changed. A new name another preset of its kind has is not taken: the
+    preset keeps its name, takes the rest, and a warning names that preset (#10096)."""
     with pool.connection() as conn, conn.transaction():
+        _lock(conn)
+        name, holder = kept_name_on(conn, preset_id, detail.name)
+        if holder is not None:
+            logger.warning(
+                "a Bambuddy preset kept its name: another ScadBuddy preset has its new one",
+                extra={"preset": sb_ref(preset_id), "holder": sb_ref(holder)},
+            )
         version = version_on(
             conn,
             preset_id,
-            name=detail.name,
+            name=name,
             key=key,
             sha256=sha256,
             doc=doc,
@@ -711,12 +740,15 @@ async def adopt_held(
     instance: str | None = None,
     *,
     history: PresetHistory | None = None,
+    name_taken: set[int] | None = None,
 ) -> int:
     """Every binding that names a Bambuddy local preset ``held`` holds as a filament
     preset names a ScadBuddy preset instead (Decision 6); how many presets it made. One
     whose preset ``held`` lacks keeps its Bambuddy id, which the native slicer refuses
     (#7244). A preset already made for that id is reused. The presets it made are
-    committed to ``history`` after their transactions (`preset_history.commit_written`)."""
+    committed to ``history`` after their transactions (`preset_history.commit_written`).
+    The ids it did not adopt because a ScadBuddy preset has their name (#10093) are added
+    to ``name_taken``."""
 
     def bound() -> tuple[set[int], dict[int, int]]:
         with pool.connection() as conn:
@@ -749,6 +781,8 @@ async def adopt_held(
         except NameTakenError as error:
             # A name names one preset (#10093): the bindings keep the Bambuddy id, which
             # the print dialog names, until a person renames one of the two.
+            if name_taken is not None:
+                name_taken.add(bb_id)
             logger.warning(
                 "a Bambuddy local preset was not adopted: a ScadBuddy preset has its name",
                 extra={"bb_preset_id": bb_id, "preset": sb_ref(error.holder)},
@@ -955,6 +989,7 @@ async def adopt_at_start(
                     extra={"count": len(ids)},
                 )
                 return
+            taken: set[int] = set()
             async with client_for(settings) as client:
                 made = await adopt_held(
                     pool,
@@ -962,17 +997,24 @@ async def adopt_at_start(
                     LivePresets(client),
                     instance_for(settings.bambuddy_url),
                     history=history,
+                    name_taken=taken,
                 )
             left = await asyncio.to_thread(bound_bb_ids, pool)
             logger.info(
                 "adopted the Bambuddy local presets bindings named",
                 extra={"made": made, "left": len(left)},
             )
-            if left:
+            if left - taken:
                 logger.warning(
                     "bindings still name Bambuddy local presets Bambuddy does not hold;"
                     " the native slicer refuses them",
-                    extra={"bb_preset_ids": sorted(left)},
+                    extra={"bb_preset_ids": sorted(left - taken)},
+                )
+            if left & taken:
+                logger.warning(
+                    "bindings still name Bambuddy local presets whose names ScadBuddy presets"
+                    " have; the native slicer refuses them until one of each pair is renamed",
+                    extra={"bb_preset_ids": sorted(left & taken)},
                 )
             return
         except Exception as error:

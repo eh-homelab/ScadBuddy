@@ -5,8 +5,10 @@ Bambuddy owns."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
-from collections.abc import Collection
+import logging
+from collections.abc import AsyncIterator, Collection
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -23,6 +25,7 @@ from scadbuddy.filament.preset_forks import ForkPin
 from scadbuddy.filament.sb_presets import (
     Conn,
     FilamentPresetStore,
+    NameTakenError,
     adopt_held,
     bambuddy_refs_on,
     chain_on,
@@ -34,6 +37,7 @@ from scadbuddy.filament.sb_presets import (
     version_on,
 )
 from scadbuddy.filament.types import PresetUnknownError, SpoolTypeStore
+from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.slicing.own_presets import PresetKind, sb_id, sb_ref
 from scadbuddy.store.local import LocalBlobStore
 from tests.conftest import PgPool
@@ -858,3 +862,102 @@ async def test_an_adoption_to_a_taken_name_is_refused(pg_pool: PgPool, tmp_path:
     assert sb_id(ref) not in (None, own)
     names = [p.name for p in FilamentPresetStore(pg_pool, lambda: blobs).all()]
     assert sorted(names) == ["Inland Blue @H2C", "Kept"]
+
+
+async def test_a_version_cannot_take_a_name_another_preset_has(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    """#10096: `version_on` refuses a new name that another preset of the kind has; a
+    process preset's name does not hold a filament preset's."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        taken, _, _ = await _made(conn, blobs, "Taken")
+        mine, _, _ = await _made(conn, blobs, "Mine")
+        with pytest.raises(NameTakenError) as refused:
+            await _new_version(conn, blobs, mine, "Taken")
+        assert refused.value.holder == taken
+        await _made(conn, blobs, "Process name", kind="process")
+        assert await _new_version(conn, blobs, mine, "Process name") == 2
+    now = FilamentPresetStore(pg_pool, lambda: blobs).get(mine)
+    assert now is not None and (now.name, now.version) == ("Process name", 2)
+
+
+async def test_a_bambuddy_rename_to_a_taken_name_keeps_the_presets_name(
+    pg_pool: PgPool, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#10096: a Bambuddy refresh never fails on a name. A ``bambuddy`` preset that
+    Bambuddy renamed to a name another ScadBuddy preset has keeps its own name, takes the
+    rest of Bambuddy's document as its next version, and the refresh warns, naming the
+    preset that has the name."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    held = MemoryPresets()
+    await held.keep(_held(7, "Mine", "2026-11-20T01:00:00"))
+    _bind(pg_pool, _type(pg_pool, "PLA-B"), "7")
+    await adopt_held(pg_pool, blobs, held)
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    (preset,) = store.all()
+    with pg_pool.connection() as conn, conn.transaction():
+        taken, _, _ = await _made(conn, blobs, "Inland Blue @H2C")
+
+    await held.keep(_held(7, "Inland Blue @H2C", "2026-11-23T02:00:00", low="205"))
+    with caplog.at_level(logging.WARNING, logger=sb_presets.__name__):
+        assert await refresh_bambuddy(pg_pool, blobs, held) == 1
+
+    now = store.get(preset.id)
+    assert now is not None
+    assert (now.name, now.version, now.bb_updated_at) == ("Mine", 2, "2026-11-23T02:00:00")
+    assert now.mirrored_sha256 == now.sha256
+    doc = (await store.documents([preset.id]))[preset.id]
+    assert doc["nozzle_temperature_range_low"] == ["205"]
+    [warned] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert warned.getMessage() == (
+        "a Bambuddy preset kept its name: another ScadBuddy preset has its new one"
+    )
+    assert (vars(warned)["preset"], vars(warned)["holder"]) == (
+        sb_ref(preset.id),
+        sb_ref(taken),
+    )
+
+
+async def test_the_start_says_why_each_bambuddy_id_is_left(
+    pg_pool: PgPool,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10096: after the start's adoption, an id Bambuddy holds whose name a ScadBuddy
+    preset has gets a warning of its own, apart from the ids Bambuddy does not hold."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    with pg_pool.connection() as conn, conn.transaction():
+        await _made(conn, blobs, "Inland Blue @H2C")
+    held = MemoryPresets()
+    await held.keep(_held(5, "Inland Blue @H2C", "2026-11-20T01:00:00"))
+    _bind(pg_pool, _type(pg_pool, "PLA-T"), "5")
+    _bind(pg_pool, _type(pg_pool, "PLA-U"), "300")
+
+    @contextlib.asynccontextmanager
+    async def no_client(settings: StoredSettings) -> AsyncIterator[None]:
+        yield None
+
+    monkeypatch.setattr(sb_presets, "client_for", no_client)
+    monkeypatch.setattr(sb_presets, "LivePresets", lambda client: held)
+    with caplog.at_level(logging.WARNING, logger=sb_presets.__name__):
+        await sb_presets.adopt_at_start(
+            pg_pool,
+            lambda: blobs,
+            lambda: StoredSettings(bambuddy_url="http://bambuddy.test"),
+            retry_s=0,
+        )
+
+    warned = {
+        r.getMessage(): getattr(r, "bb_preset_ids", None)
+        for r in caplog.records
+        if r.levelno == logging.WARNING
+    }
+    assert warned == {
+        "a Bambuddy local preset was not adopted: a ScadBuddy preset has its name": None,
+        "bindings still name Bambuddy local presets Bambuddy does not hold;"
+        " the native slicer refuses them": [300],
+        "bindings still name Bambuddy local presets whose names ScadBuddy presets have;"
+        " the native slicer refuses them until one of each pair is renamed": [5],
+    }

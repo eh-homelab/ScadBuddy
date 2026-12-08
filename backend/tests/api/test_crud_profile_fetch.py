@@ -725,6 +725,123 @@ def test_a_file_named_as_another_preset_is_not_made_a_second_one(fetch: Fetch) -
     assert [p[1] for p in fetch.presets()] == ["0.2", "0.6", "0.8"]
 
 
+def _manual(fetch: Fetch, name: str) -> int:
+    """A ``manual`` preset named ``name``; its id."""
+    state = _state(fetch.client)
+    doc = {"name": name, "filament_type": ["PLA+"]}
+    key, sha256 = asyncio.run(keep_document(state.store.blobs, document_bytes(doc)))
+    with state.settings_store.pool.connection() as conn, conn.transaction():
+        return create_on(
+            conn, name=name, source="manual", key=key, sha256=sha256, doc=doc, made_by="t"
+        )
+
+
+@respx.mock
+def test_a_refetch_renamed_to_a_taken_name_keeps_the_presets_name(fetch: Fetch) -> None:
+    """#10096: a re-fetch never fails on a name. A file whose new name another preset has
+    is the preset's next version under the name it has, and a note names that preset."""
+    [body] = put_all(fetch, ["0.4"])
+    mirror(first_id=41)
+    no_k_profiles()
+    assert fetch.import_(ONLY_04).status_code == 200
+    [first] = own_presets(fetch)
+    taken = _manual(fetch, "Taken PLA+")
+
+    _next_run(fetch)
+    renamed = export("0.4", name="Taken PLA+", nozzle_temperature=["225"])
+    assert fetch.put(renamed, nozzle="0.4").status_code == 204
+    respx.put(f"{API}/local-presets/41").mock(
+        return_value=httpx.Response(
+            200, json={"id": 41, "name": name_of(body), "preset_type": "filament"}
+        )
+    )
+
+    r = fetch.import_(ONLY_04, key="k2")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["missing"] == ONLY_04_MISSING
+    assert r.json()["notes"] == [
+        f"H2C 0.4 mm: sb-{first['id']} keeps its name {name_of(body)}: filament preset"
+        f" sb-{taken} already has the name Taken PLA+",
+        f"H2C 0.4 mm: version 2 of {name_of(body)}; changed name, nozzle_temperature",
+    ]
+    now = next(p for p in own_presets(fetch) if p["id"] == first["id"])
+    assert (now["name"], now["version"]) == (name_of(body), 2)
+    assert own_doc(fetch, now)["nozzle_temperature"] == ["225"]
+    assert fetch.presets() == [("H2C", "0.4", f"sb-{first['id']}", name_of(body))]
+
+
+ONLY_04_MISSING = [
+    {"printer_model": "H2C", "nozzle_diameter": n, "reason": "x"} for n in ("0.2", "0.6", "0.8")
+]
+
+
+def _second_type(fetch: Fetch, **over: Any) -> Fetch:
+    """Another spool type of the same 3DFP filament, with a run of its own."""
+    state = _state(fetch.client)
+    pool = state.settings_store.pool
+    types = state.components.get(FILAMENT).types
+    type_id = types.create(_body(pool, code="PLA-TWO", tdfp_id=30173, **over)).id
+    run, _ = ProfileFetches(pool, lambda: NOZZLES).open(type_id, actor="person:test")
+    return Fetch(fetch.client, type_id, run.id, fetch.printer_id, fetch.bearer)
+
+
+@respx.mock
+def test_a_second_type_of_the_same_file_takes_the_first_types_preset(fetch: Fetch) -> None:
+    """#10096: a second spool type that fetches the same 3DFP file (the same document
+    once its own temperatures are applied) is bound to the first type's preset, as no
+    second preset can have its name."""
+    [body] = put_all(fetch, ["0.4"])
+    mirror()
+    no_k_profiles()
+    assert fetch.import_(ONLY_04).status_code == 200
+    [first] = own_presets(fetch)
+
+    second = _second_type(fetch)
+    put_all(second, ["0.4"])
+    r = second.import_(ONLY_04, key="k2")
+
+    assert r.status_code == 200, r.text
+    assert (r.json()["missing"], r.json()["presets"]) == (ONLY_04_MISSING, 1)
+    assert r.json()["notes"] == [
+        f"H2C 0.4 mm: uses sb-{first['id']}, the preset another spool type fetched from"
+        " the same file"
+    ]
+    assert own_presets(fetch) == [first]
+    assert second.presets() == [("H2C", "0.4", f"sb-{first['id']}", name_of(body))]
+
+
+@respx.mock
+def test_a_second_type_with_other_values_says_which_preset_has_the_name(fetch: Fetch) -> None:
+    """#10096: a second spool type whose own temperatures make the same file another
+    document gets no preset; its missing key names the first type's preset and what to
+    do."""
+    put_all(fetch, ["0.4"])
+    mirror()
+    no_k_profiles()
+    assert fetch.import_(ONLY_04).status_code == 200
+    [first] = own_presets(fetch)
+
+    second = _second_type(fetch, nozzle_temp_min=230, nozzle_temp_max=250)
+    put_all(second, ["0.4"])
+    r = second.import_(ONLY_04, key="k2")
+
+    assert r.status_code == 200, r.text
+    ref = f"sb-{first['id']}"
+    assert r.json()["missing"] == [
+        *ONLY_04_MISSING,
+        {
+            "printer_model": "H2C",
+            "nozzle_diameter": "0.4",
+            "reason": f"filament preset {ref}, another spool type's preset of this filament,"
+            f" already has this name: choose {ref} for this type, or rename {ref} and"
+            " fetch again",
+        },
+    ]
+    assert own_presets(fetch) == [first]
+    assert second.presets() == []
+
+
 @respx.mock
 def test_other_keys_are_kept(fetch: Fetch) -> None:
     types = _state(fetch.client).components.get(FILAMENT).types

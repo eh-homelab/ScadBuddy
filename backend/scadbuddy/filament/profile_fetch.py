@@ -64,6 +64,7 @@ from scadbuddy.filament.sb_presets import (
     create_on,
     document_bytes,
     keep_document,
+    kept_name_on,
     lock_presets_on,
     name_holder_on,
     version_on,
@@ -1168,8 +1169,18 @@ def _write_presets(conn: Conn, run: Any, ending: _Ending) -> None:
             fetch_run_id=run["id"],
             message=import_message(FROM_3DFP),
         )
+        name = f.name
         if found is None:
             holder = name_holder_on(conn, f.name, "filament")
+            if holder is not None and _same_file(conn, holder, f, w.sha256):
+                # Another spool type fetched this file (#10096): its preset is this
+                # type's too, as no second preset can have the name.
+                ending.notes.append(
+                    f"{f.printer_model} {f.nozzle} mm: uses {sb_ref(holder)}, the preset"
+                    " another spool type fetched from the same file"
+                )
+                ending.presets.append(_bound(run, f, holder, name))
+                continue
             if holder is not None:
                 # A name names one preset (#10093): the key is missing, as a file the site
                 # did not give is, until a person renames one of the two.
@@ -1177,7 +1188,7 @@ def _write_presets(conn: Conn, run: Any, ending: _Ending) -> None:
                     MissingKey(
                         printer_model=f.printer_model,
                         nozzle_diameter=f.nozzle,
-                        reason=f"filament preset {sb_ref(holder)} already has this name",
+                        reason=_taken_reason(conn, holder, f),
                     )
                 )
                 if ending.status == "imported":
@@ -1195,6 +1206,15 @@ def _write_presets(conn: Conn, run: Any, ending: _Ending) -> None:
             ending.written.append(preset_id)
         else:
             preset_id = found["id"]
+            # A re-fetch never fails on a name (#10096): a new name another preset has
+            # is not taken, and the rest of the file is.
+            name, holder = kept_name_on(conn, preset_id, f.name)
+            if holder is not None:
+                ending.notes.append(
+                    f"{f.printer_model} {f.nozzle} mm: {sb_ref(preset_id)} keeps its name"
+                    f" {name}: filament preset {sb_ref(holder)} already has the name {f.name}"
+                )
+            made["name"] = name
             version = version_on(conn, preset_id, **made, fork=None)
             if version is not None:
                 ending.written.append(preset_id)
@@ -1202,19 +1222,51 @@ def _write_presets(conn: Conn, run: Any, ending: _Ending) -> None:
                 named = ", ".join(keys[:MAX_NAMED_KEYS])
                 more = len(keys) - MAX_NAMED_KEYS
                 ending.notes.append(
-                    f"{f.printer_model} {f.nozzle} mm: version {version} of {f.name}"
+                    f"{f.printer_model} {f.nozzle} mm: version {version} of {name}"
                     + (f"; changed {named}" if named else "")
                     + (f" and {more} more" if more > 0 else "")
                 )
-        ending.presets.append(
-            TypePreset(
-                type_id=run["type_id"],
-                printer_model=f.printer_model,
-                nozzle_diameter=f.nozzle,
-                slicer_filament=sb_ref(preset_id),
-                slicer_filament_name=f.name,
-            )
-        )
+        ending.presets.append(_bound(run, f, preset_id, name))
+
+
+def _bound(run: Any, f: _File, preset_id: int, name: str) -> TypePreset:
+    """The run's type bound to preset ``preset_id``, named ``name``, at ``f``'s key."""
+    return TypePreset(
+        type_id=run["type_id"],
+        printer_model=f.printer_model,
+        nozzle_diameter=f.nozzle,
+        slicer_filament=sb_ref(preset_id),
+        slicer_filament_name=name,
+    )
+
+
+def _fetched_sha256(conn: Conn, holder: int, f: _File) -> str | None:
+    """The document hash of preset ``holder`` when it is a ``3dfp`` preset of ``f``'s
+    printer model and nozzle (another spool type's fetch of this filament), else
+    ``None``."""
+    row = conn.execute(
+        "SELECT sha256 FROM filament_presets WHERE id = %s AND source = '3dfp'"
+        " AND printer_model = %s AND nozzle_diameter = %s",
+        (holder, f.printer_model, f.nozzle),
+    ).fetchone()
+    return None if row is None else str(row["sha256"])
+
+
+def _same_file(conn: Conn, holder: int, f: _File, sha256: str) -> bool:
+    """Whether preset ``holder`` is a fetched preset of ``f``'s key whose document is
+    ``sha256``'s: the same file, with the same temperatures applied."""
+    return _fetched_sha256(conn, holder, f) == sha256
+
+
+def _taken_reason(conn: Conn, holder: int, f: _File) -> str:
+    """Why ``f``'s key gets no preset when preset ``holder`` has its name (#10093)."""
+    ref = sb_ref(holder)
+    if _fetched_sha256(conn, holder, f) is None:
+        return f"filament preset {ref} already has this name"
+    return (
+        f"filament preset {ref}, another spool type's preset of this filament, already has"
+        f" this name: choose {ref} for this type, or rename {ref} and fetch again"
+    )
 
 
 def _failed(error: str, missing: dict[tuple[str, str], str]) -> _Ending:
