@@ -65,6 +65,7 @@ from scadbuddy.crud.client import CrudUnavailableError
 from scadbuddy.filament.colour import same_opacity
 from scadbuddy.filament.models import EffectivePreset, FilamentInventorySpool, HeldTrays
 from scadbuddy.print_library.reads import LibraryReads, reads_for, served_reads
+from scadbuddy.slicing.own_presets import sb_id
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +179,10 @@ class SpoolOption(BaseModel):
     #: for: an SB spool's preset is one per size, so the dialog states it only for this
     #: size. ``None`` when no size was read.
     slicer_filament_size: str | None = None
+    #: The ``sb-<id>`` ref of the SB spool's preset for that size when it is one of
+    #: ScadBuddy's own (#10093): two of them may share `slicer_filament_name`, and the
+    #: resolver takes the preset by this ref. ``None`` for any other preset.
+    slicer_filament_ref: str | None = None
     #: The SB spool's grams left (its ledger), or Bambuddy's own reconciled figure for a
     #: spool loaded in the chosen printer, which wins where both exist.
     remaining_g: float | None = None
@@ -545,6 +550,7 @@ def build_options(
             slicer_filament_name=preset.slicer_filament_name if preset else None,
             slicer_filament_from=preset_from(preset),
             slicer_filament_size=nozzle,
+            slicer_filament_ref=own_ref(preset),
             storage_location=spool.names.location,
             loaded=(
                 LoadedAt(
@@ -593,6 +599,7 @@ def name_presets(
         option.slicer_filament_name = preset.slicer_filament_name if preset else None
         option.slicer_filament_from = preset_from(preset)
         option.slicer_filament_size = nozzle
+        option.slicer_filament_ref = own_ref(preset)
     return options
 
 
@@ -614,6 +621,7 @@ def name_held_presets(
         option.slicer_filament_name = preset.slicer_filament_name if preset else None
         option.slicer_filament_from = preset_from(preset)
         option.slicer_filament_size = nozzle
+        option.slicer_filament_ref = own_ref(preset)
     return options
 
 
@@ -622,6 +630,13 @@ def preset_from(preset: EffectivePreset | None) -> Literal["spool", "type"] | No
     if preset is None:
         return None
     return "spool" if preset.overridden else "type"
+
+
+def own_ref(preset: EffectivePreset | None) -> str | None:
+    """`SpoolOption.slicer_filament_ref` of an SB spool's effective ``preset``."""
+    if preset is None or sb_id(preset.slicer_filament) is None:
+        return None
+    return preset.slicer_filament
 
 
 def _options(

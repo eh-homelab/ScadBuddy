@@ -92,12 +92,14 @@ async def _make(
     bb_id: int | None = None,
     instance: str | None = None,
     kind: PresetKind = "filament",
+    name: str | None = None,
 ) -> int:
+    """A preset of ``doc``, named ``name``, else as ``doc`` names itself."""
     key, sha256 = await keep_document(blobs, document_bytes(doc))
     with pool.connection() as conn, conn.transaction():
         return create_on(
             conn,
-            name=doc["name"],
+            name=name or doc["name"],
             source=source,  # type: ignore[arg-type]
             key=key,
             sha256=sha256,
@@ -829,10 +831,11 @@ async def test_a_lost_create_left_behind_a_newer_version_is_named_on_the_preset(
     blobs = LocalBlobStore(tmp_path / "blobs")
     store = FilamentPresetStore(pg_pool, lambda: blobs)
     made = await _make(pg_pool, blobs, {"name": "Twice", "nozzle_temperature_range_low": ["200"]})
-    await _make(
-        pg_pool, blobs, {"name": "Twice", "filament_type": ["PETG"]}, bb_id=41, instance=HERE
-    )
+    doc = {"name": "Twice", "filament_type": ["PETG"]}
+    await _make(pg_pool, blobs, doc, bb_id=41, instance=HERE, name="Once")
     with pg_pool.connection() as conn:
+        # Two presets of one name, as data written before #10093 may hold.
+        conn.execute("UPDATE filament_presets SET name = 'Twice' WHERE bb_preset_id = 41")
         conn.execute("UPDATE filament_presets SET mirrored_sha256 = sha256 WHERE bb_preset_id = 41")
         conn.execute("UPDATE filament_presets SET mirror_create_floor = 40 WHERE id = %s", (made,))
     listed(_preset_json(41, "Twice"), _preset_json(42, "Twice"))

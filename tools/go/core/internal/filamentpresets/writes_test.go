@@ -305,6 +305,9 @@ func TestEditMapsEachFailureType(t *testing.T) {
 			status: 422, code: "key_refused", ext: "key", extValue: `"printhost_apikey"`},
 		{failure: Failure{Type: "idempotency_key_reused", Message: "another body"}, status: 422, code: "idempotency_key_reused", problemType: keyReusedProblem},
 		{failure: Failure{Type: "invalid_input", Message: "set.a: not a string", Detail: json.RawMessage(`[{"loc":["set","a"],"msg":"not a string"}]`)}, status: 422, code: "invalid_input"},
+		// #10093: a name names one preset of its kind.
+		{failure: Failure{Type: "name_taken", Message: "Another filament preset, sb-2, has this name: choose another name.", Detail: json.RawMessage(`"sb-2"`)},
+			status: 409, code: "name_taken", ext: "preset_ref", extValue: `"sb-2"`, wantedDetail: "Another filament preset, sb-2, has this name: choose another name."},
 		{failure: Failure{Type: "mirror_off"}, path: "mirror", status: 409, code: "mirror_off"},
 		{failure: Failure{Type: "not_configured"}, path: "mirror", status: 409, code: "not_configured"},
 		{failure: Failure{Type: "instance_changed"}, path: "mirror", status: 409, code: "instance_changed"},

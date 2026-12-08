@@ -989,3 +989,14 @@ async def test_a_rebase_onto_another_kind_is_kind_mismatch(pg_pool: PgPool, tmp_
         f"filament preset {process} is a process preset and sb-{filament} a filament one"
     )
     assert (_pin_row(pg_pool, filament), _pin_row(pg_pool, process), writes.blobs.keys()) == before
+
+
+async def test_a_fork_to_a_taken_name_is_name_taken(pg_pool: PgPool, tmp_path: Path) -> None:
+    """#10093: a fork named as its base, or as any other preset of its kind, is refused."""
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Base", "a": "1"})
+
+    error = await _refused(writes.fork(base, "Base"))
+
+    assert (error.type, error.details) == ("name_taken", (f"sb-{base}",))
+    assert _count(pg_pool) == 1

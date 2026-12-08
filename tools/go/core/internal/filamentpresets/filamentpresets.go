@@ -107,6 +107,8 @@ const (
 	invalidInput        = "invalid_input"
 	writePending        = "preset_write_pending"
 	writesNotConfigured = "writes_not_configured"
+	// nameTaken is a new name that another preset of the same kind has (#10093).
+	nameTaken = "name_taken"
 
 	// The process presets' codes (filament/process_presets.py) and a re-base across kinds.
 	noSystemPresets      = "no_system_presets"
@@ -146,6 +148,7 @@ var problems = map[string]struct {
 	invalidInput:        {http.StatusUnprocessableEntity, "The request is not a valid write."},
 	writePending:        {http.StatusServiceUnavailable, "The write has not answered yet, and it may still run. Send it again with the same Idempotency-Key."},
 	writesNotConfigured: {http.StatusServiceUnavailable, "Preset writes need Temporal, and this server has no address for it."},
+	nameTaken:           {http.StatusConflict, "Another preset of the same kind has this name: choose another name."},
 
 	noSystemPresets:      {http.StatusServiceUnavailable, "This server has no Bambu Studio presets to copy from."},
 	systemPresetNotFound: {http.StatusNotFound, "Bambu Studio has no process preset of that name."},

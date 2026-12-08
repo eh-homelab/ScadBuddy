@@ -86,7 +86,7 @@ var activityCodes = map[string]bool{
 	notConfigured: true, instanceChanged: true, notMirrored: true,
 	keyInherited: true, notAFork: true, baseMoved: true, cycle: true, depthExceeded: true, sameBase: true,
 	notAConflict: true, baseNotFound: true, typeNotFound: true,
-	noSystemPresets: true, systemPresetNotFound: true, kindMismatch: true,
+	noSystemPresets: true, systemPresetNotFound: true, kindMismatch: true, nameTaken: true,
 }
 
 // Edited is the answer of an edit, a restore, a pull, a detach and a re-base: whether it
@@ -339,6 +339,11 @@ func (x *writer) run(w http.ResponseWriter, r *http.Request, write Write, bound 
 			var key string
 			if json.Unmarshal(f.Detail, &key) == nil {
 				extra = append(extra, httpx.Field{Key: "key", Value: key})
+			}
+		case nameTaken:
+			var ref string
+			if json.Unmarshal(f.Detail, &ref) == nil {
+				extra = append(extra, httpx.Field{Key: "preset_ref", Value: ref})
 			}
 		}
 		writeCodeDetail(w, r, f.Type, f.Message, extra...)

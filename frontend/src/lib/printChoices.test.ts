@@ -46,6 +46,19 @@ describe('ownPresetChosen (#10073)', () => {
     expect(chosen(trayRow(SPEEDY.name, '0.2'))).toBeNull()
   })
 
+  it("tells a native tray's SB spool by its preset's ref when two presets share its name (#10093)", () => {
+    const shared = 'Inland PLA+/Pro Blue (3DFP tSyCloTJg) @H2C'
+    const presets: FilamentPresetOption[] = [
+      { ref: { source: 'local', id: 'sb-147' }, name: shared },
+      { ref: { source: 'cloud', id: 'GFSA04' }, name: shared },
+    ]
+    const tray = { ...trayRow(shared), slicer_filament_ref: 'sb-147' }
+    expect(ownPresetChosen([{ slot_id: 1, spool_id: tray.spool_id }], [tray], {}, presets, '0.4')).toBe(true)
+    const bambu = { ...trayRow(shared), slicer_filament_ref: null }
+    // No ref: the spool's preset is not ScadBuddy's, though an own preset shares its name.
+    expect(ownPresetChosen([{ slot_id: 1, spool_id: bambu.spool_id }], [bambu], {}, presets, '0.4')).toBe(false)
+  })
+
   it("cannot tell a native SB spool on a Bambu system preset: its stored name lacks the listed name's suffix (#10081)", () => {
     // The resolver adds ` @BBL H2C` when it looks the preset up (`bambuddy/resolver.py` `_fits`); the list
     // names it with the suffix, so a name read without it finds no row and the dialog keeps its hedged text.

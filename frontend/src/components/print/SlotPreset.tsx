@@ -1,7 +1,7 @@
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { FilamentPresetOption, PresetRef, SlotNeed, SpoolOption } from '../../api/types'
-import { refKey } from '../../lib/printChoices'
+import { presetLabels, refKey } from '../../lib/printChoices'
 
 type Props = {
   slot: SlotNeed
@@ -26,7 +26,7 @@ const OWN = 'own'
  * server names the spool's preset for one nozzle size (`slicer_filament_size`); for any
  * other size the option states no name, only the order the slicer reads them in.
  */
-function ownPreset(spool: SpoolOption | undefined, size: string): { label: string; from: string | null } {
+function ownPreset(spool: SpoolOption | undefined, size: string, labels: Map<string, string>): { label: string; from: string | null } {
   if (!spool) return { label: "The spool's own preset", from: null }
   if (spool.slicer_filament_size && Number(spool.slicer_filament_size) !== Number(size)) {
     return {
@@ -35,8 +35,10 @@ function ownPreset(spool: SpoolOption | undefined, size: string): { label: strin
     }
   }
   if (spool.slicer_filament_name) {
+    // A ScadBuddy preset that shares its name with another is named with its ref (#10093).
+    const named = spool.slicer_filament_ref ? labels.get(refKey({ source: 'local', id: spool.slicer_filament_ref })) : undefined
     return {
-      label: `Spool's preset: ${spool.slicer_filament_name}`,
+      label: `Spool's preset: ${named ?? spool.slicer_filament_name}`,
       from:
         spool.slicer_filament_from === 'spool'
           ? `Set on the spool, for a ${size} mm nozzle.`
@@ -65,7 +67,8 @@ function materialFamily(material: string | null | undefined): string {
  */
 export function SlotPreset({ slot, presets, chosen, size, spool, onChange }: Props) {
   const id = `preset-override-${slot.slot_id}`
-  const own = ownPreset(spool, size)
+  const labels = presetLabels(presets)
+  const own = ownPreset(spool, size, labels)
   const family = materialFamily(slot.material)
   const offered = presets.filter(
     (row) =>
@@ -87,7 +90,7 @@ export function SlotPreset({ slot, presets, chosen, size, spool, onChange }: Pro
           <SelectItem value={OWN}>{own.label}</SelectItem>
           {offered.map((row) => (
             <SelectItem key={refKey(row.ref)} value={refKey(row.ref)}>
-              {row.name}
+              {labels.get(refKey(row.ref)) ?? row.name}
             </SelectItem>
           ))}
         </SelectContent>
