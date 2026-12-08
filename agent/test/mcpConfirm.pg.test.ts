@@ -371,11 +371,24 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(keys).toHaveLength(4)
     })
 
-    it('a release that fails keeps the approval used, and the audit row says why (#10098)', async () => {
+    it.each([
+      {
+        // #10098: the API is down or does not serve the release route.
+        name: 'a release that throws',
+        release: async () => {
+          throw new Error('a prepared action given back failed (HTTP 404)')
+        },
+        details: ["the approval's use could not be given back", 'HTTP 404'],
+      },
+      {
+        // #10104: the API found no used row to give back.
+        name: 'a release that answers false',
+        release: async () => undefined,
+        details: ["the approval's use was not given back, so it stays used"],
+      },
+    ])('$name keeps the approval used, and the audit row says why', async ({ release, details }) => {
       const routes = new SqlApprovals(db.sql)
-      routes.release = async () => {
-        throw new Error('a prepared action given back failed (HTTP 404)')
-      }
+      routes.release = release
       const failing = new ApprovalService({
         routes,
         events: new EventLog(new PgEventRows(db.sql)),
@@ -414,8 +427,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
       expect(firstText(run.result)).toContain('preset_write_pending')
       expect(firstText(run.result)).not.toContain('call confirm_action again')
       expect(run).toMatchObject({ outcome: 'error', approvalId: prepared.pending_action_id, ran: { tool: 'pending_write' } })
-      expect(run.detail).toContain("the approval's use could not be given back")
-      expect(run.detail).toContain('HTTP 404')
+      for (const detail of details) expect(run.detail).toContain(detail)
       expect(run.detail).toContain('preset_write_pending')
       // The approval stays used: a second confirm is refused and runs nothing.
       const replay = await runTool(confirmTool, args, ctx)
