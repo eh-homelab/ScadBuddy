@@ -787,7 +787,10 @@ def _preset_links(conn: Conn, instance: str | None) -> dict[int, datetime | None
     ``bambuddy`` preset that kept its name keeps the stamp it had on its row
     (`sb_presets._take_version`), and its current version holds Bambuddy's of the last
     read, also after a rename only, which writes no version (#10109), so a ``bambuddy``
-    preset's time is the later of its row's and its current version's (#10105)."""
+    preset's time is the later of its row's and its current version's (#10105). A rename
+    only moves that version's stamp in place, so the Presets view's history
+    (`Detail.versions`) shows Bambuddy's later time for it, not the time its document was
+    taken."""
     links: dict[int, datetime | None] = {}
     for row in conn.execute(
         "SELECT p.bb_preset_id, p.bb_updated_at,"
