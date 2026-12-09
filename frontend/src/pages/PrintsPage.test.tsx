@@ -1180,7 +1180,6 @@ describe('one list (#3745): the printers above, each print once below', () => {
     const printing: PrinterNow = {
       ...PRINTERS_NOW[1]!,
       job_name: 'Luna keychain',
-      id: 'archive:41',
       archive_id: 41,
       linked: false,
       scadbuddy: { ...keychain.scadbuddy!, archive_id: null },

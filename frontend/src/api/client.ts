@@ -441,7 +441,6 @@ function modelFilterParams({ q, tags, origin }: Omit<ModelFilters, 'sort'>): URL
   return query
 }
 
-/** A JSON call to `API_BASE` + `path`; a non-2xx answer throws `ApiError`. Feature clients (`api/filament.ts`) build on it. */
 /**
  * #10142 — `GET /prints` with this header at `1` asks for ScadBuddy's own records only.
  * Go core serves the list from them and ignores it; Python's route reads Bambuddy, so it
@@ -449,6 +448,7 @@ function modelFilterParams({ q, tags, origin }: Omit<ModelFilters, 'sort'>): URL
  */
 export const RECORDS_ONLY_HEADER = 'X-ScadBuddy-Records-Only'
 
+/** A JSON call to `API_BASE` + `path`; a non-2xx answer throws `ApiError`. Feature clients (`api/filament.ts`) build on it. */
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await requestWithStatus<T>(path, init)).body
 }
@@ -2770,8 +2770,8 @@ export const api = {
   getFarmStats: () => request<ArchiveStats>('/farm/stats'),
 
   /** #308 — the print history, newest first, a page at a time; `cursor` is the last
-   * page's `next_cursor`. */
-  /** With `recordsOnly`, the read asks for ScadBuddy's own records only (`RECORDS_ONLY_HEADER`). */
+   * page's `next_cursor`. With `recordsOnly`, the read asks for ScadBuddy's own records only
+   * (`RECORDS_ONLY_HEADER`). */
   listPrints: (
     filters: PrintFilters,
     page: { cursor?: string | null; limit?: number } = {},
