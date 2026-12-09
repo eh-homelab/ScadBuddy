@@ -155,7 +155,7 @@ function PrintersReadError({ error }: { error: string | null }) {
   if (error === null) return null
   return (
     <p role="status" className="mb-3 text-[13px] text-subtle" data-testid="now-printing-error">
-      Could not read the printers, so jobs printing now may be missing: {error}
+      Could not read the printers, so jobs printing now may be out of date or missing: {error}
     </p>
   )
 }

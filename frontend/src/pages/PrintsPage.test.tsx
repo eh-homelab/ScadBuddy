@@ -868,6 +868,25 @@ describe('TemplatePrintsPage (#310): a template’s Prints tab', () => {
     expect(screen.queryByText('Printing 66% · 54m left')).toBeNull()
   })
 
+  it("leaves another template's job out of Happening when its printer still lists this template's stale print", async () => {
+    // Printer 2 prints the gear template, with no archive yet; the history still marks
+    // this template's archive 37 printing on printer 2, whose end Bambuddy missed.
+    setPrintersNow([
+      PRINTERS_NOW[0]!,
+      { ...PRINTERS_NOW[1]!, archive_id: null, scadbuddy: { ...PRINTERS_NOW[1]!.scadbuddy!, slug: 'gear', archive_id: null } },
+      PRINTERS_NOW[2]!,
+    ])
+    server.use(
+      http.get('/api/v1/prints', () =>
+        HttpResponse.json({ items: [{ ...summaryOf(37), status: 'printing' }], next_cursor: null } satisfies PrintPage),
+      ),
+    )
+    render('/m/name-keychain/prints')
+    await waitFor(async () => expect(await shown()).toEqual(['37']))
+    expect(screen.queryByRole('list', { name: 'Happening' })).toBeNull()
+    expect(screen.queryByText('Printing 66% · 54m left')).toBeNull()
+  })
+
   it('lists only this template’s prints, with no template filter', async () => {
     let asked: string | null = null
     server.use(
