@@ -295,7 +295,6 @@ function jobsOf(live: readonly LiveJob[], copies: readonly PrintGroupCopy[]): Ma
     if (copy.archive_id !== null) {
       const job = working.find((candidate) => candidate.key === `archive:${copy.archive_id}`)
       if (job) jobs.set(copyId(copy), job)
-      continue
     }
     const printer = copy.printer ?? (copy.printer_id !== null ? `bambuddy:${copy.printer_id}` : null)
     if (printer === null) continue
@@ -303,6 +302,7 @@ function jobsOf(live: readonly LiveJob[], copies: readonly PrintGroupCopy[]): Ma
     if (!newest || startedMs(copy) > startedMs(newest)) newestOn.set(printer, copy)
   }
   for (const copy of newestOn.values()) {
+    if (copy.archive_id !== null) continue
     const job = working.find(
       (candidate) =>
         candidate.key.startsWith('printer:') &&
