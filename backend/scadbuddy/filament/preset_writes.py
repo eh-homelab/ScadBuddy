@@ -911,7 +911,7 @@ def _unused(preset_id: int, used: UsedBy) -> None:
     """Refuse a delete of a preset something names (`PRESET_IN_USE`, detail: ``used``)."""
     if used.any():
         counts = ", ".join(
-            f"{len(rows)} {field}" for field, rows in used.model_dump().items() if rows
+            f"{field} {len(rows)}" for field, rows in used.model_dump().items() if rows
         )
         raise _refused(
             PRESET_IN_USE, f"filament preset {preset_id} is in use: {counts}", used.model_dump()

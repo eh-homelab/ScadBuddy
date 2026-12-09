@@ -1,7 +1,7 @@
 // Package filamentpresets is ScadBuddy's own filament and process presets in Go (#7204,
 // #9991, area filament-presets): the list, one preset with its versions and current
 // document, and the keys that changed between two versions, and the writes: copy, edit,
-// restore, send again, and a fork's fork, pull, detach and re-base. Bambu Studio's own
+// restore, send again, delete (#10123), and a fork's fork, pull, detach and re-base. Bambu Studio's own
 // process presets are listed, and one is copied as a process preset (systemcopy.go). A preset's document is a blob, read through
 // internal/blobstore's OpenKey. Go writes no row here: each write is a Python activity on
 // the library queue (filament/preset_writes.py, preset_fork_writes.py), which Go starts
@@ -66,6 +66,7 @@ func Public(pool *pgxpool.Pool, blobs Blobs, starter Starter) []auth.Public {
 		route(http.MethodPost, fromSystemPath, writes.fromSystem),
 		route(http.MethodPost, copyPath, writes.copy),
 		route(http.MethodPatch, detailPath, writes.edit),
+		route(http.MethodDelete, detailPath, writes.delete),
 		route(http.MethodPost, mirrorPath, writes.mirror),
 		route(http.MethodPost, restorePath, writes.restore),
 		route(http.MethodPost, forkPath, writes.fork),
@@ -109,6 +110,11 @@ const (
 	writesNotConfigured = "writes_not_configured"
 	// nameTaken is a new name that another preset of the same kind has (#10093).
 	nameTaken = "name_taken"
+	// The delete's codes (#10123): something names the preset, Bambuddy did not delete its
+	// copy, or a mirror run held the mirror's lock.
+	presetInUse    = "preset_in_use"
+	bambuddyFailed = "bambuddy_failed"
+	mirrorBusy     = "mirror_busy"
 
 	// The process presets' codes (filament/process_presets.py) and a re-base across kinds.
 	noSystemPresets      = "no_system_presets"
@@ -149,6 +155,9 @@ var problems = map[string]struct {
 	writePending:        {http.StatusServiceUnavailable, "The write has not answered yet, and it may still run. Send it again with the same Idempotency-Key."},
 	writesNotConfigured: {http.StatusServiceUnavailable, "Preset writes need Temporal, and this server has no address for it."},
 	nameTaken:           {http.StatusConflict, "Another preset of the same kind has this name: choose another name."},
+	presetInUse:         {http.StatusConflict, "A spool type, a spool, an AMS slot or a fork uses this preset."},
+	bambuddyFailed:      {http.StatusBadGateway, "Bambuddy did not delete the preset's copy. Nothing was deleted."},
+	mirrorBusy:          {http.StatusConflict, "The Bambuddy mirror is sending presets: try the delete again."},
 
 	noSystemPresets:      {http.StatusServiceUnavailable, "This server has no Bambu Studio presets to copy from."},
 	systemPresetNotFound: {http.StatusNotFound, "Bambu Studio has no process preset of that name."},

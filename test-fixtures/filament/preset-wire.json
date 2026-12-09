@@ -20,6 +20,7 @@
     "mirror_error_at": null,
     "used_by_types": 1,
     "used_by_spools": 2,
+    "used_by_slots": 0,
     "created_at": "2026-11-26T10:00:00Z",
     "updated_at": "2026-11-26T12:30:00.123456Z",
     "base": null,
@@ -51,6 +52,7 @@
     "mirror_error_at": null,
     "used_by_types": 1,
     "used_by_spools": 0,
+    "used_by_slots": 0,
     "created_at": "2026-12-06T10:00:00Z",
     "updated_at": "2026-12-06T11:00:00.654321Z",
     "base": {"id": 7, "ref": "sb-7", "name": "Bambu PLA Basic @H2C 0.4", "version": 3},
@@ -84,6 +86,7 @@
     "mirror_error_at": null,
     "used_by_types": 1,
     "used_by_spools": 2,
+    "used_by_slots": 0,
     "created_at": "2026-11-26T10:00:00Z",
     "updated_at": "2026-11-26T12:30:00.123456Z",
     "base": null,
@@ -138,6 +141,7 @@
     "mirror_error_at": null,
     "used_by_types": 1,
     "used_by_spools": 0,
+    "used_by_slots": 0,
     "created_at": "2026-12-06T10:00:00Z",
     "updated_at": "2026-12-06T11:00:00.654321Z",
     "base": {"id": 7, "ref": "sb-7", "name": "Bambu PLA Basic @H2C 0.4", "version": 3},
@@ -208,6 +212,7 @@
     "mirror_error_at": null,
     "used_by_types": 0,
     "used_by_spools": 0,
+    "used_by_slots": 0,
     "created_at": "2026-12-06T13:00:00Z",
     "updated_at": "2026-12-06T13:00:00Z",
     "base": null,
@@ -239,6 +244,7 @@
     "mirror_error_at": null,
     "used_by_types": 0,
     "used_by_spools": 0,
+    "used_by_slots": 0,
     "created_at": "2026-12-06T13:00:00Z",
     "updated_at": "2026-12-06T13:00:00Z",
     "base": null,
@@ -304,6 +310,7 @@
       "mirror_error_at": null,
       "used_by_types": 1,
       "used_by_spools": 2,
+      "used_by_slots": 0,
       "created_at": "2026-11-26T10:00:00Z",
       "updated_at": "2026-11-26T12:30:00.123456Z",
       "base": null,
@@ -365,6 +372,7 @@
       "mirror_error_at": null,
       "used_by_types": 1,
       "used_by_spools": 2,
+      "used_by_slots": 0,
       "created_at": "2026-11-26T10:00:00Z",
       "updated_at": "2026-11-26T12:30:00.123456Z",
       "base": null,
@@ -375,5 +383,12 @@
       "conflicts": null,
       "changes_error": null
     }
+  },
+  "deleted": {
+    "preset_id": 2,
+    "ref": "sb-2",
+    "version": 1,
+    "bambuddy": "deleted",
+    "commit": "0c4d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d"
   }
 }

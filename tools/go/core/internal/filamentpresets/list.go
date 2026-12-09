@@ -35,8 +35,10 @@ type Row struct {
 	MirrorErrorAt      *jsonv.Time `json:"mirror_error_at"`
 	UsedByTypes        int64       `json:"used_by_types"`
 	UsedBySpools       int64       `json:"used_by_spools"`
-	CreatedAt          jsonv.Time  `json:"created_at"`
-	UpdatedAt          jsonv.Time  `json:"updated_at"`
+	// UsedBySlots is how many AMS slots' saved presets name the preset's ref (#10123).
+	UsedBySlots int64      `json:"used_by_slots"`
+	CreatedAt   jsonv.Time `json:"created_at"`
+	UpdatedAt   jsonv.Time `json:"updated_at"`
 
 	// A fork's pin (#9990): Base is its base at the base's current version, BaseVersion the
 	// base's version it follows and OwnKeys the keys it sets itself; each is null for a
@@ -58,13 +60,14 @@ type Row struct {
 }
 
 // selectRows reads presets with their binding counts: the distinct types and spools whose
-// bindings name each by the generated preset_id column (sb_presets.py BINDINGS). A fork's
-// base row and its version at the pin give the base's ref and the two blob keys.
+// bindings name each by the generated preset_id column (sb_presets.py BINDINGS), and the AMS
+// slots whose saved preset is its ref. A fork's base row and its version at the pin give the
+// base's ref and the two blob keys. Each caller leaves out a deleted preset (#10123).
 const selectRows = `
 	SELECT p.id, p.kind, p.name, p.source, p.version, p.type_id::text, p.printer_model,
 	       p.nozzle_diameter, p.filament_type, p.filament_colour, p.compatible_printers,
 	       p.sha256, p.bb_preset_id, p.bb_instance, p.mirrored_sha256, p.mirror_error,
-	       p.mirror_error_at, t.n, s.n, p.created_at, p.updated_at, p.blob_key,
+	       p.mirror_error_at, t.n, s.n, sl.n, p.created_at, p.updated_at, p.blob_key,
 	       p.base_id, base.name, base.version, base.blob_key, p.base_version, p.own_keys, bv.blob_key
 	FROM filament_presets p
 	LEFT JOIN filament_presets base ON base.id = p.base_id
@@ -72,7 +75,9 @@ const selectRows = `
 	LEFT JOIN LATERAL (SELECT count(DISTINCT b.type_id) AS n FROM filament_spool_type_presets b
 	                   WHERE b.preset_id = p.id) t ON true
 	LEFT JOIN LATERAL (SELECT count(DISTINCT b.spool_id) AS n FROM filament_spool_presets b
-	                   WHERE b.preset_id = p.id) s ON true`
+	                   WHERE b.preset_id = p.id) s ON true
+	LEFT JOIN LATERAL (SELECT count(*) AS n FROM printer_slot_presets sp
+	                   WHERE sp.preset_id = 'sb-' || p.id) sl ON true`
 
 func scanRows(rows pgx.Rows) ([]Row, error) {
 	defer rows.Close()
@@ -85,7 +90,7 @@ func scanRows(rows pgx.Rows) ([]Row, error) {
 		if err := rows.Scan(&r.ID, &r.Kind, &r.Name, &r.Source, &r.Version, &r.TypeID, &r.PrinterModel,
 			&r.NozzleDiameter, &r.FilamentType, &r.FilamentColour, &r.CompatiblePrinters,
 			&r.SHA256, &r.BBPresetID, &r.BBInstance, &mirrored, &r.MirrorError,
-			&r.MirrorErrorAt, &r.UsedByTypes, &r.UsedBySpools, &r.CreatedAt, &r.UpdatedAt,
+			&r.MirrorErrorAt, &r.UsedByTypes, &r.UsedBySpools, &r.UsedBySlots, &r.CreatedAt, &r.UpdatedAt,
 			&r.blobKey, &baseID, &baseName, &baseVersion, &baseKey, &r.BaseVersion, &r.OwnKeys,
 			&pinKey); err != nil {
 			return nil, err
@@ -122,7 +127,7 @@ func List(ctx context.Context, pool *pgxpool.Pool, blobs Blobs, kind, source, ty
 		kind = "filament"
 	}
 	res, err := pool.Query(ctx, selectRows+`
-		WHERE p.kind = $1 AND ($2::text IS NULL OR p.source = $2::text) AND ($3::uuid IS NULL OR p.type_id = $3::uuid)
+		WHERE p.deleted_at IS NULL AND p.kind = $1 AND ($2::text IS NULL OR p.source = $2::text) AND ($3::uuid IS NULL OR p.type_id = $3::uuid)
 		ORDER BY lower(p.name), p.id`, kind, given(source), given(typeID))
 	if err != nil {
 		return nil, err
