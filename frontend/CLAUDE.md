@@ -509,8 +509,10 @@ same way, `vite.config.ts`).
   because core does not serve the area yet. The tab then shows "Presets are not on yet on
   this server." in place of the table, and the page shows it in place of the versions and the
   document (`PresetsTab.tsx`, `PresetPage.tsx`). "Delete…" (#10123, `PresetForms.tsx`
-  `DeleteDialog`) is off while a type, a spool, an AMS slot or a fork uses the preset, and says
-  which (`presetWrites.ts` `inUseText`); its confirm sends core's `DELETE` with the shown version and
+  `DeleteDialog`) is off while a type, a spool, an AMS slot, a fork, a remembered print choice or
+  an open order item's quote uses the preset (the detail's counts, `used_by_choices` and
+  `used_by_quotes` since #10158), and says which and what to do (`presetWrites.ts` `inUseText`);
+  the mock's `PROCESS_PRESET` has a remembered choice and an open quote (`Seeded.uses`). Its confirm sends core's `DELETE` with the shown version and
   a key, a 409 `preset_in_use` closes it and names what uses the preset now, remembered print choices and open order items' quotes included (`deleteFailure`), and
   a delete that landed replaces the page with what it did to the Bambuddy copy (`deletedCopyText`).
   Codes and labels (#6955): `/x/:code` (`pages/CodePage.tsx`) asks `GET /api/v1/codes/{code}` and opens

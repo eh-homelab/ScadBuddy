@@ -251,7 +251,7 @@ func (x *writer) mirror(w http.ResponseWriter, r *http.Request) {
 		unreadable(w, r, result)
 		return
 	}
-	row, _, _, err := read(r.Context(), x.pool, id)
+	stored, err := read(r.Context(), x.pool, id)
 	if errors.Is(err, errNoPreset) {
 		writeCode(w, r, presetNotFound)
 		return
@@ -261,7 +261,7 @@ func (x *writer) mirror(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The row carries a behind fork's changes and conflicts, as the list and the detail do.
-	answer(w, r, MirrorAgainOutcome{Outcome: outcome, Preset: withForkState(r.Context(), x.blobs, []Row{*row})[0]})
+	answer(w, r, MirrorAgainOutcome{Outcome: outcome, Preset: withForkState(r.Context(), x.blobs, []Row{stored.Row})[0]})
 }
 
 // begin checks what every write on a preset checks before its body: the path's preset id,

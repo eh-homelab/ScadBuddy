@@ -2475,7 +2475,7 @@ describe('filament preset read tools (#7204)', () => {
       bb_preset_id: true, bb_instance: true, mirror: true, mirror_error: true, mirror_error_at: true,
       used_by_types: true, used_by_spools: true, used_by_slots: true, created_at: true, updated_at: true,
       base: true, base_version: true, own_keys: true, behind: true, changes: true, conflicts: true, changes_error: true,
-      versions: true, document: true, document_error: true, forks: true,
+      versions: true, document: true, document_error: true, forks: true, used_by_choices: true, used_by_quotes: true,
     })
     const version = keys<FilamentPresetVersion>({
       version: true, sha256: true, made_by: true, made_at: true, fetch_run_id: true, bb_updated_at: true,
