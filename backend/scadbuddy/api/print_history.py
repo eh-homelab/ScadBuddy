@@ -165,8 +165,9 @@ class PrintSummary(_Response):
     #: The row's key in the list, stable across pages. This handler gives
     #: ``archive:<archive id>``. Go core's answer gives the copy's id
     #: (``tools/go/core/internal/printgroups`` ``Copy.ID``): ``lan:<run>:<start>`` for every
-    #: LAN start, with an archive or not, and ``archive:<archive id>`` for a print from
-    #: Bambuddy's queue or an import.
+    #: LAN start, with an archive or not, ``archive:<archive id>`` for an archived print
+    #: from Bambuddy's queue or an import, ``send:<queue item>`` for a queue send with no
+    #: archive yet and ``wait:<run>:<list>:<place>`` for a run still waiting to start.
     id: str
     #: The Bambuddy archive; None for a LAN start that no archive records, which only
     #: Go core's answer lists. The print page (``GET /prints/{archive_id}``) needs one.
