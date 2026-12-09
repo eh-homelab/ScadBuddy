@@ -54,6 +54,7 @@ const WRITES = [
   'process_preset_pull',
   'process_preset_detach',
   'process_preset_rebase',
+  'process_preset_delete',
 ]
 
 describe('process preset tools (#9991)', () => {
@@ -338,6 +339,7 @@ describe('process preset tools (#9991)', () => {
       process_preset_pull: { preset_id: 21, expected_version: 2, base_version: 3 },
       process_preset_detach: { preset_id: 21, expected_version: 2 },
       process_preset_rebase: { preset_id: 21, base_id: 22, expected_version: 2 },
+      process_preset_delete: { preset_id: 21, expected_version: 2 },
     }
     for (const [name, input] of Object.entries(inputs)) {
       expect(tool(name).summarize(tool(name).parse(input)), name).toContain('process preset sb-21')

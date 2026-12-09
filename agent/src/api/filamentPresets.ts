@@ -48,6 +48,8 @@ export interface FilamentPresetRow {
   mirror_error_at: string | null
   used_by_types: number
   used_by_spools: number
+  /** #10123: how many AMS slots' saved presets name the preset's `ref`. */
+  used_by_slots: number
   created_at: string
   updated_at: string
   /** #9990: the base a fork pins, and the base's version it pins; both null on a whole preset. */
@@ -161,6 +163,27 @@ export interface FilamentPresetRebase {
   message?: string
 }
 
+/** #10123: what names a preset, as a `preset_in_use` problem's `used_by` lists it. */
+export interface FilamentPresetUsedBy {
+  types: { id: string; code: string }[]
+  spools: { id: string; number: number }[]
+  slots: { printer_id: string; ams_id: number; tray_id: number }[]
+  forks: { id: number; ref: string; name: string }[]
+}
+
+/**
+ * #10123: a delete's answer. `bambuddy` is what came of its Bambuddy copy: `deleted`, `gone` (Bambuddy no longer held
+ * it), `none` (it had none) or `left` (no Bambuddy is configured, so the copy stays there). `commit` removed its file
+ * from the presets repository; null until git has taken it.
+ */
+export interface FilamentPresetDeleted {
+  preset_id: number
+  ref: string
+  version: number
+  bambuddy: 'deleted' | 'gone' | 'none' | 'left'
+  commit: string | null
+}
+
 type Problem = {
   code?: string
   detail?: string
@@ -168,6 +191,7 @@ type Problem = {
   current_version?: number
   current_base_version?: number
   key?: string
+  used_by?: FilamentPresetUsedBy
 }
 type Failure = { default: { headers: Record<string, unknown>; content: { 'application/problem+json': Problem } } }
 
@@ -203,6 +227,16 @@ export interface FilamentPresetPaths {
       parameters: { query?: never; header: { 'Idempotency-Key': string }; path: { preset_id: number }; cookie?: never }
       requestBody: { content: { 'application/json': FilamentPresetEdit } }
       responses: { 200: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetEdited } } } & Failure
+    }
+    delete: {
+      parameters: {
+        query: { expected_version: number }
+        header: { 'Idempotency-Key': string }
+        path: { preset_id: number }
+        cookie?: never
+      }
+      requestBody?: never
+      responses: { 200: { headers: Record<string, unknown>; content: { 'application/json': FilamentPresetDeleted } } } & Failure
     }
   }
   '/api/v1/filament/presets/{preset_id}/copy': {
