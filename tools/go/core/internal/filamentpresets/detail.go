@@ -51,7 +51,7 @@ func read(ctx context.Context, pool *pgxpool.Pool, id int64) (*Row, []Version, [
 		return nil, nil, nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	res, err := tx.Query(ctx, selectRows+` WHERE p.id = $1`, id)
+	res, err := tx.Query(ctx, selectRows+` WHERE p.id = $1 AND p.deleted_at IS NULL`, id)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -94,12 +94,13 @@ func readVersions(ctx context.Context, tx pgx.Tx, id int64) ([]Version, error) {
 	return versions, res.Err()
 }
 
-// readForks is the presets that pin preset id as their base, in the list's order.
+// readForks is the presets that pin preset id as their base, in the list's order. A deleted
+// fork is left out.
 func readForks(ctx context.Context, tx pgx.Tx, id int64) ([]ForkRow, error) {
 	res, err := tx.Query(ctx, `
 		SELECT f.id, f.name, f.base_version, f.base_version < p.version
 		FROM filament_presets f JOIN filament_presets p ON p.id = f.base_id
-		WHERE f.base_id = $1 ORDER BY lower(f.name), f.id`, id)
+		WHERE f.base_id = $1 AND f.deleted_at IS NULL ORDER BY lower(f.name), f.id`, id)
 	if err != nil {
 		return nil, err
 	}

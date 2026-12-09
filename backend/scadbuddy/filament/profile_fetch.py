@@ -1195,7 +1195,7 @@ def _write_presets(conn: Conn, run: Any, ending: _Ending, *, last: bool = False)
         f = w.file
         found = conn.execute(
             "SELECT id FROM filament_presets WHERE source = '3dfp' AND type_id = %s"
-            " AND printer_model = %s AND nozzle_diameter = %s",
+            " AND printer_model = %s AND nozzle_diameter = %s AND deleted_at IS NULL",
             (run["type_id"], f.printer_model, f.nozzle),
         ).fetchone()
         made = dict(

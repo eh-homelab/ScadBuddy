@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   charCount,
   copyPreset,
+  deletePreset,
   detachPreset,
   editPreset,
   forkPreset,
@@ -10,6 +11,7 @@ import {
   restorePreset,
   SUBJECT_MAX,
   subjectOf,
+  type PresetDeleted,
   type PresetDetach,
   type PresetDetail,
   type PresetEdit,
@@ -35,7 +37,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
-import { forkFailure, messageOf, messageProblem, NAME_MAX, restoreFailure, writeFailure, type WriteFailure } from './presetWrites'
+import { deleteFailure, forkFailure, messageOf, messageProblem, NAME_MAX, restoreFailure, writeFailure, type WriteFailure } from './presetWrites'
 import { PROCESS_OVERRIDES, PROCESS_PREFIX, processValuesOf, splitsProcessValues } from './processValues'
 
 /** The key filter is free text only: it has no keys to complete. */
@@ -714,6 +716,66 @@ export function DetachDialog({ preset, onClose, ...calls }: ConfirmProps) {
           <AlertDialogCancel disabled={write.busy}>Cancel</AlertDialogCancel>
           <Button type="button" disabled={write.busy || (!write.frozen && messageProblem(message) !== null)} onClick={detach}>
             Detach
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+/**
+ * #10123 — the confirm of a delete, at the version the page shows. A 503 `preset_write_pending`
+ * keeps the dialog's key and sends the same delete again; a preset something uses now, or one
+ * another change moved, closes it (`onMoved`).
+ */
+export function DeleteDialog({
+  preset,
+  onClose,
+  onDeleted,
+  onMoved,
+  onPending,
+  onOff,
+}: {
+  preset: PresetDetail
+  onClose: () => void
+  onDeleted: (deleted: PresetDeleted) => void
+  onMoved: (failure: WriteFailure) => void
+  onPending: () => void
+  onOff: () => void
+}) {
+  const [opened] = useState(preset)
+  const key = useFormKey()
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState<WriteFailure | null>(null)
+  const remove = async () => {
+    setBusy(true)
+    setFailure(null)
+    try {
+      onDeleted(await deletePreset(opened.id, opened.version, key))
+    } catch (cause) {
+      const next = deleteFailure(cause)
+      setBusy(false)
+      if (next.off) onOff()
+      else if (next.moved) onMoved(next)
+      else {
+        setFailure(next)
+        if (next.pending) onPending()
+      }
+    }
+  }
+  const copy = opened.bb_preset_id !== null ? ' Its copy in Bambuddy is deleted too.' : ''
+  return (
+    <AlertDialog open onOpenChange={(open) => !open && !busy && onClose()}>
+      <AlertDialogContent className="data-[size=default]:sm:max-w-md">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{`Delete ${opened.name}?`}</AlertDialogTitle>
+          <AlertDialogDescription>{`${opened.ref} leaves every list and the print dialog. Its versions and history are kept.${copy}`}</AlertDialogDescription>
+        </AlertDialogHeader>
+        {failure && <Failure failure={failure} />}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+          <Button type="button" variant="destructive" disabled={busy} onClick={remove}>
+            Delete
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { filamentPresetClient } from '../api/filamentPresets.js'
 import { linkingTools } from './filamentLinks.js'
-import { MESSAGE_RULE, MESSAGE_TEXT, presetMessage, presetOk, withMessage } from './filament.js'
+import { DELETE_TEXT, deletePreset, MESSAGE_RULE, MESSAGE_TEXT, presetMessage, presetOk, withMessage } from './filament.js'
 import { defineTool, idempotencyKey, json, ToolError, type Tool, type ToolContext } from './registry.js'
 
 // #9991: ScadBuddy's own process presets. A process preset is a `filament_presets` row of kind
@@ -421,6 +421,30 @@ const tools: Tool[] = [
           `re-base process preset ${preset_id} onto ${body.base_id}`,
         ),
       )
+    },
+  }),
+
+  defineTool({
+    name: 'process_preset_delete',
+    label: 'Delete a process preset',
+    description:
+      'Delete a process preset that nothing uses (#10123). The preset is read first: a filament preset is refused, ' +
+      'delete it with filament_preset_delete. ' +
+      DELETE_TEXT +
+      ' A process preset has no Bambuddy copy, so the answer\'s `bambuddy` is `none`. ' +
+      CHOSEN +
+      ' A remembered print choice that names a deleted preset is dropped at the next print. Problems, each with a ' +
+      '`code`: 409 `preset_in_use`, 409 `version_moved`, ' +
+      COMMON_CODES +
+      WRITE_END,
+    input: z.object({ preset_id: id, expected_version: expected }),
+    risk: 'outward',
+    source: SOURCE,
+    routes: [],
+    summarize: ({ preset_id, expected_version }) => `Delete process preset sb-${preset_id} (at version ${expected_version})`,
+    handler: async ({ preset_id, expected_version }, ctx) => {
+      await processDetail(ctx, preset_id, 'filament_preset_delete')
+      return json(await deletePreset(ctx, preset_id, expected_version, `delete process preset ${preset_id}`))
     },
   }),
 ]

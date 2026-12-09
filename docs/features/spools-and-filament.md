@@ -269,6 +269,23 @@ The Presets view's writes (plan R2, R7, R11, R12, P21 to P25; restore and commit
 - `POST /api/v1/filament/presets/{preset_id}/mirror` sends one preset to Bambuddy again. It
   answers 200 and `{outcome, preset}`. `outcome` is `sent`, `failed`, `busy`, `in_sync` or
   `pending`.
+- `DELETE /api/v1/filament/presets/{preset_id}?expected_version=N` (#10123) deletes a preset of
+  any source and kind that nothing uses. It answers 200 and `{preset_id, ref, version,
+  bambuddy, commit}`. It is refused 409 `preset_in_use` while a spool type, a spool, an AMS
+  slot (its saved preset is the `sb-<id>` ref) or a fork names the preset; `used_by` lists them
+  (`types`, `spools`, `slots`, `forks`). The delete is soft: the row gets `deleted_at`, every
+  list, read and print choice leaves it out, its versions stay, and the presets repository gets
+  a commit that removes its file (trailer `ScadBuddy-Preset-Deleted`). A binding can no longer
+  name it (the migration `filament_preset_deletes`' trigger, which the type and spool routes
+  answer as an unknown preset). When the preset has a Bambuddy copy and Bambuddy is configured,
+  the copy is deleted first, under the mirror's lock (`bambuddy` `deleted`, or `gone` for a 404);
+  any other Bambuddy failure is 502 `bambuddy_failed` and deletes nothing, a mirror run that
+  holds the lock is 409 `mirror_busy`, and a copy of another Bambuddy is 409 `instance_changed`.
+  With no Bambuddy the copy is left (`left`) and the deleted preset keeps its Bambuddy id, so no
+  import of Bambuddy's presets adopts it again (`backend/scadbuddy/filament/preset_writes.py`
+  `delete_preset`). The preset page's "Delete…" is off while something uses the preset and says
+  what; the agent's tools are `filament_preset_delete` and `process_preset_delete`, both
+  approved first.
 
 A name names one preset of its kind (#10093). A copy, a copy of a Bambu preset, a fork, an
 edit or a restore that would give a preset a name another filament preset (or, for a process

@@ -1556,4 +1556,79 @@ describe('the preset page', () => {
       expect(within(rowOf(processTable(), 'outer_wall_speed')).getByText(`from sb-${PROCESS_VALUES} v1`)).toBeInTheDocument()
     })
   })
+
+  describe('delete (#10123)', () => {
+    const deletes = () => {
+      const seen: { key: string | null; version: string | null }[] = []
+      server.use(
+        http.delete('/api/v1/filament/presets/:id', ({ request }) => {
+          seen.push({ key: request.headers.get('Idempotency-Key'), version: new URL(request.url).searchParams.get('expected_version') })
+        }),
+      )
+      return seen
+    }
+
+    it('deletes an unused preset after a confirm, with its version and a key, and says what came of its Bambuddy copy', async () => {
+      const seen = deletes()
+      const { user } = show(2)
+      await user.click(await screen.findByRole('button', { name: 'Delete…' }))
+      const dialog = await screen.findByRole('alertdialog', { name: 'Delete Bambuddy PETG HF?' })
+      expect(within(dialog).getByText(/Its copy in Bambuddy is deleted too/)).toBeInTheDocument()
+      await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+      expect(await screen.findByRole('heading', { level: 1, name: 'Deleted Bambuddy PETG HF' })).toBeInTheDocument()
+      expect(screen.getByText(/Its copy in Bambuddy was deleted too/)).toBeInTheDocument()
+      expect(seen).toEqual([{ key: expect.any(String), version: '1' }])
+      await expect(getPreset(2)).rejects.toThrow()
+    })
+
+    it('keeps the preset when the confirm is cancelled', async () => {
+      const seen = deletes()
+      const { user } = show(2)
+      await user.click(await screen.findByRole('button', { name: 'Delete…' }))
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(seen).toEqual([])
+      expect(screen.getByRole('heading', { level: 1, name: 'Bambuddy PETG HF' })).toBeInTheDocument()
+    })
+
+    it('turns the button off and says what uses the preset', async () => {
+      show(1)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAccessibleDescription('In use by 1 type and 2 spools. Change those before you delete it.')
+    })
+
+    it("counts a base's forks and the AMS slots that name it", async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_slots: 1, forks: [{ id: 4, ref: 'sb-4', name: 'Mine', base_version: 1, behind: false }] }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAccessibleDescription('In use by 1 AMS slot and 1 fork. Change those before you delete it.')
+    })
+
+    it('names what the server says uses it, and loads the preset again', async () => {
+      server.use(
+        http.delete('/api/v1/filament/presets/:id', () =>
+          problem(409, 'preset_in_use', 'in use', {
+            used_by: { types: [{ id: T.JADE, code: 'PLA-JADE' }], spools: [{ id: 'x', number: 12 }], slots: [], forks: [] },
+          }),
+        ),
+      )
+      const { user } = show(2)
+      await user.click(await screen.findByRole('button', { name: 'Delete…' }))
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+      expect(await screen.findByText('Something uses this preset now: type PLA-JADE, spool #12. Nothing was deleted.')).toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    })
+
+    it('keeps the preset and says so when Bambuddy refuses to delete its copy', async () => {
+      server.use(http.delete('/api/v1/filament/presets/:id', () => problem(502, 'bambuddy_failed', 'Bambuddy did not delete local preset 12: 403')))
+      const { user } = show(2)
+      await user.click(await screen.findByRole('button', { name: 'Delete…' }))
+      const dialog = await screen.findByRole('alertdialog')
+      await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+      expect(await within(dialog).findByText('Bambuddy did not delete its copy, so nothing was deleted: Bambuddy did not delete local preset 12: 403.')).toBeInTheDocument()
+      expect(await getPreset(2)).toMatchObject({ id: 2 })
+    })
+  })
 })
