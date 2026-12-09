@@ -6,6 +6,7 @@ import {
   MESSAGE_MAX,
   subjectOf,
   SUBJECT_MAX,
+  type PresetDeleted,
   type PresetDetach,
   type PresetDetail,
   type PresetDiff,
@@ -154,6 +155,7 @@ function seeded(): Seeded[] {
     mirror_error_at: null,
     used_by_types: 0,
     used_by_spools: 0,
+    used_by_slots: 0,
     created_at: '2026-11-26T10:00:00Z',
     updated_at: '2026-11-26T12:30:00.123456Z',
     ...over,
@@ -752,7 +754,7 @@ function applyFork(base: Seeded, name: string, message: string | undefined, type
   if (taken) return taken
   const id = Math.max(...presets.map((p) => p.row.id)) + 1
   const fork: Seeded = {
-    row: { ...base.row, id, ref: `sb-${id}`, name, type_id: typeId ?? base.row.type_id, source: 'manual', version: 1, sha256: SHA(id), bb_preset_id: null, bb_instance: null, mirror: mirrorAfter(base.row.kind), mirror_error: null, mirror_error_at: null, used_by_types: 0, used_by_spools: 0, created_at: NOW, updated_at: NOW },
+    row: { ...base.row, id, ref: `sb-${id}`, name, type_id: typeId ?? base.row.type_id, source: 'manual', version: 1, sha256: SHA(id), bb_preset_id: null, bb_instance: null, mirror: mirrorAfter(base.row.kind), mirror_error: null, mirror_error_at: null, used_by_types: 0, used_by_spools: 0, used_by_slots: 0, created_at: NOW, updated_at: NOW },
     versions: [
       {
         version: {
@@ -917,6 +919,7 @@ function madeFromSystem(system: SystemPreset, name: string, message: string | un
       mirror_error_at: null,
       used_by_types: 0,
       used_by_spools: 0,
+      used_by_slots: 0,
       created_at: NOW,
       updated_at: NOW,
     },
@@ -992,7 +995,7 @@ export const handlers = [
       const current = one.versions.find((v) => v.version.version === one.row.version)
       const document: Doc = { ...(current?.document ?? {}), name }
       const copy: Seeded = {
-        row: { ...one.row, id, ref: `sb-${id}`, name, source: 'manual', version: 1, sha256: SHA(id), bb_preset_id: null, bb_instance: null, mirror: mirrorAfter(one.row.kind), mirror_error: null, mirror_error_at: null, used_by_types: 0, used_by_spools: 0, created_at: NOW, updated_at: NOW },
+        row: { ...one.row, id, ref: `sb-${id}`, name, source: 'manual', version: 1, sha256: SHA(id), bb_preset_id: null, bb_instance: null, mirror: mirrorAfter(one.row.kind), mirror_error: null, mirror_error_at: null, used_by_types: 0, used_by_spools: 0, used_by_slots: 0, created_at: NOW, updated_at: NOW },
         versions: [
           {
             version: { version: 1, sha256: SHA(id), made_by: 'copy', made_at: NOW, fetch_run_id: null, bb_updated_at: null, commit: COMMIT(id * 100 + 1), message: body.message ?? null, base_id: null, base_version: null, pulled: false },
@@ -1062,6 +1065,35 @@ export const handlers = [
     if (write instanceof Response) return write
     const { body, one, key } = write
     return editedAnswer(one, once('rebase', one.row.id, key, body, () => applyRebase(one, body)))
+  }),
+  // #10123: core's delete, as `delete` in Go's writes.go and the activity check it: the key,
+  // the query's version, then the preset, its version and what uses it.
+  http.delete(`${BASE}/:id`, ({ request, params }) => {
+    const began = begin(request, params.id, true)
+    if (began instanceof Response) return began
+    const expected = new URL(request.url).searchParams.get('expected_version') ?? ''
+    if (!/^[1-9][0-9]*$/.test(expected)) return invalid('expected_version: the query\'s version, an integer above 0')
+    const late = pendingAnswer() ?? reusedAnswer()
+    if (late) return late
+    const at = `delete:${String(params.id)}:${began.key}:${expected}`
+    if (answered.has(at)) return HttpResponse.json(answered.get(at) as PresetDeleted)
+    const one = find(params.id)
+    if (!one) return problem(404, 'preset_not_found', 'no such preset')
+    if (Number(expected) !== one.row.version) return problem(...versionMoved(one).refused)
+    const forks = forksOf(one.row.id)
+    if (one.row.used_by_types > 0 || one.row.used_by_spools > 0 || one.row.used_by_slots > 0 || forks.length > 0) {
+      const used_by = {
+        types: Array.from({ length: one.row.used_by_types }, (_, i) => ({ id: one.row.type_id ?? `type-${i}`, code: `TYPE-${i + 1}` })),
+        spools: Array.from({ length: one.row.used_by_spools }, (_, i) => ({ id: `spool-${i}`, number: i + 1 })),
+        slots: Array.from({ length: one.row.used_by_slots }, (_, i) => ({ printer_id: 'printer-1', ams_id: 0, tray_id: i })),
+        forks: forks.map((fork) => ({ id: fork.row.id, ref: fork.row.ref, name: fork.row.name })),
+      }
+      return problem(409, 'preset_in_use', `filament preset ${one.row.id} is in use`, { used_by })
+    }
+    presets = presets.filter((p) => p !== one)
+    const deleted: PresetDeleted = { preset_id: one.row.id, ref: one.row.ref, version: one.row.version, bambuddy: one.row.bb_preset_id === null ? 'none' : 'deleted', commit: COMMIT(one.row.id * 100 + 99) }
+    answered.set(at, deleted)
+    return HttpResponse.json(deleted)
   }),
   http.post(`${BASE}/:id/mirror`, ({ request, params }) => {
     const began = begin(request, params.id, false)

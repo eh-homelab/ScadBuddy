@@ -35,6 +35,8 @@ export interface PresetRow {
   mirror_error_at: string | null
   used_by_types: number
   used_by_spools: number
+  /** #10123 — how many AMS slots' saved presets name the preset's `ref`. */
+  used_by_slots: number
   created_at: string
   updated_at: string
   /** The preset a fork follows, at the base's current version; null for a whole preset. */
@@ -288,3 +290,28 @@ export const presetFromSystem = (body: PresetFromSystem, key: string): Promise<P
 
 /** "Send again" needs no key: the server joins a send that is open. */
 export const mirrorPreset = (id: number): Promise<MirrorAgainResult> => request<MirrorAgainResult>(`${PATH}/${id}/mirror`, { method: 'POST' })
+
+/** #10123 — what names a preset, as a `preset_in_use` problem's `used_by` lists it. */
+export interface PresetUsedBy {
+  types: { id: string; code: string }[]
+  spools: { id: string; number: number }[]
+  slots: { printer_id: string; ams_id: number; tray_id: number }[]
+  forks: { id: number; ref: string; name: string }[]
+}
+
+/**
+ * #10123 — a delete's answer: the version it was at, what came of its Bambuddy copy (`deleted`,
+ * `gone` when Bambuddy no longer held it, `none`, or `left` when no Bambuddy is set up) and the
+ * commit that removed its file from the presets repository, null until git has taken it.
+ */
+export interface PresetDeleted {
+  preset_id: number
+  ref: string
+  version: number
+  bambuddy: 'deleted' | 'gone' | 'none' | 'left'
+  commit: string | null
+}
+
+/** A delete of a preset nothing uses, at the version the person saw, keyed as the other writes are. */
+export const deletePreset = (id: number, expectedVersion: number, key: string): Promise<PresetDeleted> =>
+  request<PresetDeleted>(`${PATH}/${id}?expected_version=${expectedVersion}`, { method: 'DELETE', headers: { 'Idempotency-Key': key } })

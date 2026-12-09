@@ -1,5 +1,5 @@
 import { ApiError } from '../../api/client'
-import { charCount, isBlank, MESSAGE_MAX, problemCode, subjectOf, SUBJECT_MAX, type MirrorOutcome, type PresetRow } from '../../api/filamentPresets'
+import { charCount, isBlank, MESSAGE_MAX, problemCode, subjectOf, SUBJECT_MAX, type MirrorOutcome, type PresetDeleted, type PresetDetail, type PresetRow, type PresetUsedBy } from '../../api/filamentPresets'
 
 /** What a failed write says, and what the page does about it. */
 export interface WriteFailure {
@@ -100,6 +100,66 @@ export function forkFailure(cause: unknown): WriteFailure {
   const code = problemCode(cause)
   const own = forkKeyText(code, problemKey(cause)) ?? FORK_TEXT[code ?? '']
   return own ? { ...failure, text: own } : failure
+}
+
+/** Words joined as a list is read: `a`, `a and b`, `a, b and c`. */
+const listed = (words: string[]) => (words.length < 2 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`)
+
+const counted = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+
+/** #10123 — why a preset cannot be deleted, from the page's counts; null when nothing uses it. */
+export function inUseText(preset: Pick<PresetDetail, 'used_by_types' | 'used_by_spools' | 'used_by_slots' | 'forks'>): string | null {
+  const parts = [
+    preset.used_by_types > 0 && counted(preset.used_by_types, 'type'),
+    preset.used_by_spools > 0 && counted(preset.used_by_spools, 'spool'),
+    (preset.used_by_slots ?? 0) > 0 && counted(preset.used_by_slots, 'AMS slot'),
+    preset.forks.length > 0 && counted(preset.forks.length, 'fork'),
+  ].filter((part): part is string => typeof part === 'string')
+  return parts.length === 0 ? null : `In use by ${listed(parts)}. Change those before you delete it.`
+}
+
+/** #10123 — what a `preset_in_use` problem's `used_by` names, one by one. */
+function usedByText(used: Partial<PresetUsedBy> | undefined): string {
+  const parts = [
+    ...(used?.types ?? []).map((one) => `type ${one.code}`),
+    ...(used?.spools ?? []).map((one) => `spool #${one.number}`),
+    ...(used?.slots ?? []).map((one) => `AMS slot ${one.ams_id}/${one.tray_id}`),
+    ...(used?.forks ?? []).map((one) => `fork ${one.ref}`),
+  ]
+  return parts.length === 0 ? 'Something uses this preset now. Nothing was deleted.' : `Something uses this preset now: ${parts.join(', ')}. Nothing was deleted.`
+}
+
+const DELETE_TEXT: Record<string, string> = {
+  preset_write_pending: 'The delete has not finished yet, and it may still run. Try again: it is not done twice.',
+  version_moved: 'Another change came first. The preset is loaded again. Check it, then delete it again.',
+  mirror_busy: 'Bambuddy is taking a send of presets now. Try again in a moment.',
+}
+
+/**
+ * #10123 — a failed delete: as `writeFailure`, with the delete's own words. A preset something
+ * uses now counts as moved, so the page closes the confirm, says what uses it and reads it again.
+ */
+export function deleteFailure(cause: unknown): WriteFailure {
+  const failure = writeFailure(cause)
+  const code = problemCode(cause)
+  if (code === 'preset_in_use') {
+    const used = cause instanceof ApiError ? ((cause.problem as unknown as { used_by?: Partial<PresetUsedBy> }).used_by ?? undefined) : undefined
+    return { ...failure, text: usedByText(used), moved: true }
+  }
+  if (code === 'bambuddy_failed') {
+    const detail = cause instanceof ApiError ? cause.detail.replace(/\.$/, '') : ''
+    return { ...failure, text: `Bambuddy did not delete its copy, so nothing was deleted${detail ? `: ${detail}` : ''}.` }
+  }
+  const own = DELETE_TEXT[code ?? '']
+  return own ? { ...failure, text: own } : failure
+}
+
+/** #10123 — what a delete did with the preset's Bambuddy copy, as a sentence; empty when it had none. */
+export function deletedCopyText(bambuddy: PresetDeleted['bambuddy']): string {
+  if (bambuddy === 'deleted') return 'Its copy in Bambuddy was deleted too.'
+  if (bambuddy === 'gone') return 'Bambuddy no longer had its copy.'
+  if (bambuddy === 'left') return 'Its copy stays in Bambuddy, as no Bambuddy is set up here. An import of Bambuddy presets does not bring it back.'
+  return ''
 }
 
 const FROM_SYSTEM_TEXT: Record<string, string> = {

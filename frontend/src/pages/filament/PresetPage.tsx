@@ -1,9 +1,9 @@
-import { ChevronLeftIcon, CircleSlashIcon, GitForkIcon, LayersIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronLeftIcon, CircleSlashIcon, GitForkIcon, LayersIcon, Trash2Icon } from 'lucide-react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { api, ApiError } from '../../api/client'
 import type { PrintChoices } from '../../api/types'
-import { diffPreset, getPreset, mirrorPreset, problemCode, routeMissing, subjectOf, type PresetDetail, type PresetDiff, type PresetEdited, type PresetKeyChange, type PresetMirror, type PresetSource, type PresetVersion } from '../../api/filamentPresets'
+import { diffPreset, getPreset, mirrorPreset, problemCode, routeMissing, subjectOf, type PresetDeleted, type PresetDetail, type PresetDiff, type PresetEdited, type PresetKeyChange, type PresetMirror, type PresetSource, type PresetVersion } from '../../api/filamentPresets'
 import { QueryBox, type QueryField } from '../../components/search/QueryBox'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { Button } from '@/components/ui/button'
@@ -11,11 +11,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { ForkForColoursDialog, type ColoursOutcome } from './ForkForColoursDialog'
-import { CopyForm, DetachDialog, EditForm, ForkForm, RebaseForm, RestoreDialog, Value, type RestoreTarget } from './PresetForms'
+import { CopyForm, DeleteDialog, DetachDialog, EditForm, ForkForm, RebaseForm, RestoreDialog, Value, type RestoreTarget } from './PresetForms'
 import { expandProcessChanges, PROCESS_OVERRIDES, PROCESS_PREFIX, processValuesOf, splitsProcessValues } from './processValues'
 import { PullDialog } from './PullDialog'
 import { count } from './plural'
-import { BEHIND_TONE, canSendAgain, OUTCOME_TEXT, printerLabel, sendFailure, WRITES_OFF_TEXT, type WriteFailure } from './presetWrites'
+import { BEHIND_TONE, canSendAgain, deletedCopyText, inUseText, OUTCOME_TEXT, printerLabel, sendFailure, WRITES_OFF_TEXT, type WriteFailure } from './presetWrites'
 
 /** The key filter is free text only: it has no keys to complete. */
 const NO_KEYS: QueryField[] = []
@@ -582,14 +582,21 @@ function Shell({ process = false, children }: { process?: boolean; children: Rea
   )
 }
 
-type Load = { state: 'loading' } | { state: 'off' } | { state: 'missing' } | { state: 'error'; message: string } | { state: 'ready'; preset: PresetDetail }
+type Load =
+  | { state: 'loading' }
+  | { state: 'off' }
+  | { state: 'missing' }
+  | { state: 'error'; message: string }
+  | { state: 'ready'; preset: PresetDetail }
+  | { state: 'deleted'; preset: PresetDetail; deleted: PresetDeleted }
 
 type Notice = { text: string; tone: 'ok' | 'warn' }
 
-/** Copy, edit, restore and send again. Each says what happened in the notice below the buttons. */
+/** Copy, edit, restore, send again and delete. Each says what happened in the notice below the buttons. */
 function Actions({
   preset,
   onPreset,
+  onDeleted,
   reload,
   off,
   onOff,
@@ -603,6 +610,8 @@ function Actions({
 }: {
   preset: PresetDetail
   onPreset: (next: PresetDetail) => void
+  /** #10123: the delete landed, and the page says so in place of the preset. */
+  onDeleted: (deleted: PresetDeleted) => void
   reload: () => void
   off: boolean
   onOff: () => void
@@ -619,7 +628,8 @@ function Actions({
   onPullClose: () => void
 }) {
   const navigate = useNavigate()
-  const [dialog, setDialog] = useState<'detach' | 'rebase' | 'colours' | null>(null)
+  const [dialog, setDialog] = useState<'detach' | 'rebase' | 'colours' | 'delete' | null>(null)
+  const inUseId = useId()
   const closeDialog = () => setDialog(null)
   // The base a detach leaves, kept from its opening: a reload after a 503 may show the preset detached.
   const detachFrom = useRef('')
@@ -684,6 +694,8 @@ function Actions({
   }
 
   const manual = preset.source === 'manual'
+  // #10123: a preset something uses cannot be deleted; the button says what uses it.
+  const inUse = inUseText(preset)
   // A colour fork binds a spool type, which a process preset never is.
   const coloursOffered = !isProcess(preset) && preset.printer_model !== null && preset.nozzle_diameter !== null
   return (
@@ -745,7 +757,27 @@ function Actions({
         )}
         {!manual && <span className="text-[13px] text-muted-foreground">Only a manual preset can be edited. Make a copy first.</span>}
         {manual && preset.document === null && <span className="text-[13px] text-muted-foreground">The document is not in the store, so this preset cannot be edited.</span>}
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          className="ml-auto"
+          disabled={off || inUse !== null}
+          aria-describedby={inUse ? inUseId : undefined}
+          onClick={() => {
+            setPanel(null)
+            setDialog('delete')
+          }}
+        >
+          <Trash2Icon aria-hidden className="size-3.5" />
+          Delete…
+        </Button>
       </div>
+      {inUse && (
+        <p id={inUseId} className="text-right text-[13px] text-muted-foreground">
+          {inUse}
+        </p>
+      )}
       {notice && (
         <p ref={noticeRef} tabIndex={-1} role={notice.tone === 'warn' ? 'alert' : 'status'} className={cn('text-[13px] outline-none', notice.tone === 'warn' ? 'text-warn' : 'text-muted-foreground')}>
           {notice.text}
@@ -761,6 +793,19 @@ function Actions({
         />
       )}
       {panel === 'fork' && <ForkForm key="fork" preset={preset} onClose={() => setPanel(null)} onOff={writesOff} onMade={(fork) => navigate(filamentLinks.preset(fork.id))} />}
+      {dialog === 'delete' && (
+        <DeleteDialog
+          preset={preset}
+          onClose={closeDialog}
+          onOff={writesOff}
+          onPending={reload}
+          onMoved={confirmMoved}
+          onDeleted={(deleted) => {
+            closeDialog()
+            onDeleted(deleted)
+          }}
+        />
+      )}
       {dialog === 'detach' && (
         <DetachDialog preset={preset} onClose={closeDialog} onOff={writesOff} onPending={reload} onMoved={confirmMoved} onDone={(done) => landed(done, `Detached from ${detachFrom.current}`)} />
       )}
@@ -876,7 +921,17 @@ function Actions({
 
 type Panel = 'copy' | 'edit' | 'fork' | null
 
-function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: (next: PresetDetail) => void; reload: () => void }) {
+function Loaded({
+  preset,
+  onPreset,
+  onDeleted,
+  reload,
+}: {
+  preset: PresetDetail
+  onPreset: (next: PresetDetail) => void
+  onDeleted: (deleted: PresetDeleted) => void
+  reload: () => void
+}) {
   const diffs = useDiffCache(preset.id)
   const [panel, setPanel] = useState<Panel>(null)
   // Bumped by the document's "Add a process value": the edit form focuses an empty process value row.
@@ -909,7 +964,9 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
             </Link>
           )}
           {!process && <span className={cn(preset.mirror === 'failed' && 'font-medium text-warn')}>{MIRROR_LABEL[preset.mirror]}</span>}
-          {!process && <span className="tabular-nums">{`Used by ${count(preset.used_by_types, 'type')}, ${count(preset.used_by_spools, 'spool')}`}</span>}
+          {!process && (
+            <span className="tabular-nums">{`Used by ${count(preset.used_by_types, 'type')}, ${count(preset.used_by_spools, 'spool')}${preset.used_by_slots > 0 ? `, ${count(preset.used_by_slots, 'AMS slot')}` : ''}`}</span>
+          )}
         </p>
         {preset.base && (
           <p className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-muted-foreground">
@@ -946,6 +1003,7 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
         <Actions
           preset={preset}
           onPreset={onPreset}
+          onDeleted={onDeleted}
           reload={reload}
           off={off}
           onOff={() => setOff(true)}
@@ -989,9 +1047,24 @@ function Loaded({ preset, onPreset, reload }: { preset: PresetDetail; onPreset: 
   )
 }
 
+/** #10123: what the page says once its preset is deleted, with the focus on its heading. */
+function Deleted({ preset, deleted }: { preset: PresetDetail; deleted: PresetDeleted }) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => heading.current?.focus(), [])
+  const copy = deletedCopyText(deleted.bambuddy)
+  return (
+    <Shell process={isProcess(preset)}>
+      <h1 ref={heading} tabIndex={-1} className="text-lg font-semibold tracking-tight outline-none">{`Deleted ${preset.name}`}</h1>
+      <p role="status" className="mt-1 max-w-prose text-[13px] text-muted-foreground">
+        {`${deleted.ref} is gone from every list and the print dialog. Its ${count(deleted.version, 'version')} and history are kept.${copy ? ` ${copy}` : ''}`}
+      </p>
+    </Shell>
+  )
+}
+
 /**
  * One preset, filament or process: its versions with the keys each changed, a compare of any
- * two, the current document, and copy, edit, restore and send again. A fork shows its base and
+ * two, the current document, and copy, edit, restore, send again and delete. A fork shows its base and
  * the base's changes since the pin, with the pull; a base lists its forks. A process preset
  * shows its kind and the Bambu preset it inherits, with no mirror state, type, use counts, send
  * again or "Fork for colours".
@@ -1052,6 +1125,15 @@ export function PresetPage() {
         <p role="alert" className="text-[13px] text-warn">{value.message}</p>
       </Shell>
     )
+  if (value.state === 'deleted') return <Deleted preset={value.preset} deleted={value.deleted} />
 
-  return <Loaded key={value.preset.id} preset={value.preset} onPreset={(preset) => setLoad({ id, value: { state: 'ready', preset } })} reload={reload} />
+  return (
+    <Loaded
+      key={value.preset.id}
+      preset={value.preset}
+      onPreset={(preset) => setLoad({ id, value: { state: 'ready', preset } })}
+      onDeleted={(deleted) => setLoad({ id, value: { state: 'deleted', preset: value.preset, deleted } })}
+      reload={reload}
+    />
+  )
 }
