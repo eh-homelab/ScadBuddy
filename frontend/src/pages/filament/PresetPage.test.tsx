@@ -1605,12 +1605,26 @@ describe('the preset page', () => {
       expect(button).toHaveAccessibleDescription('In use by 1 type. Move it to another preset first.')
     })
 
+    it('says "it" for one AMS slot', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_types: 0, used_by_spools: 0, used_by_slots: 1 }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toHaveAccessibleDescription('In use by 1 AMS slot. Move it to another preset first.')
+    })
+
+    it('asks to detach or delete a fork, which no move takes away', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_types: 0, used_by_spools: 0, forks: [{ id: 4, ref: 'sb-4', name: 'Mine', base_version: 1, behind: false }] }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toHaveAccessibleDescription('In use by 1 fork. Detach or delete the fork first.')
+    })
+
     it("counts a base's forks and the AMS slots that name it", async () => {
       server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_slots: 1, forks: [{ id: 4, ref: 'sb-4', name: 'Mine', base_version: 1, behind: false }] }))))
       show(3)
       const button = await screen.findByRole('button', { name: 'Delete…' })
       expect(button).toBeDisabled()
-      expect(button).toHaveAccessibleDescription('In use by 1 AMS slot and 1 fork. Move them to another preset first.')
+      expect(button).toHaveAccessibleDescription('In use by 1 AMS slot and 1 fork. Move the AMS slot to another preset. Detach or delete the fork first.')
     })
 
     it('names what the server says uses it, and loads the preset again', async () => {
