@@ -484,6 +484,34 @@ async def test_the_lock_bound_ends_once_the_tables_are_locked(
     assert seen[-1] == "0"
 
 
+async def test_the_lock_bound_gives_back_the_timeout_it_found(
+    pg_pool: PgPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A role, database or pool that sets a `lock_timeout` keeps it for the rest of the
+    delete: the bound puts back the value in force before it, not 0."""
+    from scadbuddy.filament import preset_writes
+
+    seen: list[str] = []
+    real_row, real_used = preset_writes._locked_row, preset_writes.used_by_on
+
+    def locked_row(conn: Any, preset_id: int) -> Any:
+        conn.execute("SET LOCAL lock_timeout = '7s'")
+        return real_row(conn, preset_id)
+
+    def used_by(conn: Any, preset_id: int) -> Any:
+        seen.append(conn.execute("SHOW lock_timeout").fetchone()["lock_timeout"])
+        return real_used(conn, preset_id)
+
+    monkeypatch.setattr(preset_writes, "_locked_row", locked_row)
+    monkeypatch.setattr(preset_writes, "used_by_on", used_by)
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Kept bound"})
+
+    await _delete(pg_pool, blobs, made)
+
+    assert seen[-1] == "7s"
+
+
 async def test_a_deleted_fork_does_not_hold_its_base(pg_pool: PgPool, tmp_path: Path) -> None:
     blobs = LocalBlobStore(tmp_path / "blobs")
     base = await _make(pg_pool, blobs, {"name": "Base"})

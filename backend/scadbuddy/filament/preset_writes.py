@@ -1172,6 +1172,8 @@ def _delete_row(
     def run(conn: Conn) -> Replay:
         row = _locked_row(conn, body.preset_id)
         _at_version(body.preset_id, row["version"], body.expected_version)
+        found = conn.execute("SELECT current_setting('lock_timeout') AS t").fetchone()
+        before = "0" if found is None else found["t"]
         conn.execute("SELECT set_config('lock_timeout', %s, true)", (f"{REF_LOCK_WAIT_MS}ms",))
         try:
             conn.execute(f"LOCK TABLE {', '.join(REF_TABLES)} IN SHARE MODE")
@@ -1181,7 +1183,7 @@ def _delete_row(
                 f"a write to a table that names presets holds up the delete of filament preset"
                 f" {body.preset_id}: try the delete again",
             ) from None
-        conn.execute("SELECT set_config('lock_timeout', '0', true)")
+        conn.execute("SELECT set_config('lock_timeout', %s, true)", (before,))
         _unused(body.preset_id, used_by_on(conn, body.preset_id))
         conn.execute(
             "UPDATE filament_presets SET deleted_at = now(), deleted_by = %(actor)s,"
