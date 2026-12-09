@@ -44,6 +44,7 @@ from collections.abc import Callable, Coroutine
 from typing import Annotated, Any, Final, Literal, Protocol, Self
 
 from fastapi import status
+from psycopg.errors import LockNotAvailable
 from psycopg_pool import ConnectionPool
 from pydantic import (
     AfterValidator,
@@ -167,6 +168,10 @@ PRESET_IN_USE: Final = "preset_in_use"
 BAMBUDDY_FAILED: Final = "bambuddy_failed"
 #: A delete that did not get the mirror's lock within `MIRROR_LOCK_WAIT`.
 MIRROR_BUSY: Final = "mirror_busy"
+#: A delete whose table lock on `REF_TABLES` was not got within `REF_LOCK_WAIT_MS`.
+PRESET_BUSY: Final = "preset_busy"
+#: How long a delete's transaction waits for its lock on `REF_TABLES`, in milliseconds.
+REF_LOCK_WAIT_MS: Final = 3000
 #: How long a delete tries the mirror's lock, and how often.
 MIRROR_LOCK_WAIT: Final = 15.0
 MIRROR_LOCK_POLL: Final = 0.5
@@ -1167,7 +1172,15 @@ def _delete_row(
     def run(conn: Conn) -> Replay:
         row = _locked_row(conn, body.preset_id)
         _at_version(body.preset_id, row["version"], body.expected_version)
-        conn.execute(f"LOCK TABLE {', '.join(REF_TABLES)} IN SHARE MODE")
+        conn.execute("SELECT set_config('lock_timeout', %s, true)", (f"{REF_LOCK_WAIT_MS}ms",))
+        try:
+            conn.execute(f"LOCK TABLE {', '.join(REF_TABLES)} IN SHARE MODE")
+        except LockNotAvailable:
+            raise _refused(
+                PRESET_BUSY,
+                f"a write to a table that names presets holds up the delete of filament preset"
+                f" {body.preset_id}: try the delete again",
+            ) from None
         _unused(body.preset_id, used_by_on(conn, body.preset_id))
         conn.execute(
             "UPDATE filament_presets SET deleted_at = now(), deleted_by = %(actor)s,"

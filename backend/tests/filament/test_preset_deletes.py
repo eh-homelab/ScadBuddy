@@ -431,6 +431,35 @@ async def test_a_use_saved_while_the_delete_runs_refuses_it(
     assert _deleted(pg_pool, made)["deleted_at"] is None
 
 
+@pytest.mark.parametrize("table", ["model_print_choices", "printer_slot_presets"])
+async def test_a_delete_does_not_wait_for_a_table_lock_it_cannot_get(
+    pg_pool: PgPool,
+    pg_conninfo: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    table: str,
+) -> None:
+    """A long transaction that writes a table of `REF_TABLES` holds the delete's SHARE lock
+    off while the preset's row is locked: the delete gives up within `REF_LOCK_WAIT_MS`."""
+    from scadbuddy.filament import preset_writes
+
+    monkeypatch.setattr(preset_writes, "REF_LOCK_WAIT_MS", 200)
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Stuck"})
+    with psycopg.connect(pg_conninfo) as other:
+        other.execute(f"LOCK TABLE {table} IN ROW EXCLUSIVE MODE")
+        started = asyncio.get_running_loop().time()
+        error = await _refused(_delete(pg_pool, blobs, made))
+        waited = asyncio.get_running_loop().time() - started
+        other.rollback()
+
+    assert error.type == "preset_busy"
+    assert "try the delete again" in error.message
+    assert waited < 3.0
+    assert _deleted(pg_pool, made)["deleted_at"] is None
+    assert (await _delete(pg_pool, blobs, made)).version == 1
+
+
 async def test_a_deleted_fork_does_not_hold_its_base(pg_pool: PgPool, tmp_path: Path) -> None:
     blobs = LocalBlobStore(tmp_path / "blobs")
     base = await _make(pg_pool, blobs, {"name": "Base"})
@@ -553,6 +582,32 @@ async def test_a_row_write_that_fails_after_bambuddy_deleted_the_copy_drops_its_
     monkeypatch.setattr(preset_writes, "_delete_row", broken)
 
     with pytest.raises(psycopg.OperationalError):
+        await _delete(pg_pool, blobs, made, settings=ON)
+
+    row = _deleted(pg_pool, made)
+    assert (row["deleted_at"], row["bb_preset_id"]) == (None, None)
+
+
+@respx.mock
+async def test_a_cancelled_delete_after_bambuddy_deleted_the_copy_drops_its_id(
+    pg_pool: PgPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The `except BaseException` path: a cancellation is no refusal, and the preset still
+    must not keep naming a copy Bambuddy no longer holds."""
+    from scadbuddy.filament import preset_writes
+
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Cancelled"}, source="bambuddy", bb_preset_id=11)
+    respx.delete(f"{API}/local-presets/11").mock(
+        return_value=httpx.Response(200, json={"success": True})
+    )
+
+    def cancelled(*_: Any) -> dict[str, Any]:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(preset_writes, "_delete_row", cancelled)
+
+    with pytest.raises(asyncio.CancelledError):
         await _delete(pg_pool, blobs, made, settings=ON)
 
     row = _deleted(pg_pool, made)

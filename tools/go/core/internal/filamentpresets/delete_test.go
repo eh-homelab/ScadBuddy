@@ -77,6 +77,7 @@ func TestDeleteMapsItsFailures(t *testing.T) {
 		{failure: Failure{Type: "version_moved", Message: "at 2", Detail: json.RawMessage(`2`)}, status: 409, ext: "current_version", extValue: "2"},
 		{failure: Failure{Type: "bambuddy_failed", Message: "Bambuddy did not delete local preset 11: 403"}, status: 502},
 		{failure: Failure{Type: "mirror_busy", Message: "the mirror is sending"}, status: 409},
+		{failure: Failure{Type: "preset_busy", Message: "a write holds a table"}, status: 409},
 		{failure: Failure{Type: "instance_changed", Message: "reset the links"}, status: 409},
 		{failure: Failure{Type: "preset_not_found", Message: "no filament preset 1"}, status: 404},
 	} {
