@@ -11,6 +11,7 @@ import { formatDuration, formatValue } from '../../lib/format'
 import { useAsync } from '../../lib/useAsync'
 import type { PrintsView } from '../../lib/printsQuery'
 import { libraryPrintsPath, printerLabel, printLabel, printPath } from './prints'
+import { JobMedia, MEDIA_COLUMN } from './JobMedia'
 import { LiveDetails, LiveStatus } from './LiveJobItem'
 import type { LiveJob } from './liveJobs'
 import { PrintStatus } from './PrintStatus'
@@ -47,8 +48,18 @@ export function PrintItem({ print, view, templateName, onOpenMedia, live = null 
           cards ? 'flex-col' : 'flex-row items-start gap-3 p-2.5',
         )}
       >
-        <div className={cards ? 'p-3 pb-0' : 'w-24 shrink-0 sm:w-28'}>
-          <Cover print={print} label={label} className={raised} onOpen={() => onOpenMedia(print)} />
+        <div className={cards ? 'p-3 pb-0' : live?.kind === 'working' ? MEDIA_COLUMN : 'w-24 shrink-0 sm:w-28'}>
+          {live?.kind === 'working' ? (
+            // #9561 — a printing row switches between its model and its camera.
+            <JobMedia
+              card={live.card}
+              picture={print.cover?.url ?? live.card.printer.picture}
+              previewGlbUrl={print.preview_glb_url}
+              label={label}
+            />
+          ) : (
+            <Cover print={print} label={label} className={raised} onOpen={() => onOpenMedia(print)} />
+          )}
         </div>
 
         <div className={`min-w-0 flex-1 ${cards ? 'px-3 pt-2.5 pb-3' : ''}`}>

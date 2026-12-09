@@ -1223,6 +1223,7 @@ function libraryPrint(fileId: number, archiveId: number, status: string): PrintS
     attachment_count: 0,
     params_diff: null,
     run_count: 1,
+    preview_glb_url: null,
   }
 }
 

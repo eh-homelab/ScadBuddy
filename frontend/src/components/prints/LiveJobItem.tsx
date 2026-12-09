@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
 import { printerCardPath } from '../printers/printerCardPath'
+import { JobMedia, MEDIA_COLUMN } from './JobMedia'
 import { JobPicture } from './JobPicture'
 import { liveLabel, type LiveJob } from './liveJobs'
 import { JobAnchor, JobProgress } from './JobParts'
@@ -143,8 +144,12 @@ export function LiveJobItem({ job, view }: { job: LiveJob; view: PrintsView }) {
           cards ? 'flex-col' : 'flex-row items-start gap-3 p-2.5',
         )}
       >
-        <div className={cards ? 'p-3 pb-0' : 'w-24 shrink-0 sm:w-28'}>
-          <JobPicture src={picture} className="aspect-[4/3] size-auto w-full rounded-lg border-0" />
+        <div className={cards ? 'p-3 pb-0' : job.kind === 'working' ? MEDIA_COLUMN : 'w-24 shrink-0 sm:w-28'}>
+          {job.kind === 'working' ? (
+            <JobMedia card={job.card} picture={picture} label={job.card.printer.job_name ?? job.card.printer.name} />
+          ) : (
+            <JobPicture src={picture} className="aspect-[4/3] size-auto w-full rounded-lg border-0" />
+          )}
         </div>
         <div className={`min-w-0 flex-1 ${cards ? 'px-3 pt-2.5 pb-3' : ''}`}>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
