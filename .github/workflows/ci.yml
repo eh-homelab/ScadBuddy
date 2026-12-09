@@ -648,10 +648,11 @@ jobs:
     needs: layout
     if: ${{ needs.layout.outputs.frontend == 'true' && needs.layout.outputs.e2e == 'true' && needs.layout.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
-    # A shard is a third of the 533 s suite plus the webServer's build (typecheck
-    # and vite, about a minute) and the browser install: about five minutes. 15 is
-    # three times that, room for a slow runner and the retries.
-    timeout-minutes: 15
+    # `--shard` splits by test, not by time, so one shard can hold most of the slow
+    # specs; it also runs the webServer's build (typecheck and vite) and the browser
+    # install. The limit leaves room for that shard on a slow runner, with its
+    # retries (#10131: shard 3 passed in 14 min and was cancelled at 15).
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       # At most 2 shards at once (#7510): every workflow shares the organization's
