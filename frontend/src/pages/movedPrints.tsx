@@ -10,5 +10,5 @@ import { HISTORY_PATH } from '../components/prints/prints'
  */
 export function MovedPrints() {
   const { pathname, search, hash } = useLocation()
-  return <Navigate replace to={`${HISTORY_PATH}${pathname.replace(/^\/prints/, '')}${search}${hash}`} />
+  return <Navigate replace to={`${HISTORY_PATH}${pathname.replace(/^\/prints/i, '')}${search}${hash}`} />
 }
