@@ -105,6 +105,10 @@ export interface FilamentPresetDetail extends FilamentPresetRow {
   document: Record<string, unknown> | null
   document_error: string | null
   forks: FilamentPresetFork[]
+  /** #10158: how many remembered print choices name the preset as their process, as the delete counts them. */
+  used_by_choices: number
+  /** #10158: how many quotes of open order items name the preset, as the delete counts them. */
+  used_by_quotes: number
 }
 
 export interface FilamentPresetKeyChange {

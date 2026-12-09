@@ -118,7 +118,9 @@
     "document_error": null,
     "forks": [
       {"id": 12, "ref": "sb-12", "name": "Bambu PLA Basic @H2C 0.4 Red", "base_version": 2, "behind": true}
-    ]
+    ],
+    "used_by_choices": 0,
+    "used_by_quotes": 0
   },
   "fork_detail": {
     "id": 12,
@@ -189,7 +191,9 @@
     "document_error": null,
     "forks": [
       {"id": 15, "ref": "sb-15", "name": "Bambu PLA Basic @H2C 0.4 Red matte", "base_version": 2, "behind": false}
-    ]
+    ],
+    "used_by_choices": 0,
+    "used_by_quotes": 0
   },
   "process_row": {
     "id": 21,
@@ -275,7 +279,9 @@
       "compatible_printers": ["Bambu Lab H2C 0.4 nozzle"]
     },
     "document_error": null,
-    "forks": []
+    "forks": [],
+    "used_by_choices": 1,
+    "used_by_quotes": 1
   },
   "diff": {
     "preset_id": 7,
@@ -344,7 +350,9 @@
       "document_error": null,
       "forks": [
         {"id": 12, "ref": "sb-12", "name": "Bambu PLA Basic @H2C 0.4 Red", "base_version": 2, "behind": true}
-      ]
+      ],
+      "used_by_choices": 0,
+      "used_by_quotes": 0
     }
   },
   "mirror_again_outcome": {

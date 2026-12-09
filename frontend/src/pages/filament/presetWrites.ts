@@ -107,24 +107,39 @@ const listed = (words: string[]) => (words.length < 2 ? (words[0] ?? '') : `${wo
 
 const counted = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
-/** #10123 — why a preset cannot be deleted, from the page's counts, and what to do; null when nothing uses it. A type, a spool or an AMS slot moves to another preset; a fork is detached or deleted. */
-export function inUseText(preset: Pick<PresetDetail, 'used_by_types' | 'used_by_spools' | 'used_by_slots' | 'forks'>): string | null {
+/**
+ * #10123 — why a preset cannot be deleted, from the page's counts, and what to do; null when nothing uses it. A type, a
+ * spool or an AMS slot moves to another preset; a remembered print choice is changed (#10158); an open order quote's item
+ * is requoted or closed (#10158); a fork is detached or deleted. The last step says "first".
+ */
+export function inUseText(preset: Pick<PresetDetail, 'used_by_types' | 'used_by_spools' | 'used_by_slots' | 'used_by_choices' | 'used_by_quotes' | 'forks'>): string | null {
   const all: [number, string][] = [
     [preset.used_by_types, 'type'],
     [preset.used_by_spools, 'spool'],
     [preset.used_by_slots ?? 0, 'AMS slot'],
   ]
   const bindings = all.filter(([n]) => n > 0)
+  // A core without #10158 answers neither count; each then counts as none.
+  const choices = preset.used_by_choices ?? 0
+  const quotes = preset.used_by_quotes ?? 0
   const forks = preset.forks.length
-  const parts = [...bindings.map(([n, one]) => counted(n, one)), ...(forks > 0 ? [counted(forks, 'fork')] : [])]
+  const parts = [
+    ...bindings.map(([n, one]) => counted(n, one)),
+    ...(choices > 0 ? [counted(choices, 'remembered print choice')] : []),
+    ...(quotes > 0 ? [counted(quotes, 'open order quote')] : []),
+    ...(forks > 0 ? [counted(forks, 'fork')] : []),
+  ]
   if (parts.length === 0) return null
   const moves = bindings.reduce((sum, [n]) => sum + n, 0)
   const the = (n: number, one: string) => (n === 1 ? `the ${one}` : `the ${n} ${one}s`)
+  const onlyBindings = parts.length === bindings.length
   const steps = [
-    moves > 0 && (forks > 0 ? `Move ${listed(bindings.map(([n, one]) => the(n, one)))} to another preset.` : `Move ${moves === 1 ? 'it' : 'them'} to another preset first.`),
-    forks > 0 && `Detach or delete ${forks === 1 ? 'the fork' : 'the forks'} first.`,
+    moves > 0 && (onlyBindings ? `Move ${moves === 1 ? 'it' : 'them'} to another preset` : `Move ${listed(bindings.map(([n, one]) => the(n, one)))} to another preset`),
+    choices > 0 && `Change ${the(choices, 'remembered choice')}`,
+    quotes > 0 && `Requote or close ${quotes === 1 ? "the quote's order item" : "the quotes' order items"}`,
+    forks > 0 && `Detach or delete ${forks === 1 ? 'the fork' : 'the forks'}`,
   ].filter((step): step is string => typeof step === 'string')
-  return `In use by ${listed(parts)}. ${steps.join(' ')}`
+  return `In use by ${listed(parts)}. ${steps.map((step, i) => (i === steps.length - 1 ? `${step} first.` : `${step}.`)).join(' ')}`
 }
 
 /** #10123 — what a `preset_in_use` problem's `used_by` names, one by one. */

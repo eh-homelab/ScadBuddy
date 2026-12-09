@@ -1635,6 +1635,39 @@ describe('the preset page', () => {
       expect(button).toHaveAccessibleDescription('In use by 1 AMS slot and 1 fork. Move the AMS slot to another preset. Detach or delete the fork first.')
     })
 
+    // #10158: the delete also refuses while a remembered print choice or an open order quote names the preset.
+    it('asks to change a remembered print choice', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_choices: 1, used_by_quotes: 0 }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAccessibleDescription('In use by 1 remembered print choice. Change the remembered choice first.')
+    })
+
+    it('asks to requote or close the order items of open quotes', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_choices: 0, used_by_quotes: 2 }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAccessibleDescription("In use by 2 open order quotes. Requote or close the quotes' order items first.")
+    })
+
+    it('names a binding beside remembered choices, and moves only the binding', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_types: 1, used_by_choices: 2 }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toHaveAccessibleDescription('In use by 1 type and 2 remembered print choices. Move the type to another preset. Change the 2 remembered choices first.')
+    })
+
+    it("counts a process preset's remembered choice, open quote and fork", async () => {
+      show(PROCESS_PRESET)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAccessibleDescription(
+        "In use by 1 remembered print choice, 1 open order quote and 1 fork. Change the remembered choice. Requote or close the quote's order item. Detach or delete the fork first.",
+      )
+    })
+
     it('names what the server says uses it, and loads the preset again', async () => {
       server.use(
         http.delete('/api/v1/filament/presets/:id', () =>

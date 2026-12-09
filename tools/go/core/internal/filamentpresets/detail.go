@@ -34,43 +34,50 @@ type Version struct {
 // Detail is one preset: its row, its versions newest first, the current version's
 // document without credential keys (plan ruling R15), and the presets that fork it, by
 // name. Document is nil and DocumentError names why when the document was not read.
+// UsedByChoices and UsedByQuotes are how many remembered print choices and open order
+// quotes name the preset, as the delete counts them (#10158, readUses).
 type Detail struct {
 	Row
 	Versions      []Version `json:"versions"`
 	Document      any       `json:"document"`
 	DocumentError *string   `json:"document_error"`
 	Forks         []ForkRow `json:"forks"`
+	UsedByChoices int64     `json:"used_by_choices"`
+	UsedByQuotes  int64     `json:"used_by_quotes"`
 }
 
 var errNoPreset = errors.New("no such filament preset")
 
-// read is the preset's row, versions and forks, in one read-only snapshot.
-func read(ctx context.Context, pool *pgxpool.Pool, id int64) (*Row, []Version, []ForkRow, error) {
+// read is the preset's row, versions, forks and uses, in one read-only snapshot: a Detail
+// with no document, its row as stored (no fork state).
+func read(ctx context.Context, pool *pgxpool.Pool, id int64) (*Detail, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	res, err := tx.Query(ctx, selectRows+` WHERE p.id = $1 AND p.deleted_at IS NULL`, id)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	rows, err := scanRows(res)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	if len(rows) == 0 {
-		return nil, nil, nil, errNoPreset
+		return nil, errNoPreset
 	}
-	versions, err := readVersions(ctx, tx, id)
-	if err != nil {
-		return nil, nil, nil, err
+	d := &Detail{Row: rows[0]}
+	if d.Versions, err = readVersions(ctx, tx, id); err != nil {
+		return nil, err
 	}
-	forks, err := readForks(ctx, tx, id)
-	if err != nil {
-		return nil, nil, nil, err
+	if d.Forks, err = readForks(ctx, tx, id); err != nil {
+		return nil, err
 	}
-	return &rows[0], versions, forks, nil
+	if d.UsedByChoices, d.UsedByQuotes, err = readUses(ctx, tx, id); err != nil {
+		return nil, err
+	}
+	return d, nil
 }
 
 func readVersions(ctx context.Context, tx pgx.Tx, id int64) ([]Version, error) {
@@ -144,13 +151,12 @@ func answerDetail(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, bl
 // DocumentError, not an error, and a fork's base document that was not read is a
 // ChangesError (withForkState).
 func detailOf(r *http.Request, pool *pgxpool.Pool, blobs Blobs, id int64) (*Detail, error) {
-	row, versions, forks, err := read(r.Context(), pool, id)
+	detail, err := read(r.Context(), pool, id)
 	if err != nil {
 		return nil, err
 	}
-	rows := withForkState(r.Context(), blobs, []Row{*row})
-	detail := Detail{Row: rows[0], Versions: versions, Forks: forks}
-	doc, code, err := readDocument(r.Context(), blobs, row.blobKey)
+	detail.Row = withForkState(r.Context(), blobs, []Row{detail.Row})[0]
+	doc, code, err := readDocument(r.Context(), blobs, detail.blobKey)
 	if code == "" && err != nil {
 		return nil, err
 	}
@@ -160,5 +166,5 @@ func detailOf(r *http.Request, pool *pgxpool.Pool, blobs Blobs, id int64) (*Deta
 	} else {
 		detail.Document = StripCredentials(doc)
 	}
-	return &detail, nil
+	return detail, nil
 }

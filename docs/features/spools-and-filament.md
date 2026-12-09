@@ -288,10 +288,16 @@ The Presets view's writes (plan R2, R7, R11, R12, P21 to P25; restore and commit
   holds the lock is 409 `mirror_busy`, a write that holds a lock on `REF_TABLES` for longer than `REF_LOCK_WAIT_MS` is 409 `preset_busy` (try again), and a copy of another Bambuddy is 409 `instance_changed`.
   With no Bambuddy the copy is left (`left`) and the deleted preset keeps its Bambuddy id, so no
   import of Bambuddy's presets adopts it again (`backend/scadbuddy/filament/preset_writes.py`
-  `delete_preset`). The preset page's "Delete…" is off while a type, a spool, an AMS slot or a
-  fork uses the preset and says what; a remembered print choice or a quote is named by the
-  refusal's `used_by` once the delete is sent. The agent's tools are `filament_preset_delete` and `process_preset_delete`, both
-  approved first.
+  `delete_preset`). The preset page's "Delete…" is off while anything the delete refuses for
+  uses the preset, and says what and what to do (`frontend/src/pages/filament/presetWrites.ts`
+  `inUseText`). The detail's `used_by_choices` and `used_by_quotes` (#10158) count the
+  remembered print choices and the open order items' quotes by `used_by_on`'s rule, a quote once
+  whichever of its fields names the preset (`tools/go/core/internal/filamentpresets/uses.go`);
+  `backend/tests/fixtures/preset-use-vectors.json`, which
+  `backend/tests/filament/test_preset_use_vectors.py` writes from `used_by_on`, holds Go to the
+  same cases. A use saved after the page was read is still refused 409 `preset_in_use`, named
+  by the refusal's `used_by`. The agent's tools are `filament_preset_delete` and
+  `process_preset_delete`, both approved first.
 
 A name names one preset of its kind (#10093). A copy, a copy of a Bambu preset, a fork, an
 edit or a restore that would give a preset a name another filament preset (or, for a process

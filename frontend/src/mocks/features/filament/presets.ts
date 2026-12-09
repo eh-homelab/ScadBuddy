@@ -122,6 +122,8 @@ interface StoredVersion {
 interface Seeded {
   row: StoredRow
   versions: StoredVersion[]
+  /** #10158 — the remembered print choices and open order quotes that name the preset (none when left out). */
+  uses?: { choices: number; quotes: number }
 }
 interface Pin {
   base_id: number
@@ -258,6 +260,7 @@ function seeded(): Seeded[] {
     },
     {
       row: processRow(PROCESS_PRESET, 'Draft 0.20mm Standard @H2C'),
+      uses: { choices: 1, quotes: 1 },
       versions: [
         {
           version: version(1, 'api', SHA(PROCESS_PRESET), COMMIT(PROCESS_PRESET * 100 + 1), `Copy "0.20mm Standard @BBL H2C" from Bambu Studio ${BAMBU_STUDIO_VERSION}`),
@@ -500,6 +503,8 @@ const detailOf = (one: Seeded): PresetDetail => {
       .map(viewOf)
       .sort(byName)
       .map((fork) => ({ id: fork.id, ref: fork.ref, name: fork.name, base_version: fork.base_version!, behind: fork.behind })),
+    used_by_choices: one.uses?.choices ?? 0,
+    used_by_quotes: one.uses?.quotes ?? 0,
   }
 }
 
@@ -1081,14 +1086,16 @@ export const handlers = [
     if (!one) return problem(404, 'preset_not_found', 'no such preset')
     if (Number(expected) !== one.row.version) return problem(...versionMoved(one).refused)
     const forks = forksOf(one.row.id)
-    if (one.row.used_by_types > 0 || one.row.used_by_spools > 0 || one.row.used_by_slots > 0 || forks.length > 0) {
+    const choices = one.uses?.choices ?? 0
+    const quotes = one.uses?.quotes ?? 0
+    if (one.row.used_by_types > 0 || one.row.used_by_spools > 0 || one.row.used_by_slots > 0 || forks.length > 0 || choices > 0 || quotes > 0) {
       const used_by = {
         types: Array.from({ length: one.row.used_by_types }, (_, i) => ({ id: one.row.type_id ?? `type-${i}`, code: `TYPE-${i + 1}` })),
         spools: Array.from({ length: one.row.used_by_spools }, (_, i) => ({ id: `spool-${i}`, number: i + 1 })),
         slots: Array.from({ length: one.row.used_by_slots }, (_, i) => ({ printer_id: 'printer-1', ams_id: 0, tray_id: i })),
         forks: forks.map((fork) => ({ id: fork.row.id, ref: fork.row.ref, name: fork.row.name })),
-        choices: [],
-        quotes: [],
+        choices: Array.from({ length: choices }, (_, i) => ({ subject: `template-${i + 1}`, template: `template-${i + 1}`, library_file_id: null, field: 'process_name' })),
+        quotes: Array.from({ length: quotes }, (_, i) => ({ quote_id: `quote-${i + 1}`, order_id: 'order-1', order_item_id: `item-${i + 1}`, field: 'process_name' })),
       }
       return problem(409, 'preset_in_use', `filament preset ${one.row.id} is in use`, { used_by })
     }
