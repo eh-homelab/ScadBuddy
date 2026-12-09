@@ -1087,6 +1087,8 @@ export const handlers = [
         spools: Array.from({ length: one.row.used_by_spools }, (_, i) => ({ id: `spool-${i}`, number: i + 1 })),
         slots: Array.from({ length: one.row.used_by_slots }, (_, i) => ({ printer_id: 'printer-1', ams_id: 0, tray_id: i })),
         forks: forks.map((fork) => ({ id: fork.row.id, ref: fork.row.ref, name: fork.row.name })),
+        choices: [],
+        quotes: [],
       }
       return problem(409, 'preset_in_use', `filament preset ${one.row.id} is in use`, { used_by })
     }

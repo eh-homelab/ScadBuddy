@@ -169,6 +169,10 @@ export interface FilamentPresetUsedBy {
   spools: { id: string; number: number }[]
   slots: { printer_id: string; ams_id: number; tray_id: number }[]
   forks: { id: number; ref: string; name: string }[]
+  /** Remembered print choices whose `field` (`process_name`) is the ref: a template's (`template`) or a library file's (`library_file_id`). */
+  choices: { subject: string; template: string | null; library_file_id: number | null; field: string }[]
+  /** Slice quotes an open order item may still print whose setup names the ref in `field` (`process_name` or `filament_overrides`). */
+  quotes: { quote_id: string; order_id: string; order_item_id: string; field: string }[]
 }
 
 /**

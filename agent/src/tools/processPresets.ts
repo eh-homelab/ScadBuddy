@@ -433,7 +433,7 @@ const tools: Tool[] = [
       DELETE_TEXT +
       ' A process preset has no Bambuddy copy, so the answer\'s `bambuddy` is `none`. ' +
       CHOSEN +
-      ' A remembered print choice that names a deleted preset is dropped at the next print. Problems, each with a ' +
+      ' Problems, each with a ' +
       '`code`: 409 `preset_in_use`, 409 `version_moved`, ' +
       COMMON_CODES +
       WRITE_END,

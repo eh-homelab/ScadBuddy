@@ -272,8 +272,13 @@ The Presets view's writes (plan R2, R7, R11, R12, P21 to P25; restore and commit
 - `DELETE /api/v1/filament/presets/{preset_id}?expected_version=N` (#10123) deletes a preset of
   any source and kind that nothing uses. It answers 200 and `{preset_id, ref, version,
   bambuddy, commit}`. It is refused 409 `preset_in_use` while a spool type, a spool, an AMS
-  slot (its saved preset is the `sb-<id>` ref) or a fork names the preset; `used_by` lists them
-  (`types`, `spools`, `slots`, `forks`). The delete is soft: the row gets `deleted_at`, every
+  slot (its saved preset is the `sb-<id>` ref), a fork, a remembered print choice (a template's
+  or a library file's `process_name` is the `sb-<id>` ref) or a slice quote that an open order
+  item may still print (its `process_name` or a slot's `filament_overrides` names the ref) names
+  the preset; `used_by` lists them (`types`, `spools`, `slots`, `forks`, `choices`, `quotes`).
+  The tables that name a preset by its ref with no foreign key are locked in the delete's
+  transaction before the check, so none can name it between the check and the commit
+  (`REF_TABLES`). The delete is soft: the row gets `deleted_at`, every
   list, read and print choice leaves it out, its versions stay, and the presets repository gets
   a commit that removes its file (trailer `ScadBuddy-Preset-Deleted`). A binding can no longer
   name it (the migration `filament_preset_deletes`' trigger, which the type and spool routes
@@ -283,8 +288,9 @@ The Presets view's writes (plan R2, R7, R11, R12, P21 to P25; restore and commit
   holds the lock is 409 `mirror_busy`, and a copy of another Bambuddy is 409 `instance_changed`.
   With no Bambuddy the copy is left (`left`) and the deleted preset keeps its Bambuddy id, so no
   import of Bambuddy's presets adopts it again (`backend/scadbuddy/filament/preset_writes.py`
-  `delete_preset`). The preset page's "Delete…" is off while something uses the preset and says
-  what; the agent's tools are `filament_preset_delete` and `process_preset_delete`, both
+  `delete_preset`). The preset page's "Delete…" is off while a type, a spool, an AMS slot or a
+  fork uses the preset and says what; a remembered print choice or a quote is named by the
+  refusal's `used_by` once the delete is sent. The agent's tools are `filament_preset_delete` and `process_preset_delete`, both
   approved first.
 
 A name names one preset of its kind (#10093). A copy, a copy of a Bambu preset, a fork, an
@@ -462,7 +468,7 @@ dotted key (`processValues.ts` `expandProcessChanges`), as the base changes and 
 
 Go checks the body and then starts core's workflow `LibraryRun`. Its one step is a
 Python activity on the `library` queue (`filament_preset_copy`, `filament_preset_edit`,
-`filament_preset_restore` or `filament_preset_mirror_again`,
+`filament_preset_restore`, `filament_preset_mirror_again` or `filament_preset_delete`,
 `backend/scadbuddy/filament/preset_writes.py`; `filament_preset_fork`, `filament_preset_pull`,
 `filament_preset_detach` or `filament_preset_rebase`,
 `backend/scadbuddy/filament/preset_fork_writes.py`), which the API

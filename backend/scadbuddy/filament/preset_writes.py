@@ -84,7 +84,6 @@ from scadbuddy.filament.preset_mirror import (
     INSTANCE_CHANGED,
     PRESET_NOT_FOUND,
     MirrorAgain,
-    _links_elsewhere,
     db_now,
     failed_since,
     instance_of,
@@ -102,6 +101,7 @@ from scadbuddy.filament.sb_presets import (
     create_on,
     document_bytes,
     keep_document,
+    links_elsewhere_on,
     lock_presets_on,
     name_free_on,
     version_on,
@@ -161,8 +161,7 @@ KEY_REUSED: Final = "idempotency_key_reused"
 INVALID_INPUT: Final = "invalid_input"
 #: A new name that another preset of the same kind has (#10093; detail: its ``sb-`` ref).
 NAME_TAKEN: Final = "name_taken"
-#: A delete of a preset a type, a spool, an AMS slot or a fork names (#10123; detail: what
-#: names it, `UsedBy`).
+#: A delete of a preset that something names (#10123; detail: what names it, `UsedBy`).
 PRESET_IN_USE: Final = "preset_in_use"
 #: A delete whose Bambuddy copy Bambuddy did not delete, for a reason other than a 404.
 BAMBUDDY_FAILED: Final = "bambuddy_failed"
@@ -866,15 +865,91 @@ class PresetDeleted(BaseModel):
 
 class UsedBy(BaseModel):
     """What names a preset: the spool types and spools whose bindings name it, the AMS
-    slots whose saved preset is its ``sb-<id>``, and the presets that fork it."""
+    slots whose saved preset is its ``sb-<id>``, the presets that fork it, the remembered
+    print choices of a template or a library file (``model_print_choices``) whose
+    ``process_name`` is its ``sb-<id>``, and the slice quotes an order item may still print
+    whose recorded setup names it (`process_name`, or a slot's `filament_overrides`)."""
 
     types: list[dict[str, Any]]
     spools: list[dict[str, Any]]
     slots: list[dict[str, Any]]
     forks: list[dict[str, Any]]
+    choices: list[dict[str, Any]]
+    quotes: list[dict[str, Any]]
 
     def any(self) -> bool:
-        return bool(self.types or self.spools or self.slots or self.forks)
+        return any(rows for _, rows in self)
+
+
+#: The tables a use of a preset by its ``sb-<id>`` is saved in with no foreign key to it.
+#: The delete's transaction locks them before it checks them, so no use is saved between
+#: the check and the commit; a binding's foreign key and the migration
+#: ``filament_preset_deletes``' trigger guard the binding tables instead.
+REF_TABLES: Final = ("printer_slot_presets", "model_print_choices", "order_item_quotes")
+#: The order item and order statuses under which no print takes a quote's setup again.
+ITEM_DONE: Final = ("fulfilled", "cancelled")
+ORDER_DONE: Final = ("closed", "cancelled")
+
+
+def _choices_on(conn: Conn, ref: str) -> list[dict[str, Any]]:
+    """The remembered print choices whose ``process_name`` is ``ref``, by subject: a
+    template's slug or a library file's ``library:<file id>`` (`options.options_scope`)."""
+    rows = conn.execute(
+        "SELECT model_id FROM model_print_choices WHERE jsonb_typeof(choices) = 'object'"
+        " AND choices ->> 'process_name' = %s ORDER BY model_id",
+        (ref,),
+    ).fetchall()
+    found: list[dict[str, Any]] = []
+    for row in rows:
+        subject = str(row["model_id"])
+        library = subject.removeprefix("library:")
+        is_file = library != subject and library.isdigit()
+        found.append(
+            {
+                "subject": subject,
+                "template": None if is_file else subject,
+                "library_file_id": int(library) if is_file else None,
+                "field": "process_name",
+            }
+        )
+    return found
+
+
+def _quotes_on(conn: Conn, ref: str) -> list[dict[str, Any]]:
+    """The slice quotes whose recorded setup (`orders/quote.py` `print_setup`) names
+    ``ref`` as its ``process_name`` or as a slot's ``filament_overrides``, of an item and an
+    order not done: the item's accepted quote, or any of its quotes while it has accepted
+    none, since a print takes the accepted one's setup (`orders/printing.py`
+    `quoted_setup`)."""
+    rows = conn.execute(
+        "SELECT q.id AS quote_id, i.order_id, q.order_item_id,"
+        " (q.choices #>> '{choices,process_name}') = %(ref)s AS process,"
+        " EXISTS (SELECT 1 FROM jsonb_each(CASE"
+        " WHEN jsonb_typeof(q.choices #> '{choices,filament_overrides}') = 'object'"
+        " THEN q.choices #> '{choices,filament_overrides}' ELSE '{}'::jsonb END) AS o(slot, value)"
+        " WHERE jsonb_typeof(o.value) = 'object' AND o.value ->> 'id' = %(ref)s) AS filament"
+        " FROM order_item_quotes q"
+        " JOIN order_items i ON i.id = q.order_item_id"
+        " JOIN orders o ON o.id = i.order_id"
+        " WHERE jsonb_typeof(q.choices) = 'object'"
+        " AND i.status <> ALL(%(item_done)s) AND o.status <> ALL(%(order_done)s)"
+        " AND (q.accepted OR NOT EXISTS (SELECT 1 FROM order_item_quotes a"
+        " WHERE a.order_item_id = q.order_item_id AND a.accepted))"
+        " ORDER BY i.order_id, q.order_item_id, q.created_at, q.id",
+        {"ref": ref, "item_done": list(ITEM_DONE), "order_done": list(ORDER_DONE)},
+    ).fetchall()
+    found: list[dict[str, Any]] = []
+    for row in rows:
+        named = {
+            "quote_id": row["quote_id"],
+            "order_id": row["order_id"],
+            "order_item_id": row["order_item_id"],
+        }
+        if row["process"]:
+            found.append(named | {"field": "process_name"})
+        if row["filament"]:
+            found.append(named | {"field": "filament_overrides"})
+    return found
 
 
 def used_by_on(conn: Conn, preset_id: int) -> UsedBy:
@@ -904,6 +979,8 @@ def used_by_on(conn: Conn, preset_id: int) -> UsedBy:
         spools=[dict(row) for row in spools],
         slots=[dict(row) for row in slots],
         forks=[{"id": f["id"], "ref": sb_ref(f["id"]), "name": f["name"]} for f in forks],
+        choices=_choices_on(conn, sb_ref(preset_id)),
+        quotes=_quotes_on(conn, sb_ref(preset_id)),
     )
 
 
@@ -982,8 +1059,9 @@ async def _remove_copy(settings: StoredSettings, bb_preset_id: int) -> BambuddyC
 
 
 def _copy_dropped(pool: ConnectionPool[Conn], preset_id: int, bb_preset_id: int) -> None:
-    """After a refused delete whose Bambuddy copy is gone: the preset holds no Bambuddy id
-    and is due for the mirror, which makes the copy again for a preset it sends."""
+    """After a delete that failed once its Bambuddy copy was gone: the preset holds no
+    Bambuddy id and is due for the mirror, which makes the copy again for a preset it
+    sends."""
     with pool.connection() as conn:
         conn.execute(
             "UPDATE filament_presets SET bb_preset_id = NULL, bb_instance = NULL,"
@@ -1008,8 +1086,8 @@ async def delete_preset(
     history: PresetHistory | None = None,
 ) -> PresetDeleted:
     """``body.preset_id`` deleted, of any source and kind (#10123). Refused when it is no
-    longer at ``expected_version`` (`VERSION_MOVED`) or a type, a spool, an AMS slot or a
-    fork names it (`PRESET_IN_USE`). The delete is soft: the row keeps its versions and
+    longer at ``expected_version`` (`VERSION_MOVED`) or something names it (`UsedBy`,
+    `PRESET_IN_USE`). The delete is soft: the row keeps its versions and
     gets ``deleted_at``, and every read leaves it out.
 
     A preset with a Bambuddy copy loses it first, while Bambuddy is configured, under the
@@ -1046,7 +1124,7 @@ async def _delete_once(
     if instance is None:
         return await asyncio.to_thread(_delete_row, pool, body, "left", None)
     if row.bb_instance not in (None, instance) or await asyncio.to_thread(
-        _links_elsewhere, pool, instance
+        links_elsewhere_on, pool, instance
     ):
         raise _refused(
             INSTANCE_CHANGED,
@@ -1057,7 +1135,19 @@ async def _delete_once(
         copy = await _remove_copy(settings, row.bb_preset_id)
         try:
             return await asyncio.to_thread(_delete_row, pool, body, copy, row.bb_preset_id)
-        except ApplicationError:
+        except ApplicationError as error:
+            await asyncio.to_thread(_copy_dropped, pool, body.preset_id, row.bb_preset_id)
+            if copy != "deleted" or row.source != "bambuddy":
+                raise
+            raise ApplicationError(
+                f"{error.message}. Bambuddy's copy (local preset {row.bb_preset_id}) was"
+                " deleted before the refusal, and the mirror never sends a preset taken from"
+                " Bambuddy, so the copy is not made again",
+                *error.details,
+                type=error.type,
+                non_retryable=True,
+            ) from error
+        except BaseException:
             await asyncio.to_thread(_copy_dropped, pool, body.preset_id, row.bb_preset_id)
             raise
     finally:
@@ -1072,11 +1162,12 @@ def _delete_row(
 ) -> dict[str, Any]:
     """The delete's transaction, once per actor, key and preset (R12): the row locked and
     checked again, then marked deleted; a removed Bambuddy copy's id (``removed``) dropped
-    from it."""
+    from it. `REF_TABLES` are locked before the check."""
 
     def run(conn: Conn) -> Replay:
         row = _locked_row(conn, body.preset_id)
         _at_version(body.preset_id, row["version"], body.expected_version)
+        conn.execute(f"LOCK TABLE {', '.join(REF_TABLES)} IN SHARE MODE")
         _unused(body.preset_id, used_by_on(conn, body.preset_id))
         conn.execute(
             "UPDATE filament_presets SET deleted_at = now(), deleted_by = %(actor)s,"

@@ -125,7 +125,12 @@ function usedByText(used: Partial<PresetUsedBy> | undefined): string {
     ...(used?.spools ?? []).map((one) => `spool #${one.number}`),
     ...(used?.slots ?? []).map((one) => `AMS slot ${one.ams_id}/${one.tray_id}`),
     ...(used?.forks ?? []).map((one) => `fork ${one.ref}`),
+    ...(used?.choices ?? []).map((one) =>
+      one.library_file_id != null ? `the remembered print choices of library file ${one.library_file_id}` : `the remembered print choices of template ${one.template ?? one.subject}`,
+    ),
   ]
+  const quotes = used?.quotes?.length ?? 0
+  if (quotes > 0) parts.push(quotes === 1 ? 'a quote of an open order item' : `${quotes} quotes of open order items`)
   return parts.length === 0 ? 'Something uses this preset now. Nothing was deleted.' : `Something uses this preset now: ${parts.join(', ')}. Nothing was deleted.`
 }
 
