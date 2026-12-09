@@ -774,7 +774,7 @@ function Actions({
         </Button>
       </div>
       {inUse && (
-        <p id={inUseId} className="text-right text-[13px] text-muted-foreground">
+        <p id={inUseId} className="ml-auto max-w-[60ch] text-right text-pretty text-[13px] text-muted-foreground">
           {inUse}
         </p>
       )}
