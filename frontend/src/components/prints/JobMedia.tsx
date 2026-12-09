@@ -48,6 +48,11 @@ interface Props {
   previewGlbUrl?: string | null
   /** The job's name. */
   label: string
+  /** The print's output and template (#10119): the 3D view frames and colours the mesh by them. */
+  outputId?: string | null
+  slug?: string | null
+  /** Opens the print's photos and videos (#10119), as a finished row's picture does. */
+  onOpen?: () => void
 }
 
 /**
@@ -58,7 +63,7 @@ interface Props {
  * ScadBuddy's live camera or none. The stream plays only while the row is on screen, and
  * a row whose camera stops being available shows its model.
  */
-export function JobMedia({ card, picture, previewGlbUrl = null, label }: Props) {
+export function JobMedia({ card, picture, previewGlbUrl = null, label, outputId = null, slug = null, onOpen }: Props) {
   const [chosen, setChosen] = useState<JobView>(readStoredJobView)
   const [meshOpen, setMeshOpen] = useState(false)
   const frame = useRef<HTMLDivElement>(null)
@@ -85,6 +90,15 @@ export function JobMedia({ card, picture, previewGlbUrl = null, label }: Props) 
               Camera paused off screen
             </p>
           )
+        ) : onOpen ? (
+          <Button
+            variant="ghost"
+            aria-label={`Open media of ${label}`}
+            onClick={onOpen}
+            className="size-full cursor-zoom-in rounded-lg p-0 hover:bg-muted active:not-aria-[haspopup]:translate-y-0"
+          >
+            <JobPicture src={picture} className="size-full rounded-lg border-0" />
+          </Button>
         ) : (
           <JobPicture src={picture} className="size-full rounded-lg border-0" />
         )}
@@ -132,7 +146,7 @@ export function JobMedia({ card, picture, previewGlbUrl = null, label }: Props) 
               <DialogTitle>3D view</DialogTitle>
               <DialogDescription>{label}</DialogDescription>
             </DialogHeader>
-            {meshOpen && <MeshPreview url={previewGlbUrl} outputId={null} slug={null} label={label} />}
+            {meshOpen && <MeshPreview url={previewGlbUrl} outputId={outputId} slug={slug} label={label} />}
           </DialogContent>
         </Dialog>
       )}

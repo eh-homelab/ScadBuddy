@@ -14,6 +14,8 @@ import {
   type PrintGroupPrinter,
 } from '../../api/printGroups'
 import { formatDuration } from '../../lib/format'
+import { JobMedia, MEDIA_COLUMN } from './JobMedia'
+import type { LiveJob } from './liveJobs'
 import type { PrintFilters, PrintsView } from '../../lib/printsQuery'
 import { MorePrints } from './MorePrints'
 import { PrintStatus } from './PrintStatus'
@@ -32,7 +34,21 @@ const DASH = '—'
  * the group's name and level, the progress bar, the totals and a chip per printer. It
  * expands in place to its copies, read from core with the same filters.
  */
-export function PrintStack({ group, view, filters }: { group: PrintGroup; view: PrintsView; filters: PrintFilters }) {
+export function PrintStack({
+  group,
+  view,
+  filters,
+  live = [],
+  onOpenCopy,
+}: {
+  group: PrintGroup
+  view: PrintsView
+  filters: PrintFilters
+  /** The printers' working jobs (`liveJobs`): a printing copy shows its job's media. */
+  live?: readonly LiveJob[]
+  /** Opens a copy's photos and videos, from its picture (a copy with an archive only). */
+  onOpenCopy?: (copy: PrintGroupCopy) => void
+}) {
   const [open, setOpen] = useState(false)
   const copiesId = useId()
   const cards = view === 'cards'
@@ -80,7 +96,7 @@ export function PrintStack({ group, view, filters }: { group: PrintGroup; view: 
         </div>
         {open && (
           <div id={copiesId} className="w-full basis-full">
-            <StackCopies group={group} filters={filters} />
+            <StackCopies group={group} filters={filters} live={live} onOpenCopy={onOpenCopy} />
           </div>
         )}
       </Card>
@@ -202,12 +218,23 @@ function copyId(copy: PrintGroupCopy): string {
 }
 
 /** The stack's copies, the list's order: happening first, then happened, newest first. */
-function StackCopies({ group, filters }: { group: PrintGroup; filters: PrintFilters }) {
+function StackCopies({
+  group,
+  filters,
+  live,
+  onOpenCopy,
+}: {
+  group: PrintGroup
+  filters: PrintFilters
+  live: readonly LiveJob[]
+  onOpenCopy?: (copy: PrintGroupCopy) => void
+}) {
   const read = useCallback(
     (cursor: string | null) => listPrintGroupCopies(group.key, filters, { cursor, limit: COPIES_PAGE }),
     [group.key, filters],
   )
   const copies = usePagedList(`${group.key}|${JSON.stringify(filters)}`, read, copyId)
+  const jobs = jobsOf(live, copies.items)
   const ordered = [
     ...copies.items.filter((copy) => HAPPENING.has(copy.status)),
     ...copies.items.filter((copy) => !HAPPENING.has(copy.status)),
@@ -231,7 +258,13 @@ function StackCopies({ group, filters }: { group: PrintGroup; filters: PrintFilt
       {ordered.length > 0 && (
         <ul aria-label={`Copies of ${group.name}`} className="flex flex-col divide-y">
           {ordered.map((copy) => (
-            <CopyRow key={copyId(copy)} copy={copy} />
+            <CopyRow
+              key={copyId(copy)}
+              copy={copy}
+              job={jobs.get(copyId(copy)) ?? null}
+              label={copy.output_name ?? group.name}
+              onOpenCopy={onOpenCopy}
+            />
           ))}
         </ul>
       )}
@@ -243,8 +276,58 @@ function StackCopies({ group, filters }: { group: PrintGroup; filters: PrintFilt
   )
 }
 
+type WorkingJob = Extract<LiveJob, { kind: 'working' }>
+
+/**
+ * The working job each printing copy is (spec: a printing row in an expanded stack has
+ * the Camera | Model switch), by copy id. A copy with an archive is its archive's job
+ * (`archive:<id>`). A copy with none (a LAN start) takes only a job that names no archive
+ * (`printer:<id>`) and that ScadBuddy's run started (`scadbuddy.run_id`, the copy's run),
+ * and only when it is the newest-started printing copy of that run, archived or not: an
+ * older one is stale (#9643). A run prints one subject, so all its copies are in this
+ * stack, and the copies come newest first, so its newest is in the first page holding any.
+ */
+function jobsOf(live: readonly LiveJob[], copies: readonly PrintGroupCopy[]): Map<string, WorkingJob> {
+  const jobs = new Map<string, WorkingJob>()
+  const working = live.filter((job): job is WorkingJob => job.kind === 'working')
+  const newestOf = new Map<string, PrintGroupCopy>()
+  for (const copy of copies) {
+    if (copy.status !== 'printing') continue
+    if (copy.archive_id !== null) {
+      const job = working.find((candidate) => candidate.key === `archive:${copy.archive_id}`)
+      if (job) jobs.set(copyId(copy), job)
+    }
+    if (copy.run_id === null) continue
+    const newest = newestOf.get(copy.run_id)
+    if (!newest || startedMs(copy) > startedMs(newest)) newestOf.set(copy.run_id, copy)
+  }
+  for (const copy of newestOf.values()) {
+    if (copy.archive_id !== null) continue
+    const job = working.find(
+      (candidate) => candidate.key.startsWith('printer:') && candidate.card.printer.scadbuddy?.run_id === copy.run_id,
+    )
+    if (job) jobs.set(copyId(copy), job)
+  }
+  return jobs
+}
+
+function startedMs(copy: PrintGroupCopy): number {
+  const ms = copy.started_at === null ? NaN : Date.parse(copy.started_at)
+  return Number.isNaN(ms) ? -Infinity : ms
+}
+
 /** One copy: its status and facts; a copy with an archive links to its print. */
-function CopyRow({ copy }: { copy: PrintGroupCopy }) {
+function CopyRow({
+  copy,
+  job,
+  label,
+  onOpenCopy,
+}: {
+  copy: PrintGroupCopy
+  job: WorkingJob | null
+  label: string
+  onOpenCopy?: (copy: PrintGroupCopy) => void
+}) {
   const when = copy.started_at
     ? new Date(copy.started_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
     : 'No start time'
@@ -255,6 +338,18 @@ function CopyRow({ copy }: { copy: PrintGroupCopy }) {
   ].filter((fact): fact is string => fact !== null)
   return (
     <li data-status={copy.status} className="relative flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-xs">
+      {job && (
+        <div className={MEDIA_COLUMN}>
+          <JobMedia
+            card={job.card}
+            picture={copy.cover?.url ?? job.card.printer.picture}
+            label={label}
+            outputId={copy.output_id}
+            slug={copy.slug}
+            onOpen={onOpenCopy && copy.archive_id !== null ? () => onOpenCopy(copy) : undefined}
+          />
+        </div>
+      )}
       <PrintStatus status={copy.status} />
       {copy.archive_id !== null ? (
         <Link

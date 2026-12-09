@@ -1,9 +1,12 @@
 import { screen, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { PrintGroup, PrintGroupCopy } from '../../api/printGroups'
+import type { PrinterNow } from '../../api/types'
+import { PRINTERS_NOW } from '../../mocks/features/printersNow'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
+import type { LiveJob } from './liveJobs'
 import { PrintStack } from './PrintStack'
 
 const STACK: PrintGroup = {
@@ -165,6 +168,108 @@ describe('PrintStack (#9561)', () => {
 
     await user.click(screen.getByRole('button', { name: 'Hide copies' }))
     expect(screen.queryByRole('list', { name: 'Copies of Reagan' })).toBeNull()
+  })
+
+  it('an expanded copy that prints has the switch', async () => {
+    // Printer 3 prints archive 37 and has ScadBuddy's live camera.
+    const live: LiveJob[] = [
+      {
+        kind: 'working',
+        key: 'archive:37',
+        card: { printer: { ...(PRINTERS_NOW[2] as PrinterNow), activity: 'printing', archive_id: 37 }, seenAt: 1, stale: null },
+      },
+    ]
+    server.use(
+      http.get('/api/v1/print-groups/:key/copies', () =>
+        HttpResponse.json({
+          items: [
+            copy({ archive_id: 37, status: 'printing' }),
+            // Still printing by the record, but no printer works on it now.
+            copy({ archive_id: 36, status: 'printing' }),
+            copy({ archive_id: 35, status: 'completed' }),
+          ],
+          next_cursor: null,
+        }),
+      ),
+    )
+    const { user } = renderPage(
+      <ul>
+        <PrintStack group={STACK} view="cards" filters={{}} live={live} />
+      </ul>,
+    )
+    await user.click(screen.getByRole('button', { name: 'Show copies' }))
+    const rows = await within(await screen.findByRole('list', { name: 'Copies of Reagan' })).findAllByRole('listitem')
+    expect(within(rows[0]!).getByRole('radiogroup', { name: 'Show for Reagan' })).toBeInTheDocument()
+    expect(within(rows[0]!).getByRole('radio', { name: 'Model' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(rows[1]!).queryByRole('radiogroup')).toBeNull()
+    expect(within(rows[2]!).queryByRole('radiogroup')).toBeNull()
+  })
+
+  // Printer 3's registry id; it has ScadBuddy's live camera.
+  const P3 = (PRINTERS_NOW[2] as PrinterNow).id
+  /** Printer 3 printing: `run` is the ScadBuddy run that started the job, if one did. */
+  function onPrinter3(key: string, archive: number | null, run: string | null = null): LiveJob[] {
+    const scadbuddy: PrinterNow['scadbuddy'] =
+      run === null ? null : { subject: 'output:aaaa', output_id: 'aaaa', slug: 'name-keychain', run_id: run, matched_by: 'lan_start' }
+    return [
+      {
+        kind: 'working',
+        key,
+        card: { printer: { ...(PRINTERS_NOW[2] as PrinterNow), activity: 'printing', archive_id: archive, scadbuddy }, seenAt: 1, stale: null },
+      },
+    ]
+  }
+
+  async function copyRows(live: LiveJob[], items: PrintGroupCopy[], onOpenCopy?: (copy: PrintGroupCopy) => void) {
+    server.use(http.get('/api/v1/print-groups/:key/copies', () => HttpResponse.json({ items, next_cursor: null })))
+    const { user, unmount } = renderPage(
+      <ul>
+        <PrintStack group={STACK} view="cards" filters={{}} live={live} onOpenCopy={onOpenCopy} />
+      </ul>,
+    )
+    await user.click(screen.getByRole('button', { name: 'Show copies' }))
+    const rows = await within(await screen.findByRole('list', { name: 'Copies of Reagan' })).findAllByRole('listitem')
+    return { rows, user, unmount }
+  }
+
+  it("gives a LAN copy the switch of its run's job, on the run's newest copy only", async () => {
+    const { rows } = await copyRows(onPrinter3(`printer:${P3}`, null, 'r1'), [
+      copy({ run_id: 'r1', printer: P3, status: 'printing', started_at: '2026-09-28T09:12:00Z' }),
+      // An older start of the same run whose end was missed: stale.
+      copy({ run_id: 'r1', printer: P3, status: 'printing', started_at: '2026-09-27T04:09:36Z' }),
+    ])
+    expect(within(rows[0]!).getByRole('radiogroup', { name: 'Show for Reagan' })).toBeInTheDocument()
+    expect(within(rows[1]!).queryByRole('radiogroup')).toBeNull()
+  })
+
+  it("gives a LAN copy no switch for another run's job or a job ScadBuddy did not start", async () => {
+    // A stale copy of run r0; the printer prints run r1, which may be another stack's.
+    const other = await copyRows(onPrinter3(`printer:${P3}`, null, 'r1'), [copy({ run_id: 'r0', printer: P3, status: 'printing' })])
+    expect(within(other.rows[0]!).queryByRole('radiogroup')).toBeNull()
+    other.unmount()
+    const unknown = await copyRows(onPrinter3(`printer:${P3}`, null), [copy({ run_id: 'r0', printer: P3, status: 'printing' })])
+    expect(within(unknown.rows[0]!).queryByRole('radiogroup')).toBeNull()
+  })
+
+  it("gives a LAN copy no switch when a newer copy of its run has an archive", async () => {
+    const { rows } = await copyRows(onPrinter3(`printer:${P3}`, null, 'r1'), [
+      copy({ archive_id: 50, run_id: 'r1', printer: P3, status: 'printing', started_at: '2026-09-28T10:00:00Z' }),
+      copy({ run_id: 'r1', printer: P3, status: 'printing', started_at: '2026-09-28T09:00:00Z' }),
+    ])
+    expect(within(rows[0]!).queryByRole('radiogroup')).toBeNull()
+    expect(within(rows[1]!).queryByRole('radiogroup')).toBeNull()
+  })
+
+  it("gives a LAN copy no switch while its printer prints an archived job", async () => {
+    const { rows } = await copyRows(onPrinter3('archive:50', 50, 'r1'), [copy({ run_id: 'r1', printer: P3, status: 'printing' })])
+    expect(within(rows[0]!).queryByRole('radiogroup')).toBeNull()
+  })
+
+  it("opens a printing copy's media from its picture (#10119)", async () => {
+    const onOpenCopy = vi.fn()
+    const { rows, user } = await copyRows(onPrinter3('archive:37', 37), [copy({ archive_id: 37, status: 'printing' })], onOpenCopy)
+    await user.click(within(rows[0]!).getByRole('button', { name: 'Open media of Reagan' }))
+    expect(onOpenCopy).toHaveBeenCalledWith(expect.objectContaining({ archive_id: 37 }))
   })
 
   it('says when only the newest copies were counted', () => {

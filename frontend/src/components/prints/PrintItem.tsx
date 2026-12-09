@@ -56,6 +56,9 @@ export function PrintItem({ print, view, templateName, onOpenMedia, live = null 
               picture={print.cover?.url ?? live.card.printer.picture}
               previewGlbUrl={print.preview_glb_url}
               label={label}
+              outputId={print.output_id}
+              slug={print.slug}
+              onOpen={() => onOpenMedia(print)}
             />
           ) : (
             <Cover print={print} label={label} className={raised} onOpen={() => onOpenMedia(print)} />
