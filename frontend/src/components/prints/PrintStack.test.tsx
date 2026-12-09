@@ -336,6 +336,24 @@ describe('PrintStack (#9561)', () => {
     expect(within(rows[2]!).getByRole('radiogroup', { name: 'Show for Reagan' })).toBeInTheDocument()
   })
 
+  it("gives no job to an older copy with no printer when the run's newest one has an archive (#10140)", async () => {
+    const archived: LiveJob = {
+      kind: 'working',
+      key: 'archive:50',
+      card: { printer: { ...(PRINTERS_NOW[0] as PrinterNow), activity: 'printing', archive_id: 50 }, seenAt: 1, stale: null },
+    }
+    const { rows } = await copyRows(
+      [archived, ...onPrinter3(`printer:${P3}`, null, 'r1')],
+      [
+        copy({ archive_id: 50, run_id: 'r1', printer: null, status: 'printing', started_at: '2026-09-28T10:00:00Z' }),
+        // Stale: the run's newer copy with no printer has an archive.
+        copy({ run_id: 'r1', printer: null, status: 'printing', started_at: '2026-09-28T09:00:00Z' }),
+      ],
+    )
+    expect(within(rows[0]!).getByRole('radiogroup', { name: 'Show for Reagan' })).toBeInTheDocument()
+    expect(within(rows[1]!).queryByRole('radiogroup')).toBeNull()
+  })
+
   it('keeps two archive-less copies with the same facts across pages (#10120)', async () => {
     const twin = { run_id: 'r1', status: 'queued' as const, started_at: '2026-09-28T09:12:00Z' }
     const [first, second] = [copy(twin), copy(twin)]

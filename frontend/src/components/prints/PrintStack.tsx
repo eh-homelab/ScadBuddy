@@ -304,6 +304,9 @@ function jobsOf(live: readonly LiveJob[], copies: readonly PrintGroupCopy[]): Ma
     return found
   }
   const unplaced: WorkingJob[] = []
+  // Copies a `printer:` job took. The fallback passes over these only: a copy an `archive:` job
+  // took is still the run's newest, so its archive stops the fallback there.
+  const takenByPrinter = new Set<string>()
   for (const job of live) {
     if (job.kind !== 'working') continue
     if (!job.key.startsWith('printer:')) {
@@ -314,11 +317,17 @@ function jobsOf(live: readonly LiveJob[], copies: readonly PrintGroupCopy[]): Ma
     if (!job.card.printer.scadbuddy?.run_id) continue
     const own = newest(job, (copy) => copy.printer === job.card.printer.id)
     if (own === null) unplaced.push(job)
-    else if (own.archive_id === null) jobs.set(copyId(own), job)
+    else if (own.archive_id === null) {
+      jobs.set(copyId(own), job)
+      takenByPrinter.add(copyId(own))
+    }
   }
   for (const job of unplaced) {
-    const copy = newest(job, (candidate) => candidate.printer === null && !jobs.has(copyId(candidate)))
-    if (copy && copy.archive_id === null) jobs.set(copyId(copy), job)
+    const copy = newest(job, (candidate) => candidate.printer === null && !takenByPrinter.has(copyId(candidate)))
+    if (copy && copy.archive_id === null) {
+      jobs.set(copyId(copy), job)
+      takenByPrinter.add(copyId(copy))
+    }
   }
   return jobs
 }
