@@ -176,7 +176,8 @@ function startedMs(print: PrintSummary): number {
  * #10013 — with `slug` (a template's Prints tab, whose history lists only that template's
  * prints), Happening keeps a working job that ScadBuddy started for the template
  * (`scadbuddy.slug`, unfiltered only) or whose print the history lists; a job with
- * neither tie is another template's or no template's.
+ * neither tie is another template's or no template's. A job ScadBuddy started for another
+ * template never shows, even when `printOf` ties it to one of this template's prints.
  */
 export function historyParts(
   jobs: readonly LiveJob[],
@@ -190,8 +191,14 @@ export function historyParts(
   const rows = shown.map((live) => ({ key: live.key, live, print: printOf(live, byArchive, prints) }))
   const happening = rows.filter(
     (row) =>
-      row.print !== null ||
-      (!filtered && (slug === undefined || (row.live.kind === 'working' && row.live.card.printer.scadbuddy?.slug === slug))),
+      !(
+        slug !== undefined &&
+        row.live.kind === 'working' &&
+        row.live.card.printer.scadbuddy?.slug != null &&
+        row.live.card.printer.scadbuddy.slug !== slug
+      ) &&
+      (row.print !== null ||
+        (!filtered && (slug === undefined || (row.live.kind === 'working' && row.live.card.printer.scadbuddy?.slug === slug)))),
   )
   const lifted = new Set(happening.flatMap((row) => (row.print ? [row.print.archive_id] : [])))
   return {
