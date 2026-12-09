@@ -1610,7 +1610,8 @@ Area `prints-list` answers `GET /api/v1/prints`, the flat list, as Python's
 (`archive_id` is not nullable there), newest first, each as a `PrintSummary`
 (`prints.go` `summaryOf`). It takes the filters above, `limit` (50 by default, at most
 100, as Python) and its own `cursor`, applied in the SQL (`Filters.after`), so a page
-reads only its own rows; no queued copy is read. Per page it also reads each archive's
+reads only its own rows. A cursor in the shape Python's gives (digits only, an archive id)
+reads as no cursor, so the answer is the first page (`prints.go` `pythonCursor`); no queued copy is read. Per page it also reads each archive's
 `print_attachments` count and which outputs' `preview_blob` the store holds (the
 `preview_glb_url`). The facts only Bambuddy's archive holds are empty: `has_timelapse`
 false, `run_count` 0, `params_diff` null, and the cover is the output's thumbnail. The
