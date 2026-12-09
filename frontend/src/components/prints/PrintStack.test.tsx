@@ -307,6 +307,35 @@ describe('PrintStack (#9561)', () => {
     expect(within(rows[1]!).queryByRole('radiogroup')).toBeNull()
   })
 
+  it("gives each printer's job of one run its own copy, and a copy with no printer to one job only (#10136)", async () => {
+    const P1 = (PRINTERS_NOW[0] as PrinterNow).id
+    const job = (printer: PrinterNow): LiveJob => ({
+      kind: 'working',
+      key: `printer:${printer.id}`,
+      card: {
+        printer: {
+          ...printer,
+          activity: 'printing',
+          archive_id: null,
+          scadbuddy: { subject: 'output:aaaa', output_id: 'aaaa', slug: 'name-keychain', run_id: 'r1', matched_by: 'lan_start' },
+        },
+        seenAt: 1,
+        stale: null,
+      },
+    })
+    const { rows } = await copyRows(
+      [job(PRINTERS_NOW[0] as PrinterNow), job(PRINTERS_NOW[2] as PrinterNow)],
+      [
+        copy({ run_id: 'r1', printer: null, status: 'printing', started_at: '2026-09-28T10:00:00Z' }),
+        copy({ run_id: 'r1', printer: P3, status: 'printing', started_at: '2026-09-28T09:30:00Z' }),
+        copy({ run_id: 'r1', printer: P1, status: 'printing', started_at: '2026-09-28T09:00:00Z' }),
+      ],
+    )
+    expect(within(rows[0]!).queryByRole('radiogroup')).toBeNull()
+    expect(within(rows[1]!).getByRole('radiogroup', { name: 'Show for Reagan' })).toBeInTheDocument()
+    expect(within(rows[2]!).getByRole('radiogroup', { name: 'Show for Reagan' })).toBeInTheDocument()
+  })
+
   it('keeps two archive-less copies with the same facts across pages (#10120)', async () => {
     const twin = { run_id: 'r1', status: 'queued' as const, started_at: '2026-09-28T09:12:00Z' }
     const [first, second] = [copy(twin), copy(twin)]

@@ -285,15 +285,25 @@ type WorkingJob = Extract<LiveJob, { kind: 'working' }>
  * The working job each printing copy is (spec: a printing row in an expanded stack has
  * the Camera | Model switch), by copy id. A copy with an archive is its archive's job
  * (`archive:<id>`). A job that names no archive (`printer:<id>`) and that ScadBuddy's run
- * started (`scadbuddy.run_id`) goes to one copy at most: the newest-started printing copy
- * of that run on the job's printer or on no named printer (#10122, #10130), and only when
- * that copy has no archive; an older one is stale (#9643). A run prints one subject, so all
- * its copies are in this stack, and the copies come newest first, so its newest is in the
- * first page holding any.
+ * started (`scadbuddy.run_id`) goes to one copy at most, and a copy takes one job at most:
+ * the newest-started printing copy of that run on the job's printer (#10122), else, for a
+ * job with none, the newest one that names no printer and no other job took (#10130,
+ * #10136); in either case only when that copy has no archive, as an older one is stale
+ * (#9643). A run prints one subject, so all its copies are in this stack, and the copies
+ * come newest first, so its newest is in the first page holding any.
  */
 function jobsOf(live: readonly LiveJob[], copies: readonly PrintGroupCopy[]): Map<string, WorkingJob> {
   const jobs = new Map<string, WorkingJob>()
   const printing = copies.filter((copy) => copy.status === 'printing')
+  const newest = (job: WorkingJob, fits: (copy: PrintGroupCopy) => boolean): PrintGroupCopy | null => {
+    let found: PrintGroupCopy | null = null
+    for (const copy of printing) {
+      if (copy.run_id !== job.card.printer.scadbuddy?.run_id || !fits(copy)) continue
+      if (!found || startedMs(copy) > startedMs(found)) found = copy
+    }
+    return found
+  }
+  const unplaced: WorkingJob[] = []
   for (const job of live) {
     if (job.kind !== 'working') continue
     if (!job.key.startsWith('printer:')) {
@@ -301,14 +311,14 @@ function jobsOf(live: readonly LiveJob[], copies: readonly PrintGroupCopy[]): Ma
       if (copy) jobs.set(copyId(copy), job)
       continue
     }
-    const run = job.card.printer.scadbuddy?.run_id
-    if (!run) continue
-    let newest: PrintGroupCopy | null = null
-    for (const copy of printing) {
-      if (copy.run_id !== run || (copy.printer !== null && copy.printer !== job.card.printer.id)) continue
-      if (!newest || startedMs(copy) > startedMs(newest)) newest = copy
-    }
-    if (newest && newest.archive_id === null) jobs.set(copyId(newest), job)
+    if (!job.card.printer.scadbuddy?.run_id) continue
+    const own = newest(job, (copy) => copy.printer === job.card.printer.id)
+    if (own === null) unplaced.push(job)
+    else if (own.archive_id === null) jobs.set(copyId(own), job)
+  }
+  for (const job of unplaced) {
+    const copy = newest(job, (candidate) => candidate.printer === null && !jobs.has(copyId(candidate)))
+    if (copy && copy.archive_id === null) jobs.set(copyId(copy), job)
   }
   return jobs
 }
