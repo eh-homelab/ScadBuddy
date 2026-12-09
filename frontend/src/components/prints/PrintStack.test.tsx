@@ -207,40 +207,61 @@ describe('PrintStack (#9561)', () => {
 
   // Printer 3's registry id; it has ScadBuddy's live camera.
   const P3 = (PRINTERS_NOW[2] as PrinterNow).id
-  function onPrinter3(key: string, archive: number | null): LiveJob[] {
+  /** Printer 3 printing: `run` is the ScadBuddy run that started the job, if one did. */
+  function onPrinter3(key: string, archive: number | null, run: string | null = null): LiveJob[] {
+    const scadbuddy: PrinterNow['scadbuddy'] =
+      run === null ? null : { subject: 'output:aaaa', output_id: 'aaaa', slug: 'name-keychain', run_id: run, matched_by: 'lan_start' }
     return [
       {
         kind: 'working',
         key,
-        card: { printer: { ...(PRINTERS_NOW[2] as PrinterNow), activity: 'printing', archive_id: archive }, seenAt: 1, stale: null },
+        card: { printer: { ...(PRINTERS_NOW[2] as PrinterNow), activity: 'printing', archive_id: archive, scadbuddy }, seenAt: 1, stale: null },
       },
     ]
   }
 
   async function copyRows(live: LiveJob[], items: PrintGroupCopy[], onOpenCopy?: (copy: PrintGroupCopy) => void) {
     server.use(http.get('/api/v1/print-groups/:key/copies', () => HttpResponse.json({ items, next_cursor: null })))
-    const { user } = renderPage(
+    const { user, unmount } = renderPage(
       <ul>
         <PrintStack group={STACK} view="cards" filters={{}} live={live} onOpenCopy={onOpenCopy} />
       </ul>,
     )
     await user.click(screen.getByRole('button', { name: 'Show copies' }))
     const rows = await within(await screen.findByRole('list', { name: 'Copies of Reagan' })).findAllByRole('listitem')
-    return { rows, user }
+    return { rows, user, unmount }
   }
 
-  it('gives a LAN copy the switch of the job that names no archive, on the newest copy only', async () => {
-    const { rows } = await copyRows(onPrinter3(`printer:${P3}`, null), [
-      copy({ printer: P3, status: 'printing', started_at: '2026-09-28T09:12:00Z' }),
-      // An older start on the same printer whose end was missed: stale.
-      copy({ printer: P3, status: 'printing', started_at: '2026-09-27T04:09:36Z' }),
+  it("gives a LAN copy the switch of its run's job, on the run's newest copy only", async () => {
+    const { rows } = await copyRows(onPrinter3(`printer:${P3}`, null, 'r1'), [
+      copy({ run_id: 'r1', printer: P3, status: 'printing', started_at: '2026-09-28T09:12:00Z' }),
+      // An older start of the same run whose end was missed: stale.
+      copy({ run_id: 'r1', printer: P3, status: 'printing', started_at: '2026-09-27T04:09:36Z' }),
     ])
     expect(within(rows[0]!).getByRole('radiogroup', { name: 'Show for Reagan' })).toBeInTheDocument()
     expect(within(rows[1]!).queryByRole('radiogroup')).toBeNull()
   })
 
+  it("gives a LAN copy no switch for another run's job or a job ScadBuddy did not start", async () => {
+    // A stale copy of run r0; the printer prints run r1, which may be another stack's.
+    const other = await copyRows(onPrinter3(`printer:${P3}`, null, 'r1'), [copy({ run_id: 'r0', printer: P3, status: 'printing' })])
+    expect(within(other.rows[0]!).queryByRole('radiogroup')).toBeNull()
+    other.unmount()
+    const unknown = await copyRows(onPrinter3(`printer:${P3}`, null), [copy({ run_id: 'r0', printer: P3, status: 'printing' })])
+    expect(within(unknown.rows[0]!).queryByRole('radiogroup')).toBeNull()
+  })
+
+  it("gives a LAN copy no switch when a newer copy of its run has an archive", async () => {
+    const { rows } = await copyRows(onPrinter3(`printer:${P3}`, null, 'r1'), [
+      copy({ archive_id: 50, run_id: 'r1', printer: P3, status: 'printing', started_at: '2026-09-28T10:00:00Z' }),
+      copy({ run_id: 'r1', printer: P3, status: 'printing', started_at: '2026-09-28T09:00:00Z' }),
+    ])
+    expect(within(rows[0]!).queryByRole('radiogroup')).toBeNull()
+    expect(within(rows[1]!).queryByRole('radiogroup')).toBeNull()
+  })
+
   it("gives a LAN copy no switch while its printer prints an archived job", async () => {
-    const { rows } = await copyRows(onPrinter3('archive:50', 50), [copy({ printer: P3, status: 'printing' })])
+    const { rows } = await copyRows(onPrinter3('archive:50', 50, 'r1'), [copy({ run_id: 'r1', printer: P3, status: 'printing' })])
     expect(within(rows[0]!).queryByRole('radiogroup')).toBeNull()
   })
 
