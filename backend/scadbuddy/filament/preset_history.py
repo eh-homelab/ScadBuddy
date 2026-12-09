@@ -20,9 +20,14 @@ row was not updated (a crash between the two) is found by its trailers and recor
 never committed again; each chunk's lookup and its commits share the write lock, so runs
 on two replicas at once commit each version once.
 
+A deleted preset (#10123) gets one more commit, which removes its file and carries the
+trailer ``ScadBuddy-Preset-Deleted: sb-<id>``: :func:`commit_deletes`, once every version
+of the preset has its commit, its sha stored as the row's ``delete_commit``. A delete found
+in the repository by its trailer is recorded, never committed again.
+
 Each write path runs :func:`commit_written` after its transaction
-(`preset_writes.py`'s copy, edit and restore, `preset_fork_writes.py`'s fork, pull, detach and
-re-base, `profile_fetch.import_run`, and `sb_presets.py`'s `refresh_bambuddy` and
+(`preset_writes.py`'s copy, edit, restore and delete, `preset_fork_writes.py`'s fork, pull,
+detach and re-base, `profile_fetch.import_run`, and `sb_presets.py`'s `refresh_bambuddy` and
 `adopt_held`); a failure there is logged and never fails the write.
 The API's start runs :func:`backfill_at_start` (`slicing/component.py`), and the
 housekeeping sweep ``PRESET_HISTORY_SWEEP`` runs :func:`sweep_pending`
@@ -75,6 +80,9 @@ PRESET_TRAILER: Final = "ScadBuddy-Preset"
 PRESET_VERSION_TRAILER: Final = "ScadBuddy-Preset-Version"
 #: On a version a pull wrote: the base and its version pulled, ``sb-<base>@<n>``.
 PULLED_TRAILER: Final = "ScadBuddy-Preset-Pulled"
+#: On the commit that removed a deleted preset's file (#10123): ``sb-<id>``. It carries no
+#: version trailers, so no version lookup or file log takes it for a version.
+DELETED_TRAILER: Final = "ScadBuddy-Preset-Deleted"
 #: How many version documents :func:`commit_pending` reads from the blob store at once.
 BLOB_READS: Final = 8
 #: How many versions :meth:`PresetHistory.commit_versions` commits under one hold of the
@@ -158,6 +166,13 @@ def from_system_message(system_name: str, version: str) -> Callable[[int], str]:
     return lambda _preset_id: message
 
 
+def delete_message(preset_id: int, name: str) -> str:
+    """The message of the commit that removed a deleted preset's file:
+    ``Delete sb-<id> "<name>"``, the name quoted as `default_message` quotes it."""
+    prefix = f"Delete {sb_ref(preset_id)} "
+    return prefix + _quoted(name, MAX_SUBJECT - len(prefix))
+
+
 def restore_message(preset_id: int, version: int) -> str:
     """The message of a version a restore wrote: ``Restore sb-<id> to version <n>``."""
     return f"Restore {sb_ref(preset_id)} to version {version}"
@@ -237,6 +252,17 @@ class PendingVersion:
     kind: PresetKind = "filament"
 
 
+@dataclass(frozen=True)
+class PendingDelete:
+    """A deleted preset whose file's removal has no commit yet (#10123)."""
+
+    preset_id: int
+    kind: PresetKind
+    name: str
+    deleted_at: datetime
+    deleted_by: str | None
+
+
 class PresetHistory(GitRepo):
     """The git repository under ``data/filament-presets``."""
 
@@ -309,6 +335,57 @@ class PresetHistory(GitRepo):
         if sha is None:  # pragma: no cover - an allowed-empty commit always lands
             raise GitError(f"no commit for {sb_ref(pending.preset_id)} v{pending.version}")
         return sha
+
+    def commit_deletes(
+        self, deletes: Sequence[PendingDelete], record: Callable[[PendingDelete, str], None]
+    ) -> int:
+        """Each of ``deletes`` as one commit that removes the preset's file, unless a commit
+        with its `DELETED_TRAILER` is there already; then ``record(delete, sha)``. Under the
+        write lock, as `commit_versions` is; how many commits it made."""
+        made = 0
+        with authored_as(None), self.write_lock():
+            known = self._delete_commits({d.preset_id for d in deletes})
+            for pending in deletes:
+                sha = known.get(sb_ref(pending.preset_id))
+                if sha is None:
+                    sha = self._commit_delete_locked(pending)
+                    made += 1
+                record(pending, sha)
+        return made
+
+    def _commit_delete_locked(self, pending: PendingDelete) -> str:
+        path = preset_path(pending.preset_id, pending.kind)
+        (self.root / path).unlink(missing_ok=True)
+        trailers = [f"{DELETED_TRAILER}: {sb_ref(pending.preset_id)}"]
+        if pending.deleted_by is not None and _PRINCIPAL.fullmatch(pending.deleted_by):
+            trailers.append(f"{PRINCIPAL_TRAILER}: {pending.deleted_by}")
+        sha = self._commit_locked(
+            delete_message(pending.preset_id, pending.name),
+            path,
+            trailers=trailers,
+            allow_empty=True,
+            date=pending.deleted_at,
+        )
+        if sha is None:  # pragma: no cover - an allowed-empty commit always lands
+            raise GitError(f"no delete commit for {sb_ref(pending.preset_id)}")
+        return sha
+
+    def _delete_commits(self, preset_ids: set[int]) -> dict[str, str]:
+        """The delete commits of ``preset_ids`` on any ref, by their `DELETED_TRAILER`."""
+        refs = {sb_ref(preset_id) for preset_id in preset_ids}
+        greps = [f"--grep={DELETED_TRAILER}: {ref}" for ref in sorted(refs)]
+        trailer = f"%(trailers:key={DELETED_TRAILER},valueonly,separator=%x2c)"
+        output = self._out(
+            "log", f"--format=format:%x1e%H%x1f{trailer}", "--fixed-strings", "--all", *greps
+        )
+        known: dict[str, str] = {}
+        for entry in output.split(RECORD_SEPARATOR):
+            if not entry.strip():
+                continue
+            sha, value = entry.split(FIELD_SEPARATOR)
+            if value.strip() in refs:
+                known.setdefault(value.strip(), sha.strip())
+        return known
 
     # ── reading ───────────────────────────────────────────────────────────────
 
@@ -498,7 +575,8 @@ async def commit_pending(
     versions. After a round that recorded commits, the waiting presets are read again,
     since that round may have committed their bases; after a round that recorded none,
     they are left out of the reads, as a bad preset is, until a round records commits
-    again, so they never hold back the rest of the limit."""
+    again, so they never hold back the rest of the limit. Then it commits the deleted
+    presets' removals (`commit_deletes`), which it counts too."""
     bad: set[int] = set()
     stuck: set[int] = set()
     made = 0
@@ -518,7 +596,55 @@ async def commit_pending(
             stuck |= waiting
         if not (bad_now or waiting) or len(rows) < asked:
             break
-    return made
+    return made + await commit_deletes(history, pool, limit=limit)
+
+
+def _pending_deletes(pool: ConnectionPool[Conn], limit: int) -> list[PendingDelete]:
+    """Up to ``limit`` deleted presets whose file's removal has no commit, oldest delete
+    first, each only once every version of it has its commit: a version committed after
+    the removal would bring the file back."""
+    with pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT id, kind, name, deleted_at, deleted_by FROM filament_presets p"
+            " WHERE deleted_at IS NOT NULL AND delete_commit IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM filament_preset_versions v"
+            " WHERE v.preset_id = p.id AND v.commit IS NULL)"
+            " ORDER BY deleted_at, id LIMIT %s",
+            (limit,),
+        ).fetchall()
+    return [
+        PendingDelete(
+            preset_id=row["id"],
+            kind=row["kind"],
+            name=row["name"],
+            deleted_at=row["deleted_at"],
+            deleted_by=row["deleted_by"],
+        )
+        for row in rows
+    ]
+
+
+def _delete_recorder(pool: ConnectionPool[Conn]) -> Callable[[PendingDelete, str], None]:
+    def record(pending: PendingDelete, sha: str) -> None:
+        with pool.connection() as conn:
+            conn.execute(
+                "UPDATE filament_presets SET delete_commit = %s"
+                " WHERE id = %s AND delete_commit IS NULL",
+                (sha, pending.preset_id),
+            )
+
+    return record
+
+
+async def commit_deletes(
+    history: PresetHistory, pool: ConnectionPool[Conn], *, limit: int = 500
+) -> int:
+    """Commit the removal of up to ``limit`` deleted presets' files (`_pending_deletes`)
+    and store each sha as its row's ``delete_commit``; how many commits it made."""
+    pending = await asyncio.to_thread(_pending_deletes, pool, limit)
+    if not pending:
+        return 0
+    return await asyncio.to_thread(history.commit_deletes, pending, _delete_recorder(pool))
 
 
 def pending_count(pool: ConnectionPool[Conn]) -> int:
@@ -537,7 +663,8 @@ async def commit_all_pending(
     last batch left fewer of them; how many commits it made. A batch that only found its
     commits in the repository makes none and still counts, since it recorded them; one
     that records nothing (only versions whose documents are lost, and forks waiting on
-    them, are left, or writes added rows as fast) ends it, and the sweep tries again."""
+    them, are left, or writes added rows as fast) ends it, and the sweep tries again.
+    Then it commits the deleted presets' removals (`commit_deletes`)."""
     made = 0
     left = await asyncio.to_thread(pending_count, pool)
     while left:
@@ -546,7 +673,7 @@ async def commit_all_pending(
         if now >= left:
             break
         left = now
-    return made
+    return made + await commit_deletes(history, pool, limit=limit)
 
 
 def ready(history: PresetHistory) -> bool:

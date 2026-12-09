@@ -246,6 +246,7 @@ Operation = Literal[
     "slice.start",
     "slicer.local_preset",
     "slicer.local_preset.create",
+    "slicer.local_preset.delete",
     "slicer.local_preset.update",
     "slicer.local_presets",
     "slicer.local_presets.import",
@@ -862,6 +863,19 @@ class BambuddyClient:
             json={"name": name, "setting": dict(setting)},
         )
         return LocalPreset.model_validate(response.json())
+
+    async def delete_local_preset(self, preset_id: int) -> None:
+        """``DELETE /api/v1/local-presets/{id}``: the preset gone from Bambuddy
+        ([`delete_local_preset`](https://github.com/maziggy/bambuddy/blob/d469ee6edffdfe112ef68aa87a8fe1ce0e0341c8/backend/app/api/routes/local_presets.py#L160-L173):
+        ``{"success": true}``, a 404 for an id it does not hold). Gated as the create is
+        (``Permission.SETTINGS_UPDATE``). A ScadBuddy preset's delete (#10123)."""
+        await self._send(
+            "DELETE",
+            f"/local-presets/{preset_id}",
+            scope=Scope.MANAGE_LIBRARY,
+            operation="slicer.local_preset.delete",
+            what=f"delete local preset {preset_id}",
+        )
 
     async def k_profiles(self, printer_id: int, nozzle_diameter: str) -> list[KProfile]:
         """``GET /api/v1/printers/{id}/kprofiles/?nozzle_diameter=``: the K table the

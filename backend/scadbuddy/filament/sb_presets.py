@@ -219,10 +219,10 @@ def name_holder_on(
 ) -> int | None:
     """The id of a preset of ``kind`` named ``name``, other than ``but``, or ``None``
     (#10093). Under `LOCK`, so no write names one meanwhile. Rows that shared a name before
-    #10093 stay as they are: the oldest is answered."""
+    #10093 stay as they are: the oldest is answered. A deleted preset holds no name."""
     row = conn.execute(
         "SELECT id FROM filament_presets WHERE name = %s AND kind = %s"
-        " AND id IS DISTINCT FROM %s ORDER BY id LIMIT 1",
+        " AND id IS DISTINCT FROM %s AND deleted_at IS NULL ORDER BY id LIMIT 1",
         (name, kind, but),
     ).fetchone()
     return None if row is None else int(row["id"])
@@ -552,18 +552,25 @@ def rebind_on(conn: Conn, bb_preset_id: int, preset_id: int) -> int:
 
 
 def by_bb_id_on(
-    conn: Conn, bb_preset_ids: Collection[int], instance: str | None = None
+    conn: Conn,
+    bb_preset_ids: Collection[int],
+    instance: str | None = None,
+    *,
+    deleted: bool = False,
 ) -> dict[int, int]:
     """The ScadBuddy preset that is each of ``bb_preset_ids`` (`FilamentPreset.bb_preset_id`),
     by Bambuddy id; one with none is left out. With ``instance``, only a preset of that
     Bambuddy (or of an unrecorded one) counts: an id of another Bambuddy names another
-    preset."""
+    preset. Only presets that are not deleted count; with ``deleted``, only deleted ones
+    (#10123): a deleted preset whose Bambuddy copy was left keeps its id, so no import
+    makes it again."""
     if not bb_preset_ids:
         return {}
     rows = conn.execute(
         "SELECT id, bb_preset_id FROM filament_presets WHERE bb_preset_id = ANY(%s)"
-        " AND (%s::text IS NULL OR bb_instance IS NULL OR bb_instance = %s)",
-        (sorted(set(bb_preset_ids)), instance, instance),
+        " AND (%s::text IS NULL OR bb_instance IS NULL OR bb_instance = %s)"
+        " AND (deleted_at IS NOT NULL) = %s",
+        (sorted(set(bb_preset_ids)), instance, instance, deleted),
     ).fetchall()
     return {row["bb_preset_id"]: row["id"] for row in rows}
 
@@ -582,7 +589,8 @@ def record_instance_on(conn: Conn, instance: str | None) -> None:
 
 class FilamentPresetStore:
     """``filament_presets`` and their documents. ``blobs`` is asked at each read, as the
-    app's blob store is set after its components are built. Reads in a thread."""
+    app's blob store is set after its components are built. Reads in a thread. Every read
+    leaves a deleted preset out (#10123)."""
 
     def __init__(
         self,
@@ -597,7 +605,8 @@ class FilamentPresetStore:
     def get(self, preset_id: int) -> FilamentPreset | None:
         with self._pool.connection() as conn:
             row = conn.execute(
-                f"SELECT {_COLUMNS} FROM filament_presets WHERE id = %s", (preset_id,)
+                f"SELECT {_COLUMNS} FROM filament_presets WHERE id = %s AND deleted_at IS NULL",
+                (preset_id,),
             ).fetchone()
         return None if row is None else FilamentPreset.model_validate(row)
 
@@ -606,14 +615,17 @@ class FilamentPresetStore:
         with self._pool.connection() as conn:
             row = conn.execute(
                 f"SELECT {_COLUMNS} FROM filament_presets WHERE source = '3dfp'"
-                " AND type_id = %s AND printer_model = %s AND nozzle_diameter = %s",
+                " AND type_id = %s AND printer_model = %s AND nozzle_diameter = %s"
+                " AND deleted_at IS NULL",
                 (type_id, printer_model, nozzle),
             ).fetchone()
         return None if row is None else FilamentPreset.model_validate(row)
 
     def all(self) -> list[FilamentPreset]:
         with self._pool.connection() as conn:
-            rows = conn.execute(f"SELECT {_COLUMNS} FROM filament_presets ORDER BY id").fetchall()
+            rows = conn.execute(
+                f"SELECT {_COLUMNS} FROM filament_presets WHERE deleted_at IS NULL ORDER BY id"
+            ).fetchall()
         return [FilamentPreset.model_validate(row) for row in rows]
 
     async def rows(self) -> list[OwnRow]:
@@ -651,7 +663,8 @@ class FilamentPresetStore:
         def keys() -> dict[int, str]:
             with self._pool.connection() as conn:
                 rows = conn.execute(
-                    "SELECT id, blob_key FROM filament_presets WHERE id = ANY(%s) AND kind = %s",
+                    "SELECT id, blob_key FROM filament_presets WHERE id = ANY(%s) AND kind = %s"
+                    " AND deleted_at IS NULL",
                     (wanted, kind),
                 ).fetchall()
             return {row["id"]: row["blob_key"] for row in rows}
@@ -715,7 +728,7 @@ def _fetched_key(conn: Conn, bb_preset_id: int) -> dict[str, Any] | None:
         " AND n.nozzle = b.nozzle_diameter AND n.entry ->> 'preset_id' = b.slicer_filament"
         " AND NOT EXISTS (SELECT 1 FROM filament_presets p WHERE p.source = '3dfp'"
         " AND p.type_id = b.type_id AND p.printer_model = b.printer_model"
-        " AND p.nozzle_diameter = b.nozzle_diameter)"
+        " AND p.nozzle_diameter = b.nozzle_diameter AND p.deleted_at IS NULL)"
         " ORDER BY f.started_at DESC, f.id LIMIT 1",
         (str(bb_preset_id),),
     ).fetchone()
@@ -731,7 +744,8 @@ def _adopt_one(
 ) -> bool:
     """Kept preset ``detail`` (its document ``doc``, kept as blob ``key``) made a
     ScadBuddy preset, and its bindings moved to it; false when another adoption made it
-    first, whose preset the bindings then name."""
+    first, whose preset the bindings then name, or when a deleted preset is that Bambuddy
+    preset (#10123), whose bindings keep the Bambuddy id."""
     with pool.connection() as conn, conn.transaction():
         _lock(conn)
         again = by_bb_id_on(conn, [detail.id], instance)
@@ -739,6 +753,8 @@ def _adopt_one(
             rebind_on(conn, detail.id, again[detail.id])
             # Blob ``key`` stays unheld on purpose: the blob sweep reclaims it once its
             # grace ends (`keep_document`).
+            return False
+        if by_bb_id_on(conn, [detail.id], instance, deleted=True):
             return False
         fetched = _fetched_key(conn, detail.id)
         preset_id = create_on(
@@ -868,12 +884,14 @@ async def adopt_held(
     (#7244). A preset already made for that id is reused. The presets it made are
     committed to ``history`` after their transactions (`preset_history.commit_written`).
     The ids it did not adopt because a ScadBuddy preset has their name (#10093) are added
-    to ``name_taken``."""
+    to ``name_taken``. An id a deleted preset holds (#10123) is neither adopted nor
+    rebound: its bindings keep the Bambuddy id."""
 
     def bound() -> tuple[set[int], dict[int, int]]:
         with pool.connection() as conn:
             ids = _bound_bb_ids(conn)
-            return ids, by_bb_id_on(conn, ids, instance)
+            gone = by_bb_id_on(conn, ids, instance, deleted=True)
+            return ids - gone.keys(), by_bb_id_on(conn, ids, instance)
 
     ids, known = await asyncio.to_thread(bound)
     if not ids:
@@ -941,7 +959,7 @@ async def refresh_bambuddy(
         with pool.connection() as conn:
             return conn.execute(
                 "SELECT id, bb_preset_id, bb_updated_at, sha256 FROM filament_presets"
-                " WHERE source = 'bambuddy' AND bb_preset_id IS NOT NULL"
+                " WHERE source = 'bambuddy' AND bb_preset_id IS NOT NULL AND deleted_at IS NULL"
                 " AND (%(instance)s::text IS NULL OR bb_instance IS NULL"
                 " OR bb_instance = %(instance)s)",
                 {"instance": instance},

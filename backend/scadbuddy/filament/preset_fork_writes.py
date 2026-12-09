@@ -272,7 +272,9 @@ def _base_not_found(base_id: int) -> ApplicationError:
 
 
 def _base_version_on(conn: Conn, base_id: int) -> int:
-    row = conn.execute("SELECT version FROM filament_presets WHERE id = %s", (base_id,)).fetchone()
+    row = conn.execute(
+        "SELECT version FROM filament_presets WHERE id = %s AND deleted_at IS NULL", (base_id,)
+    ).fetchone()
     if row is None:
         raise _base_not_found(base_id)
     version: int = row["version"]

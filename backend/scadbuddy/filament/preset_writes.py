@@ -43,6 +43,7 @@ import re
 from collections.abc import Callable, Coroutine
 from typing import Annotated, Any, Final, Literal, Protocol, Self
 
+from fastapi import status
 from psycopg_pool import ConnectionPool
 from pydantic import (
     AfterValidator,
@@ -57,6 +58,7 @@ from pydantic_core import PydanticCustomError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from scadbuddy.bambuddy.client import client_for
 from scadbuddy.bambuddy.process_overrides import is_host_side
 from scadbuddy.core.credentials import is_credential
 from scadbuddy.core.gitrepo import MAX_SUBJECT
@@ -79,14 +81,19 @@ from scadbuddy.filament.preset_history import (
     split_message,
 )
 from scadbuddy.filament.preset_mirror import (
+    INSTANCE_CHANGED,
     PRESET_NOT_FOUND,
     MirrorAgain,
+    _links_elsewhere,
     db_now,
     failed_since,
+    instance_of,
     mirror_again,
     mirror_pending,
     wants_mirror,
 )
+from scadbuddy.filament.preset_mirror import LOCK as MIRROR_LOCK
+from scadbuddy.filament.rfid_push import acquire_lock
 from scadbuddy.filament.sb_presets import (
     Conn,
     FilamentPreset,
@@ -109,17 +116,20 @@ COPY_ACTIVITY: Final = "filament_preset_copy"
 EDIT_ACTIVITY: Final = "filament_preset_edit"
 MIRROR_AGAIN_ACTIVITY: Final = "filament_preset_mirror_again"
 RESTORE_ACTIVITY: Final = "filament_preset_restore"
+DELETE_ACTIVITY: Final = "filament_preset_delete"
 #: The activities `preset_write_activities` defines, by name.
 PRESET_WRITE_ACTIVITIES: Final = (
     COPY_ACTIVITY,
     EDIT_ACTIVITY,
     MIRROR_AGAIN_ACTIVITY,
     RESTORE_ACTIVITY,
+    DELETE_ACTIVITY,
 )
 #: The routes the idempotency ledger keys a reply under (the Go routes that start these).
 COPY_ROUTE: Final = "POST /filament/presets/{preset_id}/copy"
 EDIT_ROUTE: Final = "PATCH /filament/presets/{preset_id}"
 RESTORE_ROUTE: Final = "POST /filament/presets/{preset_id}/restore"
+DELETE_ROUTE: Final = "DELETE /filament/presets/{preset_id}"
 
 #: The longest commit message a write takes (#9989); its first line, the subject, is at
 #: most `MAX_SUBJECT` characters.
@@ -151,6 +161,18 @@ KEY_REUSED: Final = "idempotency_key_reused"
 INVALID_INPUT: Final = "invalid_input"
 #: A new name that another preset of the same kind has (#10093; detail: its ``sb-`` ref).
 NAME_TAKEN: Final = "name_taken"
+#: A delete of a preset a type, a spool, an AMS slot or a fork names (#10123; detail: what
+#: names it, `UsedBy`).
+PRESET_IN_USE: Final = "preset_in_use"
+#: A delete whose Bambuddy copy Bambuddy did not delete, for a reason other than a 404.
+BAMBUDDY_FAILED: Final = "bambuddy_failed"
+#: A delete that did not get the mirror's lock within `MIRROR_LOCK_WAIT`.
+MIRROR_BUSY: Final = "mirror_busy"
+#: How long a delete tries the mirror's lock, and how often.
+MIRROR_LOCK_WAIT: Final = 15.0
+MIRROR_LOCK_POLL: Final = 0.5
+#: The bound on Bambuddy's delete of a preset's copy.
+BAMBUDDY_DELETE_TIMEOUT: Final = 15.0
 #: The key of a preset's document that names the preset it is flattened over.
 INHERITS: Final = "inherits"
 
@@ -405,7 +427,7 @@ def _locked_row(conn: Conn, preset_id: int) -> dict[str, Any]:
     lock_presets_on(conn)
     row = conn.execute(
         "SELECT name, source, version, type_id, printer_model, nozzle_diameter, kind"
-        " FROM filament_presets WHERE id = %s FOR UPDATE",
+        " FROM filament_presets WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
         (preset_id,),
     ).fetchone()
     if row is None:
@@ -809,6 +831,270 @@ async def _restore_once(
     return await asyncio.to_thread(_write, pool, RESTORE_ROUTE, body, run)
 
 
+# -- the delete (#10123) -------------------------------------------------------------
+
+
+class PresetDeleteInput(BaseModel):
+    """A delete of a preset of any source and kind, refused when it is not at
+    ``expected_version`` or something uses it."""
+
+    preset_id: int
+    expected_version: int = Field(gt=0)
+    actor: str
+    idempotency_key: str
+
+    @property
+    def message(self) -> None:
+        """A delete takes no commit message: its commit's is `delete_message`."""
+        return None
+
+
+#: What came of the preset's Bambuddy copy: Bambuddy deleted it, Bambuddy no longer held
+#: it, the preset had none, or no Bambuddy is configured, so the copy is left there.
+BambuddyCopy = Literal["deleted", "gone", "none", "left"]
+
+
+class PresetDeleted(BaseModel):
+    preset_id: int
+    #: The version the preset was at when it was deleted.
+    version: int
+    bambuddy: BambuddyCopy
+    #: The commit that removed the preset's file from the presets' repository; None while
+    #: git has not taken it (the sweep commits it).
+    commit: str | None = None
+
+
+class UsedBy(BaseModel):
+    """What names a preset: the spool types and spools whose bindings name it, the AMS
+    slots whose saved preset is its ``sb-<id>``, and the presets that fork it."""
+
+    types: list[dict[str, Any]]
+    spools: list[dict[str, Any]]
+    slots: list[dict[str, Any]]
+    forks: list[dict[str, Any]]
+
+    def any(self) -> bool:
+        return bool(self.types or self.spools or self.slots or self.forks)
+
+
+def used_by_on(conn: Conn, preset_id: int) -> UsedBy:
+    """What names preset ``preset_id`` now (`UsedBy`); a deleted fork does not count."""
+    types = conn.execute(
+        "SELECT DISTINCT t.id::text AS id, t.code FROM filament_spool_type_presets b"
+        " JOIN filament_spool_types t ON t.id = b.type_id WHERE b.preset_id = %s ORDER BY t.code",
+        (preset_id,),
+    ).fetchall()
+    spools = conn.execute(
+        "SELECT DISTINCT s.id::text AS id, s.number FROM filament_spool_presets b"
+        " JOIN filament_spools s ON s.id = b.spool_id WHERE b.preset_id = %s ORDER BY s.number",
+        (preset_id,),
+    ).fetchall()
+    slots = conn.execute(
+        "SELECT printer_id::text AS printer_id, ams_id, tray_id FROM printer_slot_presets"
+        " WHERE preset_id = %s ORDER BY printer_id, ams_id, tray_id",
+        (sb_ref(preset_id),),
+    ).fetchall()
+    forks = conn.execute(
+        "SELECT id, name FROM filament_presets WHERE base_id = %s AND deleted_at IS NULL"
+        " ORDER BY id",
+        (preset_id,),
+    ).fetchall()
+    return UsedBy(
+        types=[dict(row) for row in types],
+        spools=[dict(row) for row in spools],
+        slots=[dict(row) for row in slots],
+        forks=[{"id": f["id"], "ref": sb_ref(f["id"]), "name": f["name"]} for f in forks],
+    )
+
+
+def _unused(preset_id: int, used: UsedBy) -> None:
+    """Refuse a delete of a preset something names (`PRESET_IN_USE`, detail: ``used``)."""
+    if used.any():
+        counts = ", ".join(
+            f"{len(rows)} {field}" for field, rows in used.model_dump().items() if rows
+        )
+        raise _refused(
+            PRESET_IN_USE, f"filament preset {preset_id} is in use: {counts}", used.model_dump()
+        )
+
+
+def _deletable(pool: ConnectionPool[Conn], body: PresetDeleteInput) -> FilamentPreset:
+    """The preset, read with no lock, or the refusal the delete's transaction would make:
+    a Bambuddy copy is deleted only for a delete that can go ahead."""
+    store = FilamentPresetStore(pool, _no_blobs)
+    row = store.get(body.preset_id)
+    if row is None:
+        raise _refused(PRESET_NOT_FOUND, f"no filament preset {body.preset_id}")
+    _at_version(body.preset_id, row.version, body.expected_version)
+    with pool.connection() as conn:
+        _unused(body.preset_id, used_by_on(conn, body.preset_id))
+    return row
+
+
+def _no_blobs() -> BlobStore:
+    raise AssertionError("a delete reads no document")
+
+
+def _at_version(preset_id: int, version: int, expected: int) -> None:
+    if version != expected:
+        raise _refused(
+            VERSION_MOVED, f"filament preset {preset_id} is at version {version} now", version
+        )
+
+
+async def _mirror_lock(pool: ConnectionPool[Conn]) -> Any:
+    """The mirror's session try-lock (`preset_mirror.LOCK`), tried for `MIRROR_LOCK_WAIT`:
+    a mirror run that sent the preset while its copy is deleted would make the copy again.
+    `MIRROR_BUSY` when a run holds it all that time."""
+    conninfo = pool.conninfo if isinstance(pool.conninfo, str) else pool.conninfo()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + MIRROR_LOCK_WAIT
+    while True:
+        held = await acquire_lock(conninfo, MIRROR_LOCK)
+        if held is not None:
+            return held
+        if loop.time() >= deadline:
+            raise _refused(
+                MIRROR_BUSY, "the Bambuddy mirror is sending presets: try the delete again"
+            )
+        await asyncio.sleep(MIRROR_LOCK_POLL)
+
+
+async def _remove_copy(settings: StoredSettings, bb_preset_id: int) -> BambuddyCopy:
+    """Bambuddy's copy deleted: ``deleted``, or ``gone`` for a 404. Any other failure, or
+    no answer within `BAMBUDDY_DELETE_TIMEOUT`, is `BAMBUDDY_FAILED`."""
+    try:
+        async with client_for(settings) as client:
+            await asyncio.wait_for(
+                client.delete_local_preset(bb_preset_id), BAMBUDDY_DELETE_TIMEOUT
+            )
+    except ApiError as error:
+        if error.status == status.HTTP_404_NOT_FOUND:
+            return "gone"
+        raise _refused(
+            BAMBUDDY_FAILED, f"Bambuddy did not delete local preset {bb_preset_id}: {error.detail}"
+        ) from None
+    except TimeoutError:
+        raise _refused(
+            BAMBUDDY_FAILED, f"Bambuddy did not answer the delete of local preset {bb_preset_id}"
+        ) from None
+    return "deleted"
+
+
+def _copy_dropped(pool: ConnectionPool[Conn], preset_id: int, bb_preset_id: int) -> None:
+    """After a refused delete whose Bambuddy copy is gone: the preset holds no Bambuddy id
+    and is due for the mirror, which makes the copy again for a preset it sends."""
+    with pool.connection() as conn:
+        conn.execute(
+            "UPDATE filament_presets SET bb_preset_id = NULL, bb_instance = NULL,"
+            " mirrored_sha256 = NULL WHERE id = %s AND bb_preset_id = %s",
+            (preset_id, bb_preset_id),
+        )
+
+
+def _delete_commit_of(pool: ConnectionPool[Conn], preset_id: int) -> str | None:
+    with pool.connection() as conn:
+        row = conn.execute(
+            "SELECT delete_commit FROM filament_presets WHERE id = %s", (preset_id,)
+        ).fetchone()
+    return None if row is None else row["delete_commit"]
+
+
+async def delete_preset(
+    pool: ConnectionPool[Conn],
+    blobs: BlobStore,
+    settings: StoredSettings,
+    body: PresetDeleteInput,
+    history: PresetHistory | None = None,
+) -> PresetDeleted:
+    """``body.preset_id`` deleted, of any source and kind (#10123). Refused when it is no
+    longer at ``expected_version`` (`VERSION_MOVED`) or a type, a spool, an AMS slot or a
+    fork names it (`PRESET_IN_USE`). The delete is soft: the row keeps its versions and
+    gets ``deleted_at``, and every read leaves it out.
+
+    A preset with a Bambuddy copy loses it first, while Bambuddy is configured, under the
+    mirror's lock: a 404 counts as gone, any other failure refuses the delete
+    (`BAMBUDDY_FAILED`) and leaves the preset as it was, and a copy of another Bambuddy than
+    the configured one is `INSTANCE_CHANGED`. With no Bambuddy the copy is left, and the
+    deleted preset keeps its Bambuddy id, so no import of Bambuddy's presets makes it
+    again. After the transaction the presets' repository gets a commit that removes the
+    preset's file (`preset_history.commit_deletes`, within `commit_written`'s bounds)."""
+    replay = await asyncio.to_thread(_replayed, pool, DELETE_ROUTE, body)
+    if replay is None:
+        replay = await _delete_once(pool, settings, body)
+    await commit_written(history, pool, blobs)
+    try:
+        commit = await asyncio.wait_for(
+            asyncio.to_thread(_delete_commit_of, pool, body.preset_id), COMMIT_READ_TIMEOUT
+        )
+    except Exception as error:
+        logger.warning(
+            "could not read a deleted filament preset's commit; the delete stands",
+            extra={"error": type(error).__name__},
+        )
+        commit = None
+    return PresetDeleted(**replay, commit=commit)
+
+
+async def _delete_once(
+    pool: ConnectionPool[Conn], settings: StoredSettings, body: PresetDeleteInput
+) -> dict[str, Any]:
+    row = await asyncio.to_thread(_deletable, pool, body)
+    if row.bb_preset_id is None:
+        return await asyncio.to_thread(_delete_row, pool, body, "none", None)
+    instance = instance_of(settings)
+    if instance is None:
+        return await asyncio.to_thread(_delete_row, pool, body, "left", None)
+    if row.bb_instance not in (None, instance) or await asyncio.to_thread(
+        _links_elsewhere, pool, instance
+    ):
+        raise _refused(
+            INSTANCE_CHANGED,
+            "the Bambuddy URL changed: reset the links before the preset's copy can be deleted",
+        )
+    held = await _mirror_lock(pool)
+    try:
+        copy = await _remove_copy(settings, row.bb_preset_id)
+        try:
+            return await asyncio.to_thread(_delete_row, pool, body, copy, row.bb_preset_id)
+        except ApplicationError:
+            await asyncio.to_thread(_copy_dropped, pool, body.preset_id, row.bb_preset_id)
+            raise
+    finally:
+        await asyncio.to_thread(held.close)
+
+
+def _delete_row(
+    pool: ConnectionPool[Conn],
+    body: PresetDeleteInput,
+    copy: BambuddyCopy,
+    removed: int | None,
+) -> dict[str, Any]:
+    """The delete's transaction, once per actor, key and preset (R12): the row locked and
+    checked again, then marked deleted; a removed Bambuddy copy's id (``removed``) dropped
+    from it."""
+
+    def run(conn: Conn) -> Replay:
+        row = _locked_row(conn, body.preset_id)
+        _at_version(body.preset_id, row["version"], body.expected_version)
+        _unused(body.preset_id, used_by_on(conn, body.preset_id))
+        conn.execute(
+            "UPDATE filament_presets SET deleted_at = now(), deleted_by = %(actor)s,"
+            " updated_at = now(),"
+            " bb_preset_id = CASE WHEN bb_preset_id = %(removed)s THEN NULL"
+            " ELSE bb_preset_id END,"
+            " bb_instance = CASE WHEN bb_preset_id = %(removed)s THEN NULL"
+            " ELSE bb_instance END"
+            " WHERE id = %(id)s",
+            {"actor": body.actor, "removed": removed, "id": body.preset_id},
+        )
+        return Replay(
+            200, {"preset_id": body.preset_id, "version": row["version"], "bambuddy": copy}
+        )
+
+    return _write(pool, DELETE_ROUTE, body, run)
+
+
 def preset_write_activities(
     pool: Callable[[], ConnectionPool[Conn]],
     blobs: Callable[[], BlobStore],
@@ -843,7 +1129,14 @@ def preset_write_activities(
         loaded = await asyncio.to_thread(settings)
         return await restore_preset(pool(), blobs(), loaded, body, history())
 
+    async def delete(raw: Any) -> PresetDeleted:
+        body = _parsed(PresetDeleteInput, raw)
+        loaded = await asyncio.to_thread(settings)
+        return await delete_preset(pool(), blobs(), loaded, body, history())
+
     return {
         name: activity.defn(name=name)(fn)
-        for name, fn in zip(PRESET_WRITE_ACTIVITIES, (copy, edit, mirror, restore), strict=True)
+        for name, fn in zip(
+            PRESET_WRITE_ACTIVITIES, (copy, edit, mirror, restore, delete), strict=True
+        )
     }

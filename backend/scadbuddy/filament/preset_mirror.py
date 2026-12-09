@@ -129,7 +129,7 @@ def _pending(
         return conn.execute(
             "SELECT id, name, blob_key, sha256, bb_preset_id, bb_instance, mirror_create_floor"
             " FROM filament_presets"
-            " WHERE source IN ('3dfp', 'manual') AND kind = 'filament'"
+            " WHERE source IN ('3dfp', 'manual') AND kind = 'filament' AND deleted_at IS NULL"
             " AND (mirrored_sha256 IS DISTINCT FROM sha256"
             " OR (bb_preset_id IS NOT NULL AND bb_instance IS DISTINCT FROM %(instance)s"
             " AND bb_instance IS NOT NULL))"
@@ -427,7 +427,8 @@ def _source_of(pool: ConnectionPool[Conn], preset_id: int) -> tuple[str, str] | 
     """The preset's ``source`` and ``kind``."""
     with pool.connection() as conn:
         row = conn.execute(
-            "SELECT source, kind FROM filament_presets WHERE id = %s", (preset_id,)
+            "SELECT source, kind FROM filament_presets WHERE id = %s AND deleted_at IS NULL",
+            (preset_id,),
         ).fetchone()
     return None if row is None else (str(row["source"]), str(row["kind"]))
 

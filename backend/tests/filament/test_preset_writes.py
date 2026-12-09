@@ -34,6 +34,7 @@ from scadbuddy.filament.preset_mirror import LOCK
 from scadbuddy.filament.preset_writes import (
     COMMIT_READ_TIMEOUT,
     COPY_ACTIVITY,
+    DELETE_ACTIVITY,
     EDIT_ACTIVITY,
     INVALID_INPUT,
     MAX_EDIT_KEYS,
@@ -641,6 +642,7 @@ def test_the_library_worker_serves_the_preset_activities(monkeypatch: pytest.Mon
         EDIT_ACTIVITY,
         MIRROR_AGAIN_ACTIVITY,
         RESTORE_ACTIVITY,
+        DELETE_ACTIVITY,
     ]
     assert all(fn in served for fn in made[0].values())
 
