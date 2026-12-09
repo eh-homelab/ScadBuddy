@@ -285,7 +285,7 @@ The Presets view's writes (plan R2, R7, R11, R12, P21 to P25; restore and commit
   answer as an unknown preset). When the preset has a Bambuddy copy and Bambuddy is configured,
   the copy is deleted first, under the mirror's lock (`bambuddy` `deleted`, or `gone` for a 404);
   any other Bambuddy failure is 502 `bambuddy_failed` and deletes nothing, a mirror run that
-  holds the lock is 409 `mirror_busy`, and a copy of another Bambuddy is 409 `instance_changed`.
+  holds the lock is 409 `mirror_busy`, a write that holds a lock on `REF_TABLES` for longer than `REF_LOCK_WAIT_MS` is 409 `preset_busy` (try again), and a copy of another Bambuddy is 409 `instance_changed`.
   With no Bambuddy the copy is left (`left`) and the deleted preset keeps its Bambuddy id, so no
   import of Bambuddy's presets adopts it again (`backend/scadbuddy/filament/preset_writes.py`
   `delete_preset`). The preset page's "Delete…" is off while a type, a spool, an AMS slot or a

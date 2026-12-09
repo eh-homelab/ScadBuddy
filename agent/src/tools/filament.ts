@@ -3209,7 +3209,8 @@ const tools: Tool[] = [
       'copy stays there and no Bambuddy preset import brings it back). A repeat of the same call gets the first ' +
       'answer. Problems, each with a `code`: 409 `preset_in_use`, 409 `version_moved`, 502 `bambuddy_failed` ' +
       '(Bambuddy refused or did not answer the delete of its copy; nothing was deleted), 409 `mirror_busy` (the ' +
-      'mirror was sending presets: try again), 409 `instance_changed` (the Bambuddy URL changed: reset the links ' +
+      'mirror was sending presets: try again), 409 `preset_busy` (a write to a table that names presets held up ' +
+      'the delete: try again), 409 `instance_changed` (the Bambuddy URL changed: reset the links ' +
       'first), 404 `preset_not_found`, 422 `invalid_input`, 422 `idempotency_key_reused`, 503 ' +
       '`writes_not_configured`, and 503 `preset_write_pending` (the delete may still run: read the preset before ' +
       'you repeat it). Any other failure is 500. Writes ScadBuddy and Bambuddy. Approved first. A process preset ' +

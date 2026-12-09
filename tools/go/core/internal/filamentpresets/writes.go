@@ -92,7 +92,7 @@ var activityCodes = map[string]bool{
 	keyInherited: true, notAFork: true, baseMoved: true, cycle: true, depthExceeded: true, sameBase: true,
 	notAConflict: true, baseNotFound: true, typeNotFound: true,
 	noSystemPresets: true, systemPresetNotFound: true, kindMismatch: true, nameTaken: true,
-	presetInUse: true, bambuddyFailed: true, mirrorBusy: true,
+	presetInUse: true, bambuddyFailed: true, mirrorBusy: true, presetBusy: true,
 }
 
 // Edited is the answer of an edit, a restore, a pull, a detach and a re-base: whether it

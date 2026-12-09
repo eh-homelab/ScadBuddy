@@ -434,7 +434,7 @@ const tools: Tool[] = [
       ' A process preset has no Bambuddy copy, so the answer\'s `bambuddy` is `none`. ' +
       CHOSEN +
       ' Problems, each with a ' +
-      '`code`: 409 `preset_in_use`, 409 `version_moved`, ' +
+      '`code`: 409 `preset_in_use`, 409 `preset_busy` (a write to a table that names presets held up the delete: try again), 409 `version_moved`, ' +
       COMMON_CODES +
       WRITE_END,
     input: z.object({ preset_id: id, expected_version: expected }),

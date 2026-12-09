@@ -111,10 +111,11 @@ const (
 	// nameTaken is a new name that another preset of the same kind has (#10093).
 	nameTaken = "name_taken"
 	// The delete's codes (#10123): something names the preset, Bambuddy did not delete its
-	// copy, or a mirror run held the mirror's lock.
+	// copy, a mirror run held the mirror's lock, or a write held a table lock too long.
 	presetInUse    = "preset_in_use"
 	bambuddyFailed = "bambuddy_failed"
 	mirrorBusy     = "mirror_busy"
+	presetBusy     = "preset_busy"
 
 	// The process presets' codes (filament/process_presets.py) and a re-base across kinds.
 	noSystemPresets      = "no_system_presets"
@@ -158,6 +159,7 @@ var problems = map[string]struct {
 	presetInUse:         {http.StatusConflict, "Something uses this preset: a spool type, a spool, an AMS slot, a fork, a remembered print choice or an open order's quote. used_by lists them."},
 	bambuddyFailed:      {http.StatusBadGateway, "Bambuddy did not delete the preset's copy. Nothing was deleted."},
 	mirrorBusy:          {http.StatusConflict, "The Bambuddy mirror is sending presets: try the delete again."},
+	presetBusy:          {http.StatusConflict, "A write to a table that names presets held up the delete: try the delete again."},
 
 	noSystemPresets:      {http.StatusServiceUnavailable, "This server has no Bambu Studio presets to copy from."},
 	systemPresetNotFound: {http.StatusNotFound, "Bambu Studio has no process preset of that name."},

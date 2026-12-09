@@ -137,6 +137,7 @@ function usedByText(used: Partial<PresetUsedBy> | undefined): string {
 const DELETE_TEXT: Record<string, string> = {
   preset_write_pending: 'The delete has not finished yet, and it may still run. Try again: it is not done twice.',
   version_moved: 'Another change came first. The preset is loaded again. Check it, then delete it again.',
+  preset_busy: 'Another change to presets is running now. Try again in a moment.',
   mirror_busy: 'Bambuddy is taking a send of presets now. Try again in a moment.',
 }
 

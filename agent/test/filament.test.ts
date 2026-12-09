@@ -3233,6 +3233,6 @@ describe('filament preset delete (#10123)', () => {
       expect(d, name).not.toMatch(/dropped at the next print/)
     }
     const d = tool('filament_preset_delete').description
-    for (const word of ['bambuddy_failed', 'mirror_busy', 'instance_changed', '`left`', '`gone`']) expect(d).toContain(word)
+    for (const word of ['bambuddy_failed', 'mirror_busy', 'preset_busy', 'instance_changed', '`left`', '`gone`']) expect(d).toContain(word)
   })
 })
