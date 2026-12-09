@@ -294,6 +294,30 @@ def test_with_nothing_linked_the_list_is_empty(client: TestClient) -> None:
 
 
 @respx.mock
+def test_a_records_only_read_is_not_served_here_and_asks_bambuddy_nothing(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10142 — Go core serves the list from ScadBuddy's own records; this handler reads
+    Bambuddy, so a read that asks for the records only gets a 404 and opens no client."""
+    configure(client)
+    link(client, make_output(client, model), 35)
+    opened: list[object] = []
+
+    def no_client(*args: object, **kwargs: object) -> object:
+        opened.append(args)
+        raise AssertionError("a records-only read opened a Bambuddy client")
+
+    monkeypatch.setattr(print_history, "client_for", no_client)
+
+    response = client.get("/api/v1/prints", headers={print_history.RECORDS_ONLY_HEADER: "1"})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == print_history.RECORDS_ONLY_REFUSAL
+    assert opened == []
+    assert not respx.calls
+
+
+@respx.mock
 def test_bambuddy_unreachable_is_a_problem_not_an_empty_list(
     client: TestClient, model: str
 ) -> None:

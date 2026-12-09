@@ -18,9 +18,9 @@ import { lanDialog, PINK, pinkAndWhite, savedKeychain, settledSlice, WHITE } fro
  *   E2E_RECORDER_URL   the recorder (`GET /__recorded`), in recorder mode
  *
  * With a URL set the native dialog's analyzers read the registry, the report and
- * ScadBuddy's own spools (#6262), and History reads Bambuddy's queue and history only after its "Show
- * Bambuddy's queue and print history" button (#4629, #3745), so the recorder pass sees
- * no call at all.
+ * ScadBuddy's own spools (#6262), and History reads Bambuddy's queue only after its "Show
+ * Bambuddy's queue" button (#4629, #3745) and its print list only from ScadBuddy's own
+ * records (#10142), so the recorder pass sees no call at all.
  *
  * It prints once per stack: the seed clears both fakes' lists, and a retry would find
  * the first attempt's print in them, so it never retries.

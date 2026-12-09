@@ -1,6 +1,8 @@
 package printgroups
 
 import (
+	"encoding/json"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -187,6 +189,31 @@ func TestAPythonCursorStartsAtTheFirstPage(t *testing.T) {
 	if got := rowIDs(python.Items); !slices.Equal(got, []string{"archive:102"}) || python.NextCursor == nil ||
 		first.NextCursor == nil || *python.NextCursor != *first.NextCursor {
 		t.Fatalf("rows %v, next %v, want the first page's %v", got, python.NextCursor, first.NextCursor)
+	}
+}
+
+// A read that asks for ScadBuddy's own records only (#10142) gets the same page: the
+// header is Python's cue to refuse, and this route reads nothing else.
+func TestARecordsOnlyReadGetsTheSamePage(t *testing.T) {
+	a := printsApp(t)
+	a.stacks()
+	var plain Page[PrintSummary]
+	if code := a.get("/api/v1/prints", &plain); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	r := httptest.NewRequest("GET", "/api/v1/prints", nil)
+	r.Header.Set(RecordsOnlyHeader, "1")
+	w := httptest.NewRecorder()
+	a.mux.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var asked Page[PrintSummary]
+	if err := json.Unmarshal(w.Body.Bytes(), &asked); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := rowIDs(asked.Items), rowIDs(plain.Items); len(got) == 0 || !slices.Equal(got, want) {
+		t.Fatalf("rows %v, want %v", got, want)
 	}
 }
 

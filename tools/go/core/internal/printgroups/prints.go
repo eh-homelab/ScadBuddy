@@ -24,6 +24,11 @@ const (
 
 	printsPath = "/api/v1/prints"
 
+	// RecordsOnlyHeader is print_history.py RECORDS_ONLY_HEADER (#10142): the History page
+	// sends it at 1 on the hot path's backends, and Python's handler, which reads Bambuddy,
+	// answers 404 to it. This route reads ScadBuddy's own records only, so it ignores it.
+	RecordsOnlyHeader = "X-ScadBuddy-Records-Only"
+
 	// defaultPrints and maxPrints are print_history.py DEFAULT_LIMIT and MAX_LIMIT.
 	defaultPrints = 50
 	maxPrints     = 100

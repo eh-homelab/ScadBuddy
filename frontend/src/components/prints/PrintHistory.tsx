@@ -1,7 +1,7 @@
 import { Children, type ReactNode, type Ref, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { useLatest } from '../../lib/useLatest'
-import { api } from '../../api/client'
+import { api, ApiError } from '../../api/client'
 import { listPrintGroups, type PrintGroup, type PrintGroupCopy } from '../../api/printGroups'
 import type { Output, PrintPage, PrintProgress, PrintStage, PrintSummary } from '../../api/types'
 import {
@@ -63,10 +63,10 @@ interface Pages {
 const EMPTY_PAGES_READ = 10
 
 /** The next page with prints in it, reading past empty ones that still have a cursor. */
-async function nonEmptyPage(filters: PrintFilters, cursor: string | null): Promise<PrintPage> {
-  let page = await api.listPrints(filters, { cursor, limit: PAGE_SIZE })
+async function nonEmptyPage(filters: PrintFilters, cursor: string | null, recordsOnly: boolean): Promise<PrintPage> {
+  let page = await api.listPrints(filters, { cursor, limit: PAGE_SIZE }, { recordsOnly })
   for (let read = 1; page.items.length === 0 && page.next_cursor !== null && read < EMPTY_PAGES_READ; read++) {
-    page = await api.listPrints(filters, { cursor: page.next_cursor, limit: PAGE_SIZE })
+    page = await api.listPrints(filters, { cursor: page.next_cursor, limit: PAGE_SIZE }, { recordsOnly })
   }
   return page
 }
@@ -79,14 +79,14 @@ function asError(cause: unknown): Error {
  * The print list for `filters`, a page at a time (cursor paging, plan §2.4). The first
  * page loads whenever the filters change; `loadMore` appends the next.
  */
-function usePrintPages(filters: PrintFilters) {
+function usePrintPages(filters: PrintFilters, recordsOnly: boolean) {
   const [nonce, setNonce] = useState(0)
-  const key = `${JSON.stringify(filters)}#${nonce}`
+  const key = `${JSON.stringify(filters)}#${recordsOnly}#${nonce}`
   const [pages, setPages] = useState<Pages>({ key: '', items: [], next: null })
 
   useEffect(() => {
     let cancelled = false
-    nonEmptyPage(filters, null).then(
+    nonEmptyPage(filters, null, recordsOnly).then(
       (page) => {
         if (!cancelled) setPages({ key, items: page.items, next: page.next_cursor })
       },
@@ -97,20 +97,20 @@ function usePrintPages(filters: PrintFilters) {
     return () => {
       cancelled = true
     }
-    // `key` covers the filters.
+    // `key` covers the filters and `recordsOnly`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
 
   const current = pages.key === key
-  const latest = useLatest({ pages, key, filters, current })
+  const latest = useLatest({ pages, key, filters, recordsOnly, current })
   const loadMore = useCallback(() => {
-    const { pages, key, filters, current } = latest.current
+    const { pages, key, filters, recordsOnly, current } = latest.current
     if (!current || pages.next === null || pages.more === 'loading') return
     const cursor = pages.next
     setPages({ ...pages, more: 'loading' })
     const settle = (next: (was: Pages) => Pages) =>
       setPages((was) => (was.key === key && was.next === cursor ? next(was) : was))
-    nonEmptyPage(filters, cursor).then(
+    nonEmptyPage(filters, cursor, recordsOnly).then(
       (page) =>
         settle((was) => {
           const seen = shownIn(was.items)
@@ -130,9 +130,9 @@ function usePrintPages(filters: PrintFilters) {
    * is cleared while it reads, so no row leaves the list for a moment.
    */
   const refresh = useCallback(() => {
-    const { key, filters, current } = latest.current
+    const { key, filters, recordsOnly, current } = latest.current
     if (!current) return
-    nonEmptyPage(filters, null).then(
+    nonEmptyPage(filters, null, recordsOnly).then(
       (page) =>
         setPages((was) => {
           if (was.key !== key || was.error) return was
@@ -191,8 +191,22 @@ function wasSent(output: Output): boolean {
  * #9561 — with a group (the URL's, else the one this browser last chose), Happened lists
  * stacks from core's grouped read, and Happening stays flat. A 404 from that read means
  * core serves no stacks: the list stays flat and "Group by" is not offered.
+ *
+ * #10142 — with `recordsOnly` the list asks for ScadBuddy's own records only
+ * (`RECORDS_ONLY_HEADER`), which core serves. Python's route answers that read 404,
+ * because it reads Bambuddy: the list then shows nothing and calls `onNotServed`.
  */
-export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: readonly LiveJob[] }) {
+export function PrintHistory({
+  fixedSlug,
+  live,
+  recordsOnly = false,
+  onNotServed,
+}: {
+  fixedSlug?: string
+  live?: readonly LiveJob[]
+  recordsOnly?: boolean
+  onNotServed?: () => void
+}) {
   const [params, setParams] = useSearchParams()
   const parsed = useMemo(() => parsePrintsQuery(params), [params])
   // The URL's view wins; without one, the one this browser last chose.
@@ -207,7 +221,12 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [fixedSlug, query.slug, query.status, query.printer, query.from, query.to, query.q, query.file],
   )
-  const pages = usePrintPages(filters)
+  const pages = usePrintPages(filters, recordsOnly)
+  const notServed = recordsOnly && pages.error instanceof ApiError && pages.error.status === 404
+  const notServedLatest = useLatest(onNotServed)
+  useEffect(() => {
+    if (notServed) notServedLatest.current?.()
+  }, [notServed, notServedLatest])
   const readGroups = useCallback(
     (cursor: string | null) => listPrintGroups(filters, group === 'family' ? 'family' : 'file', { cursor }),
     [filters, group],
@@ -288,6 +307,7 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
   // #1751 — one file's prints, and nothing else narrowing them: its Waiting row, as a template's.
   const waitingFile =
     query.file !== '' && !fixedSlug && !isFiltered({ ...query, file: '' }) ? Number(query.file) : null
+  if (notServed) return null
 
   return (
     <>

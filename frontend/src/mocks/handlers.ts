@@ -1,4 +1,5 @@
 import { HttpResponse, delay, http } from 'msw'
+import { RECORDS_ONLY_HEADER } from '../api/client'
 import type {
   ArrangeRequest,
   Asset,
@@ -391,7 +392,18 @@ export function resetMockState(): void {
   state.sidebarLinkId = 0
   state.seq = 0
   state.pendingPreviews.clear()
+  printsListByCore = true
   for (const feature of features) feature.reset?.()
+}
+
+/**
+ * #10142 — who answers `GET /prints`: core (true, the default) ignores
+ * `RECORDS_ONLY_HEADER`; Python (false) answers a read with it at `1` 404.
+ */
+let printsListByCore = true
+
+export function setPrintsListServedByCore(value: boolean): void {
+  printsListByCore = value
 }
 
 /** As the backend's `PreviewScheduler.request`: queue a default render of `slug`. */
@@ -3281,6 +3293,9 @@ export const handlers = [
 
   // #308 — the prints API, filtered and paged as `api/print_history.py` does.
   http.get(`${base}/prints`, ({ request }) => {
+    if (!printsListByCore && request.headers.get(RECORDS_ONLY_HEADER) === '1') {
+      return problem(404, 'Not Found', "this list reads Bambuddy's archives")
+    }
     const query = new URL(request.url).searchParams
     const limit = Number(query.get('limit') ?? 50)
     const cursor = query.get('cursor')

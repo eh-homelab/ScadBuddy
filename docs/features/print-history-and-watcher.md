@@ -59,6 +59,17 @@ gives (an archive id) reads as no cursor and answers the first page, whose rows 
 History page already shows drop out by `id` or archive id; any other cursor it did not give
 is a 422. Where core does not serve the area, the path goes on to Python.
 
+On the hot path's backends (`frontend/src/lib/printerRegistry.ts` `nativeBackends`, #10142)
+History reads the list with the header `X-ScadBuddy-Records-Only: 1`
+(`frontend/src/api/client.ts` `RECORDS_ONLY_HEADER`). Core ignores the header and
+answers as above, so the list shows at once. Python's handler answers that read 404 before
+it opens a Bambuddy client (`print_history.py` `RECORDS_ONLY_HEADER`). History then shows
+only the printers' working jobs and the button "Show Bambuddy's queue and print history",
+and once it is pressed it reads the list with no header. In both cases Bambuddy's queue
+(`/api/v1/farm/queue`, `/farm/stats`) and Import print wait for the button, which reads
+"Show Bambuddy's queue" while the list shows. On other backends History sends no header
+and reads the queue and the list at once.
+
 The watcher is a housekeeping sweep (`housekeeping_auto_import_prints`) that links new archives to
 models; a LAN job start nudges it at once. LAN-only printers' jobs come from
 `printer_reports` through the `LanAutoImport` workflow.
