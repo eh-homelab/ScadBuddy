@@ -29,6 +29,7 @@ from scadbuddy.filament.preset_mirror import LOCK, mirror_pending
 from scadbuddy.filament.preset_writes import (
     DELETE_ACTIVITY,
     PRESET_IN_USE,
+    REF_TABLES,
     PresetDeleted,
     PresetDeleteInput,
     delete_preset,
@@ -431,7 +432,7 @@ async def test_a_use_saved_while_the_delete_runs_refuses_it(
     assert _deleted(pg_pool, made)["deleted_at"] is None
 
 
-@pytest.mark.parametrize("table", ["model_print_choices", "printer_slot_presets"])
+@pytest.mark.parametrize("table", REF_TABLES)
 async def test_a_delete_does_not_wait_for_a_table_lock_it_cannot_get(
     pg_pool: PgPool,
     pg_conninfo: str,
@@ -458,6 +459,29 @@ async def test_a_delete_does_not_wait_for_a_table_lock_it_cannot_get(
     assert waited < 3.0
     assert _deleted(pg_pool, made)["deleted_at"] is None
     assert (await _delete(pg_pool, blobs, made)).version == 1
+
+
+async def test_the_lock_bound_ends_once_the_tables_are_locked(
+    pg_pool: PgPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`REF_LOCK_WAIT_MS` bounds the `REF_TABLES` lock alone: the row's update and the
+    stored reply after it wait as any write does, so their own lock waits are no 500."""
+    from scadbuddy.filament import preset_writes
+
+    seen: list[str] = []
+    real = preset_writes.used_by_on
+
+    def used_by(conn: Any, preset_id: int) -> Any:
+        seen.append(conn.execute("SHOW lock_timeout").fetchone()["lock_timeout"])
+        return real(conn, preset_id)
+
+    monkeypatch.setattr(preset_writes, "used_by_on", used_by)
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Bound"})
+
+    await _delete(pg_pool, blobs, made)
+
+    assert seen[-1] == "0"
 
 
 async def test_a_deleted_fork_does_not_hold_its_base(pg_pool: PgPool, tmp_path: Path) -> None:

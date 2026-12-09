@@ -1181,6 +1181,7 @@ def _delete_row(
                 f"a write to a table that names presets holds up the delete of filament preset"
                 f" {body.preset_id}: try the delete again",
             ) from None
+        conn.execute("SELECT set_config('lock_timeout', '0', true)")
         _unused(body.preset_id, used_by_on(conn, body.preset_id))
         conn.execute(
             "UPDATE filament_presets SET deleted_at = now(), deleted_by = %(actor)s,"
