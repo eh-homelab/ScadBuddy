@@ -1023,7 +1023,7 @@ def test_a_native_run_without_bambuddy(
     bambuddy_printer_id: int | None,
 ) -> None:
     """AC2: no ``bambuddy_url``, and the output's dialog, its background slice, the run,
-    the follow, the printers strip and the native destinations all answer; then the
+    the follow, the printers read and the native destinations all answer; then the
     run's copy, a native library file, is opened and printed from the library dialog.
     A client built anywhere on the way is `client_for`'s 409, which fails the read or
     the run. A row that also links a Bambuddy printer is native all the same."""

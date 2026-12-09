@@ -76,6 +76,7 @@ export function PrintsPage() {
         </div>
         <ImportPrintDialog open={importing} onOpenChange={setImporting} onImported={() => setImports((n) => n + 1)} />
         <UnsortedImports version={imports} onImported={() => setImports((n) => n + 1)} />
+        <PrintersReadError error={now.error} />
         {settled &&
           (bambuddy ? (
             <>
@@ -119,14 +120,20 @@ function WorkingOnly({ jobs }: { jobs: LiveJob[] }) {
 /**
  * #310 — a template's Prints tab (`/m/:slug/prints`): the same list, for this template.
  * #9561 — its Happening part holds the printers' working jobs of this template
- * (`scadbuddy.slug`); it does not read Bambuddy's queue.
+ * (`scadbuddy.slug`, or a print its history lists, #10013); it does not read Bambuddy's queue.
  */
 export function TemplatePrintsPage() {
   const { slug = '' } = useParams()
   const model = useAsync(() => api.getModel(slug), [slug])
   const now = usePrintersNow()
+  // A job ScadBuddy started for another template is never this template's, so it neither
+  // shows here nor reloads the history when it ends. `PrintHistory` keeps the rest that are
+  // this template's (`historyParts` `slug`).
   const live = useMemo(
-    () => liveJobs(now.cards ?? [], []).filter((job) => job.kind === 'working' && job.card.printer.scadbuddy?.slug === slug),
+    () =>
+      liveJobs(now.cards ?? [], []).filter(
+        (job) => job.kind !== 'working' || (job.card.printer.scadbuddy?.slug ?? slug) === slug,
+      ),
     [now.cards, slug],
   )
   return (
@@ -143,10 +150,21 @@ export function TemplatePrintsPage() {
           <span className="text-faint">/</span>
           <h1 className="text-[13px] font-medium">Prints</h1>
         </div>
+        <PrintersReadError error={now.error} />
         <LanPrintsNote slug={slug} />
         <PrintHistory key={slug} fixedSlug={slug} live={live} />
       </div>
     </div>
+  )
+}
+
+/** #10005 — the printers read failed, so Happening may lack a working job: say why. */
+function PrintersReadError({ error }: { error: string | null }) {
+  if (error === null) return null
+  return (
+    <p role="status" className="mb-3 text-[13px] text-subtle" data-testid="now-printing-error">
+      Could not read the printers, so jobs printing now may be out of date or missing: {error}
+    </p>
   )
 }
 

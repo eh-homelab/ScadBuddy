@@ -1789,7 +1789,7 @@ async def check_print(
     the status judged is the LAN report's. An API that cannot open access codes (no
     KEK) is the run's 503, raised as it is. Like the run, a check makes the registry row
     of a Bambuddy printer that has none (`PrinterStore.ensure_bambuddy`): that row is the printer's
-    identity, made once and idempotently, as the printers strip makes it on a read
+    identity, made once and idempotently, as the printers read makes it
     (`printers_now`), so a check that writes it changes nothing a run would not.
 
     On a printer a run reaches natively (`run_route`, plan 2026-10-18 D2) the check is
@@ -3312,8 +3312,9 @@ async def all_native(
     native: Collection[str] | None = None,
 ) -> bool:
     """Whether every registry printer is one a run reaches natively (D2), so the
-    printers strip asks Bambuddy nothing (D4): a printer on Bambuddy's path still reads
-    Bambuddy's status, and its listing finds a printer the registry has not seen yet.
+    printers read (`GET /printers/now`) asks Bambuddy nothing (D4): a printer on
+    Bambuddy's path still reads Bambuddy's status, and its listing finds a printer the
+    registry has not seen yet.
     ``native`` is :func:`lan_printers`' answer, when the caller has read it already."""
     if not native_backends(settings):
         return False

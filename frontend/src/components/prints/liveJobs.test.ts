@@ -197,3 +197,39 @@ describe('newStart (#5940, #5946): a working job that started since the last rea
     expect(newStart(read([odd, 'archive:41']), read(['x', 'printer:x']))).toBe(true)
   })
 })
+
+describe("historyParts on a template's Prints tab (#10013)", () => {
+  const sb = (slug: string): PrinterNow['scadbuddy'] => ({ subject: `output:${slug}`, slug, matched_by: 'lan_start' })
+  const own = card({ id: 'p1', printer_id: 1, activity: 'printing', archive_id: null, scadbuddy: sb('name-keychain') })
+  const untied = card({ id: 'p2', printer_id: 2, activity: 'printing', archive_id: 37, scadbuddy: null })
+  const other = card({ id: 'p4', printer_id: 4, activity: 'printing', archive_id: null, scadbuddy: sb('gear') })
+
+  it("keeps a job ScadBuddy started for the template, unfiltered only", () => {
+    expect(historyParts(liveJobs([own], []), [], false, 'name-keychain').happening.map((row) => row.key)).toEqual(['printer:p1'])
+    expect(historyParts(liveJobs([own], []), [], true, 'name-keychain').happening).toEqual([])
+  })
+
+  it("keeps a job ScadBuddy did not start only when the history lists its print", () => {
+    const listed = historyParts(liveJobs([untied], []), [print(37, { status: 'printing' })], false, 'name-keychain')
+    expect(listed.happening.map((row) => [row.key, row.print?.archive_id])).toEqual([['archive:37', 37]])
+    expect(listed.happened).toEqual([])
+    expect(historyParts(liveJobs([untied], []), [print(35)], false, 'name-keychain').happening).toEqual([])
+  })
+
+  // #8297: a job ScadBuddy did not start (a reprint from the printer's touch screen) is
+  // tied by its printer to the print Bambuddy added the run to, so it shows.
+  it("keeps a job ScadBuddy did not start that its printer ties to this template's print", () => {
+    const touch = card({ id: 'p4', printer_id: 4, activity: 'printing', archive_id: null, scadbuddy: null })
+    const reprinted = print(40, { status: 'printing', printer_id: 4 })
+    const { happening, happened } = historyParts(liveJobs([touch], []), [reprinted], false, 'name-keychain')
+    expect(happening.map((row) => [row.key, row.print?.archive_id])).toEqual([['printer:p4', 40]])
+    expect(happened).toEqual([])
+  })
+
+  it("never keeps another template's job, even when its printer ties it to this template's stale print", () => {
+    const stale = print(40, { status: 'printing', printer_id: 4 })
+    const { happening, happened } = historyParts(liveJobs([other], []), [stale], false, 'name-keychain')
+    expect(happening).toEqual([])
+    expect(happened.map((row) => row.print.archive_id)).toEqual([40])
+  })
+})
