@@ -5,14 +5,17 @@ that removes its file. Its Bambuddy copy goes too (respx)."""
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import httpx
+import psycopg
 import pytest
 import respx
+from psycopg.types.json import Jsonb
 from temporalio.exceptions import ApplicationError
 
 from scadbuddy.filament.preset_history import (
@@ -216,12 +219,68 @@ def _slot_bound(pool: PgPool, ref: str) -> UUID:
     return UUID(str(printer["id"]))
 
 
-@pytest.mark.parametrize("use", ["type", "spool", "slot", "fork"])
+def _remembered(pool: PgPool, subject: str, choices: dict[str, Any]) -> None:
+    with pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO model_print_choices (model_id, choices) VALUES (%s, %s)",
+            (subject, Jsonb(choices)),
+        )
+
+
+def _quoted(
+    pool: PgPool,
+    choices: dict[str, Any],
+    *,
+    accepted: bool = True,
+    item_status: str = "approved",
+    order_status: str = "accepted",
+) -> dict[str, str]:
+    """An order with one item and one slice quote whose recorded setup is ``choices``
+    (`PrintChoices`), as `orders/quote.py` `print_setup` keeps it."""
+    with pool.connection() as conn:
+        customer = conn.execute(
+            "INSERT INTO customers (display_name) VALUES ('C') RETURNING id"
+        ).fetchone()
+        assert customer is not None
+        order = conn.execute(
+            "INSERT INTO orders (number, customer_id, currency, created_by, status)"
+            " VALUES ('O-' || gen_random_uuid(), %s, 'USD', '{}', %s) RETURNING id",
+            (customer["id"], order_status),
+        ).fetchone()
+        assert order is not None
+        item = conn.execute(
+            "INSERT INTO order_items (order_id, position, quantity, title, kind, status)"
+            " VALUES (%s, 0, 1, 'T', 'custom', %s) RETURNING id",
+            (order["id"], item_status),
+        ).fetchone()
+        assert item is not None
+        quote = conn.execute(
+            "INSERT INTO order_item_quotes (order_item_id, source, unit_cost_minor,"
+            " unit_price_minor, quantity, total_minor, created_by, accepted, choices)"
+            " VALUES (%s, 'slice', 1, 1, 1, 1, '{}', %s, %s) RETURNING id",
+            (item["id"], accepted, Jsonb({"printer_id": 1, "choices": choices})),
+        ).fetchone()
+        assert quote is not None
+    return {"quote_id": quote["id"], "order_id": order["id"], "order_item_id": item["id"]}
+
+
+NOTHING: dict[str, Any] = {
+    "types": [],
+    "spools": [],
+    "slots": [],
+    "forks": [],
+    "choices": [],
+    "quotes": [],
+}
+
+
+@pytest.mark.parametrize("use", ["type", "spool", "slot", "fork", "choice", "quote"])
 async def test_a_preset_in_use_is_refused_and_says_what_uses_it(
     pg_pool: PgPool, tmp_path: Path, use: str
 ) -> None:
     blobs = LocalBlobStore(tmp_path / "blobs")
-    made = await _make(pg_pool, blobs, {"name": "Used"})
+    kind = "process" if use in ("choice", "quote") else "filament"
+    made = await _make(pg_pool, blobs, {"name": "Used"}, kind=kind)
     ref = f"sb-{made}"
     type_id = _type(pg_pool, "PLA-USED")
     if use == "type":
@@ -238,15 +297,136 @@ async def test_a_preset_in_use_is_refused_and_says_what_uses_it(
     elif use == "slot":
         printer = _slot_bound(pg_pool, ref)
         named = [{"printer_id": str(printer), "ams_id": 0, "tray_id": 2}]
-    else:
+    elif use == "fork":
         fork = await ForkWrites(pg_pool, blobs, OFF).fork(made, "Mine")
         named = [{"id": fork.preset_id, "ref": f"sb-{fork.preset_id}", "name": "Mine"}]
+    elif use == "choice":
+        # A template's and a library file's remembered print choices (#1754).
+        _remembered(pg_pool, "my-model", {"process_name": ref, "tier": "fine"})
+        _remembered(pg_pool, "library:12", {"process_name": ref})
+        _remembered(pg_pool, "other-model", {"process_name": "0.20mm Standard @BBL H2C"})
+        named = [
+            {
+                "subject": "library:12",
+                "template": None,
+                "library_file_id": 12,
+                "field": "process_name",
+            },
+            {
+                "subject": "my-model",
+                "template": "my-model",
+                "library_file_id": None,
+                "field": "process_name",
+            },
+        ]
+    else:
+        quote = _quoted(pg_pool, {"nozzles": [{"size": "0.4"}], "process_name": ref})
+        named = [quote | {"field": "process_name"}]
 
     error = await _refused(_delete(pg_pool, blobs, made))
 
     assert error.type == "preset_in_use"
     (used_by,) = error.details
-    assert used_by == {"types": [], "spools": [], "slots": [], "forks": []} | {f"{use}s": named}
+    assert used_by == NOTHING | {f"{use}s": named}
+    assert _deleted(pg_pool, made)["deleted_at"] is None
+
+
+async def test_a_quotes_filament_override_holds_a_filament_preset(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Override"})
+    quote = _quoted(
+        pg_pool,
+        {
+            "nozzles": [{"size": "0.4"}],
+            "filament_overrides": {"2": {"source": "local", "id": f"sb-{made}"}},
+        },
+    )
+
+    error = await _refused(_delete(pg_pool, blobs, made))
+
+    (used_by,) = error.details
+    assert used_by["quotes"] == [quote | {"field": "filament_overrides"}]
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        {"item_status": "fulfilled"},
+        {"item_status": "cancelled"},
+        {"order_status": "closed"},
+        {"order_status": "cancelled"},
+    ],
+)
+async def test_a_quote_no_print_can_take_does_not_hold_the_preset(
+    pg_pool: PgPool, tmp_path: Path, quote: dict[str, Any]
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Done"}, kind="process")
+    _quoted(pg_pool, {"nozzles": [{"size": "0.4"}], "process_name": f"sb-{made}"}, **quote)
+
+    await _delete(pg_pool, blobs, made)
+
+    assert _deleted(pg_pool, made)["deleted_at"] is not None
+
+
+async def test_only_the_accepted_quote_of_an_item_holds_the_preset(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    """An item prints its accepted quote's setup (`orders/printing.py` `quoted_setup`), so
+    a quote it did not accept names nothing that prints."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Old quote"}, kind="process")
+    quote = _quoted(
+        pg_pool, {"nozzles": [{"size": "0.4"}], "process_name": f"sb-{made}"}, accepted=False
+    )
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO order_item_quotes (order_item_id, source, unit_cost_minor,"
+            " unit_price_minor, quantity, total_minor, created_by, accepted)"
+            " VALUES (%s, 'manual', 1, 1, 1, 1, '{}', true)",
+            (quote["order_item_id"],),
+        )
+
+    await _delete(pg_pool, blobs, made)
+
+    assert _deleted(pg_pool, made)["deleted_at"] is not None
+
+
+@pytest.mark.parametrize("use", ["slot", "choice"])
+async def test_a_use_saved_while_the_delete_runs_refuses_it(
+    pg_pool: PgPool, pg_conninfo: str, tmp_path: Path, use: str
+) -> None:
+    """The delete's transaction locks the tables a use is saved in before it checks
+    them, so a use saved between its first check and its commit is seen, not left
+    naming a deleted preset."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(
+        pg_pool, blobs, {"name": "Raced"}, kind="filament" if use == "slot" else "process"
+    )
+    ref = f"sb-{made}"
+    printer = _slot_bound(pg_pool, "sb-999999")
+    with psycopg.connect(pg_conninfo) as other:
+        if use == "slot":
+            other.execute(
+                "INSERT INTO printer_slot_presets (printer_id, ams_id, tray_id, preset_id,"
+                " preset_name) VALUES (%s, 0, 3, %s, 'Late')",
+                (printer, ref),
+            )
+        else:
+            other.execute(
+                "INSERT INTO model_print_choices (model_id, choices) VALUES ('late', %s)",
+                (Jsonb({"process_name": ref}),),
+            )
+        deleting = asyncio.ensure_future(_delete(pg_pool, blobs, made))
+        await asyncio.sleep(1.0)
+        assert not deleting.done()
+        other.commit()
+
+        error = await _refused(deleting)
+
+    assert error.type == "preset_in_use"
     assert _deleted(pg_pool, made)["deleted_at"] is None
 
 
@@ -350,6 +530,32 @@ async def test_the_bambuddy_copy_goes_with_the_preset(
     assert done.bambuddy == outcome
     row = _deleted(pg_pool, made)
     assert row["deleted_at"] is not None and row["bb_preset_id"] is None
+
+
+@respx.mock
+async def test_a_row_write_that_fails_after_bambuddy_deleted_the_copy_drops_its_id(
+    pg_pool: PgPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any failure, not only a refusal: the preset must not keep naming a copy Bambuddy no
+    longer holds, so the mirror makes it again."""
+    from scadbuddy.filament import preset_writes
+
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Broken"}, source="bambuddy", bb_preset_id=11)
+    respx.delete(f"{API}/local-presets/11").mock(
+        return_value=httpx.Response(200, json={"success": True})
+    )
+
+    def broken(*_: Any) -> dict[str, Any]:
+        raise psycopg.OperationalError("the connection was lost")
+
+    monkeypatch.setattr(preset_writes, "_delete_row", broken)
+
+    with pytest.raises(psycopg.OperationalError):
+        await _delete(pg_pool, blobs, made, settings=ON)
+
+    row = _deleted(pg_pool, made)
+    assert (row["deleted_at"], row["bb_preset_id"]) == (None, None)
 
 
 @respx.mock
