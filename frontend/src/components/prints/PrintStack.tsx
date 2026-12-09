@@ -287,8 +287,8 @@ type WorkingJob = Extract<LiveJob, { kind: 'working' }>
  * (`archive:<id>`). A job that names no archive (`printer:<id>`) and that ScadBuddy's run
  * started (`scadbuddy.run_id`) goes to one copy at most, and a copy takes one job at most:
  * the newest-started printing copy of that run on the job's printer (#10122), else, for a
- * job with none, the newest one that names no printer and no other job took (#10130,
- * #10136); in either case only when that copy has no archive, as an older one is stale
+ * job with none, the newest one that names no printer and no other `printer:` job took
+ * (#10130, #10136, #10140); in either case only when that copy has no archive, as an older one is stale
  * (#9643). A run prints one subject, so all its copies are in this stack, and the copies
  * come newest first, so its newest is in the first page holding any.
  */
