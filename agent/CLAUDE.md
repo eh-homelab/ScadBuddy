@@ -670,7 +670,7 @@ opens every one and seals it again byte for byte).
     503 `writes_not_configured` (core has no Temporal address) and `preset_write_pending` (the
     write may still run: the descriptions say to read the presets before a repeat). A delete (#10123) sends
     `expected_version` in the query and adds 409 `preset_in_use` (with `used_by`, which `presetOk` names in its
-    error), 409 `mirror_busy` and 502 `bambuddy_failed`. Core refuses
+    error), 409 `mirror_busy`, 409 `preset_busy` and 502 `bambuddy_failed`. Core refuses
     an update, restore, pull, detach or re-base of a preset that is not `manual`; a fork's base may be of any
     source. A 404 with no `code` means core does not serve the area yet. `presetOk` then
     throws a `ToolError` that names the area `filament-presets`. A filament preset's process value
