@@ -652,7 +652,7 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
   ).map((operation) => ({
     operation,
     reason:
-      "Serves Bambuddy's picture of a queue item or a printer's job to the Prints page (#3742); list_print_queue " +
+      "Serves Bambuddy's picture of a queue item or a printer's job to the History page (#3742); list_print_queue " +
       'and get_printers_now give its URL as `picture`, and an agent has no use for the bytes.',
   })),
   ...(['GET /api/v1/print/models/{slug}/projects', 'PUT /api/v1/print/models/{slug}/project'] as const).map(

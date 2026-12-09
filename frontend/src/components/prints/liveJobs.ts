@@ -172,17 +172,27 @@ function startedMs(print: PrintSummary): number {
  * row stands for it. A filter narrows the archived prints only: Happening then holds just
  * the working jobs whose print is listed, and no queued row. Happened is the rest of the
  * listed prints, in the API's order (newest first).
+ *
+ * #10013 — with `slug` (a template's Prints tab, whose history lists only that template's
+ * prints), Happening keeps a working job that ScadBuddy started for the template
+ * (`scadbuddy.slug`, unfiltered only) or whose print the history lists; a job with
+ * neither tie is another template's or no template's.
  */
 export function historyParts(
   jobs: readonly LiveJob[],
   prints: readonly PrintSummary[],
   filtered: boolean,
+  slug?: string,
 ): { happening: LiveRow[]; happened: HistoryRow[] } {
   const byArchive = new Map(prints.map((print) => [`archive:${print.archive_id}`, print]))
   const started = new Set(prints.flatMap((print) => (print.queue_item_id == null ? [] : [print.queue_item_id])))
   const shown = jobs.filter((job) => job.kind === 'working' || (!filtered && !started.has(job.item.id)))
   const rows = shown.map((live) => ({ key: live.key, live, print: printOf(live, byArchive, prints) }))
-  const happening = filtered ? rows.filter((row) => row.print !== null) : rows
+  const happening = rows.filter(
+    (row) =>
+      row.print !== null ||
+      (!filtered && (slug === undefined || (row.live.kind === 'working' && row.live.card.printer.scadbuddy?.slug === slug))),
+  )
   const lifted = new Set(happening.flatMap((row) => (row.print ? [row.print.archive_id] : [])))
   return {
     happening,

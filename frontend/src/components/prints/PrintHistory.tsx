@@ -263,7 +263,7 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
     [templates.data],
   )
   const filtered = isFiltered(query)
-  const parts = historyParts(live ?? [], pages.items, filtered)
+  const parts = historyParts(live ?? [], pages.items, filtered, fixedSlug)
   useRefreshOnJobChange(live, () => {
     pages.refresh()
     if (grouped) groups.refresh()

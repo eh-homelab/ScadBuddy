@@ -842,6 +842,32 @@ describe('TemplatePrintsPage (#310): a template’s Prints tab', () => {
     expect(within(screen.getByRole('list', { name: 'Happened' })).queryByText('Printing 66% · 54m left')).toBeNull()
   })
 
+  // #10013 — a job started from Bambuddy or on the printer carries no `scadbuddy.slug`.
+  it("lifts a job ScadBuddy did not start into Happening when the template's history lists its print", async () => {
+    setPrintersNow([PRINTERS_NOW[0]!, { ...PRINTERS_NOW[1]!, scadbuddy: null }, PRINTERS_NOW[2]!])
+    server.use(
+      http.get('/api/v1/prints', () =>
+        HttpResponse.json({ items: [{ ...summaryOf(37), status: 'printing' }, summaryOf(35)], next_cursor: null } satisfies PrintPage),
+      ),
+    )
+    render('/m/name-keychain/prints')
+    const happening = await screen.findByRole('list', { name: 'Happening' })
+    await waitFor(() => expect(within(happening).getAllByRole('listitem').map((row) => row.getAttribute('data-print'))).toEqual(['37']))
+    expect(within(happening).getByText('Printing 66% · 54m left')).toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Happened' })).queryByText('Printing 66% · 54m left')).toBeNull()
+  })
+
+  it("leaves out of Happening a job with no tie to the template", async () => {
+    setPrintersNow([PRINTERS_NOW[0]!, { ...PRINTERS_NOW[1]!, scadbuddy: null }, PRINTERS_NOW[2]!])
+    server.use(
+      http.get('/api/v1/prints', () => HttpResponse.json({ items: [summaryOf(35)], next_cursor: null } satisfies PrintPage)),
+    )
+    render('/m/name-keychain/prints')
+    await waitFor(async () => expect(await shown()).toEqual(['35']))
+    expect(screen.queryByRole('list', { name: 'Happening' })).toBeNull()
+    expect(screen.queryByText('Printing 66% · 54m left')).toBeNull()
+  })
+
   it('lists only this template’s prints, with no template filter', async () => {
     let asked: string | null = null
     server.use(
@@ -1236,6 +1262,15 @@ describe("Bambuddy's lists on the hot path (#4629)", () => {
       expect(asked).toEqual(expect.arrayContaining(['/api/v1/prints', '/api/v1/farm/queue', '/api/v1/farm/stats'])),
     )
     expect(screen.queryByRole('button', { name: "Show Bambuddy's queue and print history" })).toBeNull()
+  })
+
+  // #10005 — a failed printers read leaves Happening without the working jobs: the page says why.
+  it('says when the printers read failed', async () => {
+    server.use(
+      http.get('/api/v1/print/printers/now', () => HttpResponse.json({ detail: 'could not reach the printers' }, { status: 502 })),
+    )
+    render()
+    expect(await screen.findByTestId('now-printing-error')).toHaveTextContent('Could not read the printers')
   })
 
   it('lists a working job before Bambuddy is asked, from the printers read (#3745)', async () => {
