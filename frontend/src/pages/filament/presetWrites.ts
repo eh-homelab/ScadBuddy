@@ -107,16 +107,24 @@ const listed = (words: string[]) => (words.length < 2 ? (words[0] ?? '') : `${wo
 
 const counted = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
-/** #10123 — why a preset cannot be deleted, from the page's counts; null when nothing uses it. */
+/** #10123 — why a preset cannot be deleted, from the page's counts, and what to do; null when nothing uses it. A type, a spool or an AMS slot moves to another preset; a fork is detached or deleted. */
 export function inUseText(preset: Pick<PresetDetail, 'used_by_types' | 'used_by_spools' | 'used_by_slots' | 'forks'>): string | null {
-  const parts = [
-    preset.used_by_types > 0 && counted(preset.used_by_types, 'type'),
-    preset.used_by_spools > 0 && counted(preset.used_by_spools, 'spool'),
-    (preset.used_by_slots ?? 0) > 0 && counted(preset.used_by_slots, 'AMS slot'),
-    preset.forks.length > 0 && counted(preset.forks.length, 'fork'),
-  ].filter((part): part is string => typeof part === 'string')
-  const users = preset.used_by_types + preset.used_by_spools + (preset.used_by_slots ?? 0) + preset.forks.length
-  return parts.length === 0 ? null : `In use by ${listed(parts)}. Move ${users === 1 ? 'it' : 'them'} to another preset first.`
+  const all: [number, string][] = [
+    [preset.used_by_types, 'type'],
+    [preset.used_by_spools, 'spool'],
+    [preset.used_by_slots ?? 0, 'AMS slot'],
+  ]
+  const bindings = all.filter(([n]) => n > 0)
+  const forks = preset.forks.length
+  const parts = [...bindings.map(([n, one]) => counted(n, one)), ...(forks > 0 ? [counted(forks, 'fork')] : [])]
+  if (parts.length === 0) return null
+  const moves = bindings.reduce((sum, [n]) => sum + n, 0)
+  const the = (n: number, one: string) => (n === 1 ? `the ${one}` : `the ${n} ${one}s`)
+  const steps = [
+    moves > 0 && (forks > 0 ? `Move ${listed(bindings.map(([n, one]) => the(n, one)))} to another preset.` : `Move ${moves === 1 ? 'it' : 'them'} to another preset first.`),
+    forks > 0 && `Detach or delete ${forks === 1 ? 'the fork' : 'the forks'} first.`,
+  ].filter((step): step is string => typeof step === 'string')
+  return `In use by ${listed(parts)}. ${steps.join(' ')}`
 }
 
 /** #10123 — what a `preset_in_use` problem's `used_by` names, one by one. */
