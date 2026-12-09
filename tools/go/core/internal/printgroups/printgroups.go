@@ -1,7 +1,8 @@
 // Package printgroups is the Prints page's stacks (epic #9561, area print-groups): the print
 // history grouped by the same file (one output, or one library file) or by template family
 // (a template and the templates that hang from it through upstream), with each group's
-// counts, and the copies of one group.
+// counts, and the copies of one group. Area prints-list (prints.go, #10002) is the flat
+// History list over the same read.
 //
 // It reads ScadBuddy's own print records only (store.go copiesSQL: print_links,
 // print_sends, print_runs, print_outcomes, lan_print_archives, filament_spool_events),
@@ -44,10 +45,11 @@ const (
 // modelID is library/slugs.py MODEL_ID_PATTERN.
 var modelID = regexp.MustCompile(`^(builtin:)?[a-z0-9][a-z0-9-]{0,99}$`)
 
-// PublicAreas are the area's routes, for core's router.
+// PublicAreas are the areas' routes, for core's router: the stacks (Area) and the flat
+// list (PrintsArea, prints.go).
 func PublicAreas(pool *pgxpool.Pool, _ *seal.Keys) map[string][]auth.Public {
 	g := &PrintGroups{Pool: pool}
-	return map[string][]auth.Public{Area: g.Public()}
+	return map[string][]auth.Public{Area: g.Public(), PrintsArea: {g.printsRoute()}}
 }
 
 // PrintGroups serves the routes over the API's database.
