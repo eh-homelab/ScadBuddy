@@ -1135,6 +1135,18 @@ async def _delete_once(
         copy = await _remove_copy(settings, row.bb_preset_id)
         try:
             return await asyncio.to_thread(_delete_row, pool, body, copy, row.bb_preset_id)
+        except ApplicationError as error:
+            await asyncio.to_thread(_copy_dropped, pool, body.preset_id, row.bb_preset_id)
+            if copy != "deleted" or row.source != "bambuddy":
+                raise
+            raise ApplicationError(
+                f"{error.message}. Bambuddy's copy (local preset {row.bb_preset_id}) was"
+                " deleted before the refusal, and the mirror never sends a preset taken from"
+                " Bambuddy, so the copy is not made again",
+                *error.details,
+                type=error.type,
+                non_retryable=True,
+            ) from error
         except BaseException:
             await asyncio.to_thread(_copy_dropped, pool, body.preset_id, row.bb_preset_id)
             raise

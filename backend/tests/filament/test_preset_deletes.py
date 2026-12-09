@@ -28,6 +28,7 @@ from scadbuddy.filament.preset_history import (
 from scadbuddy.filament.preset_mirror import LOCK, mirror_pending
 from scadbuddy.filament.preset_writes import (
     DELETE_ACTIVITY,
+    PRESET_IN_USE,
     PresetDeleted,
     PresetDeleteInput,
     delete_preset,
@@ -554,6 +555,33 @@ async def test_a_row_write_that_fails_after_bambuddy_deleted_the_copy_drops_its_
     with pytest.raises(psycopg.OperationalError):
         await _delete(pg_pool, blobs, made, settings=ON)
 
+    row = _deleted(pg_pool, made)
+    assert (row["deleted_at"], row["bb_preset_id"]) == (None, None)
+
+
+@respx.mock
+async def test_a_refusal_after_bambuddy_deleted_a_bambuddy_presets_copy_says_so(
+    pg_pool: PgPool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A use made between the check and the transaction: the mirror never sends a
+    ``bambuddy`` preset, so its copy stays gone, and the refusal says that."""
+    from scadbuddy.filament import preset_writes
+
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Raced"}, source="bambuddy", bb_preset_id=11)
+    respx.delete(f"{API}/local-presets/11").mock(
+        return_value=httpx.Response(200, json={"success": True})
+    )
+
+    def raced(*_: Any) -> dict[str, Any]:
+        raise preset_writes._refused(PRESET_IN_USE, f"filament preset {made} is in use: types 1")
+
+    monkeypatch.setattr(preset_writes, "_delete_row", raced)
+
+    error = await _refused(_delete(pg_pool, blobs, made, settings=ON))
+
+    assert error.type == PRESET_IN_USE
+    assert "local preset 11" in str(error) and "not made again" in str(error)
     row = _deleted(pg_pool, made)
     assert (row["deleted_at"], row["bb_preset_id"]) == (None, None)
 

@@ -468,7 +468,7 @@ dotted key (`processValues.ts` `expandProcessChanges`), as the base changes and 
 
 Go checks the body and then starts core's workflow `LibraryRun`. Its one step is a
 Python activity on the `library` queue (`filament_preset_copy`, `filament_preset_edit`,
-`filament_preset_restore` or `filament_preset_mirror_again`,
+`filament_preset_restore`, `filament_preset_mirror_again` or `filament_preset_delete`,
 `backend/scadbuddy/filament/preset_writes.py`; `filament_preset_fork`, `filament_preset_pull`,
 `filament_preset_detach` or `filament_preset_rebase`,
 `backend/scadbuddy/filament/preset_fork_writes.py`), which the API

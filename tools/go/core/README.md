@@ -145,7 +145,7 @@ both read from the version's row (#9989).
 The writes of `filament-presets` (plan
 `docs/superpowers/plans/2026-11-26-filament-presets-view.md`, rulings R7, R11, R12, P21 and
 P22) run Python's activities `filament_preset_copy`, `filament_preset_edit`,
-`filament_preset_restore` (#9989) and `filament_preset_mirror_again`
+`filament_preset_restore` (#9989), `filament_preset_mirror_again` and `filament_preset_delete` (#10123)
 (`filament/preset_writes.py`), and a fork's `filament_preset_fork`, `filament_preset_pull`,
 `filament_preset_detach` and `filament_preset_rebase` (#9990, plan
 `docs/superpowers/plans/2026-12-06-preset-forks-and-pulls.md`;
