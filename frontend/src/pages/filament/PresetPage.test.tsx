@@ -1595,7 +1595,14 @@ describe('the preset page', () => {
       show(1)
       const button = await screen.findByRole('button', { name: 'Delete…' })
       expect(button).toBeDisabled()
-      expect(button).toHaveAccessibleDescription('In use by 1 type and 2 spools. Change those before you delete it.')
+      expect(button).toHaveAccessibleDescription('In use by 1 type and 2 spools. Move them to another preset first.')
+    })
+
+    it('says "it" when one thing uses the preset', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_types: 1, used_by_spools: 0 }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toHaveAccessibleDescription('In use by 1 type. Move it to another preset first.')
     })
 
     it("counts a base's forks and the AMS slots that name it", async () => {
@@ -1603,7 +1610,7 @@ describe('the preset page', () => {
       show(3)
       const button = await screen.findByRole('button', { name: 'Delete…' })
       expect(button).toBeDisabled()
-      expect(button).toHaveAccessibleDescription('In use by 1 AMS slot and 1 fork. Change those before you delete it.')
+      expect(button).toHaveAccessibleDescription('In use by 1 AMS slot and 1 fork. Move them to another preset first.')
     })
 
     it('names what the server says uses it, and loads the preset again', async () => {

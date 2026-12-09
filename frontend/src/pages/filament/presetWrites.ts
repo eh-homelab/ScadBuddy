@@ -115,7 +115,8 @@ export function inUseText(preset: Pick<PresetDetail, 'used_by_types' | 'used_by_
     (preset.used_by_slots ?? 0) > 0 && counted(preset.used_by_slots, 'AMS slot'),
     preset.forks.length > 0 && counted(preset.forks.length, 'fork'),
   ].filter((part): part is string => typeof part === 'string')
-  return parts.length === 0 ? null : `In use by ${listed(parts)}. Change those before you delete it.`
+  const users = preset.used_by_types + preset.used_by_spools + (preset.used_by_slots ?? 0) + preset.forks.length
+  return parts.length === 0 ? null : `In use by ${listed(parts)}. Move ${users === 1 ? 'it' : 'them'} to another preset first.`
 }
 
 /** #10123 — what a `preset_in_use` problem's `used_by` names, one by one. */
