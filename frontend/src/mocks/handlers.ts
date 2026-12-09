@@ -1235,8 +1235,8 @@ function printSummary(print: PrintDetail): PrintPage['items'][number] {
   return summary
 }
 
-/** `api/print_history.py` `_matches`. */
-function printMatches(print: PrintDetail, query: URLSearchParams): boolean {
+/** `api/print_history.py` `_matches`; the print groups mock filters with it too. */
+export function printMatches(print: PrintDetail, query: URLSearchParams): boolean {
   const status = query.get('status')
   if (status !== null && print.status !== status) return false
   const printer = query.get('printer_id')

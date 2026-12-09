@@ -11,7 +11,8 @@ import { PRINT_QUEUE, setPrintQueue } from '../mocks/features/printQueue'
 import { outputs, prints, queuedSliceProgress } from '../mocks/fixtures'
 import { fakeRealtime } from '../lib/realtime.fake'
 import { server } from '../mocks/server'
-import { PRINTS_VIEW_KEY, resetStoredPrintsView } from '../lib/printsQuery'
+import { PRINTS_GROUP_KEY, PRINTS_VIEW_KEY, resetStoredPrintsGroup, resetStoredPrintsView } from '../lib/printsQuery'
+import { setPrintGroupsServed } from '../mocks/features/printGroups'
 import { intersect } from '../test/intersection'
 import type { UserEvent } from '@testing-library/user-event'
 import { addToQueryBox } from '../test/queryBox'
@@ -112,6 +113,7 @@ async function item(archiveId: number): Promise<HTMLElement> {
 
 afterEach(() => {
   resetStoredPrintsView()
+  resetStoredPrintsGroup()
   localStorage.clear()
 })
 
@@ -1258,5 +1260,88 @@ describe('Unsorted imports on History (#4699)', () => {
     const inbox = await screen.findByRole('list', { name: 'Unsorted imports' })
     expect(within(inbox).getByTestId('unsorted-9104')).toHaveTextContent('Benchy')
     expect(within(inbox).getByTestId('unsorted-9105')).toHaveTextContent('Vase')
+  })
+})
+
+describe('stacks (#9561)', () => {
+  const [reagan, nova, workshop] = outputs as [Output, Output, Output]
+
+  /** The stacks under Happened, by key, in order. */
+  async function stacks(): Promise<string[]> {
+    const happened = await screen.findByRole('list', { name: 'Happened' })
+    return [...happened.querySelectorAll('li[data-group]')].map((item) => item.getAttribute('data-group') ?? '')
+  }
+
+  it('groups by same file from the URL, one stack per file', async () => {
+    noLiveJobs()
+    render('/history?group=file')
+    await waitFor(async () =>
+      expect(await stacks()).toEqual([`file:output:${nova.id}`, `file:output:${reagan.id}`, `file:output:${workshop.id}`]),
+    )
+    const happened = screen.getByRole('list', { name: 'Happened' })
+    expect(happened.querySelector('[data-print]')).toBeNull()
+    expect(within(happened).getByRole('img', { name: '1 done, 1 failed, 0 printing, 0 queued' })).toBeInTheDocument()
+    const groupBy = screen.getByRole('radiogroup', { name: 'Group by' })
+    expect(within(groupBy).getByRole('radio', { name: 'Same file' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('writes the group into the URL and remembers it', async () => {
+    noLiveJobs()
+    const { user } = render()
+    await waitFor(async () => expect(await shown()).toHaveLength(4))
+    const groupBy = screen.getByRole('radiogroup', { name: 'Group by' })
+    await user.click(within(groupBy).getByRole('radio', { name: 'Family' }))
+    expect(location()).toBe('/history?group=family')
+    expect(localStorage.getItem(PRINTS_GROUP_KEY)).toBe('family')
+    await waitFor(async () => expect(await stacks()).toEqual(['family:name-keychain']))
+    await user.click(within(groupBy).getByRole('radio', { name: 'None' }))
+    expect(location()).toBe('/history')
+    expect(localStorage.getItem(PRINTS_GROUP_KEY)).toBe('none')
+    await waitFor(async () => expect(await shown()).toHaveLength(4))
+  })
+
+  it('opens in the group this browser last chose when the URL names none', async () => {
+    noLiveJobs()
+    localStorage.setItem(PRINTS_GROUP_KEY, 'file')
+    render()
+    await waitFor(async () => expect(await stacks()).toHaveLength(3))
+  })
+
+  it('filters before grouping', async () => {
+    noLiveJobs()
+    render('/history?group=file&status=failed')
+    await waitFor(async () => expect(await stacks()).toEqual([`file:output:${reagan.id}`]))
+    expect(screen.getByRole('img', { name: '0 done, 1 failed, 0 printing, 0 queued' })).toBeInTheDocument()
+  })
+
+  it('keeps Happening flat while Happened is grouped', async () => {
+    render('/history?group=file')
+    const happening = await screen.findByRole('list', { name: 'Happening' })
+    await waitFor(() => expect(within(happening).getAllByRole('listitem').length).toBeGreaterThan(0))
+    expect(happening.querySelector('[data-group]')).toBeNull()
+    expect(happening.querySelector('[data-print="37"]')).not.toBeNull()
+    await waitFor(async () => expect(await stacks()).toHaveLength(3))
+  })
+
+  it("groups a template's prints by family on its Prints tab", async () => {
+    noLiveJobs()
+    let asked: string | null = null
+    server.events.on('request:start', ({ request }) => {
+      const url = new URL(request.url)
+      if (url.pathname === '/api/v1/print-groups') asked = url.searchParams.get('slug')
+    })
+    onTestFinished(() => server.events.removeAllListeners('request:start'))
+    render('/m/name-keychain/prints?group=family')
+    await waitFor(async () => expect(await stacks()).toEqual(['family:name-keychain']))
+    expect(asked).toBe('name-keychain')
+  })
+
+  it('hides Group by and lists the prints flat where core serves no stacks', async () => {
+    noLiveJobs()
+    setPrintGroupsServed(false)
+    render('/history?group=file')
+    await waitFor(async () => expect(await shown()).toHaveLength(4))
+    await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Group by' })).toBeNull())
+    expect(document.querySelector('[data-group]')).toBeNull()
   })
 })

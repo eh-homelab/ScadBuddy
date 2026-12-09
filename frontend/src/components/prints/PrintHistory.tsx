@@ -2,13 +2,16 @@ import { Children, type ReactNode, type Ref, useCallback, useEffect, useId, useM
 import { useSearchParams } from 'react-router'
 import { useLatest } from '../../lib/useLatest'
 import { api } from '../../api/client'
+import { listPrintGroups, type PrintGroup } from '../../api/printGroups'
 import type { Output, PrintPage, PrintProgress, PrintStage, PrintSummary } from '../../api/types'
 import {
   apiFilters,
   clearPrintFilters,
   isFiltered,
   parsePrintsQuery,
+  readStoredPrintsGroup,
   readStoredPrintsView,
+  storePrintsGroup,
   storePrintsView,
   toPrintsParams,
   type PrintFilters,
@@ -30,10 +33,13 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { Hint } from '../Hint'
 import { Spinner } from '../ui/spinner'
+import { MorePrints } from './MorePrints'
 import { PrintFilterBar } from './PrintFilterBar'
 import { LiveJobItem } from './LiveJobItem'
 import { historyParts, type LiveJob } from './liveJobs'
 import { PrintItem } from './PrintItem'
+import { PrintStack } from './PrintStack'
+import { usePagedList } from './usePagedList'
 import { coverSlides, printSlides } from './prints'
 
 const PAGE_SIZE = 24
@@ -180,13 +186,20 @@ function wasSent(output: Output): boolean {
  * same list, each print once (`historyParts`), in its Happening part: working and queued
  * jobs, a working job's archived print in its own row with the job's live state. The
  * finished prints follow under Happened.
+ *
+ * #9561 — with a group (the URL's, else the one this browser last chose), Happened lists
+ * stacks from core's grouped read, and Happening stays flat. A 404 from that read means
+ * core serves no stacks: the list stays flat and "Group by" is not offered.
  */
 export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: readonly LiveJob[] }) {
   const [params, setParams] = useSearchParams()
   const parsed = useMemo(() => parsePrintsQuery(params), [params])
   // The URL's view wins; without one, the one this browser last chose.
   const view = params.has('view') ? parsed.view : (readStoredPrintsView() ?? parsed.view)
-  const query: PrintsQuery = { ...parsed, slug: fixedSlug ? '' : parsed.slug, view }
+  const [groupsServed, setGroupsServed] = useState(true)
+  const chosenGroup = params.has('group') ? parsed.group : (readStoredPrintsGroup() ?? parsed.group)
+  const group = groupsServed ? chosenGroup : 'none'
+  const query: PrintsQuery = { ...parsed, slug: fixedSlug ? '' : parsed.slug, view, group }
   const filters = useMemo(
     () => apiFilters(query, fixedSlug),
     // Each field on its own: `query` is rebuilt every render.
@@ -194,11 +207,25 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
     [fixedSlug, query.slug, query.status, query.printer, query.from, query.to, query.q, query.file],
   )
   const pages = usePrintPages(filters)
+  const readGroups = useCallback(
+    (cursor: string | null) => listPrintGroups(filters, group === 'family' ? 'family' : 'file', { cursor }),
+    [filters, group],
+  )
+  const groups = usePagedList<PrintGroup>(
+    group === 'none' ? null : `${group}|${JSON.stringify(filters)}`,
+    readGroups,
+    (stack) => stack.key,
+  )
+  if (!groups.served && groupsServed) setGroupsServed(false)
+  const grouped = group !== 'none'
+  // A group of queued copies only has no print yet: its rows stay under Happening.
+  const stacks = groups.items.filter((stack) => stack.counts.total > stack.counts.queued)
   const templates = useAsync(() => (fixedSlug ? Promise.resolve([]) : api.listModels()), [fixedSlug], ['models'])
   const [lightbox, setLightbox] = useState<{ archiveId: number; slides: Slide[] } | null>(null)
 
   function setQuery(next: PrintsQuery, options?: { replace?: boolean }) {
     if (next.view !== query.view) storePrintsView(next.view)
+    if (next.group !== query.group) storePrintsGroup(next.group)
     const out = toPrintsParams(fixedSlug ? { ...next, slug: '' } : next)
     // Cards is the default and left out, unless a stored List would then win over it.
     if (next.view === 'cards' && readStoredPrintsView() === 'list') out.set('view', 'cards')
@@ -237,7 +264,10 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
   )
   const filtered = isFiltered(query)
   const parts = historyParts(live ?? [], pages.items, filtered)
-  useRefreshOnJobChange(live, pages.refresh)
+  useRefreshOnJobChange(live, () => {
+    pages.refresh()
+    if (grouped) groups.refresh()
+  })
   const fileName =
     pages.items.find((print) => query.file !== '' && String(print.library_file_id) === query.file)
       ?.library_file_name ?? null
@@ -252,6 +282,7 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
         onChange={setQuery}
         printers={printers}
         fileName={fileName}
+        canGroup={groupsServed}
         templates={
           fixedSlug ? undefined : (templates.data ?? []).map((model) => ({ slug: model.slug, name: model.name }))
         }
@@ -264,7 +295,7 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
         <LibraryWaiting fileId={waitingFile} name={fileName} prints={pages.items} complete={pages.next === null} />
       )}
 
-      {(parts.happening.length > 0 || parts.happened.length > 0) && (
+      {(parts.happening.length > 0 || (grouped ? stacks.length > 0 : parts.happened.length > 0)) && (
         <PrintsParts view={query.view}>
           <PrintsPart title="Happening" view={query.view}>
             {parts.happening.map((row) =>
@@ -283,21 +314,23 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
             )}
           </PrintsPart>
           <PrintsPart title="Happened" view={query.view}>
-            {parts.happened.map(({ print, live: job }) => (
-              <PrintItem
-                key={print.archive_id}
-                print={print}
-                live={job}
-                view={query.view}
-                templateName={fixedSlug ? undefined : templateLabel(print, templateNames)}
-                onOpenMedia={openMedia}
-              />
-            ))}
+            {grouped
+              ? stacks.map((stack) => <PrintStack key={stack.key} group={stack} view={query.view} filters={filters} />)
+              : parts.happened.map(({ print, live: job }) => (
+                  <PrintItem
+                    key={print.archive_id}
+                    print={print}
+                    live={job}
+                    view={query.view}
+                    templateName={fixedSlug ? undefined : templateLabel(print, templateNames)}
+                    onOpenMedia={openMedia}
+                  />
+                ))}
           </PrintsPart>
         </PrintsParts>
       )}
 
-      {pages.loading && (
+      {(pages.loading || groups.loading) && (
         <div
           role="status"
           aria-label="Loading prints"
@@ -312,19 +345,24 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
         </div>
       )}
 
-      {pages.error && (
+      {(pages.error ?? groups.error) && (
         <Alert className="border-warn/40 bg-warn/10 text-warn">
           <CircleAlertIcon aria-hidden="true" />
           <AlertDescription className="text-warn">
-            <p>Could not load the prints: {pages.error.message}</p>
-            <Button size="sm" variant="outline" className="mt-3 text-foreground" onClick={pages.reload}>
+            <p>Could not load the prints: {(pages.error ?? groups.error)?.message}</p>
+            <Button size="sm" variant="outline" className="mt-3 text-foreground" onClick={pages.error ? pages.reload : groups.reload}>
               Try again
             </Button>
           </AlertDescription>
         </Alert>
       )}
 
-      {!pages.loading && !pages.error && pages.items.length === 0 && parts.happening.length === 0 && pages.next === null && (
+      {!pages.loading &&
+        !pages.error &&
+        !groups.loading &&
+        !groups.error &&
+        (grouped ? stacks.length === 0 && groups.next === null : pages.items.length === 0 && pages.next === null) &&
+        parts.happening.length === 0 && (
         <Card className="border border-dashed px-6 py-10 text-center ring-0">
           {filtered ? (
             <>
@@ -346,9 +384,9 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
         </Card>
       )}
 
-      {pages.next !== null && (
-        <MorePrints more={pages.more} onLoadMore={pages.loadMore} loaded={pages.items.length} />
-      )}
+      {grouped
+        ? groups.next !== null && <MorePrints more={groups.more} onLoadMore={groups.loadMore} loaded={groups.items.length} />
+        : pages.next !== null && <MorePrints more={pages.more} onLoadMore={pages.loadMore} loaded={pages.items.length} />}
 
       <MediaLightbox
         slides={lightbox?.slides ?? []}
@@ -428,50 +466,6 @@ function useRefreshOnJobChange(live: readonly LiveJob[] | undefined, refresh: ()
     clearTimeout(again.current)
     again.current = setTimeout(() => latest.current(), REFRESH_AGAIN_MS)
   }, [jobs, latest])
-}
-
-/**
- * The next page: loaded on its own as the end of the list scrolls into view, with the
- * button for when it does not (no IntersectionObserver, or a failed load).
- */
-function MorePrints({
-  more,
-  onLoadMore,
-  loaded,
-}: {
-  more: Pages['more']
-  onLoadMore: () => void
-  /** How many prints are shown: observed afresh as it changes, so a page that left the
-   * end still in view loads the next one too. */
-  loaded: number
-}) {
-  const sentinel = useRef<HTMLDivElement>(null)
-  const latest = useLatest(onLoadMore)
-  const failed = more instanceof Error
-
-  useEffect(() => {
-    const element = sentinel.current
-    if (!element || failed || typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) latest.current()
-    })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [failed, latest, loaded])
-
-  return (
-    <div ref={sentinel} className="mt-4 flex flex-col items-center gap-2">
-      {failed && (
-        <p role="alert" className="text-xs text-warn">
-          Could not load more prints: {more.message}
-        </p>
-      )}
-      <Button variant="outline" onClick={onLoadMore} disabled={more === 'loading'} aria-busy={more === 'loading' || undefined}>
-        {more === 'loading' && <Spinner />}
-        Load more
-      </Button>
-    </div>
-  )
 }
 
 /**
