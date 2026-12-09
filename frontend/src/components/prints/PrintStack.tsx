@@ -284,37 +284,31 @@ type WorkingJob = Extract<LiveJob, { kind: 'working' }>
 /**
  * The working job each printing copy is (spec: a printing row in an expanded stack has
  * the Camera | Model switch), by copy id. A copy with an archive is its archive's job
- * (`archive:<id>`). A copy with none (a LAN start) takes only a job that names no archive
- * (`printer:<id>`) that ScadBuddy's run started (`scadbuddy.run_id`, the copy's run) on
- * the copy's own printer, when the copy names one (#10122), and only when it is the
- * newest-started printing copy of that run on that printer, archived or not: an older one
- * is stale (#9643). A run prints one subject, so all its copies are in this stack, and the
- * copies come newest first, so its newest is in the first page holding any.
+ * (`archive:<id>`). A job that names no archive (`printer:<id>`) and that ScadBuddy's run
+ * started (`scadbuddy.run_id`) goes to one copy at most: the newest-started printing copy
+ * of that run on the job's printer or on no named printer (#10122, #10130), and only when
+ * that copy has no archive; an older one is stale (#9643). A run prints one subject, so all
+ * its copies are in this stack, and the copies come newest first, so its newest is in the
+ * first page holding any.
  */
 function jobsOf(live: readonly LiveJob[], copies: readonly PrintGroupCopy[]): Map<string, WorkingJob> {
   const jobs = new Map<string, WorkingJob>()
-  const working = live.filter((job): job is WorkingJob => job.kind === 'working')
-  const newestOf = new Map<string, PrintGroupCopy>()
-  for (const copy of copies) {
-    if (copy.status !== 'printing') continue
-    if (copy.archive_id !== null) {
-      const job = working.find((candidate) => candidate.key === `archive:${copy.archive_id}`)
-      if (job) jobs.set(copyId(copy), job)
+  const printing = copies.filter((copy) => copy.status === 'printing')
+  for (const job of live) {
+    if (job.kind !== 'working') continue
+    if (!job.key.startsWith('printer:')) {
+      const copy = printing.find((candidate) => candidate.archive_id !== null && job.key === `archive:${candidate.archive_id}`)
+      if (copy) jobs.set(copyId(copy), job)
+      continue
     }
-    if (copy.run_id === null) continue
-    const on = `${copy.run_id}|${copy.printer ?? ''}`
-    const newest = newestOf.get(on)
-    if (!newest || startedMs(copy) > startedMs(newest)) newestOf.set(on, copy)
-  }
-  for (const copy of newestOf.values()) {
-    if (copy.archive_id !== null) continue
-    const job = working.find(
-      (candidate) =>
-        candidate.key.startsWith('printer:') &&
-        candidate.card.printer.scadbuddy?.run_id === copy.run_id &&
-        (copy.printer === null || candidate.card.printer.id === copy.printer),
-    )
-    if (job) jobs.set(copyId(copy), job)
+    const run = job.card.printer.scadbuddy?.run_id
+    if (!run) continue
+    let newest: PrintGroupCopy | null = null
+    for (const copy of printing) {
+      if (copy.run_id !== run || (copy.printer !== null && copy.printer !== job.card.printer.id)) continue
+      if (!newest || startedMs(copy) > startedMs(newest)) newest = copy
+    }
+    if (newest && newest.archive_id === null) jobs.set(copyId(newest), job)
   }
   return jobs
 }

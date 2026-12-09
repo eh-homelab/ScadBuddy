@@ -72,7 +72,7 @@ export type PrintGroupCopyStatus = 'completed' | 'failed' | 'cancelled' | 'print
 
 /** One copy of a stack. One with an `archive_id` has a print page; one without does not. */
 export interface PrintGroupCopy {
-  /** Unique over the group's copies, and the same copy's in every read. */
+  /** Unique over the group's copies in one read (core's `Copy.ID`). */
   id: string
   archive_id: number | null
   run_id: string | null

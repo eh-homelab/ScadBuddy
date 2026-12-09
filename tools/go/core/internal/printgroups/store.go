@@ -55,9 +55,9 @@ type Copy struct {
 	FilamentGrams *float64   `json:"filament_grams"`
 	Cover         *Cover     `json:"cover"`
 
-	// ID is unique over the copies of one read and names the same copy in every read
-	// (`lan:<run>:<ord>`, `archive:<id>`, `send:<queue item>`, `wait:…`): what the copies'
-	// cursor names, and the History page's key for the copy.
+	// ID is unique over the copies of one read (`lan:<run>:<ord>`, `archive:<id>`,
+	// `send:<queue item>`, `wait:<run>:<list>:<place>`): what the copies' cursor names, and
+	// the History page's key for the copy.
 	ID string `json:"id"`
 	// At orders the copies and dates them for the filters: the LAN start, else the run's
 	// making, else when ScadBuddy first saw the archive or the send.

@@ -298,6 +298,15 @@ describe('PrintStack (#9561)', () => {
     expect(within(rows[0]!).queryByRole('radiogroup')).toBeNull()
   })
 
+  it("gives a run's job to its newest copy only, when one copy names no printer (#10130)", async () => {
+    const { rows } = await copyRows(onPrinter3(`printer:${P3}`, null, 'r1'), [
+      copy({ run_id: 'r1', printer: P3, status: 'printing', started_at: '2026-09-28T09:12:00Z' }),
+      copy({ run_id: 'r1', printer: null, status: 'printing', started_at: '2026-09-27T04:09:36Z' }),
+    ])
+    expect(within(rows[0]!).getByRole('radiogroup', { name: 'Show for Reagan' })).toBeInTheDocument()
+    expect(within(rows[1]!).queryByRole('radiogroup')).toBeNull()
+  })
+
   it('keeps two archive-less copies with the same facts across pages (#10120)', async () => {
     const twin = { run_id: 'r1', status: 'queued' as const, started_at: '2026-09-28T09:12:00Z' }
     const [first, second] = [copy(twin), copy(twin)]
