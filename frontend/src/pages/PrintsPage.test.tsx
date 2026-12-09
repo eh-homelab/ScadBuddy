@@ -240,6 +240,7 @@ describe('PrintsPage (#310): the global print history', () => {
   it("names a library print by its file, and filters to that file's prints (#1755)", async () => {
     const library = {
       ...summaryOf(35),
+      id: 'archive:90',
       archive_id: 90,
       output_id: null,
       slug: null,
@@ -313,6 +314,40 @@ describe('PrintsPage (#310): the global print history', () => {
     expect(await screen.findByText('No prints match')).toBeInTheDocument()
     await user.click(screen.getAllByRole('button', { name: 'Clear filters' }).at(-1)!)
     await waitFor(async () => expect(await shown()).toHaveLength(4))
+  })
+
+  // #10126 — core lists a LAN start no archive records: keyed by its id, no print page.
+  it('shows a print with no archive by its id, with no link and no media to open', async () => {
+    noLiveJobs()
+    const lan = {
+      ...summaryOf(35),
+      id: 'lan:r9:1',
+      archive_id: null,
+      run_id: 'r9',
+      output_name: 'Keychain over the LAN',
+      status: 'failed',
+      has_timelapse: false,
+    } satisfies PrintPage['items'][number]
+    const again = { ...lan, id: 'lan:r9:2', output_name: 'Keychain again' }
+    server.use(
+      http.get('/api/v1/prints', () =>
+        HttpResponse.json({ items: [again, lan, summaryOf(35)], next_cursor: null } satisfies PrintPage),
+      ),
+    )
+    render()
+    await waitFor(async () => expect(await shown()).toEqual(['35']))
+    const row = document.querySelector('[data-print-id="lan:r9:1"]')
+    if (!(row instanceof HTMLElement)) throw new Error('no row for lan:r9:1')
+    expect(document.querySelectorAll('[data-print-id^="lan:r9:"]')).toHaveLength(2)
+    expect(row).toHaveTextContent('Keychain over the LAN')
+    expect(row).toHaveTextContent('Failed')
+    expect(row).toHaveTextContent('3DP-31B-598')
+    expect(row).toHaveTextContent('16.4 g')
+    expect(within(row).queryByRole('link')).toBeNull()
+    expect(within(row).queryByRole('button', { name: /Open media/ })).toBeNull()
+    // The cover still shows; it only opens nothing.
+    expect(row.querySelector('img')).not.toBeNull()
+    expect(within(await item(35)).getAllByRole('link').length).toBeGreaterThan(0)
   })
 
   it('says when nothing has been printed yet', async () => {
@@ -616,6 +651,7 @@ describe('a sent output Bambuddy has forgotten (#898)', () => {
 describe("a library file's print, as an output's (#1751)", () => {
   const libraryPrint = (fields: Partial<PrintPage['items'][number]> = {}) => ({
     ...summaryOf(35),
+    id: 'archive:90',
     archive_id: 90,
     output_id: null,
     slug: null,
@@ -1142,6 +1178,7 @@ describe('one list (#3745): the printers above, each print once below', () => {
     const printing: PrinterNow = {
       ...PRINTERS_NOW[1]!,
       job_name: 'Luna keychain',
+      id: 'archive:41',
       archive_id: 41,
       linked: false,
       scadbuddy: { ...keychain.scadbuddy!, archive_id: null },
@@ -1156,7 +1193,7 @@ describe('one list (#3745): the printers above, each print once below', () => {
 
     // ScadBuddy links its archive: the history is read again, and row 41 is that print,
     // still with its live state.
-    history([{ ...summaryOf(37), archive_id: 41, status: 'printing' }, summaryOf(35)])
+    history([{ ...summaryOf(37), id: 'archive:41', archive_id: 41, status: 'printing' }, summaryOf(35)])
     setPrintersNow([PRINTERS_NOW[0]!, { ...printing, linked: true }, PRINTERS_NOW[2]!])
     await act(async () => {
       await vi.advanceTimersByTimeAsync(NOW_POLL_MS)
@@ -1165,7 +1202,7 @@ describe('one list (#3745): the printers above, each print once below', () => {
     expect(await item(41)).toHaveTextContent('Printing 66% · 54m left')
 
     // Finished: the history is read again, and the same row has the archive's outcome.
-    history([{ ...summaryOf(37), archive_id: 41, status: 'completed' }, summaryOf(35)])
+    history([{ ...summaryOf(37), id: 'archive:41', archive_id: 41, status: 'completed' }, summaryOf(35)])
     setPrintersNow([PRINTERS_NOW[0]!, { ...printing, linked: true, activity: 'finished' }, PRINTERS_NOW[2]!])
     await act(async () => {
       await vi.advanceTimersByTimeAsync(NOW_POLL_MS)

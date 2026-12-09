@@ -162,7 +162,17 @@ class PrintCover(_Response):
 
 
 class PrintSummary(_Response):
-    archive_id: int
+    #: The row's key in the list, stable across pages: ``archive:<archive id>`` for a
+    #: print with an archive, ``lan:<run>:<start>`` for a LAN start with none (Go core's
+    #: answer, ``tools/go/core/internal/printgroups`` ``Copy.ID``).
+    id: str
+    #: The Bambuddy archive; None for a LAN start that no archive records, which only
+    #: Go core's answer lists. The print page (``GET /prints/{archive_id}``) needs one.
+    archive_id: int | None
+    #: The ScadBuddy print run the print came from, which ties a LAN start with no
+    #: archive to its printer's working job; None when the list does not read it (this
+    #: handler reads none).
+    run_id: str | None = None
     #: The output printed; None for a library file's print (``library_file_id``) and
     #: for an imported one.
     output_id: str | None
@@ -546,6 +556,7 @@ class PrintAgain(_Response):
 
 
 class PrintDetail(PrintSummary):
+    archive_id: int
     #: The output the print came from; None for a library file's print and for an
     #: imported one.
     provenance: PrintProvenance | None
@@ -933,6 +944,7 @@ def _summary(
     else:
         name = (archive.print_name if archive is not None else None) or link.name
     return PrintSummary(
+        id=f"archive:{link.archive_id}",
         archive_id=link.archive_id,
         queue_item_id=link.queue_item_id,
         output_id=None if meta is None else meta.id,
@@ -1387,9 +1399,13 @@ async def list_prints(
 
 async def _counted(attachments: AttachmentStore, items: list[PrintSummary]) -> list[PrintSummary]:
     """Each print with how many photos and videos were added to it (#309)."""
-    counts = await attachments.counts([item.archive_id for item in items])
+    counts = await attachments.counts(
+        [item.archive_id for item in items if item.archive_id is not None]
+    )
     return [
-        item.model_copy(update={"attachment_count": counts.get(item.archive_id, 0)})
+        item
+        if item.archive_id is None
+        else item.model_copy(update={"attachment_count": counts.get(item.archive_id, 0)})
         for item in items
     ]
 

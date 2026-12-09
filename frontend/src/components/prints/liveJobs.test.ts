@@ -19,7 +19,11 @@ const item = (fields: Partial<QueueItem> & Pick<QueueItem, 'id'>): QueueItem => 
 })
 
 const print = (archive_id: number, fields: Partial<PrintSummary> = {}): PrintSummary =>
-  ({ archive_id, queue_item_id: null, status: 'completed', ...fields }) as PrintSummary
+  ({ id: `archive:${archive_id}`, archive_id, run_id: null, queue_item_id: null, status: 'completed', ...fields }) as PrintSummary
+
+/** #10126 — a LAN start no archive records, as core's flat list answers it. */
+const lanPrint = (run_id: string, ord: number, fields: Partial<PrintSummary> = {}): PrintSummary =>
+  ({ id: `lan:${run_id}:${ord}`, archive_id: null, run_id, printer_id: null, queue_item_id: null, status: 'completed', ...fields }) as PrintSummary
 
 const printing = card({ id: 'p2', activity: 'printing', archive_id: 37, progress: 66, remaining_minutes: 54 })
 
@@ -172,6 +176,35 @@ describe('historyParts (#3745, #9561): each print once, in Happening or Happened
     const { happening, happened } = historyParts(liveJobs([reprint], []), prints, false)
     expect(happening.map((row) => [row.key, row.print?.archive_id ?? null])).toEqual([['printer:p9', null]])
     expect(happened.map((row) => row.print.archive_id)).toEqual([361, 36])
+  })
+
+  // #10126: with no Bambuddy, a LAN start has no archive and its row names no Bambuddy
+  // printer; the job ScadBuddy started names its run.
+  const lanJob = card({
+    id: 'p7',
+    printer_id: null,
+    activity: 'printing',
+    archive_id: null,
+    scadbuddy: { subject: 'output:x', run_id: 'r3' } as PrinterNow['scadbuddy'],
+  })
+
+  it("ties a LAN start with no archive to its printer's job by its run", () => {
+    const prints = [
+      lanPrint('r3', 2, { status: 'printing', started_at: '2026-12-09T10:00:00Z' }),
+      lanPrint('r3', 1, { status: 'completed', started_at: '2026-12-09T08:00:00Z' }),
+      lanPrint('r2', 1, { status: 'printing', started_at: '2026-12-09T09:00:00Z' }),
+      print(36),
+    ]
+    const { happening, happened } = historyParts(liveJobs([lanJob], []), prints, false)
+    expect(happening.map((row) => [row.key, row.print?.id ?? null])).toEqual([['printer:p7', 'lan:r3:2']])
+    expect(happened.map((row) => row.print.id)).toEqual(['lan:r3:1', 'lan:r2:1', 'archive:36'])
+  })
+
+  it('keys rows with no archive apart: each stays its own row', () => {
+    const prints = [lanPrint('r3', 2), lanPrint('r3', 1), print(36)]
+    const { happening, happened } = historyParts([], prints, false)
+    expect(happening).toEqual([])
+    expect(happened.map((row) => row.print.id)).toEqual(['lan:r3:2', 'lan:r3:1', 'archive:36'])
   })
 })
 

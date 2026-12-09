@@ -880,14 +880,20 @@ function OutputRow({
                 {`Last print: ${LAN_STAGE_LABELS[lanStage]}`}
               </span>
             )}
-            {lastPrint && (
-              <Link
-                to={printPath(lastPrint.archive_id)}
-                className={`underline underline-offset-2 ${PHONE_TAP_LINK} ${printTone(lastPrint.status)}`}
-              >
-                {`Last print: ${statusLabel(lastPrint.status)}`}
-              </Link>
-            )}
+            {lastPrint &&
+              (lastPrint.archive_id !== null ? (
+                <Link
+                  to={printPath(lastPrint.archive_id)}
+                  className={`underline underline-offset-2 ${PHONE_TAP_LINK} ${printTone(lastPrint.status)}`}
+                >
+                  {`Last print: ${statusLabel(lastPrint.status)}`}
+                </Link>
+              ) : (
+                // #10126 — a LAN start no archive records has no print page.
+                <span className={`whitespace-nowrap ${printTone(lastPrint.status)}`}>
+                  {`Last print: ${statusLabel(lastPrint.status)}`}
+                </span>
+              ))}
             {!lastPrint &&
               (output.plates ?? []).length > 1 &&
               (output.plates ?? []).map((plate) => (

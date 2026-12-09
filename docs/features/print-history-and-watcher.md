@@ -44,14 +44,20 @@ The flat list of Happened (`GET /api/v1/prints`) has two handlers. Python's
 ScadBuddy's own run records, and answers 409 with no Bambuddy configured. Core's area
 `prints-list` (`tools/go/core/internal/printgroups/prints.go`, #10002) answers the same
 `PrintPage` from ScadBuddy's own records only, with no Bambuddy: the copies the stacks
-read that have an archive, newest first. A fact only Bambuddy's archive holds is empty
-there (`has_timelapse` false, `run_count` 0, `params_diff` null, the cover the output's
-thumbnail, never a photo), and a LAN start with no archive is no row of it, since
-`PrintSummary.archive_id` is not nullable; the stacks show it. Its cursor is its own:
-one in the shape Python gives (an archive id) reads as no cursor and answers the first
-page, whose rows the History page already shows drop out by archive id; any other cursor
-it did not give is a 422. Where core does not serve the area, the path goes on to
-Python.
+read that started, newest first, with an archive or not (#10126); a queued copy is no row
+of it, whatever `status` asks. A fact only Bambuddy's archive holds is empty there
+(`has_timelapse` false, `run_count` 0, `params_diff` null, the cover the output's
+thumbnail, never a photo). Each row has a stable `id`, the copy's (`archive:<archive id>`,
+`lan:<run>:<start>`), and an `archive_id` that is null for a LAN start no archive records;
+it names its `run_id` too. Python's rows always have an archive, and their `id` is
+`archive:<archive id>`. History keys its flat rows on `id`
+(`frontend/src/components/prints/PrintHistory.tsx`, `PrintItem.tsx`). A row with no archive
+has no link to a print page and no media lightbox, as a stack copy with none; the rest of
+the row shows as any other. A printing row with no archive takes its printer's working job
+by its `run_id` (`liveJobs.ts` `printOf`). Its cursor is its own: one in the shape Python
+gives (an archive id) reads as no cursor and answers the first page, whose rows the
+History page already shows drop out by `id` or archive id; any other cursor it did not give
+is a 422. Where core does not serve the area, the path goes on to Python.
 
 The watcher is a housekeeping sweep (`housekeeping_auto_import_prints`) that links new archives to
 models; a LAN job start nudges it at once. LAN-only printers' jobs come from

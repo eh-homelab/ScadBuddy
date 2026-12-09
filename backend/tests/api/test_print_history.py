@@ -132,7 +132,10 @@ def test_a_linked_print_is_listed_with_its_summary(client: TestClient, model: st
     assert body["next_cursor"] is None
     [summary] = body["items"]
     assert summary == {
+        # #10126: the row's key; every print this handler lists has an archive.
+        "id": "archive:35",
         "archive_id": 35,
+        "run_id": None,
         "output_id": output_id,
         "slug": model,
         "library_file_id": None,
@@ -684,6 +687,7 @@ def test_the_detail_joins_provenance_files_media_and_outcome(
     body = response.json()
     # Everything the summary has, too.
     assert body["archive_id"] == 35
+    assert body["id"] == "archive:35"
     assert body["params_diff"] == {"width": 12}
     meta = state(client).outputs.get(output_id)
     assert body["provenance"] == {
@@ -2179,6 +2183,21 @@ def test_a_print_is_dated_by_its_utc_day_whatever_the_clock_says() -> None:
     assert _day(link, dated(datetime(2026, 9, 27, 2, 0, tzinfo=perth))) == date(2026, 9, 26)
     assert _day(link, dated(datetime(2026, 9, 26, 23, 30, tzinfo=UTC))) == date(2026, 9, 26)
     assert _day(link, None) == date(2026, 9, 26)
+
+
+def test_a_list_row_may_have_no_archive_but_the_print_page_has_one() -> None:
+    """#10126: Go core lists a LAN start with no archive; the print page is an archive's."""
+
+    def archive_id(model: type[print_history.PrintSummary]) -> dict[str, Any]:
+        schema = model.model_json_schema(mode="serialization")
+        assert "id" in schema["required"]
+        assert schema["properties"]["id"]["type"] == "string"
+        field: dict[str, Any] = schema["properties"]["archive_id"]
+        return field
+
+    listed = archive_id(print_history.PrintSummary)
+    assert {kind["type"] for kind in listed["anyOf"]} == {"integer", "null"}
+    assert archive_id(print_history.PrintDetail)["type"] == "integer"
 
 
 def _print_89(*runs: ArchiveRun) -> print_history.PrintOutcome:

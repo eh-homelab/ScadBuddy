@@ -41,7 +41,7 @@ import { PrintItem } from './PrintItem'
 import { PrintStack } from './PrintStack'
 import { usePagedList } from './usePagedList'
 import { useRefreshOnJobChange } from './useRefreshOnJobChange'
-import { coverSlides, printSlides } from './prints'
+import { coverSlides, printSlides, shownIn } from './prints'
 
 const PAGE_SIZE = 24
 
@@ -113,10 +113,10 @@ function usePrintPages(filters: PrintFilters) {
     nonEmptyPage(filters, cursor).then(
       (page) =>
         settle((was) => {
-          const seen = new Set(was.items.map((item) => item.archive_id))
+          const seen = shownIn(was.items)
           return {
             key,
-            items: [...was.items, ...page.items.filter((item) => !seen.has(item.archive_id))],
+            items: [...was.items, ...page.items.filter((item) => !seen(item))],
             next: page.next_cursor,
           }
         }),
@@ -126,8 +126,8 @@ function usePrintPages(filters: PrintFilters) {
 
   /**
    * #3745 — the first page read again in place: its prints replace the ones shown by
-   * archive, a new one goes on top, and the rest and the cursor stay. Nothing is
-   * cleared while it reads, so no row leaves the list for a moment.
+   * row `id` (#10126), a new one goes on top, and the rest and the cursor stay. Nothing
+   * is cleared while it reads, so no row leaves the list for a moment.
    */
   const refresh = useCallback(() => {
     const { key, filters, current } = latest.current
@@ -136,10 +136,10 @@ function usePrintPages(filters: PrintFilters) {
       (page) =>
         setPages((was) => {
           if (was.key !== key || was.error) return was
-          const fresh = new Map(page.items.map((item) => [item.archive_id, item]))
-          const kept = was.items.map((item) => fresh.get(item.archive_id) ?? item)
-          const shown = new Set(was.items.map((item) => item.archive_id))
-          return { ...was, items: [...page.items.filter((item) => !shown.has(item.archive_id)), ...kept] }
+          const fresh = new Map(page.items.map((item) => [item.id, item]))
+          const kept = was.items.map((item) => fresh.get(item.id) ?? item)
+          const shown = shownIn(was.items)
+          return { ...was, items: [...page.items.filter((item) => !shown(item)), ...kept] }
         }),
       // The list shown stays; the next change reads again.
       () => undefined,
@@ -235,7 +235,9 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
     setParams(out, options)
   }
 
+  // #10126 — a row with no archive has no media to read: PrintItem offers it no lightbox.
   function openMedia(print: PrintSummary) {
+    if (print.archive_id === null) return
     openArchive(print.archive_id, coverSlides(print))
   }
 
@@ -330,7 +332,7 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
               ? stacks.map((stack) => <PrintStack key={stack.key} group={stack} view={query.view} filters={filters} live={live} onOpenCopy={openCopy} />)
               : parts.happened.map(({ print, live: job }) => (
                   <PrintItem
-                    key={print.archive_id}
+                    key={print.id}
                     print={print}
                     live={job}
                     view={query.view}

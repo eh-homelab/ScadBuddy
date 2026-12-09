@@ -1204,7 +1204,9 @@ describe('LibraryPage, folders and projects (#3650)', () => {
 /** #1031 — a print of a library file, as `GET /prints?library_file_id=` lists it. */
 function libraryPrint(fileId: number, archiveId: number, status: string): PrintSummary {
   return {
+    id: `archive:${archiveId}`,
     archive_id: archiveId,
+    run_id: null,
     output_id: null,
     slug: null,
     library_file_id: fileId,
