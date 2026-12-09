@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
 import type { PrintGroup, PrintGroupCopy } from '../../api/printGroups'
@@ -38,8 +38,12 @@ const STACK: PrintGroup = {
   counted_all: true,
 }
 
+let copies = 0
+
 function copy(fields: Partial<PrintGroupCopy> & Pick<PrintGroupCopy, 'status'>): PrintGroupCopy {
+  copies += 1
   return {
+    id: `copy:${copies}`,
     archive_id: null,
     run_id: null,
     subject: 'output:aaaa',
@@ -220,7 +224,11 @@ describe('PrintStack (#9561)', () => {
     ]
   }
 
-  async function copyRows(live: LiveJob[], items: PrintGroupCopy[], onOpenCopy?: (copy: PrintGroupCopy) => void) {
+  async function copyRows(
+    live: LiveJob[],
+    items: PrintGroupCopy[],
+    onOpenCopy?: (copy: PrintGroupCopy, label: string) => void,
+  ) {
     server.use(http.get('/api/v1/print-groups/:key/copies', () => HttpResponse.json({ items, next_cursor: null })))
     const { user, unmount } = renderPage(
       <ul>
@@ -269,7 +277,66 @@ describe('PrintStack (#9561)', () => {
     const onOpenCopy = vi.fn()
     const { rows, user } = await copyRows(onPrinter3('archive:37', 37), [copy({ archive_id: 37, status: 'printing' })], onOpenCopy)
     await user.click(within(rows[0]!).getByRole('button', { name: 'Open media of Reagan' }))
-    expect(onOpenCopy).toHaveBeenCalledWith(expect.objectContaining({ archive_id: 37 }))
+    expect(onOpenCopy).toHaveBeenCalledWith(expect.objectContaining({ archive_id: 37 }), 'Reagan')
+  })
+
+  it("names a copy with no output name by the stack's name when it opens its media (#10122)", async () => {
+    const onOpenCopy = vi.fn()
+    const { rows, user } = await copyRows(
+      onPrinter3('archive:37', 37),
+      [copy({ archive_id: 37, output_name: null, status: 'printing' })],
+      onOpenCopy,
+    )
+    await user.click(within(rows[0]!).getByRole('button', { name: 'Open media of Reagan' }))
+    expect(onOpenCopy).toHaveBeenCalledWith(expect.objectContaining({ output_name: null }), STACK.name)
+  })
+
+  it("gives a LAN copy no switch for its run's job on another printer (#10122)", async () => {
+    const { rows } = await copyRows(onPrinter3(`printer:${P3}`, null, 'r1'), [
+      copy({ run_id: 'r1', printer: 'h2c-1', status: 'printing' }),
+    ])
+    expect(within(rows[0]!).queryByRole('radiogroup')).toBeNull()
+  })
+
+  it('keeps two archive-less copies with the same facts across pages (#10120)', async () => {
+    const twin = { run_id: 'r1', status: 'queued' as const, started_at: '2026-09-28T09:12:00Z' }
+    const [first, second] = [copy(twin), copy(twin)]
+    server.use(
+      http.get('/api/v1/print-groups/:key/copies', ({ request }) =>
+        new URL(request.url).searchParams.get('cursor')
+          ? HttpResponse.json({ items: [second], next_cursor: null })
+          : HttpResponse.json({ items: [first], next_cursor: 'c1' }),
+      ),
+    )
+    const { user } = render()
+    await user.click(screen.getByRole('button', { name: 'Show copies' }))
+    const list = await screen.findByRole('list', { name: 'Copies of Reagan' })
+    await user.click(await screen.findByRole('button', { name: /more/i }))
+    await waitFor(() => expect(within(list).getAllByRole('listitem')).toHaveLength(2))
+  })
+
+  it('reads an open stack\'s copies again when a job ends (#10120)', async () => {
+    let status: PrintGroupCopy['status'] = 'printing'
+    const item = copy({ archive_id: 37, status: 'printing' })
+    server.use(
+      http.get('/api/v1/print-groups/:key/copies', () => HttpResponse.json({ items: [{ ...item, status }], next_cursor: null })),
+    )
+    const live = onPrinter3('archive:37', 37)
+    const { user, rerender } = renderPage(
+      <ul>
+        <PrintStack group={STACK} view="cards" filters={{}} live={live} />
+      </ul>,
+    )
+    await user.click(screen.getByRole('button', { name: 'Show copies' }))
+    const list = await screen.findByRole('list', { name: 'Copies of Reagan' })
+    await waitFor(() => expect(list.querySelector('li[data-status="printing"]')).not.toBeNull())
+    status = 'completed'
+    rerender(
+      <ul>
+        <PrintStack group={STACK} view="cards" filters={{}} live={[]} />
+      </ul>,
+    )
+    await waitFor(() => expect(list.querySelector('li[data-status="completed"]')).not.toBeNull())
   })
 
   it('says when only the newest copies were counted', () => {

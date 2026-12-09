@@ -49,6 +49,7 @@ function thumbnail(outputId: string | null) {
 
 function fromPrint(print: PrintDetail): PrintGroupCopy {
   return {
+    id: `archive:${print.archive_id}`,
     archive_id: print.archive_id,
     run_id: null,
     subject: print.output_id ? `output:${print.output_id}` : `library:${print.library_file_id}`,
@@ -77,6 +78,7 @@ function queuedCopies(): PrintGroupCopy[] {
     if (!output && sb.library_file_id == null) return []
     return [
       {
+        id: `send:${item.id}`,
         archive_id: null,
         run_id: sb.run_id ?? null,
         subject: sb.subject,

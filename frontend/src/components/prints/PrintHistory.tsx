@@ -40,6 +40,7 @@ import { historyParts, type LiveJob } from './liveJobs'
 import { PrintItem } from './PrintItem'
 import { PrintStack } from './PrintStack'
 import { usePagedList } from './usePagedList'
+import { useRefreshOnJobChange } from './useRefreshOnJobChange'
 import { coverSlides, printSlides } from './prints'
 
 const PAGE_SIZE = 24
@@ -229,6 +230,8 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
     const out = toPrintsParams(fixedSlug ? { ...next, slug: '' } : next)
     // Cards is the default and left out, unless a stored List would then win over it.
     if (next.view === 'cards' && readStoredPrintsView() === 'list') out.set('view', 'cards')
+    // Flat is the default and left out, unless a stored grouping would then win over it (#10120).
+    if (next.group === 'none' && (readStoredPrintsGroup() ?? 'none') !== 'none') out.set('group', 'none')
     setParams(out, options)
   }
 
@@ -237,9 +240,8 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
   }
 
   // #10119 — a printing stack copy's picture: its cover until the print's media is read.
-  function openCopy(copy: PrintGroupCopy) {
+  function openCopy(copy: PrintGroupCopy, alt: string) {
     if (copy.archive_id === null) return
-    const alt = copy.output_name ?? ''
     openArchive(copy.archive_id, copy.cover ? [{ key: 'cover', kind: 'image', src: copy.cover.full_url, alt }] : [])
   }
 
@@ -440,43 +442,6 @@ export function PrintsPart({ title, view, children }: { title: string; view: Pri
   )
 }
 
-/**
- * #3745 — how long after a job's change the history's first page is read once more:
- * time for Bambuddy to record the outcome of a job the printer has already ended.
- */
-export const REFRESH_AGAIN_MS = 5_000
-
-/**
- * #3745 — reads the history's first page again when a working job ends or ScadBuddy
- * links its archive: the print's row then needs the archive's own state (its outcome,
- * or the print ScadBuddy made of it) to stay in the list in place. It reads at once,
- * and once more {@link REFRESH_AGAIN_MS} later. Two reads per change of a job, never
- * per poll of the printers.
- */
-function useRefreshOnJobChange(live: readonly LiveJob[] | undefined, refresh: () => void) {
-  const seen = useRef<Set<string> | null>(null)
-  const latest = useLatest(refresh)
-  const again = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  useEffect(() => () => clearTimeout(again.current), [])
-  const jobs = live
-    ? live
-        .flatMap((job) => (job.kind === 'working' ? [`${job.key}${job.card.printer.linked ? ' linked' : ''}`] : []))
-        .sort()
-        .join('\n')
-    : null
-  useEffect(() => {
-    if (jobs === null) return
-    const now = new Set(jobs ? jobs.split('\n') : [])
-    const before = seen.current
-    seen.current = now
-    if (before === null || ![...before].some((job) => !now.has(job))) return
-    latest.current()
-    // Bambuddy may not have recorded the archive's outcome yet when the printer has
-    // already ended the job: one more read, a little later, takes it.
-    clearTimeout(again.current)
-    again.current = setTimeout(() => latest.current(), REFRESH_AGAIN_MS)
-  }, [jobs, latest])
-}
 
 /**
  * The template a print was made from, or the Bambuddy library file it was (#976): by

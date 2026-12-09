@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Output, PrinterNow, PrintPage, PrintProgress, PrintSummary } from '../api/types'
 import { QUEUE_SHOWN } from '../components/prints/liveJobs'
 import { NOW_POLL_MS } from '../components/printers/usePrintersNow'
-import { REFRESH_AGAIN_MS } from '../components/prints/PrintHistory'
+import { REFRESH_AGAIN_MS } from '../components/prints/useRefreshOnJobChange'
 import { PRINTERS_NOW, setPrintersNow } from '../mocks/features/printersNow'
 import { PRINT_QUEUE, setPrintQueue } from '../mocks/features/printQueue'
 import { outputs, prints, queuedSliceProgress } from '../mocks/fixtures'
@@ -1352,6 +1352,18 @@ describe('stacks (#9561)', () => {
     expect(location()).toBe('/history')
     expect(localStorage.getItem(PRINTS_GROUP_KEY)).toBe('none')
     await waitFor(async () => expect(await shown()).toHaveLength(4))
+  })
+
+  it('stays flat on a filter change when the URL says group=none over a stored group (#10120)', async () => {
+    noLiveJobs()
+    localStorage.setItem(PRINTS_GROUP_KEY, 'file')
+    const { user } = render('/history?group=none')
+    await waitFor(async () => expect(await shown()).toHaveLength(4))
+    await addToQueryBox(user, 'Search prints', 'status:')
+    await user.click(await screen.findByRole('option', { name: /^Failed/ }))
+    await waitFor(async () => expect(await shown()).toEqual(['36']))
+    expect(location()).toBe('/history?status=failed&group=none')
+    expect(document.querySelector('[data-group]')).toBeNull()
   })
 
   it('opens in the group this browser last chose when the URL names none', async () => {
