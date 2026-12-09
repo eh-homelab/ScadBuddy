@@ -85,6 +85,28 @@ export function usePagedList<T>(
     )
   }, [latest])
 
+  /**
+   * The first page read again in place, as `usePrintPages` `refresh` does (#3745): its
+   * items replace the ones shown by `idOf`, a new one goes on top, and the rest and the
+   * cursor stay. Nothing is cleared while it reads.
+   */
+  const refresh = useCallback(() => {
+    const { pages, full, read, idOf } = latest.current
+    if (full === null || pages.key !== full) return
+    nonEmpty(read, null).then(
+      (page) =>
+        setPages((was) => {
+          if (was.key !== full || was.error) return was
+          const fresh = new Map(page.items.map((item) => [idOf(item), item]))
+          const kept = was.items.map((item) => fresh.get(idOf(item)) ?? item)
+          const shown = new Set(was.items.map(idOf))
+          return { ...was, items: [...page.items.filter((item) => !shown.has(idOf(item))), ...kept] }
+        }),
+      // The list shown stays; the next change reads again.
+      () => undefined,
+    )
+  }, [latest])
+
   const current = full !== null && pages.key === full
   return {
     loading: full !== null && !current,
@@ -95,5 +117,6 @@ export function usePagedList<T>(
     more: current ? pages.more : undefined,
     reload: () => setNonce((n) => n + 1),
     loadMore,
+    refresh,
   }
 }
