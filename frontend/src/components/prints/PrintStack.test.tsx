@@ -2,8 +2,11 @@ import { screen, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { describe, expect, it } from 'vitest'
 import type { PrintGroup, PrintGroupCopy } from '../../api/printGroups'
+import type { PrinterNow } from '../../api/types'
+import { PRINTERS_NOW } from '../../mocks/features/printersNow'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
+import type { LiveJob } from './liveJobs'
 import { PrintStack } from './PrintStack'
 
 const STACK: PrintGroup = {
@@ -165,6 +168,41 @@ describe('PrintStack (#9561)', () => {
 
     await user.click(screen.getByRole('button', { name: 'Hide copies' }))
     expect(screen.queryByRole('list', { name: 'Copies of Reagan' })).toBeNull()
+  })
+
+  it('an expanded copy that prints has the switch', async () => {
+    // Printer 3 prints archive 37 and has ScadBuddy's live camera.
+    const live: LiveJob[] = [
+      {
+        kind: 'working',
+        key: 'archive:37',
+        card: { printer: { ...(PRINTERS_NOW[2] as PrinterNow), activity: 'printing', archive_id: 37 }, seenAt: 1, stale: null },
+      },
+    ]
+    server.use(
+      http.get('/api/v1/print-groups/:key/copies', () =>
+        HttpResponse.json({
+          items: [
+            copy({ archive_id: 37, status: 'printing' }),
+            // Still printing by the record, but no printer works on it now.
+            copy({ archive_id: 36, status: 'printing' }),
+            copy({ archive_id: 35, status: 'completed' }),
+          ],
+          next_cursor: null,
+        }),
+      ),
+    )
+    const { user } = renderPage(
+      <ul>
+        <PrintStack group={STACK} view="cards" filters={{}} live={live} />
+      </ul>,
+    )
+    await user.click(screen.getByRole('button', { name: 'Show copies' }))
+    const rows = await within(await screen.findByRole('list', { name: 'Copies of Reagan' })).findAllByRole('listitem')
+    expect(within(rows[0]!).getByRole('radiogroup', { name: 'Show for Reagan' })).toBeInTheDocument()
+    expect(within(rows[0]!).getByRole('radio', { name: 'Model' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(rows[1]!).queryByRole('radiogroup')).toBeNull()
+    expect(within(rows[2]!).queryByRole('radiogroup')).toBeNull()
   })
 
   it('says when only the newest copies were counted', () => {

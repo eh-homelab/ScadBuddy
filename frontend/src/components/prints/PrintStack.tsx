@@ -14,6 +14,8 @@ import {
   type PrintGroupPrinter,
 } from '../../api/printGroups'
 import { formatDuration } from '../../lib/format'
+import { JobMedia, MEDIA_COLUMN } from './JobMedia'
+import type { LiveJob } from './liveJobs'
 import type { PrintFilters, PrintsView } from '../../lib/printsQuery'
 import { MorePrints } from './MorePrints'
 import { PrintStatus } from './PrintStatus'
@@ -32,7 +34,18 @@ const DASH = '—'
  * the group's name and level, the progress bar, the totals and a chip per printer. It
  * expands in place to its copies, read from core with the same filters.
  */
-export function PrintStack({ group, view, filters }: { group: PrintGroup; view: PrintsView; filters: PrintFilters }) {
+export function PrintStack({
+  group,
+  view,
+  filters,
+  live = [],
+}: {
+  group: PrintGroup
+  view: PrintsView
+  filters: PrintFilters
+  /** The printers' working jobs (`liveJobs`): a printing copy shows its job's media. */
+  live?: readonly LiveJob[]
+}) {
   const [open, setOpen] = useState(false)
   const copiesId = useId()
   const cards = view === 'cards'
@@ -80,7 +93,7 @@ export function PrintStack({ group, view, filters }: { group: PrintGroup; view: 
         </div>
         {open && (
           <div id={copiesId} className="w-full basis-full">
-            <StackCopies group={group} filters={filters} />
+            <StackCopies group={group} filters={filters} live={live} />
           </div>
         )}
       </Card>
@@ -202,7 +215,7 @@ function copyId(copy: PrintGroupCopy): string {
 }
 
 /** The stack's copies, the list's order: happening first, then happened, newest first. */
-function StackCopies({ group, filters }: { group: PrintGroup; filters: PrintFilters }) {
+function StackCopies({ group, filters, live }: { group: PrintGroup; filters: PrintFilters; live: readonly LiveJob[] }) {
   const read = useCallback(
     (cursor: string | null) => listPrintGroupCopies(group.key, filters, { cursor, limit: COPIES_PAGE }),
     [group.key, filters],
@@ -231,7 +244,7 @@ function StackCopies({ group, filters }: { group: PrintGroup; filters: PrintFilt
       {ordered.length > 0 && (
         <ul aria-label={`Copies of ${group.name}`} className="flex flex-col divide-y">
           {ordered.map((copy) => (
-            <CopyRow key={copyId(copy)} copy={copy} />
+            <CopyRow key={copyId(copy)} copy={copy} job={jobOf(live, copy)} label={copy.output_name ?? group.name} />
           ))}
         </ul>
       )}
@@ -243,8 +256,35 @@ function StackCopies({ group, filters }: { group: PrintGroup; filters: PrintFilt
   )
 }
 
+/**
+ * The working job a printing copy is (spec: a printing row in an expanded stack has the
+ * Camera | Model switch): its archive's job, or for a copy with no archive (a LAN start)
+ * the job on its printer.
+ */
+function jobOf(live: readonly LiveJob[], copy: PrintGroupCopy): Extract<LiveJob, { kind: 'working' }> | null {
+  if (copy.status !== 'printing') return null
+  for (const job of live) {
+    if (job.kind !== 'working') continue
+    if (copy.archive_id !== null) {
+      if (job.key === `archive:${copy.archive_id}`) return job
+      continue
+    }
+    const printer = job.card.printer
+    if (printer.id === copy.printer || (copy.printer_id !== null && printer.printer_id === copy.printer_id)) return job
+  }
+  return null
+}
+
 /** One copy: its status and facts; a copy with an archive links to its print. */
-function CopyRow({ copy }: { copy: PrintGroupCopy }) {
+function CopyRow({
+  copy,
+  job,
+  label,
+}: {
+  copy: PrintGroupCopy
+  job: Extract<LiveJob, { kind: 'working' }> | null
+  label: string
+}) {
   const when = copy.started_at
     ? new Date(copy.started_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
     : 'No start time'
@@ -255,6 +295,17 @@ function CopyRow({ copy }: { copy: PrintGroupCopy }) {
   ].filter((fact): fact is string => fact !== null)
   return (
     <li data-status={copy.status} className="relative flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-xs">
+      {job && (
+        <div className={MEDIA_COLUMN}>
+          <JobMedia
+            card={job.card}
+            picture={copy.cover?.url ?? job.card.printer.picture}
+            label={label}
+            outputId={copy.output_id}
+            slug={copy.slug}
+          />
+        </div>
+      )}
       <PrintStatus status={copy.status} />
       {copy.archive_id !== null ? (
         <Link

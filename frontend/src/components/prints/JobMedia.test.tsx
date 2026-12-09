@@ -1,5 +1,8 @@
 import { screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { HttpResponse, http } from 'msw'
+import { outputs } from '../../mocks/fixtures'
+import { server } from '../../mocks/server'
 import type { PrinterNow } from '../../api/types'
 import { PRINTERS_NOW } from '../../mocks/features/printersNow'
 import { intersect, leave } from '../../test/intersection'
@@ -60,6 +63,31 @@ describe('JobMedia (#9561)', () => {
     const dialog = await screen.findByRole('dialog', { name: '3D view' })
     expect(within(dialog).getByText('Luna')).toBeInTheDocument()
     expect(await within(dialog).findByTestId('file-mesh')).toBeInTheDocument()
+  })
+
+  it("frames the 3D view by the print's output (#10119)", async () => {
+    const output = outputs[0]!
+    const asked: string[] = []
+    server.use(
+      http.get('/api/v1/outputs/:id', ({ params }) => {
+        asked.push(String(params.id))
+        return HttpResponse.json(output)
+      }),
+    )
+    const { user } = renderPage(
+      <JobMedia card={card()} picture={PICTURE} previewGlbUrl={GLB} label="Luna" outputId={output.id} slug={output.slug} />,
+    )
+    await user.click(screen.getByRole('button', { name: 'Open the 3D view of Luna' }))
+    const dialog = await screen.findByRole('dialog', { name: '3D view' })
+    expect(await within(dialog).findByTestId('file-mesh')).toBeInTheDocument()
+    expect(asked).toEqual([output.id])
+  })
+
+  it("opens the print's media from the model picture (#10119)", async () => {
+    const onOpen = vi.fn()
+    const { user } = renderPage(<JobMedia card={card()} picture={PICTURE} label="Luna" onOpen={onOpen} />)
+    await user.click(screen.getByRole('button', { name: 'Open media of Luna' }))
+    expect(onOpen).toHaveBeenCalledTimes(1)
   })
 
   it('offers no 3D view without a preview', () => {

@@ -315,7 +315,7 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
           </PrintsPart>
           <PrintsPart title="Happened" view={query.view}>
             {grouped
-              ? stacks.map((stack) => <PrintStack key={stack.key} group={stack} view={query.view} filters={filters} />)
+              ? stacks.map((stack) => <PrintStack key={stack.key} group={stack} view={query.view} filters={filters} live={live} />)
               : parts.happened.map(({ print, live: job }) => (
                   <PrintItem
                     key={print.archive_id}
