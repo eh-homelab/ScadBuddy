@@ -13,10 +13,11 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 )
 
-// The flat History list (#10002): GET /api/v1/prints, the copies with an archive, newest
-// first, each in the shape of Python's PrintSummary (api/print_history.py), from the same
-// read as the stacks (readCopies). Python's handler reads Bambuddy for every row; this one
-// reads ScadBuddy's own records only.
+// The flat History list (#10002): GET /api/v1/prints, the copies that started, with an
+// archive or not (#10126), newest first, each in the shape of Python's PrintSummary
+// (api/print_history.py), from the same read as the stacks (readCopies). A queued copy is
+// no row of it. Python's handler reads Bambuddy for every row; this one reads ScadBuddy's
+// own records only.
 const (
 	// PrintsArea names the flat list's route.
 	PrintsArea = "prints-list"
@@ -33,8 +34,11 @@ var pythonCursor = regexp.MustCompile(`^[0-9]+$`)
 
 // PrintSummary is api/print_history.py PrintSummary. The facts only Bambuddy's archive
 // holds are their empty values here: has_timelapse false, run_count 0, params_diff null.
+// ID is the copy's (Copy.ID); ArchiveID is null for a LAN start no archive records.
 type PrintSummary struct {
-	ArchiveID         int64      `json:"archive_id"`
+	ID                string     `json:"id"`
+	ArchiveID         *int64     `json:"archive_id"`
+	RunID             *string    `json:"run_id"`
 	OutputID          *string    `json:"output_id"`
 	Slug              *string    `json:"slug"`
 	LibraryFileID     *int64     `json:"library_file_id"`
@@ -84,7 +88,7 @@ func (g *PrintGroups) prints(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	f.archived = true
+	f.started = true
 	if cursor != "" {
 		at, id, _ := decodeCursor(cursor) // pageArgs checked it
 		f.after = &cursorAt{At: at.UTC().Format(time.RFC3339Nano), ID: id}
@@ -185,11 +189,13 @@ func readPageFacts(ctx context.Context, q querier, copies []Copy) (pageFacts, er
 	return facts, nil
 }
 
-// summaryOf is a copy with an archive as print_history.py _summary shapes it. Its name is
-// the output's, else the owning link's, as _summary falls back to the link's name.
+// summaryOf is a copy as print_history.py _summary shapes a print. Its name is the
+// output's, else the owning link's, as _summary falls back to the link's name.
 func summaryOf(c *Copy, facts pageFacts) PrintSummary {
 	s := PrintSummary{
-		ArchiveID:         c.archive(),
+		ID:                c.ID,
+		ArchiveID:         c.ArchiveID,
+		RunID:             c.RunID,
 		OutputID:          c.OutputID,
 		Slug:              c.Slug,
 		LibraryFileID:     c.LibraryFileID,
@@ -204,7 +210,9 @@ func summaryOf(c *Copy, facts pageFacts) PrintSummary {
 		ActualTimeSeconds: c.Seconds,
 		FilamentUsedGrams: c.FilamentGrams,
 		Cover:             c.Cover,
-		AttachmentCount:   facts.attachments[c.archive()],
+	}
+	if c.ArchiveID != nil {
+		s.AttachmentCount = facts.attachments[*c.ArchiveID]
 	}
 	if s.OutputName == nil {
 		s.OutputName = c.LinkName

@@ -103,8 +103,9 @@ type Filters struct {
 
 	// group, when set, holds the read to one group's copies (the copies route).
 	group *group
-	// archived holds the read to the copies with an archive (the flat list).
-	archived bool
+	// started holds the read to the copies that started, with an archive or not: no
+	// queued copy, whatever Status says (the flat list).
+	started bool
 	// after, when set, holds the read to the copies after that row in newest-first order.
 	after *cursorAt
 }
@@ -116,7 +117,7 @@ func (f Filters) narrowing() bool {
 
 // queued is whether the read takes the queued copies.
 func (f Filters) queued() bool {
-	return !f.archived && (f.Status == StatusQueued || !f.narrowing())
+	return !f.started && (f.Status == StatusQueued || !f.narrowing())
 }
 
 // group is the copies one key can name, for the SQL: a file key's subject, a family key's
@@ -350,9 +351,6 @@ func readCopies(ctx context.Context, q querier, f Filters, max int) (copies []Co
 		p := arg("%" + likeEscape(f.Q) + "%")
 		fmt.Fprintf(&where, " AND (out.meta->>'name' ILIKE %[1]s OR out.slug ILIKE %[1]s OR out.params::text ILIKE %[1]s"+
 			" OR c.link_name ILIKE %[1]s OR lf.name ILIKE %[1]s)", p)
-	}
-	if f.archived {
-		where.WriteString(" AND c.archive_id IS NOT NULL")
 	}
 	if f.after != nil {
 		at, err := time.Parse(time.RFC3339Nano, f.after.At)

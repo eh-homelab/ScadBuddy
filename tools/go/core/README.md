@@ -1606,9 +1606,10 @@ print key's archive), so the cap stops it only inside that one group. `Enricher`
 an integration could fill unknown facts; core sets none.
 
 Area `prints-list` answers `GET /api/v1/prints`, the flat list, as Python's
-`api/print_history.py` `PrintPage`: the copies above that have an archive
-(`archive_id` is not nullable there), newest first, each as a `PrintSummary`
-(`prints.go` `summaryOf`). It takes the filters above, `limit` (50 by default, at most
+`api/print_history.py` `PrintPage`: the copies above that started, with an archive or
+not (#10126), newest first, each as a `PrintSummary` (`prints.go` `summaryOf`) with the
+copy's `id`, its `run_id`, and a null `archive_id` for a LAN start no archive records.
+No queued copy is a row of it (`Filters.started`), whatever `status` asks. It takes the filters above, `limit` (50 by default, at most
 100, as Python) and its own `cursor`, applied in the SQL (`Filters.after`), so a page
 reads only its own rows. A cursor in the shape Python's gives (digits only, an archive id)
 reads as no cursor, so the answer is the first page (`prints.go` `pythonCursor`); no queued copy is read. Per page it also reads each archive's

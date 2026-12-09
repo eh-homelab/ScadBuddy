@@ -16,7 +16,8 @@ export const QUEUE_SHOWN = 8
  *   reprint's own `archive_id` names the archive it reprints, a finished print.
  * - else `queue:<item id>` for a queue item, and `printer:<registry id>` for a job with
  *   no archive yet (a LAN start before ScadBuddy linked it).
- * A history row is `archive:<archive_id>`, and names its queue item (`queue_item_id`).
+ * A history row with an archive matches `archive:<archive_id>`, and names its queue item
+ * (`queue_item_id`) and its run (`run_id`).
  */
 export type LiveJob =
   | { kind: 'working'; key: string; card: NowCard }
@@ -142,15 +143,26 @@ export interface HistoryRow {
  * itself is not ScadBuddy's job, so Bambuddy's run on the archive it reprints ties them
  * only by printer. A printer prints one thing at a time, so an older print still marked
  * in progress (Bambuddy missed its end) is stale and is not taken (#9643).
+ *
+ * #10126 — a job ScadBuddy started names its run (`scadbuddy.run_id`): the newest print
+ * in progress of that run is its print first, archive or not. That ties a LAN start with
+ * no archive, whose row names no Bambuddy printer, to its printer's job.
  */
 function printOf(job: LiveJob, byArchive: ReadonlyMap<string, PrintSummary>, prints: readonly PrintSummary[]) {
   const print = byArchive.get(job.key)
   if (print || job.kind !== 'working' || !job.key.startsWith('printer:')) return print ?? null
+  const run = job.card.printer.scadbuddy?.run_id
+  const ofRun = run ? newestInProgress(prints, (p) => p.run_id === run) : null
+  if (ofRun) return ofRun
   const printerId = job.card.printer.printer_id
   if (printerId == null) return null
+  return newestInProgress(prints, (p) => p.printer_id === printerId)
+}
+
+function newestInProgress(prints: readonly PrintSummary[], keep: (print: PrintSummary) => boolean) {
   let newest: PrintSummary | null = null
   for (const p of prints) {
-    if (p.printer_id !== printerId || !IN_PROGRESS.has(p.status)) continue
+    if (!keep(p) || !IN_PROGRESS.has(p.status)) continue
     if (newest === null || startedMs(p) > startedMs(newest)) newest = p
   }
   return newest
@@ -185,7 +197,9 @@ export function historyParts(
   filtered: boolean,
   slug?: string,
 ): { happening: LiveRow[]; happened: HistoryRow[] } {
-  const byArchive = new Map(prints.map((print) => [`archive:${print.archive_id}`, print]))
+  const byArchive = new Map(
+    prints.flatMap((print) => (print.archive_id === null ? [] : [[`archive:${print.archive_id}`, print] as const])),
+  )
   const started = new Set(prints.flatMap((print) => (print.queue_item_id == null ? [] : [print.queue_item_id])))
   const shown = jobs.filter((job) => job.kind === 'working' || (!filtered && !started.has(job.item.id)))
   const rows = shown.map((live) => ({ key: live.key, live, print: printOf(live, byArchive, prints) }))
@@ -200,9 +214,9 @@ export function historyParts(
       (row.print !== null ||
         (!filtered && (slug === undefined || (row.live.kind === 'working' && row.live.card.printer.scadbuddy?.slug === slug)))),
   )
-  const lifted = new Set(happening.flatMap((row) => (row.print ? [row.print.archive_id] : [])))
+  const lifted = new Set(happening.flatMap((row) => (row.print ? [row.print.id] : [])))
   return {
     happening,
-    happened: prints.filter((print) => !lifted.has(print.archive_id)).map((print) => ({ print, live: null })),
+    happened: prints.filter((print) => !lifted.has(print.id)).map((print) => ({ print, live: null })),
   }
 }

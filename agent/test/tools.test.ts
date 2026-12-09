@@ -2909,6 +2909,24 @@ describe('prints (#308)', () => {
     expect(Object.fromEntries(query!)).toEqual({ library_file_id: '89' })
   })
 
+  // #10126 — Go core's list gives an opaque base64url cursor, and rows with no archive.
+  it("passes Go core's cursor on, and a row with no archive back", async () => {
+    let query: URLSearchParams | undefined
+    const row = { id: 'lan:r1:1', archive_id: null, run_id: 'r1', status: 'printing' }
+    server.use(
+      http.get(`${BACKEND}/api/v1/prints`, ({ request }) => {
+        query = new URL(request.url).searchParams
+        return HttpResponse.json({ items: [row], next_cursor: null })
+      }),
+    )
+    const cursor = 'eyJhdCI6IjIwMjYtMTItMDlUMTA6MDA6MDBaIiwiaWQiOiJsYW46cjE6MSJ9'
+    const result = await runTool(tool('list_prints'), { cursor }, ctx())
+    expect(result.isError).toBeFalsy()
+    expect(Object.fromEntries(query!)).toEqual({ cursor })
+    expect(firstText(result)).toEqual({ items: [row], next_cursor: null })
+    expect(z.object(tool('list_prints').shape).safeParse({ cursor: 'not/a cursor' }).success).toBe(false)
+  })
+
   it('gets one print, asking the printer only when told to', async () => {
     const asked: string[] = []
     server.use(

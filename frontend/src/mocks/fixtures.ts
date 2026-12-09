@@ -1914,15 +1914,17 @@ export const filamentOptions: FilamentOptions = {
 function printOf(
   archive_id: number,
   output: Output,
-  fields: Partial<PrintSummary> & Pick<PrintSummary, 'status'>,
+  fields: Partial<Omit<PrintSummary, 'id' | 'archive_id'>> & Pick<PrintSummary, 'status'>,
   { failureReason = null, ...detail }: Partial<Omit<PrintDetail, keyof PrintSummary>> & {
     failureReason?: string | null
   } = {},
 ): PrintDetail {
   const prints = `/api/v1/prints/${archive_id}`
   const download = `name-keychain-${(output.name ?? output.id).toLowerCase()}`
-  const summary: PrintSummary = {
+  const summary: PrintSummary & { archive_id: number } = {
+    id: `archive:${archive_id}`,
     archive_id,
+    run_id: null,
     output_id: output.id,
     slug: output.slug,
     library_file_id: null,
