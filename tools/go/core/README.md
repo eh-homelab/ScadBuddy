@@ -1578,11 +1578,11 @@ What a copy is (`store.go` `copiesSQL`):
   start alone: the end is its `ended_at`, else the ledger's report-timed end, else (the
   last start) the outcome's `settled_at`; the grams are its sliced grams when it printed to
   the end, else what the ledger booked when every use ended applied.
-- Each archive owned by a link (`print_links`, owner by `_OWNER_ORDER`) that no start
-  names: Bambuddy's queue. Its run comes from `print_sends.run_id`, and the run's one
+- Each archive owned by a link (`print_links`, owner by `_OWNER_ORDER`) that
+  `lan_print_archives` names for no start's run and subtask: Bambuddy's queue. Its run comes from `print_sends.run_id`, and the run's one
   outcome is each of its archives' status. Its grams are the `bb_usage` `print_ended`
   events whose `data.bb_archive_id` is the archive.
-- With no narrowing filter (a scope is not one): each send no link names and not `gone`,
+- With no narrowing filter (a scope is not one), or with `status=queued`: each send no link names and not `gone`,
   and each plate in a run's `lan_waiting` or `handed_waiting` while the run has no
   `lan_stopped` and no outcome. These are `queued`.
 
@@ -1595,11 +1595,13 @@ copy has null `seconds`. A copy whose records hold no grams has null `filament_g
 group's `filament_grams` is null when no copy reports grams.
 
 Families: `templates.meta.upstream.id` of the templates with origin `mine`, followed to
-the root as `library/families.py` does. A template whose `model.json` Postgres could not
+the root (`internal/printgroups/families.go` `Roots`). A template whose `model.json` Postgres could not
 store (null `meta`, a `meta_error`) is its own root here, logged and counted.
 
 One request reads at most `MaxCopies` copies, newest first; past it, every group's
-`counted_all` is false and one warning is logged. `Enricher` (`enrich.go`) is the seam where
+`counted_all` is false and one warning is logged. The copies route reads only the copies
+its key can name (`store.go` `groupOf`: a file key's subject, a family key's templates, a
+print key's archive), so the cap stops it only inside that one group. `Enricher` (`enrich.go`) is the seam where
 an integration could fill unknown facts; core sets none.
 
 Spans: the server span carries `scadbuddy.print_groups.copies`, `…groups` (the list),

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// The cases of library/families.py family_roots: chains share one root, a deleted
+// The cases of Roots: chains share one root, a deleted
 // upstream still roots its copies by its id, and a cycle roots at its smallest id, with
 // every chain that leads into it.
 func TestRootsFollowUpstreamToTheEnd(t *testing.T) {
