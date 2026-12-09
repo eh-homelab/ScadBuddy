@@ -122,6 +122,7 @@ describe('the old /prints links', () => {
     ['redirects /prints/35#photos to /history/35#photos', '/prints/35#photos', '/history/35#photos'],
     ['redirects /prints/queue/260 to /history/queue/260', '/prints/queue/260', '/history/queue/260'],
     ['keeps a percent-encoded segment encoded', '/prints/a%3Fb%23c?x=1#h', '/history/a%3Fb%23c?x=1#h'],
+    ['strips the prefix in any case', '/Prints/35#photos', '/history/35#photos'],
   ])('%s', async (_name, from, to) => {
     const { App } = await import('./App')
     const done = settled()

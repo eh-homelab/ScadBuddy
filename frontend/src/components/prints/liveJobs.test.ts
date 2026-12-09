@@ -216,6 +216,16 @@ describe("historyParts on a template's Prints tab (#10013)", () => {
     expect(historyParts(liveJobs([untied], []), [print(35)], false, 'name-keychain').happening).toEqual([])
   })
 
+  // #8297: a job ScadBuddy did not start (a reprint from the printer's touch screen) is
+  // tied by its printer to the print Bambuddy added the run to, so it shows.
+  it("keeps a job ScadBuddy did not start that its printer ties to this template's print", () => {
+    const touch = card({ id: 'p4', printer_id: 4, activity: 'printing', archive_id: null, scadbuddy: null })
+    const reprinted = print(40, { status: 'printing', printer_id: 4 })
+    const { happening, happened } = historyParts(liveJobs([touch], []), [reprinted], false, 'name-keychain')
+    expect(happening.map((row) => [row.key, row.print?.archive_id])).toEqual([['printer:p4', 40]])
+    expect(happened).toEqual([])
+  })
+
   it("never keeps another template's job, even when its printer ties it to this template's stale print", () => {
     const stale = print(40, { status: 'printing', printer_id: 4 })
     const { happening, happened } = historyParts(liveJobs([other], []), [stale], false, 'name-keychain')

@@ -126,8 +126,16 @@ export function TemplatePrintsPage() {
   const { slug = '' } = useParams()
   const model = useAsync(() => api.getModel(slug), [slug])
   const now = usePrintersNow()
-  // `PrintHistory` keeps the jobs that are this template's (`historyParts` `slug`).
-  const live = useMemo(() => liveJobs(now.cards ?? [], []), [now.cards])
+  // A job ScadBuddy started for another template is never this template's, so it neither
+  // shows here nor reloads the history when it ends. `PrintHistory` keeps the rest that are
+  // this template's (`historyParts` `slug`).
+  const live = useMemo(
+    () =>
+      liveJobs(now.cards ?? [], []).filter(
+        (job) => job.kind !== 'working' || (job.card.printer.scadbuddy?.slug ?? slug) === slug,
+      ),
+    [now.cards, slug],
+  )
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-page px-4 py-6">
