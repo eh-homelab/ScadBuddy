@@ -87,7 +87,7 @@ func (c *Copy) archive() int64 {
 
 // Filters narrow the copies read. Slug and LibraryFileID are a scope: the copies of a
 // template's outputs (and the prints imported onto it) or of one library file. The rest
-// narrow; with any of them set, no queued copy is read.
+// narrow; with any of them set, no queued copy is read, unless Status is queued.
 type Filters struct {
 	Slug          string
 	LibraryFileID int64
@@ -96,10 +96,42 @@ type Filters struct {
 	Printer       string
 	From, To      *time.Time
 	Q             string
+
+	// group, when set, holds the read to one group's copies (the copies route).
+	group *group
 }
 
 func (f Filters) narrowing() bool {
-	return f.Status != "" || f.PrinterID != nil || f.Printer != "" || f.From != nil || f.To != nil || f.Q != ""
+	return (f.Status != "" && f.Status != StatusQueued) || f.PrinterID != nil || f.Printer != "" ||
+		f.From != nil || f.To != nil || f.Q != ""
+}
+
+// queued is whether the read takes the queued copies.
+func (f Filters) queued() bool {
+	return f.Status == StatusQueued || !f.narrowing()
+}
+
+// group is the copies one key can name, for the SQL: a file key's subject, a family key's
+// templates (the ids roots gives the key's root), a print key's archive. KeyOf then keeps
+// the key's own copies of them.
+type group struct {
+	key   Key
+	slugs []string
+}
+
+func groupOf(k Key, roots map[string]string) *group {
+	g := &group{key: k}
+	if k.Kind == KindFamily {
+		for id, root := range roots {
+			if root == k.ID {
+				g.slugs = append(g.slugs, id)
+			}
+		}
+		if _, ok := roots[k.ID]; !ok {
+			g.slugs = append(g.slugs, k.ID)
+		}
+	}
+	return g
 }
 
 type querier interface {
@@ -112,14 +144,16 @@ type querier interface {
 //   - runs: each run's subject key (print_links' output:/library:/model:), outcome and
 //     settle.
 //   - lan: each LAN start of each run (result.lan, guarded as _LAN_JOBS guards it), with
-//     the archive lan_print_archives records for it (the lowest when more than one does).
+//     the archive lan_print_archives records for it (the index
+//     lan_print_archives_one_per_start keeps one per run and subtask).
 //   - uses: what each start booked in the filament ledger (filament/prints.py runs_uses):
 //     one use per slot, its print_ended when it has one.
 //   - starts: each start's facts by orders/archives.py lan_facts, for that start alone.
 //   - bb: the grams Bambuddy's usage rows booked per archive (ref_kind bb_usage).
-//   - copies: the starts; the owned archives no start names (Bambuddy's queue: one run
-//     outcome for each of its archives); and, when queued is true, the sends no link
-//     names and the plates a run still waits to start.
+//   - copies: the starts; the owned archives that are no start's (lan_print_archives
+//     names none of them for a start's run and subtask; Bambuddy's queue: one run outcome
+//     for each of its archives); and, when queued is true, the sends no link names and
+//     the plates a run still waits to start.
 //
 // A link of an output whose row is gone is skipped, as GET /prints skips it.
 const copiesSQL = `
@@ -217,7 +251,7 @@ copies AS (
 	LEFT JOIN print_sends ps ON ps.queue_item_id = o.queue_item_id AND ps.subject = o.subject
 	LEFT JOIN runs r ON r.id = COALESCE(la.run_id, ps.run_id)
 	LEFT JOIN bb ON bb.archive = o.archive_id::text
-	WHERE NOT EXISTS (SELECT 1 FROM starts s WHERE s.archive_id = o.archive_id)
+	WHERE NOT EXISTS (SELECT 1 FROM starts s WHERE s.run_id = la.run_id AND s.subtask = la.subtask_name)
 	UNION ALL
 	SELECT 'send:' || ps.queue_item_id, NULL, ps.run_id, ps.subject, 'queued',
 		ps.first_seen, NULL, NULL, NULL, NULL,
@@ -254,7 +288,7 @@ WHERE (c.subject NOT LIKE 'output:%' OR out.output_id IS NOT NULL)`
 // readCopies is the copies the filters keep, newest first, at most max; capped is true
 // when there were more.
 func readCopies(ctx context.Context, q querier, f Filters, max int) (copies []Copy, capped bool, err error) {
-	args := []any{OpenRunWindow.Seconds(), !f.narrowing()}
+	args := []any{OpenRunWindow.Seconds(), f.queued()}
 	arg := func(v any) string {
 		args = append(args, v)
 		return "$" + strconv.Itoa(len(args))
@@ -267,6 +301,27 @@ func readCopies(ctx context.Context, q querier, f Filters, max int) (copies []Co
 	}
 	if f.LibraryFileID != 0 {
 		fmt.Fprintf(&where, " AND c.subject = %s", arg("library:"+strconv.FormatInt(f.LibraryFileID, 10)))
+	}
+	if g := f.group; g != nil {
+		switch g.key.Kind {
+		case KindOutput:
+			fmt.Fprintf(&where, " AND c.subject = %s", arg("output:"+g.key.ID))
+		case KindLibrary:
+			id, err := strconv.ParseInt(g.key.ID, 10, 64)
+			if err != nil {
+				return nil, false, err
+			}
+			fmt.Fprintf(&where, " AND lf_id.id = %s", arg(id))
+		case KindPrint:
+			id, err := strconv.ParseInt(g.key.ID, 10, 64)
+			if err != nil {
+				return nil, false, err
+			}
+			fmt.Fprintf(&where, " AND c.archive_id = %s", arg(id))
+		case KindFamily:
+			where.WriteString(" AND COALESCE(out.slug, CASE WHEN c.subject LIKE 'model:%' THEN substr(c.subject, 7) END) = ANY(" +
+				arg(g.slugs) + ")")
+		}
 	}
 	if f.Status != "" {
 		fmt.Fprintf(&where, " AND c.status = %s", arg(f.Status))

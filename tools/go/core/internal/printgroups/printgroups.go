@@ -55,6 +55,15 @@ type PrintGroups struct {
 	Pool *pgxpool.Pool
 	// Enricher, when set, fills facts the records lack (enrich.go). Core sets none.
 	Enricher Enricher
+	// maxCopies is the most copies one read takes; 0 is MaxCopies.
+	maxCopies int
+}
+
+func (g *PrintGroups) most() int {
+	if g.maxCopies > 0 {
+		return g.maxCopies
+	}
+	return MaxCopies
 }
 
 // Public are the area's routes, class api as the prints routes Python serves.
@@ -162,22 +171,28 @@ func pageArgs(r *http.Request, def, most int) (int, string, error) {
 	return int(limit), cursor, nil
 }
 
-// read is the filtered copies, enriched, and the families when by is family.
+// read is the filtered copies, enriched, and the families when by is family. With key
+// set, it reads only the copies that key can name.
 type read struct {
 	copies   []Copy
 	capped   bool
 	families Families
 }
 
-func (g *PrintGroups) read(ctx context.Context, f Filters, families bool) (read, error) {
+func (g *PrintGroups) read(ctx context.Context, f Filters, families bool, key *Key) (read, error) {
 	span := trace.SpanFromContext(ctx)
 	tracer := span.TracerProvider().Tracer(tracerName)
 	rctx, readSpan := tracer.Start(ctx, "print_groups.read")
 	var out read
 	var err error
-	out.copies, out.capped, err = readCopies(rctx, g.Pool, f, MaxCopies)
-	if err == nil && families {
+	if families {
 		out.families, err = readFamilies(rctx, g.Pool)
+	}
+	if err == nil {
+		if key != nil {
+			f.group = groupOf(*key, out.families.Roots)
+		}
+		out.copies, out.capped, err = readCopies(rctx, g.Pool, f, g.most())
 	}
 	readSpan.End()
 	if err != nil {
@@ -204,7 +219,7 @@ func (g *PrintGroups) read(ctx context.Context, f Filters, families bool) (read,
 	}
 	if out.capped {
 		slog.WarnContext(ctx, "print groups: the read stopped at the newest copies; older ones are not counted",
-			"max_copies", MaxCopies)
+			"max_copies", g.most())
 	}
 	return out, nil
 }
@@ -223,7 +238,7 @@ func (g *PrintGroups) list(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	got, err := g.read(ctx, f, by == ByFamily)
+	got, err := g.read(ctx, f, by == ByFamily, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +283,7 @@ func (g *PrintGroups) copies(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	got, err := g.read(ctx, f, key.Level == ByFamily)
+	got, err := g.read(ctx, f, key.Level == ByFamily, &key)
 	if err != nil {
 		return nil, err
 	}
