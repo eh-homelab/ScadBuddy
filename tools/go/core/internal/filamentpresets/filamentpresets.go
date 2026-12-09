@@ -155,7 +155,7 @@ var problems = map[string]struct {
 	writePending:        {http.StatusServiceUnavailable, "The write has not answered yet, and it may still run. Send it again with the same Idempotency-Key."},
 	writesNotConfigured: {http.StatusServiceUnavailable, "Preset writes need Temporal, and this server has no address for it."},
 	nameTaken:           {http.StatusConflict, "Another preset of the same kind has this name: choose another name."},
-	presetInUse:         {http.StatusConflict, "A spool type, a spool, an AMS slot or a fork uses this preset."},
+	presetInUse:         {http.StatusConflict, "Something uses this preset: a spool type, a spool, an AMS slot, a fork, a remembered print choice or an open order's quote. used_by lists them."},
 	bambuddyFailed:      {http.StatusBadGateway, "Bambuddy did not delete the preset's copy. Nothing was deleted."},
 	mirrorBusy:          {http.StatusConflict, "The Bambuddy mirror is sending presets: try the delete again."},
 

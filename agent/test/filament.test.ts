@@ -3180,6 +3180,11 @@ describe('filament preset delete (#10123)', () => {
               spools: [{ id: '5d0c8f1e-0000-4000-8000-000000000001', number: 12 }],
               slots: [],
               forks: [{ id: 9, ref: 'sb-9', name: 'Mine' }],
+              choices: [
+                { subject: 'library:12', template: null, library_file_id: 12, field: 'process_name' },
+                { subject: 'tag', template: 'tag', library_file_id: null, field: 'process_name' },
+              ],
+              quotes: [{ quote_id: 'q1', order_id: 'o1', order_item_id: 'i1', field: 'filament_overrides' }],
             },
           },
           { status: 409, headers: { 'content-type': 'application/problem+json' } },
@@ -3189,7 +3194,9 @@ describe('filament preset delete (#10123)', () => {
     const remove = tool('filament_preset_delete')
     const run = remove.execute(remove.parse({ preset_id: 7, expected_version: 3 }), ctx('outward'))
     await expect(run).rejects.toMatchObject({ problem: 'preset_in_use', status: 409 })
-    await expect(run).rejects.toThrow(/type PLA-BLUE.*spool #12.*fork sb-9/)
+    await expect(run).rejects.toThrow(
+      /type PLA-BLUE.*spool #12.*fork sb-9.*remembered print choices of library file 12.*remembered print choices of template tag.*quote q1 of order item i1 \(order o1, filament_overrides\)/,
+    )
   })
 
   it('refuses a preset of the other kind and names the twin', async () => {
@@ -3221,7 +3228,9 @@ describe('filament preset delete (#10123)', () => {
   it('describes the refusals and the Bambuddy copy', () => {
     for (const name of NAMES) {
       const d = tool(name).description
-      for (const word of ['preset_in_use', 'version_moved', '`used_by`', 'Approved first']) expect(d, name).toContain(word)
+      for (const word of ['preset_in_use', 'version_moved', '`used_by`', 'Approved first', 'remembered print choice', '`choices`', '`quotes`'])
+        expect(d, name).toContain(word)
+      expect(d, name).not.toMatch(/dropped at the next print/)
     }
     const d = tool('filament_preset_delete').description
     for (const word of ['bambuddy_failed', 'mirror_busy', 'instance_changed', '`left`', '`gone`']) expect(d).toContain(word)

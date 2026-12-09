@@ -110,6 +110,12 @@ function usedByText(used: unknown): string {
     ...(by.spools ?? []).map((s) => `spool #${s.number}`),
     ...(by.slots ?? []).map((s) => `slot ${s.ams_id}/${s.tray_id} of printer ${s.printer_id}`),
     ...(by.forks ?? []).map((f) => `fork ${f.ref}`),
+    ...(by.choices ?? []).map((c) =>
+      c.library_file_id != null
+        ? `remembered print choices of library file ${c.library_file_id} (${c.field})`
+        : `remembered print choices of template ${c.template ?? c.subject} (${c.field})`,
+    ),
+    ...(by.quotes ?? []).map((q) => `quote ${q.quote_id} of order item ${q.order_item_id} (order ${q.order_id}, ${q.field})`),
   ]
   return parts.length > 0 ? parts.join(', ') : 'something the answer does not name'
 }
@@ -117,9 +123,12 @@ function usedByText(used: unknown): string {
 /** #10123: the delete's description, shared by the filament and process tools. */
 export const DELETE_TEXT =
   '`expected_version` is the `version` you read; a newer one is refused 409 `version_moved` with `current_version`, ' +
-  'and nothing is deleted. The delete is refused 409 `preset_in_use` while a spool type, a spool, an AMS slot ' +
-  "or a fork names the preset; the problem's `used_by` lists them (`types`, `spools`, `slots`, `forks`): change " +
-  'those first. A deleted preset leaves every list and read, its versions and its history stay, and the presets ' +
+  'and nothing is deleted. The delete is refused 409 `preset_in_use` while a spool type, a spool, an AMS slot, ' +
+  'a fork, a remembered print choice (a template\'s or a library file\'s `process_name` is the preset\'s `ref`) or ' +
+  'the setup of a slice quote that an open order item may still print names the preset; the problem\'s `used_by` ' +
+  'lists them (`types`, `spools`, `slots`, `forks`, `choices`, `quotes`): change those first (remember another ' +
+  'process with remember_model_print_choices, or quote the item again with order_item_quote). A deleted preset ' +
+  'leaves every list and read, its versions and its history stay, and the presets ' +
   'repository gets a commit that removes its file (`commit`, null until git has taken it).'
 
 /** #9991: the preset, read first: a filament preset tool must not write a process preset. */
