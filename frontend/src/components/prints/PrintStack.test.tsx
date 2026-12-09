@@ -1,6 +1,6 @@
 import { screen, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { PrintGroup, PrintGroupCopy } from '../../api/printGroups'
 import type { PrinterNow } from '../../api/types'
 import { PRINTERS_NOW } from '../../mocks/features/printersNow'
@@ -203,6 +203,52 @@ describe('PrintStack (#9561)', () => {
     expect(within(rows[0]!).getByRole('radio', { name: 'Model' })).toHaveAttribute('aria-checked', 'true')
     expect(within(rows[1]!).queryByRole('radiogroup')).toBeNull()
     expect(within(rows[2]!).queryByRole('radiogroup')).toBeNull()
+  })
+
+  // Printer 3's registry id; it has ScadBuddy's live camera.
+  const P3 = (PRINTERS_NOW[2] as PrinterNow).id
+  function onPrinter3(key: string, archive: number | null): LiveJob[] {
+    return [
+      {
+        kind: 'working',
+        key,
+        card: { printer: { ...(PRINTERS_NOW[2] as PrinterNow), activity: 'printing', archive_id: archive }, seenAt: 1, stale: null },
+      },
+    ]
+  }
+
+  async function copyRows(live: LiveJob[], items: PrintGroupCopy[], onOpenCopy?: (copy: PrintGroupCopy) => void) {
+    server.use(http.get('/api/v1/print-groups/:key/copies', () => HttpResponse.json({ items, next_cursor: null })))
+    const { user } = renderPage(
+      <ul>
+        <PrintStack group={STACK} view="cards" filters={{}} live={live} onOpenCopy={onOpenCopy} />
+      </ul>,
+    )
+    await user.click(screen.getByRole('button', { name: 'Show copies' }))
+    const rows = await within(await screen.findByRole('list', { name: 'Copies of Reagan' })).findAllByRole('listitem')
+    return { rows, user }
+  }
+
+  it('gives a LAN copy the switch of the job that names no archive, on the newest copy only', async () => {
+    const { rows } = await copyRows(onPrinter3(`printer:${P3}`, null), [
+      copy({ printer: P3, status: 'printing', started_at: '2026-09-28T09:12:00Z' }),
+      // An older start on the same printer whose end was missed: stale.
+      copy({ printer: P3, status: 'printing', started_at: '2026-09-27T04:09:36Z' }),
+    ])
+    expect(within(rows[0]!).getByRole('radiogroup', { name: 'Show for Reagan' })).toBeInTheDocument()
+    expect(within(rows[1]!).queryByRole('radiogroup')).toBeNull()
+  })
+
+  it("gives a LAN copy no switch while its printer prints an archived job", async () => {
+    const { rows } = await copyRows(onPrinter3('archive:50', 50), [copy({ printer: P3, status: 'printing' })])
+    expect(within(rows[0]!).queryByRole('radiogroup')).toBeNull()
+  })
+
+  it("opens a printing copy's media from its picture (#10119)", async () => {
+    const onOpenCopy = vi.fn()
+    const { rows, user } = await copyRows(onPrinter3('archive:37', 37), [copy({ archive_id: 37, status: 'printing' })], onOpenCopy)
+    await user.click(within(rows[0]!).getByRole('button', { name: 'Open media of Reagan' }))
+    expect(onOpenCopy).toHaveBeenCalledWith(expect.objectContaining({ archive_id: 37 }))
   })
 
   it('says when only the newest copies were counted', () => {

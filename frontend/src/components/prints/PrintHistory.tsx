@@ -2,7 +2,7 @@ import { Children, type ReactNode, type Ref, useCallback, useEffect, useId, useM
 import { useSearchParams } from 'react-router'
 import { useLatest } from '../../lib/useLatest'
 import { api } from '../../api/client'
-import { listPrintGroups, type PrintGroup } from '../../api/printGroups'
+import { listPrintGroups, type PrintGroup, type PrintGroupCopy } from '../../api/printGroups'
 import type { Output, PrintPage, PrintProgress, PrintStage, PrintSummary } from '../../api/types'
 import {
   apiFilters,
@@ -233,8 +233,18 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
   }
 
   function openMedia(print: PrintSummary) {
-    const archiveId = print.archive_id
-    setLightbox({ archiveId, slides: coverSlides(print) })
+    openArchive(print.archive_id, coverSlides(print))
+  }
+
+  // #10119 — a printing stack copy's picture: its cover until the print's media is read.
+  function openCopy(copy: PrintGroupCopy) {
+    if (copy.archive_id === null) return
+    const alt = copy.output_name ?? ''
+    openArchive(copy.archive_id, copy.cover ? [{ key: 'cover', kind: 'image', src: copy.cover.full_url, alt }] : [])
+  }
+
+  function openArchive(archiveId: number, cover: Slide[]) {
+    setLightbox({ archiveId, slides: cover })
     api.getPrint(archiveId).then(
       (detail) =>
         setLightbox((open) => (open?.archiveId === archiveId ? { archiveId, slides: printSlides(detail) } : open)),
@@ -315,7 +325,7 @@ export function PrintHistory({ fixedSlug, live }: { fixedSlug?: string; live?: r
           </PrintsPart>
           <PrintsPart title="Happened" view={query.view}>
             {grouped
-              ? stacks.map((stack) => <PrintStack key={stack.key} group={stack} view={query.view} filters={filters} live={live} />)
+              ? stacks.map((stack) => <PrintStack key={stack.key} group={stack} view={query.view} filters={filters} live={live} onOpenCopy={openCopy} />)
               : parts.happened.map(({ print, live: job }) => (
                   <PrintItem
                     key={print.archive_id}
