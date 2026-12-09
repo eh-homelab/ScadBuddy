@@ -294,7 +294,7 @@ func TestTheSettingLetsTheCallersItNamesGiveTmuxCommands(t *testing.T) {
 		WHERE action = 'fleet.tmux-send' AND principal_label NOT LIKE 'write token %'`).Scan(&row); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, strings.HasPrefix(row, alice+" | delegated session of "), true)
+	expect(t, row, alice+" | delegated session of "+alice)
 	// A machine's token and a service are never a person.
 	for name, with := range map[string]func(*http.Request){
 		"the machine's token": bearer(l.token),
