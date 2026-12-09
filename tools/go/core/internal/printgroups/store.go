@@ -64,6 +64,8 @@ type Copy struct {
 	At              time.Time `json:"-"`
 	LibraryFileName *string   `json:"-"`
 	LinkName        *string   `json:"-"`
+	// QueueItemID is the queue item the owning link names, if any.
+	QueueItemID *int64 `json:"-"`
 }
 
 func (c *Copy) subject() Subject {
@@ -101,6 +103,10 @@ type Filters struct {
 
 	// group, when set, holds the read to one group's copies (the copies route).
 	group *group
+	// archived holds the read to the copies with an archive (the flat list).
+	archived bool
+	// after, when set, holds the read to the copies after that row in newest-first order.
+	after *cursorAt
 }
 
 func (f Filters) narrowing() bool {
@@ -110,7 +116,7 @@ func (f Filters) narrowing() bool {
 
 // queued is whether the read takes the queued copies.
 func (f Filters) queued() bool {
-	return f.Status == StatusQueued || !f.narrowing()
+	return !f.archived && (f.Status == StatusQueued || !f.narrowing())
 }
 
 // group is the copies one key can name, for the SQL: a file key's subject, a family key's
@@ -232,7 +238,7 @@ copies AS (
 			THEN round(extract(epoch FROM s.end_at - s.started_at))::bigint END AS seconds,
 		CASE WHEN s.printed AND s.sliced_g IS NOT NULL THEN s.sliced_g
 			WHEN s.n_uses > 0 AND s.all_applied THEN s.used_g END AS grams,
-		s.printer, o.printer_id, o.name AS link_name
+		s.printer, o.printer_id, o.name AS link_name, o.queue_item_id
 	FROM starts s LEFT JOIN owner o ON o.archive_id = s.archive_id
 	UNION ALL
 	SELECT 'archive:' || o.archive_id, o.archive_id, r.id, o.subject,
@@ -247,7 +253,7 @@ copies AS (
 		r.settled_at,
 		NULL::bigint,
 		bb.grams,
-		r.printer, o.printer_id, o.name
+		r.printer, o.printer_id, o.name, o.queue_item_id
 	FROM owner o
 	LEFT JOIN lan_print_archives la ON la.archive_id = o.archive_id
 	LEFT JOIN print_sends ps ON ps.queue_item_id = o.queue_item_id AND ps.subject = o.subject
@@ -257,14 +263,14 @@ copies AS (
 	UNION ALL
 	SELECT 'send:' || ps.queue_item_id, NULL, ps.run_id, ps.subject, 'queued',
 		ps.first_seen, NULL, NULL, NULL, NULL,
-		r.printer, ps.printer_id, NULL
+		r.printer, ps.printer_id, NULL, ps.queue_item_id
 	FROM print_sends ps LEFT JOIN runs r ON r.id = ps.run_id
 	WHERE $2 AND NOT ps.gone
 		AND NOT EXISTS (SELECT 1 FROM print_links l WHERE l.queue_item_id = ps.queue_item_id AND l.subject = ps.subject)
 	UNION ALL
 	SELECT 'wait:' || r.id || ':' || w.list || ':' || w.n, NULL, r.id, r.subject, 'queued',
 		r.created_at, NULL, NULL, NULL, NULL,
-		r.printer, NULL, NULL
+		r.printer, NULL, NULL, NULL::bigint
 	FROM runs r CROSS JOIN LATERAL (
 		SELECT 'lan' AS list, x.n FROM jsonb_array_elements(
 			CASE WHEN jsonb_typeof(r.result->'lan_waiting') = 'array' THEN r.result->'lan_waiting' END) WITH ORDINALITY AS x(v, n)
@@ -278,7 +284,7 @@ copies AS (
 SELECT c.id, c.archive_id, c.run_id, c.subject, c.status, c.at, c.started_at, c.ended_at, c.seconds, c.grams,
 	COALESCE(c.printer, pb.id)::text, COALESCE(c.printer_id, p.bambuddy_printer_id), COALESCE(p.name, pb.name),
 	out.output_id, COALESCE(out.slug, CASE WHEN c.subject LIKE 'model:%' THEN substr(c.subject, 7) END),
-	lf_id.id, out.meta->>'name', lf.name, c.link_name
+	lf_id.id, out.meta->>'name', lf.name, c.link_name, c.queue_item_id
 FROM copies c
 LEFT JOIN outputs out ON c.subject LIKE 'output:%' AND out.output_id = substr(c.subject, 8)
 LEFT JOIN LATERAL (SELECT CASE WHEN c.subject ~ '^library:[0-9]{1,18}$' THEN substr(c.subject, 9)::bigint END AS id) lf_id ON true
@@ -345,6 +351,17 @@ func readCopies(ctx context.Context, q querier, f Filters, max int) (copies []Co
 		fmt.Fprintf(&where, " AND (out.meta->>'name' ILIKE %[1]s OR out.slug ILIKE %[1]s OR out.params::text ILIKE %[1]s"+
 			" OR c.link_name ILIKE %[1]s OR lf.name ILIKE %[1]s)", p)
 	}
+	if f.archived {
+		where.WriteString(" AND c.archive_id IS NOT NULL")
+	}
+	if f.after != nil {
+		at, err := time.Parse(time.RFC3339Nano, f.after.At)
+		if err != nil {
+			return nil, false, err
+		}
+		pAt, pID := arg(at), arg(f.after.ID)
+		fmt.Fprintf(&where, " AND (c.at < %[1]s OR (c.at = %[1]s AND c.id > %[2]s))", pAt, pID)
+	}
 	fmt.Fprintf(&where, " ORDER BY c.at DESC, c.id LIMIT %s", arg(max+1))
 
 	rows, err := q.Query(ctx, where.String(), args...)
@@ -356,7 +373,8 @@ func readCopies(ctx context.Context, q querier, f Filters, max int) (copies []Co
 		var c Copy
 		if err := rows.Scan(&c.ID, &c.ArchiveID, &c.RunID, &c.Subject, &c.Status, &c.At, &c.StartedAt, &c.EndedAt,
 			&c.Seconds, &c.FilamentGrams, &c.Printer, &c.PrinterID, &c.PrinterName,
-			&c.OutputID, &c.Slug, &c.LibraryFileID, &c.OutputName, &c.LibraryFileName, &c.LinkName); err != nil {
+			&c.OutputID, &c.Slug, &c.LibraryFileID, &c.OutputName, &c.LibraryFileName, &c.LinkName,
+			&c.QueueItemID); err != nil {
 			return nil, false, err
 		}
 		if c.OutputID != nil {

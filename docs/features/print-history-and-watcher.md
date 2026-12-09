@@ -39,8 +39,19 @@ screen (`frontend/src/lib/useOnScreen.ts`) and stops when the row leaves it.
 
 ## How it works
 
-History reads Bambuddy's archives plus ScadBuddy's own run records. The watcher is a
-housekeeping sweep (`housekeeping_auto_import_prints`) that links new archives to
+The flat list of Happened (`GET /api/v1/prints`) has two handlers. Python's
+(`backend/scadbuddy/api/print_history.py` `list_prints`) reads Bambuddy's archives plus
+ScadBuddy's own run records, and answers 409 with no Bambuddy configured. Core's area
+`prints-list` (`tools/go/core/internal/printgroups/prints.go`, #10002) answers the same
+`PrintPage` from ScadBuddy's own records only, with no Bambuddy: the copies the stacks
+read that have an archive, newest first. A fact only Bambuddy's archive holds is empty
+there (`has_timelapse` false, `run_count` 0, `params_diff` null, the cover the output's
+thumbnail, never a photo), and a LAN start with no archive is no row of it, since
+`PrintSummary.archive_id` is not nullable; the stacks show it. Its cursor is its own:
+one Python gave is a 422 there. Where core does not serve the area, the path goes on to
+Python.
+
+The watcher is a housekeeping sweep (`housekeeping_auto_import_prints`) that links new archives to
 models; a LAN job start nudges it at once. LAN-only printers' jobs come from
 `printer_reports` through the `LanAutoImport` workflow.
 
@@ -61,7 +72,8 @@ is null, or the status `unknown`. What a copy is, and what is unknown, is in
   `_print_again`, `_again_seed`; the 3D preview's URL: `_preview_glb_url`),
   `backend/scadbuddy/api/print_imports.py:92`, `backend/scadbuddy/api/print_attachments.py:49`,
   `backend/scadbuddy/api/farm.py:31`; stacks: `GET /api/v1/print-groups` and
-  `…/{key}/copies` in `tools/go/core/internal/printgroups` (Go only).
+  `…/{key}/copies` in `tools/go/core/internal/printgroups` (Go only); the flat list's Go
+  copy: `tools/go/core/internal/printgroups/prints.go`.
 - Watcher: `backend/scadbuddy/print_watch/sweep.py`, `nudge.py`, `lan.py:298`;
   `backend/scadbuddy/workflows/lan_auto_import.py:80`.
 
