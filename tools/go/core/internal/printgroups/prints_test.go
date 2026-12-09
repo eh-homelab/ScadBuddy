@@ -112,7 +112,7 @@ func TestTheFlatListPagesFiltersAndKeepsPythonsShape(t *testing.T) {
 		lib.Items[0].ArchiveID != 102 {
 		t.Errorf("library filter: %d %v", code, archiveIDs(lib.Items))
 	}
-	for _, bad := range []string{"?cursor=101", "?limit=101", "?slug=k&library_file_id=6"} {
+	for _, bad := range []string{"?cursor=x101", "?cursor=-101", "?limit=101", "?slug=k&library_file_id=6"} {
 		if code := a.get("/api/v1/prints"+bad, nil); code != 422 {
 			t.Errorf("%s: %d, want 422", bad, code)
 		}
@@ -134,5 +134,96 @@ func TestTheFlatListPagesFiltersAndKeepsPythonsShape(t *testing.T) {
 	}
 	if len(item) != len(fields) {
 		t.Errorf("a print has fields PrintSummary does not: %v", item)
+	}
+}
+
+// A cursor in the shape Python's handler gives (an archive id) reads as no cursor: the
+// answer is the first page, with this route's own cursor to go on from.
+func TestAPythonCursorStartsAtTheFirstPage(t *testing.T) {
+	a := printsApp(t)
+	a.stacks()
+	var first, python Page[PrintSummary]
+	if code := a.get("/api/v1/prints?limit=1", &first); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	if code := a.get("/api/v1/prints?limit=1&cursor=101", &python); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	if got := archiveIDs(python.Items); len(got) != 1 || got[0] != 102 || python.NextCursor == nil ||
+		first.NextCursor == nil || *python.NextCursor != *first.NextCursor {
+		t.Fatalf("archives %v, next %v, want the first page's %v", got, python.NextCursor, first.NextCursor)
+	}
+}
+
+// Two copies at the same time, a page apart: the cursor's tie-break on the copy's id
+// gives each once, in id order.
+func TestCopiesAtOneTimeComeOnceEachAcrossAPage(t *testing.T) {
+	a := printsApp(t)
+	a.link("model:widget", 201, "import", nil, 1)
+	a.link("model:widget", 202, "import", nil, 1)
+	a.link("model:widget", 203, "import", nil, 1)
+	a.exec(`UPDATE print_links SET first_seen = '2026-01-15 12:00:00+00' WHERE archive_id IN (201, 202)`)
+	a.exec(`UPDATE print_links SET first_seen = '2026-01-10 12:00:00+00' WHERE archive_id = 203`)
+
+	var got []int64
+	path := "/api/v1/prints?limit=1"
+	for range 5 {
+		var page Page[PrintSummary]
+		if code := a.get(path, &page); code != 200 {
+			t.Fatalf("%s: status %d", path, code)
+		}
+		got = append(got, archiveIDs(page.Items)...)
+		if page.NextCursor == nil {
+			break
+		}
+		path = "/api/v1/prints?limit=1&cursor=" + *page.NextCursor
+	}
+	if len(got) != 3 || got[0] != 201 || got[1] != 202 || got[2] != 203 {
+		t.Fatalf("archives %v, want [201 202 203]", got)
+	}
+}
+
+// Each filter of the flat list keeps the rows it names: slug (a model import's too),
+// printer_id, from and to (UTC days) and q.
+func TestTheFlatListFilters(t *testing.T) {
+	a := printsApp(t)
+	a.stacks()
+	a.printer("P1S", 2)
+	a.link("model:widget", 103, "import", nil, 2)
+	a.exec(`UPDATE print_links SET first_seen = '2026-01-15 12:00:00+00' WHERE archive_id = 103`)
+
+	for _, c := range []struct {
+		query string
+		want  []int64
+	}{
+		{"slug=keychain", []int64{101}},
+		{"slug=widget", []int64{103}},
+		{"slug=nothing", []int64{}},
+		{"printer_id=1", []int64{102, 101}},
+		{"printer_id=2", []int64{103}},
+		{"from=2026-01-15&to=2026-01-15", []int64{103}},
+		{"to=2026-01-14", []int64{}},
+		{"from=2026-01-16", []int64{102, 101}},
+		{"q=red", []int64{101}},
+		{"q=hello", []int64{101}},
+		{"q=link%20name", []int64{102, 101, 103}},
+		{"q=nothing", []int64{}},
+	} {
+		var page Page[PrintSummary]
+		if code := a.get("/api/v1/prints?"+c.query, &page); code != 200 {
+			t.Errorf("%s: status %d", c.query, code)
+			continue
+		}
+		got := archiveIDs(page.Items)
+		if len(got) != len(c.want) {
+			t.Errorf("%s: archives %v, want %v", c.query, got, c.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Errorf("%s: archives %v, want %v", c.query, got, c.want)
+				break
+			}
+		}
 	}
 }

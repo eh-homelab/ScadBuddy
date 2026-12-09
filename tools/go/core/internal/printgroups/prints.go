@@ -3,6 +3,7 @@ package printgroups
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -26,6 +27,9 @@ const (
 	defaultPrints = 50
 	maxPrints     = 100
 )
+
+// pythonCursor is the shape of a cursor that Python's handler gives: an archive id.
+var pythonCursor = regexp.MustCompile(`^[0-9]+$`)
 
 // PrintSummary is api/print_history.py PrintSummary. The facts only Bambuddy's archive
 // holds are their empty values here: has_timelapse false, run_count 0, params_diff null.
@@ -66,6 +70,15 @@ func (g *PrintGroups) prints(r *http.Request) (any, error) {
 	f, err := filters(r)
 	if err != nil {
 		return nil, err
+	}
+	// A cursor that Python's handler gave reads as no cursor: the answer is the first page.
+	// The History page drops a row whose archive id it already shows. Any other cursor that
+	// this route did not give is a 422.
+	if raw, _ := text(r, "cursor"); pythonCursor.MatchString(raw) {
+		r = r.Clone(ctx)
+		q := r.URL.Query()
+		q.Del("cursor")
+		r.URL.RawQuery = q.Encode()
 	}
 	limit, cursor, err := pageArgs(r, defaultPrints, maxPrints)
 	if err != nil {

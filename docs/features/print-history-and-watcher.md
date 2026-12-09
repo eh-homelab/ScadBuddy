@@ -48,7 +48,9 @@ read that have an archive, newest first. A fact only Bambuddy's archive holds is
 there (`has_timelapse` false, `run_count` 0, `params_diff` null, the cover the output's
 thumbnail, never a photo), and a LAN start with no archive is no row of it, since
 `PrintSummary.archive_id` is not nullable; the stacks show it. Its cursor is its own:
-one Python gave is a 422 there. Where core does not serve the area, the path goes on to
+one in the shape Python gives (an archive id) reads as no cursor and answers the first
+page, whose rows the History page already shows drop out by archive id; any other cursor
+it did not give is a 422. Where core does not serve the area, the path goes on to
 Python.
 
 The watcher is a housekeeping sweep (`housekeeping_auto_import_prints`) that links new archives to
