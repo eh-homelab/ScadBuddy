@@ -48,9 +48,9 @@ type Detail struct {
 
 var errNoPreset = errors.New("no such filament preset")
 
-// read is the preset's row, versions, forks and uses, in one read-only snapshot: a Detail
-// with no document, its row as stored (no fork state).
-func read(ctx context.Context, pool *pgxpool.Pool, id int64) (*Detail, error) {
+// read is the preset's row, versions and forks, and with uses its uses (readUses), in one
+// read-only snapshot: a Detail with no document, its row as stored (no fork state).
+func read(ctx context.Context, pool *pgxpool.Pool, id int64, uses bool) (*Detail, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
@@ -74,8 +74,10 @@ func read(ctx context.Context, pool *pgxpool.Pool, id int64) (*Detail, error) {
 	if d.Forks, err = readForks(ctx, tx, id); err != nil {
 		return nil, err
 	}
-	if d.UsedByChoices, d.UsedByQuotes, err = readUses(ctx, tx, id); err != nil {
-		return nil, err
+	if uses {
+		if d.UsedByChoices, d.UsedByQuotes, err = readUses(ctx, tx, id); err != nil {
+			return nil, err
+		}
 	}
 	return d, nil
 }
@@ -151,7 +153,7 @@ func answerDetail(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, bl
 // DocumentError, not an error, and a fork's base document that was not read is a
 // ChangesError (withForkState).
 func detailOf(r *http.Request, pool *pgxpool.Pool, blobs Blobs, id int64) (*Detail, error) {
-	detail, err := read(r.Context(), pool, id)
+	detail, err := read(r.Context(), pool, id, true)
 	if err != nil {
 		return nil, err
 	}
