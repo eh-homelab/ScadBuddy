@@ -21,6 +21,7 @@ import { MorePrints } from './MorePrints'
 import { PrintStatus } from './PrintStatus'
 import { printerLabel, printPath } from './prints'
 import { usePagedList } from './usePagedList'
+import { useRefreshOnJobChange } from './useRefreshOnJobChange'
 
 /** How many copies one read of an expanded stack asks for. */
 const COPIES_PAGE = 24
@@ -47,7 +48,7 @@ export function PrintStack({
   /** The printers' working jobs (`liveJobs`): a printing copy shows its job's media. */
   live?: readonly LiveJob[]
   /** Opens a copy's photos and videos, from its picture (a copy with an archive only). */
-  onOpenCopy?: (copy: PrintGroupCopy) => void
+  onOpenCopy?: (copy: PrintGroupCopy, label: string) => void
 }) {
   const [open, setOpen] = useState(false)
   const copiesId = useId()
@@ -214,7 +215,7 @@ function PrinterChips({ printers }: { printers: PrintGroupPrinter[] }) {
 const HAPPENING = new Set<PrintGroupCopy['status']>(['printing', 'queued'])
 
 function copyId(copy: PrintGroupCopy): string {
-  return copy.archive_id !== null ? `archive:${copy.archive_id}` : JSON.stringify(copy)
+  return copy.id
 }
 
 /** The stack's copies, the list's order: happening first, then happened, newest first. */
@@ -227,13 +228,15 @@ function StackCopies({
   group: PrintGroup
   filters: PrintFilters
   live: readonly LiveJob[]
-  onOpenCopy?: (copy: PrintGroupCopy) => void
+  onOpenCopy?: (copy: PrintGroupCopy, label: string) => void
 }) {
   const read = useCallback(
     (cursor: string | null) => listPrintGroupCopies(group.key, filters, { cursor, limit: COPIES_PAGE }),
     [group.key, filters],
   )
   const copies = usePagedList(`${group.key}|${JSON.stringify(filters)}`, read, copyId)
+  // A copy that ended shows its outcome while the stack stays open (#10120).
+  useRefreshOnJobChange(live, copies.refresh)
   const jobs = jobsOf(live, copies.items)
   const ordered = [
     ...copies.items.filter((copy) => HAPPENING.has(copy.status)),
@@ -282,10 +285,11 @@ type WorkingJob = Extract<LiveJob, { kind: 'working' }>
  * The working job each printing copy is (spec: a printing row in an expanded stack has
  * the Camera | Model switch), by copy id. A copy with an archive is its archive's job
  * (`archive:<id>`). A copy with none (a LAN start) takes only a job that names no archive
- * (`printer:<id>`) and that ScadBuddy's run started (`scadbuddy.run_id`, the copy's run),
- * and only when it is the newest-started printing copy of that run, archived or not: an
- * older one is stale (#9643). A run prints one subject, so all its copies are in this
- * stack, and the copies come newest first, so its newest is in the first page holding any.
+ * (`printer:<id>`) that ScadBuddy's run started (`scadbuddy.run_id`, the copy's run) on
+ * the copy's own printer, when the copy names one (#10122), and only when it is the
+ * newest-started printing copy of that run on that printer, archived or not: an older one
+ * is stale (#9643). A run prints one subject, so all its copies are in this stack, and the
+ * copies come newest first, so its newest is in the first page holding any.
  */
 function jobsOf(live: readonly LiveJob[], copies: readonly PrintGroupCopy[]): Map<string, WorkingJob> {
   const jobs = new Map<string, WorkingJob>()
@@ -298,13 +302,17 @@ function jobsOf(live: readonly LiveJob[], copies: readonly PrintGroupCopy[]): Ma
       if (job) jobs.set(copyId(copy), job)
     }
     if (copy.run_id === null) continue
-    const newest = newestOf.get(copy.run_id)
-    if (!newest || startedMs(copy) > startedMs(newest)) newestOf.set(copy.run_id, copy)
+    const on = `${copy.run_id}|${copy.printer ?? ''}`
+    const newest = newestOf.get(on)
+    if (!newest || startedMs(copy) > startedMs(newest)) newestOf.set(on, copy)
   }
   for (const copy of newestOf.values()) {
     if (copy.archive_id !== null) continue
     const job = working.find(
-      (candidate) => candidate.key.startsWith('printer:') && candidate.card.printer.scadbuddy?.run_id === copy.run_id,
+      (candidate) =>
+        candidate.key.startsWith('printer:') &&
+        candidate.card.printer.scadbuddy?.run_id === copy.run_id &&
+        (copy.printer === null || candidate.card.printer.id === copy.printer),
     )
     if (job) jobs.set(copyId(copy), job)
   }
@@ -326,7 +334,7 @@ function CopyRow({
   copy: PrintGroupCopy
   job: WorkingJob | null
   label: string
-  onOpenCopy?: (copy: PrintGroupCopy) => void
+  onOpenCopy?: (copy: PrintGroupCopy, label: string) => void
 }) {
   const when = copy.started_at
     ? new Date(copy.started_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -346,7 +354,7 @@ function CopyRow({
             label={label}
             outputId={copy.output_id}
             slug={copy.slug}
-            onOpen={onOpenCopy && copy.archive_id !== null ? () => onOpenCopy(copy) : undefined}
+            onOpen={onOpenCopy && copy.archive_id !== null ? () => onOpenCopy(copy, label) : undefined}
           />
         </div>
       )}

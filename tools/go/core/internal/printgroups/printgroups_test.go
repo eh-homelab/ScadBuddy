@@ -201,7 +201,7 @@ func TestAGroupsCopies(t *testing.T) {
 		t.Fatalf("o1 %d %v", code, body)
 	}
 	first := items[0].(map[string]any)
-	for _, field := range []string{"archive_id", "run_id", "subject", "output_id", "slug", "library_file_id", "output_name",
+	for _, field := range []string{"id", "archive_id", "run_id", "subject", "output_id", "slug", "library_file_id", "output_name",
 		"status", "printer", "printer_id", "printer_name", "started_at", "ended_at", "seconds", "filament_grams", "cover"} {
 		if _, ok := first[field]; !ok {
 			t.Errorf("a copy has no %q: %v", field, first)
