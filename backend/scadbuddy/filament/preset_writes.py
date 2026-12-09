@@ -1173,7 +1173,8 @@ def _delete_row(
         row = _locked_row(conn, body.preset_id)
         _at_version(body.preset_id, row["version"], body.expected_version)
         found = conn.execute("SELECT current_setting('lock_timeout') AS t").fetchone()
-        before = "0" if found is None else found["t"]
+        assert found is not None  # current_setting answers one row
+        before = found["t"]
         conn.execute("SELECT set_config('lock_timeout', %s, true)", (f"{REF_LOCK_WAIT_MS}ms",))
         try:
             conn.execute(f"LOCK TABLE {', '.join(REF_TABLES)} IN SHARE MODE")
