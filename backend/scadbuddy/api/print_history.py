@@ -29,7 +29,7 @@ from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
 import psycopg
-from fastapi import APIRouter, Path, Query, Response, status
+from fastapi import APIRouter, Header, Path, Query, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
@@ -1222,6 +1222,17 @@ async def _bounded[T](calls: Sequence[Awaitable[T]], limit: int) -> list[T]:
     return list(await asyncio.gather(*(run(call) for call in calls)))
 
 
+#: #10142 — a list read that wants ScadBuddy's own records only. Go core serves
+#: `GET /api/v1/prints` from them and ignores this header; this handler reads Bambuddy for
+#: every row, so with the header at ``1`` it answers 404 before it opens a Bambuddy client.
+#: The History page sends it on the hot path's backends and takes the 404 as "not served".
+RECORDS_ONLY_HEADER = "X-ScadBuddy-Records-Only"
+RECORDS_ONLY_REFUSAL = (
+    "this list reads Bambuddy's archives; "
+    f"a request with {RECORDS_ONLY_HEADER}: 1 asks for ScadBuddy's own records only"
+)
+
+
 @router.get(
     "",
     response_model=PrintPage,
@@ -1265,7 +1276,10 @@ async def list_prints(
     q: Annotated[str | None, Query(max_length=200)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
     cursor: Annotated[str | None, Query(pattern=CURSOR_PATTERN)] = None,
+    records_only: Annotated[str | None, Header(alias=RECORDS_ONLY_HEADER)] = None,
 ) -> PrintPage:
+    if records_only == "1":
+        raise ApiError(status.HTTP_404_NOT_FOUND, RECORDS_ONLY_REFUSAL)
     if slug is not None and library_file_id is not None:
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,

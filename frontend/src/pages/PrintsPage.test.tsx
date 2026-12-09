@@ -18,6 +18,8 @@ import type { UserEvent } from '@testing-library/user-event'
 import { addToQueryBox } from '../test/queryBox'
 import { renderPage } from '../test/utils'
 import { setHotPath } from '../mocks/features/hotPath'
+import { setPrintsListServedByCore } from '../mocks/handlers'
+import { RECORDS_ONLY_HEADER } from '../api/client'
 import { LAN_PRINTER, addLanRecord } from '../mocks/features/printWatch'
 import { resetBambuddyLinks, setBambuddyLinks } from '../lib/bambuddyLinks'
 import { App } from '../App'
@@ -1290,13 +1292,14 @@ describe('one list (#3745): the printers above, each print once below', () => {
 })
 
 describe("Bambuddy's lists on the hot path (#4629)", () => {
-  it('shows the working jobs at once, and reads the queue and the history only once asked', async () => {
-    setHotPath(true)
+  /** Each `/farm/*` and `/prints` read the page makes, the list's with its records-only header. */
+  function watchReads(): { asked: string[]; printersRead: () => boolean } {
     const asked: string[] = []
     let printersRead = false
     const listener = ({ request }: { request: Request }) => {
       const path = new URL(request.url).pathname
-      if (path.startsWith('/api/v1/farm/') || path === '/api/v1/prints') asked.push(path)
+      if (path === '/api/v1/prints' && request.headers.get(RECORDS_ONLY_HEADER) === '1') asked.push(`${path} records-only`)
+      else if (path.startsWith('/api/v1/farm/') || path === '/api/v1/prints') asked.push(path)
     }
     const answered = ({ request }: { request: Request }) => {
       if (new URL(request.url).pathname === '/api/v1/print/printers/now') printersRead = true
@@ -1307,17 +1310,55 @@ describe("Bambuddy's lists on the hot path (#4629)", () => {
       server.events.removeListener('request:start', listener)
       server.events.removeListener('response:mocked', answered)
     })
+    return { asked, printersRead: () => printersRead }
+  }
+
+  // #10142 — core serves the list from ScadBuddy's own records: only Bambuddy's queue waits.
+  it("lists the prints at once where core serves them, and reads Bambuddy's queue only once asked", async () => {
+    setHotPath(true)
+    const reads = watchReads()
+    const { user } = render()
+    const show = await screen.findByRole('button', { name: "Show Bambuddy's queue" })
+    await waitFor(async () => expect(await shown()).toContain('35'))
+    await waitFor(() => expect(reads.printersRead()).toBe(true))
+    expect(reads.asked.every((read) => read === '/api/v1/prints records-only')).toBe(true)
+    expect(reads.asked.length).toBeGreaterThan(0)
+    expect(screen.queryByTestId('import-print')).toBeNull()
+
+    await user.click(show)
+    await waitFor(() => expect(reads.asked).toEqual(expect.arrayContaining(['/api/v1/farm/queue', '/api/v1/farm/stats'])))
+    expect(reads.asked).not.toContain('/api/v1/prints')
+    expect(screen.queryByRole('button', { name: "Show Bambuddy's queue" })).toBeNull()
+    expect(screen.getByTestId('import-print')).toBeInTheDocument()
+  })
+
+  // #10142 — Python's route reads Bambuddy for the list, so it refuses the records-only read.
+  it('shows the working jobs at once, and reads the queue and the history only once asked, where Python answers the list', async () => {
+    setHotPath(true)
+    setPrintsListServedByCore(false)
+    const reads = watchReads()
     const { user } = render()
     const show = await screen.findByRole('button', { name: "Show Bambuddy's queue and print history" })
     // The printers' read answers, and the page asks Bambuddy nothing.
-    await waitFor(() => expect(printersRead).toBe(true))
-    expect(asked).toEqual([])
+    await waitFor(() => expect(reads.printersRead()).toBe(true))
+    expect(reads.asked.every((read) => read === '/api/v1/prints records-only')).toBe(true)
+    expect(screen.queryByText(/Could not load the prints/)).toBeNull()
 
     await user.click(show)
     await waitFor(() =>
-      expect(asked).toEqual(expect.arrayContaining(['/api/v1/prints', '/api/v1/farm/queue', '/api/v1/farm/stats'])),
+      expect(reads.asked).toEqual(expect.arrayContaining(['/api/v1/prints', '/api/v1/farm/queue', '/api/v1/farm/stats'])),
     )
     expect(screen.queryByRole('button', { name: "Show Bambuddy's queue and print history" })).toBeNull()
+    await waitFor(async () => expect(await shown()).toContain('35'))
+  })
+
+  it('sends no records-only read where Bambuddy is configured', async () => {
+    const reads = watchReads()
+    render()
+    await waitFor(async () => expect(await shown()).toContain('35'))
+    expect(reads.asked).toContain('/api/v1/prints')
+    expect(reads.asked).not.toContain('/api/v1/prints records-only')
+    expect(screen.queryByTestId('print-bambuddy-lists')).toBeNull()
   })
 
   // #10005 — a failed printers read leaves Happening without the working jobs: the page says why.
@@ -1331,6 +1372,7 @@ describe("Bambuddy's lists on the hot path (#4629)", () => {
 
   it('lists a working job before Bambuddy is asked, from the printers read (#3745)', async () => {
     setHotPath(true)
+    setPrintsListServedByCore(false)
     server.use(
       http.get('/api/v1/print/printers/now', () =>
         HttpResponse.json({ printers: [{ ...PRINTERS_NOW[1]!, path: 'native' as const }] }),
@@ -1347,7 +1389,7 @@ describe('Unsorted imports on History (#4699)', () => {
   it("shows the print watcher's inbox, read from ScadBuddy only, before Bambuddy's lists are asked for", async () => {
     setHotPath(true)
     render()
-    await screen.findByRole('button', { name: "Show Bambuddy's queue and print history" })
+    await screen.findByRole('button', { name: "Show Bambuddy's queue" })
     const inbox = await screen.findByRole('list', { name: 'Unsorted imports' })
     expect(within(inbox).getByTestId('unsorted-9104')).toHaveTextContent('Benchy')
     expect(within(inbox).getByTestId('unsorted-9105')).toHaveTextContent('Vase')

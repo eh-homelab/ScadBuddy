@@ -902,8 +902,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   records, as Bambuddy's inbox keeps its copies; a moved, restored or copied one is the
   person's (no subject). The Customize page, the dialog's
   first read and its analysis, and History ask Bambuddy nothing on these
-  backends (#4601, #4629); History reads Bambuddy's queue and history only after
-  its "Show Bambuddy's queue and print history" button (#3745).
+  backends (#4601, #4629); History reads Bambuddy's queue only after its button, and
+  its print list asks for ScadBuddy's own records only, which Python's route refuses
+  (#10142, `docs/features/print-history-and-watcher.md`).
   A LAN print's records (#4644, #4543): `print_succeed` writes its `output_last_prints`
   row (`print_route` `lan`), and `lan_print` saves its rack picks keyed by run and
   `subtask_name` (`rack_nozzle_*`'s `lan_run_id`, `lan_subtask`); the follow's read hooks

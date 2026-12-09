@@ -442,6 +442,13 @@ function modelFilterParams({ q, tags, origin }: Omit<ModelFilters, 'sort'>): URL
 }
 
 /** A JSON call to `API_BASE` + `path`; a non-2xx answer throws `ApiError`. Feature clients (`api/filament.ts`) build on it. */
+/**
+ * #10142 — `GET /prints` with this header at `1` asks for ScadBuddy's own records only.
+ * Go core serves the list from them and ignores it; Python's route reads Bambuddy, so it
+ * answers 404 (`backend/scadbuddy/api/print_history.py` `RECORDS_ONLY_HEADER`).
+ */
+export const RECORDS_ONLY_HEADER = 'X-ScadBuddy-Records-Only'
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await requestWithStatus<T>(path, init)).body
 }
@@ -2764,7 +2771,12 @@ export const api = {
 
   /** #308 — the print history, newest first, a page at a time; `cursor` is the last
    * page's `next_cursor`. */
-  listPrints: (filters: PrintFilters, page: { cursor?: string | null; limit?: number } = {}) => {
+  /** With `recordsOnly`, the read asks for ScadBuddy's own records only (`RECORDS_ONLY_HEADER`). */
+  listPrints: (
+    filters: PrintFilters,
+    page: { cursor?: string | null; limit?: number } = {},
+    options: { recordsOnly?: boolean } = {},
+  ) => {
     const search = new URLSearchParams()
     for (const [key, value] of Object.entries(filters)) {
       if (value !== undefined && value !== '') search.set(key, String(value))
@@ -2772,7 +2784,7 @@ export const api = {
     if (page.limit !== undefined) search.set('limit', String(page.limit))
     if (page.cursor) search.set('cursor', page.cursor)
     const suffix = search.size > 0 ? `?${search.toString()}` : ''
-    return request<PrintPage>(`/prints${suffix}`)
+    return request<PrintPage>(`/prints${suffix}`, options.recordsOnly ? { headers: { [RECORDS_ONLY_HEADER]: '1' } } : undefined)
   },
   /** The activity list, newest first, a page at a time; `cursor` is the last page's
    * `next_cursor`. A `kind` or `status` of several comma-joined values is sent repeated. */
