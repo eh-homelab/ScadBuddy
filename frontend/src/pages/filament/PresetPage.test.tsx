@@ -1619,6 +1619,14 @@ describe('the preset page', () => {
       expect(button).toHaveAccessibleDescription('In use by 1 fork. Detach or delete the fork first.')
     })
 
+    it('names several bindings and forks in the plural', async () => {
+      const fork = (id: number) => ({ id, ref: `sb-${id}`, name: `Mine ${id}`, base_version: 1, behind: false })
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_types: 1, used_by_spools: 2, forks: [fork(4), fork(5)] }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toHaveAccessibleDescription('In use by 1 type, 2 spools and 2 forks. Move the type and the 2 spools to another preset. Detach or delete the forks first.')
+    })
+
     it("counts a base's forks and the AMS slots that name it", async () => {
       server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_slots: 1, forks: [{ id: 4, ref: 'sb-4', name: 'Mine', base_version: 1, behind: false }] }))))
       show(3)
