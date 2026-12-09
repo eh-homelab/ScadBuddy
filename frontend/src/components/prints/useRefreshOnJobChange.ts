@@ -3,7 +3,8 @@ import { useLatest } from '../../lib/useLatest'
 import type { LiveJob } from './liveJobs'
 
 /**
- * #3745 — how long after a job's change the history's first page is read once more:
+ * #3745 — how long after a job's change a list's first page (the history's, or an open
+ * stack's copies') is read once more:
  * time for Bambuddy to record the outcome of a job the printer has already ended.
  */
 export const REFRESH_AGAIN_MS = 5_000
