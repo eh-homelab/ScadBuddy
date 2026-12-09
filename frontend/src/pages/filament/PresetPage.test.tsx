@@ -1621,6 +1621,34 @@ describe('the preset page', () => {
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     })
 
+    it('names the remembered print choices and the order quotes that use it', async () => {
+      server.use(
+        http.delete('/api/v1/filament/presets/:id', () =>
+          problem(409, 'preset_in_use', 'in use', {
+            used_by: {
+              types: [],
+              spools: [],
+              slots: [],
+              forks: [],
+              choices: [
+                { subject: 'library:12', template: null, library_file_id: 12, field: 'process_name' },
+                { subject: 'tag', template: 'tag', library_file_id: null, field: 'process_name' },
+              ],
+              quotes: [{ quote_id: 'q1', order_id: 'o1', order_item_id: 'i1', field: 'process_name' }],
+            },
+          }),
+        ),
+      )
+      const { user } = show(2)
+      await user.click(await screen.findByRole('button', { name: 'Delete…' }))
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+      expect(
+        await screen.findByText(
+          'Something uses this preset now: the remembered print choices of library file 12, the remembered print choices of template tag, a quote of an open order item. Nothing was deleted.',
+        ),
+      ).toBeInTheDocument()
+    })
+
     it('keeps the preset and says so when Bambuddy refuses to delete its copy', async () => {
       server.use(http.delete('/api/v1/filament/presets/:id', () => problem(502, 'bambuddy_failed', 'Bambuddy did not delete local preset 12: 403')))
       const { user } = show(2)
