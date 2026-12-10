@@ -15,10 +15,12 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
+from scadbuddy.bambuddy import send
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.render.bambu3mf import PROJECT_SETTINGS_NAME
+from scadbuddy.render.repair import RepairReport, repaired_3mf
 from tests.api.test_print_filaments import prepared
 from tests.api.test_print_run_choices import run_routes
 from tests.api.test_send import API, upload_route
@@ -96,6 +98,33 @@ def test_the_export_packages_the_presets_a_print_would_slice_with(
     assert (config["name"], config["from"]) == ("project_settings", "project")
     # Nothing went into a library for it.
     assert not upload.called
+
+
+def test_the_export_repairs_the_mesh_when_the_model_remembers_it(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10166: the export is the file a print would slice, so it takes the model's
+    remembered "Repair the mesh" choice, and no repair runs without it."""
+    repaired: list[int] = []
+
+    def spy(payload: bytes) -> tuple[bytes, RepairReport]:
+        repaired.append(len(payload))
+        return repaired_3mf(payload)
+
+    monkeypatch.setattr(send, "repaired_3mf", spy)
+    output_id = prepared(client, model)
+    upload_route(COPY)
+
+    assert client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf").status_code == 200
+    assert repaired == []
+
+    remembered = client.put(f"/api/v1/print/models/{model}/choices", json={"repair_mesh": True})
+    assert remembered.status_code == 200, remembered.text
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 200, response.text
+    assert len(repaired) == 1
+    assert _config(response.content)["from"] == "project"
 
 
 def test_the_plain_download_stays_the_saved_file(client: TestClient, model: str) -> None:

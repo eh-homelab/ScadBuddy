@@ -824,6 +824,24 @@ wheels = [
 ]
 
 [[package]]
+name = "manifold3d"
+version = "4.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0c/be/f2f46848bc490adc1823d843152bcc5a4f0fda78a329f68163cb9df89e53/manifold3d-4.0.0.tar.gz", hash = "sha256:376129bc33ab3dcbde27ab01b123981765014c1a6681f5a1f5975b308a168ecc", size = 413008, upload-time = "2026-12-09T05:31:47.824Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/45/64/7f40024dbf8c3c32f6931669c9338f9cff3a24c6f53c836d0560e5cef50b/manifold3d-4.0.0-cp312-cp312-macosx_10_14_universal2.whl", hash = "sha256:77ebc2209b6ac01fea81dfbf3b88aa062054e1250b60e7be069af41adaaf8595", size = 2114631, upload-time = "2026-12-09T05:30:34.113Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/6c/78595eb93349be55bedd079e7c2a9dd6b98f29274f7d5eb45696ebf28936/manifold3d-4.0.0-cp312-cp312-macosx_10_14_x86_64.whl", hash = "sha256:e6f0a5685bd60a38bbf938b65bd0f94f4bea961fabc165529bfe810699063f71", size = 1151491, upload-time = "2026-12-09T05:30:35.693Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/fe/8755168904f975271a698d6026463d3c2f635a4c1c03762cf4e2218aa24c/manifold3d-4.0.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:66286df80aab821f62f892c9131529233a540f5532fded78596933cd75cc2918", size = 1010616, upload-time = "2026-12-09T05:30:36.991Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/b1/d019ab9f4b8feee8208d45e2ca4f224ef3b442afdad4c4d996fd8da9d52b/manifold3d-4.0.0-cp312-cp312-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:39c9e622ec774a602b51ee1d1ea5fe97a77b76e8b02b85f48c6ce357488be0fc", size = 1455209, upload-time = "2026-12-09T05:30:38.381Z" },
+    { url = "https://files.pythonhosted.org/packages/82/a1/e995ea8f1bcee36a411e7a6562a7a510b78d2e64bd265f8378f3fdf5ee67/manifold3d-4.0.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a254da59383757433c932aada68a3b016495678eeb86d428f287189fefbc6db4", size = 1573641, upload-time = "2026-12-09T05:30:40.312Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/2a/ce67fe14e24fb623bd4c6bdd8ba2c29acbdef1376d3b7100926c2270bc0a/manifold3d-4.0.0-cp312-cp312-win_amd64.whl", hash = "sha256:f9755f3a131390d5290fb45527c9b2d697b8ff8873a74ee2dc43b482c7db6f74", size = 1167059, upload-time = "2026-12-09T05:30:42.07Z" },
+    { url = "https://files.pythonhosted.org/packages/4b/c3/58d8fc2624f9dff42d1957906a715274a7116e9ab92ace180586a52a197e/manifold3d-4.0.0-cp312-cp312-win_arm64.whl", hash = "sha256:168795f4a2d38a524dd5b94c4aa9b33a888dd3be0a8eb2ea76f6b13eac8ee010", size = 1282284, upload-time = "2026-12-09T05:30:43.458Z" },
+]
+
+[[package]]
 name = "markupsafe"
 version = "3.0.4"
 source = { registry = "https://pypi.org/simple" }
@@ -1938,6 +1956,7 @@ dependencies = [
     { name = "joserfc" },
     { name = "jsonschema" },
     { name = "lxml" },
+    { name = "manifold3d" },
     { name = "networkx" },
     { name = "numpy" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
@@ -1996,6 +2015,7 @@ requires-dist = [
     { name = "joserfc", specifier = ">=1.7,<2" },
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "lxml", specifier = ">=5.3" },
+    { name = "manifold3d", specifier = ">=4.0" },
     { name = "networkx", specifier = ">=3.4" },
     { name = "numpy", specifier = ">=2.1" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.45,<2" },

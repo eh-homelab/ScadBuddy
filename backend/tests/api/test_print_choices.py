@@ -201,6 +201,7 @@ def test_choices_carry_what_this_model_last_printed_with(client: TestClient, mod
         "print_sequence": None,
         "force_colour_match": None,
         "filament_process_values": None,
+        "repair_mesh": None,
     }
 
 
@@ -220,6 +221,8 @@ def test_the_dialogs_nozzles_tier_and_process_are_remembered_per_model(
         "force_colour_match": False,
         # #9992: the "Apply filament process values" switch turned off.
         "filament_process_values": False,
+        # #10166: the "Repair the mesh" switch turned on.
+        "repair_mesh": True,
     }
     assert client.put(f"/api/v1/print/models/{model}/choices", json=remembered).json() == (
         remembered

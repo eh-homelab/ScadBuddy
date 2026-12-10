@@ -773,6 +773,7 @@ async def test_the_quote_records_its_whole_print_setup(shop: Shop, tmp_path: Pat
             "process_overrides": None,
             "filament_settings": None,
             "filament_process_values": None,
+            "repair_mesh": None,
             "accepted_fixes": [FIX_ID],
             "filament_profiles": [],
         }

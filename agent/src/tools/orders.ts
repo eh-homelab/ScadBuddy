@@ -14,6 +14,7 @@ import {
   printSequence,
   processOverrides,
   filamentProcessValues,
+  repairMesh,
   filamentSettings,
   sbPlanIds,
   setupPhrase,
@@ -718,6 +719,8 @@ const sliceQuote = z
     ),
     // #9992: the switch, sliced with and recorded as filament_settings are.
     filament_process_values: filamentProcessValues.optional(),
+    // #10166: the mesh repair, sliced with and recorded as the switch above is.
+    repair_mesh: repairMesh.optional(),
     // #9091: profiles, sliced with and recorded as process_overrides are.
     filament_profiles: z
       .array(z.string().max(64))

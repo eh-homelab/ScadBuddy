@@ -377,7 +377,9 @@ class ModelPrintChoices(BaseModel):
     jsonb with the rest, so no migration. ``filament_settings`` are its filament settings
     by key per slot (#9179), kept the same way. ``filament_process_values`` is its "Apply
     filament process values" switch (#9992); ``None`` is nothing remembered, which reads as
-    on. All default to "nothing remembered", so a settings file written before them still
+    on. ``repair_mesh`` is its "Repair the mesh" switch (#10166); ``None`` is nothing
+    remembered, which reads as off.
+    All default to "nothing remembered", so a settings file written before them still
     loads; an empty ``nozzles`` means the dialog's default.
     """
 
@@ -394,6 +396,7 @@ class ModelPrintChoices(BaseModel):
     process_overrides: ProcessOverrides | None = None
     filament_settings: FilamentSettings | None = None
     filament_process_values: bool | None = None
+    repair_mesh: bool | None = None
 
     @field_validator("part_settings")
     @classmethod

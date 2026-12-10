@@ -89,6 +89,7 @@ import { FilamentPicker, WarningList } from './FilamentPicker'
 import { AdvancedSwitch } from './print/AdvancedSwitch'
 import { ColourMatchSwitch } from './print/ColourMatchSwitch'
 import { FilamentValuesSwitch } from './print/FilamentValuesSwitch'
+import { MeshRepairSwitch } from './print/MeshRepairSwitch'
 import { AnalyzerPanel } from './print/AnalyzerPanel'
 import { CopiesField } from './print/CopiesField'
 import { FooterStatus } from './print/FooterStatus'
@@ -790,6 +791,25 @@ export function PrintPicker({
   /** What the check, the background slice and the quotes send for it: `false` only when off. */
   const sentFilamentValues = filamentValuesChoice === false ? { filament_process_values: false } : {}
 
+  /**
+   * #10166 — "Repair the mesh": what this model or file remembers, else off. Reset as the
+   * filament values switch is. `repairChoice` is what the requests send and Remember keeps:
+   * `null` for a sliced file, which prints as it was sliced.
+   */
+  const repairRead = choices === null ? undefined : (choices.model_choices?.repair_mesh ?? null)
+  const [repairMesh, setRepairMesh] = useState(false)
+  const repairApplied = useRef<{ key: string | undefined; read: boolean | null } | null>(null)
+  useEffect(() => {
+    if (repairRead === undefined) return
+    const last = repairApplied.current
+    if (last && last.key === picker.sourceKey && last.read === repairRead) return
+    repairApplied.current = { key: picker.sourceKey, read: repairRead }
+    setRepairMesh(repairRead ?? false)
+  }, [picker.sourceKey, repairRead])
+  const repairChoice = sliced ? null : repairMesh
+  /** What the check, the background slice and the quotes send for it: `true` only when on. */
+  const sentRepair = repairChoice === true ? { repair_mesh: true } : {}
+
   // null until the user sets it, so a remembered quantity is not overridden by the
   // box's own starting value (#124).
   const [copies, setCopies] = useState<number | null>(null)
@@ -1227,6 +1247,7 @@ export function PrintPicker({
     planChanged,
     forceColourMatch,
     filamentProcessValues: filamentValuesChoice,
+    repairMesh: repairChoice,
     copies,
     projectId,
     folderId,
@@ -1556,6 +1577,8 @@ export function PrintPicker({
           ),
           // #9992: the filament presets' process values change what the run slices.
           ...sentFilamentValues,
+          // #10166: the repair changes the file the run slices.
+          ...sentRepair,
         }
       : null
   // #9992: the slicer settings compare with the filament presets' print-wide values, which
@@ -1874,6 +1897,9 @@ export function PrintPicker({
     // #9992: the seed's switch; a whole seed that leaves it out had it on.
     if (typeof seed.filament_process_values === 'boolean') setFilamentValues(seed.filament_process_values)
     else if (!('partial' in seeded && seeded.partial)) setFilamentValues(true)
+    // #10166: the seed's switch; a whole seed that leaves it out had it off.
+    if (typeof seed.repair_mesh === 'boolean') setRepairMesh(seed.repair_mesh)
+    else if (!('partial' in seeded && seeded.partial)) setRepairMesh(false)
     const inventory = new Set((filaments.spools ?? []).map((spool) => spool.spool_id))
     setPlan((current) =>
       current.map((choice) => {
@@ -1990,6 +2016,8 @@ export function PrintPicker({
     // #9992: unset and on are one choice, as `_compared` reads them.
     if (filamentValuesChoice !== null && (itemSeed.filament_process_values !== false) !== filamentValuesChoice)
       unquotedSetup.push('filament process values')
+    // #10166: unset and off are one choice, as `_compared` reads them.
+    if (repairChoice !== null && (itemSeed.repair_mesh === true) !== repairChoice) unquotedSetup.push('mesh repair')
   }
   /**
    * #9492, #9545 — the accepted analyzer fixes this item's print sends, which are not its
@@ -2023,6 +2051,7 @@ export function PrintPicker({
       plan,
       forceColourMatch,
       filamentProcessValues: filamentValuesChoice,
+      repairMesh: repairChoice,
       printChoices,
       copies,
       plate,
@@ -2115,6 +2144,8 @@ export function PrintPicker({
         ...(sentFilament === null ? {} : { filament_settings: sentFilament }),
         // #9992: and the filament presets' process values switched off.
         ...sentFilamentValues,
+        // #10166: and the mesh repair switched on.
+        ...sentRepair,
         // #9492: the accepted analyzer fixes, which the quote slices with and records.
         ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
         ...(designInputs === null ? {} : { inputs: designInputs }),
@@ -2149,6 +2180,7 @@ export function PrintPicker({
         ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
         ...(sentFilament === null ? {} : { filament_settings: sentFilament }),
         ...sentFilamentValues,
+        ...sentRepair,
         ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
       })
       close()
@@ -2187,6 +2219,8 @@ export function PrintPicker({
         // #9992: the switch as shown, on as well as off, so a quote's off is never printed
         // unseen; another than the quote's is refused `requote_needed`.
         ...(filamentValuesChoice === null ? {} : { filament_process_values: filamentValuesChoice }),
+        // #10166: the same for the mesh repair.
+        ...(repairChoice === null ? {} : { repair_mesh: repairChoice }),
         // #9492, #9545: the accepted analyzer fixes Checks holds, only when `fixesUnquoted`
         // (the server refuses them `requote_needed`); none sent applies the quote's.
         ...(fixesUnquoted && checksFixes !== null ? { accepted_fixes: [...checksFixes] } : {}),
@@ -2890,6 +2924,15 @@ export function PrintPicker({
                         choices?.filament_presets?.[size] ?? [],
                         size,
                       )}
+                    />
+                  )}
+                  {/* #10166: a sliced file prints as it was sliced, so it takes no repair. */}
+                  {filaments && !sliced && (
+                    <MeshRepairSwitch
+                      checked={repairMesh}
+                      onChange={setRepairMesh}
+                      report={check.meshRepair}
+                      pending={check.meshRepairPending}
                     />
                   )}
                   {partsUnquoted && (

@@ -82,6 +82,7 @@ from scadbuddy.render.plate import (
 from scadbuddy.render.provenance import content_key
 from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.recolour import recolour_3mf
+from scadbuddy.render.repair import REPAIR_VERSION, repaired_3mf
 from scadbuddy.render.split import ColourPart, normalise_colour
 
 logger = logging.getLogger(__name__)
@@ -224,6 +225,8 @@ _TOWER_ON = "+tower"
 #: (:attr:`Target.no_sparse_layers`): that copy keeps the option's keep-out and rod band,
 #: so it is never reused for a print without the option, nor the other way round.
 _NO_SPARSE = "+nosparse"
+#: A copy whose parts were repaired (#10166), then the repair's version.
+_REPAIRED = "~repair"
 #: Why a print's settings per part (#5571) are refused for a 3MF nothing can be
 #: written into (``layout_of`` ``as_is``), or a library file with no 3MF to lay out: it
 #: prints as it is, so it cannot carry them.
@@ -328,6 +331,9 @@ class Target:
     #: value): the layout keeps the option's keep-out and rod band
     #: (:func:`replate_3mf` and :func:`towers_within_reach` ``no_sparse_layers``).
     no_sparse_layers: bool = False
+    #: The print's "Repair the mesh" choice (#10166): a file ScadBuddy laid out has its
+    #: parts repaired first (`render/repair.py` `repair_3mf`).
+    repair: bool = False
 
     @property
     def key(self) -> str:
@@ -375,6 +381,10 @@ class Target:
             key = f"{key}{_TOWER_ON}"
         if self.no_sparse_layers:
             key = f"{key}{_NO_SPARSE}"
+        if self.repair:
+            # A repaired file must not be reused for a print that asks for none, nor the
+            # other way round; the version, so a change to the repair makes a new copy.
+            key = f"{key}{_REPAIRED}{REPAIR_VERSION}"
         if self.colours is not None:
             # A file recoloured for other spools must not be reused for these.
             key = f"{key}{_RECOLORED}{','.join(self.colours)}"
@@ -400,6 +410,7 @@ class Target:
             tower_on=self.tower_on,
             plate_settings=self.plate_settings,
             no_sparse_layers=self.no_sparse_layers,
+            repair=self.repair,
         ).key
 
 
@@ -418,6 +429,7 @@ async def target_for(
     tower_on: bool = False,
     plate_settings: PlateOverrides | None = None,
     no_sparse_layers: bool = False,
+    repair: bool = False,
 ) -> Target:
     """The plate and nozzle the 3MF is laid out for.
 
@@ -436,8 +448,8 @@ async def target_for(
 
     ``part_settings`` are the print's settings per slot (#5571), only the print run's.
     ``tower_on`` is the run's too (:attr:`Target.tower_on`, #3770), and so are
-    ``plate_settings`` (:attr:`Target.plate_settings`, #6820) and ``no_sparse_layers``
-    (:attr:`Target.no_sparse_layers`).
+    ``plate_settings`` (:attr:`Target.plate_settings`, #6820), ``no_sparse_layers``
+    (:attr:`Target.no_sparse_layers`) and ``repair`` (:attr:`Target.repair`, #10166).
     """
     chosen = tuple(colours) if colours is not None else None
     stats = tuple(nozzle_stats) if nozzle_stats is not None else None
@@ -454,6 +466,7 @@ async def target_for(
             tower_on,
             plate_settings,
             no_sparse_layers,
+            repair,
         )
     printer_id = printer_id if printer_id is not None else settings.printer_id
     if printer_id is not None and client is None:
@@ -475,6 +488,7 @@ async def target_for(
             tower_on,
             plate_settings,
             no_sparse_layers,
+            repair,
         )
     printer = next((row for row in await client.printers() if row.id == printer_id), None)
     model = printer.model if printer is not None else None
@@ -489,6 +503,7 @@ async def target_for(
         tower_on,
         plate_settings,
         no_sparse_layers,
+        repair,
     )
 
 
@@ -539,7 +554,9 @@ def _laid_out_for(payload: bytes, target: Target) -> bytes:
     (:func:`objects_within_reach`, #6820). Its towers then move as
     :func:`towers_within_reach` says. The nozzles and colours are
     stated (:func:`state_nozzles`), and its covers redrawn in those colours
-    (:func:`_recoloured_covers`, #6170). Either way each painted filament is named on a part
+    (:func:`_recoloured_covers`, #6170). ScadBuddy's own file has its parts repaired
+    first when the print asks (:attr:`Target.repair`, #10166); an author's file never
+    has. Either way each painted filament is named on a part
     that prints nothing (:func:`hint_painted_slots`, #4013). Anything else comes back
     unchanged, and so takes no settings per part: a ``target`` with some is refused
     (422, :data:`PART_SETTINGS_AS_IS`), as the run refuses it first
@@ -582,6 +599,11 @@ def _laid_out_for(payload: bytes, target: Target) -> bytes:
             laid = payload
         # Outside the guard: a copy keyed with its part settings always carries them.
         return _with_plates(_with_parts(laid, target.part_settings), target.plate_settings)
+    if target.repair:
+        # Before the replate, which places each object by its new lowest point. The
+        # print check's run of the same file is used again (`repaired_3mf`).
+        payload, repaired = repaired_3mf(payload)
+        logger.info("mesh repair: %s", repaired.summary)
     try:
         payload = replate_3mf(
             payload,

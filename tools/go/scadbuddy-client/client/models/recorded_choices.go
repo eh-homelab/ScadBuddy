@@ -25,6 +25,8 @@ type RecordedChoices struct {
 	prime_tower PrimeTowerChoiceable
 	// The print_sequence property
 	print_sequence RecordedChoices_RecordedChoices_print_sequenceable
+	// The repair_mesh property
+	repair_mesh RecordedChoices_RecordedChoices_repair_meshable
 	// The supports property
 	supports SupportsChoiceable
 }
@@ -201,6 +203,92 @@ func (m *RecordedChoices_RecordedChoices_print_sequence) SetString(value *string
 	m.string = value
 }
 
+// RecordedChoices_RecordedChoices_repair_mesh composed type wrapper for classes bool, RecordedChoices_repair_meshMember1able
+type RecordedChoices_RecordedChoices_repair_mesh struct {
+	// Composed type representation for type bool
+	boolean *bool
+	// Composed type representation for type RecordedChoices_repair_meshMember1able
+	recordedChoices_repair_meshMember1 RecordedChoices_repair_meshMember1able
+}
+
+// NewRecordedChoices_RecordedChoices_repair_mesh instantiates a new RecordedChoices_RecordedChoices_repair_mesh and sets the default values.
+func NewRecordedChoices_RecordedChoices_repair_mesh() *RecordedChoices_RecordedChoices_repair_mesh {
+	m := &RecordedChoices_RecordedChoices_repair_mesh{}
+	return m
+}
+
+// CreateRecordedChoices_RecordedChoices_repair_meshFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateRecordedChoices_RecordedChoices_repair_meshFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewRecordedChoices_RecordedChoices_repair_mesh()
+	if parseNode != nil {
+		if val, err := parseNode.GetBoolValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetBoolean(val)
+		} else if val, err := parseNode.GetObjectValue(CreateRecordedChoices_repair_meshMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(RecordedChoices_repair_meshMember1able); ok {
+				result.SetRecordedChoicesRepairMeshMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetBoolean gets the boolean property value. Composed type representation for type bool
+// returns a *bool when successful
+func (m *RecordedChoices_RecordedChoices_repair_mesh) GetBoolean() *bool {
+	return m.boolean
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *RecordedChoices_RecordedChoices_repair_mesh) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *RecordedChoices_RecordedChoices_repair_mesh) GetIsComposedType() bool {
+	return true
+}
+
+// GetRecordedChoicesRepairMeshMember1 gets the RecordedChoices_repair_meshMember1 property value. Composed type representation for type RecordedChoices_repair_meshMember1able
+// returns a RecordedChoices_repair_meshMember1able when successful
+func (m *RecordedChoices_RecordedChoices_repair_mesh) GetRecordedChoicesRepairMeshMember1() RecordedChoices_repair_meshMember1able {
+	return m.recordedChoices_repair_meshMember1
+}
+
+// Serialize serializes information the current object
+func (m *RecordedChoices_RecordedChoices_repair_mesh) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetBoolean() != nil {
+		err := writer.WriteBoolValue("", m.GetBoolean())
+		if err != nil {
+			return err
+		}
+	} else if m.GetRecordedChoicesRepairMeshMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetRecordedChoicesRepairMeshMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetBoolean sets the boolean property value. Composed type representation for type bool
+func (m *RecordedChoices_RecordedChoices_repair_mesh) SetBoolean(value *bool) {
+	m.boolean = value
+}
+
+// SetRecordedChoicesRepairMeshMember1 sets the RecordedChoices_repair_meshMember1 property value. Composed type representation for type RecordedChoices_repair_meshMember1able
+func (m *RecordedChoices_RecordedChoices_repair_mesh) SetRecordedChoicesRepairMeshMember1(value RecordedChoices_repair_meshMember1able) {
+	m.recordedChoices_repair_meshMember1 = value
+}
+
 type RecordedChoices_RecordedChoices_filament_process_valuesable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetBoolean() *bool
@@ -215,6 +303,14 @@ type RecordedChoices_RecordedChoices_print_sequenceable interface {
 	GetString() *string
 	SetRecordedChoicesPrintSequenceMember1(value RecordedChoices_print_sequenceMember1able)
 	SetString(value *string)
+}
+
+type RecordedChoices_RecordedChoices_repair_meshable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetBoolean() *bool
+	GetRecordedChoicesRepairMeshMember1() RecordedChoices_repair_meshMember1able
+	SetBoolean(value *bool)
+	SetRecordedChoicesRepairMeshMember1(value RecordedChoices_repair_meshMember1able)
 }
 
 // NewRecordedChoices instantiates a new RecordedChoices and sets the default values.
@@ -322,6 +418,16 @@ func (m *RecordedChoices) GetFieldDeserializers() map[string]func(i878a80d2330e8
 		}
 		return nil
 	}
+	res["repair_mesh"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateRecordedChoices_RecordedChoices_repair_meshFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetRepairMesh(val.(RecordedChoices_RecordedChoices_repair_meshable))
+		}
+		return nil
+	}
 	res["supports"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreateSupportsChoiceFromDiscriminatorValue)
 		if err != nil {
@@ -371,6 +477,12 @@ func (m *RecordedChoices) GetPrintSequence() RecordedChoices_RecordedChoices_pri
 	return m.print_sequence
 }
 
+// GetRepairMesh gets the repair_mesh property value. The repair_mesh property
+// returns a RecordedChoices_RecordedChoices_repair_meshable when successful
+func (m *RecordedChoices) GetRepairMesh() RecordedChoices_RecordedChoices_repair_meshable {
+	return m.repair_mesh
+}
+
 // GetSupports gets the supports property value. The supports property
 // returns a SupportsChoiceable when successful
 func (m *RecordedChoices) GetSupports() SupportsChoiceable {
@@ -417,6 +529,12 @@ func (m *RecordedChoices) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0
 	}
 	{
 		err := writer.WriteObjectValue("print_sequence", m.GetPrintSequence())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("repair_mesh", m.GetRepairMesh())
 		if err != nil {
 			return err
 		}
@@ -476,6 +594,11 @@ func (m *RecordedChoices) SetPrintSequence(value RecordedChoices_RecordedChoices
 	m.print_sequence = value
 }
 
+// SetRepairMesh sets the repair_mesh property value. The repair_mesh property
+func (m *RecordedChoices) SetRepairMesh(value RecordedChoices_RecordedChoices_repair_meshable) {
+	m.repair_mesh = value
+}
+
 // SetSupports sets the supports property value. The supports property
 func (m *RecordedChoices) SetSupports(value SupportsChoiceable) {
 	m.supports = value
@@ -491,6 +614,7 @@ type RecordedChoicesable interface {
 	GetOptions() PrintOptionsable
 	GetPrimeTower() PrimeTowerChoiceable
 	GetPrintSequence() RecordedChoices_RecordedChoices_print_sequenceable
+	GetRepairMesh() RecordedChoices_RecordedChoices_repair_meshable
 	GetSupports() SupportsChoiceable
 	SetChoices(value PrintChoicesable)
 	SetFilamentPlan(value FilamentPlanable)
@@ -499,5 +623,6 @@ type RecordedChoicesable interface {
 	SetOptions(value PrintOptionsable)
 	SetPrimeTower(value PrimeTowerChoiceable)
 	SetPrintSequence(value RecordedChoices_RecordedChoices_print_sequenceable)
+	SetRepairMesh(value RecordedChoices_RecordedChoices_repair_meshable)
 	SetSupports(value SupportsChoiceable)
 }

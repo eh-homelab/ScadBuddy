@@ -4,6 +4,7 @@ import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { tiersUpTo } from '../src/auth/principal.js'
 import { NOT_A_TOOL } from '../src/tools/coverage.js'
+import { REPAIR_CHECKS } from '../src/tools/print.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
 import { effectiveTool, runTool, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { toolActivities, toolCallActivities } from '../src/temporal/toolActivities.js'
@@ -221,6 +222,7 @@ describe('the library routes', () => {
       process_overrides: null,
       filament_settings: null,
       filament_process_values: null,
+      repair_mesh: null,
     })
   })
 
@@ -261,6 +263,7 @@ describe('the library routes', () => {
       process_overrides: null,
       filament_settings: null,
       filament_process_values: null,
+      repair_mesh: null,
     })
     // And the listing says so, rather than sending the user to Settings.
     const listing = tool('get_remembered_choices').description
@@ -511,6 +514,43 @@ describe('print_output on a library file', () => {
       else expect(bodies[0]).toMatchObject({ filament_process_values: sent })
     })
 
+    it.each([
+      ['nothing remembered', {}, {}, undefined],
+      ['remembered null', { repair_mesh: null }, {}, undefined],
+      ['remembered off', { repair_mesh: false }, {}, undefined],
+      ['remembered on', { repair_mesh: true }, {}, true],
+      ['named off over a remembered on', { repair_mesh: true }, { repair_mesh: false }, undefined],
+      ['named on', {}, { repair_mesh: true }, true],
+    ])('sends the mesh repair only when on (#10166): %s', async (_case, remembered, given, sent) => {
+      const bodies = serve(remembered)
+      await tool('print_output').execute({ library_file_id: FILE, ...given }, ctx())
+      if (sent === undefined) expect(bodies[0]).not.toHaveProperty('repair_mesh')
+      else expect(bodies[0]).toMatchObject({ repair_mesh: sent })
+    })
+
+    it('names the mesh repair in the approval line only when on (#10166)', () => {
+      const t = tool('print_output')
+      expect(t.summarize({ library_file_id: FILE, repair_mesh: true })).toContain('with the mesh repaired first')
+      expect(t.summarize({ library_file_id: FILE })).not.toContain('mesh repaired')
+      expect(t.summarize({ library_file_id: FILE, repair_mesh: false })).not.toContain('mesh repaired')
+    })
+
+    it('print_output and remember_model_print_choices take the mesh repair from the durable call activity (#10166)', async () => {
+      const bodies = serve({ repair_mesh: true })
+      expect(await durableCall('print_output', { library_file_id: FILE })).toBe(true)
+      expect(bodies[0]).toMatchObject({ repair_mesh: true })
+      let body: Record<string, unknown> | undefined
+      server.use(
+        http.put(`${LIB}/choices`, async ({ request }) => {
+          body = (await request.json()) as Record<string, unknown>
+          return HttpResponse.json({})
+        }),
+      )
+      expect(await durableCall('remember_model_print_choices', { library_file_id: FILE, repair_mesh: true })).toBe(true)
+      expect(body).toMatchObject({ repair_mesh: true })
+      expect(tool('remember_model_print_choices').description).toContain('repair_mesh')
+    })
+
     it('names it in the approval line only when off', () => {
       const t = tool('print_output')
       expect(t.summarize({ library_file_id: FILE, filament_process_values: false })).toContain(
@@ -623,6 +663,54 @@ describe('print_output on a library file', () => {
     expect(body?.['process_overrides']).toEqual({ skirt_loops: 2, wipe_tower_x: ['157.243'], wipe_tower_y: ['5'] })
     expect(firstText(result)).toMatchObject({ prime_tower: { conflicts: [conflict], moved: true } })
     expect(t.summarize(args)).toContain('moving the prime tower to a free spot')
+  })
+
+  it('reads the check again while the mesh repair runs, then moves the tower (#10166)', async () => {
+    let checks = 0
+    let body: Record<string, unknown> | undefined
+    let stuck = false
+    const conflict = { plate_id: 1, reason: 'keep-out', x: 200, y: 150, move_x: 157.243, move_y: 5, message: 'Plate 1: …' }
+    server.use(
+      http.get(`${LIB}/choices`, () =>
+        HttpResponse.json({
+          printer_id: 1,
+          bed_type: 'Cool Plate',
+          filaments: { slots: [{ slot_id: 1, colour_matches: [10] }], suggested: [{ slot_id: 1, spool_id: 10 }] },
+          model_choices: { tier: 'fine' },
+        }),
+      ),
+      http.post(`${LIB}/check`, () => {
+        checks += 1
+        // A check that still waits for the repair judged no tower.
+        if (stuck || checks < 3) return HttpResponse.json({ errors: [], warnings: [], mesh_repair_pending: true })
+        return HttpResponse.json({
+          errors: [],
+          warnings: [],
+          mesh_repair_pending: false,
+          prime_tower: { conflicts: [conflict], fix: { wipe_tower_x: ['157.243'], wipe_tower_y: ['5'] } },
+        })
+      }),
+      http.post(`${LIB}/run`, async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json({ ...running, status: 'succeeded' }, { status: 200 })
+      }),
+    )
+    const args = { library_file_id: FILE, repair_mesh: true, move_prime_tower: true }
+    const result = await tool('print_output').execute(args, ctx())
+
+    expect(checks).toBe(3)
+    expect(body).toMatchObject({ repair_mesh: true, process_overrides: { wipe_tower_x: ['157.243'], wipe_tower_y: ['5'] } })
+    expect(firstText(result)).toMatchObject({ prime_tower: { moved: true } })
+
+    // A repair that outlasts every read: the print goes on, and the answer says the tower was not checked.
+    stuck = true
+    checks = 0
+    const late = await tool('print_output').execute(args, ctx())
+    expect(checks).toBe(REPAIR_CHECKS)
+    expect(body).not.toHaveProperty('process_overrides')
+    const answer = firstText(late) as { prime_tower: { conflicts: unknown[]; moved: boolean; note?: string } }
+    expect(answer.prime_tower).toMatchObject({ conflicts: [], moved: false })
+    expect(answer.prime_tower.note).toContain('mesh repair of this file is still running')
   })
 
   it('says when a conflicting prime tower has no free spot to move to (#6758)', async () => {

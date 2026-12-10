@@ -62,7 +62,7 @@ def opening_request(
     nozzles, quality and plate type, each slot's remembered spool while its colour still
     fits, else the colour match (:func:`~scadbuddy.bambuddy.filaments.seed_plan`), and
     what the model remembers besides (its print sequence, its settings per part, its
-    process overrides, its filament settings)."""
+    process overrides, its filament settings, its mesh repair)."""
     last = remembered or ModelPrintChoices()
     seeded = seed_plan(view.filaments, last.filament_plan)
     return PrintRunRequest(
@@ -80,6 +80,7 @@ def opening_request(
         process_overrides=last.process_overrides,
         filament_settings=last.filament_settings,
         filament_process_values=last.filament_process_values,
+        repair_mesh=last.repair_mesh,
     )
 
 
@@ -95,11 +96,6 @@ class ExportSource(OutputSource):
         Bambuddy's library to read the slots from in its place."""
         if await self.read_local() is None:
             raise self._unreadable_error(self._unreadable or "unknown reason")
-
-    async def mesh_3mf(self, payload: bytes) -> bytes:
-        """The 3MF that is laid out: the output's own. The one place a repaired mesh
-        (#10166) replaces it."""
-        return payload
 
     async def file_to_print(
         self,
@@ -121,9 +117,11 @@ class ExportSource(OutputSource):
         tower_on: bool = False,
         plate_settings: PlateOverrides | None = None,
         no_sparse_layers: bool = False,
+        repair: bool = False,
     ) -> PrintFile:
         """The run's layout (``PrintPipeline.file_to_print``: the same
-        :class:`~scadbuddy.bambuddy.send.Target`, the same ``_laid_out_for``), kept in
+        :class:`~scadbuddy.bambuddy.send.Target`, the same ``_laid_out_for``, which
+        repairs the parts first when ``repair`` is set, #10166), kept in
         :attr:`laid_out`."""
         payload = await self.fetched_3mf(client)
         if payload is None:
@@ -143,8 +141,9 @@ class ExportSource(OutputSource):
             tower_on=tower_on,
             plate_settings=plate_settings,
             no_sparse_layers=no_sparse_layers,
+            repair=repair,
         )
-        self.laid_out = await asyncio.to_thread(_laid_out_for, await self.mesh_3mf(payload), target)
+        self.laid_out = await asyncio.to_thread(_laid_out_for, payload, target)
         return PrintFile(NO_LIBRARY_FILE, folder_id)
 
 
