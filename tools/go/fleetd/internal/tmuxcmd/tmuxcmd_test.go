@@ -64,6 +64,7 @@ type fakeTmux struct {
 	calls [][]string
 	stdin []string
 	fail  string // a subcommand that fails
+	pane  []byte // capture-pane's output, when set
 }
 
 func (f *fakeTmux) Run(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
@@ -78,6 +79,9 @@ func (f *fakeTmux) Run(_ context.Context, stdin []byte, args ...string) ([]byte,
 		}
 		if a == "has-session" {
 			return nil, errors.New("can't find session")
+		}
+		if a == "capture-pane" && f.pane != nil {
+			return f.pane, nil
 		}
 		if a == "capture-pane" {
 			return []byte("\x1b[1m> \x1b[0mhello\n"), nil
@@ -313,5 +317,23 @@ func TestAFailedCaptureReportIsNotKept(t *testing.T) {
 	w.r.Run(context.Background(), 0)
 	if _, ok := w.core.reports["c1"]; ok {
 		t.Fatal("reported again")
+	}
+}
+
+// A pane larger than core takes keeps its bottom: whole lines, cut at a line boundary, so no
+// escape sequence or UTF-8 rune is split and core accepts the report.
+func TestAnOversizedCaptureKeepsThePanesLastLines(t *testing.T) {
+	w := newWorld(t, false)
+	line := "\x1b[38;2;10;20;30mé\x1b[0m " + strings.Repeat("x", 90) + "\n"
+	w.tmux.pane = []byte(strings.Repeat(line, CaptureTextMax/len(line)+50) + "the last line\n")
+	w.capture("c1")
+	w.r.Run(context.Background(), 1)
+	got := w.core.reports["c1"]
+	if got.Result != "done" || got.Text == nil {
+		t.Fatalf("report %+v", got)
+	}
+	text := *got.Text
+	if len(text) > CaptureTextMax || !strings.HasSuffix(text, "\nthe last line\n") || !strings.HasPrefix(text, "\x1b[38;2;10;20;30m") {
+		t.Fatalf("kept %d bytes, starting %q, ending %q", len(text), text[:20], text[len(text)-20:])
 	}
 }

@@ -8,6 +8,7 @@
 package tmuxcmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
@@ -32,6 +34,11 @@ type Command struct {
 	TmuxSession *string `json:"tmux_session"`
 	Text        *string `json:"text"`
 }
+
+// CaptureTextMax is the most a capture reports, in bytes: core's captureTextMax
+// (tools/go/core/internal/fleet/tmux.go), which counts characters, so a text of this many bytes
+// is never over it.
+const CaptureTextMax = 256 << 10
 
 // Result is how a command ended: Result done or failed, Reason a short code. Text is a capture's
 // pane text.
@@ -230,8 +237,25 @@ func (r *Runner) capture(ctx context.Context, c Command) Result {
 	if err != nil {
 		return failed(reasonOfTmux(err))
 	}
-	text := string(out)
+	text := string(lastLines(out, CaptureTextMax))
 	return Result{Result: "done", Text: &text}
+}
+
+// lastLines is the end of out in at most most bytes: the whole lines after the first line break
+// in that tail, so the cut splits no escape sequence and no UTF-8 rune. A tail with no line break
+// starts at its first rune.
+func lastLines(out []byte, most int) []byte {
+	if len(out) <= most {
+		return out
+	}
+	tail := out[len(out)-most:]
+	if i := bytes.IndexByte(tail, '\n'); i >= 0 && i < len(tail)-1 {
+		return tail[i+1:]
+	}
+	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+		tail = tail[1:]
+	}
+	return tail
 }
 
 // inHome is dir resolved (every symbolic link followed) when it is a directory under home, else "".
