@@ -133,7 +133,7 @@ func TmuxRoutes(pool *pgxpool.Pool) []crud.Route {
 // rotationBodyMax bounds a Remote Control result: up to remoteControlMax small objects.
 const rotationBodyMax = 128 << 10
 
-// TmuxPublic are a person's routes (class person): spawn, send, and the Fleet page's read. They
+// TmuxPublic are a person's routes (class person): spawn, send, capture, and the Fleet page's read. They
 // set auth.Route.PersonAlso like the other fleet routes, so the callers the setting
 // auth.PersonAlsoSetting names (a delegated session, a write token, an anonymous caller) give
 // them too. Empty by default: then only a person signed in themselves does. A send is remote

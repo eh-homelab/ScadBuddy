@@ -5,7 +5,7 @@
 The Fleet session page (`/fleet/sessions/<session_id>`,
 [#9414](https://github.com/eh-homelab/ScadBuddy/issues/9414)) shows one Claude Code session of
 the fleet to the person who owns it. Each session row on the Fleet page links to it. It has
-four tabs:
+these tabs:
 
 - **Messages**: what the person and the assistant wrote, and each tool call as one line. The
   call's result, its changes (for an edit) and its subagent's messages fold under it. The page
