@@ -12,6 +12,7 @@ IDs follow #284: ``SB0xxx`` the framework, ``SB1xxx`` geometry, ``SB2xxx`` mater
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Sequence
 
 from scadbuddy.analyzers import sources as src
 from scadbuddy.analyzers.context import AnalysisContext, FilamentSlot
@@ -21,6 +22,7 @@ from scadbuddy.analyzers.model import (
     DiagnosticLocation,
     Evidence,
     Fix,
+    MeshPlace,
     change,
 )
 from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan
@@ -35,11 +37,13 @@ from scadbuddy.render.bambu3mf import (
     stated_tower_off,
 )
 from scadbuddy.render.geometry import (
+    BED_GAP_MIN_MM,
     FLOAT_MAX_LAYERS,
     LAYER_MM,
     OVERHANG_ANGLES,
     SPECK_MM3,
     MeshEdge,
+    PartGeometry,
 )
 from scadbuddy.render.glb import BoundingBox
 from scadbuddy.render.plate import PlateFitError, TowerSettings, fit_problem, overshoots
@@ -257,13 +261,24 @@ def _bed_gaps(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
     geometry = context.geometry
     assert geometry is not None
     boxes = {part.part: part.bbox for part in geometry.parts}
+    # The parts that reach the bed: the lowest point of the model is theirs.
+    lowest = [
+        part
+        for part in geometry.parts
+        if part.bbox is not None and part.bbox.min[2] - geometry.bed_z <= BED_GAP_MIN_MM
+    ]
     found: list[AnalyzerDiagnostic] = []
     for gap in geometry.bed_gaps:
         if gap.kind == "gap":
+            below = [part for part in lowest if part.part != gap.part]
+            # One distance for every part in `below`: each ends within `BED_GAP_MIN_MM`
+            # of the lowest point, less than the three decimals the message shows.
             message = (
                 f"The {gap.colour} part starts {gap.distance_mm:.3f} mm above the bed, less "
-                f"than one {LAYER_MM} mm layer: its first layer prints over a gap, or over "
-                "a skin of the part that reaches the bed."
+                f"than one {LAYER_MM} mm layer, because {_named(below)} "
+                f"{gap.distance_mm:.3f} mm lower and the model is placed by its lowest "
+                f"point. The first layer of the {gap.colour} part prints over a gap, or "
+                f"over a skin of {_those(below)}."
             )
             label = "start above the bed"
         else:
@@ -290,6 +305,19 @@ def _bed_gaps(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                     Evidence(
                         label=label, value=round(gap.distance_mm, 4), unit="mm", origin="geometry"
                     ),
+                    *(
+                        [
+                            Evidence(
+                                label="parts that reach the bed",
+                                value=", ".join(
+                                    f"part {part.part} ({part.colour})" for part in below
+                                ),
+                                origin="geometry",
+                            )
+                        ]
+                        if gap.kind == "gap" and below
+                        else []
+                    ),
                     Evidence(
                         label="lowest point of the part",
                         value=round(gap.low_z, 4),
@@ -303,6 +331,28 @@ def _bed_gaps(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
             )
         )
     return found
+
+
+def _named(parts: Sequence[PartGeometry]) -> str:
+    """The parts that reach the bed, as the subject of "ends … lower"."""
+    if not parts:
+        return "another part of the model ends"
+    if len(parts) == 1:
+        return f"the {parts[0].colour} part ends"
+    return f"the {_listed(parts)} parts end"
+
+
+def _those(parts: Sequence[PartGeometry]) -> str:
+    if not parts:
+        return "the part that reaches the bed"
+    if len(parts) == 1:
+        return f"the {parts[0].colour} part"
+    return f"the {_listed(parts)} parts"
+
+
+def _listed(parts: Sequence[PartGeometry]) -> str:
+    colours = [part.colour for part in parts]
+    return f"{', '.join(colours[:-1])} and {colours[-1]}"
 
 
 BED_GAPS = Analyzer(
@@ -409,7 +459,20 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                 "supports are off. This check does not know the layer height the print "
                 "uses, and a start smaller than a line width may not be sliced at all."
             ),
-            location=DiagnosticLocation(kind="mesh", bbox=_union([start.bbox for start in starts])),
+            location=DiagnosticLocation(
+                kind="mesh",
+                bbox=_union([start.bbox for start in starts]),
+                # Each start with its own place (#10195); the box above is all of them.
+                places=[
+                    MeshPlace(
+                        bbox=start.bbox,
+                        centre=start.centre,
+                        height_mm=start.height_mm,
+                        area_mm2=start.area_mm2,
+                    )
+                    for start in starts
+                ],
+            ),
             evidence=evidence,
             fixes=[_support_fix()],
         )

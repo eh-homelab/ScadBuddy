@@ -10,8 +10,11 @@ import type {
   ScopeRef,
 } from '../../api/types'
 import {
+  ADVISORY_WARNING_TEXT,
+  PLACES_SHOWN,
   SEVERITY_LABEL,
   describeLocation,
+  describePlace,
   partition,
   scopeLabel,
   scopesForFinding,
@@ -44,7 +47,7 @@ import { SuppressForm } from './SuppressForm'
 /** A severity's badge (`Badge`), in the callout colours `PrintVerdict` uses. */
 const TONE: Record<AnalyzerSeverity, string> = {
   error: 'border-destructive/40 bg-destructive/10 text-destructive',
-  warning: 'border-primary/50 bg-primary/10 text-primary',
+  warning: `border-primary/50 bg-primary/10 ${ADVISORY_WARNING_TEXT}`,
   info: 'border-border bg-muted text-muted-foreground',
   hidden: 'border-border bg-transparent text-muted-foreground',
 }
@@ -112,6 +115,7 @@ function DiagnosticItem({ diagnostic, scopes, decisions, target, request, onChan
   const [suppressing, setSuppressing] = useState(false)
   const [previewing, setPreviewing] = useState<string | null>(null)
   const applied = diagnostic.decision
+  const places = diagnostic.location?.places ?? []
   const acceptedFix =
     applied?.decision.kind === 'accept'
       ? diagnostic.fixes?.find((row) => row.id === applied.decision.fix_id)
@@ -136,6 +140,25 @@ function DiagnosticItem({ diagnostic, scopes, decisions, target, request, onChan
         <p className="mt-0.5 text-[12px] text-subtle">
           Where: {describeLocation(diagnostic.location)}
         </p>
+      )}
+      {places.length > 1 && (
+        // #10195: each place of the finding, nearest the bed first, so it can be found.
+        <div data-testid={`places-${diagnostic.key}`} className="text-[12px] text-subtle">
+          <ol className="mt-0.5 list-decimal space-y-0.5 pl-5 sb-num">
+            {places.slice(0, PLACES_SHOWN).map((place, index) => (
+              <li key={index}>{describePlace(place)}</li>
+            ))}
+          </ol>
+          {places.length > PLACES_SHOWN && (
+            <Disclosure summary={`${places.length - PLACES_SHOWN} more places`}>
+              <ol start={PLACES_SHOWN + 1} className="mt-0.5 list-decimal space-y-0.5 pl-5 sb-num">
+                {places.slice(PLACES_SHOWN).map((place, index) => (
+                  <li key={index}>{describePlace(place)}</li>
+                ))}
+              </ol>
+            </Disclosure>
+          )}
+        </div>
       )}
       {diagnostic.why && <p className="mt-0.5 text-[12px] text-faint">{diagnostic.why}</p>}
       <SourceList sources={diagnostic.sources} />
