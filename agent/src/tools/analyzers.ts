@@ -77,8 +77,8 @@ const request = {
     .boolean()
     .optional()
     .describe(
-      "The print's mesh repair (#10166), as print_output takes it. On, the mesh checks (SB1001, SB1002, SB1004, " +
-        "SB1005, SB1006) judge the repaired mesh the print slices (#10191), and the report's `mesh` is `repaired`. " +
+      "The print's mesh repair (#10166), as print_output takes it. On, the checks that need the geometry input " +
+        "(the SB100x mesh checks) judge the repaired mesh the print slices (#10191), and the report's `mesh` is `repaired`. " +
         'While the repair runs `mesh` is `repair_pending` and those checks are in `skipped`: run again. ' +
         'Omit for the file as it is.',
     ),

@@ -58,7 +58,7 @@ export const MESH_REPAIR_PENDING_TEXT =
 
 /** #10191 — said when the repaired file is too large for the checks to read. */
 export const MESH_REPAIR_UNREAD_TEXT =
-  'The repaired file is too large for the mesh checks to read. The print repairs the file before the slice.'
+  'The repaired file is too large for the checks to read. The print repairs the file before the slice.'
 
 /** A text-sized link button, for the actions inside a sentence. */
 const INLINE = 'h-auto p-0 text-[12px] text-inherit underline underline-offset-2 hover:text-foreground'

@@ -25,7 +25,7 @@ from scadbuddy.analyzers.component import DECISIONS
 from scadbuddy.analyzers.context import AnalysisContext
 from scadbuddy.analyzers.decisions import PostgresDecisionStore
 from scadbuddy.analyzers.model import Analyzer, AnalyzerDiagnostic, Fix, Source, change
-from scadbuddy.analyzers.repaired import REPAIR_PENDING
+from scadbuddy.analyzers.repaired import REPAIR_PENDING, REPAIR_UNREAD
 from scadbuddy.analyzers.sources import ACCESSED
 from scadbuddy.api.accepted_fixes import analysis_request
 from scadbuddy.api.analyzers import _newest_render
@@ -33,8 +33,10 @@ from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.bambuddy import print_run
 from scadbuddy.bambuddy.prime_tower import slice_no_sparse, tower_overrides
 from scadbuddy.bambuddy.print_run import PrintRunRequest
+from scadbuddy.bambuddy.print_source import LibrarySource
 from scadbuddy.bambuddy.uploads import LibraryCopy
 from scadbuddy.core.paths import DataPaths
+from scadbuddy.core.problems import ApiError
 from scadbuddy.library.outputs import OutputMeta, OutputStore
 from scadbuddy.render import repair
 from scadbuddy.render.bambu3mf import write_bambu_3mf
@@ -893,6 +895,108 @@ def test_while_the_repair_runs_the_mesh_checks_wait_and_say_so(
     ready = _run(client, output_id, detail="advanced", request={"repair_mesh": True})
     assert ready["mesh"] == "repaired"
     assert "SB1006" not in _ids(ready)
+
+
+def test_a_repaired_file_too_large_to_keep_leaves_no_check_a_mesh(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repair that changed the mesh and whose file is too large to keep
+    (`REPAIRED_LARGEST`): no check judges the file as found. The mesh checks and plate
+    fit, which reads the output's 3MF, are skipped with the reason."""
+    repair.forget_repairs()
+    monkeypatch.setattr(repair, "REPAIRED_LARGEST", 1)
+    output_id = make_output(client, model)
+    rewrite_model(client, output_id, _speck_beside_a_cube)
+
+    as_found = _run(client, output_id, detail="advanced")
+    assert "SB1006" in _ids(as_found)
+    assert "SB4001" not in {row["id"] for row in as_found["skipped"]}
+
+    # Every run of the file: the first one's repair, then its kept report.
+    for _ in range(2):
+        unread = _run(client, output_id, detail="advanced", request={"repair_mesh": True})
+        assert unread["mesh"] == "repair_unread"
+        assert "SB1006" not in _ids(unread)
+        inputs = {row["name"]: row for row in unread["inputs"]}
+        for name in ("geometry", "output"):
+            assert inputs[name] == {"name": name, "available": False, "reason": REPAIR_UNREAD}
+        skipped = {row["id"]: row for row in unread["skipped"]}
+        assert [row["name"] for row in skipped["SB1006"]["missing"]] == ["geometry"]
+        assert [row["name"] for row in skipped["SB4001"]["missing"]] == ["output"]
+
+
+def _speck_library_file(tmp_path: Path) -> None:
+    """Library file 89 is the speck beside a cube, with the routes a print's read of
+    it asks Bambuddy (`LibrarySource.load`)."""
+    out = tmp_path / "speck.3mf"
+    _speck_beside_a_cube(out)
+    library_routes(89, out.read_bytes())
+    respx.get(f"{API}/library/files/89/plates").mock(
+        return_value=httpx.Response(200, json={"file_id": 89, "plates": []})
+    )
+
+
+@respx.mock
+def test_a_library_file_is_judged_on_its_repaired_mesh(client: TestClient, tmp_path: Path) -> None:
+    """#10191 for a library file on Bambuddy's path: the repaired copy is read as the
+    library file is, and the finding the repair removes is not reported."""
+    repair.forget_repairs()
+    configure(client)
+    bambuddy_routes()
+    _speck_library_file(tmp_path)
+
+    as_found = _run_library(client, 89, detail="advanced")
+    on = _run_library(client, 89, detail="advanced", request={"repair_mesh": True})
+
+    assert as_found["mesh"] == "as_found" and "SB1006" in _ids(as_found)
+    assert on["mesh"] == "repaired"
+    assert "SB1006" not in _ids(on)
+    assert _geometry_input(on)["available"] is True
+    # The library file's cached analysis is the stored file's.
+    assert "SB1006" in _ids(_run_library(client, 89, detail="advanced"))
+
+
+@respx.mock
+def test_a_library_files_repaired_copy_is_read_within_the_read_budget(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """#2087: the repaired copy of a library file spends the request's read budget, as
+    the stored file's read does."""
+    repair.forget_repairs()
+    configure(client)
+    bambuddy_routes()
+    _speck_library_file(tmp_path)
+    assert _geometry_input(_run_library(client, 89))["available"] is True
+
+    tight = _run_library(
+        client, 89, request={"repair_mesh": True, "read_budget": {"max_triangles": 4}}
+    )
+
+    assert tight["mesh"] == "repaired"
+    geometry = _geometry_input(tight)
+    assert geometry["available"] is False
+    assert geometry["reason"].startswith("the repaired 3MF cannot be analysed: ")
+
+
+@respx.mock
+def test_a_library_file_whose_repair_cannot_be_read_is_judged_as_found(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A library file the repair's own read refuses: the run answers, with the file as
+    found and its own findings."""
+    repair.forget_repairs()
+    configure(client)
+    bambuddy_routes()
+    _speck_library_file(tmp_path)
+
+    async def refused(*args: Any, **kwargs: Any) -> Any:
+        raise ApiError(502, "Bambuddy did not answer")
+
+    monkeypatch.setattr(LibrarySource, "load", refused)
+    report = _run_library(client, 89, detail="advanced", request={"repair_mesh": True})
+
+    assert report["mesh"] == "as_found"
+    assert "SB1006" in _ids(report)
 
 
 def test_a_run_request_carries_the_repair_to_the_analyzers() -> None:
