@@ -1124,6 +1124,11 @@ class OutputStore:
             # Outside the `try` above: an error of the caller's block is never a lost blob.
             yield RoleRead(path, ref.sha256)
 
+    def model_key(self, output_id: str) -> str | None:
+        """The blob key of the output's model file; ``None`` when the row names none.
+        Raises `OutputNotFoundError`. Blocking."""
+        return self._blob_key(output_id, "model")
+
     def model_sha(self, output_id: str) -> str | None:
         """The sha256 a reader of the model reads now: the index's of the model blob the
         row names, ``None`` when there is none. Blocking."""
@@ -1415,6 +1420,17 @@ class OutputStore:
             )
         await asyncio.to_thread(self._keep_geometry, output_id, plate, analysis, read.sha256)
         return analysis
+
+    def cached_geometry(self, output_id: str, plate: int = 1) -> GeometryAnalysis | None:
+        """The plate's analysis :meth:`geometry` would answer without measuring the
+        file; ``None`` when it would measure it. Blocking."""
+        return self._cached_geometry(output_id, plate)
+
+    def keep_geometry(self, output_id: str, analysis: GeometryAnalysis, model_sha: str) -> None:
+        """Keep ``analysis``, measured elsewhere on the model file of ``model_sha``
+        (#10216, `render_checks/checks.py`), as :meth:`geometry` keeps its own: the row
+        is written only while the output's model is still that file. Blocking."""
+        self._keep_geometry(output_id, analysis.plate, analysis, model_sha)
 
     def _cached_geometry(self, output_id: str, plate: int) -> GeometryAnalysis | None:
         """The row's analysis of this `ANALYSIS_VERSION`. Blocking."""

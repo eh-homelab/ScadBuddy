@@ -241,9 +241,16 @@ def mesh_repair_worker(
 ) -> Worker:
     """The worker of :func:`mesh_repair_queue`. Unversioned: a Standalone Activity has no
     workflow to pin, and each attempt is whole in one process."""
+    # Here, not at the top: `mesh_check` imports this module.
+    from scadbuddy.workflows.mesh_check import MeshCheckActivities
+
     return Worker(
         client,
         task_queue=mesh_repair_queue(render_queue),
-        activities=[(activities or MeshRepairActivities()).mesh_repair],
+        # The saved outputs' mesh_check (#10216) shares the queue and its slots.
+        activities=[
+            (activities or MeshRepairActivities()).mesh_repair,
+            MeshCheckActivities().mesh_check,
+        ],
         max_concurrent_activities=MAX_CONCURRENT,
     )

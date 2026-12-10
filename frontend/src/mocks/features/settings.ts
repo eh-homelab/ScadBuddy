@@ -310,8 +310,11 @@ function putSettings(body: Record<string, unknown>) {
             ? (value ?? [...fixtures.DEFAULT_ASSET_FETCH_DOMAINS])
             : name === 'filament_shopping_auto_add_empty' ||
               name === 'filament_preset_mirror' ||
-              name === 'filament_auto_add_unknown_rfid'
+              name === 'filament_auto_add_unknown_rfid' ||
+              name === 'render_mesh_check'
               ? (value ?? true)
+              : name === 'render_mesh_check_severity'
+                ? (value ?? 'warning')
               : name === 'filament_label_template'
                 ? (value ?? { template: 'roll_50x25', width_mm: null, height_mm: null })
                 : name === 'filament_label_output'

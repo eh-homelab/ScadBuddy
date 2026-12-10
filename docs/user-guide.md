@@ -398,6 +398,12 @@ Top to bottom, the dialog is:
   - **SB1006, loose pieces too small to print.** A part has specks smaller than one
     line of filament. They slice as stray dots or not at all. **Repair the mesh**
     removes them.
+
+  ScadBuddy also runs the mesh checks in the background each time you save an output,
+  so the dialog opens with the result and does not measure the file again. Settings ›
+  Printing › Printing defaults has the switch (**Check each saved output's mesh**, on
+  by default) and the level that counts as a finding (**Notify me from**: warnings and
+  errors by default). A finding you dismissed for the model is not counted.
 - **Slice summary** — the time and filament of the last slice, under the preview. After
   a slice, the slicer's own warnings for the plate show here, for example "floating
   regions". They are advisory, in the same color as a Warning in Checks, and they do not

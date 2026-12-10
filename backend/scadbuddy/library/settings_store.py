@@ -667,6 +667,12 @@ class StoredSettings(BambuddyIds):
     #: (`filament/bb_sync_passes.py` `PASS_TTL_DAYS_DEFAULT`). Stored only: the
     #: housekeeping's activity sweep reads it.
     filament_sync_pass_ttl_days: int | None = None
+    #: #10216: a saved output's mesh is checked in the background
+    #: (`analyzers/render_checks.py`). On by default. Stored only: the API reads it when
+    #: an output is saved.
+    render_mesh_check: bool = True
+    #: #10216: the least severe open finding of that check that sends a notice.
+    render_mesh_check_severity: Literal["error", "warning", "info"] = "warning"
     #: #7157: the label template the Labels page and the labels PDF use (R-7157-2).
     #: ``None``: `label_templates.DEFAULT_TEMPLATE`. Stored only.
     filament_label_template: LabelTemplateChoice | None = None
@@ -1084,6 +1090,12 @@ class SettingsPatch(BaseModel):
     #: #6905: days a sync pass's history row is kept, 1 to ten years; ``null`` puts back
     #: the default, 30.
     filament_sync_pass_ttl_days: int | None = Field(default=None, ge=1, le=3650)
+    #: #10216: whether a saved output's mesh is checked in the background; ``null`` puts
+    #: back the default (on).
+    render_mesh_check: bool | None = None
+    #: #10216: the least severe finding that sends a notice; ``null`` puts back the
+    #: default, ``warning``.
+    render_mesh_check_severity: Literal["error", "warning", "info"] | None = None
     #: #7157: the label template; ``null`` puts back the 50 x 25 mm roll label.
     filament_label_template: LabelTemplateChoice | None = None
     #: #7216: the labels output; ``null`` puts back a PDF at 300 dpi.
@@ -1399,6 +1411,10 @@ DEFAULT_PLATE: Setting[str | None] = Setting("default_plate")
 LAN_REQUIRE_PLATE_CLEAR: Setting[bool] = Setting("lan_require_plate_clear")
 LAN_QUEUE_WHEN_BUSY: Setting[bool] = Setting("lan_queue_when_busy")
 FRONT_DOOR_IDENTITY: Setting[bool] = Setting("front_door_identity")
+RENDER_MESH_CHECK: Setting[bool] = Setting("render_mesh_check")
+RENDER_MESH_CHECK_SEVERITY: Setting[Literal["error", "warning", "info"]] = Setting(
+    "render_mesh_check_severity"
+)
 FRONT_DOOR_ISSUER: Setting[str | None] = Setting("front_door_issuer")
 FRONT_DOOR_AUDIENCE: Setting[str | None] = Setting("front_door_audience")
 FRONT_DOOR_JWKS_URL: Setting[str | None] = Setting("front_door_jwks_url")
