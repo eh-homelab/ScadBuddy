@@ -1,7 +1,9 @@
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { cn } from '@/lib/utils'
 import type { FilamentPresetOption, PresetRef, SlotNeed, SpoolOption } from '../../api/types'
 import { presetLabels, refKey } from '../../lib/printChoices'
+import { SLOT_SELECT, SLOT_SELECT_ROW } from './slotSelect'
 
 type Props = {
   slot: SlotNeed
@@ -77,13 +79,21 @@ export function SlotPreset({ slot, presets, chosen, size, spool, onChange }: Pro
       materialFamily(row.filament_type) === family ||
       (chosen !== undefined && refKey(row.ref) === refKey(chosen)),
   )
+  const chosenRow = chosen ? offered.find((row) => refKey(row.ref) === refKey(chosen)) : undefined
+  // The whole name, for a value the select cuts (#10220).
+  const shown = chosen ? (labels.get(refKey(chosen)) ?? chosenRow?.name ?? '') : own.label
   return (
-    <div className="grid gap-1">
+    <div className={SLOT_SELECT_ROW}>
       <Label htmlFor={id} className="text-xs font-normal text-muted-foreground">
         Filament preset
       </Label>
       <Select value={chosen ? refKey(chosen) : OWN} onValueChange={(next) => onChange(slot.slot_id, next === OWN ? '' : next)}>
-        <SelectTrigger id={id} className="h-8 w-full max-w-md text-xs" aria-label={`Filament preset for slot ${slot.slot_id}`}>
+        <SelectTrigger
+          id={id}
+          className={cn('h-8 w-full max-w-md text-xs', SLOT_SELECT)}
+          aria-label={`Filament preset for slot ${slot.slot_id}`}
+          title={shown || undefined}
+        >
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
