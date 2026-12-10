@@ -251,6 +251,7 @@ from scadbuddy.rack.usage import (
     record_seen,
     save_picks,
 )
+from scadbuddy.render import repair as repair_module
 from scadbuddy.render.bambu3mf import (
     FilamentMap,
     PartSettingsUnwritableError,
@@ -1792,7 +1793,7 @@ async def check_repair(
     if not done:
         return RepairChecked(pending=True)
     repaired, report = running.result()
-    if kept_repair(key) is None:
+    if len(repaired) > repair_module.REPAIRED_LARGEST:
         # Too large to keep: every check of the file judges the tower on it as found.
         return RepairChecked(report, False, None)
     return RepairChecked(report, False, repaired)
