@@ -143,6 +143,9 @@ WarningKind = Literal[
     # #6781 — a by-object print of a plate that is one object of several colours: by
     # object has no effect, and the slicer changes filament on every layer. Names the plate.
     "by-object-one-object",
+    # #10165: what the slicer said of a plate it sliced, in its own words (floating
+    # regions, large overhangs). Names the plate.
+    "slicer",
 ]
 
 
@@ -277,6 +280,16 @@ class FilamentWarning(BaseModel):
     #: the answer when ``None``, so every other warning reads as before.
     plate_id: int | None = Field(default=None, exclude_if=lambda value: value is None)
     message: str
+
+
+def slicer_warnings(texts: Sequence[str], plate_id: int) -> list[FilamentWarning]:
+    """A sliced plate's warnings (`native_slices.warnings`: the slicer's own text, after
+    the prepare's) as the run's and the dialog's ``slicer`` warnings, each once."""
+    return [
+        FilamentWarning(kind="slicer", plate_id=plate_id, message=text)
+        for text in dict.fromkeys(text.strip() for text in texts)
+        if text
+    ]
 
 
 class FilamentPlan(BaseModel):

@@ -4918,9 +4918,11 @@ def finish_run(
     planned: PlannedRun,
     outcomes: list[QueueOutcome],
     queued: list[QueuedPlate] | None = None,
+    slice_warnings: Sequence[FilamentWarning] = (),
 ) -> PrintRunResult:
     """Report what was queued, with each plate's rack picks and warnings (``queued``,
-    one per outcome, and a LAN start's own, #4545), linked to Bambuddy's queue unless
+    one per outcome, and a LAN start's own, #4545) and what the slicer said of each
+    plate the run sliced (``slice_warnings``, #10165), linked to Bambuddy's queue unless
     its settings are gone (``None``)."""
     warnings = list(planned.warnings)
     if queued and all(plate.picks for plate in queued):
@@ -4931,7 +4933,7 @@ def finish_run(
         warnings = [warning for warning in warnings if warning not in swapped]
     lan = [outcome.lan.warnings for outcome in outcomes if outcome.lan is not None]
     lan += [o.handed_over.warnings for o in outcomes if o.handed_over is not None]
-    for plate_warnings in [*(plate.warnings for plate in queued or []), *lan]:
+    for plate_warnings in [*(plate.warnings for plate in queued or []), *lan, slice_warnings]:
         # A rack warning repeated on every plate is one fact, shown once (spec §6).
         warnings += [warning for warning in plate_warnings if warning not in warnings]
     if not outcomes and planned.lan_start:

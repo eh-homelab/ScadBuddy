@@ -486,6 +486,7 @@ class RunActivities:
         row = await heartbeating(self._started(input))
         if row.status == "completed" and row.sliced_blob_key is not None:
             key = row.sliced_blob_key
+            warnings = row.warnings
         else:
             result = await self._waited(row.workflow_id)
             if result.status != "completed" or result.sliced_blob_key is None:
@@ -493,13 +494,16 @@ class RunActivities:
                 code = result.failure_status or (422 if result.refused else 502)
                 raise _run_failed(code, "The slice failed", failure)
             key = result.sliced_blob_key
+            warnings = result.warnings
         if input.run_id is not None:
             # A LAN run's own file (#6122), held while the slice's row still holds it.
             held = await asyncio.to_thread(hold_run_file, self.slicing.refs.pool, input.run_id, key)
             if not held:
                 # The run ended first (#6586): its read URL of the key is then refused.
                 logger.debug("print run %s ended before it held %s", input.run_id, key)
-        return NativeSliced(slice_id=row.id, preset_key=row.preset_key, sliced_blob_key=key)
+        return NativeSliced(
+            slice_id=row.id, preset_key=row.preset_key, sliced_blob_key=key, warnings=warnings
+        )
 
     async def _started(self, input: SliceRunInput) -> NativeSlice:
         """The slice started, or the dialog's joined: its row."""

@@ -87,6 +87,38 @@ describe('the print renderer', () => {
     expect(print).toHaveAttribute('aria-current', 'step')
   })
 
+  it("lists the run's warnings, the slicer's among them (#10165)", async () => {
+    const floating = 'It seems object part.stl has floating regions. Please re-orient the object or enable support generation.'
+    const warned: PrintRun = {
+      ...printedRun,
+      id: 'run-warned',
+      result: {
+        ...printedRun.result!,
+        warnings: [
+          { kind: 'mixed-materials', message: 'PLA and PETG are chosen together.' },
+          { kind: 'slicer', plate_id: 1, message: floating },
+        ],
+      },
+    }
+    recordMockPrintRun(warned)
+    seedActivity([runRow(warned)])
+    renderPage(<ActivityDrawer id="print_run:run-warned" onClose={() => {}} />)
+    const warnings = await screen.findByRole('group', { name: 'Warnings' })
+    expect(within(warnings).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'PLA and PETG are chosen together.',
+      floating,
+    ])
+  })
+
+  it('shows no warnings section for a run with none', async () => {
+    const quiet: PrintRun = { ...printedRun, id: 'run-quiet', result: { ...printedRun.result!, warnings: [] } }
+    recordMockPrintRun(quiet)
+    seedActivity([runRow(quiet)])
+    renderPage(<ActivityDrawer id="print_run:run-quiet" onClose={() => {}} />)
+    await screen.findByRole('list', { name: 'How it was made' })
+    expect(screen.queryByRole('group', { name: 'Warnings' })).toBeNull()
+  })
+
   it('shows the printer id, shortened, when no facet names it', async () => {
     seedActivity([runRow(printedRun)])
     renderPage(<ActivityDrawer id={`print_run:${printedRun.id}`} onClose={() => {}} />)

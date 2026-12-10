@@ -17,6 +17,7 @@ from typing import Annotated, BinaryIO, Literal
 
 from fastapi import Query, status
 
+from scadbuddy.bambuddy.filaments import slicer_warnings
 from scadbuddy.bambuddy.preview import (
     MAX_SLICED_BYTES,
     PreviewSlot,
@@ -152,6 +153,7 @@ async def read_native_preview(slicing: Slicing, slice_id: int, subject: str) -> 
     answer.filament_used_g = read.filament_used_g
     answer.filament_changes = read.filament_changes
     answer.warnings = row.warnings
+    answer.slice_warnings = slicer_warnings(row.warnings, row.plate_id)
     return answer
 
 

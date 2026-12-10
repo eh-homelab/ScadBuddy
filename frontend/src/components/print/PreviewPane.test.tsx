@@ -49,6 +49,31 @@ function pane(
   )
 }
 
+describe("PreviewPane: the slicer's warnings of a sliced plate (#10165)", () => {
+  const floating: FilamentWarning = {
+    kind: 'slicer',
+    plate_id: 1,
+    message: 'It seems object part.stl has floating regions. Please re-orient the object or enable support generation.',
+  }
+
+  it("shows what the slicer said under the slice's figures", () => {
+    pane({ ...slice([{ slot_id: 1, grams: 19 }]), slice_warnings: [floating] })
+    const said = screen.getByTestId('slicer-warnings')
+    expect(said).toHaveTextContent(floating.message)
+    expect(screen.getByTestId('slice-summary')).toContainElement(said)
+  })
+
+  it('hides them while the slice is stale, which the next slice may contradict', () => {
+    pane({ ...slice([{ slot_id: 1, grams: 19 }]), slice_warnings: [floating] }, plan, slots, true)
+    expect(screen.queryByTestId('slicer-warnings')).toBeNull()
+  })
+
+  it('shows no list for a slice the slicer said nothing of', () => {
+    pane(slice([{ slot_id: 1, grams: 19 }]))
+    expect(screen.queryByTestId('slicer-warnings')).toBeNull()
+  })
+})
+
 describe('PreviewPane: where the slice departs from the plan (#2449)', () => {
   it('says nothing of a stale slice, which the next slice may contradict (#3208)', () => {
     pane(
