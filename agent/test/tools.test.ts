@@ -2666,9 +2666,14 @@ describe('binary results: inline under the cap, a link over it', () => {
     expect(JSON.stringify(library.content)).toContain('takes an output')
   })
 
+  // The route's own sentences (`backend/scadbuddy/api/printing.py` `_require_printer`,
+  // `_registry_id`), so the test shows what the model reads.
   it.each([
-    [404, 'There is no printer 00000000-0000-4000-8000-000000000000. Send the id of a printer the printers list gives.'],
-    [422, 'printer must be a printer id, a UUID as the printers list gives it.'],
+    [404, 'There is no printer 00000000-0000-4000-8000-000000000000. Send the `id` of a printer the printers list gives.'],
+    [
+      422,
+      "`printer` must be a printer's id, a UUID as the printers list gives it; 'H2C' is not one. For a Bambuddy printer's number, send `printer_id`.",
+    ],
   ])("says the print route's own reason when it refuses the printer with a %i (#10193)", async (status, detail) => {
     server.use(
       http.get(`${BACKEND}/api/v1/print/outputs/${OUT}/printer.3mf`, () =>
