@@ -55,10 +55,21 @@ describe('describeLocation', () => {
       places: [place(30, 2), place(15, 5)],
     }
     expect(describeLocation(location)).toBe('2 located places · all inside a 18.0 × 6.0 × 4.0 mm region')
+    // The message counts every place; the line says so when fewer are located.
+    expect(describeLocation({ ...location, places_total: 2 })).toBe(
+      '2 located places · all inside a 18.0 × 6.0 × 4.0 mm region',
+    )
+    expect(describeLocation({ ...location, places_total: 140 })).toBe(
+      '2 of 140 places located · all inside a 18.0 × 6.0 × 4.0 mm region',
+    )
     expect(describePlace(place(30, 2))).toBe('x 31.0, y 4.0, 2.0 mm above the bed · 2.0 × 2.0 × 0.2 mm')
     // One place is the finding's own region.
     expect(describeLocation({ ...location, places: [place(15, 5)] })).toBe(
       'a 18.0 × 6.0 × 4.0 mm region',
+    )
+    // One place located of several still says so.
+    expect(describeLocation({ ...location, places: [place(15, 5)], places_total: 3 })).toMatch(
+      /^1 of 3 places located · a /,
     )
   })
 

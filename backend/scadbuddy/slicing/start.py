@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import timedelta
+from typing import NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 from temporalio.api.enums.v1 import WorkflowExecutionStatus
@@ -24,7 +25,12 @@ from scadbuddy.slicing.profiles import Profiles
 from scadbuddy.slicing.store import NativeSlice, NativeSliceStore, native_workflow_id
 from scadbuddy.workflows.commands import SHORT_TASK_TIMEOUT
 from scadbuddy.workflows.slicing import SliceWorkflow
-from scadbuddy.workflows.slicing_models import SLICE_PLATE, SliceWorkflowInput
+from scadbuddy.workflows.slicing_models import (
+    PREPARE_ACTIVITY,
+    RECORD_ACTIVITY,
+    SLICE_PLATE,
+    SliceWorkflowInput,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -211,25 +217,47 @@ async def sweep_native_slices(
     return await store.sweep(finished_older_than)
 
 
-async def slice_progress(temporal: Client, workflow_id: str) -> SliceProgress | None:
-    """The last heartbeat of the execution's pending ``slice_plate``, None when there is
-    none (preparing, recording, done) or it has not beaten yet. The worker's first beat
-    is all zeros (`SliceProgress::default`), so a slice that started reads 0, not None.
-    An execution Temporal has no record of (never started, or past its retention) is
-    None too (Task 12 review M1)."""
+class SliceState(NamedTuple):
+    """Where a running slice's execution stands (`slice_state`)."""
+
+    #: The last heartbeat of the pending ``slice_plate``; None when there is none
+    #: (preparing, recording, done) or it has not beaten yet.
+    progress: SliceProgress | None
+    #: True while the prepare activity is pending, False while the slice or the record
+    #: activity is. None when no activity is pending (between two activities, done, or
+    #: an execution Temporal has no record of).
+    preparing: bool | None
+
+
+async def slice_state(temporal: Client, workflow_id: str) -> SliceState:
+    """`SliceState` of the execution, from its pending activities. The worker's first
+    beat is all zeros (`SliceProgress::default`), so a slice that started reads 0, not
+    None. An execution Temporal has no record of (never started, or past its retention)
+    reads as nothing pending (Task 12 review M1)."""
     try:
         description = await temporal.get_workflow_handle(workflow_id).describe()
     except RPCError as error:
         if error.status == RPCStatusCode.NOT_FOUND:
-            return None
+            return SliceState(None, None)
         raise
+    preparing: bool | None = None
     for pending in description.raw_description.pending_activities:
-        if pending.activity_type.name != SLICE_PLATE:
+        name = pending.activity_type.name
+        if name == PREPARE_ACTIVITY:
+            preparing = True
+        elif name == RECORD_ACTIVITY:
+            preparing = False
+        if name != SLICE_PLATE:
             continue
         if not pending.heartbeat_details.payloads:
-            return None
+            return SliceState(None, False)
         (progress,) = await temporal.data_converter.decode(
             pending.heartbeat_details.payloads[:1], [SliceProgress]
         )
-        return progress if isinstance(progress, SliceProgress) else None
-    return None
+        return SliceState(progress if isinstance(progress, SliceProgress) else None, False)
+    return SliceState(None, preparing)
+
+
+async def slice_progress(temporal: Client, workflow_id: str) -> SliceProgress | None:
+    """`slice_state`'s ``progress``."""
+    return (await slice_state(temporal, workflow_id)).progress

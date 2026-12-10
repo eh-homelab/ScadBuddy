@@ -260,6 +260,7 @@ def test_each_floating_start_has_its_own_place() -> None:
     location = found.location
     assert location is not None and location.bbox is not None
     assert [place.height_mm for place in location.places] == pytest.approx([2.0, 5.0])
+    assert location.places_total == 2
     low, high = location.places
     assert low.bbox.min == pytest.approx((30, 8, 2), abs=0.5)
     assert low.bbox.size[:2] == pytest.approx((3, 1), abs=0.5)
