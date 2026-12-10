@@ -35,6 +35,7 @@ from scadbuddy.render.bambu3mf import (
 )
 from scadbuddy.render.repair import RepairReport, repaired_3mf
 from scadbuddy.render.split import ColourPart
+from scadbuddy.slicing.project import MAX_PROJECT_FILAMENTS
 from tests.api.test_print_filaments import prepared
 from tests.api.test_print_run_choices import run_routes
 from tests.api.test_send import API, upload_route
@@ -516,6 +517,25 @@ def test_one_plate_of_several_colours_has_one_preset_per_filament(
     config = _config(response.content)
     assert config["filament_settings_id"] == [PETG, PLA, PETG]
     assert _colours(config) == [SPOOL_COLOURS[spool] for spool in (9, 2, 10)]
+
+
+def test_a_file_that_lists_too_many_filaments_is_refused_before_any_plan(
+    client: TestClient, model: str
+) -> None:
+    """A 3MF is uploaded content: the filaments it lists size every per-filament list of
+    the project, so a count past Bambu Studio's own limit is a 422 that says why."""
+    count = MAX_PROJECT_FILAMENTS + 1
+    colours = [f"#{slot:06X}" for slot in range(1, count + 1)]
+    output_id = prepared(client, model)
+    rewrite_model(client, output_id, lambda path: _write_plates(path, [[1]], colours))
+    upload_route(COPY)
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert f"lists {count} filaments" in detail
+    assert f"at most {MAX_PROJECT_FILAMENTS}" in detail
 
 
 # ── #10171: the export, read by Bambu Studio itself ───────────────────────────

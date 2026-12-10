@@ -49,7 +49,12 @@ from scadbuddy.render.bambu3mf import (
 from scadbuddy.slicing.presets import build_presets
 from scadbuddy.slicing.process_values import applied_to_copy
 from scadbuddy.slicing.profiles import ProfileError, ProfileImageError
-from scadbuddy.slicing.project import ProjectFilamentsError, project_settings
+from scadbuddy.slicing.project import (
+    ProjectFilamentsError,
+    TooManyFilamentsError,
+    check_filament_count,
+    project_settings,
+)
 from scadbuddy.slicing.start import NativeSliceStarter
 
 #: The id :meth:`ExportSource.file_to_print` answers: the copy is in no library.
@@ -173,6 +178,25 @@ def _own_colours(payload: bytes) -> list[str]:
     return [colour for colour in colours if isinstance(colour, str)]
 
 
+def _bounded(payload: bytes, source: ExportSource) -> int:
+    """How many filaments ``payload`` lists, or the route's 422 past
+    ``project.MAX_PROJECT_FILAMENTS``: the count sizes every per-filament list of the
+    project, and the file is uploaded content."""
+    try:
+        listed = json.loads(_own_settings(payload)).get("filament_colour")
+    except (KeyError, ValueError, AttributeError, zipfile.BadZipFile):
+        return 0
+    count = len(listed) if isinstance(listed, list) else 0
+    try:
+        check_filament_count(count)
+    except TooManyFilamentsError as error:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"{source.subject.key} cannot be exported: {error}",
+        ) from None
+    return count
+
+
 def project_plan(
     plates: Sequence[PlatePlan],
     used: Mapping[int, AbstractSet[int]] | None,
@@ -190,7 +214,10 @@ def project_plan(
     does not print holds padding there (``resolver.resolve``), so plate 1's plan alone
     described one filament of a ten-plate file. A slot no plate prints keeps the
     padding of a plan that reaches it, as a print of the file slices it, or the first
-    resolved preset when no plan does. ``None`` when no plate has a plan."""
+    resolved preset when no plan does. ``None`` when no plate has a plan. Bambu Studio
+    needs a preset for each filament the file lists, used or not
+    (``filament_variant_lengths_valid``), so the width is the file's count; the caller
+    bounds it, and a wider plan raises ``TooManyFilamentsError``."""
     plans = [(plate.plate_id, plate.plan) for plate in plates if plate.plan is not None]
     if not plans:
         return None
@@ -198,6 +225,7 @@ def project_plan(
     if not first.filament_presets:
         return first
     width = max(filaments, *(len(plan.filament_presets) for _, plan in plans))
+    check_filament_count(width)
     presets: list[PresetRef] = []
     colours: list[str] = []
     overrides: dict[int, dict[str, ProcessValue]] = {}
@@ -242,6 +270,10 @@ async def printer_export(
     :func:`~scadbuddy.bambuddy.preview.planned_slice`'s. Each refusal is the run's own:
     a slot with no spool, a printer the plan cannot serve, a layout that does not fit
     (422), a preset this Bambu Studio lacks (422), no profiles (503)."""
+    payload = await source.fetched_3mf(client)
+    if payload is not None:
+        # Before any plan: nothing is sized by a count past the limit.
+        _bounded(payload, source)
     planned = await planned_slice(
         client,
         source,
@@ -259,17 +291,24 @@ async def printer_export(
     laid_out = source.laid_out
     if laid_out is None:
         raise ApiError(status.HTTP_409_CONFLICT, f"{source.subject.key} has no layout to export")
+    filaments = _bounded(laid_out, source)
     known = await known_slots(source)
-    plan = project_plan(
-        planned.plates,
-        None
-        if known is None
-        else {
-            plate.plate_id: {need.slot_id for need in known(plate.plate_id).filaments}
-            for plate in planned.plates
-        },
-        filaments=len(_own_colours(laid_out)),
-    )
+    try:
+        plan = project_plan(
+            planned.plates,
+            None
+            if known is None
+            else {
+                plate.plate_id: {need.slot_id for need in known(plate.plate_id).filaments}
+                for plate in planned.plates
+            },
+            filaments=filaments,
+        )
+    except TooManyFilamentsError as error:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"{source.subject.key} cannot be exported: {error}",
+        ) from None
     if plan is None:
         raise ApiError(status.HTTP_409_CONFLICT, f"{source.subject.key} has no layout to export")
     try:
@@ -291,6 +330,11 @@ async def printer_export(
         return await asyncio.to_thread(written)
     except ProfileImageError as error:
         raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from None
+    except TooManyFilamentsError as error:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"{source.subject.key} cannot be exported: {error}",
+        ) from None
     except ProjectFilamentsError as error:
         # Never a file that Bambu Studio opens as geometry only (#10171).
         raise ApiError(

@@ -37,6 +37,10 @@ opens on, through the run's own planner (`bambuddy/preview.py` `planned_slice` w
   the plates' plans into one: each filament of the file takes the preset, colour and
   filament settings of a plate that prints it. A printed slot with no spool is the
   print's own 422 ("Plate N: Slot N has no spool chosen.").
+- A file that lists more filaments than `slicing/project.py` `MAX_PROJECT_FILAMENTS`
+  (Bambu Studio's `MAX_PHYSICAL_FILAMENT_COUNT`, `src/libslic3r/Model.hpp`, v02.09.02.62)
+  is refused with a 422 before any plan: the count sizes each per-filament list of the
+  project, and a 3MF is uploaded content.
 - `slicing/project.py` `project_config` refuses presets that are not one per filament of
   the file (`ProjectFilamentsError`, a 409). Bambu Studio refuses such a config
   (`filament_variant_lengths_valid`, PrintConfig.cpp, v02.09.02.62) and loads the

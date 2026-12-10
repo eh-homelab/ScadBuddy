@@ -10,7 +10,9 @@ import pytest
 from scadbuddy.slicing.presets import PresetFiles, apply_overrides
 from scadbuddy.slicing.profiles import Profiles
 from scadbuddy.slicing.project import (
+    MAX_PROJECT_FILAMENTS,
     ProjectFilamentsError,
+    TooManyFilamentsError,
     project_config,
     project_settings,
 )
@@ -205,3 +207,27 @@ def test_ten_h2c_filaments_pass_bambu_studios_length_check() -> None:
     assert len(config["filament_ids"]) == 10
     # The process, each filament, the printer (`PresetBundle::full_fff_config`).
     assert len(config["different_settings_to_system"]) == 12
+
+
+def _many(profiles: Profiles, count: int) -> tuple[dict[str, Any], PresetFiles]:
+    own = {**OWN, "filament_colour": ["#FF0000"] * count}
+    files = _files(profiles).model_copy(
+        update={"filaments": [_doc(profiles.filament("Test PLA"))] * count}
+    )
+    return own, files
+
+
+def test_a_project_holds_bambu_studios_most_filaments(profiles: Profiles) -> None:
+    own, files = _many(profiles, MAX_PROJECT_FILAMENTS)
+
+    config = project_config(own, files, profiles)
+
+    assert len(config["filament_settings_id"]) == MAX_PROJECT_FILAMENTS
+    assert len(config["filament_self_index"]) == MAX_PROJECT_FILAMENTS
+
+
+def test_more_filaments_than_bambu_studio_holds_are_refused(profiles: Profiles) -> None:
+    own, files = _many(profiles, MAX_PROJECT_FILAMENTS + 1)
+
+    with pytest.raises(TooManyFilamentsError):
+        project_config(own, files, profiles)
