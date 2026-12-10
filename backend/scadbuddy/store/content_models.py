@@ -29,6 +29,8 @@ BlobKind = Literal[
     "fleet_transcript",
     "fleet_file",
     "webhook",
+    #: A mesh repair's repaired file (#10217, `workflows/mesh_repair.py` `REPAIRED_KIND`).
+    "repaired",
 ]
 #: What a put stores: bytes, or a seekable file read from its start, which is hashed and
 #: uploaded a chunk at a time rather than held whole (#503).
@@ -81,6 +83,7 @@ SWEPT_KINDS: tuple[BlobKind, ...] = (
     "tag_dump",
     "scan_image",
     "webhook",
+    "repaired",
 )
 
 
