@@ -79,6 +79,9 @@ func (f *fakeTmux) Run(_ context.Context, stdin []byte, args ...string) ([]byte,
 		if a == "has-session" {
 			return nil, errors.New("can't find session")
 		}
+		if a == "capture-pane" {
+			return []byte("\x1b[1m> \x1b[0mhello\n"), nil
+		}
 	}
 	return nil, nil
 }
@@ -253,5 +256,62 @@ func TestNothingIsListedWhileNoCommandWaits(t *testing.T) {
 	w.r.Run(context.Background(), 0)
 	if len(w.core.claimed) != 0 {
 		t.Fatalf("claimed %v", w.core.claimed)
+	}
+}
+
+func (w *world) capture(id string) {
+	s := session
+	w.core.waiting = append(w.core.waiting, Command{ID: id, Kind: "capture", SessionID: &s})
+}
+
+func TestACaptureReportsTheSessionsPaneWithItsColors(t *testing.T) {
+	w := newWorld(t, false)
+	w.capture("c1")
+	w.r.Run(context.Background(), 1)
+	got := w.core.reports["c1"]
+	if got.Result != "done" || got.Text == nil || *got.Text != "\x1b[1m> \x1b[0mhello\n" {
+		t.Fatalf("report %+v", got)
+	}
+	last := strings.Join(w.tmux.calls[len(w.tmux.calls)-1], " ")
+	if last != "-S /tmp/tmux-1000/default capture-pane -p -e -t %4" {
+		t.Fatalf("calls %v", w.tmux.calls)
+	}
+	for _, c := range w.tmux.calls {
+		if c[2] == "send-keys" || c[2] == "paste-buffer" || c[2] == "load-buffer" {
+			t.Fatalf("a capture typed: %v", c)
+		}
+	}
+}
+
+func TestACaptureOfASessionNotInTmuxOrGoneFails(t *testing.T) {
+	w := newWorld(t, false)
+	w.rows = []discover.Row{{SessionID: session, Live: true, PID: 999}}
+	w.capture("c1")
+	w.r.Run(context.Background(), 1)
+	if got := w.core.reports["c1"]; got.Reason != "not-in-tmux" || got.Text != nil {
+		t.Fatalf("report %+v", got)
+	}
+	w.rows = []discover.Row{{SessionID: session, Live: true, PID: 4242}}
+	w.tmux.fail = "capture-pane"
+	w.capture("c2")
+	w.r.Run(context.Background(), 1)
+	if got := w.core.reports["c2"]; got.Reason != "pane-gone" || got.Text != nil {
+		t.Fatalf("report %+v", got)
+	}
+}
+
+// A capture's report that fails is not kept to send again: the pane's text stays in memory no
+// longer than one report, and the view asks for the next capture.
+func TestAFailedCaptureReportIsNotKept(t *testing.T) {
+	w := newWorld(t, false)
+	w.capture("c1")
+	w.core.failNext = &registry.ProblemError{Status: 503}
+	w.r.Run(context.Background(), 1)
+	if len(w.r.unsent) != 0 {
+		t.Fatalf("kept %v", w.r.unsent)
+	}
+	w.r.Run(context.Background(), 0)
+	if _, ok := w.core.reports["c1"]; ok {
+		t.Fatal("reported again")
 	}
 }

@@ -777,10 +777,17 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   session needs a live row on that machine with a `tmux_pane` (422 `not-in-tmux`; no row 404
   `unknown-session`). `SendTextProblem` refuses a blank text and every control character but a
   new line and a tab. Audit `fleet.tmux-send` with the text's length and SHA-256, never the text.
+- `POST /api/v1/fleet/sessions/{session_id}/tmux-capture {machine_id}` (class `person`, #9904):
+  a read-only view of the session's pane, gated exactly as a send (`fleet_tmux_send`, the person
+  check, a live row with a `tmux_pane`). It answers `{state, pane, reason, captured_at}`: the
+  newest capture of that pane this person asked for that fleetd answered (`done` with the pane's
+  text, or `failed` with fleetd's reason), deleting its row, or `waiting`; then it queues the next
+  capture unless one of the person's is in flight. No audit names a capture.
 - `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, commandable, machines: [{machine_id, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`
-  is on), the newest commands with no text and the last week's Remote Control results.
+  is on), the newest commands but captures, with no text, and the last week's Remote Control
+  results.
 
 A machine holds at most `commandsWaitingMax` pending commands (409 `too-many-commands`). A
 command's state reads `expired` when it waited `commandMaxAge` (5 minutes) unclaimed, and
@@ -791,9 +798,10 @@ pending ones; `GET …/machines/{machine_id}/commands` lists them with no text; 
 it from the row (409 `not-pending` for any other; 409 `tmux-off`, and the command `failed`, when
 its setting went off meanwhile; 403 `tmux-not-allowed`, and the command `failed`, when the person
 who asked no longer passes the person check: their token no longer registered the machine and
-`fleet_tmux_any_person` is off); `POST …/commands/{id}/result {result, reason, tmux_session}`
-records `done` or `failed` (the same result again changes nothing; 409 `not-claimed`). An
-expired send's text, any machine's, is cleared at each enqueue, each list of commands, each
+`fleet_tmux_any_person` is off); `POST …/commands/{id}/result {result, reason, tmux_session,
+text}` records `done` or `failed` (the same result again changes nothing; 409 `not-claimed`;
+`text`, the pane's text, only for a capture, else 422). An expired send's text, any machine's, is
+cleared, and an expired capture is deleted with its text, at each enqueue, each list of commands, each
 fleetd rescan read and each `GET /api/v1/fleet/tmux` (`clearExpiredTexts`). The same clearing is
 the activity `fleet.clear_expired_texts` (#9527, `internal/fleet/text_expiry.go`), in the workflow
 `FleetTextExpiry`, which the Schedule `scadbuddy-fleet-text-expiry-<queue>` starts every 5 minutes

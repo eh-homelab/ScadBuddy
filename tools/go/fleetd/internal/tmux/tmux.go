@@ -1,5 +1,6 @@
 // Package tmux finds the tmux pane a Claude Code session runs in and types into it, and starts
-// Claude Code in a new detached tmux session (#9413, spec 2026-12-01-fleet-tmux-sessions-design).
+// Claude Code in a new detached tmux session (#9413, spec 2026-12-01-fleet-tmux-sessions-design), and
+// reads a pane for a read-only view (#9904).
 // It follows the claude-conductor plugin's "tmux method" (scripts/conductor.sh): a session starts
 // as `tmux new-session -d -s <name> -c <dir>` with the `claude` command line typed into its
 // shell, so the tmux session stays when claude exits, and text is submitted with load-buffer,
@@ -151,6 +152,19 @@ func Find(ctx context.Context, r Runner, procRoot string, pid int) (Pane, error)
 		}
 	}
 	return Pane{}, ErrPaneGone
+}
+
+// Capture is the pane's visible text with its colors as escape sequences (capture-pane -p -e). A
+// pane that went away is ErrPaneGone.
+func Capture(ctx context.Context, r Runner, p Pane) ([]byte, error) {
+	out, err := r.Run(ctx, nil, "-S", p.Socket, "capture-pane", "-p", "-e", "-t", p.ID)
+	if errors.Is(err, ErrNoTmux) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, ErrPaneGone
+	}
+	return out, nil
 }
 
 // TypeKeys types literal into the pane as keys, then Enter.

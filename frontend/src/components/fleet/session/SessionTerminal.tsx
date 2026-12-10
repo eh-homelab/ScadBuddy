@@ -1,0 +1,156 @@
+import { useEffect, useMemo, useState } from 'react'
+import { ApiError } from '../../../api/client'
+import type { SessionHost } from '../../../api/fleetSession'
+import { captureFleetPane, type PaneView } from '../../../api/fleetTmux'
+import { formatFullTime, timeAgo } from '../../../lib/format'
+import { cn } from '@/lib/utils'
+import { REASON_TEXT } from '../TmuxControls'
+import type { SessionTmux } from './SessionContext'
+import { cssOf, parseAnsi } from './ansi'
+
+/** How soon the view reads the pane again after each answer. */
+export const PANE_POLL_MS = 2_000
+/** How long the view waits for fleetd before it says the machine may be offline. */
+export const PANE_OFFLINE_MS = 30_000
+
+/**
+ * #9904 — each machine's view of the session's tmux pane, read-only: core's `tmux-capture`, read
+ * again every `PANE_POLL_MS` while the tab is open. It is gated as a send, so where the person may
+ * not send it shows why instead. Typing stays the Context tab's "Type" control.
+ */
+export function SessionTerminal({ sessionId, hosts, tmux }: { sessionId: string; hosts: SessionHost[]; tmux: SessionTmux }) {
+  if (hosts.length === 0) return <p className="text-muted-foreground">No machine reported this session.</p>
+  return (
+    <div className="flex flex-col gap-6">
+      {hosts.map((host) => (
+        <HostTerminal key={host.machine_id} sessionId={sessionId} host={host} tmux={tmux} />
+      ))}
+    </div>
+  )
+}
+
+/** Why the host shows no view, undefined when it may, or null while the tmux read has not answered. */
+function terminalBlocked(host: SessionHost, tmux: SessionTmux): string | null | undefined {
+  if (tmux.refused instanceof ApiError && tmux.refused.status === 403)
+    return 'Viewing a terminal needs you signed in yourself, or a caller that Settings › Administration › "Who else may do what a signed-in person does" names.'
+  if (!host.live) return 'Not in tmux: the session has ended.'
+  if (!host.tmux_pane) return 'Not in tmux: fleetd did not see this session in a tmux pane.'
+  if (!tmux.tmux) return tmux.refused ? 'Could not read the send settings.' : null
+  if (!tmux.tmux.send) return 'Viewing a terminal is off: it needs typing into sessions on (Settings, Administration: fleet_tmux_send).'
+  if (!tmux.tmux.commandable.includes(host.machine_id))
+    return 'Only the person whose token registered this machine may view its terminal, unless fleet_tmux_any_person is on.'
+  return undefined
+}
+
+function HostTerminal({ sessionId, host, tmux }: { sessionId: string; host: SessionHost; tmux: SessionTmux }) {
+  const blocked = terminalBlocked(host, tmux)
+  return (
+    <section aria-label={`Terminal on ${host.hostname}`} className="flex flex-col gap-2">
+      <h2 className="font-medium">{host.hostname}</h2>
+      {blocked === null ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Reading the send settings
+        </p>
+      ) : blocked !== undefined ? (
+        <p className="text-sm text-muted-foreground">{blocked}</p>
+      ) : (
+        <PaneCapture sessionId={sessionId} host={host} />
+      )}
+    </section>
+  )
+}
+
+interface Capture {
+  view?: PaneView
+  pane?: string
+  error?: Error
+  /** Since when no capture has answered, and how long that was at the last answer, in ms. */
+  waitingFrom?: number
+  waited?: number
+}
+
+/** Reads the pane at mount and again `PANE_POLL_MS` after each answer, while the page is shown. */
+function usePaneCapture(sessionId: string, machineId: string): Capture {
+  const [capture, setCapture] = useState<Capture>({})
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const read = async () => {
+      if (!document.hidden) {
+        try {
+          const view = await captureFleetPane(sessionId, machineId, controller.signal)
+          const now = Date.now()
+          setCapture((was) => {
+            const waitingFrom = view.state === 'waiting' ? (was.waitingFrom ?? now) : undefined
+            return {
+              view,
+              pane: view.state === 'done' ? (view.pane ?? '') : was.pane,
+              waitingFrom,
+              waited: waitingFrom === undefined ? undefined : now - waitingFrom,
+            }
+          })
+        } catch (cause) {
+          if (controller.signal.aborted) return
+          setCapture((was) => ({ ...was, error: cause instanceof Error ? cause : new Error(String(cause)) }))
+        }
+      }
+      if (!controller.signal.aborted) timer = setTimeout(() => void read(), PANE_POLL_MS)
+    }
+    void read()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [sessionId, machineId])
+  return capture
+}
+
+function PaneCapture({ sessionId, host }: { sessionId: string; host: SessionHost }) {
+  const capture = usePaneCapture(sessionId, host.machine_id)
+  const runs = useMemo(() => parseAnsi(capture.pane ?? ''), [capture.pane])
+  return (
+    <>
+      <CaptureStatus capture={capture} />
+      {capture.pane !== undefined && (
+        <pre
+          aria-label={`The tmux pane of session ${sessionId.slice(0, 8)} on ${host.hostname}`}
+          className="overflow-x-auto rounded-sb p-3 font-mono text-xs leading-tight"
+          style={{ '--terminal-bg': '#1e1e1e', '--terminal-fg': '#e5e5e5', backgroundColor: 'var(--terminal-bg)', color: 'var(--terminal-fg)' } as React.CSSProperties}
+        >
+          {runs.map((run, index) => (
+            <span key={index} style={cssOf(run.style)}>
+              {run.text}
+            </span>
+          ))}
+        </pre>
+      )}
+    </>
+  )
+}
+
+/** The newest answer as one line: a refusal, fleetd's failure, a long wait, or when the pane was read. */
+function CaptureStatus({ capture }: { capture: Capture }) {
+  const { view, error, waited } = capture
+  const problem = error
+    ? `Could not read the terminal: ${error.message}`
+    : view?.state === 'failed'
+      ? `Could not read the terminal: ${view.reason ? (REASON_TEXT[view.reason] ?? view.reason) : 'no reason given'}`
+      : waited !== undefined && waited >= PANE_OFFLINE_MS
+        ? `The machine has not answered for ${Math.round(waited / 1000)} seconds: fleetd may be offline.`
+        : undefined
+  return (
+    <p role="status" className={cn('text-xs', problem ? 'text-warn' : 'text-muted-foreground')}>
+      {problem ??
+        (view?.captured_at && view.state === 'done' ? (
+          <>
+            Read <time dateTime={view.captured_at} title={formatFullTime(Date.parse(view.captured_at))}>{timeAgo(view.captured_at)}</time>, read again every{' '}
+            {PANE_POLL_MS / 1000} seconds
+          </>
+        ) : capture.pane !== undefined ? (
+          'Read again every ' + PANE_POLL_MS / 1000 + ' seconds'
+        ) : (
+          'Waiting for fleetd to read the pane'
+        ))}
+    </p>
+  )
+}

@@ -1,5 +1,5 @@
 import { HttpResponse, http } from 'msw'
-import type { FleetTmux, TmuxCommand } from '../../api/fleetTmux'
+import type { FleetTmux, PaneView, TmuxCommand } from '../../api/fleetTmux'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
 
 /**
@@ -11,6 +11,8 @@ import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
  * `commandable`. `putInTmux(sessionId)` puts another session in a pane on the laptop.
  * `notAPerson()` answers every route 403 `not_a_person`, as core does for a caller that is not a
  * person signed in themselves (an anonymous caller, a token, a delegated session).
+ * `tmux-capture` (#9904) is gated as the send and answers `setPaneCapture`'s answer, by default
+ * `PANE_TEXT` captured now; `paneCaptures()` counts the reads.
  */
 
 const PANE_SESSION = FLEET_SESSIONS[0]!.session_id
@@ -35,6 +37,11 @@ let paneSessions = new Set([PANE_SESSION])
 let commands: TmuxCommand[] = []
 let seq = 0
 
+/** The mock's pane: a prompt in color, as `tmux capture-pane -p -e` writes it. */
+export const PANE_TEXT = '\x1b[1m\x1b[32m>\x1b[0m run the tests\n\x1b[33m⏺\x1b[0m Bash(go test ./...)\n  ⎿  ok\n'
+let capture: Omit<PaneView, 'captured_at'> = { state: 'done', pane: PANE_TEXT, reason: null }
+let captures = 0
+
 export function reset() {
   spawn = false
   send = false
@@ -43,6 +50,17 @@ export function reset() {
   paneSessions = new Set([PANE_SESSION])
   commands = []
   seq = 0
+  capture = { state: 'done', pane: PANE_TEXT, reason: null }
+  captures = 0
+}
+
+/** What the next capture reads answer. */
+export function setPaneCapture(next: Omit<PaneView, 'captured_at'>) {
+  capture = next
+}
+
+export function paneCaptures(): number {
+  return captures
 }
 
 export function setFleetTmux(on: { spawn?: boolean; send?: boolean }) {
@@ -154,5 +172,21 @@ export const handlers = [
     if (!paneSessions.has(sessionId) || machineId !== LAPTOP.id)
       return problem(422, 'that session is not a live session in a tmux pane on that machine', 'not-in-tmux')
     return HttpResponse.json(queued({ machine_id: machineId, kind: 'send', session_id: sessionId, text_length: [...text].length }))
+  }),
+
+  http.post('/api/v1/fleet/sessions/:sessionId/tmux-capture', async ({ params, request }) => {
+    if (anonymous) return notPerson()
+    const sessionId = String(params.sessionId)
+    const { machine_id: machineId } = (await request.json()) as { machine_id?: unknown }
+    if (typeof machineId !== 'string') return problem(422, 'the body needs machine_id', 'invalid')
+    const no = refused(machineId, 'fleet_tmux_send', send)
+    if (no) return no
+    const session = FLEET_SESSIONS.find((known) => known.session_id === sessionId)
+    if (!session?.hosts.some((host) => host.machine.id === machineId)) return problem(404, 'that session has no row on that machine', 'unknown-session')
+    if (!paneSessions.has(sessionId) || machineId !== LAPTOP.id)
+      return problem(422, 'that session is not a live session in a tmux pane on that machine', 'not-in-tmux')
+    captures += 1
+    const answer: PaneView = { ...capture, captured_at: capture.state === 'waiting' ? null : new Date().toISOString() }
+    return HttpResponse.json(answer)
   }),
 ]

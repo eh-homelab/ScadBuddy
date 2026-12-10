@@ -32,6 +32,16 @@ four tabs:
   length limit and the audit. "Start Remote Control" types `/remote-control`. The tab shows a
   control only where core would take the send. Otherwise it says why: the caller is neither a person signed in themselves nor a caller the setting `person_routes_also_allow` names (core's tmux routes set `auth.Route.PersonAlso`, as the other fleet routes do), the session
   ended or is in no pane, the setting is off, or the machine is not one the person may command.
+- **Terminal** ([#9904](https://github.com/eh-homelab/ScadBuddy/issues/9904)): for each machine,
+  the session's tmux pane as `tmux capture-pane -p -e` shows it, with its colors
+  (`session/ansi.ts` turns the SGR sequences into styled text and drops every other escape
+  sequence; nothing renders as HTML). It is read-only: typing stays "Type" on the Context tab.
+  While the tab is open it reads core's `tmux-capture` again 2 seconds after each answer
+  (`PANE_POLL_MS`), and fleetd answers at its next `--interval` poll. It has the send's rules,
+  and says why it shows no pane in the same way: not in tmux (ended, or in no pane), the
+  setting `fleet_tmux_send` off, or another person's machine. A failed capture says fleetd's
+  reason (pane gone), and 30 seconds with no answer (`PANE_OFFLINE_MS`) says the machine may be
+  offline.
 
 Above the tabs, the page shows where the session ran (each host's machine, directory, branch and
 head) and the `owner/repo#N` references it named, each linked to GitHub.

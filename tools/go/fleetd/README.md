@@ -595,11 +595,14 @@ many commands wait. Only when that count is above zero does fleetd list them
    (`PATH`, then `~/.local/bin/claude`, then `~/.claude/local/claude`), and runs
    `tmux new-session -d -s <name> -c <dir>` with `CLAUDE_CONFIG_DIR` set when the first
    `--config-dir` is not `~/.claude`, then pastes the `claude` command line into the new
-   pane's shell and presses Enter.
+   pane's shell and presses Enter. A capture (#9904, the session page's read-only Terminal view)
+   finds the pane as a send does and reads it with `tmux capture-pane -p -e -t <pane>`; it
+   types nothing.
 3. Reports `done` or `failed` with a reason code (`POST …/commands/{id}/result`): `not-in-tmux`,
    `pane-gone`, `no-tmux`, `name-taken`, `tmux-failed`, `session-not-live`, `outside-home`,
-   `no-claude` or `tmux-off`. A report that fails is sent again at the next poll; a command is
-   never run twice.
+   `no-claude` or `tmux-off`. A capture's `done` carries the pane's text. A report that fails is
+   sent again at the next poll, except a capture's, which is dropped so the pane's text is not
+   kept; a command is never run twice. fleetd never logs a send's text or a capture's.
 
 The rescan watch reads the count, so fleetd runs no command when the rotator's state does not
 read (it logs "the rotator is off", and then that tmux commands are off for that reason). `--no-rotate` does not stop them; `--no-tmux` does.
