@@ -2107,6 +2107,56 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     expect(await screen.findByText(FILAMENT_VALUES_NONE_TEXT)).toBeInTheDocument()
   })
 
+  it('"Repair the mesh" is off by default and sends nothing (#10166)', async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const checks = watch('POST', '/check')
+    const runs = watch('POST', '/run')
+    renderPicker()
+    await loaded()
+    expect(screen.getByTestId('mesh-repair')).toHaveAttribute('aria-checked', 'false')
+    await waitFor(() => expect(checks.bodies.length).toBeGreaterThan(0))
+    for (const body of checks.bodies) expect(body).not.toHaveProperty('repair_mesh')
+    expect(screen.queryByTestId('mesh-repair-report')).not.toBeInTheDocument()
+    expect(runs.bodies).toHaveLength(0)
+  })
+
+  it('"Repair the mesh" on sends repair_mesh, shows what it changes and is remembered (#10166)', async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const checks = watch('POST', '/check')
+    const runs = watch('POST', '/run')
+    const remembered = watch('PUT', '/choices')
+    const { user } = renderPicker()
+    await loaded()
+
+    await user.click(screen.getByTestId('mesh-repair'))
+    expect(screen.getByTestId('mesh-repair')).toHaveAttribute('aria-checked', 'true')
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ repair_mesh: true }))
+    expect(await screen.findByTestId('mesh-repair-report')).toHaveTextContent('2 loose pieces removed')
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await screen.findByTestId('queued-items')
+    await waitFor(() => expect(remembered.bodies).toHaveLength(1))
+
+    expect(runs.bodies[0]).toMatchObject({ repair_mesh: true })
+    expect(remembered.bodies[0]).toMatchObject({ repair_mesh: true })
+  })
+
+  it('opens on a remembered "Repair the mesh" (#10166)', async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...nativeChoicesView,
+          model_choices: { printer_id: null, filament_plan: [], repair_mesh: true },
+        }),
+      ),
+    )
+    const checks = watch('POST', '/check')
+    renderPicker()
+    await loaded()
+    await waitFor(() => expect(screen.getByTestId('mesh-repair')).toHaveAttribute('aria-checked', 'true'))
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ repair_mesh: true }))
+  })
+
   it('the switch is on by default and sends nothing', async () => {
     server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
     const checks = watch('POST', '/check')

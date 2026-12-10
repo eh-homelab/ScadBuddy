@@ -250,7 +250,15 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   as SB1004, SB1005 and SB1006 (the method and its time bounds are in the module's
   docstring; a change to what the analysis stores raises `ANALYSIS_VERSION`). The agent's
   `print_output` runs the analyzers before a print and refuses an open error finding
-  (`agent/src/tools/print.ts` `analysePrint`); the print dialog blocks on none. `render/meshmatch.py`
+  (`agent/src/tools/print.ts` `analysePrint`); the print dialog blocks on none.
+  `render/repair.py` `repair_3mf` (#10166) is the print's "Repair the mesh"
+  (`PrintRunRequest.repair_mesh`, a remembered choice, off when omitted): with Manifold
+  (`manifold3d`) it rebuilds each part of a ScadBuddy-layout 3MF as a closed solid, drops
+  specks and zero-area triangles, unites touching pieces, trims below the bed and cuts out
+  small floating starts, and reports what it changed (`RepairReport`, which the check
+  answers as `PrintCheck.mesh_repair`). `bambuddy/send.py` `_laid_out_for` runs it on the
+  copy the print slices when `Target.repair` is set; a change that makes an older repaired
+  copy wrong raises `REPAIR_VERSION`, which is part of the copy's key. `render/meshmatch.py`
   matches points and triangles in numpy (trimesh's proximity needs rtree, not installed).
 - `backend/scadbuddy/workflows/arrange.py` — Arrange's packer (spec 2026-09-27 §7): goals,
   quarter turns, filament signatures, every plate checked with `plate.fit_problem`;

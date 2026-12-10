@@ -66,6 +66,8 @@ function describeChoices(choices: ModelPrintChoices, printerName: (id: number | 
   if (choices.force_colour_match === false) parts.push('any colour')
   // #9992 — the same for "Apply filament process values".
   if (choices.filament_process_values === false) parts.push('no filament process values')
+  // #10166 — off is the default, so only "on" is worth naming.
+  if (choices.repair_mesh === true) parts.push('mesh repair')
   return parts.join(' · ') || 'Choices remembered'
 }
 

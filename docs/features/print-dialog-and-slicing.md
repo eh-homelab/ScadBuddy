@@ -38,6 +38,22 @@ process values reach the slice; off, none does. Bambuddy's slicer has no channel
 so its plan never sets the flag, whatever the request says. A quote records the switch with
 its print setup (`orders/quote.py` `SETUP_FIELDS`) and its print takes it from the quote,
 and Print again opens on the one the run chose (`RecordedChoices`).
+The switch "Repair the mesh" (#10166, `PrintRunRequest.repair_mesh`) is off when omitted
+and is a remembered choice (`ModelPrintChoices.repair_mesh`; nothing remembered reads as
+off). On, the copy the print slices is repaired before it is laid out
+(`bambuddy/send.py` `_laid_out_for`, `render/repair.py` `repair_3mf`): each part is
+rebuilt as a closed solid with Manifold, its loose specks and zero-area triangles are
+dropped, its touching pieces are united, what dips below the bed is trimmed, and small
+floating starts are cut out a layer at a time. The stored file is never changed, and a
+repaired copy has its own key (`send.Target.key`). A sliced file, a file ScadBuddy did
+not lay out, and a painted, negative or open part are left as they are. The check
+answers what the repair changes in the file (`PrintCheck.mesh_repair`, a `RepairReport`
+with a one-line `summary`), which the dialog lists under the switch
+(`components/print/MeshRepairSwitch.tsx`). A quote records the switch with its print
+setup and its print takes it from the quote; the agent's `print_output`,
+`order_item_quote` and `remember_model_print_choices` take `repair_mesh`. The module's
+docstring has the steps, the limits and the measured time.
+
 The check, asked for the baselines (`process_values`), names what the slice would apply:
 `PrintCheck.filament_process_values` (each slot's `per_part` and `print_wide` values) and
 `filament_print_wide` (one value per key over the plate's slots), both `null` when the

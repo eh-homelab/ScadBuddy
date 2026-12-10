@@ -51,6 +51,8 @@ export interface PrintCheckState {
    * process's (`filament_process_values`); `null` when the slice takes none or they are not read.
    */
   filamentProcessValues: SlotProcessValues[] | null
+  /** #10166 — what "Repair the mesh" changes in the file (`mesh_repair`); `null` when not asked. */
+  meshRepair: NonNullable<PrintCheck['mesh_repair']> | null
   /** #9992 — the print-wide values the slice takes of those (`filament_print_wide`), or `null`. */
   filamentPrintWide: NonNullable<PrintCheck['filament_print_wide']> | null
   /** #9992 — the keys of each slot's filament values rounded to fit a control (`slot_inexact`). */
@@ -145,6 +147,7 @@ export function usePrintCheck(
     processInexact: values?.verdict.process_inexact ?? [],
     slotPartSettings: (values?.verdict.slot_part_settings as PartSettingsMap | null | undefined) ?? null,
     filamentProcessValues: values?.verdict.filament_process_values ?? null,
+    meshRepair: state.error ? null : (answer?.verdict.mesh_repair ?? null),
     filamentPrintWide: values?.verdict.filament_print_wide ?? null,
     slotInexact: values?.verdict.slot_inexact ?? {},
     filamentValuesUnknown: values?.verdict.filament_values_unknown ?? false,

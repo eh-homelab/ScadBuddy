@@ -2108,6 +2108,33 @@ def test_the_check_gives_no_high_flow_warning_when_the_status_is_unreadable(
 
 
 @respx.mock
+def test_the_check_says_what_the_mesh_repair_changes_only_when_asked(
+    client: TestClient, model: str, paths: DataPaths
+) -> None:
+    """#10166: the report of `render/repair.py` for the file, with "Repair the mesh" on."""
+    output_id = two_colour_output(client, model, paths)
+    run_routes()
+    respx.get(f"{API}/printers/1/status").mock(return_value=httpx.Response(503))
+    asked = {**body(tier="standard", nozzles=[{"size": "0.4"}]), "filament_plan": ONE_ON_LEFT}
+
+    plain = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
+    off = client.post(
+        f"/api/v1/print/outputs/{output_id}/check", json={**asked, "repair_mesh": False}
+    )
+    on = client.post(
+        f"/api/v1/print/outputs/{output_id}/check", json={**asked, "repair_mesh": True}
+    )
+
+    assert (plain.status_code, off.status_code, on.status_code) == (200, 200, 200), on.text
+    assert plain.json()["mesh_repair"] is None
+    assert off.json()["mesh_repair"] is None
+    report = on.json()["mesh_repair"]
+    assert (report["changed"], report["skipped"]) == (False, None)
+    assert [len(each["parts"]) for each in report["objects"]] == [2]
+    assert all(part["skipped"] is None for part in report["objects"][0]["parts"])
+
+
+@respx.mock
 @pytest.mark.parametrize(
     "choices",
     [
@@ -2143,6 +2170,7 @@ def test_the_check_gives_the_runs_choice_refusal_word_for_word(
         "process_inexact": [],
         "slot_inexact": {},
         "prime_tower": None,
+        "mesh_repair": None,
         "filament_process_values": None,
         "filament_print_wide": None,
         "filament_values_unknown": False,

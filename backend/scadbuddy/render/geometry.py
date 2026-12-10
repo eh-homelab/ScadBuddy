@@ -1589,7 +1589,9 @@ def analyze_geometry(
     )
 
 
-def analyze_3mf(path: Path, *, warnings: Sequence[str] = (), plate: int = 1) -> GeometryAnalysis:
+def analyze_3mf(
+    path: Path | IO[bytes], *, warnings: Sequence[str] = (), plate: int = 1
+) -> GeometryAnalysis:
     """:func:`analyze_geometry` over one plate of a ScadBuddy 3MF, with the render's
     warnings saying which parts are split fallbacks."""
     parts, plates, placed_z = _plate_parts(path, plate)

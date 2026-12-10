@@ -262,6 +262,7 @@ from scadbuddy.render.bambu3mf import (
     takes_part_defaults,
 )
 from scadbuddy.render.plate import plate_for
+from scadbuddy.render.repair import RepairReport, repair_report
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.own_presets import sb_ref
 from scadbuddy.slicing.process_values import per_part, print_wide, slot_process_values
@@ -420,6 +421,9 @@ class PrintRunRequest(BaseModel):
     #: process values" switch. Omitted is on. Only the native slicer applies them;
     #: Bambuddy's slicer never does, whatever this says.
     filament_process_values: bool | None = None
+    #: Repair the file's meshes before the slice (#10166): the "Repair the mesh" switch
+    #: (`render/repair.py`). Omitted is off. Only a file ScadBuddy laid out is repaired.
+    repair_mesh: bool | None = None
     #: Accepted analyzer fixes this print applies (#284), by the decision id
     #: ``POST /analyzers/fixes/apply`` answered (``accepted_changes[].decision_id`` on a
     #: run). Before the run starts each is checked again against this request: one no
@@ -674,6 +678,7 @@ class RecordedChoices(BaseModel):
     supports: SupportsChoice | None = None
     prime_tower: PrimeTowerChoice | None = None
     filament_process_values: bool | None = None
+    repair_mesh: bool | None = None
 
     @classmethod
     def of(cls, request: PrintRunRequest) -> RecordedChoices:
@@ -686,6 +691,7 @@ class RecordedChoices(BaseModel):
             supports=request.supports,
             prime_tower=request.prime_tower,
             filament_process_values=request.filament_process_values,
+            repair_mesh=request.repair_mesh,
         )
 
 
@@ -1262,6 +1268,9 @@ class PrintCheck(BaseModel):
     #: request chooses (#6758, :func:`check_tower`), with a fix the dialog and the agent
     #: send as process overrides. ``None`` when there is no tower to judge.
     prime_tower: TowerCheck | None = None
+    #: What "Repair the mesh" changes in the file (#10166, :func:`check_repair`); ``None``
+    #: when the request does not ask for it or there is no file to repair.
+    mesh_repair: RepairReport | None = None
     #: The process values of each slot's ScadBuddy filament preset that the slice applies
     #: (#9992), for the plate the check covers; only a slot that has some is listed. On a
     #: copy with a painted part on the plate, the slice writes no per-part value
@@ -1701,6 +1710,20 @@ def _names_a_printer(
     )
 
 
+async def check_repair(
+    client: BambuddyClient | None, source: PrintSource, request: PrintRunRequest
+) -> RepairReport | None:
+    """What the print's "Repair the mesh" changes in ``source`` (#10166,
+    `render/repair.py` `repair_report`), from the source's one fetch. ``None`` when the
+    request does not ask for the repair, for a sliced file and for one with no bytes."""
+    if request.repair_mesh is not True or source.is_sliced:
+        return None
+    payload = await source.fetched_3mf(client)
+    if payload is None:
+        return None
+    return await traced_thread("print_check.mesh_repair", repair_report, payload)
+
+
 async def check_tower(
     client: BambuddyClient | None,
     source: PrintSource,
@@ -2021,6 +2044,7 @@ async def check_print(
     # #6758: the tower the request chooses, judged before the slice.
     with span("print_check.tower"):
         prime_tower = await check_tower(client, source, request, prepared.printer_model)
+    mesh_repair = await check_repair(client, source, request)
     # Last, so the reads above (`read` keeps each preset's answer) are not made again.
     baselines = (
         await _part_baselines(
@@ -2068,6 +2092,7 @@ async def check_print(
         rack=rack_view,
         nozzle_plan=nozzle_plan,
         prime_tower=prime_tower,
+        mesh_repair=mesh_repair,
         **baselines,
     )
 
@@ -2329,6 +2354,7 @@ async def _native_check(
     # #6758: the tower the request chooses, judged before the slice.
     with span("print_check.tower"):
         prime_tower = await check_tower(None, source, request, prepared.printer_model)
+    mesh_repair = await check_repair(None, source, request)
     # Last, so the reads above (`read` keeps each preset's answer) are not made again.
     baselines = (
         await _part_baselines(
@@ -2375,6 +2401,7 @@ async def _native_check(
         rack=rack_view,
         nozzle_plan=nozzle_plan,
         prime_tower=prime_tower,
+        mesh_repair=mesh_repair,
         **baselines,
     )
 
@@ -4566,6 +4593,7 @@ async def plan_run(
         # As the print check judges it (`check_tower`): the slice's "No sparse layers",
         # never the file's own value.
         no_sparse_layers=slice_no_sparse(request, source.print_settings),
+        repair=request.repair_mesh is True,
         # #6820: the slicer applies a plate's own settings over the process file, so
         # the request's choices a plate can state are written over the plates' too, the
         # explicit override over the `print_sequence` shorthand, as in the plan below.

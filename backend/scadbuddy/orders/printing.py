@@ -448,6 +448,7 @@ QUOTED_SETUP = (
     "process_overrides",
     "filament_settings",
     "filament_process_values",
+    "repair_mesh",
     "accepted_fixes",
     "filament_profiles",
 )
@@ -509,6 +510,8 @@ def _compared(key: str, value: Any) -> Any:
         return list(value or [])
     if key == "filament_process_values":
         return value is not False
+    if key == "repair_mesh":
+        return value is True
     return value
 
 

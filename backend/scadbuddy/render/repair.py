@@ -1,0 +1,605 @@
+"""Mesh repair before a slice (#10166): the "Repair the mesh" print choice.
+
+:func:`repair_3mf` takes a 3MF that ScadBuddy laid out and returns it with each
+object's parts repaired, and a :class:`RepairReport` of what it changed. Every part it
+rewrites is a closed solid: the work is done with Manifold
+(https://github.com/elalish/manifold, the Python package ``manifold3d``), whose
+booleans keep a solid closed, and a part that Manifold cannot read as a solid is left
+as it is and reported (``not_closed``).
+
+The steps, per object (one build item: the parts that print together):
+
+1. **Clean.** Each part's triangles with a repeated corner are dropped and Manifold
+   builds the solid (:func:`_solid`: from the part's own vertex indices, else with
+   its vertices merged).
+2. **Specks.** A part's islands smaller than
+   :data:`~scadbuddy.render.geometry.SPECK_MM3` are dropped (SB1006's specks, and a
+   closed void that small inside the part).
+3. **Merge.** A part's pieces that touch or overlap (shells stacked face to face, as
+   `render/solids.py` can leave them) are united into one solid, so no face is left
+   inside the part.
+4. **Bed.** When a part starts less than one layer above the object's lowest point
+   (SB1004's gap), every part is cut at the highest such start, so each of those parts
+   rests on the bed. The send places the object again by its new lowest point
+   (``bambu3mf.replate_3mf``). Less than :data:`~scadbuddy.render.geometry.LAYER_MM` is
+   removed.
+5. **Floating starts.** :func:`~scadbuddy.render.geometry.floating_starts` finds the
+   layer islands with nothing under them (SB1005). Each one smaller than
+   :data:`FLOAT_REMOVE_MM2` is cut out, one layer high, from every part; the check
+   runs again, at most :data:`FLOAT_ROUNDS` times and within :data:`BUDGET_S`, until
+   none is left. A larger island is a feature that needs supports: it is left and
+   counted (``floating_left``).
+6. **Specks again**, for the pieces step 5 cut loose.
+
+A part with painting, a part that prints nothing (a negative part), a part its object
+places by a transform, and an object file that two objects share are left as they are.
+A file ScadBuddy did not lay out (``bambu3mf.layout_of``) is returned unchanged.
+
+The file can be an imported, untrusted model: the parse is capped at
+:data:`MAX_TRIANGLES` triangles for the whole file, and the floating check has its own
+bounds (see :mod:`~scadbuddy.render.geometry`).
+
+Measured 2026-12-10 on the 741,040-triangle, four-part sculpt of #10166 (WSL2, Xeon
+E5-2650 v4, ``time.perf_counter`` around :func:`repair_3mf`): 37 s for the whole repair,
+two floating rounds among them; the floating check is most of it (the analysis of the
+same file, which runs that check once, took 36 s). It removed 641 loose pieces and
+48 zero-area triangles, trimmed 0.010 mm at the bed and cut out 20 floating starts;
+the analysis of the repaired file found no bed gap, no floating start, no loose piece
+and no open edge.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import logging
+import threading
+import time
+import zipfile
+from collections import OrderedDict
+from collections.abc import Sequence
+from typing import Literal
+from xml.etree import ElementTree as ET
+
+import manifold3d
+import numpy as np
+import numpy.typing as npt
+import trimesh
+from pydantic import BaseModel, Field, computed_field
+
+from scadbuddy.render.bambu3mf import (
+    CORE_NS,
+    IDENTITY,
+    MODEL_SETTINGS_NAME,
+    PRODUCTION_NS,
+    ROOT_MODEL_NAME,
+    ArchiveTooLargeError,
+    MeshArrays,
+    TooManyTrianglesError,
+    layout_of,
+    object_model,
+    parse_model,
+    rezipped,
+)
+from scadbuddy.render.geometry import (
+    BED_GAP_MIN_MM,
+    LAYER_MM,
+    LINE_WIDTH_MM,
+    SPECK_MM3,
+    _islands,
+    floating_starts,
+)
+from scadbuddy.render.split import ColourPart
+
+logger = logging.getLogger(__name__)
+
+#: A floating island smaller than three line widths square is cut out; a larger one is
+#: a feature.
+FLOAT_REMOVE_MM2 = (3 * LINE_WIDTH_MM) ** 2
+#: The most rounds of "find the floating starts, cut them out" per object.
+FLOAT_ROUNDS = 6
+#: The seconds after which no new round starts, for the whole file.
+BUDGET_S = 60.0
+#: The most triangles a file may hold, every object file together, to be repaired.
+MAX_TRIANGLES = 4_000_000
+#: The 3MF writer keeps six decimals (``bambu3mf._number``), so the repaired vertices
+#: are rounded to them before the last clean.
+DECIMALS = 6
+#: Part of a repaired copy's key (`send.Target.key`): raise it when a change to the
+#: repair makes a copy an older one wrote wrong.
+REPAIR_VERSION = 1
+
+PartSkip = Literal["painted", "negative", "placed", "shared", "not_closed", "empty"]
+FileSkip = Literal["layout", "too_large", "unreadable"]
+
+FloatArray = npt.NDArray[np.float64]
+IntArray = npt.NDArray[np.int64]
+
+
+class PartRepair(BaseModel):
+    """What the repair did to one part (one object file)."""
+
+    file: str
+    name: str = ""
+    triangles_before: int = 0
+    triangles_after: int = 0
+    #: Triangles with a repeated corner, dropped.
+    degenerate_removed: int = 0
+    #: Pieces under :data:`~scadbuddy.render.geometry.SPECK_MM3`, dropped, and their
+    #: volume.
+    specks_removed: int = 0
+    specks_mm3: float = 0.0
+    #: How many fewer pieces the part is after its touching or overlapping pieces were
+    #: united.
+    pieces_merged: int = 0
+    #: The volume cut off below the object's new bed plane.
+    trimmed_mm3: float = 0.0
+    #: The volume cut out under floating starts.
+    floating_removed_mm3: float = 0.0
+    volume_before_mm3: float | None = None
+    volume_after_mm3: float | None = None
+    #: The part's file was rewritten.
+    changed: bool = False
+    #: Why the part was left as it is; None when it was repaired or needed nothing.
+    skipped: PartSkip | None = None
+
+
+class ObjectRepair(BaseModel):
+    """What the repair did to one object (one build item's parts)."""
+
+    object_id: str
+    #: How far the object's bed plane moved up, mm; 0 when no part had a gap.
+    trim_mm: float = 0.0
+    #: Floating starts cut out, over every round, and the rounds run.
+    floating_removed: int = 0
+    floating_rounds: int = 0
+    #: Floating starts left: each larger than :data:`FLOAT_REMOVE_MM2`, or found when
+    #: the rounds or the time ran out.
+    floating_left: int = 0
+    #: The floating check did not run (``GeometryAnalysis.floating_skipped``'s reason).
+    floating_skipped: str | None = None
+    parts: list[PartRepair] = Field(default_factory=list)
+
+
+class RepairReport(BaseModel):
+    """What :func:`repair_3mf` changed."""
+
+    changed: bool = False
+    #: Why the whole file was left as it is.
+    skipped: FileSkip | None = None
+    objects: list[ObjectRepair] = Field(default_factory=list)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def summary(self) -> str:
+        """One line for a log or a person."""
+        if self.skipped is not None:
+            return _FILE_SKIPPED[self.skipped]
+        parts = [part for each in self.objects for part in each.parts]
+        trim = max((each.trim_mm for each in self.objects), default=0.0)
+        left = sum(each.floating_left for each in self.objects)
+        unclosed = sum(1 for part in parts if part.skipped == "not_closed")
+        unchecked = any(each.floating_skipped is not None for each in self.objects)
+        said = [
+            _counted(sum(part.specks_removed for part in parts), "loose piece", "removed"),
+            _counted(
+                sum(part.degenerate_removed for part in parts), "zero-area triangle", "removed"
+            ),
+            _counted(sum(part.pieces_merged for part in parts), "touching piece", "merged"),
+            f"{trim:.3f} mm trimmed at the bed" if trim else "",
+            _counted(
+                sum(each.floating_removed for each in self.objects), "floating start", "removed"
+            ),
+            _counted(left, "floating start", "left"),
+            _counted(unclosed, "part", "not closed and left as found"),
+            "floating starts not checked" if unchecked else "",
+        ]
+        return "; ".join(text for text in said if text) or "nothing to repair"
+
+
+#: What a person reads when the whole file is left as it is.
+_FILE_SKIPPED: dict[FileSkip, str] = {
+    "layout": "not repaired: ScadBuddy did not lay out this file",
+    "too_large": "not repaired: the file has too many triangles",
+    "unreadable": "not repaired: the file cannot be read",
+}
+
+
+def _counted(count: int, noun: str, done: str) -> str:
+    """``"2 loose pieces removed"``; empty for none."""
+    if count == 0:
+        return ""
+    return f"{count} {noun}{'' if count == 1 else 's'} {done}"
+
+
+class _Part:
+    """One part while it is repaired."""
+
+    def __init__(self, report: PartRepair, object_id: int, solid: manifold3d.Manifold) -> None:
+        self.report = report
+        self.object_id = object_id
+        self.solid = solid
+        self.original = solid
+        self.touched = False
+
+
+def _volume(solid: manifold3d.Manifold) -> float:
+    return abs(float(solid.volume()))
+
+
+def _built(vertices: FloatArray, faces: IntArray, *, merge: bool) -> manifold3d.Manifold | None:
+    """Manifold's solid of a mesh, or None when it cannot read it as one. ``merge``:
+    Manifold first joins the vertices of open edges that lie on each other
+    (``Mesh64.merge``)."""
+    if len(faces) == 0:
+        return None
+    try:
+        mesh = manifold3d.Mesh64(
+            vert_properties=np.ascontiguousarray(vertices, dtype=np.float64),
+            tri_verts=np.ascontiguousarray(faces, dtype=np.uint64),
+        )
+        if merge:
+            mesh.merge()
+        solid = manifold3d.Manifold(mesh)
+    except (manifold3d.ManifoldError, ValueError, RuntimeError):
+        # An open mesh, or one whose triangles do not pair up along every edge.
+        return None
+    if solid.status() != manifold3d.Error.NoError or solid.is_empty():
+        return None
+    return solid
+
+
+def _repeated(faces: IntArray) -> npt.NDArray[np.bool_]:
+    """The triangles that name a corner twice."""
+    repeated: npt.NDArray[np.bool_] = (
+        (faces[:, 0] == faces[:, 1]) | (faces[:, 1] == faces[:, 2]) | (faces[:, 0] == faces[:, 2])
+    )
+    return repeated
+
+
+def _solid(vertices: FloatArray, faces: IntArray) -> tuple[manifold3d.Manifold | None, int]:
+    """The solid of a mesh and how many triangles with a repeated corner were dropped;
+    None when Manifold cannot read it as a solid.
+
+    The mesh is tried as its own indices state it, then with the open edges that lie on
+    each other joined, then with every vertex merged by coordinate. The first that is a
+    solid wins: pieces that only touch keep their own vertices that way, so the merge
+    step can unite them, where merged vertices would fuse them along the touching edge.
+    """
+    if len(faces) == 0:
+        return None, 0
+    by_index = _repeated(faces)
+    own = faces[~by_index]
+    for merge in (False, True):
+        solid = _built(vertices, own, merge=merge)
+        if solid is not None:
+            return solid, int(by_index.sum())
+    unique, inverse = np.unique(vertices, axis=0, return_inverse=True)
+    welded = inverse.reshape(-1)[faces]
+    by_coordinate = _repeated(welded)
+    return _built(unique, welded[~by_coordinate], merge=False), int(by_coordinate.sum())
+
+
+def _arrays(solid: manifold3d.Manifold) -> tuple[FloatArray, IntArray]:
+    mesh = solid.to_mesh64()
+    return (
+        np.asarray(mesh.vert_properties, dtype=np.float64)[:, :3],
+        np.asarray(mesh.tri_verts, dtype=np.int64),
+    )
+
+
+def _without_specks(part: _Part) -> None:
+    """Drop the part's islands under the speck volume, unless that leaves nothing or no
+    solid. An island is what the analysis counts (`geometry._islands`: triangles joined
+    through vertices merged by coordinate), so a speck SB1006 reports is one dropped
+    here; a closed void that small inside the part is filled the same way."""
+    vertices, faces = _arrays(part.solid)
+    unique, inverse = np.unique(vertices, axis=0, return_inverse=True)
+    welded = inverse.reshape(-1)[faces]
+    labels = _islands(len(unique), welded)
+    islands, compact = np.unique(labels[welded[:, 0]], return_inverse=True)
+    if len(islands) < 2:
+        return
+    corners = unique[welded]
+    signed = np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6.0
+    volumes = np.abs(np.bincount(compact, weights=signed, minlength=len(islands)))
+    small = volumes < SPECK_MM3
+    if not small.any() or small.all():
+        return
+    # Whole islands go, so what is left pairs up as it did: its own indices first.
+    kept, _ = _solid(vertices, faces[~small[compact]])
+    if kept is None:
+        return
+    part.report.specks_removed += int(small.sum())
+    part.report.specks_mm3 += float(volumes[small].sum())
+    part.solid = kept
+    part.touched = True
+
+
+def _merged(part: _Part) -> None:
+    """Unite the part's pieces that touch or overlap into one solid each."""
+    pieces = part.solid.decompose()
+    if len(pieces) < 2:
+        return
+    united = manifold3d.Manifold.batch_boolean(pieces, manifold3d.OpType.Add)
+    left = len(united.decompose())
+    if united.is_empty() or left == len(pieces):
+        return
+    part.report.pieces_merged += len(pieces) - left
+    part.solid = united
+    part.touched = True
+
+
+def _low(solid: manifold3d.Manifold) -> float:
+    return float(solid.bounding_box()[2])
+
+
+def _trim(parts: Sequence[_Part], report: ObjectRepair) -> float:
+    """Cut every part at the highest start within one layer of the lowest; returns the
+    object's bed plane."""
+    lows = [_low(part.solid) for part in parts]
+    floor = min(lows)
+    plane = max(low for low in lows if low - floor < LAYER_MM)
+    if plane - floor < BED_GAP_MIN_MM:
+        return floor
+    for part in parts:
+        if _low(part.solid) >= plane:
+            continue
+        before = _volume(part.solid)
+        cut = part.solid.trim_by_plane((0.0, 0.0, 1.0), plane)
+        if cut.is_empty():
+            continue
+        part.report.trimmed_mm3 += before - _volume(cut)
+        part.solid = cut
+        part.touched = True
+    report.trim_mm = plane - floor
+    return plane
+
+
+def _defloat(parts: Sequence[_Part], bed: float, report: ObjectRepair, deadline: float) -> None:
+    """Cut out the small floating starts, a layer at a time."""
+    for round_index in range(FLOAT_ROUNDS + 1):
+        meshes = [_arrays(part.solid) for part in parts]
+        low: FloatArray = np.min(np.array([vertices.min(axis=0) for vertices, _ in meshes]), axis=0)
+        high: FloatArray = np.max(
+            np.array([vertices.max(axis=0) for vertices, _ in meshes]), axis=0
+        )
+        low[2] = bed
+        check = floating_starts(meshes, low, high)
+        if check.skipped is not None:
+            report.floating_skipped = check.skipped
+            report.floating_left = 0
+            return
+        assert check.cell is not None
+        small = [start for start in check.starts if start.area_mm2 < FLOAT_REMOVE_MM2]
+        report.floating_left = check.total
+        if not small or round_index == FLOAT_ROUNDS or time.monotonic() > deadline:
+            return
+        grow = np.array([1.5 * check.cell, 1.5 * check.cell, LAYER_MM * 0.005])
+        boxes = []
+        for start in small:
+            lower = np.array(start.bbox.min) - grow
+            upper = np.array(start.bbox.max) + grow
+            boxes.append(manifold3d.Manifold.cube(tuple(upper - lower)).translate(tuple(lower)))
+        cutter = manifold3d.Manifold.batch_boolean(boxes, manifold3d.OpType.Add)
+        for part in parts:
+            before = _volume(part.solid)
+            cut = part.solid - cutter
+            removed = before - _volume(cut)
+            if removed <= 0 or cut.is_empty():
+                continue
+            part.report.floating_removed_mm3 += removed
+            part.solid = cut
+            part.touched = True
+        report.floating_removed += len(small)
+        report.floating_rounds += 1
+
+
+def _written(part: _Part) -> tuple[FloatArray, IntArray] | None:
+    """The part's mesh as the writer will keep it: rounded to the writer's decimals and
+    cleaned again, so the file reads back closed. None when the rounded mesh is no
+    solid."""
+    solid = part.solid
+    for _ in range(3):
+        vertices, faces = _arrays(solid)
+        rounded = np.round(vertices, DECIMALS) + 0.0
+        again, _ = _solid(rounded, faces)
+        if again is None:
+            return None
+        check_vertices, check_faces = _arrays(again)
+        if np.array_equal(np.round(check_vertices, DECIMALS), check_vertices):
+            return check_vertices, check_faces
+        solid = again
+    return None
+
+
+def _groups(archive: zipfile.ZipFile) -> list[tuple[str, list[tuple[str, bool]]]]:
+    """Each object of the root model that is made of component files: its id, and each
+    file with whether its component has a transform other than the identity."""
+    root = parse_model(archive, ROOT_MODEL_NAME).root
+    names = set(archive.namelist())
+    groups: list[tuple[str, list[tuple[str, bool]]]] = []
+    for obj in root.iter(f"{{{CORE_NS}}}object"):
+        files: list[tuple[str, bool]] = []
+        for component in obj.iter(f"{{{CORE_NS}}}component"):
+            path = (component.get(f"{{{PRODUCTION_NS}}}path") or "").lstrip("/")
+            if path not in names:
+                continue
+            transform = (component.get("transform") or "").split()
+            files.append((path, bool(transform) and transform != IDENTITY.split()))
+        if files:
+            groups.append((obj.get("id", ""), files))
+    return groups
+
+
+def _negative_files(
+    archive: zipfile.ZipFile, groups: Sequence[tuple[str, list[tuple[str, bool]]]]
+) -> set[str]:
+    """The object files of parts that print nothing, by ``model_settings.config``: a
+    part's id there is its place among its object's components."""
+    if MODEL_SETTINGS_NAME not in archive.namelist():
+        return set()
+    config = ET.fromstring(archive.read(MODEL_SETTINGS_NAME))
+    root = parse_model(archive, ROOT_MODEL_NAME).root
+    by_part: dict[tuple[str, str], str] = {}
+    for obj in root.iter(f"{{{CORE_NS}}}object"):
+        for component in obj.iter(f"{{{CORE_NS}}}component"):
+            path = (component.get(f"{{{PRODUCTION_NS}}}path") or "").lstrip("/")
+            by_part[(obj.get("id", ""), component.get("objectid", ""))] = path
+    negative: set[str] = set()
+    for obj in config.iter("object"):
+        for part in obj.findall("part"):
+            if part.get("subtype", "normal_part") != "normal_part":
+                unprinted = by_part.get((obj.get("id", ""), part.get("id", "")))
+                if unprinted:
+                    negative.add(unprinted)
+    return negative
+
+
+def _plain(mesh: MeshArrays) -> bool:
+    """No painting and no per-triangle property: nothing a rewrite would lose."""
+    return (
+        mesh.paint is None
+        and not mesh.prusa_painted
+        and not (mesh.pid >= 0).any()
+        and not (mesh.p1 >= 0).any()
+    )
+
+
+#: The reports of :func:`repair_report`, by the payload's sha256, the least recently
+#: used first out. The print dialog checks on every change, and a file's report is
+#: the same each time. The checks run in threads, so a lock guards it.
+_REPORTS: OrderedDict[str, RepairReport] = OrderedDict()
+_REPORTS_LOCK = threading.Lock()
+REPORTS_KEPT = 32
+
+
+def forget_reports() -> None:
+    """Drop every kept report."""
+    with _REPORTS_LOCK:
+        _REPORTS.clear()
+
+
+def repair_report(payload: bytes) -> RepairReport:
+    """What :func:`repair_3mf` changes in ``payload``, kept by its hash."""
+    key = hashlib.sha256(payload).hexdigest()
+    with _REPORTS_LOCK:
+        kept = _REPORTS.get(key)
+        if kept is not None:
+            _REPORTS.move_to_end(key)
+            return kept
+    _, report = repair_3mf(payload)
+    with _REPORTS_LOCK:
+        _REPORTS[key] = report
+        _REPORTS.move_to_end(key)
+        while len(_REPORTS) > REPORTS_KEPT:
+            _REPORTS.popitem(last=False)
+    return report
+
+
+def repair_3mf(payload: bytes) -> tuple[bytes, RepairReport]:
+    """``payload`` with its parts repaired, and what changed. See the module docstring.
+    Never raises for a file it cannot repair: the file comes back unchanged with the
+    reason in the report."""
+    if layout_of(payload) != "scadbuddy":
+        return payload, RepairReport(skipped="layout")
+    try:
+        return _repair(payload)
+    except (TooManyTrianglesError, ArchiveTooLargeError):
+        return payload, RepairReport(skipped="too_large")
+    except (zipfile.BadZipFile, ET.ParseError, ValueError, KeyError, EOFError) as error:
+        logger.warning("the 3MF could not be read for the mesh repair: %s", type(error).__name__)
+        return payload, RepairReport(skipped="unreadable")
+
+
+def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
+    deadline = time.monotonic() + BUDGET_S
+    report = RepairReport()
+    changed: dict[str, bytes] = {}
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        groups = _groups(archive)
+        negative = _negative_files(archive, groups)
+        uses: dict[str, int] = {}
+        for _, files in groups:
+            for path, _ in files:
+                uses[path] = uses.get(path, 0) + 1
+        room = MAX_TRIANGLES
+        for object_id, files in groups:
+            each = ObjectRepair(object_id=object_id)
+            report.objects.append(each)
+            parts: list[_Part] = []
+            for path, placed in files:
+                part_report = PartRepair(file=path)
+                each.parts.append(part_report)
+                if path in negative:
+                    part_report.skipped = "negative"
+                    continue
+                if placed:
+                    part_report.skipped = "placed"
+                    continue
+                if uses[path] > 1:
+                    part_report.skipped = "shared"
+                    continue
+                model = parse_model(archive, path, max_triangles=room, max_vertices=3 * room)
+                objects = list(model.root.iter(f"{{{CORE_NS}}}object"))
+                meshes = list(model.meshes.values())
+                if len(objects) != 1 or len(meshes) != 1 or not objects[0].get("id", "").isdigit():
+                    part_report.skipped = "placed"
+                    continue
+                mesh = meshes[0]
+                room -= len(mesh.faces)
+                part_report.name = objects[0].get("name") or ""
+                part_report.triangles_before = len(mesh.faces)
+                part_report.triangles_after = len(mesh.faces)
+                if not _plain(mesh):
+                    part_report.skipped = "painted"
+                    continue
+                if len(mesh.faces) == 0:
+                    part_report.skipped = "empty"
+                    continue
+                solid, repeated = _solid(mesh.vertices, mesh.faces)
+                if solid is None:
+                    part_report.skipped = "not_closed"
+                    continue
+                part_report.degenerate_removed = repeated
+                part_report.volume_before_mm3 = _volume(solid)
+                part = _Part(part_report, int(objects[0].get("id", "0")), solid)
+                part.touched = repeated > 0 or solid.num_tri() != len(mesh.faces)
+                parts.append(part)
+            if not parts:
+                continue
+            for part in parts:
+                _without_specks(part)
+                _merged(part)
+            # The bed and the floating check need every part of the object.
+            whole = len(parts) == len(files)
+            if whole:
+                bed = _trim(parts, each)
+                _defloat(parts, bed, each, deadline)
+                for part in parts:
+                    _without_specks(part)
+            for part in parts:
+                if not part.touched:
+                    continue
+                written = _written(part)
+                if written is None:
+                    # Never a part that is not a closed solid: keep the file's own.
+                    part.report.skipped = "not_closed"
+                    continue
+                vertices, faces = written
+                part.report.triangles_after = len(faces)
+                part.report.volume_after_mm3 = _volume(part.solid)
+                part.report.changed = True
+                changed[part.report.file] = object_model(
+                    ColourPart(
+                        material_index=0,
+                        name=part.report.name,
+                        colour="#000000",
+                        mesh=trimesh.Trimesh(vertices=vertices, faces=faces, process=False),
+                    ),
+                    part.object_id,
+                ).encode()
+    if not changed:
+        return payload, report
+    report.changed = True
+    return rezipped(payload, changed), report

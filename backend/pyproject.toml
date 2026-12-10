@@ -11,6 +11,7 @@ dependencies = [
     "httpx>=0.28",
     "lxml>=5.3",
     "networkx>=3.4",
+    "manifold3d>=4.0",
     "numpy>=2.1",
     "pillow>=13",
     "prometheus-client>=0.21",
@@ -112,6 +113,12 @@ ignore_missing_imports = true
 # pypdfium2 ships no py.typed marker (5.15.2): its names are Any here (#7216).
 [[tool.mypy.overrides]]
 module = ["pypdfium2", "pypdfium2.*"]
+ignore_missing_imports = true
+
+# manifold3d ships one extension module with no stubs (4.0.0): its names are Any here
+# (#10166).
+[[tool.mypy.overrides]]
+module = ["manifold3d"]
 ignore_missing_imports = true
 
 # Harness tools and agents are declared with its (untyped) decorators.

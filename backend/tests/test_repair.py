@@ -1,0 +1,432 @@
+"""The mesh repair before a slice (#10166, `render/repair.py`)."""
+
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from pathlib import Path
+from typing import cast
+
+import manifold3d
+import numpy as np
+import pytest
+import trimesh
+
+from scadbuddy.bambuddy.filaments import FilamentPlan
+from scadbuddy.bambuddy.print_run import PrintRunRequest, RecordedChoices
+from scadbuddy.bambuddy.resolver import NozzleChoice, PrintChoices
+from scadbuddy.bambuddy.runs import run_key
+from scadbuddy.bambuddy.send import Target, _laid_out_for
+from scadbuddy.orders.printing import COMPARED_SETUP
+from scadbuddy.orders.quote import SETUP_FIELDS
+from scadbuddy.render import repair
+from scadbuddy.render.bambu3mf import (
+    PROJECT_SETTINGS_NAME,
+    parse_model,
+    replate_3mf,
+    rezipped,
+    write_bambu_3mf,
+)
+from scadbuddy.render.geometry import (
+    LAYER_MM,
+    GeometryAnalysis,
+    analyze_3mf,
+    edge_defects,
+)
+from scadbuddy.render.plate import DEFAULT_PLATE
+from scadbuddy.render.repair import FLOAT_ROUNDS, RepairReport, repair_3mf
+from scadbuddy.render.split import ColourPart, Paint
+
+COLOURS = ("#FF0000", "#0000FF", "#00FF00")
+
+
+def _box(
+    size: tuple[float, float, float], at: tuple[float, float, float] = (0, 0, 0)
+) -> trimesh.Trimesh:
+    """An axis-aligned box with its lower corner at ``at``."""
+    mesh: trimesh.Trimesh = trimesh.creation.box(extents=size)
+    mesh.apply_translation(np.array(at) + np.array(size) / 2)
+    return mesh
+
+
+def _joined(*meshes: trimesh.Trimesh) -> trimesh.Trimesh:
+    return cast(trimesh.Trimesh, trimesh.util.concatenate(list(meshes)))
+
+
+def _file(tmp_path: Path, *meshes: trimesh.Trimesh, paint: Paint | None = None) -> bytes:
+    """A 3MF as a render writes it: one part per mesh."""
+    path = tmp_path / "model.3mf"
+    write_bambu_3mf(
+        [
+            ColourPart(
+                material_index=index,
+                name=f"Color {index}",
+                colour=COLOURS[index - 1],
+                mesh=mesh,
+                paint=paint if index == 1 else None,
+            )
+            for index, mesh in enumerate(meshes, start=1)
+        ],
+        path,
+        thumbnails=None,
+    )
+    return path.read_bytes()
+
+
+def _meshes(payload: bytes) -> list[trimesh.Trimesh]:
+    """Each object file's mesh, in number order."""
+    found = []
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        names = sorted(n for n in archive.namelist() if n.startswith("3D/Objects/"))
+        for name in names:
+            mesh = next(iter(parse_model(archive, name).meshes.values()))
+            found.append(trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces, process=False))
+    return found
+
+
+def _analysis(payload: bytes) -> GeometryAnalysis:
+    """The analysis of the file as a print lays it out."""
+    return analyze_3mf(io.BytesIO(replate_3mf(payload, DEFAULT_PLATE)))
+
+
+def _assert_closed_solids(payload: bytes) -> None:
+    """Every part is a closed solid: no open or non-manifold edge as the analysis counts
+    them, and Manifold reads it as a solid with volume."""
+    for mesh in _meshes(payload):
+        assert edge_defects(mesh) == (0, 0)
+        solid = manifold3d.Manifold(
+            manifold3d.Mesh64(
+                vert_properties=np.asarray(mesh.vertices, dtype=np.float64),
+                tri_verts=np.asarray(mesh.faces, dtype=np.uint64),
+            )
+        )
+        assert solid.status() == manifold3d.Error.NoError
+        assert solid.volume() > 0
+
+
+def _table() -> trimesh.Trimesh:
+    """Two legs and a top: the top's underside is 5 mm up, bridged between the legs."""
+    return _joined(
+        _box((4, 10, 5)), _box((4, 10, 5), at=(16, 0, 0)), _box((20, 10, 2), at=(0, 0, 5))
+    )
+
+
+def _stalactite() -> trimesh.Trimesh:
+    """A 0.6 mm cube that hangs under the table's top, three layers high."""
+    return _box((0.6, 0.6, 0.6 + 0.3), at=(10, 5, 5 - 0.6))
+
+
+def test_a_clean_file_comes_back_unchanged(tmp_path: Path) -> None:
+    payload = _file(tmp_path, _box((10, 10, 10)), _box((10, 10, 10), at=(20, 0, 0)))
+    repaired, report = repair_3mf(payload)
+    assert repaired is payload
+    assert (report.changed, report.skipped) == (False, None)
+    assert report.summary == "nothing to repair"
+    assert [part.changed for each in report.objects for part in each.parts] == [False, False]
+
+
+def test_specks_are_dropped_and_the_part_stays_closed(tmp_path: Path) -> None:
+    """Two pieces under one line width square by one layer, beside a cube."""
+    speck = _box((0.1, 0.1, 0.1), at=(15, 0, 0))
+    other = _box((0.2, 0.2, 0.2), at=(15, 5, 3))
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), speck, other))
+    assert [(each.pieces, each.loose) for each in _analysis(payload).loose_pieces] == [(3, 2)]
+
+    repaired, report = repair_3mf(payload)
+
+    [part] = report.objects[0].parts
+    assert (part.specks_removed, part.changed, part.skipped) == (2, True, None)
+    assert part.specks_mm3 == pytest.approx(0.1**3 + 0.2**3)
+    assert (part.triangles_before, part.triangles_after) == (36, 12)
+    assert part.volume_after_mm3 == pytest.approx(1000.0)
+    assert _analysis(repaired).loose_pieces == []
+    _assert_closed_solids(repaired)
+    assert report.summary == "2 loose pieces removed"
+
+
+def test_a_part_that_is_only_specks_is_left_as_it_is(tmp_path: Path) -> None:
+    payload = _file(tmp_path, _box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(15, 0, 0)))
+    repaired, report = repair_3mf(payload)
+    assert repaired is payload
+    assert not report.changed
+
+
+def test_a_triangle_with_a_repeated_corner_is_dropped(tmp_path: Path) -> None:
+    cube = _box((10, 10, 10))
+    faces = np.vstack([cube.faces, [[0, 0, 1]]])
+    payload = _file(tmp_path, trimesh.Trimesh(vertices=cube.vertices, faces=faces, process=False))
+
+    repaired, report = repair_3mf(payload)
+
+    [part] = report.objects[0].parts
+    assert (part.degenerate_removed, part.triangles_before, part.triangles_after) == (1, 13, 12)
+    assert report.summary == "1 zero-area triangle removed"
+    _assert_closed_solids(repaired)
+
+
+def test_pieces_that_touch_or_overlap_are_united(tmp_path: Path) -> None:
+    """The table's legs and top are three boxes face to face, as stacked slabs are: the
+    edges where they meet have four faces, and the faces between them are inside."""
+    overlapping = _box((4, 4, 4), at=(8, 3, 6))
+    payload = _file(tmp_path, _joined(_table(), overlapping))
+    assert sum(edge_defects(mesh)[1] for mesh in _meshes(payload)) > 0
+
+    repaired, report = repair_3mf(payload)
+
+    [part] = report.objects[0].parts
+    assert (part.pieces_merged, part.changed) == (3, True)
+    # The legs, the top, and the box's part above the top; what overlapped counts once.
+    assert part.volume_after_mm3 == pytest.approx(2 * 4 * 10 * 5 + 20 * 10 * 2 + 4 * 4 * 3)
+    _assert_closed_solids(repaired)
+    assert report.summary == "3 touching pieces merged"
+
+
+def test_a_part_that_dips_under_the_others_is_trimmed_to_the_bed(tmp_path: Path) -> None:
+    """The first part reaches 0.01 mm below the second, so the second starts above the
+    bed; after the repair both start on it."""
+    payload = _file(
+        tmp_path, _box((10, 10, 10.01), at=(0, 0, -0.01)), _box((10, 10, 10), at=(20, 0, 0))
+    )
+    [gap] = _analysis(payload).bed_gaps
+    assert gap.part == 2
+    assert gap.distance_mm == pytest.approx(0.01)
+
+    repaired, report = repair_3mf(payload)
+
+    [each] = report.objects
+    assert each.trim_mm == pytest.approx(0.01)
+    assert [part.changed for part in each.parts] == [True, False]
+    assert each.parts[0].trimmed_mm3 == pytest.approx(10 * 10 * 0.01)
+    assert [float(mesh.vertices[:, 2].min()) for mesh in _meshes(repaired)] == [0.0, 0.0]
+    assert _analysis(repaired).bed_gaps == []
+    _assert_closed_solids(repaired)
+    assert report.summary == "0.010 mm trimmed at the bed"
+
+
+def test_a_part_a_layer_or_more_above_the_bed_is_not_a_gap_to_trim(tmp_path: Path) -> None:
+    payload = _file(tmp_path, _box((10, 10, 10)), _box((10, 10, 5), at=(0, 0, 10 + LAYER_MM)))
+    repaired, report = repair_3mf(payload)
+    assert report.objects[0].trim_mm == 0
+    assert repaired is payload
+
+
+def test_a_small_floating_start_is_cut_out_a_layer_at_a_time(tmp_path: Path) -> None:
+    payload = _file(tmp_path, _joined(_table(), _stalactite()))
+    before = _analysis(payload)
+    assert before.floating_total == 1
+    assert before.floating_starts[0].height_mm == pytest.approx(4.4)
+
+    repaired, report = repair_3mf(payload)
+
+    [each] = report.objects
+    assert (each.floating_removed, each.floating_rounds, each.floating_left) == (3, 3, 0)
+    assert each.parts[0].floating_removed_mm3 == pytest.approx(0.6**3, rel=0.02)
+    after = _analysis(repaired)
+    assert (after.floating_checked, after.floating_total) == (True, 0)
+    assert after.loose_pieces == []
+    # The table itself is what it was: its volume less nothing.
+    assert each.parts[0].volume_after_mm3 == pytest.approx(2 * 4 * 10 * 5 + 20 * 10 * 2, abs=0.2)
+    _assert_closed_solids(repaired)
+    assert report.summary == "3 touching pieces merged; 3 floating starts removed"
+
+
+def test_a_large_floating_start_is_left_and_counted(tmp_path: Path) -> None:
+    """A 5 mm square in mid-air is a feature that needs supports, not a defect."""
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((5, 5, 1), at=(15, 0, 3))))
+    repaired, report = repair_3mf(payload)
+    assert repaired is payload
+    [each] = report.objects
+    assert (each.floating_removed, each.floating_left) == (0, 1)
+    assert report.summary == "1 floating start left"
+
+
+def test_the_rounds_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A thin rod in mid-air taller than the rounds allow keeps its top."""
+    rod = _box((0.6, 0.6, (FLOAT_ROUNDS + 4) * LAYER_MM), at=(15, 0, 3))
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), rod))
+    repaired, report = repair_3mf(payload)
+    [each] = report.objects
+    assert (each.floating_rounds, each.floating_removed) == (FLOAT_ROUNDS, FLOAT_ROUNDS)
+    assert each.floating_left == 1
+    _assert_closed_solids(repaired)
+
+    monkeypatch.setattr(repair, "BUDGET_S", -1.0)
+    _, late = repair_3mf(payload)
+    assert (late.objects[0].floating_rounds, late.objects[0].floating_left) == (0, 1)
+
+
+def test_a_floating_check_that_gives_up_is_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scadbuddy.render import geometry
+
+    monkeypatch.setattr(geometry, "FLOAT_MAX_PAIRS", 10)
+    payload = _file(tmp_path, _joined(_table(), _stalactite()))
+    _, report = repair_3mf(payload)
+    [each] = report.objects
+    assert (each.floating_skipped, each.floating_rounds, each.floating_left) == ("work", 0, 0)
+
+
+def test_every_defect_at_once_leaves_closed_solids(tmp_path: Path) -> None:
+    first = _joined(
+        _table().apply_translation((0, 0, -0.01)),
+        _stalactite(),
+        _box((0.1, 0.1, 0.1), at=(30, 0, 0)),
+    )
+    second = _joined(_box((10, 10, 10), at=(40, 0, 0)), _box((0.1, 0.1, 0.1), at=(60, 0, 4)))
+    payload = _file(tmp_path, first, second)
+
+    repaired, report = repair_3mf(payload)
+
+    assert report.changed
+    _assert_closed_solids(repaired)
+    after = _analysis(repaired)
+    assert (after.bed_gaps, after.floating_total, after.loose_pieces) == ([], 0, [])
+    assert all(part.open_edges == 0 and part.non_manifold_edges == 0 for part in after.parts)
+    # A second repair finds nothing more.
+    again, second_report = repair_3mf(repaired)
+    assert again is repaired
+    assert not second_report.changed
+
+
+def test_a_part_that_is_not_closed_is_left_and_the_others_repaired(tmp_path: Path) -> None:
+    cube = _box((10, 10, 10))
+    opened = trimesh.Trimesh(vertices=cube.vertices, faces=cube.faces[:-2], process=False)
+    specked = _joined(_box((10, 10, 10), at=(20, 0, 0)), _box((0.1, 0.1, 0.1), at=(40, 0, 0)))
+    payload = _file(tmp_path, opened, specked)
+
+    repaired, report = repair_3mf(payload)
+
+    first, second = report.objects[0].parts
+    assert (first.skipped, first.changed) == ("not_closed", False)
+    assert (second.specks_removed, second.changed) == (1, True)
+    # The bed and the floating check need every part, so neither ran.
+    assert report.objects[0].floating_rounds == 0
+    before, after = _meshes(payload), _meshes(repaired)
+    assert np.array_equal(before[0].faces, after[0].faces)
+    assert np.array_equal(before[0].vertices, after[0].vertices)
+    assert "1 part not closed and left as found" in report.summary
+
+
+def test_a_painted_part_is_left_as_it_is(tmp_path: Path) -> None:
+    mesh = _joined(_box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(15, 0, 0)))
+    paint = Paint(codes=("4",) + ("",) * (len(mesh.faces) - 1), colours=COLOURS[:2])
+    payload = _file(tmp_path, mesh, paint=paint)
+    repaired, report = repair_3mf(payload)
+    assert repaired is payload
+    assert report.objects[0].parts[0].skipped == "painted"
+
+
+def test_a_file_scadbuddy_did_not_lay_out_is_not_repaired(tmp_path: Path) -> None:
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(15, 0, 0))))
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        settings = json.loads(archive.read(PROJECT_SETTINGS_NAME))
+    settings["print_settings_id"] = "0.20mm Standard @BBL H2C"
+    authored = rezipped(payload, {PROJECT_SETTINGS_NAME: json.dumps(settings).encode()})
+
+    repaired, report = repair_3mf(authored)
+
+    assert repaired is authored
+    assert report == RepairReport(skipped="layout")
+    assert report.summary == "not repaired: ScadBuddy did not lay out this file"
+    assert repair_3mf(b"not a zip")[1].skipped == "layout"
+
+
+def test_a_file_past_the_triangle_cap_is_not_repaired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(15, 0, 0))))
+    monkeypatch.setattr(repair, "MAX_TRIANGLES", 23)
+    repaired, report = repair_3mf(payload)
+    assert repaired is payload
+    assert report == RepairReport(skipped="too_large")
+
+
+def test_the_cap_counts_every_part_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = _file(tmp_path, _box((10, 10, 10)), _box((10, 10, 10), at=(20, 0, 0)))
+    monkeypatch.setattr(repair, "MAX_TRIANGLES", 24)
+    assert repair_3mf(payload)[1].skipped is None
+    monkeypatch.setattr(repair, "MAX_TRIANGLES", 23)
+    assert repair_3mf(payload)[1].skipped == "too_large"
+
+
+def test_a_files_report_is_kept_by_its_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repair.forget_reports()
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(15, 0, 0))))
+    first = repair.repair_report(payload)
+    assert first.summary == "1 loose piece removed"
+    calls: list[int] = []
+    real = repair.repair_3mf
+
+    def counted(data: bytes) -> tuple[bytes, RepairReport]:
+        calls.append(len(data))
+        return real(data)
+
+    monkeypatch.setattr(repair, "repair_3mf", counted)
+    assert repair.repair_report(payload) is first
+    assert calls == []
+    other = _file(tmp_path, _box((10, 10, 10)))
+    assert repair.repair_report(other).summary == "nothing to repair"
+    assert calls == [len(other)]
+    monkeypatch.setattr(repair, "REPORTS_KEPT", 1)
+    repair.repair_report(_file(tmp_path, _box((5, 5, 5))))
+    assert len(repair._REPORTS) == 1
+    repair.forget_reports()
+    assert len(repair._REPORTS) == 0
+
+
+def test_the_print_repairs_only_when_its_target_asks(tmp_path: Path) -> None:
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(15, 0, 0))))
+    plain = _laid_out_for(payload, Target(DEFAULT_PLATE))
+    repaired = _laid_out_for(payload, Target(DEFAULT_PLATE, repair=True))
+    assert [len(mesh.faces) for mesh in _meshes(plain)] == [24]
+    assert [len(mesh.faces) for mesh in _meshes(repaired)] == [12]
+    _assert_closed_solids(repaired)
+
+
+def test_a_repaired_copy_has_a_key_of_its_own() -> None:
+    plain, repaired = Target(DEFAULT_PLATE), Target(DEFAULT_PLATE, repair=True)
+    assert repaired.key == f"{plain.key}~repair{repair.REPAIR_VERSION}"
+    assert repaired.uncoloured_key == repaired.key
+    coloured = Target(DEFAULT_PLATE, colours=("#FF0000",), repair=True)
+    assert coloured.uncoloured_key == repaired.key
+
+
+def _request(**fields: object) -> PrintRunRequest:
+    return PrintRunRequest.model_validate(
+        {
+            "filament_plan": FilamentPlan(slots=[]).model_dump(),
+            "choices": PrintChoices(nozzles=[NozzleChoice(size="0.4")]).model_dump(),
+            **fields,
+        }
+    )
+
+
+def test_the_choice_is_part_of_the_run_key_only_when_sent() -> None:
+    plain = run_key("o" * 32, _request())
+    on = run_key("o" * 32, _request(repair_mesh=True))
+    off = run_key("o" * 32, _request(repair_mesh=False))
+    assert len({plain, on, off}) == 3
+    assert run_key("o" * 32, _request(repair_mesh=None)) == plain
+
+
+def test_the_choice_is_recorded_with_the_run_and_printed_with_an_order() -> None:
+    assert RecordedChoices.of(_request(repair_mesh=True)).repair_mesh is True
+    assert RecordedChoices.of(_request()).repair_mesh is None
+    assert "repair_mesh" in SETUP_FIELDS
+    assert "repair_mesh" in COMPARED_SETUP
+
+
+def test_the_trimmed_object_is_placed_on_the_bed_again(tmp_path: Path) -> None:
+    payload = _file(
+        tmp_path, _box((10, 10, 10.01), at=(0, 0, -0.01)), _box((10, 10, 10), at=(20, 0, 0))
+    )
+    laid = _laid_out_for(payload, Target(DEFAULT_PLATE, repair=True))
+    analysis = analyze_3mf(io.BytesIO(laid))
+    assert analysis.bed_gaps == []
+    assert analysis.bed_z == 0.0

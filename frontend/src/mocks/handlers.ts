@@ -131,6 +131,14 @@ export function mockFilamentValues(asked: boolean, body: PrintRunRequest): Parti
   return { filament_process_values: MOCK_FILAMENT_PROCESS_VALUES, filament_print_wide: MOCK_FILAMENT_PRINT_WIDE }
 }
 
+/** #10166 — what the check answers for a request with "Repair the mesh" on. */
+export const MOCK_MESH_REPAIR: NonNullable<PrintCheck['mesh_repair']> = {
+  changed: true,
+  skipped: null,
+  summary: '2 loose pieces removed; 0.010 mm trimmed at the bed',
+  objects: [],
+}
+
 /** `ModelPrintChoices()` on the backend: every field at its default. */
 export const NO_MODEL_CHOICES: Required<ModelPrintChoices> = {
   printer_id: null,
@@ -145,6 +153,7 @@ export const NO_MODEL_CHOICES: Required<ModelPrintChoices> = {
   process_overrides: null,
   filament_settings: null,
   filament_process_values: null,
+  repair_mesh: null,
 }
 
 /** The backend's forget rule (`set_model_choices`): the body equals `ModelPrintChoices()`. */
@@ -158,6 +167,7 @@ export function isNoModelChoices(choices: ModelPrintChoices): boolean {
     choices.print_sequence == null &&
     choices.force_colour_match == null &&
     choices.filament_process_values == null &&
+    choices.repair_mesh == null &&
     !Object.keys(choices.process_overrides ?? {}).length &&
     !Object.keys(choices.filament_settings ?? {}).length
   )
@@ -3748,6 +3758,7 @@ export const handlers = [
       ...(unknownTrays.length > 0 ? { unknown_trays: unknownTrays } : {}),
       process_part_settings: asked ? MOCK_PROCESS_PARTS : null,
       ...mockFilamentValues(asked, body),
+      ...(body.repair_mesh === true ? { mesh_repair: MOCK_MESH_REPAIR } : {}),
       // #6758 — the prime tower judged before the slice.
       prime_tower: mockTowerCheck(body),
     })
