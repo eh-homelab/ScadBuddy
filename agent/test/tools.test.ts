@@ -11,7 +11,7 @@ import { ALL_TOOLS } from '../src/tools/index.js'
 import { PendingActionStore } from '../src/tools/pending.js'
 import { RENDER_LIMITS, RenderLimiter } from '../src/tools/renderLimits.js'
 import { ACCEPTING_MS, COMMAND_FOLLOW_MS } from '../src/tools/command.js'
-import { RUN_REATTEMPTS } from '../src/tools/print.js'
+import { REPAIR_CHECKS, RUN_REATTEMPTS } from '../src/tools/print.js'
 import { defineTool, idempotencyKey, runTool, TOOL_DEADLINE_MS, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { z } from 'zod'
 import { CALL_TIMEOUT_MS } from '../src/bridge/hub.js'
@@ -749,6 +749,47 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
         })
       })
     }
+
+    it('judges the repaired mesh when the print repairs it, and waits for the repair (#10191)', async () => {
+      const run: { body?: unknown } = {}
+      const bodies: { request: Record<string, unknown> }[] = []
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, async ({ request }) => {
+          bodies.push((await request.json()) as { request: Record<string, unknown> })
+          return HttpResponse.json({
+            summary: { headline: 'No problems found', errors: 0, warnings: 0, suggestions: 0 },
+            diagnostics: [],
+            skipped: [],
+            scopes: [],
+            mesh: bodies.length === 1 ? 'repair_pending' : 'repaired',
+          })
+        }),
+        ...capturedRun(run),
+      )
+      const result = await tool('print_output').execute({ ...given, repair_mesh: true }, ctx())
+      expect(result.isError).toBeFalsy()
+      expect(firstText(result)).toMatchObject({ status: 'succeeded', analysis: { mesh: 'repaired' } })
+      expect(bodies).toHaveLength(2)
+      for (const body of bodies) expect(body.request).toMatchObject({ repair_mesh: true })
+      expect(run.body).toMatchObject({ repair_mesh: true })
+    })
+
+    it('starts no print while the repair outlasts the analyzers (#10191)', async () => {
+      const run: { body?: unknown } = {}
+      let reads = 0
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, () => {
+          reads += 1
+          return HttpResponse.json({ ...CLEAN_ANALYSIS, mesh: 'repair_pending' })
+        }),
+        ...capturedRun(run),
+      )
+      await expect(tool('print_output').execute({ ...given, repair_mesh: true }, ctx())).rejects.toThrow(
+        /mesh repair of this file is still running/,
+      )
+      expect(reads).toBe(REPAIR_CHECKS)
+      expect(run.body).toBeUndefined()
+    })
 
     it('judges the print as the run will make it and answers what it found', async () => {
       const analysis: { body?: unknown } = {}
@@ -2623,6 +2664,48 @@ describe('binary results: inline under the cap, a link over it', () => {
     const library = await runTool(tool('download_3mf'), { library_file_id: 7, for_printer: true }, ctx())
     expect(library.isError).toBe(true)
     expect(JSON.stringify(library.content)).toContain('takes an output')
+  })
+
+  // The route's own sentences (`backend/scadbuddy/api/printing.py` `_require_printer`,
+  // `_registry_id`), so the test shows what the model reads.
+  it.each([
+    [404, 'There is no printer 00000000-0000-4000-8000-000000000000. Send the `id` of a printer the printers list gives.'],
+    [
+      422,
+      "`printer` must be a printer's id, a UUID as the printers list gives it; 'H2C' is not one. For a Bambuddy printer's number, send `printer_id`.",
+    ],
+  ])("says the print route's own reason when it refuses the printer with a %i (#10193)", async (status, detail) => {
+    server.use(
+      http.get(`${BACKEND}/api/v1/print/outputs/${OUT}/printer.3mf`, () =>
+        HttpResponse.json(
+          { type: 'about:blank', title: 'Refused', status, detail },
+          { status, headers: { 'content-type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    const result = await runTool(
+      tool('download_3mf'),
+      { output_id: OUT, for_printer: true, printer: '00000000-0000-4000-8000-000000000000' },
+      ctx(),
+    )
+    expect(result.isError).toBe(true)
+    const said = JSON.stringify(result.content)
+    expect(said).toContain(`HTTP ${status}`)
+    expect(said).toContain(detail)
+  })
+
+  it('refuses a printer that is not a UUID without asking the print route (#10193)', async () => {
+    let asked = 0
+    server.use(
+      http.get(`${BACKEND}/api/v1/print/outputs/${OUT}/printer.3mf`, () => {
+        asked += 1
+        return new HttpResponse(null, { status: 500 })
+      }),
+    )
+    const result = await runTool(tool('download_3mf'), { output_id: OUT, for_printer: true, printer: 'H2C' }, ctx())
+    expect(result.isError).toBe(true)
+    expect(JSON.stringify(result.content)).toContain('printer')
+    expect(asked).toBe(0)
   })
 
   it('links, not fails, when the declared size is over the cap', async () => {

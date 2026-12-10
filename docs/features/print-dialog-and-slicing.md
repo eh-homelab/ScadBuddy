@@ -63,6 +63,25 @@ setup and its print takes it from the quote; the agent's `print_output`,
 `order_item_quote` and `remember_model_print_choices` take `repair_mesh`. The module's
 docstring has the steps, the limits and the measured time.
 
+With the switch on, the mesh checks judge the repaired mesh (#10191,
+`backend/scadbuddy/analyzers/repaired.py` `judge_repaired`). `AnalysisRequest.repair_mesh`
+carries the choice, and `api/analyzers.py` `analysis_context` gives the analyzers the
+geometry of the repaired copy that `check_repair` keeps, measured as the stored file is
+(`render/geometry.py` `analyze_3mf`) and kept in the process by the repaired bytes'
+hash. The stored file's analysis is not written over. The report says which mesh it
+judged (`AnalysisReport.mesh`): `as_found`, `repaired` (also for a file the repair left
+as found), `repair_pending` while the repair runs, or `repair_unread` for a repaired
+file too large to keep. A `repair_pending` or `repair_unread` report holds no mesh
+finding: the geometry input is unavailable with the reason, and the mesh checks are in
+`skipped`. The panel says "Mesh checks: after repair", or that the repair runs
+(`components/print/AnalyzerPanel.tsx`), and reads the run again while it is pending
+(`lib/useAnalysis.ts` `ANALYSIS_REPAIR_POLL_MS`). The fix routes and a run's accepted
+fixes read the same context; a run waits for the repair (`repair_wait`). The agent's
+`print_output` sends `repair_mesh` to the analyzers when the print repairs the mesh,
+reads again while the report is `repair_pending`, and starts no print when the repair
+outlasts its reads (`agent/src/tools/print.ts` `analysePrint`); `run_analyzers` takes
+`repair_mesh` too.
+
 The check, asked for the baselines (`process_values`), names what the slice would apply:
 `PrintCheck.filament_process_values` (each slot's `per_part` and `print_wide` values) and
 `filament_print_wide` (one value per key over the plate's slots), both `null` when the

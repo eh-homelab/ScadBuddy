@@ -2141,6 +2141,20 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     expect(remembered.bodies[0]).toMatchObject({ repair_mesh: true })
   })
 
+  it('"Repair the mesh" on has the checks judge the repaired mesh (#10191)', async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const analyses = watch('POST', '/run', '/api/v1/analyzers/')
+    const { user } = renderPicker()
+    await loaded()
+    await waitFor(() => expect(analyses.bodies.length).toBeGreaterThan(0))
+    for (const body of analyses.bodies) expect(body.request).not.toHaveProperty('repair_mesh')
+    expect(screen.queryByTestId('checks-mesh')).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId('mesh-repair'))
+    await waitFor(() => expect(analyses.bodies.at(-1)).toMatchObject({ request: { repair_mesh: true } }))
+    expect(await screen.findByTestId('checks-mesh')).toHaveTextContent('Mesh checks: after repair')
+  })
+
   it('opens on a remembered "Repair the mesh" (#10166)', async () => {
     server.use(
       http.get('/api/v1/print/outputs/:id/choices', () =>

@@ -42,6 +42,10 @@ opens on, through the run's own planner (`bambuddy/preview.py` `planned_slice`):
   Bambu Studio loads it as a preset of the project).
 
 A refusal is the print's own (a slot with no spool, a layout that does not fit: 422).
+A `printer` that is not a UUID is a 422 that names the parameter, and one the registry
+has no row for is a 404, both before anything is planned (`api/printing.py`
+`_registry_id`, `_require_printer`, #10193). A `printer_id` Bambuddy does not have is
+Bambuddy's 404, which names the printer.
 Without Bambu Studio's profiles in the image the route answers 503. With no Bambuddy the
 route works for a printer linked over the LAN. Measured 2026-12-09 and 2026-12-10: the
 Bambu Studio 02.09.02.62 CLI sliced a file from this route, made with that version's
