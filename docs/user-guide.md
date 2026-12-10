@@ -290,7 +290,8 @@ so it shows exactly what the 3MF will contain, with the bounding box in mm. Then
   on when you open the page again (a reload, a link, **Edit** in History) and an output
   of this revision with the values on screen is saved: the bar says "Saved" with its
   name, and no new Generate is necessary. A changed value turns them off until the next
-  **Generate**. Each History row, and the next-step row after an arrange, has the same
+  **Generate**. Each History row, and the next-step row after an arrange (in History and in the
+  Library), has the same
   two downloads. While one download runs, its button shows a spinner and the other one
   waits. A refused download shows the reason beside the buttons; press the button again
   to retry.

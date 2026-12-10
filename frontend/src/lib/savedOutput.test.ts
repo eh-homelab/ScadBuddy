@@ -41,6 +41,10 @@ describe('savedOutputOf (#10192)', () => {
     expect(savedOutputOf([withState], job, defaults, { v: 2, layout: 'tall' })).toBeUndefined()
     // Saved at an older inputs version: its state is not what is on screen.
     expect(savedOutputOf([withState], job, defaults, { v: 3, layout: 'wide' })).toBeUndefined()
+    // An output with no inputs version is one of version 0: not this template's version 2.
+    const unversioned = saved({ inputs: { layout: 'wide', params: { name: 'Nova' } } })
+    expect(savedOutputOf([unversioned], job, defaults, { layout: 'wide' }, 2)).toBeUndefined()
+    expect(savedOutputOf([unversioned], job, defaults, { layout: 'wide' })).toBe(unversioned)
     // No state on either side, at version 0.
     expect(savedOutputOf([saved({ inputs: { v: 0, params: { name: 'Nova' } } })], job, defaults, {})).toBeDefined()
   })
