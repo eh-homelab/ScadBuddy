@@ -28,7 +28,13 @@ from scadbuddy.render.bambu3mf import (
     write_plates_3mf,
 )
 from scadbuddy.render.geometry import (
+    FLOAT_MAX_CELLS,
+    FLOAT_MAX_EXTENT_MM,
+    FLOAT_MAX_SIDE,
+    LAYER_MM,
+    MAX_FLOATING_STARTS,
     MAX_REPORTED_EDGES,
+    SPECK_MM3,
     WALL_MIN_SAMPLES,
     WALL_SAMPLES,
     GeometryAnalysis,
@@ -37,6 +43,8 @@ from scadbuddy.render.geometry import (
     Unreadable3MFError,
     analyze_3mf,
     analyze_geometry,
+    edge_defects,
+    floating_starts,
     parts_from_3mf,
     split_colours,
     wall_samples,
@@ -641,3 +649,331 @@ def test_analysing_geometry_does_not_load_the_scene_edits() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     ).stdout
     assert out.strip() == "False"
+
+
+# --- #10166: bed gaps, floating starts, loose pieces ---------------------------------
+
+
+def _box(
+    size: tuple[float, float, float], at: tuple[float, float, float] = (0, 0, 0)
+) -> trimesh.Trimesh:
+    """An axis-aligned box with its lower corner at ``at``."""
+    mesh: trimesh.Trimesh = trimesh.creation.box(extents=size)
+    mesh.apply_translation(np.array(at) + np.array(size) / 2)
+    return mesh
+
+
+def _joined(*meshes: trimesh.Trimesh) -> trimesh.Trimesh:
+    return cast(trimesh.Trimesh, trimesh.util.concatenate(list(meshes)))
+
+
+def test_edge_defects_counts_as_the_analysis_does() -> None:
+    assert edge_defects(_cube()) == (0, 0)
+    box = _cube()
+    top = np.where(box.face_normals[:, 2] > 0.99)[0]
+    keep = np.setdiff1d(np.arange(len(box.faces)), top)
+    opened = trimesh.Trimesh(vertices=box.vertices, faces=box.faces[keep], process=False)
+    assert edge_defects(opened) == (4, 0)
+    assert edge_defects(_joined(_cube(), _cube(at=(10, 10, 0)))) == (0, 1)
+    assert edge_defects(trimesh.Trimesh()) == (0, 0)
+
+
+def test_a_part_that_starts_a_hair_above_the_bed_is_a_bed_gap() -> None:
+    """The defect of #10166: one colour ends 0.01 mm lower than the other, so the
+    placement puts a 0.01 mm skin under the second part's first layer."""
+    analysis = analyze_geometry(
+        [
+            _part(_cube(at=(0, 0, -0.01)), "#FF0000", 1),
+            _part(_cube(at=(10, 0, 0)), "#0000FF", 2),
+        ]
+    )
+    [gap] = analysis.bed_gaps
+    assert (gap.kind, gap.part, gap.colour) == ("gap", 2, "#0000FF")
+    assert gap.distance_mm == pytest.approx(0.01)
+    assert gap.low_z == pytest.approx(0.0)
+    assert analysis.bed_z == pytest.approx(-0.01)
+
+
+@pytest.mark.parametrize("lift", [0.0, LAYER_MM, 5.0])
+def test_a_part_on_the_bed_or_a_layer_or_more_above_it_is_no_bed_gap(lift: float) -> None:
+    analysis = analyze_geometry(
+        [_part(_cube(), "#FF0000", 1), _part(_cube(at=(10, 0, lift)), "#0000FF", 2)]
+    )
+    assert analysis.bed_gaps == []
+
+
+def test_a_part_placed_below_z_0_is_reported_with_its_depth() -> None:
+    parts = [_part(_cube(), "#FF0000", 1), _part(_cube(at=(10, 0, 0)), "#0000FF", 2)]
+    assert analyze_geometry(parts, placed_z=0.0).bed_gaps == []
+    assert analyze_geometry(parts).bed_gaps == []
+    found = analyze_geometry(parts, placed_z=-0.3).bed_gaps
+    assert [(gap.kind, gap.part) for gap in found] == [("below_bed", 1), ("below_bed", 2)]
+    assert found[0].distance_mm == pytest.approx(0.3)
+
+
+def test_the_3mfs_build_item_gives_the_placed_z(tmp_path: Path) -> None:
+    """The writer lifts the model so its lowest vertex is on the bed, so nothing it
+    writes is below the bed, and the gap is still measured."""
+    path = tmp_path / "model.3mf"
+    write_bambu_3mf(
+        [
+            _part(_cube(at=(0, 0, -0.01)), "#FF0000", 1),
+            _part(_cube(at=(10, 0, 0)), "#0000FF", 2),
+        ],
+        path,
+        thumbnails=None,
+    )
+    analysis = analyze_3mf(path)
+    assert [(gap.kind, gap.part) for gap in analysis.bed_gaps] == [("gap", 2)]
+
+
+def test_a_block_that_starts_in_mid_air_is_a_floating_start() -> None:
+    """A 2 x 2 x 1 mm block 5 mm up beside a cube, in another part: nothing is under
+    its first layer."""
+    analysis = analyze_geometry(
+        [
+            _part(_cube(), "#FF0000", 1),
+            _part(_box((2, 2, 1), at=(15, 3, 5)), "#0000FF", 2),
+        ]
+    )
+    assert analysis.floating_checked and not analysis.floating_truncated
+    assert analysis.floating_total == 1
+    [start] = analysis.floating_starts
+    assert start.height_mm == pytest.approx(5.0)
+    assert start.area_mm2 == pytest.approx(4.0, abs=0.5)
+    assert start.centre[:2] == pytest.approx((16.0, 4.0), abs=0.11)
+    assert start.bbox.min[0] == pytest.approx(15.0, abs=0.11)
+    assert start.bbox.max[0] == pytest.approx(17.0, abs=0.11)
+    assert analysis.floating_cell_mm == pytest.approx(0.1)
+
+
+def test_a_floating_start_is_reported_once_not_at_every_layer_above_it() -> None:
+    analysis = analyze_geometry(
+        [_part(_joined(_cube(), _box((2, 2, 4), at=(15, 3, 5))), "#FF0000", 1)]
+    )
+    assert analysis.floating_total == 1
+
+
+@pytest.mark.parametrize(
+    "mesh",
+    [
+        _cube(),
+        # An overhang joined to the model in its own layer starts on the model.
+        _joined(_box((10, 10, 5)), _box((30, 10, 5), at=(-10, 0, 5 + 1e-6))),
+        # A wall leaning 45 degrees moves one layer height per layer: within reach.
+        trimesh.creation.extrude_triangulation(
+            np.array([[0, 0], [10, 0], [20, 10], [10, 10]], dtype=float),
+            np.array([[0, 1, 2], [0, 2, 3]]),
+            10.0,
+        ).apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, (1, 0, 0))),
+    ],
+    ids=["cube", "overhang", "lean"],
+)
+def test_a_model_that_rests_on_itself_has_no_floating_start(mesh: trimesh.Trimesh) -> None:
+    analysis = analyze_geometry([_part(mesh)])
+    assert analysis.floating_checked
+    assert (analysis.floating_total, analysis.floating_starts) == (0, [])
+
+
+def test_a_part_resting_on_another_part_is_not_floating() -> None:
+    analysis = analyze_geometry(
+        [_part(_cube(), "#FF0000", 1), _part(_box((4, 4, 2), at=(3, 3, 10)), "#0000FF", 2)]
+    )
+    assert analysis.floating_total == 0
+
+
+def test_the_floating_check_is_skipped_for_an_open_or_split_part() -> None:
+    box = _cube()
+    top = np.where(box.face_normals[:, 2] > 0.99)[0]
+    keep = np.setdiff1d(np.arange(len(box.faces)), top)
+    opened = trimesh.Trimesh(vertices=box.vertices, faces=box.faces[keep], process=False)
+    floating = _box((2, 2, 1), at=(15, 3, 5))
+    unclosed = analyze_geometry([_part(opened), _part(floating, "#0000FF", 2)])
+    assert (unclosed.floating_checked, unclosed.floating_skipped) == (False, "open_part")
+    split = analyze_geometry([_part(_cube()), _part(floating, "#0000FF", 2)], split={"#0000FF"})
+    assert (split.floating_checked, split.floating_total) == (False, 0)
+
+
+def test_located_floating_starts_are_capped_but_counted() -> None:
+    dots = [
+        _box((1, 1, 1), at=(2.0 * column, 2.0 * row, 3))
+        for column in range(12)
+        for row in range(10)
+    ]
+    analysis = analyze_geometry([_part(_joined(_box((24, 20, 1)), *dots))])
+    assert analysis.floating_total == 120
+    assert len(analysis.floating_starts) == MAX_FLOATING_STARTS
+
+
+def test_the_floating_grid_is_coarser_on_a_large_model_so_the_work_is_bounded() -> None:
+    """A 400 mm square would be 16 million cells of 0.1 mm; the grid stays at the cap."""
+    wide = _joined(_box((400, 400, 1)), _box((40, 40, 1), at=(180, 180, 3)))
+    vertices = np.asarray(wide.vertices, dtype=np.float64)
+    faces = np.asarray(wide.faces, dtype=np.int64)
+    check = floating_starts([(vertices, faces)], vertices.min(axis=0), vertices.max(axis=0))
+    assert check.cell == pytest.approx(math.sqrt(400 * 400 / FLOAT_MAX_CELLS))
+    assert (check.total, check.truncated, check.skipped) == (1, False, None)
+    assert check.starts[0].area_mm2 == pytest.approx(1600, rel=0.05)
+
+
+def _arrays(mesh: trimesh.Trimesh) -> tuple[Any, Any]:
+    return np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.faces, dtype=np.int64)
+
+
+def _grid_shapes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
+    """Every grid the floating check makes from here on."""
+    shapes: list[tuple[int, int]] = []
+    cut = geometry._layer_cut
+
+    def watched(layer: Any, *rest: Any) -> int:
+        shapes.append(layer.shape)
+        return cut(layer, *rest)
+
+    monkeypatch.setattr(geometry, "_layer_cut", watched)
+    return shapes
+
+
+def test_a_long_thin_model_cannot_make_a_grid_longer_than_the_side_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """9 m by 0.5 mm is a small area, so the area cap alone would allow 90,000 columns."""
+    shapes = _grid_shapes(monkeypatch)
+    vertices, faces = _arrays(_joined(_box((9000, 0.5, 1)), _box((40, 0.5, 1), at=(100, 0, 3))))
+    check = floating_starts([(vertices, faces)], vertices.min(axis=0), vertices.max(axis=0))
+    assert check.cell == pytest.approx(9000 / FLOAT_MAX_SIDE)
+    assert shapes and all(max(shape) <= FLOAT_MAX_SIDE + 2 for shape in shapes)
+    assert all(rows * columns <= FLOAT_MAX_CELLS + 4 * FLOAT_MAX_SIDE for rows, columns in shapes)
+    assert (check.total, check.skipped) == (1, None)
+
+
+def test_a_tall_wide_model_gets_coarser_cells_so_layers_times_cells_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(geometry, "FLOAT_MAX_GRID_WORK", 1 << 16)
+    shapes = _grid_shapes(monkeypatch)
+    vertices, faces = _arrays(_box((40, 40, 20)))
+    check = floating_starts([(vertices, faces)], vertices.min(axis=0), vertices.max(axis=0))
+    # 100 layers of a 40 mm square: 1600 mm² x 100 / 65,536 cells.
+    assert check.cell == pytest.approx(math.sqrt(1600 * 100 / (1 << 16)))
+    assert len(shapes) == 100
+    assert all(rows * columns * 100 <= (1 << 16) * 1.5 for rows, columns in shapes)
+    assert (check.total, check.skipped) == (0, None)
+
+
+@pytest.mark.parametrize(
+    "corner",
+    [(math.nan, 0.0, 0.0), (math.inf, 0.0, 0.0), (FLOAT_MAX_EXTENT_MM * 2, 0.0, 0.0), (0, 0, 1e30)],
+    ids=["nan", "inf", "wide", "tall"],
+)
+def test_an_extent_that_is_not_finite_or_is_absurd_skips_the_floating_check(
+    corner: tuple[float, float, float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shapes = _grid_shapes(monkeypatch)
+    vertices, faces = _arrays(_cube())
+    vertices[0] = corner
+    low, high = vertices.min(axis=0), vertices.max(axis=0)
+    check = floating_starts([(vertices, faces)], low, high)
+    assert check == ([], 0, False, None, "extent")
+    assert shapes == []
+
+
+def test_more_triangle_layer_pairs_than_the_cap_skip_the_check_before_they_are_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 20 mm cube's side triangles each cross 100 layers."""
+    monkeypatch.setattr(geometry, "FLOAT_MAX_PAIRS", 500)
+    repeats: list[int] = []
+    repeat = np.repeat
+
+    def counted(values: Any, counts: Any, *rest: Any, **named: Any) -> Any:
+        repeats.append(int(np.sum(counts)))
+        return repeat(values, counts, *rest, **named)
+
+    monkeypatch.setattr(np, "repeat", counted)
+    vertices, faces = _arrays(_box((10, 10, 20)))
+    check = floating_starts([(vertices, faces)], vertices.min(axis=0), vertices.max(axis=0))
+    assert check == ([], 0, False, None, "work")
+    assert repeats == []
+
+
+def test_the_pair_cap_counts_every_mesh_together(monkeypatch: pytest.MonkeyPatch) -> None:
+    one = _arrays(_box((10, 10, 2)))
+    low, high = one[0].min(axis=0), one[0].max(axis=0)
+    alone = floating_starts([one], low, high)
+    assert alone.skipped is None
+    pairs = 12 * 10
+    monkeypatch.setattr(geometry, "FLOAT_MAX_PAIRS", pairs)
+    assert floating_starts([one], low, high).skipped is None
+    assert floating_starts([one, one], low, high).skipped == "work"
+
+
+def test_more_row_crossings_in_one_cut_than_the_cap_skip_the_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 10 mm cube's cut crosses 100 rows on each of two sides."""
+    vertices, faces = _arrays(_cube())
+    low, high = vertices.min(axis=0), vertices.max(axis=0)
+    monkeypatch.setattr(geometry, "FLOAT_MAX_CUT_CROSSINGS", 400)
+    assert floating_starts([(vertices, faces)], low, high).skipped is None
+    monkeypatch.setattr(geometry, "FLOAT_MAX_CUT_CROSSINGS", 100)
+    assert floating_starts([(vertices, faces)], low, high) == ([], 0, False, None, "work")
+
+
+def test_more_row_crossings_over_the_whole_check_than_the_cap_skip_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A floating block found in an early layer is not reported when the check gives up."""
+    vertices, faces = _arrays(_joined(_cube(), _box((2, 2, 1), at=(15, 3, 1))))
+    low, high = vertices.min(axis=0), vertices.max(axis=0)
+    assert floating_starts([(vertices, faces)], low, high).total == 1
+    monkeypatch.setattr(geometry, "FLOAT_MAX_CROSSINGS", 5000)
+    assert floating_starts([(vertices, faces)], low, high) == ([], 0, False, None, "work")
+
+
+def test_only_the_islands_that_are_reported_are_measured_one_by_one() -> None:
+    layer = np.zeros((40, 40), dtype=bool)
+    layer[::4, ::4] = True
+    found, count = geometry._unsupported_islands(layer, np.zeros_like(layer), 3)
+    assert (len(found), count) == (3, 100)
+    assert geometry._unsupported_islands(layer, np.zeros_like(layer), 0) == ([], 100)
+
+
+def test_a_skipped_floating_check_says_why_in_the_analysis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert analyze_geometry([_part(_cube())]).floating_skipped is None
+    monkeypatch.setattr(geometry, "FLOAT_MAX_PAIRS", 10)
+    skipped = analyze_geometry([_part(_cube())])
+    assert (skipped.floating_checked, skipped.floating_skipped) == (False, "work")
+    assert (skipped.floating_total, skipped.floating_cell_mm) == (0, None)
+
+
+def test_layers_past_the_cap_are_not_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(geometry, "FLOAT_MAX_LAYERS", 10)
+    analysis = analyze_geometry([_part(_joined(_cube(), _box((2, 2, 1), at=(15, 3, 5))))])
+    assert analysis.floating_truncated
+    assert analysis.floating_total == 0
+
+
+def test_specks_in_a_part_are_loose_pieces() -> None:
+    """Two specks and a second real piece beside a cube: only the specks count."""
+    mesh = _joined(
+        _cube(),
+        _cube(size=5, at=(20, 0, 0)),
+        _cube(size=0.1, at=(30, 0, 0)),
+        _cube(size=0.2, at=(32, 0, 0)),
+    )
+    analysis = analyze_geometry([_part(mesh), _part(_cube(at=(0, 20, 0)), "#0000FF", 2)])
+    [loose] = analysis.loose_pieces
+    assert (loose.part, loose.pieces, loose.loose) == (1, 4, 2)
+    assert loose.largest_mm3 == pytest.approx(0.008)
+    assert loose.loose_volume_mm3 == pytest.approx(0.009)
+    assert loose.largest_mm3 < SPECK_MM3
+    assert [box.size[0] for box in loose.boxes] == pytest.approx([0.1, 0.2])
+
+
+def test_a_part_of_whole_pieces_has_no_loose_pieces() -> None:
+    mesh = _joined(_cube(), _cube(size=0.5, at=(20, 0, 0)))
+    assert analyze_geometry([_part(mesh)]).loose_pieces == []
+    # One island is never loose, however small it is.
+    assert analyze_geometry([_part(_cube(size=0.1))]).loose_pieces == []

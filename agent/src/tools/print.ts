@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { ACCEPTING_MS, command, reattach, reattachFollowing, RESPOND_ASYNC } from './command.js'
 import { binaryImage } from './binary.js'
 import type { BackendClient } from '../api/backend.js'
+import type { components } from '../api/schema.js'
 import { ok } from './call.js'
 import { outputId, slug } from './common.js'
 import { type ApprovalNeeds, defineTool, idempotencyKey, json, type Tool, type ToolContext, ToolError, toolErrorText } from './registry.js'
@@ -271,11 +272,89 @@ export function followed(run: PrintRun) {
   }
 }
 
+/** #10166: what the analyzers found over a print, as print_output answers it. */
+type PrintAnalysis = {
+  headline: string
+  findings: { key: string; severity: string; title: string; message: string; status: string; fixes: string[] }[]
+  skipped: { id: string; title: string; missing: string[] }[]
+}
+
+/** The request fields the analyzers judge a print by (backend `api/accepted_fixes.py` `analysis_request`). */
+type AnalysedRun = Pick<
+  components['schemas']['AnalysisRequest'],
+  | 'printer_id'
+  | 'printer'
+  | 'filament_plan'
+  | 'choices'
+  | 'plate_id'
+  | 'all_plates'
+  | 'copies'
+  | 'options'
+  | 'path'
+  | 'prime_tower'
+  | 'print_sequence'
+  | 'supports'
+  | 'process_overrides'
+>
+
+/**
+ * #10166: the analyzers over the print as it will run, before anything is sliced. An
+ * open error-severity finding refuses the print: a person decides it first, by an
+ * accepted fix or an `ignore` decision, as the print dialog records its decisions. A
+ * failed read of the analyzers fails the call, so no print starts unchecked.
+ */
+async function analysePrint(ctx: ToolContext, source: Source, name: string, request: AnalysedRun): Promise<PrintAnalysis> {
+  const report = await ok(
+    ctx.backend.POST('/api/v1/analyzers/run', {
+      signal: ctx.signal,
+      body: {
+        target: source.kind === 'library' ? { library_file_id: source.id } : { output_id: source.id },
+        request,
+        detail: 'simple',
+      },
+    }),
+    `run the analyzers before printing ${name}`,
+  )
+  const findings = report.diagnostics.map((row) => ({
+    key: row.key,
+    severity: row.severity,
+    title: row.title,
+    message: row.message,
+    status: row.status ?? 'open',
+    fixes: (row.fixes ?? []).map((fix) => fix.id),
+  }))
+  const blocking = findings.filter((row) => row.severity === 'error' && row.status === 'open')
+  if (blocking.length > 0) {
+    // The narrowest scope a decision about this print is stored at.
+    const scope = report.scopes.at(-1)
+    throw new ToolError(
+      `print ${name} was not started: the analyzers report ${blocking.length} error finding${blocking.length === 1 ? '' : 's'} ` +
+        `that no decision covers: ${blocking.map((row) => `${row.key} (${row.message})`).join('; ')}. ` +
+        'Show them to the user. To print anyway after the user agrees, record an `ignore` decision for each with ' +
+        `record_analyzer_decision${scope ? ` (scope ${JSON.stringify({ kind: scope.kind, key: scope.key })} is this print's)` : ''}, ` +
+        'or accept one of its fixes (preview_analyzer_fix, apply_analyzer_fix) and name the decision in ' +
+        '`accepted_fixes`; then call print_output again. Nothing was sliced or sent.',
+    )
+  }
+  return {
+    headline: report.summary.headline,
+    findings,
+    skipped: (report.skipped ?? []).map((row) => ({ id: row.id, title: row.title, missing: row.missing.map((input) => input.name) })),
+  }
+}
+
 /** A failed run is the tool's error, in the backend's own words; a running one says how to follow it. */
-function runOutcome(run: PrintRun, ctx: ToolContext, tower?: TowerAnswer, processNote?: string) {
+function runOutcome(
+  run: PrintRun,
+  ctx: ToolContext,
+  tower?: TowerAnswer,
+  processNote?: string,
+  analysis?: PrintAnalysis,
+) {
   const extra = {
     ...(tower === undefined ? {} : { prime_tower: tower }),
     ...(processNote === undefined ? {} : { process_note: processNote }),
+    ...(analysis === undefined ? {} : { analysis }),
   }
   if (run.status === 'failed') {
     const error = run.error
@@ -1898,6 +1977,10 @@ export const printTools: Tool[] = [
       '`result` (warnings, queue item ids; over the LAN, `path: "native"` and a `follow` handle instead), or ' +
       'hands back the still-running run to poll with get_print_run. Then follow the print with ' +
       'get_print_progress. ' +
+      'Before anything is sliced the print analyzers judge the print (as run_analyzers does), and `analysis` in ' +
+      'the answer lists what they found. An open error finding refuses the print: after the user agrees, ' +
+      'ignore it with record_analyzer_decision or accept one of its fixes and name it in `accepted_fixes`, ' +
+      'then call again. ' +
       "A `printer` that links a Bambuddy printer is checked against the print's choices (as get_print_choices " +
       'reads them) before the approval and again before the run, to learn whether it prints over the LAN: ' +
       'if that read fails, the call fails with it and nothing is approved or sent. ' +
@@ -1910,6 +1993,7 @@ export const printTools: Tool[] = [
       'POST /api/v1/print/library/{file_id}/run',
       'POST /api/v1/print/outputs/{output_id}/check',
       'POST /api/v1/print/library/{file_id}/check',
+      'POST /api/v1/analyzers/run',
       'GET /api/v1/print/runs/{run_id}',
       'GET /api/v1/printers/{printer_id}',
     ],
@@ -2103,6 +2187,22 @@ export const printTools: Tool[] = [
         ...(args.accepted_fixes?.length ? { accepted_fixes: args.accepted_fixes } : {}),
         request_id: requestId,
       }
+      // #10166: the analyzers judge the print the run will make, before the slice.
+      const analysis = await analysePrint(ctx, source, sourceName(args), {
+        printer_id: body.printer_id,
+        ...(args.printer === undefined ? {} : { printer: args.printer }),
+        filament_plan: body.filament_plan,
+        choices: body.choices,
+        plate_id: body.plate_id,
+        all_plates: body.all_plates,
+        copies: body.copies,
+        options: body.options,
+        ...(args.path === undefined ? {} : { path: args.path }),
+        ...(args.prime_tower === undefined ? {} : { prime_tower: args.prime_tower }),
+        ...(args.print_sequence === undefined ? {} : { print_sequence: args.print_sequence }),
+        ...(body.supports === undefined ? {} : { supports: body.supports }),
+        ...(args.process_overrides === undefined ? {} : { process_overrides: args.process_overrides }),
+      })
       // #6758: the dialog's check before the slice, and its fix for the prime tower.
       const tower = args.move_prime_tower ? await moveTower(ctx, source, body) : undefined
       // A run no worker has picked up yet is a 202 followed to the run, not a 503
@@ -2131,7 +2231,7 @@ export const printTools: Tool[] = [
           "shows the print once it starts; check it and Bambuddy's queue before printing again, as calling " +
           'print_output again would be a second print.',
       )
-      return runOutcome(await waitForRun(ctx, started), ctx, tower, processNote)
+      return runOutcome(await waitForRun(ctx, started), ctx, tower, processNote, analysis)
     },
   }),
 

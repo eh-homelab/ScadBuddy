@@ -378,7 +378,10 @@ def plate_glb(payload: bytes, plate: int, budget: ReadBudget | None = None) -> b
 
 
 def _analysis(read: PlateRead, plate: int) -> GeometryAnalysis:
-    analysis = analyze_geometry(read.parts, extruders=[part.material_index for part in read.parts])
+    # The parts are read where the file places them, so z 0 is the bed.
+    analysis = analyze_geometry(
+        read.parts, extruders=[part.material_index for part in read.parts], placed_z=0.0
+    )
     return analysis.model_copy(update={"plate": plate, "plates": read.plates})
 
 

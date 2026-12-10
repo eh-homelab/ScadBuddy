@@ -15,7 +15,15 @@ import { BACKEND, firstText, services } from './helpers/mcp.js'
 // output; only the route differs. A call names one source: `output_id` or
 // `library_file_id`.
 
-const server = setupServer()
+// #10166: print_output runs the analyzers before every print; a clean report unless a
+// test gives its own.
+const CLEAN_ANALYSIS = {
+  summary: { headline: 'No problems found', errors: 0, warnings: 0, suggestions: 0 },
+  diagnostics: [],
+  skipped: [],
+  scopes: [],
+}
+const server = setupServer(http.post(`${BACKEND}/api/v1/analyzers/run`, () => HttpResponse.json(CLEAN_ANALYSIS)))
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => server.resetHandlers())
 afterAll(() => server.close())

@@ -411,7 +411,10 @@ export const outputTools: Tool[] = [
     description:
       "Printability measurements of an output's closed per-colour solids: open and non-manifold edges with " +
       'their locations, bounding box, bed contact, height-to-base ratio, overhang area by angle, and ' +
-      'estimates of the thinnest wall and smallest feature (mm, Z up, model coordinates). weak_joints lists ' +
+      'estimates of the thinnest wall and smallest feature (mm, Z up, model coordinates). bed_gaps lists each ' +
+      'part that starts above the bed by less than a layer or reaches below it; floating_starts the layer ' +
+      'islands with nothing under them (place, height, area; `floating_skipped` says why when the check did not run); ' +
+      'loose_pieces the specks in each part too small to print (#10166). weak_joints lists ' +
       'level sections under a quarter of the wider of the sections 2 mm below and above, with at least 1 cm³ above, where ' +
       "layer lines snap (a carrot's neck); each carries `suggestion`, an edit_scene split_at_plane edit that " +
       'cuts there with a peg sized to the section (`joint` null where no peg fits). `suggestion.object` names the scene object only for an un-arranged ' +

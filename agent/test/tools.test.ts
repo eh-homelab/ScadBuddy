@@ -29,7 +29,15 @@ import { memoryWorkspace } from './helpers/workspace.js'
 // an outward tool's real behaviour (after approval, #258), and through
 // `runTool` where the gate is the point.
 
-const server = setupServer()
+// #10166: print_output runs the analyzers before every print; a clean report unless a
+// test gives its own.
+const CLEAN_ANALYSIS = {
+  summary: { headline: 'No problems found', errors: 0, warnings: 0, suggestions: 0 },
+  diagnostics: [],
+  skipped: [],
+  scopes: [],
+}
+const server = setupServer(http.post(`${BACKEND}/api/v1/analyzers/run`, () => HttpResponse.json(CLEAN_ANALYSIS)))
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => server.resetHandlers())
 afterAll(() => server.close())
@@ -704,6 +712,130 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
     })
     // Omitted, so the backend files it under the remembered project; null would be "No project".
     expect(run.body).not.toHaveProperty('project_id')
+  })
+
+  describe('the analyzers before the print (#10166)', () => {
+    const given = {
+      output_id: OUT,
+      printer_id: 2,
+      filament_plan: { slots: [{ slot_id: 1, spool_id: 12 }] },
+      nozzles: [{ size: '0.4' }],
+      tier: 'standard' as const,
+      bed_type: 'Cool Plate',
+      supports: { enabled: true },
+      process_overrides: { brim_width: '5' },
+    }
+    const finding = (over: Record<string, unknown>) => ({
+      id: 'SB1005',
+      key: 'SB1005',
+      title: 'Parts of the model start in mid-air',
+      severity: 'warning',
+      message: '2 places in the model start in mid-air',
+      status: 'open',
+      fixes: [{ id: 'enable-support' }],
+      ...over,
+    })
+    function analysed(into: { body?: unknown }, diagnostics: unknown[]) {
+      return http.post(`${BACKEND}/api/v1/analyzers/run`, async ({ request }) => {
+        into.body = await request.json()
+        return HttpResponse.json({
+          summary: { headline: 'Found problems', errors: 0, warnings: 1, suggestions: 0 },
+          diagnostics,
+          skipped: [{ id: 'SB3002', title: 'Low filament', missing: [{ name: 'inventory', available: false }] }],
+          scopes: [
+            { kind: 'global', key: '' },
+            { kind: 'print', key: OUT },
+          ],
+        })
+      })
+    }
+
+    it('judges the print as the run will make it and answers what it found', async () => {
+      const analysis: { body?: unknown } = {}
+      const run: { body?: unknown } = {}
+      server.use(analysed(analysis, [finding({})]), ...capturedRun(run))
+      const result = await tool('print_output').execute(given, ctx())
+      expect(result.isError).toBeFalsy()
+      expect(firstText(result)).toMatchObject({
+        id: RUN,
+        status: 'succeeded',
+        analysis: {
+          headline: 'Found problems',
+          findings: [
+            {
+              key: 'SB1005',
+              severity: 'warning',
+              title: 'Parts of the model start in mid-air',
+              message: '2 places in the model start in mid-air',
+              status: 'open',
+              fixes: ['enable-support'],
+            },
+          ],
+          skipped: [{ id: 'SB3002', title: 'Low filament', missing: ['inventory'] }],
+        },
+      })
+      const sent = run.body as Record<string, unknown>
+      expect(analysis.body).toEqual({
+        target: { output_id: OUT },
+        request: {
+          printer_id: 2,
+          filament_plan: sent.filament_plan,
+          choices: sent.choices,
+          plate_id: 1,
+          all_plates: false,
+          copies: null,
+          options: {},
+          supports: { enabled: true },
+          process_overrides: { brim_width: '5' },
+        },
+        detail: 'simple',
+      })
+    })
+
+    it('refuses the print on an open error finding, before anything is sliced', async () => {
+      const run: { body?: unknown } = {}
+      server.use(
+        analysed({}, [
+          finding({ id: 'SB1001', key: 'SB1001:part-1', severity: 'error', message: 'The red part has 108 non-manifold edges', fixes: [] }),
+          finding({}),
+        ]),
+        ...capturedRun(run),
+      )
+      const text = await tool('print_output')
+        .execute(given, ctx())
+        .then(
+          () => '',
+          (error: Error) => error.message,
+        )
+      expect(text).toContain('SB1001:part-1 (The red part has 108 non-manifold edges)')
+      expect(text).toContain('record_analyzer_decision')
+      expect(text).toContain(`{"kind":"print","key":"${OUT}"}`)
+      expect(text).toContain('accepted_fixes')
+      expect(text).not.toContain('SB1005 (')
+      expect(run.body).toBeUndefined()
+    })
+
+    it('prints past an error finding a decision covers', async () => {
+      const run: { body?: unknown } = {}
+      server.use(
+        analysed({}, [finding({ id: 'SB1001', key: 'SB1001:part-1', severity: 'error', status: 'accepted', fixes: [] })]),
+        ...capturedRun(run),
+      )
+      const result = await tool('print_output').execute(given, ctx())
+      expect(result.isError).toBeFalsy()
+      expect(firstText(result)).toMatchObject({ analysis: { findings: [{ key: 'SB1001:part-1', status: 'accepted' }] } })
+      expect(run.body).toBeDefined()
+    })
+
+    it('starts no print when the analyzers cannot be read', async () => {
+      const run: { body?: unknown } = {}
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, () => HttpResponse.json({ detail: 'down' }, { status: 503 })),
+        ...capturedRun(run),
+      )
+      await expect(tool('print_output').execute(given, ctx())).rejects.toThrow(/run the analyzers before printing/)
+      expect(run.body).toBeUndefined()
+    })
   })
 
   describe('a registry printer (#3823 Task 8)', () => {

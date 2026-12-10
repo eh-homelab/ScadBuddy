@@ -20,6 +20,13 @@ _STUDIO = f"https://github.com/bambulab/BambuStudio/blob/{BAMBU_STUDIO_COMMIT}"
 _PRINT_CONFIG = f"{_STUDIO}/src/libslic3r/PrintConfig.cpp"
 _PROCESS_COMMON = f"{_STUDIO}/resources/profiles/BBL/process/fdm_process_common.json"
 
+#: The release tag the mesh checks of #10166 were read at, on 2026-12-09. A tag does
+#: not move, so a quoted line and its line anchor stay together as with the commit.
+BAMBU_STUDIO_TAG = "v02.09.02.62"
+ACCESSED_TAG = date(2026, 12, 9)
+_STUDIO_TAG = f"https://github.com/bambulab/BambuStudio/blob/{BAMBU_STUDIO_TAG}"
+_PROCESS_COMMON_TAG = f"{_STUDIO_TAG}/resources/profiles/BBL/process/fdm_process_common.json"
+
 #: This repository at the commit the analyzers were written against.
 SCADBUDDY_COMMIT = "c635f84c925bac5f256627a8b15d889f8788889b"
 _REPO = f"https://github.com/eh-homelab/ScadBuddy/blob/{SCADBUDDY_COMMIT}"
@@ -46,6 +53,48 @@ FIX_MODEL = Source(
     ),
     accessed=ACCESSED,
     supports=["SB1001", "SB1002"],
+)
+
+# --- bed gaps, floating starts, loose pieces (#10166) -----------------------------
+
+ENSURE_ON_BED = Source(
+    url=f"{_STUDIO_TAG}/src/libslic3r/Model.cpp#L1895-L1917",
+    title="Bambu Studio Model.cpp: ModelObject::ensure_on_bed",
+    quote="z_offset = -get_min_z();",
+    accessed=ACCESSED_TAG,
+    supports=["SB1004"],
+)
+
+LAYER_HEIGHT = Source(
+    url=f"{_PROCESS_COMMON_TAG}#L83",
+    title="Bambu Studio fdm_process_common.json (every BBL process preset inherits it)",
+    quote='"layer_height": "0.2",',
+    accessed=ACCESSED_TAG,
+    supports=["SB1004", "SB1005", "SB1006"],
+)
+
+LINE_WIDTH = Source(
+    url=f"{_PROCESS_COMMON_TAG}#L86",
+    title="Bambu Studio fdm_process_common.json (every BBL process preset inherits it)",
+    quote='"line_width": "0.42",',
+    accessed=ACCESSED_TAG,
+    supports=["SB1006"],
+)
+
+FLOATING_REGIONS = Source(
+    url=f"{_STUDIO_TAG}/src/libslic3r/PrintObject.cpp#L1349-L1355",
+    title="Bambu Studio PrintObject.cpp: the support necessity warning",
+    quote=("It seems object %s has %s. Please re-orient the object or enable support generation."),
+    accessed=ACCESSED_TAG,
+    supports=["SB1005"],
+)
+
+FLOATING_REGIONS_REASON = Source(
+    url=f"{_STUDIO_TAG}/src/libslic3r/PrintObject.cpp#L1350",
+    title="Bambu Studio PrintObject.cpp: the support necessity reasons",
+    quote='{SharpTail, L("floating regions")},',
+    accessed=ACCESSED_TAG,
+    supports=["SB1005"],
 )
 
 # --- overhangs --------------------------------------------------------------------
