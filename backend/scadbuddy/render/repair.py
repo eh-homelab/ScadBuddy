@@ -23,7 +23,9 @@ The steps, per object (one build item: the parts that print together):
    rests on the bed. The send places the object again by its new lowest point
    (``bambu3mf.replate_3mf``). Less than :data:`~scadbuddy.render.geometry.LAYER_MM` is
    removed. An object with a part that lies wholly under that cut is not cut: the cut
-   would remove the part.
+   would remove the part. An object that was cut and has a part whose repaired mesh
+   cannot be written as a closed solid is left whole, as found: that part would keep
+   its own bottom, under the others' new one.
 5. **Floating starts.** :func:`~scadbuddy.render.geometry.floating_starts` finds the
    layer islands with nothing under them (SB1005). Each one smaller than
    :data:`FLOAT_REMOVE_MM2` is cut out, one layer high, from every part; the check
@@ -37,9 +39,9 @@ places by a transform, and an object file that two objects share are left as the
 A file ScadBuddy did not lay out (``bambu3mf.layout_of``) is returned unchanged.
 
 The repair of a file depends on the file alone: no step reads a clock, so the print
-check's report (:func:`repair_report`), the prime-tower check's layout and the send's
-copy (``send._laid_out_for``) agree in every process. In one process they share one
-run (:func:`repaired_3mf`).
+check's report (``bambuddy/print_run.py`` ``check_repair``), the prime-tower check's
+layout and the send's copy (``send._laid_out_for``) agree in every process. In one
+process they share one run (:func:`repaired_3mf`).
 
 The file can be an imported, untrusted model: the parse is capped at
 :data:`MAX_TRIANGLES` triangles for the whole file, and the floating check has its own
@@ -437,6 +439,26 @@ def _written(part: _Part) -> tuple[FloatArray, IntArray] | None:
     return None
 
 
+def _left_as_found(report: ObjectRepair, unwritten: set[str]) -> None:
+    """Make ``report`` say that no part of the object was changed: each part as it was
+    read, and each of ``unwritten`` (the parts whose repaired mesh is no closed solid)
+    as ``not_closed``."""
+    report.trim_mm = 0.0
+    report.floating_removed = report.floating_rounds = report.floating_left = 0
+    report.floating_skipped = None
+    report.parts = [
+        PartRepair(
+            file=part.file,
+            name=part.name,
+            triangles_before=part.triangles_before,
+            triangles_after=part.triangles_before,
+            volume_before_mm3=part.volume_before_mm3,
+            skipped="not_closed" if part.file in unwritten else part.skipped,
+        )
+        for part in report.parts
+    ]
+
+
 def _groups(archive: zipfile.ZipFile) -> list[tuple[str, list[tuple[str, bool]]]]:
     """Each object of the root model that is made of component files: its id, and each
     file with whether its component has a transform other than the identity."""
@@ -460,7 +482,7 @@ def _negative_files(
     archive: zipfile.ZipFile, groups: Sequence[tuple[str, list[tuple[str, bool]]]]
 ) -> set[str]:
     """The object files of parts that print nothing, by ``model_settings.config``: a
-    part's id there is its place among its object's components."""
+    part's id there is its component's ``objectid`` in the root model."""
     if MODEL_SETTINGS_NAME not in archive.namelist():
         return set()
     config = ET.fromstring(archive.read(MODEL_SETTINGS_NAME))
@@ -490,54 +512,25 @@ def _plain(mesh: MeshArrays) -> bool:
     )
 
 
-#: What :func:`repaired_3mf` keeps, by the payload's sha256, the least recently used
-#: first out: the reports, and the repaired files of the most recent of them (at most
-#: ``REPAIRED_KEPT`` files and ``REPAIRED_BYTES`` in all). The print dialog checks on
-#: every change, its prime-tower check lays out the repaired file, and the send repairs
-#: the same file again; a file's repair is the same each time. The callers run in
-#: threads, so a lock guards the tables, and a lock per file makes the second caller
-#: wait for the first one's run.
-_REPORTS: OrderedDict[str, RepairReport] = OrderedDict()
-_REPAIRED: OrderedDict[str, bytes] = OrderedDict()
+#: What :func:`repaired_3mf` keeps, by the payload's sha256 (:func:`repair_key`), the
+#: least recently used first out: each repaired file with its report, at most
+#: ``REPAIRED_KEPT`` files and ``REPAIRED_BYTES`` in all. The newest one is kept whatever
+#: its size, so a file larger than ``REPAIRED_BYTES`` is repaired once, not at each
+#: check. The print dialog checks on every change, its prime-tower check lays out the
+#: repaired file, and the send repairs the same file again; a file's repair is the same
+#: each time. The callers run in threads, so a lock guards the table, and a lock per
+#: file makes the second caller wait for the first one's run.
+_REPAIRED: OrderedDict[str, tuple[bytes, RepairReport]] = OrderedDict()
 _RUNNING: dict[str, threading.Lock] = {}
 _KEPT_LOCK = threading.Lock()
-REPORTS_KEPT = 32
 REPAIRED_KEPT = 4
 REPAIRED_BYTES = 64 * 1024 * 1024
 
 
-def forget_reports() -> None:
-    """Drop every kept report and repaired file."""
+def forget_repairs() -> None:
+    """Drop every kept repair."""
     with _KEPT_LOCK:
-        _REPORTS.clear()
         _REPAIRED.clear()
-
-
-def _kept(key: str) -> tuple[bytes, RepairReport] | None:
-    with _KEPT_LOCK:
-        report = _REPORTS.get(key)
-        repaired = _REPAIRED.get(key)
-        if report is None or repaired is None:
-            return None
-        _REPORTS.move_to_end(key)
-        _REPAIRED.move_to_end(key)
-        return repaired, report
-
-
-def _keep(key: str, repaired: bytes, report: RepairReport) -> None:
-    with _KEPT_LOCK:
-        _REPORTS[key] = report
-        _REPORTS.move_to_end(key)
-        while len(_REPORTS) > REPORTS_KEPT:
-            _REPORTS.popitem(last=False)
-        if len(repaired) > REPAIRED_BYTES:
-            return
-        _REPAIRED[key] = repaired
-        _REPAIRED.move_to_end(key)
-        total = sum(len(each) for each in _REPAIRED.values())
-        while len(_REPAIRED) > REPAIRED_KEPT or total > REPAIRED_BYTES:
-            _, dropped = _REPAIRED.popitem(last=False)
-            total -= len(dropped)
 
 
 def repair_key(payload: bytes) -> str:
@@ -545,13 +538,25 @@ def repair_key(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def kept_report(key: str) -> RepairReport | None:
-    """The report kept for the file with this :func:`repair_key`; nothing is run."""
+def kept_repair(key: str) -> tuple[bytes, RepairReport] | None:
+    """The repaired file and report kept for the file with this :func:`repair_key`;
+    nothing is run."""
     with _KEPT_LOCK:
-        report = _REPORTS.get(key)
-        if report is not None:
-            _REPORTS.move_to_end(key)
-        return report
+        kept = _REPAIRED.get(key)
+        if kept is not None:
+            _REPAIRED.move_to_end(key)
+        return kept
+
+
+def _keep(key: str, repaired: bytes, report: RepairReport) -> None:
+    with _KEPT_LOCK:
+        _REPAIRED[key] = (repaired, report)
+        _REPAIRED.move_to_end(key)
+        total = sum(len(each) for each, _ in _REPAIRED.values())
+        # Never the one just added: `len(_REPAIRED) > 1`.
+        while len(_REPAIRED) > 1 and (len(_REPAIRED) > REPAIRED_KEPT or total > REPAIRED_BYTES):
+            _, (dropped, _) = _REPAIRED.popitem(last=False)
+            total -= len(dropped)
 
 
 def repaired_3mf(payload: bytes) -> tuple[bytes, RepairReport]:
@@ -562,7 +567,7 @@ def repaired_3mf(payload: bytes) -> tuple[bytes, RepairReport]:
         running = _RUNNING.setdefault(key, threading.Lock())
     try:
         with running:
-            kept = _kept(key)
+            kept = kept_repair(key)
             if kept is not None:
                 return kept
             repaired, report = repair_3mf(payload)
@@ -572,11 +577,6 @@ def repaired_3mf(payload: bytes) -> tuple[bytes, RepairReport]:
         with _KEPT_LOCK:
             if not running.locked():
                 _RUNNING.pop(key, None)
-
-
-def repair_report(payload: bytes) -> RepairReport:
-    """What :func:`repair_3mf` changes in ``payload``, kept by its hash."""
-    return kept_report(repair_key(payload)) or repaired_3mf(payload)[1]
 
 
 def repair_3mf(payload: bytes) -> tuple[bytes, RepairReport]:
@@ -660,10 +660,16 @@ def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
                 _defloat(parts, bed, each, budget)
                 for part in parts:
                     _without_specks(part)
+            rewritten = {part.report.file: _written(part) for part in parts if part.touched}
+            if each.trim_mm and None in rewritten.values():
+                # A part that keeps the file's own mesh keeps its own bottom, under the
+                # others' new one: the trim is all the object's parts or none.
+                _left_as_found(each, {file for file, kept in rewritten.items() if kept is None})
+                continue
             for part in parts:
                 if not part.touched:
                     continue
-                written = _written(part)
+                written = rewritten[part.report.file]
                 if written is None:
                     # Never a part that is not a closed solid: keep the file's own.
                     part.report.skipped = "not_closed"

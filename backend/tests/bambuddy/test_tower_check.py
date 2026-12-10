@@ -404,42 +404,17 @@ def test_a_second_check_of_the_same_file_and_printer_does_not_lay_it_out_again(
     assert len(calls) == 3
 
 
-def test_the_check_lays_out_the_repaired_file_when_the_print_repairs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#10166: the repair can move an object's box, and the send centres each object by
-    it. The check passes the print's choice to the layout, and keeps the two layouts
-    apart."""
-    payload = _author_file(tmp_path, ("200", "150"))
-    real = send._laid_out_for
-    repairs: list[bool] = []
-
-    def counted(given: bytes, target: send.Target) -> bytes:
-        repairs.append(target.repair)
-        return real(given, target)
-
-    monkeypatch.setattr(tower_check_module, "_laid_out_for", counted)
-    tower_check_module.forget_laid_out()
-
-    for repair in (False, True, True, False):
-        tower_check(
-            payload, H2C, choice=NO_SPARSE, overrides={}, template={}, plates=None, repair=repair
-        )
-
-    assert repairs == [False, True]
-
-
 def test_the_laid_out_files_kept_are_bounded(tmp_path: Path) -> None:
     """The cache keeps at most `LAID_OUT_KEPT` files and `LAID_OUT_BYTES` in all."""
     for n in range(tower_check_module.LAID_OUT_KEPT + 3):
-        tower_check_module._keep_laid_out((str(n), H2C, False, False, False), b"x")
+        tower_check_module._keep_laid_out((str(n), H2C, False, False), b"x")
     assert len(tower_check_module._LAID_OUT) == tower_check_module.LAID_OUT_KEPT
     big = b"x" * (tower_check_module.LAID_OUT_BYTES // 2 + 1)
-    tower_check_module._keep_laid_out(("a", H2C, False, False, False), big)
-    tower_check_module._keep_laid_out(("b", H2C, False, False, False), big)
-    assert list(tower_check_module._LAID_OUT) == [("b", H2C, False, False, False)]
-    tower_check_module._keep_laid_out(("c", H2C, False, False, False), big + big)
-    assert ("c", H2C, False, False, False) not in tower_check_module._LAID_OUT
+    tower_check_module._keep_laid_out(("a", H2C, False, False), big)
+    tower_check_module._keep_laid_out(("b", H2C, False, False), big)
+    assert list(tower_check_module._LAID_OUT) == [("b", H2C, False, False)]
+    tower_check_module._keep_laid_out(("c", H2C, False, False), big + big)
+    assert ("c", H2C, False, False) not in tower_check_module._LAID_OUT
 
 
 def test_an_explicit_override_wins_over_the_choice_and_the_template() -> None:

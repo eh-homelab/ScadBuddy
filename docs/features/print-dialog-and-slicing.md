@@ -50,14 +50,15 @@ not lay out, and a painted, negative or open part are left as they are. The chec
 answers what the repair changes in the file (`PrintCheck.mesh_repair`, a `RepairReport`
 with a one-line `summary`), which the dialog lists under the switch
 (`components/print/MeshRepairSwitch.tsx`). The check's prime tower is judged on the
-repaired layout (`bambuddy/tower_check.py` `tower_check` `repair`), because the repair
+repaired file (`bambuddy/print_run.py` `check_tower` `repaired`), because the repair
 can move an object's box. The check waits `bambuddy/print_run.py` `CHECK_REPAIR_WAIT_S`
 for a file's repair; when the repair takes longer the check answers
 `mesh_repair_pending` with no `mesh_repair` and no `prime_tower`, the repair runs on,
 and the dialog checks again (`lib/usePrintCheck.ts` `MESH_REPAIR_POLL_MS`), as the
 agent's `print_output` does before it moves a tower. A file's repair depends on the file
 alone (no step reads a clock), and one process keeps it by the file's hash, so the
-check, the tower check and the send use one result. A quote records the switch with its print
+check, the tower check and the send use one result. A check never runs the repair in
+its own time: a kept repair dropped for newer ones is started again, as a pending check. A quote records the switch with its print
 setup and its print takes it from the quote; the agent's `print_output`,
 `order_item_quote` and `remember_model_print_choices` take `repair_mesh`. The module's
 docstring has the steps, the limits and the measured time.

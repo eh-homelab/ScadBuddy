@@ -2145,7 +2145,7 @@ def test_a_check_does_not_wait_for_a_long_mesh_repair(
     is pending and judges no prime tower (the tower is judged on the repaired file).
     The repair runs on, once, and a later check reads it and lays the tower check out
     with it."""
-    repair.forget_reports()
+    repair.forget_repairs()
     output_id = two_colour_output(client, model, paths)
     run_routes()
     respx.get(f"{API}/printers/1/status").mock(return_value=httpx.Response(503))
@@ -2157,17 +2157,20 @@ def test_a_check_does_not_wait_for_a_long_mesh_repair(
     release = threading.Event()
     runs: list[int] = []
 
+    sources: list[bytes] = []
+
     def slow(payload: bytes) -> tuple[bytes, repair.RepairReport]:
         runs.append(len(payload))
+        sources.append(payload)
         assert release.wait(timeout=60)
         return repair.repaired_3mf(payload)
 
-    towers: list[bool] = []
+    towers: list[bytes] = []
     real_tower = tower_check.tower_check
 
-    def tower(*args: Any, **named: Any) -> Any:
-        towers.append(named["repair"])
-        return real_tower(*args, **named)
+    def tower(payload: bytes, *args: Any, **named: Any) -> Any:
+        towers.append(payload)
+        return real_tower(payload, *args, **named)
 
     monkeypatch.setattr(print_run, "repaired_3mf", slow)
     monkeypatch.setattr(print_run, "tower_check", tower)
@@ -2190,7 +2193,28 @@ def test_a_check_does_not_wait_for_a_long_mesh_repair(
     assert ready.json()["mesh_repair_pending"] is False
     assert ready.json()["mesh_repair"]["skipped"] is None
     assert len(runs) == 1
-    assert towers == [True]
+    # The tower check is handed the repaired file, and runs no repair of its own.
+    [laid_out] = towers
+    source_bytes = sources[0]
+    assert repair.kept_repair(repair.repair_key(source_bytes)) == (
+        laid_out,
+        repair.RepairReport.model_validate(ready.json()["mesh_repair"]),
+    )
+
+    # A kept repair dropped for newer ones (the table is bounded) is not run inside a
+    # check either: the check starts it again and answers pending.
+    repair.forget_repairs()
+    release.clear()
+    monkeypatch.setattr(print_run, "CHECK_REPAIR_WAIT_S", 0.05)
+    dropped = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
+    assert dropped.json()["mesh_repair_pending"] is True
+    assert dropped.json()["prime_tower"] is None
+    assert (len(runs), len(towers)) == (2, 1)
+    monkeypatch.setattr(print_run, "CHECK_REPAIR_WAIT_S", 60.0)
+    release.set()
+    again = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
+    assert again.json()["mesh_repair_pending"] is False
+    assert (len(runs), len(towers)) == (2, 2)
 
 
 @respx.mock

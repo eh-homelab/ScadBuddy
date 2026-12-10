@@ -424,39 +424,12 @@ def test_the_cap_counts_every_part_together(
     assert repair_3mf(payload)[1].skipped == "too_large"
 
 
-def test_a_files_report_is_kept_by_its_bytes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repair.forget_reports()
-    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(15, 0, 0))))
-    first = repair.repair_report(payload)
-    assert first.summary == "1 loose piece removed"
-    calls: list[int] = []
-    real = repair.repair_3mf
-
-    def counted(data: bytes) -> tuple[bytes, RepairReport]:
-        calls.append(len(data))
-        return real(data)
-
-    monkeypatch.setattr(repair, "repair_3mf", counted)
-    assert repair.repair_report(payload) is first
-    assert calls == []
-    other = _file(tmp_path, _box((10, 10, 10)))
-    assert repair.repair_report(other).summary == "nothing to repair"
-    assert calls == [len(other)]
-    monkeypatch.setattr(repair, "REPORTS_KEPT", 1)
-    repair.repair_report(_file(tmp_path, _box((5, 5, 5))))
-    assert len(repair._REPORTS) == 1
-    repair.forget_reports()
-    assert (len(repair._REPORTS), len(repair._REPAIRED), repair._RUNNING) == (0, 0, {})
-
-
 def test_the_check_and_the_send_share_one_repair_of_a_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The print check reports the repair, its tower check lays out the repaired file
     and the send repairs it again: one run serves them, so they agree."""
-    repair.forget_reports()
+    repair.forget_repairs()
     payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(15, 0, 0))))
     calls: list[int] = []
     real = repair.repair_3mf
@@ -466,26 +439,68 @@ def test_the_check_and_the_send_share_one_repair_of_a_file(
         return real(data)
 
     monkeypatch.setattr(repair, "repair_3mf", counted)
-    report = repair.repair_report(payload)
+    key = repair.repair_key(payload)
+    assert repair.kept_repair(key) is None
+    repaired, report = repair.repaired_3mf(payload)
+    assert report.summary == "1 loose piece removed"
     laid = _laid_out_for(payload, Target(DEFAULT_PLATE, repair=True))
     assert calls == [len(payload)]
-    assert repair.repaired_3mf(payload)[1] is report
+    assert repair.kept_repair(key) == (repaired, report)
     assert [len(mesh.faces) for mesh in _meshes(laid)] == [12]
+    assert repair._RUNNING == {}
 
-    # The repaired files kept are bounded; a report outlives its file, and a file
-    # asked for again is repaired again.
+    # The files kept are bounded, the least recently used first out; a file asked for
+    # again after that is repaired again.
     monkeypatch.setattr(repair, "REPAIRED_KEPT", 1)
     repair.repaired_3mf(_file(tmp_path, _box((5, 5, 5))))
     assert len(repair._REPAIRED) == 1
-    assert repair.repair_report(payload) is report
-    assert len(calls) == 2
+    assert repair.kept_repair(key) is None
     repair.repaired_3mf(payload)
     assert len(calls) == 3
+
+    # A file over the byte bound alone is still kept, as the newest: it is not repaired
+    # at each check.
+    monkeypatch.setattr(repair, "REPAIRED_KEPT", 4)
     monkeypatch.setattr(repair, "REPAIRED_BYTES", 1)
     large = _file(tmp_path, _box((6, 6, 6)))
     repair.repaired_3mf(large)
-    assert hashlib.sha256(large).hexdigest() not in repair._REPAIRED
-    repair.forget_reports()
+    assert list(repair._REPAIRED) == [hashlib.sha256(large).hexdigest()]
+    repair.repaired_3mf(large)
+    assert len(calls) == 4
+    repair.forget_repairs()
+    assert len(repair._REPAIRED) == 0
+
+
+def test_a_trimmed_object_with_a_part_that_cannot_be_written_is_left_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One part's repaired mesh is no closed solid, so it keeps the file's own, with its
+    own bottom. The other part is not cut above it: the object is left as found and
+    the report states no trim."""
+    payload = _file(
+        tmp_path,
+        _joined(_box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(15, 0, 0))),
+        _box((10, 10, 5), at=(0, 0, 10 + 0.01)),
+        _box((10, 10, 10), at=(30, 0, 0.01)),
+    )
+    trimmed, plain = repair_3mf(payload)
+    assert plain.objects[0].trim_mm == pytest.approx(0.01)
+    assert trimmed is not payload
+
+    real = repair._written
+    monkeypatch.setattr(
+        repair, "_written", lambda part: None if part.report.specks_removed else real(part)
+    )
+    repaired, report = repair_3mf(payload)
+
+    assert repaired is payload
+    [each] = report.objects
+    assert (each.trim_mm, each.floating_removed) == (0, 0)
+    assert [part.skipped for part in each.parts] == ["not_closed", None, None]
+    assert [(part.changed, part.trimmed_mm3, part.specks_removed) for part in each.parts] == [
+        (False, 0, 0)
+    ] * 3
+    assert report.summary == "1 part not closed and left as found"
 
 
 def test_the_print_repairs_only_when_its_target_asks(tmp_path: Path) -> None:
