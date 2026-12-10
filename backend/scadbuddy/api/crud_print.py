@@ -174,7 +174,7 @@ from uuid import UUID
 
 import psycopg
 from fastapi import Depends, Query, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
@@ -303,7 +303,9 @@ from scadbuddy.printers.store import (
 )
 from scadbuddy.rack.component import RackUsageDep
 from scadbuddy.rack.usage import PickedHotend, RackUsageStore
+from scadbuddy.render.repair import repair_key
 from scadbuddy.slicing.component import SlicingDep
+from scadbuddy.slicing.mesh_repair import MeshRepairs, MeshRepairStatus
 from scadbuddy.slicing.models import TransferUrl
 from scadbuddy.slicing.own_presets import PresetKind
 from scadbuddy.slicing.store import NativeSlice, SliceSubjectError
@@ -2361,3 +2363,74 @@ async def open_virtual_code(
         principal.credential_id,
     )
     return AccessCode(code=code)
+
+
+#: The largest file the mesh repair's routes take, bytes. The repair itself refuses a
+#: mesh past `render/repair.py` `MAX_TRIANGLES`; this bounds what the API reads first.
+MESH_REPAIR_MAX_BYTES = 512 * 1024 * 1024
+#: The longest a status read waits for a running repair, seconds.
+MESH_REPAIR_MAX_WAIT_S = 20.0
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _mesh_repairs(slicing: SlicingDep, sha256: str) -> MeshRepairs:
+    if not _SHA256.fullmatch(sha256):
+        raise ApiError(status.HTTP_404_NOT_FOUND, "no such file")
+    try:
+        return slicing.mesh_repairs()
+    except RuntimeError as error:  # no content store
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE, str(error), reason=NOT_CONFIGURED
+        ) from None
+
+
+@router.get("/mesh-repairs/{sha256}", name="crud_print_mesh_repair")
+async def mesh_repair_status(
+    sha256: str,
+    slicing: SlicingDep,
+    wait: Annotated[float, Query(ge=0, le=MESH_REPAIR_MAX_WAIT_S)] = 0.0,
+) -> MeshRepairStatus:
+    """Where the mesh repair of the file with ``sha256`` is (area ``mesh-repairs``,
+    #10190, `slicing/mesh_repair.py` `MeshRepairs.status`): ``missing`` when the API
+    does not hold the file, else the repair is started or joined, and the answer is
+    ``running`` or, with the report, ``done``. It waits up to ``wait`` seconds for a
+    running repair. A read that starts work another read joins, so natural. A repair
+    that failed is 503 ``mesh_repair_failed``; without a content store it is 503
+    ``not_configured``, which the worker does not retry."""
+    return await _mesh_repairs(slicing, sha256).status(sha256, wait=wait)
+
+
+@router.put("/mesh-repairs/{sha256}", name="crud_print_mesh_repair_source")
+async def mesh_repair_source(
+    sha256: str, request: Request, slicing: SlicingDep
+) -> MeshRepairStatus:
+    """Hold the body as the file to repair and start its repair. The body's sha256 must
+    be the path's (422 otherwise), so a second send stores the same object and joins the
+    same run."""
+    repairs = _mesh_repairs(slicing, sha256)
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > MESH_REPAIR_MAX_BYTES:
+            raise ApiError(status.HTTP_413_CONTENT_TOO_LARGE, "the file is too large to repair")
+    payload = bytes(body)
+    if await asyncio.to_thread(repair_key, payload) != sha256:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "the body is not the file the path names"
+        )
+    await repairs.hold(payload)
+    return await repairs.status(sha256)
+
+
+@router.get(
+    "/mesh-repairs/{sha256}/file",
+    name="crud_print_mesh_repair_file",
+    response_class=Response,
+)
+async def mesh_repair_file(sha256: str, slicing: SlicingDep) -> Response:
+    """The repaired file recorded for the file with ``sha256``; 404 with no record (the
+    worker asks for the status again, which runs the repair again)."""
+    kept = await _mesh_repairs(slicing, sha256).read(sha256)
+    if kept is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "no repair of this file is kept")
+    return Response(content=kept[0], media_type="application/octet-stream")

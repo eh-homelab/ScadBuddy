@@ -108,6 +108,7 @@ import asyncio
 import contextlib
 import logging
 import threading
+import time
 import uuid
 from collections import deque
 from collections.abc import (
@@ -122,6 +123,7 @@ from typing import Any, NoReturn
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
+import httpx
 from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
@@ -217,6 +219,8 @@ from scadbuddy.printers.store import (
 )
 from scadbuddy.rack.rank import Usage
 from scadbuddy.rack.usage import PickedHotend, RackUsageStore
+from scadbuddy.render.repair import RepairReport, repair_key, repaired_3mf
+from scadbuddy.slicing.mesh_repair import MeshRepairStatus
 from scadbuddy.slicing.own_presets import OwnRow, PresetKind
 from scadbuddy.slicing.store import NativeSlice, NativeSliceStore, SliceSubjectError
 from scadbuddy.spools.models import SeenTray
@@ -1887,3 +1891,86 @@ class RemoteEvents:
                 self.metrics.events_dropped.labels("error").inc()
                 continue
             self.metrics.events_published.inc()
+
+
+#: How long one status read of a mesh repair waits on the API, seconds
+#: (`api/crud_print.py` `MESH_REPAIR_MAX_WAIT_S` bounds it).
+MESH_REPAIR_WAIT_S = 15.0
+#: How long the worker follows one file's repair, seconds: past every attempt of the
+#: activity (`workflows/mesh_repair.py` `SCHEDULE_TO_CLOSE`).
+MESH_REPAIR_DEADLINE_S = 3900.0
+MESH_REPAIR_TIMEOUT = httpx.Timeout(MESH_REPAIR_WAIT_S + 30.0, write=300.0)
+
+
+class MeshRepairTimeoutError(RuntimeError):
+    """A file's repair did not end within `MESH_REPAIR_DEADLINE_S`."""
+
+
+class RemoteMeshRepairs:
+    """`render/repair.py` `Repairer` over ``…/print/mesh-repairs`` (area
+    ``mesh-repairs``, #10190): the print worker runs no repair in its own process. It
+    asks where the file's repair is, sends the file only when the API does not hold it,
+    follows the run, and reads the repaired file. Each call is natural (a status read
+    joins the file's one run, and a file sent again is the same object), so the client's
+    retries send it again. A repair that fails raises (`CrudUnavailableError` once the
+    client's retries are spent): the worker's activity fails and is tried again, and no
+    print goes out with the file as found in the repaired file's place."""
+
+    def __init__(
+        self,
+        client: CrudClient,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        deadline: float = MESH_REPAIR_DEADLINE_S,
+    ) -> None:
+        self._client = client
+        self._clock = clock
+        self._deadline = deadline
+
+    async def _status(self, sha256: str) -> MeshRepairStatus:
+        response = await self._client.request(
+            "GET",
+            f"{BASE}/mesh-repairs/{sha256}?{urlencode({'wait': MESH_REPAIR_WAIT_S})}",
+            timeout=MESH_REPAIR_TIMEOUT,
+        )
+        return MeshRepairStatus.model_validate(response.json())
+
+    async def repaired(self, payload: bytes) -> tuple[bytes, RepairReport]:
+        try:
+            return await self._repaired(payload)
+        except CrudRefusedError as refused:
+            if refused.problem.get("reason") != NOT_CONFIGURED:
+                raise
+        # An API with no blob store runs no repair elsewhere: a small deployment, where
+        # this process runs it, as the API's own does.
+        return await asyncio.to_thread(repaired_3mf, payload)
+
+    async def _repaired(self, payload: bytes) -> tuple[bytes, RepairReport]:
+        sha256 = await asyncio.to_thread(repair_key, payload)
+        ends = self._clock() + self._deadline
+        while self._clock() < ends:
+            found = await self._status(sha256)
+            if found.state == "missing":
+                sent = await self._client.request(
+                    "PUT",
+                    f"{BASE}/mesh-repairs/{sha256}",
+                    content=payload,
+                    headers={"Content-Type": "application/octet-stream"},
+                    timeout=MESH_REPAIR_TIMEOUT,
+                )
+                found = MeshRepairStatus.model_validate(sent.json())
+            if found.state != "done":
+                continue
+            assert found.report is not None
+            if not found.report.changed:
+                return payload, found.report
+            try:
+                file = await self._client.request(
+                    "GET", f"{BASE}/mesh-repairs/{sha256}/file", timeout=MESH_REPAIR_TIMEOUT
+                )
+            except CrudRefusedError as refused:
+                if refused.status != httpx.codes.NOT_FOUND:
+                    raise
+                continue  # its record went between the two reads: ask again
+            return file.content, found.report
+        raise MeshRepairTimeoutError(f"the mesh repair of {sha256[:12]} did not end in time")

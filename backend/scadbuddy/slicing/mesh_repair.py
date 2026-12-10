@@ -1,0 +1,219 @@
+"""The API's side of the mesh repair on the render worker (#10190): `MeshRepairs`.
+
+A file's repair is kept in the blob store, by the file's sha256 and the repair's version
+(:func:`repaired_key`), so every API replica and the print worker read one repair of a
+file. Nothing holds the record: the content sweep removes it once nothing touched it for
+its grace, and the next caller repairs the file again.
+
+- The file to repair is the `slice` blob of its bytes (``ContentStore.put``).
+- The repair is the Standalone Activity `workflows/mesh_repair.py`
+  `MESH_REPAIR_ACTIVITY`, one run per file and version, which reads and writes through
+  transfer URLs (`slicing/transfer.py`).
+- The record is one more index key of the repaired file's blob (``ContentStore.link``;
+  of the file's own blob when the repair changed nothing), with the report in its meta.
+
+Every step can be made again: a put of the same bytes is the same object, a start joins
+the run of the same id, and a link of the same blob is the same row."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from typing import Any, Literal
+
+from fastapi import status
+from pydantic import BaseModel
+from temporalio.client import ActivityFailureError, Client
+from temporalio.common import ActivityIDConflictPolicy, ActivityIDReusePolicy
+from temporalio.exceptions import ActivityAlreadyStartedError
+from temporalio.service import RPCError
+
+from scadbuddy.core.problems import ApiError
+from scadbuddy.render.repair import REPAIR_VERSION, RepairReport, repair_key
+from scadbuddy.slicing.transfer import TransferRecordError, Transfers
+from scadbuddy.store.content import ContentStore
+from scadbuddy.store.content_models import BlobRef, BlobScope, content_index_key
+from scadbuddy.workflows.mesh_repair import (
+    HEARTBEAT_TIMEOUT,
+    MESH_REPAIR_ACTIVITY,
+    RETRY,
+    SCHEDULE_TO_CLOSE,
+    START_TO_CLOSE,
+    MeshRepairInput,
+    MeshRepairOutput,
+    mesh_repair_id,
+    mesh_repair_queue,
+)
+
+logger = logging.getLogger(__name__)
+
+#: The kind the file to repair and the repaired file are stored as: swept when nothing
+#: holds or touches them (`store/content_models.py` `SWEPT_KINDS`).
+KIND: Literal["slice"] = "slice"
+SCOPE = BlobScope(folder="work")
+#: The record's meta key that holds the report.
+REPORT_META = "mesh_repair"
+#: How often :meth:`MeshRepairs.repaired` starts the repair again after a run whose
+#: file was gone before it was recorded.
+RECORD_TRIES = 3
+#: The ``reason`` of the 503 of a repair that could not be run.
+MESH_REPAIR_FAILED = "mesh_repair_failed"
+
+
+class MeshRepairFailedError(ApiError):
+    """The repair could not be run to an answer: the activity failed every attempt, or
+    Temporal did not answer. The file was not repaired; the caller tries again or fails,
+    and never uses the file as found in its place. A 503 to a client."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(status.HTTP_503_SERVICE_UNAVAILABLE, detail, reason=MESH_REPAIR_FAILED)
+
+
+class MeshRepairStatus(BaseModel):
+    #: ``missing``: the API does not hold the file, so the caller sends it. ``running``:
+    #: the repair has not ended. ``done``: the report, and the repaired file to read.
+    state: Literal["missing", "running", "done"]
+    report: RepairReport | None = None
+
+
+def repaired_key(sha256: str) -> str:
+    """The index key of the record of the repair of the file with ``sha256``."""
+    return f"mesh-repair-{sha256}-v{REPAIR_VERSION}"
+
+
+class MeshRepairs:
+    def __init__(
+        self,
+        content: ContentStore,
+        transfers: Callable[[], Transfers],
+        temporal: Callable[[], Client],
+        render_queue: str,
+    ) -> None:
+        self._content = content
+        self._transfers = transfers
+        self._temporal = temporal
+        self._queue = mesh_repair_queue(render_queue)
+
+    async def _record(self, sha256: str) -> tuple[BlobRef, RepairReport] | None:
+        stat = await self._content.stat(repaired_key(sha256))
+        if stat is None or REPORT_META not in stat.meta:
+            return None
+        # Wanted now: the sweep leaves it for another grace.
+        await self._content.touch(stat.key)
+        return stat.ref, RepairReport.model_validate(stat.meta[REPORT_META])
+
+    async def _keep(self, sha256: str, output: MeshRepairOutput) -> None:
+        """Record ``output`` as the repair of the file with ``sha256``.
+        `TransferRecordError` when the repaired file is not stored (any more)."""
+        report = RepairReport.model_validate(output.report)
+        if output.pending_key is None:
+            source = await self._content.stat(content_index_key(KIND, sha256))
+            if source is None:
+                raise TransferRecordError(f"the file {sha256} is no longer stored")
+            ref = source.ref
+        else:
+            assert output.sha256 is not None and output.size is not None
+            key = await self._transfers().finish_pending(
+                output.pending_key, sha256=output.sha256, size=output.size
+            )
+            written = await self._content.stat(key)
+            if written is None:
+                raise TransferRecordError(f"the repaired file {key} is no longer stored")
+            ref = written.ref
+        await self._content.link(
+            repaired_key(sha256),
+            ref,
+            scope=SCOPE,
+            meta={REPORT_META: report.model_dump(mode="json")},
+        )
+
+    async def _run(self, sha256: str) -> Any:
+        """The handle of the file's run, started or joined. The file is stored."""
+        transfers = self._transfers()
+        put = transfers.mint_put()
+        started = mesh_repair_id(sha256, REPAIR_VERSION)
+        client = self._temporal()
+        try:
+            return await client.start_activity(
+                MESH_REPAIR_ACTIVITY,
+                MeshRepairInput(
+                    source=await transfers.mint_get(content_index_key(KIND, sha256)),
+                    result=put.url,
+                    pending_key=put.pending_key,
+                ),
+                id=started,
+                task_queue=self._queue,
+                result_type=MeshRepairOutput,
+                schedule_to_close_timeout=SCHEDULE_TO_CLOSE,
+                start_to_close_timeout=START_TO_CLOSE,
+                heartbeat_timeout=HEARTBEAT_TIMEOUT,
+                retry_policy=RETRY,
+                id_conflict_policy=ActivityIDConflictPolicy.USE_EXISTING,
+                # A run that ended, with no record of it left, is made again.
+                id_reuse_policy=ActivityIDReusePolicy.ALLOW_DUPLICATE,
+                summary=f"repair the mesh of {sha256[:12]}",
+            )
+        except ActivityAlreadyStartedError:
+            return client.get_activity_handle(started, result_type=MeshRepairOutput)
+
+    async def _ended(self, sha256: str, wait: float | None) -> bool:
+        """Start or join the file's run, wait up to ``wait`` seconds for it (``None``:
+        to its end) and record it. False when it still runs."""
+        try:
+            handle = await self._run(sha256)
+            output: MeshRepairOutput = await asyncio.wait_for(handle.result(), wait)
+        except TimeoutError:
+            return False
+        except ActivityFailureError as failed:
+            raise MeshRepairFailedError(
+                f"the mesh repair failed: {failed.__cause__ or failed}"
+            ) from None
+        except (RPCError, OSError) as error:
+            raise MeshRepairFailedError(
+                f"the mesh repair could not be started or read: {type(error).__name__}"
+            ) from None
+        await self._keep(sha256, output)
+        return True
+
+    async def status(self, sha256: str, *, wait: float = 0.0) -> MeshRepairStatus:
+        """Where the repair of the file with ``sha256`` is, starting it when the API
+        holds the file and no record. Waits up to ``wait`` seconds for a run to end."""
+        for _ in range(RECORD_TRIES):
+            kept = await self._record(sha256)
+            if kept is not None:
+                return MeshRepairStatus(state="done", report=kept[1])
+            if await self._content.stat(content_index_key(KIND, sha256)) is None:
+                return MeshRepairStatus(state="missing")
+            try:
+                if not await self._ended(sha256, wait):
+                    return MeshRepairStatus(state="running")
+            except TransferRecordError as gone:
+                # The run's file was swept before this record: run it again.
+                logger.warning("a mesh repair's file was gone before its record: %s", gone)
+        raise MeshRepairFailedError("the mesh repair's file could not be recorded")
+
+    async def hold(self, payload: bytes) -> str:
+        """Store ``payload`` as the file to repair; its sha256. Stored again, it is the
+        same object, wanted now."""
+        ref = await self._content.put(KIND, payload, name="mesh-repair.3mf", scope=SCOPE)
+        return ref.sha256
+
+    async def read(self, sha256: str) -> tuple[bytes, RepairReport] | None:
+        """The repaired file and report recorded for the file with ``sha256``."""
+        kept = await self._record(sha256)
+        if kept is None:
+            return None
+        return await self._content.read(kept[0]), kept[1]
+
+    async def repaired(self, payload: bytes) -> tuple[bytes, RepairReport]:
+        """`render/repair.py` `Repairer`: the repair of ``payload``, from its record or
+        run to its end on the render worker."""
+        sha256 = await asyncio.to_thread(repair_key, payload)
+        for _ in range(RECORD_TRIES):
+            kept = await self.read(sha256)
+            if kept is not None:
+                return kept
+            await self.hold(payload)
+            await self.status(sha256, wait=SCHEDULE_TO_CLOSE.total_seconds())
+        raise MeshRepairFailedError("the repaired file could not be read")

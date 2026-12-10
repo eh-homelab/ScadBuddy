@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { ColourMatchSwitch } from './ColourMatchSwitch'
@@ -45,6 +45,25 @@ describe('MeshRepairSwitch (#10166)', () => {
     expect(screen.getByTestId('mesh-repair-report')).toBeInTheDocument()
     rerender(<MeshRepairSwitch checked={false} onChange={vi.fn()} pending />)
     expect(screen.queryByTestId('mesh-repair-pending')).not.toBeInTheDocument()
+  })
+
+  it('shows how long the repair has run and promises no time (#10194)', () => {
+    vi.useFakeTimers()
+    try {
+      const { rerender } = render(<MeshRepairSwitch checked onChange={vi.fn()} pending />)
+      expect(MESH_REPAIR_PENDING_TEXT).not.toMatch(/minute|second/)
+      expect(screen.getByTestId('mesh-repair-elapsed')).toHaveTextContent('Running for 0:00')
+      act(() => void vi.advanceTimersByTime(75_000))
+      expect(screen.getByTestId('mesh-repair-elapsed')).toHaveTextContent('Running for 1:15')
+      // Not in the status: a screen reader is not told each second.
+      expect(screen.getByRole('status')).not.toHaveTextContent('Running for')
+      rerender(<MeshRepairSwitch checked onChange={vi.fn()} report={REPORT} />)
+      expect(screen.queryByTestId('mesh-repair-elapsed')).not.toBeInTheDocument()
+      rerender(<MeshRepairSwitch checked onChange={vi.fn()} pending />)
+      expect(screen.getByTestId('mesh-repair-elapsed')).toHaveTextContent('Running for 0:00')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('lays out its help as "Wait for the right colour" does: under the label', () => {

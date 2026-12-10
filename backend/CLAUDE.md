@@ -258,7 +258,14 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   small floating starts, and reports what it changed (`RepairReport`, which the check
   answers as `PrintCheck.mesh_repair`, or `mesh_repair_pending` while a long repair
   runs; `repaired_3mf` keeps a file's repair by its hash for the check, the tower check
-  and the send). `bambuddy/send.py` `_laid_out_for` runs it on the
+  and the send). On a deployment with a blob store no caller runs it in its own process
+  (#10190): `repaired` sends it to the process's repairer (`use_repairer`), the API's
+  `slicing/mesh_repair.py` `MeshRepairs` (the Standalone Activity `mesh_repair` on the
+  render worker's queue `<render queue>-mesh-repair`, `workflows/mesh_repair.py`, in a
+  child process `render/repair_child.py`; the repaired file kept in the blob store by
+  the file's sha256 and `REPAIR_VERSION`) or the print worker's `crud/print.py`
+  `RemoteMeshRepairs` (area `mesh-repairs`). Tests: `tests/test_mesh_repair_activity.py`,
+  `tests/api/test_mesh_repair.py`. `bambuddy/send.py` `_laid_out_for` runs it on the
   copy the print slices when `Target.repair` is set; a change that makes an older repaired
   copy wrong raises `REPAIR_VERSION`, which is part of the copy's key. `render/meshmatch.py`
   matches points and triangles in numpy (trimesh's proximity needs rtree, not installed).

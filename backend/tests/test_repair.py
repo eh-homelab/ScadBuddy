@@ -31,9 +31,12 @@ from scadbuddy.render.bambu3mf import (
 )
 from scadbuddy.render.geometry import (
     LAYER_MM,
+    FloatingStart,
     GeometryAnalysis,
     analyze_3mf,
     edge_defects,
+    floating_layer,
+    floating_starts,
 )
 from scadbuddy.render.plate import DEFAULT_PLATE
 from scadbuddy.render.repair import FLOAT_ROUNDS, RepairReport, repair_3mf
@@ -116,6 +119,52 @@ def _table() -> trimesh.Trimesh:
 def _stalactite() -> trimesh.Trimesh:
     """A 0.6 mm cube that hangs under the table's top, three layers high."""
     return _box((0.6, 0.6, 0.6 + 0.3), at=(10, 5, 5 - 0.6))
+
+
+def test_a_check_of_some_layers_finds_what_the_whole_check_finds_there() -> None:
+    """The repair's later rounds check only the layers a cut changed (#10190): the
+    starts found there are the whole check's starts of those layers."""
+    table, low_hanger, high_hanger = (
+        _table(),
+        _stalactite(),
+        _box((0.6, 0.6, 1.2), at=(6, 5, 2)),
+    )
+    meshes = [
+        (np.asarray(mesh.vertices, dtype=float), np.asarray(mesh.faces, dtype=np.int64))
+        for mesh in (table, low_hanger, high_hanger)
+    ]
+    low = np.min([vertices.min(axis=0) for vertices, _ in meshes], axis=0)
+    high = np.max([vertices.max(axis=0) for vertices, _ in meshes], axis=0)
+    whole = floating_starts(meshes, low, high)
+    by_layer: dict[int, list[FloatingStart]] = {}
+    for start in whole.starts:
+        by_layer.setdefault(floating_layer(start.z, float(low[2])), []).append(start)
+    assert len(by_layer) >= 2  # the two hangers start in layers of their own
+    for layer, starts in by_layer.items():
+        only = floating_starts(meshes, low, high, only={layer})
+        assert (only.starts, only.total, only.cell) == (starts, len(starts), whole.cell)
+    several = floating_starts(meshes, low, high, only=set(by_layer) | {-1, 10**6})
+    assert several.starts == whole.starts
+    none = floating_starts(meshes, low, high, only={0})
+    assert (none.starts, none.total) == ([], 0)
+
+
+def test_the_floating_rounds_after_the_first_check_only_the_cut_layers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = _file(tmp_path, _table(), _stalactite())
+    asked: list[set[int] | None] = []
+    real = floating_starts
+
+    def spied(*args: object, only: set[int] | None = None) -> object:
+        asked.append(None if only is None else set(only))
+        return real(*args, only=only)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(repair, "floating_starts", spied)
+    _, report = repair_3mf(payload)
+    assert report.objects[0].floating_removed >= 1 and report.objects[0].floating_left == 0
+    assert asked[0] is None
+    assert len(asked) > 1 and all(only is not None and len(only) <= 6 for only in asked[1:])
 
 
 def test_a_clean_file_comes_back_unchanged(tmp_path: Path) -> None:

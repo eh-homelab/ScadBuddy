@@ -268,6 +268,10 @@ from scadbuddy.render.repair import (
     kept_report,
     repair_key,
     repaired_3mf,
+    repairer,
+)
+from scadbuddy.render.repair import (
+    repaired as mesh_repaired,
 )
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.own_presets import sb_ref
@@ -1758,6 +1762,9 @@ async def check_repair(
     still runs, and the repaired file. There is no report when the request does not ask
     for the repair, for a sliced file, for one with no bytes, and while the repair runs.
 
+    The repair runs where the process's repairs run (`render/repair.py` `repairer`,
+    #10190: on a deployment the render worker, which every API replica and the print
+    worker share one run and one kept file of), else in a thread here.
     The check never runs the repair in its own time: it starts it, waits
     :data:`CHECK_REPAIR_WAIT_S`, and answers pending when the repair takes longer. That
     repair runs on, and each later check waits for the same one. The repaired file goes
@@ -1785,6 +1792,8 @@ async def check_repair(
             return RepairChecked(report_only, False, None)
         running = asyncio.create_task(
             traced_thread("print_check.mesh_repair", repaired_3mf, payload)
+            if repairer() is None
+            else mesh_repaired(payload)
         )
         _CHECK_REPAIRS[key] = running
         running.add_done_callback(partial(_repair_ended, key))

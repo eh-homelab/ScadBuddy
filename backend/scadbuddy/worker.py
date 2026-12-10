@@ -68,6 +68,7 @@ from scadbuddy.crud.print import (
     RemoteFilamentSync,
     RemoteFilamentTrays,
     RemoteLanImports,
+    RemoteMeshRepairs,
     RemoteNativeSlices,
     RemoteOutcomes,
     RemoteOutputPrints,
@@ -125,6 +126,7 @@ from scadbuddy.printers.store import PrinterStore
 from scadbuddy.printers.watch import WatchActivities
 from scadbuddy.rack.usage import lan_settle_hook, settle_hook
 from scadbuddy.render.jobs import prune_revision_exports
+from scadbuddy.render.repair import RepairerSource, use_repairer
 from scadbuddy.render.runner import probe_openscad_version
 from scadbuddy.slicing.catalogue import slices_native, warm_catalogue
 from scadbuddy.slicing.profiles import Profiles
@@ -160,6 +162,7 @@ from scadbuddy.workflows.flow_activities import FlowActivities, FlowTaskActiviti
 from scadbuddy.workflows.flow_grants import FlowGrants
 from scadbuddy.workflows.flow_routes import FlowRoutes, api_client
 from scadbuddy.workflows.flows_client import connect_flows
+from scadbuddy.workflows.mesh_repair import mesh_repair_worker
 from scadbuddy.workflows.operation_activities import operation_activities
 from scadbuddy.workflows.pipeline_activities import PipelineActivities
 from scadbuddy.workflows.pipelines import TRANSFER
@@ -560,17 +563,20 @@ async def _poll(
             seconds=config.render_timeout + ACTIVITY_TIMEOUT_MARGIN
         ),
     )
-    await _serve_versioned(
-        client,
-        [worker],
-        stop,
-        build_id=build_id,
-        deployment_name=DEPLOYMENT_NAME,
-        task_queue=settings.temporal_task_queue_render,
-        drain_timeout=2 * config.activity_timeout + 120 if drain else None,
-        stop_now=stop_now,
-        ready=(settings.temporal_task_queue_render, routed) if routed is not None else None,
-    )
+    # The mesh repair's own queue (#10190), beside the render queue and outside its
+    # deployment version: it polls before the render worker does and stops after it.
+    async with mesh_repair_worker(client, settings.temporal_task_queue_render):
+        await _serve_versioned(
+            client,
+            [worker],
+            stop,
+            build_id=build_id,
+            deployment_name=DEPLOYMENT_NAME,
+            task_queue=settings.temporal_task_queue_render,
+            drain_timeout=2 * config.activity_timeout + 120 if drain else None,
+            stop_now=stop_now,
+            ready=(settings.temporal_task_queue_render, routed) if routed is not None else None,
+        )
 
 
 async def _until_written(write: Callable[[], Awaitable[None]], failed: str) -> None:
@@ -1550,6 +1556,7 @@ PRINT_CRUD_AREAS = frozenset(
         "sensor-notify",
         "own-presets",
         "unknown-trays",
+        "mesh-repairs",
     }
 )
 
@@ -1575,6 +1582,8 @@ async def run_print_worker(
         )
     deps = await asyncio.to_thread(build_print_deps, settings, crud)
     warming: asyncio.Task[None] | None = None
+    repairs_replaced: RepairerSource | None = None
+    repairs_set = False
     try:
         # During a roll the API pod may be older than this worker: read the settings and
         # poll Temporal only once it serves every area the worker calls.
@@ -1588,6 +1597,10 @@ async def run_print_worker(
             slices_native(deps.settings_store),
         )
         await deps.events.start()
+        # This process runs no mesh repair of its own (#10190): the API's route does.
+        mesh_repairs = RemoteMeshRepairs(deps.crud)
+        repairs_replaced = use_repairer(lambda: mesh_repairs.repaired)
+        repairs_set = True
         client = await _own_client(settings, client, SERVICE_NAMES["bambuddy"])
         queue = settings.temporal_task_queue_bambuddy
         build_id = settings.revision
@@ -1626,6 +1639,8 @@ async def run_print_worker(
                 server.should_exit = True
                 await serving
     finally:
+        if repairs_set:
+            use_repairer(repairs_replaced)
         if warming is not None:
             warming.cancel()
             await asyncio.gather(warming, return_exceptions=True)

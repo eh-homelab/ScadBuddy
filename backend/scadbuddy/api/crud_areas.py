@@ -189,6 +189,8 @@ from scadbuddy.crud.guard import CrudCaller, crud_router
 #: (#7143): `scadbuddy-core` serves it when ``SCADBUDDY_CORE_AREAS`` names it. Python has
 #: no route for it, and lists the name here, as it lists every area, so a worker's wait
 #: cannot see the Go switch. A worker whose route is missing runs on (G3).
+#: The print ``mesh-repairs`` area is ``…/print/mesh-repairs/{sha256}`` and its
+#: ``/file`` (#10190): the mesh repair the render worker runs for the print worker.
 CRUD_AREAS: dict[CrudCaller, list[str]] = {
     "projects": ["flows", "operations", "payload-keys", "tasks"],
     "render": ["settings", "jobs", "refs", "blob-index", "assets", "libraries"],
@@ -215,6 +217,7 @@ CRUD_AREAS: dict[CrudCaller, list[str]] = {
         "sensor-notify",
         "own-presets",
         "unknown-trays",
+        "mesh-repairs",
     ],
     "storefront": [
         "listings",

@@ -57,7 +57,16 @@ for a file's repair; when the repair takes longer the check answers
 and the dialog checks again (`lib/usePrintCheck.ts` `MESH_REPAIR_POLL_MS`), as the
 agent's `print_output` does before it moves a tower. A file's repair depends on the file
 alone (no step reads a clock), and one process keeps it by the file's hash, so the
-check, the tower check and the send use one result. A check never runs the repair in
+check, the tower check and the send use one result. On a deployment with a blob store
+no API pod and no print worker runs the repair itself (#10190): the API starts it as a
+Standalone Activity on the render worker (`workflows/mesh_repair.py`, one run per file
+and `REPAIR_VERSION`, in a child process), keeps the repaired file in the blob store by
+the file's sha256 (`slicing/mesh_repair.py` `MeshRepairs`; the content sweep removes a
+record nothing touched for its grace, and the next caller repairs the file again), and
+the print worker reads it through the API (`crud/print.py` `RemoteMeshRepairs`, area
+`mesh-repairs`). So the dialog's check, the printer export and the send of one file
+share one run across pods. A repair that cannot be run fails the send's activity, which
+Temporal tries again; a print never goes out with the file as found in its place. A check never runs the repair in
 its own time: a kept repair dropped for newer ones is started again, as a pending check; a repaired file too large to keep (`render/repair.py` `REPAIRED_LARGEST`) keeps its report, which a later check answers with the tower judged on the file as found. A quote records the switch with its print
 setup and its print takes it from the quote; the agent's `print_output`,
 `order_item_quote` and `remember_model_print_choices` take `repair_mesh`. The module's

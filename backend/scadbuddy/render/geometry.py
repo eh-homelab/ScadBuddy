@@ -762,21 +762,31 @@ def wall_samples(triangles: int) -> int:
 
 
 def _islands(vertex_count: int, faces: IntArray) -> IntArray:
-    """A component label per vertex: vertices joined by an edge share one."""
+    """A component label per vertex: vertices joined by an edge share one, the lowest
+    vertex index of their component.
+
+    Each round hooks the higher of an edge's two labels onto the lower one and then
+    follows every label to its end, so a chain of triangles is joined in a few rounds;
+    a label that moves one edge per round needs a round per triangle of the chain."""
     labels = np.arange(vertex_count, dtype=np.int64)
     if len(faces) == 0:
         return labels
     a = np.concatenate([faces[:, 0], faces[:, 1], faces[:, 2]])
     b = np.concatenate([faces[:, 1], faces[:, 2], faces[:, 0]])
     while True:
-        low = np.minimum(labels[a], labels[b])
-        updated = labels.copy()
-        np.minimum.at(updated, a, low)
-        np.minimum.at(updated, b, low)
-        updated = updated[updated]
-        if np.array_equal(updated, labels):
+        of_a, of_b = labels[a], labels[b]
+        apart = of_a != of_b
+        if not apart.any():
             return labels
-        labels = updated
+        a, b, of_a, of_b = a[apart], b[apart], of_a[apart], of_b[apart]
+        # A label is the index of a vertex of its own component, and that vertex's
+        # label is itself, so the hook joins two components at their labels' entries.
+        np.minimum.at(labels, np.maximum(of_a, of_b), np.minimum(of_a, of_b))
+        while True:
+            followed = labels[labels]
+            if np.array_equal(followed, labels):
+                break
+            labels = followed
 
 
 def _pieces(
@@ -1051,6 +1061,12 @@ def _loose_pieces(
     )
 
 
+def floating_layer(z: float, bed_z: float) -> int:
+    """The index of the layer whose bottom is at ``z`` (a :class:`FloatingStart`'s
+    ``z``) over a bed at ``bed_z``."""
+    return round((z - bed_z) / LAYER_MM)
+
+
 class _FloatingBudgetError(Exception):
     """The floating check would pass one of its work bounds."""
 
@@ -1209,13 +1225,23 @@ def _unsupported_islands(
 
 
 def floating_starts(
-    meshes: Sequence[tuple[FloatArray, IntArray]], low: FloatArray, high: FloatArray
+    meshes: Sequence[tuple[FloatArray, IntArray]],
+    low: FloatArray,
+    high: FloatArray,
+    *,
+    only: Collection[int] | None = None,
 ) -> FloatingCheck:
     """Where a layer of the closed ``meshes`` together (vertices and faces each) starts
     in mid-air, between the model's ``low`` and ``high`` corners. See the module
     docstring. The meshes are untrusted: the grid, the layers and the work are each
     bounded, and a model past a bound that coarser cells cannot meet is skipped, with
-    the reason in :attr:`FloatingCheck.skipped`."""
+    the reason in :attr:`FloatingCheck.skipped`.
+
+    ``only`` judges those layers alone (a layer's index is :func:`floating_layer` of a
+    start's ``z``), each against the layer below it, on the grid that ``low`` and
+    ``high`` give: the same starts a whole check finds in those layers, for a caller
+    that changed the meshes in a few layers and kept the corners (`render/repair.py`
+    `_defloat`). ``total`` then counts those layers' starts."""
     extent = high - low
     if not (
         np.isfinite(low).all() and np.isfinite(high).all() and extent.max() <= FLOAT_MAX_EXTENT_MM
@@ -1262,7 +1288,7 @@ def floating_starts(
         starts = np.searchsorted(of_layer[order], np.arange(layers + 1))
         solids.append((triangles, triangle[order], starts))
     try:
-        return _floating_layers(solids, bed_z, layers, shape, x0, y0, cell, truncated)
+        return _floating_layers(solids, bed_z, layers, shape, x0, y0, cell, truncated, only)
     except _FloatingBudgetError:
         return FloatingCheck([], 0, False, None, "work")
 
@@ -1276,14 +1302,15 @@ def _floating_layers(
     y0: float,
     cell: float,
     truncated: bool,
+    only: Collection[int] | None = None,
 ) -> FloatingCheck:
-    """:func:`floating_starts` over its listed triangles, layer by layer. Raises
+    """:func:`floating_starts` over its listed triangles, layer by layer (the layers of
+    ``only`` when given, each with the layer below it drawn first). Raises
     :class:`_FloatingBudgetError` past :data:`FLOAT_MAX_CROSSINGS`."""
     crossings = 0
-    found: list[FloatingStart] = []
-    total = 0
-    below: npt.NDArray[np.bool_] | None = None
-    for index in range(layers):
+
+    def drawn(index: int) -> npt.NDArray[np.bool_]:
+        nonlocal crossings
         z = bed_z + (index + 0.5) * LAYER_MM
         layer = np.zeros(shape, dtype=bool)
         for triangles, listed, starts in solids:
@@ -1292,6 +1319,18 @@ def _floating_layers(
                 crossings += _layer_cut(layer, triangles[crossed], z, x0, y0, cell)
                 if crossings > FLOAT_MAX_CROSSINGS:
                     raise _FloatingBudgetError
+        return layer
+
+    found: list[FloatingStart] = []
+    total = 0
+    below: npt.NDArray[np.bool_] | None = None
+    below_index = -1
+    judged = range(layers) if only is None else sorted({i for i in only if 0 <= i < layers})
+    for index in judged:
+        if index > 0 and below_index != index - 1:
+            below = drawn(index - 1)
+        layer = drawn(index)
+        below_index = index
         if below is not None and layer.any():
             support = _reach(below, FLOAT_REACH_CELLS)
             islands, count = (
