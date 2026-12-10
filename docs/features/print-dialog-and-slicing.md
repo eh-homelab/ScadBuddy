@@ -236,6 +236,41 @@ lists. A native slice lists its own plate only (read in Bambu Studio's source, c
 `virtual_dispatch.py`), but a sliced library file can list more, so the hand-over sends
 the file with its plate's entry alone (`only_plate`).
 
+### The check answers before the slow parts
+
+The print check (`POST /print/outputs/{id}/check`, `POST /print/library/{id}/check`)
+holds its request for a bounded time (#10194). Two of its parts can take longer on a
+large file, and each one runs on and gives its answer to a later check:
+
+- The mesh repair: the check waits `bambuddy/print_run.py` `CHECK_REPAIR_WAIT_S`, then
+  answers `mesh_repair_pending`. The answer carries the start of the repair's run
+  (`mesh_repair_started_at`) and how long it has run (`mesh_repair_running_s`). Where
+  the repair is a Standalone Activity, the start is the activity's schedule time, which
+  `slicing/mesh_repair.py` `MeshRepairs` notes when it starts or joins the run
+  (`render/repair.py` `note_started`). So each replica, and a dialog opened again,
+  answers the same start. The dialog counts on from `mesh_repair_running_s` with its own
+  clock (`components/print/MeshRepairSwitch.tsx`), so the browser's clock need not agree
+  with the server's.
+- The prime tower's judgement, which lays the file out as the send does: the check waits
+  `CHECK_TOWER_WAIT_S`, then answers `prime_tower_pending` with no `prime_tower`
+  (`print_run.check_tower_soon`). One judgement runs per file, printer model and tower
+  choice (`_tower_key`) in the API process that answered. A check that reaches another
+  replica starts that replica's own judgement.
+
+The dialog reads the check again `lib/usePrintCheck.ts` `MESH_REPAIR_POLL_MS` after an
+answer with either flag, and says in one line that the tower is still checked
+(`components/print/TowerConflictNotice.tsx`). The agent's `print_output` with
+`move_prime_tower` reads the check again while either flag is set
+(`agent/src/tools/print.ts` `moveTower`). A print does not wait for either: the send
+repairs and lays out the file itself.
+
+Measured on 2026-12-10 (WSL2, the routes called through a test client with the app's
+in-process worker, a 3MF of 741,040 triangles, repair off, durations from the request's
+spans): before the change the first check took 7.6 s, of which the tower's judgement
+6.9 s (`tower_check.layout` 3.6 s, `tower_check.plate_boxes` 2.7 s). After it the first
+check answered `prime_tower_pending` in 3.8 s and the next check answered the tower in
+4.2 s. On prod the same file's first check took 46.8 s before the change (#10194).
+
 ## Code
 
 - UI: `frontend/src/components/PrintPicker.tsx:370` (design notes `:141-163`), steps in
@@ -265,7 +300,8 @@ the file with its plate's entry alone (`only_plate`).
 
 ## Tests
 
-- Backend: `backend/tests/test_print_workflow.py`, `test_print_native_workflow.py`,
+- Backend: `backend/tests/api/test_print_run_choices.py` (the check, its pending
+  answers among them), `backend/tests/test_print_workflow.py`, `test_print_native_workflow.py`,
   `test_slice_replay.py`, `backend/tests/slicing/`, `backend/tests/api/test_slice_workflow.py`,
   `backend/tests/analyzers/`, `backend/tests/printers/test_virtual_dispatch.py` (virtual
   printers).

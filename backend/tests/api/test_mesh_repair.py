@@ -5,14 +5,16 @@ in-process worker serves the repair's queue; the store is moto's S3."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
 import os
+import threading
 import time
 import zipfile
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -306,6 +308,47 @@ def test_a_status_read_of_a_running_repair_mints_no_upload(
     else:
         pytest.fail("the repair never ended")
     assert len(minted) == 1
+
+
+def test_each_replica_reads_the_start_of_the_one_run(
+    repair_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10194: the start that a print check answers is the run's own (the Standalone
+    Activity's schedule time), so a replica that joins the run later, or a dialog
+    opened again, counts from the same time."""
+    payload = _with_speck(tmp_path)
+    repairs = _repairs(repair_client)
+    sha256 = _call(repair_client, repairs.hold, payload)
+    release = threading.Event()
+    child = mesh_repair.repair_in_child
+
+    async def held(*args: Any, **named: Any) -> Any:
+        while not release.is_set():
+            await asyncio.sleep(0.02)
+        return await child(*args, **named)
+
+    monkeypatch.setattr(mesh_repair, "repair_in_child", held)
+    before = datetime.now(UTC)
+    try:
+        assert _call(repair_client, repairs.status, sha256).state == "running"
+        here = repair.started_at(sha256)
+        assert here is not None and before <= here <= datetime.now(UTC)
+
+        # Another replica knows nothing of the start: it joins the run and reads it.
+        repair.forget_repairs()
+        assert repair.started_at(sha256) is None
+        time.sleep(0.3)
+        assert _call(repair_client, repairs.status, sha256).state == "running"
+        joined = repair.started_at(sha256)
+        handle = repairs._temporal().get_activity_handle(
+            mesh_repair.mesh_repair_id(sha256, repair.REPAIR_VERSION)
+        )
+        assert joined == _call(repair_client, handle.describe).schedule_time
+        # The run's start, not the time of the join.
+        assert abs((joined - here).total_seconds()) < 0.3
+    finally:
+        release.set()
+    assert _call(repair_client, partial(repairs.status, sha256, wait=60.0)).state == "done"
 
 
 def test_a_run_that_ended_with_no_waiter_is_read_not_run_again(

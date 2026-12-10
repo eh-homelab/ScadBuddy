@@ -66,6 +66,24 @@ describe('MeshRepairSwitch (#10166)', () => {
     }
   })
 
+  it("counts on from the time the repair's run has run already, and follows a newer value (#10194)", () => {
+    vi.useFakeTimers()
+    try {
+      // A dialog opened again while the same run goes on: not back to 0:00.
+      const { rerender } = render(<MeshRepairSwitch checked onChange={vi.fn()} pending runningSeconds={95.4} />)
+      expect(screen.getByTestId('mesh-repair-elapsed')).toHaveTextContent('Running for 1:35')
+      act(() => void vi.advanceTimersByTime(10_000))
+      expect(screen.getByTestId('mesh-repair-elapsed')).toHaveTextContent('Running for 1:45')
+      // The next check says the run's time again: the count takes it.
+      rerender(<MeshRepairSwitch checked onChange={vi.fn()} pending runningSeconds={108} />)
+      expect(screen.getByTestId('mesh-repair-elapsed')).toHaveTextContent('Running for 1:48')
+      act(() => void vi.advanceTimersByTime(2_000))
+      expect(screen.getByTestId('mesh-repair-elapsed')).toHaveTextContent('Running for 1:50')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('lays out its help as "Wait for the right colour" does: under the label', () => {
     render(<MeshRepairSwitch checked onChange={vi.fn()} />)
     render(<ColourMatchSwitch value onChange={vi.fn()} />)

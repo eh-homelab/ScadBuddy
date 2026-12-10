@@ -353,7 +353,7 @@ async def test_a_check_whose_repair_cannot_be_run_says_so_and_asks_again(
     try:
         for _ in range(2):
             checked = await print_run.check_repair(None, source, _Asked())
-            assert checked == (RepairReport(skipped="unavailable"), False, None)
+            assert checked == print_run.RepairChecked(report=RepairReport(skipped="unavailable"))
             assert RepairReport(skipped="unavailable").summary.startswith("not checked")
     finally:
         repair.use_repairer(previous)

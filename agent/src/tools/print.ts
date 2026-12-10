@@ -416,8 +416,9 @@ const NO_FREE_SPOT_NOTE =
   'prime_tower), turn off "No sparse layers", or move the objects, then print again.'
 
 /**
- * #10166: how many times `moveTower` reads the check while it answers `mesh_repair_pending`.
- * Each read waits in the backend for the repair (`print_run.py` `CHECK_REPAIR_WAIT_S`), so no
+ * #10166, #10194: how many times `moveTower` reads the check while it answers
+ * `mesh_repair_pending` or `prime_tower_pending`. Each read waits in the backend for the repair
+ * (`print_run.py` `CHECK_REPAIR_WAIT_S`) or the tower's judgement (`CHECK_TOWER_WAIT_S`), so no
  * pause is added here.
  */
 export const REPAIR_CHECKS = 60
@@ -427,12 +428,18 @@ const REPAIR_PENDING_NOTE =
   'The mesh repair of this file is still running, so the prime tower was not checked or moved. ' +
   'The print repairs the file itself. To have the tower checked first, call print_output again in a minute.'
 
+/** #10194: the answer's note when the tower's judgement outlasted every check. */
+const TOWER_PENDING_NOTE =
+  'ScadBuddy is still checking where the prime tower stands in this file, so the tower was not moved. ' +
+  'The print goes on. To have the tower checked first, call print_output again in a minute.'
+
 /**
  * #6758: the print dialog's check before the slice (`POST …/check`) for `body`, and, when a
  * prime tower conflicts and the check finds a free spot, its fix written into
  * `body.process_overrides` (`wipe_tower_x`/`_y`, over the caller's), as the dialog's "Move the
  * prime tower" writes it. The run then takes it. A check that says the file's mesh repair
- * still runs (#10166) judged no tower, so it is read again, at most `REPAIR_CHECKS` times.
+ * still runs (#10166), or that the tower is still judged (#10194), has no verdict of the
+ * tower, so it is read again, at most `REPAIR_CHECKS` times.
  */
 async function moveTower(
   ctx: ToolContext,
@@ -455,8 +462,10 @@ async function moveTower(
       'check the prime tower',
     )
   let verdict = await read()
-  for (let reads = 1; verdict.mesh_repair_pending && reads < REPAIR_CHECKS; reads += 1) verdict = await read()
+  const pending = () => verdict.mesh_repair_pending === true || verdict.prime_tower_pending === true
+  for (let reads = 1; pending() && reads < REPAIR_CHECKS; reads += 1) verdict = await read()
   if (verdict.mesh_repair_pending) return { conflicts: [], moved: false, note: REPAIR_PENDING_NOTE }
+  if (verdict.prime_tower_pending) return { conflicts: [], moved: false, note: TOWER_PENDING_NOTE }
   const check = verdict.prime_tower
   const fix = check?.fix ?? null
   if (fix !== null) body.process_overrides = { ...(body.process_overrides ?? {}), ...fix }

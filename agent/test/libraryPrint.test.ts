@@ -713,6 +713,54 @@ describe('print_output on a library file', () => {
     expect(answer.prime_tower.note).toContain('mesh repair of this file is still running')
   })
 
+  it('reads the check again while the prime tower is still judged, then moves the tower (#10194)', async () => {
+    let checks = 0
+    let body: Record<string, unknown> | undefined
+    let stuck = false
+    const conflict = { plate_id: 1, reason: 'keep-out', x: 200, y: 150, move_x: 157.243, move_y: 5, message: 'Plate 1: …' }
+    server.use(
+      http.get(`${LIB}/choices`, () =>
+        HttpResponse.json({
+          printer_id: 1,
+          bed_type: 'Cool Plate',
+          filaments: { slots: [{ slot_id: 1, colour_matches: [10] }], suggested: [{ slot_id: 1, spool_id: 10 }] },
+          model_choices: { tier: 'fine' },
+        }),
+      ),
+      http.post(`${LIB}/check`, () => {
+        checks += 1
+        // A check that answered before the tower was judged has no verdict of it.
+        if (stuck || checks < 3) return HttpResponse.json({ errors: [], warnings: [], prime_tower_pending: true })
+        return HttpResponse.json({
+          errors: [],
+          warnings: [],
+          prime_tower_pending: false,
+          prime_tower: { conflicts: [conflict], fix: { wipe_tower_x: ['157.243'], wipe_tower_y: ['5'] } },
+        })
+      }),
+      http.post(`${LIB}/run`, async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json({ ...running, status: 'succeeded' }, { status: 200 })
+      }),
+    )
+    const args = { library_file_id: FILE, move_prime_tower: true }
+    const result = await tool('print_output').execute(args, ctx())
+
+    expect(checks).toBe(3)
+    expect(body).toMatchObject({ process_overrides: { wipe_tower_x: ['157.243'], wipe_tower_y: ['5'] } })
+    expect(firstText(result)).toMatchObject({ prime_tower: { moved: true } })
+
+    // A judgement that outlasts every read: the print goes on, and the answer says the tower was not moved.
+    stuck = true
+    checks = 0
+    const late = await tool('print_output').execute(args, ctx())
+    expect(checks).toBe(REPAIR_CHECKS)
+    expect(body).not.toHaveProperty('process_overrides')
+    const answer = firstText(late) as { prime_tower: { conflicts: unknown[]; moved: boolean; note?: string } }
+    expect(answer.prime_tower).toMatchObject({ conflicts: [], moved: false })
+    expect(answer.prime_tower.note).toContain('still checking where the prime tower stands')
+  })
+
   it('says when a conflicting prime tower has no free spot to move to (#6758)', async () => {
     let body: Record<string, unknown> | undefined
     const conflict = { plate_id: 1, reason: 'keep-out', x: 200, y: 150, move_x: null, move_y: null, message: 'Plate 1: …' }

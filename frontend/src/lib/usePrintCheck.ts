@@ -58,6 +58,17 @@ export interface PrintCheckState {
    * `mesh_repair` and no `prime_tower` yet, and the check is read again by itself.
    */
   meshRepairPending: boolean
+  /**
+   * #10194 — how long that repair's run had run when the check answered
+   * (`mesh_repair_running_s`); `null` when no repair is pending.
+   */
+  meshRepairRunningSeconds: number | null
+  /**
+   * #10194 — the prime tower is still judged (`prime_tower_pending`: a large file's layout
+   * outlasted the check): the verdict has no `prime_tower` yet, and the check is read again
+   * by itself.
+   */
+  primeTowerPending: boolean
   /** #9992 — the print-wide values the slice takes of those (`filament_print_wide`), or `null`. */
   filamentPrintWide: NonNullable<PrintCheck['filament_print_wide']> | null
   /** #9992 — the keys of each slot's filament values rounded to fit a control (`slot_inexact`). */
@@ -69,7 +80,10 @@ export interface PrintCheckState {
   filamentValuesUnknown: boolean
 }
 
-/** #10166 — how long after a check that answers `mesh_repair_pending` the next one is read. */
+/**
+ * #10166, #10194 — how long after a check that answers `mesh_repair_pending` or
+ * `prime_tower_pending` the next one is read.
+ */
 export const MESH_REPAIR_POLL_MS = 2_000
 
 /**
@@ -97,7 +111,8 @@ function processKey(request: string | null): string | null {
  * (it closed, it has no source, its source takes no settings per part, or its choices
  * are not loaded) drops what was read, so it reads the preset again when it asks again.
  * A check that answers `mesh_repair_pending` (#10166: the file's repair outlasted the
- * check) is read again `MESH_REPAIR_POLL_MS` later, until the repair is there.
+ * check) is read again `MESH_REPAIR_POLL_MS` later, until the repair is there, and so
+ * is one that answers `prime_tower_pending` (#10194), until the tower is judged.
  */
 export function usePrintCheck(
   source: PrintSource | undefined,
@@ -134,9 +149,13 @@ export function usePrintCheck(
     return { source: own, request: key, processValues: asks, verdict }
   }, [own, key, processValues])
 
-  // #10166: the answer on screen says the repair still runs, so read the check again.
+  // #10166, #10194: the answer on screen says the repair or the tower's judgement still
+  // runs, so read the check again.
   const answered = state.data
-  const pending = !state.error && answered?.verdict.mesh_repair_pending === true && answered.request === key
+  const pending =
+    !state.error &&
+    (answered?.verdict.mesh_repair_pending === true || answered?.verdict.prime_tower_pending === true) &&
+    answered.request === key
   const { reload } = state
   useEffect(() => {
     if (!pending) return
@@ -169,6 +188,11 @@ export function usePrintCheck(
     filamentProcessValues: values?.verdict.filament_process_values ?? null,
     meshRepair: state.error ? null : (answer?.verdict.mesh_repair ?? null),
     meshRepairPending: !state.error && answer?.verdict.mesh_repair_pending === true,
+    meshRepairRunningSeconds:
+      !state.error && answer?.verdict.mesh_repair_pending === true
+        ? (answer.verdict.mesh_repair_running_s ?? null)
+        : null,
+    primeTowerPending: !state.error && answer?.verdict.prime_tower_pending === true,
     filamentPrintWide: values?.verdict.filament_print_wide ?? null,
     slotInexact: values?.verdict.slot_inexact ?? {},
     filamentValuesUnknown: values?.verdict.filament_values_unknown ?? false,

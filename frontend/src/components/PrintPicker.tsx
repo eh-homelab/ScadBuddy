@@ -1802,6 +1802,7 @@ export function PrintPicker({
       {!sliced && (
         <TowerConflictNotice
           check={check.verdict?.prime_tower}
+          pending={check.primeTowerPending}
           moved={towerMoved}
           onMove={(fix) => {
             // A second move undoes to the place before the first, not to the first move.
@@ -2935,6 +2936,7 @@ export function PrintPicker({
                       onChange={setRepairMesh}
                       report={check.meshRepair}
                       pending={check.meshRepairPending}
+                      runningSeconds={check.meshRepairRunningSeconds}
                     />
                   )}
                   {partsUnquoted && (
