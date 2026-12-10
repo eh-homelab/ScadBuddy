@@ -123,6 +123,18 @@ class Evidence(BaseModel):
     origin: str
 
 
+class MeshPlace(BaseModel):
+    """One place of a finding that has several (SB1005's floating starts, #10195)."""
+
+    #: In the model's own frame (mm, Z up), as ``DiagnosticLocation.bbox`` is.
+    bbox: BoundingBox
+    centre: tuple[float, float, float]
+    #: How far above the bed the place starts.
+    height_mm: float
+    #: The area of the place in its layer.
+    area_mm2: float
+
+
 class DiagnosticLocation(BaseModel):
     """Where the problem is, as precisely as the input allows."""
 
@@ -134,6 +146,11 @@ class DiagnosticLocation(BaseModel):
     bbox: BoundingBox | None = None
     edges: list[MeshEdge] = Field(default_factory=list)
     edges_truncated: bool = False
+    #: Each place of a finding that has several, nearest the bed first; ``bbox`` is
+    #: then the box around all of them. ``places_truncated`` when the finding counts
+    #: more places than it located.
+    places: list[MeshPlace] = Field(default_factory=list)
+    places_truncated: bool = False
     slot_id: int | None = None
     setting: str | None = None
 

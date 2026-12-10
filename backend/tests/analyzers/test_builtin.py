@@ -192,6 +192,41 @@ def test_a_part_a_hair_above_the_bed_is_a_warning_on_that_part() -> None:
     assert _run(BED_GAPS, geometry=geometry_of(cube(), cube(at=(10, 0, 0)))) == []
 
 
+def test_a_part_above_the_bed_names_the_part_that_reaches_the_bed() -> None:
+    """#10195: the navy part ends 0.01 mm lower, so the red part starts above the bed.
+    The finding is on the red part and says which part is the lower one."""
+    geometry = analyze_geometry(
+        [
+            part(cube(at=(0, 0, -0.01)), colour="#000080", index=1),
+            part(cube(at=(10, 0, 0)), colour="#CC0000", index=2),
+        ]
+    )
+    assert geometry.bed_z == pytest.approx(-0.01)
+    [found] = _run(BED_GAPS, geometry=geometry)
+    assert found.key == "SB1004:part-2-gap"
+    assert found.message == (
+        "The #CC0000 part starts 0.010 mm above the bed, less than one 0.2 mm layer, "
+        "because the #000080 part ends 0.010 mm lower and the model is placed by its "
+        "lowest point. The first layer of the #CC0000 part prints over a gap, or over a "
+        "skin of the #000080 part."
+    )
+    values = {row.label: row.value for row in found.evidence}
+    assert values["parts that reach the bed"] == "part 1 (#000080)"
+
+
+def test_a_part_above_the_bed_names_every_part_that_reaches_the_bed() -> None:
+    geometry = analyze_geometry(
+        [
+            part(cube(at=(0, 0, -0.01)), colour="#000080", index=1),
+            part(cube(at=(10, 0, 0)), colour="#CC0000", index=2),
+            part(cube(at=(20, 0, -0.01)), colour="#FFFFFF", index=3),
+        ]
+    )
+    [found] = _run(BED_GAPS, geometry=geometry)
+    assert "because the #000080 and #FFFFFF parts end 0.010 mm lower" in found.message
+    assert found.message.endswith("over a skin of the #000080 and #FFFFFF parts.")
+
+
 def test_a_part_placed_below_the_bed_is_a_warning_with_its_depth() -> None:
     geometry = analyze_geometry([part(cube())], placed_z=-0.5)
     [found] = _run(BED_GAPS, geometry=geometry)
@@ -215,6 +250,26 @@ def test_a_floating_start_is_a_warning_with_the_supports_fix() -> None:
     assert values["lowest"] == pytest.approx(5.0)
     assert "5.0 mm up" in str(values["start 1"])
     assert "floating regions" in found.sources[1].quote
+
+
+def test_each_floating_start_has_its_own_place() -> None:
+    """#10195: one finding, and each start with its box, height and area, lowest first."""
+    geometry = geometry_of(cube(), _slab((2, 2, 1), (15, 3, 5)), _slab((3, 1, 1), (30, 8, 2)))
+    [found] = _run(FLOATING_STARTS, geometry=geometry)
+    assert found.message.startswith("2 places in the model start in mid-air")
+    location = found.location
+    assert location is not None and location.bbox is not None
+    assert [place.height_mm for place in location.places] == pytest.approx([2.0, 5.0])
+    low, high = location.places
+    assert low.bbox.min == pytest.approx((30, 8, 2), abs=0.5)
+    assert low.bbox.size[:2] == pytest.approx((3, 1), abs=0.5)
+    assert low.area_mm2 == pytest.approx(3.0, abs=0.5)
+    assert high.bbox.min == pytest.approx((15, 3, 5), abs=0.5)
+    assert high.centre[:2] == pytest.approx((16, 4), abs=0.5)
+    # The finding's own box is the box around every start.
+    assert location.bbox.min[0] == pytest.approx(15, abs=0.5)
+    assert location.bbox.max[0] == pytest.approx(33, abs=0.5)
+    assert location.places_truncated is False
 
 
 def test_supports_the_print_turns_on_end_the_floating_finding() -> None:

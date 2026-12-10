@@ -365,6 +365,33 @@ Top to bottom, the dialog is:
   Filament, so a color only a later plate uses gets a spool too.
 - **Print options** — Bambuddy's own queue-item options (manual start, waiting for
   filament, and the rest), remembered per print, per printer or per model as before.
+- **Repair the mesh** — a switch under Filament, off by default and remembered per
+  model or library file. On, ScadBuddy repairs a copy of the file before the slice: it closes
+  each part, removes loose specks and small floating starts, and trims what dips below
+  the bed. Your file does not change. Under the switch, "In this file" lists what the
+  repair changes. A large file takes about a minute to repair; until then the dialog
+  says that the repair runs, and the slice summary says that the slice waits for it. A
+  file that is already sliced takes no repair.
+- **Checks** — what ScadBuddy found in the print before the slice. Every finding is
+  advisory: none stops **Print**. Each has a code, a "Where" line and its sources, and
+  some offer a fix you can preview. The mesh checks include:
+  - **SB1004, a part does not start at the bed.** The model is placed by its lowest
+    point. When one part ends a little lower than another, the other part starts above
+    the bed by less than a layer, and its first layer prints over a gap or over a thin
+    skin of the lower part. The finding names both parts. Make the parts end at the same
+    height in the model, or turn on **Repair the mesh**.
+  - **SB1005, parts of the model start in mid-air.** A layer has an island with nothing
+    under it, and supports are off. The finding lists each place: its x and y on the
+    plate, its height above the bed and its size, lowest first. Turn on supports (the
+    finding offers that fix), change the model, or turn on **Repair the mesh**, which
+    removes the small ones.
+  - **SB1006, loose pieces too small to print.** A part has specks smaller than one
+    line of filament. They slice as stray dots or not at all. **Repair the mesh**
+    removes them.
+- **Slice summary** — the time and filament of the last slice, under the preview. After
+  a slice, the slicer's own warnings for the plate show here, for example "floating
+  regions". They are advisory, in the same color as a Warning in Checks, and they do not
+  stop **Print**.
 - **Project** — file the print under a Bambuddy project. Opened from the Customize page
   it is the page's own picker. In Simple mode the step is hidden, but a "Filed under:
   *project* (change)" line names where the print goes; **change** switches to Advanced

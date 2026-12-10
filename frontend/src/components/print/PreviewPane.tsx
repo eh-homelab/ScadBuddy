@@ -171,7 +171,17 @@ type Props = {
   canReslice?: boolean
   /** A slice that Reslice started is under way. */
   reslicing?: boolean
+  /**
+   * #10195 — the print repairs the mesh ("Repair the mesh" is on). The slice repairs the
+   * file first, and reports no progress until the slicer starts.
+   */
+  repairs?: boolean
 }
+
+/** #10195 — said while a slice that repairs the mesh first has no progress to show. */
+export const SLICE_REPAIR_WAIT_TEXT =
+  'The slice waits for the mesh repair. A large file takes about a minute, then the slicing starts.'
+
 
 /** #4433 — the Reslice button: a refresh icon, a spinner while its slice runs. */
 function ResliceButton({ onReslice, disabled, busy }: { onReslice: () => void; disabled: boolean; busy: boolean }) {
@@ -226,6 +236,7 @@ export function PreviewPane({
   onReslice = null,
   canReslice = false,
   reslicing = false,
+  repairs = false,
 }: Props) {
   /** Colours tried in the pane, by slot id: the preview only, never sent. */
   const [tried, setTried] = useState<Record<number, string>>({})
@@ -395,6 +406,11 @@ export function PreviewPane({
           </dl>
         ) : (
           !slicing && !sliceError && <p className="mt-1 text-[12px] text-subtle">Sliced once the choices are made.</p>
+        )}
+        {slicing && repairs && (progress ?? 0) === 0 && (
+          <p className="mt-1 text-[12px] text-subtle" data-testid="slice-repair-wait">
+            {SLICE_REPAIR_WAIT_TEXT}
+          </p>
         )}
         {/* #10165: what the native slice recorded of the plate (the prepare's and the
             slicer's warnings). Hidden while stale, as the departures are. */}

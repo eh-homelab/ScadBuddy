@@ -30,6 +30,20 @@ the remembered ones, or an order item's print its quote's, and names those of th
 output prints. On Bambuddy's slicer Simple leaves them out and says so (#9230). The
 storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes none.
 
+The mesh checks' text and the slice summary (#10195). SB1005 is one finding, and its
+location lists each floating start as a place (`analyzers/model.py` `MeshPlace` in
+`DiagnosticLocation.places`: its box, its centre, its height over the bed and its area,
+nearest the bed first); the panel lists the first `lib/analyzers.ts` `PLACES_SHOWN` and
+folds the rest (`components/print/AnalyzerPanel.tsx`, `describePlace`). SB1004's gap
+finding is on the part that starts above the bed and names each part that reaches the
+bed (`analyzers/builtin.py` `_bed_gaps`), because the model is placed by its lowest
+point. The slicer's own warning of a sliced plate (`FilamentWarning` kind `slicer`) is
+advisory and has the tone of the checks' Warning badge (`lib/analyzers.ts`
+`ADVISORY_WARNING_TEXT`), in the slice summary and in a run's warnings. While a slice of
+a print that repairs the mesh reports no progress, the slice summary says that the slice
+waits for the repair (`components/print/PreviewPane.tsx` `SLICE_REPAIR_WAIT_TEXT`): the
+slice repairs its own copy before the slicer starts.
+
 The switch "Apply filament process values" (#9992, `PrintRunRequest.filament_process_values`)
 is on when omitted and is a remembered choice (`ModelPrintChoices.filament_process_values`;
 nothing remembered reads as on). On the native slicer it sets

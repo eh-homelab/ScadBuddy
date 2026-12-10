@@ -2,7 +2,8 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import type { FilamentWarning, NozzlePlan, SlicePreview, SlotNeed } from '../../api/types'
-import { PreviewPane } from './PreviewPane'
+import { ADVISORY_WARNING_TEXT } from '../../lib/analyzers'
+import { PreviewPane, SLICE_REPAIR_WAIT_TEXT } from './PreviewPane'
 
 const plan: NozzlePlan = {
   slots: [
@@ -61,6 +62,14 @@ describe("PreviewPane: the slicer's warnings of a sliced plate (#10165)", () => 
     const said = screen.getByTestId('slicer-warnings')
     expect(said).toHaveTextContent(floating.message)
     expect(screen.getByTestId('slice-summary')).toContainElement(said)
+  })
+
+  it("shows it in the checks' warning tone, not the red of a run's warning (#10195)", () => {
+    pane({ ...slice([{ slot_id: 1, grams: 19 }]), slice_warnings: [floating] })
+    const line = screen.getByText(floating.message)
+    expect(line).toHaveClass(ADVISORY_WARNING_TEXT)
+    expect(line).not.toHaveClass('text-warn')
+    expect(line).not.toHaveClass('text-destructive')
   })
 
   it('hides them while the slice is stale, which the next slice may contradict', () => {
@@ -230,7 +239,7 @@ describe('PreviewPane: a colour tried on the preview (#3669)', () => {
 })
 
 describe('PreviewPane: the native slicer (plan 2026-10-16 Task 14)', () => {
-  function slicing(progress: number | null, sliceError: string | null = null, running = true) {
+  function slicing(progress: number | null, sliceError: string | null = null, running = true, repairs = false) {
     render(
       <PreviewPane
         url={null}
@@ -247,9 +256,26 @@ describe('PreviewPane: the native slicer (plan 2026-10-16 Task 14)', () => {
         slicing={running}
         progress={progress}
         sliceError={sliceError}
+        repairs={repairs}
       />,
     )
   }
+
+  it('says the slice waits for the mesh repair while it has no progress (#10195)', () => {
+    slicing(0, null, true, true)
+    expect(screen.getByTestId('slice-repair-wait')).toHaveTextContent(SLICE_REPAIR_WAIT_TEXT)
+    expect(screen.getByTestId('slice-summary')).toContainElement(screen.getByTestId('slice-repair-wait'))
+  })
+
+  it('says nothing of the repair once the slicer reports progress, or with the repair off (#10195)', () => {
+    slicing(40, null, true, true)
+    expect(screen.queryByTestId('slice-repair-wait')).toBeNull()
+  })
+
+  it('says nothing of the repair for a print that does not repair the mesh, or when nothing slices (#10195)', () => {
+    slicing(0)
+    expect(screen.queryByTestId('slice-repair-wait')).toBeNull()
+  })
 
   it('shows how far a native slice has got, as text and a bar', () => {
     slicing(40)
