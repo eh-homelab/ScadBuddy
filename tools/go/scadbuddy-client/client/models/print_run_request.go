@@ -55,6 +55,8 @@ type PrintRunRequest struct {
 	rack_algorithm PrintRunRequest_PrintRunRequest_rack_algorithmable
 	// The rack_position property
 	rack_position PrintRunRequest_PrintRunRequest_rack_positionable
+	// The repair_mesh property
+	repair_mesh PrintRunRequest_PrintRunRequest_repair_meshable
 	// The request_id property
 	request_id PrintRunRequest_PrintRunRequest_request_idable
 	// The supports property
@@ -1013,6 +1015,92 @@ func (m *PrintRunRequest_PrintRunRequest_rack_position) SetPrintRunRequestRackPo
 	m.printRunRequest_rack_positionMember1 = value
 }
 
+// PrintRunRequest_PrintRunRequest_repair_mesh composed type wrapper for classes bool, PrintRunRequest_repair_meshMember1able
+type PrintRunRequest_PrintRunRequest_repair_mesh struct {
+	// Composed type representation for type bool
+	boolean *bool
+	// Composed type representation for type PrintRunRequest_repair_meshMember1able
+	printRunRequest_repair_meshMember1 PrintRunRequest_repair_meshMember1able
+}
+
+// NewPrintRunRequest_PrintRunRequest_repair_mesh instantiates a new PrintRunRequest_PrintRunRequest_repair_mesh and sets the default values.
+func NewPrintRunRequest_PrintRunRequest_repair_mesh() *PrintRunRequest_PrintRunRequest_repair_mesh {
+	m := &PrintRunRequest_PrintRunRequest_repair_mesh{}
+	return m
+}
+
+// CreatePrintRunRequest_PrintRunRequest_repair_meshFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreatePrintRunRequest_PrintRunRequest_repair_meshFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewPrintRunRequest_PrintRunRequest_repair_mesh()
+	if parseNode != nil {
+		if val, err := parseNode.GetBoolValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetBoolean(val)
+		} else if val, err := parseNode.GetObjectValue(CreatePrintRunRequest_repair_meshMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(PrintRunRequest_repair_meshMember1able); ok {
+				result.SetPrintRunRequestRepairMeshMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetBoolean gets the boolean property value. Composed type representation for type bool
+// returns a *bool when successful
+func (m *PrintRunRequest_PrintRunRequest_repair_mesh) GetBoolean() *bool {
+	return m.boolean
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *PrintRunRequest_PrintRunRequest_repair_mesh) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *PrintRunRequest_PrintRunRequest_repair_mesh) GetIsComposedType() bool {
+	return true
+}
+
+// GetPrintRunRequestRepairMeshMember1 gets the PrintRunRequest_repair_meshMember1 property value. Composed type representation for type PrintRunRequest_repair_meshMember1able
+// returns a PrintRunRequest_repair_meshMember1able when successful
+func (m *PrintRunRequest_PrintRunRequest_repair_mesh) GetPrintRunRequestRepairMeshMember1() PrintRunRequest_repair_meshMember1able {
+	return m.printRunRequest_repair_meshMember1
+}
+
+// Serialize serializes information the current object
+func (m *PrintRunRequest_PrintRunRequest_repair_mesh) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetBoolean() != nil {
+		err := writer.WriteBoolValue("", m.GetBoolean())
+		if err != nil {
+			return err
+		}
+	} else if m.GetPrintRunRequestRepairMeshMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetPrintRunRequestRepairMeshMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetBoolean sets the boolean property value. Composed type representation for type bool
+func (m *PrintRunRequest_PrintRunRequest_repair_mesh) SetBoolean(value *bool) {
+	m.boolean = value
+}
+
+// SetPrintRunRequestRepairMeshMember1 sets the PrintRunRequest_repair_meshMember1 property value. Composed type representation for type PrintRunRequest_repair_meshMember1able
+func (m *PrintRunRequest_PrintRunRequest_repair_mesh) SetPrintRunRequestRepairMeshMember1(value PrintRunRequest_repair_meshMember1able) {
+	m.printRunRequest_repair_meshMember1 = value
+}
+
 // PrintRunRequest_PrintRunRequest_request_id composed type wrapper for classes PrintRunRequest_request_idMember1able, string
 type PrintRunRequest_PrintRunRequest_request_id struct {
 	// Composed type representation for type PrintRunRequest_request_idMember1able
@@ -1185,6 +1273,14 @@ type PrintRunRequest_PrintRunRequest_rack_positionable interface {
 	GetPrintRunRequestRackPositionMember1() PrintRunRequest_rack_positionMember1able
 	SetInteger(value *int32)
 	SetPrintRunRequestRackPositionMember1(value PrintRunRequest_rack_positionMember1able)
+}
+
+type PrintRunRequest_PrintRunRequest_repair_meshable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetBoolean() *bool
+	GetPrintRunRequestRepairMeshMember1() PrintRunRequest_repair_meshMember1able
+	SetBoolean(value *bool)
+	SetPrintRunRequestRepairMeshMember1(value PrintRunRequest_repair_meshMember1able)
 }
 
 type PrintRunRequest_PrintRunRequest_request_idable interface {
@@ -1478,6 +1574,16 @@ func (m *PrintRunRequest) GetFieldDeserializers() map[string]func(i878a80d2330e8
 		}
 		return nil
 	}
+	res["repair_mesh"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreatePrintRunRequest_PrintRunRequest_repair_meshFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetRepairMesh(val.(PrintRunRequest_PrintRunRequest_repair_meshable))
+		}
+		return nil
+	}
 	res["request_id"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreatePrintRunRequest_PrintRunRequest_request_idFromDiscriminatorValue)
 		if err != nil {
@@ -1607,6 +1713,12 @@ func (m *PrintRunRequest) GetRackAlgorithm() PrintRunRequest_PrintRunRequest_rac
 // returns a PrintRunRequest_PrintRunRequest_rack_positionable when successful
 func (m *PrintRunRequest) GetRackPosition() PrintRunRequest_PrintRunRequest_rack_positionable {
 	return m.rack_position
+}
+
+// GetRepairMesh gets the repair_mesh property value. The repair_mesh property
+// returns a PrintRunRequest_PrintRunRequest_repair_meshable when successful
+func (m *PrintRunRequest) GetRepairMesh() PrintRunRequest_PrintRunRequest_repair_meshable {
+	return m.repair_mesh
 }
 
 // GetRequestId gets the request_id property value. The request_id property
@@ -1756,6 +1868,12 @@ func (m *PrintRunRequest) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0
 		}
 	}
 	{
+		err := writer.WriteObjectValue("repair_mesh", m.GetRepairMesh())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteObjectValue("request_id", m.GetRequestId())
 		if err != nil {
 			return err
@@ -1891,6 +2009,11 @@ func (m *PrintRunRequest) SetRackPosition(value PrintRunRequest_PrintRunRequest_
 	m.rack_position = value
 }
 
+// SetRepairMesh sets the repair_mesh property value. The repair_mesh property
+func (m *PrintRunRequest) SetRepairMesh(value PrintRunRequest_PrintRunRequest_repair_meshable) {
+	m.repair_mesh = value
+}
+
 // SetRequestId sets the request_id property value. The request_id property
 func (m *PrintRunRequest) SetRequestId(value PrintRunRequest_PrintRunRequest_request_idable) {
 	m.request_id = value
@@ -1926,6 +2049,7 @@ type PrintRunRequestable interface {
 	GetProjectId() PrintRunRequest_PrintRunRequest_project_idable
 	GetRackAlgorithm() PrintRunRequest_PrintRunRequest_rack_algorithmable
 	GetRackPosition() PrintRunRequest_PrintRunRequest_rack_positionable
+	GetRepairMesh() PrintRunRequest_PrintRunRequest_repair_meshable
 	GetRequestId() PrintRunRequest_PrintRunRequest_request_idable
 	GetSupports() SupportsChoiceable
 	SetAcceptedFixes(value []string)
@@ -1950,6 +2074,7 @@ type PrintRunRequestable interface {
 	SetProjectId(value PrintRunRequest_PrintRunRequest_project_idable)
 	SetRackAlgorithm(value PrintRunRequest_PrintRunRequest_rack_algorithmable)
 	SetRackPosition(value PrintRunRequest_PrintRunRequest_rack_positionable)
+	SetRepairMesh(value PrintRunRequest_PrintRunRequest_repair_meshable)
 	SetRequestId(value PrintRunRequest_PrintRunRequest_request_idable)
 	SetSupports(value SupportsChoiceable)
 }
