@@ -7,6 +7,7 @@ import { ArrangeDialog } from '../components/ArrangeDialog'
 import { ArrangedNext } from '../components/ArrangedNext'
 import { LazyArrangedPlates } from '../components/ArrangedPlates'
 import { BlobDownload } from '../components/BlobDownload'
+import { OutputDownloads } from '../components/OutputDownloads'
 import { BomTable } from '../components/BomTable'
 import { FileUploadDialog } from '../components/workspace/FileUploadDialog'
 import { ColorStrip } from '../components/ColorStrip'
@@ -955,14 +956,12 @@ function OutputRow({
           >
             {sent ? 'Send again' : 'Send'}
           </Button>
-          <BlobDownload
-            url={api.downloadUrl(output.id)}
-            // The server names it (`download_filename`), as every other download of it.
-            filename={`${output.slug}-${output.id}.3mf`}
+          {/* #10192 — the saved 3MF and the project for the printer, always together. */}
+          <OutputDownloads
+            output={output}
+            variant="link"
             className={`px-1 text-sm text-primary underline-offset-4 hover:underline ${PHONE_TAP_LINK}`}
-          >
-            Download 3MF
-          </BlobDownload>
+          />
           {/* #3672 — the row's other actions, in one menu. */}
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>

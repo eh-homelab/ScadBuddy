@@ -545,7 +545,8 @@ describe('HistoryPage', () => {
     // #2287 — the next step, right there: it has not been sent, and Print is the way on.
     const next = screen.getByRole('group', { name: 'Next step' })
     expect(next).toHaveTextContent('Not sent to Bambuddy yet')
-    expect(within(next).getByRole('button', { name: 'Download' })).toBeInTheDocument()
+    expect(within(next).getByRole('button', { name: 'Download 3MF' })).toBeInTheDocument()
+    expect(within(next).getByRole('button', { name: 'Download for printer' })).toBeInTheDocument()
     await user.click(within(next).getByRole('button', { name: 'Print' }))
     expect(await screen.findByRole('dialog', { name: 'Print' })).toBeInTheDocument()
   })
@@ -871,6 +872,53 @@ describe('HistoryPage', () => {
     await user.click(await menuItem(user, await row('Workshop'), 'Queue Workshop'))
     const dialog = await screen.findByRole('dialog', { name: 'Queue' })
     expect(within(dialog).getByTestId('run-print')).toHaveTextContent('Queue')
+  })
+
+  it('downloads an output for the printer from its row, beside Download 3MF (#10192)', async () => {
+    const asked: string[] = []
+    server.events.on('request:start', ({ request }) => {
+      const path = new URL(request.url).pathname
+      if (path.endsWith('.3mf')) asked.push(path)
+    })
+    const { user } = render()
+    await row('Workshop')
+    // Every row, an arranged output's too: the one directly after the other.
+    for (const actions of screen.getAllByTestId('output-actions')) {
+      const labels = within(actions)
+        .getAllByRole('button')
+        .map((button) => button.textContent)
+      expect(labels).toContain('Download 3MF')
+      expect(labels.indexOf('Download for printer')).toBe(labels.indexOf('Download 3MF') + 1)
+    }
+    const workshop = await row('Workshop')
+    const id = outputs.find((output) => output.name === 'Workshop')!.id
+
+    await user.click(within(workshop).getByRole('button', { name: 'Download for printer' }))
+
+    await waitFor(() => expect(asked).toEqual([`/api/v1/print/outputs/${id}/printer.3mf`]))
+    await waitFor(() =>
+      expect(within(workshop).getByRole('button', { name: 'Download for printer' })).not.toHaveAttribute('aria-busy'),
+    )
+    expect(within(workshop).queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it("says why an output's project for the printer was refused, on its row (#10192)", async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/printer.3mf', () =>
+        HttpResponse.json(
+          { title: 'Unprocessable', status: 422, detail: 'Slot 2 has no spool.' },
+          { status: 422, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    const { user } = render()
+    const workshop = await row('Workshop')
+
+    await user.click(within(workshop).getByRole('button', { name: 'Download for printer' }))
+
+    expect(await within(workshop).findByRole('alert')).toHaveTextContent(
+      'Download for printer failed: Slot 2 has no spool.',
+    )
   })
 
   it('opens Print as Print after a Queue was closed (#2288)', async () => {

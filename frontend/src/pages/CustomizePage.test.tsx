@@ -349,7 +349,7 @@ describe('CustomizePage', () => {
     await firstRender()
     await waitFor(() => expect(screen.getByTestId('generate')).toBeEnabled())
     await user.click(screen.getByTestId('generate'))
-    await waitFor(() => expect(screen.getByText(/^Saved /)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent(/^Generated /))
   })
 
   it('says the queue is full and renders anyway once the delay passes', async () => {
@@ -606,15 +606,50 @@ describe('CustomizePage', () => {
     await waitFor(() => expect(screen.getByTestId('generate')).toBeEnabled(), { timeout: 4000 })
   })
 
+  it('offers both downloads for the saved output of an earlier visit, with no Generate (#10192)', async () => {
+    const saves: string[] = []
+    const downloads: string[] = []
+    server.events.on('request:start', ({ request }) => {
+      const path = new URL(request.url).pathname
+      if (request.method === 'POST' && path.endsWith('/outputs')) saves.push(path)
+      if (path.endsWith('.3mf')) downloads.push(path)
+    })
+    // A page that was just loaded: the mocks hold an output of the template's own values.
+    const { user } = render()
+    await firstRender()
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Download for printer' })).toBeEnabled(), {
+      timeout: 5000,
+    })
+    expect(screen.getByRole('button', { name: 'Download 3MF' })).toBeEnabled()
+    expect(screen.getByText('Saved Reagan')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Download for printer' }))
+    await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent(/^Downloaded .*-printer\.3mf\.$/))
+    await user.click(screen.getByRole('button', { name: 'Download 3MF' }))
+    await waitFor(() => expect(downloads).toHaveLength(2))
+    const saved = 'a'.repeat(32)
+    expect(downloads).toEqual([`/api/v1/print/outputs/${saved}/printer.3mf`, `/api/v1/outputs/${saved}/model.3mf`])
+    expect(saves).toEqual([])
+
+    // Changed, the values on screen are no longer that output's.
+    await user.type(screen.getByRole('textbox', { name: 'Name on the tag' }), '!')
+    expect(screen.getByRole('button', { name: 'Download 3MF' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Download for printer' })).toBeDisabled()
+  })
+
   it('generates an output, then enables download and send', async () => {
+    // No output of these values is saved yet.
+    server.use(http.get('/api/v1/models/name-keychain/outputs', () => HttpResponse.json([])))
     const { user } = render()
     await firstRender()
     await waitFor(() => expect(screen.getByTestId('generate')).toBeEnabled())
 
     expect(screen.getByRole('button', { name: 'Download 3MF' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Download for printer' })).toBeDisabled()
     await user.click(screen.getByTestId('generate'))
 
-    await waitFor(() => expect(screen.getByText(/^Saved /)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent(/^Generated /))
     expect(screen.getByRole('button', { name: 'Download 3MF' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Send to Bambuddy' })).toBeEnabled()
   })
@@ -719,7 +754,7 @@ describe('CustomizePage', () => {
       await firstRender()
       await waitFor(() => expect(screen.getByTestId('generate')).toBeEnabled())
       await user.click(screen.getByTestId('generate'))
-      await waitFor(() => expect(screen.getByText(/^Saved /)).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent(/^Generated /))
 
       await user.click(screen.getByRole('button', { name: 'Download 3MF' }))
       expect(await screen.findByRole('alert')).toHaveTextContent(/Allow pop-ups/)
@@ -748,7 +783,7 @@ describe('CustomizePage', () => {
       await firstRender()
       await waitFor(() => expect(screen.getByTestId('generate')).toBeEnabled())
       await user.click(screen.getByTestId('generate'))
-      await waitFor(() => expect(screen.getByText(/^Saved /)).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent(/^Generated /))
 
       await user.click(screen.getByRole('button', { name: 'Download 3MF' }))
       expect(await screen.findByRole('alert')).toHaveTextContent(/download window was closed/)
@@ -775,7 +810,7 @@ describe('CustomizePage', () => {
     await firstRender()
     await waitFor(() => expect(screen.getByTestId('generate')).toBeEnabled())
     await user.click(screen.getByTestId('generate'))
-    await waitFor(() => expect(screen.getByText(/^Saved /)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent(/^Generated /))
 
     await user.click(screen.getByRole('button', { name: 'Send to Bambuddy' }))
     const dialog = await screen.findByRole('dialog', { name: 'Send to Bambuddy' })
@@ -811,7 +846,7 @@ describe('CustomizePage', () => {
     await firstRender()
     await waitFor(() => expect(screen.getByTestId('generate')).toBeEnabled())
     await user.click(screen.getByTestId('generate'))
-    await waitFor(() => expect(screen.getByText(/^Saved /)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent(/^Generated /))
 
     await user.click(screen.getByRole('button', { name: 'Send to Bambuddy' }))
     const dialog = await screen.findByRole('dialog', { name: 'Send to Bambuddy' })
@@ -836,7 +871,7 @@ describe('CustomizePage', () => {
     await firstRender()
     await waitFor(() => expect(screen.getByTestId('generate')).toBeEnabled())
     await user.click(screen.getByTestId('generate'))
-    await waitFor(() => expect(screen.getByText(/^Saved /)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent(/^Generated /))
 
     await user.click(screen.getByRole('button', { name: 'Send to Bambuddy' }))
     const dialog = await screen.findByRole('dialog', { name: 'Send to Bambuddy' })
@@ -867,7 +902,7 @@ describe('CustomizePage', () => {
     await firstRender()
     await waitFor(() => expect(screen.getByTestId('generate')).toBeEnabled())
     await user.click(screen.getByTestId('generate'))
-    await waitFor(() => expect(screen.getByText(/^Saved /)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent(/^Generated /))
 
     await user.click(screen.getByRole('button', { name: 'Send to Bambuddy' }))
     const dialog = await screen.findByRole('dialog', { name: 'Send to Bambuddy' })
@@ -1376,7 +1411,7 @@ describe('CustomizePage', () => {
     await firstRender()
     await waitFor(() => expect(screen.getByTestId('generate')).toBeEnabled())
     await user.click(screen.getByTestId('generate'))
-    await waitFor(() => expect(screen.getByText(/^Saved /)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent(/^Generated /))
 
     // The dialog opens on the H2C.
     await user.click(screen.getByTestId('print'))
@@ -1438,7 +1473,7 @@ describe('CustomizePage', () => {
     await user.type(padding, '6')
     await waitFor(() => expect(screen.getByTestId('generate')).toBeEnabled())
     await user.click(screen.getByTestId('generate'))
-    await waitFor(() => expect(screen.getByText(/^Saved /)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent(/^Generated /))
     // The print dialog opens on the H2C: 300 mm where both nozzles reach.
     await user.click(screen.getByTestId('print'))
     const dialog = await screen.findByRole('dialog', { name: 'Print' })

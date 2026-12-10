@@ -285,6 +285,15 @@ so it shows exactly what the 3MF will contain, with the bounding box in mm. Then
   sent or printed. When a print of the output would be refused (for example, a colour
   has no spool), the download is refused with the same reason. For an output with more
   than one plate, the spools are chosen for plate 1.
+
+  Both downloads work on a saved output. After **Generate** they are on. They are also
+  on when you open the page again (a reload, a link, **Edit** in History) and an output
+  of this revision with the values on screen is saved: the bar says "Saved" with its
+  name, and no new Generate is necessary. A changed value turns them off until the next
+  **Generate**. Each History row, and the next-step row after an arrange, has the same
+  two downloads. While one download runs, its button shows a spinner and the other one
+  waits. A refused download shows the reason beside the buttons; press the button again
+  to retry.
 - **Send to Bambuddy** uploads the output to the library, laid out for the printer set
   in Settings, or on the default plate without one. It doesn't slice or queue; use **Print** for that. If ScadBuddy's own URL
   is set, the library file gets an "Edit in ScadBuddy" link that opens these parameters
@@ -448,7 +457,8 @@ project, the same as an output's.
 
 - **History** lists every output generated for a model, with the parameters that
   differ from the defaults and any Bambuddy library and queue ids. Each output has
-  **Edit** (reopen it in the customizer), **Send again** and **Delete**.
+  **Edit** (reopen it in the customizer), **Download 3MF**, **Download for printer**
+  (the same two downloads as on the customize page), **Send again** and **Delete**.
 - **Versions** shows the model's revision history. Every upload, source edit,
   metadata change, restore and delete is a commit in a git repository on the data
   volume. You can diff two revisions, **Customize this version** (render an old
