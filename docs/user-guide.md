@@ -381,9 +381,13 @@ Top to bottom, the dialog is:
   the bed. Your file does not change. Under the switch, "In this file" lists what the
   repair changes. A large file takes about a minute to repair; until then the dialog
   says that the repair runs, and with ScadBuddy's own slicer the slice summary says that
-  the slice waits for it. A file that is already sliced takes no repair.
+  the slice waits for it. A file that is already sliced takes no repair. When the repair
+  cannot run, the switch says why, **Print** is held, and no slice starts. Select
+  **Check again** after a minute, or turn the switch off to print the file as it is. A
+  slice that stops because the repair failed says the same in the slice summary.
 - **Checks** — what ScadBuddy found in the print before the slice. Every finding is
-  advisory: none stops **Print**. Each has a code, a "Where" line and its sources, and
+  advisory: none stops **Print**. (A mesh repair that cannot run is not a finding; it
+  holds **Print** at the switch.) Each has a code, a "Where" line and its sources, and
   some offer a fix you can preview. With **Repair the mesh** on, the mesh checks read
   the repaired mesh, and the panel says "Mesh checks: after repair". When the repair did
   not run on the file, the panel says so with the reason (the repair could not run, the

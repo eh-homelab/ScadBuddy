@@ -317,7 +317,9 @@ async def test_a_failed_repair_reaches_the_print_worker_as_an_error() -> None:
         async def request(self, method: str, path: str, **sent: Any) -> httpx.Response:
             raise CrudRefusedError(503, {"reason": "mesh_repair_failed"})
 
-    with pytest.raises(CrudRefusedError):
+    # As a repair that could not be run (#10219), not as a CRUD error an activity
+    # would fail on as an unexpected failure.
+    with pytest.raises(repair.RepairUnavailableError, match="refused the repair"):
         await _remote(Failed()).repaired(b"file")
 
 
@@ -353,7 +355,13 @@ async def test_a_check_whose_repair_cannot_be_run_says_so_and_asks_again(
     try:
         for _ in range(2):
             checked = await print_run.check_repair(None, source, _Asked())
-            assert checked == (RepairReport(skipped="unavailable"), False, None)
+            assert checked == (
+                RepairReport(
+                    skipped="unavailable", detail="the mesh repair's file could not be sent"
+                ),
+                False,
+                None,
+            )
             assert RepairReport(skipped="unavailable").summary.startswith("not checked")
     finally:
         repair.use_repairer(previous)

@@ -82,7 +82,12 @@ from scadbuddy.render.plate import (
 from scadbuddy.render.provenance import content_key
 from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.recolour import recolour_3mf
-from scadbuddy.render.repair import REPAIR_VERSION, repaired_3mf, repairer
+from scadbuddy.render.repair import (
+    REPAIR_VERSION,
+    RepairUnavailableError,
+    repaired_3mf,
+    repairer,
+)
 from scadbuddy.render.repair import repaired as mesh_repaired
 from scadbuddy.render.split import ColourPart, normalise_colour
 
@@ -540,6 +545,60 @@ def _with_plates(payload: bytes, settings: PlateOverrides | None) -> bytes:
         return payload
 
 
+#: The problem ``type`` of a slice, a send, a quote or an export whose mesh repair could
+#: not be run (#10219).
+MESH_REPAIR_FAILED_PROBLEM = "https://scadbuddy.dev/problems/mesh-repair-failed"
+#: Its ``reason``: the one `slicing/mesh_repair.py` `MESH_REPAIR_FAILED` names.
+MESH_REPAIR_FAILED = "mesh_repair_failed"
+#: How often :func:`laid_out_for` asks the repairer for one file when the failure is
+#: worth another ask (`RepairUnavailableError.again`), and the pause between asks.
+REPAIR_TRIES = 3
+REPAIR_RETRY_PAUSE_S = 2.0
+
+
+class MeshRepairNotRunError(ApiError):
+    """The print asks for the mesh repair and the repair could not be run, so nothing
+    was laid out, sliced or sent (#10219). One problem for every caller of
+    :func:`laid_out_for`: it names the repair, the repairer's reason
+    (``repair_detail``) and the way on. An activity that maps an `ApiError` records it
+    as the run's or the operation's error and does not try again (`bambuddy/errors.py`
+    `is_transient` is false for it): the next ask is the user's."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            f"The mesh repair failed, so the file was not sliced or sent: {reason}. "
+            'Try again, or turn off "Repair the mesh" to use the file as it is.',
+            type_=MESH_REPAIR_FAILED_PROBLEM,
+            reason=MESH_REPAIR_FAILED,
+            repair_detail=reason,
+        )
+
+
+def repair_reason(error: RepairUnavailableError) -> str:
+    """Why the repair could not be run, in the repairer's words, as part of a sentence."""
+    said = error.detail if isinstance(error, ApiError) else str(error)
+    return said.strip().rstrip(".") or "the repair could not be run"
+
+
+async def _mended(payload: bytes) -> bytes:
+    """``payload`` repaired where the process's repairs run. A failure worth another
+    ask is asked again, at most :data:`REPAIR_TRIES` times; then, and for any other
+    failure at once, `MeshRepairNotRunError`."""
+    for tried in range(1, REPAIR_TRIES + 1):
+        try:
+            mended, report = await mesh_repaired(payload)
+        except RepairUnavailableError as unavailable:
+            if unavailable.again and tried < REPAIR_TRIES:
+                logger.warning("the mesh repair is asked again: %s", repair_reason(unavailable))
+                await asyncio.sleep(REPAIR_RETRY_PAUSE_S)
+                continue
+            raise MeshRepairNotRunError(repair_reason(unavailable)) from None
+        logger.info("mesh repair: %s", report.summary)
+        return mended
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 async def laid_out_for(
     payload: bytes, target: Target, layout: Callable[..., bytes] | None = None
 ) -> bytes:
@@ -547,15 +606,15 @@ async def laid_out_for(
     loop. A repair the target asks for runs first
     where the process's repairs run (`render/repair.py` `repairer`, #10190: the render
     worker, on a deployment), and its file goes to the layout; with no such place the
-    layout's thread runs it."""
+    layout's thread runs it. A repair that cannot be run is `MeshRepairNotRunError`
+    (#10219), for the send, the native copy and the printer export alike."""
     mended: bytes | None = None
     if (
         target.repair
         and repairer() is not None
         and await asyncio.to_thread(layout_of, payload) == "scadbuddy"
     ):
-        mended, report = await mesh_repaired(payload)
-        logger.info("mesh repair: %s", report.summary)
+        mended = await _mended(payload)
     layout = layout or _laid_out_for
     if mended is None:
         return await asyncio.to_thread(layout, payload, target)
