@@ -52,6 +52,17 @@ const TONE: Record<AnalyzerSeverity, string> = {
   hidden: 'border-border bg-transparent text-muted-foreground',
 }
 
+/** #10191 — said beside the headline when the mesh checks judged the repaired mesh. */
+export const MESH_REPAIRED_TEXT = 'Mesh checks: after repair'
+
+/** #10191 — said in place of the mesh findings while the file's repair runs. */
+export const MESH_REPAIR_PENDING_TEXT =
+  'ScadBuddy is repairing the mesh. The mesh checks run on the repaired mesh when the repair ends.'
+
+/** #10191 — said when the repaired file is too large for the checks to read. */
+export const MESH_REPAIR_UNREAD_TEXT =
+  'The repaired file is too large for the mesh checks to read. The print repairs the file before the slice.'
+
 /** A text-sized link button, for the actions inside a sentence. */
 const INLINE = 'h-auto p-0 text-[12px] text-inherit underline underline-offset-2 hover:text-foreground'
 
@@ -379,6 +390,22 @@ export function AnalyzerPanel({
         )}
         {checking && <Skeleton aria-hidden="true" className="h-3 w-16" data-testid="checks-checking" />}
       </div>
+
+      {report?.mesh === 'repaired' && (
+        <p data-testid="checks-mesh" className="mt-1 text-[12px] text-faint">
+          {MESH_REPAIRED_TEXT}
+        </p>
+      )}
+      {report?.mesh === 'repair_pending' && (
+        <p role="status" data-testid="checks-mesh" className="mt-1 text-[12px] text-muted-foreground">
+          {MESH_REPAIR_PENDING_TEXT}
+        </p>
+      )}
+      {report?.mesh === 'repair_unread' && (
+        <p data-testid="checks-mesh" className="mt-1 text-[12px] text-muted-foreground">
+          {MESH_REPAIR_UNREAD_TEXT}
+        </p>
+      )}
 
       {children}
 

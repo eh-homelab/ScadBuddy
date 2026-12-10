@@ -11,7 +11,7 @@ import {
 import * as fixtures from '../../mocks/fixtures'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
-import { AnalyzerPanel } from './AnalyzerPanel'
+import { AnalyzerPanel, MESH_REPAIRED_TEXT, MESH_REPAIR_PENDING_TEXT } from './AnalyzerPanel'
 
 const output = fixtures.outputs[0]!
 const request: AnalysisRequest = {
@@ -157,6 +157,48 @@ describe('AnalyzerPanel', () => {
     await user.click(within(places).getByText('2 more places'))
     expect(within(places).getAllByRole('listitem')).toHaveLength(7)
     expect(places).toHaveTextContent('x 8.0, y 4.0, 7.0 mm above the bed')
+  })
+
+  it('says nothing about the mesh for a print that does not repair it (#10191)', async () => {
+    renderPanel()
+    expect(await screen.findByTestId('checks-headline')).toBeVisible()
+    expect(screen.queryByTestId('checks-mesh')).toBeNull()
+  })
+
+  it('says the mesh checks judged the repaired mesh (#10191)', async () => {
+    reportWith([overhangDiagnostic], { mesh: 'repaired' })
+    renderPanel({ request: { ...request, repair_mesh: true } })
+    expect(await screen.findByTestId('checks-mesh')).toHaveTextContent(MESH_REPAIRED_TEXT)
+    expect(screen.getByTestId('diagnostic-SB1003')).toBeVisible()
+  })
+
+  it('waits for the repair and then shows the repaired mesh\u2019s findings (#10191)', async () => {
+    let repaired = false
+    const repairing = { ...request, repair_mesh: true }
+    server.use(
+      http.post('/api/v1/analyzers/run', () =>
+        !repaired
+          ? HttpResponse.json({
+              ...analysisReport(output, repairing, []),
+              mesh: 'repair_pending',
+              skipped: [
+                {
+                  id: 'SB1001',
+                  title: 'Open edges',
+                  missing: [{ name: 'geometry', available: false, reason: 'the mesh repair is still running' }],
+                },
+              ],
+            })
+          : HttpResponse.json(analysisReport(output, repairing, [overhangDiagnostic])),
+      ),
+    )
+    renderPanel({ request: repairing })
+    expect(await screen.findByTestId('checks-mesh')).toHaveTextContent(MESH_REPAIR_PENDING_TEXT)
+    expect(screen.queryByTestId('diagnostic-SB1001:part-2')).toBeNull()
+    repaired = true
+    // The run is read again by itself, and the repaired mesh's findings replace the line.
+    expect(await screen.findByTestId('diagnostic-SB1003', undefined, { timeout: 5_000 })).toBeVisible()
+    expect(screen.getByTestId('checks-mesh')).toHaveTextContent(MESH_REPAIRED_TEXT)
   })
 
   it('sets suppressed and hidden findings aside, with the reason and the scope', async () => {

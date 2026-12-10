@@ -1540,6 +1540,8 @@ export function PrintPicker({
           // The overhang check (SB1003) reads whether these turn supports on.
           ...(supports === null ? {} : { supports }),
           ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
+          // #10191: with the repair on, the mesh checks judge the repaired mesh.
+          ...sentRepair,
         }
       : null
 

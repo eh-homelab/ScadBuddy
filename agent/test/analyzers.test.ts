@@ -95,6 +95,14 @@ describe('analyzer tools (#4966)', () => {
     expect((bodies[1] as { request: object }).request).not.toHaveProperty('prime_tower')
   })
 
+  it("run_analyzers sends the print's mesh repair only when it is given (#10191)", async () => {
+    const bodies = posted('/api/v1/analyzers/run', { diagnostics: [] })
+    await runTool(tool('run_analyzers'), { output_id: OUTPUT, repair_mesh: true }, ctx('read'))
+    await runTool(tool('run_analyzers'), { output_id: OUTPUT }, ctx('read'))
+    expect(bodies[0]).toMatchObject({ request: { repair_mesh: true } })
+    expect((bodies[1] as { request: object }).request).not.toHaveProperty('repair_mesh')
+  })
+
   it("run_analyzers sends the print's supports and process settings, as the dialog does (#9949)", async () => {
     const bodies = posted('/api/v1/analyzers/run', { diagnostics: [] })
     await runTool(

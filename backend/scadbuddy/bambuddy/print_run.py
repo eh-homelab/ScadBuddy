@@ -268,6 +268,7 @@ from scadbuddy.render.repair import (
     kept_report,
     repair_key,
     repaired_3mf,
+    too_large_to_keep,
 )
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.own_presets import sb_ref
@@ -1750,8 +1751,16 @@ class RepairChecked(NamedTuple):
     repaired: bytes | None = None
 
 
+class RepairAsked(Protocol):
+    """What :func:`check_repair` reads of a request: a run's, or the analyzers'
+    (#10191, `analyzers/context.py` `AnalysisRequest`)."""
+
+    @property
+    def repair_mesh(self) -> bool | None: ...
+
+
 async def check_repair(
-    client: BambuddyClient | None, source: PrintSource, request: PrintRunRequest
+    client: BambuddyClient | None, source: PrintSource, request: RepairAsked
 ) -> RepairChecked:
     """What the print's "Repair the mesh" changes in ``source`` (#10166,
     `render/repair.py` `repaired_3mf`), from the source's one fetch, whether the repair
@@ -1765,8 +1774,8 @@ async def check_repair(
     repair is kept by the file (`render/repair.py` `_REPAIRED`), so the send uses this
     run; a file whose kept repair was dropped for newer ones is repaired again, as a
     pending check. A repaired file too large to keep (`REPAIRED_LARGEST`) keeps its
-    report only: a later check answers that report and starts no repair, the tower check
-    lays out the file as found, and the send repairs it again."""
+    report only: a later check answers that report and starts no repair, each check's
+    tower check lays out the file as found, and the send repairs it again."""
     if request.repair_mesh is not True or source.is_sliced:
         return RepairChecked()
     payload = await source.fetched_3mf(client)
@@ -1792,6 +1801,9 @@ async def check_repair(
     if not done:
         return RepairChecked(pending=True)
     repaired, report = running.result()
+    if too_large_to_keep(repaired):
+        # Every check of such a file judges the tower on the file as found.
+        return RepairChecked(report, False, None)
     return RepairChecked(report, False, repaired)
 
 
