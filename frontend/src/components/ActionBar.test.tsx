@@ -426,9 +426,55 @@ describe('keyboard focus and announcements (#967)', () => {
     )
   })
 
-  it('has no printer download before an output exists', () => {
+  it('has no download before an output exists', () => {
     setup()
+    expect(screen.getByRole('button', { name: 'Download 3MF' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Download for printer' })).toBeDisabled()
+  })
+
+  it("says the server's reason when the saved 3MF is refused too (#10192)", async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(Response.json({ title: 'Gone', status: 410, detail: 'The file is no longer stored.' }, { status: 410 })),
+    )
+    const { user } = setup(false, job, outputs[0])
+
+    await user.click(screen.getByRole('button', { name: 'Download 3MF' }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('action-status')).toHaveTextContent('Download 3MF failed: The file is no longer stored.'),
+    )
+  })
+
+  it('keeps a download busy, and then its failure, while More is closed on a phone (#10192)', async () => {
+    // #1741 — at a phone's width the downloads are in More, which unmounts them when it closes.
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    try {
+      const held = deferred<Response>()
+      vi.spyOn(globalThis, 'fetch').mockImplementation(() => held.promise)
+      const { user } = setup(false, job, outputs[0])
+      await user.click(screen.getByTestId('more-actions'))
+      await user.click(screen.getByRole('button', { name: 'Download for printer' }))
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Download for printer' })).not.toBeInTheDocument())
+
+      await user.click(screen.getByTestId('more-actions'))
+      expect(screen.getByRole('button', { name: 'Download for printer' })).toHaveAttribute('aria-busy', 'true')
+      expect(screen.getByRole('button', { name: 'Download 3MF' })).toHaveAttribute('aria-disabled', 'true')
+      await user.keyboard('{Escape}')
+
+      held.release(Response.json({ status: 422, detail: 'Slot 2 has no spool.' }, { status: 422 }))
+      // In the bar itself, so it is seen with More closed.
+      expect(
+        await screen.findByText('Download for printer failed: Slot 2 has no spool.', { selector: '[role="alert"]' }),
+      ).toBeInTheDocument()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 
