@@ -454,6 +454,32 @@ def test_progress_reads_the_slice_plate_heartbeat(
     )
 
 
+def test_a_slice_whose_prepare_runs_reads_as_preparing(
+    slice_client: TestClient, slicer: FakeSlicer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10209: the prepare activity is pending, so the state says the slice prepares."""
+    store = _slicing(slice_client).store
+    running = store.running
+    preparing = threading.Event()
+    release = threading.Event()
+
+    async def held_running(slice_id: int) -> Any:
+        preparing.set()
+        await asyncio.to_thread(release.wait, 30)
+        return await running(slice_id)
+
+    monkeypatch.setattr(store, "running", held_running)
+    row = _start(slice_client)
+    assert preparing.wait(60), "the prepare never ran"
+    temporal: Client = _slicing(slice_client).temporal()
+    try:
+        state = _call(slice_client, partial(slice_state, temporal, row.workflow_id))
+    finally:
+        release.set()
+    assert state == SliceState(progress=None, preparing=True)
+    assert _finished(slice_client, row).status == "completed"
+
+
 def _payloads(history_json: str) -> list[bytes]:
     return [base64.b64decode(data) for data in re.findall(r'"data":\s*"([^"]*)"', history_json)]
 

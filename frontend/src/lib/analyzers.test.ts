@@ -67,6 +67,10 @@ describe('describeLocation', () => {
     expect(describeLocation({ ...location, places: [place(15, 5)] })).toBe(
       'a 18.0 × 6.0 × 4.0 mm region',
     )
+    // One place located of several still says so.
+    expect(describeLocation({ ...location, places: [place(15, 5)], places_total: 3 })).toMatch(
+      /^1 of 3 places located · a /,
+    )
   })
 
   it('names a slot, a setting and the analyzer itself', () => {
