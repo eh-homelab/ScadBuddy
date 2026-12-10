@@ -199,8 +199,8 @@ class NativeSliced(BaseModel):
     slice_id: int
     preset_key: str
     sliced_blob_key: str
-    #: The row's warnings (#10165): the slicer's own text. Empty in a history from
-    #: before the field.
+    #: The row's warnings (#10165): the prepare's, then the slicer's own text. Empty in
+    #: a history from before the field.
     warnings: list[str] = Field(default_factory=list)
 
 
