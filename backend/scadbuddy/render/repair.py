@@ -37,7 +37,7 @@ places by a transform, and an object file that two objects share are left as the
 A file ScadBuddy did not lay out (``bambu3mf.layout_of``) is returned unchanged.
 
 The repair of a file depends on the file alone: no step reads a clock, so the print
-check's report (:func:`repair_report`), the prime-tower check's layout and the send's
+check's report (``bambuddy/print_run.py`` ``check_repair``), the prime-tower check's layout and the send's
 copy (``send._laid_out_for``) agree in every process. In one process they share one
 run (:func:`repaired_3mf`).
 
@@ -460,7 +460,7 @@ def _negative_files(
     archive: zipfile.ZipFile, groups: Sequence[tuple[str, list[tuple[str, bool]]]]
 ) -> set[str]:
     """The object files of parts that print nothing, by ``model_settings.config``: a
-    part's id there is its place among its object's components."""
+    part's id there is its component's ``objectid`` in the root model."""
     if MODEL_SETTINGS_NAME not in archive.namelist():
         return set()
     config = ET.fromstring(archive.read(MODEL_SETTINGS_NAME))
