@@ -172,13 +172,14 @@ type Props = {
   /** A slice that Reslice started is under way. */
   reslicing?: boolean
   /**
-   * #10195 — the print repairs the mesh ("Repair the mesh" is on). The slice repairs the
-   * file first, and reports no progress until the slicer starts.
+   * #10195 — the slice under way repairs the mesh first ("Repair the mesh" is on) and
+   * its slicer has not started (`usePreviewSlice` `preparing`, ScadBuddy's own slicer
+   * only: Bambuddy's reports no progress, so nothing says when its repair is over).
    */
   repairs?: boolean
 }
 
-/** #10195 — said while a slice that repairs the mesh first has no progress to show. */
+/** #10195 — said while a slice that repairs the mesh first prepares its file (`repairs`). */
 export const SLICE_REPAIR_WAIT_TEXT =
   'The slice waits for the mesh repair. A large file takes about a minute, then the slicing starts.'
 
@@ -407,7 +408,7 @@ export function PreviewPane({
         ) : (
           !slicing && !sliceError && <p className="mt-1 text-[12px] text-subtle">Sliced once the choices are made.</p>
         )}
-        {slicing && repairs && (progress ?? 0) === 0 && (
+        {slicing && repairs && (
           <p className="mt-1 text-[12px] text-subtle" data-testid="slice-repair-wait">
             {SLICE_REPAIR_WAIT_TEXT}
           </p>

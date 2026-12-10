@@ -40,9 +40,12 @@ bed (`analyzers/builtin.py` `_bed_gaps`), because the model is placed by its low
 point. The slicer's own warning of a sliced plate (`FilamentWarning` kind `slicer`) is
 advisory and has the tone of the checks' Warning badge (`lib/analyzers.ts`
 `ADVISORY_WARNING_TEXT`), in the slice summary and in a run's warnings. While a slice of
-a print that repairs the mesh reports no progress, the slice summary says that the slice
-waits for the repair (`components/print/PreviewPane.tsx` `SLICE_REPAIR_WAIT_TEXT`): the
-slice repairs its own copy before the slicer starts.
+a print that repairs the mesh prepares its file on ScadBuddy's own slicer
+(`lib/usePreviewSlice.ts` `preparing`: no read of the slice has reported progress), the
+slice summary says that the slice waits for the repair
+(`components/print/PreviewPane.tsx` `SLICE_REPAIR_WAIT_TEXT`): the slice repairs its own
+copy before the slicer starts. Bambuddy's slicer reports no progress, so nothing says
+when its repair is over, and the summary shows no such line there.
 
 The switch "Apply filament process values" (#9992, `PrintRunRequest.filament_process_values`)
 is on when omitted and is a remembered choice (`ModelPrintChoices.filament_process_values`;

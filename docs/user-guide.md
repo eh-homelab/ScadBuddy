@@ -370,8 +370,8 @@ Top to bottom, the dialog is:
   each part, removes loose specks and small floating starts, and trims what dips below
   the bed. Your file does not change. Under the switch, "In this file" lists what the
   repair changes. A large file takes about a minute to repair; until then the dialog
-  says that the repair runs, and the slice summary says that the slice waits for it. A
-  file that is already sliced takes no repair.
+  says that the repair runs, and with ScadBuddy's own slicer the slice summary says that
+  the slice waits for it. A file that is already sliced takes no repair.
 - **Checks** — what ScadBuddy found in the print before the slice. Every finding is
   advisory: none stops **Print**. Each has a code, a "Where" line and its sources, and
   some offer a fix you can preview. The mesh checks include:

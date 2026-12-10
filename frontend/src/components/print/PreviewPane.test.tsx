@@ -261,19 +261,20 @@ describe('PreviewPane: the native slicer (plan 2026-10-16 Task 14)', () => {
     )
   }
 
-  it('says the slice waits for the mesh repair while it has no progress (#10195)', () => {
-    slicing(0, null, true, true)
+  it('says the slice waits for the mesh repair while the slice prepares its file (#10195)', () => {
+    slicing(null, null, true, true)
     expect(screen.getByTestId('slice-repair-wait')).toHaveTextContent(SLICE_REPAIR_WAIT_TEXT)
     expect(screen.getByTestId('slice-summary')).toContainElement(screen.getByTestId('slice-repair-wait'))
   })
 
-  it('says nothing of the repair once the slicer reports progress, or with the repair off (#10195)', () => {
-    slicing(40, null, true, true)
+  it('says nothing of the repair for a slice that repairs nothing or is past its repair (#10195)', () => {
+    // No progress, as Bambuddy's slicer and a slice with the repair off both read.
+    slicing(null)
     expect(screen.queryByTestId('slice-repair-wait')).toBeNull()
   })
 
-  it('says nothing of the repair for a print that does not repair the mesh, or when nothing slices (#10195)', () => {
-    slicing(0)
+  it('says nothing of the repair when nothing slices (#10195)', () => {
+    slicing(null, null, false, true)
     expect(screen.queryByTestId('slice-repair-wait')).toBeNull()
   })
 

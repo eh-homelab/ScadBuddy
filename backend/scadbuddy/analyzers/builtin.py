@@ -271,6 +271,8 @@ def _bed_gaps(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
     for gap in geometry.bed_gaps:
         if gap.kind == "gap":
             below = [part for part in lowest if part.part != gap.part]
+            # One distance for every part in `below`: each ends within `BED_GAP_MIN_MM`
+            # of the lowest point, less than the three decimals the message shows.
             message = (
                 f"The {gap.colour} part starts {gap.distance_mm:.3f} mm above the bed, less "
                 f"than one {LAYER_MM} mm layer, because {_named(below)} "

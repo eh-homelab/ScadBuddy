@@ -40,6 +40,40 @@ describe('usePreviewSlice on the native slicer', () => {
     vi.restoreAllMocks()
   })
 
+  it('says a native slice prepares its file until the slicer reports, and not after (#10195)', async () => {
+    vi.spyOn(api, 'previewSlice').mockResolvedValue(started('native'))
+    vi.spyOn(api, 'getPreviewSlice')
+      .mockResolvedValueOnce(running(null, 'native'))
+      .mockResolvedValueOnce(running(0, 'native'))
+      // The slicer is done and the slice records its result: no progress again.
+      .mockResolvedValueOnce(running(null, 'native'))
+      .mockResolvedValueOnce(completed('native'))
+    const { result } = renderHook(() => usePreviewSlice(source, request))
+    expect(result.current.preparing).toBe(false)
+
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(result.current.progress).toBeNull()
+    expect(result.current.preparing).toBe(true)
+    await realtime.signal('preview-slice:native:5', 'preview_slice.progress')
+    expect(result.current.preparing).toBe(false)
+    await realtime.signal('preview-slice:native:5', 'preview_slice.progress')
+    expect(result.current.progress).toBeNull()
+    expect(result.current.preparing).toBe(false)
+    await realtime.signal('preview-slice:native:5', 'preview_slice.settled')
+    expect(result.current.preparing).toBe(false)
+  })
+
+  it('never says a slice on Bambuddy\u2019s slicer prepares: it reports no progress (#10195)', async () => {
+    vi.spyOn(api, 'previewSlice').mockResolvedValue(started('bambuddy'))
+    vi.spyOn(api, 'getPreviewSlice').mockResolvedValue(running(null, 'bambuddy'))
+    const { result } = renderHook(() => usePreviewSlice(source, request))
+
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(result.current.slicing).toBe(true)
+    expect(result.current.progress).toBeNull()
+    expect(result.current.preparing).toBe(false)
+  })
+
   it('follows the progress of each read while the slice runs, one read per event (#265)', async () => {
     vi.spyOn(api, 'previewSlice').mockResolvedValue(started('native'))
     const read = vi
