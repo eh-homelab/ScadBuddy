@@ -73,6 +73,15 @@ const request = {
     "The print's Bambu Studio process settings (#2998), as print_output takes them. An `enable_support` here " +
       'wins over `supports`, as the send does; plate fit (SB4001) also reads the tower keys.',
   ),
+  repair_mesh: z
+    .boolean()
+    .optional()
+    .describe(
+      "The print's mesh repair (#10166), as print_output takes it. On, the mesh checks (SB1001, SB1002, SB1004, " +
+        "SB1005, SB1006) judge the repaired mesh the print slices (#10191), and the report's `mesh` is `repaired`. " +
+        'While the repair runs `mesh` is `repair_pending` and those checks are in `skipped`: run again. ' +
+        'Omit for the file as it is.',
+    ),
 }
 
 const scopeKind = z.enum(['global', 'material', 'printer', 'template', 'template_version', 'configuration', 'print'])

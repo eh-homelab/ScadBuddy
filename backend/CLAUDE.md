@@ -265,7 +265,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   child process `render/repair_child.py`; the repaired file kept in the blob store by
   the file's sha256 and `REPAIR_VERSION`) or the print worker's `crud/print.py`
   `RemoteMeshRepairs` (area `mesh-repairs`). Tests: `tests/test_mesh_repair_activity.py`,
-  `tests/api/test_mesh_repair.py`. `bambuddy/send.py` `_laid_out_for` runs it on the
+  `tests/api/test_mesh_repair.py`. With `AnalysisRequest.repair_mesh` on, the analyzers judge that repaired
+  copy (#10191, `analyzers/repaired.py` `judge_repaired`, called by `api/analyzers.py`
+  `analysis_context`), and `AnalysisReport.mesh` says which mesh they judged. `bambuddy/send.py` `_laid_out_for` runs it on the
   copy the print slices when `Target.repair` is set; a change that makes an older repaired
   copy wrong raises `REPAIR_VERSION`, which is part of the copy's key. `render/meshmatch.py`
   matches points and triangles in numpy (trimesh's proximity needs rtree, not installed).

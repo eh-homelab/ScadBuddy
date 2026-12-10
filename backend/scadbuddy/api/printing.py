@@ -2045,6 +2045,32 @@ async def _output_choices(
     return await with_lan_printers(view, settings, reads.printers)
 
 
+def _registry_id(printer: str | None) -> str | None:
+    """``printer`` in the registry's spelling of a row's id, as `PrintRunRequest` reads
+    it. A value that is not a UUID is a 422 that names the parameter (#10193)."""
+    if printer is None:
+        return None
+    try:
+        return str(UUID(printer))
+    except ValueError:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"`printer` must be a printer's id, a UUID as the printers list gives it;"
+            f" {printer[:64]!r} is not one. For a Bambuddy printer's number, send `printer_id`.",
+        ) from None
+
+
+async def _require_printer(printers: Printers, printer: str) -> None:
+    """A 404 for a ``printer`` the registry has no row for (#10193). The dialog's reads
+    fall back from such a printer to Bambuddy's configured one, which is right for a
+    remembered choice and wrong for a file made for the printer the caller named."""
+    if await asyncio.to_thread(printers.store.get, printer) is None:
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            f"There is no printer {printer}. Send the `id` of a printer the printers list gives.",
+        )
+
+
 @router.get(
     "/outputs/{output_id}/printer.3mf",
     response_class=Response,
@@ -2067,12 +2093,16 @@ async def download_for_printer(
     ``Metadata/project_settings.config`` holds the whole printer, process and filament
     presets with the model's remembered process overrides, so Bambu Studio needs no
     preset installed (`bambuddy/printer_export.py`). Nothing is uploaded, sliced or
-    queued. A refusal is the run's own: 422 for a slot with no spool, a layout that
-    does not fit or a 3MF that cannot be read, 409 for a model.json that refuses its
-    print settings, 503 without Bambu Studio's profiles.
+    queued. A ``printer`` that is not a UUID is a 422, and one the registry has no row
+    for a 404 (#10193). Any other refusal is the run's own: 422 for a slot with no
+    spool, a layout that does not fit or a 3MF that cannot be read, 409 for a
+    model.json that refuses its print settings, 503 without Bambu Studio's profiles.
     `GET /outputs/{output_id}/model.3mf` is the saved file."""
+    printer = _registry_id(printer)
     meta = require_output(reads.outputs, output_id)
     settings = reads.store.load()
+    if printer is not None:
+        await _require_printer(reads.printers, printer)
     starter = reads.slicing.starter
     if starter is None:
         raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, NATIVE_SLICER_UNAVAILABLE)

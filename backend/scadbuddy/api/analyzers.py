@@ -49,6 +49,7 @@ from scadbuddy.analyzers.model import (
     diff_digest,
     fingerprint,
 )
+from scadbuddy.analyzers.repaired import judge_repaired
 from scadbuddy.analyzers.runner import (
     AnalysisReport,
     AnalyzerInfo,
@@ -74,11 +75,12 @@ from scadbuddy.api.library_print import choices_file, native_library_source
 from scadbuddy.api.models import require_model_exists
 from scadbuddy.api.params import require_valid_params, schema_of
 from scadbuddy.api.printing import native_filaments
+from scadbuddy.bambuddy.client import client_for
 from scadbuddy.bambuddy.filaments import FilamentOptions
 from scadbuddy.bambuddy.options import library_options_scope
 from scadbuddy.bambuddy.output_reader import LocalOutputs
 from scadbuddy.bambuddy.print_run import RunRoute, run_route
-from scadbuddy.bambuddy.print_source import OutputSource, PrintSource
+from scadbuddy.bambuddy.print_source import LibrarySource, OutputSource, PrintSource
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
 from scadbuddy.core.events import AnalyzerDecisionEvent, EventBus, emit
 from scadbuddy.core.gitrepo import COMMIT_ID_PATTERN
@@ -92,6 +94,7 @@ from scadbuddy.library.settings_store import ModelPrintChoices, SettingsStore, S
 from scadbuddy.library.slugs import MAX_MODEL_ID_LENGTH, MODEL_ID_PATTERN
 from scadbuddy.print_library.component import PrintLibraryDep
 from scadbuddy.print_library.native import NativeLibrary
+from scadbuddy.print_library.reads import served_reads
 from scadbuddy.printers.component import Printers, PrintersDep
 from scadbuddy.printers.hot_path import native_backends
 from scadbuddy.render.provenance import source_version
@@ -397,11 +400,18 @@ async def analysis_context(
     reads: SbSpoolReads | None = None,
     *,
     stack: AsyncExitStack,
+    repair_wait: bool = False,
 ) -> AnalysisContext:
     """``inventory`` reads the SB spool in a native route's trays; ``reads`` the SB
     spools Bambuddy's path offers (#6262 Task 7). ``stack`` holds the output's 3MF
     while the caller runs the analyzers on the context (#7256): the caller closes it
-    after the run."""
+    after the run.
+
+    A request with ``repair_mesh`` on is judged on the repaired copy the print slices
+    (#10191, `analyzers/repaired.py` `judge_repaired`), by every caller alike: the
+    run route, the fix routes and a print's accepted fixes. ``repair_wait`` waits for a
+    repair that still runs (a print's accepted fixes, which must be judged); without
+    it the context says the repair is pending."""
     slug, params, meta = await asyncio.to_thread(_subject, target, outputs, catalogue)
     if meta is None and target.output_id is None and slug is not None:
         meta = await _newest_render(slug, params, outputs, schema)
@@ -438,6 +448,43 @@ async def analysis_context(
         print_settings=print_settings,
         stack=stack,
     )
+
+    async def repaired(context: AnalysisContext, *, on_native: bool) -> AnalysisContext:
+        """``context`` on the mesh the print slices (#10191)."""
+        if request.repair_mesh is not True:
+            return context
+        if target.library_file_id is None:
+            if meta is not None:
+                await judge_repaired(
+                    context,
+                    None,
+                    OutputSource(store=outputs, meta=meta, uploads=uploads, settings=settings),
+                    warnings=meta.warnings,
+                    wait=repair_wait,
+                    stack=stack,
+                )
+            return context
+        async with AsyncExitStack() as held:
+            try:
+                # As the library file's own check reads it (`check_for_library`).
+                client = (
+                    await held.enter_async_context(client_for(settings))
+                    if settings.bambuddy_url and not on_native
+                    else None
+                )
+                source = await LibrarySource.load(
+                    client,
+                    target.library_file_id,
+                    uploads=uploads,
+                    settings=settings,
+                    files=served_reads(target.library_file_id, client, native),
+                )
+                await judge_repaired(context, client, source, wait=repair_wait, stack=stack)
+            except ApiError as error:
+                # The file's own read says why in `inputs`; the repair adds nothing.
+                logger.info("no mesh repair was read for the analyzers: %s", error.detail)
+        return context
+
     route: RunRoute | None = None
     #: Why the named registry printer cannot be judged (gone, a disagreeing pair): the
     #: analysis goes on without it, as `dialog_route` would, and says so.
@@ -493,14 +540,16 @@ async def analysis_context(
                 plate_ids=request.plate_ids,
             )
 
-        return await gather(route=route, trays=trays)
+        return await repaired(await gather(route=route, trays=trays), on_native=True)
     library_file_id: int | None = None
     if meta is not None:
         # Any copy will do: every one is this output's 3MF, and the filament read only
         # needs the plate's slots.
         copies = await uploads.for_output(meta.id)
         library_file_id = copies[-1].id if copies else None
-    return await gather(library_file_id=library_file_id, refused=refused)
+    return await repaired(
+        await gather(library_file_id=library_file_id, refused=refused), on_native=False
+    )
 
 
 def _find_fix(context: AnalysisContext, body: FixRequest) -> tuple[AnalyzerDiagnostic, Fix]:
