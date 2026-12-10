@@ -384,7 +384,11 @@ Top to bottom, the dialog is:
   the slice waits for it. A file that is already sliced takes no repair.
 - **Checks** — what ScadBuddy found in the print before the slice. Every finding is
   advisory: none stops **Print**. Each has a code, a "Where" line and its sources, and
-  some offer a fix you can preview. The mesh checks include:
+  some offer a fix you can preview. With **Repair the mesh** on, the mesh checks read
+  the repaired mesh, and the panel says "Mesh checks: after repair". When the repair did
+  not run on the file, the panel says so with the reason (the repair could not run, the
+  file is too large, the file cannot be read, or ScadBuddy did not lay out the file), and
+  the findings are then of the mesh as found. The mesh checks include:
   - **SB1004, a part does not start at the bed.** The model is placed by its lowest
     point. When one part ends a little lower than another, the other part starts above
     the bed by less than a layer, and its first layer prints over a gap or over a thin

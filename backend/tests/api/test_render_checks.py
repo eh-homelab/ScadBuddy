@@ -29,7 +29,7 @@ from scadbuddy.render_checks.component import RENDER_CHECKS
 from scadbuddy.workflows import mesh_repair
 from tests.api.test_analyzers import _speck_beside_a_cube
 from tests.api.test_events import Recorded
-from tests.api.test_mesh_repair import INTERNAL, _Routed
+from tests.api.test_mesh_repair import INTERNAL, _AsTheRenderPod
 from tests.api.test_send import make_output
 from tests.support.operations import press
 from tests.support.saved_outputs import rewrite_model
@@ -305,8 +305,11 @@ def remote_client(
             }
         )
     )
+    # The activity reads the store only, as the render worker's pod can (#10217).
     monkeypatch.setattr(
-        mesh_repair, "transfer_client", lambda: httpx.AsyncClient(transport=_Routed(app))
+        mesh_repair,
+        "transfer_client",
+        lambda: httpx.AsyncClient(transport=_AsTheRenderPod()),
     )
     with TestClient(app) as client:
         yield client

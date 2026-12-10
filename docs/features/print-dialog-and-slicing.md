@@ -86,7 +86,7 @@ record nothing touched for its grace, and the next caller repairs the file again
 the print worker reads it through the API (`crud/print.py` `RemoteMeshRepairs`, area
 `mesh-repairs`). So the dialog's check, the printer export and the send of one file
 share one run across pods. A repair that cannot be run fails the send's activity, which
-Temporal tries again. The print worker sends a file the API lacks to an upload URL the API gives (the internal blob route, `api/internal_blobs.py`, which streams it to the store) and reads the repaired file through a read URL, so no JSON route carries a file. A repair whose child process is stopped (it ran past its time, or a signal ended it) fails its activity with no retry and records nothing. For a time after a run ends without a result (`slicing/mesh_repair.py`: `FAILED_HOLD` after a stopped child, the shorter `TRANSIENT_HOLD` after any other failure) the API answers that failure to each caller of the file and starts no run, so the print worker's poll and the send's retries do not repeat it: the send fails as for any repair that cannot be run, and the dialog's check answers `mesh_repair.skipped: unavailable` and judges the tower on the file as found. Only a file the repair itself refuses for its size (`MAX_TRIANGLES`, or the blob route's 413) is reported `skipped: too_large` and prints as found. A check never runs the repair in
+Temporal tries again. The print worker sends a file the API lacks to an upload URL the API gives (the internal blob route, `api/internal_blobs.py`, which streams it to the store) and reads the repaired file through a read URL, so no JSON route carries a file. The render worker reads the file to repair from a URL of the store and keeps the repaired file through core's area `blobs` on the CRUD port, as a `repaired` blob (`workflows/mesh_repair.py` `UploadedRepairs`, #10217): its pod reaches no route under `SCADBUDDY_API_INTERNAL_URL`. Each attempt asks core whether it takes the file before it reads or repairs anything, and the API records a repaired file only when the run's output names a `repaired` blob of that SHA-256 and size written after the run was scheduled (`MeshRepairs._kept`). A repair whose child process is stopped (it ran past its time, or a signal ended it) fails its activity with no retry and records nothing. For a time after a run ends without a result (`slicing/mesh_repair.py`: `FAILED_HOLD` after a stopped child, the shorter `TRANSIENT_HOLD` after any other failure) the API answers that failure to each caller of the file and starts no run, so the print worker's poll and the send's retries do not repeat it: the send fails as for any repair that cannot be run, and the dialog's check answers `mesh_repair.skipped: unavailable` and judges the tower on the file as found. Only a file the repair itself refuses for its size (`MAX_TRIANGLES`, or the blob route's 413) is reported `skipped: too_large` and prints as found. A check never runs the repair in
 its own time: a kept repair dropped for newer ones is started again, as a pending check; a repaired file too large to keep (`render/repair.py` `REPAIRED_LARGEST`) keeps its report, which a later check answers; each check of such a file judges the tower on the file as found. A quote records the switch with its print
 setup and its print takes it from the quote; the agent's `print_output`,
 `order_item_quote` and `remember_model_print_choices` take `repair_mesh`. The module's
@@ -99,13 +99,17 @@ geometry of the repaired copy that `check_repair` keeps, measured as the stored 
 (an output's by `render/geometry.py` `analyze_3mf`; a library file's by its own reader
 within the request's read budget, `bambuddy/library_view.py` `plate_analysis`) and kept
 in the process by the repaired bytes' hash. The stored file's analysis is not written over. The report says which mesh it
-judged (`AnalysisReport.mesh`): `as_found`, `repaired` (also for a file the repair left
-as found), `repair_pending` while the repair runs, or `repair_unread` for a repaired
-file too large to keep. A `repair_pending` or `repair_unread` report holds no mesh
+judged (`AnalysisReport.mesh`): `as_found`, `repaired` (also for a file in which the
+repair found nothing to change), `not_repaired` when the repair did not run on the file
+(#10218: `AnalysisReport.mesh_skipped` is the check's `mesh_repair.skipped`, and the
+findings are the file's as found), `repair_pending` while the repair runs, or
+`repair_unread` for a repaired file too large to keep. What each end of `check_repair`
+gives is the table `OUTCOMES` in `backend/tests/analyzers/test_repaired.py`. A `repair_pending` or `repair_unread` report holds no mesh
 finding: the geometry input is unavailable with the reason, and the mesh checks are in
 `skipped`. A `repair_unread` report of an output also has no output input, so plate fit,
-which reads the output's 3MF, is in `skipped` with the same reason. The panel says "Mesh checks: after repair", or that the repair runs
-(`components/print/AnalyzerPanel.tsx`), and reads the run again while it is pending
+which reads the output's 3MF, is in `skipped` with the same reason. The panel says "Mesh checks: after repair", that the repair runs, or, for
+`not_repaired`, that the findings are of the mesh as found and why the repair did not
+run (`components/print/AnalyzerPanel.tsx` `MESH_NOT_REPAIRED_TEXT`), and reads the run again while it is pending
 (`lib/useAnalysis.ts` `ANALYSIS_REPAIR_POLL_MS`). The fix routes and a run's accepted
 fixes read the same context; a run waits for the repair (`repair_wait`). The agent's
 `print_output` sends `repair_mesh` to the analyzers when the print repairs the mesh,
