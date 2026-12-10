@@ -415,6 +415,14 @@ same way, `vite.config.ts`).
   the other kinds. A task that ends, is answered or is cancelled leaves with the next read.
   Mocks: `mocks/features/tasks.ts` `NOTIFY_TASK`, `BLOCK_TASK` (added with `addTask`) and an
   ended task in the defaults.
+- Mesh checks (#10216): `lib/meshChecks.ts` `useMeshChecks` reads `GET /render-checks` on the
+  realtime topic `needs-you:mesh_checks`, and each check is the kind `mesh-check` (source
+  `mesh-checks`, key `mesh-check:<sha256>`). The shell owns the dialog
+  (`components/print/useMeshCheckDialog.tsx`, `NeedsYou.showMeshCheck`):
+  `MeshCheckDialog.tsx` feeds the stored report to `AnalyzerPanel` (`analysis`), and offers the
+  output's print dialog, the model's remembered "Repair the mesh" and the notice's dismissal.
+  Mocks: `mocks/features/renderChecks.ts` `seedMeshCheck`, or `"1"` under `sessionStorage`
+  `MESH_CHECK_SEED_KEY`; e2e `e2e/mesh-check.spec.ts`.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
   "Dry box" switch in the place editor, `components/filament/LocationEditor.tsx`, shown only for a dry-storage kind, sets
   capacity 1; a 422 `box_has_many` shows its text). `lib/homeReturns.ts` `useHomeReturns` reads

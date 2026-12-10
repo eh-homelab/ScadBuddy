@@ -746,6 +746,9 @@ export type PlateFit = Schemas['PlateFit']
  */
 export type AnalysisRun = Schemas['AnalysisRun']
 export type AnalysisTarget = Schemas['AnalysisTarget']
+/** #10216 — the background mesh check of one saved output's model file. */
+export type RenderCheck = Schemas['RenderCheck']
+export type RenderCheckView = Schemas['RenderCheckView']
 export type AnalysisRequest = Schemas['AnalysisRequest']
 export type AnalysisReport = Schemas['AnalysisReport']
 export type AnalyzerDiagnostic = Schemas['AnalyzerDiagnostic']

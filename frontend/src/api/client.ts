@@ -321,6 +321,8 @@ import type {
   KProfileWriteResult,
   LanCommandPending,
   ProfileOptions,
+  RenderCheck,
+  RenderCheckView,
 } from './types'
 import type {
   McpAuthSetting,
@@ -2491,6 +2493,16 @@ export const api = {
    */
   runAnalyzers: (body: AnalysisRun) =>
     request<AnalysisReport>('/analyzers/run', { method: 'POST', body: JSON.stringify(body) }),
+
+  /** #10216 — the saved outputs whose background mesh check has a notice that waits. */
+  listRenderChecks: () => request<{ checks: RenderCheck[] }>('/render-checks').then((body) => body.checks),
+
+  /** #10216 — an output's background mesh check, with the findings of one plate in full. */
+  getRenderCheck: (outputId: string, plate?: number) =>
+    request<RenderCheckView>(`/render-checks/${seg(outputId)}?detail=advanced${plate === undefined ? '' : `&plate=${plate}`}`),
+
+  /** #10216 — closes the notice; the findings stay in the print dialog. */
+  dismissRenderCheck: (outputId: string) => request<void>(`/render-checks/${seg(outputId)}/dismiss`, { method: 'POST' }),
 
   /**
    * #284 — ignore or suppress a finding at a scope; a suppression needs a reason. It
