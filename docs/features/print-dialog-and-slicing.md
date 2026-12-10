@@ -99,13 +99,17 @@ geometry of the repaired copy that `check_repair` keeps, measured as the stored 
 (an output's by `render/geometry.py` `analyze_3mf`; a library file's by its own reader
 within the request's read budget, `bambuddy/library_view.py` `plate_analysis`) and kept
 in the process by the repaired bytes' hash. The stored file's analysis is not written over. The report says which mesh it
-judged (`AnalysisReport.mesh`): `as_found`, `repaired` (also for a file the repair left
-as found), `repair_pending` while the repair runs, or `repair_unread` for a repaired
-file too large to keep. A `repair_pending` or `repair_unread` report holds no mesh
+judged (`AnalysisReport.mesh`): `as_found`, `repaired` (also for a file in which the
+repair found nothing to change), `not_repaired` when the repair did not run on the file
+(#10218: `AnalysisReport.mesh_skipped` is the check's `mesh_repair.skipped`, and the
+findings are the file's as found), `repair_pending` while the repair runs, or
+`repair_unread` for a repaired file too large to keep. What each end of `check_repair`
+gives is the table `OUTCOMES` in `backend/tests/analyzers/test_repaired.py`. A `repair_pending` or `repair_unread` report holds no mesh
 finding: the geometry input is unavailable with the reason, and the mesh checks are in
 `skipped`. A `repair_unread` report of an output also has no output input, so plate fit,
-which reads the output's 3MF, is in `skipped` with the same reason. The panel says "Mesh checks: after repair", or that the repair runs
-(`components/print/AnalyzerPanel.tsx`), and reads the run again while it is pending
+which reads the output's 3MF, is in `skipped` with the same reason. The panel says "Mesh checks: after repair", that the repair runs, or, for
+`not_repaired`, that the findings are of the mesh as found and why the repair did not
+run (`components/print/AnalyzerPanel.tsx` `MESH_NOT_REPAIRED_TEXT`), and reads the run again while it is pending
 (`lib/useAnalysis.ts` `ANALYSIS_REPAIR_POLL_MS`). The fix routes and a run's accepted
 fixes read the same context; a run waits for the repair (`repair_wait`). The agent's
 `print_output` sends `repair_mesh` to the analyzers when the print repairs the mesh,
