@@ -198,3 +198,103 @@ def test_the_export_needs_no_bambuddy(
     assert config["printer_settings_id"] == "Bambu Lab H2C 0.4 nozzle"
     assert len(config["filament_settings_id"]) == len(config["filament_colour"]) == 2
     assert "ScadBuddy" not in config["filament_settings_id"]
+
+
+def _plain(response: httpx.Response) -> str:
+    """The whole answer's text, checked for pydantic's own wording."""
+    text = response.text
+    for internal in ("ValidationError", "PrintRunRequest", "pydantic", "type=", "input_value"):
+        assert internal not in text, text
+    return text
+
+
+@pytest.mark.parametrize("printer", ["H2C", "no-such-printer-e2e", "1234"])
+def test_a_printer_that_is_not_a_uuid_is_a_422_that_names_the_parameter(
+    client: TestClient, model: str, printer: str
+) -> None:
+    """#10193: it was a 500 with the text of `PrintRunRequest`'s validation error."""
+    output_id = prepared(client, model)
+
+    response = client.get(
+        f"/api/v1/print/outputs/{output_id}/printer.3mf", params={"printer": printer}
+    )
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert "`printer`" in detail and printer in detail
+    _plain(response)
+
+
+def test_the_uuid_of_no_printer_is_a_404_that_says_so(
+    client: TestClient, model: str, bambuddy: respx.MockRouter
+) -> None:
+    """#10193: it was planned on Bambuddy's configured printer, whose refusal (a
+    filament preset) said nothing of the printer asked for."""
+    output_id = prepared(client, model)
+    bambuddy.calls.reset()
+    unknown = "00000000-0000-4000-8000-000000000000"
+
+    response = client.get(
+        f"/api/v1/print/outputs/{output_id}/printer.3mf", params={"printer": unknown}
+    )
+
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"].startswith(f"There is no printer {unknown}")
+    _plain(response)
+    # Refused before anything is read of Bambuddy.
+    assert not [call for call in bambuddy.calls if call.request.url.host != "127.0.0.1"]
+
+
+def test_an_unknown_printer_is_named_in_the_registrys_spelling_of_its_id(
+    client: TestClient, model: str
+) -> None:
+    """The registry keys a row by one spelling of its id, and the route reads the
+    query's value as that spelling, so upper case names the same printer."""
+    output_id = prepared(client, model)
+
+    response = client.get(
+        f"/api/v1/print/outputs/{output_id}/printer.3mf",
+        params={"printer": "ABCDEF00-0000-4000-8000-000000000000"},
+    )
+
+    assert response.status_code == 404, response.text
+    assert "abcdef00-0000-4000-8000-000000000000" in response.json()["detail"]
+
+
+def test_a_bambuddy_printer_id_that_is_not_a_number_is_a_422_that_names_the_parameter(
+    client: TestClient, model: str
+) -> None:
+    output_id = prepared(client, model)
+
+    response = client.get(
+        f"/api/v1/print/outputs/{output_id}/printer.3mf", params={"printer_id": "abc"}
+    )
+
+    assert response.status_code == 422, response.text
+    assert ["query", "printer_id"] in [error["loc"] for error in response.json()["errors"]]
+    _plain(response)
+
+
+def test_a_malformed_printer_is_refused_whatever_the_output(client: TestClient) -> None:
+    response = client.get(
+        "/api/v1/print/outputs/" + "0" * 32 + "/printer.3mf", params={"printer": "H2C"}
+    )
+
+    assert response.status_code == 422, response.text
+
+
+def test_a_bambuddy_printer_bambuddy_does_not_have_is_a_404_that_names_it(
+    client: TestClient, model: str, bambuddy: respx.MockRouter
+) -> None:
+    output_id = prepared(client, model)
+    bambuddy.get(url__regex=rf"{API}/printers/99999(/.*)?$").mock(
+        return_value=httpx.Response(404, json={"detail": "Printer not found"})
+    )
+
+    response = client.get(
+        f"/api/v1/print/outputs/{output_id}/printer.3mf", params={"printer_id": 99999}
+    )
+
+    assert response.status_code == 404, response.text
+    assert "printer 99999" in response.json()["detail"]
+    _plain(response)
