@@ -381,8 +381,8 @@ Top to bottom, the dialog is:
     skin of the lower part. The finding names both parts. Make the parts end at the same
     height in the model, or turn on **Repair the mesh**.
   - **SB1005, parts of the model start in mid-air.** A layer has an island with nothing
-    under it, and supports are off. The finding lists each place: its x and y on the
-    plate, its height above the bed and its size, lowest first. Turn on supports (the
+    under it, and supports are off. The finding lists each place: its x and y in the
+    model's own coordinates, its height above the bed and its size, lowest first. Turn on supports (the
     finding offers that fix), change the model, or turn on **Repair the mesh**, which
     removes the small ones.
   - **SB1006, loose pieces too small to print.** A part has specks smaller than one
