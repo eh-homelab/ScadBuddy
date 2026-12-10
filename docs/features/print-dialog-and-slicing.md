@@ -298,6 +298,13 @@ from the kept analysis, and `POST /render-checks/{output_id}/dismiss` closes a n
 The check starts from a saved output and not from a bare render job, because the kept
 analysis, the decisions' scopes and the print dialog are all keyed by a saved output.
 
+**The assistant.** The agent's `get_output` and `render_model` (with `save_output`)
+answer the check as `mesh_check` (`agent/src/tools/meshChecks.ts` `meshCheckOf`): the
+state, `pending` while the check runs, and the findings of the kept analysis. A check
+that cannot be read is said there and does not fail the tool. `get_render_job` says that
+a finished job is checked once it is saved. `list_mesh_checks` lists the notices that
+wait and `dismiss_mesh_check` closes one (`agent/test/meshChecks.test.ts`).
+
 ## Code
 
 - UI: `frontend/src/components/PrintPicker.tsx:370` (design notes `:141-163`), steps in
