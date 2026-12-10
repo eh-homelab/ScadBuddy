@@ -2182,9 +2182,15 @@ class LanSequenceWorkflow(_PlateStarts):
                         **first,
                         "lan": [*result.lan, taken],
                         "lan_waiting": result.lan_waiting[1:],
+                        # The start's own, and what a plate sliced again here was
+                        # warned of (#10165, `_slice_run`).
                         "warnings": [
                             *result.warnings,
-                            *(w for w in taken.warnings if w not in result.warnings),
+                            *(
+                                w
+                                for w in [*taken.warnings, *self.slice_warnings]
+                                if w not in result.warnings
+                            ),
                         ],
                     }
                 )
