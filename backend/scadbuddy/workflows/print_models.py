@@ -244,8 +244,8 @@ class FinishInput(BaseModel):
     planned: PlannedRun
     outcomes: list[QueueOutcome]
     queued: list[QueuedPlate] = Field(default_factory=list)
-    #: What the slicer said of each plate the run sliced (#10165), for the result's
-    #: warnings.
+    #: What a native slice recorded of each plate the run sliced (#10165): the prepare's,
+    #: then the slicer's warnings, for the result's warnings.
     slice_warnings: list[FilamentWarning] = Field(default_factory=list)
 
 

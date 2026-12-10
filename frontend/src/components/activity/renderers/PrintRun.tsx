@@ -77,7 +77,7 @@ function steps(run: PrintRun): LineageStep[] {
   ]
 }
 
-/** What the run was warned of (#10165): the plan's advisories and the slicer's own words. */
+/** What the run was warned of (#10165): the plan's advisories and what a native slice recorded of each plate. */
 function Warnings({ warnings }: { warnings: FilamentWarning[] }) {
   const heading = useId()
   if (warnings.length === 0) return null
