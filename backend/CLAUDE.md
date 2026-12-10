@@ -790,6 +790,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   and presets, which the dialog and the run share; the dialog's Reslice gives a
   completed slice a new row of its own, `reslice_of`, #4433; the lost-row repair), `preview.py` (the
   dialog's reads under `?slicer=native`) and `component.py` (`SLICING`).
+  `project.py` (#10164) joins a plan's preset files into one Bambu Studio project config
+  (`project_config`), for "Download for printer": `bambuddy/printer_export.py` and the
+  route `GET /print/outputs/{output_id}/printer.3mf` (`docs/features/preview-and-3mf.md`).
+  `process_values.py` `applied_to_copy` applies the filament presets' process
+  values to a copy; the slice's prepare and that export both call it.
   What a native slice keeps of a file: `--load-settings` (ScadBuddy's process preset)
   replaces the file's own process keys, `enable_support`, `support_filament` and
   `support_interface_filament` among them; the supports option passes only enable, type and

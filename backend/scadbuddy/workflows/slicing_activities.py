@@ -28,7 +28,6 @@ from scadbuddy.bambuddy.errors import is_transient
 from scadbuddy.bambuddy.models import LibraryFile
 from scadbuddy.bambuddy.print_run import NATIVE_SLICER_UNAVAILABLE, PlannedRun
 from scadbuddy.bambuddy.print_source import MAX_DOWNLOAD_BYTES
-from scadbuddy.bambuddy.process_overrides import joined_text
 from scadbuddy.bambuddy.runs import PrintRunError, hold_run_file
 from scadbuddy.bambuddy.send import folder_listing, same_bytes
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
@@ -40,7 +39,6 @@ from scadbuddy.print_library.copies import left_unrecorded
 from scadbuddy.print_library.ids import is_native_id
 from scadbuddy.print_library.native import NativeLibrary, blob_key
 from scadbuddy.print_library.reads import reads_for
-from scadbuddy.render.bambu3mf import PartSettingsUnwritableError, plate_volumes, with_part_defaults
 from scadbuddy.slicing.component import NO_CONTENT_STORE, Slicing
 from scadbuddy.slicing.models import SlicePlateInput
 from scadbuddy.slicing.presets import (
@@ -48,9 +46,8 @@ from scadbuddy.slicing.presets import (
     build_presets,
     native_preset_key,
     needs_bambuddy,
-    with_print_wide,
 )
-from scadbuddy.slicing.process_values import per_part, print_wide
+from scadbuddy.slicing.process_values import applied_to_copy
 from scadbuddy.slicing.profiles import ProfileError, ProfileImageError
 from scadbuddy.slicing.start import start_native_slice
 from scadbuddy.slicing.store import HOLDER, NativeSlice, SliceSubjectError
@@ -281,14 +278,9 @@ class SliceActivities:
         content: ContentStore, input: SliceWorkflowInput, key: str, files: PresetFiles
     ) -> tuple[str, bytes, list[str]]:
         """The input's key, the process file and the prepare's warnings with the filament
-        presets' process values applied (#9992): each slot's per-part ones as defaults on
-        its printed parts, in a ``slice`` blob of its own when that changes the copy, and
-        the print-wide ones in the process file. A plan's process override beats both.
-        Per-part values need no slot volumes. They are skipped, with
-        `FILAMENT_PARTS_SKIPPED`, for a copy with a painted part on the plate
-        (`plate_volumes`), which prints in several slots' filaments, for a copy with no
-        ``model_settings.config``, and for one whose ``model_settings.config`` cannot
-        take them (`with_part_defaults`); the print-wide values still apply."""
+        presets' process values applied (#9992, `process_values.applied_to_copy`): the
+        copy with its per-part defaults goes in a ``slice`` blob of its own when they
+        change it, and skipped per-part values are said with `FILAMENT_PARTS_SKIPPED`."""
         stat = await content.stat(key)
         if stat is None:
             raise _refused(
@@ -296,25 +288,10 @@ class SliceActivities:
             )
         copy = await content.read(stat.ref)
         plan = input.plan
-        values = files.filament_process_values
-        read = await asyncio.to_thread(
-            plate_volumes, copy, None if plan.whole_file else input.plate_id
+        written, process, skipped = await asyncio.to_thread(
+            applied_to_copy, copy, files, plan, None if plan.whole_file else input.plate_id
         )
-        process = with_print_wide(files.process, print_wide(values, read.volumes), plan)
-        defaults = tuple(
-            (slot, tuple((k, joined_text(v)) for k, v in sorted(own.items())))
-            for slot, own in sorted(per_part(values).items())
-            if own
-        )
-        if not defaults:
-            return key, process, []
-        if read.painted or not read.settings:
-            return key, process, [FILAMENT_PARTS_SKIPPED]
-        try:
-            written = await asyncio.to_thread(
-                with_part_defaults, copy, defaults, skip=frozenset(plan.process_overrides)
-            )
-        except PartSettingsUnwritableError:
+        if skipped:
             return key, process, [FILAMENT_PARTS_SKIPPED]
         if written == copy:
             return key, process, []

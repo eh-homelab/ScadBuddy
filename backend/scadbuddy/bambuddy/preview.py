@@ -124,7 +124,7 @@ def failure_warnings(failure: str | None, plate_id: int) -> list[FilamentWarning
     return [] if warning is None else [warning]
 
 
-async def _planned(
+async def planned_slice(
     client: BambuddyClient | None,
     source: PrintSource,
     settings: StoredSettings,
@@ -299,7 +299,7 @@ async def start_preview(
     change, and a copy filed in a project's folder is that project's record, never
     removed (#317), so trying spools would fill the project. A print into the project
     then slices its own copy."""
-    planned = await _planned(
+    planned = await planned_slice(
         client, source, settings, request, native, route=route, title=title, sb=sb, reads=reads
     )
     return await _start_plate(
@@ -346,7 +346,7 @@ async def start_preview_plates(
     is sliced with its filament type's preset in the file's own colour for the slot, or in
     its ``slot_colours`` entry, by slot id (#6710)."""
     every = request.model_copy(update={"all_plates": True, "plate_ids": None, "plate_id": 1})
-    planned = await _planned(
+    planned = await planned_slice(
         client,
         source,
         settings,

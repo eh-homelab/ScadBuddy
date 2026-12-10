@@ -5,8 +5,8 @@
 Every parameter change renders the model with OpenSCAD and shows the real result: the
 per-colour parts and the bounding box. **Generate** saves an output: a multi-colour 3MF
 with one closed solid per colour on its own extruder, plate cover images and a layout
-sized for the target printer's plate. **Download 3MF** and **Send to Bambuddy** act on an
-output. User guide: [Customizing](../user-guide.md#customizing),
+sized for the target printer's plate. **Download 3MF**, **Download for printer** and
+**Send to Bambuddy** act on an output. User guide: [Customizing](../user-guide.md#customizing),
 [Multi-colour output](../user-guide.md#multi-colour-output).
 
 ## How it works
@@ -18,11 +18,41 @@ The preview GLB is built from the open split meshes; the 3MF from the closed per
 solids. **Send** uploads the output's 3MF into the print library as the `send` operation;
 printing is the print dialog's job.
 
+**Download 3MF** streams the saved file, byte for byte (`backend/scadbuddy/bambuddy/download.py`).
+**Download for printer** (#10164) builds a Bambu Studio project from it at each request and
+stores nothing. `GET /api/v1/print/outputs/{output_id}/printer.3mf` (`printer` or
+`printer_id` names the printer; else the printer in Settings, else the first printer a
+run reaches over the LAN) plans a print of plate 1 with the choices the print dialog
+opens on, through the run's own planner (`bambuddy/preview.py` `planned_slice`):
+
+- The layout is the send's (`bambuddy/send.py` `_laid_out_for`, through
+  `bambuddy/printer_export.py` `ExportSource`): plate size, nozzles, reachable area, plate
+  type and prime tower. The copy stays in memory and goes into no library.
+- Each slot takes the model's remembered spool while its colour still fits, else the
+  colour match (`bambuddy/filaments.py` `seed_plan`). A slot that only a later plate uses
+  gets no spool: it keeps the file's colour and the planner's padding preset.
+- The presets are the files a native slice loads (`slicing/presets.py` `build_presets`),
+  with the model's remembered `process_overrides` and the filament presets' process
+  values, whatever `slicer_backend` says. `slicing/project.py` `project_config` joins them
+  into `Metadata/project_settings.config` as Bambu Studio joins its presets when it saves
+  a project, and lists each override in `different_settings_to_system`.
+
+A refusal is the print's own (a slot with no spool, a layout that does not fit: 422).
+Without Bambu Studio's profiles in the image the route answers 503. With no Bambuddy the
+route works for a printer linked over the LAN. Measured 2026-12-09 and 2026-12-10: the
+Bambu Studio 02.09.02.62 CLI sliced a file from this route, made with that version's
+own profile tree, with no `--load-settings` and no preset file (exit 0, the packaged
+preset names kept). The file was not opened in the Bambu Studio GUI.
+
 ## Code
 
 - UI: `frontend/src/components/ActionBar.tsx:126` (Generate `:632`, Download 3MF `:666`,
   Send `:671`, Print `:675-689`), `frontend/src/components/Preview.tsx:192` (three.js),
   `frontend/src/components/SendDialog.tsx:33`.
+- Download for printer: `backend/scadbuddy/api/printing.py` `download_for_printer`,
+  `backend/scadbuddy/bambuddy/printer_export.py`, `backend/scadbuddy/slicing/project.py`;
+  the agent's `download_3mf` with `for_printer` (`agent/src/tools/outputs.ts`). Tests:
+  `backend/tests/api/test_printer_export.py`, `backend/tests/slicing/test_project.py`.
 - Routes: `POST /api/v1/models/{slug}/render` (`backend/scadbuddy/api/jobs.py:401`),
   `GET /api/v1/jobs/{id}`, `backend/scadbuddy/api/outputs.py:141`.
 - Render: `backend/scadbuddy/render/runner.py:653`, `backend/scadbuddy/render/split.py:172`,

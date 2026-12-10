@@ -148,7 +148,8 @@ export function ActionBar({
   onRan,
 }: Props) {
   const [generating, setGenerating] = useState(false)
-  const [downloading, setDownloading] = useState(false)
+  // Which download runs: the saved file, or the project for a printer (#10164).
+  const [downloading, setDownloading] = useState<'file' | 'printer' | null>(null)
   const [sendOpen, setSendOpen] = useState(false)
   const [printOpen, setPrintOpen] = useState(false)
   const [imageOpen, setImageOpen] = useState(false)
@@ -569,26 +570,38 @@ export function ActionBar({
     if (dialogOpen) event.preventDefault()
   }
 
-  async function download() {
+  async function download(kind: 'file' | 'printer' = 'file') {
     if (!output || downloading) return
-    setDownloading(true)
+    setDownloading(kind)
     setError(null)
     setAnnouncement('')
+    const forPrinter = kind === 'printer'
+    const name = forPrinter ? `${slug}-${output.id}-printer.3mf` : `${slug}-${output.id}.3mf`
+    let refusal: string | null = null
     try {
       // Fetched as a blob and saved through lib/embed, so it works inside Bambuddy's
       // sandboxed iframe (a popup that escapes the sandbox, opened before the fetch).
       await downloadBlob(async () => {
-        const response = await fetch(api.downloadUrl(output.id))
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const response = await fetch(forPrinter ? api.printerDownloadUrl(output.id) : api.downloadUrl(output.id))
+        if (!response.ok) {
+          // The project is planned as a print is, so its refusal says what to change.
+          if (forPrinter) refusal = await refusalDetail(response)
+          throw new Error(`HTTP ${response.status}`)
+        }
         return await response.blob()
-      }, `${slug}-${output.id}.3mf`)
-      setAnnouncement(`Downloaded ${slug}-${output.id}.3mf.`)
+      }, name)
+      setAnnouncement(`Downloaded ${name}.`)
     } catch (cause) {
-      const message = cause instanceof DownloadBlockedError ? cause.message : 'Download failed.'
+      const message =
+        cause instanceof DownloadBlockedError
+          ? cause.message
+          : refusal
+            ? `Download for printer failed: ${refusal}`
+            : 'Download failed.'
       setError(message)
       setAnnouncement(message)
     } finally {
-      setDownloading(false)
+      setDownloading(null)
     }
   }
 
@@ -660,10 +673,27 @@ export function ActionBar({
       className="h-9"
       onClick={() => void download()}
       disabled={!output}
-      aria-disabled={downloading || undefined}
+      aria-disabled={downloading !== null || undefined}
     >
-      {downloading && <Spinner />}
+      {downloading === 'file' && <Spinner />}
       Download 3MF
+    </Button>
+  )
+  // #10164 — the same output as a Bambu Studio project: laid out for the default printer,
+  // its spools chosen as the print dialog chooses them, the presets inside the file.
+  const printerDownloadButton = (
+    <Button
+      type="button"
+      variant="outline"
+      className="h-9"
+      onClick={() => void download('printer')}
+      disabled={!output}
+      aria-disabled={downloading !== null || undefined}
+      title="A Bambu Studio project for your default printer, with its spools and presets in the file"
+      data-testid="download-for-printer"
+    >
+      {downloading === 'printer' && <Spinner />}
+      Download for printer
     </Button>
   )
   const sendButton = (
@@ -787,6 +817,7 @@ export function ActionBar({
                 {projectPicker}
                 <div className="flex flex-wrap items-center gap-2">
                   {downloadButton}
+                  {printerDownloadButton}
                   {sendButton}
                   {printButton}
                 </div>
@@ -798,6 +829,7 @@ export function ActionBar({
             {projectPicker}
             {generateButtons}
             {downloadButton}
+            {printerDownloadButton}
             {sendButton}
             {printButton}
           </div>
@@ -984,4 +1016,15 @@ function GenerateMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   )
+}
+
+/** A refused download's own sentence (a problem document's `detail`), or null. */
+async function refusalDetail(response: Response): Promise<string | null> {
+  try {
+    const body: unknown = await response.json()
+    const detail = (body as { detail?: unknown } | null)?.detail
+    return typeof detail === 'string' && detail ? detail : null
+  } catch {
+    return null
+  }
 }

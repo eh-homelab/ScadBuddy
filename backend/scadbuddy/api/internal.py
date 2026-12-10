@@ -2,7 +2,7 @@
 
 The ``scadbuddy-print`` worker mounts no data volume, so its `RemoteOutputs` asks the
 API's cluster-internal service for what `LocalOutputs` reads here: the record, the
-stored ``model.3mf`` (not the download, which is laid out for the default printer), and
+stored ``model.3mf`` (the bytes the download streams, `bambuddy/download.py`), and
 the names taken from the model's files. Not a client API: hidden from the schema.
 """
 

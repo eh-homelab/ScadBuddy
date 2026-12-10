@@ -2462,6 +2462,37 @@ describe('binary results: inline under the cap, a link over it', () => {
     ])
   })
 
+  it('downloads the project for a printer from the print route, with the printer asked for (#10164)', async () => {
+    const PRINTER = '11111111-2222-4333-8444-555555555555'
+    const asked: string[] = []
+    server.use(
+      http.get(`${BACKEND}/api/v1/print/outputs/${OUT}/printer.3mf`, ({ request }) => {
+        asked.push(new URL(request.url).search)
+        return new HttpResponse(new Uint8Array([5, 6]), { headers: { 'content-type': 'model/3mf' } })
+      }),
+    )
+    const result = await runTool(
+      tool('download_3mf'),
+      { output_id: OUT, for_printer: true, printer: PRINTER },
+      ctx({ maxInlineBytes: 16 }),
+    )
+    expect(result.isError).toBeFalsy()
+    expect(asked).toEqual([`?printer=${PRINTER}`])
+    expect(result.content[1]).toEqual({
+      type: 'resource',
+      resource: { uri: `scadbuddy://print/outputs/${OUT}/printer.3mf`, mimeType: 'model/3mf', blob: 'BQY=' },
+    })
+  })
+
+  it('refuses a printer without for_printer, and a library file with it', async () => {
+    const lone = await runTool(tool('download_3mf'), { output_id: OUT, printer_id: 1 }, ctx())
+    expect(lone.isError).toBe(true)
+    expect(JSON.stringify(lone.content)).toContain('need `for_printer`')
+    const library = await runTool(tool('download_3mf'), { library_file_id: 7, for_printer: true }, ctx())
+    expect(library.isError).toBe(true)
+    expect(JSON.stringify(library.content)).toContain('takes an output')
+  })
+
   it('links, not fails, when the declared size is over the cap', async () => {
     server.use(
       http.get(`${BACKEND}/api/v1/outputs/${OUT}/model.3mf`, () =>

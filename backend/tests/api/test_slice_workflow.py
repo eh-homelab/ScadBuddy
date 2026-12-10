@@ -47,6 +47,7 @@ from scadbuddy.render.bambu3mf import (
     write_bambu_3mf,
 )
 from scadbuddy.render.split import ColourPart, Paint
+from scadbuddy.slicing import process_values
 from scadbuddy.slicing.component import SLICING, Slicing
 from scadbuddy.slicing.models import SliceProgress
 from scadbuddy.slicing.presets import build_presets, native_preset_key
@@ -61,7 +62,6 @@ from scadbuddy.slicing.start import (
 from scadbuddy.slicing.store import HOLDER, NativeSlice
 from scadbuddy.store.content import ContentStore, sweep_content
 from scadbuddy.store.content_models import BlobScope
-from scadbuddy.workflows import slicing_activities
 from scadbuddy.workflows.commands import SHORT_TASK_TIMEOUT
 from scadbuddy.workflows.slicing import SLICE_RETRY, SliceWorkflow
 from scadbuddy.workflows.slicing_activities import FILAMENT_PARTS_SKIPPED
@@ -1185,7 +1185,7 @@ def test_a_copy_whose_parts_cannot_be_written_keeps_the_input_and_the_print_wide
     def refuse(*_: object, **__: object) -> bytes:
         raise PartSettingsUnwritableError("a part did not take outer_wall_speed")
 
-    monkeypatch.setattr(slicing_activities, "with_part_defaults", refuse)
+    monkeypatch.setattr(process_values, "with_part_defaults", refuse)
     copy = two_colours(tmp_path)
     _with_values(slice_client, bambuddy, copy)
 

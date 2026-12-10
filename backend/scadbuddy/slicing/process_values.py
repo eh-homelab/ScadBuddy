@@ -14,10 +14,13 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Final, Literal
 
+from scadbuddy.bambuddy.dispatch import SlicePlan
 from scadbuddy.bambuddy.models import PresetRef, ProcessValue
+from scadbuddy.bambuddy.process_overrides import joined_text
+from scadbuddy.render.bambu3mf import PartSettingsUnwritableError, plate_volumes, with_part_defaults
 from scadbuddy.slicing.own_presets import sb_id
 from scadbuddy.slicing.part_keys import PART_KEYS
-from scadbuddy.slicing.presets import own_flat
+from scadbuddy.slicing.presets import PresetFiles, own_flat, with_print_wide
 from scadbuddy.slicing.profiles import ProfileError, Profiles
 
 logger = logging.getLogger(__name__)
@@ -160,3 +163,34 @@ def _pick_columns(order: Order, rows: list[list[str]], zero_is_default: bool) ->
         pick = min if order == "lowest" else max
         picked.append(pick(pairs, key=lambda t: t[1][0])[0])
     return picked
+
+
+def applied_to_copy(
+    copy: bytes, files: PresetFiles, plan: SlicePlan, plate_id: int | None
+) -> tuple[bytes, bytes, bool]:
+    """``copy`` (a laid-out 3MF), ``files``' process file and whether the per-part values
+    were skipped, with the filament presets' process values applied (#9992): each slot's
+    per-part ones as defaults on its printed parts, and the print-wide ones in the
+    process file, merged by the slots' volumes on ``plate_id`` (``None``: the whole
+    file). A plan's process override beats both. Per-part values need no slot volumes.
+    They are skipped for a copy with a painted part there (`plate_volumes`), which prints
+    in several slots' filaments, for a copy with no ``model_settings.config``, and for
+    one whose ``model_settings.config`` cannot take them (`with_part_defaults`); the
+    print-wide values still apply. Blocking: it parses the plate's meshes."""
+    values = files.filament_process_values
+    read = plate_volumes(copy, plate_id)
+    process = with_print_wide(files.process, print_wide(values, read.volumes), plan)
+    defaults = tuple(
+        (slot, tuple((k, joined_text(v)) for k, v in sorted(own.items())))
+        for slot, own in sorted(per_part(values).items())
+        if own
+    )
+    if not defaults:
+        return copy, process, False
+    if read.painted or not read.settings:
+        return copy, process, True
+    try:
+        written = with_part_defaults(copy, defaults, skip=frozenset(plan.process_overrides))
+    except PartSettingsUnwritableError:
+        return copy, process, True
+    return written, process, False

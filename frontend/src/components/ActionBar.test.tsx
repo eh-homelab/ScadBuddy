@@ -392,6 +392,44 @@ describe('keyboard focus and announcements (#967)', () => {
     expect(download).toHaveFocus()
     await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent('Downloaded'))
   })
+
+  it('downloads the project for the printer from its own route (#10164)', async () => {
+    const fetched = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(() => Promise.resolve(new Response(new Blob(['3mf']))))
+    const { user } = setup(false, job, outputs[0])
+
+    await user.click(screen.getByRole('button', { name: 'Download for printer' }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('action-status')).toHaveTextContent(
+        `Downloaded name-keychain-${outputs[0]!.id}-printer.3mf.`,
+      ),
+    )
+    expect(fetched).toHaveBeenCalledWith(`/api/v1/print/outputs/${outputs[0]!.id}/printer.3mf`)
+  })
+
+  it("says why the printer's project was refused", async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        Response.json({ title: 'Unprocessable', status: 422, detail: 'Slot 2 has no spool.' }, { status: 422 }),
+      ),
+    )
+    const { user } = setup(false, job, outputs[0])
+
+    await user.click(screen.getByRole('button', { name: 'Download for printer' }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('action-status')).toHaveTextContent(
+        'Download for printer failed: Slot 2 has no spool.',
+      ),
+    )
+  })
+
+  it('has no printer download before an output exists', () => {
+    setup()
+    expect(screen.getByRole('button', { name: 'Download for printer' })).toBeDisabled()
+  })
 })
 
 describe("the remembered project across a model change (#1660, #2142's review)", () => {
