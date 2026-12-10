@@ -563,6 +563,7 @@ async def test_the_api_start_does_not_wait_on_the_build(
     slicing = SimpleNamespace(
         profiles=Profiles(_tree(tmp_path)),
         history=None,
+        repairer=lambda: None,
         core=SimpleNamespace(
             settings_store=SimpleNamespace(load=lambda: stored, pool=None),
             settings=SimpleNamespace(spool_overlay_refresh_seconds=300),
