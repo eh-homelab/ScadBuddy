@@ -3,20 +3,23 @@ would slice, with the presets that slice would load packaged in its
 ``Metadata/project_settings.config``, so Bambu Studio opens it ready to slice with no
 preset installed.
 
-It is the run's own plan (:func:`~scadbuddy.bambuddy.preview.planned_slice`, as the
-dialog's background slice plans): the same layout (``send._laid_out_for``), spools,
-presets and overrides. Two things differ. The laid-out copy is kept in memory and goes
-into no library (:class:`ExportSource`), and the presets always resolve as the native
-slicer resolves them (:func:`~scadbuddy.slicing.presets.build_presets`), whatever
-``slicer_backend`` says, so no preset is made in Bambuddy for it.
+It is the plan of a print of every plate (:func:`~scadbuddy.bambuddy.preview.planned_slice`
+with ``all_plates``, #10171): the same layout (``send._laid_out_for``), spools, presets
+and overrides, each plate's plan joined into one for the file (:func:`project_plan`), so
+every filament of the file has its own preset. Two things differ. The laid-out copy is
+kept in memory and goes into no library (:class:`ExportSource`), and the presets always
+resolve as the native slicer resolves them (:func:`~scadbuddy.slicing.presets.build_presets`),
+whatever ``slicer_backend`` says, so no preset is made in Bambuddy for it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import io
+import json
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -24,9 +27,11 @@ from fastapi import status
 
 from scadbuddy.bambuddy.choices import ChoicesView
 from scadbuddy.bambuddy.client import BambuddyClient
+from scadbuddy.bambuddy.dispatch import SlicePlan
 from scadbuddy.bambuddy.filaments import FilamentPlan, seed_plan
+from scadbuddy.bambuddy.models import PresetRef, ProcessValue
 from scadbuddy.bambuddy.preview import planned_slice
-from scadbuddy.bambuddy.print_run import PrintRunRequest, RunRoute
+from scadbuddy.bambuddy.print_run import PlatePlan, PrintRunRequest, RunRoute, known_slots
 from scadbuddy.bambuddy.print_source import OutputSource, PrintFile, _spool_colours
 from scadbuddy.bambuddy.resolver import PrintChoices
 from scadbuddy.bambuddy.send import laid_out_for, target_for
@@ -44,7 +49,7 @@ from scadbuddy.render.bambu3mf import (
 from scadbuddy.slicing.presets import build_presets
 from scadbuddy.slicing.process_values import applied_to_copy
 from scadbuddy.slicing.profiles import ProfileError, ProfileImageError
-from scadbuddy.slicing.project import project_settings
+from scadbuddy.slicing.project import ProjectFilamentsError, project_settings
 from scadbuddy.slicing.start import NativeSliceStarter
 
 #: The id :meth:`ExportSource.file_to_print` answers: the copy is in no library.
@@ -132,7 +137,11 @@ class ExportSource(OutputSource):
             settings,
             printer_id=printer_id,
             nozzle_diameter=nozzle_size,
-            colours=_spool_colours(list(self.colours), plan, chosen_colours),
+            # The file's own filament list, not the output's record of it: one colour
+            # per filament of the file, or the copy keeps every colour (`_colours_for`).
+            colours=_spool_colours(
+                _own_colours(payload) or list(self.colours), plan, chosen_colours
+            ),
             nozzle_stats=nozzle_stats,
             nozzle_volume_type=nozzle_volume_type,
             filament_map=filament_map,
@@ -150,6 +159,71 @@ class ExportSource(OutputSource):
 def _own_settings(payload: bytes) -> bytes:
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         return archive.read(PROJECT_SETTINGS_NAME)
+
+
+def _own_colours(payload: bytes) -> list[str]:
+    """The filaments a ScadBuddy-readable 3MF lists (its ``filament_colour``); none for
+    a file with no such list."""
+    try:
+        colours = json.loads(_own_settings(payload)).get("filament_colour")
+    except (KeyError, ValueError, AttributeError, zipfile.BadZipFile):
+        return []
+    if not isinstance(colours, list):
+        return []
+    return [colour for colour in colours if isinstance(colour, str)]
+
+
+def project_plan(
+    plates: Sequence[PlatePlan],
+    used: Mapping[int, AbstractSet[int]] | None,
+    *,
+    filaments: int,
+) -> SlicePlan | None:
+    """One plan for the whole file from an all-plates run's ``plates`` (#10171): the
+    printer, the process and its overrides are the same on every plate
+    (``print_run.plan_run``), and each of the file's ``filaments`` slots takes its
+    preset, colour and filament settings from a plate that prints it. ``used`` is the
+    slots each plate prints, by plate id; with ``None`` (a file whose slots Bambuddy
+    answered) a slot is taken from the first plate whose plan reaches it.
+
+    A plate's own plan is as wide as the highest slot that plate prints, and a slot it
+    does not print holds padding there (``resolver.resolve``), so plate 1's plan alone
+    described one filament of a ten-plate file. A slot no plate prints keeps the
+    padding of a plan that reaches it, as a print of the file slices it, or the first
+    resolved preset when no plan does. ``None`` when no plate has a plan."""
+    plans = [(plate.plate_id, plate.plan) for plate in plates if plate.plan is not None]
+    if not plans:
+        return None
+    first = plans[0][1]
+    if not first.filament_presets:
+        return first
+    width = max(filaments, *(len(plan.filament_presets) for _, plan in plans))
+    presets: list[PresetRef] = []
+    colours: list[str] = []
+    overrides: dict[int, dict[str, ProcessValue]] = {}
+    for slot in range(1, width + 1):
+        reaching = [(plate, plan) for plate, plan in plans if len(plan.filament_presets) >= slot]
+        printing = [
+            plan for plate, plan in reaching if used is not None and slot in used.get(plate, ())
+        ]
+        chosen = printing[0] if printing else (reaching[0][1] if reaching else None)
+        if chosen is None:
+            presets.append(first.filament_presets[0])
+            colours.append(first.filament_colours[0] if first.filament_colours else "#FFFFFF")
+            continue
+        presets.append(chosen.filament_presets[slot - 1])
+        colours.append(
+            chosen.filament_colours[slot - 1] if len(chosen.filament_colours) >= slot else "#FFFFFF"
+        )
+        if slot in chosen.filament_overrides:
+            overrides[slot] = chosen.filament_overrides[slot]
+    return first.model_copy(
+        update={
+            "filament_presets": presets,
+            "filament_colours": colours,
+            "filament_overrides": overrides,
+        }
+    )
 
 
 async def printer_export(
@@ -174,16 +248,29 @@ async def printer_export(
         # The presets and overrides of a native slice, whatever slices the prints: the
         # plan then names no preset that Bambuddy must hold.
         settings.model_copy(update={"slicer_backend": "native"}),
-        # One file, planned as a print of plate 1: the choices the dialog opens on.
-        request.model_copy(update={"plate_id": 1, "all_plates": False, "plate_ids": None}),
+        # One file of every plate (#10171), planned as a print of all of them: each plate
+        # resolves the slots it prints, and a printed slot with no spool is the run's 422.
+        request.model_copy(update={"plate_id": 1, "all_plates": True, "plate_ids": None}),
         native,
         route=route,
         sb=sb,
         reads=reads,
     )
-    plan = planned.plates[0].plan
     laid_out = source.laid_out
-    if plan is None or laid_out is None:
+    if laid_out is None:
+        raise ApiError(status.HTTP_409_CONFLICT, f"{source.subject.key} has no layout to export")
+    known = await known_slots(source)
+    plan = project_plan(
+        planned.plates,
+        None
+        if known is None
+        else {
+            plate.plate_id: {need.slot_id for need in known(plate.plate_id).filaments}
+            for plate in planned.plates
+        },
+        filaments=len(_own_colours(laid_out)),
+    )
+    if plan is None:
         raise ApiError(status.HTTP_409_CONFLICT, f"{source.subject.key} has no layout to export")
     try:
         files = await build_presets(plan, native.profiles, None if planned.lan_start else client)
@@ -204,3 +291,8 @@ async def printer_export(
         return await asyncio.to_thread(written)
     except ProfileImageError as error:
         raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from None
+    except ProjectFilamentsError as error:
+        # Never a file that Bambu Studio opens as geometry only (#10171).
+        raise ApiError(
+            status.HTTP_409_CONFLICT, f"{source.subject.key} cannot be exported: {error}"
+        ) from None
