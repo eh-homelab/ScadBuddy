@@ -309,6 +309,34 @@ def test_a_part_that_is_not_closed_is_left_and_the_others_repaired(tmp_path: Pat
     assert "1 part not closed and left as found" in report.summary
 
 
+@pytest.mark.parametrize(
+    ("coordinate", "skipped", "said"),
+    [
+        (float("nan"), "not_closed", "1 part not closed and left as found"),
+        (float("inf"), "not_closed", "1 part not closed and left as found"),
+        (1e12, None, "floating starts not checked"),
+    ],
+)
+def test_a_hostile_coordinate_stops_only_what_needs_it(
+    tmp_path: Path, coordinate: float, skipped: str | None, said: str
+) -> None:
+    """A file is user-supplied: a coordinate that is no number leaves its part as it
+    is, and an absurd extent skips the floating check, which says so. The other part
+    is repaired either way."""
+    cube = _box((10, 10, 10))
+    vertices = np.array(cube.vertices)
+    vertices[0, 2] = coordinate
+    hostile = trimesh.Trimesh(vertices=vertices, faces=cube.faces, process=False)
+    specked = _joined(_box((10, 10, 10), at=(20, 0, 0)), _box((0.1, 0.1, 0.1), at=(40, 0, 0)))
+
+    _, report = repair_3mf(_file(tmp_path, hostile, specked))
+
+    first, second = report.objects[0].parts
+    assert first.skipped == skipped
+    assert second.specks_removed == 1
+    assert said in report.summary
+
+
 def test_a_painted_part_is_left_as_it_is(tmp_path: Path) -> None:
     mesh = _joined(_box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(15, 0, 0)))
     paint = Paint(codes=("4",) + ("",) * (len(mesh.faces) - 1), colours=COLOURS[:2])
