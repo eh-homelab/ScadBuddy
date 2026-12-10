@@ -2625,6 +2625,43 @@ describe('binary results: inline under the cap, a link over it', () => {
     expect(JSON.stringify(library.content)).toContain('takes an output')
   })
 
+  it.each([
+    [404, 'There is no printer 00000000-0000-4000-8000-000000000000. Send the id of a printer the printers list gives.'],
+    [422, 'printer must be a printer id, a UUID as the printers list gives it.'],
+  ])("says the print route's own reason when it refuses the printer with a %i (#10193)", async (status, detail) => {
+    server.use(
+      http.get(`${BACKEND}/api/v1/print/outputs/${OUT}/printer.3mf`, () =>
+        HttpResponse.json(
+          { type: 'about:blank', title: 'Refused', status, detail },
+          { status, headers: { 'content-type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    const result = await runTool(
+      tool('download_3mf'),
+      { output_id: OUT, for_printer: true, printer: '00000000-0000-4000-8000-000000000000' },
+      ctx(),
+    )
+    expect(result.isError).toBe(true)
+    const said = JSON.stringify(result.content)
+    expect(said).toContain(`HTTP ${status}`)
+    expect(said).toContain(detail)
+  })
+
+  it('refuses a printer that is not a UUID without asking the print route (#10193)', async () => {
+    let asked = 0
+    server.use(
+      http.get(`${BACKEND}/api/v1/print/outputs/${OUT}/printer.3mf`, () => {
+        asked += 1
+        return new HttpResponse(null, { status: 500 })
+      }),
+    )
+    const result = await runTool(tool('download_3mf'), { output_id: OUT, for_printer: true, printer: 'H2C' }, ctx())
+    expect(result.isError).toBe(true)
+    expect(JSON.stringify(result.content)).toContain('printer')
+    expect(asked).toBe(0)
+  })
+
   it('links, not fails, when the declared size is over the cap', async () => {
     server.use(
       http.get(`${BACKEND}/api/v1/outputs/${OUT}/model.3mf`, () =>
