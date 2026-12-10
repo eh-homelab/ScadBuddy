@@ -488,11 +488,11 @@ def test_a_slice_whose_record_runs_reads_as_not_preparing(
     recording = threading.Event()
     release = threading.Event()
 
-    async def held_finish(slice_id: int, **fields: Any) -> None:
+    async def held_finish(slice_id: int, **fields: Any) -> float | None:
         if fields["status"] == "completed":
             recording.set()
             await asyncio.to_thread(release.wait, 30)
-        await finish(slice_id, **fields)
+        return await finish(slice_id, **fields)
 
     monkeypatch.setattr(store, "finish", held_finish)
     row = _start(slice_client)
