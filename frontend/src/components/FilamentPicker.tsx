@@ -130,7 +130,7 @@ const WARNING_TONE: Record<FilamentWarning['kind'], string> = {
   'object-conflict': 'text-warn',
   // #6781 — by object on a plate that is one object of several colours: it has no effect.
   'by-object-one-object': 'text-warn',
-  // #10165 — what the slicer said of a plate it sliced, such as floating regions.
+  // #10165 — what a native slice recorded of a plate, such as floating regions.
   slicer: 'text-warn',
 }
 

@@ -143,8 +143,8 @@ WarningKind = Literal[
     # #6781 — a by-object print of a plate that is one object of several colours: by
     # object has no effect, and the slicer changes filament on every layer. Names the plate.
     "by-object-one-object",
-    # #10165: what the slicer said of a plate it sliced, in its own words (floating
-    # regions, large overhangs). Names the plate.
+    # #10165: what a native slice recorded of a plate: the slicer's own words (floating
+    # regions, large overhangs), after the prepare's own warnings. Names the plate.
     "slicer",
 ]
 

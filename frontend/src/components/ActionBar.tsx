@@ -679,7 +679,7 @@ export function ActionBar({
       Download 3MF
     </Button>
   )
-  // #10164 — the same output as a Bambu Studio project: laid out for the default printer,
+  // #10164 — the same output as a Bambu Studio project: laid out for the printer the route picks,
   // its spools chosen as the print dialog chooses them, the presets inside the file.
   const printerDownloadButton = (
     <Button
@@ -689,7 +689,7 @@ export function ActionBar({
       onClick={() => void download('printer')}
       disabled={!output}
       aria-disabled={downloading !== null || undefined}
-      title="A Bambu Studio project for your default printer, with its spools and presets in the file"
+      title="A Bambu Studio project for your default printer (else the printer the print dialog opens on), with its spools and presets in the file"
       data-testid="download-for-printer"
     >
       {downloading === 'printer' && <Spinner />}

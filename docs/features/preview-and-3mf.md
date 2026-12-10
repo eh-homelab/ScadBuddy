@@ -37,7 +37,9 @@ opens on, through the run's own planner (`bambuddy/preview.py` `planned_slice`):
   with the model's remembered `process_overrides` and the filament presets' process
   values, whatever `slicer_backend` says. `slicing/project.py` `project_config` joins them
   into `Metadata/project_settings.config` as Bambu Studio joins its presets when it saves
-  a project, and lists each override in `different_settings_to_system`.
+  a project, and lists each override in `different_settings_to_system` when the process
+  preset is one of the image's system presets (one of ScadBuddy's own lists none, and
+  Bambu Studio loads it as a preset of the project).
 
 A refusal is the print's own (a slot with no spool, a layout that does not fit: 422).
 Without Bambu Studio's profiles in the image the route answers 503. With no Bambuddy the
