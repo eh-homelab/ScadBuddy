@@ -23,7 +23,7 @@ failed attempt; each attempt reads the same file and writes the same bytes. A ch
 that was stopped (:class:`ChildStoppedError`) fails the activity with no retry and no
 report, so nothing records the file as repaired or as too large. The API tells
 callers of a failed run for a while and starts no new one (`slicing/mesh_repair.py`
-`FAILED_HOLD`)."""
+`FAILED_HOLD`, `TRANSIENT_HOLD`)."""
 
 from __future__ import annotations
 
