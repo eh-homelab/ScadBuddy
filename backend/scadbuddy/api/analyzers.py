@@ -49,7 +49,7 @@ from scadbuddy.analyzers.model import (
     diff_digest,
     fingerprint,
 )
-from scadbuddy.analyzers.repaired import judge_repaired
+from scadbuddy.analyzers.repaired import LibraryRead, judge_repaired
 from scadbuddy.analyzers.runner import (
     AnalysisReport,
     AnalyzerInfo,
@@ -479,7 +479,14 @@ async def analysis_context(
                     settings=settings,
                     files=served_reads(target.library_file_id, client, native),
                 )
-                await judge_repaired(context, client, source, wait=repair_wait, stack=stack)
+                await judge_repaired(
+                    context,
+                    client,
+                    source,
+                    library=LibraryRead(budget),
+                    wait=repair_wait,
+                    stack=stack,
+                )
             except ApiError as error:
                 # The file's own read says why in `inputs`; the repair adds nothing.
                 logger.info("no mesh repair was read for the analyzers: %s", error.detail)

@@ -67,13 +67,15 @@ With the switch on, the mesh checks judge the repaired mesh (#10191,
 `backend/scadbuddy/analyzers/repaired.py` `judge_repaired`). `AnalysisRequest.repair_mesh`
 carries the choice, and `api/analyzers.py` `analysis_context` gives the analyzers the
 geometry of the repaired copy that `check_repair` keeps, measured as the stored file is
-(`render/geometry.py` `analyze_3mf`) and kept in the process by the repaired bytes'
-hash. The stored file's analysis is not written over. The report says which mesh it
+(an output's by `render/geometry.py` `analyze_3mf`; a library file's by its own reader
+within the request's read budget, `bambuddy/library_view.py` `plate_analysis`) and kept
+in the process by the repaired bytes' hash. The stored file's analysis is not written over. The report says which mesh it
 judged (`AnalysisReport.mesh`): `as_found`, `repaired` (also for a file the repair left
 as found), `repair_pending` while the repair runs, or `repair_unread` for a repaired
 file too large to keep. A `repair_pending` or `repair_unread` report holds no mesh
 finding: the geometry input is unavailable with the reason, and the mesh checks are in
-`skipped`. The panel says "Mesh checks: after repair", or that the repair runs
+`skipped`. A `repair_unread` report of an output also has no output input, so plate fit,
+which reads the output's 3MF, is in `skipped` with the same reason. The panel says "Mesh checks: after repair", or that the repair runs
 (`components/print/AnalyzerPanel.tsx`), and reads the run again while it is pending
 (`lib/useAnalysis.ts` `ANALYSIS_REPAIR_POLL_MS`). The fix routes and a run's accepted
 fixes read the same context; a run waits for the repair (`repair_wait`). The agent's
