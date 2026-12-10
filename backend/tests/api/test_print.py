@@ -55,6 +55,8 @@ NO_DIALOG_CHOICES: dict[str, object] = {
     "force_colour_match": None,
     # #9992: "Apply filament process values", nothing remembered, which reads as on.
     "filament_process_values": None,
+    # #10166: "Repair the mesh", nothing remembered, which reads as off.
+    "repair_mesh": None,
 }
 
 
