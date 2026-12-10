@@ -470,7 +470,6 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                     )
                     for start in starts
                 ],
-                places_truncated=count > len(starts),
             ),
             evidence=evidence,
             fixes=[_support_fix()],

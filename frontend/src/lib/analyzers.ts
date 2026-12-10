@@ -56,7 +56,7 @@ export function describeLocation(location: DiagnosticLocation): string {
       const places = location.places?.length ?? 0
       if (places > 1) {
         // Each place is listed under this line; the box is the one around all of them.
-        parts.push(`${places}${location.places_truncated ? '+' : ''} places`)
+        parts.push(`${places} located places`)
         if (location.bbox) parts.push(`all inside a ${formatBbox(location.bbox)} region`)
       } else if (location.bbox) parts.push(`a ${formatBbox(location.bbox)} region`)
       const edges = location.edges?.length ?? 0

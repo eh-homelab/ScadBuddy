@@ -269,7 +269,6 @@ def test_each_floating_start_has_its_own_place() -> None:
     # The finding's own box is the box around every start.
     assert location.bbox.min[0] == pytest.approx(15, abs=0.5)
     assert location.bbox.max[0] == pytest.approx(33, abs=0.5)
-    assert location.places_truncated is False
 
 
 def test_supports_the_print_turns_on_end_the_floating_finding() -> None:

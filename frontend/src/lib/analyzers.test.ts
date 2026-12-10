@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { AnalyzerDiagnostic } from '../api/types'
+import type { AnalyzerDiagnostic, AnalyzerPlace, DiagnosticLocation } from '../api/types'
 import {
   SCOPE_ORDER,
   atOrNarrower,
@@ -42,23 +42,22 @@ describe('describeLocation', () => {
   })
 
   it('counts the places of a finding that has several, and describes each (#10195)', () => {
-    const place = (x: number, height_mm: number) => ({
+    const place = (x: number, height_mm: number): AnalyzerPlace => ({
       bbox: { min: [x, 3, height_mm], max: [x + 2, 5, height_mm + 0.2], size: [2, 2, 0.2] },
       centre: [x + 1, 4, height_mm],
       height_mm,
       area_mm2: 4,
     })
-    const location = {
-      kind: 'mesh' as const,
+    const location: DiagnosticLocation = {
+      kind: 'mesh',
       bbox: { min: [15, 3, 2], max: [33, 9, 6], size: [18, 6, 4] },
       edges_truncated: false,
       places: [place(30, 2), place(15, 5)],
-      places_truncated: true,
     }
-    expect(describeLocation(location)).toBe('2+ places · all inside a 18.0 × 6.0 × 4.0 mm region')
-    expect(describePlace(location.places[0]!)).toBe('x 31.0, y 4.0, 2.0 mm above the bed · 2.0 × 2.0 × 0.2 mm')
+    expect(describeLocation(location)).toBe('2 located places · all inside a 18.0 × 6.0 × 4.0 mm region')
+    expect(describePlace(place(30, 2))).toBe('x 31.0, y 4.0, 2.0 mm above the bed · 2.0 × 2.0 × 0.2 mm')
     // One place is the finding's own region.
-    expect(describeLocation({ ...location, places: [place(15, 5)], places_truncated: false })).toBe(
+    expect(describeLocation({ ...location, places: [place(15, 5)] })).toBe(
       'a 18.0 × 6.0 × 4.0 mm region',
     )
   })
