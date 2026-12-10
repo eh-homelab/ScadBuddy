@@ -1,4 +1,5 @@
 import type {
+  AnalysisReport,
   AnalyzerDiagnostic,
   AnalyzerPlace,
   AnalyzerSeverity,
@@ -190,3 +191,21 @@ export function partition(diagnostics: AnalyzerDiagnostic[]): {
   }
   return { shown, setAside }
 }
+
+/**
+ * #10218 — said when the print asks for the repair and it did not run on this file, by
+ * the report's `mesh_skipped` (`backend/scadbuddy/render/repair.py` `FileSkip`). The
+ * findings under it are the file's as found.
+ */
+export const MESH_NOT_REPAIRED_TEXT: Record<NonNullable<AnalysisReport['mesh_skipped']>, string> = {
+  unavailable:
+    'The mesh repair could not run. These findings are of the mesh as found, not of a repaired mesh. A print with the repair on fails until the repair can run.',
+  layout:
+    'The mesh was not repaired, because ScadBuddy did not lay out this file. These findings are of the mesh as found.',
+  too_large: 'The mesh was not repaired, because the file is too large. These findings are of the mesh as found.',
+  unreadable:
+    'The mesh was not repaired, because the repair cannot read the file. These findings are of the mesh as found.',
+}
+
+/** Said for a `not_repaired` report that names no reason this build knows. */
+export const MESH_NOT_REPAIRED_FALLBACK = 'The mesh was not repaired. These findings are of the mesh as found.'
