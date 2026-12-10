@@ -2282,6 +2282,7 @@ def test_a_check_judges_the_tower_on_a_repair_dropped_before_it_reads_it(
     assert repaired != source_bytes
     assert repair.kept_repair(repair.repair_key(source_bytes)) is None
     assert towers == [repaired]
+    assert check.json()["prime_tower"] is not None
     repair.forget_repairs()
 
 
