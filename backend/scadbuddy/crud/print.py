@@ -1913,8 +1913,9 @@ class RemoteMeshRepairs:
     follows the run, and reads the repaired file. Each call is natural (a status read
     joins the file's one run, and a file sent again is the same object), so the client's
     retries send it again. A repair that fails raises (`CrudUnavailableError` once the
-    client's retries are spent): the worker's activity fails and is tried again, and no
-    print goes out with the file as found in the repaired file's place."""
+    client's retries are spent): the worker's activity fails and is tried again. A file the
+    render worker's child could not repair in its time or memory comes back as found,
+    with the report `skipped: too_large`."""
 
     def __init__(
         self,

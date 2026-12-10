@@ -66,7 +66,7 @@ record nothing touched for its grace, and the next caller repairs the file again
 the print worker reads it through the API (`crud/print.py` `RemoteMeshRepairs`, area
 `mesh-repairs`). So the dialog's check, the printer export and the send of one file
 share one run across pods. A repair that cannot be run fails the send's activity, which
-Temporal tries again; a print never goes out with the file as found in its place. A check never runs the repair in
+Temporal tries again. A repair whose child process is stopped for its memory or runs past its time is reported `skipped: too_large`, and the print goes out with the file as found. A check never runs the repair in
 its own time: a kept repair dropped for newer ones is started again, as a pending check; a repaired file too large to keep (`render/repair.py` `REPAIRED_LARGEST`) keeps its report, which a later check answers; each check of such a file judges the tower on the file as found. A quote records the switch with its print
 setup and its print takes it from the quote; the agent's `print_output`,
 `order_item_quote` and `remember_model_print_choices` take `repair_mesh`. The module's

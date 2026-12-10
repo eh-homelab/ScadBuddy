@@ -2371,6 +2371,16 @@ MESH_REPAIR_MAX_BYTES = 512 * 1024 * 1024
 #: The longest a status read waits for a running repair, seconds.
 MESH_REPAIR_MAX_WAIT_S = 20.0
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+#: For ``main.py``'s `BodySizeGate`: the mesh repair's PUT, whatever the content type, so
+#: its `application/octet-stream` body is held to `MESH_REPAIR_MAX_BYTES`, not the 8 MiB
+#: text default.
+MESH_REPAIR_ROUTE_LIMIT = RouteLimit(
+    "PUT",
+    re.compile(rf"^{re.escape(BASE)}/mesh-repairs/[0-9a-f]{{64}}$"),
+    MESH_REPAIR_MAX_BYTES,
+    "a mesh repair's file",
+    "fixed, api/crud_print.py MESH_REPAIR_MAX_BYTES",
+)
 
 
 def _mesh_repairs(slicing: SlicingDep, sha256: str) -> MeshRepairs:
