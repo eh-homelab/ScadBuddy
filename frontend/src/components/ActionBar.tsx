@@ -152,7 +152,6 @@ export function ActionBar({
   const [generating, setGenerating] = useState(false)
   /** The output on show when the running Generate was pressed; `undefined` while none runs. */
   const [savingOver, setSavingOver] = useState<string | null | undefined>(undefined)
-  // Which download runs: the saved file, or the project for a printer (#10164).
   const [sendOpen, setSendOpen] = useState(false)
   const [printOpen, setPrintOpen] = useState(false)
   const [imageOpen, setImageOpen] = useState(false)
