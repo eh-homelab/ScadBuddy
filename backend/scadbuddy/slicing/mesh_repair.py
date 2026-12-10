@@ -29,7 +29,7 @@ from fastapi import status
 from pydantic import BaseModel
 from temporalio.client import ActivityExecutionStatus, ActivityFailureError, Client
 from temporalio.common import ActivityIDConflictPolicy, ActivityIDReusePolicy
-from temporalio.exceptions import ActivityAlreadyStartedError
+from temporalio.exceptions import ActivityAlreadyStartedError, ApplicationError
 from temporalio.service import RPCError, RPCStatusCode
 
 from scadbuddy.core.problems import ApiError
@@ -49,6 +49,7 @@ from scadbuddy.slicing.transfer import (
 from scadbuddy.store.content import ContentStore
 from scadbuddy.store.content_models import BlobRef, BlobScope, content_index_key
 from scadbuddy.workflows.mesh_repair import (
+    CHILD_STOPPED,
     HEARTBEAT_TIMEOUT,
     MESH_REPAIR_ACTIVITY,
     RETRY,
@@ -78,12 +79,17 @@ _JOINED = frozenset(
         ActivityExecutionStatus.PAUSED,
     }
 )
-#: How long a run that ended without a result (it failed every attempt, its child was
-#: stopped, it timed out or was cancelled) answers for its file: a caller that asks
-#: within this time is told of the failure and starts nothing, so a poll or a retry
-#: cannot run a repair that just failed again and again. After it, the next caller
-#: starts one run.
+#: How long a run whose child was stopped (`workflows/mesh_repair.py` `CHILD_STOPPED`:
+#: the next run would use the same time and memory) answers for its file: a caller
+#: that asks within this time is told of the failure and starts nothing, so a poll or
+#: a retry cannot run a repair that just failed again and again. After it, the next
+#: caller starts one run.
 FAILED_HOLD = timedelta(minutes=10)
+#: The same for a run that ended without a result for another reason (every attempt
+#: failed on a transfer or a lost worker, it timed out, it was cancelled): long enough
+#: for a client's retries of one read to start nothing, short enough that the send's
+#: next try runs the repair again.
+TRANSIENT_HOLD = timedelta(minutes=1)
 #: The ``reason`` of the 503 of a repair that could not be run.
 MESH_REPAIR_FAILED = "mesh_repair_failed"
 
@@ -167,8 +173,8 @@ class MeshRepairs:
         stored. A run that still runs is joined. One that ended well with no record of
         it yet (no caller waited at its end) is read, so its work is not done twice;
         ``fresh`` starts a run in its place, because that run's file was gone before
-        its record. One that ended without a result less than :data:`FAILED_HOLD` ago
-        is read too, for its failure: nothing is started."""
+        its record. One that ended without a result is read too, for its failure, and
+        nothing is started, while its hold lasts (:meth:`_held`)."""
         started = mesh_repair_id(sha256, REPAIR_VERSION)
         client = self._temporal()
         last = client.get_activity_handle(started, result_type=MeshRepairOutput)
@@ -183,10 +189,7 @@ class MeshRepairs:
             if described.status is ActivityExecutionStatus.COMPLETED:
                 if not fresh:
                     return last, True
-            elif (
-                described.close_time is not None
-                and datetime.now(UTC) - described.close_time < FAILED_HOLD
-            ):
+            elif await self._held(last, described.close_time):
                 return last, True
         # Minted only for a start: a join writes through the run's own URL.
         transfers = self._transfers()
@@ -214,6 +217,24 @@ class MeshRepairs:
         except ActivityAlreadyStartedError:
             started_run = client.get_activity_handle(started, result_type=MeshRepairOutput)
         return started_run, False
+
+    async def _held(self, last: Any, closed: datetime | None) -> bool:
+        """Whether the run of ``last``, which ended without a result at ``closed``,
+        still answers for its file: :data:`FAILED_HOLD` after a stopped child,
+        :data:`TRANSIENT_HOLD` after any other end."""
+        if closed is None:
+            return False
+        age = datetime.now(UTC) - closed
+        if age < TRANSIENT_HOLD:
+            return True
+        if age >= FAILED_HOLD:
+            return False
+        try:
+            await last.result()
+        except ActivityFailureError as failed:
+            cause = failed.__cause__
+            return isinstance(cause, ApplicationError) and cause.type == CHILD_STOPPED
+        return False
 
     async def _ended(self, sha256: str, wait: float | None, *, fresh: bool) -> bool:
         """Start or join the file's run (:meth:`_run`), wait up to ``wait`` seconds for

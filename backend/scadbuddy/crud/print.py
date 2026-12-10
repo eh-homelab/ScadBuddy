@@ -1945,7 +1945,8 @@ class RemoteMeshRepairs:
     `RepairUnavailableError`): the worker's activity fails and is tried again, and no
     print goes out with the file as found in the repaired file's place. A run that ended
     without a result is the status ``failed``, which raises at once: the API starts no
-    run for that file for a while (`slicing/mesh_repair.py` `FAILED_HOLD`), so neither
+    run for that file for a while (`slicing/mesh_repair.py` `FAILED_HOLD`,
+    `TRANSIENT_HOLD`), so neither
     this poll nor the activity's next tries repeat a repair that just failed. A file the blob
     route refuses for its size (413) is not repaired and is reported so,
     ``skipped: too_large``, as the repair itself reports a mesh past its own cap."""

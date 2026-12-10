@@ -2404,8 +2404,9 @@ async def mesh_repair_status(
     ``running`` or, with the report, ``done``. It waits up to ``wait`` seconds for a
     running repair. A read that starts work another read joins, so natural. A run that
     ended without a result is the state ``failed`` (200) for `MeshRepairs`'
-    `FAILED_HOLD`, so the client's retries of a 5xx start no run; Temporal not answering
-    is 503 ``mesh_repair_failed``. Without a content store, an internal URL or a KEK it
+    `FAILED_HOLD` or `TRANSIENT_HOLD`, so the client's retries of a 5xx start no run;
+    Temporal not answering is 503 ``mesh_repair_failed``. Without a content store, an
+    internal URL or a KEK it
     is 503 ``not_configured``, which the worker does not retry."""
     return await _mesh_repairs(slicing, sha256).status(sha256, wait=wait)
 
