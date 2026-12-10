@@ -127,7 +127,7 @@ holds no connection to core today, so polling on the queue reuses every existing
 | `fleet_remote_control_after_rotation` | fleetd types `/remote-control` into a rotated dir's tmux sessions |
 | `fleet_tmux_spawn` | a person may ask a machine for a new tmux session |
 | `fleet_tmux_send` | a person may send text to a machine's tmux session, and view its pane (§5a) |
-| `fleet_tmux_any_person` | any person signed in may spawn or send on any machine, not only the person whose token registered it |
+| `fleet_tmux_any_person` | any person signed in may spawn, send or view a pane (§5a) on any machine, not only the person whose token registered it |
 
 A machine's owner is the person whose `fleet` token registered it, as for the rescan. A
 machine a bootstrap proof registered, or whose token row is gone, has no owner, so only
