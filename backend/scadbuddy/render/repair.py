@@ -514,9 +514,11 @@ def _plain(mesh: MeshArrays) -> bool:
 
 #: What :func:`repaired_3mf` keeps, by the payload's sha256 (:func:`repair_key`), the
 #: least recently used first out: each repaired file with its report, at most
-#: ``REPAIRED_KEPT`` files and ``REPAIRED_BYTES`` in all. The newest one is kept whatever
-#: its size, so a file larger than ``REPAIRED_BYTES`` is repaired once, not at each
-#: check. The print dialog checks on every change, its prime-tower check lays out the
+#: ``REPAIRED_KEPT`` files and ``REPAIRED_BYTES`` in all. The newest one is kept alone
+#: when it is larger than ``REPAIRED_BYTES``, so such a file is repaired once, not at
+#: each check; one larger than ``REPAIRED_LARGEST`` is not kept, so the process never
+#: holds more than that for one file, and each caller of that file runs its repair
+#: again. The print dialog checks on every change, its prime-tower check lays out the
 #: repaired file, and the send repairs the same file again; a file's repair is the same
 #: each time. The callers run in threads, so a lock guards the table, and a lock per
 #: file makes the second caller wait for the first one's run.
@@ -525,6 +527,7 @@ _RUNNING: dict[str, threading.Lock] = {}
 _KEPT_LOCK = threading.Lock()
 REPAIRED_KEPT = 4
 REPAIRED_BYTES = 64 * 1024 * 1024
+REPAIRED_LARGEST = 4 * REPAIRED_BYTES
 
 
 def forget_repairs() -> None:
@@ -550,6 +553,9 @@ def kept_repair(key: str) -> tuple[bytes, RepairReport] | None:
 
 def _keep(key: str, repaired: bytes, report: RepairReport) -> None:
     with _KEPT_LOCK:
+        if len(repaired) > REPAIRED_LARGEST:
+            _REPAIRED.pop(key, None)
+            return
         _REPAIRED[key] = (repaired, report)
         _REPAIRED.move_to_end(key)
         total = sum(len(each) for each, _ in _REPAIRED.values())

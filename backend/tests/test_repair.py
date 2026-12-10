@@ -467,6 +467,15 @@ def test_the_check_and_the_send_share_one_repair_of_a_file(
     assert list(repair._REPAIRED) == [hashlib.sha256(large).hexdigest()]
     repair.repaired_3mf(large)
     assert len(calls) == 4
+
+    # A file over the largest size is not kept: each caller repairs it again.
+    monkeypatch.setattr(repair, "REPAIRED_LARGEST", 1)
+    huge = _file(tmp_path, _box((7, 7, 7)))
+    repair.repaired_3mf(huge)
+    assert repair.kept_repair(repair.repair_key(huge)) is None
+    assert list(repair._REPAIRED) == [hashlib.sha256(large).hexdigest()]
+    repair.repaired_3mf(huge)
+    assert len(calls) == 6
     repair.forget_repairs()
     assert len(repair._REPAIRED) == 0
 

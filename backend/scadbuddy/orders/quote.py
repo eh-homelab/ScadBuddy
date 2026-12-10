@@ -165,8 +165,9 @@ class SliceQuoteRequest(BaseModel):
     #: "Apply filament process values" (#9992, `PrintRunRequest.filament_process_values`),
     #: recorded and printed as `process_overrides`.
     filament_process_values: bool | None = None
-    #: "Repair the mesh" (#10166, `PrintRunRequest.repair_mesh`), recorded and printed
-    #: as `process_overrides`.
+    #: "Repair the mesh" (#10166, `PrintRunRequest.repair_mesh`), recorded with the
+    #: quote's print setup; the item's print takes it from the quote, and another choice
+    #: is `requote_needed`.
     repair_mesh: bool | None = None
     #: Filament profiles (#717, `PrintRunRequest.filament_profiles`), by id (#9091): the
     #: quote slices with them and records them, and the item's print that sends none
