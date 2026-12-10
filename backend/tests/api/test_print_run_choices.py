@@ -2217,8 +2217,8 @@ def test_a_check_does_not_wait_for_a_long_mesh_repair(
     assert (len(runs), len(towers)) == (2, 2)
 
     # A repaired file too large to keep keeps its report: the check after the one that
-    # ran the repair answers it, starts no repair, and judges the tower on the file as
-    # found.
+    # ran the repair answers it and starts no repair, and both judge the tower on the
+    # file as found.
     repair.forget_repairs()
     monkeypatch.setattr(repair, "REPAIRED_LARGEST", 1)
     ran = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
@@ -2228,7 +2228,60 @@ def test_a_check_does_not_wait_for_a_long_mesh_repair(
     for answer in (ran, later):
         assert answer.json()["mesh_repair_pending"] is False
         assert answer.json()["mesh_repair"] == ran.json()["mesh_repair"]
-    assert towers[-1] == source_bytes
+        assert answer.json()["prime_tower"] == ran.json()["prime_tower"]
+    assert towers[-2:] == [source_bytes, source_bytes]
+    repair.forget_repairs()
+
+
+@respx.mock
+def test_a_check_judges_the_tower_on_a_repair_dropped_before_it_reads_it(
+    client: TestClient, model: str, paths: DataPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10166: a repair that was kept and then dropped for newer ones before the check
+    reads it is not a file too large to keep: the check that ran it still judges the
+    tower on the repaired bytes, as the send lays them out."""
+    repair.forget_repairs()
+    output_id = two_colour_output(client, model, paths)
+    run_routes()
+    respx.get(f"{API}/printers/1/status").mock(return_value=httpx.Response(503))
+    asked = {
+        **body(tier="standard", nozzles=[{"size": "0.4"}]),
+        "filament_plan": ONE_ON_LEFT,
+        "repair_mesh": True,
+    }
+    ran: list[tuple[bytes, bytes]] = []
+
+    def dropped(payload: bytes) -> tuple[bytes, repair.RepairReport]:
+        kept, report = repair.repaired_3mf(payload)
+        # This file's repair changes no byte, so the repaired file gets a mark.
+        marked = io.BytesIO(kept)
+        with zipfile.ZipFile(marked, "a") as archive:
+            archive.comment = b"repaired"
+        repaired = marked.getvalue()
+        ran.append((payload, repaired))
+        repair.forget_repairs()
+        return repaired, report
+
+    towers: list[bytes] = []
+    real_tower = tower_check.tower_check
+
+    def tower(payload: bytes, *args: Any, **named: Any) -> Any:
+        towers.append(payload)
+        return real_tower(payload, *args, **named)
+
+    monkeypatch.setattr(print_run, "repaired_3mf", dropped)
+    monkeypatch.setattr(print_run, "tower_check", tower)
+    monkeypatch.setattr(print_run, "CHECK_REPAIR_WAIT_S", 60.0)
+
+    check = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
+
+    assert check.status_code == 200, check.text
+    assert check.json()["mesh_repair_pending"] is False
+    assert check.json()["mesh_repair"]["skipped"] is None
+    [(source_bytes, repaired)] = ran
+    assert repaired != source_bytes
+    assert repair.kept_repair(repair.repair_key(source_bytes)) is None
+    assert towers == [repaired]
     repair.forget_repairs()
 
 
