@@ -110,7 +110,8 @@ class _RunFailedError(Exception):
 class MeshRepairStatus(BaseModel):
     #: ``missing``: the API does not hold the file, so the caller sends it. ``running``:
     #: the repair has not ended. ``done``: the report, and the repaired file to read.
-    #: ``failed``: the file's run ended without a result less than `FAILED_HOLD` ago,
+    #: ``failed``: the file's run ended without a result less than `FAILED_HOLD` ago (a
+    #: stopped child) or `TRANSIENT_HOLD` ago (any other end),
     #: and ``detail`` says why; nothing was started, and the caller fails or asks later.
     state: Literal["missing", "running", "done", "failed"]
     report: RepairReport | None = None
@@ -261,7 +262,8 @@ class MeshRepairs:
         """Where the repair of the file with ``sha256`` is, starting it when the API
         holds the file and no record. Waits up to ``wait`` seconds for a run to end. A
         run that ended without a result is the state ``failed`` and not an error, so a
-        client that retries errors does not start it again (`FAILED_HOLD`)."""
+        client that retries errors does not start it again while its hold lasts
+        (:meth:`_held`)."""
         fresh = False
         for _ in range(RECORD_TRIES):
             kept = await self._record(sha256)
