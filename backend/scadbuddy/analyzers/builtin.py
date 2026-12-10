@@ -34,7 +34,14 @@ from scadbuddy.render.bambu3mf import (
     replate_3mf,
     stated_tower_off,
 )
-from scadbuddy.render.geometry import OVERHANG_ANGLES, MeshEdge
+from scadbuddy.render.geometry import (
+    FLOAT_MAX_LAYERS,
+    LAYER_MM,
+    OVERHANG_ANGLES,
+    SPECK_MM3,
+    MeshEdge,
+)
+from scadbuddy.render.glb import BoundingBox
 from scadbuddy.render.plate import PlateFitError, TowerSettings, fit_problem, overshoots
 
 #: Located edges a mesh diagnostic carries per part; the counts are always complete.
@@ -161,15 +168,8 @@ assert _OVERHANG_BUCKET in OVERHANG_ANGLES, (_OVERHANG_BUCKET, OVERHANG_ANGLES)
 ENABLE_SUPPORT_FIX = "enable-support"
 
 
-def _overhangs(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
-    geometry = context.geometry
-    assert geometry is not None
-    bucket = next(
-        (row for row in geometry.overhangs if row.min_angle_deg == _OVERHANG_BUCKET), None
-    )
-    if bucket is None or bucket.faces == 0 or context.request.supports_asked():
-        return []
-    fix = Fix(
+def _support_fix() -> Fix:
+    return Fix(
         id=ENABLE_SUPPORT_FIX,
         title="Turn on supports",
         description=(
@@ -189,6 +189,17 @@ def _overhangs(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDia
             )
         ],
     )
+
+
+def _overhangs(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
+    geometry = context.geometry
+    assert geometry is not None
+    bucket = next(
+        (row for row in geometry.overhangs if row.min_angle_deg == _OVERHANG_BUCKET), None
+    )
+    if bucket is None or bucket.faces == 0 or context.request.supports_asked():
+        return []
+    fix = _support_fix()
     return [
         analyzer.diagnose(
             message=(
@@ -236,6 +247,222 @@ OVERHANGS = Analyzer(
     check=_overhangs,
     needs=frozenset({"geometry"}),
     fix_ids=(ENABLE_SUPPORT_FIX,),
+)
+
+
+# --- SB1004: a part that does not start at the bed (#10166) --------------------------
+
+
+def _bed_gaps(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
+    geometry = context.geometry
+    assert geometry is not None
+    boxes = {part.part: part.bbox for part in geometry.parts}
+    found: list[AnalyzerDiagnostic] = []
+    for gap in geometry.bed_gaps:
+        if gap.kind == "gap":
+            message = (
+                f"The {gap.colour} part starts {gap.distance_mm:.3f} mm above the bed, less "
+                f"than one {LAYER_MM} mm layer: its first layer prints over a gap, or over "
+                "a skin of the part that reaches the bed."
+            )
+            label = "start above the bed"
+        else:
+            message = (
+                f"The {gap.colour} part reaches {gap.distance_mm:.3f} mm below the bed where "
+                "the file places it."
+            )
+            label = "depth below the bed"
+        found.append(
+            analyzer.diagnose(
+                key=f"part-{gap.part}-{gap.kind}",
+                message=message,
+                why=(
+                    "The placement drops the lowest point of the whole model to the bed, "
+                    "as Bambu Studio does for an object, and checks no part on its own. A "
+                    "part of another colour that ends a little lower leaves a skin thinner "
+                    "than a layer under this one, which the slicer prints in the other "
+                    "colour or drops. Make the parts end at the same height in the model."
+                ),
+                location=DiagnosticLocation(
+                    kind="mesh", part=gap.part, colour=gap.colour, bbox=boxes.get(gap.part)
+                ),
+                evidence=[
+                    Evidence(
+                        label=label, value=round(gap.distance_mm, 4), unit="mm", origin="geometry"
+                    ),
+                    Evidence(
+                        label="lowest point of the part",
+                        value=round(gap.low_z, 4),
+                        unit="mm",
+                        origin="geometry",
+                    ),
+                    Evidence(
+                        label="bed", value=round(geometry.bed_z, 4), unit="mm", origin="geometry"
+                    ),
+                ],
+            )
+        )
+    return found
+
+
+BED_GAPS = Analyzer(
+    id="SB1004",
+    name="part-off-the-bed",
+    title="A part does not start at the bed",
+    severity="warning",
+    category="geometry",
+    description=(
+        "A part whose lowest point is above the bed by less than one layer (a gap or "
+        "another part's skin under its first layer), or below the bed where the file "
+        "places it."
+    ),
+    sources=(src.ENSURE_ON_BED, src.LAYER_HEIGHT),
+    check=_bed_gaps,
+    needs=frozenset({"geometry"}),
+)
+
+
+# --- SB1005: floating starts (#10166) -----------------------------------------------
+
+#: Floating starts a diagnostic lists as evidence; the count is always complete.
+MAX_STARTS_LISTED = 5
+
+
+def _union(boxes: list[BoundingBox]) -> BoundingBox | None:
+    if not boxes:
+        return None
+    x0, y0, z0 = (min(box.min[axis] for box in boxes) for axis in range(3))
+    x1, y1, z1 = (max(box.max[axis] for box in boxes) for axis in range(3))
+    return BoundingBox(min=(x0, y0, z0), max=(x1, y1, z1), size=(x1 - x0, y1 - y0, z1 - z0))
+
+
+def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
+    geometry = context.geometry
+    assert geometry is not None
+    if not geometry.floating_total or context.request.supports_asked():
+        return []
+    starts = geometry.floating_starts
+    count = geometry.floating_total
+    smallest = min(start.area_mm2 for start in starts)
+    evidence = [
+        Evidence(label="floating starts", value=count, origin="geometry"),
+        Evidence(label="lowest", value=round(starts[0].height_mm, 2), unit="mm", origin="geometry"),
+        Evidence(
+            label="smallest of those located",
+            value=round(smallest, 3),
+            unit="mm\u00b2",
+            origin="geometry",
+        ),
+        *(
+            Evidence(
+                label=f"start {index}",
+                value=(
+                    f"{start.area_mm2:.2f} mm\u00b2 at x {start.centre[0]:.1f}, "
+                    f"y {start.centre[1]:.1f}, {start.height_mm:.1f} mm up"
+                ),
+                origin="geometry",
+            )
+            for index, start in enumerate(starts[:MAX_STARTS_LISTED], start=1)
+        ),
+    ]
+    if geometry.floating_truncated:
+        evidence.append(Evidence(label="layers checked", value=FLOAT_MAX_LAYERS, origin="geometry"))
+    return [
+        analyzer.diagnose(
+            message=(
+                f"{count} place{'s' if count != 1 else ''} in the model start"
+                f"{'' if count != 1 else 's'} in mid-air: a layer island with nothing "
+                "under it in the layer below, and supports are off."
+            ),
+            why=(
+                f"The parts together are cut every {LAYER_MM} mm and each island of a "
+                "layer is looked for in the layer below. An island with nothing under it "
+                "prints on air, which Bambu Studio reports as floating regions when "
+                "supports are off. This check does not know the layer height the print "
+                "uses, and a start smaller than a line width may not be sliced at all."
+            ),
+            location=DiagnosticLocation(kind="mesh", bbox=_union([start.bbox for start in starts])),
+            evidence=evidence,
+            fixes=[_support_fix()],
+        )
+    ]
+
+
+FLOATING_STARTS = Analyzer(
+    id="SB1005",
+    name="floating-start",
+    title="Parts of the model start in mid-air",
+    severity="warning",
+    category="geometry",
+    description=(
+        "Layer islands with nothing under them in the layer below, while supports are "
+        "off. Warning, as Bambu Studio reports floating regions."
+    ),
+    sources=(src.FLOATING_REGIONS, src.FLOATING_REGIONS_REASON, src.LAYER_HEIGHT),
+    check=_floating,
+    needs=frozenset({"geometry"}),
+    fix_ids=(ENABLE_SUPPORT_FIX,),
+)
+
+
+# --- SB1006: loose pieces (#10166) --------------------------------------------------
+
+
+def _loose_pieces(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
+    geometry = context.geometry
+    assert geometry is not None
+    found: list[AnalyzerDiagnostic] = []
+    for part in geometry.loose_pieces:
+        found.append(
+            analyzer.diagnose(
+                key=f"part-{part.part}",
+                message=(
+                    f"The {part.colour} part has {part.loose} loose piece"
+                    f"{'s' if part.loose != 1 else ''} under {SPECK_MM3:.3f} mm\u00b3, among "
+                    f"its {part.pieces} pieces."
+                ),
+                why=(
+                    "A piece smaller than one line width square by one layer is less than "
+                    "the slicer can print as one dot. Such specks come from cutters that "
+                    "meet in slivers; they slice as stray dots or not at all."
+                ),
+                location=DiagnosticLocation(
+                    kind="mesh", part=part.part, colour=part.colour, bbox=_union(part.boxes)
+                ),
+                evidence=[
+                    Evidence(label="loose pieces", value=part.loose, origin="geometry"),
+                    Evidence(label="pieces", value=part.pieces, origin="geometry"),
+                    Evidence(
+                        label="largest loose piece",
+                        value=round(part.largest_mm3, 4),
+                        unit="mm\u00b3",
+                        origin="geometry",
+                    ),
+                    Evidence(
+                        label="loose volume",
+                        value=round(part.loose_volume_mm3, 4),
+                        unit="mm\u00b3",
+                        origin="geometry",
+                    ),
+                ],
+            )
+        )
+    return found
+
+
+LOOSE_PIECES = Analyzer(
+    id="SB1006",
+    name="loose-pieces",
+    title="Loose specks",
+    severity="info",
+    category="geometry",
+    description=(
+        "Pieces of a part smaller than one line width square by one layer, by Bambu "
+        "Studio's default line width and layer height."
+    ),
+    sources=(src.LINE_WIDTH, src.LAYER_HEIGHT),
+    check=_loose_pieces,
+    needs=frozenset({"geometry"}),
 )
 
 
@@ -654,6 +881,9 @@ BUILTIN: tuple[Analyzer, ...] = (
     NON_MANIFOLD,
     OPEN_EDGES,
     OVERHANGS,
+    BED_GAPS,
+    FLOATING_STARTS,
+    LOOSE_PIECES,
     SILK_GLOSS,
     SILK_NOZZLE,
     SILK_PLATE,

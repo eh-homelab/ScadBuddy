@@ -1998,6 +1998,54 @@ def test_a_layout_part_without_paint_is_saved_as_before(tmp_path: Path) -> None:
     assert PlateLayout.load(tmp_path / LAYOUT_NAME).plates[0].parts[0].paint is None
 
 
+def _layout_of(parts: list[ColourPart], warnings: list[str]) -> PlateLayout:
+    return PlateLayout(
+        [single_plate(parts)],
+        [part.colour for part in parts],
+        warnings,
+        BoundingBox(min=(0, 0, 0), max=(1, 1, 1), size=(1, 1, 1)),
+        [tuple(PartSource(RAW_RENDER_NAME) for _ in parts)],
+    )
+
+
+def _opened(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """``mesh`` without its first triangle: three open edges."""
+    return trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces[1:], process=False)
+
+
+def test_a_part_that_is_not_closed_is_a_warning_with_its_edge_counts() -> None:
+    """#10166: `PartInfo.watertight` false reached nobody; the render says it now."""
+    closed = ColourPart(1, "Color 1", "#FF0000", trimesh.creation.box((1, 1, 1)))
+    holed = ColourPart(2, "Color 2", "#00FF00", _opened(trimesh.creation.box((1, 1, 1))))
+    touching = trimesh.util.concatenate(
+        [
+            trimesh.creation.box((1, 1, 1)),
+            trimesh.creation.box((1, 1, 1)).apply_translation((1, 1, 0)),
+        ]
+    )
+    shared = ColourPart(3, "Color 3", "#0000FF", cast(trimesh.Trimesh, touching))
+    assert jobs.open_part_warnings(_layout_of([closed, holed, shared], [])) == [
+        "#00FF00: Color 2 is not a closed solid (3 open and 0 non-manifold edges); "
+        "a slicer may report it or slice it wrongly",
+        "#0000FF: Color 3 is not a closed solid (0 open and 1 non-manifold edges); "
+        "a slicer may report it or slice it wrongly",
+    ]
+
+
+def test_a_split_fallback_part_has_its_own_warning_and_no_open_part_warning() -> None:
+    holed = ColourPart(1, "Color 1", "#00FF00", _opened(trimesh.creation.box((1, 1, 1))))
+    fallback = f"#00FF00: the solid render was empty; {solids_module.SPLIT_FALLBACK}"
+    assert jobs.open_part_warnings(_layout_of([holed], [fallback])) == []
+    assert jobs.open_part_warnings(_layout_of([holed], [UNCOLOURED_WARNING])) == []
+
+
+def test_a_negative_part_gets_no_open_part_warning() -> None:
+    holed = ColourPart(
+        1, "Cutter", "#00FF00", _opened(trimesh.creation.box((1, 1, 1))), negative=True
+    )
+    assert jobs.open_part_warnings(_layout_of([holed], [])) == []
+
+
 class _WatchedET:
     """`xml.etree.ElementTree` with its `fromstring` replaced."""
 

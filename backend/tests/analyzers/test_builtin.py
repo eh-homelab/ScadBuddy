@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pytest
@@ -10,6 +11,9 @@ import trimesh
 
 from scadbuddy.analyzers import builtin
 from scadbuddy.analyzers.builtin import (
+    BED_GAPS,
+    FLOATING_STARTS,
+    LOOSE_PIECES,
     LOW_FILAMENT,
     NON_MANIFOLD,
     OPEN_EDGES,
@@ -34,6 +38,7 @@ from scadbuddy.render.bambu3mf import (
     single_plate,
     write_plates_3mf,
 )
+from scadbuddy.render.geometry import GeometryAnalysis, analyze_geometry
 from scadbuddy.render.plate import PlateFitError, plate_for
 from scadbuddy.render.split import ColourPart
 from tests.analyzers.conftest import (
@@ -166,6 +171,72 @@ def test_supports_the_print_turns_on_end_the_overhang_finding(
 
 def test_a_cube_has_no_overhang() -> None:
     assert _run(OVERHANGS, geometry=geometry_of(cube())) == []
+
+
+# --- SB1004-SB1006 (#10166) ---------------------------------------------------------
+
+
+def _slab(size: tuple[float, float, float], at: tuple[float, float, float]) -> trimesh.Trimesh:
+    box: trimesh.Trimesh = trimesh.creation.box(extents=size)
+    box.apply_translation(np.array(at) + np.array(size) / 2)
+    return box
+
+
+def test_a_part_a_hair_above_the_bed_is_a_warning_on_that_part() -> None:
+    geometry = geometry_of(cube(at=(0, 0, -0.01)), cube(at=(10, 0, 0)))
+    [found] = _run(BED_GAPS, geometry=geometry)
+    assert (found.id, found.key, found.severity) == ("SB1004", "SB1004:part-2-gap", "warning")
+    assert "0.010 mm above the bed" in found.message
+    assert found.location is not None and found.location.part == 2
+    assert found.evidence[0].value == pytest.approx(0.01)
+    assert _run(BED_GAPS, geometry=geometry_of(cube(), cube(at=(10, 0, 0)))) == []
+
+
+def test_a_part_placed_below_the_bed_is_a_warning_with_its_depth() -> None:
+    geometry = analyze_geometry([part(cube())], placed_z=-0.5)
+    [found] = _run(BED_GAPS, geometry=geometry)
+    assert found.key == "SB1004:part-1-below_bed"
+    assert "0.500 mm below the bed" in found.message
+
+
+def _floating_geometry() -> GeometryAnalysis:
+    return geometry_of(cube(), _slab((2, 2, 1), (15, 3, 5)))
+
+
+def test_a_floating_start_is_a_warning_with_the_supports_fix() -> None:
+    [found] = _run(FLOATING_STARTS, geometry=_floating_geometry())
+    assert (found.id, found.severity) == ("SB1005", "warning")
+    assert found.message.startswith("1 place in the model starts in mid-air")
+    assert [fix.id for fix in found.fixes] == ["enable-support"]
+    assert found.location is not None and found.location.bbox is not None
+    assert found.location.bbox.min[2] == pytest.approx(5.0)
+    values = {row.label: row.value for row in found.evidence}
+    assert values["floating starts"] == 1
+    assert values["lowest"] == pytest.approx(5.0)
+    assert "5.0 mm up" in str(values["start 1"])
+    assert "floating regions" in found.sources[1].quote
+
+
+def test_supports_the_print_turns_on_end_the_floating_finding() -> None:
+    request = AnalysisRequest(supports=SupportsChoice(enabled=True))
+    assert _run(FLOATING_STARTS, geometry=_floating_geometry(), request=request) == []
+
+
+def test_a_model_that_rests_on_itself_has_no_floating_finding() -> None:
+    assert _run(FLOATING_STARTS, geometry=geometry_of(tee())) == []
+
+
+def test_specks_in_a_part_are_a_suggestion_on_that_part() -> None:
+    mesh = cast(
+        trimesh.Trimesh,
+        trimesh.util.concatenate([cube(), cube(size=0.1, at=(20, 0, 0))]),
+    )
+    [found] = _run(LOOSE_PIECES, geometry=geometry_of(mesh))
+    assert (found.id, found.key, found.severity) == ("SB1006", "SB1006:part-1", "info")
+    assert "1 loose piece under 0.035 mm\u00b3" in found.message
+    assert found.location is not None and found.location.bbox is not None
+    assert found.location.bbox.size[0] == pytest.approx(0.1)
+    assert _run(LOOSE_PIECES, geometry=geometry_of(cube())) == []
 
 
 # --- SB2001-SB2003 ------------------------------------------------------------------

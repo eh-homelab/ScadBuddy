@@ -244,7 +244,13 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   transfer: a painted part's `.paint.json` codes carried onto its rendered solid by the
   render's `paint` stage, `render/jobs.py` `paint_layout`; a layout part names its carried
   codes file, `PartSource.paint`), `locate.py` (the scene object a weak joint is in).
-  `render/geometry.py` `weak_joints` finds where a print snaps; `render/meshmatch.py`
+  `render/geometry.py` `weak_joints` finds where a print snaps; its `bed_gaps`,
+  `floating_starts` and `_loose_pieces` (#10166) measure a part off the bed, a layer island
+  with nothing under it and specks too small to print, which `analyzers/builtin.py` reports
+  as SB1004, SB1005 and SB1006 (the method and its time bounds are in the module's
+  docstring; a change to what the analysis stores raises `ANALYSIS_VERSION`). The agent's
+  `print_output` runs the analyzers before a print and refuses an open error finding
+  (`agent/src/tools/print.ts` `analysePrint`); the print dialog blocks on none. `render/meshmatch.py`
   matches points and triangles in numpy (trimesh's proximity needs rtree, not installed).
 - `backend/scadbuddy/workflows/arrange.py` — Arrange's packer (spec 2026-09-27 §7): goals,
   quarter turns, filament signatures, every plate checked with `plate.fit_problem`;

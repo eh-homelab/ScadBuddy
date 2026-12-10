@@ -97,6 +97,10 @@ describe.skipIf(!TEST_DATABASE_URL)(`session resources in Postgres${TEST_DATABAS
           },
         }),
       ),
+      // #10166: print_output runs the analyzers before the print; nothing found here.
+      http.post(`${BACKEND}/api/v1/analyzers/run`, () =>
+        HttpResponse.json({ summary: { headline: 'No problems found', errors: 0, warnings: 0, suggestions: 0 }, diagnostics: [], skipped: [], scopes: [] }),
+      ),
       http.post(`${BACKEND}/api/v1/print/library/5/run`, () =>
         HttpResponse.json({ id: RUN, status: 'running', created_at: '2026-12-01T00:00:00Z' }, { status: 202 }),
       ),

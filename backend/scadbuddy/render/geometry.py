@@ -86,6 +86,36 @@ Methods and their limits
     `split_at_plane` edit with a joint sized to the section as `edit_scene` sizes one.
     It knows nothing of the layer height actually printed or of the material.
 
+    *Bed gaps* (#10166). Each part's lowest vertex against the bed. A part that starts
+    above the bed by less than :data:`LAYER_MM` leaves a gap, or another part's skin,
+    under its first layer: the placement drops the lowest vertex of the whole model to
+    the bed (`render/plate.py` `centre_on_plate`) and checks no part on its own. A gap
+    under :data:`BED_GAP_MIN_MM` is number noise and is not reported. With the plate's
+    build item known (:func:`analyze_3mf`, a plate of one build item), a part that
+    reaches below z 0 once placed is reported too.
+
+    *Floating starts* (#10166). The parts together are cut level at the middle of each
+    :data:`LAYER_MM` layer up from the bed and each cut is drawn on a grid of
+    :data:`FLOAT_CELL_MM` cells (a row's cells flip at each boundary crossing, so a
+    part must be closed). An island of a layer that touches no cell of the layer
+    below, grown by :data:`FLOAT_REACH_CELLS` cells, starts in mid-air. The first
+    layer rests on the bed. The grid has at most :data:`FLOAT_MAX_CELLS` cells
+    (coarser cells on a larger model) and the check stops after
+    :data:`FLOAT_MAX_LAYERS` layers, so the cost is bounded; it is skipped when a
+    part is a split mesh or has an open edge. It knows nothing of supports, of the
+    layer height actually printed, or of a bridge: an island that the layer above
+    joins to the model is still reported, because its own layer prints on air.
+
+    *Loose pieces* (#10166). A part's islands whose enclosed volume is under
+    :data:`SPECK_MM3`, one line width square by one layer: less than the slicer can
+    print as one dot. Only a part with more than one island is looked at.
+
+    Measured on 2026-12-09 with :func:`analyze_3mf` on a model of 741,040 triangles in
+    four parts, 96 mm tall (the defective print of #10166; one process on a WSL2
+    laptop): floating starts 7.5 s over 480 layers of a 0.1 mm grid, loose pieces
+    under 1 s, bed gaps no measurable time; the whole analysis 37.6 s, 32.8 s before
+    these three.
+
 Not covered yet (see #284): bridges, text height at the chosen detail, and any
 mapping of a location back to ``.scad`` source lines.
 """
@@ -128,7 +158,8 @@ from scadbuddy.render.split import ColourPart, normalise_colour
 
 #: Bumped whenever a measurement changes meaning, so a cached analysis written by
 #: an older version is computed again rather than served. 3: weak joints (#2146).
-ANALYSIS_VERSION = 3
+#: 4: bed gaps, floating starts and loose pieces (#10166).
+ANALYSIS_VERSION = 4
 
 #: Overhang buckets, in degrees below horizontal.
 OVERHANG_ANGLES = (45, 60, 75)
@@ -170,6 +201,24 @@ MAX_WEAK_PIECES = 64
 MAX_WEAK_ATTEMPTS = 4 * MAX_WEAK_JOINTS
 #: Two parts' islands are one piece where they share a vertex within this, mm.
 TOUCH_MM = 1e-3
+#: Every BBL process preset's layer height and line width, which it inherits from
+#: ``fdm_process_common.json`` (``"layer_height": "0.2"``, ``"line_width": "0.42"``):
+#: https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/resources/profiles/BBL/process/fdm_process_common.json
+LAYER_MM = 0.2
+LINE_WIDTH_MM = 0.42
+#: A piece under one line width square by one layer is a speck.
+SPECK_MM3 = LINE_WIDTH_MM * LINE_WIDTH_MM * LAYER_MM
+#: A part this little above the bed, or below z 0, is number noise, not a gap.
+BED_GAP_MIN_MM = 1e-4
+MAX_LOOSE_BOXES = 20
+#: The floating-start grid: its cell, the most cells (a larger model gets coarser
+#: cells), the most layers, and how far (in cells) the layer below reaches sideways
+#: as support.
+FLOAT_CELL_MM = 0.1
+FLOAT_MAX_CELLS = 1 << 21
+FLOAT_MAX_LAYERS = 2000
+FLOAT_REACH_CELLS = 2
+MAX_FLOATING_STARTS = 100
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
@@ -281,6 +330,47 @@ class WeakJoint(BaseModel):
     suggestion: SplitSuggestion
 
 
+class BedGap(BaseModel):
+    """A part that does not start at the bed (#10166)."""
+
+    #: ``gap``: it starts above the bed by less than a layer, so a gap or another
+    #: part's skin is under its first layer. ``below_bed``: it reaches below z 0 once
+    #: the plate's build item has placed it.
+    kind: Literal["gap", "below_bed"]
+    part: int
+    colour: str
+    #: The part's lowest vertex, in model coordinates.
+    low_z: float
+    #: How far above the bed it starts (``gap``), or below z 0 it reaches (``below_bed``).
+    distance_mm: float
+
+
+class FloatingStart(BaseModel):
+    """An island of a layer with nothing under it in the layer below (#10166)."""
+
+    #: The bottom of its layer, in model coordinates, and that as a height over the bed.
+    z: float
+    height_mm: float
+    centre: Point
+    bbox: BoundingBox
+    area_mm2: float
+
+
+class LoosePieces(BaseModel):
+    """A part's islands under :data:`SPECK_MM3` (#10166)."""
+
+    part: int
+    colour: str
+    #: Every island of the part, and those that are specks.
+    pieces: int
+    loose: int
+    loose_volume_mm3: float
+    #: The largest speck's volume.
+    largest_mm3: float
+    #: A box per speck, smallest first, at most :data:`MAX_LOOSE_BOXES`.
+    boxes: list[BoundingBox] = Field(default_factory=list)
+
+
 class GeometryAnalysis(BaseModel):
     """What :func:`analyze_geometry` measured. See the module docstring for methods."""
 
@@ -305,6 +395,21 @@ class GeometryAnalysis(BaseModel):
     smallest_feature: FeatureEstimate | None = None
     #: Where a piece is narrow enough to snap (spec 2026-10-11 §9), narrowest first.
     weak_joints: list[WeakJoint] = Field(default_factory=list)
+    #: Parts that start just above the bed or reach below it (#10166), by part.
+    bed_gaps: list[BedGap] = Field(default_factory=list)
+    #: Where a layer starts in mid-air (#10166), lowest first, at most
+    #: :data:`MAX_FLOATING_STARTS`; ``floating_total`` counts every one found.
+    floating_starts: list[FloatingStart] = Field(default_factory=list)
+    floating_total: int = 0
+    #: False when the check was skipped: a split part, or one with an open edge.
+    floating_checked: bool = False
+    #: True when the model has more layers than :data:`FLOAT_MAX_LAYERS`: the layers
+    #: above that were not looked at.
+    floating_truncated: bool = False
+    #: The grid cell the floating check used, mm.
+    floating_cell_mm: float | None = None
+    #: Parts with specks (#10166), by part.
+    loose_pieces: list[LoosePieces] = Field(default_factory=list)
 
 
 def _box(low: FloatArray, high: FloatArray) -> BoundingBox:
@@ -365,8 +470,9 @@ def parts_from_3mf(path: Path | IO[bytes], plate: int = 1) -> list[ColourPart]:
     return _plate_parts(path, plate)[0]
 
 
-def _plate_parts(path: Path | IO[bytes], plate: int) -> tuple[list[ColourPart], int]:
-    """The plate's parts and how many plates the 3MF has."""
+def _plate_parts(path: Path | IO[bytes], plate: int) -> tuple[list[ColourPart], int, float | None]:
+    """The plate's parts, how many plates the 3MF has, and the z its build item moves
+    the model by (`_placed_z`)."""
     try:
         return _read_parts(path, plate)
     except (zipfile.BadZipFile, ET.ParseError, zlib.error, EOFError, ValueError) as error:
@@ -402,7 +508,25 @@ def _placed(
     return moved, faces[:, ::-1] if mirrors else faces
 
 
-def _read_parts(path: Path | IO[bytes], plate: int) -> tuple[list[ColourPart], int]:
+def _placed_z(archive: zipfile.ZipFile, assembly_ids: Sequence[str]) -> float | None:
+    """The z a plate's one build item moves its model by; None for a plate of several
+    build items (each object has its own) or an item with no readable transform."""
+    if len(assembly_ids) != 1:
+        return None
+    root = parse_model(archive, ROOT_MODEL_NAME).root
+    for item in root.iter(f"{{{CORE_NS}}}item"):
+        if item.get("objectid") != assembly_ids[0]:
+            continue
+        values = (item.get("transform") or IDENTITY).split()
+        try:
+            z = float(values[11])
+        except (IndexError, ValueError):
+            return None
+        return z if math.isfinite(z) else None
+    return None
+
+
+def _read_parts(path: Path | IO[bytes], plate: int) -> tuple[list[ColourPart], int, float | None]:
     parts: list[ColourPart] = []
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
@@ -465,7 +589,8 @@ def _read_parts(path: Path | IO[bytes], plate: int) -> tuple[list[ColourPart], i
                     mesh=trimesh.Trimesh(vertices=vertices, faces=faces, process=False),
                 )
             )
-    return parts, len(laid_out)
+        placed_z = _placed_z(archive, chosen.assembly_ids)
+    return parts, len(laid_out), placed_z
 
 
 def _welded(mesh: trimesh.Trimesh) -> tuple[FloatArray, IntArray]:
@@ -827,18 +952,298 @@ def weak_joints(
     return found[:MAX_WEAK_JOINTS]
 
 
+def edge_defects(mesh: trimesh.Trimesh) -> tuple[int, int]:
+    """``mesh``'s open and non-manifold edge counts, as the analysis counts them
+    (vertices merged by coordinate; see the module docstring, "Edges")."""
+    _, faces = _welded(mesh)
+    if len(faces) == 0:
+        return 0, 0
+    _, counts = _edge_counts(faces)
+    return int((counts == 1).sum()), int((counts > 2).sum())
+
+
+def bed_gaps(
+    lows: Sequence[float | None],
+    numbers: Sequence[int],
+    colours: Sequence[str],
+    bed_z: float,
+    placed_z: float | None = None,
+) -> list[BedGap]:
+    """Each part that starts above the bed by less than a layer, and, with the build
+    item's ``placed_z``, each that reaches below z 0 once placed. ``lows`` is each
+    part's lowest vertex (None for a part with no triangles)."""
+    found: list[BedGap] = []
+    for low, number, colour in zip(lows, numbers, colours, strict=True):
+        if low is None:
+            continue
+        if placed_z is not None and low + placed_z < -BED_GAP_MIN_MM:
+            found.append(
+                BedGap(
+                    kind="below_bed",
+                    part=number,
+                    colour=colour,
+                    low_z=low,
+                    distance_mm=-(low + placed_z),
+                )
+            )
+        gap = low - bed_z
+        if BED_GAP_MIN_MM < gap < LAYER_MM - BED_GAP_MIN_MM:
+            found.append(BedGap(kind="gap", part=number, colour=colour, low_z=low, distance_mm=gap))
+    return found
+
+
+def _loose_pieces(
+    vertices: FloatArray, faces: IntArray, labels: IntArray, number: int, colour: str
+) -> LoosePieces | None:
+    """The part's islands under :data:`SPECK_MM3`, from its island ``labels`` per
+    vertex; None when it is one island or none is that small."""
+    islands, compact = np.unique(labels[faces[:, 0]], return_inverse=True)
+    if len(islands) < 2:
+        return None
+    corners = vertices[faces]
+    signed = np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6.0
+    volumes = np.abs(np.bincount(compact, weights=signed, minlength=len(islands)))
+    loose = np.flatnonzero(volumes < SPECK_MM3)
+    if len(loose) == 0:
+        return None
+    order = loose[np.argsort(volumes[loose], kind="stable")]
+    boxes: list[BoundingBox] = []
+    for island in order[:MAX_LOOSE_BOXES]:
+        points = corners[compact == island].reshape(-1, 3)
+        boxes.append(_box(points.min(axis=0), points.max(axis=0)))
+    return LoosePieces(
+        part=number,
+        colour=colour,
+        pieces=len(islands),
+        loose=len(loose),
+        loose_volume_mm3=float(volumes[loose].sum()),
+        largest_mm3=float(volumes[loose].max()),
+        boxes=boxes,
+    )
+
+
+def _layer_cut(
+    layer: npt.NDArray[np.bool_],
+    triangles: FloatArray,
+    z: float,
+    x0: float,
+    y0: float,
+    cell: float,
+) -> None:
+    """Add to ``layer`` (rows, columns) the cells whose centres are inside the level
+    cut of closed ``triangles`` (n, 3, 3) at ``z``. Each triangle the plane crosses
+    gives one boundary segment; a row's cells flip at each segment that crosses the
+    row's centre line. Only the rows and columns the cut spans are worked on."""
+    rows, columns = layer.shape
+    above = triangles[:, :, 2] > z
+    crossing = ~((above[:, 0] == above[:, 1]) & (above[:, 1] == above[:, 2]))
+    cut = triangles[crossing]
+    if len(cut) == 0:
+        return
+    above = above[crossing]
+    height = cut[:, :, 2] - z
+    ends: list[FloatArray] = []
+    for first, second in ((0, 1), (1, 2), (2, 0)):
+        crosses = above[:, first] != above[:, second]
+        span = np.where(crosses, height[:, first] - height[:, second], 1.0)
+        along = np.where(crosses, height[:, first] / span, np.nan)
+        ends.append(cut[:, first, :2] + (cut[:, second, :2] - cut[:, first, :2]) * along[:, None])
+    points = np.stack(ends, axis=1)
+    real = ~np.isnan(points[:, :, 0])
+    # Exactly two of a crossed triangle's three edges cross the plane.
+    start = np.where(real[:, 0:1], points[:, 0], points[:, 1])
+    end = np.where(real[:, 2:3], points[:, 2], points[:, 1])
+    row_a = (start[:, 1] - y0) / cell - 0.5
+    row_b = (end[:, 1] - y0) / cell - 0.5
+    low = np.clip(np.ceil(np.minimum(row_a, row_b)).astype(np.int64), 0, rows)
+    high = np.clip(np.ceil(np.maximum(row_a, row_b)).astype(np.int64), 0, rows)
+    count = np.maximum(high - low, 0)
+    total = int(count.sum())
+    if total == 0:
+        return
+    segment = np.repeat(np.arange(len(start)), count)
+    row = low[segment] + (np.arange(total) - np.repeat(np.cumsum(count) - count, count))
+    share = (row - row_a[segment]) / (row_b[segment] - row_a[segment])
+    x = start[segment, 0] + (end[segment, 0] - start[segment, 0]) * share
+    column = np.clip(np.ceil((x - x0) / cell - 0.5).astype(np.int64), 0, columns)
+    top, left = int(row.min()), int(column.min())
+    tall, wide = int(row.max()) - top + 1, int(column.max()) - left + 1
+    flips = np.zeros(tall * wide, dtype=bool)
+    np.logical_xor.at(flips, (row - top) * wide + (column - left), True)
+    inside = np.logical_xor.accumulate(flips.reshape(tall, wide), axis=1)
+    layer[top : top + tall, left : left + wide] |= inside
+
+
+def _reach(mask: npt.NDArray[np.bool_], cells: int) -> npt.NDArray[np.bool_]:
+    """``mask`` grown by ``cells`` in every direction (a square)."""
+    wide = mask.copy()
+    for step in range(1, cells + 1):
+        wide[:, step:] |= mask[:, :-step]
+        wide[:, :-step] |= mask[:, step:]
+    grown = wide.copy()
+    for step in range(1, cells + 1):
+        grown[step:] |= wide[:-step]
+        grown[:-step] |= wide[step:]
+    return grown
+
+
+def _unsupported_islands(
+    layer: npt.NDArray[np.bool_], support: npt.NDArray[np.bool_]
+) -> list[tuple[int, int, int, int, int, float, float]]:
+    """The islands of ``layer`` (cells joined by a side or a corner) with no cell in
+    ``support``: each as its cell count, its first and last row, its first and last
+    column, and its centre (column, row). Islands are found over each row's runs of
+    cells, so the cost follows the outline, not the area."""
+    rows, columns = layer.shape
+    width = columns + 1
+    padded = np.zeros((rows, width + 1), dtype=bool)
+    padded[:, 1:-1] = layer
+    # A row starts and ends outside the layer, so its changes alternate: a run's
+    # start, then its end.
+    changes = np.flatnonzero(padded[:, 1:] != padded[:, :-1])
+    if len(changes) == 0:
+        return []
+    run_row, run_start = np.divmod(changes[0::2], width)
+    run_end = changes[1::2] % width
+    held = np.zeros(rows * columns + 1, dtype=np.uint32)
+    held[:-1] = (layer & support).reshape(-1)
+    bounds = np.stack([run_row * columns + run_start, run_row * columns + run_end], axis=1)
+    supported = np.add.reduceat(held, bounds.reshape(-1))[0::2] > 0
+    # Each run's neighbours in the row above it: runs are in row then column order,
+    # and one row's runs do not overlap, so the ones a run touches are consecutive.
+    start_key = run_row * width + run_start
+    end_key = run_row * width + run_end
+    first = np.searchsorted(end_key, (run_row - 1) * width + run_start, side="left")
+    last = np.searchsorted(start_key, (run_row - 1) * width + run_end, side="right")
+    count = np.maximum(last - first, 0)
+    total = int(count.sum())
+    lower = np.repeat(np.arange(len(run_row)), count)
+    upper = first[lower] + (np.arange(total) - np.repeat(np.cumsum(count) - count, count))
+    labels = np.arange(len(run_row), dtype=np.int64)
+    while total:
+        low = np.minimum(labels[lower], labels[upper])
+        updated = labels.copy()
+        np.minimum.at(updated, lower, low)
+        np.minimum.at(updated, upper, low)
+        updated = updated[updated]
+        if np.array_equal(updated, labels):
+            break
+        labels = updated
+    island_supported = np.zeros(len(run_row), dtype=bool)
+    np.logical_or.at(island_supported, labels, supported)
+    floating = np.flatnonzero(~island_supported[labels])
+    found: list[tuple[int, int, int, int, int, float, float]] = []
+    for island in np.unique(labels[floating]):
+        runs = floating[labels[floating] == island]
+        length = run_end[runs] - run_start[runs]
+        cells = int(length.sum())
+        centre_column = float((length * (run_start[runs] + run_end[runs] - 1) / 2.0).sum() / cells)
+        centre_row = float((length * run_row[runs]).sum() / cells)
+        found.append(
+            (
+                cells,
+                int(run_row[runs].min()),
+                int(run_row[runs].max()),
+                int(run_start[runs].min()),
+                int(run_end[runs].max()) - 1,
+                centre_column,
+                centre_row,
+            )
+        )
+    return found
+
+
+def floating_starts(
+    meshes: Sequence[tuple[FloatArray, IntArray]], low: FloatArray, high: FloatArray
+) -> tuple[list[FloatingStart], int, bool, float]:
+    """Where a layer of the closed ``meshes`` together (vertices and faces each) starts
+    in mid-air, between the model's ``low`` and ``high`` corners: the starts (at most
+    :data:`MAX_FLOATING_STARTS`, lowest first), how many there are, whether the layers
+    ran out before the model did, and the grid's cell. See the module docstring."""
+    bed_z = float(low[2])
+    span = np.maximum(high[:2] - low[:2], 0.0)
+    cell = max(FLOAT_CELL_MM, math.sqrt(float(span[0] * span[1]) / FLOAT_MAX_CELLS))
+    x0, y0 = float(low[0]) - cell, float(low[1]) - cell
+    shape = (math.ceil(span[1] / cell) + 2, math.ceil(span[0] / cell) + 2)
+    layers = math.ceil((float(high[2]) - bed_z) / LAYER_MM - 1e-9)
+    truncated = layers > FLOAT_MAX_LAYERS
+    layers = min(layers, FLOAT_MAX_LAYERS)
+    # Each mesh's triangles listed under every layer they may cross (one layer more on
+    # each side than the heights say, so rounding drops none; `_layer_cut` decides).
+    solids: list[tuple[FloatArray, IntArray, IntArray]] = []
+    for vertices, faces in meshes:
+        if len(faces) == 0:
+            continue
+        triangles = vertices[faces]
+        heights = (triangles[:, :, 2] - bed_z) / LAYER_MM - 0.5
+        first = np.clip(np.floor(heights.min(axis=1)).astype(np.int64) - 1, 0, layers)
+        last = np.clip(np.ceil(heights.max(axis=1)).astype(np.int64) + 1, 0, layers)
+        count = last - first
+        triangle = np.repeat(np.arange(len(faces)), count)
+        of_layer = first[triangle] + (
+            np.arange(int(count.sum())) - np.repeat(np.cumsum(count) - count, count)
+        )
+        order = np.argsort(of_layer, kind="stable")
+        starts = np.searchsorted(of_layer[order], np.arange(layers + 1))
+        solids.append((triangles, triangle[order], starts))
+    found: list[FloatingStart] = []
+    total = 0
+    below: npt.NDArray[np.bool_] | None = None
+    for index in range(layers):
+        z = bed_z + (index + 0.5) * LAYER_MM
+        layer = np.zeros(shape, dtype=bool)
+        for triangles, listed, starts in solids:
+            crossed = listed[starts[index] : starts[index + 1]]
+            if len(crossed):
+                _layer_cut(layer, triangles[crossed], z, x0, y0, cell)
+        if below is not None and layer.any():
+            support = _reach(below, FLOAT_REACH_CELLS)
+            islands = _unsupported_islands(layer, support) if (layer & ~support).any() else []
+            bottom = bed_z + index * LAYER_MM
+            total += len(islands)
+            for cells, row_a, row_b, column_a, column_b, column, row in islands[
+                : MAX_FLOATING_STARTS - len(found)
+            ]:
+                found.append(
+                    FloatingStart(
+                        z=bottom,
+                        height_mm=index * LAYER_MM,
+                        centre=(
+                            x0 + (column + 0.5) * cell,
+                            y0 + (row + 0.5) * cell,
+                            bottom + LAYER_MM / 2,
+                        ),
+                        bbox=_box(
+                            np.array([x0 + column_a * cell, y0 + row_a * cell, bottom]),
+                            np.array(
+                                [
+                                    x0 + (column_b + 1) * cell,
+                                    y0 + (row_b + 1) * cell,
+                                    bottom + LAYER_MM,
+                                ]
+                            ),
+                        ),
+                        area_mm2=cells * cell * cell,
+                    )
+                )
+        below = layer
+    return found, total, truncated, cell
+
+
 def analyze_geometry(
     parts: Sequence[ColourPart],
     *,
     split: Collection[str] = (),
     extruders: Sequence[int] | None = None,
+    placed_z: float | None = None,
 ) -> GeometryAnalysis:
     """Measure ``parts`` (one mesh per part; ``extruders`` gives each part's extruder).
 
     ``split`` names the colours whose mesh is the preview split rather than a closed
     solid; their edges are not checked. ``extruders`` numbers the parts when they
-    are not extruders 1, 2, ... in order, as on a later plate. See the module
-    docstring for each method.
+    are not extruders 1, 2, ... in order, as on a later plate. ``placed_z`` is the z
+    the plate's build item moves the model by, when one item places every part. See
+    the module docstring for each method.
     """
     if extruders is not None and len(extruders) != len(parts):
         raise ValueError("one extruder per part")
@@ -873,6 +1278,7 @@ def analyze_geometry(
     samples = 0
     feature: FeatureEstimate | None = None
     islands = 0
+    loose: list[LoosePieces] = []
 
     numbers = list(extruders) if extruders is not None else range(1, len(parts) + 1)
     for part_index, (number, part, (vertices, faces)) in enumerate(
@@ -1002,6 +1408,10 @@ def analyze_geometry(
         island_highs = np.maximum.reduceat(points, starts, axis=0)
         extents = (island_highs - island_lows).min(axis=1)
         islands += len(starts)
+        if source == "solid" and len(starts) > 1:
+            specks = _loose_pieces(vertices, faces, labels, number, part.colour)
+            if specks is not None:
+                loose.append(specks)
         smallest = int(np.argmin(extents))
         if feature is None or float(extents[smallest]) < feature.min_extent_mm:
             feature = FeatureEstimate(
@@ -1013,6 +1423,25 @@ def analyze_geometry(
             )
 
     joints = weak_joints(parts, welded, list(numbers), split)
+    gaps = bed_gaps(
+        [float(vertices[:, 2].min()) if len(faces) else None for vertices, faces in welded],
+        list(numbers),
+        [part.colour for part in parts],
+        bed_z,
+        placed_z,
+    )
+    # A cut of an open mesh has no inside, so the floating check needs closed parts.
+    closed = all(
+        result.triangles == 0 or (result.edges_checked and result.open_edges == 0)
+        for result in part_results
+    )
+    starts_found: list[FloatingStart] = []
+    floating_total, floating_truncated = 0, False
+    floating_cell: float | None = None
+    if closed:
+        starts_found, floating_total, floating_truncated, floating_cell = floating_starts(
+            welded, low, high
+        )
 
     footprint: BoundingBox | None = None
     ratio: float | None = None
@@ -1053,16 +1482,24 @@ def analyze_geometry(
         thinnest_wall=wall,
         smallest_feature=feature,
         weak_joints=joints,
+        bed_gaps=gaps,
+        floating_starts=starts_found,
+        floating_total=floating_total,
+        floating_checked=closed,
+        floating_truncated=floating_truncated,
+        floating_cell_mm=floating_cell,
+        loose_pieces=loose,
     )
 
 
 def analyze_3mf(path: Path, *, warnings: Sequence[str] = (), plate: int = 1) -> GeometryAnalysis:
     """:func:`analyze_geometry` over one plate of a ScadBuddy 3MF, with the render's
     warnings saying which parts are split fallbacks."""
-    parts, plates = _plate_parts(path, plate)
+    parts, plates, placed_z = _plate_parts(path, plate)
     analysis = analyze_geometry(
         parts,
         split=split_colours(warnings, [part.colour for part in parts]),
         extruders=[part.material_index for part in parts],
+        placed_z=placed_z,
     )
     return analysis.model_copy(update={"plate": plate, "plates": plates})
