@@ -99,10 +99,18 @@ Methods and their limits
     :data:`FLOAT_CELL_MM` cells (a row's cells flip at each boundary crossing, so a
     part must be closed). An island of a layer that touches no cell of the layer
     below, grown by :data:`FLOAT_REACH_CELLS` cells, starts in mid-air. The first
-    layer rests on the bed. The grid has at most :data:`FLOAT_MAX_CELLS` cells
-    (coarser cells on a larger model) and the check stops after
-    :data:`FLOAT_MAX_LAYERS` layers, so the cost is bounded; it is skipped when a
-    part is a split mesh or has an open edge. It knows nothing of supports, of the
+    layer rests on the bed. A mesh can be an imported, untrusted model, so every
+    allocation is bounded: the grid has at most :data:`FLOAT_MAX_CELLS` cells and
+    :data:`FLOAT_MAX_SIDE` cells along a side, and the layers times the cells stay
+    under :data:`FLOAT_MAX_GRID_WORK` (coarser cells on a larger model); the check
+    stops after :data:`FLOAT_MAX_LAYERS` layers (``floating_truncated``). It is
+    skipped, with the reason in ``floating_skipped``, when a part is a split mesh or
+    has an open edge (``open_part``), when a coordinate is not finite or the model is
+    larger than :data:`FLOAT_MAX_EXTENT_MM` (``extent``), and when the triangles
+    cross more layers or grid rows than :data:`FLOAT_MAX_PAIRS`,
+    :data:`FLOAT_MAX_CUT_CROSSINGS` or :data:`FLOAT_MAX_CROSSINGS` allow (``work``).
+    The bed gaps read one number per part and the loose pieces one pass over a part's
+    triangles, so neither makes a grid. It knows nothing of supports, of the
     layer height actually printed, or of a bridge: an island that the layer above
     joins to the model is still reported, because its own layer prints on air.
 
@@ -129,7 +137,7 @@ import zipfile
 import zlib
 from collections.abc import Collection, Sequence
 from pathlib import Path
-from typing import IO, Literal
+from typing import IO, Literal, NamedTuple
 
 import numpy as np
 import numpy.typing as npt
@@ -218,6 +226,19 @@ FLOAT_CELL_MM = 0.1
 FLOAT_MAX_CELLS = 1 << 21
 FLOAT_MAX_LAYERS = 2000
 FLOAT_REACH_CELLS = 2
+#: The floating check's bounds against a hostile mesh (an imported model is untrusted).
+#: The grid's longest side in cells, so a long thin model cannot make a huge grid.
+FLOAT_MAX_SIDE = 1 << 14
+#: The largest model extent the check reads, mm; a larger or non-finite one is skipped.
+FLOAT_MAX_EXTENT_MM = 10_000.0
+#: Layers times cells over the whole check; a model past it gets coarser cells.
+FLOAT_MAX_GRID_WORK = 1 << 30
+#: Triangle and layer pairs listed before the first cut; past it the check is skipped.
+FLOAT_MAX_PAIRS = 16_000_000
+#: Boundary crossings of grid rows: in one cut of one mesh, and over the whole check.
+#: Past either the check is skipped.
+FLOAT_MAX_CUT_CROSSINGS = 4_000_000
+FLOAT_MAX_CROSSINGS = 200_000_000
 MAX_FLOATING_STARTS = 100
 
 FloatArray = npt.NDArray[np.float64]
@@ -330,6 +351,9 @@ class WeakJoint(BaseModel):
     suggestion: SplitSuggestion
 
 
+FloatingSkip = Literal["open_part", "extent", "work"]
+
+
 class BedGap(BaseModel):
     """A part that does not start at the bed (#10166)."""
 
@@ -401,8 +425,13 @@ class GeometryAnalysis(BaseModel):
     #: :data:`MAX_FLOATING_STARTS`; ``floating_total`` counts every one found.
     floating_starts: list[FloatingStart] = Field(default_factory=list)
     floating_total: int = 0
-    #: False when the check was skipped: a split part, or one with an open edge.
+    #: False when the check was skipped; ``floating_skipped`` says why.
     floating_checked: bool = False
+    #: Why the check was skipped: ``open_part`` (a split part, or one with an open
+    #: edge), ``extent`` (a coordinate that is not finite, or a model larger than
+    #: :data:`FLOAT_MAX_EXTENT_MM`), or ``work`` (the mesh needs more work than the
+    #: check's bounds allow). None when it ran.
+    floating_skipped: FloatingSkip | None = None
     #: True when the model has more layers than :data:`FLOAT_MAX_LAYERS`: the layers
     #: above that were not looked at.
     floating_truncated: bool = False
@@ -1022,6 +1051,25 @@ def _loose_pieces(
     )
 
 
+class _FloatingBudgetError(Exception):
+    """The floating check would pass one of its work bounds."""
+
+
+class FloatingCheck(NamedTuple):
+    """What :func:`floating_starts` found."""
+
+    #: At most :data:`MAX_FLOATING_STARTS`, lowest first.
+    starts: list[FloatingStart]
+    #: Every start found, the ones past the cap included.
+    total: int
+    #: The layers ran out before the model did.
+    truncated: bool
+    #: The grid's cell, mm; None when the check was skipped.
+    cell: float | None
+    #: Why nothing was checked; None when the check ran.
+    skipped: FloatingSkip | None = None
+
+
 def _layer_cut(
     layer: npt.NDArray[np.bool_],
     triangles: FloatArray,
@@ -1029,17 +1077,19 @@ def _layer_cut(
     x0: float,
     y0: float,
     cell: float,
-) -> None:
+) -> int:
     """Add to ``layer`` (rows, columns) the cells whose centres are inside the level
-    cut of closed ``triangles`` (n, 3, 3) at ``z``. Each triangle the plane crosses
-    gives one boundary segment; a row's cells flip at each segment that crosses the
-    row's centre line. Only the rows and columns the cut spans are worked on."""
+    cut of closed ``triangles`` (n, 3, 3) at ``z``, and return the boundary crossings
+    it drew. Each triangle the plane crosses gives one boundary segment; a row's cells
+    flip at each segment that crosses the row's centre line. Only the rows and columns
+    the cut spans are worked on. Raises :class:`_FloatingBudgetError` before it
+    allocates for more than :data:`FLOAT_MAX_CUT_CROSSINGS` crossings."""
     rows, columns = layer.shape
     above = triangles[:, :, 2] > z
     crossing = ~((above[:, 0] == above[:, 1]) & (above[:, 1] == above[:, 2]))
     cut = triangles[crossing]
     if len(cut) == 0:
-        return
+        return 0
     above = above[crossing]
     height = cut[:, :, 2] - z
     ends: list[FloatArray] = []
@@ -1060,7 +1110,9 @@ def _layer_cut(
     count = np.maximum(high - low, 0)
     total = int(count.sum())
     if total == 0:
-        return
+        return 0
+    if total > FLOAT_MAX_CUT_CROSSINGS:
+        raise _FloatingBudgetError
     segment = np.repeat(np.arange(len(start)), count)
     row = low[segment] + (np.arange(total) - np.repeat(np.cumsum(count) - count, count))
     share = (row - row_a[segment]) / (row_b[segment] - row_a[segment])
@@ -1072,6 +1124,7 @@ def _layer_cut(
     np.logical_xor.at(flips, (row - top) * wide + (column - left), True)
     inside = np.logical_xor.accumulate(flips.reshape(tall, wide), axis=1)
     layer[top : top + tall, left : left + wide] |= inside
+    return total
 
 
 def _reach(mask: npt.NDArray[np.bool_], cells: int) -> npt.NDArray[np.bool_]:
@@ -1088,12 +1141,13 @@ def _reach(mask: npt.NDArray[np.bool_], cells: int) -> npt.NDArray[np.bool_]:
 
 
 def _unsupported_islands(
-    layer: npt.NDArray[np.bool_], support: npt.NDArray[np.bool_]
-) -> list[tuple[int, int, int, int, int, float, float]]:
+    layer: npt.NDArray[np.bool_], support: npt.NDArray[np.bool_], limit: int
+) -> tuple[list[tuple[int, int, int, int, int, float, float]], int]:
     """The islands of ``layer`` (cells joined by a side or a corner) with no cell in
-    ``support``: each as its cell count, its first and last row, its first and last
-    column, and its centre (column, row). Islands are found over each row's runs of
-    cells, so the cost follows the outline, not the area."""
+    ``support``, and how many there are: each of the first ``limit`` as its cell
+    count, its first and last row, its first and last column, and its centre (column,
+    row). Islands are found over each row's runs of cells, so the cost follows the
+    outline, not the area; only ``limit`` of them are measured one by one."""
     rows, columns = layer.shape
     width = columns + 1
     padded = np.zeros((rows, width + 1), dtype=bool)
@@ -1102,7 +1156,7 @@ def _unsupported_islands(
     # start, then its end.
     changes = np.flatnonzero(padded[:, 1:] != padded[:, :-1])
     if len(changes) == 0:
-        return []
+        return [], 0
     run_row, run_start = np.divmod(changes[0::2], width)
     run_end = changes[1::2] % width
     held = np.zeros(rows * columns + 1, dtype=np.uint32)
@@ -1133,7 +1187,8 @@ def _unsupported_islands(
     np.logical_or.at(island_supported, labels, supported)
     floating = np.flatnonzero(~island_supported[labels])
     found: list[tuple[int, int, int, int, int, float, float]] = []
-    for island in np.unique(labels[floating]):
+    unsupported = np.unique(labels[floating])
+    for island in unsupported[:limit]:
         runs = floating[labels[floating] == island]
         length = run_end[runs] - run_start[runs]
         cells = int(length.sum())
@@ -1150,42 +1205,81 @@ def _unsupported_islands(
                 centre_row,
             )
         )
-    return found
+    return found, len(unsupported)
 
 
 def floating_starts(
     meshes: Sequence[tuple[FloatArray, IntArray]], low: FloatArray, high: FloatArray
-) -> tuple[list[FloatingStart], int, bool, float]:
+) -> FloatingCheck:
     """Where a layer of the closed ``meshes`` together (vertices and faces each) starts
-    in mid-air, between the model's ``low`` and ``high`` corners: the starts (at most
-    :data:`MAX_FLOATING_STARTS`, lowest first), how many there are, whether the layers
-    ran out before the model did, and the grid's cell. See the module docstring."""
+    in mid-air, between the model's ``low`` and ``high`` corners. See the module
+    docstring. The meshes are untrusted: the grid, the layers and the work are each
+    bounded, and a model past a bound that coarser cells cannot meet is skipped, with
+    the reason in :attr:`FloatingCheck.skipped`."""
+    extent = high - low
+    if not (
+        np.isfinite(low).all() and np.isfinite(high).all() and extent.max() <= FLOAT_MAX_EXTENT_MM
+    ):
+        return FloatingCheck([], 0, False, None, "extent")
     bed_z = float(low[2])
-    span = np.maximum(high[:2] - low[:2], 0.0)
-    cell = max(FLOAT_CELL_MM, math.sqrt(float(span[0] * span[1]) / FLOAT_MAX_CELLS))
-    x0, y0 = float(low[0]) - cell, float(low[1]) - cell
-    shape = (math.ceil(span[1] / cell) + 2, math.ceil(span[0] / cell) + 2)
+    span = np.maximum(extent[:2], 0.0)
     layers = math.ceil((float(high[2]) - bed_z) / LAYER_MM - 1e-9)
     truncated = layers > FLOAT_MAX_LAYERS
     layers = min(layers, FLOAT_MAX_LAYERS)
+    # The cell that keeps the grid's area, each of its sides, and the layers times
+    # the area inside their bounds.
+    area = float(span[0] * span[1])
+    cell = max(
+        FLOAT_CELL_MM,
+        math.sqrt(area / FLOAT_MAX_CELLS),
+        float(span.max()) / FLOAT_MAX_SIDE,
+        math.sqrt(area * max(layers, 1) / FLOAT_MAX_GRID_WORK),
+    )
+    x0, y0 = float(low[0]) - cell, float(low[1]) - cell
+    shape = (math.ceil(span[1] / cell) + 2, math.ceil(span[0] / cell) + 2)
     # Each mesh's triangles listed under every layer they may cross (one layer more on
     # each side than the heights say, so rounding drops none; `_layer_cut` decides).
-    solids: list[tuple[FloatArray, IntArray, IntArray]] = []
+    solids: list[tuple[FloatArray, npt.NDArray[np.int32], IntArray]] = []
+    pairs = 0
     for vertices, faces in meshes:
         if len(faces) == 0:
             continue
         triangles = vertices[faces]
         heights = (triangles[:, :, 2] - bed_z) / LAYER_MM - 0.5
-        first = np.clip(np.floor(heights.min(axis=1)).astype(np.int64) - 1, 0, layers)
-        last = np.clip(np.ceil(heights.max(axis=1)).astype(np.int64) + 1, 0, layers)
+        first = np.clip(np.floor(heights.min(axis=1)), -1, layers + 1).astype(np.int64) - 1
+        last = np.clip(np.ceil(heights.max(axis=1)), -1, layers + 1).astype(np.int64) + 1
+        first, last = np.clip(first, 0, layers), np.clip(last, 0, layers)
         count = last - first
-        triangle = np.repeat(np.arange(len(faces)), count)
-        of_layer = first[triangle] + (
-            np.arange(int(count.sum())) - np.repeat(np.cumsum(count) - count, count)
+        pairs += int(count.sum())
+        if pairs > FLOAT_MAX_PAIRS:
+            return FloatingCheck([], 0, False, None, "work")
+        triangle = np.repeat(np.arange(len(faces), dtype=np.int32), count)
+        of_layer = np.repeat(first.astype(np.int32), count) + (
+            np.arange(len(triangle), dtype=np.int32)
+            - np.repeat((np.cumsum(count) - count).astype(np.int32), count)
         )
         order = np.argsort(of_layer, kind="stable")
         starts = np.searchsorted(of_layer[order], np.arange(layers + 1))
         solids.append((triangles, triangle[order], starts))
+    try:
+        return _floating_layers(solids, bed_z, layers, shape, x0, y0, cell, truncated)
+    except _FloatingBudgetError:
+        return FloatingCheck([], 0, False, None, "work")
+
+
+def _floating_layers(
+    solids: Sequence[tuple[FloatArray, npt.NDArray[np.int32], IntArray]],
+    bed_z: float,
+    layers: int,
+    shape: tuple[int, int],
+    x0: float,
+    y0: float,
+    cell: float,
+    truncated: bool,
+) -> FloatingCheck:
+    """:func:`floating_starts` over its listed triangles, layer by layer. Raises
+    :class:`_FloatingBudgetError` past :data:`FLOAT_MAX_CROSSINGS`."""
+    crossings = 0
     found: list[FloatingStart] = []
     total = 0
     below: npt.NDArray[np.bool_] | None = None
@@ -1195,15 +1289,19 @@ def floating_starts(
         for triangles, listed, starts in solids:
             crossed = listed[starts[index] : starts[index + 1]]
             if len(crossed):
-                _layer_cut(layer, triangles[crossed], z, x0, y0, cell)
+                crossings += _layer_cut(layer, triangles[crossed], z, x0, y0, cell)
+                if crossings > FLOAT_MAX_CROSSINGS:
+                    raise _FloatingBudgetError
         if below is not None and layer.any():
             support = _reach(below, FLOAT_REACH_CELLS)
-            islands = _unsupported_islands(layer, support) if (layer & ~support).any() else []
+            islands, count = (
+                _unsupported_islands(layer, support, MAX_FLOATING_STARTS - len(found))
+                if (layer & ~support).any()
+                else ([], 0)
+            )
             bottom = bed_z + index * LAYER_MM
-            total += len(islands)
-            for cells, row_a, row_b, column_a, column_b, column, row in islands[
-                : MAX_FLOATING_STARTS - len(found)
-            ]:
+            total += count
+            for cells, row_a, row_b, column_a, column_b, column, row in islands:
                 found.append(
                     FloatingStart(
                         z=bottom,
@@ -1227,7 +1325,7 @@ def floating_starts(
                     )
                 )
         below = layer
-    return found, total, truncated, cell
+    return FloatingCheck(found, total, truncated, cell)
 
 
 def analyze_geometry(
@@ -1435,13 +1533,11 @@ def analyze_geometry(
         result.triangles == 0 or (result.edges_checked and result.open_edges == 0)
         for result in part_results
     )
-    starts_found: list[FloatingStart] = []
-    floating_total, floating_truncated = 0, False
-    floating_cell: float | None = None
-    if closed:
-        starts_found, floating_total, floating_truncated, floating_cell = floating_starts(
-            welded, low, high
-        )
+    floating = (
+        floating_starts(welded, low, high)
+        if closed
+        else FloatingCheck([], 0, False, None, "open_part")
+    )
 
     footprint: BoundingBox | None = None
     ratio: float | None = None
@@ -1483,11 +1579,12 @@ def analyze_geometry(
         smallest_feature=feature,
         weak_joints=joints,
         bed_gaps=gaps,
-        floating_starts=starts_found,
-        floating_total=floating_total,
-        floating_checked=closed,
-        floating_truncated=floating_truncated,
-        floating_cell_mm=floating_cell,
+        floating_starts=floating.starts,
+        floating_total=floating.total,
+        floating_checked=floating.skipped is None,
+        floating_skipped=floating.skipped,
+        floating_truncated=floating.truncated,
+        floating_cell_mm=floating.cell,
         loose_pieces=loose,
     )
 

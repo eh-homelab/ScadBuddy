@@ -222,6 +222,24 @@ def test_supports_the_print_turns_on_end_the_floating_finding() -> None:
     assert _run(FLOATING_STARTS, geometry=_floating_geometry(), request=request) == []
 
 
+@pytest.mark.parametrize("reason", ["work", "extent"])
+def test_a_floating_check_that_gave_up_is_a_note_not_a_clean_result(reason: str) -> None:
+    geometry = geometry_of(cube()).model_copy(
+        update={"floating_checked": False, "floating_skipped": reason}
+    )
+    [found] = _run(FLOATING_STARTS, geometry=geometry)
+    assert (found.key, found.severity) == ("SB1005:not-checked", "info")
+    assert found.message.startswith("The model was not checked for parts that start in mid-air")
+    assert found.fixes == []
+    assert found.evidence[0].value == reason
+
+
+def test_an_open_part_gets_no_floating_note_beside_its_own_finding() -> None:
+    geometry = geometry_of(open_box())
+    assert geometry.floating_skipped == "open_part"
+    assert _run(FLOATING_STARTS, geometry=geometry) == []
+
+
 def test_a_model_that_rests_on_itself_has_no_floating_finding() -> None:
     assert _run(FLOATING_STARTS, geometry=geometry_of(tee())) == []
 

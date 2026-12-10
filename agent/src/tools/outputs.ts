@@ -368,7 +368,7 @@ export const outputTools: Tool[] = [
       'their locations, bounding box, bed contact, height-to-base ratio, overhang area by angle, and ' +
       'estimates of the thinnest wall and smallest feature (mm, Z up, model coordinates). bed_gaps lists each ' +
       'part that starts above the bed by less than a layer or reaches below it; floating_starts the layer ' +
-      'islands with nothing under them (place, height, area; only when every part is closed, `floating_checked`); ' +
+      'islands with nothing under them (place, height, area; `floating_skipped` says why when the check did not run); ' +
       'loose_pieces the specks in each part too small to print (#10166). weak_joints lists ' +
       'level sections under a quarter of the wider of the sections 2 mm below and above, with at least 1 cm³ above, where ' +
       "layer lines snap (a carrot's neck); each carries `suggestion`, an edit_scene split_at_plane edit that " +

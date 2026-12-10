@@ -336,10 +336,38 @@ def _union(boxes: list[BoundingBox]) -> BoundingBox | None:
     return BoundingBox(min=(x0, y0, z0), max=(x1, y1, z1), size=(x1 - x0, y1 - y0, z1 - z0))
 
 
+#: Why the floating check gave up on a mesh (`render/geometry.py` `FloatingSkip`), in
+#: words. A part that is not closed has its own findings (SB1001, SB1002) and no note.
+_NOT_CHECKED = {
+    "extent": "its size is not a number, or is past what the check reads",
+    "work": "its mesh needs more work than the check allows",
+}
+
+
 def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
     geometry = context.geometry
     assert geometry is not None
-    if not geometry.floating_total or context.request.supports_asked():
+    if context.request.supports_asked():
+        return []
+    if geometry.floating_skipped in _NOT_CHECKED:
+        # Not checked is not clean: say so, as a note.
+        return [
+            analyzer.diagnose(
+                key="not-checked",
+                severity="info",
+                message=(
+                    "The model was not checked for parts that start in mid-air: "
+                    f"{_NOT_CHECKED[geometry.floating_skipped]}."
+                ),
+                location=DiagnosticLocation(kind="mesh"),
+                evidence=[
+                    Evidence(
+                        label="check skipped", value=geometry.floating_skipped, origin="geometry"
+                    )
+                ],
+            )
+        ]
+    if not geometry.floating_total:
         return []
     starts = geometry.floating_starts
     count = geometry.floating_total
