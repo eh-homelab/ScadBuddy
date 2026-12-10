@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from temporalio.common import RetryPolicy
 
 from scadbuddy.api import crud_print
 from scadbuddy.api.deps import STATE_ATTR
@@ -108,8 +109,10 @@ def _repairs(client: TestClient) -> MeshRepairs:
     return _slicing(client).mesh_repairs()
 
 
-def _with_speck(tmp_path: Path) -> bytes:
-    return _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(15, 0, 0))))
+def _with_speck(tmp_path: Path, at: float = 15) -> bytes:
+    """A box and a speck. A run's id is the file's sha256 in a namespace the tests
+    share, so a test whose run fails takes a file of its own (``at``)."""
+    return _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(at, 0, 0))))
 
 
 def test_a_file_is_repaired_on_the_render_queue_and_kept_in_the_store(
@@ -350,7 +353,7 @@ def test_a_stopped_repair_is_answered_as_failed_and_not_started_again(
     """A poll after a stopped child must not run the repair again (the print worker's
     poll did, round after round): for `FAILED_HOLD` the file's callers get the failure
     and nothing is started. After it, the next caller starts one run."""
-    payload = _with_speck(tmp_path)
+    payload = _with_speck(tmp_path, at=17)
     slicing = _slicing(repair_client)
     repairs = _repairs(repair_client)
     sha256 = _call(repair_client, repairs.hold, payload)
@@ -374,6 +377,40 @@ def test_a_stopped_repair_is_answered_as_failed_and_not_started_again(
         _call(repair_client, repairs.repaired, payload)
     assert len(children) == 1
 
+    # Past the short hold a stopped child still answers.
+    monkeypatch.setattr(mesh_repair_service, "TRANSIENT_HOLD", timedelta(0))
+    assert _call(repair_client, crud_print.mesh_repair_status, sha256, slicing).state == "failed"
+    assert len(children) == 1
+
     monkeypatch.setattr(mesh_repair_service, "FAILED_HOLD", timedelta(0))
     assert _done(repair_client, slicing, sha256).state == "failed"
     assert len(children) == 2
+
+
+def test_a_run_that_failed_for_another_reason_is_held_for_the_short_time_only(
+    repair_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed child (not a stopped one) could pass on a later run: past
+    `TRANSIENT_HOLD` the next caller starts the repair again, inside `FAILED_HOLD`."""
+    payload = _with_speck(tmp_path, at=19)
+    slicing = _slicing(repair_client)
+    sha256 = _call(repair_client, _repairs(repair_client).hold, payload)
+    children: list[Path] = []
+    real = mesh_repair.repair_in_child
+
+    async def failing(source: Path, repaired: Path, *, timeout: float) -> dict[str, Any]:
+        children.append(source)
+        raise mesh_repair.ChildFailedError("the repair's child process failed")
+
+    monkeypatch.setattr(mesh_repair, "RETRY", RetryPolicy(maximum_attempts=1))
+    monkeypatch.setattr(mesh_repair_service, "RETRY", RetryPolicy(maximum_attempts=1))
+    monkeypatch.setattr(mesh_repair, "repair_in_child", failing)
+    assert _done(repair_client, slicing, sha256).state == "failed"
+    assert _call(repair_client, crud_print.mesh_repair_status, sha256, slicing).state == "failed"
+    assert len(children) == 1
+
+    monkeypatch.setattr(mesh_repair_service, "TRANSIENT_HOLD", timedelta(0))
+    monkeypatch.setattr(mesh_repair, "repair_in_child", real)
+    again = _done(repair_client, slicing, sha256)
+    assert again.state == "done" and again.report is not None
+    assert again.report.summary == "1 loose piece removed"
