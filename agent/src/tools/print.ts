@@ -279,6 +279,8 @@ type PrintAnalysis = {
   headline: string
   findings: { key: string; severity: string; title: string; message: string; status: string; fixes: string[] }[]
   skipped: { id: string; title: string; missing: string[] }[]
+  /** #10191: which mesh the mesh checks judged; `repaired` for a print that repairs it. */
+  mesh: string
 }
 
 /** The request fields the analyzers judge a print by (backend `api/accepted_fixes.py` `analysis_request`). */
@@ -297,6 +299,7 @@ type AnalysedRun = Pick<
   | 'print_sequence'
   | 'supports'
   | 'process_overrides'
+  | 'repair_mesh'
 >
 
 /**
@@ -304,19 +307,33 @@ type AnalysedRun = Pick<
  * open error-severity finding refuses the print: a person decides it first, by an
  * accepted fix or an `ignore` decision, as the print dialog records its decisions. A
  * failed read of the analyzers fails the call, so no print starts unchecked.
+ *
+ * #10191: a print that repairs the mesh is judged on the repaired mesh, as the print
+ * dialog judges it. While the repair runs the report holds no mesh finding
+ * (`mesh: repair_pending`), so it is read again, at most `REPAIR_CHECKS` times; a
+ * repair that outlasts them refuses the print, which the mesh checks did not judge.
  */
 async function analysePrint(ctx: ToolContext, source: Source, name: string, request: AnalysedRun): Promise<PrintAnalysis> {
-  const report = await ok(
-    ctx.backend.POST('/api/v1/analyzers/run', {
-      signal: ctx.signal,
-      body: {
-        target: source.kind === 'library' ? { library_file_id: source.id } : { output_id: source.id },
-        request,
-        detail: 'simple',
-      },
-    }),
-    `run the analyzers before printing ${name}`,
-  )
+  const read = () =>
+    ok(
+      ctx.backend.POST('/api/v1/analyzers/run', {
+        signal: ctx.signal,
+        body: {
+          target: source.kind === 'library' ? { library_file_id: source.id } : { output_id: source.id },
+          request,
+          detail: 'simple',
+        },
+      }),
+      `run the analyzers before printing ${name}`,
+    )
+  let report = await read()
+  for (let reads = 1; report.mesh === 'repair_pending' && reads < REPAIR_CHECKS; reads += 1) report = await read()
+  if (report.mesh === 'repair_pending') {
+    throw new ToolError(
+      `print ${name} was not started: the mesh repair of this file is still running, so the mesh checks did not ` +
+        'judge the repaired mesh. Call print_output again in a minute. Nothing was sliced or sent.',
+    )
+  }
   const findings = report.diagnostics.map((row) => ({
     key: row.key,
     severity: row.severity,
@@ -342,6 +359,7 @@ async function analysePrint(ctx: ToolContext, source: Source, name: string, requ
     headline: report.summary.headline,
     findings,
     skipped: (report.skipped ?? []).map((row) => ({ id: row.id, title: row.title, missing: row.missing.map((input) => input.name) })),
+    mesh: report.mesh ?? 'as_found',
   }
 }
 
@@ -804,7 +822,8 @@ export const PRINT_OUTPUT_INPUT = withSource({
       'Whether the mesh is repaired before the slice (#10166): each part closed, loose specks and small floating ' +
         'starts removed, what dips below the bed trimmed. Omitted, it is what the model or file remembers ' +
         '(get_print_choices `model_choices.repair_mesh`) when the call leaves another choice to the dialog, else off. ' +
-        'Sent only when on. A sliced file takes none.',
+        'Sent only when on. A sliced file takes none. On, the analyzers before the print judge the repaired mesh ' +
+        '(#10191; `analysis.mesh` is `repaired`).',
     ),
   move_prime_tower: z
     .boolean()
@@ -2250,6 +2269,8 @@ export const printTools: Tool[] = [
         ...(args.print_sequence === undefined ? {} : { print_sequence: args.print_sequence }),
         ...(body.supports === undefined ? {} : { supports: body.supports }),
         ...(args.process_overrides === undefined ? {} : { process_overrides: args.process_overrides }),
+        // #10191: the mesh checks judge the repaired mesh when the run repairs it.
+        ...(repair === true ? { repair_mesh: true } : {}),
       })
       // #6758: the dialog's check before the slice, and its fix for the prime tower.
       const tower = args.move_prime_tower ? await moveTower(ctx, source, body) : undefined

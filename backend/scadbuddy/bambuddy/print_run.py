@@ -1750,8 +1750,16 @@ class RepairChecked(NamedTuple):
     repaired: bytes | None = None
 
 
+class RepairAsked(Protocol):
+    """What :func:`check_repair` reads of a request: a run's, or the analyzers'
+    (#10191, `analyzers/context.py` `AnalysisRequest`)."""
+
+    @property
+    def repair_mesh(self) -> bool | None: ...
+
+
 async def check_repair(
-    client: BambuddyClient | None, source: PrintSource, request: PrintRunRequest
+    client: BambuddyClient | None, source: PrintSource, request: RepairAsked
 ) -> RepairChecked:
     """What the print's "Repair the mesh" changes in ``source`` (#10166,
     `render/repair.py` `repaired_3mf`), from the source's one fetch, whether the repair

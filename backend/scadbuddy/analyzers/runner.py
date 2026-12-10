@@ -10,7 +10,13 @@ from pydantic import BaseModel, Field
 
 from scadbuddy.analyzers import builtin
 from scadbuddy.analyzers.builtin import CRASHED
-from scadbuddy.analyzers.context import INPUT_NAMES, AnalysisContext, BaseProfile, InputName
+from scadbuddy.analyzers.context import (
+    INPUT_NAMES,
+    AnalysisContext,
+    BaseProfile,
+    InputName,
+    MeshJudged,
+)
 from scadbuddy.analyzers.decisions import resolve
 from scadbuddy.analyzers.model import (
     Analyzer,
@@ -89,6 +95,11 @@ class AnalysisReport(BaseModel):
     decisions_reason: str | None = None
     #: The presets the resolver would derive from the request's choices.
     base: BaseProfile
+    #: Which mesh the geometry checks judged (#10191): ``repaired`` when the request
+    #: repairs the mesh, ``repair_pending`` while that repair runs (the geometry checks
+    #: are then in ``skipped``: run again), ``repair_unread`` when the repaired file
+    #: cannot be read here.
+    mesh: MeshJudged = "as_found"
 
 
 class AnalyzerInfo(BaseModel):
@@ -281,4 +292,5 @@ def build_report(
         decisions_available=decisions_unavailable is None,
         decisions_reason=decisions_unavailable,
         base=context.base,
+        mesh=context.mesh,
     )

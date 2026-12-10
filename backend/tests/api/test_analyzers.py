@@ -7,6 +7,7 @@ the print routes' tests do. Nothing here posts to Bambuddy: the analyzers only r
 from __future__ import annotations
 
 import asyncio
+import threading
 import zipfile
 from pathlib import Path
 from typing import Any, cast
@@ -24,13 +25,18 @@ from scadbuddy.analyzers.component import DECISIONS
 from scadbuddy.analyzers.context import AnalysisContext
 from scadbuddy.analyzers.decisions import PostgresDecisionStore
 from scadbuddy.analyzers.model import Analyzer, AnalyzerDiagnostic, Fix, Source, change
+from scadbuddy.analyzers.repaired import REPAIR_PENDING
 from scadbuddy.analyzers.sources import ACCESSED
+from scadbuddy.api.accepted_fixes import analysis_request
 from scadbuddy.api.analyzers import _newest_render
 from scadbuddy.api.deps import STATE_ATTR
+from scadbuddy.bambuddy import print_run
 from scadbuddy.bambuddy.prime_tower import slice_no_sparse, tower_overrides
+from scadbuddy.bambuddy.print_run import PrintRunRequest
 from scadbuddy.bambuddy.uploads import LibraryCopy
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.library.outputs import OutputMeta, OutputStore
+from scadbuddy.render import repair
 from scadbuddy.render.bambu3mf import write_bambu_3mf
 from scadbuddy.render.schema import CustomizerSchema, Parameter, ParamValue
 from scadbuddy.render.split import ColourPart
@@ -787,3 +793,116 @@ def test_a_library_file_that_cannot_be_read_skips_the_mesh_checks_saying_why(
 def test_a_library_target_names_nothing_else(client: TestClient) -> None:
     for target in ({"library_file_id": 1, "output_id": "0" * 32}, {"library_file_id": 0}):
         _ok(client.post("/api/v1/analyzers/run", json={"target": target}), 422)
+
+
+# --- the mesh the checks judge with "Repair the mesh" on (#10191) -------------------
+
+
+def _speck_beside_a_cube(path: Path) -> None:
+    """One part: a cube and a speck too small to print beside it (SB1006's finding,
+    which the repair removes)."""
+    cube = trimesh.creation.box(extents=(10, 10, 5))
+    speck = trimesh.creation.box(extents=(0.05, 0.05, 0.05))
+    speck.apply_translation((12, 0, -2.475))
+    part = cast(trimesh.Trimesh, trimesh.util.concatenate([cube, speck]))
+    write_bambu_3mf([ColourPart(1, "Color 1", "#FF0000", part)], path, thumbnails=None)
+
+
+def _ids(report: Any) -> set[str]:
+    return {row["id"] for row in report["diagnostics"]}
+
+
+def _geometry_input(report: Any) -> Any:
+    return next(row for row in report["inputs"] if row["name"] == "geometry")
+
+
+def test_with_the_repair_on_the_checks_judge_the_repaired_mesh(
+    client: TestClient, model: str
+) -> None:
+    """#10191: the slice reads the repaired copy, so the checks read it too. A finding
+    the repair removes is not reported, and the report says which mesh it judged."""
+    repair.forget_repairs()
+    output_id = make_output(client, model)
+    rewrite_model(client, output_id, _speck_beside_a_cube)
+
+    as_found = _run(client, output_id, detail="advanced")
+    off = _run(client, output_id, detail="advanced", request={"repair_mesh": False})
+    on = _run(client, output_id, detail="advanced", request={"repair_mesh": True})
+
+    assert "SB1006" in _ids(as_found) and "SB1006" in _ids(off)
+    assert (as_found["mesh"], off["mesh"]) == ("as_found", "as_found")
+    assert on["mesh"] == "repaired"
+    assert "SB1006" not in _ids(on)
+    assert _geometry_input(on)["available"] is True
+    # The stored analysis is the stored file's: the repair's is not written over it.
+    assert "SB1006" in _ids(_run(client, output_id, detail="advanced"))
+
+
+def test_a_file_the_repair_leaves_as_found_is_judged_as_it_prints(
+    client: TestClient, model: str
+) -> None:
+    """A file with nothing to repair prints as it is: its own analysis is the print's."""
+    repair.forget_repairs()
+    output_id = make_output(client, model)
+    box = trimesh.creation.box(extents=(10, 10, 5))
+    rewrite_model(
+        client,
+        output_id,
+        lambda path: write_bambu_3mf(
+            [ColourPart(1, "Color 1", "#FF0000", box)], path, thumbnails=None
+        ),
+    )
+    on = _run(client, output_id, detail="advanced", request={"repair_mesh": True})
+    assert on["mesh"] == "repaired"
+    assert _geometry_input(on)["available"] is True
+
+
+def test_while_the_repair_runs_the_mesh_checks_wait_and_say_so(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10191: a repair that outlasts the run leaves no finding of the unrepaired mesh
+    in the report. The mesh checks are skipped with the reason, and a later run judges
+    the repaired mesh."""
+    repair.forget_repairs()
+    output_id = make_output(client, model)
+    rewrite_model(client, output_id, _speck_beside_a_cube)
+    release = threading.Event()
+
+    def slow(payload: bytes) -> tuple[bytes, repair.RepairReport]:
+        assert release.wait(30)
+        return repair.repaired_3mf(payload)
+
+    monkeypatch.setattr(print_run, "repaired_3mf", slow)
+    monkeypatch.setattr(print_run, "CHECK_REPAIR_WAIT_S", 0.05)
+    try:
+        early = _run(client, output_id, detail="advanced", request={"repair_mesh": True})
+    finally:
+        release.set()
+
+    assert early["mesh"] == "repair_pending"
+    assert "SB1006" not in _ids(early)
+    assert _geometry_input(early) == {
+        "name": "geometry",
+        "available": False,
+        "reason": REPAIR_PENDING,
+    }
+    skipped = {row["id"]: row for row in early["skipped"]}
+    assert [row["name"] for row in skipped["SB1006"]["missing"]] == ["geometry"]
+
+    monkeypatch.setattr(print_run, "CHECK_REPAIR_WAIT_S", 30.0)
+    ready = _run(client, output_id, detail="advanced", request={"repair_mesh": True})
+    assert ready["mesh"] == "repaired"
+    assert "SB1006" not in _ids(ready)
+
+
+def test_a_run_request_carries_the_repair_to_the_analyzers() -> None:
+    """The run's accepted fixes are checked against the mesh the run slices."""
+    asked = PrintRunRequest.model_validate(
+        {
+            "filament_plan": {"slots": []},
+            "choices": {"nozzles": [{"size": "0.4"}], "tier": "standard"},
+            "repair_mesh": True,
+        }
+    )
+    assert analysis_request(asked).repair_mesh is True
+    assert analysis_request(asked.model_copy(update={"repair_mesh": None})).repair_mesh is None

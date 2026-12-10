@@ -407,6 +407,8 @@ export function analysisReport(
     scopes,
     decisions_available: true,
     decisions_reason: null,
+    // #10191: a request that repairs the mesh is judged on the repaired one.
+    mesh: request.repair_mesh === true ? 'repaired' : 'as_found',
     base: {
       printer_id: request.printer_id ?? 1,
       printer_model: 'H2C',

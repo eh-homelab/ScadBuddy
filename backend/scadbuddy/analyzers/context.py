@@ -56,6 +56,13 @@ INPUT_NAMES: tuple[InputName, ...] = (
     "inventory",
 )
 
+#: Which mesh the geometry checks judged (#10191, `analyzers/repaired.py`): the file
+#: ``as_found``; the copy the print's "Repair the mesh" slices (``repaired``, also for
+#: a file the repair left as found); no mesh, while that repair runs
+#: (``repair_pending``); or no mesh, for a repaired file too large to keep
+#: (``repair_unread``).
+MeshJudged = Literal["as_found", "repaired", "repair_pending", "repair_unread"]
+
 #: What ``boost::trim`` takes off in the C locale (``std::isspace``).
 _C_SPACE = " \t\n\v\f\r"
 
@@ -125,6 +132,10 @@ class AnalysisRequest(BaseModel):
     #: supports on (`supports_asked`).
     supports: SupportsChoice | None = None
     process_overrides: ProcessOverrides | None = None
+    #: The print's "Repair the mesh" (#10166, `PrintRunRequest.repair_mesh`). On, the
+    #: mesh checks judge the repaired copy the print slices (#10191,
+    #: `analyzers/repaired.py`); omitted is off.
+    repair_mesh: bool | None = None
     #: What reading a library file's 3MF for the mesh checks may spend (#2087), each
     #: omitted budget the setting's; none past its ceiling.
     read_budget: ReadBudgetOverride | None = None
@@ -272,6 +283,8 @@ class AnalysisContext:
     #: The output's ``model.3mf`` on disk, for checks that read the file itself.
     model_3mf: Path | None = None
     geometry: GeometryAnalysis | None = None
+    #: Which mesh ``geometry`` and ``model_3mf`` are (`analyzers/repaired.py`).
+    mesh: MeshJudged = "as_found"
     plate: PlateGeometry | None = None
     printer: Printer | None = None
     filaments: list[FilamentSlot] = field(default_factory=list)
