@@ -1765,8 +1765,8 @@ async def check_repair(
     repair is kept by the file (`render/repair.py` `_REPAIRED`), so the send uses this
     run; a file whose kept repair was dropped for newer ones is repaired again, as a
     pending check. A repaired file too large to keep (`REPAIRED_LARGEST`) keeps its
-    report only: a later check answers that report and starts no repair, the tower check
-    lays out the file as found, and the send repairs it again."""
+    report only: a later check answers that report and starts no repair, each check's
+    tower check lays out the file as found, and the send repairs it again."""
     if request.repair_mesh is not True or source.is_sliced:
         return RepairChecked()
     payload = await source.fetched_3mf(client)
@@ -1792,6 +1792,9 @@ async def check_repair(
     if not done:
         return RepairChecked(pending=True)
     repaired, report = running.result()
+    if kept_repair(key) is None:
+        # Too large to keep: every check of the file judges the tower on it as found.
+        return RepairChecked(report, False, None)
     return RepairChecked(report, False, repaired)
 
 

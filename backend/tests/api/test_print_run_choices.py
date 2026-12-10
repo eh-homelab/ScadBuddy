@@ -2217,8 +2217,8 @@ def test_a_check_does_not_wait_for_a_long_mesh_repair(
     assert (len(runs), len(towers)) == (2, 2)
 
     # A repaired file too large to keep keeps its report: the check after the one that
-    # ran the repair answers it, starts no repair, and judges the tower on the file as
-    # found.
+    # ran the repair answers it and starts no repair, and both judge the tower on the
+    # file as found.
     repair.forget_repairs()
     monkeypatch.setattr(repair, "REPAIRED_LARGEST", 1)
     ran = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
@@ -2228,7 +2228,8 @@ def test_a_check_does_not_wait_for_a_long_mesh_repair(
     for answer in (ran, later):
         assert answer.json()["mesh_repair_pending"] is False
         assert answer.json()["mesh_repair"] == ran.json()["mesh_repair"]
-    assert towers[-1] == source_bytes
+        assert answer.json()["prime_tower"] == ran.json()["prime_tower"]
+    assert towers[-2:] == [source_bytes, source_bytes]
     repair.forget_repairs()
 
 
