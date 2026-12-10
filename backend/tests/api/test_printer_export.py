@@ -488,9 +488,7 @@ def test_a_slot_only_a_later_plate_prints_takes_its_own_spool(
     assert len(config["different_settings_to_system"]) == 4
 
 
-def test_a_slot_takes_the_plan_of_the_plate_that_prints_it(
-    client: TestClient, model: str
-) -> None:
+def test_a_slot_takes_the_plan_of_the_plate_that_prints_it(client: TestClient, model: str) -> None:
     """Plate 1 prints slots 1 and 3 (PLA spools) and plate 2 slot 2 (a PETG spool).
     Plate 1's plan reaches slot 2 as padding; slot 2 takes plate 2's plan, which
     prints it."""

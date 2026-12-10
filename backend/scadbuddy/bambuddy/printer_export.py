@@ -215,6 +215,7 @@ def project_plan(
     used: Mapping[int, AbstractSet[int]] | None,
     *,
     filaments: int,
+    own_colours: Sequence[str] = (),
 ) -> SlicePlan | None:
     """One plan for the whole file from an all-plates run's ``plates`` (#10171): the
     printer, the process and its overrides are the same on every plate
@@ -227,13 +228,19 @@ def project_plan(
     does not print holds padding there (``resolver.resolve``), so plate 1's plan alone
     described one filament of a ten-plate file. A slot no plate prints keeps the
     padding of a plan that reaches it, as a print of the file slices it, or the first
-    resolved preset when no plan does. ``None`` when no plate has a plan. Bambu Studio
+    resolved preset when no plan does, with the file's own colour of the slot
+    (``own_colours``) where a plan states none. ``None`` when no plate has a plan. Bambu Studio
     needs a preset for each filament the file lists, used or not
     (``filament_variant_lengths_valid``), so the width is the file's count; the caller
     bounds it, and a wider plan raises ``TooManyFilamentsError``."""
     plans = [(plate.plate_id, plate.plan) for plate in plates if plate.plan is not None]
     if not plans:
         return None
+
+    def fallback(slot: int) -> str:
+        # The file's own colour of the slot, for a plan that states none.
+        return own_colours[slot - 1] if len(own_colours) >= slot else "#FFFFFF"
+
     first = plans[0][1]
     if not first.filament_presets:
         return first
@@ -250,11 +257,13 @@ def project_plan(
         chosen = printing[0] if printing else (reaching[0][1] if reaching else None)
         if chosen is None:
             presets.append(first.filament_presets[0])
-            colours.append(first.filament_colours[0] if first.filament_colours else "#FFFFFF")
+            colours.append(fallback(slot))
             continue
         presets.append(chosen.filament_presets[slot - 1])
         colours.append(
-            chosen.filament_colours[slot - 1] if len(chosen.filament_colours) >= slot else "#FFFFFF"
+            chosen.filament_colours[slot - 1]
+            if len(chosen.filament_colours) >= slot
+            else fallback(slot)
         )
         if slot in chosen.filament_overrides:
             overrides[slot] = chosen.filament_overrides[slot]
@@ -313,13 +322,12 @@ async def printer_export(
             if known is None
             else {
                 plate.plate_id: {
-                    need.slot_id
-                    for need in known(plate.plate_id).filaments
-                    if need.used_in_plate
+                    need.slot_id for need in known(plate.plate_id).filaments if need.used_in_plate
                 }
                 for plate in planned.plates
             },
             filaments=filaments,
+            own_colours=_own_colours(laid_out),
         )
     except TooManyFilamentsError as error:
         raise ApiError(
@@ -348,7 +356,8 @@ async def printer_export(
         return await asyncio.to_thread(written)
     except ProfileImageError as error:
         raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from None
-    except TooManyFilamentsError as error:
+    except (TooManyFilamentsError, ArchiveTooLargeError) as error:
+        # The copy's settings are read within the same cap as the file's (`_bounded`).
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"{source.subject.key} cannot be exported: {error}",
