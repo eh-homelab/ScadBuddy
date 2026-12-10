@@ -24,6 +24,7 @@ from scadbuddy.analyzers import builtin, runner
 from scadbuddy.analyzers.component import DECISIONS
 from scadbuddy.analyzers.context import AnalysisContext
 from scadbuddy.analyzers.decisions import PostgresDecisionStore
+from scadbuddy.analyzers.gather import LIBRARY_NO_OUTPUT
 from scadbuddy.analyzers.model import Analyzer, AnalyzerDiagnostic, Fix, Source, change
 from scadbuddy.analyzers.repaired import REPAIR_PENDING, REPAIR_UNREAD
 from scadbuddy.analyzers.sources import ACCESSED
@@ -954,6 +955,27 @@ def test_a_library_file_is_judged_on_its_repaired_mesh(client: TestClient, tmp_p
     assert _geometry_input(on)["available"] is True
     # The library file's cached analysis is the stored file's.
     assert "SB1006" in _ids(_run_library(client, 89, detail="advanced"))
+
+
+@respx.mock
+def test_a_library_files_repaired_copy_too_large_to_keep_leaves_no_check_a_mesh(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`repair_unread` for a library file: the mesh checks are skipped with the reason,
+    and the output input keeps its own reason, since a library file has no output."""
+    repair.forget_repairs()
+    monkeypatch.setattr(repair, "REPAIRED_LARGEST", 1)
+    configure(client)
+    bambuddy_routes()
+    _speck_library_file(tmp_path)
+
+    unread = _run_library(client, 89, detail="advanced", request={"repair_mesh": True})
+
+    assert unread["mesh"] == "repair_unread"
+    assert "SB1006" not in _ids(unread)
+    inputs = {row["name"]: row for row in unread["inputs"]}
+    assert inputs["geometry"] == {"name": "geometry", "available": False, "reason": REPAIR_UNREAD}
+    assert inputs["output"] == {"name": "output", "available": False, "reason": LIBRARY_NO_OUTPUT}
 
 
 @respx.mock

@@ -80,6 +80,8 @@ const request = {
       "The print's mesh repair (#10166), as print_output takes it. On, the checks that need the geometry input " +
         "(the SB100x mesh checks) judge the repaired mesh the print slices (#10191), and the report's `mesh` is `repaired`. " +
         'While the repair runs `mesh` is `repair_pending` and those checks are in `skipped`: run again. ' +
+        'A repaired file too large to keep is `repair_unread`: those checks, and plate fit (SB4001) for an output, ' +
+        'are in `skipped`, and the print repairs the file again. ' +
         'Omit for the file as it is.',
     ),
 }
