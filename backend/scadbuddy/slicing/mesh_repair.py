@@ -11,9 +11,10 @@ its grace, and the next caller repairs the file again.
 - The repair is the Standalone Activity `workflows/mesh_repair.py`
   `MESH_REPAIR_ACTIVITY`, one run per file and version. It reads the file through a
   transfer URL (`slicing/transfer.py` `Transfers.mint_get`) and keeps the repaired file
-  itself, as the `slice` blob of its bytes (`workflows/mesh_repair.py` `RepairedFiles`):
-  the API mints no URL for it, since the render worker's pod reaches no route under
-  ``SCADBUDDY_API_INTERNAL_URL`` (#10217).
+  itself, as the `repaired` blob of its bytes (`workflows/mesh_repair.py`
+  `RepairedFiles`, `REPAIRED_KIND`): the API mints no URL for it, since the render
+  worker's pod reaches no route under ``SCADBUDDY_API_INTERNAL_URL`` (#10217). The API
+  takes the worker's word for nothing but the report (`MeshRepairs._keep`).
 - The record is one more index key of the repaired file's blob (``ContentStore.link``;
   of the file's own blob when the repair changed nothing), with the report in its meta.
 
@@ -54,6 +55,7 @@ from scadbuddy.store.content_models import BlobRef, content_index_key
 from scadbuddy.workflows.mesh_repair import (
     HEARTBEAT_TIMEOUT,
     MESH_REPAIR_ACTIVITY,
+    REPAIRED_KIND,
     RETRY,
     SCHEDULE_TO_CLOSE,
     SCOPE,
@@ -112,6 +114,12 @@ class MeshRepairStatus(BaseModel):
     detail: str | None = None
 
 
+#: How far the database's clock, which stamps a blob's row, may be behind Temporal's,
+#: which stamps a run's schedule time, before a file the run kept reads as older than
+#: the run (`MeshRepairs._keep`).
+CLOCK_SLACK = timedelta(minutes=1)
+
+
 def repaired_key(sha256: str) -> str:
     """The index key of the record of the repair of the file with ``sha256``."""
     return f"mesh-repair-{sha256}-v{REPAIR_VERSION}"
@@ -138,20 +146,54 @@ class MeshRepairs:
         await self._content.touch(stat.key)
         return stat.ref, RepairReport.model_validate(stat.meta[REPORT_META])
 
-    async def _keep(self, sha256: str, output: MeshRepairOutput) -> None:
-        """Record ``output`` as the repair of the file with ``sha256``.
-        `TransferRecordError` when the repaired file is not stored (any more)."""
-        report = RepairReport.model_validate(output.report)
-        # The activity kept a changed file as the blob of its bytes; a file left as found
-        # is its own repair.
-        kept = await self._content.stat(content_index_key(KIND, output.sha256 or sha256))
-        if kept is None:
-            raise TransferRecordError(f"the file {output.sha256 or sha256} is no longer stored")
-        if output.size is not None and kept.ref.size != output.size:
+    async def _kept(self, sha256: str, output: MeshRepairOutput, scheduled: datetime) -> BlobRef:
+        """The blob to record as the repair of the file with ``sha256``, from the output
+        of the run scheduled at ``scheduled``. The worker runs beside template Python, so
+        its output is checked, not trusted (#10217):
+
+        - A file left as found is the file's own blob, whose key the API makes from
+          ``sha256``; the output names none.
+        - A changed file is named whole (a SHA-256 and a size, with a report that says
+          it changed), and is a :data:`REPAIRED_KIND` blob of that SHA-256 and size.
+          Only a mesh repair's worker writes that kind, and whoever stores it reads the
+          bytes and finds their SHA-256 (core's commit of the worker's upload,
+          `tools/go/core/internal/blobstore` `CommitUpload`; `ContentStore.put` in the
+          API's own process). So the worker cannot name a blob it did not hold.
+        - The blob's row was written or written again after the run was scheduled: a
+          blob only an earlier run kept is not this run's.
+
+        `TransferRecordError` otherwise, or when the blob is stored no more."""
+        changed = RepairReport.model_validate(output.report).changed
+        if output.sha256 is None and output.size is None and not changed:
+            source = await self._content.stat(content_index_key(KIND, sha256))
+            if source is None:
+                raise TransferRecordError(f"the file {sha256} is no longer stored")
+            return source.ref
+        if output.sha256 is None or output.size is None or not changed:
             raise TransferRecordError(
-                f"the repaired file {kept.key} is {kept.ref.size} bytes, not {output.size}"
+                "the mesh repair's output does not name one repaired file: a changed file"
+                " has a sha256 and a size, a file left as found has neither"
             )
+        key = content_index_key(REPAIRED_KIND, output.sha256)
+        kept = await self._content.stat(key)
+        if kept is None:
+            raise TransferRecordError(f"the repaired file {key} is not stored")
         ref = kept.ref
+        if (ref.kind, ref.sha256, ref.size) != (REPAIRED_KIND, output.sha256, output.size):
+            raise TransferRecordError(
+                f"the repaired file {key} is {ref.size} bytes of kind {ref.kind},"
+                f" not {output.size} bytes"
+            )
+        if kept.touched_at < scheduled - CLOCK_SLACK:
+            raise TransferRecordError(f"the repaired file {key} was not kept by this run")
+        return ref
+
+    async def _keep(self, sha256: str, output: MeshRepairOutput, scheduled: datetime) -> None:
+        """Record ``output``, of the run scheduled at ``scheduled``, as the repair of the
+        file with ``sha256``. `TransferRecordError` when the output names no file this
+        run kept (:meth:`_kept`)."""
+        report = RepairReport.model_validate(output.report)
+        ref = await self._kept(sha256, output, scheduled)
         await self._content.link(
             repaired_key(sha256),
             ref,
@@ -217,6 +259,7 @@ class MeshRepairs:
             output: MeshRepairOutput = await asyncio.wait_for(
                 handle.result(), None if ended else wait
             )
+            scheduled: datetime = (await handle.describe()).schedule_time
         except TimeoutError:
             return False
         except ActivityFailureError as failed:
@@ -225,7 +268,7 @@ class MeshRepairs:
             raise MeshRepairFailedError(
                 f"the mesh repair could not be started or read: {type(error).__name__}"
             ) from None
-        await self._keep(sha256, output)
+        await self._keep(sha256, output, scheduled)
         return True
 
     async def status(self, sha256: str, *, wait: float = 0.0) -> MeshRepairStatus:

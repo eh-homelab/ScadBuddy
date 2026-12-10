@@ -93,9 +93,7 @@ async def test_a_piece_is_begun_put_and_committed_in_one_run(
     assert "Signature" not in str(history.to_json())
 
 
-async def test_a_mesh_repairs_file_goes_up_through_core_as_a_slice(
-    running: Running, tmp_path: Path
-) -> None:
+async def test_a_mesh_repairs_file_goes_up_through_core(running: Running, tmp_path: Path) -> None:
     """#10217: the render worker keeps a repaired file through core's area blobs, the one
     way its pod has to the API. The attempt asks core first (an upload of no bytes, never
     used), then reads the file from the store, repairs it, and sends it in one upload run."""
@@ -120,8 +118,8 @@ async def test_a_mesh_repairs_file_goes_up_through_core_as_a_slice(
     )
     assert order == ["read after 1 begin"]
     assert [(begin["kind"], begin["size"]) for begin in core.begins] == [
-        ("slice", 0),
-        ("slice", output.size),
+        ("repaired", 0),
+        ("repaired", output.size),
     ]
     assert core.begins[1]["sha256"] == output.sha256
     assert core.commits == 1 and core.staged is not None

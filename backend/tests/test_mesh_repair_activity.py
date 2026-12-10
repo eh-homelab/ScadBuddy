@@ -191,7 +191,7 @@ class _Bound(ApiUploads):
         self._client = cast(Client, object())
 
 
-async def test_the_render_worker_asks_core_for_a_slice_upload_before_any_work(
+async def test_the_render_worker_asks_core_for_an_upload_before_any_work(
     tmp_path: Path,
 ) -> None:
     """The render worker's way to keep a file is core's area blobs with its own credential
@@ -204,7 +204,7 @@ async def test_the_render_worker_asks_core_for_a_slice_upload_before_any_work(
     )
     output = await activities.run(_input())
     assert output.report["changed"] is False
-    assert [(begin["kind"], begin["size"]) for begin in core.begins] == [("slice", 0)]
+    assert [(begin["kind"], begin["size"]) for begin in core.begins] == [("repaired", 0)]
     assert core.puts == [] and core.commits == 0  # the asked upload is never used
     assert len(requests) == 1
 
@@ -219,7 +219,7 @@ async def test_the_render_worker_asks_core_for_a_slice_upload_before_any_work(
         [httpx.Response(502) for _ in range(20)],  # no API behind the port
     ],
 )
-async def test_a_core_that_takes_no_slice_fails_the_attempt_before_the_read(
+async def test_a_core_that_takes_no_repaired_file_fails_the_attempt_before_the_read(
     tmp_path: Path, answers: list[httpx.Response]
 ) -> None:
     core = Core()

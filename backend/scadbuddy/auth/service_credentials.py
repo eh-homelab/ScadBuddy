@@ -94,7 +94,8 @@ ExchangedProof = Literal["k8s", "bootstrap", "inprocess"]
 #: not `api`. The `crud.<caller>` classes are the CRUD routes under
 #: `/internal/crud/<caller>/` (#5298). The render worker also holds `crud.blobs`, core's
 #: shared area `/internal/crud/blobs/` (#8584, `tools/go/core/internal/blobstore`): it
-#: uploads its pieces and outputs there (`store/api_uploads.py`), not with the store's keys.
+#: uploads its pieces and outputs there (`store/api_uploads.py`), not with the store's keys,
+#: and its mesh repairs' repaired files (#10217, `workflows/mesh_repair.py`).
 #: No other caller holds it. The
 #: storefront edge (#5282) reaches only its own, `/internal/crud/storefront/`. The agent
 #: reports the assistant's spend on an order through its own (`crud.agent`, #5330). The

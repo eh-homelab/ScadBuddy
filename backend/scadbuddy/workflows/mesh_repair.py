@@ -74,9 +74,15 @@ MAX_CONCURRENT = 2
 #: after ``connect`` seconds, before any repair work.
 TRANSFER_TIMEOUT = httpx.Timeout(60.0, connect=10.0, read=120.0)
 _CHUNK = 1024 * 1024
-#: The kind the file to repair and the repaired file are stored as: swept when nothing
-#: holds or touches them (`store/content_models.py` `SWEPT_KINDS`).
+#: The kind the file to repair is stored as: swept when nothing holds or touches it
+#: (`store/content_models.py` `SWEPT_KINDS`).
 KIND: Literal["slice"] = "slice"
+#: The kind a repaired file is kept as, swept as `KIND` is. A kind of its own: the render
+#: worker may upload it (`store/api_uploads.py` `API_UPLOAD_KINDS`), and its credential is
+#: readable by the template Python in its pod. So a run can name, as its repaired file,
+#: only bytes that a mesh repair's worker held and sent, never a ``slice`` blob the API
+#: stored for another caller (`slicing/mesh_repair.py` `MeshRepairs._keep`).
+REPAIRED_KIND: Literal["repaired"] = "repaired"
 SCOPE = BlobScope(folder="work")
 #: The `ApplicationError` type of a child that was stopped: not tried again.
 CHILD_STOPPED = "MeshRepairChildStopped"
@@ -106,8 +112,9 @@ class MeshRepairInput(BaseModel):
 class MeshRepairOutput(BaseModel):
     #: `render/repair.py` `RepairReport`, as JSON.
     report: dict[str, Any]
-    #: The repaired file, kept in the blob store as the :data:`KIND` blob of its bytes;
-    #: both ``None`` for a file the repair left as found.
+    #: The repaired file, kept in the blob store as the :data:`REPAIRED_KIND` blob of
+    #: its bytes; both ``None`` for a file the repair left as found. The API checks what
+    #: a worker says here (`slicing/mesh_repair.py` `MeshRepairs._keep`).
     sha256: str | None = None
     size: int | None = None
 
@@ -138,8 +145,8 @@ def _answered(response: httpx.Response, what: str) -> None:
 
 
 class RepairedFiles(Protocol):
-    """Where a worker keeps a repaired file: the blob store, as the :data:`KIND` blob of
-    the file's bytes, indexed by `store/content_models.py` `content_index_key`. Each
+    """Where a worker keeps a repaired file: the blob store, as the :data:`REPAIRED_KIND`
+    blob of the file's bytes, indexed by `store/content_models.py` `content_index_key`. Each
     method raises `KeepFailedError`."""
 
     async def ready(self) -> None:
@@ -161,7 +168,7 @@ class UploadedRepairs:
 
     async def ready(self) -> None:
         try:
-            await self._uploads.check(KIND)
+            await self._uploads.check(REPAIRED_KIND)
         except ApiUploadDeclinedError as declined:
             raise KeepFailedError(
                 f"the API takes no repaired file from this worker: {declined.reason}"
@@ -172,7 +179,7 @@ class UploadedRepairs:
     async def keep(self, repaired: Path, *, sha256: str, size: int) -> None:
         file = await asyncio.to_thread(repaired.open, "rb")
         try:
-            await self._uploads.upload(KIND, file, sha256=sha256, size=size)
+            await self._uploads.upload(REPAIRED_KIND, file, sha256=sha256, size=size)
         except ApiUploadDeclinedError as declined:
             raise KeepFailedError(
                 f"the API did not take the repaired file: {declined.reason}"
@@ -197,7 +204,7 @@ class StoredRepairs:
         file = await asyncio.to_thread(repaired.open, "rb")
         try:
             await self._content.put(
-                KIND, file, name="mesh-repaired.3mf", scope=SCOPE, digest=(sha256, size)
+                REPAIRED_KIND, file, name="mesh-repaired.3mf", scope=SCOPE, digest=(sha256, size)
             )
         except StoreFullError as full:
             raise KeepFailedError(f"the repaired file was not kept: {full}") from None

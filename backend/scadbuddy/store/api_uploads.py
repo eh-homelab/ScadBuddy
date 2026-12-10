@@ -91,14 +91,14 @@ logger = logging.getLogger(__name__)
 
 BASE: Final = f"/api/v1{PREFIX}/blobs"
 #: The kinds this client sends to core, with core's limit of each (`blobstore.UploadKinds`):
-#: a render's piece and output, and a mesh repair's repaired file (kind ``slice``, #10217,
+#: a render's piece and output, and a mesh repair's repaired file (#10217,
 #: `workflows/mesh_repair.py` `UploadedRepairs`). A larger blob, or another kind, goes up
 #: with the keys when the store's backend sends it (`ApiUploadS3Backend`); `ApiUploads`
 #: itself never uses the keys.
 API_UPLOAD_KINDS: Final[dict[BlobKind, int]] = {
     "piece": 256 << 20,
     "output": 256 << 20,
-    "slice": 256 << 20,
+    "repaired": 256 << 20,
 }
 #: The SHA-256 of no bytes: what `ApiUploads.check` asks an upload for.
 NO_BYTES_SHA256: Final = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
