@@ -284,7 +284,7 @@ def _a_colour_a_plate(client: TestClient, output: str) -> None:
 
 
 def _preview_plans(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """Each plan the background slice makes, as `preview._planned` gets it back."""
+    """Each plan the background slice makes, as `preview.planned_slice` gets it back."""
     planned: list[Any] = []
     plan = print_run.plan_run
 

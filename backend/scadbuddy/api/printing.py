@@ -65,6 +65,7 @@ from scadbuddy.api.operations import (
     temporal_refused,
     temporal_unavailable,
 )
+from scadbuddy.api.output_streams import attachment
 from scadbuddy.api.streaming import ClosingStreamingResponse
 from scadbuddy.auth.component import CallerDep
 from scadbuddy.bambuddy.catalogue import (
@@ -79,14 +80,15 @@ from scadbuddy.bambuddy.choices import (
     offering_lan_printers,
     with_lan_printers,
 )
-from scadbuddy.bambuddy.client import MJPEG_TYPE, client_for
+from scadbuddy.bambuddy.client import MJPEG_TYPE, client_for, maybe_client
 from scadbuddy.bambuddy.component import ArchiveCacheDep
 from scadbuddy.bambuddy.destinations import DefaultDestination, default_destination
+from scadbuddy.bambuddy.download import THREE_MF_MEDIA_TYPE
 from scadbuddy.bambuddy.filament_ids import filament_material, filament_name
 from scadbuddy.bambuddy.filaments import MAX_PLATES, FilamentOptions, name_held_presets
 from scadbuddy.bambuddy.follow import MAX_AGE
 from scadbuddy.bambuddy.models import DEFAULT_ALGORITHM, RackAlgorithm
-from scadbuddy.bambuddy.output_reader import LocalOutputs
+from scadbuddy.bambuddy.output_reader import LocalOutputs, invalid_meta
 from scadbuddy.bambuddy.preview import (
     TOOLPATH_HEADERS,
     PreviewStarted,
@@ -96,6 +98,7 @@ from scadbuddy.bambuddy.preview import (
 )
 from scadbuddy.bambuddy.print_links import JobMatches, PrintLinkStore
 from scadbuddy.bambuddy.print_run import (
+    NATIVE_SLICER_UNAVAILABLE,
     PROCESS_VALUES_QUERY,
     PrintCheck,
     PrintRunRequest,
@@ -110,6 +113,7 @@ from scadbuddy.bambuddy.print_run import (
     read_status,
 )
 from scadbuddy.bambuddy.print_source import OutputSource, PrintSource
+from scadbuddy.bambuddy.printer_export import ExportSource, opening_request, printer_export
 from scadbuddy.bambuddy.printers_now import (
     NOT_ASKED,
     PrintersNow,
@@ -151,7 +155,9 @@ from scadbuddy.bambuddy.runs import (
 )
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.bambuddy.trays import seen_trays, tray_label
+from scadbuddy.bambuddy.uploads import BambuddyUploadStore
 from scadbuddy.camera.store import CameraStore
+from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.problems import (
     DATABASE_ERRORS,
     DATABASE_UNAVAILABLE_PROBLEM,
@@ -159,18 +165,19 @@ from scadbuddy.core.problems import (
     ApiError,
 )
 from scadbuddy.dialog_reads.component import DialogReadsDep
-from scadbuddy.dialog_reads.reads import dialog_client, maybe_dialog_client
-from scadbuddy.filament.component import FilamentDep
-from scadbuddy.filament.inventory import FilamentInventory, route_trays
+from scadbuddy.dialog_reads.reads import DialogReads, dialog_client, maybe_dialog_client
+from scadbuddy.filament.component import Filament, FilamentDep
+from scadbuddy.filament.inventory import FilamentInventory, read_sb_spools, route_trays
 from scadbuddy.filament.models import TrayView
 from scadbuddy.filament.presets import SpoolPresetSource
 from scadbuddy.filament.unknown_tray_rows import PoolUnknownTrays
-from scadbuddy.library.outputs import require_output
+from scadbuddy.library.outputs import OutputMeta, OutputStore, download_filename, require_output
 from scadbuddy.library.presets import TEMPLATE_ID_PREFIX
 from scadbuddy.library.settings_store import (
     ModelPrintChoices,
     ModelProject,
     RackAlgorithmSupersededError,
+    SettingsStore,
     StoredSettings,
     model_project_scope,
 )
@@ -193,8 +200,8 @@ from scadbuddy.printers.progress import (
 from scadbuddy.printers.store import PrinterStore
 from scadbuddy.rack.component import RackUsageDep
 from scadbuddy.rack.rank import Usage, rack_color, rack_positions
-from scadbuddy.rack.usage import RackUsage
-from scadbuddy.slicing.component import SlicingDep
+from scadbuddy.rack.usage import RackUsage, RackUsageStore
+from scadbuddy.slicing.component import Slicing, SlicingDep
 from scadbuddy.slicing.preview import (
     FreshQuery,
     SlicerQuery,
@@ -1957,37 +1964,161 @@ async def get_choices(
     # from a remembered printer that is gone themselves (`choices_for`).
     opening, opening_id = remembered_printer(printer, printer_id, remembered)
     route = await opening_route(settings, printers, printer=opening, printer_id=opening_id)
+    reads = ChoiceReads(
+        outputs, uploads, store, rack, paths, printers, filament, slicing, dialog_reads
+    )
+    return await _output_choices(meta, settings, route, reads, printer_id=printer_id)
+
+
+@dataclass(frozen=True)
+class ChoiceReads:
+    """What `get_choices` reads an output's choices from."""
+
+    outputs: OutputStore
+    uploads: BambuddyUploadStore
+    store: SettingsStore
+    rack: RackUsageStore
+    paths: DataPaths
+    printers: Printers
+    filament: Filament
+    slicing: Slicing
+    dialog_reads: DialogReads
+
+
+def _choice_reads(
+    outputs: OutputsDep,
+    uploads: UploadsDep,
+    store: SettingsStoreDep,
+    rack: RackUsageDep,
+    paths: PathsDep,
+    printers: PrintersDep,
+    filament: FilamentDep,
+    slicing: SlicingDep,
+    dialog_reads: DialogReadsDep,
+) -> ChoiceReads:
+    return ChoiceReads(
+        outputs, uploads, store, rack, paths, printers, filament, slicing, dialog_reads
+    )
+
+
+async def _output_choices(
+    meta: OutputMeta,
+    settings: StoredSettings,
+    route: RunRoute | None,
+    reads: ChoiceReads,
+    *,
+    printer_id: int | None,
+) -> ChoicesView:
+    """`get_choices` for an output once its opening ``route`` is known: a native
+    route's from the registry and ScadBuddy's own spools, else Bambuddy's for
+    ``printer_id``."""
     if route is not None:
         native_view = await native_choices(
-            OutputSource(store=outputs, meta=meta, uploads=uploads, settings=settings),
+            OutputSource(store=reads.outputs, meta=meta, uploads=reads.uploads, settings=settings),
             settings,
             route,
-            remembered=remembered,
-            profiles=slicing.profiles,
-            registry=printers,
-            inventory=filament.inventory,
-            presets=filament.presets,
-            rack=rack,
+            remembered=settings.model_print_choices.get(meta.slug),
+            profiles=reads.slicing.profiles,
+            registry=reads.printers,
+            inventory=reads.filament.inventory,
+            presets=reads.filament.presets,
+            rack=reads.rack,
         )
-        return await with_lan_printers(native_view, settings, printers)
+        return await with_lan_printers(native_view, settings, reads.printers)
     async with (
-        offering_lan_printers(settings, printers),
-        dialog_client(settings, dialog_reads) as client,
+        offering_lan_printers(settings, reads.printers),
+        dialog_client(settings, reads.dialog_reads) as client,
     ):
         view = await choices_for_output(
             client,
-            outputs,
-            uploads,
+            reads.outputs,
+            reads.uploads,
             meta,
             settings,
             printer_id=printer_id,
-            cache=paths.cache,
-            catalogue_key=catalogue_name_key(store.kek),
-            refresh_claim=catalogue_refresh_claim(store.defaults.database_url),
-            rack=rack,
-            reads=filament.reads,
+            cache=reads.paths.cache,
+            catalogue_key=catalogue_name_key(reads.store.kek),
+            refresh_claim=catalogue_refresh_claim(reads.store.defaults.database_url),
+            rack=reads.rack,
+            reads=reads.filament.reads,
         )
-    return await with_lan_printers(view, settings, printers)
+    return await with_lan_printers(view, settings, reads.printers)
+
+
+@router.get(
+    "/outputs/{output_id}/printer.3mf",
+    response_class=Response,
+    responses={200: {"content": {THREE_MF_MEDIA_TYPE: {}}}},
+    summary="Download the 3MF as a Bambu Studio project for a printer",
+)
+async def download_for_printer(
+    output_id: OutputIdPath,
+    reads: Annotated[ChoiceReads, Depends(_choice_reads)],
+    library_catalogue: CatalogueDep,
+    library: PrintLibraryDep,
+    printer_id: Annotated[int | None, Query()] = None,
+    printer: PrinterQuery = None,
+) -> Response:
+    """#10164: the output as the Bambu Studio project a print of it would slice, for
+    ``printer`` (or ``printer_id``), else the printer in Settings, else the first
+    printer a run reaches over the LAN. It is laid out for that printer as a print's
+    copy is, each slot takes the spool the print dialog opens on (the model's remembered
+    spool while its colour fits, else the colour match), and
+    ``Metadata/project_settings.config`` holds the whole printer, process and filament
+    presets with the model's remembered process overrides, so Bambu Studio needs no
+    preset installed (`bambuddy/printer_export.py`). Nothing is uploaded, sliced or
+    queued. A refusal is the run's own: 422 for a slot with no spool or a layout that
+    does not fit, 409 for a model.json that refuses its print settings, 503 without
+    Bambu Studio's profiles. `GET /outputs/{output_id}/model.3mf` is the saved file."""
+    meta = require_output(reads.outputs, output_id)
+    settings = reads.store.load()
+    starter = reads.slicing.starter
+    if starter is None:
+        raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, NATIVE_SLICER_UNAVAILABLE)
+    route = await opening_route(settings, reads.printers, printer=printer, printer_id=printer_id)
+    view = await _output_choices(meta, settings, route, reads, printer_id=printer_id)
+    request = opening_request(
+        view,
+        settings.model_print_choices.get(meta.slug),
+        printer=route.row.id if route is not None and route.row is not None else printer,
+        printer_id=printer_id,
+    )
+    naming = await LocalOutputs(reads.outputs, library_catalogue).naming(meta)
+    if naming.invalid_meta is not None:
+        raise invalid_meta(naming.invalid_meta)
+    sb = None
+    if route is not None:
+        # As the run's plan reads them (`bambuddy/operations.py` `preview_run`).
+        sb = await read_sb_spools(
+            reads.filament.reads, route.row, route.status, request.filament_plan
+        )
+    async with maybe_client(settings, native=route is not None) as client:
+        source = ExportSource(
+            store=reads.outputs,
+            meta=meta,
+            uploads=reads.uploads,
+            settings=settings,
+            stem=None,
+            print_settings=naming.print_settings,
+            part_settings=naming.part_settings,
+            native=await library.serving_native() if route is not None else None,
+        )
+        payload = await printer_export(
+            client,
+            source,
+            settings,
+            request,
+            starter,
+            route=route,
+            sb=sb,
+            reads=reads.filament.reads,
+        )
+    name = download_filename(meta).removesuffix(".3mf") + "-printer.3mf"
+    return Response(
+        payload,
+        media_type=THREE_MF_MEDIA_TYPE,
+        headers={"content-disposition": attachment(name), "cache-control": "no-store"},
+    )
 
 
 async def _held_in(inventory: FilamentInventory, route: RunRoute) -> TrayView | None:

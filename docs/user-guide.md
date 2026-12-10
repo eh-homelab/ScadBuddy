@@ -274,6 +274,15 @@ so it shows exactly what the 3MF will contain, with the bounding box in mm. Then
   settings (`print_settings` in its `model.json`, such as the name keychain's prime
   tower), the file carries them, and Bambu Studio shows them as changes to the system
   process. **Print** slices with them too.
+- **Download for printer** downloads the same output as a Bambu Studio project for your
+  default printer (**Settings › Printing**). The file is laid out for that printer, each
+  colour is on the spool the print dialog would choose (the spool you chose for this
+  model before, else the closest colour), and the printer, process and filament presets
+  are inside the file with the process settings you changed for this model. Bambu Studio
+  opens it ready to slice on a PC that has none of those presets installed. Nothing is
+  sent or printed. When a print of the output would be refused (for example, a colour
+  has no spool), the download is refused with the same reason. For an output with more
+  than one plate, the spools are chosen for plate 1.
 - **Send to Bambuddy** uploads the output to the library, laid out for the printer set
   in Settings, or on the default plate without one. It doesn't slice or queue; use **Print** for that. If ScadBuddy's own URL
   is set, the library file gets an "Edit in ScadBuddy" link that opens these parameters

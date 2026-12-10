@@ -3,7 +3,7 @@ import { ok } from './call.js'
 import { command } from './command.js'
 import { binary, binaryImage } from './binary.js'
 import { CAMERA, cameraQuery, outputId, slug, VIEW, VIEW_SIZE, withQuery } from './common.js'
-import { blob, defineTool, json, type Tool } from './registry.js'
+import { blob, defineTool, json, type Tool, ToolError } from './registry.js'
 import { backendPage, compositeKey, page, PAGED, pageInput, totalCount } from './pagination.js'
 import { getPlates, sourceOf, withSource } from './print.js'
 import { FROM_WORKSPACE_ONLY, uploadInit, withSent, workspaceFile, workspacePathInput, workspaceShaInput } from './workspaceUploads.js'
@@ -175,14 +175,59 @@ export const outputTools: Tool[] = [
     description:
       "An output's multi-colour 3MF (model/3mf), or a Bambuddy library file as the library holds it " +
       '(`library_file_id`: what a print of it slices, a 3MF or an STL), embedded as a base64 resource; when it ' +
-      'is too large to inline, a link to fetch it instead.',
-    input: withSource({}),
+      'is too large to inline, a link to fetch it instead. With `for_printer` (an output only), the output as ' +
+      'a Bambu Studio project for one printer instead of the saved file: laid out for that printer as a print ' +
+      "of it is, each colour on the spool the print dialog opens on (the model's remembered spool, else the " +
+      "colour match), and the whole printer, process and filament presets with the model's remembered process " +
+      'overrides in the file, so Bambu Studio opens it ready to slice with no preset installed. The printer is ' +
+      '`printer` or `printer_id`, else the default printer in Settings. It fails as a print of those choices ' +
+      'would (a colour with no spool, a layout that does not fit); nothing is sent, sliced or printed.',
+    input: withSource({
+      for_printer: z
+        .boolean()
+        .optional()
+        .describe('The Bambu Studio project for a printer, with its presets packaged; the saved file by default'),
+      printer_id: z.number().int().optional().describe('With `for_printer`: a Bambuddy printer'),
+      printer: z
+        .string()
+        .uuid()
+        .optional()
+        .describe("With `for_printer`: a registry printer's `id` (list_printers)"),
+    }),
     risk: 'read',
-    // A library file is read from Bambuddy; an output never is.
-    bambuddyScope: ['Manage Library'],
-    routes: ['GET /api/v1/outputs/{output_id}/model.3mf', 'GET /api/v1/print/library/{file_id}/file'],
+    // A library file is read from Bambuddy; an output's saved file never is. The project
+    // for a printer reads what the print dialog reads (get_print_choices' scopes).
+    bambuddyScope: ['Read Status', 'Manage Library'],
+    routes: [
+      'GET /api/v1/outputs/{output_id}/model.3mf',
+      'GET /api/v1/print/outputs/{output_id}/printer.3mf',
+      'GET /api/v1/print/library/{file_id}/file',
+    ],
     handler: async (args, ctx) => {
       const source = sourceOf(args)
+      const { for_printer, printer, printer_id } = args
+      if (!for_printer && (printer !== undefined || printer_id !== undefined)) {
+        throw new ToolError('`printer` and `printer_id` need `for_printer`.')
+      }
+      if (for_printer) {
+        if (source.kind === 'library') throw new ToolError('`for_printer` takes an output, not a library file.')
+        const output_id = source.id
+        const query = { ...(printer === undefined ? {} : { printer }), ...(printer_id === undefined ? {} : { printer_id }) }
+        return binary(
+          ctx.backend.GET('/api/v1/print/outputs/{output_id}/printer.3mf', {
+            params: { path: { output_id }, query },
+            parseAs: 'stream',
+          }),
+          `download the printer project of ${output_id}`,
+          ctx,
+          {
+            path: withQuery(`/api/v1/print/outputs/${output_id}/printer.3mf`, query),
+            name: `${output_id}-printer.3mf`,
+            fallbackType: 'model/3mf',
+          },
+          (bytes, mimeType) => blob(`scadbuddy://print/outputs/${output_id}/printer.3mf`, bytes, mimeType),
+        )
+      }
       if (source.kind === 'library') {
         const id = source.id
         return binary(

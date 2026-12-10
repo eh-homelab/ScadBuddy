@@ -3281,6 +3281,18 @@ export const handlers = [
     })
   }),
 
+  // #10164: the project for a printer; the mock serves the same stub under its own name.
+  http.get(`${base}/print/outputs/:id/printer.3mf`, ({ params }) => {
+    const output = state.outputs.find((o) => o.id === params['id'])
+    if (!output) return problem(404, 'Output not found')
+    return HttpResponse.arrayBuffer(new Uint8Array([0x50, 0x4b, 0x03, 0x04]).buffer, {
+      headers: {
+        'Content-Type': 'model/3mf',
+        'Content-Disposition': `attachment; filename="${output.slug}-${output.id}-printer.3mf"`,
+      },
+    })
+  }),
+
   http.get(`${base}/outputs/:id/preview.glb`, ({ params }) => {
     const output = state.outputs.find((o) => o.id === params['id'])
     if (!output) return problem(404, 'Output not found')

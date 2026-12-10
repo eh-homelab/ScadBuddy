@@ -2147,6 +2147,9 @@ export const api = {
 
   downloadUrl: (id: string) => `${API_BASE}/outputs/${seg(id)}/model.3mf`,
 
+  /** #10164: the output as a Bambu Studio project for the default printer, presets packaged. */
+  printerDownloadUrl: (id: string) => `${API_BASE}/print/outputs/${seg(id)}/printer.3mf`,
+
   /**
    * #311 — one print. `printerMedia` also lists what the printer still holds, which
    * asks the printer, so the page does it only when told to.
