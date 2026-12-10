@@ -312,7 +312,11 @@ async def printer_export(
             None
             if known is None
             else {
-                plate.plate_id: {need.slot_id for need in known(plate.plate_id).filaments}
+                plate.plate_id: {
+                    need.slot_id
+                    for need in known(plate.plate_id).filaments
+                    if need.used_in_plate
+                }
                 for plate in planned.plates
             },
             filaments=filaments,

@@ -488,6 +488,22 @@ def test_a_slot_only_a_later_plate_prints_takes_its_own_spool(
     assert len(config["different_settings_to_system"]) == 4
 
 
+def test_a_slot_takes_the_plan_of_the_plate_that_prints_it(
+    client: TestClient, model: str
+) -> None:
+    """Plate 1 prints slots 1 and 3 (PLA spools) and plate 2 slot 2 (a PETG spool).
+    Plate 1's plan reaches slot 2 as padding; slot 2 takes plate 2's plan, which
+    prints it."""
+    output_id = _plated(client, model, [[1, 3], [2]], [2, 10, 3])
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 200, response.text
+    config = _config(response.content)
+    assert config["filament_settings_id"] == [PLA, PETG, PLA]
+    assert _colours(config) == [SPOOL_COLOURS[spool] for spool in (2, 10, 3)]
+
+
 def test_a_slot_only_a_later_plate_prints_with_no_spool_is_the_prints_refusal(
     client: TestClient, model: str
 ) -> None:
