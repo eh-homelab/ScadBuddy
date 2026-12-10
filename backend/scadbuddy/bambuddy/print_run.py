@@ -1756,8 +1756,8 @@ async def check_repair(
     repair runs on, and each later check waits for the same one. The repaired file goes
     to :func:`check_tower` from here, so the tower check runs no repair either. The
     repair is kept by the file (`render/repair.py` `_REPAIRED`), so the send uses this
-    run; a file whose kept repair was dropped for newer ones is repaired again, as a
-    pending check."""
+    run; a file whose kept repair was dropped for newer ones, or was too large to keep
+    (`REPAIRED_LARGEST`), is repaired again, as a pending check."""
     if request.repair_mesh is not True or source.is_sliced:
         return RepairChecked()
     payload = await source.fetched_3mf(client)
