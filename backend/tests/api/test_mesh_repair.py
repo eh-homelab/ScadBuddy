@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import os
+import time
+import zipfile
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
@@ -15,11 +18,11 @@ from typing import Any
 
 import httpx
 import pytest
-from fastapi import Request
 from fastapi.testclient import TestClient
 
 from scadbuddy.api import crud_print
 from scadbuddy.api.deps import STATE_ATTR
+from scadbuddy.api.limits import MAX_TEXT_BODY_BYTES
 from scadbuddy.bambuddy.send import Target, laid_out_for
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.settings import Settings
@@ -33,8 +36,10 @@ from scadbuddy.slicing.mesh_repair import (
     REPORT_META,
     MeshRepairFailedError,
     MeshRepairs,
+    MeshRepairStatus,
     repaired_key,
 )
+from scadbuddy.slicing.transfer import PendingPut
 from scadbuddy.store.content_models import content_index_key
 from scadbuddy.workflows import mesh_repair
 from tests.test_repair import _box, _file, _joined, _meshes
@@ -189,19 +194,30 @@ def test_a_repair_that_cannot_be_started_is_an_error_not_the_file_as_found(
     assert failed.value.status == 503
 
 
-class _Body:
-    def __init__(self, payload: bytes) -> None:
-        self._payload = payload
+def _padded(payload: bytes, size: int) -> bytes:
+    """``payload`` (a 3MF) with one more stored entry of random bytes, so the file is
+    over ``size`` bytes."""
+    held = io.BytesIO(payload)
+    with zipfile.ZipFile(held, "a", zipfile.ZIP_STORED) as archive:
+        archive.writestr("Metadata/padding.bin", os.urandom(size))
+    return held.getvalue()
 
-    async def stream(self) -> Any:
-        yield self._payload[: len(self._payload) // 2]
-        yield self._payload[len(self._payload) // 2 :]
+
+def _written(client: TestClient, put: PendingPut, payload: bytes) -> httpx.Response:
+    """``payload`` sent to an upload URL as the print worker sends it: through the
+    app's own middleware, with the URL's header and no service credential."""
+    path = put.url.url.removeprefix(INTERNAL)
+    answered: httpx.Response = client.put(path, content=payload, headers=put.url.headers)
+    return answered
 
 
-def _sent(payload: bytes) -> Request:
-    body: Any = _Body(payload)
-    request: Request = body
-    return request
+def _done(client: TestClient, slicing: Slicing, sha256: str) -> MeshRepairStatus:
+    status: MeshRepairStatus = _call(client, crud_print.mesh_repair_status, sha256, slicing)
+    for _ in range(30):
+        if status.state != "running":
+            break
+        status = _call(client, crud_print.mesh_repair_status, sha256, slicing, 5.0)
+    return status
 
 
 def test_the_print_workers_routes_follow_one_file_to_its_repaired_file(
@@ -213,26 +229,114 @@ def test_the_print_workers_routes_follow_one_file_to_its_repaired_file(
     call = partial(_call, repair_client)
 
     assert call(crud_print.mesh_repair_status, sha256, slicing).state == "missing"
-    with pytest.raises(ApiError) as not_the_file:
-        call(crud_print.mesh_repair_source, "0" * 64, _sent(payload), slicing)
-    assert not_the_file.value.status == 422
     with pytest.raises(ApiError) as no_record:
         call(crud_print.mesh_repair_file, sha256, slicing)
     assert no_record.value.status == 404
 
-    started = call(crud_print.mesh_repair_source, sha256, _sent(payload), slicing)
+    put = call(crud_print.mesh_repair_upload, sha256, slicing)
+    named = crud_print.MeshRepairSource(pending_key=put.pending_key, size=len(payload))
+    with pytest.raises(ApiError) as nothing_written:
+        call(crud_print.mesh_repair_source, sha256, named, slicing)
+    assert nothing_written.value.status == 422
+    assert _written(repair_client, put, payload).status_code == 204
+    with pytest.raises(ApiError) as not_the_file:
+        call(crud_print.mesh_repair_source, "0" * 64, named, slicing)
+    assert not_the_file.value.status == 422
+
+    started = call(crud_print.mesh_repair_source, sha256, named, slicing)
     assert started.state in {"running", "done"}
-    state = started.state
-    for _ in range(30):
-        if state == "done":
-            break
-        state = call(crud_print.mesh_repair_status, sha256, slicing, 5.0).state
-    answered = call(crud_print.mesh_repair_status, sha256, slicing)
+    answered = _done(repair_client, slicing, sha256)
     assert answered.state == "done" and answered.report is not None
     assert answered.report.summary == "1 loose piece removed"
-    file = call(crud_print.mesh_repair_file, sha256, slicing)
-    assert [len(mesh.faces) for mesh in _meshes(file.body)] == [12]
+    url = call(crud_print.mesh_repair_file, sha256, slicing)
+    read = repair_client.get(url.url.removeprefix(INTERNAL), headers=url.headers)
+    assert read.status_code == 200
+    assert [len(mesh.faces) for mesh in _meshes(read.content)] == [12]
 
     with pytest.raises(ApiError) as bad_name:
         call(crud_print.mesh_repair_status, "../etc", slicing)
     assert bad_name.value.status == 404
+
+
+def test_a_file_over_the_text_body_cap_reaches_the_repair(
+    repair_client: TestClient, tmp_path: Path
+) -> None:
+    """The worker's file goes to the internal blob route, which has its own size limit
+    in the app's `BodySizeGate` (`api/internal_blobs.py` `PUT_ROUTE_LIMIT`); a route
+    without one refuses a body over `MAX_TEXT_BODY_BYTES` with 413 (#10190: prod's
+    file was over it)."""
+    payload = _padded(_with_speck(tmp_path), MAX_TEXT_BODY_BYTES + 1024)
+    sha256 = hashlib.sha256(payload).hexdigest()
+    slicing = _slicing(repair_client)
+    call = partial(_call, repair_client)
+
+    put = call(crud_print.mesh_repair_upload, sha256, slicing)
+    assert _written(repair_client, put, payload).status_code == 204
+    named = crud_print.MeshRepairSource(pending_key=put.pending_key, size=len(payload))
+    call(crud_print.mesh_repair_source, sha256, named, slicing)
+    answered = _done(repair_client, slicing, sha256)
+    assert answered.state == "done" and answered.report is not None
+    assert answered.report.summary == "1 loose piece removed"
+
+
+def test_a_status_read_of_a_running_repair_mints_no_upload(
+    repair_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a start mints the run's PUT; a poll joins the run."""
+    payload = _with_speck(tmp_path)
+    repairs = _repairs(repair_client)
+    sha256 = _call(repair_client, repairs.hold, payload)
+    transfers = _slicing(repair_client).transfers()
+    minted: list[str] = []
+    mint = transfers.mint_put
+
+    def counted(*args: Any) -> PendingPut:
+        put = mint(*args)
+        minted.append(put.pending_key)
+        return put
+
+    monkeypatch.setattr(_slicing(repair_client), "transfers", lambda: transfers)
+    monkeypatch.setattr(transfers, "mint_put", counted)
+    for _ in range(60):
+        if _call(repair_client, repairs.status, sha256).state == "done":
+            break
+        time.sleep(0.25)
+    else:
+        pytest.fail("the repair never ended")
+    assert len(minted) == 1
+
+
+def test_a_run_that_ended_with_no_waiter_is_read_not_run_again(
+    repair_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = _with_speck(tmp_path)
+    repairs = _repairs(repair_client)
+    sha256 = _call(repair_client, repairs.hold, payload)
+    # A start nobody waits on: its end writes no record.
+    assert _call(repair_client, repairs.status, sha256).state in {"running", "done"}
+    handle = repairs._temporal().get_activity_handle(
+        mesh_repair.mesh_repair_id(sha256, repair.REPAIR_VERSION)
+    )
+    _call(repair_client, handle.result)
+
+    def no_start(*args: Any, **named: Any) -> Any:
+        raise AssertionError("an ended run was started again")
+
+    client = repairs._temporal()
+    monkeypatch.setattr(repairs, "_temporal", lambda: client)
+    monkeypatch.setattr(client, "start_activity", no_start)
+    status = _call(repair_client, repairs.status, sha256)
+    assert status.state == "done" and status.report is not None
+    assert status.report.summary == "1 loose piece removed"
+
+
+def test_the_routes_refuse_a_deployment_with_no_internal_url(
+    repair_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slicing = _slicing(repair_client)
+    transfers = slicing.transfers()
+    monkeypatch.setattr(slicing, "transfers", lambda: transfers)
+    monkeypatch.setattr(transfers, "internal_base_url", None)
+    with pytest.raises(ApiError) as refused:
+        _call(repair_client, crud_print.mesh_repair_status, "0" * 64, slicing)
+    assert (refused.value.status, refused.value.extensions["reason"]) == (503, "not_configured")

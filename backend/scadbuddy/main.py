@@ -3225,8 +3225,6 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             internal_library.PUT_ROUTE_LIMIT,
             # The Bambuddy pull's bodies from the print worker (#6772, #6861).
             crud_print.PULL_ROUTE_LIMIT,
-            # The print worker's mesh repair upload (#10190).
-            crud_print.MESH_REPAIR_ROUTE_LIMIT,
             # The agent store's transcript, turn and event-log writes, at their declared
             # bounds, which are above the 8 MiB text default (#6863).
             crud_agent_transcripts.ROUTE_LIMIT,

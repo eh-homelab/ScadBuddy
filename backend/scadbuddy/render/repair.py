@@ -51,7 +51,8 @@ repairer says (:func:`use_repairer`). The API's is ``slicing/mesh_repair.py``
 (``workflows/mesh_repair.py``), which runs :func:`repair_3mf` in a child process
 (``render/repair_child.py``), with the repaired file kept in the blob store by the
 file's sha256 and :data:`REPAIR_VERSION`, for every API replica and the print worker.
-The print worker's is the API's route (``crud/print.py`` ``RemoteMeshRepairs``). With
+The print worker's is the API's route (``crud/print.py`` ``RemoteMeshRepairs``). A
+repairer that cannot run the repair raises :class:`RepairUnavailableError`. With
 no blob store (a one-process run, most tests) the repair runs in the caller's process,
 in a thread.
 
@@ -139,7 +140,7 @@ DECIMALS = 6
 REPAIR_VERSION = 2
 
 PartSkip = Literal["painted", "negative", "placed", "shared", "not_closed", "empty"]
-FileSkip = Literal["layout", "too_large", "unreadable"]
+FileSkip = Literal["layout", "too_large", "unreadable", "unavailable"]
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
@@ -229,7 +230,8 @@ class RepairReport(BaseModel):
 #: What a person reads when the whole file is left as it is.
 _FILE_SKIPPED: dict[FileSkip, str] = {
     "layout": "not repaired: ScadBuddy did not lay out this file",
-    "too_large": "not repaired: the file has too many triangles",
+    "too_large": "not repaired: the file is too large",
+    "unavailable": "not checked: the repair could not be run now; a print tries it again",
     "unreadable": "not repaired: the file cannot be read",
 }
 
@@ -434,7 +436,9 @@ def _defloat(
             # Lowest first, as a whole check lists them; a layer's starts are all from
             # one check, and the sort keeps their order.
             known = sorted(kept + check.starts, key=lambda start: floating_layer(start.z, bed))
-            total = len(known)
+            # A check cut short counts starts it does not list: the total then differs
+            # from the list, and the next round checks every layer.
+            total = len(known) + check.total - len(check.starts)
         small = [start for start in known if start.area_mm2 < FLOAT_REMOVE_MM2]
         report.floating_left = total
         if not small or round_index == FLOAT_ROUNDS or budget.triangles > FLOAT_BUDGET_TRIANGLES:
@@ -662,6 +666,13 @@ Repairer = Callable[[bytes], Awaitable[tuple[bytes, "RepairReport"]]]
 #: must run in this process (a deployment with no blob store).
 RepairerSource = Callable[[], Repairer | None]
 _REPAIRERS: RepairerSource | None = None
+
+
+class RepairUnavailableError(Exception):
+    """The process's repairer could not run the repair to an answer (the render worker,
+    Temporal or the API did not answer, or the repair was stopped for its time or
+    memory). The file was not repaired. A send fails on it and is tried again; a check
+    answers with no repaired file (`bambuddy/print_run.py` `check_repair`)."""
 
 
 def use_repairer(source: RepairerSource | None) -> RepairerSource | None:

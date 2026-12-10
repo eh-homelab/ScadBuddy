@@ -35,7 +35,11 @@ function useElapsedSeconds(running: boolean): number {
     const tick = () => setSeconds(Math.floor((Date.now() - started) / 1000))
     tick()
     const timer = window.setInterval(tick, 1000)
-    return () => window.clearInterval(timer)
+    return () => {
+      window.clearInterval(timer)
+      // A later run starts at zero in its first render, not at this run's last value.
+      setSeconds(0)
+    }
   }, [running])
   return running ? seconds : 0
 }

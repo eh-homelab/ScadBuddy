@@ -108,7 +108,7 @@ class Slicing:
         with no content store, no internal URL or no key to sign a transfer with."""
         try:
             repairs = self.mesh_repairs()
-            self.transfers().mint_put()
+            self.transfers().require_internal()
         except RuntimeError:
             return None
         return repairs.repaired

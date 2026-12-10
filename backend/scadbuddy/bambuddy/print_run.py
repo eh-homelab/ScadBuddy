@@ -264,6 +264,7 @@ from scadbuddy.render.bambu3mf import (
 from scadbuddy.render.plate import plate_for
 from scadbuddy.render.repair import (
     RepairReport,
+    RepairUnavailableError,
     kept_repair,
     kept_report,
     repair_key,
@@ -1782,7 +1783,10 @@ async def check_repair(
     run; a file whose kept repair was dropped for newer ones is repaired again, as a
     pending check. A repaired file too large to keep (`REPAIRED_LARGEST`) keeps its
     report only: a later check answers that report and starts no repair, each check's
-    tower check lays out the file as found, and the send repairs it again."""
+    tower check lays out the file as found, and the send repairs it again. A repair the
+    process's repairer could not run (`RepairUnavailableError`) is the report
+    ``skipped: unavailable`` with no repaired file, kept nowhere: the next check asks
+    again."""
     if request.repair_mesh is not True or source.is_sliced:
         return RepairChecked()
     payload = await source.fetched_3mf(client)
@@ -1809,7 +1813,13 @@ async def check_repair(
     done, _ = await asyncio.wait({running}, timeout=CHECK_REPAIR_WAIT_S)
     if not done:
         return RepairChecked(pending=True)
-    repaired, report = running.result()
+    try:
+        repaired, report = running.result()
+    except RepairUnavailableError as unavailable:
+        # The check goes on with the file as found and says the repair was not run;
+        # a print runs the repair itself, and fails while it cannot.
+        logger.warning("a print check's mesh repair could not be run: %s", unavailable)
+        return RepairChecked(RepairReport(skipped="unavailable"), False, None)
     if too_large_to_keep(repaired):
         # Every check of such a file judges the tower on the file as found.
         return RepairChecked(report, False, None)

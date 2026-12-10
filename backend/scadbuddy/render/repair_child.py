@@ -3,8 +3,13 @@ mesh repair (`render/repair.py` `repair_3mf`) in a process of its own (#10190).
 
 The repair of a large mesh holds several copies of it (the measured numbers are in
 `render/repair.py`). In a process of its own that memory goes back to the pod when the
-repair ends, and a repair that takes too much is the process the kernel stops first
-(``oom_score_adj``), not the worker that started it. `workflows/mesh_repair.py` runs it.
+repair ends. Where the kernel stops one process for a container's memory, a repair that
+takes too much is that process (``oom_score_adj``), not the worker that started it.
+Where it stops the whole container (cgroup v2 ``memory.oom.group``, which Kubernetes
+sets unless the kubelet's ``singleProcessOOMKill`` is on,
+https://kubernetes.io/docs/reference/config-api/kubelet-config.v1beta1/), the worker
+restarts and Temporal gives the repair to a worker again, within the activity's
+attempts. `workflows/mesh_repair.py` runs it.
 
 It writes the report as JSON to ``<report>``, and the repaired file to ``<repaired>``
 only when the repair changed the file."""

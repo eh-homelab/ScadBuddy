@@ -14,7 +14,9 @@ worker reads and writes its files. The repair itself runs in a child process
 
 The activity's id names the file's bytes and the repair's version
 (:func:`mesh_repair_id`), so every caller of one file joins one run. Temporal retries a
-failed attempt; each attempt reads the same file and writes the same bytes."""
+failed attempt; each attempt reads the same file and writes the same bytes. A child
+that was stopped (:class:`ChildStoppedError`) fails the activity with no retry and no
+report, so nothing records the file as repaired or as too large."""
 
 from __future__ import annotations
 
@@ -35,6 +37,7 @@ from pydantic import BaseModel, ConfigDict
 from temporalio import activity
 from temporalio.client import Client
 from temporalio.common import RetryPolicy
+from temporalio.exceptions import ApplicationError
 from temporalio.worker import Worker
 
 from scadbuddy.core.heartbeat import heartbeating
@@ -58,8 +61,8 @@ RETRY = RetryPolicy(maximum_attempts=4, maximum_interval=timedelta(seconds=30))
 MAX_CONCURRENT = 2
 TRANSFER_TIMEOUT = httpx.Timeout(60.0, read=120.0, write=120.0)
 _CHUNK = 1024 * 1024
-#: The report of a file the child process could not repair in its time or memory.
-TOO_LARGE: dict[str, Any] = {"skipped": "too_large"}
+#: The `ApplicationError` type of a child that was stopped: not tried again.
+CHILD_STOPPED = "MeshRepairChildStopped"
 
 
 def mesh_repair_queue(render_queue: str) -> str:
@@ -100,6 +103,12 @@ class ChildFailedError(RuntimeError):
     """The repair's child process ended with an error of its own."""
 
 
+class ChildStoppedError(RuntimeError):
+    """The repair's child process ran past its time, or a signal stopped it (the
+    kernel's, for its memory). The file was not repaired, and no report says it was
+    looked at: the activity fails, and is not tried again by itself."""
+
+
 class TransferFailedError(RuntimeError):
     """A read or write through a transfer URL failed. Its text never holds the URL: a
     presigned URL's query is a credential."""
@@ -130,10 +139,10 @@ async def repair_in_child(
     source: Path, repaired: Path, *, timeout: float = CHILD_TIMEOUT_S
 ) -> dict[str, Any]:
     """The report of the repair of ``source``, run in a child process; the repaired file
-    is at ``repaired`` when the report says the file changed. A child the kernel stopped
-    (out of memory) or that ran past ``timeout`` answers :data:`TOO_LARGE`: another try
-    of the same file would end the same. Raises `ChildFailedError` for a child that
-    failed otherwise. Cancelled, it stops the child."""
+    is at ``repaired`` when the report says the file changed. Raises
+    `ChildStoppedError` for a child that a signal stopped (the kernel's, for its memory)
+    or that ran past ``timeout``, and `ChildFailedError` for a child that failed
+    otherwise. Cancelled, it stops the child."""
     report = repaired.with_suffix(".report.json")
     child = await asyncio.create_subprocess_exec(
         sys.executable,
@@ -148,8 +157,7 @@ async def repair_in_child(
     try:
         _, stderr = await asyncio.wait_for(child.communicate(), timeout)
     except TimeoutError:
-        logger.warning("the mesh repair ran past its %.0f s; the file stays as found", timeout)
-        return dict(TOO_LARGE)
+        raise ChildStoppedError(f"the mesh repair ran past its {timeout:.0f} s") from None
     finally:
         if child.returncode is None:
             with contextlib.suppress(ProcessLookupError):
@@ -157,11 +165,9 @@ async def repair_in_child(
             await child.wait()
     if child.returncode is not None and child.returncode < 0:
         # Stopped by a signal it did not ask for: the kernel's, for its memory.
-        logger.warning(
-            "the mesh repair's process was stopped by signal %d; the file stays as found",
-            -child.returncode,
+        raise ChildStoppedError(
+            f"the mesh repair's process was stopped by signal {-child.returncode}"
         )
-        return dict(TOO_LARGE)
     if child.returncode != 0:
         tail = stderr.decode(errors="replace")[-2000:]
         raise ChildFailedError(f"the mesh repair exited {child.returncode}: {tail}")
@@ -191,6 +197,10 @@ class MeshRepairActivities:
     async def run(self, input: MeshRepairInput) -> MeshRepairOutput:
         try:
             return await self._run(input)
+        except ChildStoppedError as stopped:
+            # The next attempt would use the same time and memory: the caller decides
+            # when to ask again (the send's own retries, the dialog's next check).
+            raise ApplicationError(str(stopped), type=CHILD_STOPPED, non_retryable=True) from None
         except httpx.HTTPError as error:
             raise TransferFailedError(
                 f"the mesh repair's transfer failed: {type(error).__name__}"
