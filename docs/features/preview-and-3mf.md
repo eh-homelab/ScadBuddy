@@ -27,7 +27,9 @@ opens on, through the run's own planner (`bambuddy/preview.py` `planned_slice`):
 
 - The layout is the send's (`bambuddy/send.py` `_laid_out_for`, through
   `bambuddy/printer_export.py` `ExportSource`): plate size, nozzles, reachable area, plate
-  type and prime tower. The copy stays in memory and goes into no library.
+  type and prime tower, and the parts repaired first when the model remembers "Repair
+  the mesh" (`render/repair.py` `repair_3mf`, #10166). The copy stays in memory and goes
+  into no library.
 - Each slot takes the model's remembered spool while its colour still fits, else the
   colour match (`bambuddy/filaments.py` `seed_plan`). A slot that only a later plate uses
   gets no spool: it keeps the file's colour and the planner's padding preset.
