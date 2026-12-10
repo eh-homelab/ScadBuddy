@@ -532,8 +532,9 @@ class _PlateStarts:
         #: Whether a hand-over to a virtual printer was tried (#9494): only the first
         #: one's refusal says nothing was sent.
         self.handed_any = False
-        #: What the slicer said of each plate this run sliced (#10165), for
-        #: ``print_finish`` to put in the result's warnings.
+        #: What a native slice recorded of each plate this run sliced (#10165): the
+        #: prepare's, then the slicer's warnings, for ``print_finish`` and each
+        #: ``PrintLanSequence`` start to put in the result's warnings.
         self.slice_warnings: list[FilamentWarning] = []
 
     async def _lan_check(

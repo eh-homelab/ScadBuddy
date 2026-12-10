@@ -4921,7 +4921,7 @@ def finish_run(
     slice_warnings: Sequence[FilamentWarning] = (),
 ) -> PrintRunResult:
     """Report what was queued, with each plate's rack picks and warnings (``queued``,
-    one per outcome, and a LAN start's own, #4545) and what the slicer said of each
+    one per outcome, and a LAN start's own, #4545) and what a native slice recorded of each
     plate the run sliced (``slice_warnings``, #10165), linked to Bambuddy's queue unless
     its settings are gone (``None``)."""
     warnings = list(planned.warnings)
