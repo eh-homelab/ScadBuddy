@@ -274,6 +274,41 @@ spans): before the change the first check took 7.6 s, of which the tower's judge
 check answered `prime_tower_pending` in 3.8 s and the next check answered the tower in
 4.2 s. On prod the same file's first check took 46.8 s before the change (#10194).
 
+The checks (`POST /analyzers/run`) answer before a large file's mesh is measured
+(#10194). On a deployment whose store is S3 and where the mesh repair runs on the render
+worker (`slicing/component.py` `Slicing.analyser`), the API measures no mesh in its own
+process for this route. The measurement (`render/geometry.py` `analyze_3mf`) is the
+Standalone Activity `mesh_analysis` on the render worker's queue
+`<render queue>-mesh-analysis` (`workflows/mesh_analysis.py`), in a child process
+(`render/geometry_child.py`). The run's id is the file's sha256, the plate, the render's
+warnings and `ANALYSIS_VERSION`, so every caller and replica joins one run
+(`slicing/mesh_analysis.py` `MeshAnalyses`). The worker reads the file by a presigned
+URL of the store and returns the analysis as the activity's result, so it writes
+nothing. The route waits `api/analyzers.py` `RUN_GEOMETRY_WAIT_S`, then answers
+`geometry_pending: true` with the mesh checks in `skipped` and the rest of the report
+whole. The run goes on, the output keeps its result (`library/outputs.py`
+`OutputStore.geometry_soon`), and a later run reads it. A run that ended without a result
+answers that failure for `MeshAnalyses` `FAILED_HOLD` and starts nothing, so the polls do
+not repeat it. With the repair on, the repaired copy of an output is measured the same
+way (`analyzers/repaired.py` `judge_repaired`); a library file's repaired copy is
+measured in the API process. The fix routes and a print's accepted fixes wait for the
+measurement's end.
+
+The dialog reads the checks again `lib/useAnalysis.ts` `ANALYSIS_REPAIR_POLL_MS` after a
+report with `geometry_pending`, and says in one line that the mesh is measured
+(`components/print/AnalyzerPanel.tsx` `MESH_MEASURING_TEXT`). The agent's `print_output`
+reads them again too and starts no print while the mesh checks have not run
+(`agent/src/tools/print.ts` `analysePrint`).
+
+Measured on 2026-12-10 (the same machine, file and method, the store moto's S3, the
+render worker in the test's process and its child on the same CPUs): before the change
+the first run of the checks took 37.5 s and the second 2.7 s. After it the first run
+answered `geometry_pending` in 6.7 s, each later run in 6.4 s to 10.2 s, and the run
+52.9 s after the first request answered the mesh findings in 3.3 s. With the wait set to
+0.05 s a pending run took 3.1 s to 7.8 s, so about 3 s of each answer is the route's
+other work on this file, which this change does not move. On prod the same file's first
+run took 151.6 s before the change (#10194).
+
 ## Code
 
 - UI: `frontend/src/components/PrintPicker.tsx:370` (design notes `:141-163`), steps in

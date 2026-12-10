@@ -791,6 +791,39 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
       expect(run.body).toBeUndefined()
     })
 
+    it('waits for the mesh to be measured before it judges the print (#10194)', async () => {
+      const run: { body?: unknown } = {}
+      let reads = 0
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, () => {
+          reads += 1
+          return HttpResponse.json({ ...CLEAN_ANALYSIS, geometry_pending: reads < 3 })
+        }),
+        ...capturedRun(run),
+      )
+      const result = await tool('print_output').execute(given, ctx())
+      expect(result.isError).toBeFalsy()
+      expect(reads).toBe(3)
+      expect(run.body).toBeDefined()
+    })
+
+    it('starts no print while the mesh measurement outlasts the analyzers (#10194)', async () => {
+      const run: { body?: unknown } = {}
+      let reads = 0
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, () => {
+          reads += 1
+          return HttpResponse.json({ ...CLEAN_ANALYSIS, geometry_pending: true })
+        }),
+        ...capturedRun(run),
+      )
+      await expect(tool('print_output').execute(given, ctx())).rejects.toThrow(
+        /mesh of this file is still being measured/,
+      )
+      expect(reads).toBe(REPAIR_CHECKS)
+      expect(run.body).toBeUndefined()
+    })
+
     it('judges the print as the run will make it and answers what it found', async () => {
       const analysis: { body?: unknown } = {}
       const run: { body?: unknown } = {}

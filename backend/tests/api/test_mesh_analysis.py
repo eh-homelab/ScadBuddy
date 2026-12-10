@@ -19,6 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from scadbuddy.analyzers.gather import GEOMETRY_PENDING
+from scadbuddy.analyzers.repaired import forget_analyses
 from scadbuddy.api import analyzers as analyzers_api
 from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.core.settings import Settings
@@ -70,10 +71,13 @@ def client(
     monkeypatch.setattr(
         mesh_analysis, "transfer_client", lambda: httpx.AsyncClient(transport=_Routed(app))
     )
+    # This process's kept repairs and analyses are another test's.
     repair.forget_repairs()
+    forget_analyses()
     with TestClient(app) as opened:
         yield opened
     repair.forget_repairs()
+    forget_analyses()
 
 
 class _Child:
