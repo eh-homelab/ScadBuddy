@@ -185,7 +185,7 @@ function FilterSelect({
         {label}
       </Label>
       <Select value={value || ANY} onValueChange={(next) => onChange(next === ANY ? '' : next)}>
-        <SelectTrigger id={id} size="sm" className={cn('min-w-24', SLOT_SELECT)} title={value || undefined} data-testid={testId}>
+        <SelectTrigger id={id} size="sm" className={cn(SLOT_SELECT, 'max-w-full min-w-24')} title={value || undefined} data-testid={testId}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

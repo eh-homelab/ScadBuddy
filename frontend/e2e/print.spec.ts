@@ -338,7 +338,7 @@ test.describe('print dialog', () => {
     const value = select.locator('[data-slot="select-value"]')
     const cut = await value.evaluate((node) => ({
       clipped: node.scrollWidth > node.clientWidth,
-      ellipsis: getComputedStyle(node).textOverflow,
+      ellipsis: node.ownerDocument.defaultView!.getComputedStyle(node).textOverflow,
     }))
     expect(cut).toEqual({ clipped: true, ellipsis: 'ellipsis' })
     await expect(select).toHaveAttribute('title', long)

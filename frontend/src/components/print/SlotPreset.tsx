@@ -90,7 +90,7 @@ export function SlotPreset({ slot, presets, chosen, size, spool, onChange }: Pro
       <Select value={chosen ? refKey(chosen) : OWN} onValueChange={(next) => onChange(slot.slot_id, next === OWN ? '' : next)}>
         <SelectTrigger
           id={id}
-          className={cn('h-8 w-full max-w-md text-xs', SLOT_SELECT)}
+          className={cn(SLOT_SELECT, 'h-8 w-full max-w-md text-xs')}
           aria-label={`Filament preset for slot ${slot.slot_id}`}
           title={shown || undefined}
         >
