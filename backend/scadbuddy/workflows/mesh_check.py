@@ -3,7 +3,7 @@
 
 `render/geometry.py` `analyze_3mf` of a large mesh takes tens of seconds (the measured
 numbers are in that module and on #10194). So the API does not run it when an output is
-saved: it starts :data:`MESH_CHECK_ACTIVITY` (`analyzers/render_checks.py`
+saved: it starts :data:`MESH_CHECK_ACTIVITY` (`render_checks/checks.py`
 `RenderChecks`), which the render worker's process serves on the mesh repair's queue
 (`workflows/mesh_repair.py` `mesh_repair_worker`).
 

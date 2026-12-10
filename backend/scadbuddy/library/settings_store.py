@@ -668,7 +668,7 @@ class StoredSettings(BambuddyIds):
     #: housekeeping's activity sweep reads it.
     filament_sync_pass_ttl_days: int | None = None
     #: #10216: a saved output's mesh is checked in the background
-    #: (`analyzers/render_checks.py`). On by default. Stored only: the API reads it when
+    #: (`render_checks/checks.py`). On by default. Stored only: the API reads it when
     #: an output is saved.
     render_mesh_check: bool = True
     #: #10216: the least severe open finding of that check that sends a notice.
