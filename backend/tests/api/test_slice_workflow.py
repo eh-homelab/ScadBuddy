@@ -55,7 +55,6 @@ from scadbuddy.slicing.profiles import ProfileError
 from scadbuddy.slicing.start import (
     SliceState,
     native_slice_key,
-    slice_progress,
     slice_state,
     start_native_slice,
     stop_lost_native_slices,
@@ -433,7 +432,7 @@ def test_progress_reads_the_slice_plate_heartbeat(
     seen: list[SliceProgress | None] = []
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        progress = _call(slice_client, partial(slice_progress, temporal, row.workflow_id))
+        progress = _call(slice_client, partial(slice_state, temporal, row.workflow_id)).progress
         seen.append(progress)
         if progress is not None and progress.total_percent == 40:
             break
@@ -448,7 +447,6 @@ def test_progress_reads_the_slice_plate_heartbeat(
 
     _set(slice_client, slicer)
     assert _finished(slice_client, row).status == "completed"
-    assert _call(slice_client, partial(slice_progress, temporal, row.workflow_id)) is None
     assert _call(slice_client, partial(slice_state, temporal, row.workflow_id)) == SliceState(
         progress=None, preparing=None
     )
@@ -477,6 +475,34 @@ def test_a_slice_whose_prepare_runs_reads_as_preparing(
     finally:
         release.set()
     assert state == SliceState(progress=None, preparing=True)
+    assert _finished(slice_client, row).status == "completed"
+
+
+def test_a_slice_whose_record_runs_reads_as_not_preparing(
+    slice_client: TestClient, slicer: FakeSlicer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10209: the slicer has finished and the record activity is pending. The read has
+    no progress, as a prepare's has none, and says that the slice does not prepare."""
+    store = _slicing(slice_client).store
+    finish = store.finish
+    recording = threading.Event()
+    release = threading.Event()
+
+    async def held_finish(slice_id: int, **fields: Any) -> None:
+        if fields["status"] == "completed":
+            recording.set()
+            await asyncio.to_thread(release.wait, 30)
+        await finish(slice_id, **fields)
+
+    monkeypatch.setattr(store, "finish", held_finish)
+    row = _start(slice_client)
+    assert recording.wait(60), "the record never ran"
+    temporal: Client = _slicing(slice_client).temporal()
+    try:
+        state = _call(slice_client, partial(slice_state, temporal, row.workflow_id))
+    finally:
+        release.set()
+    assert state == SliceState(progress=None, preparing=False)
     assert _finished(slice_client, row).status == "completed"
 
 
@@ -547,7 +573,7 @@ def _wait_for_slicing(client: TestClient, row: NativeSlice) -> None:
     temporal = _slicing(client).temporal()
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        if _call(client, partial(slice_progress, temporal, row.workflow_id)) is not None:
+        if _call(client, partial(slice_state, temporal, row.workflow_id)).progress is not None:
             return
         time.sleep(0.2)
     pytest.fail("the slice never reached slice_plate")
