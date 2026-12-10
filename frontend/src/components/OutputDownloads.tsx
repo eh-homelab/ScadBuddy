@@ -1,0 +1,75 @@
+import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
+import {
+  OUTPUT_DOWNLOADS,
+  useOutputDownloads,
+  type DownloadableOutput,
+  type OutputDownloadsState,
+} from '../lib/outputDownload'
+import { Spinner } from './ui/spinner'
+
+interface Look {
+  /** `button`: the action bar's outline buttons. `link`: text links, for a row. */
+  variant: 'button' | 'link'
+  /** Added to each control's classes. */
+  className?: string
+}
+
+/**
+ * Every download of an output, side by side: the saved 3MF and the project for the
+ * printer (#10192). It draws the whole of `OUTPUT_DOWNLOADS`, so no place offers one
+ * without the other. With `output` undefined (nothing saved yet) each is disabled.
+ *
+ * A download in flight is `aria-disabled`, not `disabled` (#967: a disabled button drops
+ * the keyboard focus it was pressed with to <body>), and `aria-busy`, with a spinner on
+ * the one pressed. A failure stays until the next press, which tries again.
+ */
+export function OutputDownloadButtons({
+  output,
+  downloads,
+  variant,
+  className,
+  showError = true,
+}: Look & {
+  output: DownloadableOutput | undefined
+  /** The caller's `useOutputDownloads(output)`. */
+  downloads: OutputDownloadsState
+  /** False when the caller shows `downloads.error` itself. */
+  showError?: boolean
+}) {
+  return (
+    <>
+      {OUTPUT_DOWNLOADS.map((way) => (
+        <Button
+          key={way.kind}
+          type="button"
+          variant={variant === 'button' ? 'outline' : 'link'}
+          className={cn(
+            variant === 'button' ? 'h-9' : 'h-auto px-0 py-0 text-[length:inherit] underline',
+            className,
+          )}
+          onClick={() => downloads.start(way.kind)}
+          disabled={!output}
+          aria-disabled={downloads.busy !== null || undefined}
+          aria-busy={downloads.busy === way.kind || undefined}
+          title={way.hint ?? undefined}
+          data-download={way.kind}
+        >
+          {downloads.busy === way.kind && <Spinner />}
+          {way.label}
+        </Button>
+      ))}
+      {showError && downloads.error && (
+        <span role="alert" className="text-[12px] text-destructive">
+          {downloads.error}
+        </span>
+      )}
+    </>
+  )
+}
+
+/** `OutputDownloadButtons` that keeps its own state: for a place that stays mounted. */
+export function OutputDownloads({ output, ...look }: Look & { output: DownloadableOutput }) {
+  const downloads = useOutputDownloads(output)
+  return <OutputDownloadButtons output={output} downloads={downloads} {...look} />
+}

@@ -54,9 +54,20 @@ preset names kept). The file was not opened in the Bambu Studio GUI.
 
 ## Code
 
-- UI: `frontend/src/components/ActionBar.tsx:126` (Generate `:632`, Download 3MF `:666`,
-  Send `:671`, Print `:675-689`), `frontend/src/components/Preview.tsx:192` (three.js),
-  `frontend/src/components/SendDialog.tsx:33`.
+- UI: `frontend/src/components/ActionBar.tsx` `ActionBar` (Generate `generateButtons`, the
+  downloads `downloadButtons`, Send `sendButton`, Print `printButton`),
+  `frontend/src/components/Preview.tsx:192` (three.js), `frontend/src/components/SendDialog.tsx:33`.
+- The two downloads in the UI (#10192): `frontend/src/lib/outputDownload.ts` lists them
+  (`OUTPUT_DOWNLOADS`) and is the one module that asks for either file (`downloadOutput`,
+  through `lib/embed.ts` `downloadBlob`; `loadOutputFile` is the read of the file itself).
+  `frontend/src/components/OutputDownloads.tsx` draws the whole list, so a place that
+  offers one download offers the other: the action bar (`ActionBar.tsx`, which holds the
+  state in `useOutputDownloads`, because its More menu unmounts the buttons), a History
+  row (`pages/HistoryPage.tsx`) and the row after an arrange (`components/ArrangedNext.tsx`,
+  on the History page and the Library page).
+  `lib/outputDownload.test.ts` ("one place downloads an output") fails when another
+  module names either route. `frontend/src/lib/savedOutput.ts` `savedOutputOf` finds the
+  saved output of the values on screen, which the Customize page offers with no Generate.
 - Download for printer: `backend/scadbuddy/api/printing.py` `download_for_printer`,
   `backend/scadbuddy/bambuddy/printer_export.py`, `backend/scadbuddy/slicing/project.py`;
   the agent's `download_3mf` with `for_printer` (`agent/src/tools/outputs.ts`). Tests:

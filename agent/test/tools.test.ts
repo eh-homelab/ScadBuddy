@@ -2666,10 +2666,14 @@ describe('binary results: inline under the cap, a link over it', () => {
     expect(JSON.stringify(library.content)).toContain('takes an output')
   })
 
-  it.each([
-    [404, 'There is no printer 00000000-0000-4000-8000-000000000000. Send the id of a printer the printers list gives.'],
-    [422, 'printer must be a printer id, a UUID as the printers list gives it.'],
-  ])("says the print route's own reason when it refuses the printer with a %i (#10193)", async (status, detail) => {
+  // The route's own sentence (`backend/scadbuddy/api/printing.py` `_require_printer`), so the
+  // test shows what the model reads. The route's 422 for a `printer` that is not a UUID
+  // (`_registry_id`) cannot come through this tool: its schema refuses such a value first,
+  // which 'refuses a printer that is not a UUID without asking the print route' checks.
+  it("says the print route's own reason when it knows no such printer (#10193)", async () => {
+    const status = 404
+    const detail =
+      'There is no printer 00000000-0000-4000-8000-000000000000. Send the `id` of a printer the printers list gives.'
     server.use(
       http.get(`${BACKEND}/api/v1/print/outputs/${OUT}/printer.3mf`, () =>
         HttpResponse.json(
