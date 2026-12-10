@@ -712,15 +712,26 @@ def test_no_slicer_worker_fails_the_slice_saying_so(slice_client: TestClient) ->
                 # What the start keys PLAN by, or the drift check refuses it first.
                 preset_key=native_preset_key(PLAN, 1, starter.profiles.version),
                 slicer_queue=f"{starter.slicer_queue}-nobody",
-                slicer_wait=timedelta(seconds=2),
+                slicer_wait=timedelta(seconds=5),
             ),
             id=row.workflow_id,
             task_queue=starter.library_queue,
         )
         return row
 
-    row = _finished(slice_client, _call(slice_client, start))
+    started = _call(slice_client, start)
+    # #10209: a slice that waits for a slicer worker has left its prepare.
+    temporal: Client = slicing.temporal()
+    states: list[SliceState] = []
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        states.append(_call(slice_client, partial(slice_state, temporal, started.workflow_id)))
+        if states[-1].preparing is False or _row(slice_client, started).status != "running":
+            break
+        time.sleep(0.05)
+    row = _finished(slice_client, started)
 
+    assert SliceState(progress=None, preparing=False) in states
     assert row.status == "failed"
     assert row.failure is not None and row.failure.startswith("No slicer worker took the slice")
     assert _holds(slice_client, row) == set()
