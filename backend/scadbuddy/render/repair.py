@@ -563,9 +563,14 @@ def kept_report(key: str) -> RepairReport | None:
         return kept[1] if kept is not None else _REPORTS.get(key)
 
 
+def too_large_to_keep(repaired: bytes) -> bool:
+    """Whether a repaired file is kept by its report only (``REPAIRED_LARGEST``)."""
+    return len(repaired) > REPAIRED_LARGEST
+
+
 def _keep(key: str, repaired: bytes, report: RepairReport) -> None:
     with _KEPT_LOCK:
-        if len(repaired) > REPAIRED_LARGEST:
+        if too_large_to_keep(repaired):
             _REPAIRED.pop(key, None)
             _REPORTS[key] = report
             _REPORTS.move_to_end(key)
