@@ -22,6 +22,7 @@ from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 from fastapi import status
 
@@ -41,9 +42,11 @@ from scadbuddy.filament.models import SbSpools
 from scadbuddy.library.settings_store import ModelPrintChoices, StoredSettings
 from scadbuddy.render.bambu3mf import (
     PROJECT_SETTINGS_NAME,
+    ArchiveTooLargeError,
     FilamentMap,
     PartOverrides,
     PlateOverrides,
+    read_project_settings,
     rezipped,
 )
 from scadbuddy.slicing.presets import build_presets
@@ -161,35 +164,45 @@ class ExportSource(OutputSource):
         return PrintFile(NO_LIBRARY_FILE, folder_id)
 
 
-def _own_settings(payload: bytes) -> bytes:
+def _own_config(payload: bytes) -> Any:
+    """``payload``'s ``project_settings.config``, parsed, read within the cap every
+    reader of an untrusted 3MF uses (``bambu3mf.read_project_settings``): never an
+    uncapped read of the member, whose inflated size the file chooses. Raises as that
+    reader does, and ``zipfile.BadZipFile``."""
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-        return archive.read(PROJECT_SETTINGS_NAME)
+        return read_project_settings(archive)
+
+
+def listed_filaments(payload: bytes) -> list[Any]:
+    """The filaments ``payload`` lists (its ``filament_colour``); none for a file with
+    no such list. Raises ``ArchiveTooLargeError`` for settings past the read cap."""
+    try:
+        config = _own_config(payload)
+    except ArchiveTooLargeError:
+        raise
+    except (KeyError, ValueError, zipfile.BadZipFile):
+        return []
+    listed = config.get("filament_colour") if isinstance(config, dict) else None
+    return listed if isinstance(listed, list) else []
 
 
 def _own_colours(payload: bytes) -> list[str]:
-    """The filaments a ScadBuddy-readable 3MF lists (its ``filament_colour``); none for
-    a file with no such list."""
+    """:func:`listed_filaments`' colours; none for settings past the read cap, which
+    :func:`_bounded` refuses before any plan."""
     try:
-        colours = json.loads(_own_settings(payload)).get("filament_colour")
-    except (KeyError, ValueError, AttributeError, zipfile.BadZipFile):
+        return [colour for colour in listed_filaments(payload) if isinstance(colour, str)]
+    except ArchiveTooLargeError:
         return []
-    if not isinstance(colours, list):
-        return []
-    return [colour for colour in colours if isinstance(colour, str)]
 
 
 def _bounded(payload: bytes, source: ExportSource) -> int:
     """How many filaments ``payload`` lists, or the route's 422 past
-    ``project.MAX_PROJECT_FILAMENTS``: the count sizes every per-filament list of the
-    project, and the file is uploaded content."""
+    ``project.MAX_PROJECT_FILAMENTS`` or for settings past the read cap: the count
+    sizes every per-filament list of the project, and the file is uploaded content."""
     try:
-        listed = json.loads(_own_settings(payload)).get("filament_colour")
-    except (KeyError, ValueError, AttributeError, zipfile.BadZipFile):
-        return 0
-    count = len(listed) if isinstance(listed, list) else 0
-    try:
+        count = len(listed_filaments(payload))
         check_filament_count(count)
-    except TooManyFilamentsError as error:
+    except (ArchiveTooLargeError, TooManyFilamentsError) as error:
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"{source.subject.key} cannot be exported: {error}",
@@ -323,7 +336,8 @@ async def printer_export(
         # (#9992), over the whole file.
         copy, process, _ = applied_to_copy(laid_out, files, plan, None)
         packaged = files.model_copy(update={"process": process})
-        config = project_settings(_own_settings(copy), packaged, native.profiles)
+        own = json.dumps(_own_config(copy)).encode()
+        config = project_settings(own, packaged, native.profiles)
         return rezipped(copy, {PROJECT_SETTINGS_NAME: config})
 
     try:

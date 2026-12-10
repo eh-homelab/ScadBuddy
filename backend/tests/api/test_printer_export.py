@@ -20,14 +20,17 @@ import trimesh
 from fastapi.testclient import TestClient
 
 from scadbuddy.bambuddy import send
+from scadbuddy.bambuddy.printer_export import listed_filaments
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.render import repair as repair_module
 from scadbuddy.render.bambu3mf import (
+    MAX_SETTINGS_BYTES,
     MODEL_SETTINGS_NAME,
     PLATE_GAP,
     PROJECT_SETTINGS_NAME,
+    ArchiveTooLargeError,
     PlateParts,
     plate_columns,
     plates_of,
@@ -536,6 +539,42 @@ def test_a_file_that_lists_too_many_filaments_is_refused_before_any_plan(
     detail = response.json()["detail"]
     assert f"lists {count} filaments" in detail
     assert f"at most {MAX_PROJECT_FILAMENTS}" in detail
+
+
+def _with_settings(member: bytes) -> bytes:
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(PROJECT_SETTINGS_NAME, member)
+    return payload.getvalue()
+
+
+def test_settings_past_the_read_cap_are_refused_and_not_inflated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 3MF chooses how large its settings inflate: the filament count is read through
+    the capped reader, which stops just past the cap, never with `archive.read`."""
+    bomb = _with_settings(b'{"filament_colour": ["' + b" " * (64 * MAX_SETTINGS_BYTES) + b'"]}')
+    assert len(bomb) < MAX_SETTINGS_BYTES
+    inflated: list[int] = []
+    read = zipfile.ZipExtFile.read
+
+    def counted(self: zipfile.ZipExtFile, n: int | None = -1) -> bytes:
+        data = read(self, n)
+        inflated.append(len(data))
+        return data
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", counted)
+
+    with pytest.raises(ArchiveTooLargeError):
+        listed_filaments(bomb)
+
+    assert sum(inflated) <= 2 * MAX_SETTINGS_BYTES
+    monkeypatch.undo()
+    assert listed_filaments(_with_settings(b'{"filament_colour": ["#FF0000", 7]}')) == [
+        "#FF0000",
+        7,
+    ]
+    assert listed_filaments(_with_settings(b"not json")) == []
 
 
 # ── #10171: the export, read by Bambu Studio itself ───────────────────────────
