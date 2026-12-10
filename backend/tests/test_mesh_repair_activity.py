@@ -1,15 +1,17 @@
 """The mesh repair off the caller's process (#10190): the child process, the activity's
-transfers (`workflows/mesh_repair.py`) and the print worker's client
-(`crud/print.py` `RemoteMeshRepairs`)."""
+read and its keeping of the repaired file (`workflows/mesh_repair.py`, #10217) and the
+print worker's client (`crud/print.py` `RemoteMeshRepairs`)."""
 
 from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
+from pydantic import ValidationError
+from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
 
 from scadbuddy.bambuddy import print_run
@@ -24,20 +26,40 @@ from scadbuddy.crud.wire import NOT_CONFIGURED
 from scadbuddy.render import repair
 from scadbuddy.render.repair import RepairReport
 from scadbuddy.slicing.models import TransferUrl
+from scadbuddy.store.api_uploads import ApiUploads
 from scadbuddy.workflows.mesh_repair import (
     CHILD_STOPPED,
     ChildFailedError,
     ChildStoppedError,
+    KeepFailedError,
     MeshRepairActivities,
     MeshRepairInput,
     TransferFailedError,
+    UploadedRepairs,
     repair_in_child,
 )
+from tests.support.blob_core import Core, problem
 from tests.test_repair import _box, _file, _joined, _meshes
 
 EXPIRES = "2099-01-01T00:00:00Z"
 SOURCE = "https://store.example/source.3mf?X-Amz-Signature=secret-signature"
-RESULT = "http://scadbuddy/api/v1/internal/blobs/pending-1"
+
+
+class _Kept:
+    """`RepairedFiles` that keeps what it is given; ``refusal`` fails `ready`."""
+
+    def __init__(self, refusal: str | None = None) -> None:
+        self.refusal = refusal
+        self.asked = 0
+        self.files: list[tuple[bytes, str, int]] = []
+
+    async def ready(self) -> None:
+        self.asked += 1
+        if self.refusal is not None:
+            raise KeepFailedError(self.refusal)
+
+    async def keep(self, repaired: Path, *, sha256: str, size: int) -> None:
+        self.files.append((repaired.read_bytes(), sha256, size))
 
 
 def _with_speck(tmp_path: Path) -> bytes:
@@ -80,7 +102,9 @@ async def test_a_stopped_child_fails_the_activity_with_no_retry(tmp_path: Path) 
         return httpx.Response(200, content=payload)
 
     activities = MeshRepairActivities(
-        timeout=0.001, http=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        _Kept(),
+        timeout=0.001,
+        http=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
     with pytest.raises(ApplicationError) as stopped:
         await activities.run(_input())
@@ -94,51 +118,140 @@ async def test_a_child_that_fails_is_an_error_to_try_again(tmp_path: Path) -> No
 
 def _input() -> MeshRepairInput:
     return MeshRepairInput(
-        source=TransferUrl.model_validate({"url": SOURCE, "expires_at": EXPIRES}),
-        result=TransferUrl.model_validate(
-            {"url": RESULT, "headers": {"X-ScadBuddy-Transfer": "token"}, "expires_at": EXPIRES}
-        ),
-        pending_key="pending-1",
+        source=TransferUrl.model_validate({"url": SOURCE, "expires_at": EXPIRES})
     )
 
 
-def _activities(handler: Any) -> MeshRepairActivities:
+def _activities(handler: Any, repaired: Any = None) -> MeshRepairActivities:
     return MeshRepairActivities(
-        http=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        repaired or _Kept(),
+        http=lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
 
 
-async def test_the_activity_reads_the_file_and_writes_the_repaired_one(tmp_path: Path) -> None:
-    payload = _with_speck(tmp_path)
-    written: dict[str, Any] = {}
+def _serves(payload: bytes, requests: list[httpx.Request] | None = None) -> Any:
+    """The store's answer to the read of the file to repair, and to nothing else."""
 
-    async def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET":
-            assert str(request.url) == SOURCE
-            return httpx.Response(200, content=payload)
-        written["url"] = str(request.url)
-        written["token"] = request.headers["X-ScadBuddy-Transfer"]
-        written["body"] = await request.aread()
-        return httpx.Response(204)
+    def handler(request: httpx.Request) -> httpx.Response:
+        if requests is not None:
+            requests.append(request)
+        assert (request.method, str(request.url)) == ("GET", SOURCE)
+        return httpx.Response(200, content=payload)
 
-    output = await _activities(handler).run(_input())
-    assert written["url"] == RESULT and written["token"] == "token"
-    assert output.pending_key == "pending-1"
-    assert output.sha256 == hashlib.sha256(written["body"]).hexdigest()
-    assert output.size == len(written["body"])
+    return handler
+
+
+async def test_the_activity_reads_the_file_and_keeps_the_repaired_one(tmp_path: Path) -> None:
+    kept = _Kept()
+    output = await _activities(_serves(_with_speck(tmp_path)), kept).run(_input())
+    [(body, sha256, size)] = kept.files
+    assert (output.sha256, output.size) == (sha256, size)
+    assert (sha256, size) == (hashlib.sha256(body).hexdigest(), len(body))
+    assert [len(mesh.faces) for mesh in _meshes(body)] == [12]
     assert RepairReport.model_validate(output.report).summary == "1 loose piece removed"
 
 
-async def test_the_activity_writes_nothing_for_a_file_left_as_found(tmp_path: Path) -> None:
-    payload = _file(tmp_path, _box((10, 10, 10)))
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.method == "GET"
-        return httpx.Response(200, content=payload)
-
-    output = await _activities(handler).run(_input())
-    assert (output.pending_key, output.sha256, output.size) == (None, None, None)
+async def test_the_activity_keeps_nothing_for_a_file_left_as_found(tmp_path: Path) -> None:
+    kept = _Kept()
+    output = await _activities(_serves(_file(tmp_path, _box((10, 10, 10)))), kept).run(_input())
+    assert kept.files == []
+    assert (output.sha256, output.size) == (None, None)
     assert output.report["changed"] is False
+
+
+async def test_an_attempt_that_cannot_keep_its_file_ends_before_the_read_and_the_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10217: on prod each attempt repaired the file for a minute, then waited out a
+    60 s connect timeout on a route its pod cannot reach. The attempt asks first."""
+    requests: list[httpx.Request] = []
+
+    async def no_child(*args: Any, **named: Any) -> dict[str, Any]:
+        raise AssertionError("the repair ran")
+
+    monkeypatch.setattr("scadbuddy.workflows.mesh_repair.repair_in_child", no_child)
+    for repaired in (_Kept("the API takes no repaired file now"), None):
+        activities = MeshRepairActivities(
+            repaired,
+            http=lambda: httpx.AsyncClient(
+                transport=httpx.MockTransport(_serves(_with_speck(tmp_path), requests))
+            ),
+        )
+        with pytest.raises(KeepFailedError):
+            await activities.run(_input())
+    assert requests == []
+
+
+class _Bound(ApiUploads):
+    """`ApiUploads` as a worker that serves its upload runs holds it (`ApiUploads.bind`),
+    with no Temporal: enough for `check`, which starts no run."""
+
+    def __init__(self, core: Core, spool: Path) -> None:
+        super().__init__(core.crud(), spool, store=core.store())
+        self._client = cast(Client, object())
+
+
+async def test_the_render_worker_asks_core_for_a_slice_upload_before_any_work(
+    tmp_path: Path,
+) -> None:
+    """The render worker's way to keep a file is core's area blobs with its own credential
+    (`tests.support.blob_core` asserts the bearer), never a URL the API minted."""
+    core = Core()
+    requests: list[httpx.Request] = []
+    activities = _activities(
+        _serves(_file(tmp_path, _box((10, 10, 10))), requests),
+        UploadedRepairs(_Bound(core, tmp_path / "spool")),
+    )
+    output = await activities.run(_input())
+    assert output.report["changed"] is False
+    assert [(begin["kind"], begin["size"]) for begin in core.begins] == [("slice", 0)]
+    assert core.puts == [] and core.commits == 0  # the asked upload is never used
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        [problem(422, "kind_not_allowed")],  # a core older than this worker
+        [problem(403, "wrong_caller")],  # a credential without crud.blobs
+        [problem(503, "not_configured")],  # a store that takes no uploads
+        [problem(507, "store_full") for _ in range(20)],
+        [httpx.Response(502) for _ in range(20)],  # no API behind the port
+    ],
+)
+async def test_a_core_that_takes_no_slice_fails_the_attempt_before_the_read(
+    tmp_path: Path, answers: list[httpx.Response]
+) -> None:
+    core = Core()
+    core.begin_answers = list(answers)
+    requests: list[httpx.Request] = []
+    activities = _activities(
+        _serves(_with_speck(tmp_path), requests),
+        UploadedRepairs(_Bound(core, tmp_path / "spool")),
+    )
+    with pytest.raises(KeepFailedError) as failed:
+        await activities.run(_input())
+    assert requests == [] and core.puts == []
+    assert "sig" not in str(failed.value) and failed.value.__cause__ is None
+
+
+async def test_a_worker_with_no_upload_runs_keeps_no_file(tmp_path: Path) -> None:
+    core = Core()
+    uploads = UploadedRepairs(core.uploads(tmp_path / "spool"))  # never bound
+    with pytest.raises(KeepFailedError, match="no_worker"):
+        await uploads.ready()
+    assert core.begins == []
+
+
+def test_an_input_of_another_build_is_refused_whole() -> None:
+    """An API that still mints a URL for the repaired file (#10200's) is not half read:
+    the attempt fails, and no file is recorded as repaired from a run that wrote none."""
+    source = {"url": SOURCE, "expires_at": EXPIRES}
+    with pytest.raises(ValidationError) as refused:
+        MeshRepairInput.model_validate(
+            {"source": source, "result": source, "pending_key": "pending-1"}
+        )
+    assert "secret-signature" not in str(refused.value)
 
 
 async def test_a_failed_transfer_never_names_its_url() -> None:
@@ -149,7 +262,7 @@ async def test_a_failed_transfer_never_names_its_url() -> None:
         raise httpx.ConnectError(f"no route to {request.url}")
 
     for handler in (refused, unreachable):
-        with pytest.raises(TransferFailedError) as failed:
+        with pytest.raises(TransferFailedError, match="the read of the file to repair") as failed:
             await _activities(handler).run(_input())
         assert "secret-signature" not in str(failed.value)
         assert failed.value.__cause__ is None

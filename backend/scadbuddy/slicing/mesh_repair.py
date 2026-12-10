@@ -9,8 +9,11 @@ its grace, and the next caller repairs the file again.
   print worker's comes through a transfer URL, `MeshRepairs.upload` then `commit`, so
   the API never holds it whole).
 - The repair is the Standalone Activity `workflows/mesh_repair.py`
-  `MESH_REPAIR_ACTIVITY`, one run per file and version, which reads and writes through
-  transfer URLs (`slicing/transfer.py`).
+  `MESH_REPAIR_ACTIVITY`, one run per file and version. It reads the file through a
+  transfer URL (`slicing/transfer.py` `Transfers.mint_get`) and keeps the repaired file
+  itself, as the `slice` blob of its bytes (`workflows/mesh_repair.py` `RepairedFiles`):
+  the API mints no URL for it, since the render worker's pod reaches no route under
+  ``SCADBUDDY_API_INTERNAL_URL`` (#10217).
 - The record is one more index key of the repaired file's blob (``ContentStore.link``;
   of the file's own blob when the repair changed nothing), with the report in its meta.
 
@@ -47,25 +50,23 @@ from scadbuddy.slicing.transfer import (
     Transfers,
 )
 from scadbuddy.store.content import ContentStore
-from scadbuddy.store.content_models import BlobRef, BlobScope, content_index_key
+from scadbuddy.store.content_models import BlobRef, content_index_key
 from scadbuddy.workflows.mesh_repair import (
     HEARTBEAT_TIMEOUT,
     MESH_REPAIR_ACTIVITY,
     RETRY,
     SCHEDULE_TO_CLOSE,
+    SCOPE,
     START_TO_CLOSE,
     MeshRepairInput,
     MeshRepairOutput,
     mesh_repair_id,
     mesh_repair_queue,
 )
+from scadbuddy.workflows.mesh_repair import KIND as KIND
 
 logger = logging.getLogger(__name__)
 
-#: The kind the file to repair and the repaired file are stored as: swept when nothing
-#: holds or touches them (`store/content_models.py` `SWEPT_KINDS`).
-KIND: Literal["slice"] = "slice"
-SCOPE = BlobScope(folder="work")
 #: The record's meta key that holds the report.
 REPORT_META = "mesh_repair"
 #: How often :meth:`MeshRepairs.repaired` starts the repair again after a run whose
@@ -141,20 +142,16 @@ class MeshRepairs:
         """Record ``output`` as the repair of the file with ``sha256``.
         `TransferRecordError` when the repaired file is not stored (any more)."""
         report = RepairReport.model_validate(output.report)
-        if output.pending_key is None:
-            source = await self._content.stat(content_index_key(KIND, sha256))
-            if source is None:
-                raise TransferRecordError(f"the file {sha256} is no longer stored")
-            ref = source.ref
-        else:
-            assert output.sha256 is not None and output.size is not None
-            key = await self._transfers().finish_pending(
-                output.pending_key, sha256=output.sha256, size=output.size
+        # The activity kept a changed file as the blob of its bytes; a file left as found
+        # is its own repair.
+        kept = await self._content.stat(content_index_key(KIND, output.sha256 or sha256))
+        if kept is None:
+            raise TransferRecordError(f"the file {output.sha256 or sha256} is no longer stored")
+        if output.size is not None and kept.ref.size != output.size:
+            raise TransferRecordError(
+                f"the repaired file {kept.key} is {kept.ref.size} bytes, not {output.size}"
             )
-            written = await self._content.stat(key)
-            if written is None:
-                raise TransferRecordError(f"the repaired file {key} is no longer stored")
-            ref = written.ref
+        ref = kept.ref
         await self._content.link(
             repaired_key(sha256),
             ref,
@@ -188,16 +185,11 @@ class MeshRepairs:
                 and datetime.now(UTC) - described.close_time < FAILED_HOLD
             ):
                 return last, True
-        # Minted only for a start: a join writes through the run's own URL.
-        transfers = self._transfers()
-        put = transfers.mint_put()
         try:
             started_run = await client.start_activity(
                 MESH_REPAIR_ACTIVITY,
                 MeshRepairInput(
-                    source=await transfers.mint_get(content_index_key(KIND, sha256)),
-                    result=put.url,
-                    pending_key=put.pending_key,
+                    source=await self._transfers().mint_get(content_index_key(KIND, sha256))
                 ),
                 id=started,
                 task_queue=self._queue,

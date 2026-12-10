@@ -1,7 +1,9 @@
 """The mesh repair on the render worker's queue, kept in the blob store, and the print
 worker's routes to it (#10190): `slicing/mesh_repair.py` `MeshRepairs`,
 `workflows/mesh_repair.py` and area ``mesh-repairs`` of `api/crud_print.py`. The app's
-in-process worker serves the repair's queue; the store is moto's S3."""
+in-process worker serves the repair's queue; the store is moto's S3. The repair's
+activity reaches the store and nothing under the API's internal URL, as the render
+worker's pod does (`_AsTheRenderPod`, #10217)."""
 
 from __future__ import annotations
 
@@ -51,22 +53,35 @@ pytestmark = [pytest.mark.requires_postgres, pytest.mark.requires_temporal]
 INTERNAL = "http://scadbuddy"
 
 
-class _Routed(httpx.AsyncBaseTransport):
-    """The API's internal URL goes to the test's app; any other URL (moto's presigned
-    one) goes out."""
+class _AsTheRenderPod(httpx.AsyncBaseTransport):
+    """What the repair's activity reaches from the render worker's pod: the store (moto's
+    presigned URL) and no route under the API's internal URL, which prod's NetworkPolicy
+    `scadbuddy-render-egress` drops (it admits the pod to the CRUD port only; #10217,
+    measured 2026-12-10). A request there times out, as it did on prod."""
 
-    def __init__(self, app: Any) -> None:
-        self._app = httpx.ASGITransport(app=app)
+    def __init__(self) -> None:
         self._out = httpx.AsyncHTTPTransport()
+        self.refused: list[str] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        inside = request.url.host == "scadbuddy"
-        return await (self._app if inside else self._out).handle_async_request(request)
+        if request.url.host == httpx.URL(INTERNAL).host:
+            self.refused.append(f"{request.method} {request.url.path}")
+            raise httpx.ConnectTimeout("the render pod reaches no route under the internal URL")
+        return await self._out.handle_async_request(request)
+
+
+@pytest.fixture
+def render_pod() -> _AsTheRenderPod:
+    return _AsTheRenderPod()
 
 
 @pytest.fixture
 def repair_client(
-    settings: Settings, s3: S3Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    settings: Settings,
+    s3: S3Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    render_pod: _AsTheRenderPod,
 ) -> Iterator[TestClient]:
     kek = tmp_path / "kek"
     kek.write_text(base64.b64encode(os.urandom(32)).decode())
@@ -85,7 +100,7 @@ def repair_client(
         )
     )
     monkeypatch.setattr(
-        mesh_repair, "transfer_client", lambda: httpx.AsyncClient(transport=_Routed(app))
+        mesh_repair, "transfer_client", lambda: httpx.AsyncClient(transport=render_pod)
     )
     repair.forget_repairs()
     with TestClient(app) as client:
@@ -281,10 +296,16 @@ def test_a_file_over_the_text_body_cap_reaches_the_repair(
     assert answered.report.summary == "1 loose piece removed"
 
 
-def test_a_status_read_of_a_running_repair_mints_no_upload(
-    repair_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_repair_is_handed_no_url_under_the_apis_internal_url(
+    repair_client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    render_pod: _AsTheRenderPod,
 ) -> None:
-    """Only a start mints the run's PUT; a poll joins the run."""
+    """#10217: the API minted the repaired file's PUT under ``SCADBUDDY_API_INTERNAL_URL``,
+    a port the render worker's pod is not admitted to, so every attempt on prod failed.
+    The run's input names the store only, the API mints no upload for a run, and a changed
+    file is repaired and recorded with every request to the internal URL refused."""
     payload = _with_speck(tmp_path)
     repairs = _repairs(repair_client)
     sha256 = _call(repair_client, repairs.hold, payload)
@@ -297,15 +318,31 @@ def test_a_status_read_of_a_running_repair_mints_no_upload(
         minted.append(put.pending_key)
         return put
 
+    client = repairs._temporal()
+    started: list[mesh_repair.MeshRepairInput] = []
+    start = client.start_activity
+
+    async def recorded(activity: str, given: Any, **named: Any) -> Any:
+        started.append(given)
+        return await start(activity, given, **named)
+
     monkeypatch.setattr(_slicing(repair_client), "transfers", lambda: transfers)
     monkeypatch.setattr(transfers, "mint_put", counted)
+    monkeypatch.setattr(repairs, "_temporal", lambda: client)
+    monkeypatch.setattr(client, "start_activity", recorded)
     for _ in range(60):
-        if _call(repair_client, repairs.status, sha256).state == "done":
+        status = _call(repair_client, repairs.status, sha256)
+        if status.state == "done":
             break
         time.sleep(0.25)
     else:
         pytest.fail("the repair never ended")
-    assert len(minted) == 1
+    assert status.report is not None and status.report.changed is True
+    assert minted == []
+    [given] = started
+    assert set(type(given).model_fields) == {"source"}
+    assert not given.source.url.startswith(INTERNAL)
+    assert render_pod.refused == []
 
 
 def test_a_run_that_ended_with_no_waiter_is_read_not_run_again(

@@ -91,8 +91,17 @@ logger = logging.getLogger(__name__)
 
 BASE: Final = f"/api/v1{PREFIX}/blobs"
 #: The kinds this client sends to core, with core's limit of each (`blobstore.UploadKinds`):
-#: a render's piece and output. A larger blob, or another kind, goes up with the keys.
-API_UPLOAD_KINDS: Final[dict[BlobKind, int]] = {"piece": 256 << 20, "output": 256 << 20}
+#: a render's piece and output, and a mesh repair's repaired file (kind ``slice``, #10217,
+#: `workflows/mesh_repair.py` `UploadedRepairs`). A larger blob, or another kind, goes up
+#: with the keys when the store's backend sends it (`ApiUploadS3Backend`); `ApiUploads`
+#: itself never uses the keys.
+API_UPLOAD_KINDS: Final[dict[BlobKind, int]] = {
+    "piece": 256 << 20,
+    "output": 256 << 20,
+    "slice": 256 << 20,
+}
+#: The SHA-256 of no bytes: what `ApiUploads.check` asks an upload for.
+NO_BYTES_SHA256: Final = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 MEDIA_TYPE: Final = "application/octet-stream"
 #: How long a begin may try past a missing route, a 5xx or a stale credential before the
 #: blob goes up with the keys: short, so a render does not wait out a rollout.
@@ -227,6 +236,10 @@ class UploadActivities:
         headers = {str(k): str(v) for k, v in upload["headers"].items()}
         self._grants[upload["upload_id"]] = (now, upload["url"], headers)
         return Begun(upload_id=upload["upload_id"])
+
+    def forget(self, upload_id: str) -> None:
+        """Drop the grant of an upload nothing will put or commit."""
+        self._grants.pop(upload_id, None)
 
     @activity.defn(name=PUT_ACTIVITY)
     async def put(self, ask: PutInput) -> Sent:
@@ -452,6 +465,37 @@ class ApiUploads:
             id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
             execution_timeout=run_timeout(size),
         )
+
+    async def check(self, kind: BlobKind) -> None:
+        """Return when core would take an upload of ``kind`` from this worker now: the
+        route answers on the port this worker reaches, its credential holds
+        ``crud.blobs``, core lets it upload the kind, and the store takes uploads. It
+        asks core for an upload of no bytes and uses none of it: core keeps no row for
+        a begin, and nothing is PUT. For a caller whose own work before the upload is
+        long (a mesh repair). Raises `ApiUploadDeclinedError` when core does not take
+        the kind (or this process runs no upload worker), `StoreFullError` on core's
+        507, and `ApiUploadError` when core refuses otherwise or does not answer within
+        `BEGIN_BUDGET`."""
+        if kind not in API_UPLOAD_KINDS:
+            raise ApiUploadDeclinedError("kind_not_allowed")
+        if self._client is None:
+            raise ApiUploadDeclinedError("no_worker")
+        try:
+            begun = await self.activities.begin(
+                BeginInput(kind=kind, sha256=NO_BYTES_SHA256, size=0)
+            )
+        except ApplicationError as failed:
+            if failed.type == "store_full":
+                raise StoreFullError(failed.message) from None
+            raise ApiUploadError(failed.message) from None
+        except CrudUnavailableError as failed:
+            raise ApiUploadError(
+                f"blob upload: the API did not answer ({failed.failure})"
+            ) from None
+        if begun.declined is not None:
+            raise ApiUploadDeclinedError(begun.declined)
+        if begun.upload_id is not None:
+            self.activities.forget(begun.upload_id)
 
     async def upload(self, kind: BlobKind, data: BlobData, *, sha256: str, size: int) -> None:
         """Store ``data``, of ``sha256`` and ``size``, from where it is now, as the content

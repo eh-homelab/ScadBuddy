@@ -7,9 +7,14 @@ runs it in its own process on a deployment: the API starts :data:`MESH_REPAIR_AC
 queue of its own (:func:`mesh_repair_queue`, unversioned, so no worker deployment routes
 it), and the print worker asks the API (`crud/print.py` `RemoteMeshRepairs`).
 
-The activity holds no credential. It reads the file from the transfer URL it is given
-and writes the repaired file to the other one (`slicing/transfer.py`), as the slicer
-worker reads and writes its files. The repair itself runs in a child process
+The activity reads the file from the transfer URL it is given (`slicing/transfer.py`
+`Transfers.mint_get`: on S3 a presigned GET of the store) and keeps the repaired file
+through its worker's own way into the blob store (:class:`RepairedFiles`). On the render
+worker that is core's area ``blobs`` (:class:`UploadedRepairs`, `store/api_uploads.py`):
+its pod reaches the API on the CRUD port only, so no URL the API mints under
+``SCADBUDDY_API_INTERNAL_URL`` (the internal blob route, `api/internal_blobs.py`) is one
+it can use (#10217). An attempt asks whether the file can be kept before it reads or
+repairs anything (`RepairedFiles.ready`). The repair itself runs in a child process
 (`render/repair_child.py`).
 
 The activity's id names the file's bytes and the repair's version
@@ -29,10 +34,10 @@ import json
 import logging
 import sys
 import tempfile
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, Protocol
 
 import httpx
 from pydantic import BaseModel, ConfigDict
@@ -43,7 +48,11 @@ from temporalio.exceptions import ApplicationError
 from temporalio.worker import Worker
 
 from scadbuddy.core.heartbeat import heartbeating
+from scadbuddy.crud.client import CrudUnavailableError
 from scadbuddy.slicing.models import TransferUrl
+from scadbuddy.store.api_uploads import ApiUploadDeclinedError, ApiUploadError, ApiUploads
+from scadbuddy.store.content import ContentStore
+from scadbuddy.store.content_models import BlobScope, StoreFullError
 
 logger = logging.getLogger(__name__)
 
@@ -61,8 +70,14 @@ HEARTBEAT_TIMEOUT = timedelta(seconds=45)
 RETRY = RetryPolicy(maximum_attempts=4, maximum_interval=timedelta(seconds=30))
 #: Repairs at once in one worker process. Each is a child process of some hundred MiB.
 MAX_CONCURRENT = 2
-TRANSFER_TIMEOUT = httpx.Timeout(60.0, read=120.0, write=120.0)
+#: The read of the file to repair. A store that cannot be reached fails the attempt
+#: after ``connect`` seconds, before any repair work.
+TRANSFER_TIMEOUT = httpx.Timeout(60.0, connect=10.0, read=120.0)
 _CHUNK = 1024 * 1024
+#: The kind the file to repair and the repaired file are stored as: swept when nothing
+#: holds or touches them (`store/content_models.py` `SWEPT_KINDS`).
+KIND: Literal["slice"] = "slice"
+SCOPE = BlobScope(folder="work")
 #: The `ApplicationError` type of a child that was stopped: not tried again.
 CHILD_STOPPED = "MeshRepairChildStopped"
 
@@ -79,24 +94,20 @@ def mesh_repair_id(sha256: str, version: int) -> str:
 
 
 class MeshRepairInput(BaseModel):
-    # Its URLs' tokens stay out of a `ValidationError` (`TransferUrl` redacts its repr).
-    model_config = ConfigDict(hide_input_in_errors=True)
+    # Its URL's token stays out of a `ValidationError` (`TransferUrl` redacts its repr).
+    # An input with a field this build does not know is another build's (an API that
+    # mints a URL for the repaired file): refused whole, never half read.
+    model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
 
     #: Reads the file to repair.
     source: TransferUrl
-    #: Takes the repaired file, when the repair changes the file.
-    result: TransferUrl
-    #: What the API finds the written file by (`Transfers.finish_pending`); answered
-    #: back, so a caller that joined this run reads this run's file.
-    pending_key: str
 
 
 class MeshRepairOutput(BaseModel):
     #: `render/repair.py` `RepairReport`, as JSON.
     report: dict[str, Any]
-    #: ``pending_key`` of the input when the repaired file was written; ``None`` for a
-    #: file the repair left as found.
-    pending_key: str | None = None
+    #: The repaired file, kept in the blob store as the :data:`KIND` blob of its bytes;
+    #: both ``None`` for a file the repair left as found.
     sha256: str | None = None
     size: int | None = None
 
@@ -112,8 +123,13 @@ class ChildStoppedError(RuntimeError):
 
 
 class TransferFailedError(RuntimeError):
-    """A read or write through a transfer URL failed. Its text never holds the URL: a
-    presigned URL's query is a credential."""
+    """The read of the file to repair failed. Its text never holds the URL: a presigned
+    URL's query is a credential."""
+
+
+class KeepFailedError(RuntimeError):
+    """This worker cannot keep a repaired file in the blob store now
+    (`RepairedFiles`). Its text says why and holds no URL."""
 
 
 def _answered(response: httpx.Response, what: str) -> None:
@@ -121,10 +137,72 @@ def _answered(response: httpx.Response, what: str) -> None:
         raise TransferFailedError(f"{what} answered {response.status_code}")
 
 
-async def _file_chunks(path: Path) -> AsyncIterator[bytes]:
-    with path.open("rb") as file:
-        while chunk := await asyncio.to_thread(file.read, _CHUNK):
-            yield chunk
+class RepairedFiles(Protocol):
+    """Where a worker keeps a repaired file: the blob store, as the :data:`KIND` blob of
+    the file's bytes, indexed by `store/content_models.py` `content_index_key`. Each
+    method raises `KeepFailedError`."""
+
+    async def ready(self) -> None:
+        """Return when a file could be kept now. An attempt calls it first, so a store
+        or an API it cannot reach fails the attempt before the repair's work."""
+
+    async def keep(self, repaired: Path, *, sha256: str, size: int) -> None:
+        """Keep the file at ``repaired``, which is ``size`` bytes of ``sha256``. Kept
+        again, it is the same object."""
+
+
+class UploadedRepairs:
+    """`RepairedFiles` of the render worker: core's area ``blobs`` with the worker's own
+    credential, on the CRUD port (`store/api_uploads.py` `ApiUploads`). Core checks the
+    bytes and indexes them; the store's keys are never used."""
+
+    def __init__(self, uploads: ApiUploads) -> None:
+        self._uploads = uploads
+
+    async def ready(self) -> None:
+        try:
+            await self._uploads.check(KIND)
+        except ApiUploadDeclinedError as declined:
+            raise KeepFailedError(
+                f"the API takes no repaired file from this worker: {declined.reason}"
+            ) from None
+        except (ApiUploadError, StoreFullError) as failed:
+            raise KeepFailedError(f"the API takes no repaired file now: {failed}") from None
+
+    async def keep(self, repaired: Path, *, sha256: str, size: int) -> None:
+        file = await asyncio.to_thread(repaired.open, "rb")
+        try:
+            await self._uploads.upload(KIND, file, sha256=sha256, size=size)
+        except ApiUploadDeclinedError as declined:
+            raise KeepFailedError(
+                f"the API did not take the repaired file: {declined.reason}"
+            ) from None
+        except (ApiUploadError, StoreFullError) as failed:
+            raise KeepFailedError(f"the repaired file was not kept: {failed}") from None
+        finally:
+            await asyncio.to_thread(file.close)
+
+
+class StoredRepairs:
+    """`RepairedFiles` of a worker inside the API's process
+    (``SCADBUDDY_TEMPORAL_WORKER_INPROCESS``): the API's own content store."""
+
+    def __init__(self, content: ContentStore) -> None:
+        self._content = content
+
+    async def ready(self) -> None:
+        """The store is this process's own: there is nothing to ask."""
+
+    async def keep(self, repaired: Path, *, sha256: str, size: int) -> None:
+        file = await asyncio.to_thread(repaired.open, "rb")
+        try:
+            await self._content.put(
+                KIND, file, name="mesh-repaired.3mf", scope=SCOPE, digest=(sha256, size)
+            )
+        except StoreFullError as full:
+            raise KeepFailedError(f"the repaired file was not kept: {full}") from None
+        finally:
+            await asyncio.to_thread(file.close)
 
 
 def _digest(path: Path) -> tuple[str, int]:
@@ -178,17 +256,21 @@ async def repair_in_child(
 
 
 def transfer_client() -> httpx.AsyncClient:
-    """The client an attempt reads and writes its files with."""
+    """The client an attempt reads the file to repair with."""
     return httpx.AsyncClient(timeout=TRANSFER_TIMEOUT)
 
 
 class MeshRepairActivities:
     def __init__(
         self,
+        repaired: RepairedFiles | None,
         *,
         timeout: float = CHILD_TIMEOUT_S,
         http: Callable[[], httpx.AsyncClient] | None = None,
     ) -> None:
+        """``repaired`` is where this worker keeps a repaired file; with ``None`` every
+        attempt fails at once."""
+        self._repaired = repaired
         self._timeout = timeout
         self._http = http
 
@@ -206,44 +288,47 @@ class MeshRepairActivities:
             raise ApplicationError(str(stopped), type=CHILD_STOPPED, non_retryable=True) from None
         except httpx.HTTPError as error:
             raise TransferFailedError(
-                f"the mesh repair's transfer failed: {type(error).__name__}"
+                f"the read of the file to repair failed: {type(error).__name__}"
             ) from None
+        except CrudUnavailableError as error:
+            raise KeepFailedError(f"the API did not answer this worker: {error.failure}") from None
 
     async def _run(self, input: MeshRepairInput) -> MeshRepairOutput:
+        if self._repaired is None:
+            raise KeepFailedError(
+                "this worker has no way to keep a repaired file: it stores its blobs"
+                " with SCADBUDDY_RENDER_BLOB_UPLOADS=direct"
+            )
+        # Before the read and the repair: an attempt that could not keep its file ends
+        # here, in seconds.
+        await self._repaired.ready()
         with tempfile.TemporaryDirectory(prefix="mesh-repair-") as folder:
             source = Path(folder) / "source.3mf"
             repaired = Path(folder) / "repaired.3mf"
-            async with (self._http or transfer_client)() as http:
-                async with http.stream(
-                    "GET", input.source.url, headers=input.source.headers
-                ) as response:
-                    _answered(response, "the read of the file to repair")
-                    with source.open("wb") as file:
-                        async for chunk in response.aiter_bytes(_CHUNK):
-                            await asyncio.to_thread(file.write, chunk)
-                report = await repair_in_child(source, repaired, timeout=self._timeout)
-                if not report.get("changed"):
-                    return MeshRepairOutput(report=report)
-                sha256, size = await asyncio.to_thread(_digest, repaired)
-                written = await http.put(
-                    input.result.url,
-                    headers={**input.result.headers, "Content-Length": str(size)},
-                    content=_file_chunks(repaired),
-                )
-                _answered(written, "the write of the repaired file")
-            return MeshRepairOutput(
-                report=report, pending_key=input.pending_key, sha256=sha256, size=size
-            )
+            async with (
+                (self._http or transfer_client)() as http,
+                http.stream("GET", input.source.url, headers=input.source.headers) as response,
+            ):
+                _answered(response, "the read of the file to repair")
+                with source.open("wb") as file:
+                    async for chunk in response.aiter_bytes(_CHUNK):
+                        await asyncio.to_thread(file.write, chunk)
+            report = await repair_in_child(source, repaired, timeout=self._timeout)
+            if not report.get("changed"):
+                return MeshRepairOutput(report=report)
+            sha256, size = await asyncio.to_thread(_digest, repaired)
+            await self._repaired.keep(repaired, sha256=sha256, size=size)
+            return MeshRepairOutput(report=report, sha256=sha256, size=size)
 
 
 def mesh_repair_worker(
-    client: Client, render_queue: str, activities: MeshRepairActivities | None = None
+    client: Client, render_queue: str, activities: MeshRepairActivities
 ) -> Worker:
     """The worker of :func:`mesh_repair_queue`. Unversioned: a Standalone Activity has no
     workflow to pin, and each attempt is whole in one process."""
     return Worker(
         client,
         task_queue=mesh_repair_queue(render_queue),
-        activities=[(activities or MeshRepairActivities()).mesh_repair],
+        activities=[activities.mesh_repair],
         max_concurrent_activities=MAX_CONCURRENT,
     )
