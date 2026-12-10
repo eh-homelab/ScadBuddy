@@ -2067,15 +2067,31 @@ async def download_for_printer(
     ``Metadata/project_settings.config`` holds the whole printer, process and filament
     presets with the model's remembered process overrides, so Bambu Studio needs no
     preset installed (`bambuddy/printer_export.py`). Nothing is uploaded, sliced or
-    queued. A refusal is the run's own: 422 for a slot with no spool or a layout that
-    does not fit, 409 for a model.json that refuses its print settings, 503 without
-    Bambu Studio's profiles. `GET /outputs/{output_id}/model.3mf` is the saved file."""
+    queued. A refusal is the run's own: 422 for a slot with no spool, a layout that
+    does not fit or a 3MF that cannot be read, 409 for a model.json that refuses its
+    print settings, 503 without Bambu Studio's profiles.
+    `GET /outputs/{output_id}/model.3mf` is the saved file."""
     meta = require_output(reads.outputs, output_id)
     settings = reads.store.load()
     starter = reads.slicing.starter
     if starter is None:
         raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, NATIVE_SLICER_UNAVAILABLE)
+    naming = await LocalOutputs(reads.outputs, library_catalogue).naming(meta)
+    if naming.invalid_meta is not None:
+        raise invalid_meta(naming.invalid_meta)
     route = await opening_route(settings, reads.printers, printer=printer, printer_id=printer_id)
+    source = ExportSource(
+        store=reads.outputs,
+        meta=meta,
+        uploads=reads.uploads,
+        settings=settings,
+        stem=None,
+        print_settings=naming.print_settings,
+        part_settings=naming.part_settings,
+        native=await library.serving_native() if route is not None else None,
+    )
+    # Before any read of Bambuddy: no library copy stands in for a 3MF that cannot be read.
+    await source.require_readable()
     view = await _output_choices(meta, settings, route, reads, printer_id=printer_id)
     request = opening_request(
         view,
@@ -2083,9 +2099,6 @@ async def download_for_printer(
         printer=route.row.id if route is not None and route.row is not None else printer,
         printer_id=printer_id,
     )
-    naming = await LocalOutputs(reads.outputs, library_catalogue).naming(meta)
-    if naming.invalid_meta is not None:
-        raise invalid_meta(naming.invalid_meta)
     sb = None
     if route is not None:
         # As the run's plan reads them (`bambuddy/operations.py` `preview_run`).
@@ -2093,16 +2106,6 @@ async def download_for_printer(
             reads.filament.reads, route.row, route.status, request.filament_plan
         )
     async with maybe_client(settings, native=route is not None) as client:
-        source = ExportSource(
-            store=reads.outputs,
-            meta=meta,
-            uploads=reads.uploads,
-            settings=settings,
-            stem=None,
-            print_settings=naming.print_settings,
-            part_settings=naming.part_settings,
-            native=await library.serving_native() if route is not None else None,
-        )
         payload = await printer_export(
             client,
             source,

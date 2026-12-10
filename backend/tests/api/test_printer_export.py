@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 import respx
 from fastapi.testclient import TestClient
@@ -20,13 +21,14 @@ from scadbuddy.main import create_app
 from scadbuddy.render.bambu3mf import PROJECT_SETTINGS_NAME
 from tests.api.test_print_filaments import prepared
 from tests.api.test_print_run_choices import run_routes
-from tests.api.test_send import upload_route
+from tests.api.test_send import API, upload_route
 from tests.support.fake_lan import FakeLan, needs_fake_lan
 from tests.support.native_app import dialog_profiles, held_spool, lan_row, native_settings
 from tests.support.native_app import fake_lan as fake_lan  # the fixtures, shared
 from tests.support.native_app import kek_file as kek_file
 from tests.support.native_app import native_app as native_app
 from tests.support.native_app import two_colours as two_colours
+from tests.support.saved_outputs import rewrite_model
 
 pytestmark = [
     pytest.mark.requires_postgres,
@@ -104,6 +106,44 @@ def test_the_plain_download_stays_the_saved_file(client: TestClient, model: str)
 
     assert client.get(f"/api/v1/outputs/{output_id}/model.3mf").content == before
     assert _config(before).get("from") != "project"
+
+
+def test_the_models_remembered_overrides_are_changes_to_the_system_process(
+    client: TestClient, model: str, bambuddy: respx.MockRouter
+) -> None:
+    output_id = prepared(client, model)
+    # On Bambuddy's path the overrides are checked against the process preset's values,
+    # for warnings only (`test_print_run_choices.py`).
+    bambuddy.get(f"{API}/slicer/preset-values").mock(
+        return_value=httpx.Response(200, json={"resolved": True, "values": {}})
+    )
+    remembered = client.put(
+        f"/api/v1/print/models/{model}/choices",
+        json={"process_overrides": {"sparse_infill_density": "20%"}},
+    )
+    assert remembered.status_code == 200, remembered.text
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 200, response.text
+    config = _config(response.content)
+    assert config["sparse_infill_density"] == "20%"
+    # The process's changes come first in the list.
+    assert "sparse_infill_density" in config["different_settings_to_system"][0].split(";")
+
+
+def test_a_3mf_that_cannot_be_read_is_refused_before_bambuddy_is_asked(
+    client: TestClient, model: str, bambuddy: respx.MockRouter
+) -> None:
+    output_id = prepared(client, model)
+    rewrite_model(client, output_id, lambda path: path.write_bytes(b"not a zip"))
+    bambuddy.calls.reset()
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 422, response.text
+    assert "cannot be read" in response.json()["detail"]
+    assert not [call for call in bambuddy.calls if call.request.url.host != "127.0.0.1"]
 
 
 def test_an_unknown_output_is_a_404(client: TestClient) -> None:
