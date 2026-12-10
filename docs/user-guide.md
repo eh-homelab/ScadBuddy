@@ -275,7 +275,9 @@ so it shows exactly what the 3MF will contain, with the bounding box in mm. Then
   tower), the file carries them, and Bambu Studio shows them as changes to the system
   process. **Print** slices with them too.
 - **Download for printer** downloads the same output as a Bambu Studio project for your
-  default printer (**Settings › Printing**). The file is laid out for that printer, each
+  default printer (**Settings › Printing**). With no default printer set, it is the
+  first printer ScadBuddy reaches over the LAN, else the printer the print dialog opens
+  on. The file is laid out for that printer, each
   colour is on the spool the print dialog would choose (the spool you chose for this
   model before, else the closest colour), and the printer, process and filament presets
   are inside the file with the process settings you changed for this model. Bambu Studio

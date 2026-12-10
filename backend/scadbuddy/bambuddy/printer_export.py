@@ -90,6 +90,12 @@ class ExportSource(OutputSource):
 
     laid_out: bytes | None = field(default=None, init=False)
 
+    async def require_readable(self) -> None:
+        """Refuse a 3MF ScadBuddy cannot read (#10065's 422). The export has no copy in
+        Bambuddy's library to read the slots from in its place."""
+        if await self.read_local() is None:
+            raise self._unreadable_error(self._unreadable or "unknown reason")
+
     async def mesh_3mf(self, payload: bytes) -> bytes:
         """The 3MF that is laid out: the output's own. The one place a repaired mesh
         (#10166) replaces it."""
