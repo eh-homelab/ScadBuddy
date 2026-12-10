@@ -15,6 +15,7 @@ from temporalio.exceptions import ApplicationError
 from scadbuddy.bambuddy import print_run
 from scadbuddy.crud.client import CrudClient, CrudRefusedError
 from scadbuddy.crud.print import (
+    MeshRepairRunFailedError,
     MeshRepairTimeoutError,
     MeshRepairTransferError,
     RemoteMeshRepairs,
@@ -253,6 +254,24 @@ async def test_a_file_the_blob_route_refuses_for_its_size_is_reported_not_repair
     api.put_answer = 413
     assert await _remote(api).repaired(payload) == (payload, RepairReport(skipped="too_large"))
     assert api.held is None
+
+
+async def test_the_print_worker_fails_at_once_on_a_run_that_ended_without_a_result(
+    tmp_path: Path,
+) -> None:
+    """The API answers such a run as the state `failed`, not as a 5xx the client
+    retries: one read, then the error that fails the send's activity."""
+    asked: list[str] = []
+
+    class _Failed:
+        async def request(self, method: str, path: str, **sent: Any) -> httpx.Response:
+            asked.append(method)
+            return httpx.Response(200, json={"state": "failed", "detail": "the child was stopped"})
+
+    with pytest.raises(MeshRepairRunFailedError, match="the child was stopped") as failed:
+        await _remote(_Failed()).repaired(_with_speck(tmp_path))
+    assert isinstance(failed.value, repair.RepairUnavailableError)
+    assert asked == ["GET"]
 
 
 async def test_a_failed_write_of_the_file_is_an_error_that_names_no_url(tmp_path: Path) -> None:

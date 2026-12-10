@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import status
@@ -70,15 +71,19 @@ REPORT_META = "mesh_repair"
 #: How often :meth:`MeshRepairs.repaired` starts the repair again after a run whose
 #: file was gone before it was recorded.
 RECORD_TRIES = 3
-#: A run in one of these states is joined, or its result read: its work is not done
-#: again. A run that failed, timed out or was cancelled is started again.
+#: A run in one of these states is joined: its work is not done again.
 _JOINED = frozenset(
     {
         ActivityExecutionStatus.RUNNING,
         ActivityExecutionStatus.PAUSED,
-        ActivityExecutionStatus.COMPLETED,
     }
 )
+#: How long a run that ended without a result (it failed every attempt, its child was
+#: stopped, it timed out or was cancelled) answers for its file: a caller that asks
+#: within this time is told of the failure and starts nothing, so a poll or a retry
+#: cannot run a repair that just failed again and again. After it, the next caller
+#: starts one run.
+FAILED_HOLD = timedelta(minutes=10)
 #: The ``reason`` of the 503 of a repair that could not be run.
 MESH_REPAIR_FAILED = "mesh_repair_failed"
 
@@ -92,11 +97,18 @@ class MeshRepairFailedError(ApiError, RepairUnavailableError):
         super().__init__(status.HTTP_503_SERVICE_UNAVAILABLE, detail, reason=MESH_REPAIR_FAILED)
 
 
+class _RunFailedError(Exception):
+    """The file's run ended without a result."""
+
+
 class MeshRepairStatus(BaseModel):
     #: ``missing``: the API does not hold the file, so the caller sends it. ``running``:
     #: the repair has not ended. ``done``: the report, and the repaired file to read.
-    state: Literal["missing", "running", "done"]
+    #: ``failed``: the file's run ended without a result less than `FAILED_HOLD` ago,
+    #: and ``detail`` says why; nothing was started, and the caller fails or asks later.
+    state: Literal["missing", "running", "done", "failed"]
     report: RepairReport | None = None
+    detail: str | None = None
 
 
 def repaired_key(sha256: str) -> str:
@@ -151,23 +163,31 @@ class MeshRepairs:
         )
 
     async def _run(self, sha256: str, *, fresh: bool) -> tuple[Any, bool]:
-        """The handle of the file's run, and whether that run has ended well. The file
-        is stored. A run that still runs is joined, and one that ended well with no
-        record of it yet (no caller waited at its end) is read, so its work is not done
-        twice. ``fresh`` starts a run whatever the last one's state: its file was gone
-        before its record."""
+        """The handle of the file's run, and whether that run has ended. The file is
+        stored. A run that still runs is joined. One that ended well with no record of
+        it yet (no caller waited at its end) is read, so its work is not done twice;
+        ``fresh`` starts a run in its place, because that run's file was gone before
+        its record. One that ended without a result less than :data:`FAILED_HOLD` ago
+        is read too, for its failure: nothing is started."""
         started = mesh_repair_id(sha256, REPAIR_VERSION)
         client = self._temporal()
-        if not fresh:
-            last = client.get_activity_handle(started, result_type=MeshRepairOutput)
-            try:
-                described = await last.describe()
-            except RPCError as error:
-                if error.status is not RPCStatusCode.NOT_FOUND:
-                    raise
-            else:
-                if described.status in _JOINED:
-                    return last, described.status is ActivityExecutionStatus.COMPLETED
+        last = client.get_activity_handle(started, result_type=MeshRepairOutput)
+        try:
+            described = await last.describe()
+        except RPCError as error:
+            if error.status is not RPCStatusCode.NOT_FOUND:
+                raise
+        else:
+            if described.status in _JOINED:
+                return last, False
+            if described.status is ActivityExecutionStatus.COMPLETED:
+                if not fresh:
+                    return last, True
+            elif (
+                described.close_time is not None
+                and datetime.now(UTC) - described.close_time < FAILED_HOLD
+            ):
+                return last, True
         # Minted only for a start: a join writes through the run's own URL.
         transfers = self._transfers()
         put = transfers.mint_put()
@@ -208,9 +228,7 @@ class MeshRepairs:
         except TimeoutError:
             return False
         except ActivityFailureError as failed:
-            raise MeshRepairFailedError(
-                f"the mesh repair failed: {failed.__cause__ or failed}"
-            ) from None
+            raise _RunFailedError(f"the mesh repair failed: {failed.__cause__ or failed}") from None
         except (RPCError, OSError) as error:
             raise MeshRepairFailedError(
                 f"the mesh repair could not be started or read: {type(error).__name__}"
@@ -220,7 +238,9 @@ class MeshRepairs:
 
     async def status(self, sha256: str, *, wait: float = 0.0) -> MeshRepairStatus:
         """Where the repair of the file with ``sha256`` is, starting it when the API
-        holds the file and no record. Waits up to ``wait`` seconds for a run to end."""
+        holds the file and no record. Waits up to ``wait`` seconds for a run to end. A
+        run that ended without a result is the state ``failed`` and not an error, so a
+        client that retries errors does not start it again (`FAILED_HOLD`)."""
         fresh = False
         for _ in range(RECORD_TRIES):
             kept = await self._record(sha256)
@@ -231,6 +251,8 @@ class MeshRepairs:
             try:
                 if not await self._ended(sha256, wait, fresh=fresh):
                     return MeshRepairStatus(state="running")
+            except _RunFailedError as failed:
+                return MeshRepairStatus(state="failed", detail=str(failed))
             except TransferRecordError as gone:
                 # The run's file was swept before this record: run it again.
                 logger.warning("a mesh repair's file was gone before its record: %s", gone)
@@ -281,5 +303,7 @@ class MeshRepairs:
             if kept is not None:
                 return kept
             await self.hold(payload)
-            await self.status(sha256, wait=SCHEDULE_TO_CLOSE.total_seconds())
+            ended = await self.status(sha256, wait=SCHEDULE_TO_CLOSE.total_seconds())
+            if ended.state == "failed":
+                raise MeshRepairFailedError(ended.detail or "the mesh repair failed")
         raise MeshRepairFailedError("the repaired file could not be read")

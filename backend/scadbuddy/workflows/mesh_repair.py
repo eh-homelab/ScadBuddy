@@ -16,7 +16,9 @@ The activity's id names the file's bytes and the repair's version
 (:func:`mesh_repair_id`), so every caller of one file joins one run. Temporal retries a
 failed attempt; each attempt reads the same file and writes the same bytes. A child
 that was stopped (:class:`ChildStoppedError`) fails the activity with no retry and no
-report, so nothing records the file as repaired or as too large."""
+report, so nothing records the file as repaired or as too large. The API tells
+callers of a failed run for a while and starts no new one (`slicing/mesh_repair.py`
+`FAILED_HOLD`)."""
 
 from __future__ import annotations
 
@@ -198,8 +200,9 @@ class MeshRepairActivities:
         try:
             return await self._run(input)
         except ChildStoppedError as stopped:
-            # The next attempt would use the same time and memory: the caller decides
-            # when to ask again (the send's own retries, the dialog's next check).
+            # The next attempt would use the same time and memory. The API answers this
+            # failure to the file's callers and starts no run for a while
+            # (`slicing/mesh_repair.py` `FAILED_HOLD`).
             raise ApplicationError(str(stopped), type=CHILD_STOPPED, non_retryable=True) from None
         except httpx.HTTPError as error:
             raise TransferFailedError(

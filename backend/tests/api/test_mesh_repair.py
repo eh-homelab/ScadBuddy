@@ -12,6 +12,7 @@ import os
 import time
 import zipfile
 from collections.abc import Iterator
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.render import repair
 from scadbuddy.render.plate import DEFAULT_PLATE
+from scadbuddy.slicing import mesh_repair as mesh_repair_service
 from scadbuddy.slicing.component import SLICING, Slicing
 from scadbuddy.slicing.mesh_repair import (
     KIND,
@@ -340,3 +342,38 @@ def test_the_routes_refuse_a_deployment_with_no_internal_url(
     with pytest.raises(ApiError) as refused:
         _call(repair_client, crud_print.mesh_repair_status, "0" * 64, slicing)
     assert (refused.value.status, refused.value.extensions["reason"]) == (503, "not_configured")
+
+
+def test_a_stopped_repair_is_answered_as_failed_and_not_started_again(
+    repair_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A poll after a stopped child must not run the repair again (the print worker's
+    poll did, round after round): for `FAILED_HOLD` the file's callers get the failure
+    and nothing is started. After it, the next caller starts one run."""
+    payload = _with_speck(tmp_path)
+    slicing = _slicing(repair_client)
+    repairs = _repairs(repair_client)
+    sha256 = _call(repair_client, repairs.hold, payload)
+    children: list[Path] = []
+
+    async def stopped(source: Path, repaired: Path, *, timeout: float) -> dict[str, Any]:
+        children.append(source)
+        raise mesh_repair.ChildStoppedError("the repair's child process ran past its time")
+
+    monkeypatch.setattr(mesh_repair, "repair_in_child", stopped)
+    first = _done(repair_client, slicing, sha256)
+    assert first.state == "failed" and first.report is None
+    assert first.detail is not None and "ran past its time" in first.detail
+    assert len(children) == 1  # no retry of a stopped child
+
+    # The print worker's poll, and a later check or send of the same file.
+    for _ in range(3):
+        again = _call(repair_client, crud_print.mesh_repair_status, sha256, slicing, 1.0)
+        assert again.state == "failed"
+    with pytest.raises(MeshRepairFailedError, match="ran past its time"):
+        _call(repair_client, repairs.repaired, payload)
+    assert len(children) == 1
+
+    monkeypatch.setattr(mesh_repair_service, "FAILED_HOLD", timedelta(0))
+    assert _done(repair_client, slicing, sha256).state == "failed"
+    assert len(children) == 2

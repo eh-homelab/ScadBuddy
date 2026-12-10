@@ -2402,9 +2402,11 @@ async def mesh_repair_status(
     #10190, `slicing/mesh_repair.py` `MeshRepairs.status`): ``missing`` when the API
     does not hold the file, else the repair is started or joined, and the answer is
     ``running`` or, with the report, ``done``. It waits up to ``wait`` seconds for a
-    running repair. A read that starts work another read joins, so natural. A repair
-    that failed is 503 ``mesh_repair_failed``; without a content store it is 503
-    ``not_configured``, which the worker does not retry."""
+    running repair. A read that starts work another read joins, so natural. A run that
+    ended without a result is the state ``failed`` (200) for `MeshRepairs`'
+    `FAILED_HOLD`, so the client's retries of a 5xx start no run; Temporal not answering
+    is 503 ``mesh_repair_failed``. Without a content store, an internal URL or a KEK it
+    is 503 ``not_configured``, which the worker does not retry."""
     return await _mesh_repairs(slicing, sha256).status(sha256, wait=wait)
 
 

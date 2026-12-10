@@ -1917,6 +1917,10 @@ class MeshRepairTimeoutError(RepairUnavailableError):
     """A file's repair did not end within `MESH_REPAIR_DEADLINE_S`."""
 
 
+class MeshRepairRunFailedError(RepairUnavailableError):
+    """The API says the file's repair ended without a result (state ``failed``)."""
+
+
 class MeshRepairTransferError(RepairUnavailableError):
     """A read or write of a mesh repair's file through its transfer URL failed. Its
     text never holds the URL or a header: both carry a credential."""
@@ -1939,7 +1943,10 @@ class RemoteMeshRepairs:
     client's retries send it again. A repair that cannot be run raises
     (`CrudUnavailableError` once the client's retries are spent, or a
     `RepairUnavailableError`): the worker's activity fails and is tried again, and no
-    print goes out with the file as found in the repaired file's place. A file the blob
+    print goes out with the file as found in the repaired file's place. A run that ended
+    without a result is the status ``failed``, which raises at once: the API starts no
+    run for that file for a while (`slicing/mesh_repair.py` `FAILED_HOLD`), so neither
+    this poll nor the activity's next tries repeat a repair that just failed. A file the blob
     route refuses for its size (413) is not repaired and is reported so,
     ``skipped: too_large``, as the repair itself reports a mesh past its own cap."""
 
@@ -2038,6 +2045,8 @@ class RemoteMeshRepairs:
                 if sent is None:
                     return payload, RepairReport(skipped="too_large")
                 found = sent
+            if found.state == "failed":
+                raise MeshRepairRunFailedError(found.detail or "the mesh repair failed")
             if found.state != "done":
                 continue
             assert found.report is not None
