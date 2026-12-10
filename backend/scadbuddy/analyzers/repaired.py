@@ -3,13 +3,15 @@
 With "Repair the mesh" on (`PrintRunRequest.repair_mesh`), the print slices a repaired
 copy of the file (`render/repair.py`). :func:`judge_repaired` then gives the analyzers
 that copy: the same repair the print check reports and the send slices
-(`bambuddy/print_run.py` `check_repair`), measured as the stored file is
-(`render/geometry.py` `analyze_3mf`). `AnalysisContext.mesh` says which mesh the
-context holds, and the report carries it as `AnalysisReport.mesh`.
+(`bambuddy/print_run.py` `check_repair`), measured as the stored file is: an output's
+by `render/geometry.py` `analyze_3mf`, a library file's by its own reader within the
+request's read budget (`bambuddy/library_view.py` `plate_analysis`, #2087).
+`AnalysisContext.mesh` says which mesh the context holds, and the report carries it as
+`AnalysisReport.mesh`.
 
 The repaired file's analysis is kept in this process by the repaired bytes' sha256, the
-plate and the render's warnings (:data:`_KEPT`); the stored file's analysis
-(`OutputStore.geometry`) is never written over.
+plate and how it was measured (:data:`_KEPT`); the stored file's analysis
+(`OutputStore.geometry`, the library file's cached one) is never written over.
 """
 
 from __future__ import annotations
@@ -23,26 +25,39 @@ import zipfile
 from collections import OrderedDict
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from scadbuddy.analyzers.context import AnalysisContext
 from scadbuddy.bambuddy.client import BambuddyClient
+from scadbuddy.bambuddy.library_view import plate_analysis
 from scadbuddy.bambuddy.print_run import check_repair
 from scadbuddy.bambuddy.print_source import PrintSource
 from scadbuddy.render.geometry import GeometryAnalysis, NoSuchPlateError, analyze_3mf
+from scadbuddy.render.objects3mf import read_plate_parts
+from scadbuddy.render.read_budget import ReadBudget
 
 #: Why the mesh checks did not run while the file's repair runs.
 REPAIR_PENDING = "the mesh repair is still running; the mesh checks read the repaired mesh"
-#: Why the mesh checks did not run for a repaired file too large to keep
+#: Why no check read the mesh of a repaired file too large to keep
 #: (`render/repair.py` `REPAIRED_LARGEST`): the check has its report and not its bytes.
 REPAIR_UNREAD = (
-    "the repaired file is too large to keep for the mesh checks; the print repairs the file again"
+    "the repaired file is too large to keep for the checks; the print repairs the file again"
 )
+
+
+@dataclass(frozen=True)
+class LibraryRead:
+    """How a library file's repaired copy is measured: by the reader of the stored file
+    (`bambuddy/library_view.py` `library_geometry`), within ``budget`` (#2087)."""
+
+    budget: ReadBudget | None = None
+
 
 #: The repaired files' analyses this process keeps, newest last.
 KEPT_ANALYSES = 16
-_Key = tuple[str, int, tuple[str, ...]]
+_Key = tuple[str, int, tuple[str, ...], LibraryRead | None]
 _KEPT: OrderedDict[_Key, GeometryAnalysis] = OrderedDict()
 _RUNNING: dict[_Key, threading.Lock] = {}
 _LOCK = threading.Lock()
@@ -54,10 +69,21 @@ def forget_analyses() -> None:
         _KEPT.clear()
 
 
-def _measured(repaired: bytes, plate: int, warnings: Sequence[str]) -> GeometryAnalysis:
+def _measure(
+    repaired: bytes, plate: int, warnings: Sequence[str], library: LibraryRead | None
+) -> GeometryAnalysis:
+    if library is None:
+        return analyze_3mf(io.BytesIO(repaired), warnings=warnings, plate=plate)
+    return plate_analysis(read_plate_parts(repaired, plate, library.budget), plate)
+
+
+def _measured(
+    repaired: bytes, plate: int, warnings: Sequence[str], library: LibraryRead | None
+) -> GeometryAnalysis:
     """The analysis of ``plate`` of the repaired file, measured once per file in this
-    process: a second caller waits for the first one's run. Blocking."""
-    key: _Key = (hashlib.sha256(repaired).hexdigest(), plate, tuple(warnings))
+    process: a second caller waits for the first one's run. An output's copy is read
+    as the output is; a library file's (``library``) as the library file is. Blocking."""
+    key: _Key = (hashlib.sha256(repaired).hexdigest(), plate, tuple(warnings), library)
     with _LOCK:
         running = _RUNNING.setdefault(key, threading.Lock())
     try:
@@ -67,7 +93,7 @@ def _measured(repaired: bytes, plate: int, warnings: Sequence[str]) -> GeometryA
                 if kept is not None:
                     _KEPT.move_to_end(key)
                     return kept
-            analysis = analyze_3mf(io.BytesIO(repaired), warnings=warnings, plate=plate)
+            analysis = _measure(repaired, plate, warnings, library)
             with _LOCK:
                 _KEPT[key] = analysis
                 while len(_KEPT) > KEPT_ANALYSES:
@@ -92,6 +118,7 @@ async def judge_repaired(
     source: PrintSource,
     *,
     warnings: Sequence[str] = (),
+    library: LibraryRead | None = None,
     wait: bool = False,
     stack: AsyncExitStack,
 ) -> None:
@@ -102,9 +129,12 @@ async def judge_repaired(
     runs, the context has no geometry and says why (:data:`REPAIR_PENDING`), so no
     finding of the unrepaired mesh is reported as the print's; with ``wait`` (a run's
     accepted fixes) the repair is waited for instead. A repaired file is measured as
-    the stored one is, and the checks that read the 3MF read the repaired copy, a
-    temporary file that ``stack`` removes. A file the repair left as found is judged by
-    its own analysis.
+    the stored one is (``library`` for a library file's), and the checks that read the
+    3MF read the repaired copy, a temporary file that ``stack`` removes. A file the
+    repair left as found is judged by its own analysis. A repaired file too large to
+    keep (:data:`REPAIR_UNREAD`) leaves the context no mesh at all: no geometry, and no
+    3MF, so the check that reads the output's 3MF (plate fit) is skipped with the
+    reason too.
     """
     if context.request.repair_mesh is not True:
         return
@@ -125,17 +155,20 @@ async def judge_repaired(
         context.mesh = "repair_unread"
         context.geometry = None
         context.unavailable.setdefault("geometry", REPAIR_UNREAD)
+        if context.model_3mf is not None:
+            context.model_3mf = None
+            context.unavailable.setdefault("output", REPAIR_UNREAD)
         return
     context.mesh = "repaired"
     context.unavailable.pop("geometry", None)
     try:
         context.geometry = await asyncio.to_thread(
-            _measured, checked.repaired, context.request.plate_id, warnings
+            _measured, checked.repaired, context.request.plate_id, warnings, library
         )
     except NoSuchPlateError as error:
         context.geometry = None
         context.unavailable["geometry"] = str(error)
-    except (ValueError, KeyError, zipfile.BadZipFile, ET.ParseError) as error:
+    except (ValueError, KeyError, MemoryError, zipfile.BadZipFile, ET.ParseError) as error:
         context.geometry = None
         context.unavailable["geometry"] = f"the repaired 3MF cannot be analysed: {error}"
     if context.model_3mf is not None:

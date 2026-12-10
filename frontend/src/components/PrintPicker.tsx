@@ -3423,6 +3423,7 @@ export function PrintPicker({
                 onReslice={sliced ? null : previewSlice.reslice}
                 canReslice={previewSlice.canReslice}
                 reslicing={previewSlice.reslicing}
+                repairs={repairChoice === true && previewSlice.preparing}
               />
             </div>
             </div>

@@ -16,7 +16,8 @@ import type {
   SendResult,
   Settings,
 } from '../api/types'
-import { DownloadBlockedError, downloadBlob, openExternal } from '../lib/embed'
+import { openExternal } from '../lib/embed'
+import { useOutputDownloads } from '../lib/outputDownload'
 import { fitLabel, fitMessages } from '../lib/plate'
 import type { CameraView } from '../lib/framing'
 import type { SnapshotOptions } from '../lib/snapshot'
@@ -29,6 +30,7 @@ import { ColorStrip } from './ColorStrip'
 import { AddToOrderDialog } from './orders/AddToOrderDialog'
 import { ColoursDialog } from './ColoursDialog'
 import { ImageDialog } from './ImageDialog'
+import { OutputDownloadButtons } from './OutputDownloads'
 import { PrintPicker } from './PrintPicker'
 import { breadcrumbs, useProjectList } from '../lib/projects'
 import { useSubscription } from '../lib/realtime'
@@ -148,8 +150,8 @@ export function ActionBar({
   onRan,
 }: Props) {
   const [generating, setGenerating] = useState(false)
-  // Which download runs: the saved file, or the project for a printer (#10164).
-  const [downloading, setDownloading] = useState<'file' | 'printer' | null>(null)
+  /** The output on show when the running Generate was pressed; `undefined` while none runs. */
+  const [savingOver, setSavingOver] = useState<string | null | undefined>(undefined)
   const [sendOpen, setSendOpen] = useState(false)
   const [printOpen, setPrintOpen] = useState(false)
   const [imageOpen, setImageOpen] = useState(false)
@@ -387,6 +389,7 @@ export function ActionBar({
     generation.current?.abort()
     generation.current = controller
     setGenerating(true)
+    setSavingOver(output?.id ?? null)
     setError(null)
     // Matched on the job Generate was asked to save, not a re-render it made for it.
     const resume = unfinished?.requested.id === job.id ? unfinished : null
@@ -438,6 +441,7 @@ export function ActionBar({
       throw new AgentToolError('failed', message)
     } finally {
       setGenerating(false)
+      setSavingOver(undefined)
     }
   }
 
@@ -570,40 +574,19 @@ export function ActionBar({
     if (dialogOpen) event.preventDefault()
   }
 
-  async function download(kind: 'file' | 'printer' = 'file') {
-    if (!output || downloading) return
-    setDownloading(kind)
-    setError(null)
-    setAnnouncement('')
-    const forPrinter = kind === 'printer'
-    const name = forPrinter ? `${slug}-${output.id}-printer.3mf` : `${slug}-${output.id}.3mf`
-    let refusal: string | null = null
-    try {
-      // Fetched as a blob and saved through lib/embed, so it works inside Bambuddy's
-      // sandboxed iframe (a popup that escapes the sandbox, opened before the fetch).
-      await downloadBlob(async () => {
-        const response = await fetch(forPrinter ? api.printerDownloadUrl(output.id) : api.downloadUrl(output.id))
-        if (!response.ok) {
-          // The project is planned as a print is, so its refusal says what to change.
-          if (forPrinter) refusal = await refusalDetail(response)
-          throw new Error(`HTTP ${response.status}`)
-        }
-        return await response.blob()
-      }, name)
-      setAnnouncement(`Downloaded ${name}.`)
-    } catch (cause) {
-      const message =
-        cause instanceof DownloadBlockedError
-          ? cause.message
-          : refusal
-            ? `Download for printer failed: ${refusal}`
-            : 'Download failed.'
+  // Held here, not by the buttons: on a phone they are in More, which unmounts them when
+  // it closes, and a download's busy state and its failure must outlive that (#10192).
+  const downloads = useOutputDownloads(output, {
+    started: () => {
+      setError(null)
+      setAnnouncement('')
+    },
+    saved: (name) => setAnnouncement(`Downloaded ${name}.`),
+    failed: (message) => {
       setError(message)
       setAnnouncement(message)
-    } finally {
-      setDownloading(null)
-    }
-  }
+    },
+  })
 
   // #317 — Generate files the editable 3MF in this project's Bambuddy folder.
   const projectPicker = (
@@ -666,35 +649,10 @@ export function ActionBar({
       )}
     </div>
   )
-  const downloadButton = (
-    <Button
-      type="button"
-      variant="outline"
-      className="h-9"
-      onClick={() => void download()}
-      disabled={!output}
-      aria-disabled={downloading !== null || undefined}
-    >
-      {downloading === 'file' && <Spinner />}
-      Download 3MF
-    </Button>
-  )
-  // #10164 — the same output as a Bambu Studio project: laid out for the printer the route picks,
-  // its spools chosen as the print dialog chooses them, the presets inside the file.
-  const printerDownloadButton = (
-    <Button
-      type="button"
-      variant="outline"
-      className="h-9"
-      onClick={() => void download('printer')}
-      disabled={!output}
-      aria-disabled={downloading !== null || undefined}
-      title="A Bambu Studio project for your default printer (else the printer the print dialog opens on), with its spools and presets in the file"
-      data-testid="download-for-printer"
-    >
-      {downloading === 'printer' && <Spinner />}
-      Download for printer
-    </Button>
+  // #10192 — every download of the output, from the one list: the saved 3MF and the
+  // project for the printer. A failure shows in the bar's own alert.
+  const downloadButtons = (
+    <OutputDownloadButtons output={output} downloads={downloads} variant="button" showError={false} />
   )
   const sendButton = (
     <Button type="button" variant="outline" className="h-9" onClick={() => setSendOpen(true)} disabled={!output}>
@@ -746,7 +704,12 @@ export function ActionBar({
               {error}
             </span>
           )}
-          {!error && output && !stale && (
+          {/*
+            Not for the output Generate was pressed over (an earlier Generate's, or an
+            earlier visit's, #10192) while that Generate runs: "Saved" would read as the
+            answer to the press.
+          */}
+          {!error && output && !stale && output.id !== savingOver && (
             <span className="truncate text-xs text-ok">
               Saved {output.name ?? output.id.slice(0, 8)}
             </span>
@@ -816,8 +779,7 @@ export function ActionBar({
               >
                 {projectPicker}
                 <div className="flex flex-wrap items-center gap-2">
-                  {downloadButton}
-                  {printerDownloadButton}
+                  {downloadButtons}
                   {sendButton}
                   {printButton}
                 </div>
@@ -828,8 +790,7 @@ export function ActionBar({
           <div className="flex flex-wrap items-center gap-2">
             {projectPicker}
             {generateButtons}
-            {downloadButton}
-            {printerDownloadButton}
+            {downloadButtons}
             {sendButton}
             {printButton}
           </div>
@@ -1016,15 +977,4 @@ function GenerateMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   )
-}
-
-/** A refused download's own sentence (a problem document's `detail`), or null. */
-async function refusalDetail(response: Response): Promise<string | null> {
-  try {
-    const body: unknown = await response.json()
-    const detail = (body as { detail?: unknown } | null)?.detail
-    return typeof detail === 'string' && detail ? detail : null
-  } catch {
-    return null
-  }
 }

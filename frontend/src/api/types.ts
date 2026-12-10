@@ -752,6 +752,8 @@ export type AnalyzerDiagnostic = Schemas['AnalyzerDiagnostic']
 export type AnalyzerSeverity = AnalyzerDiagnostic['severity']
 export type AnalyzerSource = Schemas['Source']
 export type DiagnosticLocation = Schemas['DiagnosticLocation']
+/** #10195 — one place of a finding that has several (`DiagnosticLocation.places`). */
+export type AnalyzerPlace = Schemas['MeshPlace']
 export type ScopeRef = Schemas['ScopeRef']
 /** A decision about a finding at a scope; `DecisionCreate` records an ignore or a suppression. */
 export type AnalyzerDecision = Schemas['Decision']

@@ -1,5 +1,6 @@
 import type {
   AnalyzerDiagnostic,
+  AnalyzerPlace,
   AnalyzerSeverity,
   DiagnosticLocation,
   ScopeRef,
@@ -23,6 +24,25 @@ export const SEVERITY_LABEL: Record<AnalyzerSeverity, string> = {
   hidden: 'Hidden',
 }
 
+/**
+ * #10195 — the text colour of an advisory warning: the checks' "Warning" badge
+ * (`AnalyzerPanel.tsx` `TONE`) and the slicer's own warning of a sliced plate
+ * (`FilamentPicker.tsx` `WARNING_TONE.slicer`) use this one tone.
+ */
+export const ADVISORY_WARNING_TEXT = 'text-primary'
+
+/** #10195 — how many of a finding's places the dialog lists before "more places". */
+export const PLACES_SHOWN = 5
+
+/**
+ * #10195 — one place of a finding that has several (a floating start): where it is on
+ * the plate, how high it starts, and its size.
+ */
+export function describePlace(place: AnalyzerPlace): string {
+  const [x, y] = place.centre
+  return `x ${x.toFixed(1)}, y ${y.toFixed(1)}, ${place.height_mm.toFixed(1)} mm above the bed · ${formatBbox(place.bbox)}`
+}
+
 /** Where a finding is, in the words the dialog uses; the backend's own vocabulary is `kind`. */
 export function describeLocation(location: DiagnosticLocation): string {
   switch (location.kind) {
@@ -33,7 +53,12 @@ export function describeLocation(location: DiagnosticLocation): string {
       } else if (location.colour) {
         parts.push(`The ${location.colour} part`)
       }
-      if (location.bbox) parts.push(`a ${formatBbox(location.bbox)} region`)
+      const places = location.places?.length ?? 0
+      if (places > 1) {
+        // Each place is listed under this line; the box is the one around all of them.
+        parts.push(`${places} located places`)
+        if (location.bbox) parts.push(`all inside a ${formatBbox(location.bbox)} region`)
+      } else if (location.bbox) parts.push(`a ${formatBbox(location.bbox)} region`)
       const edges = location.edges?.length ?? 0
       if (edges > 0) {
         parts.push(

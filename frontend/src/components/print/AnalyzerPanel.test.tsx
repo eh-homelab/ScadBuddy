@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { describe, expect, it } from 'vitest'
-import type { AnalysisRequest, AnalyzerDiagnostic } from '../../api/types'
+import type { AnalysisRequest, AnalyzerDiagnostic, AnalyzerPlace } from '../../api/types'
 import {
   analysisReport,
   crashedDiagnostic,
@@ -124,6 +124,39 @@ describe('AnalyzerPanel', () => {
     expect(screen.getByTestId('checks-skipped')).toHaveTextContent(
       'SB3002 Not enough filament: the output is not uploaded yet',
     )
+  })
+
+  it('lists each place of a finding that has several, the rest folded (#10195)', async () => {
+    const place = (index: number): AnalyzerPlace => ({
+      bbox: { min: [index, 3, index], max: [index + 2, 5, index + 0.2], size: [2, 2, 0.2] },
+      centre: [index + 1, 4, index],
+      height_mm: index,
+      area_mm2: 4,
+    })
+    const floating: AnalyzerDiagnostic = {
+      ...overhangDiagnostic,
+      id: 'SB1005',
+      key: 'SB1005',
+      severity: 'warning',
+      title: 'Parts of the model start in mid-air',
+      message: '7 places in the model start in mid-air',
+      location: {
+        kind: 'mesh',
+        bbox: { min: [1, 3, 1], max: [9, 5, 7.2], size: [8, 2, 6.2] },
+        edges_truncated: false,
+        places: [1, 2, 3, 4, 5, 6, 7].map(place),
+      },
+    }
+    reportWith([floating])
+    const { user } = renderPanel()
+    const finding = await screen.findByTestId('diagnostic-SB1005')
+    expect(finding).toHaveTextContent('Where: 7 located places · all inside a 8.0 × 2.0 × 6.2 mm region')
+    const places = within(finding).getByTestId('places-SB1005')
+    expect(within(places).getAllByRole('listitem')).toHaveLength(5)
+    expect(places).toHaveTextContent('x 2.0, y 4.0, 1.0 mm above the bed · 2.0 × 2.0 × 0.2 mm')
+    await user.click(within(places).getByText('2 more places'))
+    expect(within(places).getAllByRole('listitem')).toHaveLength(7)
+    expect(places).toHaveTextContent('x 8.0, y 4.0, 7.0 mm above the bed')
   })
 
   it('says nothing about the mesh for a print that does not repair it (#10191)', async () => {

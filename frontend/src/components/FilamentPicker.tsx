@@ -21,6 +21,7 @@ import {
   warningsFor,
   type SpoolFilters,
 } from '../lib/filaments'
+import { ADVISORY_WARNING_TEXT } from '../lib/analyzers'
 import { spoolCode } from '../lib/homeReturns'
 import { restoreSpool } from '../lib/spoolRestore'
 import { useLatest } from '../lib/useLatest'
@@ -130,8 +131,9 @@ const WARNING_TONE: Record<FilamentWarning['kind'], string> = {
   'object-conflict': 'text-warn',
   // #6781 — by object on a plate that is one object of several colours: it has no effect.
   'by-object-one-object': 'text-warn',
-  // #10165 — what a native slice recorded of a plate, such as floating regions.
-  slicer: 'text-warn',
+  // #10165 — what a native slice recorded of a plate, such as floating regions. Advisory,
+  // so in the checks' warning tone (#10195), not the red of a warning about the run.
+  slicer: ADVISORY_WARNING_TEXT,
 }
 
 /**

@@ -30,6 +30,23 @@ the remembered ones, or an order item's print its quote's, and names those of th
 output prints. On Bambuddy's slicer Simple leaves them out and says so (#9230). The
 storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes none.
 
+The mesh checks' text and the slice summary (#10195). SB1005 is one finding, and its
+location lists each floating start as a place (`analyzers/model.py` `MeshPlace` in
+`DiagnosticLocation.places`: its box, its centre, its height over the bed and its area,
+nearest the bed first, for each start the analysis located); the panel lists the first `lib/analyzers.ts` `PLACES_SHOWN` and
+folds the rest (`components/print/AnalyzerPanel.tsx`, `describePlace`). SB1004's gap
+finding is on the part that starts above the bed and names each part that reaches the
+bed (`analyzers/builtin.py` `_bed_gaps`), because the model is placed by its lowest
+point. The slicer's own warning of a sliced plate (`FilamentWarning` kind `slicer`) is
+advisory and has the tone of the checks' Warning badge (`lib/analyzers.ts`
+`ADVISORY_WARNING_TEXT`), in the slice summary and in a run's warnings. While a slice of
+a print that repairs the mesh prepares its file on ScadBuddy's own slicer
+(`lib/usePreviewSlice.ts` `preparing`: no read of the slice has reported progress), the
+slice summary says that the slice waits for the repair
+(`components/print/PreviewPane.tsx` `SLICE_REPAIR_WAIT_TEXT`): the slice repairs its own
+copy before the slicer starts. Bambuddy's slicer reports no progress, so nothing says
+when its repair is over, and the summary shows no such line there.
+
 The switch "Apply filament process values" (#9992, `PrintRunRequest.filament_process_values`)
 is on when omitted and is a remembered choice (`ModelPrintChoices.filament_process_values`;
 nothing remembered reads as on). On the native slicer it sets
@@ -76,13 +93,15 @@ With the switch on, the mesh checks judge the repaired mesh (#10191,
 `backend/scadbuddy/analyzers/repaired.py` `judge_repaired`). `AnalysisRequest.repair_mesh`
 carries the choice, and `api/analyzers.py` `analysis_context` gives the analyzers the
 geometry of the repaired copy that `check_repair` keeps, measured as the stored file is
-(`render/geometry.py` `analyze_3mf`) and kept in the process by the repaired bytes'
-hash. The stored file's analysis is not written over. The report says which mesh it
+(an output's by `render/geometry.py` `analyze_3mf`; a library file's by its own reader
+within the request's read budget, `bambuddy/library_view.py` `plate_analysis`) and kept
+in the process by the repaired bytes' hash. The stored file's analysis is not written over. The report says which mesh it
 judged (`AnalysisReport.mesh`): `as_found`, `repaired` (also for a file the repair left
 as found), `repair_pending` while the repair runs, or `repair_unread` for a repaired
 file too large to keep. A `repair_pending` or `repair_unread` report holds no mesh
 finding: the geometry input is unavailable with the reason, and the mesh checks are in
-`skipped`. The panel says "Mesh checks: after repair", or that the repair runs
+`skipped`. A `repair_unread` report of an output also has no output input, so plate fit,
+which reads the output's 3MF, is in `skipped` with the same reason. The panel says "Mesh checks: after repair", or that the repair runs
 (`components/print/AnalyzerPanel.tsx`), and reads the run again while it is pending
 (`lib/useAnalysis.ts` `ANALYSIS_REPAIR_POLL_MS`). The fix routes and a run's accepted
 fixes read the same context; a run waits for the repair (`repair_wait`). The agent's
