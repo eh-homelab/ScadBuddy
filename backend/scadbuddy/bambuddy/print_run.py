@@ -262,7 +262,13 @@ from scadbuddy.render.bambu3mf import (
     takes_part_defaults,
 )
 from scadbuddy.render.plate import plate_for
-from scadbuddy.render.repair import RepairReport, kept_repair, repair_key, repaired_3mf
+from scadbuddy.render.repair import (
+    RepairReport,
+    kept_repair,
+    kept_report,
+    repair_key,
+    repaired_3mf,
+)
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.own_presets import sb_ref
 from scadbuddy.slicing.process_values import per_part, print_wide, slot_process_values
@@ -1739,7 +1745,8 @@ class RepairChecked(NamedTuple):
     report: RepairReport | None = None
     #: The repair still runs.
     pending: bool = False
-    #: The repaired file, for the tower check to lay out; ``None`` with no report.
+    #: The repaired file, for the tower check to lay out; ``None`` with no report, and
+    #: for a repaired file too large to keep (`render/repair.py` `REPAIRED_LARGEST`).
     repaired: bytes | None = None
 
 
@@ -1756,8 +1763,10 @@ async def check_repair(
     repair runs on, and each later check waits for the same one. The repaired file goes
     to :func:`check_tower` from here, so the tower check runs no repair either. The
     repair is kept by the file (`render/repair.py` `_REPAIRED`), so the send uses this
-    run; a file whose kept repair was dropped for newer ones, or was too large to keep
-    (`REPAIRED_LARGEST`), is repaired again, as a pending check."""
+    run; a file whose kept repair was dropped for newer ones is repaired again, as a
+    pending check. A repaired file too large to keep (`REPAIRED_LARGEST`) keeps its
+    report only: a later check answers that report and starts no repair, the tower check
+    lays out the file as found, and the send repairs it again."""
     if request.repair_mesh is not True or source.is_sliced:
         return RepairChecked()
     payload = await source.fetched_3mf(client)
@@ -1771,6 +1780,9 @@ async def check_repair(
         kept = kept_repair(key)
         if kept is not None:
             return RepairChecked(kept[1], False, kept[0])
+        report_only = kept_report(key)
+        if report_only is not None:
+            return RepairChecked(report_only, False, None)
         running = asyncio.create_task(
             traced_thread("print_check.mesh_repair", repaired_3mf, payload)
         )

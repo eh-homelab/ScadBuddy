@@ -471,13 +471,17 @@ def test_the_check_and_the_send_share_one_repair_of_a_file(
     # A file over the largest size is not kept: each caller repairs it again.
     monkeypatch.setattr(repair, "REPAIRED_LARGEST", 1)
     huge = _file(tmp_path, _box((7, 7, 7)))
-    repair.repaired_3mf(huge)
+    _, huge_report = repair.repaired_3mf(huge)
     assert repair.kept_repair(repair.repair_key(huge)) is None
+    # Its report is kept, for a check to answer without a repair.
+    assert repair.kept_report(repair.repair_key(huge)) == huge_report
+    assert repair.kept_report(hashlib.sha256(large).hexdigest()) is not None
     assert list(repair._REPAIRED) == [hashlib.sha256(large).hexdigest()]
     repair.repaired_3mf(huge)
     assert len(calls) == 6
     repair.forget_repairs()
     assert len(repair._REPAIRED) == 0
+    assert repair.kept_report(repair.repair_key(huge)) is None
 
 
 def test_a_trimmed_object_with_a_part_that_cannot_be_written_is_left_whole(
