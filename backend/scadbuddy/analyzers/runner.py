@@ -100,6 +100,9 @@ class AnalysisReport(BaseModel):
     #: are then in ``skipped``: run again), ``repair_unread`` when the repaired file
     #: cannot be read here.
     mesh: MeshJudged = "as_found"
+    #: The mesh is still measured (#10194): the geometry checks are in ``skipped`` and
+    #: the measurement runs on, so run again. The rest of the report is whole.
+    geometry_pending: bool = False
 
 
 class AnalyzerInfo(BaseModel):
@@ -293,4 +296,5 @@ def build_report(
         decisions_reason=decisions_unavailable,
         base=context.base,
         mesh=context.mesh,
+        geometry_pending=context.geometry_pending,
     )

@@ -285,6 +285,9 @@ class AnalysisContext:
     geometry: GeometryAnalysis | None = None
     #: Which mesh ``geometry`` and ``model_3mf`` are (`analyzers/repaired.py`).
     mesh: MeshJudged = "as_found"
+    #: The mesh is still measured (#10194, `analyzers/gather.py` `GEOMETRY_PENDING`):
+    #: ``geometry`` is not there yet.
+    geometry_pending: bool = False
     plate: PlateGeometry | None = None
     printer: Printer | None = None
     filaments: list[FilamentSlot] = field(default_factory=list)
