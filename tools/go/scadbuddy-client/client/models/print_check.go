@@ -21,6 +21,8 @@ type PrintCheck struct {
 	filament_values_unknown *bool
 	// The mesh_repair property
 	mesh_repair RepairReportable
+	// The mesh_repair_pending property
+	mesh_repair_pending *bool
 	// The nozzle_plan property
 	nozzle_plan NozzlePlanable
 	// The objects property
@@ -143,6 +145,8 @@ func NewPrintCheck() *PrintCheck {
 	m.SetAdditionalData(make(map[string]any))
 	filament_values_unknownValue := false
 	m.SetFilamentValuesUnknown(&filament_values_unknownValue)
+	mesh_repair_pendingValue := false
+	m.SetMeshRepairPending(&mesh_repair_pendingValue)
 	return m
 }
 
@@ -227,6 +231,16 @@ func (m *PrintCheck) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		if val != nil {
 			m.SetMeshRepair(val.(RepairReportable))
+		}
+		return nil
+	}
+	res["mesh_repair_pending"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetMeshRepairPending(val)
 		}
 		return nil
 	}
@@ -375,6 +389,12 @@ func (m *PrintCheck) GetMeshRepair() RepairReportable {
 	return m.mesh_repair
 }
 
+// GetMeshRepairPending gets the mesh_repair_pending property value. The mesh_repair_pending property
+// returns a *bool when successful
+func (m *PrintCheck) GetMeshRepairPending() *bool {
+	return m.mesh_repair_pending
+}
+
 // GetNozzlePlan gets the nozzle_plan property value. The nozzle_plan property
 // returns a NozzlePlanable when successful
 func (m *PrintCheck) GetNozzlePlan() NozzlePlanable {
@@ -469,6 +489,12 @@ func (m *PrintCheck) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c
 	}
 	{
 		err := writer.WriteObjectValue("mesh_repair", m.GetMeshRepair())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteBoolValue("mesh_repair_pending", m.GetMeshRepairPending())
 		if err != nil {
 			return err
 		}
@@ -584,6 +610,11 @@ func (m *PrintCheck) SetMeshRepair(value RepairReportable) {
 	m.mesh_repair = value
 }
 
+// SetMeshRepairPending sets the mesh_repair_pending property value. The mesh_repair_pending property
+func (m *PrintCheck) SetMeshRepairPending(value *bool) {
+	m.mesh_repair_pending = value
+}
+
 // SetNozzlePlan sets the nozzle_plan property value. The nozzle_plan property
 func (m *PrintCheck) SetNozzlePlan(value NozzlePlanable) {
 	m.nozzle_plan = value
@@ -642,6 +673,7 @@ type PrintCheckable interface {
 	GetFilamentProcessValues() []SlotProcessValuesable
 	GetFilamentValuesUnknown() *bool
 	GetMeshRepair() RepairReportable
+	GetMeshRepairPending() *bool
 	GetNozzlePlan() NozzlePlanable
 	GetObjects() PrintCheck_PrintCheck_objectsable
 	GetPrimeTower() TowerCheckable
@@ -657,6 +689,7 @@ type PrintCheckable interface {
 	SetFilamentProcessValues(value []SlotProcessValuesable)
 	SetFilamentValuesUnknown(value *bool)
 	SetMeshRepair(value RepairReportable)
+	SetMeshRepairPending(value *bool)
 	SetNozzlePlan(value NozzlePlanable)
 	SetObjects(value PrintCheck_PrintCheck_objectsable)
 	SetPrimeTower(value TowerCheckable)
