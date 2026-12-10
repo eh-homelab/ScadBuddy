@@ -11,7 +11,7 @@ import { ALL_TOOLS } from '../src/tools/index.js'
 import { PendingActionStore } from '../src/tools/pending.js'
 import { RENDER_LIMITS, RenderLimiter } from '../src/tools/renderLimits.js'
 import { ACCEPTING_MS, COMMAND_FOLLOW_MS } from '../src/tools/command.js'
-import { RUN_REATTEMPTS } from '../src/tools/print.js'
+import { REPAIR_CHECKS, RUN_REATTEMPTS } from '../src/tools/print.js'
 import { defineTool, idempotencyKey, runTool, TOOL_DEADLINE_MS, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { z } from 'zod'
 import { CALL_TIMEOUT_MS } from '../src/bridge/hub.js'
@@ -749,6 +749,47 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
         })
       })
     }
+
+    it('judges the repaired mesh when the print repairs it, and waits for the repair (#10191)', async () => {
+      const run: { body?: unknown } = {}
+      const bodies: { request: Record<string, unknown> }[] = []
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, async ({ request }) => {
+          bodies.push((await request.json()) as { request: Record<string, unknown> })
+          return HttpResponse.json({
+            summary: { headline: 'No problems found', errors: 0, warnings: 0, suggestions: 0 },
+            diagnostics: [],
+            skipped: [],
+            scopes: [],
+            mesh: bodies.length === 1 ? 'repair_pending' : 'repaired',
+          })
+        }),
+        ...capturedRun(run),
+      )
+      const result = await tool('print_output').execute({ ...given, repair_mesh: true }, ctx())
+      expect(result.isError).toBeFalsy()
+      expect(firstText(result)).toMatchObject({ status: 'succeeded', analysis: { mesh: 'repaired' } })
+      expect(bodies).toHaveLength(2)
+      for (const body of bodies) expect(body.request).toMatchObject({ repair_mesh: true })
+      expect(run.body).toMatchObject({ repair_mesh: true })
+    })
+
+    it('starts no print while the repair outlasts the analyzers (#10191)', async () => {
+      const run: { body?: unknown } = {}
+      let reads = 0
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, () => {
+          reads += 1
+          return HttpResponse.json({ ...CLEAN_ANALYSIS, mesh: 'repair_pending' })
+        }),
+        ...capturedRun(run),
+      )
+      await expect(tool('print_output').execute({ ...given, repair_mesh: true }, ctx())).rejects.toThrow(
+        /mesh repair of this file is still running/,
+      )
+      expect(reads).toBe(REPAIR_CHECKS)
+      expect(run.body).toBeUndefined()
+    })
 
     it('judges the print as the run will make it and answers what it found', async () => {
       const analysis: { body?: unknown } = {}

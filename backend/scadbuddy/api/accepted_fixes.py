@@ -50,7 +50,8 @@ Amend = Callable[[PrintRunRequest], Awaitable[PrintRunRequest]]
 
 def analysis_request(request: PrintRunRequest) -> AnalysisRequest:
     """The run's request as the analyzers take it: the same printer, plan, choices,
-    plates, copies, options, prime tower, print sequence, supports and process settings."""
+    plates, copies, options, prime tower, print sequence, supports, process settings and
+    mesh repair."""
     return AnalysisRequest(
         printer_id=request.printer_id,
         printer=request.printer,
@@ -66,6 +67,7 @@ def analysis_request(request: PrintRunRequest) -> AnalysisRequest:
         print_sequence=request.print_sequence,
         supports=request.supports,
         process_overrides=request.process_overrides,
+        repair_mesh=request.repair_mesh,
     )
 
 
@@ -152,6 +154,8 @@ class Fixes:
             self.filament.inventory,
             reads=self.filament.reads,
             stack=stack,
+            # The run slices the repaired copy (#10191): its fixes are judged on it.
+            repair_wait=True,
         )
         try:
             stored = await asyncio.to_thread(self.decisions.list, scopes=context.scopes())
