@@ -518,11 +518,14 @@ def _plain(mesh: MeshArrays) -> bool:
 #: when it is larger than ``REPAIRED_BYTES``, so such a file is repaired once, not at
 #: each check; one larger than ``REPAIRED_LARGEST`` is not kept, so the process never
 #: holds more than that for one file, and each caller of that file runs its repair
-#: again. The print dialog checks on every change, its prime-tower check lays out the
-#: repaired file, and the send repairs the same file again; a file's repair is the same
-#: each time. The callers run in threads, so a lock guards the table, and a lock per
-#: file makes the second caller wait for the first one's run.
+#: again; its report alone is kept (``_REPORTS``, :func:`kept_report`), so a print check
+#: that reads it starts no repair. The print dialog checks on every change, its
+#: prime-tower check lays out the repaired file, and the send repairs the same file
+#: again; a file's repair is the same each time. The callers run in threads, so a lock
+#: guards the table, and a lock per file makes the second caller wait for the first
+#: one's run.
 _REPAIRED: OrderedDict[str, tuple[bytes, RepairReport]] = OrderedDict()
+_REPORTS: OrderedDict[str, RepairReport] = OrderedDict()
 _RUNNING: dict[str, threading.Lock] = {}
 _KEPT_LOCK = threading.Lock()
 REPAIRED_KEPT = 4
@@ -534,6 +537,7 @@ def forget_repairs() -> None:
     """Drop every kept repair."""
     with _KEPT_LOCK:
         _REPAIRED.clear()
+        _REPORTS.clear()
 
 
 def repair_key(payload: bytes) -> str:
@@ -551,11 +555,24 @@ def kept_repair(key: str) -> tuple[bytes, RepairReport] | None:
         return kept
 
 
+def kept_report(key: str) -> RepairReport | None:
+    """The report kept for the file with this :func:`repair_key`, also for a file whose
+    repaired bytes were too large to keep (``REPAIRED_LARGEST``); nothing is run."""
+    with _KEPT_LOCK:
+        kept = _REPAIRED.get(key)
+        return kept[1] if kept is not None else _REPORTS.get(key)
+
+
 def _keep(key: str, repaired: bytes, report: RepairReport) -> None:
     with _KEPT_LOCK:
         if len(repaired) > REPAIRED_LARGEST:
             _REPAIRED.pop(key, None)
+            _REPORTS[key] = report
+            _REPORTS.move_to_end(key)
+            while len(_REPORTS) > REPAIRED_KEPT:
+                _REPORTS.popitem(last=False)
             return
+        _REPORTS.pop(key, None)
         _REPAIRED[key] = (repaired, report)
         _REPAIRED.move_to_end(key)
         total = sum(len(each) for each, _ in _REPAIRED.values())

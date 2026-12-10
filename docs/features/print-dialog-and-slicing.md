@@ -58,7 +58,7 @@ and the dialog checks again (`lib/usePrintCheck.ts` `MESH_REPAIR_POLL_MS`), as t
 agent's `print_output` does before it moves a tower. A file's repair depends on the file
 alone (no step reads a clock), and one process keeps it by the file's hash, so the
 check, the tower check and the send use one result. A check never runs the repair in
-its own time: a kept repair dropped for newer ones, or one too large to keep (`render/repair.py` `REPAIRED_LARGEST`), is started again, as a pending check. A quote records the switch with its print
+its own time: a kept repair dropped for newer ones is started again, as a pending check; a repaired file too large to keep (`render/repair.py` `REPAIRED_LARGEST`) keeps its report, which a later check answers with the tower judged on the file as found. A quote records the switch with its print
 setup and its print takes it from the quote; the agent's `print_output`,
 `order_item_quote` and `remember_model_print_choices` take `repair_mesh`. The module's
 docstring has the steps, the limits and the measured time.
