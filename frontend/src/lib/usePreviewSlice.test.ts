@@ -63,6 +63,25 @@ describe('usePreviewSlice on the native slicer', () => {
     expect(result.current.preparing).toBe(false)
   })
 
+  it('takes a read\u2019s word for the step: a slice joined while it records does not prepare (#10209)', async () => {
+    vi.spyOn(api, 'previewSlice').mockResolvedValue(started('native'))
+    vi.spyOn(api, 'getPreviewSlice')
+      .mockResolvedValueOnce({ ...running(null, 'native'), preparing: false })
+      .mockResolvedValueOnce({ ...running(null, 'native'), preparing: true })
+      .mockResolvedValueOnce(running(null, 'native'))
+    const { result } = renderHook(() => usePreviewSlice(source, request))
+
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(result.current.slicing).toBe(true)
+    expect(result.current.progress).toBeNull()
+    expect(result.current.preparing).toBe(false)
+    // The slice prepares again (a refused transfer), and a read that cannot say keeps that.
+    await realtime.signal('preview-slice:native:5', 'preview_slice.progress')
+    expect(result.current.preparing).toBe(true)
+    await realtime.signal('preview-slice:native:5', 'preview_slice.progress')
+    expect(result.current.preparing).toBe(true)
+  })
+
   it('never says a slice on Bambuddy\u2019s slicer prepares: it reports no progress (#10195)', async () => {
     vi.spyOn(api, 'previewSlice').mockResolvedValue(started('bambuddy'))
     vi.spyOn(api, 'getPreviewSlice').mockResolvedValue(running(null, 'bambuddy'))

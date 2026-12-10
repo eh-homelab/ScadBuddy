@@ -39,9 +39,10 @@ export interface PreviewSliceState {
    */
   progress: number | null
   /**
-   * #10195 — ScadBuddy's own slicer runs the slice under way and has reported no progress
-   * yet: the slice prepares its copy of the file, which is where a print that repairs
-   * the mesh repairs it. False on Bambuddy's slicer, which reports no progress at all.
+   * #10195 — ScadBuddy's own slicer runs the slice under way and prepares its copy of the
+   * file, which is where a print that repairs the mesh repairs it. A read's `preparing`
+   * says so; while no read can say, the slice prepares until one reports progress. False
+   * on Bambuddy's slicer, which reports neither.
    */
   preparing: boolean
   /** `result`'s toolpath, read from the slicer that made it; `null` with no result. */
@@ -154,8 +155,10 @@ export function usePreviewSlice(source: PrintSource | undefined, request: PrintR
           if (!FINISHED.has(answer.status)) {
             unfollowed = answer.followed === false
             setProgress(answer.progress ?? null)
-            // The slicer has started; a later read with no progress is its recording.
-            if (answer.progress != null) setPreparing(false)
+            // The read says which step runs when it can. When it cannot, the slicer has
+            // started once a read reports progress; a later one with none is its recording.
+            if (answer.preparing != null) setPreparing(answer.preparing)
+            else if (answer.progress != null) setPreparing(false)
             return
           }
           end()
