@@ -29,7 +29,7 @@ from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner
 
 from scadbuddy.bambuddy.dispatch import QueueOutcome
 from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM
-from scadbuddy.bambuddy.filaments import FilamentPlan
+from scadbuddy.bambuddy.filaments import FilamentPlan, FilamentWarning
 from scadbuddy.bambuddy.models import RackAlgorithm, SlotChoice, VirtualPrinter, VirtualPrinterCa
 from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.print_run import PlannedRun, PlatePlan, PrintRunRequest, PrintRunResult
@@ -255,6 +255,8 @@ class NativeFake(Fake):
         self.unrecorded: set[int] = set()
         #: The blob each `slice_run` answers, in turn; `BLOB` once they run out.
         self.slice_keys: list[str] = []
+        #: What each `slice_run` answers as the slice's warnings (#10165).
+        self.slicer_said: list[str] = []
         #: The plan's `lan_require_plate_clear` (#4939).
         self.plate_clear = False
         #: The run each `slice_run` was asked to hold its file for (#6122), in turn.
@@ -311,7 +313,9 @@ class NativeFake(Fake):
             raise self.slice_failures.pop(0)
         # A slice swept since the last `slice_run` is sliced again, into a new blob.
         key = self.slice_keys.pop(0) if self.slice_keys else BLOB
-        return NativeSliced(slice_id=5, preset_key="k", sliced_blob_key=key)
+        return NativeSliced(
+            slice_id=5, preset_key="k", sliced_blob_key=key, warnings=list(self.slicer_said)
+        )
 
     @activity.defn(name="print_finish")
     async def finish(self, input: FinishInput) -> PrintRunResult:
@@ -320,7 +324,12 @@ class NativeFake(Fake):
         lan = [outcome.lan for outcome in input.outcomes if outcome.lan is not None]
         handed = [o.handed_over for o in input.outcomes if o.handed_over is not None]
         return PrintRunResult(
-            library_file_id=41, copies=self.copies, path="native", lan=lan, handed_over=handed
+            library_file_id=41,
+            copies=self.copies,
+            path="native",
+            lan=lan,
+            handed_over=handed,
+            warnings=list(input.slice_warnings),
         )
 
     @activity.defn(name="print_succeed")
@@ -448,6 +457,7 @@ async def _run(
     during: Callable[[Client, PrintRunInput, NativeFake], Awaitable[None]] | None = None,
     gates: dict[str, asyncio.Event] | None = None,
     slice_keys: list[str] | None = None,
+    slicer_said: list[str] | None = None,
     plate_clear: bool = False,
     slice_failures: list[ApplicationError] | None = None,
     queue_when_busy: bool = False,
@@ -464,6 +474,7 @@ async def _run(
     fake = NativeFake(printer, queue)
     fake.gates = gates or {}
     fake.slice_keys = list(slice_keys or [])
+    fake.slicer_said = list(slicer_said or [])
     fake.slice_failures = list(slice_failures or [])
     fake.plates = plates or [1]
     fake.copies = copies
@@ -1258,6 +1269,28 @@ async def test_a_native_path_planned_without_the_checks_mark_queues_in_bambuddy(
     assert [outcome.lan for outcome in fake.outcomes] == [None]
     # #6122: a run that queues in Bambuddy holds no file for the print worker's read.
     assert fake.holds_for == [None]
+
+
+async def test_what_the_slicer_said_of_each_plate_reaches_the_runs_result(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#10165: each sliced plate's warnings go to ``print_finish`` as ``slicer`` warnings
+    that name the plate, so the run's result carries them."""
+    floating = "It seems object part.stl has floating regions."
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        plates=[1, 2],
+        reports=FakeReports(fake_lan),
+        slicer_said=[floating, floating],
+    )
+    assert run.status == "succeeded" and run.result is not None
+    assert run.result.warnings == [
+        FilamentWarning(kind="slicer", plate_id=1, message=floating),
+        FilamentWarning(kind="slicer", plate_id=2, message=floating),
+    ]
 
 
 async def test_a_lan_run_holds_its_sliced_file(

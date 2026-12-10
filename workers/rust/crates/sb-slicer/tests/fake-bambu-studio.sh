@@ -9,6 +9,8 @@
 # plate (#4638): its reason in an "[error]" log line on stdout, nothing on stderr, exit 206.
 # FAKE_GCODE_OUTSIDE=1 does what Bambu Studio 02.08.02.61 does with a tower brim past the bed (#5545):
 # "[error]" lines that do not say why, the reason in result.json in its working directory, exit 152.
+# FAKE_PLATE_WARNING=1 writes a success's result.json as BambuStudio.cpp `record_exit_reson` does (#10165):
+# the pipe's own warning again as the plate's `warning_message`, and a second plate's that the pipe never carried.
 pipe=""; out=""
 while [ $# -gt 0 ]; do case "$1" in --pipe) pipe="$2"; shift;; --export-3mf) out="$2"; shift;; esac; shift; done
 if [ -n "$FAKE_GCODE_OUTSIDE" ]; then
@@ -48,6 +50,9 @@ if [ -z "$FAKE_SILENT" ]; then
     printf '{"plate_index":0,"plate_count":1,"plate_percent":40,"total_percent":40,"message":"Slicing"}\n' > "$pipe"
   fi
   printf '{"warning":"thin wall"}\n{"plate_index":0,"plate_count":1,"plate_percent":100,"total_percent":100,"message":"Done"}\n' > "$pipe"
+fi
+if [ -n "$FAKE_PLATE_WARNING" ]; then
+  printf '{\n    "error_string": "Success.",\n    "plate_index": 0,\n    "return_code": 0,\n    "sliced_plates": [\n        {"id": 1, "warning_message": "thin wall"},\n        {"id": 2, "warning_message": "It seems object part.stl has floating regions. Please re-orient the object or enable support generation."},\n        {"id": 3, "warning_message": ""}\n    ]\n}\n' > result.json
 fi
 [ "${FAKE_EXIT:-0}" = 0 ] && [ -z "$FAKE_NO_OUTPUT" ] && printf 'PK fake 3mf' > "$out"
 [ -n "$FAKE_ENV" ] && env >&2

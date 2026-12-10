@@ -12,7 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_serializer, model_validator
 
 from scadbuddy.bambuddy.dispatch import QueueOutcome, SlicePlan
-from scadbuddy.bambuddy.filaments import FilamentPlan, SpoolOption
+from scadbuddy.bambuddy.filaments import FilamentPlan, FilamentWarning, SpoolOption
 from scadbuddy.bambuddy.filaments3mf import LocalFilaments
 from scadbuddy.bambuddy.models import DEFAULT_ALGORITHM, ProcessValue, RackAlgorithm
 from scadbuddy.bambuddy.options import LanCalibrations
@@ -199,6 +199,9 @@ class NativeSliced(BaseModel):
     slice_id: int
     preset_key: str
     sliced_blob_key: str
+    #: The row's warnings (#10165): the slicer's own text. Empty in a history from
+    #: before the field.
+    warnings: list[str] = Field(default_factory=list)
 
 
 class SlicedUploadInput(BaseModel):
@@ -241,6 +244,9 @@ class FinishInput(BaseModel):
     planned: PlannedRun
     outcomes: list[QueueOutcome]
     queued: list[QueuedPlate] = Field(default_factory=list)
+    #: What the slicer said of each plate the run sliced (#10165), for the result's
+    #: warnings.
+    slice_warnings: list[FilamentWarning] = Field(default_factory=list)
 
 
 class SucceedInput(BaseModel):

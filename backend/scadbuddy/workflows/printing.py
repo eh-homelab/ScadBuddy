@@ -49,7 +49,7 @@ from temporalio.exceptions import TimeoutError as TemporalTimeoutError
 with workflow.unsafe.imports_passed_through():
     from scadbuddy.bambuddy.dispatch import QueueOutcome, SliceStarted
     from scadbuddy.bambuddy.extruders import Side
-    from scadbuddy.bambuddy.filaments import FilamentPlan
+    from scadbuddy.bambuddy.filaments import FilamentPlan, FilamentWarning, slicer_warnings
     from scadbuddy.bambuddy.models import ProcessValue
     from scadbuddy.bambuddy.options import lan_calibrations
     from scadbuddy.bambuddy.print_run import PlannedRun, PlatePlan, PrintRunResult, QueuedPlate
@@ -532,6 +532,9 @@ class _PlateStarts:
         #: Whether a hand-over to a virtual printer was tried (#9494): only the first
         #: one's refusal says nothing was sent.
         self.handed_any = False
+        #: What the slicer said of each plate this run sliced (#10165), for
+        #: ``print_finish`` to put in the result's warnings.
+        self.slice_warnings: list[FilamentWarning] = []
 
     async def _lan_check(
         self, planned: PlannedRun, run_id: str, *, plate_clear: bool
@@ -640,6 +643,13 @@ class _PlateStarts:
             if outlived is None:
                 raise
             raise outlived from None
+        # Workflow state only (#10165): it schedules nothing, so a recorded history
+        # replays unchanged, and one from before `NativeSliced.warnings` adds none.
+        self.slice_warnings += [
+            warning
+            for warning in slicer_warnings(sliced.warnings, plate.plate_id)
+            if warning not in self.slice_warnings
+        ]
         return sliced
 
     async def _follow_run(self, input: PrintRunInput) -> None:
@@ -1203,6 +1213,7 @@ class PrintRunWorkflow(_PlateStarts):
                     planned=planned,
                     outcomes=outcomes,
                     queued=queued,
+                    slice_warnings=self.slice_warnings,
                 ),
                 result_type=PrintRunResult,
                 start_to_close_timeout=SHORT,
@@ -1299,6 +1310,7 @@ class PrintRunWorkflow(_PlateStarts):
                     planned=planned,
                     outcomes=outcomes,
                     queued=[],
+                    slice_warnings=self.slice_warnings,
                 ),
                 result_type=PrintRunResult,
                 start_to_close_timeout=SHORT,
@@ -1522,6 +1534,7 @@ class PrintRunWorkflow(_PlateStarts):
                     planned=planned,
                     outcomes=[outcome],
                     queued=[],
+                    slice_warnings=self.slice_warnings,
                 ),
                 result_type=PrintRunResult,
                 start_to_close_timeout=SHORT,
@@ -1610,6 +1623,7 @@ class PrintRunWorkflow(_PlateStarts):
                     planned=planned,
                     outcomes=[],
                     queued=[],
+                    slice_warnings=self.slice_warnings,
                 ),
                 result_type=PrintRunResult,
                 start_to_close_timeout=SHORT,

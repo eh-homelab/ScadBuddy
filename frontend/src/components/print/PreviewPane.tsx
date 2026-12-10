@@ -398,6 +398,9 @@ export function PreviewPane({
         )}
         {/* #3208: hidden while stale, where the grams only dim: the next slice may
             contradict them. */}
+        {/* #10165: what the slicer said of the plate, in its own words. Hidden while
+            stale, as the departures are. */}
+        {!stale && <WarningList warnings={slice?.slice_warnings ?? []} testId="slicer-warnings" />}
         {!stale && departures.length > 0 && (
           <ul className="mt-1 space-y-0.5 text-[12px] text-warn" data-testid="slice-departures">
             {departures.map((note) => (

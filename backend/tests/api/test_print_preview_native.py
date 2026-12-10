@@ -200,6 +200,10 @@ def test_a_native_preview_completes(
     assert answer["filament_used_g"] == 15.5
     assert answer["filament_changes"] == 2
     assert answer["warnings"] == ["a warning"]
+    # #10165: and as the dialog's warnings, naming the plate.
+    assert answer["slice_warnings"] == [
+        {"kind": "slicer", "slot_id": None, "plate_id": 1, "message": "a warning"}
+    ]
     assert answer["slots"] and all(slot["side"] is None for slot in answer["slots"])
     assert slicer.downloads[0][0] == INPUT
 
