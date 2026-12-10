@@ -2377,8 +2377,11 @@ def _mesh_repairs(slicing: SlicingDep, sha256: str) -> MeshRepairs:
     if not _SHA256.fullmatch(sha256):
         raise ApiError(status.HTTP_404_NOT_FOUND, "no such file")
     try:
-        return slicing.mesh_repairs()
-    except RuntimeError as error:  # no content store
+        repairs = slicing.mesh_repairs()
+        # As `Slicing.repairer`: no internal URL or no KEK is ``not_configured`` too.
+        slicing.transfers().mint_put()
+        return repairs
+    except RuntimeError as error:  # no content store, internal URL or KEK
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE, str(error), reason=NOT_CONFIGURED
         ) from None
