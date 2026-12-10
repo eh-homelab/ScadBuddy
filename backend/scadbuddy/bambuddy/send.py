@@ -82,7 +82,7 @@ from scadbuddy.render.plate import (
 from scadbuddy.render.provenance import content_key
 from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.recolour import recolour_3mf
-from scadbuddy.render.repair import REPAIR_VERSION, repair_3mf
+from scadbuddy.render.repair import REPAIR_VERSION, repaired_3mf
 from scadbuddy.render.split import ColourPart, normalise_colour
 
 logger = logging.getLogger(__name__)
@@ -600,8 +600,9 @@ def _laid_out_for(payload: bytes, target: Target) -> bytes:
         # Outside the guard: a copy keyed with its part settings always carries them.
         return _with_plates(_with_parts(laid, target.part_settings), target.plate_settings)
     if target.repair:
-        # Before the replate, which places each object by its new lowest point.
-        payload, repaired = repair_3mf(payload)
+        # Before the replate, which places each object by its new lowest point. The
+        # print check's run of the same file is used again (`repaired_3mf`).
+        payload, repaired = repaired_3mf(payload)
         logger.info("mesh repair: %s", repaired.summary)
     try:
         payload = replate_3mf(

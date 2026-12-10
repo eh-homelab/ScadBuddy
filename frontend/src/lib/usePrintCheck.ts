@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { PartSettings, PartSettingsMap, PrintCheck, PrintRunRequest, SlotProcessValues } from '../api/types'
 import { sourceApi, sourceKey, type PrintSource } from './printSource'
 import { ANALYSIS_DEBOUNCE_MS } from './useAnalysis'
@@ -53,6 +53,11 @@ export interface PrintCheckState {
   filamentProcessValues: SlotProcessValues[] | null
   /** #10166 — what "Repair the mesh" changes in the file (`mesh_repair`); `null` when not asked. */
   meshRepair: NonNullable<PrintCheck['mesh_repair']> | null
+  /**
+   * #10166 — the file's repair is still running (`mesh_repair_pending`): the verdict has no
+   * `mesh_repair` and no `prime_tower` yet, and the check is read again by itself.
+   */
+  meshRepairPending: boolean
   /** #9992 — the print-wide values the slice takes of those (`filament_print_wide`), or `null`. */
   filamentPrintWide: NonNullable<PrintCheck['filament_print_wide']> | null
   /** #9992 — the keys of each slot's filament values rounded to fit a control (`slot_inexact`). */
@@ -63,6 +68,9 @@ export interface PrintCheckState {
    */
   filamentValuesUnknown: boolean
 }
+
+/** #10166 — how long after a check that answers `mesh_repair_pending` the next one is read. */
+export const MESH_REPAIR_POLL_MS = 2_000
 
 /**
  * The request without its `part_settings` and `process_overrides`: what decides the
@@ -88,6 +96,8 @@ function processKey(request: string | null): string | null {
  * A dialog that stops asking
  * (it closed, it has no source, its source takes no settings per part, or its choices
  * are not loaded) drops what was read, so it reads the preset again when it asks again.
+ * A check that answers `mesh_repair_pending` (#10166: the file's repair outlasted the
+ * check) is read again `MESH_REPAIR_POLL_MS` later, until the repair is there.
  */
 export function usePrintCheck(
   source: PrintSource | undefined,
@@ -124,6 +134,16 @@ export function usePrintCheck(
     return { source: own, request: key, processValues: asks, verdict }
   }, [own, key, processValues])
 
+  // #10166: the answer on screen says the repair still runs, so read the check again.
+  const answered = state.data
+  const pending = !state.error && answered?.verdict.mesh_repair_pending === true && answered.request === key
+  const { reload } = state
+  useEffect(() => {
+    if (!pending) return
+    const timer = setTimeout(reload, MESH_REPAIR_POLL_MS)
+    return () => clearTimeout(timer)
+  }, [pending, answered, reload])
+
   // Kept across re-checks of the same source, so a change of choice does not blank the
   // verdict while the new one is on its way.
   const [kept, setKept] = useState<Answer | null>(null)
@@ -148,6 +168,7 @@ export function usePrintCheck(
     slotPartSettings: (values?.verdict.slot_part_settings as PartSettingsMap | null | undefined) ?? null,
     filamentProcessValues: values?.verdict.filament_process_values ?? null,
     meshRepair: state.error ? null : (answer?.verdict.mesh_repair ?? null),
+    meshRepairPending: !state.error && answer?.verdict.mesh_repair_pending === true,
     filamentPrintWide: values?.verdict.filament_print_wide ?? null,
     slotInexact: values?.verdict.slot_inexact ?? {},
     filamentValuesUnknown: values?.verdict.filament_values_unknown ?? false,

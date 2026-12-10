@@ -262,7 +262,7 @@ from scadbuddy.render.bambu3mf import (
     takes_part_defaults,
 )
 from scadbuddy.render.plate import plate_for
-from scadbuddy.render.repair import RepairReport, repair_report
+from scadbuddy.render.repair import RepairReport, kept_report, repair_key, repaired_3mf
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.own_presets import sb_ref
 from scadbuddy.slicing.process_values import per_part, print_wide, slot_process_values
@@ -1269,8 +1269,12 @@ class PrintCheck(BaseModel):
     #: send as process overrides. ``None`` when there is no tower to judge.
     prime_tower: TowerCheck | None = None
     #: What "Repair the mesh" changes in the file (#10166, :func:`check_repair`); ``None``
-    #: when the request does not ask for it or there is no file to repair.
+    #: when the request does not ask for it, there is no file to repair, or the repair
+    #: is still running (``mesh_repair_pending``).
     mesh_repair: RepairReport | None = None
+    #: The file's repair is still running (it outlasted :data:`CHECK_REPAIR_WAIT_S`), so
+    #: this check has no ``mesh_repair`` and judged no ``prime_tower``: check again.
+    mesh_repair_pending: bool = False
     #: The process values of each slot's ScadBuddy filament preset that the slice applies
     #: (#9992), for the plate the check covers; only a slot that has some is listed. On a
     #: copy with a painted part on the plate, the slice writes no per-part value
@@ -1710,18 +1714,57 @@ def _names_a_printer(
     )
 
 
+#: How long a print check waits for a file's mesh repair (#10166), seconds. A large
+#: file's repair takes longer (the measured numbers are in `render/repair.py`): the
+#: check then answers ``mesh_repair_pending``, and the repair goes on for the next check
+#: to read.
+CHECK_REPAIR_WAIT_S = 5.0
+#: The repairs the checks started and that still run, by the file's
+#: `render/repair.py` `repair_key`.
+_CHECK_REPAIRS: dict[str, asyncio.Task[tuple[bytes, RepairReport]]] = {}
+
+
+def _repair_ended(key: str, ended: asyncio.Task[tuple[bytes, RepairReport]]) -> None:
+    if _CHECK_REPAIRS.get(key) is ended:
+        del _CHECK_REPAIRS[key]
+    if not ended.cancelled() and ended.exception() is not None:
+        # Read here, so a failure no check waited for is logged once, with its cause.
+        logger.error("the mesh repair for a print check failed", exc_info=ended.exception())
+
+
 async def check_repair(
     client: BambuddyClient | None, source: PrintSource, request: PrintRunRequest
-) -> RepairReport | None:
+) -> tuple[RepairReport | None, bool]:
     """What the print's "Repair the mesh" changes in ``source`` (#10166,
-    `render/repair.py` `repair_report`), from the source's one fetch. ``None`` when the
-    request does not ask for the repair, for a sliced file and for one with no bytes."""
+    `render/repair.py` `repaired_3mf`), from the source's one fetch, and whether the
+    repair is still running. The report is ``None`` when the request does not ask for
+    the repair, for a sliced file, for one with no bytes, and while the repair runs.
+
+    The repair is kept by the file, so the tower check's layout and the send use this
+    run. The check waits :data:`CHECK_REPAIR_WAIT_S` for it; a repair that takes longer
+    runs on, and each later check waits for the same one."""
     if request.repair_mesh is not True or source.is_sliced:
-        return None
+        return None, False
     payload = await source.fetched_3mf(client)
     if payload is None:
-        return None
-    return await traced_thread("print_check.mesh_repair", repair_report, payload)
+        return None, False
+    key = await asyncio.to_thread(repair_key, payload)
+    running = _CHECK_REPAIRS.get(key)
+    if running is not None and running.get_loop() is not asyncio.get_running_loop():
+        running = None  # another event loop's (a test's earlier app): not awaitable here
+    if running is None:
+        kept = kept_report(key)
+        if kept is not None:
+            return kept, False
+        running = asyncio.create_task(
+            traced_thread("print_check.mesh_repair", repaired_3mf, payload)
+        )
+        _CHECK_REPAIRS[key] = running
+        running.add_done_callback(partial(_repair_ended, key))
+    done, _ = await asyncio.wait({running}, timeout=CHECK_REPAIR_WAIT_S)
+    if not done:
+        return None, True
+    return running.result()[1], False
 
 
 async def check_tower(
@@ -1733,7 +1776,8 @@ async def check_tower(
     """The prime tower of ``source`` for ``request`` on a ``printer_model``, judged before
     the slice (#6758, :func:`~scadbuddy.bambuddy.tower_check.tower_check`): the tower the
     request chooses (``prime_tower``, ``process_overrides``) over the template's
-    ``print_settings``, on the file as the run lays it out, for the plates it prints. It
+    ``print_settings``, on the file as the run lays it out (repaired first when the
+    request asks, #10166), for the plates it prints. It
     reads the source's one fetch, which the check reads anyway. ``None`` for a sliced
     file, one with no bytes to lay out, or no printer model."""
     if source.is_sliced or printer_model is None:
@@ -1751,6 +1795,7 @@ async def check_tower(
             overrides=tower_overrides(request),
             template=source.print_settings,
             plates=request.asked_plates(),
+            repair=request.repair_mesh is True,
         ),
     )
 
@@ -2041,10 +2086,15 @@ async def check_print(
                 one_plate=len(await source.plate_ids(client)) <= 1,
             )
     presets_read = await _preset_reads(client, source, settings, request, process, read)
-    # #6758: the tower the request chooses, judged before the slice.
+    mesh_repair, repair_pending = await check_repair(client, source, request)
+    # #6758: the tower the request chooses, judged before the slice, on the repaired
+    # file when the request repairs it: so not while that repair still runs.
     with span("print_check.tower"):
-        prime_tower = await check_tower(client, source, request, prepared.printer_model)
-    mesh_repair = await check_repair(client, source, request)
+        prime_tower = (
+            None
+            if repair_pending
+            else await check_tower(client, source, request, prepared.printer_model)
+        )
     # Last, so the reads above (`read` keeps each preset's answer) are not made again.
     baselines = (
         await _part_baselines(
@@ -2093,6 +2143,7 @@ async def check_print(
         nozzle_plan=nozzle_plan,
         prime_tower=prime_tower,
         mesh_repair=mesh_repair,
+        mesh_repair_pending=repair_pending,
         **baselines,
     )
 
@@ -2351,10 +2402,15 @@ async def _native_check(
     )
     read = values_for(None, native=profiles)
     presets_read = await _preset_reads(None, source, settings, request, process, read)
-    # #6758: the tower the request chooses, judged before the slice.
+    mesh_repair, repair_pending = await check_repair(None, source, request)
+    # #6758: the tower the request chooses, judged before the slice, on the repaired
+    # file when the request repairs it: so not while that repair still runs.
     with span("print_check.tower"):
-        prime_tower = await check_tower(None, source, request, prepared.printer_model)
-    mesh_repair = await check_repair(None, source, request)
+        prime_tower = (
+            None
+            if repair_pending
+            else await check_tower(None, source, request, prepared.printer_model)
+        )
     # Last, so the reads above (`read` keeps each preset's answer) are not made again.
     baselines = (
         await _part_baselines(
@@ -2402,6 +2458,7 @@ async def _native_check(
         nozzle_plan=nozzle_plan,
         prime_tower=prime_tower,
         mesh_repair=mesh_repair,
+        mesh_repair_pending=repair_pending,
         **baselines,
     )
 

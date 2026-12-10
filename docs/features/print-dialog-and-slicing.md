@@ -41,7 +41,7 @@ and Print again opens on the one the run chose (`RecordedChoices`).
 The switch "Repair the mesh" (#10166, `PrintRunRequest.repair_mesh`) is off when omitted
 and is a remembered choice (`ModelPrintChoices.repair_mesh`; nothing remembered reads as
 off). On, the copy the print slices is repaired before it is laid out
-(`bambuddy/send.py` `_laid_out_for`, `render/repair.py` `repair_3mf`): each part is
+(`bambuddy/send.py` `_laid_out_for`, `render/repair.py` `repaired_3mf`): each part is
 rebuilt as a closed solid with Manifold, its loose specks and zero-area triangles are
 dropped, its touching pieces are united, what dips below the bed is trimmed, and small
 floating starts are cut out a layer at a time. The stored file is never changed, and a
@@ -49,7 +49,15 @@ repaired copy has its own key (`send.Target.key`). A sliced file, a file ScadBud
 not lay out, and a painted, negative or open part are left as they are. The check
 answers what the repair changes in the file (`PrintCheck.mesh_repair`, a `RepairReport`
 with a one-line `summary`), which the dialog lists under the switch
-(`components/print/MeshRepairSwitch.tsx`). A quote records the switch with its print
+(`components/print/MeshRepairSwitch.tsx`). The check's prime tower is judged on the
+repaired layout (`bambuddy/tower_check.py` `tower_check` `repair`), because the repair
+can move an object's box. The check waits `bambuddy/print_run.py` `CHECK_REPAIR_WAIT_S`
+for a file's repair; when the repair takes longer the check answers
+`mesh_repair_pending` with no `mesh_repair` and no `prime_tower`, the repair runs on,
+and the dialog checks again (`lib/usePrintCheck.ts` `MESH_REPAIR_POLL_MS`), as the
+agent's `print_output` does before it moves a tower. A file's repair depends on the file
+alone (no step reads a clock), and one process keeps it by the file's hash, so the
+check, the tower check and the send use one result. A quote records the switch with its print
 setup and its print takes it from the quote; the agent's `print_output`,
 `order_item_quote` and `remember_model_print_choices` take `repair_mesh`. The module's
 docstring has the steps, the limits and the measured time.

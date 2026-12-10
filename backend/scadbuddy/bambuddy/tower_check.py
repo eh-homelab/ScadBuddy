@@ -77,12 +77,13 @@ TOWER_PLACE_KEYS: tuple[str, str] = ("wipe_tower_x", "wipe_tower_y")
 
 
 #: The files laid out for a check, kept by the payload's sha256, the printer's plate
-#: (``plate_for`` its model), ``tower_on`` and ``no_sparse_layers``. The dialog checks on
+#: (``plate_for`` its model), ``tower_on``, ``no_sparse_layers`` and ``repair``. The
+#: dialog checks on
 #: every setting change, and a layout (a replate or an author's layout, then a rezip) is
 #: the same for the same key (#6796). At most ``LAID_OUT_KEPT`` files and
 #: ``LAID_OUT_BYTES`` in all, the least recently used first out. The checks run in
 #: threads (``asyncio.to_thread``), so a lock guards it.
-_LaidOutKey = tuple[str, PlateGeometry, bool, bool]
+_LaidOutKey = tuple[str, PlateGeometry, bool, bool, bool]
 _LAID_OUT: OrderedDict[_LaidOutKey, bytes] = OrderedDict()
 _LAID_OUT_LOCK = threading.Lock()
 LAID_OUT_KEPT = 8
@@ -110,12 +111,14 @@ def forget_laid_out() -> None:
 
 
 def _laid_out(
-    payload: bytes, plate: PlateGeometry, tower_on: bool, no_sparse_layers: bool
+    payload: bytes, plate: PlateGeometry, tower_on: bool, no_sparse_layers: bool, repair: bool
 ) -> bytes:
     """``send._laid_out_for`` for the check, kept by :data:`_LAID_OUT`. The check sets
-    only ``plate``, ``tower_on`` and ``no_sparse_layers`` of the target."""
+    only ``plate``, ``tower_on``, ``no_sparse_layers`` and ``repair`` of the target: the
+    repair can move an object's box (#10166), and the replate centres each object by
+    it."""
     with span("tower_check.layout") as current:
-        key = (hashlib.sha256(payload).hexdigest(), plate, tower_on, no_sparse_layers)
+        key = (hashlib.sha256(payload).hexdigest(), plate, tower_on, no_sparse_layers, repair)
         with _LAID_OUT_LOCK:
             kept = _LAID_OUT.get(key)
             if kept is not None:
@@ -124,7 +127,8 @@ def _laid_out(
         if kept is not None:
             return kept
         laid = _laid_out_for(
-            payload, Target(plate, tower_on=tower_on, no_sparse_layers=no_sparse_layers)
+            payload,
+            Target(plate, tower_on=tower_on, no_sparse_layers=no_sparse_layers, repair=repair),
         )
         _keep_laid_out(key, laid)
         return laid
@@ -405,11 +409,13 @@ def tower_check(
     overrides: Mapping[str, object],
     template: Mapping[str, object],
     plates: Sequence[int] | None,
+    repair: bool = False,
 ) -> TowerCheck | None:
     """The prime tower of the file ``payload`` for a print on ``plate`` with the chosen
     tower (``choice``, the request's process ``overrides`` and the template's
     ``print_settings``), judged before the slice. The file is laid out as the send lays
-    it out (``send._laid_out_for``), so a tower the send moves is judged where it goes.
+    it out (``send._laid_out_for``, with the print's mesh ``repair``), so a tower the
+    send moves is judged where it goes.
 
     ``None`` when there is no tower to judge: no printer chosen, the print turns the
     tower off (or leaves off a file that states it off), or the file is printed as it is
@@ -428,6 +434,7 @@ def tower_check(
             plate,
             stated_off and asked is True,
             no_sparse_asked(choice, overrides, template),
+            repair,
         )
     except ApiError:
         return None  # it does not fit: the plate-fit check and the run say why

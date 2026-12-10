@@ -22,30 +22,36 @@ The steps, per object (one build item: the parts that print together):
    (SB1004's gap), every part is cut at the highest such start, so each of those parts
    rests on the bed. The send places the object again by its new lowest point
    (``bambu3mf.replate_3mf``). Less than :data:`~scadbuddy.render.geometry.LAYER_MM` is
-   removed.
+   removed. An object with a part that lies wholly under that cut is not cut: the cut
+   would remove the part.
 5. **Floating starts.** :func:`~scadbuddy.render.geometry.floating_starts` finds the
    layer islands with nothing under them (SB1005). Each one smaller than
    :data:`FLOAT_REMOVE_MM2` is cut out, one layer high, from every part; the check
-   runs again, at most :data:`FLOAT_ROUNDS` times and within :data:`BUDGET_S`, until
-   none is left. A larger island is a feature that needs supports: it is left and
-   counted (``floating_left``).
+   runs again, at most :data:`FLOAT_ROUNDS` times and within
+   :data:`FLOAT_BUDGET_TRIANGLES`, until none is left. A larger island is a feature
+   that needs supports: it is left and counted (``floating_left``).
 6. **Specks again**, for the pieces step 5 cut loose.
 
 A part with painting, a part that prints nothing (a negative part), a part its object
 places by a transform, and an object file that two objects share are left as they are.
 A file ScadBuddy did not lay out (``bambu3mf.layout_of``) is returned unchanged.
 
+The repair of a file depends on the file alone: no step reads a clock, so the print
+check's report (:func:`repair_report`), the prime-tower check's layout and the send's
+copy (``send._laid_out_for``) agree in every process. In one process they share one
+run (:func:`repaired_3mf`).
+
 The file can be an imported, untrusted model: the parse is capped at
 :data:`MAX_TRIANGLES` triangles for the whole file, and the floating check has its own
 bounds (see :mod:`~scadbuddy.render.geometry`).
 
 Measured 2026-12-10 on the 741,040-triangle, four-part sculpt of #10166 (WSL2, Xeon
-E5-2650 v4, ``time.perf_counter`` around :func:`repair_3mf`): 37 s for the whole repair,
+E5-2650 v4, ``time.perf_counter`` around :func:`repair_3mf`): 42 s for the whole repair,
 two floating rounds among them; the floating check is most of it (the analysis of the
-same file, which runs that check once, took 36 s). It removed 641 loose pieces and
+repaired file, which runs that check once, took 42 s). It removed 640 loose pieces and
 48 zero-area triangles, trimmed 0.010 mm at the bed and cut out 20 floating starts;
 the analysis of the repaired file found no bed gap, no floating start, no loose piece
-and no open edge.
+and no open edge, and a second repair of the file wrote the same bytes.
 """
 
 from __future__ import annotations
@@ -54,10 +60,10 @@ import hashlib
 import io
 import logging
 import threading
-import time
 import zipfile
 from collections import OrderedDict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Literal
 from xml.etree import ElementTree as ET
 
@@ -98,8 +104,10 @@ logger = logging.getLogger(__name__)
 FLOAT_REMOVE_MM2 = (3 * LINE_WIDTH_MM) ** 2
 #: The most rounds of "find the floating starts, cut them out" per object.
 FLOAT_ROUNDS = 6
-#: The seconds after which no new round starts, for the whole file.
-BUDGET_S = 60.0
+#: The triangles the floating check may read, every object and round of a file
+#: together, after which no new round starts. It bounds the repair's work by the file
+#: alone, where a clock would let a busy machine stop sooner than an idle one.
+FLOAT_BUDGET_TRIANGLES = 4_000_000
 #: The most triangles a file may hold, every object file together, to be repaired.
 MAX_TRIANGLES = 4_000_000
 #: The 3MF writer keeps six decimals (``bambu3mf._number``), so the repaired vertices
@@ -154,7 +162,7 @@ class ObjectRepair(BaseModel):
     floating_removed: int = 0
     floating_rounds: int = 0
     #: Floating starts left: each larger than :data:`FLOAT_REMOVE_MM2`, or found when
-    #: the rounds or the time ran out.
+    #: the rounds or :data:`FLOAT_BUDGET_TRIANGLES` ran out.
     floating_left: int = 0
     #: The floating check did not run (``GeometryAnalysis.floating_skipped``'s reason).
     floating_skipped: str | None = None
@@ -336,27 +344,39 @@ def _low(solid: manifold3d.Manifold) -> float:
 
 def _trim(parts: Sequence[_Part], report: ObjectRepair) -> float:
     """Cut every part at the highest start within one layer of the lowest; returns the
-    object's bed plane."""
+    object's bed plane. Nothing is cut when a part lies wholly under that plane: the
+    cut would remove it, and to keep it would leave every other part above the bed."""
     lows = [_low(part.solid) for part in parts]
     floor = min(lows)
     plane = max(low for low in lows if low - floor < LAYER_MM)
     if plane - floor < BED_GAP_MIN_MM:
         return floor
-    for part in parts:
-        if _low(part.solid) >= plane:
+    cuts: list[tuple[_Part, manifold3d.Manifold]] = []
+    for part, low in zip(parts, lows, strict=True):
+        if low >= plane:
             continue
-        before = _volume(part.solid)
         cut = part.solid.trim_by_plane((0.0, 0.0, 1.0), plane)
         if cut.is_empty():
-            continue
-        part.report.trimmed_mm3 += before - _volume(cut)
+            return floor
+        cuts.append((part, cut))
+    for part, cut in cuts:
+        part.report.trimmed_mm3 += _volume(part.solid) - _volume(cut)
         part.solid = cut
         part.touched = True
     report.trim_mm = plane - floor
     return plane
 
 
-def _defloat(parts: Sequence[_Part], bed: float, report: ObjectRepair, deadline: float) -> None:
+@dataclass
+class _FloatBudget:
+    """The triangles the floating check has read for one file."""
+
+    triangles: int = 0
+
+
+def _defloat(
+    parts: Sequence[_Part], bed: float, report: ObjectRepair, budget: _FloatBudget
+) -> None:
     """Cut out the small floating starts, a layer at a time."""
     for round_index in range(FLOAT_ROUNDS + 1):
         meshes = [_arrays(part.solid) for part in parts]
@@ -365,6 +385,7 @@ def _defloat(parts: Sequence[_Part], bed: float, report: ObjectRepair, deadline:
             np.array([vertices.max(axis=0) for vertices, _ in meshes]), axis=0
         )
         low[2] = bed
+        budget.triangles += sum(len(faces) for _, faces in meshes)
         check = floating_starts(meshes, low, high)
         if check.skipped is not None:
             report.floating_skipped = check.skipped
@@ -373,9 +394,12 @@ def _defloat(parts: Sequence[_Part], bed: float, report: ObjectRepair, deadline:
         assert check.cell is not None
         small = [start for start in check.starts if start.area_mm2 < FLOAT_REMOVE_MM2]
         report.floating_left = check.total
-        if not small or round_index == FLOAT_ROUNDS or time.monotonic() > deadline:
+        if not small or round_index == FLOAT_ROUNDS or budget.triangles > FLOAT_BUDGET_TRIANGLES:
             return
-        grow = np.array([1.5 * check.cell, 1.5 * check.cell, LAYER_MM * 0.005])
+        # A start's box is its cells' outer edges, and a cell is filled when its centre
+        # is. Half a cell more reaches the centre of each empty cell beside the island:
+        # the island's own material ends before it, and so does a neighbour's.
+        grow = np.array([0.5 * check.cell, 0.5 * check.cell, LAYER_MM * 0.005])
         boxes = []
         for start in small:
             lower = np.array(start.bbox.min) - grow
@@ -466,35 +490,93 @@ def _plain(mesh: MeshArrays) -> bool:
     )
 
 
-#: The reports of :func:`repair_report`, by the payload's sha256, the least recently
-#: used first out. The print dialog checks on every change, and a file's report is
-#: the same each time. The checks run in threads, so a lock guards it.
+#: What :func:`repaired_3mf` keeps, by the payload's sha256, the least recently used
+#: first out: the reports, and the repaired files of the most recent of them (at most
+#: ``REPAIRED_KEPT`` files and ``REPAIRED_BYTES`` in all). The print dialog checks on
+#: every change, its prime-tower check lays out the repaired file, and the send repairs
+#: the same file again; a file's repair is the same each time. The callers run in
+#: threads, so a lock guards the tables, and a lock per file makes the second caller
+#: wait for the first one's run.
 _REPORTS: OrderedDict[str, RepairReport] = OrderedDict()
-_REPORTS_LOCK = threading.Lock()
+_REPAIRED: OrderedDict[str, bytes] = OrderedDict()
+_RUNNING: dict[str, threading.Lock] = {}
+_KEPT_LOCK = threading.Lock()
 REPORTS_KEPT = 32
+REPAIRED_KEPT = 4
+REPAIRED_BYTES = 64 * 1024 * 1024
 
 
 def forget_reports() -> None:
-    """Drop every kept report."""
-    with _REPORTS_LOCK:
+    """Drop every kept report and repaired file."""
+    with _KEPT_LOCK:
         _REPORTS.clear()
+        _REPAIRED.clear()
 
 
-def repair_report(payload: bytes) -> RepairReport:
-    """What :func:`repair_3mf` changes in ``payload``, kept by its hash."""
-    key = hashlib.sha256(payload).hexdigest()
-    with _REPORTS_LOCK:
-        kept = _REPORTS.get(key)
-        if kept is not None:
-            _REPORTS.move_to_end(key)
-            return kept
-    _, report = repair_3mf(payload)
-    with _REPORTS_LOCK:
+def _kept(key: str) -> tuple[bytes, RepairReport] | None:
+    with _KEPT_LOCK:
+        report = _REPORTS.get(key)
+        repaired = _REPAIRED.get(key)
+        if report is None or repaired is None:
+            return None
+        _REPORTS.move_to_end(key)
+        _REPAIRED.move_to_end(key)
+        return repaired, report
+
+
+def _keep(key: str, repaired: bytes, report: RepairReport) -> None:
+    with _KEPT_LOCK:
         _REPORTS[key] = report
         _REPORTS.move_to_end(key)
         while len(_REPORTS) > REPORTS_KEPT:
             _REPORTS.popitem(last=False)
-    return report
+        if len(repaired) > REPAIRED_BYTES:
+            return
+        _REPAIRED[key] = repaired
+        _REPAIRED.move_to_end(key)
+        total = sum(len(each) for each in _REPAIRED.values())
+        while len(_REPAIRED) > REPAIRED_KEPT or total > REPAIRED_BYTES:
+            _, dropped = _REPAIRED.popitem(last=False)
+            total -= len(dropped)
+
+
+def repair_key(payload: bytes) -> str:
+    """What a file's repair is kept by."""
+    return hashlib.sha256(payload).hexdigest()
+
+
+def kept_report(key: str) -> RepairReport | None:
+    """The report kept for the file with this :func:`repair_key`; nothing is run."""
+    with _KEPT_LOCK:
+        report = _REPORTS.get(key)
+        if report is not None:
+            _REPORTS.move_to_end(key)
+        return report
+
+
+def repaired_3mf(payload: bytes) -> tuple[bytes, RepairReport]:
+    """:func:`repair_3mf` of ``payload``, kept by its hash (:data:`_REPAIRED`). Two
+    callers with one file run the repair once."""
+    key = repair_key(payload)
+    with _KEPT_LOCK:
+        running = _RUNNING.setdefault(key, threading.Lock())
+    try:
+        with running:
+            kept = _kept(key)
+            if kept is not None:
+                return kept
+            repaired, report = repair_3mf(payload)
+            _keep(key, repaired, report)
+            return repaired, report
+    finally:
+        with _KEPT_LOCK:
+            if not running.locked():
+                _RUNNING.pop(key, None)
+
+
+def repair_report(payload: bytes) -> RepairReport:
+    """What :func:`repair_3mf` changes in ``payload``, kept by its hash."""
+    return kept_report(repair_key(payload)) or repaired_3mf(payload)[1]
 
 
 def repair_3mf(payload: bytes) -> tuple[bytes, RepairReport]:
@@ -513,7 +595,7 @@ def repair_3mf(payload: bytes) -> tuple[bytes, RepairReport]:
 
 
 def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
-    deadline = time.monotonic() + BUDGET_S
+    budget = _FloatBudget()
     report = RepairReport()
     changed: dict[str, bytes] = {}
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
@@ -575,7 +657,7 @@ def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
             whole = len(parts) == len(files)
             if whole:
                 bed = _trim(parts, each)
-                _defloat(parts, bed, each, deadline)
+                _defloat(parts, bed, each, budget)
                 for part in parts:
                     _without_specks(part)
             for part in parts:

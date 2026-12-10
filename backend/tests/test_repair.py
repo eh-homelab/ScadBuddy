@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import zipfile
@@ -251,9 +252,51 @@ def test_the_rounds_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert each.floating_left == 1
     _assert_closed_solids(repaired)
 
-    monkeypatch.setattr(repair, "BUDGET_S", -1.0)
-    _, late = repair_3mf(payload)
-    assert (late.objects[0].floating_rounds, late.objects[0].floating_left) == (0, 1)
+    # The work is bounded by the triangles read, never by a clock, so the same file
+    # is repaired alike on a busy machine and an idle one.
+    monkeypatch.setattr(repair, "FLOAT_BUDGET_TRIANGLES", 0)
+    _, spent = repair_3mf(payload)
+    assert (spent.objects[0].floating_rounds, spent.objects[0].floating_left) == (0, 1)
+    assert not hasattr(repair, "time")
+
+
+def test_a_cut_leaves_a_supported_ledge_beside_the_floating_start(tmp_path: Path) -> None:
+    """A leg widens by 0.2 mm at 4.4 mm (a ledge its own wall supports). A stalactite
+    hangs one empty grid cell from that ledge. The cut takes the stalactite's lowest
+    layer and no notch out of the ledge; the layers above then start within reach of
+    the ledge, so the check counts them as held."""
+    ledge = _box((4.2, 10, 0.6), at=(0, 0, 4.4))
+    hanging = _box((0.6, 0.6, 0.6 + 0.3), at=(4.325, 5, 4.4))
+    payload = _file(tmp_path, _joined(_table(), ledge, hanging))
+    assert _analysis(payload).floating_total == 1
+
+    repaired, report = repair_3mf(payload)
+
+    [each] = report.objects
+    assert each.floating_left == 0
+    assert _analysis(repaired).floating_total == 0
+    table = 2 * 4 * 10 * 5 + 20 * 10 * 2
+    held = 0.6 * 0.6 * (0.6 - LAYER_MM)
+    assert each.floating_removed == 1
+    assert each.parts[0].volume_after_mm3 == pytest.approx(table + 0.2 * 10 * 0.6 + held, abs=1e-3)
+    _assert_closed_solids(repaired)
+
+
+def test_a_part_wholly_under_the_cut_stops_the_trim(tmp_path: Path) -> None:
+    """A sheet thinner than the gap lies on the bed. To cut the others at the gap would
+    remove the sheet, or leave them above it: nothing is trimmed and nothing is said."""
+    payload = _file(
+        tmp_path,
+        _box((10, 10, 10)),
+        _box((10, 10, 0.005), at=(20, 0, 0)),
+        _box((10, 10, 10), at=(40, 0, 0.01)),
+    )
+    repaired, report = repair_3mf(payload)
+    [each] = report.objects
+    assert each.trim_mm == 0
+    assert [part.trimmed_mm3 for part in each.parts] == [0, 0, 0]
+    assert repaired is payload
+    assert report.summary == "nothing to repair"
 
 
 def test_a_floating_check_that_gives_up_is_said(
@@ -405,7 +448,44 @@ def test_a_files_report_is_kept_by_its_bytes(
     repair.repair_report(_file(tmp_path, _box((5, 5, 5))))
     assert len(repair._REPORTS) == 1
     repair.forget_reports()
-    assert len(repair._REPORTS) == 0
+    assert (len(repair._REPORTS), len(repair._REPAIRED), repair._RUNNING) == (0, 0, {})
+
+
+def test_the_check_and_the_send_share_one_repair_of_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The print check reports the repair, its tower check lays out the repaired file
+    and the send repairs it again: one run serves them, so they agree."""
+    repair.forget_reports()
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(15, 0, 0))))
+    calls: list[int] = []
+    real = repair.repair_3mf
+
+    def counted(data: bytes) -> tuple[bytes, RepairReport]:
+        calls.append(len(data))
+        return real(data)
+
+    monkeypatch.setattr(repair, "repair_3mf", counted)
+    report = repair.repair_report(payload)
+    laid = _laid_out_for(payload, Target(DEFAULT_PLATE, repair=True))
+    assert calls == [len(payload)]
+    assert repair.repaired_3mf(payload)[1] is report
+    assert [len(mesh.faces) for mesh in _meshes(laid)] == [12]
+
+    # The repaired files kept are bounded; a report outlives its file, and a file
+    # asked for again is repaired again.
+    monkeypatch.setattr(repair, "REPAIRED_KEPT", 1)
+    repair.repaired_3mf(_file(tmp_path, _box((5, 5, 5))))
+    assert len(repair._REPAIRED) == 1
+    assert repair.repair_report(payload) is report
+    assert len(calls) == 2
+    repair.repaired_3mf(payload)
+    assert len(calls) == 3
+    monkeypatch.setattr(repair, "REPAIRED_BYTES", 1)
+    large = _file(tmp_path, _box((6, 6, 6)))
+    repair.repaired_3mf(large)
+    assert hashlib.sha256(large).hexdigest() not in repair._REPAIRED
+    repair.forget_reports()
 
 
 def test_the_print_repairs_only_when_its_target_asks(tmp_path: Path) -> None:

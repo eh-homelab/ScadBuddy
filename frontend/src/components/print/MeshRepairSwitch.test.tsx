@@ -2,7 +2,12 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { ColourMatchSwitch } from './ColourMatchSwitch'
-import { MESH_REPAIR_OFF_TEXT, MESH_REPAIR_ON_TEXT, MeshRepairSwitch } from './MeshRepairSwitch'
+import {
+  MESH_REPAIR_OFF_TEXT,
+  MESH_REPAIR_ON_TEXT,
+  MESH_REPAIR_PENDING_TEXT,
+  MeshRepairSwitch,
+} from './MeshRepairSwitch'
 
 const REPORT = {
   changed: true,
@@ -30,6 +35,16 @@ describe('MeshRepairSwitch (#10166)', () => {
     rerender(<MeshRepairSwitch checked onChange={vi.fn()} report={REPORT} />)
     const items = screen.getAllByRole('listitem').map((item) => item.textContent)
     expect(items).toEqual(['2 loose pieces removed', '0.010 mm trimmed at the bed'])
+  })
+
+  it('says the repair still runs until the check has its report, only while on', () => {
+    const { rerender } = render(<MeshRepairSwitch checked onChange={vi.fn()} pending />)
+    expect(screen.getByRole('status')).toHaveTextContent(MESH_REPAIR_PENDING_TEXT)
+    rerender(<MeshRepairSwitch checked onChange={vi.fn()} report={REPORT} />)
+    expect(screen.queryByTestId('mesh-repair-pending')).not.toBeInTheDocument()
+    expect(screen.getByTestId('mesh-repair-report')).toBeInTheDocument()
+    rerender(<MeshRepairSwitch checked={false} onChange={vi.fn()} pending />)
+    expect(screen.queryByTestId('mesh-repair-pending')).not.toBeInTheDocument()
   })
 
   it('lays out its help as "Wait for the right colour" does: under the label', () => {

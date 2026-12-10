@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import threading
 import time
 import zipfile
 from collections import Counter
@@ -29,13 +30,14 @@ from fastapi.testclient import TestClient
 
 from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.api.operations import STILL_ACCEPTING_PROBLEM
-from scadbuddy.bambuddy import filaments, print_run
+from scadbuddy.bambuddy import filaments, print_run, tower_check
 from scadbuddy.bambuddy.extruders import LEFT, RIGHT, high_flow_warning
 from scadbuddy.bambuddy.filaments import MAX_PLATES
 from scadbuddy.bambuddy.models import FlowType
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.dialog_reads.component import DIALOG_READS
 from scadbuddy.dialog_reads.reads import DIALOG_TTL, DialogReads
+from scadbuddy.render import repair
 from scadbuddy.render.bambu3mf import PlateParts, write_plates_3mf
 from scadbuddy.render.split import ColourPart
 from tests.api.conftest import wait_for_job
@@ -2132,6 +2134,63 @@ def test_the_check_says_what_the_mesh_repair_changes_only_when_asked(
     assert (report["changed"], report["skipped"]) == (False, None)
     assert [len(each["parts"]) for each in report["objects"]] == [2]
     assert all(part["skipped"] is None for part in report["objects"][0]["parts"])
+    assert on.json()["mesh_repair_pending"] is False
+
+
+@respx.mock
+def test_a_check_does_not_wait_for_a_long_mesh_repair(
+    client: TestClient, model: str, paths: DataPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10166: a large file's repair outlasts the check. The check then says the repair
+    is pending and judges no prime tower (the tower is judged on the repaired file).
+    The repair runs on, once, and a later check reads it and lays the tower check out
+    with it."""
+    repair.forget_reports()
+    output_id = two_colour_output(client, model, paths)
+    run_routes()
+    respx.get(f"{API}/printers/1/status").mock(return_value=httpx.Response(503))
+    asked = {
+        **body(tier="standard", nozzles=[{"size": "0.4"}]),
+        "filament_plan": ONE_ON_LEFT,
+        "repair_mesh": True,
+    }
+    release = threading.Event()
+    runs: list[int] = []
+
+    def slow(payload: bytes) -> tuple[bytes, repair.RepairReport]:
+        runs.append(len(payload))
+        assert release.wait(timeout=60)
+        return repair.repaired_3mf(payload)
+
+    towers: list[bool] = []
+    real_tower = tower_check.tower_check
+
+    def tower(*args: Any, **named: Any) -> Any:
+        towers.append(named["repair"])
+        return real_tower(*args, **named)
+
+    monkeypatch.setattr(print_run, "repaired_3mf", slow)
+    monkeypatch.setattr(print_run, "tower_check", tower)
+    monkeypatch.setattr(print_run, "CHECK_REPAIR_WAIT_S", 0.05)
+
+    first = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
+    second = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
+
+    for early in (first, second):
+        assert early.status_code == 200, early.text
+        assert early.json()["mesh_repair_pending"] is True
+        assert (early.json()["mesh_repair"], early.json()["prime_tower"]) == (None, None)
+    assert towers == []
+
+    monkeypatch.setattr(print_run, "CHECK_REPAIR_WAIT_S", 60.0)
+    release.set()
+    ready = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
+
+    assert ready.status_code == 200, ready.text
+    assert ready.json()["mesh_repair_pending"] is False
+    assert ready.json()["mesh_repair"]["skipped"] is None
+    assert len(runs) == 1
+    assert towers == [True]
 
 
 @respx.mock
@@ -2171,6 +2230,7 @@ def test_the_check_gives_the_runs_choice_refusal_word_for_word(
         "slot_inexact": {},
         "prime_tower": None,
         "mesh_repair": None,
+        "mesh_repair_pending": False,
         "filament_process_values": None,
         "filament_print_wide": None,
         "filament_values_unknown": False,

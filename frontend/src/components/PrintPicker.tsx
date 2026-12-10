@@ -2928,7 +2928,12 @@ export function PrintPicker({
                   )}
                   {/* #10166: a sliced file prints as it was sliced, so it takes no repair. */}
                   {filaments && !sliced && (
-                    <MeshRepairSwitch checked={repairMesh} onChange={setRepairMesh} report={check.meshRepair} />
+                    <MeshRepairSwitch
+                      checked={repairMesh}
+                      onChange={setRepairMesh}
+                      report={check.meshRepair}
+                      pending={check.meshRepairPending}
+                    />
                   )}
                   {partsUnquoted && (
                     <p className="text-sm text-muted-foreground" role="status" data-testid="part-settings-unquoted">

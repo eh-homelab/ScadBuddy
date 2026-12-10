@@ -20,7 +20,7 @@ from scadbuddy.core.settings import Settings
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.render.bambu3mf import PROJECT_SETTINGS_NAME
-from scadbuddy.render.repair import RepairReport, repair_3mf
+from scadbuddy.render.repair import RepairReport, repaired_3mf
 from tests.api.test_print_filaments import prepared
 from tests.api.test_print_run_choices import run_routes
 from tests.api.test_send import API, upload_route
@@ -109,9 +109,9 @@ def test_the_export_repairs_the_mesh_when_the_model_remembers_it(
 
     def spy(payload: bytes) -> tuple[bytes, RepairReport]:
         repaired.append(len(payload))
-        return repair_3mf(payload)
+        return repaired_3mf(payload)
 
-    monkeypatch.setattr(send, "repair_3mf", spy)
+    monkeypatch.setattr(send, "repaired_3mf", spy)
     output_id = prepared(client, model)
     upload_route(COPY)
 
