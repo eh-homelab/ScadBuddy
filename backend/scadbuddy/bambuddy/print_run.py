@@ -251,7 +251,6 @@ from scadbuddy.rack.usage import (
     record_seen,
     save_picks,
 )
-from scadbuddy.render import repair as repair_module
 from scadbuddy.render.bambu3mf import (
     FilamentMap,
     PartSettingsUnwritableError,
@@ -269,6 +268,7 @@ from scadbuddy.render.repair import (
     kept_report,
     repair_key,
     repaired_3mf,
+    too_large_to_keep,
 )
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.own_presets import sb_ref
@@ -1793,8 +1793,8 @@ async def check_repair(
     if not done:
         return RepairChecked(pending=True)
     repaired, report = running.result()
-    if len(repaired) > repair_module.REPAIRED_LARGEST:
-        # Too large to keep: every check of the file judges the tower on it as found.
+    if too_large_to_keep(repaired):
+        # Every check of such a file judges the tower on the file as found.
         return RepairChecked(report, False, None)
     return RepairChecked(report, False, repaired)
 
