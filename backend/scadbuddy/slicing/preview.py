@@ -28,7 +28,7 @@ from scadbuddy.bambuddy.preview import (
 from scadbuddy.core.problems import ApiError
 from scadbuddy.slicing import slice_info
 from scadbuddy.slicing.component import NO_CONTENT_STORE, Slicing
-from scadbuddy.slicing.start import LOST_AFTER, slice_progress, stop_lost
+from scadbuddy.slicing.start import LOST_AFTER, slice_state, stop_lost
 from scadbuddy.slicing.store import NativeSlice
 from scadbuddy.store.content import ContentStore
 
@@ -132,12 +132,13 @@ async def read_native_preview(slicing: Slicing, slice_id: int, subject: str) -> 
         ):
             row = await _row(slicing, slice_id, subject)
         else:
-            progress = await slice_progress(temporal, row.workflow_id)
+            state = await slice_state(temporal, row.workflow_id)
             return SlicePreview(
                 job_id=row.id,
                 status="running",
                 slicer="native",
-                progress=None if progress is None else progress.total_percent,
+                progress=None if state.progress is None else state.progress.total_percent,
+                preparing=state.preparing,
             )
     answer = SlicePreview(job_id=row.id, status=row.status, slicer="native")
     if row.status != "completed":

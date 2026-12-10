@@ -998,6 +998,8 @@ def test_a_library_files_repaired_copy_is_read_within_the_read_budget(
     geometry = _geometry_input(tight)
     assert geometry["available"] is False
     assert geometry["reason"].startswith("the repaired 3MF cannot be analysed: ")
+    # The budget refused the read, not some other fault of the file.
+    assert "max_triangles" in geometry["reason"]
 
 
 @respx.mock

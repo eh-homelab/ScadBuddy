@@ -472,6 +472,7 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                     )
                     for start in starts
                 ],
+                places_total=count,
             ),
             evidence=evidence,
             fixes=[_support_fix()],

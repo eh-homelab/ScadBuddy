@@ -147,9 +147,11 @@ class DiagnosticLocation(BaseModel):
     edges: list[MeshEdge] = Field(default_factory=list)
     edges_truncated: bool = False
     #: Each place the finding located, when it has several, nearest the bed first;
-    #: ``bbox`` is then the box around all of them. The finding's message has the
-    #: count of all places, which can be more.
+    #: ``bbox`` is then the box around all of them.
     places: list[MeshPlace] = Field(default_factory=list)
+    #: How many places the finding has, as its message counts them; ``places`` holds
+    #: fewer when the analysis keeps only some. None when the finding lists no places.
+    places_total: int | None = None
     slot_id: int | None = None
     setting: str | None = None
 

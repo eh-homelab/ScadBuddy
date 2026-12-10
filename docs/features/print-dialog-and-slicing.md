@@ -33,7 +33,9 @@ storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes 
 The mesh checks' text and the slice summary (#10195). SB1005 is one finding, and its
 location lists each floating start as a place (`analyzers/model.py` `MeshPlace` in
 `DiagnosticLocation.places`: its box, its centre, its height over the bed and its area,
-nearest the bed first, for each start the analysis located); the panel lists the first `lib/analyzers.ts` `PLACES_SHOWN` and
+nearest the bed first, for each start the analysis located; `places_total` is the
+count of every start, which the panel's "Where" line gives beside a smaller located
+count, `lib/analyzers.ts` `describeLocation`); the panel lists the first `lib/analyzers.ts` `PLACES_SHOWN` and
 folds the rest (`components/print/AnalyzerPanel.tsx`, `describePlace`). SB1004's gap
 finding is on the part that starts above the bed and names each part that reaches the
 bed (`analyzers/builtin.py` `_bed_gaps`), because the model is placed by its lowest
@@ -41,10 +43,11 @@ point. The slicer's own warning of a sliced plate (`FilamentWarning` kind `slice
 advisory and has the tone of the checks' Warning badge (`lib/analyzers.ts`
 `ADVISORY_WARNING_TEXT`), in the slice summary and in a run's warnings. While a slice of
 a print that repairs the mesh prepares its file on ScadBuddy's own slicer
-(`lib/usePreviewSlice.ts` `preparing`: no read of the slice has reported progress), the
+(`lib/usePreviewSlice.ts` `preparing`, from `SlicePreview.preparing`: the slice's prepare
+activity is pending; while no read can say, no read has reported progress), the
 slice summary says that the slice waits for the repair
 (`components/print/PreviewPane.tsx` `SLICE_REPAIR_WAIT_TEXT`): the slice repairs its own
-copy before the slicer starts. Bambuddy's slicer reports no progress, so nothing says
+copy before the slicer starts. Bambuddy's slicer reports neither, so nothing says
 when its repair is over, and the summary shows no such line there.
 
 The switch "Apply filament process values" (#9992, `PrintRunRequest.filament_process_values`)

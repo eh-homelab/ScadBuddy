@@ -53,8 +53,10 @@ from scadbuddy.slicing.models import SliceProgress
 from scadbuddy.slicing.presets import build_presets, native_preset_key
 from scadbuddy.slicing.profiles import ProfileError
 from scadbuddy.slicing.start import (
+    SliceState,
     native_slice_key,
     slice_progress,
+    slice_state,
     start_native_slice,
     stop_lost_native_slices,
     sweep_native_slices,
@@ -440,10 +442,16 @@ def test_progress_reads_the_slice_plate_heartbeat(
         plate_index=0, plate_count=1, plate_percent=40, total_percent=40, message="Slicing"
     )
     assert all(p is None or p.total_percent in (0, 40) for p in seen)
+    # The slicer runs, so the slice no longer prepares its file.
+    state = _call(slice_client, partial(slice_state, temporal, row.workflow_id))
+    assert state == SliceState(progress=seen[-1], preparing=False)
 
     _set(slice_client, slicer)
     assert _finished(slice_client, row).status == "completed"
     assert _call(slice_client, partial(slice_progress, temporal, row.workflow_id)) is None
+    assert _call(slice_client, partial(slice_state, temporal, row.workflow_id)) == SliceState(
+        progress=None, preparing=None
+    )
 
 
 def _payloads(history_json: str) -> list[bytes]:

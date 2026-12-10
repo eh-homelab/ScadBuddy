@@ -56,7 +56,10 @@ export function describeLocation(location: DiagnosticLocation): string {
       const places = location.places?.length ?? 0
       if (places > 1) {
         // Each place is listed under this line; the box is the one around all of them.
-        parts.push(`${places} located places`)
+        // The finding's message counts every place; fewer are located when the
+        // analysis keeps only some, and the line then says both numbers.
+        const total = location.places_total ?? places
+        parts.push(total > places ? `${places} of ${total} places located` : `${places} located places`)
         if (location.bbox) parts.push(`all inside a ${formatBbox(location.bbox)} region`)
       } else if (location.bbox) parts.push(`a ${formatBbox(location.bbox)} region`)
       const edges = location.edges?.length ?? 0
