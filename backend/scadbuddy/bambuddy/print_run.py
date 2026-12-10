@@ -264,11 +264,16 @@ from scadbuddy.render.bambu3mf import (
 from scadbuddy.render.plate import plate_for
 from scadbuddy.render.repair import (
     RepairReport,
+    RepairUnavailableError,
     kept_repair,
     kept_report,
     repair_key,
     repaired_3mf,
+    repairer,
     too_large_to_keep,
+)
+from scadbuddy.render.repair import (
+    repaired as mesh_repaired,
 )
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.own_presets import sb_ref
@@ -1767,6 +1772,9 @@ async def check_repair(
     still runs, and the repaired file. There is no report when the request does not ask
     for the repair, for a sliced file, for one with no bytes, and while the repair runs.
 
+    The repair runs where the process's repairs run (`render/repair.py` `repairer`,
+    #10190: on a deployment the render worker, which every API replica and the print
+    worker share one run and one kept file of), else in a thread here.
     The check never runs the repair in its own time: it starts it, waits
     :data:`CHECK_REPAIR_WAIT_S`, and answers pending when the repair takes longer. That
     repair runs on, and each later check waits for the same one. The repaired file goes
@@ -1775,7 +1783,10 @@ async def check_repair(
     run; a file whose kept repair was dropped for newer ones is repaired again, as a
     pending check. A repaired file too large to keep (`REPAIRED_LARGEST`) keeps its
     report only: a later check answers that report and starts no repair, each check's
-    tower check lays out the file as found, and the send repairs it again."""
+    tower check lays out the file as found, and the send repairs it again. A repair the
+    process's repairer could not run (`RepairUnavailableError`) is the report
+    ``skipped: unavailable`` with no repaired file, kept nowhere: the next check asks
+    again."""
     if request.repair_mesh is not True or source.is_sliced:
         return RepairChecked()
     payload = await source.fetched_3mf(client)
@@ -1794,13 +1805,21 @@ async def check_repair(
             return RepairChecked(report_only, False, None)
         running = asyncio.create_task(
             traced_thread("print_check.mesh_repair", repaired_3mf, payload)
+            if repairer() is None
+            else mesh_repaired(payload)
         )
         _CHECK_REPAIRS[key] = running
         running.add_done_callback(partial(_repair_ended, key))
     done, _ = await asyncio.wait({running}, timeout=CHECK_REPAIR_WAIT_S)
     if not done:
         return RepairChecked(pending=True)
-    repaired, report = running.result()
+    try:
+        repaired, report = running.result()
+    except RepairUnavailableError as unavailable:
+        # The check goes on with the file as found and says the repair was not run;
+        # a print runs the repair itself, and fails while it cannot.
+        logger.warning("a print check's mesh repair could not be run: %s", unavailable)
+        return RepairChecked(RepairReport(skipped="unavailable"), False, None)
     if too_large_to_keep(repaired):
         # Every check of such a file judges the tower on the file as found.
         return RepairChecked(report, False, None)

@@ -43,28 +43,46 @@ check's report (``bambuddy/print_run.py`` ``check_repair``), the prime-tower che
 layout and the send's copy (``send._laid_out_for``) agree in every process. In one
 process they share one run (:func:`repaired_3mf`).
 
+Where it runs (#10190). The repair of a large mesh needs more memory than the print
+worker has, and a busy API pod has little to spare (the numbers are below). So a process
+on a deployment runs none itself: :func:`repaired` sends the file where the process's
+repairer says (:func:`use_repairer`). The API's is ``slicing/mesh_repair.py``
+``MeshRepairs``: a Standalone Activity on the render worker
+(``workflows/mesh_repair.py``), which runs :func:`repair_3mf` in a child process
+(``render/repair_child.py``), with the repaired file kept in the blob store by the
+file's sha256 and :data:`REPAIR_VERSION`, for every API replica and the print worker.
+The print worker's is the API's route (``crud/print.py`` ``RemoteMeshRepairs``). A
+repairer that cannot run the repair raises :class:`RepairUnavailableError`. With
+no blob store (a one-process run, most tests) the repair runs in the caller's process,
+in a thread.
+
 The file can be an imported, untrusted model: the parse is capped at
 :data:`MAX_TRIANGLES` triangles for the whole file, and the floating check has its own
 bounds (see :mod:`~scadbuddy.render.geometry`).
 
 Measured 2026-12-10 on the 741,040-triangle, four-part sculpt of #10166 (WSL2, Xeon
-E5-2650 v4, ``time.perf_counter`` around :func:`repair_3mf`): 42 s for the whole repair,
-two floating rounds among them; the floating check is most of it (the analysis of the
-repaired file, which runs that check once, took 42 s). It removed 640 loose pieces and
-48 zero-area triangles, trimmed 0.010 mm at the bed and cut out 20 floating starts;
+E5-2650 v4, a Python process that runs only the repair; ``time.perf_counter`` around
+:func:`repair_3mf`, ``ru_maxrss`` for the peak): 22.5 s and a peak of 760 MiB resident,
+of which the imports are 130 MiB. The first floating check is 6.7 s of it; each later
+round checks only the layers the round before cut and the layer over each (under 1 s
+each), on the first round's grid. One part of 623,038 triangles as a Manifold holds
+250 MiB. In the child process the render worker starts for it, the child's peak was
+760 MiB and the process that started it stayed at 59 MiB. It removed 640 loose pieces
+and 48 zero-area triangles, trimmed 0.010 mm at the bed and cut out 20 floating starts;
 the analysis of the repaired file found no bed gap, no floating start, no loose piece
 and no open edge, and a second repair of the file wrote the same bytes.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import logging
 import threading
 import zipfile
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 from xml.etree import ElementTree as ET
@@ -94,7 +112,9 @@ from scadbuddy.render.geometry import (
     LAYER_MM,
     LINE_WIDTH_MM,
     SPECK_MM3,
+    FloatingStart,
     _islands,
+    floating_layer,
     floating_starts,
 )
 from scadbuddy.render.split import ColourPart
@@ -117,10 +137,10 @@ MAX_TRIANGLES = 4_000_000
 DECIMALS = 6
 #: Part of a repaired copy's key (`send.Target.key`): raise it when a change to the
 #: repair makes a copy an older one wrote wrong.
-REPAIR_VERSION = 1
+REPAIR_VERSION = 2
 
 PartSkip = Literal["painted", "negative", "placed", "shared", "not_closed", "empty"]
-FileSkip = Literal["layout", "too_large", "unreadable"]
+FileSkip = Literal["layout", "too_large", "unreadable", "unavailable"]
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
@@ -210,7 +230,8 @@ class RepairReport(BaseModel):
 #: What a person reads when the whole file is left as it is.
 _FILE_SKIPPED: dict[FileSkip, str] = {
     "layout": "not repaired: ScadBuddy did not lay out this file",
-    "too_large": "not repaired: the file has too many triangles",
+    "too_large": "not repaired: the file is too large",
+    "unavailable": "not checked: the repair could not be run now; a print tries it again",
     "unreadable": "not repaired: the file cannot be read",
 }
 
@@ -229,8 +250,10 @@ class _Part:
         self.report = report
         self.object_id = object_id
         self.solid = solid
-        self.original = solid
         self.touched = False
+        #: Cut since its specks were last dropped (:func:`_trim`, :func:`_defloat`): a
+        #: cut can leave new ones.
+        self.cut = False
 
 
 def _volume(solid: manifold3d.Manifold) -> float:
@@ -364,7 +387,7 @@ def _trim(parts: Sequence[_Part], report: ObjectRepair) -> float:
     for part, cut in cuts:
         part.report.trimmed_mm3 += _volume(part.solid) - _volume(cut)
         part.solid = cut
-        part.touched = True
+        part.touched = part.cut = True
     report.trim_mm = plane - floor
     return plane
 
@@ -379,23 +402,45 @@ class _FloatBudget:
 def _defloat(
     parts: Sequence[_Part], bed: float, report: ObjectRepair, budget: _FloatBudget
 ) -> None:
-    """Cut out the small floating starts, a layer at a time."""
+    """Cut out the small floating starts, a layer at a time.
+
+    The first round checks every layer. A cut changes the parts in its own layer
+    only, so a later round checks the cut layers and the layer over each
+    (``floating_starts``'s ``only``), on the first round's grid, and keeps the other
+    layers' starts; a round whose list was cut short at
+    :data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS` is followed by a whole
+    check."""
+    low: FloatArray | None = None
+    high: FloatArray | None = None
+    only: frozenset[int] | None = None
+    known: list[FloatingStart] = []
     for round_index in range(FLOAT_ROUNDS + 1):
         meshes = [_arrays(part.solid) for part in parts]
-        low: FloatArray = np.min(np.array([vertices.min(axis=0) for vertices, _ in meshes]), axis=0)
-        high: FloatArray = np.max(
-            np.array([vertices.max(axis=0) for vertices, _ in meshes]), axis=0
-        )
-        low[2] = bed
+        if low is None or high is None:
+            low = np.min(np.array([vertices.min(axis=0) for vertices, _ in meshes]), axis=0)
+            high = np.max(np.array([vertices.max(axis=0) for vertices, _ in meshes]), axis=0)
+            low[2] = bed
         budget.triangles += sum(len(faces) for _, faces in meshes)
-        check = floating_starts(meshes, low, high)
+        check = floating_starts(meshes, low, high, only=only)
+        # The arrays are as large as the parts: gone before the cut builds new solids.
+        del meshes
         if check.skipped is not None:
             report.floating_skipped = check.skipped
             report.floating_left = 0
             return
         assert check.cell is not None
-        small = [start for start in check.starts if start.area_mm2 < FLOAT_REMOVE_MM2]
-        report.floating_left = check.total
+        if only is None:
+            known, total = list(check.starts), check.total
+        else:
+            kept = [start for start in known if floating_layer(start.z, bed) not in only]
+            # Lowest first, as a whole check lists them; a layer's starts are all from
+            # one check, and the sort keeps their order.
+            known = sorted(kept + check.starts, key=lambda start: floating_layer(start.z, bed))
+            # A check cut short counts starts it does not list: the total then differs
+            # from the list, and the next round checks every layer.
+            total = len(known) + check.total - len(check.starts)
+        small = [start for start in known if start.area_mm2 < FLOAT_REMOVE_MM2]
+        report.floating_left = total
         if not small or round_index == FLOAT_ROUNDS or budget.triangles > FLOAT_BUDGET_TRIANGLES:
             return
         # A start's box is its cells' outer edges, and a cell is filled when its centre
@@ -416,9 +461,15 @@ def _defloat(
                 continue
             part.report.floating_removed_mm3 += removed
             part.solid = cut
-            part.touched = True
+            part.touched = part.cut = True
         report.floating_removed += len(small)
         report.floating_rounds += 1
+        cut_layers = {floating_layer(start.z, bed) for start in small}
+        only = (
+            frozenset(cut_layers | {layer + 1 for layer in cut_layers})
+            if total == len(known)
+            else None
+        )
 
 
 def _written(part: _Part) -> tuple[FloatArray, IntArray] | None:
@@ -607,6 +658,55 @@ def repaired_3mf(payload: bytes) -> tuple[bytes, RepairReport]:
                 _RUNNING.pop(key, None)
 
 
+#: Runs a file's repair outside this process and answers the repaired file and its
+#: report. It raises when the repair could not be run; it never answers the file as
+#: found for that.
+Repairer = Callable[[bytes], Awaitable[tuple[bytes, "RepairReport"]]]
+#: Answers the process's repairer when it is asked for, or ``None`` when the repair
+#: must run in this process (a deployment with no blob store).
+RepairerSource = Callable[[], Repairer | None]
+_REPAIRERS: RepairerSource | None = None
+
+
+class RepairUnavailableError(Exception):
+    """The process's repairer could not run the repair to an answer (the render worker,
+    Temporal or the API did not answer, or the repair was stopped for its time or
+    memory). The file was not repaired. A send fails on it and is tried again; a check
+    answers with no repaired file (`bambuddy/print_run.py` `check_repair`)."""
+
+
+def use_repairer(source: RepairerSource | None) -> RepairerSource | None:
+    """Send this process's repairs where ``source`` says (:func:`repaired`); ``None``
+    runs them in this process again. The source it replaces comes back, for the caller
+    to restore. The API sets its own (`slicing/component.py` `Slicing.repairer`) and the
+    print worker the API's route (`crud/print.py` `RemoteMeshRepairs`), so no repair
+    runs in a pod too small for it (#10190)."""
+    global _REPAIRERS
+    previous, _REPAIRERS = _REPAIRERS, source
+    return previous
+
+
+def repairer() -> Repairer | None:
+    """Where this process's repairs run, or ``None`` for this process itself."""
+    return None if _REPAIRERS is None else _REPAIRERS()
+
+
+async def repaired(payload: bytes) -> tuple[bytes, RepairReport]:
+    """The repair of ``payload``, kept by its hash as :func:`repaired_3mf` keeps it:
+    from this process's kept repairs, else from the process's repairer
+    (:func:`use_repairer`), else run here in a thread."""
+    remote = repairer()
+    if remote is None:
+        return await asyncio.to_thread(repaired_3mf, payload)
+    key = await asyncio.to_thread(repair_key, payload)
+    kept = kept_repair(key)
+    if kept is not None:
+        return kept
+    mended, report = await remote(payload)
+    _keep(key, mended, report)
+    return mended, report
+
+
 def repair_3mf(payload: bytes) -> tuple[bytes, RepairReport]:
     """``payload`` with its parts repaired, and what changed. See the module docstring.
     Never raises for a file it cannot repair: the file comes back unchanged with the
@@ -687,7 +787,9 @@ def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
                 bed = _trim(parts, each)
                 _defloat(parts, bed, each, budget)
                 for part in parts:
-                    _without_specks(part)
+                    # An uncut part has no speck its first pass left.
+                    if part.cut:
+                        _without_specks(part)
             rewritten = {part.report.file: _written(part) for part in parts if part.touched}
             if each.trim_mm and None in rewritten.values():
                 # A part that keeps the file's own mesh keeps its own bottom, under the

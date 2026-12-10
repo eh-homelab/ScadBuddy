@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import type { PrintCheck } from '../../api/types'
@@ -18,16 +19,42 @@ export const MESH_REPAIR_ON_TEXT =
 export const MESH_REPAIR_OFF_TEXT = 'The file is sliced as it is.'
 
 export const MESH_REPAIR_PENDING_TEXT =
-  'ScadBuddy is repairing this file to see what changes. A large file takes about a minute. The prime tower is checked after that.'
+  'ScadBuddy is repairing this file to see what changes. The time depends on the size of the file. The prime tower is checked after that.'
+
+/** "0:07", "2:15": the time a repair has run so far. */
+function elapsedText(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
+
+/** Whole seconds since `running` became true; 0 while it is false. */
+function useElapsedSeconds(running: boolean): number {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    if (!running) return
+    const started = Date.now()
+    const tick = () => setSeconds(Math.floor((Date.now() - started) / 1000))
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => {
+      window.clearInterval(timer)
+      // A later run starts at zero in its first render, not at this run's last value.
+      setSeconds(0)
+    }
+  }, [running])
+  return running ? seconds : 0
+}
 
 /**
  * #10166 — the request's `repair_mesh`. Off (the default), the file is sliced as it is;
  * on, the backend repairs the mesh first (`backend/scadbuddy/render/repair.py`) and the
  * check says what that changes in this file, or that the repair still runs
- * (`pending`). Remembered per model or library file.
+ * (`pending`), with the time it has run so far and no promise of a time (#10194).
+ * Remembered per model or library file.
  */
 export function MeshRepairSwitch({ checked, onChange, report = null, pending = false }: Props) {
   const steps = checked && report ? report.summary.split('; ') : []
+  const repairing = checked && pending && steps.length === 0
+  const elapsed = useElapsedSeconds(repairing)
   return (
     <div className={SWITCH_ROW}>
       <Switch
@@ -41,10 +68,20 @@ export function MeshRepairSwitch({ checked, onChange, report = null, pending = f
       <span id="print-mesh-repair-help" className={SWITCH_HELP}>
         {checked ? MESH_REPAIR_ON_TEXT : MESH_REPAIR_OFF_TEXT}
       </span>
-      {checked && pending && steps.length === 0 && (
-        <span className="col-start-2 text-xs text-muted-foreground" role="status" data-testid="mesh-repair-pending">
-          {MESH_REPAIR_PENDING_TEXT}
-        </span>
+      {repairing && (
+        <>
+          <span className="col-start-2 text-xs text-muted-foreground" role="status" data-testid="mesh-repair-pending">
+            {MESH_REPAIR_PENDING_TEXT}
+          </span>
+          {/* Outside the status: a screen reader hears the text once, not each second. */}
+          <span
+            className="col-start-2 text-xs tabular-nums text-muted-foreground"
+            aria-live="off"
+            data-testid="mesh-repair-elapsed"
+          >
+            Running for {elapsedText(elapsed)}
+          </span>
+        </>
       )}
       {steps.length > 0 && (
         <div className="col-start-2 grid gap-0.5 text-xs" role="status" data-testid="mesh-repair-report">

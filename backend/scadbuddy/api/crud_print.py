@@ -304,6 +304,7 @@ from scadbuddy.printers.store import (
 from scadbuddy.rack.component import RackUsageDep
 from scadbuddy.rack.usage import PickedHotend, RackUsageStore
 from scadbuddy.slicing.component import SlicingDep
+from scadbuddy.slicing.mesh_repair import MeshRepairs, MeshRepairStatus
 from scadbuddy.slicing.models import TransferUrl
 from scadbuddy.slicing.own_presets import PresetKind
 from scadbuddy.slicing.store import NativeSlice, SliceSubjectError
@@ -313,6 +314,8 @@ from scadbuddy.slicing.transfer import (
     SLICED_OUTPUT_META,
     STORE_UNAVAILABLE,
     TRANSFER_REFUSED,
+    PendingPut,
+    TransferRecordError,
     TransferUnavailableError,
 )
 from scadbuddy.spools.models import SeenTray
@@ -2361,3 +2364,87 @@ async def open_virtual_code(
         principal.credential_id,
     )
     return AccessCode(code=code)
+
+
+#: The longest a status read waits for a running repair, seconds.
+MESH_REPAIR_MAX_WAIT_S = 20.0
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+class MeshRepairSource(BaseModel):
+    """The file the print worker wrote to a mesh repair's upload URL."""
+
+    pending_key: str = Field(min_length=1, max_length=200)
+    size: int = Field(ge=1)
+
+
+def _mesh_repairs(slicing: SlicingDep, sha256: str) -> MeshRepairs:
+    if not _SHA256.fullmatch(sha256):
+        raise ApiError(status.HTTP_404_NOT_FOUND, "no such file")
+    try:
+        repairs = slicing.mesh_repairs()
+        # As `Slicing.repairer`: no internal URL or no KEK is ``not_configured`` too.
+        slicing.transfers().require_internal()
+        return repairs
+    except RuntimeError as error:  # no content store, internal URL or KEK
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE, str(error), reason=NOT_CONFIGURED
+        ) from None
+
+
+@router.get("/mesh-repairs/{sha256}", name="crud_print_mesh_repair")
+async def mesh_repair_status(
+    sha256: str,
+    slicing: SlicingDep,
+    wait: Annotated[float, Query(ge=0, le=MESH_REPAIR_MAX_WAIT_S)] = 0.0,
+) -> MeshRepairStatus:
+    """Where the mesh repair of the file with ``sha256`` is (area ``mesh-repairs``,
+    #10190, `slicing/mesh_repair.py` `MeshRepairs.status`): ``missing`` when the API
+    does not hold the file, else the repair is started or joined, and the answer is
+    ``running`` or, with the report, ``done``. It waits up to ``wait`` seconds for a
+    running repair. A read that starts work another read joins, so natural. A run that
+    ended without a result is the state ``failed`` (200) for `MeshRepairs`'
+    `FAILED_HOLD`, so the client's retries of a 5xx start no run; Temporal not answering
+    is 503 ``mesh_repair_failed``. Without a content store, an internal URL or a KEK it
+    is 503 ``not_configured``, which the worker does not retry."""
+    return await _mesh_repairs(slicing, sha256).status(sha256, wait=wait)
+
+
+@router.post("/mesh-repairs/{sha256}/upload", name="crud_print_mesh_repair_upload")
+async def mesh_repair_upload(sha256: str, slicing: SlicingDep) -> PendingPut:
+    """Where the worker writes the file to repair: a PUT URL of the internal blob route
+    (`api/internal_blobs.py`, which streams the body to the store under its own size
+    limit, `PUT_ROUTE_LIMIT`), and the pending key the worker names in its PUT of
+    ``…/mesh-repairs/{sha256}``. So no route of this module reads the file. A URL that
+    is never written to stores nothing, so natural."""
+    return _mesh_repairs(slicing, sha256).upload()
+
+
+@router.put("/mesh-repairs/{sha256}", name="crud_print_mesh_repair_source")
+async def mesh_repair_source(
+    sha256: str, body: MeshRepairSource, slicing: SlicingDep
+) -> MeshRepairStatus:
+    """Take the file the worker wrote to its upload URL as the file to repair, and start
+    its repair. What was written must be ``size`` bytes whose sha256 is the path's (422
+    otherwise, as for a pending key nothing was written to), so a second send names the
+    same object and joins the same run."""
+    repairs = _mesh_repairs(slicing, sha256)
+    try:
+        await repairs.commit(sha256, body.pending_key, body.size)
+    except TransferRecordError:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "the file written is not the file the path names",
+        ) from None
+    return await repairs.status(sha256)
+
+
+@router.get("/mesh-repairs/{sha256}/file", name="crud_print_mesh_repair_file")
+async def mesh_repair_file(sha256: str, slicing: SlicingDep) -> TransferUrl:
+    """A read URL of the repaired file recorded for the file with ``sha256``
+    (`MeshRepairs.read_url`); 404 with no record (the worker asks for the status again,
+    which runs the repair again)."""
+    url = await _mesh_repairs(slicing, sha256).read_url(sha256)
+    if url is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "no repair of this file is kept")
+    return url

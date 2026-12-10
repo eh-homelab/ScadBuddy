@@ -19,6 +19,7 @@ from scadbuddy.bambuddy import send
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
+from scadbuddy.render import repair as repair_module
 from scadbuddy.render.bambu3mf import PROJECT_SETTINGS_NAME
 from scadbuddy.render.repair import RepairReport, repaired_3mf
 from tests.api.test_print_filaments import prepared
@@ -111,7 +112,16 @@ def test_the_export_repairs_the_mesh_when_the_model_remembers_it(
         repaired.append(len(payload))
         return repaired_3mf(payload)
 
+    elsewhere = repair_module.repaired
+
+    async def spy_elsewhere(payload: bytes) -> tuple[bytes, RepairReport]:
+        repaired.append(len(payload))
+        return await elsewhere(payload)
+
+    # The repair runs in the layout's thread, or where the process's repairs run
+    # (`render/repair.py` `repairer`, #10190): the export asks for it once either way.
     monkeypatch.setattr(send, "repaired_3mf", spy)
+    monkeypatch.setattr(send, "mesh_repaired", spy_elsewhere)
     output_id = prepared(client, model)
     upload_route(COPY)
 

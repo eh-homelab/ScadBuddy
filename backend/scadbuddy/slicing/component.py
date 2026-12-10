@@ -20,7 +20,9 @@ from scadbuddy.filament.component import FILAMENT
 from scadbuddy.filament.preset_history import PresetHistory, backfill_at_start
 from scadbuddy.filament.sb_presets import FilamentPresetStore, adopt_at_start
 from scadbuddy.library.settings_store import settings_kek
+from scadbuddy.render.repair import Repairer, use_repairer
 from scadbuddy.slicing.catalogue import slices_native, warm_catalogue
+from scadbuddy.slicing.mesh_repair import MeshRepairs
 from scadbuddy.slicing.profiles import Profiles
 from scadbuddy.slicing.start import NativeSliceStarter, native_slice_starter
 from scadbuddy.slicing.store import NativeSliceStore
@@ -44,6 +46,7 @@ class Slicing:
         self.puts = TransferPuts(core.projection.pool)
         self.refs = BlobRefs(core.projection.pool)
         self._transfers: Transfers | None = None
+        self._mesh_repairs: MeshRepairs | None = None
 
     @cached_property
     def own(self) -> FilamentPresetStore:
@@ -83,6 +86,32 @@ class Slicing:
                 secret=None if kek is None else transfer_key(kek),
             )
         return self._transfers
+
+    def mesh_repairs(self) -> MeshRepairs:
+        """The mesh repairs on the render worker (#10190). `RuntimeError` without a
+        content store, as `transfers`; the repair then runs in the caller's process."""
+        if self._mesh_repairs is None:
+            content = self.core.store.content
+            if content is None:
+                raise RuntimeError(NO_CONTENT_STORE)
+            self._mesh_repairs = MeshRepairs(
+                content,
+                self.transfers,
+                self.temporal,
+                self.core.settings.temporal_task_queue_render,
+            )
+        return self._mesh_repairs
+
+    def repairer(self) -> Repairer | None:
+        """`render/repair.py` `RepairerSource` for the API's process: the repairs on the
+        render worker, or ``None`` (the repair runs in this process) on a deployment
+        with no content store, no internal URL or no key to sign a transfer with."""
+        try:
+            repairs = self.mesh_repairs()
+            self.transfers().require_internal()
+        except RuntimeError:
+            return None
+        return repairs.repaired
 
     def temporal(self) -> Client:
         """The API's client, the one print runs start on."""
@@ -134,9 +163,12 @@ async def _run(slicing: Slicing) -> AsyncIterator[None]:
         slicing.profiles,
         slices_native(slicing.core.settings_store),
     )
+    # This process's mesh repairs run on the render worker from here on (#10190).
+    replaced = use_repairer(slicing.repairer)
     try:
         yield
     finally:
+        use_repairer(replaced)
         adopting.cancel()
         await asyncio.gather(adopting, return_exceptions=True)
         if backfilling is not None:

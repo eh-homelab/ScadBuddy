@@ -82,7 +82,8 @@ from scadbuddy.render.plate import (
 from scadbuddy.render.provenance import content_key
 from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.recolour import recolour_3mf
-from scadbuddy.render.repair import REPAIR_VERSION, repaired_3mf
+from scadbuddy.render.repair import REPAIR_VERSION, repaired_3mf, repairer
+from scadbuddy.render.repair import repaired as mesh_repaired
 from scadbuddy.render.split import ColourPart, normalise_colour
 
 logger = logging.getLogger(__name__)
@@ -539,7 +540,29 @@ def _with_plates(payload: bytes, settings: PlateOverrides | None) -> bytes:
         return payload
 
 
-def _laid_out_for(payload: bytes, target: Target) -> bytes:
+async def laid_out_for(
+    payload: bytes, target: Target, layout: Callable[..., bytes] | None = None
+) -> bytes:
+    """:func:`_laid_out_for` (or the caller's own name for it, ``layout``) off the event
+    loop. A repair the target asks for runs first
+    where the process's repairs run (`render/repair.py` `repairer`, #10190: the render
+    worker, on a deployment), and its file goes to the layout; with no such place the
+    layout's thread runs it."""
+    mended: bytes | None = None
+    if (
+        target.repair
+        and repairer() is not None
+        and await asyncio.to_thread(layout_of, payload) == "scadbuddy"
+    ):
+        mended, report = await mesh_repaired(payload)
+        logger.info("mesh repair: %s", report.summary)
+    layout = layout or _laid_out_for
+    if mended is None:
+        return await asyncio.to_thread(layout, payload, target)
+    return await asyncio.to_thread(layout, payload, target, mended)
+
+
+def _laid_out_for(payload: bytes, target: Target, mended: bytes | None = None) -> bytes:
     """Lay the 3MF out for ``target`` as whoever laid it out allows (:func:`layout_of`),
     the same for a render and a library file (#1752).
 
@@ -556,7 +579,8 @@ def _laid_out_for(payload: bytes, target: Target) -> bytes:
     stated (:func:`state_nozzles`), and its covers redrawn in those colours
     (:func:`_recoloured_covers`, #6170). ScadBuddy's own file has its parts repaired
     first when the print asks (:attr:`Target.repair`, #10166); an author's file never
-    has. Either way each painted filament is named on a part
+    has; ``mended`` is that repair's file when the caller ran it already
+    (:func:`laid_out_for`). Either way each painted filament is named on a part
     that prints nothing (:func:`hint_painted_slots`, #4013). Anything else comes back
     unchanged, and so takes no settings per part: a ``target`` with some is refused
     (422, :data:`PART_SETTINGS_AS_IS`), as the run refuses it first
@@ -602,8 +626,11 @@ def _laid_out_for(payload: bytes, target: Target) -> bytes:
     if target.repair:
         # Before the replate, which places each object by its new lowest point. The
         # print check's run of the same file is used again (`repaired_3mf`).
-        payload, repaired = repaired_3mf(payload)
-        logger.info("mesh repair: %s", repaired.summary)
+        if mended is not None:
+            payload = mended
+        else:
+            payload, repaired = repaired_3mf(payload)
+            logger.info("mesh repair: %s", repaired.summary)
     try:
         payload = replate_3mf(
             payload,
@@ -1133,7 +1160,7 @@ async def upload_copy(
     # Re-plating is mesh work that took ~23 s on a big output, on the event loop every
     # other request shares (#2354).
     with span("upload.layout", attributes={"scadbuddy.subject": printable.key}):
-        payload = await asyncio.to_thread(_laid_out_for, fetched, target)
+        payload = await laid_out_for(fetched, target)
     folder = folder_id if folder_id is not None else settings.library_folder_id
     project_stem = (
         stem if stem is not None and folder is not None and not is_inbox(folder, settings) else None

@@ -29,7 +29,7 @@ from scadbuddy.bambuddy.preview import planned_slice
 from scadbuddy.bambuddy.print_run import PrintRunRequest, RunRoute
 from scadbuddy.bambuddy.print_source import OutputSource, PrintFile, _spool_colours
 from scadbuddy.bambuddy.resolver import PrintChoices
-from scadbuddy.bambuddy.send import _laid_out_for, target_for
+from scadbuddy.bambuddy.send import laid_out_for, target_for
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament.inventory import SbSpoolReads
 from scadbuddy.filament.models import SbSpools
@@ -143,7 +143,7 @@ class ExportSource(OutputSource):
             no_sparse_layers=no_sparse_layers,
             repair=repair,
         )
-        self.laid_out = await asyncio.to_thread(_laid_out_for, payload, target)
+        self.laid_out = await laid_out_for(payload, target)
         return PrintFile(NO_LIBRARY_FILE, folder_id)
 
 
