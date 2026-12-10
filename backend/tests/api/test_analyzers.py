@@ -860,6 +860,33 @@ def test_a_file_the_repair_leaves_as_found_is_judged_as_it_prints(
     assert _geometry_input(on)["available"] is True
 
 
+def test_a_repair_that_could_not_run_is_not_judged_as_repaired(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10218: the process's repairer cannot run the repair. The print check says
+    ``skipped: unavailable``; the analyzers then say that they judged the file as
+    found, with the same reason, and report its own findings."""
+    repair.forget_repairs()
+    output_id = make_output(client, model)
+    rewrite_model(client, output_id, _speck_beside_a_cube)
+
+    async def refuse(payload: bytes) -> tuple[bytes, repair.RepairReport]:
+        raise repair.RepairUnavailableError("the mesh repair failed: ConnectTimeout")
+
+    previous = repair.use_repairer(lambda: refuse)
+    try:
+        report = _run(client, output_id, detail="advanced", request={"repair_mesh": True})
+    finally:
+        repair.use_repairer(previous)
+
+    assert (report["mesh"], report["mesh_skipped"]) == ("not_repaired", "unavailable")
+    assert "SB1006" in _ids(report)
+    assert _geometry_input(report)["available"] is True
+    # A run that does not ask for the repair names no skip.
+    plain = _run(client, output_id, detail="advanced")
+    assert (plain["mesh"], plain["mesh_skipped"]) == ("as_found", None)
+
+
 def test_while_the_repair_runs_the_mesh_checks_wait_and_say_so(
     client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
