@@ -30,10 +30,9 @@ from scadbuddy.render import repair
 from scadbuddy.render.plate import DEFAULT_PLATE
 from scadbuddy.render.repair import RepairReport, RepairUnavailableError
 from scadbuddy.slicing.mesh_repair import MeshRepairFailedError
-from scadbuddy.workflows.operation import OPERATION_UNEXPECTED_DETAIL
 from scadbuddy.workflows.print_activities import raised_as
 from scadbuddy.workflows.print_models import FAILED
-from scadbuddy.workflows.problems import problem_of
+from scadbuddy.workflows.problems import OPERATION_UNEXPECTED_DETAIL, problem_of
 from tests.test_mesh_repair_activity import _with_speck
 
 #: Every way the process's repairer fails to give a repair, the reason the problem
