@@ -34,7 +34,7 @@ from scadbuddy.printers.component import PRINTERS, Printers
 from scadbuddy.printers.models import LanLink, PrinterPatch
 from scadbuddy.workflows.print_activities import raised_as
 from scadbuddy.workflows.print_models import FAILED, SliceRunInput
-from scadbuddy.workflows.printing import HEARTBEAT, PLAN_TIMEOUT
+from scadbuddy.workflows.printing import HEARTBEAT, SLICED_UPLOAD_TIMEOUT
 from scadbuddy.workflows.slicing_activities import WAITING, RunActivities
 from tests.api.conftest import follow_operation
 from tests.api.test_analyzers import TIMELAPSE_SOURCE
@@ -380,7 +380,7 @@ def test_a_native_run_slices_uploads_and_queues(
         and event.activity_task_scheduled_event_attributes.activity_type.name
         == "print_sliced_upload"
     ]
-    assert upload.start_to_close_timeout.ToTimedelta() == PLAN_TIMEOUT
+    assert upload.start_to_close_timeout.ToTimedelta() == SLICED_UPLOAD_TIMEOUT
     assert upload.heartbeat_timeout.ToTimedelta() == HEARTBEAT
     _record(history, "native_sliced")
 
