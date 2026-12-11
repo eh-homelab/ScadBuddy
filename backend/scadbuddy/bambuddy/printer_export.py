@@ -187,10 +187,12 @@ def listed_filaments(payload: bytes) -> list[Any]:
 
 
 def _own_colours(payload: bytes) -> list[str]:
-    """:func:`listed_filaments`' colours; none for settings past the read cap, which
-    :func:`_bounded` refuses before any plan."""
+    """:func:`listed_filaments`' colours, one per listed filament: an entry that is not
+    text reads as ``""`` (no colour known), so each later colour stays on its own slot.
+    None for settings past the read cap, which :func:`_bounded` refuses before any
+    plan."""
     try:
-        return [colour for colour in listed_filaments(payload) if isinstance(colour, str)]
+        return [colour if isinstance(colour, str) else "" for colour in listed_filaments(payload)]
     except ArchiveTooLargeError:
         return []
 
@@ -239,7 +241,8 @@ def project_plan(
 
     def fallback(slot: int) -> str:
         # The file's own colour of the slot, for a plan that states none.
-        return own_colours[slot - 1] if len(own_colours) >= slot else "#FFFFFF"
+        own = own_colours[slot - 1] if len(own_colours) >= slot else ""
+        return own or "#FFFFFF"
 
     first = plans[0][1]
     if not first.filament_presets:
