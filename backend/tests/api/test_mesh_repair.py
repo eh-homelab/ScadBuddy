@@ -420,7 +420,12 @@ def test_a_stopped_repair_is_answered_as_failed_and_not_started_again(
     assert _call(repair_client, crud_print.mesh_repair_status, sha256, slicing).state == "failed"
     assert len(children) == 1
 
+    # Past the long hold the next caller starts one run. The holds are put back before
+    # the polls, or a poll after that run's end would start one more.
     monkeypatch.setattr(mesh_repair_service, "FAILED_HOLD", timedelta(0))
+    _call(repair_client, crud_print.mesh_repair_status, sha256, slicing)
+    monkeypatch.setattr(mesh_repair_service, "TRANSIENT_HOLD", timedelta(minutes=1))
+    monkeypatch.setattr(mesh_repair_service, "FAILED_HOLD", timedelta(minutes=10))
     assert _done(repair_client, slicing, sha256).state == "failed"
     assert len(children) == 2
 

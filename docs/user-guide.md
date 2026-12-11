@@ -283,8 +283,8 @@ so it shows exactly what the 3MF will contain, with the bounding box in mm. Then
   are inside the file with the process settings you changed for this model. Bambu Studio
   opens it ready to slice on a PC that has none of those presets installed. Nothing is
   sent or printed. When a print of the output would be refused (for example, a colour
-  has no spool), the download is refused with the same reason. For an output with more
-  than one plate, the spools are chosen for plate 1.
+  has no spool), the download is refused with the same reason. An output with more than
+  one plate keeps every plate, and each colour that any plate prints needs a spool.
 
   Both downloads work on a saved output. After **Generate** they are on. They are also
   on when you open the page again (a reload, a link, **Edit** in History) and an output

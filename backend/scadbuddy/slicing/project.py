@@ -26,6 +26,18 @@ tower's place) is kept; one a preset states too takes the preset's value, as a s
 with ``--load-settings`` takes it. An option no preset and no 3MF states is left out,
 and Bambu Studio fills its own default when it loads the file.
 
+One filament preset per filament of the 3MF (#10171). Bambu Studio refuses a project
+whose ``filament_extruder_variant`` and ``filament_self_index`` do not cover every
+``filament_colour`` (``filament_variant_lengths_valid``, PrintConfig.cpp, called by
+``PresetBundle::check_project_config`` and by the CLI in BambuStudio.cpp): the CLI ends
+with "can not find suitable filament_extruder_variant or filament_self_index", and the
+app loads the geometry only, so every plate's pieces land on one plate, in one colour
+(Plater.cpp, "The 3mf file has invalid config, load geometry data only", after which it
+calls ``reload_all_objects`` in place of ``PartPlateList::load_from_3mf_structure``).
+:func:`project_config` raises :class:`ProjectFilamentsError` in place of writing such a
+file. Measured 2026-12-10 with the CLI of 02.09.02.62 over a ten-plate export with one
+filament's presets: return code -6.
+
 Measured 2026-12-09 against a project that Bambu Studio 02.09.02.62 saved for an H2C
 with four filaments (``0.20mm Standard @BBL H2C``, ``Generic PLA @BBL H2C 0.4 nozzle``
 and ``Bambu PLA Basic @BBL H2C``): every option this module writes from those presets
@@ -74,6 +86,43 @@ _VARIANTS = "filament_extruder_variant"
 #: with ``curr_bed_type`` "Textured PEI Plate" lists no difference for it, and its process
 #: preset does not state the option (measured 2026-12-09).
 _OF_THE_PROJECT = frozenset({"curr_bed_type"})
+
+
+#: The most filaments a project may list: Bambu Studio's own limit of physical
+#: filaments (``MAX_PHYSICAL_FILAMENT_COUNT``, src/libslic3r/Model.hpp, v02.09.02.62;
+#: ``PresetBundle::set_num_filaments`` clamps to its ``ExtruderMax``). A 3MF is uploaded
+#: content, and each filament it lists costs one flattened preset and one entry, or one
+#: per variant, of every filament option, so the count is bounded before any is built.
+MAX_PROJECT_FILAMENTS = 32
+
+
+class TooManyFilamentsError(ValueError):
+    """The 3MF lists more filaments than :data:`MAX_PROJECT_FILAMENTS`."""
+
+    def __init__(self, filaments: int) -> None:
+        super().__init__(
+            f"the 3MF lists {filaments} filaments, and a Bambu Studio project holds at most "
+            f"{MAX_PROJECT_FILAMENTS}"
+        )
+        self.filaments = filaments
+
+
+def check_filament_count(filaments: int) -> None:
+    """Raise :class:`TooManyFilamentsError` for a count past the limit."""
+    if filaments > MAX_PROJECT_FILAMENTS:
+        raise TooManyFilamentsError(filaments)
+
+
+class ProjectFilamentsError(ValueError):
+    """The presets are not one per filament of the 3MF: Bambu Studio would refuse the
+    project's config and load its geometry only (the module's docstring)."""
+
+    def __init__(self, filaments: int, presets: int) -> None:
+        super().__init__(
+            f"the 3MF lists {filaments} filaments and the plan has {presets} filament presets"
+        )
+        self.filaments = filaments
+        self.presets = presets
 
 
 def _options(flat: Flat) -> Flat:
@@ -146,10 +195,17 @@ def project_config(
 ) -> dict[str, Any]:
     """The project config of a 3MF whose own ``project_settings.config`` is ``own`` (a
     file laid out for its printer) and whose presets are ``files`` (the module's
-    docstring). Blocking: it flattens the system presets of the same names."""
+    docstring). Blocking: it flattens the system presets of the same names. Raises
+    :class:`ProjectFilamentsError` when ``files`` is not one filament preset per
+    filament ``own`` lists, and :class:`TooManyFilamentsError` past
+    :data:`MAX_PROJECT_FILAMENTS`."""
     machine: Flat = json.loads(files.machine)
     process: Flat = json.loads(files.process)
+    check_filament_count(len(files.filaments))
     filaments: list[Flat] = [json.loads(document) for document in files.filaments]
+    colours = own.get("filament_colour")
+    if isinstance(colours, list) and len(colours) != len(filaments):
+        raise ProjectFilamentsError(len(colours), len(filaments))
     joined = _joined(filaments)
     config: dict[str, Any] = {
         **own,
