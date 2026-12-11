@@ -9,6 +9,10 @@ back when it opens the project. Read at v02.09.02.62
 - ``src/slic3r/GUI/ExtruderHelpers.cpp`` ``placed_nozzles``: each extruder has as many
   slots as the printer preset's ``extruder_max_nozzle_count``. A rack hotend takes the
   slot of its position, and the hotend on the extruder the first slot that holds none.
+  The rack's hotends are the main extruder's, the one the printer numbers 0
+  (``DevNozzle::AtRightExtruder`` and ``GetLogicExtruderId``,
+  ``src/slic3r/GUI/DeviceCore/DevNozzleSystem.cpp``; ``MAIN_EXTRUDER_ID``,
+  ``DevDefs.h``).
 - ``src/libslic3r/PresetBundle.cpp`` ``sync_per_slot_nozzle_options_from_full_stat``:
   ``extruder_nozzle_count`` is each extruder's installed nozzles, and
   ``extruder_nozzle_volume_type``, ``extruder_nozzle_diameter`` and
@@ -37,8 +41,10 @@ The extruders are in the slicer's order, which the printer preset's
 ``physical_extruder_map`` maps to the printer's own numbers
 (:mod:`scadbuddy.bambuddy.extruders`).
 
-The extruders, their slot counts and that map are read from the printer preset alone,
-never from the project's own config, which an uploaded 3MF can state. A slot count
+The extruders, their slot counts and that map are read from the printer preset alone
+(``tests/slicing/test_project.py``
+``test_the_printer_presets_options_hold_nothing_the_file_states``), not from the
+project's own config, which an uploaded 3MF can state. A slot count
 sizes nothing here: an extruder's slots are kept by position (:class:`_Slots`), so a
 count of any size costs no memory.
 """
@@ -55,6 +61,9 @@ from scadbuddy.rack.rank import FIRST_RACK_ID
 
 #: The AMS HT's ids, as ``printers/status.py`` reads them.
 _AMS_HT_IDS = range(128, 136)
+#: The extruder that owns the rack's hotends, by the printer's number
+#: (``MAIN_EXTRUDER_ID``, ``src/slic3r/GUI/DeviceCore/DevDefs.h``, v02.09.02.62).
+_MAIN_EXTRUDER = 0
 #: The unit sizes ``collect_ams_ids`` counts.
 _UNIT_SLOTS = (1, 4)
 #: ``NozzleVolumeType``'s order of the flows a printer reports.
@@ -126,7 +135,7 @@ def _slots(status: PrinterStatus, physical: int, count: int) -> _Slots:
     ``count`` slots."""
     mounted = _nozzle(status.nozzles[physical] if physical < len(status.nozzles) else None)
     slots: _Slots = {}
-    if count > 1:
+    if count > 1 and physical == _MAIN_EXTRUDER:
         for entry in status.nozzle_rack:
             position = entry.id - FIRST_RACK_ID
             nozzle = _nozzle(entry)

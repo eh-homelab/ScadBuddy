@@ -15,7 +15,7 @@ from scadbuddy.slicing.project import (
     TooManyFilamentsError,
     machine_options,
     project_config,
-    project_settings,
+    settings_file,
 )
 from tests.conftest import SLICER_PROFILES_DIR
 
@@ -143,7 +143,7 @@ def test_a_preset_the_tree_lacks_lists_no_change(profiles: Profiles) -> None:
 
 
 def test_the_file_is_the_writers_json(profiles: Profiles) -> None:
-    written = project_settings(_doc(OWN), _files(profiles), profiles)
+    written = settings_file(project_config(OWN, _files(profiles), profiles))
 
     assert written.endswith(b"\n")
     assert json.loads(written) == project_config(OWN, _files(profiles), profiles)
