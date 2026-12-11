@@ -311,6 +311,39 @@ test.describe('print dialog', () => {
     expect(a.width, 'the select stays wide enough to read').toBeGreaterThanOrEqual(200)
   })
 
+  // #10220 — a long filament preset name made its select wider than the slot card, so
+  // the card clipped the end of the name and the select's arrow.
+  test('cuts a long filament preset name inside the slot card at phone width (#10220)', async ({ page }) => {
+    const long = 'Cookiecad PETG Magic Dark Magic (3DFP 7JdoWkaDB) @H2C 0.2n'
+    const dialog = await openDialog(page)
+    await dialog.getByRole('switch', { name: 'Advanced' }).click()
+    await dialog.getByRole('radio', { name: /0\.2 mm/ }).check()
+    const select = dialog.getByLabel('Filament preset for slot 1')
+    await choose(page, select, long)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await select.scrollIntoViewIfNeeded()
+
+    const card = (await dialog.getByTestId('filament-slot-1').boundingBox())!
+    const right = Math.min(390, card.x + card.width)
+    for (const trigger of await dialog.getByTestId('filament-slot-1').getByRole('combobox').all()) {
+      const box = (await trigger.boundingBox())!
+      expect(box.x, 'the select starts inside the card').toBeGreaterThanOrEqual(card.x)
+      expect(box.x + box.width, 'the select ends inside the card').toBeLessThanOrEqual(right)
+      const arrow = (await trigger.locator('svg').last().boundingBox())!
+      expect(arrow.x + arrow.width, 'the arrow is inside the select').toBeLessThanOrEqual(box.x + box.width)
+    }
+    const settings = (await dialog.getByTestId('slot-settings-1').boundingBox())!
+    expect(settings.x + settings.width, 'the rows under the spool fit the card').toBeLessThanOrEqual(right)
+    // The name is cut with an ellipsis, and the whole name stays readable.
+    const value = select.locator('[data-slot="select-value"]')
+    const cut = await value.evaluate((node) => ({
+      clipped: node.scrollWidth > node.clientWidth,
+      ellipsis: node.ownerDocument.defaultView!.getComputedStyle(node).textOverflow,
+    }))
+    expect(cut).toEqual({ clipped: true, ellipsis: 'ellipsis' })
+    await expect(select).toHaveAttribute('title', long)
+  })
+
   // #944 — at phone width every slot's fieldset and spool rows ran past the screen's
   // right edge, cutting off the grams, the "rests on" badge and the "prints in" colour.
   test('keeps the slots and spool rows inside the screen at phone width', async ({ page }) => {

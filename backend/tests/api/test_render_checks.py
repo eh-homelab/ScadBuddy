@@ -24,6 +24,7 @@ from scadbuddy.library import outputs as outputs_module
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.render.bambu3mf import write_bambu_3mf
+from scadbuddy.render.geometry import ANALYSIS_VERSION
 from scadbuddy.render.split import ColourPart
 from scadbuddy.render_checks import checks as checks_module
 from scadbuddy.render_checks.checks import RenderChecks
@@ -444,3 +445,31 @@ def test_on_a_blob_store_the_render_worker_measures_the_file(
     geometry = next(row for row in report["inputs"] if row["name"] == "geometry")
     assert geometry["available"] is True
     assert cast(dict[str, Any], view["report"])["summary"]["headline"] == "Nothing to report"
+
+
+def test_an_answer_of_another_analysis_version_is_measured_again(
+    remote_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The API and the render worker roll out apart: a worker of the build before
+    answers at its own version. The check fails as `version_mismatch`, and the next
+    attempt starts a new run under the same id and does not read that answer."""
+    from scadbuddy.workflows import mesh_check
+
+    def unique(path: Path) -> None:
+        # A file of its own: a run's id is the file's sha256, in a namespace the tests share.
+        box = trimesh.creation.box(extents=(10, 10, 5 + int.from_bytes(os.urandom(2)) / 1000))
+        write_bambu_3mf([ColourPart(1, "Color 1", "#FF0000", box)], path, thumbnails=None)
+
+    created = remote_client.post(
+        "/api/v1/models", json={"name": "Widget", "source": "width = 10;\n"}, headers=press()
+    )
+    output_id = _unchecked_output(remote_client, _ok(created, 201)["slug"], unique)
+    monkeypatch.setattr(mesh_check, "ANALYSIS_VERSION", ANALYSIS_VERSION - 1)
+    _check_now(remote_client, output_id)
+    check = _ok(remote_client.get(f"{CHECKS}/{output_id}"))["check"]
+    assert (check["state"], check["detail"]) == ("failed", "version_mismatch")
+
+    monkeypatch.undo()
+    monkeypatch.setattr(checks_module, "RETRY_FAILED_AFTER", timedelta(0))
+    _check_now(remote_client, output_id)
+    assert _ended(remote_client, output_id, timeout=60.0)["check"]["state"] == "clean"
