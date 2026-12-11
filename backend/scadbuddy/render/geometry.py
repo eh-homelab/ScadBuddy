@@ -33,9 +33,32 @@ Frame
 Methods and their limits
     *Edges.* Vertices are merged by exact coordinate first, so two triangles that
     meet at the same point without sharing a vertex index still count as
-    connected. An edge used by one triangle is *open*; by three or more it is
-    *non-manifold* (typically two solids touching along a line or a
-    zero-thickness wall). Winding consistency is not checked.
+    connected. An edge used by one triangle is *open*. An edge used by three or more
+    is one of two kinds (:func:`edge_kinds`). It is *touching* when as many of its
+    triangles run along it one way as the other and the mesh's own vertex indices keep
+    them on separate edges: closed surfaces that meet along a line there (two solids
+    that share an edge, shells stacked face to face, one solid that touches itself),
+    each with its own vertices. Each of those surfaces is closed on its own, a level
+    cut through the edge is closed loops that meet at a point, and no slicer check
+    names it, so it is counted (``touching_edges``) and is no defect. Any other is
+    *non-manifold*: a surface that ends on another (a wall with no thickness that
+    stands on an edge), or surfaces that meet along an edge whose triangles share its
+    two vertex indices. A flat shell with vertices of its own (two triangles back to
+    back) that stands on an edge is closed and touches there: no defect, and the
+    repair drops it for its volume. Winding is checked only on such edges.
+
+    The one definition is shared: `render/repair.py` writes each part so that no edge
+    is open or non-manifold by it, and each part's own vertex indices pair every
+    edge's two triangles. Bambu Studio counts a loaded 3MF's edges by the file's
+    vertex indices, never by coordinate (``its_edge_diagnostics`` in
+    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/MeshDiagnostics.hpp,
+    called from ``fill_initial_stats`` in
+    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/TriangleMesh.cpp).
+    So it reports no defect at a touching edge, it reports a non-manifold edge where
+    the indices give an edge three or more triangles, and it reports open edges for a
+    part whose triangles share no indices although its surface is closed, which this
+    analysis does not (measured 2026-12-10 with the v02.09.02.62 CLI's ``mesh-stats``
+    log lines, #10238).
 
     *Overhangs.* A face's overhang angle is how far its outward normal tips below
     horizontal: 0 deg for a vertical wall, 90 deg for a flat ceiling. Buckets are
@@ -94,15 +117,54 @@ Methods and their limits
     build item known (:func:`analyze_3mf`, a plate of one build item), a part that
     reaches below z 0 once placed is reported too.
 
-    *Floating starts* (#10166). The parts together are cut level at the middle of each
-    :data:`LAYER_MM` layer up from the bed and each cut is drawn on a grid of
+    *Floating starts* (#10166, #10239). The parts together are cut level at the middle
+    of each :data:`LAYER_MM` layer up from the bed and each cut is drawn on a grid of
     :data:`FLOAT_CELL_MM` cells (a row's cells flip at each boundary crossing, so a
-    part must be closed). An island of a layer that touches no cell of the layer
-    below, grown by :data:`FLOAT_REACH_CELLS` cells, starts in mid-air. The first
-    layer rests on the bed. A mesh can be an imported, untrusted model, so every
+    part must be closed). The rule is Bambu Studio's for its "floating regions"
+    warning, as far as a grid can follow it (``TreeSupport::detect_overhangs`` in
+    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Support/TreeSupport.cpp,
+    which ``PrintObject::is_support_necessary`` in
+    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/PrintObject.cpp
+    runs when supports are off):
+
+    - Only what a line can print counts, as an island and as support
+      (:func:`_extrudable`; the slicer's ``lslices_extrudable``): a layer less what is
+      narrower than :data:`LINE_WIDTH_MM`. A narrow rim beside a wide region stays, as
+      part of that region, and a region that hangs on the rest of its layer by a neck
+      narrower than a line is an island of its own. A line width is not a whole
+      number of cells (:func:`_line_cells`), so the grid takes the width that names
+      more starts each time: an island is what is 0.5 mm wide or more, apart at necks
+      under 0.5 mm, and support is what is 0.3 mm wide or more.
+    - An island starts in mid-air when it touches no cell of the layer below, grown
+      by :data:`FLOAT_REACH_CELLS` cells, and none of the layer under that one (the
+      slicer looks two layers down, and grows the island by a tenth of a line width).
+    - An island narrower than that is still a start when it is
+      :data:`FLOAT_MIN_MM2` or more and nothing at all is under it, printable or not.
+      So the check lists some islands that the slicer leaves out (a block 0.4 mm
+      wide, a region on a neck of 0.45 mm).
+    - The first layer rests on the bed.
+
+    Measured 2026-12-10 with the v02.09.02.62 CLI (H2C 0.4 nozzle, "0.20mm Standard
+    @BBL H2C", supports off) on a 20 mm cube with a block in mid-air beside it: a
+    block 0.2 mm, 0.3 mm or 0.4 mm wide gets no warning and one 0.5 mm or 0.6 mm wide
+    gets it; a 2 mm block that rests on a pin 0.2 mm or 0.3 mm wide and two layers
+    high gets it, and on such a pin one layer high does not; a block 0.1 mm clear of
+    the column under it gets it, and one that touches the column does not.
+
+    What the slicer says that this check does not: it names an island of 100 mm² or
+    more a "floating cantilever", where this check lists it with the others; and it
+    cuts each part on its own before it joins them, so a sliver between two parts
+    that is narrower than a line can be an island of its own for the slicer and part
+    of its neighbour, or nothing, here (#10239: the slicer warned of floating regions
+    on a four-part model, and not on the same model with its parts united into one).
+    A region under 0.5 mm wide that hangs on its layer by a narrow neck is also an
+    island for the slicer and none here. #10250 tracks both.
+
+    A mesh can be an imported, untrusted model, so every
     allocation is bounded: the grid has at most :data:`FLOAT_MAX_CELLS` cells and
     :data:`FLOAT_MAX_SIDE` cells along a side, and the layers times the cells stay
-    under :data:`FLOAT_MAX_GRID_WORK` (coarser cells on a larger model); the check
+    under :data:`FLOAT_MAX_GRID_WORK` (coarser cells on a larger model; with cells
+    wider than half a line width nothing is taken as too narrow to print); the check
     stops after :data:`FLOAT_MAX_LAYERS` layers (``floating_truncated``). It is
     skipped, with the reason in ``floating_skipped``, when a part is a split mesh or
     has an open edge (``open_part``), when a coordinate is not finite or the model is
@@ -166,8 +228,10 @@ from scadbuddy.render.split import ColourPart, normalise_colour
 
 #: Bumped whenever a measurement changes meaning, so a cached analysis written by
 #: an older version is computed again rather than served. 3: weak joints (#2146).
-#: 4: bed gaps, floating starts and loose pieces (#10166).
-ANALYSIS_VERSION = 4
+#: 4: bed gaps, floating starts and loose pieces (#10166). 5: an edge where closed
+#: surfaces only touch is no non-manifold edge (#10238). 6: the floating starts follow
+#: the slicer's rule (#10239).
+ANALYSIS_VERSION = 6
 
 #: Overhang buckets, in degrees below horizontal.
 OVERHANG_ANGLES = (45, 60, 75)
@@ -220,12 +284,15 @@ SPECK_MM3 = LINE_WIDTH_MM * LINE_WIDTH_MM * LAYER_MM
 BED_GAP_MIN_MM = 1e-4
 MAX_LOOSE_BOXES = 20
 #: The floating-start grid: its cell, the most cells (a larger model gets coarser
-#: cells), the most layers, and how far (in cells) the layer below reaches sideways
+#: cells), the most layers, and how far (in cells) the layers below reach sideways
 #: as support.
 FLOAT_CELL_MM = 0.1
 FLOAT_MAX_CELLS = 1 << 21
 FLOAT_MAX_LAYERS = 2000
-FLOAT_REACH_CELLS = 2
+#: How far, in cells, an island may be from the layer under it and still rest on it:
+#: the next cell. The slicer grows the island by a tenth of a line width, less than
+#: a cell.
+FLOAT_REACH_CELLS = 1
 #: The floating check's bounds against a hostile mesh (an imported model is untrusted).
 #: The grid's longest side in cells, so a long thin model cannot make a huge grid.
 FLOAT_MAX_SIDE = 1 << 14
@@ -240,6 +307,9 @@ FLOAT_MAX_PAIRS = 16_000_000
 FLOAT_MAX_CUT_CROSSINGS = 4_000_000
 FLOAT_MAX_CROSSINGS = 200_000_000
 MAX_FLOATING_STARTS = 100
+#: The smallest island the floating check lists when the grid cannot call it printable
+#: (:func:`_extrudable`): a disc one line width across.
+FLOAT_MIN_MM2 = math.pi * (LINE_WIDTH_MM / 2) ** 2
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
@@ -274,6 +344,8 @@ class PartGeometry(BaseModel):
     edges_checked: bool
     open_edges: int | None = None
     non_manifold_edges: int | None = None
+    #: Edges where closed surfaces of the part meet along a line: no defect.
+    touching_edges: int | None = None
     #: Enclosed volume, only when the part is checked and closed.
     volume_mm3: float | None = None
 
@@ -370,7 +442,7 @@ class BedGap(BaseModel):
 
 
 class FloatingStart(BaseModel):
-    """An island of a layer with nothing under it in the layer below (#10166)."""
+    """An island of a layer with nothing under it in the two layers below (#10166, #10239)."""
 
     #: The bottom of its layer, in model coordinates, and that as a height over the bed.
     z: float
@@ -632,12 +704,65 @@ def _welded(mesh: trimesh.Trimesh) -> tuple[FloatArray, IntArray]:
     return unique, inverse.reshape(-1)[faces]
 
 
-def _edge_counts(faces: IntArray) -> tuple[IntArray, IntArray]:
-    """Every undirected edge once, and how many triangles use it."""
-    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
-    edges.sort(axis=1)
-    unique, counts = np.unique(edges, axis=0, return_counts=True)
-    return unique.astype(np.int64), counts.astype(np.int64)
+def _own_faces(mesh: trimesh.Trimesh) -> IntArray:
+    """``mesh``'s triangles by its own vertex indices, as :func:`_welded` orders them."""
+    return np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3)
+
+
+def _edge_rows(faces: IntArray) -> tuple[IntArray, IntArray, IntArray, IntArray]:
+    """Every undirected edge once, the edge of each side of each triangle (the first
+    sides of every triangle, then the second, then the third), how many triangles use
+    each edge, and how many of them run along it from its lower vertex index to its
+    higher one."""
+    directed = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    forward = directed[:, 0] < directed[:, 1]
+    directed.sort(axis=1)
+    unique, inverse, counts = np.unique(directed, axis=0, return_inverse=True, return_counts=True)
+    inverse = inverse.reshape(-1)
+    ahead = np.bincount(inverse, weights=forward, minlength=len(unique))
+    return unique.astype(np.int64), inverse, counts.astype(np.int64), ahead.astype(np.int64)
+
+
+def _edge_uses(faces: IntArray) -> tuple[IntArray, IntArray, IntArray]:
+    """Every undirected edge once, how many triangles use it, and how many of them run
+    along it from its lower vertex index to its higher one."""
+    unique, _, counts, ahead = _edge_rows(faces)
+    return unique, counts, ahead
+
+
+class EdgeKinds(NamedTuple):
+    """The edges of a mesh whose vertices are merged by coordinate, by kind (the module
+    docstring, "Edges")."""
+
+    #: Each undirected edge once, as two vertex indices.
+    edges: IntArray
+    #: How many triangles use each edge.
+    uses: IntArray
+    #: Used by one triangle.
+    open: npt.NDArray[np.bool_]
+    #: Used by three or more triangles that do not pair up, or that the mesh's own
+    #: vertex indices put on one edge: a defect.
+    non_manifold: npt.NDArray[np.bool_]
+    #: Used by four or more triangles, as many one way as the other, on edges that the
+    #: mesh's own vertex indices keep apart: closed surfaces that meet along the edge.
+    #: No defect.
+    touching: npt.NDArray[np.bool_]
+
+
+def edge_kinds(faces: IntArray, own: IntArray | None = None) -> EdgeKinds:
+    """The edges of ``faces`` (vertex indices merged by coordinate) by kind: the one
+    definition the analysis (SB1001, SB1002), the render's warning and the mesh repair
+    share. ``own`` is the same triangles, in the same order, by the mesh's own vertex
+    indices: an edge that those indices give three or more triangles is non-manifold
+    whatever its triangles' directions, as a slicer that counts by index reports it.
+    Without ``own`` the merged indices are taken as the mesh's own."""
+    edges, rows, uses, ahead = _edge_rows(faces)
+    many = uses > 2
+    shared = np.zeros(len(edges), dtype=bool)
+    _, own_rows, own_uses, _ = _edge_rows(faces if own is None else own)
+    np.logical_or.at(shared, rows, own_uses[own_rows] > 2)
+    touching = many & (2 * ahead == uses) & ~shared
+    return EdgeKinds(edges, uses, uses == 1, many & ~touching, touching)
 
 
 def _face_geometry(vertices: FloatArray, faces: IntArray) -> tuple[FloatArray, FloatArray]:
@@ -993,12 +1118,13 @@ def weak_joints(
 
 def edge_defects(mesh: trimesh.Trimesh) -> tuple[int, int]:
     """``mesh``'s open and non-manifold edge counts, as the analysis counts them
-    (vertices merged by coordinate; see the module docstring, "Edges")."""
+    (vertices merged by coordinate; an edge where closed surfaces only touch, each
+    with its own vertices, is neither; see the module docstring, "Edges")."""
     _, faces = _welded(mesh)
     if len(faces) == 0:
         return 0, 0
-    _, counts = _edge_counts(faces)
-    return int((counts == 1).sum()), int((counts > 2).sum())
+    kinds = edge_kinds(faces, _own_faces(mesh))
+    return int(kinds.open.sum()), int(kinds.non_manifold.sum())
 
 
 def bed_gaps(
@@ -1031,6 +1157,15 @@ def bed_gaps(
     return found
 
 
+def island_volumes(corners: FloatArray, island: IntArray, count: int) -> FloatArray:
+    """The enclosed volume of each of ``count`` islands: ``corners`` is each triangle's
+    three points and ``island`` its island. Each triangle's tetrahedron against the
+    origin, as `bambu3mf.signed_volume` sums them for a whole mesh."""
+    signed = np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6.0
+    volumes: FloatArray = np.abs(np.bincount(island, weights=signed, minlength=count))
+    return volumes
+
+
 def _loose_pieces(
     vertices: FloatArray, faces: IntArray, labels: IntArray, number: int, colour: str
 ) -> LoosePieces | None:
@@ -1040,8 +1175,7 @@ def _loose_pieces(
     if len(islands) < 2:
         return None
     corners = vertices[faces]
-    signed = np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6.0
-    volumes = np.abs(np.bincount(compact, weights=signed, minlength=len(islands)))
+    volumes = island_volumes(corners, compact, len(islands))
     loose = np.flatnonzero(volumes < SPECK_MM3)
     if len(loose) == 0:
         return None
@@ -1156,14 +1290,49 @@ def _reach(mask: npt.NDArray[np.bool_], cells: int) -> npt.NDArray[np.bool_]:
     return grown
 
 
+def _extrudable(
+    layer: npt.NDArray[np.bool_], cells: int
+) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]:
+    """The cells of ``layer`` that a line can print, and its core. The first is the
+    layer less what is narrower than twice ``cells`` and a cell more, as the slicer
+    makes it with half a line width (``lslices_extrudable``: the layer shrunk by half
+    a line width, grown by a whole one, and cut to the layer), so a narrow rim beside
+    a wide region stays, and a region that hangs on the rest by a narrower neck comes
+    apart from it. The core is the layer shrunk: a piece of rim with no cell of it is
+    apart from its region on the grid only. With no ``cells`` the layer comes back
+    whole, all of it core."""
+    if cells < 1 or not layer.any():
+        return layer, layer
+    core = ~_reach(~layer, cells)
+    if not core.any():
+        return core, core
+    return layer & _reach(core, 2 * cells), core
+
+
+def _line_cells(cell: float) -> tuple[int, int]:
+    """Half a line width in whole cells, from below and from above: the grid shrinks a
+    layer by whole cells, and :data:`LINE_WIDTH_MM` is not a whole number of them. The
+    first is the most that surely leaves something of a region as wide as a line
+    wherever the grid lies on it (one cell of :data:`FLOAT_CELL_MM`: 0.3 mm and wider
+    stays); the second is half a line width to the nearest cell (two of them: 0.5 mm
+    and wider stays). On cells wider than a line both are none."""
+    return (int(LINE_WIDTH_MM / cell) - 1) // 2, round(LINE_WIDTH_MM / 2 / cell)
+
+
 def _unsupported_islands(
-    layer: npt.NDArray[np.bool_], support: npt.NDArray[np.bool_], limit: int
+    layer: npt.NDArray[np.bool_],
+    support: npt.NDArray[np.bool_],
+    limit: int,
+    min_cells: int = 0,
+    core: npt.NDArray[np.bool_] | None = None,
 ) -> tuple[list[tuple[int, int, int, int, int, float, float]], int]:
-    """The islands of ``layer`` (cells joined by a side or a corner) with no cell in
-    ``support``, and how many there are: each of the first ``limit`` as its cell
-    count, its first and last row, its first and last column, and its centre (column,
-    row). Islands are found over each row's runs of cells, so the cost follows the
-    outline, not the area; only ``limit`` of them are measured one by one."""
+    """The islands of ``layer`` (cells joined by a side or a corner) of ``min_cells``
+    cells or more with no cell in ``support`` (and, with ``core``, a cell in it), and
+    how many there are: each of the
+    first ``limit`` as its cell count, its first and last row, its first and last
+    column, and its centre (column, row). Islands are found over each row's runs of
+    cells, so the cost follows the outline, not the area; only ``limit`` of them are
+    measured one by one."""
     rows, columns = layer.shape
     width = columns + 1
     padded = np.zeros((rows, width + 1), dtype=bool)
@@ -1201,7 +1370,16 @@ def _unsupported_islands(
         labels = updated
     island_supported = np.zeros(len(run_row), dtype=bool)
     np.logical_or.at(island_supported, labels, supported)
-    floating = np.flatnonzero(~island_supported[labels])
+    held_up = island_supported[labels]
+    if min_cells > 1:
+        sizes = np.bincount(labels, weights=run_end - run_start, minlength=len(run_row))
+        held_up = held_up | (sizes[labels] < min_cells)
+    if core is not None:
+        held[:-1] = (layer & core).reshape(-1)
+        wide = np.zeros(len(run_row), dtype=bool)
+        np.logical_or.at(wide, labels, np.add.reduceat(held, bounds.reshape(-1))[0::2] > 0)
+        held_up = held_up | ~wide[labels]
+    floating = np.flatnonzero(~held_up)
     found: list[tuple[int, int, int, int, int, float, float]] = []
     unsupported = np.unique(labels[floating])
     for island in unsupported[:limit]:
@@ -1238,7 +1416,7 @@ def floating_starts(
     the reason in :attr:`FloatingCheck.skipped`.
 
     ``only`` judges those layers alone (a layer's index is :func:`floating_layer` of a
-    start's ``z``), each against the layer below it, on the grid that ``low`` and
+    start's ``z``), each against the two layers below it, on the grid that ``low`` and
     ``high`` give: the same starts a whole check finds in those layers, for a caller
     that changed the meshes in a few layers and kept the corners (`render/repair.py`
     `_defloat`). ``total`` then counts those layers' starts."""
@@ -1305,7 +1483,7 @@ def _floating_layers(
     only: Collection[int] | None = None,
 ) -> FloatingCheck:
     """:func:`floating_starts` over its listed triangles, layer by layer (the layers of
-    ``only`` when given, each with the layer below it drawn first). Raises
+    ``only`` when given, each with the two layers below it drawn first). Raises
     :class:`_FloatingBudgetError` past :data:`FLOAT_MAX_CROSSINGS`."""
     crossings = 0
 
@@ -1323,21 +1501,62 @@ def _floating_layers(
 
     found: list[FloatingStart] = []
     total = 0
-    below: npt.NDArray[np.bool_] | None = None
-    below_index = -1
+    # The layers drawn last, each as drawn and as a line can print it: a layer is
+    # judged against the two under it.
+    mask = npt.NDArray[np.bool_]
+    kept: dict[int, tuple[mask, mask, mask, mask]] = {}
+    small = math.ceil(FLOAT_MIN_MM2 / (cell * cell))
+    least, most = _line_cells(cell)
+
+    def cut(index: int) -> tuple[mask, mask, mask, mask]:
+        """A layer as drawn, as support (what may be as wide as a line), and as
+        islands (what is as wide as a line for sure, apart at its narrow necks) with
+        their core."""
+        if index not in kept:
+            whole = drawn(index)
+            kept[index] = (whole, _extrudable(whole, least)[0], *_extrudable(whole, most))
+        return kept[index]
+
+    def unsupported(
+        layer: npt.NDArray[np.bool_],
+        under: Sequence[npt.NDArray[np.bool_]],
+        held: npt.NDArray[np.bool_] | None,
+        min_cells: int,
+        core: npt.NDArray[np.bool_] | None = None,
+    ) -> tuple[list[tuple[int, int, int, int, int, float, float]], int]:
+        """The islands of ``layer`` that rest on neither of the layers ``under`` it
+        (the nearer one last) and touch no cell of ``held``."""
+        if not layer.any():
+            return [], 0
+        support = _reach(under[-1], FLOAT_REACH_CELLS)
+        if held is not None:
+            support |= held
+        if len(under) == 2 and (layer & ~support).any():
+            support |= _reach(under[0], FLOAT_REACH_CELLS)
+        if not (layer & ~support).any():
+            return [], 0
+        return _unsupported_islands(
+            layer, support, MAX_FLOATING_STARTS - len(found), min_cells, core
+        )
+
     judged = range(layers) if only is None else sorted({i for i in only if 0 <= i < layers})
     for index in judged:
-        if index > 0 and below_index != index - 1:
-            below = drawn(index - 1)
-        layer = drawn(index)
-        below_index = index
-        if below is not None and layer.any():
-            support = _reach(below, FLOAT_REACH_CELLS)
-            islands, count = (
-                _unsupported_islands(layer, support, MAX_FLOATING_STARTS - len(found))
-                if (layer & ~support).any()
-                else ([], 0)
-            )
+        for old in [layer for layer in kept if layer < index - 2]:
+            del kept[old]
+        # Lowest first, so a whole check draws each layer once and in order.
+        under = [cut(lower) for lower in (index - 2, index - 1) if lower >= 0]
+        whole, _, printable, core = cut(index)
+        if under:
+            # What a line can print, on what a line may print.
+            islands, count = unsupported(printable, [each[1] for each in under], None, 0, core)
+            # An island too narrow for the grid to call printable, but not too small
+            # to be: on anything at all.
+            if printable is not whole and (whole & ~printable).any():
+                more, more_count = unsupported(whole, [each[0] for each in under], printable, small)
+                islands, count = (
+                    islands + more[: MAX_FLOATING_STARTS - len(found) - len(islands)],
+                    (count + more_count),
+                )
             bottom = bed_z + index * LAYER_MM
             total += count
             for cells, row_a, row_b, column_a, column_b, column, row in islands:
@@ -1363,7 +1582,6 @@ def _floating_layers(
                         area_mm2=cells * cell * cell,
                     )
                 )
-        below = layer
     return FloatingCheck(found, total, truncated, cell)
 
 
@@ -1451,11 +1669,12 @@ def analyze_geometry(
             edges_checked=source == "solid",
         )
         if source == "solid":
-            unique_edges, counts = _edge_counts(faces)
-            open_mask = counts == 1
-            bad_mask = counts > 2
+            kinds = edge_kinds(faces, _own_faces(part.mesh))
+            unique_edges, counts = kinds.edges, kinds.uses
+            open_mask, bad_mask = kinds.open, kinds.non_manifold
             result.open_edges = int(open_mask.sum())
             result.non_manifold_edges = int(bad_mask.sum())
+            result.touching_edges = int(kinds.touching.sum())
             if result.open_edges == 0 and result.non_manifold_edges == 0:
                 result.volume_mm3 = abs(signed_volume(vertices, faces))
             checks: tuple[tuple[npt.NDArray[np.bool_], EdgeKind], ...] = (

@@ -58,6 +58,8 @@ from scadbuddy.library.output_rows import (
     staged_thumbnail_key,
 )
 from scadbuddy.library.slugs import InvalidSlugError, slugify
+from scadbuddy.render.analyser import MeshAnalysisTooLargeError
+from scadbuddy.render.analyser import analyser as mesh_analyser
 from scadbuddy.render.bambu3mf import PLATE_THUMBNAIL, plates_of
 from scadbuddy.render.geometry import ANALYSIS_VERSION, GeometryAnalysis, analyze_3mf
 from scadbuddy.render.glb import BoundingBox
@@ -1419,6 +1421,43 @@ class OutputStore:
                 analyze_3mf, read.path, warnings=warnings, plate=plate
             )
         await asyncio.to_thread(self._keep_geometry, output_id, plate, analysis, read.sha256)
+        return analysis
+
+    async def geometry_soon(
+        self, output_id: str, plate: int = 1, *, wait: float
+    ) -> GeometryAnalysis | None:
+        """:meth:`geometry`, not in this process's own time where it has an analyser
+        (#10194, `render/analyser.py`): a miss is analysed on the render worker, waited
+        for at most ``wait`` seconds. ``None`` while that analysis still runs; it runs
+        on, and a later call reads it. With no analyser this is :meth:`geometry`, which
+        ends only with the analysis. Raises as :meth:`geometry` does, and
+        `render/analyser.py` `MeshAnalysisError` (a `ValueError`) for an analysis that
+        could not be run."""
+        cached = await asyncio.to_thread(self._cached_geometry, output_id, plate)
+        if cached is not None:
+            return cached
+        remote = mesh_analyser()
+        if remote is None:
+            return await self.geometry(output_id, plate)
+        warnings = (await asyncio.to_thread(self.get, output_id)).warnings
+        key = await asyncio.to_thread(self._blob_key, output_id, "model")
+        if key is None:
+            raise FileNotFoundError(f"output {output_id} has no {MODEL_NAME}")
+        indexed = await asyncio.to_thread(self._indexed, output_id, "model")
+        if indexed is None:
+            raise _lost_blob(output_id, "model", key, LookupError(key))
+        sha256 = indexed[1]
+        try:
+            analysis = await remote.stored(key, sha256, plate, warnings, wait=wait)
+        except MeshAnalysisTooLargeError:
+            return await self.geometry(output_id, plate)
+        except Exception as error:
+            if not _lost(error):
+                raise
+            raise _lost_blob(output_id, "model", key, error) from error
+        if analysis is None:
+            return None
+        await asyncio.to_thread(self._keep_geometry, output_id, plate, analysis, sha256)
         return analysis
 
     def cached_geometry(self, output_id: str, plate: int = 1) -> GeometryAnalysis | None:

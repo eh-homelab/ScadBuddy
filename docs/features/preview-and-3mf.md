@@ -23,7 +23,7 @@ printing is the print dialog's job.
 stores nothing. `GET /api/v1/print/outputs/{output_id}/printer.3mf` (`printer` or
 `printer_id` names the printer; else the printer in Settings, else the first printer a
 run reaches over the LAN) plans a print of every plate with the choices the print dialog
-opens on, through the run's own planner (`bambuddy/preview.py` `planned_slice` with
+opens on, through the run's own planner (`bambuddy/preview.py` `planned_for_printer` with
 `all_plates`, #10171):
 
 - The layout is the send's (`bambuddy/send.py` `_laid_out_for`, through
@@ -58,6 +58,34 @@ opens on, through the run's own planner (`bambuddy/preview.py` `planned_slice` w
   a project, and lists each override in `different_settings_to_system` when the process
   preset is one of the image's system presets (one of ScadBuddy's own lists none, and
   Bambu Studio loads it as a preset of the project).
+- Each value is written in the form Bambu Studio writes for the option's type (#10229,
+  `slicing/project.py` `studio_value`): a percent with its sign, a point with a comma,
+  an option of one value as one value. The types are `slicing/option_types.py`,
+  generated from `PrintConfig.cpp` at the pinned tag by
+  `backend/scripts/generate_option_types.py`. BBL's own preset files state a few values
+  in the other form (`best_object_pos` "0.3x0.5", `monotonic_travel_into_wall` "45.0",
+  `enable_long_retraction_when_cut` as a list). A slice loads those files as they are,
+  and Bambu Studio reads both forms (`studio_value` names the readers), so only the
+  download changes.
+- The download states the printer's own nozzles and AMS units (#10229,
+  `bambuddy/machine_state.py` `machine_state`, which names the Bambu Studio source for
+  each key): `extruder_nozzle_count`, `extruder_nozzle_slot`, `extruder_nozzle_diameter`,
+  `extruder_nozzle_volume_type`, `extruder_nozzle_stats`, `extruder_nozzle_stats_new`,
+  `multi_nozzle_diameter_mode`, `extruder_ams_count` and `has_filament_switcher`, from
+  the status the plan read and the printer preset's `extruder_max_nozzle_count` and
+  `physical_extruder_map`. The file a print slices keeps the nozzle stats that steer
+  the slicer's grouping (`bambuddy/nozzle_plan.py`), which
+  `test_the_file_a_print_slices_keeps_its_own_nozzle_stats` checks. With no readable
+  status the download keeps what the file states.
+- Each plate that states no filament map states the project's `filament_map_mode`,
+  `filament_map` and `filament_volume_map` (`render/bambu3mf.py` `state_plate_maps`), as
+  a project that Bambu Studio saved does, unless the project's mode is "Manual" or
+  "Nozzle Manual": Bambu Studio's CLI ends with a segmentation fault on a plate that
+  states a manual mode and is sliced by its number (the function's docstring has the
+  measurement), and Bambu Studio's window takes the project's map for a plate that
+  states none (`PartPlate::get_real_filament_maps`, `src/slic3r/GUI/PartPlate.cpp`,
+  v02.09.02.62). No `identify_id` is written: Bambu Studio keeps it only as the id it
+  writes back for an instance (`IDENTIFYID_ATTR`, `src/libslic3r/Format/bbs_3mf.cpp`).
 
 A refusal is the print's own (a slot with no spool, a layout that does not fit: 422).
 A `printer` that is not a UUID is a 422 that names the parameter, and one the registry
@@ -88,8 +116,10 @@ preset names kept). The file was not opened in the Bambu Studio GUI.
   saved output of the values on screen, which the Customize page offers with no Generate.
 - Download for printer: `backend/scadbuddy/api/printing.py` `download_for_printer`,
   `backend/scadbuddy/bambuddy/printer_export.py`, `backend/scadbuddy/slicing/project.py`;
+  `backend/scadbuddy/bambuddy/machine_state.py`;
   the agent's `download_3mf` with `for_printer` (`agent/src/tools/outputs.ts`). Tests:
-  `backend/tests/api/test_printer_export.py`, `backend/tests/slicing/test_project.py`.
+  `backend/tests/api/test_printer_export.py`, `backend/tests/slicing/test_project.py`,
+  `backend/tests/bambuddy/test_machine_state.py`.
 - Routes: `POST /api/v1/models/{slug}/render` (`backend/scadbuddy/api/jobs.py:401`),
   `GET /api/v1/jobs/{id}`, `backend/scadbuddy/api/outputs.py:141`.
 - Render: `backend/scadbuddy/render/runner.py:653`, `backend/scadbuddy/render/split.py:172`,

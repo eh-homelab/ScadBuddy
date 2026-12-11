@@ -30,10 +30,13 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from scadbuddy.analyzers.context import AnalysisContext
+from scadbuddy.analyzers.gather import GEOMETRY_PENDING, GEOMETRY_WAIT_END_S
 from scadbuddy.bambuddy.client import BambuddyClient
 from scadbuddy.bambuddy.library_view import plate_analysis
 from scadbuddy.bambuddy.print_run import check_repair
 from scadbuddy.bambuddy.print_source import PrintSource
+from scadbuddy.render.analyser import MeshAnalysisTooLargeError
+from scadbuddy.render.analyser import analyser as mesh_analyser
 from scadbuddy.render.geometry import GeometryAnalysis, NoSuchPlateError, analyze_3mf
 from scadbuddy.render.objects3mf import read_plate_parts
 from scadbuddy.render.read_budget import ReadBudget
@@ -105,11 +108,57 @@ def _measured(
                 _RUNNING.pop(key, None)
 
 
+async def _analysed(
+    repaired: bytes,
+    plate: int,
+    warnings: Sequence[str],
+    library: LibraryRead | None,
+    wait: float | None,
+) -> GeometryAnalysis | None:
+    """The analysis of ``plate`` of the repaired file; ``None`` while this process's
+    analyser (`render/analyser.py`) still measures it. With no analyser, and for a
+    library file's copy, it is measured in this process (:func:`_measured`)."""
+    remote = None if library is not None else mesh_analyser()
+    if remote is None:
+        return await asyncio.to_thread(_measured, repaired, plate, warnings, library)
+    key: _Key = (
+        await asyncio.to_thread(lambda: hashlib.sha256(repaired).hexdigest()),
+        plate,
+        tuple(warnings),
+        library,
+    )
+    with _LOCK:
+        kept = _KEPT.get(key)
+        if kept is not None:
+            _KEPT.move_to_end(key)
+            return kept
+    try:
+        analysis = await remote.of_bytes(
+            repaired, plate, warnings, wait=GEOMETRY_WAIT_END_S if wait is None else wait
+        )
+    except MeshAnalysisTooLargeError:
+        return await asyncio.to_thread(_measured, repaired, plate, warnings, library)
+    if analysis is not None:
+        with _LOCK:
+            _KEPT[key] = analysis
+            while len(_KEPT) > KEPT_ANALYSES:
+                _KEPT.popitem(last=False)
+    return analysis
+
+
 def _as_file(repaired: bytes) -> Path:
     """``repaired`` as a temporary file, for the checks that read the 3MF. Blocking."""
     with tempfile.NamedTemporaryFile(suffix=".3mf", delete=False) as held:
         held.write(repaired)
     return Path(held.name)
+
+
+def _as_found_dropped(context: AnalysisContext) -> None:
+    """The stored file's own analysis no longer counts for ``context``: whether it is
+    still measured says nothing of the mesh the print slices."""
+    context.geometry_pending = False
+    if context.unavailable.get("geometry") == GEOMETRY_PENDING:
+        del context.unavailable["geometry"]
 
 
 async def judge_repaired(
@@ -120,6 +169,7 @@ async def judge_repaired(
     warnings: Sequence[str] = (),
     library: LibraryRead | None = None,
     wait: bool = False,
+    geometry_wait: float | None = None,
     stack: AsyncExitStack,
 ) -> None:
     """Make ``context`` judge the mesh the print slices, for a request that repairs it.
@@ -139,6 +189,11 @@ async def judge_repaired(
     keep (:data:`REPAIR_UNREAD`) leaves the context no mesh at all: no geometry, and no
     3MF, so the check that reads the output's 3MF (plate fit) is skipped with the
     reason too.
+
+    An output's repaired copy is measured where this process has its meshes analysed
+    (#10194, `render/analyser.py`), waited for at most ``geometry_wait`` seconds
+    (``None``: to its end); past that the context is `geometry_pending`. A library
+    file's copy is measured in this process, as the stored file is.
     """
     if context.request.repair_mesh is not True:
         return
@@ -146,6 +201,7 @@ async def judge_repaired(
     while wait and checked.pending:
         checked = await check_repair(client, source, context.request)
     if checked.pending:
+        _as_found_dropped(context)
         context.mesh = "repair_pending"
         context.geometry = None
         context.unavailable.setdefault("geometry", REPAIR_PENDING)
@@ -162,6 +218,7 @@ async def judge_repaired(
         context.mesh = "repaired"
         return
     if checked.repaired is None:
+        _as_found_dropped(context)
         context.mesh = "repair_unread"
         context.geometry = None
         context.unavailable.setdefault("geometry", REPAIR_UNREAD)
@@ -170,11 +227,15 @@ async def judge_repaired(
             context.unavailable.setdefault("output", REPAIR_UNREAD)
         return
     context.mesh = "repaired"
+    _as_found_dropped(context)
     context.unavailable.pop("geometry", None)
     try:
-        context.geometry = await asyncio.to_thread(
-            _measured, checked.repaired, context.request.plate_id, warnings, library
+        context.geometry = await _analysed(
+            checked.repaired, context.request.plate_id, warnings, library, geometry_wait
         )
+        context.geometry_pending = context.geometry is None
+        if context.geometry is None:
+            context.unavailable["geometry"] = GEOMETRY_PENDING
     except NoSuchPlateError as error:
         context.geometry = None
         context.unavailable["geometry"] = str(error)

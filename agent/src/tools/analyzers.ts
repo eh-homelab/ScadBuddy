@@ -154,6 +154,8 @@ export const analyzerTools: Tool[] = [
       'nozzles, quality, plate and options; each omitted is what the print dialog would use). Returns located, ' +
       "cited diagnostics, each with its `key`, the scopes it falls in, the decisions that apply to it, and fixes " +
       'to preview with preview_analyzer_fix. ' +
+      "While a large file's mesh is still measured the report says `geometry_pending: true` and the mesh checks " +
+      '(SB100x) are in `skipped`: run again after a few seconds, until it is false. ' +
       SUBJECT +
       " `detail` 'advanced' also lists info-level findings.",
     input: z

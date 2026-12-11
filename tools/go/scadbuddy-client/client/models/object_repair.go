@@ -19,6 +19,8 @@ type ObjectRepair struct {
 	floating_rounds *int32
 	// The floating_skipped property
 	floating_skipped ObjectRepair_ObjectRepair_floating_skippedable
+	// The floating_uncut property
+	floating_uncut *int32
 	// The object_id property
 	object_id *string
 	// The parts property
@@ -131,6 +133,8 @@ func NewObjectRepair() *ObjectRepair {
 	m.SetFloatingRemoved(&floating_removedValue)
 	floating_roundsValue := int32(0)
 	m.SetFloatingRounds(&floating_roundsValue)
+	floating_uncutValue := int32(0)
+	m.SetFloatingUncut(&floating_uncutValue)
 	trim_mmValue := float64(0.0)
 	m.SetTrimMm(&trim_mmValue)
 	return m
@@ -189,6 +193,16 @@ func (m *ObjectRepair) GetFieldDeserializers() map[string]func(i878a80d2330e89d2
 		}
 		if val != nil {
 			m.SetFloatingSkipped(val.(ObjectRepair_ObjectRepair_floating_skippedable))
+		}
+		return nil
+	}
+	res["floating_uncut"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetInt32Value()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFloatingUncut(val)
 		}
 		return nil
 	}
@@ -255,6 +269,12 @@ func (m *ObjectRepair) GetFloatingSkipped() ObjectRepair_ObjectRepair_floating_s
 	return m.floating_skipped
 }
 
+// GetFloatingUncut gets the floating_uncut property value. The floating_uncut property
+// returns a *int32 when successful
+func (m *ObjectRepair) GetFloatingUncut() *int32 {
+	return m.floating_uncut
+}
+
 // GetObjectId gets the object_id property value. The object_id property
 // returns a *string when successful
 func (m *ObjectRepair) GetObjectId() *string {
@@ -295,6 +315,12 @@ func (m *ObjectRepair) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e
 	}
 	{
 		err := writer.WriteObjectValue("floating_skipped", m.GetFloatingSkipped())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteInt32Value("floating_uncut", m.GetFloatingUncut())
 		if err != nil {
 			return err
 		}
@@ -357,6 +383,11 @@ func (m *ObjectRepair) SetFloatingSkipped(value ObjectRepair_ObjectRepair_floati
 	m.floating_skipped = value
 }
 
+// SetFloatingUncut sets the floating_uncut property value. The floating_uncut property
+func (m *ObjectRepair) SetFloatingUncut(value *int32) {
+	m.floating_uncut = value
+}
+
 // SetObjectId sets the object_id property value. The object_id property
 func (m *ObjectRepair) SetObjectId(value *string) {
 	m.object_id = value
@@ -379,6 +410,7 @@ type ObjectRepairable interface {
 	GetFloatingRemoved() *int32
 	GetFloatingRounds() *int32
 	GetFloatingSkipped() ObjectRepair_ObjectRepair_floating_skippedable
+	GetFloatingUncut() *int32
 	GetObjectId() *string
 	GetParts() []PartRepairable
 	GetTrimMm() *float64
@@ -386,6 +418,7 @@ type ObjectRepairable interface {
 	SetFloatingRemoved(value *int32)
 	SetFloatingRounds(value *int32)
 	SetFloatingSkipped(value ObjectRepair_ObjectRepair_floating_skippedable)
+	SetFloatingUncut(value *int32)
 	SetObjectId(value *string)
 	SetParts(value []PartRepairable)
 	SetTrimMm(value *float64)

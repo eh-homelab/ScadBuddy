@@ -7,6 +7,15 @@ rewrites is a closed solid: the work is done with Manifold
 booleans keep a solid closed, and a part that Manifold cannot read as a solid is left
 as it is and reported (``not_closed``).
 
+Closed has one definition, the analysis's
+(:func:`~scadbuddy.render.geometry.edge_kinds`, the module docstring of
+:mod:`~scadbuddy.render.geometry`, "Edges"): with the vertices merged by coordinate
+no edge is open or non-manifold, and an edge where closed surfaces only touch is
+neither. A part the repair writes also pairs every edge's two triangles by its own
+vertex indices, which is how Bambu Studio counts a loaded file's edges, so a part
+that is closed only once its vertices are merged is written again with shared
+indices (#10238).
+
 The steps, per object (one build item: the parts that print together):
 
 1. **Clean.** Each part's triangles with a repeated corner are dropped and Manifold
@@ -15,9 +24,11 @@ The steps, per object (one build item: the parts that print together):
 2. **Specks.** A part's islands smaller than
    :data:`~scadbuddy.render.geometry.SPECK_MM3` are dropped (SB1006's specks, and a
    closed void that small inside the part).
-3. **Merge.** A part's pieces that touch or overlap (shells stacked face to face, as
-   `render/solids.py` can leave them) are united into one solid, so no face is left
-   inside the part.
+3. **Merge.** A part's pieces that overlap or share a face (shells stacked face to
+   face, as `render/solids.py` can leave them) are united into one solid, so no face
+   is left inside the part. Pieces that meet only along an edge or at a point have no
+   volume in common to join them: they stay separate solids that touch, and so do the
+   separate solids of one colour (a model's two eyes).
 4. **Bed.** When a part starts less than one layer above the object's lowest point
    (SB1004's gap), every part is cut at the highest such start, so each of those parts
    rests on the bed. The send places the object again by its new lowest point
@@ -27,12 +38,20 @@ The steps, per object (one build item: the parts that print together):
    cannot be written as a closed solid is left whole, as found: that part would keep
    its own bottom, under the others' new one.
 5. **Floating starts.** :func:`~scadbuddy.render.geometry.floating_starts` finds the
-   layer islands with nothing under them (SB1005). Each one smaller than
+   layer islands with nothing under them (SB1005), by the slicer's rule for its
+   "floating regions" warning (the module docstring of
+   :mod:`~scadbuddy.render.geometry`, "Floating starts"). Each one smaller than
    :data:`FLOAT_REMOVE_MM2` is cut out, one layer high, from every part; the check
    runs again, at most :data:`FLOAT_ROUNDS` times and within
    :data:`FLOAT_BUDGET_TRIANGLES`, until none is left. A larger island is a feature
-   that needs supports: it is left and counted (``floating_left``).
-6. **Specks again**, for the pieces step 5 cut loose.
+   that needs supports: it is left and counted (``floating_left``), and the report
+   says so. A small one that the rounds or the budget left is counted apart
+   (``floating_uncut``), with its own words. What the check cannot see, the repair
+   cannot cut: the slicer can still warn of floating regions where two parts meet
+   (that docstring says why).
+6. **Specks again**, for the pieces step 5 cut loose, and for a piece that the cuts
+   or the writer's rounding left with less volume than a speck although it touches
+   the part along an edge (:func:`_without_slivers`).
 
 A part with painting, a part that prints nothing (a negative part), a part its object
 places by a transform, and an object file that two objects share are left as they are.
@@ -84,6 +103,7 @@ import zipfile
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 from xml.etree import ElementTree as ET
 
@@ -106,6 +126,7 @@ from scadbuddy.render.bambu3mf import (
     object_model,
     parse_model,
     rezipped,
+    signed_volume,
 )
 from scadbuddy.render.geometry import (
     BED_GAP_MIN_MM,
@@ -113,9 +134,11 @@ from scadbuddy.render.geometry import (
     LINE_WIDTH_MM,
     SPECK_MM3,
     FloatingStart,
+    _edge_uses,
     _islands,
     floating_layer,
     floating_starts,
+    island_volumes,
 )
 from scadbuddy.render.split import ColourPart
 
@@ -137,7 +160,7 @@ MAX_TRIANGLES = 4_000_000
 DECIMALS = 6
 #: Part of a repaired copy's key (`send.Target.key`): raise it when a change to the
 #: repair makes a copy an older one wrote wrong.
-REPAIR_VERSION = 2
+REPAIR_VERSION = 4
 
 PartSkip = Literal["painted", "negative", "placed", "shared", "not_closed", "empty"]
 FileSkip = Literal["layout", "too_large", "unreadable", "unavailable"]
@@ -159,8 +182,8 @@ class PartRepair(BaseModel):
     #: volume.
     specks_removed: int = 0
     specks_mm3: float = 0.0
-    #: How many fewer pieces the part is after its touching or overlapping pieces were
-    #: united.
+    #: How many fewer pieces the part is after its pieces that overlap or share a face
+    #: were united. Pieces that meet only along an edge or at a point are not united.
     pieces_merged: int = 0
     #: The volume cut off below the object's new bed plane.
     trimmed_mm3: float = 0.0
@@ -170,6 +193,10 @@ class PartRepair(BaseModel):
     volume_after_mm3: float | None = None
     #: The part's file was rewritten.
     changed: bool = False
+    #: The part was a solid whose own vertex indices did not give every edge two
+    #: triangles (open or non-manifold edges as Bambu Studio counts them); it is
+    #: written so that they do.
+    reindexed: bool = False
     #: Why the part was left as it is; None when it was repaired or needed nothing.
     skipped: PartSkip | None = None
 
@@ -186,6 +213,8 @@ class ObjectRepair(BaseModel):
     #: Floating starts left: each larger than :data:`FLOAT_REMOVE_MM2`, or found when
     #: the rounds or :data:`FLOAT_BUDGET_TRIANGLES` ran out.
     floating_left: int = 0
+    #: Of those, the ones small enough to cut that the rounds or the budget left.
+    floating_uncut: int = 0
     #: The floating check did not run (``GeometryAnalysis.floating_skipped``'s reason).
     floating_skipped: str | None = None
     parts: list[PartRepair] = Field(default_factory=list)
@@ -210,7 +239,8 @@ class RepairReport(BaseModel):
             return _FILE_SKIPPED[self.skipped]
         parts = [part for each in self.objects for part in each.parts]
         trim = max((each.trim_mm for each in self.objects), default=0.0)
-        left = sum(each.floating_left for each in self.objects)
+        uncut = sum(each.floating_uncut for each in self.objects)
+        left = sum(each.floating_left for each in self.objects) - uncut
         unclosed = sum(1 for part in parts if part.skipped == "not_closed")
         unchecked = any(each.floating_skipped is not None for each in self.objects)
         said = [
@@ -218,12 +248,27 @@ class RepairReport(BaseModel):
             _counted(
                 sum(part.degenerate_removed for part in parts), "zero-area triangle", "removed"
             ),
-            _counted(sum(part.pieces_merged for part in parts), "touching piece", "merged"),
+            _counted(
+                sum(part.pieces_merged for part in parts),
+                "piece",
+                "that overlapped or shared a face merged",
+            ),
             f"{trim:.3f} mm trimmed at the bed" if trim else "",
             _counted(
                 sum(each.floating_removed for each in self.objects), "floating start", "removed"
             ),
-            _counted(left, "floating start", "left"),
+            (
+                f"{left} floating region{'' if left == 1 else 's'} remain"
+                f"{'s' if left == 1 else ''}; {'it needs' if left == 1 else 'they need'} supports"
+                if left
+                else ""
+            ),
+            _counted(uncut, "small floating start", "left when the repair's rounds ran out"),
+            _counted(
+                sum(1 for part in parts if part.reindexed and part.changed),
+                "part",
+                "written with every edge paired",
+            ),
             _counted(unclosed, "part", "not closed and left as found"),
             "floating starts not checked" if unchecked else "",
         ]
@@ -338,9 +383,7 @@ def _without_specks(part: _Part) -> None:
     islands, compact = np.unique(labels[welded[:, 0]], return_inverse=True)
     if len(islands) < 2:
         return
-    corners = unique[welded]
-    signed = np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6.0
-    volumes = np.abs(np.bincount(compact, weights=signed, minlength=len(islands)))
+    volumes = island_volumes(unique[welded], compact, len(islands))
     small = volumes < SPECK_MM3
     if not small.any() or small.all():
         return
@@ -354,8 +397,53 @@ def _without_specks(part: _Part) -> None:
     part.touched = True
 
 
+def _without_slivers(
+    solid: manifold3d.Manifold,
+) -> tuple[manifold3d.Manifold, int, float]:
+    """``solid`` without its pieces under the speck volume, how many went and their
+    volume. A piece here is what the solid's own vertex indices join, so one that only
+    touches the rest along an edge or at a point is a piece of its own, where
+    :func:`_without_specks` reads it as part of the island it touches: a flat shell
+    that a cut or the writer's rounding left, with no volume to print. The solid comes
+    back as it was when nothing is that small, everything is, or what is left is no
+    solid."""
+    vertices, faces = _arrays(solid)
+    labels = _islands(len(vertices), faces)
+    pieces, compact = np.unique(labels[faces[:, 0]], return_inverse=True)
+    if len(pieces) < 2:
+        return solid, 0, 0.0
+    volumes = island_volumes(vertices[faces], compact, len(pieces))
+    small = volumes < SPECK_MM3
+    if not small.any() or small.all():
+        return solid, 0, 0.0
+    kept = _built(vertices, faces[~small[compact]], merge=False)
+    if kept is None:
+        return solid, 0, 0.0
+    return kept, int(small.sum()), float(volumes[small].sum())
+
+
+def _without_small_pieces(part: _Part) -> None:
+    """Drop the part's pieces under the speck volume that :func:`_without_specks` reads
+    as part of an island they touch (:func:`_without_slivers`)."""
+    kept, dropped, volume = _without_slivers(part.solid)
+    if not dropped:
+        return
+    part.report.specks_removed += dropped
+    part.report.specks_mm3 += volume
+    part.solid = kept
+    part.touched = True
+
+
+def _paired_by_index(faces: IntArray) -> bool:
+    """Whether the mesh's own vertex indices give every edge exactly two triangles: what
+    Bambu Studio counts as no open and no non-manifold edge when it loads the file."""
+    _, uses, _ = _edge_uses(faces)
+    return bool((uses == 2).all())
+
+
 def _merged(part: _Part) -> None:
-    """Unite the part's pieces that touch or overlap into one solid each."""
+    """Unite the part's pieces that overlap or share a face into one solid each. Pieces
+    that meet only along an edge or at a point stay as they are."""
     pieces = part.solid.decompose()
     if len(pieces) < 2:
         return
@@ -410,9 +498,9 @@ def _defloat(
     """Cut out the small floating starts, a layer at a time.
 
     The first round checks every layer. A cut changes the parts in its own layer
-    only, so a later round checks the cut layers and the layer over each
-    (``floating_starts``'s ``only``), on the first round's grid, and keeps the other
-    layers' starts; a round whose list was cut short at
+    only, and a layer rests on the two under it, so a later round checks the cut
+    layers and the two layers over each (``floating_starts``'s ``only``), on the first
+    round's grid, and keeps the other layers' starts; a round whose list was cut short at
     :data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS` is followed by a whole
     check."""
     low: FloatArray | None = None
@@ -446,7 +534,10 @@ def _defloat(
             total = len(known) + check.total - len(check.starts)
         small = [start for start in known if start.area_mm2 < FLOAT_REMOVE_MM2]
         report.floating_left = total
-        if not small or round_index == FLOAT_ROUNDS or budget.triangles > FLOAT_BUDGET_TRIANGLES:
+        if not small:
+            return
+        if round_index == FLOAT_ROUNDS or budget.triangles > FLOAT_BUDGET_TRIANGLES:
+            report.floating_uncut = len(small)
             return
         # A start's box is its cells' outer edges, and a cell is filled when its centre
         # is. Half a cell more reaches the centre of each empty cell beside the island:
@@ -471,7 +562,7 @@ def _defloat(
         report.floating_rounds += 1
         cut_layers = {floating_layer(start.z, bed) for start in small}
         only = (
-            frozenset(cut_layers | {layer + 1 for layer in cut_layers})
+            frozenset(layer + over for layer in cut_layers for over in (0, 1, 2))
             if total == len(known)
             else None
         )
@@ -479,17 +570,23 @@ def _defloat(
 
 def _written(part: _Part) -> tuple[FloatArray, IntArray] | None:
     """The part's mesh as the writer will keep it: rounded to the writer's decimals and
-    cleaned again, so the file reads back closed. None when the rounded mesh is no
-    solid."""
+    cleaned again, without the pieces the rounding left with no volume
+    (:func:`_without_slivers`, counted with the part's specks), so the file reads back
+    closed. None when the rounded mesh is no solid."""
     solid = part.solid
+    slivers, volume = 0, 0.0
     for _ in range(3):
         vertices, faces = _arrays(solid)
         rounded = np.round(vertices, DECIMALS) + 0.0
         again, _ = _solid(rounded, faces)
         if again is None:
             return None
+        again, dropped, dropped_volume = _without_slivers(again)
+        slivers, volume = slivers + dropped, volume + dropped_volume
         check_vertices, check_faces = _arrays(again)
         if np.array_equal(np.round(check_vertices, DECIMALS), check_vertices):
+            part.report.specks_removed += slivers
+            part.report.specks_mm3 += volume
             return check_vertices, check_faces
         solid = again
     return None
@@ -501,6 +598,7 @@ def _left_as_found(report: ObjectRepair, unwritten: set[str]) -> None:
     as ``not_closed``."""
     report.trim_mm = 0.0
     report.floating_removed = report.floating_rounds = report.floating_left = 0
+    report.floating_uncut = 0
     report.floating_skipped = None
     report.parts = [
         PartRepair(
@@ -594,6 +692,7 @@ def forget_repairs() -> None:
     with _KEPT_LOCK:
         _REPAIRED.clear()
         _REPORTS.clear()
+        _STARTED.clear()
 
 
 def repair_key(payload: bytes) -> str:
@@ -661,6 +760,30 @@ def repaired_3mf(payload: bytes) -> tuple[bytes, RepairReport]:
         with _KEPT_LOCK:
             if not running.locked():
                 _RUNNING.pop(key, None)
+
+
+#: When the run of a file's repair started, by the file's :func:`repair_key`, as the
+#: process's repairer read it (`slicing/mesh_repair.py` `MeshRepairs`: the Standalone
+#: Activity's schedule time, which every API replica reads alike). The newest
+#: ``STARTS_KEPT`` files.
+_STARTED: OrderedDict[str, datetime] = OrderedDict()
+STARTS_KEPT = 64
+
+
+def note_started(key: str, at: datetime) -> None:
+    """Record that the run of the repair of the file with ``key`` started at ``at``."""
+    with _KEPT_LOCK:
+        _STARTED[key] = at
+        _STARTED.move_to_end(key)
+        while len(_STARTED) > STARTS_KEPT:
+            _STARTED.popitem(last=False)
+
+
+def started_at(key: str) -> datetime | None:
+    """When the run of the repair of the file with ``key`` started, if a repairer said
+    so (:func:`note_started`)."""
+    with _KEPT_LOCK:
+        return _STARTED.get(key)
 
 
 #: Runs a file's repair outside this process and answers the repaired file and its
@@ -787,12 +910,19 @@ def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
                 part_report.degenerate_removed = repeated
                 part_report.volume_before_mm3 = _volume(solid)
                 part = _Part(part_report, int(objects[0].get("id", "0")), solid)
-                part.touched = repeated > 0 or solid.num_tri() != len(mesh.faces)
+                # A part that is a solid only with its vertices merged is written again:
+                # the file's own indices leave its edges open for a slicer that counts
+                # by them.
+                part_report.reindexed = not repeated and not _paired_by_index(mesh.faces)
+                part.touched = (
+                    repeated > 0 or solid.num_tri() != len(mesh.faces) or part_report.reindexed
+                )
                 parts.append(part)
             if not parts:
                 continue
             for part in parts:
                 _without_specks(part)
+                _without_small_pieces(part)
                 _merged(part)
             # The bed and the floating check need every part of the object.
             whole = len(parts) == len(files)
@@ -803,6 +933,7 @@ def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
                     # An uncut part has no speck its first pass left.
                     if part.cut:
                         _without_specks(part)
+                        _without_small_pieces(part)
             rewritten = {part.report.file: _written(part) for part in parts if part.touched}
             if each.trim_mm and None in rewritten.values():
                 # A part that keeps the file's own mesh keeps its own bottom, under the
@@ -819,7 +950,8 @@ def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
                     continue
                 vertices, faces = written
                 part.report.triangles_after = len(faces)
-                part.report.volume_after_mm3 = _volume(part.solid)
+                # Of the mesh as written: less the pieces the rounding left with no volume.
+                part.report.volume_after_mm3 = abs(signed_volume(vertices, faces))
                 part.report.changed = True
                 changed[part.report.file] = object_model(
                     ColourPart(

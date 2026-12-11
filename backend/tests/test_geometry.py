@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, cast
 
+import manifold3d
 import numpy as np
 import pytest
 import trimesh
@@ -122,21 +123,162 @@ def test_a_deleted_face_is_reported_as_open_edges_where_it_was() -> None:
         assert math.dist(edge.start, edge.end) == pytest.approx(10.0)
 
 
-def test_cubes_sharing_an_edge_are_non_manifold_there() -> None:
+def test_cubes_sharing_an_edge_touch_there_and_are_no_defect() -> None:
+    """#10238: two closed solids that meet along a line. Bambu Studio's CLI counts no
+    non-manifold edge for this part (v02.09.02.62, measured 2026-12-10)."""
     touching = cast(trimesh.Trimesh, trimesh.util.concatenate([_cube(), _cube(at=(10, 10, 0))]))
 
     analysis = analyze_geometry([_part(touching)])
 
     [part] = analysis.parts
-    assert part.open_edges == 0
-    assert part.non_manifold_edges == 1
+    assert (part.open_edges, part.non_manifold_edges, part.touching_edges) == (0, 0, 1)
+    assert analysis.edges == []
+    assert part.volume_mm3 == pytest.approx(2000.0)
+
+
+def _sharing_an_edge_by_index() -> trimesh.Trimesh:
+    """Two cubes that share an edge, written with one vertex per coordinate: the
+    edge's four triangles name the same two vertex indices."""
+    shared = cast(trimesh.Trimesh, trimesh.util.concatenate([_cube(), _cube(at=(10, 10, 0))]))
+    shared.merge_vertices()
+    assert len(shared.vertices) == 14
+    return shared
+
+
+def test_cubes_sharing_an_edge_and_its_vertex_indices_are_non_manifold_there() -> None:
+    """#10238: a slicer that counts by index reports this edge, so the checks do too,
+    whatever the directions of its triangles."""
+    analysis = analyze_geometry([_part(_sharing_an_edge_by_index())])
+
+    [part] = analysis.parts
+    assert (part.open_edges, part.non_manifold_edges, part.touching_edges) == (0, 1, 0)
     [edge] = analysis.edges
-    assert edge.kind == "non_manifold"
-    assert edge.faces == 4
+    assert (edge.kind, edge.faces) == ("non_manifold", 4)
     assert sorted([edge.start, edge.end]) == [
         pytest.approx((10, 10, 0)),
         pytest.approx((10, 10, 10)),
     ]
+    assert edge_defects(_sharing_an_edge_by_index()) == (0, 1)
+
+
+def test_a_flat_shell_on_an_edge_touches_with_its_own_vertices_and_is_non_manifold_without() -> (
+    None
+):
+    """Two triangles back to back that stand on a cube's edge. With vertices of their
+    own they are a closed shell with no volume that touches the cube; with the cube's
+    two vertices they put four triangles on its edge."""
+    cube = _cube()
+    first, second = (int(index) for index in cube.faces[0][:2])
+    tip = cube.vertices[first] + (cube.vertices[first] - cube.centroid)
+    count = len(cube.vertices)
+    apart = trimesh.Trimesh(
+        vertices=np.vstack([cube.vertices, cube.vertices[first], cube.vertices[second], tip]),
+        faces=np.vstack(
+            [cube.faces, [[count, count + 1, count + 2], [count + 1, count, count + 2]]]
+        ),
+        process=False,
+    )
+    joined = trimesh.Trimesh(
+        vertices=np.vstack([cube.vertices, tip]),
+        faces=np.vstack([cube.faces, [[first, second, count], [second, first, count]]]),
+        process=False,
+    )
+    assert edge_defects(apart) == (0, 0)
+    assert edge_defects(joined) == (0, 1)
+
+
+def test_cubes_sharing_a_face_touch_along_its_edges_and_are_no_defect() -> None:
+    """#10238: two shells stacked face to face. Each is closed; the face they share is
+    inside the part, which the repair removes and no slicer check names."""
+    stacked = cast(trimesh.Trimesh, trimesh.util.concatenate([_cube(), _cube(at=(10, 0, 0))]))
+
+    analysis = analyze_geometry([_part(stacked)])
+
+    [part] = analysis.parts
+    assert (part.open_edges, part.non_manifold_edges) == (0, 0)
+    # The shared face's four sides, and its diagonal where both cubes cut it alike.
+    assert part.touching_edges in (4, 5)
+    assert analysis.edges == []
+
+
+def _self_touching() -> trimesh.Trimesh:
+    """One solid that touches itself: two cubes that share an edge under a slab that
+    joins them, as Manifold writes their union (one piece, the edge's four triangles
+    paired by index)."""
+
+    def solid(mesh: trimesh.Trimesh) -> manifold3d.Manifold:
+        return manifold3d.Manifold(
+            manifold3d.Mesh64(
+                vert_properties=np.asarray(mesh.vertices, dtype=np.float64),
+                tri_verts=np.asarray(mesh.faces, dtype=np.uint64),
+            )
+        )
+
+    united = manifold3d.Manifold.batch_boolean(
+        [
+            solid(_cube()),
+            solid(_cube(at=(10, 10, 0))),
+            solid(_box((20, 20, 2), at=(0, 0, 10))),
+        ],
+        manifold3d.OpType.Add,
+    )
+    assert len(united.decompose()) == 1
+    mesh = united.to_mesh64()
+    return trimesh.Trimesh(
+        vertices=np.asarray(mesh.vert_properties)[:, :3],
+        faces=np.asarray(mesh.tri_verts),
+        process=False,
+    )
+
+
+def test_a_solid_that_touches_itself_along_an_edge_is_no_defect() -> None:
+    """#10238: what the mesh repair writes for the sculpt of #10166, which SB1001
+    reported as non-manifold edges of the repaired mesh."""
+    analysis = analyze_geometry([_part(_self_touching())])
+
+    [part] = analysis.parts
+    assert (part.open_edges, part.non_manifold_edges, part.touching_edges) == (0, 0, 1)
+    assert analysis.edges == []
+    assert part.volume_mm3 == pytest.approx(2000.0 + 20 * 20 * 2)
+
+
+def _finned(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """``mesh`` with one more triangle that stands on its first triangle's first edge:
+    a wall with no thickness."""
+    first, second = mesh.faces[0][:2]
+    tip = mesh.vertices[first] + (mesh.vertices[first] - mesh.centroid)
+    return trimesh.Trimesh(
+        vertices=np.vstack([mesh.vertices, [tip]]),
+        faces=np.vstack([mesh.faces, [[first, second, len(mesh.vertices)]]]),
+        process=False,
+    )
+
+
+def test_a_wall_with_no_thickness_is_non_manifold_where_it_stands() -> None:
+    analysis = analyze_geometry([_part(_finned(_cube()))])
+
+    [part] = analysis.parts
+    assert (part.open_edges, part.non_manifold_edges, part.touching_edges) == (2, 1, 0)
+    assert part.volume_mm3 is None
+    [edge] = [edge for edge in analysis.edges if edge.kind == "non_manifold"]
+    assert edge.faces == 3
+
+
+def test_four_triangles_on_an_edge_that_do_not_pair_up_are_non_manifold() -> None:
+    """Two walls with no thickness on one edge: four triangles, three of them one way
+    along it."""
+    cube = _cube()
+    first, second = cube.faces[0][:2]
+    tips = [cube.vertices[first] * 2 - cube.centroid, cube.vertices[second] * 2 - cube.centroid]
+    count = len(cube.vertices)
+    finned = trimesh.Trimesh(
+        vertices=np.vstack([cube.vertices, tips]),
+        faces=np.vstack([cube.faces, [[first, second, count], [first, second, count + 1]]]),
+        process=False,
+    )
+    kinds = geometry.edge_kinds(np.asarray(finned.faces, dtype=np.int64))
+    assert (int(kinds.non_manifold.sum()), int(kinds.touching.sum())) == (1, 0)
+    assert kinds.uses[kinds.non_manifold].tolist() == [4]
 
 
 def test_an_overhanging_slab_fills_every_bucket() -> None:
@@ -674,7 +816,9 @@ def test_edge_defects_counts_as_the_analysis_does() -> None:
     keep = np.setdiff1d(np.arange(len(box.faces)), top)
     opened = trimesh.Trimesh(vertices=box.vertices, faces=box.faces[keep], process=False)
     assert edge_defects(opened) == (4, 0)
-    assert edge_defects(_joined(_cube(), _cube(at=(10, 10, 0)))) == (0, 1)
+    # Closed solids that only touch along an edge: no defect (#10238).
+    assert edge_defects(_joined(_cube(), _cube(at=(10, 10, 0)))) == (0, 0)
+    assert edge_defects(_finned(_cube())) == (2, 1)
     assert edge_defects(trimesh.Trimesh()) == (0, 0)
 
 
@@ -745,6 +889,122 @@ def test_a_block_that_starts_in_mid_air_is_a_floating_start() -> None:
     assert start.bbox.min[0] == pytest.approx(15.0, abs=0.11)
     assert start.bbox.max[0] == pytest.approx(17.0, abs=0.11)
     assert analysis.floating_cell_mm == pytest.approx(0.1)
+
+
+def _floating(*beside: trimesh.Trimesh) -> GeometryAnalysis:
+    """The analysis of a 20 mm cube with ``beside`` in the same part."""
+    return analyze_geometry([_part(_joined(_box((20, 20, 20)), *beside))])
+
+
+# #10239. Each case below was sliced with Bambu Studio's CLI v02.09.02.62 (H2C 0.4
+# nozzle, "0.20mm Standard @BBL H2C", supports off) on 2026-12-10; the comment says
+# whether it warned of floating regions.
+
+
+def test_a_block_narrower_than_a_line_in_mid_air_is_no_floating_start() -> None:
+    """The slicer prints nothing of a 0.2 mm block and gives no warning; a 0.5 mm and
+    a 0.6 mm block get one."""
+    assert _floating(_box((0.2, 0.2, 2), at=(25, 5, 5))).floating_total == 0
+    assert _floating(_box((0.5, 0.5, 2), at=(25, 5, 5))).floating_total == 1
+    assert _floating(_box((0.6, 0.6, 2), at=(25, 5, 5))).floating_total == 1
+
+
+def test_a_block_on_a_pin_narrower_than_a_line_is_a_floating_start() -> None:
+    """A pin 0.2 mm wide is no support: the slicer warns for a pin two layers high."""
+    column = _box((2, 2, 4.6), at=(25, 5, 0))
+    pin = _box((0.2, 0.2, 0.4), at=(25.9, 5.9, 4.6))
+    analysis = _floating(column, pin, _box((2, 2, 2), at=(25, 5, 5)))
+    assert analysis.floating_total == 1
+    assert analysis.floating_starts[0].height_mm == pytest.approx(5.0)
+
+
+def test_a_block_over_a_pin_one_layer_high_rests_on_what_is_under_the_pin() -> None:
+    """The slicer looks two layers down, and gives no floating-regions warning."""
+    column = _box((2, 2, 4.8), at=(25, 5, 0))
+    pin = _box((0.2, 0.2, 0.2), at=(25.9, 5.9, 4.8))
+    assert _floating(column, pin, _box((2, 2, 2), at=(25, 5, 5))).floating_total == 0
+
+
+def test_a_block_a_cell_clear_of_the_layer_under_it_is_a_floating_start() -> None:
+    """The slicer warns for a block 0.1 mm clear of the column under it, and not for
+    one that touches the column or overlaps it."""
+    column = _box((2, 2, 5), at=(25, 5, 0))
+    assert _floating(column, _box((2, 2, 2), at=(27.1, 5, 5))).floating_total == 1
+    assert _floating(column, _box((2, 2, 2), at=(27.0, 5, 5))).floating_total == 0
+    assert _floating(column, _box((2, 2, 2), at=(26.9, 5, 5))).floating_total == 0
+
+
+def _wedge(at: tuple[float, float, float]) -> trimesh.Trimesh:
+    """A prism 2 mm high on a right triangle 0.55 mm by 0.82 mm."""
+    corners = np.array([[0, 0], [0.55, 0], [0, 0.82]])
+    vertices = np.array([[x, y, z] for z in (0.0, 2.0) for x, y in corners]) + np.array(at)
+    faces = np.array(
+        [[0, 2, 1], [3, 4, 5], [0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4], [2, 0, 3], [2, 3, 5]]
+    )
+    return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+
+
+def test_a_narrow_island_too_large_to_leave_out_is_a_floating_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10239: the repaired sculpt of #10166 kept two triangles of 0.28 mm² and
+    0.29 mm² in mid-air, which Bambu Studio's rule names (a line fits in them) and the
+    grid showed with no cell that has all its neighbours."""
+    wedge = _wedge((25.03, 5.04, 5))
+    assert wedge.is_volume
+    analysis = _floating(wedge)
+    assert analysis.floating_total == 1
+    assert analysis.floating_starts[0].area_mm2 == pytest.approx(0.55 * 0.82 / 2, abs=0.1)
+    # Without the size rule the grid's own test of what a line prints leaves it out.
+    monkeypatch.setattr(geometry, "FLOAT_MIN_MM2", 1e9)
+    assert _floating(wedge).floating_total == 0
+
+
+def test_a_block_that_hangs_on_a_wall_by_a_neck_narrower_than_a_line_is_a_floating_start() -> None:
+    """A 1 mm block joined to the cube's wall by a neck 0.5 mm long: the slicer warns
+    for a neck 0.2 mm wide, and not for one 0.6 mm wide."""
+    block = _box((1, 1, 5), at=(20.5, 5, 5))
+    thin = _floating(_box((0.5, 0.2, 5), at=(20, 5.4, 5)), block)
+    assert thin.floating_total == 1
+    assert thin.floating_starts[0].area_mm2 == pytest.approx(1.0, abs=0.3)
+    assert _floating(_box((0.5, 0.6, 5), at=(20, 5.2, 5)), block).floating_total == 0
+
+
+def test_a_piece_of_rim_apart_from_its_region_is_no_island() -> None:
+    """#10239: on a four-part model the check listed single grid cells of a sliver
+    beside a wide region as starts, and the repair cut them out; the slicer's own
+    floating regions were elsewhere."""
+    layer = np.zeros((14, 14), dtype=bool)
+    layer[1:9, 1:9] = True
+    layer[10, 10] = True
+    printable, core = geometry._extrudable(layer, 2)
+    # The lone cell is within a line width of the block's core, so it stays printable.
+    assert printable[10, 10] and not core[10, 10]
+    nothing = np.zeros_like(layer)
+    assert geometry._unsupported_islands(printable, nothing, 5)[1] == 2
+    found, count = geometry._unsupported_islands(printable, nothing, 5, core=core)
+    assert (count, found[0][0]) == (1, 64)
+
+
+def test_on_a_coarse_grid_a_narrow_island_is_a_start_by_its_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With cells of 0.15 mm the grid calls only what is three cells wide printable, and
+    takes everything as support. An island one cell wide is then a start when it is
+    as large as a line prints, and none when it is a speck."""
+    monkeypatch.setattr(geometry, "FLOAT_CELL_MM", 0.15)
+    assert geometry._line_cells(0.15) == (0, 1)
+    strip = _floating(_box((0.15, 3, 2), at=(25.05, 5, 5)))
+    assert strip.floating_cell_mm == pytest.approx(0.15)
+    assert strip.floating_total == 1
+    assert _floating(_box((0.15, 0.15, 2), at=(25.05, 5.05, 5))).floating_total == 0
+    assert _floating(_box((0.6, 0.6, 2), at=(25.05, 5.05, 5))).floating_total == 1
+
+
+def test_a_narrow_rim_beside_a_wide_layer_is_part_of_it() -> None:
+    """A wall that steps out by 0.2 mm: the step is narrower than a line and rests on
+    the wall beside it, as the slicer's printable layer keeps it."""
+    assert _floating(_box((0.2, 20, 5), at=(20, 0, 5))).floating_total == 0
 
 
 def test_a_floating_start_is_reported_once_not_at_every_layer_above_it() -> None:
