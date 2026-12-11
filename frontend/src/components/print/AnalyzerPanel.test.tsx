@@ -12,7 +12,7 @@ import * as fixtures from '../../mocks/fixtures'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
 import { MESH_NOT_REPAIRED_FALLBACK, MESH_NOT_REPAIRED_TEXT } from '../../lib/analyzers'
-import { AnalyzerPanel, MESH_REPAIRED_TEXT, MESH_REPAIR_PENDING_TEXT } from './AnalyzerPanel'
+import { AnalyzerPanel, MESH_MEASURING_TEXT, MESH_REPAIRED_TEXT, MESH_REPAIR_PENDING_TEXT } from './AnalyzerPanel'
 
 const output = fixtures.outputs[0]!
 const request: AnalysisRequest = {
@@ -220,6 +220,35 @@ describe('AnalyzerPanel', () => {
     // The run is read again by itself, and the repaired mesh's findings replace the line.
     expect(await screen.findByTestId('diagnostic-SB1003', undefined, { timeout: 5_000 })).toBeVisible()
     expect(screen.getByTestId('checks-mesh')).toHaveTextContent(MESH_REPAIRED_TEXT)
+  })
+
+  it('says the mesh is still measured, then shows its findings (#10194)', async () => {
+    let measured = false
+    server.use(
+      http.post('/api/v1/analyzers/run', () =>
+        !measured
+          ? HttpResponse.json({
+              ...analysisReport(output, request, []),
+              geometry_pending: true,
+              skipped: [
+                {
+                  id: 'SB1001',
+                  title: 'Open edges',
+                  missing: [{ name: 'geometry', available: false, reason: 'the mesh is still being measured' }],
+                },
+              ],
+            })
+          : HttpResponse.json(analysisReport(output, request, [overhangDiagnostic])),
+      ),
+    )
+    renderPanel({ request })
+    expect(await screen.findByTestId('checks-measuring')).toHaveTextContent(MESH_MEASURING_TEXT)
+    expect(MESH_MEASURING_TEXT).not.toMatch(/minute|second/)
+    expect(screen.queryByTestId('diagnostic-SB1003')).toBeNull()
+    measured = true
+    // The run is read again by itself, and the findings replace the line.
+    expect(await screen.findByTestId('diagnostic-SB1003', undefined, { timeout: 5_000 })).toBeVisible()
+    expect(screen.queryByTestId('checks-measuring')).toBeNull()
   })
 
   it('sets suppressed and hidden findings aside, with the reason and the scope', async () => {

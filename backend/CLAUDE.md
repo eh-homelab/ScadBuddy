@@ -279,7 +279,13 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `render_mesh_check` and `render_mesh_check_severity`. Tests:
   `tests/test_mesh_check_activity.py`, `tests/api/test_render_checks.py`. With `AnalysisRequest.repair_mesh` on, the analyzers judge that repaired
   copy (#10191, `analyzers/repaired.py` `judge_repaired`, called by `api/analyzers.py`
-  `analysis_context`), and `AnalysisReport.mesh` says which mesh they judged. `bambuddy/send.py` `_laid_out_for` runs it on the
+  `analysis_context`), and `AnalysisReport.mesh` says which mesh they judged. On an S3
+  store `POST /analyzers/run` measures no mesh in the API process (#10194): it joins
+  or starts the file's `mesh_check` run (`workflows/mesh_check.py`, #10216; API side
+  `slicing/mesh_analysis.py` `MeshAnalyses`, hook `render/analyser.py` `use_analyser`),
+  and the report says `geometry_pending` until it ends
+  (`docs/features/print-dialog-and-slicing.md` "The check answers before the slow parts";
+  test `tests/api/test_mesh_analysis.py`). `bambuddy/send.py` `_laid_out_for` runs it on the
   copy the print slices when `Target.repair` is set; a change that makes an older repaired
   copy wrong raises `REPAIR_VERSION`, which is part of the copy's key. `render/meshmatch.py`
   matches points and triangles in numpy (trimesh's proximity needs rtree, not installed).

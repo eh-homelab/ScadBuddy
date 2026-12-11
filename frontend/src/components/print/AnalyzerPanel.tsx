@@ -61,6 +61,10 @@ export const MESH_REPAIRED_TEXT = 'Mesh checks: after repair'
 export const MESH_REPAIR_PENDING_TEXT =
   'ScadBuddy is repairing the mesh. The mesh checks run on the repaired mesh when the repair ends.'
 
+/** #10194 — said in place of the mesh findings while a large file's mesh is measured. */
+export const MESH_MEASURING_TEXT =
+  'ScadBuddy is measuring the mesh. The mesh checks come when that ends. The time depends on the size of the file.'
+
 /** #10191 — said when the repaired file is too large for the checks to read. */
 export const MESH_REPAIR_UNREAD_TEXT =
   'The repaired file is too large for the checks to read. The print repairs the file before the slice.'
@@ -420,6 +424,11 @@ export function AnalyzerPanel({
       {report?.mesh === 'repair_pending' && (
         <p role="status" data-testid="checks-mesh" className="mt-1 text-[12px] text-muted-foreground">
           {MESH_REPAIR_PENDING_TEXT}
+        </p>
+      )}
+      {report?.geometry_pending === true && report.mesh !== 'repair_pending' && (
+        <p role="status" data-testid="checks-measuring" className="mt-1 text-[12px] text-muted-foreground">
+          {MESH_MEASURING_TEXT}
         </p>
       )}
       {report?.mesh === 'repair_unread' && (

@@ -1931,12 +1931,18 @@ TOWERS_KEPT = 32
 #: thread and outlives its request, and each tower choice the dialog sends is a new one.
 #: Past this, a check answers pending and starts nothing; a later check starts it.
 TOWERS_RUNNING = 2
+#: The judgements whose work still runs, whatever :data:`_CHECK_TOWERS` holds: the cap
+#: counts these. A judgement is never cancelled, because a cancel would end the task
+#: and leave its layout thread running uncounted. So a judgement leaves this set only
+#: when its thread has returned.
+_TOWER_WORK: set[asyncio.Task[TowerCheck | None]] = set()
 #: The checks that wait for each judgement now.
 _TOWER_WAITERS: Counter[_TowerKey] = Counter()
 
 
 def forget_tower_checks() -> None:
-    """Drop every tower judgement a check started or kept."""
+    """Drop every tower judgement a check started or kept. A judgement that still runs
+    stays counted until it ends."""
     _CHECK_TOWERS.clear()
     _TOWER_WAITERS.clear()
 
@@ -1982,6 +1988,18 @@ def _tower_ended(key: _TowerKey, ended: asyncio.Task[TowerCheck | None]) -> None
         del _CHECK_TOWERS[each]
 
 
+def _room_for_tower() -> bool:
+    """Whether one more judgement may start: fewer than :data:`TOWERS_RUNNING` still
+    run. A judgement of a tower choice the dialog has left counts until its thread
+    returns, so a caller cannot start threads past the cap by asking for many files or
+    choices. A task of a closed event loop (a test's earlier app) never ends and is
+    not counted."""
+    loop = asyncio.get_running_loop()
+    for task in [task for task in _TOWER_WORK if task.done() or task.get_loop() is not loop]:
+        _TOWER_WORK.discard(task)
+    return len(_TOWER_WORK) < TOWERS_RUNNING
+
+
 async def check_tower_soon(
     client: BambuddyClient | None,
     source: PrintSource,
@@ -2004,11 +2022,13 @@ async def check_tower_soon(
     if running is not None and running.get_loop() is not asyncio.get_running_loop():
         running = None  # another event loop's (a test's earlier app): not awaitable here
     if running is None:
-        if sum(not task.done() for task in _CHECK_TOWERS.values()) >= TOWERS_RUNNING:
+        if not _room_for_tower():
             return TowerChecked(pending=True)
         # The bytes go with the task: the request's client is closed by the time it ends.
         running = asyncio.create_task(check_tower(None, source, request, printer_model, payload))
         _CHECK_TOWERS[key] = running
+        _TOWER_WORK.add(running)
+        running.add_done_callback(_TOWER_WORK.discard)
         running.add_done_callback(partial(_tower_ended, key))
     _TOWER_WAITERS[key] += 1
     try:
