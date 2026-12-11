@@ -42,7 +42,7 @@ from scadbuddy import main as scadbuddy_main
 from scadbuddy.api.deps import AppState
 from scadbuddy.api.jobs import forget_unreadable_notes_logs
 from scadbuddy.bambuddy.catalogue import forget_catalogues
-from scadbuddy.bambuddy.print_run import forget_out_of_memory_logs
+from scadbuddy.bambuddy.print_run import forget_out_of_memory_logs, forget_tower_checks
 from scadbuddy.bambuddy.tower_check import forget_laid_out
 from scadbuddy.core import settings as settings_module
 from scadbuddy.core.config import Config, load_config
@@ -177,9 +177,11 @@ def _forget_laid_out() -> Iterator[None]:
     The plates' boxes are kept by payload digest too (`objects3mf.plate_boxes`)."""
     forget_laid_out()
     forget_plate_boxes()
+    forget_tower_checks()
     yield
     forget_laid_out()
     forget_plate_boxes()
+    forget_tower_checks()
 
 
 @pytest.fixture(autouse=True)

@@ -1811,7 +1811,9 @@ export function PrintPicker({
     warnings: [...shown(check.verdict.warnings), ...slicedShort],
   }
   /** #6758 — the slicer settings still hold the tower place this dialog wrote, and a tower is printed. */
-  const towerMoved = check.verdict?.prime_tower != null && holdsMove(processOverrides, towerMove)
+  // A check that still judges the tower has no `prime_tower` (#10194); the move stands meanwhile.
+  const towerMoved =
+    (check.verdict?.prime_tower != null || check.primeTowerPending) && holdsMove(processOverrides, towerMove)
   const verdict = (
     <>
       <RackNozzleLine rack={check.verdict?.rack} algorithm={rackAlgorithm} />
@@ -1819,6 +1821,7 @@ export function PrintPicker({
       {!sliced && (
         <TowerConflictNotice
           check={check.verdict?.prime_tower}
+          pending={check.primeTowerPending}
           moved={towerMoved}
           onMove={(fix) => {
             // A second move undoes to the place before the first, not to the first move.
@@ -2955,6 +2958,7 @@ export function PrintPicker({
                       onChange={setRepairMesh}
                       report={check.meshRepair}
                       pending={check.meshRepairPending}
+                      runningSeconds={check.meshRepairRunningSeconds}
                       failure={repairFailure}
                       onRetry={retryRepair}
                     />
