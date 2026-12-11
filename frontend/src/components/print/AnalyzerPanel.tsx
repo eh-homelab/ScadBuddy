@@ -461,9 +461,10 @@ export function AnalyzerPanel({
         </>
       )}
 
-      {(accepted > 0 || (asQuoted ?? 0) > 0) && (
+      {!analysis && (accepted > 0 || (asQuoted ?? 0) > 0) && (
         // backend/scadbuddy/analyzers/apply.py: a print that names its accepted fixes is
-        // checked against them again and sends them with it.
+        // checked against them again and sends them with it. A report its owner read
+        // (`analysis`) is of no print.
         <p data-testid="accepted-changes" className="mt-1.5 text-[12px] text-faint">
           {asQuoted === undefined
             ? `${accepted} accepted ${accepted === 1 ? 'change goes' : 'changes go'} with this print.`

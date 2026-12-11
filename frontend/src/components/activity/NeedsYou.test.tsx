@@ -316,6 +316,31 @@ describe('NeedsYouSection (#6399)', () => {
     expect(within(dialog).queryByTestId('print-checks')).not.toBeInTheDocument()
   })
 
+  it('says the mesh check did not finish, with no findings panel (#10216)', async () => {
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(2))
+    const check = seedMeshCheck()
+    await waitFor(() => expect(items()).toHaveLength(3))
+    server.use(
+      http.get('/api/v1/render-checks/:id', () =>
+        HttpResponse.json({
+          enabled: true,
+          check: { ...check, state: 'failed', detail: 'TimeoutError' },
+          plate: 1,
+          report: null,
+        }),
+      ),
+    )
+    await user.click(within(item('Mesh check')).getByRole('button', { name: 'Show findings…' }))
+    const dialog = await screen.findByRole('dialog', { name: /Mesh check of/ })
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('The check did not finish: TimeoutError')
+    expect(within(dialog).queryByTestId('print-checks')).not.toBeInTheDocument()
+  })
+
   it('shows nothing while nothing waits', async () => {
     setFlowRunGrant('run-ask', null)
     changeFlowTrigger('trig-render', { grant: null })
