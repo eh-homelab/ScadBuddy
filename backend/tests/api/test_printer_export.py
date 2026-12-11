@@ -18,6 +18,7 @@ from collections.abc import Iterator, Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree as ET
 
 import httpx
 import pytest
@@ -100,7 +101,7 @@ def client(
     tmp_path: Path,
     bambuddy: respx.MockRouter,
 ) -> Iterator[TestClient]:
-    profiles = _with_petg(dialog_profiles(tmp_path / "profiles"))
+    profiles = _with_h2c_extruders(_with_petg(dialog_profiles(tmp_path / "profiles")))
     with TestClient(create_app(native_settings(settings, s3, kek_file, profiles))) as opened:
         yield opened
 
@@ -127,6 +128,22 @@ def _with_petg(root: Path) -> Path:
     vendor = json.loads(vendor_file.read_text())
     vendor["filament_list"].append({"name": PETG, "sub_path": f"filament/{PETG}.json"})
     vendor_file.write_text(json.dumps(vendor))
+    return root
+
+
+#: What BBL's ``Bambu Lab H2C 0.4 nozzle`` states of its extruders: the slicer's first is
+#: the left, and the right has the rack's six positions.
+H2C_EXTRUDERS = {
+    "nozzle_diameter": ["0.4", "0.4"],
+    "extruder_max_nozzle_count": ["1", "6"],
+    "physical_extruder_map": ["1", "0"],
+}
+
+
+def _with_h2c_extruders(root: Path) -> Path:
+    """``root`` with the H2C's printer preset stating :data:`H2C_EXTRUDERS`."""
+    machine = root / "BBL" / "machine" / "Bambu Lab H2C 0.4 nozzle.json"
+    machine.write_text(json.dumps({**json.loads(machine.read_text()), **H2C_EXTRUDERS}))
     return root
 
 
@@ -265,6 +282,118 @@ def test_the_export_needs_no_bambuddy(
     assert config["printer_settings_id"] == "Bambu Lab H2C 0.4 nozzle"
     assert len(config["filament_settings_id"]) == len(config["filament_colour"]) == 2
     assert "ScadBuddy" not in config["filament_settings_id"]
+
+
+#: The keys that state the printer's own nozzles and AMS units (#10229).
+PRINTER_KEYS = (
+    "extruder_nozzle_stats",
+    "extruder_nozzle_stats_new",
+    "extruder_nozzle_count",
+    "extruder_nozzle_slot",
+    "extruder_nozzle_diameter",
+    "extruder_nozzle_volume_type",
+    "multi_nozzle_diameter_mode",
+    "extruder_ams_count",
+    "has_filament_switcher",
+)
+
+
+def test_the_export_states_the_printers_nozzles_and_ams_units(
+    client: TestClient, model: str
+) -> None:
+    """#10229: the recorded H2C (`tests/bambuddy/test_machine_state.py`), as Bambu
+    Studio states a printer it synced with, so its Nozzle panel shows both sides."""
+    output_id = prepared(client, model)
+    upload_route(COPY)
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 200, response.text
+    config = _config(response.content)
+    assert config["extruder_nozzle_count"] == ["1", "6"]
+    assert config["extruder_nozzle_slot"] == ["0", "1", "2", "3", "4", "5", "6"]
+    assert config["extruder_nozzle_diameter"] == ["0.4", "0.2", "0.4", "0.4", "0.4", "0.4", "0.4"]
+    assert config["extruder_nozzle_volume_type"][:2] == ["High Flow", "Standard"]
+    assert config["extruder_nozzle_stats"] == ["High Flow#1", "Standard#3|High Flow#2"]
+    assert config["extruder_nozzle_stats_new"] == config["extruder_nozzle_stats"]
+    assert config["extruder_ams_count"] == ["1#1|4#1", "1#0|4#2"]
+    assert config["has_filament_switcher"] == "1"
+
+
+def _plate_metadata(payload: bytes) -> list[dict[str, str]]:
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        root = ET.fromstring(archive.read(MODEL_SETTINGS_NAME))
+    return [
+        {entry.get("key", ""): entry.get("value", "") for entry in plate.findall("metadata")}
+        for plate in root.iter("plate")
+    ]
+
+
+def test_each_plate_of_the_export_states_the_projects_filament_map(
+    client: TestClient, model: str
+) -> None:
+    """#10229: as each plate of a project that Bambu Studio saved does."""
+    output_id = _plated(client, model, [[1], [2]], [9, 10])
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 200, response.text
+    config = _config(response.content)
+    plates = _plate_metadata(response.content)
+    assert len(plates) == 2
+    for plate in plates:
+        assert plate["filament_map_mode"] == config["filament_map_mode"]
+        assert plate["filament_maps"].split() == config["filament_map"]
+        assert plate.get("filament_volume_maps", "").split() == config.get(
+            "filament_volume_map", []
+        )
+
+
+def test_the_file_a_print_slices_keeps_its_own_nozzle_stats(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10229: the printer's state is written into the download only. The laid-out copy
+    is the file a print slices (`send.laid_out_for`), and it states the stats that steer
+    the slicer's grouping and none of the other keys."""
+    laid: list[tuple[send.Target, bytes]] = []
+    lay_out = send.laid_out_for
+
+    async def spy(payload: bytes, target: send.Target) -> bytes:
+        copy = await lay_out(payload, target)
+        laid.append((target, copy))
+        return copy
+
+    monkeypatch.setattr(export_module, "laid_out_for", spy)
+    output_id = prepared(client, model)
+    upload_route(COPY)
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 200, response.text
+    [(target, copy)] = laid
+    sliced = _config(copy)
+    assert target.nozzle_stats is not None
+    assert sliced["extruder_nozzle_stats"] == list(target.nozzle_stats)
+    assert sliced["extruder_nozzle_stats_new"] == list(target.nozzle_stats)
+    assert [key for key in PRINTER_KEYS if key in sliced] == [
+        "extruder_nozzle_stats",
+        "extruder_nozzle_stats_new",
+    ]
+    assert _config(response.content)["extruder_nozzle_stats"] != sliced["extruder_nozzle_stats"]
+
+
+def test_a_printer_whose_status_cannot_be_read_keeps_what_the_file_states(
+    client: TestClient, model: str, bambuddy: respx.MockRouter
+) -> None:
+    output_id = prepared(client, model)
+    upload_route(COPY)
+    bambuddy.get(f"{API}/printers/1/status").mock(return_value=httpx.Response(503))
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 200, response.text
+    config = _config(response.content)
+    assert "extruder_nozzle_count" not in config and "extruder_ams_count" not in config
 
 
 def _plain(response: httpx.Response) -> str:
@@ -663,6 +792,8 @@ def test_copy_settings_past_the_read_cap_are_a_422(
 #: that takes its arguments, as the slicer image's `/opt/bambu-studio/AppRun`. Read at
 #: import, since the API tests scrub every SCADBUDDY_* variable.
 BAMBU_STUDIO = os.environ.get("SCADBUDDY_TEST_BAMBU_STUDIO")
+#: Where the CLI test keeps each export it slices, read at import for the same reason.
+KEEP_EXPORT = os.environ.get("SCADBUDDY_TEST_KEEP_EXPORT")
 needs_bambu_studio = pytest.mark.skipif(
     not BAMBU_STUDIO, reason="SCADBUDDY_TEST_BAMBU_STUDIO names no Bambu Studio CLI"
 )
@@ -760,10 +891,10 @@ def test_bambu_studio_slices_every_plate_of_an_export(
     response = studio_client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
 
     assert response.status_code == 200, response.text
-    keep = os.environ.get("SCADBUDDY_TEST_KEEP_EXPORT")
-    if keep:
-        Path(keep).mkdir(parents=True, exist_ok=True)
-        (Path(keep) / f"export-{len(slots)}-{len(spools)}.3mf").write_bytes(response.content)
+    if KEEP_EXPORT:
+        Path(KEEP_EXPORT).mkdir(parents=True, exist_ok=True)
+        kept = Path(KEEP_EXPORT) / f"export-{len(slots)}-{len(spools)}.3mf"
+        kept.write_bytes(response.content)
     answer = _sliced(response.content, tmp_path / "studio", 0)
     assert answer["return_code"] == 0, (answer["error_string"], answer["log"][-3000:])
     assert "invalid config file" not in answer["log"]

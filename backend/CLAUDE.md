@@ -254,7 +254,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `render/repair.py` `repair_3mf` (#10166) is the print's "Repair the mesh"
   (`PrintRunRequest.repair_mesh`, a remembered choice, off when omitted): with Manifold
   (`manifold3d`) it rebuilds each part of a ScadBuddy-layout 3MF as a closed solid, drops
-  specks and zero-area triangles, unites touching pieces, trims below the bed and cuts out
+  specks and zero-area triangles, unites pieces that overlap or share a face, trims below the bed and cuts out
   small floating starts, and reports what it changed (`RepairReport`, which the check
   answers as `PrintCheck.mesh_repair`, or `mesh_repair_pending`, with the run's start, while a long repair
   runs; `repaired_3mf` keeps a file's repair by its hash for the check, the tower check
@@ -280,7 +280,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `tests/test_mesh_check_activity.py`, `tests/api/test_render_checks.py`. With `AnalysisRequest.repair_mesh` on, the analyzers judge that repaired
   copy (#10191, `analyzers/repaired.py` `judge_repaired`, called by `api/analyzers.py`
   `analysis_context`), and `AnalysisReport.mesh` says which mesh they judged. On an S3
-  store `POST /analyzers/run` measures no mesh in the API process (#10194): it joins
+  store where the mesh repair runs on the render worker (`slicing/component.py`
+  `Slicing.analyser`), `POST /analyzers/run` measures an output's mesh off the API
+  process (#10194): it joins
   or starts the file's `mesh_check` run (`workflows/mesh_check.py`, #10216; API side
   `slicing/mesh_analysis.py` `MeshAnalyses`, hook `render/analyser.py` `use_analyser`),
   and the report says `geometry_pending` until it ends
@@ -841,7 +843,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   and read the finished file from `printer_export/files.py` `ExportFiles`.
   The export plans every plate and joins the plates' plans (`printer_export.project_plan`,
   #10171); `project_config` refuses presets that are not one per filament of the file
-  (`ProjectFilamentsError`). With `SCADBUDDY_TEST_BAMBU_STUDIO` naming a Bambu Studio CLI
+  (`ProjectFilamentsError`), and writes each value as Bambu Studio writes its option's type
+  (`studio_value`, #10229; the types are the generated `option_types.py`,
+  `scripts/generate_option_types.py <version>`, which a Bambu Studio bump runs again).
+  The export also states the printer's own nozzles and AMS units
+  (`bambuddy/machine_state.py`); a print's file never does. With `SCADBUDDY_TEST_BAMBU_STUDIO` naming a Bambu Studio CLI
   (a program that takes its arguments), `tests/api/test_printer_export.py`
   `test_bambu_studio_slices_every_plate_of_an_export` slices real exports with it.
   `process_values.py` `applied_to_copy` applies the filament presets' process

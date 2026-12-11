@@ -3,7 +3,7 @@ would slice, with the presets that slice would load packaged in its
 ``Metadata/project_settings.config``, so Bambu Studio opens it ready to slice with no
 preset installed.
 
-It is the plan of a print of every plate (:func:`~scadbuddy.bambuddy.preview.planned_slice`
+It is the plan of a print of every plate (:func:`~scadbuddy.bambuddy.preview.planned_for_printer`
 with ``all_plates``, #10171): the same layout (``send._laid_out_for``), spools, presets
 and overrides, each plate's plan joined into one for the file (:func:`project_plan`), so
 every filament of the file has its own preset. Two things differ. The laid-out copy is
@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import io
-import json
 import zipfile
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -30,8 +29,9 @@ from scadbuddy.bambuddy.choices import ChoicesView
 from scadbuddy.bambuddy.client import BambuddyClient
 from scadbuddy.bambuddy.dispatch import SlicePlan
 from scadbuddy.bambuddy.filaments import FilamentPlan, seed_plan
+from scadbuddy.bambuddy.machine_state import machine_state
 from scadbuddy.bambuddy.models import PresetRef, ProcessValue
-from scadbuddy.bambuddy.preview import planned_slice
+from scadbuddy.bambuddy.preview import planned_for_printer
 from scadbuddy.bambuddy.print_run import PlatePlan, PrintRunRequest, RunRoute, known_slots
 from scadbuddy.bambuddy.print_source import OutputSource, PrintFile, _spool_colours
 from scadbuddy.bambuddy.resolver import PrintChoices
@@ -46,6 +46,7 @@ from scadbuddy.render.bambu3mf import (
     FilamentMap,
     PartOverrides,
     PlateOverrides,
+    plate_maps_entry,
     read_project_settings,
     rezipped,
 )
@@ -56,7 +57,9 @@ from scadbuddy.slicing.project import (
     ProjectFilamentsError,
     TooManyFilamentsError,
     check_filament_count,
-    project_settings,
+    machine_options,
+    project_config,
+    settings_file,
 )
 from scadbuddy.slicing.start import NativeSliceStarter
 
@@ -292,14 +295,14 @@ async def printer_export(
 ) -> bytes:
     """``source``'s 3MF as the project a print of ``request`` slices (the module's
     docstring). ``route``, ``sb`` and ``reads`` are
-    :func:`~scadbuddy.bambuddy.preview.planned_slice`'s. Each refusal is the run's own:
+    :func:`~scadbuddy.bambuddy.preview.planned_for_printer`'s. Each refusal is the run's own:
     a slot with no spool, a printer the plan cannot serve, a layout that does not fit
     (422), a preset this Bambu Studio lacks (422), no profiles (503)."""
     payload = await source.fetched_3mf(client)
     if payload is not None:
         # Before any plan: nothing is sized by a count past the limit.
         _bounded(payload, source)
-    planned = await planned_slice(
+    planned, printer = await planned_for_printer(
         client,
         source,
         # The presets and overrides of a native slice, whatever slices the prints: the
@@ -351,9 +354,15 @@ async def printer_export(
         # (#9992), over the whole file.
         copy, process, _ = applied_to_copy(laid_out, files, plan, None)
         packaged = files.model_copy(update={"process": process})
-        own = json.dumps(_own_config(copy)).encode()
-        config = project_settings(own, packaged, native.profiles)
-        return rezipped(copy, {PROJECT_SETTINGS_NAME: config})
+        config = project_config(_own_config(copy), packaged, native.profiles)
+        if printer is not None:
+            # What the printer has, over the stats that steer a slice's grouping (#10229).
+            # Read with the printer preset alone: the file's own config is the upload's.
+            config.update(machine_state(printer, machine_options(packaged)))
+        return rezipped(
+            copy,
+            {**plate_maps_entry(copy, config), PROJECT_SETTINGS_NAME: settings_file(config)},
+        )
 
     try:
         return await asyncio.to_thread(written)

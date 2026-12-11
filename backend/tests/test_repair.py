@@ -21,6 +21,7 @@ from scadbuddy.bambuddy.runs import run_key
 from scadbuddy.bambuddy.send import Target, _laid_out_for
 from scadbuddy.orders.printing import COMPARED_SETUP
 from scadbuddy.orders.quote import SETUP_FIELDS
+from scadbuddy.render import geometry as geometry_module
 from scadbuddy.render import repair
 from scadbuddy.render.bambu3mf import (
     PROJECT_SETTINGS_NAME,
@@ -31,6 +32,7 @@ from scadbuddy.render.bambu3mf import (
 )
 from scadbuddy.render.geometry import (
     LAYER_MM,
+    SPECK_MM3,
     FloatingStart,
     GeometryAnalysis,
     analyze_3mf,
@@ -96,9 +98,12 @@ def _analysis(payload: bytes) -> GeometryAnalysis:
 
 def _assert_closed_solids(payload: bytes) -> None:
     """Every part is a closed solid: no open or non-manifold edge as the analysis counts
-    them, and Manifold reads it as a solid with volume."""
+    them, each edge's two triangles paired by the file's own vertex indices (what
+    Bambu Studio counts), and Manifold reads it as a solid with volume."""
     for mesh in _meshes(payload):
         assert edge_defects(mesh) == (0, 0)
+        _, uses, _ = geometry_module._edge_uses(np.asarray(mesh.faces, dtype=np.int64))
+        assert (uses == 2).all()
         solid = manifold3d.Manifold(
             manifold3d.Mesh64(
                 vert_properties=np.asarray(mesh.vertices, dtype=np.float64),
@@ -220,7 +225,7 @@ def test_pieces_that_touch_or_overlap_are_united(tmp_path: Path) -> None:
     edges where they meet have four faces, and the faces between them are inside."""
     overlapping = _box((4, 4, 4), at=(8, 3, 6))
     payload = _file(tmp_path, _joined(_table(), overlapping))
-    assert sum(edge_defects(mesh)[1] for mesh in _meshes(payload)) > 0
+    assert _analysis(payload).parts[0].touching_edges
 
     repaired, report = repair_3mf(payload)
 
@@ -229,7 +234,129 @@ def test_pieces_that_touch_or_overlap_are_united(tmp_path: Path) -> None:
     # The legs, the top, and the box's part above the top; what overlapped counts once.
     assert part.volume_after_mm3 == pytest.approx(2 * 4 * 10 * 5 + 20 * 10 * 2 + 4 * 4 * 3)
     _assert_closed_solids(repaired)
-    assert report.summary == "3 touching pieces merged"
+    assert report.summary == "3 pieces that overlapped or shared a face merged"
+
+
+def test_cubes_that_share_only_an_edge_stay_two_solids_that_touch(tmp_path: Path) -> None:
+    """#10238: no volume joins them, so there is nothing to unite and nothing to
+    rewrite; the analysis and the repair agree that the part is closed."""
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((10, 10, 10), at=(10, 10, 0))))
+    [part] = _analysis(payload).parts
+    assert (part.open_edges, part.non_manifold_edges, part.touching_edges) == (0, 0, 1)
+
+    repaired, report = repair_3mf(payload)
+
+    assert repaired is payload
+    assert report.objects[0].parts[0].pieces_merged == 0
+    assert report.summary == "nothing to repair"
+    _assert_closed_solids(repaired)
+
+
+def test_cubes_that_share_a_face_are_united_and_no_edge_touches_after(tmp_path: Path) -> None:
+    """#10238: the face the two shells share is inside the part; the repair removes it."""
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((10, 10, 10), at=(10, 0, 0))))
+    assert _analysis(payload).parts[0].touching_edges
+
+    repaired, report = repair_3mf(payload)
+
+    assert report.objects[0].parts[0].pieces_merged == 1
+    [part] = _analysis(repaired).parts
+    assert (part.open_edges, part.non_manifold_edges, part.touching_edges) == (0, 0, 0)
+    assert part.volume_mm3 == pytest.approx(2000.0)
+    _assert_closed_solids(repaired)
+
+
+def test_a_solid_that_touches_itself_is_closed_before_and_after(tmp_path: Path) -> None:
+    """#10238: two cubes that share an edge under a slab that joins them. The repair
+    unites the three shells into one solid, which touches itself along that edge; the
+    analysis of the repaired file counts no non-manifold edge there."""
+    payload = _file(
+        tmp_path,
+        _joined(
+            _box((10, 10, 10)), _box((10, 10, 10), at=(10, 10, 0)), _box((20, 20, 2), at=(0, 0, 10))
+        ),
+    )
+
+    repaired, report = repair_3mf(payload)
+
+    assert report.objects[0].parts[0].pieces_merged == 2
+    [part] = _analysis(repaired).parts
+    assert (part.open_edges, part.non_manifold_edges, part.touching_edges) == (0, 0, 1)
+    _assert_closed_solids(repaired)
+
+
+def test_a_part_closed_only_with_its_vertices_merged_is_written_with_shared_indices(
+    tmp_path: Path,
+) -> None:
+    """#10238: a closed surface whose triangles share no vertex index was left as found,
+    with every edge open as Bambu Studio counts them."""
+    box = _box((10, 10, 10))
+    soup = trimesh.Trimesh(
+        vertices=box.vertices[box.faces].reshape(-1, 3),
+        faces=np.arange(3 * len(box.faces)).reshape(-1, 3),
+        process=False,
+    )
+    payload = _file(tmp_path, soup)
+    [found] = _meshes(payload)
+    _, uses, _ = geometry_module._edge_uses(np.asarray(found.faces, dtype=np.int64))
+    assert (uses == 1).all()
+
+    repaired, report = repair_3mf(payload)
+
+    [part] = report.objects[0].parts
+    assert part.changed and part.reindexed
+    assert part.volume_after_mm3 == pytest.approx(1000.0)
+    assert report.summary == "1 part written with every edge paired"
+    _assert_closed_solids(repaired)
+    again, _ = repair_3mf(repaired)
+    assert again is repaired
+
+
+def test_cubes_that_share_an_edges_vertex_indices_are_written_with_the_edge_paired(
+    tmp_path: Path,
+) -> None:
+    """#10238: the edge's four triangles name the same two vertex indices, a
+    non-manifold edge as the checks and Bambu Studio count it. The repair writes each
+    cube's triangles on vertices of its own."""
+    shared = _joined(_box((10, 10, 10)), _box((10, 10, 10), at=(10, 10, 0)))
+    shared.merge_vertices()
+    payload = _file(tmp_path, shared)
+    [found] = _analysis(payload).parts
+    assert (found.open_edges, found.non_manifold_edges) == (0, 1)
+
+    repaired, report = repair_3mf(payload)
+
+    [part] = report.objects[0].parts
+    assert part.changed and part.reindexed
+    assert report.summary == "1 part written with every edge paired"
+    [after] = _analysis(repaired).parts
+    assert (after.open_edges, after.non_manifold_edges, after.touching_edges) == (0, 0, 1)
+    _assert_closed_solids(repaired)
+
+
+def test_a_piece_with_no_volume_that_touches_the_part_is_dropped(tmp_path: Path) -> None:
+    """#10238: the repaired sculpt of #10166 kept flat shells of a few triangles, each
+    joined to the part along an edge, so the speck pass read them as the part itself."""
+    cube = _box((10, 10, 10))
+    # A wedge on the cube's top edge, 0.002 mm thick: closed by its own indices, and
+    # less volume than a speck.
+    wedge = trimesh.Trimesh(
+        vertices=np.array([[0, 0, 10], [10, 0, 10], [5, -3, 13], [5, -3, 13.002]]),
+        faces=np.array([[0, 1, 2], [1, 0, 3], [0, 2, 3], [2, 1, 3]]),
+        process=False,
+    )
+    assert 0 < abs(wedge.volume) < SPECK_MM3
+    payload = _file(tmp_path, _joined(cube, wedge))
+    # The analysis reads the wedge as part of the cube's island: no loose piece.
+    assert _analysis(payload).loose_pieces == []
+
+    repaired, report = repair_3mf(payload)
+
+    [part] = report.objects[0].parts
+    assert (part.specks_removed, part.triangles_after) == (1, 12)
+    assert part.specks_mm3 == pytest.approx(abs(wedge.volume))
+    _assert_closed_solids(repaired)
+    assert report.summary == "1 loose piece removed"
 
 
 def test_a_part_that_dips_under_the_others_is_trimmed_to_the_bed(tmp_path: Path) -> None:
@@ -278,7 +405,9 @@ def test_a_small_floating_start_is_cut_out_a_layer_at_a_time(tmp_path: Path) -> 
     # The table itself is what it was: its volume less nothing.
     assert each.parts[0].volume_after_mm3 == pytest.approx(2 * 4 * 10 * 5 + 20 * 10 * 2, abs=0.2)
     _assert_closed_solids(repaired)
-    assert report.summary == "3 touching pieces merged; 3 floating starts removed"
+    assert report.summary == (
+        "3 pieces that overlapped or shared a face merged; 3 floating starts removed"
+    )
 
 
 def test_a_large_floating_start_is_left_and_counted(tmp_path: Path) -> None:
@@ -288,7 +417,63 @@ def test_a_large_floating_start_is_left_and_counted(tmp_path: Path) -> None:
     assert repaired is payload
     [each] = report.objects
     assert (each.floating_removed, each.floating_left) == (0, 1)
-    assert report.summary == "1 floating start left"
+    assert report.summary == "1 floating region remains; it needs supports"
+
+
+def test_the_report_says_that_what_floats_and_is_left_needs_supports(tmp_path: Path) -> None:
+    """#10239: the repair cuts the small start and leaves the two large ones; the
+    report says that they remain, and the mesh check of the repaired file lists them."""
+    payload = _file(
+        tmp_path,
+        _joined(
+            _table(),
+            _stalactite(),
+            _box((5, 5, 1), at=(25, 0, 3)),
+            _box((5, 5, 1), at=(35, 0, 3)),
+        ),
+    )
+
+    repaired, report = repair_3mf(payload)
+
+    [each] = report.objects
+    assert (each.floating_removed, each.floating_left, each.floating_uncut) == (3, 2, 0)
+    assert report.summary.endswith(
+        "3 floating starts removed; 2 floating regions remain; they need supports"
+    )
+    assert _analysis(repaired).floating_total == 2
+
+
+def test_a_block_narrower_than_a_line_in_mid_air_is_not_cut_out(tmp_path: Path) -> None:
+    """#10239: the slicer prints nothing of it and warns of nothing, so it is no
+    floating start, and the repair reports none removed."""
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.2, 0.2, 2), at=(15, 5, 5))))
+    assert _analysis(payload).floating_total == 0
+
+    repaired, report = repair_3mf(payload)
+
+    assert repaired is payload
+    assert report.objects[0].floating_removed == 0
+    assert report.summary == "nothing to repair"
+
+
+def test_a_start_two_layers_over_a_cut_is_found_in_the_next_round(tmp_path: Path) -> None:
+    """A layer rests on the two under it, so a round after a cut checks the two layers
+    over the cut. A 1 mm block hangs under the table's top on a pin one layer high: the
+    block's lowest layer is cut, the pin is no support, and the layer over the pin
+    then floats."""
+    block = _box((1, 1, 0.2), at=(10, 5, 4.2))
+    pin = _box((0.2, 0.2, 0.2), at=(10.4, 5.4, 4.4))
+    upper = _box((1, 1, 0.4 + 0.3), at=(10, 5, 4.6))
+    payload = _file(tmp_path, _joined(_table(), block, pin, upper))
+    assert _analysis(payload).floating_total == 1
+
+    repaired, report = repair_3mf(payload)
+
+    [each] = report.objects
+    assert each.floating_left == 0
+    assert each.floating_removed == 3
+    assert _analysis(repaired).floating_total == 0
+    _assert_closed_solids(repaired)
 
 
 def test_the_rounds_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -298,7 +483,12 @@ def test_the_rounds_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     repaired, report = repair_3mf(payload)
     [each] = report.objects
     assert (each.floating_rounds, each.floating_removed) == (FLOAT_ROUNDS, FLOAT_ROUNDS)
-    assert each.floating_left == 1
+    assert (each.floating_left, each.floating_uncut) == (1, 1)
+    # Not "needs supports": the repair cuts a start this small, and stopped.
+    assert report.summary.endswith(
+        f"{FLOAT_ROUNDS} floating starts removed; "
+        "1 small floating start left when the repair's rounds ran out"
+    )
     _assert_closed_solids(repaired)
 
     # The work is bounded by the triangles read, never by a clock, so the same file
@@ -311,10 +501,11 @@ def test_the_rounds_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
 def test_a_cut_leaves_a_supported_ledge_beside_the_floating_start(tmp_path: Path) -> None:
     """A leg widens by 0.2 mm at 4.4 mm (a ledge its own wall supports). A stalactite
-    hangs one empty grid cell from that ledge. The cut takes the stalactite's lowest
-    layer and no notch out of the ledge; the layers above then start within reach of
-    the ledge, so the check counts them as held."""
-    ledge = _box((4.2, 10, 0.6), at=(0, 0, 4.4))
+    hangs one empty grid cell from that ledge. The cuts take the stalactite and no
+    notch out of the ledge. Each layer of the stalactite is clear of the ledge, so
+    none rests on it (#10239: the slicer warns of a block 0.1 mm clear of the layer
+    under it)."""
+    ledge = _box((0.2, 10, 0.6), at=(4, 0, 4.4))
     hanging = _box((0.6, 0.6, 0.6 + 0.3), at=(4.325, 5, 4.4))
     payload = _file(tmp_path, _joined(_table(), ledge, hanging))
     assert _analysis(payload).floating_total == 1
@@ -325,9 +516,8 @@ def test_a_cut_leaves_a_supported_ledge_beside_the_floating_start(tmp_path: Path
     assert each.floating_left == 0
     assert _analysis(repaired).floating_total == 0
     table = 2 * 4 * 10 * 5 + 20 * 10 * 2
-    held = 0.6 * 0.6 * (0.6 - LAYER_MM)
-    assert each.floating_removed == 1
-    assert each.parts[0].volume_after_mm3 == pytest.approx(table + 0.2 * 10 * 0.6 + held, abs=1e-3)
+    assert each.floating_removed == 3
+    assert each.parts[0].volume_after_mm3 == pytest.approx(table + 0.2 * 10 * 0.6, abs=1e-2)
     _assert_closed_solids(repaired)
 
 

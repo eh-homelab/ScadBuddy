@@ -1,6 +1,7 @@
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { elapsedText, useElapsedSeconds } from '../lib/elapsed'
+import { isEmbedded } from '../lib/embed'
 import {
   OUTPUT_DOWNLOADS,
   useOutputDownloads,
@@ -8,6 +9,9 @@ import {
   type OutputDownloadsState,
 } from '../lib/outputDownload'
 import { Spinner } from './ui/spinner'
+
+/** Said with the wait inside Bambuddy's frame, where the download goes through a window opened at the press. */
+export const MAKING_IN_FRAME_TEXT = 'Keep the new window open: the download starts there.'
 
 interface Look {
   /** `button`: the action bar's outline buttons. `link`: text links, for a row. */
@@ -68,6 +72,8 @@ export function OutputDownloadButtons({
       {making && (
         <span role="status" data-testid="download-making" className="text-[12px] text-muted-foreground">
           {making}: <span className="tabular-nums">{elapsedText(elapsed)}</span>
+          {/* #612: the download's window opened at the press and stays blank until the file is there. */}
+          {isEmbedded() && <> {MAKING_IN_FRAME_TEXT}</>}
         </span>
       )}
       {showError && downloads.error && (

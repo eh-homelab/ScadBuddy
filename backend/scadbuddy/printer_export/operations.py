@@ -23,8 +23,13 @@ if TYPE_CHECKING:
     from scadbuddy.api.printing import ExportReads
     from scadbuddy.core.components import Components, Core
 
-#: One export. The largest measured took 220 s as a held request on prod (#10194).
-EXPORT_TIMEOUT = timedelta(minutes=20)
+#: One attempt of an export. The largest measured took 222 s as a held request on prod
+#: (#10194). Every attempt of the kind (``run_attempts``) ends inside the time the page
+#: follows an operation (`frontend/src/api/client.ts` `printRunPoll.operationFollowMs`),
+#: so the page does not give up on an export that still runs.
+EXPORT_TIMEOUT = timedelta(minutes=6)
+#: How often an export is tried.
+EXPORT_ATTEMPTS = 3
 
 
 def _reads(core: Core, components: Components) -> ExportReads:
@@ -89,7 +94,7 @@ def _kinds(core: Core, components: Components) -> list[OperationKind]:
             queue="library",
             # A run Temporal timed out or a worker's restart cut short is made again:
             # the file is the same bytes under the same name.
-            run_attempts=3,
+            run_attempts=EXPORT_ATTEMPTS,
             run_timeout=EXPORT_TIMEOUT,
             answers_running=True,
             where="the output's downloads",

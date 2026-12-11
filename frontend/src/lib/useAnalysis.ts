@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import type { AnalysisReport, AnalysisRequest, AnalysisTarget } from '../api/types'
 import { useAsync } from './useAsync'
@@ -12,6 +12,13 @@ export const ANALYSIS_DEBOUNCE_MS = 300
  * `geometry_pending`, the next run is read.
  */
 export const ANALYSIS_REPAIR_POLL_MS = 2_000
+/** The longest wait between two such reads: each wait is half as long again as the last. */
+export const ANALYSIS_POLL_MAX_MS = 30_000
+
+/** The wait before read number `reads` (from 0) of a report that is still pending. */
+export function analysisPollMs(reads: number): number {
+  return Math.min(ANALYSIS_POLL_MAX_MS, Math.round(ANALYSIS_REPAIR_POLL_MS * 1.5 ** reads))
+}
 
 export interface Analysis {
   /** The newest report for this subject; the previous one stays while a re-run reads. */
@@ -40,7 +47,9 @@ export interface Analysis {
  * is `repair_pending` and it holds no mesh finding: the run is read again
  * `ANALYSIS_REPAIR_POLL_MS` later, until the repair is there. A report of a large file
  * answers before the mesh is measured (#10194, `geometry_pending`, the mesh checks in
- * `skipped`); it is read again the same way, until the measurement is there.
+ * `skipped`); it is read again the same way, until the measurement is there. Each
+ * wait is longer than the last, up to `ANALYSIS_POLL_MAX_MS` (`analysisPollMs`), so a
+ * run that nothing ends does not ask the server every two seconds for its whole time.
  */
 export function useAnalysis(
   target: AnalysisTarget | undefined,
@@ -67,11 +76,19 @@ export function useAnalysis(
   const answered = state.data
   const pending = !state.error && (answered?.mesh === 'repair_pending' || answered?.geometry_pending === true)
   const { reload } = state
+  /** The pending reads of this subject and request so far. */
+  const polls = useRef({ of: '', reads: 0 })
   useEffect(() => {
+    const of = `${subject}\n${key}`
+    // An answer that is not pending ends the count; a read on its way (no answer yet) does not.
+    if (polls.current.of !== of || (!pending && answered != null)) polls.current = { of, reads: 0 }
     if (!pending) return
-    const timer = setTimeout(reload, ANALYSIS_REPAIR_POLL_MS)
+    const timer = setTimeout(() => {
+      polls.current.reads += 1
+      reload()
+    }, analysisPollMs(polls.current.reads))
     return () => clearTimeout(timer)
-  }, [pending, answered, reload])
+  }, [pending, answered, reload, subject, key])
 
   // Kept across re-runs of the same subject, so a change of nozzle does not blank the list
   // while the new answer is on its way.

@@ -55,12 +55,14 @@ from scadbuddy.render.plate import plate_for
 from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.schema import ParamValue
 from scadbuddy.store.download_cache import DownloadCache
-from scadbuddy.workflows.mesh_check import SCHEDULE_TO_CLOSE
 
 logger = logging.getLogger(__name__)
 
-#: The wait of a caller that must have the analysis: every attempt of its run.
-GEOMETRY_WAIT_END_S = SCHEDULE_TO_CLOSE.total_seconds()
+#: The longest a caller that must have the analysis (a fix route, a print's accepted
+#: fixes) waits for it. Past it the mesh checks are in ``skipped`` with
+#: :data:`GEOMETRY_PENDING`, the measurement runs on, and the caller asks again. A 3MF of
+#: 741,040 triangles was measured in about 40 s on a laptop and 150 s on prod (#10194).
+GEOMETRY_WAIT_END_S = 300.0
 NO_BAMBUDDY = "Bambuddy is not configured"
 #: Why the mesh checks did not run while the file's mesh is measured (#10194).
 GEOMETRY_PENDING = "the mesh is still being measured; the mesh checks come after that"
