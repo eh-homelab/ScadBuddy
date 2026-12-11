@@ -66,7 +66,8 @@ off). On, the copy the print slices is repaired before it is laid out
 worker each layout runs in a child process, `bambuddy/layout_child.py`, #10237): each part is
 rebuilt as a closed solid with Manifold, its loose specks and zero-area triangles are
 dropped, its pieces that overlap or share a face are united (pieces that meet only
-along an edge stay separate solids), what dips below the bed is trimmed, and small
+along an edge stay separate solids; the report counts the pieces the union merged and the
+pieces it separated apart, `PartRepair.pieces_merged`, `pieces_separated`), what dips below the bed is trimmed, and small
 floating starts are cut out a layer at a time; a larger one is left and the report says
 that it needs supports. The stored file is never changed, and a
 repaired copy has its own key (`send.Target.key`). A sliced file, a file ScadBuddy did
@@ -334,6 +335,22 @@ answered `geometry_pending` in 6.1 s, each later run in 5.9 s to 9.6 s, and the 
 took 2.8 s. About 3 s of each answer is the route's other work on this file, which this
 change does not move. On prod the same file's first run took 151.6 s before the change
 (#10194).
+
+Part of that work was plate fit (SB4001), which laid the whole file out
+(`replate_3mf`) on each run of the checks (#10289). It lays out only a file of more
+than one plate, whose plates it judges one by one, and keeps the answer by the file's
+sha256, the plate and the tower choice (`analyzers/builtin.py` `_multi_plate_problem`,
+`_PLATE_PROBLEMS`); a file of one plate is judged by its box. Measured on 2026-12-11
+(the same machine, file and method, repair off, a check and a run of the checks sent
+together, four rounds): each run of the checks took 6.2 s to 9.6 s before (the layout
+2.2 s to 2.5 s of each), and 3.6 s to 5.2 s after.
+
+A worker's read of a CRUD route that the API took and did not answer in time
+(`httpx.ReadTimeout`) is tried again within `crud/client.py` `READ_BUDGET`, not
+`UNAVAILABLE_BUDGET`, which every other failure keeps (#10289): on prod a preview slice's read of its
+presets (`crud/print.py` `documents`) timed out three times while the API worked on a
+large file, and the slice's attempt failed. A write, and a call that names its own
+budget, keep theirs.
 
 ### The background mesh check
 
