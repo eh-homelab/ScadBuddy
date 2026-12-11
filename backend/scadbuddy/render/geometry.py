@@ -111,15 +111,45 @@ Methods and their limits
     build item known (:func:`analyze_3mf`, a plate of one build item), a part that
     reaches below z 0 once placed is reported too.
 
-    *Floating starts* (#10166). The parts together are cut level at the middle of each
-    :data:`LAYER_MM` layer up from the bed and each cut is drawn on a grid of
+    *Floating starts* (#10166, #10239). The parts together are cut level at the middle
+    of each :data:`LAYER_MM` layer up from the bed and each cut is drawn on a grid of
     :data:`FLOAT_CELL_MM` cells (a row's cells flip at each boundary crossing, so a
-    part must be closed). An island of a layer that touches no cell of the layer
-    below, grown by :data:`FLOAT_REACH_CELLS` cells, starts in mid-air. The first
-    layer rests on the bed. A mesh can be an imported, untrusted model, so every
+    part must be closed). The rule is Bambu Studio's for its "floating regions"
+    warning, as far as a grid can follow it (``TreeSupport::detect_overhangs`` in
+    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Support/TreeSupport.cpp,
+    which ``PrintObject::is_support_necessary`` in
+    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/PrintObject.cpp
+    runs when supports are off):
+
+    - Only what a line can print counts, as an island and as support
+      (:func:`_extrudable`; the slicer's ``lslices_extrudable``): a layer less what is
+      narrower than :data:`LINE_WIDTH_MM`. A narrow rim beside a wide region stays, as
+      part of that region; a piece of rim that the grid shows apart from it is no
+      island (the slicer drops an island narrower than a fifth of a line width).
+    - An island starts in mid-air when it touches no cell of the layer below, grown
+      by :data:`FLOAT_REACH_CELLS` cells, and none of the layer under that one (the
+      slicer looks two layers down, and grows the island by a tenth of a line width).
+    - The first layer rests on the bed.
+
+    Measured 2026-12-10 with the v02.09.02.62 CLI (H2C 0.4 nozzle, "0.20mm Standard
+    @BBL H2C", supports off) on a 20 mm cube with a block in mid-air beside it: a
+    0.3 mm block gets no warning and a 0.6 mm one gets it; a 2 mm block that rests on
+    a 0.3 mm pin two layers high gets it, and on a pin one layer high does not; a
+    block 0.1 mm clear of the column under it gets it, and one that touches the
+    column does not.
+
+    What the slicer says that this check does not: it names an island of 100 mm² or
+    more a "floating cantilever", where this check lists it with the others; and it
+    cuts each part on its own before it joins them, so a sliver between two parts
+    that is narrower than a line can be an island of its own for the slicer and part
+    of its neighbour, or nothing, here (#10239: the slicer warned of floating regions
+    on a four-part model, and not on the same model with its parts united into one).
+
+    A mesh can be an imported, untrusted model, so every
     allocation is bounded: the grid has at most :data:`FLOAT_MAX_CELLS` cells and
     :data:`FLOAT_MAX_SIDE` cells along a side, and the layers times the cells stay
-    under :data:`FLOAT_MAX_GRID_WORK` (coarser cells on a larger model); the check
+    under :data:`FLOAT_MAX_GRID_WORK` (coarser cells on a larger model; with cells
+    wider than half a line width nothing is taken as too narrow to print); the check
     stops after :data:`FLOAT_MAX_LAYERS` layers (``floating_truncated``). It is
     skipped, with the reason in ``floating_skipped``, when a part is a split mesh or
     has an open edge (``open_part``), when a coordinate is not finite or the model is
@@ -184,8 +214,9 @@ from scadbuddy.render.split import ColourPart, normalise_colour
 #: Bumped whenever a measurement changes meaning, so a cached analysis written by
 #: an older version is computed again rather than served. 3: weak joints (#2146).
 #: 4: bed gaps, floating starts and loose pieces (#10166). 5: an edge where closed
-#: surfaces only touch is no non-manifold edge (#10238).
-ANALYSIS_VERSION = 5
+#: surfaces only touch is no non-manifold edge (#10238). 6: the floating starts follow
+#: the slicer's rule (#10239).
+ANALYSIS_VERSION = 6
 
 #: Overhang buckets, in degrees below horizontal.
 OVERHANG_ANGLES = (45, 60, 75)
@@ -243,7 +274,10 @@ MAX_LOOSE_BOXES = 20
 FLOAT_CELL_MM = 0.1
 FLOAT_MAX_CELLS = 1 << 21
 FLOAT_MAX_LAYERS = 2000
-FLOAT_REACH_CELLS = 2
+#: How far, in cells, an island may be from the layer under it and still rest on it:
+#: the next cell. The slicer grows the island by a tenth of a line width, less than
+#: a cell.
+FLOAT_REACH_CELLS = 1
 #: The floating check's bounds against a hostile mesh (an imported model is untrusted).
 #: The grid's longest side in cells, so a long thin model cannot make a huge grid.
 FLOAT_MAX_SIDE = 1 << 14
@@ -1207,14 +1241,39 @@ def _reach(mask: npt.NDArray[np.bool_], cells: int) -> npt.NDArray[np.bool_]:
     return grown
 
 
+def _extrudable(
+    layer: npt.NDArray[np.bool_], cell: float
+) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]:
+    """The cells of ``layer`` that a line can print, and the cells among them that are
+    half a line width or more inside the layer (the core). The first is the layer
+    less what is narrower than :data:`LINE_WIDTH_MM`, as the slicer makes it
+    (``lslices_extrudable``: the layer shrunk by half a line width, grown by a whole
+    one, and cut to the layer), so a narrow rim beside a wide region stays. With cells
+    wider than half a line width the grid cannot tell, and the layer comes back whole,
+    all of it core."""
+    cells = round(LINE_WIDTH_MM / 2 / cell)
+    if cells < 1 or not layer.any():
+        return layer, layer
+    core = ~_reach(~layer, cells)
+    if not core.any():
+        return core, core
+    return layer & _reach(core, 2 * cells), core
+
+
 def _unsupported_islands(
-    layer: npt.NDArray[np.bool_], support: npt.NDArray[np.bool_], limit: int
+    layer: npt.NDArray[np.bool_],
+    support: npt.NDArray[np.bool_],
+    limit: int,
+    core: npt.NDArray[np.bool_],
 ) -> tuple[list[tuple[int, int, int, int, int, float, float]], int]:
     """The islands of ``layer`` (cells joined by a side or a corner) with no cell in
-    ``support``, and how many there are: each of the first ``limit`` as its cell
-    count, its first and last row, its first and last column, and its centre (column,
-    row). Islands are found over each row's runs of cells, so the cost follows the
-    outline, not the area; only ``limit`` of them are measured one by one."""
+    ``support`` and a cell in ``core``, and how many there are: each of the first
+    ``limit`` as its cell count, its first and last row, its first and last column,
+    and its centre (column, row). An island with no cell of the core is a rim that
+    the grid shows apart from the wide region it belongs to: narrower than a line,
+    and no start. Islands are found over each row's runs of cells, so the cost
+    follows the outline, not the area; only ``limit`` of them are measured one by
+    one."""
     rows, columns = layer.shape
     width = columns + 1
     padded = np.zeros((rows, width + 1), dtype=bool)
@@ -1230,6 +1289,8 @@ def _unsupported_islands(
     held[:-1] = (layer & support).reshape(-1)
     bounds = np.stack([run_row * columns + run_start, run_row * columns + run_end], axis=1)
     supported = np.add.reduceat(held, bounds.reshape(-1))[0::2] > 0
+    held[:-1] = (layer & core).reshape(-1)
+    wide = np.add.reduceat(held, bounds.reshape(-1))[0::2] > 0
     # Each run's neighbours in the row above it: runs are in row then column order,
     # and one row's runs do not overlap, so the ones a run touches are consecutive.
     start_key = run_row * width + run_start
@@ -1252,7 +1313,9 @@ def _unsupported_islands(
         labels = updated
     island_supported = np.zeros(len(run_row), dtype=bool)
     np.logical_or.at(island_supported, labels, supported)
-    floating = np.flatnonzero(~island_supported[labels])
+    island_wide = np.zeros(len(run_row), dtype=bool)
+    np.logical_or.at(island_wide, labels, wide)
+    floating = np.flatnonzero(~island_supported[labels] & island_wide[labels])
     found: list[tuple[int, int, int, int, int, float, float]] = []
     unsupported = np.unique(labels[floating])
     for island in unsupported[:limit]:
@@ -1289,7 +1352,7 @@ def floating_starts(
     the reason in :attr:`FloatingCheck.skipped`.
 
     ``only`` judges those layers alone (a layer's index is :func:`floating_layer` of a
-    start's ``z``), each against the layer below it, on the grid that ``low`` and
+    start's ``z``), each against the two layers below it, on the grid that ``low`` and
     ``high`` give: the same starts a whole check finds in those layers, for a caller
     that changed the meshes in a few layers and kept the corners (`render/repair.py`
     `_defloat`). ``total`` then counts those layers' starts."""
@@ -1356,7 +1419,7 @@ def _floating_layers(
     only: Collection[int] | None = None,
 ) -> FloatingCheck:
     """:func:`floating_starts` over its listed triangles, layer by layer (the layers of
-    ``only`` when given, each with the layer below it drawn first). Raises
+    ``only`` when given, each with the two layers below it drawn first). Raises
     :class:`_FloatingBudgetError` past :data:`FLOAT_MAX_CROSSINGS`."""
     crossings = 0
 
@@ -1374,18 +1437,28 @@ def _floating_layers(
 
     found: list[FloatingStart] = []
     total = 0
-    below: npt.NDArray[np.bool_] | None = None
-    below_index = -1
+    # The printable cells of the layers drawn last: a layer is judged against the two
+    # under it.
+    printable: dict[int, tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]] = {}
+
+    def extrudable(index: int) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]:
+        if index not in printable:
+            printable[index] = _extrudable(drawn(index), cell)
+        return printable[index]
+
     judged = range(layers) if only is None else sorted({i for i in only if 0 <= i < layers})
     for index in judged:
-        if index > 0 and below_index != index - 1:
-            below = drawn(index - 1)
-        layer = drawn(index)
-        below_index = index
-        if below is not None and layer.any():
-            support = _reach(below, FLOAT_REACH_CELLS)
+        for old in [kept for kept in printable if kept < index - 2]:
+            del printable[old]
+        # Lowest first, so a whole check draws each layer once and in order.
+        under = [extrudable(lower)[0] for lower in (index - 2, index - 1) if lower >= 0]
+        layer, core = extrudable(index)
+        if under and layer.any():
+            support = _reach(under[-1], FLOAT_REACH_CELLS)
+            if len(under) == 2 and (layer & ~support).any():
+                support |= _reach(under[0], FLOAT_REACH_CELLS)
             islands, count = (
-                _unsupported_islands(layer, support, MAX_FLOATING_STARTS - len(found))
+                _unsupported_islands(layer, support, MAX_FLOATING_STARTS - len(found), core)
                 if (layer & ~support).any()
                 else ([], 0)
             )
@@ -1414,7 +1487,6 @@ def _floating_layers(
                         area_mm2=cells * cell * cell,
                     )
                 )
-        below = layer
     return FloatingCheck(found, total, truncated, cell)
 
 

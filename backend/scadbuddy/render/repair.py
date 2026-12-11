@@ -38,11 +38,15 @@ The steps, per object (one build item: the parts that print together):
    cannot be written as a closed solid is left whole, as found: that part would keep
    its own bottom, under the others' new one.
 5. **Floating starts.** :func:`~scadbuddy.render.geometry.floating_starts` finds the
-   layer islands with nothing under them (SB1005). Each one smaller than
+   layer islands with nothing under them (SB1005), by the slicer's rule for its
+   "floating regions" warning (the module docstring of
+   :mod:`~scadbuddy.render.geometry`, "Floating starts"). Each one smaller than
    :data:`FLOAT_REMOVE_MM2` is cut out, one layer high, from every part; the check
    runs again, at most :data:`FLOAT_ROUNDS` times and within
    :data:`FLOAT_BUDGET_TRIANGLES`, until none is left. A larger island is a feature
-   that needs supports: it is left and counted (``floating_left``).
+   that needs supports: it is left and counted (``floating_left``), and the report
+   says so. What the check cannot see, the repair cannot cut: the slicer can still
+   warn of floating regions where two parts meet (that docstring says why).
 6. **Specks again**, for the pieces step 5 cut loose, and for a piece that the cuts
    or the writer's rounding left with less volume than a speck although it touches
    the part along an edge (:func:`_without_slivers`).
@@ -151,7 +155,7 @@ MAX_TRIANGLES = 4_000_000
 DECIMALS = 6
 #: Part of a repaired copy's key (`send.Target.key`): raise it when a change to the
 #: repair makes a copy an older one wrote wrong.
-REPAIR_VERSION = 3
+REPAIR_VERSION = 4
 
 PartSkip = Literal["painted", "negative", "placed", "shared", "not_closed", "empty"]
 FileSkip = Literal["layout", "too_large", "unreadable", "unavailable"]
@@ -238,7 +242,12 @@ class RepairReport(BaseModel):
             _counted(
                 sum(each.floating_removed for each in self.objects), "floating start", "removed"
             ),
-            _counted(left, "floating start", "left"),
+            (
+                f"{left} floating region{'' if left == 1 else 's'} remain"
+                f"{'s' if left == 1 else ''}; {'it needs' if left == 1 else 'they need'} supports"
+                if left
+                else ""
+            ),
             _counted(unclosed, "part", "not closed and left as found"),
             "floating starts not checked" if unchecked else "",
         ]
@@ -470,9 +479,9 @@ def _defloat(
     """Cut out the small floating starts, a layer at a time.
 
     The first round checks every layer. A cut changes the parts in its own layer
-    only, so a later round checks the cut layers and the layer over each
-    (``floating_starts``'s ``only``), on the first round's grid, and keeps the other
-    layers' starts; a round whose list was cut short at
+    only, and a layer rests on the two under it, so a later round checks the cut
+    layers and the two layers over each (``floating_starts``'s ``only``), on the first
+    round's grid, and keeps the other layers' starts; a round whose list was cut short at
     :data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS` is followed by a whole
     check."""
     low: FloatArray | None = None
@@ -531,7 +540,7 @@ def _defloat(
         report.floating_rounds += 1
         cut_layers = {floating_layer(start.z, bed) for start in small}
         only = (
-            frozenset(cut_layers | {layer + 1 for layer in cut_layers})
+            frozenset(layer + over for layer in cut_layers for over in (0, 1, 2))
             if total == len(known)
             else None
         )
