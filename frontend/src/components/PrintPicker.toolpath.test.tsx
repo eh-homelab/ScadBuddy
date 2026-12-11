@@ -18,7 +18,7 @@ const slice = vi.hoisted(() => ({
     stale: false,
     slicing: false,
     progress: null,
-    preparing: false,
+    starting: false,
     toolpathUrl: null,
     error: null,
     repairFailure: null,

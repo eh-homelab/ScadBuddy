@@ -102,9 +102,10 @@ class SlicePreview(BaseModel):
     filament_changes: int | None = None
     #: A native slice's total percent while it runs; ``None`` before its first beat.
     progress: int | None = None
-    #: A running native slice: True while it prepares the file (the mesh repair runs
-    #: there), False while it slices or records. None when the read cannot say
-    #: (`slicing.start.SliceState`), and for Bambuddy's slicer.
+    #: A running native slice: True while its prepare activity is pending (the slicer's
+    #: own step; the file's mesh repair is over before the slice is started,
+    #: `send._laid_out_for`), False while it slices or records. None when the read
+    #: cannot say (`slicing.start.SliceState`), and for Bambuddy's slicer.
     preparing: bool | None = None
     warnings: list[str] = Field(default_factory=list)
     #: ScadBuddy's structured reading of the slice's ``failure`` (#6732): one

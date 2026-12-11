@@ -379,9 +379,8 @@ Top to bottom, the dialog is:
   model or library file. On, ScadBuddy repairs a copy of the file before the slice: it closes
   each part, removes loose specks and small floating starts, and trims what dips below
   the bed. Your file does not change. Under the switch, "In this file" lists what the
-  repair changes. A large file takes about a minute to repair; until then the dialog
-  says that the repair runs, and with ScadBuddy's own slicer the slice summary says that
-  the slice waits for it. A file that is already sliced takes no repair. When the repair
+  repair changes. While the repair of a large file runs, the dialog says that it runs
+  and for how long, and the slice summary says that the slice waits for it. A file that is already sliced takes no repair. When the repair
   cannot run, the switch says why, **Print** is held, and no slice starts. Select
   **Check again** after a minute, or turn the switch off to print the file as it is. A
   slice that stops because the repair failed says the same in the slice summary.

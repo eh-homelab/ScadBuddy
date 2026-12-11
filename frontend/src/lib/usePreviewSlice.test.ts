@@ -40,57 +40,39 @@ describe('usePreviewSlice on the native slicer', () => {
     vi.restoreAllMocks()
   })
 
-  it('says a native slice prepares its file until the slicer reports, and not after (#10195)', async () => {
-    vi.spyOn(api, 'previewSlice').mockResolvedValue(started('native'))
-    vi.spyOn(api, 'getPreviewSlice')
-      .mockResolvedValueOnce(running(null, 'native'))
-      .mockResolvedValueOnce(running(0, 'native'))
-      // The slicer is done and the slice records its result: no progress again.
-      .mockResolvedValueOnce(running(null, 'native'))
-      .mockResolvedValueOnce(completed('native'))
-    const { result } = renderHook(() => usePreviewSlice(source, request))
-    expect(result.current.preparing).toBe(false)
+  it('says the slice starts until the request that starts it answers, on either slicer (#10287)', async () => {
+    for (const slicer of ['native', 'bambuddy'] as const) {
+      let answer: (value: PreviewStarted) => void = () => undefined
+      vi.spyOn(api, 'previewSlice').mockReturnValue(
+        new Promise<PreviewStarted>((resolve) => {
+          answer = resolve
+        }),
+      )
+      // A read of the running slice that says its slicer prepares: not the start.
+      vi.spyOn(api, 'getPreviewSlice').mockResolvedValue({ ...running(null, slicer), preparing: true })
+      const { result, unmount } = renderHook(() => usePreviewSlice(source, request))
 
-    await advance(RESLICE_DEBOUNCE_MS)
-    expect(result.current.progress).toBeNull()
-    expect(result.current.preparing).toBe(true)
-    await realtime.signal('preview-slice:native:5', 'preview_slice.progress')
-    expect(result.current.preparing).toBe(false)
-    await realtime.signal('preview-slice:native:5', 'preview_slice.progress')
-    expect(result.current.progress).toBeNull()
-    expect(result.current.preparing).toBe(false)
-    await realtime.signal('preview-slice:native:5', 'preview_slice.settled')
-    expect(result.current.preparing).toBe(false)
+      await advance(RESLICE_DEBOUNCE_MS)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.starting).toBe(true)
+
+      await act(async () => {
+        answer(started(slicer))
+        await Promise.resolve()
+      })
+      await advance(0)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.starting).toBe(false)
+      unmount()
+    }
   })
 
-  it('takes a read\u2019s word for the step: a slice joined while it records does not prepare (#10209)', async () => {
-    vi.spyOn(api, 'previewSlice').mockResolvedValue(started('native'))
-    vi.spyOn(api, 'getPreviewSlice')
-      .mockResolvedValueOnce({ ...running(null, 'native'), preparing: false })
-      .mockResolvedValueOnce({ ...running(null, 'native'), preparing: true })
-      .mockResolvedValueOnce(running(null, 'native'))
+  it('stops saying the slice starts when the start fails (#10287)', async () => {
+    vi.spyOn(api, 'previewSlice').mockRejectedValue(new Error('down'))
     const { result } = renderHook(() => usePreviewSlice(source, request))
-
     await advance(RESLICE_DEBOUNCE_MS)
-    expect(result.current.slicing).toBe(true)
-    expect(result.current.progress).toBeNull()
-    expect(result.current.preparing).toBe(false)
-    // The slice prepares again (a refused transfer), and a read that cannot say keeps that.
-    await realtime.signal('preview-slice:native:5', 'preview_slice.progress')
-    expect(result.current.preparing).toBe(true)
-    await realtime.signal('preview-slice:native:5', 'preview_slice.progress')
-    expect(result.current.preparing).toBe(true)
-  })
-
-  it('never says a slice on Bambuddy\u2019s slicer prepares: it reports no progress (#10195)', async () => {
-    vi.spyOn(api, 'previewSlice').mockResolvedValue(started('bambuddy'))
-    vi.spyOn(api, 'getPreviewSlice').mockResolvedValue(running(null, 'bambuddy'))
-    const { result } = renderHook(() => usePreviewSlice(source, request))
-
-    await advance(RESLICE_DEBOUNCE_MS)
-    expect(result.current.slicing).toBe(true)
-    expect(result.current.progress).toBeNull()
-    expect(result.current.preparing).toBe(false)
+    expect(result.current.slicing).toBe(false)
+    expect(result.current.starting).toBe(false)
   })
 
   it('follows the progress of each read while the slice runs, one read per event (#265)', async () => {
