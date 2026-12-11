@@ -269,7 +269,11 @@ large file, and each one runs on and gives its answer to a later check:
   `CHECK_TOWER_WAIT_S`, then answers `prime_tower_pending` with no `prime_tower`
   (`print_run.check_tower_soon`). One judgement runs per file, printer model and tower
   choice (`_tower_key`) in the API process that answered. A check that reaches another
-  replica starts that replica's own judgement.
+  replica starts that replica's own judgement. The wait bounds the judgement only: the
+  check reads the file and hashes it for that key first. At most `TOWERS_RUNNING`
+  judgements run at a time; past that a check answers pending and starts none. A
+  judgement that failed with no check waiting is kept, and the next check of its key
+  answers that failure.
 
 The dialog reads the check again `lib/usePrintCheck.ts` `MESH_REPAIR_POLL_MS` after an
 answer with either flag, and says in one line that the tower is still checked

@@ -1968,12 +1968,15 @@ def _tower_key(
 def _tower_ended(key: _TowerKey, ended: asyncio.Task[TowerCheck | None]) -> None:
     if not ended.cancelled() and ended.exception() is not None:
         # The exception is read here, so asyncio does not report it as never retrieved.
-        # A check that waits raises it to its own request, which logs it; with no check
-        # waiting, this is its one log line.
-        if not _TOWER_WAITERS[key]:
+        # A check that waits raises it to its own request, which logs it, so the
+        # judgement is dropped. With no check waiting it is logged here and kept: the
+        # next check of the key raises it, and does not start a judgement that fails
+        # the same way at each poll.
+        if _TOWER_WAITERS[key]:
+            if _CHECK_TOWERS.get(key) is ended:
+                del _CHECK_TOWERS[key]
+        else:
             logger.error("a print check's tower judgement failed", exc_info=ended.exception())
-        if _CHECK_TOWERS.get(key) is ended:
-            del _CHECK_TOWERS[key]
     kept = [each for each, task in _CHECK_TOWERS.items() if task.done()]
     for each in kept[: max(0, len(_CHECK_TOWERS) - TOWERS_KEPT)]:
         del _CHECK_TOWERS[each]
