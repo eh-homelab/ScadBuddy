@@ -15,7 +15,7 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -1905,11 +1905,18 @@ CHECK_TOWER_WAIT_S = 3.0
 _TowerKey = tuple[str, str, str]
 _CHECK_TOWERS: OrderedDict[_TowerKey, asyncio.Task[TowerCheck | None]] = OrderedDict()
 TOWERS_KEPT = 32
+#: How many judgements may run at one time. A judgement lays out the whole file in a
+#: thread and outlives its request, and each tower choice the dialog sends is a new one.
+#: Past this, a check answers pending and starts nothing; a later check starts it.
+TOWERS_RUNNING = 2
+#: The checks that wait for each judgement now.
+_TOWER_WAITERS: Counter[_TowerKey] = Counter()
 
 
 def forget_tower_checks() -> None:
     """Drop every tower judgement a check started or kept."""
     _CHECK_TOWERS.clear()
+    _TOWER_WAITERS.clear()
 
 
 class TowerChecked(NamedTuple):
@@ -1938,8 +1945,11 @@ def _tower_key(
 
 def _tower_ended(key: _TowerKey, ended: asyncio.Task[TowerCheck | None]) -> None:
     if not ended.cancelled() and ended.exception() is not None:
-        # Read here, so a failure no check waited for is logged once, with its cause.
-        logger.error("a print check's tower judgement failed", exc_info=ended.exception())
+        # The exception is read here, so asyncio does not report it as never retrieved.
+        # A check that waits raises it to its own request, which logs it; with no check
+        # waiting, this is its one log line.
+        if not _TOWER_WAITERS[key]:
+            logger.error("a print check's tower judgement failed", exc_info=ended.exception())
         if _CHECK_TOWERS.get(key) is ended:
             del _CHECK_TOWERS[key]
     kept = [each for each, task in _CHECK_TOWERS.items() if task.done()]
@@ -1969,11 +1979,19 @@ async def check_tower_soon(
     if running is not None and running.get_loop() is not asyncio.get_running_loop():
         running = None  # another event loop's (a test's earlier app): not awaitable here
     if running is None:
+        if sum(not task.done() for task in _CHECK_TOWERS.values()) >= TOWERS_RUNNING:
+            return TowerChecked(pending=True)
         # The bytes go with the task: the request's client is closed by the time it ends.
         running = asyncio.create_task(check_tower(None, source, request, printer_model, payload))
         _CHECK_TOWERS[key] = running
         running.add_done_callback(partial(_tower_ended, key))
-    done, _ = await asyncio.wait({running}, timeout=CHECK_TOWER_WAIT_S)
+    _TOWER_WAITERS[key] += 1
+    try:
+        done, _ = await asyncio.wait({running}, timeout=CHECK_TOWER_WAIT_S)
+    finally:
+        _TOWER_WAITERS[key] -= 1
+        if not _TOWER_WAITERS[key]:
+            del _TOWER_WAITERS[key]
     if not done:
         return TowerChecked(pending=True)
     if _CHECK_TOWERS.get(key) is running:

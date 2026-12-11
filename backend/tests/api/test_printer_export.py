@@ -9,10 +9,12 @@ import hashlib
 import io
 import json
 import os
+import re
+import subprocess
 import threading
 import time
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -20,24 +22,38 @@ from typing import Any
 import httpx
 import pytest
 import respx
+import trimesh
 from fastapi.testclient import TestClient
 
 from scadbuddy.api import printing
 from scadbuddy.bambuddy import printer_export as export_module
 from scadbuddy.bambuddy import send
+from scadbuddy.bambuddy.printer_export import listed_filaments
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.printer_export.files import LOCAL_MAX_AGE, ExportFiles
 from scadbuddy.render import repair as repair_module
-from scadbuddy.render.bambu3mf import PROJECT_SETTINGS_NAME
+from scadbuddy.render.bambu3mf import (
+    MAX_SETTINGS_BYTES,
+    MODEL_SETTINGS_NAME,
+    PLATE_GAP,
+    PROJECT_SETTINGS_NAME,
+    ArchiveTooLargeError,
+    PlateParts,
+    plate_columns,
+    plates_of,
+    write_plates_3mf,
+)
 from scadbuddy.render.repair import RepairReport, repaired_3mf
+from scadbuddy.render.split import ColourPart
+from scadbuddy.slicing.project import MAX_PROJECT_FILAMENTS
 from scadbuddy.workflows.commands import start_command
 from tests.api.conftest import follow_operation
 from tests.api.test_print_filaments import prepared
 from tests.api.test_print_run_choices import run_routes
 from tests.api.test_send import API, upload_route
-from tests.conftest import TEST_ANSWER_DEADLINE
+from tests.conftest import SLICER_PROFILES_DIR, TEST_ANSWER_DEADLINE
 from tests.support.fake_lan import FakeLan, needs_fake_lan
 from tests.support.native_app import dialog_profiles, held_spool, lan_row, native_settings
 from tests.support.native_app import fake_lan as fake_lan  # the fixtures, shared
@@ -81,9 +97,34 @@ def client(
     tmp_path: Path,
     bambuddy: respx.MockRouter,
 ) -> Iterator[TestClient]:
-    profiles = dialog_profiles(tmp_path / "profiles")
+    profiles = _with_petg(dialog_profiles(tmp_path / "profiles"))
     with TestClient(create_app(native_settings(settings, s3, kek_file, profiles))) as opened:
         yield opened
+
+
+#: The preset the recorded inventory's PETG spools name for the H2C.
+PETG = "Bambu PETG Basic @BBL H2C 0.4 nozzle"
+
+
+def _with_petg(root: Path) -> Path:
+    """``root`` with :data:`PETG`, as the image's tree has it."""
+    doc = {
+        "type": "filament",
+        "name": PETG,
+        "inherits": "fdm_filament_root",
+        "from": "system",
+        "instantiation": "true",
+        "setting_id": "GFSG00_99",
+        "filament_id": "GFG00",
+        "filament_type": ["PETG"],
+        "compatible_printers": ["Bambu Lab H2C 0.4 nozzle"],
+    }
+    (root / "BBL" / "filament" / f"{PETG}.json").write_text(json.dumps(doc))
+    vendor_file = root / "BBL.json"
+    vendor = json.loads(vendor_file.read_text())
+    vendor["filament_list"].append({"name": PETG, "sub_path": f"filament/{PETG}.json"})
+    vendor_file.write_text(json.dumps(vendor))
+    return root
 
 
 def _config(payload: bytes) -> dict[str, Any]:
@@ -321,6 +362,364 @@ def test_a_bambuddy_printer_bambuddy_does_not_have_is_a_404_that_names_it(
     assert response.status_code == 404, response.text
     assert "printer 99999" in response.json()["detail"]
     _plain(response)
+
+
+# ── #10171: an output of several plates ───────────────────────────────────────
+
+#: The recorded inventory's spools whose presets the test tree holds
+#: (`inventory-spools.json`), by number, with their colours: two PETG, then four PLA.
+SPOOL_COLOURS = {
+    9: "#688197",
+    10: "#0086D6",
+    2: "#F5547C",
+    3: "#EC008C",
+    1: "#3F8E43",
+    4: "#C12E1F",
+}
+PLA = "Bambu PLA Basic @BBL H2C"
+#: Ten slots' spools. The colour match alone gives a slot a loaded spool once, which is
+#: too few for ten slots, so the model remembers these.
+TEN_SPOOLS = [9, 10, 2, 3, 1, 4, 9, 10, 2, 3]
+
+
+def _slot_colour(slot: int, spool: int) -> str:
+    """A colour for the 3MF's ``slot``: its spool's, moved a little by the slot's number
+    so no two slots state the same one. The dialog keeps a remembered spool whose colour
+    is near the slot's."""
+    base = SPOOL_COLOURS[spool]
+    return f"{base[:5]}{min(int(base[5:], 16) + slot, 255):02X}"
+
+
+def _write_plates(path: Path, slots: Sequence[Sequence[int]], colours: Sequence[str]) -> None:
+    """A ScadBuddy 3MF with one plate per entry of ``slots``, one piece per slot the
+    plate names, written by the render's own writer."""
+    plates = []
+    for used in slots:
+        parts = []
+        for at, slot in enumerate(used):
+            piece = trimesh.creation.box(extents=(20, 20, 5))
+            piece.apply_translation((at * 30, 0, 2.5))
+            parts.append(ColourPart(slot - 1, f"Piece {slot}", colours[slot - 1], piece))
+        plates.append(PlateParts(tuple(parts), tuple(used), objects=tuple(range(1, len(used) + 1))))
+    write_plates_3mf(plates, colours, path, thumbnails=None)
+
+
+def _plated(
+    client: TestClient,
+    model: str,
+    slots: Sequence[Sequence[int]],
+    spools: Sequence[int],
+    *,
+    remembered: bool = True,
+) -> str:
+    """An output of those plates, each slot near the colour of its spool of ``spools``.
+    ``remembered``: the model remembers that spool for each slot, as after a print."""
+    colours = [_slot_colour(slot, spool) for slot, spool in enumerate(spools, start=1)]
+    output_id = prepared(client, model)
+    rewrite_model(client, output_id, lambda path: _write_plates(path, slots, colours))
+    upload_route(COPY)
+    if remembered:
+        plan = [{"slot_id": slot, "spool_id": spool} for slot, spool in enumerate(spools, start=1)]
+        kept = client.put(f"/api/v1/print/models/{model}/choices", json={"filament_plan": plan})
+        assert kept.status_code == 200, kept.text
+    return output_id
+
+
+def _per_filament(config: dict[str, Any], profiles: Path) -> dict[str, list[str]]:
+    """Each option of ``config`` that the filament presets' root states: the options
+    Bambu Studio joins per filament (`PresetBundle::full_fff_config` walks the
+    filament preset's own keys)."""
+    root = json.loads((profiles / "BBL" / "filament" / "fdm_filament_root.json").read_text())
+    return {key: config[key] for key in root if isinstance(config.get(key), list)}
+
+
+def _colours(config: dict[str, Any]) -> list[str]:
+    return [colour.upper()[:7] for colour in config["filament_colour"]]
+
+
+def test_every_filament_of_a_ten_plate_output_has_its_presets(
+    client: TestClient, model: str, tmp_path: Path
+) -> None:
+    """#10171: ten plates, one colour each. The export was planned as a print of plate 1,
+    so the project held one filament's presets under ten colours, which Bambu Studio
+    refuses (`filament_variant_lengths_valid`, PrintConfig.cpp, v02.09.02.62) and then
+    loads as geometry only: one plate, the pieces at their plate-grid places."""
+    output_id = _plated(client, model, [[slot] for slot in range(1, 11)], TEN_SPOOLS)
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 200, response.text
+    config = _config(response.content)
+    # Each slot's own spool's colour and preset, never a padded slot's.
+    assert _colours(config) == [SPOOL_COLOURS[spool] for spool in TEN_SPOOLS]
+    filaments = len(TEN_SPOOLS)
+    assert config["filament_settings_id"] == [
+        PETG if spool in (9, 10) else PLA for spool in TEN_SPOOLS
+    ]
+    assert len(config["filament_ids"]) == filaments
+    # One group of values per filament, of every option a filament preset states.
+    assert [int(value) for value in config["filament_self_index"]] == list(range(1, 11))
+    for key, values in _per_filament(config, tmp_path / "profiles").items():
+        assert len(values) == filaments, key
+    # The process, each filament, the printer (`PresetBundle::full_fff_config`).
+    assert len(config["different_settings_to_system"]) == filaments + 2
+    assert len(config["filament_map"]) == filaments
+
+
+def test_a_ten_plate_export_keeps_every_plate(client: TestClient, model: str) -> None:
+    """What Bambu Studio rebuilds the plates from (`_BBS_3MF_Importer`, bbs_3mf.cpp:
+    each `<plate>` of `model_settings.config` with its `plater_id` and the
+    `model_instance` entries that name an object of the model by `object_id`)."""
+    output_id = _plated(client, model, [[slot] for slot in range(1, 11)], TEN_SPOOLS)
+
+    payload = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf").content
+
+    entries = plates_of(io.BytesIO(payload))
+    assert [entry.index for entry in entries] == list(range(1, 11))
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        settings = archive.read(MODEL_SETTINGS_NAME).decode()
+        model_xml = archive.read("3D/3dmodel.model").decode()
+    assert settings.count("<model_instance>") == 10
+    assert 'name="Application">BambuStudio-' in model_xml
+
+
+def test_a_slot_only_a_later_plate_prints_takes_its_own_spool(
+    client: TestClient, model: str
+) -> None:
+    """Plate 1 prints slot 1 (a PLA spool) and plate 2 slot 2 (a PETG spool): slot 2
+    has its own colour and preset, not the padding of plate 1's plan."""
+    output_id = _plated(client, model, [[1], [2]], [2, 10])
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 200, response.text
+    config = _config(response.content)
+    assert _colours(config) == [SPOOL_COLOURS[2], SPOOL_COLOURS[10]]
+    assert config["filament_settings_id"] == [PLA, PETG]
+    assert len(config["different_settings_to_system"]) == 4
+
+
+def test_a_slot_takes_the_plan_of_the_plate_that_prints_it(client: TestClient, model: str) -> None:
+    """Plate 1 prints slots 1 and 3 (PLA spools) and plate 2 slot 2 (a PETG spool).
+    Plate 1's plan reaches slot 2 as padding; slot 2 takes plate 2's plan, which
+    prints it."""
+    output_id = _plated(client, model, [[1, 3], [2]], [2, 10, 3])
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 200, response.text
+    config = _config(response.content)
+    assert config["filament_settings_id"] == [PLA, PETG, PLA]
+    assert _colours(config) == [SPOOL_COLOURS[spool] for spool in (2, 10, 3)]
+
+
+def test_a_slot_only_a_later_plate_prints_with_no_spool_is_the_prints_refusal(
+    client: TestClient, model: str
+) -> None:
+    """Nothing remembered: the colour match runs out of loaded spools, so some slot that
+    only a later plate prints has none. The export refuses as a print of every plate
+    does, and writes no project with a padded slot."""
+    output_id = _plated(
+        client, model, [[slot] for slot in range(1, 11)], TEN_SPOOLS, remembered=False
+    )
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 422, response.text
+    refused = re.findall(
+        r"Plate (\d+): Slot (\d+) has no spool chosen\.", response.json()["detail"]
+    )
+    assert refused, response.text
+    assert all(plate == slot and int(plate) > 1 for plate, slot in refused)
+
+
+def test_one_plate_of_several_colours_has_one_preset_per_filament(
+    client: TestClient, model: str
+) -> None:
+    """One plate, three colours (a PLA spool between two PETG spools)."""
+    output_id = _plated(client, model, [[1, 2, 3]], [9, 2, 10])
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 200, response.text
+    config = _config(response.content)
+    assert config["filament_settings_id"] == [PETG, PLA, PETG]
+    assert _colours(config) == [SPOOL_COLOURS[spool] for spool in (9, 2, 10)]
+
+
+def test_a_file_that_lists_too_many_filaments_is_refused_before_any_plan(
+    client: TestClient, model: str
+) -> None:
+    """A 3MF is uploaded content: the filaments it lists size every per-filament list of
+    the project, so a count past Bambu Studio's own limit is a 422 that says why."""
+    count = MAX_PROJECT_FILAMENTS + 1
+    colours = [f"#{slot:06X}" for slot in range(1, count + 1)]
+    output_id = prepared(client, model)
+    rewrite_model(client, output_id, lambda path: _write_plates(path, [[1]], colours))
+    upload_route(COPY)
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert f"lists {count} filaments" in detail
+    assert f"at most {MAX_PROJECT_FILAMENTS}" in detail
+
+
+def _with_settings(member: bytes) -> bytes:
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(PROJECT_SETTINGS_NAME, member)
+    return payload.getvalue()
+
+
+def test_settings_past_the_read_cap_are_refused_and_not_inflated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 3MF chooses how large its settings inflate: the filament count is read through
+    the capped reader, which stops just past the cap, never with `archive.read`."""
+    bomb = _with_settings(b'{"filament_colour": ["' + b" " * (64 * MAX_SETTINGS_BYTES) + b'"]}')
+    assert len(bomb) < MAX_SETTINGS_BYTES
+    inflated: list[int] = []
+    read = zipfile.ZipExtFile.read
+
+    def counted(self: zipfile.ZipExtFile, n: int | None = -1) -> bytes:
+        data = read(self, n)
+        inflated.append(len(data))
+        return data
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", counted)
+
+    with pytest.raises(ArchiveTooLargeError):
+        listed_filaments(bomb)
+
+    assert sum(inflated) <= 2 * MAX_SETTINGS_BYTES
+    monkeypatch.undo()
+    assert listed_filaments(_with_settings(b'{"filament_colour": ["#FF0000", 7]}')) == [
+        "#FF0000",
+        7,
+    ]
+    assert listed_filaments(_with_settings(b"not json")) == []
+
+
+# ── #10171: the export, read by Bambu Studio itself ───────────────────────────
+
+#: The pinned Bambu Studio's CLI (the Dockerfile's `BAMBU_STUDIO_VERSION`): a program
+#: that takes its arguments, as the slicer image's `/opt/bambu-studio/AppRun`. Read at
+#: import, since the API tests scrub every SCADBUDDY_* variable.
+BAMBU_STUDIO = os.environ.get("SCADBUDDY_TEST_BAMBU_STUDIO")
+needs_bambu_studio = pytest.mark.skipif(
+    not BAMBU_STUDIO, reason="SCADBUDDY_TEST_BAMBU_STUDIO names no Bambu Studio CLI"
+)
+
+
+@pytest.fixture
+def studio_client(
+    model: str,
+    settings: Settings,
+    s3: S3Settings,
+    kek_file: Path,
+    bambuddy: respx.MockRouter,
+) -> Iterator[TestClient]:
+    """The app on Bambu Studio's own profile tree, as the image runs it."""
+    app_settings = native_settings(settings, s3, kek_file, SLICER_PROFILES_DIR)
+    with TestClient(create_app(app_settings)) as opened:
+        yield opened
+
+
+def _sliced(payload: bytes, work: Path, plate: int) -> dict[str, Any]:
+    """Bambu Studio's own answer to a slice of ``plate`` of the project ``payload``
+    (0: every plate), with no preset given to it: its `result.json`."""
+    assert BAMBU_STUDIO is not None
+    work.mkdir(parents=True)
+    project = work / "project.3mf"
+    project.write_bytes(payload)
+    ran = subprocess.run(
+        [
+            BAMBU_STUDIO,
+            "--debug",
+            "2",
+            "--slice",
+            str(plate),
+            "--outputdir",
+            str(work),
+            "--export-3mf",
+            "sliced.3mf",
+            str(project),
+        ],
+        cwd=work,
+        env={**os.environ, "HOME": str(work)},
+        capture_output=True,
+        timeout=900,
+        check=False,
+    )
+    log = (ran.stdout + ran.stderr).decode(errors="replace")
+    result = work / "result.json"
+    assert result.is_file(), log[-4000:]
+    answer: dict[str, Any] = json.loads(result.read_text())
+    answer["log"] = log
+    return answer
+
+
+def _on_its_plate(plate: dict[str, Any], count: int, bed: tuple[float, float]) -> bool:
+    """Whether each object Bambu Studio sliced on ``plate`` lies on that plate's bed, at
+    its place in the plate grid (`PartPlateList::compute_shape_position`, PartPlate.cpp:
+    `bambu3mf.plate_origin`'s rule)."""
+    row, column = divmod(int(plate["id"]) - 1, plate_columns(count))
+    left = column * int(bed[0]) * (1.0 + PLATE_GAP)
+    front = -row * int(bed[1]) * (1.0 + PLATE_GAP)
+    for item in plate["objects"]:
+        box = item["bbox"]
+        if not (left <= box["x"] and box["x"] + box["width"] <= left + bed[0]):
+            return False
+        if not (front <= box["y"] and box["y"] + box["depth"] <= front + bed[1]):
+            return False
+    return bool(plate["objects"])
+
+
+@pytest.mark.requires_slicer_profiles
+@needs_bambu_studio
+@pytest.mark.parametrize(
+    ("slots", "spools"),
+    [
+        pytest.param([[slot] for slot in range(1, 11)], TEN_SPOOLS, id="ten-plates"),
+        pytest.param([[1, 2]], [9, 10], id="one-plate-two-colours"),
+        pytest.param([[1]], [9], id="one-plate-one-colour"),
+    ],
+)
+def test_bambu_studio_slices_every_plate_of_an_export(
+    studio_client: TestClient,
+    model: str,
+    tmp_path: Path,
+    slots: list[list[int]],
+    spools: list[int],
+) -> None:
+    """The owner's rule (2026-12-02): a slicer fix is confirmed with a real slice. The
+    pinned Bambu Studio's CLI loads the export with no preset given to it, builds one
+    plate per plate of the file and slices each with no error; each plate's objects are
+    on its own bed, and each plate prints with its own filament. The app's window is not
+    run here: the CLI reads the project with the same `_BBS_3MF_Importer` and the same
+    `filament_variant_lengths_valid` check that makes the app load geometry only."""
+    output_id = _plated(studio_client, model, slots, spools)
+
+    response = studio_client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 200, response.text
+    keep = os.environ.get("SCADBUDDY_TEST_KEEP_EXPORT")
+    if keep:
+        Path(keep).mkdir(parents=True, exist_ok=True)
+        (Path(keep) / f"export-{len(slots)}-{len(spools)}.3mf").write_bytes(response.content)
+    answer = _sliced(response.content, tmp_path / "studio", 0)
+    assert answer["return_code"] == 0, (answer["error_string"], answer["log"][-3000:])
+    assert "invalid config file" not in answer["log"]
+    plates = answer["sliced_plates"]
+    assert [plate["id"] for plate in plates] == list(range(1, len(slots) + 1))
+    config = _config(response.content)
+    width, depth = (float(value) for value in config["printable_area"][2].split("x"))
+    for plate, used in zip(plates, slots, strict=True):
+        assert _on_its_plate(plate, len(slots), (width, depth)), plate
+        assert sorted(filament["id"] for filament in plate["filaments"]) == sorted(used), plate
+        assert not plate["warning_message"], plate
 
 
 # --- #10194: the export as an operation to follow --------------------------------------

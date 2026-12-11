@@ -2361,6 +2361,15 @@ def test_a_check_does_not_wait_for_a_long_tower_judgement(
         assert early.json()["errors"] == []
     assert len(towers) == 1
 
+    # While as many judgements run as may, another tower choice starts none: its check
+    # answers pending, and a later check starts it.
+    other = {**asked, "prime_tower": {"enabled": True, "no_sparse_layers": True}}
+    monkeypatch.setattr(print_run, "TOWERS_RUNNING", 1)
+    crowded = client.post(f"/api/v1/print/outputs/{output_id}/check", json=other)
+    assert crowded.status_code == 200, crowded.text
+    assert crowded.json()["prime_tower_pending"] is True
+    assert len(towers) == 1
+
     # It ends with no check waiting: the next check reads it and judges nothing again.
     release.set()
     deadline = time.monotonic() + 30
@@ -2377,7 +2386,6 @@ def test_a_check_does_not_wait_for_a_long_tower_judgement(
 
     # Another tower choice is another judgement.
     monkeypatch.setattr(print_run, "CHECK_TOWER_WAIT_S", 60.0)
-    other = {**asked, "prime_tower": {"enabled": True, "no_sparse_layers": True}}
     changed = client.post(f"/api/v1/print/outputs/{output_id}/check", json=other)
     assert changed.json()["prime_tower_pending"] is False
     assert len(towers) == 2

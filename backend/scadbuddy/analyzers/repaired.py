@@ -176,8 +176,12 @@ async def judge_repaired(
     finding of the unrepaired mesh is reported as the print's; with ``wait`` (a run's
     accepted fixes) the repair is waited for instead. A repaired file is measured as
     the stored one is (``library`` for a library file's), and the checks that read the
-    3MF read the repaired copy, a temporary file that ``stack`` removes. A file the
-    repair left as found is judged by its own analysis. A repaired file too large to
+    3MF read the repaired copy, a temporary file that ``stack`` removes. A file in
+    which the repair found nothing to change is judged by its own analysis, as
+    ``repaired``. A file the repair did not run on (`RepairReport.skipped`: not
+    ScadBuddy's layout, too large, unreadable, or a repair that could not be run) is
+    judged as found, as ``not_repaired`` with the reason in ``context.mesh_skipped``
+    (#10218). A repaired file too large to
     keep (:data:`REPAIR_UNREAD`) leaves the context no mesh at all: no geometry, and no
     3MF, so the check that reads the output's 3MF (plate fit) is skipped with the
     reason too.
@@ -199,6 +203,12 @@ async def judge_repaired(
         context.unavailable.setdefault("geometry", REPAIR_PENDING)
         return
     if checked.report is None:
+        return
+    if checked.report.skipped is not None:
+        # The repair did not run on this file: the checks judge it as found, and the
+        # report says so with the reason, never that it judged a repaired mesh.
+        context.mesh = "not_repaired"
+        context.mesh_skipped = checked.report.skipped
         return
     if not checked.report.changed:
         context.mesh = "repaired"

@@ -2012,10 +2012,12 @@ async def _output_choices(
     reads: ChoiceReads,
     *,
     printer_id: int | None,
+    all_plates: bool = False,
 ) -> ChoicesView:
     """`get_choices` for an output once its opening ``route`` is known: a native
     route's from the registry and ScadBuddy's own spools, else Bambuddy's for
-    ``printer_id``."""
+    ``printer_id``. Its filaments are plate 1's slots, or with ``all_plates`` every slot
+    any plate prints (#10171)."""
     if route is not None:
         native_view = await native_choices(
             OutputSource(store=reads.outputs, meta=meta, uploads=reads.uploads, settings=settings),
@@ -2027,6 +2029,7 @@ async def _output_choices(
             inventory=reads.filament.inventory,
             presets=reads.filament.presets,
             rack=reads.rack,
+            all_plates=all_plates,
         )
         return await with_lan_printers(native_view, settings, reads.printers)
     async with (
@@ -2045,6 +2048,7 @@ async def _output_choices(
             refresh_claim=catalogue_refresh_claim(reads.store.defaults.database_url),
             rack=reads.rack,
             reads=reads.filament.reads,
+            all_plates=all_plates,
         )
     return await with_lan_printers(view, settings, reads.printers)
 
@@ -2099,8 +2103,8 @@ async def download_for_printer(
     follow (#10194), which a caller that cannot hold a request open uses. For
     ``printer`` (or ``printer_id``), else the printer in Settings, else the first
     printer a run reaches over the LAN. It is laid out for that printer as a print's
-    copy is, each slot takes the spool the print dialog opens on (the model's remembered
-    spool while its colour fits, else the colour match), and
+    copy is, each slot any plate prints takes the spool the print dialog opens on (the
+    model's remembered spool while its colour fits, else the colour match), and
     ``Metadata/project_settings.config`` holds the whole printer, process and filament
     presets with the model's remembered process overrides, so Bambu Studio needs no
     preset installed (`bambuddy/printer_export.py`). Nothing is uploaded, sliced or
@@ -2180,7 +2184,10 @@ async def export_for_printer(
     )
     # Before any read of Bambuddy: no library copy stands in for a 3MF that cannot be read.
     await source.require_readable()
-    view = await _output_choices(meta, settings, route, reads, printer_id=printer_id)
+    # Every slot any plate prints (#10171): the project is the whole file's.
+    view = await _output_choices(
+        meta, settings, route, reads, printer_id=printer_id, all_plates=True
+    )
     request = opening_request(
         view,
         settings.model_print_choices.get(meta.slug),
@@ -2355,9 +2362,11 @@ async def native_choices(
     inventory: FilamentInventory,
     presets: SpoolPresetSource,
     rack: RackUsage | None,
+    all_plates: bool = False,
 ) -> ChoicesView:
     """The dialog's choices on a native run (D2-D5): the registry, the report, the
-    image's presets and the trays with the SB spool in each; no Bambuddy call."""
+    image's presets and the trays with the SB spool in each; no Bambuddy call.
+    ``all_plates`` is `choices_for`'s."""
     view = await native_choices_for(
         source,
         settings,
@@ -2367,6 +2376,7 @@ async def native_choices(
         rows=await asyncio.to_thread(registry.store.list),
         held=await _held_in(inventory, route),
         rack=rack,
+        all_plates=all_plates,
     )
     view.filaments = await _named(view.filaments, route, presets)
     return view

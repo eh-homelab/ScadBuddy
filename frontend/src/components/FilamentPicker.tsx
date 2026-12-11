@@ -35,6 +35,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { SLOT_SELECT } from './print/slotSelect'
 import { IdentifySpool } from './filament/IdentifySpool'
 import { NeedsTypeBadge } from './filament/NeedsTypeBadge'
 import { SpoolNumberLink } from './filament/SpoolNumberLink'
@@ -179,12 +180,12 @@ function FilterSelect({
 }) {
   const id = `${testId}-select`
   return (
-    <div className="grid gap-1">
+    <div className="grid min-w-0 gap-1">
       <Label htmlFor={id} className="text-xs font-normal text-muted-foreground">
         {label}
       </Label>
       <Select value={value || ANY} onValueChange={(next) => onChange(next === ANY ? '' : next)}>
-        <SelectTrigger id={id} size="sm" className="min-w-24" data-testid={testId}>
+        <SelectTrigger id={id} size="sm" className={cn(SLOT_SELECT, 'max-w-full min-w-24')} title={value || undefined} data-testid={testId}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

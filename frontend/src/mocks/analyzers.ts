@@ -410,6 +410,7 @@ export function analysisReport(
     // #10191: a request that repairs the mesh is judged on the repaired one.
     mesh: request.repair_mesh === true ? 'repaired' : 'as_found',
     geometry_pending: false,
+    mesh_skipped: null,
     base: {
       printer_id: request.printer_id ?? 1,
       printer_model: 'H2C',

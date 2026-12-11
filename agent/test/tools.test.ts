@@ -11,7 +11,7 @@ import { ALL_TOOLS } from '../src/tools/index.js'
 import { PendingActionStore } from '../src/tools/pending.js'
 import { RENDER_LIMITS, RenderLimiter } from '../src/tools/renderLimits.js'
 import { ACCEPTING_MS, COMMAND_FOLLOW_MS } from '../src/tools/command.js'
-import { REPAIR_CHECKS, RUN_REATTEMPTS } from '../src/tools/print.js'
+import { MESH_NOT_REPAIRED_NOTES, REPAIR_CHECKS, RUN_REATTEMPTS } from '../src/tools/print.js'
 import { defineTool, idempotencyKey, runTool, TOOL_DEADLINE_MS, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { z } from 'zod'
 import { CALL_TIMEOUT_MS } from '../src/bridge/hub.js'
@@ -772,6 +772,37 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
       expect(bodies).toHaveLength(2)
       for (const body of bodies) expect(body.request).toMatchObject({ repair_mesh: true })
       expect(run.body).toMatchObject({ repair_mesh: true })
+    })
+
+    it.each(['unavailable', 'layout', 'too_large', 'unreadable'])(
+      'says the findings are of the mesh as found when the repair did not run: %s (#10218)',
+      async (skipped) => {
+        const run: { body?: unknown } = {}
+        server.use(
+          http.post(`${BACKEND}/api/v1/analyzers/run`, () =>
+            HttpResponse.json({ ...CLEAN_ANALYSIS, mesh: 'not_repaired', mesh_skipped: skipped }),
+          ),
+          ...capturedRun(run),
+        )
+        const result = await tool('print_output').execute({ ...given, repair_mesh: true }, ctx())
+        expect(firstText(result)).toMatchObject({
+          analysis: { mesh: 'not_repaired', mesh_skipped: skipped, mesh_note: MESH_NOT_REPAIRED_NOTES[skipped] },
+        })
+        expect(MESH_NOT_REPAIRED_NOTES[skipped]).toMatch(/judged the mesh as found/)
+      },
+    )
+
+    it('names no skip for a mesh the checks judged repaired (#10218)', async () => {
+      const run: { body?: unknown } = {}
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, () => HttpResponse.json({ ...CLEAN_ANALYSIS, mesh: 'repaired' })),
+        ...capturedRun(run),
+      )
+      const result = await tool('print_output').execute({ ...given, repair_mesh: true }, ctx())
+      const analysis = (firstText(result) as { analysis: Record<string, unknown> }).analysis
+      expect(analysis).toMatchObject({ mesh: 'repaired' })
+      expect(analysis).not.toHaveProperty('mesh_skipped')
+      expect(analysis).not.toHaveProperty('mesh_note')
     })
 
     it('starts no print while the repair outlasts the analyzers (#10191)', async () => {

@@ -32,7 +32,7 @@ from scadbuddy.slicing.component import SLICING
 from scadbuddy.workflows import mesh_analysis, mesh_repair
 from scadbuddy.workflows.mesh_repair import ChildStoppedError
 from tests.api.test_analyzers import _geometry_input, _ids, _run, _speck_beside_a_cube
-from tests.api.test_mesh_repair import INTERNAL, _Routed
+from tests.api.test_mesh_repair import INTERNAL, _AsTheRenderPod
 from tests.api.test_send import make_output
 from tests.support.saved_outputs import rewrite_model
 
@@ -48,7 +48,10 @@ def client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[TestClient]:
     """The app on a blob store, with an internal URL and a key to sign transfers with:
-    its meshes are analysed on the render worker's queue."""
+    its meshes are analysed on the render worker's queue. The worker's activities reach
+    what a render pod reaches: the store, and no route under the internal URL
+    (#10217)."""
+    render_pod = _AsTheRenderPod()
     kek = tmp_path / "kek"
     kek.write_text(base64.b64encode(os.urandom(32)).decode())
     app = create_app(
@@ -66,10 +69,10 @@ def client(
         )
     )
     monkeypatch.setattr(
-        mesh_repair, "transfer_client", lambda: httpx.AsyncClient(transport=_Routed(app))
+        mesh_repair, "transfer_client", lambda: httpx.AsyncClient(transport=render_pod)
     )
     monkeypatch.setattr(
-        mesh_analysis, "transfer_client", lambda: httpx.AsyncClient(transport=_Routed(app))
+        mesh_analysis, "transfer_client", lambda: httpx.AsyncClient(transport=render_pod)
     )
     # This process's kept repairs and analyses are another test's.
     repair.forget_repairs()

@@ -11,6 +11,7 @@ import {
 import * as fixtures from '../../mocks/fixtures'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
+import { MESH_NOT_REPAIRED_FALLBACK, MESH_NOT_REPAIRED_TEXT } from '../../lib/analyzers'
 import { AnalyzerPanel, MESH_MEASURING_TEXT, MESH_REPAIRED_TEXT, MESH_REPAIR_PENDING_TEXT } from './AnalyzerPanel'
 
 const output = fixtures.outputs[0]!
@@ -170,6 +171,26 @@ describe('AnalyzerPanel', () => {
     renderPanel({ request: { ...request, repair_mesh: true } })
     expect(await screen.findByTestId('checks-mesh')).toHaveTextContent(MESH_REPAIRED_TEXT)
     expect(screen.getByTestId('diagnostic-SB1003')).toBeVisible()
+  })
+
+  it.each(['unavailable', 'layout', 'too_large', 'unreadable'] as const)(
+    'says the findings are of the mesh as found when the repair did not run: %s (#10218)',
+    async (skipped) => {
+      reportWith([overhangDiagnostic], { mesh: 'not_repaired', mesh_skipped: skipped })
+      renderPanel({ request: { ...request, repair_mesh: true } })
+      const line = await screen.findByTestId('checks-mesh')
+      expect(line).toHaveTextContent(MESH_NOT_REPAIRED_TEXT[skipped])
+      expect(line).toHaveTextContent('of the mesh as found')
+      expect(line).not.toHaveTextContent(MESH_REPAIRED_TEXT)
+      // The file's own findings stay in view.
+      expect(screen.getByTestId('diagnostic-SB1003')).toBeVisible()
+    },
+  )
+
+  it('says the mesh was not repaired when the report names no reason (#10218)', async () => {
+    reportWith([overhangDiagnostic], { mesh: 'not_repaired' })
+    renderPanel({ request: { ...request, repair_mesh: true } })
+    expect(await screen.findByTestId('checks-mesh')).toHaveTextContent(MESH_NOT_REPAIRED_FALLBACK)
   })
 
   it('waits for the repair and then shows the repaired mesh\u2019s findings (#10191)', async () => {
