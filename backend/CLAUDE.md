@@ -298,7 +298,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   numbers are in `layout_child.py`). A layout's limits are its child's own run (#10276:
   processor time, `layout-stopped`; clock time, `layout-busy`, which `errors.tried_again`
   and `print_activities.plan_failed` have an activity try again, unless the child used
-  under `HUNG_SHARE` of it in processor time, which is `layout-stopped` too,
+  under `HUNG_SHARE` of it in processor time and was not in an uninterruptible wait (`D`)
+  when stopped, which is `layout-stopped` too,
   `out_of_clock`), never its wait for the slot; layouts with one `layout_key` share one
   child and the last ones are kept as files, except in a directory that memory backs
   (`on_memory`). A print's plan and a preview slice's run, which

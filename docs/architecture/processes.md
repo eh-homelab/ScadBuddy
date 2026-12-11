@@ -183,8 +183,8 @@ flowchart LR
 - **A layout's time (#10276).** A layout's limits are its child's own: its processor
   time (past it the file is refused as too large, `layout-stopped`) and the clock time
   from the child's start (past it the server was busy, `layout-busy`, which the activity
-  tries again, unless the child used under `HUNG_SHARE` of that time in processor time:
-  it hung, `layout-stopped`, refused once; `out_of_clock`). The wait for the one child slot has no
+  tries again, unless the child used under `HUNG_SHARE` of that time in processor time
+  and was not in an uninterruptible wait (`D`) when stopped: it hung, `layout-stopped`, refused once; `out_of_clock`). The wait for the one child slot has no
   limit of its own: the waiting activity heartbeats with what its layout does. Layouts of
   one file for one target share one child, and the worker keeps its last layouts as
   files on disk (none where memory backs its temporary directory, `on_memory`), so the

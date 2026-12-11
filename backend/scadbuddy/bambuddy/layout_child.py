@@ -33,8 +33,8 @@ neither of its wait for a slot: its processor time (`CHILD_CPU_S`, the kernel's
 (`CHILD_WALL_S`). A child past its processor time is the file's fault and is refused
 (`LAYOUT_STOPPED_PROBLEM`). A child past its clock time with processor time left ran on
 a server too busy to give it a processor: `LAYOUT_BUSY_PROBLEM`, which an activity tries
-again. One that used next to no processor time in its clock time hung, and is refused
-(`out_of_clock`). A layout that waits for a slot waits as long as its caller does, and its caller's
+again. One that used next to no processor time in its clock time hung, and is refused,
+unless it was in an uninterruptible wait when stopped (`out_of_clock`). A layout that waits for a slot waits as long as its caller does, and its caller's
 activity heartbeats meanwhile. Measured on prod on 2026-12-11 (the cluster's Prometheus,
 `container_cpu_usage_seconds_total`, `container_pressure_cpu_waiting_seconds_total`,
 `node_cpu_seconds_total` and `node_load1` at 30 s to 60 s steps): two layouts of the
