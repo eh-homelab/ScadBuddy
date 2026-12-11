@@ -891,6 +891,122 @@ def test_a_block_that_starts_in_mid_air_is_a_floating_start() -> None:
     assert analysis.floating_cell_mm == pytest.approx(0.1)
 
 
+def _floating(*beside: trimesh.Trimesh) -> GeometryAnalysis:
+    """The analysis of a 20 mm cube with ``beside`` in the same part."""
+    return analyze_geometry([_part(_joined(_box((20, 20, 20)), *beside))])
+
+
+# #10239. Each case below was sliced with Bambu Studio's CLI v02.09.02.62 (H2C 0.4
+# nozzle, "0.20mm Standard @BBL H2C", supports off) on 2026-12-10; the comment says
+# whether it warned of floating regions.
+
+
+def test_a_block_narrower_than_a_line_in_mid_air_is_no_floating_start() -> None:
+    """The slicer prints nothing of a 0.2 mm block and gives no warning; a 0.5 mm and
+    a 0.6 mm block get one."""
+    assert _floating(_box((0.2, 0.2, 2), at=(25, 5, 5))).floating_total == 0
+    assert _floating(_box((0.5, 0.5, 2), at=(25, 5, 5))).floating_total == 1
+    assert _floating(_box((0.6, 0.6, 2), at=(25, 5, 5))).floating_total == 1
+
+
+def test_a_block_on_a_pin_narrower_than_a_line_is_a_floating_start() -> None:
+    """A pin 0.2 mm wide is no support: the slicer warns for a pin two layers high."""
+    column = _box((2, 2, 4.6), at=(25, 5, 0))
+    pin = _box((0.2, 0.2, 0.4), at=(25.9, 5.9, 4.6))
+    analysis = _floating(column, pin, _box((2, 2, 2), at=(25, 5, 5)))
+    assert analysis.floating_total == 1
+    assert analysis.floating_starts[0].height_mm == pytest.approx(5.0)
+
+
+def test_a_block_over_a_pin_one_layer_high_rests_on_what_is_under_the_pin() -> None:
+    """The slicer looks two layers down, and gives no floating-regions warning."""
+    column = _box((2, 2, 4.8), at=(25, 5, 0))
+    pin = _box((0.2, 0.2, 0.2), at=(25.9, 5.9, 4.8))
+    assert _floating(column, pin, _box((2, 2, 2), at=(25, 5, 5))).floating_total == 0
+
+
+def test_a_block_a_cell_clear_of_the_layer_under_it_is_a_floating_start() -> None:
+    """The slicer warns for a block 0.1 mm clear of the column under it, and not for
+    one that touches the column or overlaps it."""
+    column = _box((2, 2, 5), at=(25, 5, 0))
+    assert _floating(column, _box((2, 2, 2), at=(27.1, 5, 5))).floating_total == 1
+    assert _floating(column, _box((2, 2, 2), at=(27.0, 5, 5))).floating_total == 0
+    assert _floating(column, _box((2, 2, 2), at=(26.9, 5, 5))).floating_total == 0
+
+
+def _wedge(at: tuple[float, float, float]) -> trimesh.Trimesh:
+    """A prism 2 mm high on a right triangle 0.55 mm by 0.82 mm."""
+    corners = np.array([[0, 0], [0.55, 0], [0, 0.82]])
+    vertices = np.array([[x, y, z] for z in (0.0, 2.0) for x, y in corners]) + np.array(at)
+    faces = np.array(
+        [[0, 2, 1], [3, 4, 5], [0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4], [2, 0, 3], [2, 3, 5]]
+    )
+    return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+
+
+def test_a_narrow_island_too_large_to_leave_out_is_a_floating_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10239: the repaired sculpt of #10166 kept two triangles of 0.28 mm² and
+    0.29 mm² in mid-air, which Bambu Studio's rule names (a line fits in them) and the
+    grid showed with no cell that has all its neighbours."""
+    wedge = _wedge((25.03, 5.04, 5))
+    assert wedge.is_volume
+    analysis = _floating(wedge)
+    assert analysis.floating_total == 1
+    assert analysis.floating_starts[0].area_mm2 == pytest.approx(0.55 * 0.82 / 2, abs=0.1)
+    # Without the size rule the grid's own test of what a line prints leaves it out.
+    monkeypatch.setattr(geometry, "FLOAT_MIN_MM2", 1e9)
+    assert _floating(wedge).floating_total == 0
+
+
+def test_a_block_that_hangs_on_a_wall_by_a_neck_narrower_than_a_line_is_a_floating_start() -> None:
+    """A 1 mm block joined to the cube's wall by a neck 0.5 mm long: the slicer warns
+    for a neck 0.2 mm wide, and not for one 0.6 mm wide."""
+    block = _box((1, 1, 5), at=(20.5, 5, 5))
+    thin = _floating(_box((0.5, 0.2, 5), at=(20, 5.4, 5)), block)
+    assert thin.floating_total == 1
+    assert thin.floating_starts[0].area_mm2 == pytest.approx(1.0, abs=0.3)
+    assert _floating(_box((0.5, 0.6, 5), at=(20, 5.2, 5)), block).floating_total == 0
+
+
+def test_a_piece_of_rim_apart_from_its_region_is_no_island() -> None:
+    """#10239: on a four-part model the check listed single grid cells of a sliver
+    beside a wide region as starts, and the repair cut them out; the slicer's own
+    floating regions were elsewhere."""
+    layer = np.zeros((14, 14), dtype=bool)
+    layer[1:9, 1:9] = True
+    layer[10, 10] = True
+    printable, core = geometry._extrudable(layer, 2)
+    # The lone cell is within a line width of the block's core, so it stays printable.
+    assert printable[10, 10] and not core[10, 10]
+    nothing = np.zeros_like(layer)
+    assert geometry._unsupported_islands(printable, nothing, 5)[1] == 2
+    found, count = geometry._unsupported_islands(printable, nothing, 5, core=core)
+    assert (count, found[0][0]) == (1, 64)
+
+
+def test_on_a_coarse_grid_a_narrow_island_is_a_start_by_its_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With cells of 0.15 mm the grid calls only what is three cells wide printable, and
+    takes everything as support. An island one cell wide is then a start when it is
+    as large as a line prints, and none when it is a speck."""
+    monkeypatch.setattr(geometry, "FLOAT_CELL_MM", 0.15)
+    assert geometry._line_cells(0.15) == (0, 1)
+    strip = _floating(_box((0.15, 3, 2), at=(25.05, 5, 5)))
+    assert strip.floating_cell_mm == pytest.approx(0.15)
+    assert strip.floating_total == 1
+    assert _floating(_box((0.15, 0.15, 2), at=(25.05, 5.05, 5))).floating_total == 0
+    assert _floating(_box((0.6, 0.6, 2), at=(25.05, 5.05, 5))).floating_total == 1
+
+
+def test_a_narrow_rim_beside_a_wide_layer_is_part_of_it() -> None:
+    """A wall that steps out by 0.2 mm: the step is narrower than a line and rests on
+    the wall beside it, as the slicer's printable layer keeps it."""
+    assert _floating(_box((0.2, 20, 5), at=(20, 0, 5))).floating_total == 0
+
+
 def test_a_floating_start_is_reported_once_not_at_every_layer_above_it() -> None:
     analysis = analyze_geometry(
         [_part(_joined(_cube(), _box((2, 2, 4), at=(15, 3, 5))), "#FF0000", 1)]

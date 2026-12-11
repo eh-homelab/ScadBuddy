@@ -65,7 +65,8 @@ off). On, the copy the print slices is repaired before it is laid out
 rebuilt as a closed solid with Manifold, its loose specks and zero-area triangles are
 dropped, its pieces that overlap or share a face are united (pieces that meet only
 along an edge stay separate solids), what dips below the bed is trimmed, and small
-floating starts are cut out a layer at a time. The stored file is never changed, and a
+floating starts are cut out a layer at a time; a larger one is left and the report says
+that it needs supports. The stored file is never changed, and a
 repaired copy has its own key (`send.Target.key`). A sliced file, a file ScadBuddy did
 not lay out, and a painted, negative or open part are left as they are. The check
 answers what the repair changes in the file (`PrintCheck.mesh_repair`, a `RepairReport`

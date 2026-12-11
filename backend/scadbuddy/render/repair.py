@@ -38,11 +38,17 @@ The steps, per object (one build item: the parts that print together):
    cannot be written as a closed solid is left whole, as found: that part would keep
    its own bottom, under the others' new one.
 5. **Floating starts.** :func:`~scadbuddy.render.geometry.floating_starts` finds the
-   layer islands with nothing under them (SB1005). Each one smaller than
+   layer islands with nothing under them (SB1005), by the slicer's rule for its
+   "floating regions" warning (the module docstring of
+   :mod:`~scadbuddy.render.geometry`, "Floating starts"). Each one smaller than
    :data:`FLOAT_REMOVE_MM2` is cut out, one layer high, from every part; the check
    runs again, at most :data:`FLOAT_ROUNDS` times and within
    :data:`FLOAT_BUDGET_TRIANGLES`, until none is left. A larger island is a feature
-   that needs supports: it is left and counted (``floating_left``).
+   that needs supports: it is left and counted (``floating_left``), and the report
+   says so. A small one that the rounds or the budget left is counted apart
+   (``floating_uncut``), with its own words. What the check cannot see, the repair
+   cannot cut: the slicer can still warn of floating regions where two parts meet
+   (that docstring says why).
 6. **Specks again**, for the pieces step 5 cut loose, and for a piece that the cuts
    or the writer's rounding left with less volume than a speck although it touches
    the part along an edge (:func:`_without_slivers`).
@@ -120,6 +126,7 @@ from scadbuddy.render.bambu3mf import (
     object_model,
     parse_model,
     rezipped,
+    signed_volume,
 )
 from scadbuddy.render.geometry import (
     BED_GAP_MIN_MM,
@@ -153,7 +160,7 @@ MAX_TRIANGLES = 4_000_000
 DECIMALS = 6
 #: Part of a repaired copy's key (`send.Target.key`): raise it when a change to the
 #: repair makes a copy an older one wrote wrong.
-REPAIR_VERSION = 3
+REPAIR_VERSION = 4
 
 PartSkip = Literal["painted", "negative", "placed", "shared", "not_closed", "empty"]
 FileSkip = Literal["layout", "too_large", "unreadable", "unavailable"]
@@ -206,6 +213,8 @@ class ObjectRepair(BaseModel):
     #: Floating starts left: each larger than :data:`FLOAT_REMOVE_MM2`, or found when
     #: the rounds or :data:`FLOAT_BUDGET_TRIANGLES` ran out.
     floating_left: int = 0
+    #: Of those, the ones small enough to cut that the rounds or the budget left.
+    floating_uncut: int = 0
     #: The floating check did not run (``GeometryAnalysis.floating_skipped``'s reason).
     floating_skipped: str | None = None
     parts: list[PartRepair] = Field(default_factory=list)
@@ -230,7 +239,8 @@ class RepairReport(BaseModel):
             return _FILE_SKIPPED[self.skipped]
         parts = [part for each in self.objects for part in each.parts]
         trim = max((each.trim_mm for each in self.objects), default=0.0)
-        left = sum(each.floating_left for each in self.objects)
+        uncut = sum(each.floating_uncut for each in self.objects)
+        left = sum(each.floating_left for each in self.objects) - uncut
         unclosed = sum(1 for part in parts if part.skipped == "not_closed")
         unchecked = any(each.floating_skipped is not None for each in self.objects)
         said = [
@@ -247,7 +257,13 @@ class RepairReport(BaseModel):
             _counted(
                 sum(each.floating_removed for each in self.objects), "floating start", "removed"
             ),
-            _counted(left, "floating start", "left"),
+            (
+                f"{left} floating region{'' if left == 1 else 's'} remain"
+                f"{'s' if left == 1 else ''}; {'it needs' if left == 1 else 'they need'} supports"
+                if left
+                else ""
+            ),
+            _counted(uncut, "small floating start", "left when the repair's rounds ran out"),
             _counted(
                 sum(1 for part in parts if part.reindexed and part.changed),
                 "part",
@@ -482,9 +498,9 @@ def _defloat(
     """Cut out the small floating starts, a layer at a time.
 
     The first round checks every layer. A cut changes the parts in its own layer
-    only, so a later round checks the cut layers and the layer over each
-    (``floating_starts``'s ``only``), on the first round's grid, and keeps the other
-    layers' starts; a round whose list was cut short at
+    only, and a layer rests on the two under it, so a later round checks the cut
+    layers and the two layers over each (``floating_starts``'s ``only``), on the first
+    round's grid, and keeps the other layers' starts; a round whose list was cut short at
     :data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS` is followed by a whole
     check."""
     low: FloatArray | None = None
@@ -518,7 +534,10 @@ def _defloat(
             total = len(known) + check.total - len(check.starts)
         small = [start for start in known if start.area_mm2 < FLOAT_REMOVE_MM2]
         report.floating_left = total
-        if not small or round_index == FLOAT_ROUNDS or budget.triangles > FLOAT_BUDGET_TRIANGLES:
+        if not small:
+            return
+        if round_index == FLOAT_ROUNDS or budget.triangles > FLOAT_BUDGET_TRIANGLES:
+            report.floating_uncut = len(small)
             return
         # A start's box is its cells' outer edges, and a cell is filled when its centre
         # is. Half a cell more reaches the centre of each empty cell beside the island:
@@ -543,7 +562,7 @@ def _defloat(
         report.floating_rounds += 1
         cut_layers = {floating_layer(start.z, bed) for start in small}
         only = (
-            frozenset(cut_layers | {layer + 1 for layer in cut_layers})
+            frozenset(layer + over for layer in cut_layers for over in (0, 1, 2))
             if total == len(known)
             else None
         )
@@ -579,6 +598,7 @@ def _left_as_found(report: ObjectRepair, unwritten: set[str]) -> None:
     as ``not_closed``."""
     report.trim_mm = 0.0
     report.floating_removed = report.floating_rounds = report.floating_left = 0
+    report.floating_uncut = 0
     report.floating_skipped = None
     report.parts = [
         PartRepair(
@@ -930,7 +950,8 @@ def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
                     continue
                 vertices, faces = written
                 part.report.triangles_after = len(faces)
-                part.report.volume_after_mm3 = _volume(part.solid)
+                # Of the mesh as written: less the pieces the rounding left with no volume.
+                part.report.volume_after_mm3 = abs(signed_volume(vertices, faces))
                 part.report.changed = True
                 changed[part.report.file] = object_model(
                     ColourPart(

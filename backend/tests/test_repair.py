@@ -417,7 +417,63 @@ def test_a_large_floating_start_is_left_and_counted(tmp_path: Path) -> None:
     assert repaired is payload
     [each] = report.objects
     assert (each.floating_removed, each.floating_left) == (0, 1)
-    assert report.summary == "1 floating start left"
+    assert report.summary == "1 floating region remains; it needs supports"
+
+
+def test_the_report_says_that_what_floats_and_is_left_needs_supports(tmp_path: Path) -> None:
+    """#10239: the repair cuts the small start and leaves the two large ones; the
+    report says that they remain, and the mesh check of the repaired file lists them."""
+    payload = _file(
+        tmp_path,
+        _joined(
+            _table(),
+            _stalactite(),
+            _box((5, 5, 1), at=(25, 0, 3)),
+            _box((5, 5, 1), at=(35, 0, 3)),
+        ),
+    )
+
+    repaired, report = repair_3mf(payload)
+
+    [each] = report.objects
+    assert (each.floating_removed, each.floating_left, each.floating_uncut) == (3, 2, 0)
+    assert report.summary.endswith(
+        "3 floating starts removed; 2 floating regions remain; they need supports"
+    )
+    assert _analysis(repaired).floating_total == 2
+
+
+def test_a_block_narrower_than_a_line_in_mid_air_is_not_cut_out(tmp_path: Path) -> None:
+    """#10239: the slicer prints nothing of it and warns of nothing, so it is no
+    floating start, and the repair reports none removed."""
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.2, 0.2, 2), at=(15, 5, 5))))
+    assert _analysis(payload).floating_total == 0
+
+    repaired, report = repair_3mf(payload)
+
+    assert repaired is payload
+    assert report.objects[0].floating_removed == 0
+    assert report.summary == "nothing to repair"
+
+
+def test_a_start_two_layers_over_a_cut_is_found_in_the_next_round(tmp_path: Path) -> None:
+    """A layer rests on the two under it, so a round after a cut checks the two layers
+    over the cut. A 1 mm block hangs under the table's top on a pin one layer high: the
+    block's lowest layer is cut, the pin is no support, and the layer over the pin
+    then floats."""
+    block = _box((1, 1, 0.2), at=(10, 5, 4.2))
+    pin = _box((0.2, 0.2, 0.2), at=(10.4, 5.4, 4.4))
+    upper = _box((1, 1, 0.4 + 0.3), at=(10, 5, 4.6))
+    payload = _file(tmp_path, _joined(_table(), block, pin, upper))
+    assert _analysis(payload).floating_total == 1
+
+    repaired, report = repair_3mf(payload)
+
+    [each] = report.objects
+    assert each.floating_left == 0
+    assert each.floating_removed == 3
+    assert _analysis(repaired).floating_total == 0
+    _assert_closed_solids(repaired)
 
 
 def test_the_rounds_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -427,7 +483,12 @@ def test_the_rounds_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     repaired, report = repair_3mf(payload)
     [each] = report.objects
     assert (each.floating_rounds, each.floating_removed) == (FLOAT_ROUNDS, FLOAT_ROUNDS)
-    assert each.floating_left == 1
+    assert (each.floating_left, each.floating_uncut) == (1, 1)
+    # Not "needs supports": the repair cuts a start this small, and stopped.
+    assert report.summary.endswith(
+        f"{FLOAT_ROUNDS} floating starts removed; "
+        "1 small floating start left when the repair's rounds ran out"
+    )
     _assert_closed_solids(repaired)
 
     # The work is bounded by the triangles read, never by a clock, so the same file
@@ -440,10 +501,11 @@ def test_the_rounds_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
 def test_a_cut_leaves_a_supported_ledge_beside_the_floating_start(tmp_path: Path) -> None:
     """A leg widens by 0.2 mm at 4.4 mm (a ledge its own wall supports). A stalactite
-    hangs one empty grid cell from that ledge. The cut takes the stalactite's lowest
-    layer and no notch out of the ledge; the layers above then start within reach of
-    the ledge, so the check counts them as held."""
-    ledge = _box((4.2, 10, 0.6), at=(0, 0, 4.4))
+    hangs one empty grid cell from that ledge. The cuts take the stalactite and no
+    notch out of the ledge. Each layer of the stalactite is clear of the ledge, so
+    none rests on it (#10239: the slicer warns of a block 0.1 mm clear of the layer
+    under it)."""
+    ledge = _box((0.2, 10, 0.6), at=(4, 0, 4.4))
     hanging = _box((0.6, 0.6, 0.6 + 0.3), at=(4.325, 5, 4.4))
     payload = _file(tmp_path, _joined(_table(), ledge, hanging))
     assert _analysis(payload).floating_total == 1
@@ -454,9 +516,8 @@ def test_a_cut_leaves_a_supported_ledge_beside_the_floating_start(tmp_path: Path
     assert each.floating_left == 0
     assert _analysis(repaired).floating_total == 0
     table = 2 * 4 * 10 * 5 + 20 * 10 * 2
-    held = 0.6 * 0.6 * (0.6 - LAYER_MM)
-    assert each.floating_removed == 1
-    assert each.parts[0].volume_after_mm3 == pytest.approx(table + 0.2 * 10 * 0.6 + held, abs=1e-3)
+    assert each.floating_removed == 3
+    assert each.parts[0].volume_after_mm3 == pytest.approx(table + 0.2 * 10 * 0.6, abs=1e-2)
     _assert_closed_solids(repaired)
 
 
