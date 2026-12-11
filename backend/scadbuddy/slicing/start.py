@@ -256,8 +256,3 @@ async def slice_state(temporal: Client, workflow_id: str) -> SliceState:
         )
         return SliceState(progress if isinstance(progress, SliceProgress) else None, False)
     return SliceState(None, preparing)
-
-
-async def slice_progress(temporal: Client, workflow_id: str) -> SliceProgress | None:
-    """`slice_state`'s ``progress``."""
-    return (await slice_state(temporal, workflow_id)).progress
