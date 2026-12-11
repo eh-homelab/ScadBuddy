@@ -289,12 +289,10 @@ type PrintAnalysis = {
 
 /**
  * #10218: said with `mesh: not_repaired`, by the report's `mesh_skipped` (backend
- * `render/repair.py` `FileSkip`). The findings are then the file's as found.
+ * `render/repair.py` `FileSkip`). The findings are then the file's as found. A repair
+ * that could not run (`unavailable`) has no note: it starts no print (#10219).
  */
 export const MESH_NOT_REPAIRED_NOTES: Record<string, string> = {
-  unavailable:
-    'The mesh repair could not run, so the mesh checks judged the mesh as found, not a repaired mesh. ' +
-    'A print with `repair_mesh` on fails until the repair can run.',
   layout: 'The mesh was not repaired, because ScadBuddy did not lay out this file. The mesh checks judged the mesh as found.',
   too_large: 'The mesh was not repaired, because the file is too large. The mesh checks judged the mesh as found.',
   unreadable: 'The mesh was not repaired, because the repair cannot read the file. The mesh checks judged the mesh as found.',
@@ -334,6 +332,10 @@ type AnalysedRun = Pick<
  * #10194: the run answers before a large file's mesh is measured (`geometry_pending`,
  * the mesh checks in `skipped`). It is read again the same way, and a measurement
  * that outlasts the reads refuses the print.
+ *
+ * #10219: a repair that could not run (`mesh: not_repaired`, `mesh_skipped:
+ * unavailable`) refuses the print too: its slice would end with the backend's
+ * `mesh_repair_failed` problem.
  */
 async function analysePrint(ctx: ToolContext, source: Source, name: string, request: AnalysedRun): Promise<PrintAnalysis> {
   const read = () =>
@@ -362,6 +364,14 @@ async function analysePrint(ctx: ToolContext, source: Source, name: string, requ
     throw new ToolError(
       `print ${name} was not started: the mesh of this file is still being measured, so the mesh checks did not ` +
         'run. Call print_output again in a minute. Nothing was sliced or sent.',
+    )
+  }
+  if (report.mesh === 'not_repaired' && report.mesh_skipped === 'unavailable') {
+    // #10219: the print would end on the same repair at its slice, after a longer wait.
+    throw new ToolError(
+      `print ${name} was not started: the mesh repair could not run, and a print with \`repair_mesh\` on cannot start ` +
+        'without it. Call print_output again in a minute, or with `repair_mesh` false to print the file as it is ' +
+        '(the mesh checks then judge the mesh as found). Nothing was sliced or sent.',
     )
   }
   const findings = report.diagnostics.map((row) => ({
@@ -869,7 +879,10 @@ export const PRINT_OUTPUT_INPUT = withSource({
         '(get_print_choices `model_choices.repair_mesh`) when the call leaves another choice to the dialog, else off. ' +
         'Sent only when on. A sliced file takes none. On, the analyzers before the print judge the repaired mesh ' +
         '(#10191; `analysis.mesh` is `repaired`). When the repair did not run on the file, `analysis.mesh` is ' +
-        '`not_repaired`, `analysis.mesh_skipped` is the reason and the findings are of the mesh as found (#10218).',
+        '`not_repaired`, `analysis.mesh_skipped` is the reason and the findings are of the mesh as found (#10218). ' +
+        'A repair that could not run (`unavailable`) starts no print (#10219): call again in a minute, or with ' +
+        '`repair_mesh` false. A run or an operation that ends on a failed repair says so in its error ' +
+        '(`reason: mesh_repair_failed`), with the repair\'s own reason.',
     ),
   move_prime_tower: z
     .boolean()

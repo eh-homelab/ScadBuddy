@@ -160,6 +160,7 @@ from scadbuddy.crud.client import (
     CrudClient,
     CrudRefusedError,
     CrudSyncClient,
+    CrudUnavailableError,
 )
 from scadbuddy.crud.guard import PREFIX
 from scadbuddy.crud.idempotency import KEY_PROBLEM
@@ -1925,6 +1926,17 @@ class MeshRepairTransferError(RepairUnavailableError):
     """A read or write of a mesh repair's file through its transfer URL failed. Its
     text never holds the URL or a header: both carry a credential."""
 
+    again = True
+
+
+class MeshRepairApiError(RepairUnavailableError):
+    """The API did not answer a mesh-repair call within the client's retries
+    (``again``), or refused it (#10219)."""
+
+    def __init__(self, detail: str, *, again: bool) -> None:
+        super().__init__(detail)
+        self.again = again
+
 
 def _mesh_repair_http() -> httpx.AsyncClient:
     """The client of a file's transfers: it sends no service credential."""
@@ -1940,14 +1952,15 @@ class RemoteMeshRepairs:
     what it wrote. The repaired file is read through a URL the API gives, the same way.
     So no JSON route carries a file, in either direction. Each call is natural (a status
     read joins the file's one run, and a file sent again is the same object), so the
-    client's retries send it again. A repair that cannot be run raises
-    (`CrudUnavailableError` once the client's retries are spent, or a
-    `RepairUnavailableError`): the worker's activity fails and is tried again, and no
+    client's retries send it again. A repair that cannot be run raises a
+    `RepairUnavailableError` (`MeshRepairApiError` once the client's retries are spent or
+    for a call the API refuses): the layout that asked ends with one typed problem
+    (`bambuddy/send.py` `laid_out_for`, #10219), and no
     print goes out with the file as found in the repaired file's place. A run that ended
     without a result is the status ``failed``, which raises at once: the API starts no
     run for that file for a while (`slicing/mesh_repair.py` `FAILED_HOLD`,
     `TRANSIENT_HOLD`), so neither
-    this poll nor the activity's next tries repeat a repair that just failed. A file the blob
+    this poll nor a later ask repeats a repair that just failed. A file the blob
     route refuses for its size (413) is not repaired and is reported so,
     ``skipped: too_large``, as the repair itself reports a mesh past its own cap."""
 
@@ -1975,9 +1988,18 @@ class RemoteMeshRepairs:
     async def repaired(self, payload: bytes) -> tuple[bytes, RepairReport]:
         try:
             return await self._repaired(payload)
+        except CrudUnavailableError as away:
+            said = away.problem.get("detail")
+            raise MeshRepairApiError(
+                str(said) if said else "ScadBuddy's API did not answer", again=True
+            ) from None
         except CrudRefusedError as refused:
             if refused.problem.get("reason") != NOT_CONFIGURED:
-                raise
+                raise MeshRepairApiError(
+                    f"ScadBuddy's API refused the repair ({refused.status}): "
+                    f"{refused.problem.get('detail') or 'no reason given'}",
+                    again=False,
+                ) from None
         # An API with no blob store runs no repair elsewhere: a small deployment, where
         # this process runs it, as the API's own does.
         return await asyncio.to_thread(repaired_3mf, payload)

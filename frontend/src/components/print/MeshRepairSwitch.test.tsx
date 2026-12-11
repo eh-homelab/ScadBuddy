@@ -47,6 +47,42 @@ describe('MeshRepairSwitch (#10166)', () => {
     expect(screen.queryByTestId('mesh-repair-pending')).not.toBeInTheDocument()
   })
 
+  it('says at the switch that the repair could not run, with the reason and both ways on (#10219)', async () => {
+    const onRetry = vi.fn()
+    const onChange = vi.fn()
+    const failed = {
+      changed: false,
+      skipped: 'unavailable' as const,
+      detail: 'the mesh repair failed: ConnectTimeout',
+      summary: 'not checked: the repair could not run; a print with the repair on fails until it can',
+      objects: [],
+    }
+    render(<MeshRepairSwitch checked onChange={onChange} report={failed} onRetry={onRetry} />)
+    const alert = screen.getByTestId('mesh-repair-failed')
+    expect(alert).toHaveAttribute('role', 'alert')
+    expect(alert).toHaveTextContent('The mesh repair could not run: the mesh repair failed: ConnectTimeout.')
+    expect(alert).toHaveTextContent('Turn this switch off to print the file as it is')
+    expect(alert).not.toHaveTextContent('Bambuddy')
+    // The report's own line is not shown beside it.
+    expect(screen.queryByTestId('mesh-repair-report')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it('says the same when a slice ended on the failed repair (#10219)', () => {
+    const { rerender } = render(
+      <MeshRepairSwitch checked onChange={vi.fn()} report={REPORT} failure="the read of the repaired file failed: ReadError" />,
+    )
+    expect(screen.getByTestId('mesh-repair-failed')).toHaveTextContent(
+      'The mesh repair could not run: the read of the repaired file failed: ReadError.',
+    )
+    // Off, the print repairs nothing, so nothing has failed.
+    rerender(
+      <MeshRepairSwitch checked={false} onChange={vi.fn()} report={REPORT} failure="the read of the repaired file failed: ReadError" />,
+    )
+    expect(screen.queryByTestId('mesh-repair-failed')).not.toBeInTheDocument()
+  })
+
   it('shows how long the repair has run and promises no time (#10194)', () => {
     vi.useFakeTimers()
     try {

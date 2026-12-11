@@ -774,7 +774,21 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
       expect(run.body).toMatchObject({ repair_mesh: true })
     })
 
-    it.each(['unavailable', 'layout', 'too_large', 'unreadable'])(
+    it('starts no print when the mesh repair could not run (#10219)', async () => {
+      const run: { body?: unknown } = {}
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, () =>
+          HttpResponse.json({ ...CLEAN_ANALYSIS, mesh: 'not_repaired', mesh_skipped: 'unavailable' }),
+        ),
+        ...capturedRun(run),
+      )
+      await expect(tool('print_output').execute({ ...given, repair_mesh: true }, ctx())).rejects.toThrow(
+        /mesh repair could not run.*`repair_mesh` false/s,
+      )
+      expect(run.body).toBeUndefined()
+    })
+
+    it.each(['layout', 'too_large', 'unreadable'])(
       'says the findings are of the mesh as found when the repair did not run: %s (#10218)',
       async (skipped) => {
         const run: { body?: unknown } = {}
