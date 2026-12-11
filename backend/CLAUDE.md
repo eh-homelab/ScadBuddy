@@ -287,7 +287,18 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`docs/features/print-dialog-and-slicing.md` "The check answers before the slow parts";
   test `tests/api/test_mesh_analysis.py`). `bambuddy/send.py` `_laid_out_for` runs it on the
   copy the print slices when `Target.repair` is set; a change that makes an older repaired
-  copy wrong raises `REPAIR_VERSION`, which is part of the copy's key. `render/meshmatch.py`
+  copy wrong raises `REPAIR_VERSION`, which is part of the copy's key. The print worker
+  runs each layout (`send.laid_out_for`) in a child process, one at a time
+  (`bambuddy/layout_child.py` `ChildLayouts`, set with `send.use_layouts` by
+  `worker.run_print_worker`, #10237), and keeps no repaired file in its process
+  (`use_repairer` `keep`): a layout's memory stays in the arena of the thread that ran
+  it, which took the worker to its memory limit after a few preview slices (the measured
+  numbers are in `layout_child.py`). A print's plan and a preview slice's run, which
+  read the whole 3MF, take one of the process's file slots first
+  (`bambuddy/file_slots.py` `holding_a_file`, `FILE_SLOTS`). Tests:
+  `tests/bambuddy/test_layout_child.py` (`test_a_process_that_lays_out_file_after_file_stays_level` runs
+  `tests/bambuddy/layout_memory_probe.py` and fails when a process grows with its
+  layouts). `render/meshmatch.py`
   matches points and triangles in numpy (trimesh's proximity needs rtree, not installed).
 - `backend/scadbuddy/workflows/arrange.py` — Arrange's packer (spec 2026-09-27 §7): goals,
   quarter turns, filament signatures, every plate checked with `plate.fit_problem`;

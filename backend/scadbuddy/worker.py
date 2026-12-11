@@ -40,6 +40,7 @@ from scadbuddy.auth.service_credentials import (
 from scadbuddy.bambuddy.archive_cache import ArchiveCache
 from scadbuddy.bambuddy.client import BambuddyClient, client_for
 from scadbuddy.bambuddy.follow import FollowActivities, Follower
+from scadbuddy.bambuddy.layout_child import ChildLayouts
 from scadbuddy.bambuddy.operations import bambuddy_kinds_over
 from scadbuddy.bambuddy.output_reader import REMOTE_TIMEOUT, RemoteBlobs, RemoteOutputs
 from scadbuddy.bambuddy.progress import (
@@ -51,6 +52,7 @@ from scadbuddy.bambuddy.progress import (
     run_reader,
 )
 from scadbuddy.bambuddy.runs import newest_failed_from
+from scadbuddy.bambuddy.send import Layouts, use_layouts
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.core.config import ACTIVITY_TIMEOUT_MARGIN, INSTALL_CONCURRENCY, Config
 from scadbuddy.core.logging import configure_logging
@@ -1595,6 +1597,8 @@ async def run_print_worker(
     warming: asyncio.Task[None] | None = None
     repairs_replaced: RepairerSource | None = None
     repairs_set = False
+    layouts_replaced: Layouts | None = None
+    layouts_set = False
     try:
         # During a roll the API pod may be older than this worker: read the settings and
         # poll Temporal only once it serves every area the worker calls.
@@ -1609,9 +1613,13 @@ async def run_print_worker(
         )
         await deps.events.start()
         # This process runs no mesh repair of its own (#10190): the API's route does.
+        # It keeps no repaired file either (#10237): the blob store holds it.
         mesh_repairs = RemoteMeshRepairs(deps.crud)
-        repairs_replaced = use_repairer(lambda: mesh_repairs.repaired)
+        repairs_replaced = use_repairer(lambda: mesh_repairs.repaired, keep=False)
         repairs_set = True
+        # Each layout runs in a child process, one at a time (#10237).
+        layouts_replaced = use_layouts(ChildLayouts())
+        layouts_set = True
         client = await _own_client(settings, client, SERVICE_NAMES["bambuddy"])
         queue = settings.temporal_task_queue_bambuddy
         build_id = settings.revision
@@ -1650,6 +1658,8 @@ async def run_print_worker(
                 server.should_exit = True
                 await serving
     finally:
+        if layouts_set:
+            use_layouts(layouts_replaced)
         if repairs_set:
             use_repairer(repairs_replaced)
         if warming is not None:
