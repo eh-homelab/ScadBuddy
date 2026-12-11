@@ -59,9 +59,9 @@ FAILURES: list[tuple[str, Exception, str, int]] = [
     ),
     (
         "the API did not answer",
-        MeshRepairApiError("ScadBuddy's API did not answer", again=True),
+        MeshRepairApiError("ScadBuddy's API did not answer"),
         "ScadBuddy's API did not answer",
-        send.REPAIR_TRIES,
+        1,
     ),
     (
         "the API could not start it",
@@ -185,7 +185,7 @@ class _Api:
 @pytest.mark.parametrize(
     ("error", "again"),
     [
-        (CrudUnavailableError("GET mesh-repairs: no answer", "unreached"), True),
+        (CrudUnavailableError("GET mesh-repairs: no answer", "unreached"), False),
         (CrudRefusedError(409, {"detail": "the file is no longer stored"}), False),
     ],
     ids=["no answer", "refused"],
@@ -214,7 +214,7 @@ async def test_an_api_that_answered_with_a_reason_is_quoted() -> None:
     remote = RemoteMeshRepairs(_Api(away))  # type: ignore[arg-type]
     with pytest.raises(MeshRepairApiError, match="could not be started") as raised:
         await remote.repaired(b"file")
-    assert raised.value.again is True
+    assert raised.value.again is False
 
 
 class _Source:

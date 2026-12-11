@@ -62,6 +62,7 @@ from scadbuddy.library.settings_store import (
 )
 from scadbuddy.render.geometry import ANALYSIS_VERSION, GeometryAnalysis, NoSuchPlateError
 from scadbuddy.render_checks.store import (
+    NOT_COUNTED,
     CheckSeverity,
     RenderCheck,
     RenderCheckStore,
@@ -103,8 +104,10 @@ RETRY_FAILED_AFTER = timedelta(minutes=10)
 FAILED_ATTEMPTS = 3
 #: How many of a sweep's checks run at a time.
 SWEEP_CONCURRENCY = 4
-#: The ``detail`` of a check whose worker answered at another analysis version.
-VERSION_MISMATCH = "version_mismatch"
+#: The ``detail`` of a check whose worker answered at another analysis version. It
+#: does not use up :data:`FAILED_ATTEMPTS` (`render_checks/store.py` `NOT_COUNTED`): a
+#: slow rollout leaves no file unchecked.
+VERSION_MISMATCH = NOT_COUNTED[0]
 
 
 class WorkerVersionError(Exception):
