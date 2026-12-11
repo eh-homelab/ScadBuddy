@@ -25,6 +25,16 @@ describe('SlotPreset (#9094)', () => {
     expect(screen.getByTestId('slot-preset-from-1')).toHaveTextContent("From the spool's filament type, for a 0.4 mm nozzle.")
   })
 
+  it('keeps the whole name as the select\u2019s title, for a name the select cuts (#10220)', () => {
+    expect(show(silk)).toHaveAttribute('title', "Spool's preset: DEEPLEE PLA Silk Multi-Color Black / Red (SB) @H2C")
+    const long: FilamentPresetOption = {
+      ref: { source: 'local', id: '7' },
+      name: 'Inland PLA+/Pro Blue (3DFP tSyCloTJg) @H2C',
+    }
+    render(<SlotPreset slot={{ ...slot, slot_id: 2 }} presets={[long]} chosen={long.ref} size="0.4" spool={silk} onChange={vi.fn()} />)
+    expect(screen.getByLabelText('Filament preset for slot 2')).toHaveAttribute('title', long.name)
+  })
+
   it("says the spool's own preset row gives it", () => {
     show({ ...silk, slicer_filament_from: 'spool' })
     expect(screen.getByTestId('slot-preset-from-1')).toHaveTextContent('Set on the spool, for a 0.4 mm nozzle.')

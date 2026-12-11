@@ -2857,7 +2857,7 @@ export function PrintPicker({
                         const showPreset = slot !== undefined && choices !== null && !sliced && (presets.length > 0 || chosenPreset !== undefined)
                         if (!showPreset && !pricing && !takesParts) return null
                         return (
-                          <div className="grid gap-2.5 border-t pt-2.5" data-testid={`slot-settings-${slotId}`}>
+                          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 border-t pt-2.5" data-testid={`slot-settings-${slotId}`}>
                             {showPreset && (
                               <SlotPreset
                                 slot={slot}

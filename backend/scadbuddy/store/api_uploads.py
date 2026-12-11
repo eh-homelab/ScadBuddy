@@ -472,7 +472,9 @@ class ApiUploads:
         ``crud.blobs``, core lets it upload the kind, and the store takes uploads. It
         asks core for an upload of no bytes and uses none of it: core keeps no row for
         a begin, and nothing is PUT. For a caller whose own work before the upload is
-        long (a mesh repair). Raises `ApiUploadDeclinedError` when core does not take
+        long (a mesh repair). Core's begin counts one more object against the store's
+        caps, so a store at its count cap answers ``store_full`` here whatever the
+        caller would send. Raises `ApiUploadDeclinedError` when core does not take
         the kind (or this process runs no upload worker), `StoreFullError` on core's
         507, and `ApiUploadError` when core refuses otherwise or does not answer within
         `BEGIN_BUDGET`."""

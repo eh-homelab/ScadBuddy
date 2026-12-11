@@ -55,6 +55,7 @@ from scadbuddy.store.content_models import BlobRef, content_index_key
 from scadbuddy.workflows.mesh_repair import (
     CHILD_STOPPED,
     HEARTBEAT_TIMEOUT,
+    KEEP_REFUSED,
     MESH_REPAIR_ACTIVITY,
     REPAIRED_KIND,
     RETRY,
@@ -88,6 +89,9 @@ _JOINED = frozenset(
 #: a retry cannot run a repair that just failed again and again. After it, the next
 #: caller starts one run.
 FAILED_HOLD = timedelta(minutes=10)
+#: The failures the next run would repeat, held for `FAILED_HOLD`: a stopped child, and a
+#: repaired file larger than the store takes (`workflows/mesh_repair.py` `KEEP_REFUSED`).
+_SAME_AGAIN = frozenset({CHILD_STOPPED, KEEP_REFUSED})
 #: The same for a run that ended without a result for another reason (every attempt
 #: failed on a transfer or a lost worker, it timed out, it was cancelled): long enough
 #: for a client's retries of one read to start nothing, short enough that the send's
@@ -162,10 +166,12 @@ class MeshRepairs:
           ``sha256``; the output names none.
         - A changed file is named whole (a SHA-256 and a size, with a report that says
           it changed), and is a :data:`REPAIRED_KIND` blob of that SHA-256 and size.
-          Only a mesh repair's worker writes that kind, and whoever stores it reads the
-          bytes and finds their SHA-256 (core's commit of the worker's upload,
-          `tools/go/core/internal/blobstore` `CommitUpload`; `ContentStore.put` in the
-          API's own process). So the worker cannot name a blob it did not hold.
+          Only a mesh repair's worker writes that kind. On the render worker, core's
+          commit of the worker's upload reads the bytes and finds their SHA-256
+          (`tools/go/core/internal/blobstore` `CommitUpload`). In the API's own process
+          the activity hashes the file itself (`workflows/mesh_repair.py` `_digest`)
+          before `ContentStore.put`, and that process runs no template code. So the
+          worker cannot name a blob it did not hold.
         - The blob's row was written or written again after the run was scheduled: a
           blob only an earlier run kept is not this run's.
 
@@ -268,7 +274,7 @@ class MeshRepairs:
             await last.result()
         except ActivityFailureError as failed:
             cause = failed.__cause__
-            return isinstance(cause, ApplicationError) and cause.type == CHILD_STOPPED
+            return isinstance(cause, ApplicationError) and cause.type in _SAME_AGAIN
         return False
 
     async def _ended(self, sha256: str, wait: float | None, *, fresh: bool) -> bool:
