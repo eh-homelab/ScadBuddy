@@ -263,7 +263,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `slicing/mesh_repair.py` `MeshRepairs` (the Standalone Activity `mesh_repair` on the
   render worker's queue `<render queue>-mesh-repair`, `workflows/mesh_repair.py`, in a
   child process `render/repair_child.py`; the repaired file kept in the blob store by
-  the file's sha256 and `REPAIR_VERSION`) or the print worker's `crud/print.py`
+  the file's sha256 and `REPAIR_VERSION`; the render worker sends it through core's area
+  `blobs` as a `repaired` blob, #10217) or the print worker's `crud/print.py`
   `RemoteMeshRepairs` (area `mesh-repairs`). Tests: `tests/test_mesh_repair_activity.py`,
   `tests/api/test_mesh_repair.py`. The background mesh check of a saved output (#10216,
   `render_checks/`, `docs/features/print-dialog-and-slicing.md` "The background mesh

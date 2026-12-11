@@ -150,7 +150,7 @@ describe('mesh check tools (#10216)', () => {
     server.use(
       http.post(`${BACKEND}/api/v1/render-checks/${OUTPUT}/dismiss`, () => {
         dismissed += 1
-        return new HttpResponse(null, { status: 204 })
+        return HttpResponse.json({ dismissed: dismissed === 1 })
       }),
     )
     const refused = await runTool(tool('dismiss_mesh_check'), { output_id: OUTPUT }, ctx('read'))
@@ -158,5 +158,6 @@ describe('mesh check tools (#10216)', () => {
     expect(dismissed).toBe(0)
     expect(firstText(await runTool(tool('dismiss_mesh_check'), { output_id: OUTPUT }, ctx()))).toMatchObject({ output_id: OUTPUT, dismissed: true })
     expect(dismissed).toBe(1)
+    expect(firstText(await runTool(tool('dismiss_mesh_check'), { output_id: OUTPUT }, ctx()))).toMatchObject({ output_id: OUTPUT, dismissed: false })
   })
 })

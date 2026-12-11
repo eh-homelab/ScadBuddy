@@ -35,14 +35,20 @@ class RenderCheckView(BaseModel):
 
     #: Whether the background check is on (the setting `render_mesh_check`).
     enabled: bool
-    #: The check of the output's model file. ``None``: none was started, because the
-    #: check is off, the output is from before it, or its save was just made.
+    #: The check of the output's model file, named by this output. ``None``: none was
+    #: started, because the check is off or the output is from before it. An output
+    #: just saved reads as ``pending``.
     check: RenderCheck | None = None
     #: The plate ``report`` is about.
     plate: int = 1
     #: The mesh rules' findings of that plate as they are now, with the analyzer
     #: decisions applied. ``None`` while the check is pending, and when it failed.
     report: AnalysisReport | None = None
+
+
+class RenderCheckDismissal(BaseModel):
+    #: Whether a notice waited and this call closed it.
+    dismissed: bool
 
 
 def _no_such() -> ApiError:
@@ -85,14 +91,16 @@ async def get_render_check(
 
 @router.post(
     "/{output_id}/dismiss",
-    status_code=status.HTTP_204_NO_CONTENT,
     responses=NO_SUCH_OUTPUT,
     summary="Dismiss an output's mesh check notice",
 )
-async def dismiss_render_check(output_id: OutputIdPath, checks: RenderChecksDep) -> None:
+async def dismiss_render_check(
+    output_id: OutputIdPath, checks: RenderChecksDep
+) -> RenderCheckDismissal:
     """Close the notice. The findings stay readable, and the print dialog still shows
-    them. Dismissing a notice that does not wait changes nothing."""
+    them. Dismissing a notice that does not wait changes nothing and answers
+    `dismissed: false`."""
     try:
-        await checks.dismiss(output_id)
+        return RenderCheckDismissal(dismissed=await checks.dismiss(output_id))
     except OutputNotFoundError:
         raise _no_such() from None

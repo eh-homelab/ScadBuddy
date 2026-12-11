@@ -1055,10 +1055,10 @@ scope (#8584, `auth/service_credentials.py` `SCOPES`): it stores its pieces and 
 `{upload_id, url, headers, expires_at}`: the caller PUTs exactly the bytes to `url` with `headers`,
 then `POST /uploads/{upload_id}/commit` answers `{key, sha256, size}`, the blob indexed in
 `store_blobs` under its kind (again, the same answer). The kinds are an allowlist with a size each
-(`blobstore.UploadKinds`): `tag_dump`, 64 KiB, and a render's `piece` and `output`, 256 MiB each
+(`blobstore.UploadKinds`): `tag_dump`, 64 KiB, and a render's `piece` and `output` and a mesh repair's `repaired` file (#10217), 256 MiB each
 (`uploadMax`: the commit spools a blob to a file under `/tmp`, at most `stageSlots` commits at once, inside
 core's 2 GiB `core-tmp`). Which of them a caller may begin is `blobstore.CallerUploadKinds`: the render
-worker `piece` and `output` only, any other caller `tag_dump` only; the rest are a 422 `kind_not_allowed`.
+worker `piece`, `output` and `repaired` only, any other caller `tag_dump` only; the rest are a 422 `kind_not_allowed`.
 Core's own `Put` also stores `scan_image`, 12 MiB
 (a code scan's photo, #8155: a 12 MP phone JPEG is 3 to 6 MiB and a phone's PNG screenshot under
 10 MiB, and `Put` holds the whole blob in memory), and a presigned upload refuses it

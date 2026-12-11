@@ -86,7 +86,7 @@ record nothing touched for its grace, and the next caller repairs the file again
 the print worker reads it through the API (`crud/print.py` `RemoteMeshRepairs`, area
 `mesh-repairs`). So the dialog's check, the printer export and the send of one file
 share one run across pods. A repair that cannot be run fails the send's activity, which
-Temporal tries again. The print worker sends a file the API lacks to an upload URL the API gives (the internal blob route, `api/internal_blobs.py`, which streams it to the store) and reads the repaired file through a read URL, so no JSON route carries a file. A repair whose child process is stopped (it ran past its time, or a signal ended it) fails its activity with no retry and records nothing. For a time after a run ends without a result (`slicing/mesh_repair.py`: `FAILED_HOLD` after a stopped child, the shorter `TRANSIENT_HOLD` after any other failure) the API answers that failure to each caller of the file and starts no run, so the print worker's poll and the send's retries do not repeat it: the send fails as for any repair that cannot be run, and the dialog's check answers `mesh_repair.skipped: unavailable` and judges the tower on the file as found. Only a file the repair itself refuses for its size (`MAX_TRIANGLES`, or the blob route's 413) is reported `skipped: too_large` and prints as found. A check never runs the repair in
+Temporal tries again. The print worker sends a file the API lacks to an upload URL the API gives (the internal blob route, `api/internal_blobs.py`, which streams it to the store) and reads the repaired file through a read URL, so no JSON route carries a file. The render worker reads the file to repair from a URL of the store and keeps the repaired file through core's area `blobs` on the CRUD port, as a `repaired` blob (`workflows/mesh_repair.py` `UploadedRepairs`, #10217): its pod reaches no route under `SCADBUDDY_API_INTERNAL_URL`. Each attempt asks core whether it takes the file before it reads or repairs anything, and the API records a repaired file only when the run's output names a `repaired` blob of that SHA-256 and size written after the run was scheduled (`MeshRepairs._kept`). A repair whose child process is stopped (it ran past its time, or a signal ended it) fails its activity with no retry and records nothing. For a time after a run ends without a result (`slicing/mesh_repair.py`: `FAILED_HOLD` after a stopped child, the shorter `TRANSIENT_HOLD` after any other failure) the API answers that failure to each caller of the file and starts no run, so the print worker's poll and the send's retries do not repeat it: the send fails as for any repair that cannot be run, and the dialog's check answers `mesh_repair.skipped: unavailable` and judges the tower on the file as found. Only a file the repair itself refuses for its size (`MAX_TRIANGLES`, or the blob route's 413) is reported `skipped: too_large` and prints as found. A check never runs the repair in
 its own time: a kept repair dropped for newer ones is started again, as a pending check; a repaired file too large to keep (`render/repair.py` `REPAIRED_LARGEST`) keeps its report, which a later check answers; each check of such a file judges the tower on the file as found. A quote records the switch with its print
 setup and its print takes it from the quote; the agent's `print_output`,
 `order_item_quote` and `remember_model_print_choices` take `repair_mesh`. The module's
@@ -99,13 +99,17 @@ geometry of the repaired copy that `check_repair` keeps, measured as the stored 
 (an output's by `render/geometry.py` `analyze_3mf`; a library file's by its own reader
 within the request's read budget, `bambuddy/library_view.py` `plate_analysis`) and kept
 in the process by the repaired bytes' hash. The stored file's analysis is not written over. The report says which mesh it
-judged (`AnalysisReport.mesh`): `as_found`, `repaired` (also for a file the repair left
-as found), `repair_pending` while the repair runs, or `repair_unread` for a repaired
-file too large to keep. A `repair_pending` or `repair_unread` report holds no mesh
+judged (`AnalysisReport.mesh`): `as_found`, `repaired` (also for a file in which the
+repair found nothing to change), `not_repaired` when the repair did not run on the file
+(#10218: `AnalysisReport.mesh_skipped` is the check's `mesh_repair.skipped`, and the
+findings are the file's as found), `repair_pending` while the repair runs, or
+`repair_unread` for a repaired file too large to keep. What each end of `check_repair`
+gives is the table `OUTCOMES` in `backend/tests/analyzers/test_repaired.py`. A `repair_pending` or `repair_unread` report holds no mesh
 finding: the geometry input is unavailable with the reason, and the mesh checks are in
 `skipped`. A `repair_unread` report of an output also has no output input, so plate fit,
-which reads the output's 3MF, is in `skipped` with the same reason. The panel says "Mesh checks: after repair", or that the repair runs
-(`components/print/AnalyzerPanel.tsx`), and reads the run again while it is pending
+which reads the output's 3MF, is in `skipped` with the same reason. The panel says "Mesh checks: after repair", that the repair runs, or, for
+`not_repaired`, that the findings are of the mesh as found and why the repair did not
+run (`components/print/AnalyzerPanel.tsx` `MESH_NOT_REPAIRED_TEXT`), and reads the run again while it is pending
 (`lib/useAnalysis.ts` `ANALYSIS_REPAIR_POLL_MS`). The fix routes and a run's accepted
 fixes read the same context; a run waits for the repair (`repair_wait`). The agent's
 `print_output` sends `repair_mesh` to the analyzers when the print repairs the mesh,
@@ -270,13 +274,19 @@ runs:
   `render_mesh_check_severity` (`warning` by default). Only the write that ends a
   pending row announces it (`needs_you.changed` of source `mesh_checks`, realtime
   topic `needs-you:mesh_checks`), so one file gives one notice, on any number of API
-  replicas and after any number of checks.
+  replicas and after any number of checks. The row names an output that holds the
+  file, which the notice opens. When that output is deleted the row stays, and the
+  oldest other output of the same file takes it (`RenderCheckStore.adopt`, on
+  `output.deleted` and in the sweep); until one does, the notice is not listed.
 - **When it fails.** A check that raised (Temporal or the database did not answer) is
   tried again in the process (`RETRY_DELAYS`), and a row left `pending` is checked
   again at each API start and each `bus.resync` (`RenderChecks.sweep`), which also
-  checks an output saved in the last hour that no row names. A file the analysis
-  cannot read, or whose analyses are too large to carry, is `failed` and gets no
-  notice.
+  checks every output saved in the last hour that no row names. A file the analysis
+  cannot read, or whose run on the worker failed, is `failed` and gets no notice. A
+  `failed` row is begun again by the sweep, or when its file is saved again, after
+  `RETRY_FAILED_AFTER` and until it was begun `FAILED_ATTEMPTS` times
+  (`render_checks.attempts`). A file whose analyses are too large to carry
+  (`too_large`) is not begun again.
 
 **The notice.** The frontend reads `GET /render-checks` as one more "Needs you" source
 (`frontend/src/lib/meshChecks.ts` `useMeshChecks`, on the realtime topic
@@ -294,7 +304,11 @@ width, and Bambuddy's sandboxed frame); mocks `mocks/features/renderChecks.ts`.
 The setting `render_mesh_check` (on by default) turns the check off. The routes are
 `api/render_checks.py`: `GET /render-checks` lists the notices that wait,
 `GET /render-checks/{output_id}` answers the output's check and one plate's findings
-from the kept analysis, and `POST /render-checks/{output_id}/dismiss` closes a notice.
+from the kept analysis, and `POST /render-checks/{output_id}/dismiss` closes a notice
+(`dismissed` is false when none waited). The check a read answers names the output
+asked for. An output saved less than `LEFT_PENDING` ago whose check has no row yet
+reads as `pending` (`RenderChecks.of_output`): its `output.created` is still on its
+way to the listener.
 The check starts from a saved output and not from a bare render job, because the kept
 analysis, the decisions' scopes and the print dialog are all keyed by a saved output.
 

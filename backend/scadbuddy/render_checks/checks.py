@@ -27,7 +27,8 @@ import contextlib
 import logging
 import zipfile
 from collections.abc import Callable, Coroutine, Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 from temporalio.client import ActivityExecutionStatus, ActivityFailureError, Client
@@ -96,6 +97,10 @@ LEFT_PENDING = timedelta(minutes=5)
 #: How far back the sweep looks for a saved output whose event was not heard.
 MISSED_SINCE = timedelta(hours=1)
 SWEEP_LIMIT = 50
+#: A check that failed is begun again (by the sweep, or when its file is saved again)
+#: once this long has passed, until it was begun this many times.
+RETRY_FAILED_AFTER = timedelta(minutes=10)
+FAILED_ATTEMPTS = 3
 #: The waits before a check that raised (Temporal or the database did not answer) is
 #: tried again in this process.
 RETRY_DELAYS: tuple[float, ...] = (5.0, 30.0, 120.0)
@@ -291,7 +296,16 @@ class RenderChecks:
         sha256 = await asyncio.to_thread(self._outputs.model_sha, output_id)
         if sha256 is None:
             return
-        await asyncio.to_thread(self.store.begin, sha256, VERSION, output_id, meta.slug)
+        await asyncio.to_thread(
+            partial(
+                self.store.begin,
+                sha256,
+                VERSION,
+                output_id,
+                retry_after=RETRY_FAILED_AFTER,
+                attempts=FAILED_ATTEMPTS,
+            )
+        )
         try:
             analyses = await self._measured(meta, sha256)
         except ActivityFailureError as failed:
@@ -322,24 +336,61 @@ class RenderChecks:
         if ended and verdict.state == "open":
             emit(self._events, NeedsYouChanged(source="mesh_checks"))
 
+    async def adopt(self) -> None:
+        """Give each check whose output was deleted another output of the same file
+        (`RenderCheckStore.adopt`), and say so when a notice has one again."""
+        if await asyncio.to_thread(self.store.adopt):
+            emit(self._events, NeedsYouChanged(source="mesh_checks"))
+
     async def sweep(self) -> None:
-        """Run again each check left pending (:data:`LEFT_PENDING`), and check each
-        output saved lately (:data:`MISSED_SINCE`) that no check names."""
+        """Run again each check left pending (:data:`LEFT_PENDING`) and each failed one
+        that may be begun again (:data:`RETRY_FAILED_AFTER`), and check every output
+        saved lately (:data:`MISSED_SINCE`) that no check names. Nothing while the check
+        is off."""
+        if not await asyncio.to_thread(self._settings.get, RENDER_MESH_CHECK):
+            return
+        await self.adopt()
         left = await asyncio.to_thread(self.store.left_pending, LEFT_PENDING, SWEEP_LIMIT)
-        missed = await asyncio.to_thread(self.store.missed, MISSED_SINCE, SWEEP_LIMIT)
-        for output_id in dict.fromkeys([*left, *missed]):
+        failed = await asyncio.to_thread(
+            self.store.failed, RETRY_FAILED_AFTER, FAILED_ATTEMPTS, SWEEP_LIMIT
+        )
+        for output_id in dict.fromkeys([*left, *failed]):
             await self.check(output_id)
+        # Page by page: an output with no check to make (no model file, or a file
+        # another output names) stays in the pages and must not hide a later one.
+        after: tuple[datetime, str] | None = None
+        while True:
+            page = await asyncio.to_thread(self.store.missed, MISSED_SINCE, after, SWEEP_LIMIT)
+            for _, output_id in page:
+                await self.check(output_id)
+            if len(page) < SWEEP_LIMIT:
+                return
+            after = page[-1]
 
     # -- reads -------------------------------------------------------------------
 
     async def of_output(self, output_id: str) -> RenderCheck | None:
-        """The check of the output's model file; ``None`` when it has none. Raises
-        `OutputNotFoundError`."""
-        await asyncio.to_thread(self._outputs.get, output_id)
+        """The check of the output's model file, named by this output; ``None`` when
+        it has none. An output saved less than :data:`LEFT_PENDING` ago whose check has
+        no row yet reads as ``pending`` while the check is on: its ``output.created``
+        is still on its way to `listen_for_outputs`. Raises `OutputNotFoundError`."""
+        meta = await asyncio.to_thread(self._outputs.get, output_id)
         sha256 = await asyncio.to_thread(self._outputs.model_sha, output_id)
         if sha256 is None:
             return None
-        return await asyncio.to_thread(self.store.of_file, sha256, VERSION)
+        found = await asyncio.to_thread(self.store.of_file, sha256, VERSION, output_id)
+        if found is not None or datetime.now(UTC) - meta.created_at >= LEFT_PENDING:
+            return found
+        if not await asyncio.to_thread(self._settings.get, RENDER_MESH_CHECK):
+            return None
+        return RenderCheck(
+            sha256=sha256,
+            output_id=meta.id,
+            slug=meta.slug,
+            name=meta.name,
+            state="pending",
+            created_at=meta.created_at,
+        )
 
     async def report(
         self, output_id: str, plate: int, detail: Detail = "simple"
@@ -388,6 +439,12 @@ def listen_for_outputs(
         except Exception:
             logger.exception("could not sweep the mesh checks left pending")
 
+    async def adopt() -> None:
+        try:
+            await checks.adopt()
+        except Exception:
+            logger.exception("could not give a mesh check another output")
+
     def schedule(work: Coroutine[Any, Any, None]) -> None:
         if stopped:
             work.close()
@@ -401,6 +458,10 @@ def listen_for_outputs(
             output_id = event.output_id
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(lambda: schedule(checks.check(output_id)))
+        elif isinstance(event, OutputEvent) and event.kind == "output.deleted":
+            # A check that named the deleted output takes another output of its file.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(lambda: schedule(adopt()))
         elif isinstance(event, BusResync):
             # Events were lost: an output saved meanwhile is found by its row.
             with contextlib.suppress(RuntimeError):
