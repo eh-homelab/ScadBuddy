@@ -1114,6 +1114,10 @@ def test_an_output_from_before_inputs_reads_its_params_once_per_request(
     client: TestClient, model: str, paths: DataPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     job_id = _rendered(client, model, {"params": {"width": 12}})
+    # The background mesh check reads a saved output's params too (`RenderChecks`).
+    # It is off, so the requests' reads are counted.
+    off = client.put("/api/v1/settings", json={"render_mesh_check": False})
+    assert off.status_code == 200, off.text
     output = client.post(
         f"/api/v1/models/{model}/outputs", json={"job_id": job_id}, headers=press()
     ).json()
