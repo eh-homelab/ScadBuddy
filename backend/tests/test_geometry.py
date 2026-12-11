@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, cast
 
+import manifold3d
 import numpy as np
 import pytest
 import trimesh
@@ -122,21 +123,111 @@ def test_a_deleted_face_is_reported_as_open_edges_where_it_was() -> None:
         assert math.dist(edge.start, edge.end) == pytest.approx(10.0)
 
 
-def test_cubes_sharing_an_edge_are_non_manifold_there() -> None:
+def test_cubes_sharing_an_edge_touch_there_and_are_no_defect() -> None:
+    """#10238: two closed solids that meet along a line. Bambu Studio's CLI counts no
+    non-manifold edge for this part (v02.09.02.62, measured 2026-12-10)."""
     touching = cast(trimesh.Trimesh, trimesh.util.concatenate([_cube(), _cube(at=(10, 10, 0))]))
 
     analysis = analyze_geometry([_part(touching)])
 
     [part] = analysis.parts
-    assert part.open_edges == 0
-    assert part.non_manifold_edges == 1
-    [edge] = analysis.edges
-    assert edge.kind == "non_manifold"
-    assert edge.faces == 4
-    assert sorted([edge.start, edge.end]) == [
-        pytest.approx((10, 10, 0)),
-        pytest.approx((10, 10, 10)),
-    ]
+    assert (part.open_edges, part.non_manifold_edges, part.touching_edges) == (0, 0, 1)
+    assert analysis.edges == []
+    assert part.volume_mm3 == pytest.approx(2000.0)
+
+
+def test_cubes_sharing_a_face_touch_along_its_edges_and_are_no_defect() -> None:
+    """#10238: two shells stacked face to face. Each is closed; the face they share is
+    inside the part, which the repair removes and no slicer check names."""
+    stacked = cast(trimesh.Trimesh, trimesh.util.concatenate([_cube(), _cube(at=(10, 0, 0))]))
+
+    analysis = analyze_geometry([_part(stacked)])
+
+    [part] = analysis.parts
+    assert (part.open_edges, part.non_manifold_edges) == (0, 0)
+    # The shared face's four sides, and its diagonal where both cubes cut it alike.
+    assert part.touching_edges in (4, 5)
+    assert analysis.edges == []
+
+
+def _self_touching() -> trimesh.Trimesh:
+    """One solid that touches itself: two cubes that share an edge under a slab that
+    joins them, as Manifold writes their union (one piece, the edge's four triangles
+    paired by index)."""
+
+    def solid(mesh: trimesh.Trimesh) -> manifold3d.Manifold:
+        return manifold3d.Manifold(
+            manifold3d.Mesh64(
+                vert_properties=np.asarray(mesh.vertices, dtype=np.float64),
+                tri_verts=np.asarray(mesh.faces, dtype=np.uint64),
+            )
+        )
+
+    united = manifold3d.Manifold.batch_boolean(
+        [
+            solid(_cube()),
+            solid(_cube(at=(10, 10, 0))),
+            solid(_box((20, 20, 2), at=(0, 0, 10))),
+        ],
+        manifold3d.OpType.Add,
+    )
+    assert len(united.decompose()) == 1
+    mesh = united.to_mesh64()
+    return trimesh.Trimesh(
+        vertices=np.asarray(mesh.vert_properties)[:, :3],
+        faces=np.asarray(mesh.tri_verts),
+        process=False,
+    )
+
+
+def test_a_solid_that_touches_itself_along_an_edge_is_no_defect() -> None:
+    """#10238: what the mesh repair writes for the sculpt of #10166, which SB1001
+    reported as non-manifold edges of the repaired mesh."""
+    analysis = analyze_geometry([_part(_self_touching())])
+
+    [part] = analysis.parts
+    assert (part.open_edges, part.non_manifold_edges, part.touching_edges) == (0, 0, 1)
+    assert analysis.edges == []
+    assert part.volume_mm3 == pytest.approx(2000.0 + 20 * 20 * 2)
+
+
+def _finned(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """``mesh`` with one more triangle that stands on its first triangle's first edge:
+    a wall with no thickness."""
+    first, second = mesh.faces[0][:2]
+    tip = mesh.vertices[first] + (mesh.vertices[first] - mesh.centroid)
+    return trimesh.Trimesh(
+        vertices=np.vstack([mesh.vertices, [tip]]),
+        faces=np.vstack([mesh.faces, [[first, second, len(mesh.vertices)]]]),
+        process=False,
+    )
+
+
+def test_a_wall_with_no_thickness_is_non_manifold_where_it_stands() -> None:
+    analysis = analyze_geometry([_part(_finned(_cube()))])
+
+    [part] = analysis.parts
+    assert (part.open_edges, part.non_manifold_edges, part.touching_edges) == (2, 1, 0)
+    assert part.volume_mm3 is None
+    [edge] = [edge for edge in analysis.edges if edge.kind == "non_manifold"]
+    assert edge.faces == 3
+
+
+def test_four_triangles_on_an_edge_that_do_not_pair_up_are_non_manifold() -> None:
+    """Two walls with no thickness on one edge: four triangles, three of them one way
+    along it."""
+    cube = _cube()
+    first, second = cube.faces[0][:2]
+    tips = [cube.vertices[first] * 2 - cube.centroid, cube.vertices[second] * 2 - cube.centroid]
+    count = len(cube.vertices)
+    finned = trimesh.Trimesh(
+        vertices=np.vstack([cube.vertices, tips]),
+        faces=np.vstack([cube.faces, [[first, second, count], [first, second, count + 1]]]),
+        process=False,
+    )
+    kinds = geometry.edge_kinds(np.asarray(finned.faces, dtype=np.int64))
+    assert (int(kinds.non_manifold.sum()), int(kinds.touching.sum())) == (1, 0)
+    assert kinds.uses[kinds.non_manifold].tolist() == [4]
 
 
 def test_an_overhanging_slab_fills_every_bucket() -> None:
@@ -674,7 +765,9 @@ def test_edge_defects_counts_as_the_analysis_does() -> None:
     keep = np.setdiff1d(np.arange(len(box.faces)), top)
     opened = trimesh.Trimesh(vertices=box.vertices, faces=box.faces[keep], process=False)
     assert edge_defects(opened) == (4, 0)
-    assert edge_defects(_joined(_cube(), _cube(at=(10, 10, 0)))) == (0, 1)
+    # Closed solids that only touch along an edge: no defect (#10238).
+    assert edge_defects(_joined(_cube(), _cube(at=(10, 10, 0)))) == (0, 0)
+    assert edge_defects(_finned(_cube())) == (2, 1)
     assert edge_defects(trimesh.Trimesh()) == (0, 0)
 
 

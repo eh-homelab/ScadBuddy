@@ -99,7 +99,8 @@ def _mesh(
                     "colour, never on the preview split, whose seams are open by design. "
                     "Common causes in OpenSCAD are coincident faces, zero-thickness walls "
                     "and minkowski()/hull() edge cases. Bambu Studio reports these as "
-                    "named in the sources, and can repair some of them."
+                    "named in the sources, and can repair some of them. An edge where "
+                    "closed solids only touch is not counted."
                 ),
                 location=DiagnosticLocation(
                     kind="mesh",
@@ -134,8 +135,8 @@ NON_MANIFOLD = Analyzer(
     severity="error",
     category="geometry",
     description=(
-        "Edges shared by three or more triangles in a part's closed solid. Error, as "
-        "Bambu Studio reports them."
+        "Edges shared by three or more triangles in a part's closed solid, other than "
+        "edges where closed solids only touch. Error, as Bambu Studio reports them."
     ),
     sources=(src.MESH_DEFECT_SEVERITY, src.FIX_MODEL),
     check=_non_manifold,

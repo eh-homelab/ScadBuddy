@@ -63,7 +63,8 @@ and is a remembered choice (`ModelPrintChoices.repair_mesh`; nothing remembered 
 off). On, the copy the print slices is repaired before it is laid out
 (`bambuddy/send.py` `_laid_out_for`, `render/repair.py` `repaired_3mf`): each part is
 rebuilt as a closed solid with Manifold, its loose specks and zero-area triangles are
-dropped, its touching pieces are united, what dips below the bed is trimmed, and small
+dropped, its pieces that overlap or share a face are united (pieces that meet only
+along an edge stay separate solids), what dips below the bed is trimmed, and small
 floating starts are cut out a layer at a time. The stored file is never changed, and a
 repaired copy has its own key (`send.Target.key`). A sliced file, a file ScadBuddy did
 not lay out, and a painted, negative or open part are left as they are. The check

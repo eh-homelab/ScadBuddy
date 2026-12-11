@@ -7,6 +7,15 @@ rewrites is a closed solid: the work is done with Manifold
 booleans keep a solid closed, and a part that Manifold cannot read as a solid is left
 as it is and reported (``not_closed``).
 
+Closed has one definition, the analysis's
+(:func:`~scadbuddy.render.geometry.edge_kinds`, the module docstring of
+:mod:`~scadbuddy.render.geometry`, "Edges"): with the vertices merged by coordinate
+no edge is open or non-manifold, and an edge where closed surfaces only touch is
+neither. A part the repair writes also pairs every edge's two triangles by its own
+vertex indices, which is how Bambu Studio counts a loaded file's edges, so a part
+that is closed only once its vertices are merged is written again with shared
+indices (#10238).
+
 The steps, per object (one build item: the parts that print together):
 
 1. **Clean.** Each part's triangles with a repeated corner are dropped and Manifold
@@ -15,9 +24,11 @@ The steps, per object (one build item: the parts that print together):
 2. **Specks.** A part's islands smaller than
    :data:`~scadbuddy.render.geometry.SPECK_MM3` are dropped (SB1006's specks, and a
    closed void that small inside the part).
-3. **Merge.** A part's pieces that touch or overlap (shells stacked face to face, as
-   `render/solids.py` can leave them) are united into one solid, so no face is left
-   inside the part.
+3. **Merge.** A part's pieces that overlap or share a face (shells stacked face to
+   face, as `render/solids.py` can leave them) are united into one solid, so no face
+   is left inside the part. Pieces that meet only along an edge or at a point have no
+   volume in common to join them: they stay separate solids that touch, and so do the
+   separate solids of one colour (a model's two eyes).
 4. **Bed.** When a part starts less than one layer above the object's lowest point
    (SB1004's gap), every part is cut at the highest such start, so each of those parts
    rests on the bed. The send places the object again by its new lowest point
@@ -32,7 +43,9 @@ The steps, per object (one build item: the parts that print together):
    runs again, at most :data:`FLOAT_ROUNDS` times and within
    :data:`FLOAT_BUDGET_TRIANGLES`, until none is left. A larger island is a feature
    that needs supports: it is left and counted (``floating_left``).
-6. **Specks again**, for the pieces step 5 cut loose.
+6. **Specks again**, for the pieces step 5 cut loose, and for a piece that the cuts
+   or the writer's rounding left with less volume than a speck although it touches
+   the part along an edge (:func:`_without_slivers`).
 
 A part with painting, a part that prints nothing (a negative part), a part its object
 places by a transform, and an object file that two objects share are left as they are.
@@ -113,6 +126,7 @@ from scadbuddy.render.geometry import (
     LINE_WIDTH_MM,
     SPECK_MM3,
     FloatingStart,
+    _edge_uses,
     _islands,
     floating_layer,
     floating_starts,
@@ -137,7 +151,7 @@ MAX_TRIANGLES = 4_000_000
 DECIMALS = 6
 #: Part of a repaired copy's key (`send.Target.key`): raise it when a change to the
 #: repair makes a copy an older one wrote wrong.
-REPAIR_VERSION = 2
+REPAIR_VERSION = 3
 
 PartSkip = Literal["painted", "negative", "placed", "shared", "not_closed", "empty"]
 FileSkip = Literal["layout", "too_large", "unreadable", "unavailable"]
@@ -159,8 +173,8 @@ class PartRepair(BaseModel):
     #: volume.
     specks_removed: int = 0
     specks_mm3: float = 0.0
-    #: How many fewer pieces the part is after its touching or overlapping pieces were
-    #: united.
+    #: How many fewer pieces the part is after its pieces that overlap or share a face
+    #: were united. Pieces that meet only along an edge or at a point are not united.
     pieces_merged: int = 0
     #: The volume cut off below the object's new bed plane.
     trimmed_mm3: float = 0.0
@@ -215,7 +229,11 @@ class RepairReport(BaseModel):
             _counted(
                 sum(part.degenerate_removed for part in parts), "zero-area triangle", "removed"
             ),
-            _counted(sum(part.pieces_merged for part in parts), "touching piece", "merged"),
+            _counted(
+                sum(part.pieces_merged for part in parts),
+                "piece",
+                "that overlapped or shared a face merged",
+            ),
             f"{trim:.3f} mm trimmed at the bed" if trim else "",
             _counted(
                 sum(each.floating_removed for each in self.objects), "floating start", "removed"
@@ -349,8 +367,55 @@ def _without_specks(part: _Part) -> None:
     part.touched = True
 
 
+def _without_slivers(
+    solid: manifold3d.Manifold,
+) -> tuple[manifold3d.Manifold, int, float]:
+    """``solid`` without its pieces under the speck volume, how many went and their
+    volume. A piece here is what the solid's own vertex indices join, so one that only
+    touches the rest along an edge or at a point is a piece of its own, where
+    :func:`_without_specks` reads it as part of the island it touches: a flat shell
+    that a cut or the writer's rounding left, with no volume to print. The solid comes
+    back as it was when nothing is that small, everything is, or what is left is no
+    solid."""
+    vertices, faces = _arrays(solid)
+    labels = _islands(len(vertices), faces)
+    pieces, compact = np.unique(labels[faces[:, 0]], return_inverse=True)
+    if len(pieces) < 2:
+        return solid, 0, 0.0
+    corners = vertices[faces]
+    signed = np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6.0
+    volumes = np.abs(np.bincount(compact, weights=signed, minlength=len(pieces)))
+    small = volumes < SPECK_MM3
+    if not small.any() or small.all():
+        return solid, 0, 0.0
+    kept = _built(vertices, faces[~small[compact]], merge=False)
+    if kept is None:
+        return solid, 0, 0.0
+    return kept, int(small.sum()), float(volumes[small].sum())
+
+
+def _without_small_pieces(part: _Part) -> None:
+    """Drop the part's pieces under the speck volume that :func:`_without_specks` reads
+    as part of an island they touch (:func:`_without_slivers`)."""
+    kept, dropped, volume = _without_slivers(part.solid)
+    if not dropped:
+        return
+    part.report.specks_removed += dropped
+    part.report.specks_mm3 += volume
+    part.solid = kept
+    part.touched = True
+
+
+def _paired_by_index(faces: IntArray) -> bool:
+    """Whether the mesh's own vertex indices give every edge exactly two triangles: what
+    Bambu Studio counts as no open and no non-manifold edge when it loads the file."""
+    _, uses, _ = _edge_uses(faces)
+    return bool((uses == 2).all())
+
+
 def _merged(part: _Part) -> None:
-    """Unite the part's pieces that touch or overlap into one solid each."""
+    """Unite the part's pieces that overlap or share a face into one solid each. Pieces
+    that meet only along an edge or at a point stay as they are."""
     pieces = part.solid.decompose()
     if len(pieces) < 2:
         return
@@ -474,17 +539,23 @@ def _defloat(
 
 def _written(part: _Part) -> tuple[FloatArray, IntArray] | None:
     """The part's mesh as the writer will keep it: rounded to the writer's decimals and
-    cleaned again, so the file reads back closed. None when the rounded mesh is no
-    solid."""
+    cleaned again, without the pieces the rounding left with no volume
+    (:func:`_without_slivers`, counted with the part's specks), so the file reads back
+    closed. None when the rounded mesh is no solid."""
     solid = part.solid
+    slivers, volume = 0, 0.0
     for _ in range(3):
         vertices, faces = _arrays(solid)
         rounded = np.round(vertices, DECIMALS) + 0.0
         again, _ = _solid(rounded, faces)
         if again is None:
             return None
+        again, dropped, dropped_volume = _without_slivers(again)
+        slivers, volume = slivers + dropped, volume + dropped_volume
         check_vertices, check_faces = _arrays(again)
         if np.array_equal(np.round(check_vertices, DECIMALS), check_vertices):
+            part.report.specks_removed += slivers
+            part.report.specks_mm3 += volume
             return check_vertices, check_faces
         solid = again
     return None
@@ -774,12 +845,20 @@ def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
                 part_report.degenerate_removed = repeated
                 part_report.volume_before_mm3 = _volume(solid)
                 part = _Part(part_report, int(objects[0].get("id", "0")), solid)
-                part.touched = repeated > 0 or solid.num_tri() != len(mesh.faces)
+                # A part that is a solid only with its vertices merged is written again:
+                # the file's own indices leave its edges open for a slicer that counts
+                # by them.
+                part.touched = (
+                    repeated > 0
+                    or solid.num_tri() != len(mesh.faces)
+                    or not _paired_by_index(mesh.faces)
+                )
                 parts.append(part)
             if not parts:
                 continue
             for part in parts:
                 _without_specks(part)
+                _without_small_pieces(part)
                 _merged(part)
             # The bed and the floating check need every part of the object.
             whole = len(parts) == len(files)
@@ -790,6 +869,7 @@ def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
                     # An uncut part has no speck its first pass left.
                     if part.cut:
                         _without_specks(part)
+                        _without_small_pieces(part)
             rewritten = {part.report.file: _written(part) for part in parts if part.touched}
             if each.trim_mm and None in rewritten.values():
                 # A part that keeps the file's own mesh keeps its own bottom, under the

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, cast
 from unittest import mock
 
+import numpy as np
 import psycopg
 import pytest
 import trimesh
@@ -2023,12 +2024,35 @@ def test_a_part_that_is_not_closed_is_a_warning_with_its_edge_counts() -> None:
             trimesh.creation.box((1, 1, 1)).apply_translation((1, 1, 0)),
         ]
     )
+    # Two closed solids that share an edge: closed, and no warning (#10238).
     shared = ColourPart(3, "Color 3", "#0000FF", cast(trimesh.Trimesh, touching))
-    assert jobs.open_part_warnings(_layout_of([closed, holed, shared], [])) == [
+    cube = trimesh.creation.box((1, 1, 1))
+    wall = trimesh.Trimesh(
+        vertices=np.vstack([cube.vertices, [[2.0, 2.0, 2.0]]]),
+        faces=np.vstack([cube.faces, [[*cube.faces[0][:2], len(cube.vertices)]]]),
+        process=False,
+    )
+    finned = ColourPart(4, "Color 4", "#FFFF00", wall)
+    assert jobs.open_part_warnings(_layout_of([closed, holed, shared, finned], [])) == [
         "#00FF00: Color 2 is not a closed solid (3 open and 0 non-manifold edges); "
         "a slicer may report it or slice it wrongly",
-        "#0000FF: Color 3 is not a closed solid (0 open and 1 non-manifold edges); "
+        "#FFFF00: Color 4 is not a closed solid (2 open and 1 non-manifold edges); "
         "a slicer may report it or slice it wrongly",
+    ]
+
+
+def test_a_part_closed_only_with_its_vertices_merged_is_a_warning_that_says_so() -> None:
+    """#10238: a closed surface whose triangles share no vertex index. The mesh checks
+    find no open edge; Bambu Studio, which counts by the file's indices, reports each."""
+    box = trimesh.creation.box((1, 1, 1))
+    soup = trimesh.Trimesh(
+        vertices=box.vertices[box.faces].reshape(-1, 3),
+        faces=np.arange(3 * len(box.faces)).reshape(-1, 3),
+        process=False,
+    )
+    assert jobs.open_part_warnings(_layout_of([ColourPart(1, "Color 1", "#FF0000", soup)], [])) == [
+        "#FF0000: Color 1 is a closed surface whose triangles do not share their "
+        "vertices; a slicer may report open edges"
     ]
 
 
