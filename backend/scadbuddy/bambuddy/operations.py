@@ -21,6 +21,7 @@ from temporalio import activity
 from scadbuddy.bambuddy.archive_cache import ArchiveCache
 from scadbuddy.bambuddy.client import client_for, maybe_client
 from scadbuddy.bambuddy.component import ARCHIVE_CACHE
+from scadbuddy.bambuddy.file_slots import holding_a_file
 from scadbuddy.bambuddy.linking import owned_queue_items
 from scadbuddy.bambuddy.output_reader import LocalOutputs, OutputReader, invalid_meta, require
 from scadbuddy.bambuddy.preview import start_preview
@@ -288,7 +289,12 @@ def bambuddy_kinds_over(
         """#2169: the dialog's background slice, through the run's own path. The upload
         is reused and a finished slice of the same is answered again, so a rerun slices
         nothing twice. A fresh start (the dialog's Reslice, #4433) reuses no finished
-        slice, so its rerun can slice again."""
+        slice, so its rerun can slice again. It reads and lays out the 3MF, so it runs
+        in one of the process's file slots (#10237)."""
+        async with holding_a_file():
+            return await preview_in_slot(request)
+
+    async def preview_in_slot(request: dict[str, Any]) -> dict[str, Any]:
         settings = await asyncio.to_thread(settings_store.load)
         body = PrintRunRequest.model_validate(request["request"])
         # The SB spool in each tray and their presets (#6262), as the route read them

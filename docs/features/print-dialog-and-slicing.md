@@ -61,7 +61,8 @@ and Print again opens on the one the run chose (`RecordedChoices`).
 The switch "Repair the mesh" (#10166, `PrintRunRequest.repair_mesh`) is off when omitted
 and is a remembered choice (`ModelPrintChoices.repair_mesh`; nothing remembered reads as
 off). On, the copy the print slices is repaired before it is laid out
-(`bambuddy/send.py` `_laid_out_for`, `render/repair.py` `repaired_3mf`): each part is
+(`bambuddy/send.py` `_laid_out_for`, `render/repair.py` `repaired_3mf`; on the print
+worker each layout runs in a child process, `bambuddy/layout_child.py`, #10237): each part is
 rebuilt as a closed solid with Manifold, its loose specks and zero-area triangles are
 dropped, its touching pieces are united, what dips below the bed is trimmed, and small
 floating starts are cut out a layer at a time. The stored file is never changed, and a

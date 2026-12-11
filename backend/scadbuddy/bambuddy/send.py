@@ -19,6 +19,7 @@ import tempfile
 import weakref
 import zipfile
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import BinaryIO, Literal, NamedTuple, Protocol
 
@@ -540,6 +541,34 @@ def _with_plates(payload: bytes, settings: PlateOverrides | None) -> bytes:
         return payload
 
 
+class Layouts(Protocol):
+    """Where a process runs its layouts when not in a thread of its own
+    (:func:`use_layouts`)."""
+
+    def slot(self) -> AbstractAsyncContextManager[None]:
+        """Held from before a layout's repaired file is read until the layout ends, so
+        a caller that waits holds only the file as found."""
+        ...
+
+    async def laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
+        """:func:`_laid_out_for`, run outside the caller's process. It raises what
+        :func:`_laid_out_for` raises."""
+        ...
+
+
+_LAYOUTS: Layouts | None = None
+
+
+def use_layouts(layouts: Layouts | None) -> Layouts | None:
+    """Run this process's layouts (:func:`laid_out_for`) where ``layouts`` says; ``None``
+    runs them in a thread of this process again. What it replaces comes back, for the
+    caller to restore. The print worker sets `bambuddy/layout_child.py` `ChildLayouts`
+    (#10237), so its own process never holds a layout's working memory."""
+    global _LAYOUTS
+    previous, _LAYOUTS = _LAYOUTS, layouts
+    return previous
+
+
 async def laid_out_for(
     payload: bytes, target: Target, layout: Callable[..., bytes] | None = None
 ) -> bytes:
@@ -547,8 +576,23 @@ async def laid_out_for(
     loop. A repair the target asks for runs first
     where the process's repairs run (`render/repair.py` `repairer`, #10190: the render
     worker, on a deployment), and its file goes to the layout; with no such place the
-    layout's thread runs it."""
-    mended: bytes | None = None
+    layout's thread runs it. With the process's layouts set (:func:`use_layouts`,
+    #10237) the layout runs there, always as :func:`_laid_out_for`, one slot at a
+    time."""
+    layouts = _LAYOUTS
+    if layouts is not None:
+        async with layouts.slot():
+            return await layouts.laid_out(payload, target, await _mended(payload, target))
+    mended = await _mended(payload, target)
+    layout = layout or _laid_out_for
+    if mended is None:
+        return await asyncio.to_thread(layout, payload, target)
+    return await asyncio.to_thread(layout, payload, target, mended)
+
+
+async def _mended(payload: bytes, target: Target) -> bytes | None:
+    """The repaired file of ``payload`` from the process's repairer, when ``target``
+    asks for the repair and the file is one the repair takes; else ``None``."""
     if (
         target.repair
         and repairer() is not None
@@ -556,10 +600,8 @@ async def laid_out_for(
     ):
         mended, report = await mesh_repaired(payload)
         logger.info("mesh repair: %s", report.summary)
-    layout = layout or _laid_out_for
-    if mended is None:
-        return await asyncio.to_thread(layout, payload, target)
-    return await asyncio.to_thread(layout, payload, target, mended)
+        return mended
+    return None
 
 
 def _laid_out_for(payload: bytes, target: Target, mended: bytes | None = None) -> bytes:

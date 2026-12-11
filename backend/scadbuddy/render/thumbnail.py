@@ -60,8 +60,14 @@ LIGHT_DIRECTION = (0.35, 0.45, 1.0)
 
 # Upper bound on the candidate pixels one batch of triangle rows may test, so a
 # model made of thousands of large triangles cannot turn into a multi-gigabyte
-# temporary.
-BATCH_PIXELS = 1 << 22
+# temporary. The batches change only how much is held at a time: the images are the
+# same bytes at any value. Measured on 2026-12-10 (WSL2, numpy from uv.lock, tracemalloc's
+# peak of one `render_plate_thumbnails` call, and its time with tracemalloc off), at
+# 1 << 22 and then at this value: a sculpt of 741,040 triangles 236 MiB and 10.1 s, then
+# 149 MiB and 8.2 s; two spheres of 40,960 triangles 202 MiB and 1.9 s, then 81 MiB and
+# 1.6 s; 3,000 overlapping boxes of 20 to 120 mm 463 MiB and 164 s, then 139 MiB and
+# 125 s (#10237: the cover redraw was most of what a print's layout held).
+BATCH_PIXELS = 1 << 20
 
 # Triangles projected at a time (#2573). An arranged plate is many pieces joined, so
 # the plate's triangles all at once were the sum of every piece's; this bounds them.
@@ -376,12 +382,12 @@ def _fragments(
 
     # A row costs about 330 B at `_rows`' peak and a candidate about 80 B at
     # `_span_fragments`', so a run takes a sixteenth as many rows as a batch takes
-    # candidates (at most about 90 MB). On a 123,572-face keychain the cover then peaks
-    # at 145 MiB: 187 MiB with a quarter, 151 MiB with the whole-box rasteriser this
-    # replaced. Measured with tracemalloc on 2026-11-18 on an idle WSL2 machine with
-    # numpy 2.5.4 (uv.lock): the row and candidate costs by calling `_rows` and
-    # `_span_fragments` alone on 20,000 seeded triangles at 1024 px, the MiB figures as
-    # the peak of one `render_plate_thumbnails` call. The table is in PR #6631.
+    # candidates. Measured with tracemalloc on 2026-11-18 on an idle WSL2 machine with
+    # numpy 2.5.4 (uv.lock), by calling `_rows` and `_span_fragments` alone on 20,000
+    # seeded triangles at 1024 px. With a `BATCH_PIXELS` of 1 << 22 a 123,572-face
+    # keychain's cover then peaked at 145 MiB: 187 MiB with a quarter, 151 MiB with the
+    # whole-box rasteriser this replaced (the peak of one `render_plate_thumbnails`
+    # call; the table is in PR #6631). `BATCH_PIXELS` has the peaks at its value.
     for start, stop in _runs(height[order], BATCH_PIXELS // 16):
         rows = _rows(triangles, order[start:stop], (x0, x1, y0, y1), area)
         for first, last in _runs(rows.count, BATCH_PIXELS):
