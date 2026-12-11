@@ -1929,7 +1929,9 @@ _CHECK_TOWERS: OrderedDict[_TowerKey, asyncio.Task[TowerCheck | None]] = Ordered
 TOWERS_KEPT = 32
 #: How many judgements may run at one time. A judgement lays out the whole file in a
 #: thread and outlives its request, and each tower choice the dialog sends is a new one.
-#: Past this, a check answers pending and starts nothing; a later check starts it.
+#: Past this, a new choice takes the place of the oldest running judgement that no
+#: check waits for (:func:`_room_for_tower`); with every one waited for, the check
+#: answers pending and starts nothing, and a later check starts it.
 TOWERS_RUNNING = 2
 #: The checks that wait for each judgement now.
 _TOWER_WAITERS: Counter[_TowerKey] = Counter()
@@ -1982,6 +1984,21 @@ def _tower_ended(key: _TowerKey, ended: asyncio.Task[TowerCheck | None]) -> None
         del _CHECK_TOWERS[each]
 
 
+def _room_for_tower() -> bool:
+    """Whether one more judgement may start. At the cap, the oldest running judgement
+    that no check waits for is cancelled and dropped: it is of a tower choice the
+    dialog has left, and the current choice must not wait behind it. Its layout thread
+    runs to its end; only its answer is dropped."""
+    running = [key for key, task in _CHECK_TOWERS.items() if not task.done()]
+    if len(running) < TOWERS_RUNNING:
+        return True
+    for key in running:
+        if not _TOWER_WAITERS[key]:
+            _CHECK_TOWERS.pop(key).cancel()
+            return True
+    return False
+
+
 async def check_tower_soon(
     client: BambuddyClient | None,
     source: PrintSource,
@@ -2004,7 +2021,7 @@ async def check_tower_soon(
     if running is not None and running.get_loop() is not asyncio.get_running_loop():
         running = None  # another event loop's (a test's earlier app): not awaitable here
     if running is None:
-        if sum(not task.done() for task in _CHECK_TOWERS.values()) >= TOWERS_RUNNING:
+        if not _room_for_tower():
             return TowerChecked(pending=True)
         # The bytes go with the task: the request's client is closed by the time it ends.
         running = asyncio.create_task(check_tower(None, source, request, printer_model, payload))
