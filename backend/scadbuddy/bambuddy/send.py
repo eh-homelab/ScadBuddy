@@ -581,6 +581,10 @@ def repair_reason(error: RepairUnavailableError) -> str:
     return said.strip().rstrip(".") or "the repair could not be run"
 
 
+repair_pause: Callable[[float], Awaitable[None]] = asyncio.sleep
+"""The wait between two asks of the repairer; a test puts its own in its place."""
+
+
 async def _mended(payload: bytes) -> bytes:
     """``payload`` repaired where the process's repairs run. A failure worth another
     ask is asked again, at most :data:`REPAIR_TRIES` times; then, and for any other
@@ -591,7 +595,7 @@ async def _mended(payload: bytes) -> bytes:
         except RepairUnavailableError as unavailable:
             if unavailable.again and tried < REPAIR_TRIES:
                 logger.warning("the mesh repair is asked again: %s", repair_reason(unavailable))
-                await asyncio.sleep(REPAIR_RETRY_PAUSE_S)
+                await repair_pause(REPAIR_RETRY_PAUSE_S)
                 continue
             raise MeshRepairNotRunError(repair_reason(unavailable)) from None
         logger.info("mesh repair: %s", report.summary)

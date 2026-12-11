@@ -79,8 +79,15 @@ FAILURES: list[tuple[str, Exception, str, int]] = [
 
 
 @pytest.fixture(autouse=True)
-def _no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(send, "REPAIR_RETRY_PAUSE_S", 0.0)
+def pauses(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The waits `laid_out_for` asked for between two asks; none of them is waited."""
+    asked: list[float] = []
+
+    async def pause(seconds: float) -> None:
+        asked.append(seconds)
+
+    monkeypatch.setattr(send, "repair_pause", pause)
+    return asked
 
 
 @pytest.mark.parametrize(
@@ -132,7 +139,9 @@ async def test_a_repair_that_cannot_run_ends_the_layout_as_one_typed_problem(
     assert raised_as(failed, FAILED).non_retryable
 
 
-async def test_a_transfer_that_fails_once_is_tried_again(tmp_path: Path) -> None:
+async def test_a_transfer_that_fails_once_is_tried_again(
+    tmp_path: Path, pauses: list[float]
+) -> None:
     payload = _with_speck(tmp_path)
     mended, report = repair.repair_3mf(payload)
     calls: list[int] = []
@@ -151,6 +160,7 @@ async def test_a_transfer_that_fails_once_is_tried_again(tmp_path: Path) -> None
         repair.use_repairer(previous)
         repair.forget_repairs()
     assert len(calls) == 2
+    assert pauses == [send.REPAIR_RETRY_PAUSE_S]
 
 
 async def test_a_target_without_the_repair_asks_no_repairer(tmp_path: Path) -> None:
@@ -191,6 +201,20 @@ async def test_the_print_workers_api_failures_are_the_repairs(
         await remote.repaired(b"file")
     assert isinstance(raised.value, RepairUnavailableError)
     assert raised.value.again is again
+
+
+async def test_an_api_that_answered_with_a_reason_is_quoted() -> None:
+    """The API's own 5xx problem (its Temporal did not answer) is the reason, not "did
+    not answer"."""
+    away = CrudUnavailableError(
+        "GET mesh-repairs: 503",
+        "unavailable",
+        {"reason": "mesh_repair_failed", "detail": "The mesh repair could not be started."},
+    )
+    remote = RemoteMeshRepairs(_Api(away))  # type: ignore[arg-type]
+    with pytest.raises(MeshRepairApiError, match="could not be started") as raised:
+        await remote.repaired(b"file")
+    assert raised.value.again is True
 
 
 class _Source:

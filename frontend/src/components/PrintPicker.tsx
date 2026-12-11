@@ -2522,7 +2522,7 @@ export function PrintPicker({
               : runRefuses
                 ? (check.verdict?.errors?.[0] ?? null)
                 : repairFailure !== null
-                  ? `The mesh repair failed: ${repairFailure}. Slice again, or turn off "Repair the mesh".`
+                  ? `The mesh repair failed: ${repairFailure}. Select "Check again" at the switch, or turn off "Repair the mesh".`
                 : quoting && unpriced
                   ? 'Choose a price-book filament for each slot.'
                   : null

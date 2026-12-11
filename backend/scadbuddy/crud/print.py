@@ -1988,8 +1988,11 @@ class RemoteMeshRepairs:
     async def repaired(self, payload: bytes) -> tuple[bytes, RepairReport]:
         try:
             return await self._repaired(payload)
-        except CrudUnavailableError:
-            raise MeshRepairApiError("ScadBuddy's API did not answer", again=True) from None
+        except CrudUnavailableError as away:
+            said = away.problem.get("detail")
+            raise MeshRepairApiError(
+                str(said) if said else "ScadBuddy's API did not answer", again=True
+            ) from None
         except CrudRefusedError as refused:
             if refused.problem.get("reason") != NOT_CONFIGURED:
                 raise MeshRepairApiError(
