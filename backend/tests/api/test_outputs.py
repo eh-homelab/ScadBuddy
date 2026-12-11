@@ -38,6 +38,7 @@ from scadbuddy.render.provenance import Provenance, source_version
 from scadbuddy.render.provenance import read as read_provenance
 from scadbuddy.render.schema import ParamValue
 from scadbuddy.render.split import ColourPart
+from scadbuddy.render_checks.checks import RenderChecks
 from scadbuddy.store.content_models import StoreFullError
 from tests.api.conftest import FAIL_WIDTH, PNG_BYTES, wait_for_job
 from tests.conftest import wait_for_span
@@ -1113,6 +1114,13 @@ def test_an_output_from_before_inputs_reads_as_params_v0(
 def test_an_output_from_before_inputs_reads_its_params_once_per_request(
     client: TestClient, model: str, paths: DataPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The saved output's background mesh check (#10216) reads the params too
+    # (`render_checks/checks.py` `_report`), at a time of its own: it is off here, so
+    # the reads counted are the requests'.
+    async def no_check(self: RenderChecks, output_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(RenderChecks, "check", no_check)
     job_id = _rendered(client, model, {"params": {"width": 12}})
     output = client.post(
         f"/api/v1/models/{model}/outputs", json={"job_id": job_id}, headers=press()
