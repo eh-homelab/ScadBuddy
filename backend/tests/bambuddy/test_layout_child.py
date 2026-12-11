@@ -280,7 +280,7 @@ async def test_a_cancelled_layout_stops_its_child(payload: bytes, layouts: Child
 
 #: How much a process may hold after its layouts over what it held before them. Measured
 #: on 2026-12-10 (WSL2, glibc 2.39, `layout_memory_probe`, the file of `_sphere_file`,
-#: two layouts at a time for two rounds): 2 MiB with the child process, and 353 MiB
+#: two layouts at a time for two rounds): 2 MiB with the child process, and 156 to 180 MiB
 #: with the layouts in threads of the process, which is what this bound catches.
 GROWTH_CEILING = 48 * 1024 * 1024
 

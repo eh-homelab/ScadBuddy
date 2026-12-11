@@ -63,10 +63,10 @@ LIGHT_DIRECTION = (0.35, 0.45, 1.0)
 # temporary. The batches change only how much is held at a time: the images are the
 # same bytes at any value. Measured on 2026-12-10 (WSL2, numpy from uv.lock, tracemalloc's
 # peak of one `render_plate_thumbnails` call, and its time with tracemalloc off), at
-# 1 << 22 and then at this value: a sculpt of 741,040 triangles 236 MiB and 10.1 s, then
-# 149 MiB and 8.2 s; two spheres of 40,960 triangles 202 MiB and 1.9 s, then 81 MiB and
-# 1.6 s; 3,000 overlapping boxes of 20 to 120 mm 463 MiB and 164 s, then 139 MiB and
-# 125 s (#10237: the cover redraw was most of what a print's layout held).
+# 1 << 22 and then at this value: a sculpt of 741,040 triangles 236 MiB and 9.6 s, then
+# 149 MiB and 7.8 s; two spheres of 40,960 triangles 202 MiB and 1.8 s, then 81 MiB and
+# 1.6 s; 3,000 overlapping boxes of 20 to 120 mm 463 MiB and 180 s, then 139 MiB and
+# 116 s (#10237: the cover redraw was most of what a print's layout held).
 BATCH_PIXELS = 1 << 20
 
 # Triangles projected at a time (#2573). An arranged plate is many pieces joined, so

@@ -20,10 +20,10 @@ from collections.abc import AsyncIterator
 from temporalio import activity
 
 #: The activities that hold a file at a time, in one process. Measured on 2026-12-10
-#: (`layout_child.py`'s docstring has the file and the method): the print worker idles at
-#: 233 MiB and one layout's child peaks near 400 MiB, which leaves about 390 MiB of the
-#: worker's 1Gi. An activity holds at most three copies of its file outside the child
-#: (30 MiB for the measured 10 MiB file), so this many hold 240 MiB.
+#: (`layout_child.py`'s docstring has the file and the method): the print worker's
+#: process stays at 227 MiB and one layout's child peaks at 402 MiB, which leaves about
+#: 390 MiB of the worker's 1Gi. An activity holds at most three copies of its file
+#: outside the child (30 MiB for the measured 10 MiB file), so this many hold 240 MiB.
 FILE_SLOTS = 8
 #: How often a wait for a slot looks again, and heartbeats inside an activity.
 WAIT_POLL_S = 0.5

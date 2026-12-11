@@ -2,13 +2,21 @@
 printer (`bambuddy/send.py` `_laid_out_for`) in a process of its own (#10237).
 
 A layout inflates every entry of the 3MF, reads each mesh for its box and draws the
-plate covers again. Measured on 2026-12-10 (WSL2, Python 3.12, glibc 2.39, ``VmRSS`` from
-``/proc/self/statm`` after each run) on a four-part sculpt of 741,040 triangles (a
-10 MiB file that inflates to 59 MiB): one layout takes about 320 MiB over the process's
-imports, and glibc keeps that memory in the arena of the thread that ran it. Two layouts
-at a time in threads of one process left it 697 MiB over its imports, with tracemalloc
-level, so nothing in Python held it. A print worker (1Gi) that ran a few preview slices
-of such a file was then stopped for its memory by the next one.
+plate covers again, and glibc keeps the memory that takes in the arena of the thread
+that ran it. Measured on 2026-12-10 (WSL2, Python 3.12, glibc 2.39) in a process with
+the print worker's imports, on a four-part sculpt of 741,040 triangles (a 10 MiB file
+that inflates to 59 MiB), two callers at a time for six rounds, the repaired file given
+on every other round; ``VmRSS`` of the process and its children from ``/proc``, sampled
+every 50 ms:
+
+- With the layouts in threads of the process, it went from 220 MiB to 744 MiB after the
+  first round and to 918 MiB after the fourth, and stayed there. In a run of the layout
+  alone, tracemalloc's count was the same before and after it (91 MiB) and
+  ``malloc_trim`` gave the memory back, so nothing in Python held it. A print worker
+  (1Gi) that ran a few preview slices of such a file was then stopped for its memory by
+  the next one (#10237).
+- With each layout in a child, the process stayed at 227 MiB after every round. A child
+  peaked at 402 MiB (``ru_maxrss``), and the process and its child together at 657 MiB.
 
 In a process of its own the layout's memory goes back to the pod when the layout ends,
 and the worker's process holds the file as found, the repaired file and the laid-out
@@ -56,13 +64,13 @@ logger = logging.getLogger(__name__)
 #: The kernel's highest score: under memory pressure this process is stopped before
 #: any other in its container.
 OOM_SCORE_ADJ = "1000"
-#: How many layouts' children one worker process runs at a time. Measured on 2026-12-10
-#: (``ru_maxrss`` of the child, the file of the module docstring): one child peaks near
-#: 500 MiB, of which 160 MiB are its imports, beside a print worker that idles at
-#: 233 MiB. Two children at a time would pass the worker's 1Gi.
+#: How many layouts' children one worker process runs at a time. By the module
+#: docstring's numbers a child peaks at 402 MiB, of which 160 MiB are its imports, beside
+#: a worker's process of 227 MiB: two children at a time would pass the worker's 1Gi.
 MAX_CONCURRENT = 1
-#: How long one child may run. The measured layout takes 15 s; an operation's run and a
-#: print's plan each have 5 minutes for the repair, the layout and the upload.
+#: How long one child may run. The measured layout takes 18 s with its process's start;
+#: an operation's run and a print's plan each have 5 minutes for the repair, the layout
+#: and the upload.
 CHILD_TIMEOUT_S = 180.0
 #: The problem type of a layout whose process was stopped.
 LAYOUT_STOPPED_PROBLEM = "https://scadbuddy.dev/problems/layout-stopped"
