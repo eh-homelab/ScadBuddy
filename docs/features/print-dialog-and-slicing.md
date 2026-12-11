@@ -286,7 +286,10 @@ runs:
   `failed` row is begun again by the sweep, or when its file is saved again, after
   `RETRY_FAILED_AFTER` and until it was begun `FAILED_ATTEMPTS` times
   (`render_checks.attempts`). A file whose analyses are too large to carry
-  (`too_large`) is not begun again.
+  (`too_large`) is not begun again. A worker of another build that answers at another
+  `ANALYSIS_VERSION` gives `version_mismatch`, a failure that is begun again, and the
+  next attempt starts a new run and does not read the old answer
+  (`RenderChecks._on_worker`).
 
 The setting `render_mesh_check` (on by default) turns the check off. The routes are
 `api/render_checks.py`: `GET /render-checks` lists the notices that wait,

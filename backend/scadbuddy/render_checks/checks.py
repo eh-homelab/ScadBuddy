@@ -26,7 +26,7 @@ import asyncio
 import contextlib
 import logging
 import zipfile
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
@@ -101,6 +101,17 @@ SWEEP_LIMIT = 50
 #: once this long has passed, until it was begun this many times.
 RETRY_FAILED_AFTER = timedelta(minutes=10)
 FAILED_ATTEMPTS = 3
+#: How many of a sweep's checks run at a time.
+SWEEP_CONCURRENCY = 4
+#: The ``detail`` of a check whose worker answered at another analysis version.
+VERSION_MISMATCH = "version_mismatch"
+
+
+class WorkerVersionError(Exception):
+    """The render worker measured the file at another `ANALYSIS_VERSION` than this
+    process's: the two roll out apart."""
+
+
 #: The waits before a check that raised (Temporal or the database did not answer) is
 #: tried again in this process.
 RETRY_DELAYS: tuple[float, ...] = (5.0, 30.0, 120.0)
@@ -185,7 +196,9 @@ class RenderChecks:
         self, transfers: Transfers, key: str, sha256: str, warnings: list[str]
     ) -> MeshCheckOutput:
         """The result of the file's run on the render worker: a run that still runs is
-        joined, one that ended well is read, and otherwise one is started."""
+        joined, one that ended well at this process's analysis version is read, and
+        otherwise one is started (a run that a worker of another build answered is made
+        again)."""
         run_id = mesh_check_id(sha256, ANALYSIS_VERSION)
         client = self._temporal()
         handle = client.get_activity_handle(run_id, result_type=MeshCheckOutput)
@@ -201,7 +214,9 @@ class RenderChecks:
                 ActivityExecutionStatus.COMPLETED,
             ):
                 output: MeshCheckOutput = await handle.result()
-                return output
+                completed = described.status is ActivityExecutionStatus.COMPLETED
+                if not completed or output.version == ANALYSIS_VERSION:
+                    return output
         try:
             handle = await client.start_activity(
                 MESH_CHECK_ACTIVITY,
@@ -226,7 +241,8 @@ class RenderChecks:
     async def _measured(self, meta: OutputMeta, sha256: str) -> list[GeometryAnalysis] | None:
         """Every plate's analysis of the output's model, kept for the print dialog.
         ``None`` when the analyses are too large to carry (`MeshCheckOutput.too_large`):
-        nothing is kept, and the dialog measures the file itself."""
+        nothing is kept, and the dialog measures the file itself. Raises
+        `WorkerVersionError` when the worker answered at another analysis version."""
         cached = await asyncio.to_thread(self._cached, meta.id)
         if cached is not None:
             return cached
@@ -244,7 +260,9 @@ class RenderChecks:
         if key is None:
             raise FileNotFoundError(f"output {meta.id} has no model file")
         output = await self._on_worker(transfers, key, sha256, list(meta.warnings))
-        if output.too_large or output.version != ANALYSIS_VERSION:
+        if output.version != ANALYSIS_VERSION:
+            raise WorkerVersionError(f"the worker measured at version {output.version}")
+        if output.too_large:
             return None
         analyses = [GeometryAnalysis.model_validate(each) for each in output.plates]
         for analysis in analyses:
@@ -306,8 +324,15 @@ class RenderChecks:
                 attempts=FAILED_ATTEMPTS,
             )
         )
+        # A row that is already ended stays as it is (`finish` changes a pending row
+        # only). The file is measured all the same when this output has no kept
+        # analysis: the print dialog reads it from there.
         try:
             analyses = await self._measured(meta, sha256)
+        except WorkerVersionError:
+            # Begun again later (`RETRY_FAILED_AFTER`), when the rollout has ended.
+            await self._end(sha256, Verdict(state="failed", detail=VERSION_MISMATCH))
+            return
         except ActivityFailureError as failed:
             await self._end(sha256, Verdict(state="failed", detail=_cause(failed)))
             return
@@ -342,6 +367,17 @@ class RenderChecks:
         if await asyncio.to_thread(self.store.adopt):
             emit(self._events, NeedsYouChanged(source="mesh_checks"))
 
+    async def _check_all(self, output_ids: Iterable[str]) -> None:
+        """`check` each output, :data:`SWEEP_CONCURRENCY` at a time: one check that
+        waits out its retries does not hold the others."""
+        slots = asyncio.Semaphore(SWEEP_CONCURRENCY)
+
+        async def one(output_id: str) -> None:
+            async with slots:
+                await self.check(output_id)
+
+        await asyncio.gather(*(one(output_id) for output_id in output_ids))
+
     async def sweep(self) -> None:
         """Run again each check left pending (:data:`LEFT_PENDING`) and each failed one
         that may be begun again (:data:`RETRY_FAILED_AFTER`), and check every output
@@ -354,15 +390,13 @@ class RenderChecks:
         failed = await asyncio.to_thread(
             self.store.failed, RETRY_FAILED_AFTER, FAILED_ATTEMPTS, SWEEP_LIMIT
         )
-        for output_id in dict.fromkeys([*left, *failed]):
-            await self.check(output_id)
+        await self._check_all(dict.fromkeys([*left, *failed]))
         # Page by page: an output with no check to make (no model file, or a file
         # another output names) stays in the pages and must not hide a later one.
         after: tuple[datetime, str] | None = None
         while True:
             page = await asyncio.to_thread(self.store.missed, MISSED_SINCE, after, SWEEP_LIMIT)
-            for _, output_id in page:
-                await self.check(output_id)
+            await self._check_all(output_id for _, output_id in page)
             if len(page) < SWEEP_LIMIT:
                 return
             after = page[-1]
