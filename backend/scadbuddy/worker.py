@@ -163,7 +163,12 @@ from scadbuddy.workflows.flow_grants import FlowGrants
 from scadbuddy.workflows.flow_routes import FlowRoutes, api_client
 from scadbuddy.workflows.flows_client import connect_flows
 from scadbuddy.workflows.mesh_analysis import mesh_analysis_worker
-from scadbuddy.workflows.mesh_repair import mesh_repair_worker
+from scadbuddy.workflows.mesh_repair import (
+    MeshRepairActivities,
+    StoredRepairs,
+    UploadedRepairs,
+    mesh_repair_worker,
+)
 from scadbuddy.workflows.operation_activities import operation_activities
 from scadbuddy.workflows.pipeline_activities import PipelineActivities
 from scadbuddy.workflows.pipelines import TRANSFER
@@ -258,8 +263,8 @@ def build_worker_deps(
     uploads' rows, ``leases`` the library leases and pin holds, ``slots`` the install
     slots, each through the API's CRUD routes
     (#5298): the worker holds no database. Its caller closes their clients. ``blob_uploads``
-    stores its pieces and outputs through core's area blobs (#8584, `render_uploads`);
-    the store closes it."""
+    stores its pieces and outputs, and its mesh repairs' repaired files (#10217),
+    through core's area blobs (#8584, `render_uploads`); the store closes it."""
     backend = current.store_backend
     if backend == "local":
         raise LocalStoreRefusedError(LOCAL_STORE_REFUSED)
@@ -320,6 +325,9 @@ def build_worker_deps(
         fonts_mirror=store.fonts,
         remote_assets=store.remote_assets,
         stored_solid_concurrency=stored_solid_concurrency(store.source),
+        # Through core's area blobs, on the one port this pod reaches (#10217); with the
+        # uploads off (`render_uploads`), the worker keeps no repaired file.
+        repaired=None if blob_uploads is None else UploadedRepairs(blob_uploads),
     )
     # #9626: the caps saved in Settings, now and on each change the worker reads.
     apply_saved_caps(store, config, current)
@@ -355,6 +363,7 @@ def worker_deps_from_state(state: AppState) -> WorkerDeps:
         remote_assets=state.store.remote_assets,
         openscad_version=state.openscad_version or "",
         stored_solid_concurrency=stored_solid_concurrency(state.store.source),
+        repaired=None if state.store.content is None else StoredRepairs(state.store.content),
     )
 
 
@@ -568,7 +577,9 @@ async def _poll(
     # render queue and outside its deployment version: they poll before the render worker
     # does and stop after it.
     async with (
-        mesh_repair_worker(client, settings.temporal_task_queue_render),
+        mesh_repair_worker(
+            client, settings.temporal_task_queue_render, MeshRepairActivities(deps.repaired)
+        ),
         mesh_analysis_worker(client, settings.temporal_task_queue_render),
     ):
         await _serve_versioned(

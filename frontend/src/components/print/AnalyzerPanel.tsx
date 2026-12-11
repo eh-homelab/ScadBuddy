@@ -11,6 +11,8 @@ import type {
 } from '../../api/types'
 import {
   ADVISORY_WARNING_TEXT,
+  MESH_NOT_REPAIRED_FALLBACK,
+  MESH_NOT_REPAIRED_TEXT,
   PLACES_SHOWN,
   SEVERITY_LABEL,
   describeLocation,
@@ -398,6 +400,18 @@ export function AnalyzerPanel({
       {report?.mesh === 'repaired' && (
         <p data-testid="checks-mesh" className="mt-1 text-[12px] text-faint">
           {MESH_REPAIRED_TEXT}
+        </p>
+      )}
+      {report?.mesh === 'not_repaired' && (
+        <p
+          role="status"
+          data-testid="checks-mesh"
+          className={cn(
+            'mt-1 text-[12px]',
+            report.mesh_skipped === 'unavailable' ? ADVISORY_WARNING_TEXT : 'text-muted-foreground',
+          )}
+        >
+          {(report.mesh_skipped && MESH_NOT_REPAIRED_TEXT[report.mesh_skipped]) ?? MESH_NOT_REPAIRED_FALLBACK}
         </p>
       )}
       {report?.mesh === 'repair_pending' && (
