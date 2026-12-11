@@ -180,6 +180,14 @@ flowchart LR
   preview slice's run take one of the process's file slots before they read the file
   (`scadbuddy/bambuddy/file_slots.py` `holding_a_file`). The measured numbers are in
   `layout_child.py`'s docstring.
+- **A layout's time (#10276).** A layout's limits are its child's own: its processor
+  time (past it the file is refused as too large, `layout-stopped`) and the clock time
+  from the child's start (past it with processor time left the server was busy,
+  `layout-busy`, which the activity tries again). The wait for the one child slot has no
+  limit of its own: the waiting activity heartbeats with what its layout does. Layouts of
+  one file for one target share one child, and the worker keeps its last layouts as
+  files, so the same layout asked again starts no child. `layout_child.py`'s docstring
+  has what was measured on prod.
 
 ## Projects worker
 

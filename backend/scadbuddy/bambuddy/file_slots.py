@@ -4,7 +4,9 @@ A print's plan and a preview slice each read the whole file, lay it out and uplo
 copy, so each holds the file as found, its repaired file and its laid-out copy while it
 runs. The layout itself runs one at a time in a child process
 (`bambuddy/layout_child.py`); `holding_a_file` bounds the activities that wait for it
-with a file in hand. A worker's other activities (a LAN run's wait for its printer, a
+with a file in hand. That wait has no limit of its own (#10276): each waiting activity
+heartbeats and has `LAYOUT_ACTIVITY_TIMEOUT`. A worker's other activities (a LAN run's
+wait for its printer, a
 read of the trays) hold no file and take no slot here, which is why the bound is not the
 worker's ``max_concurrent_activities``: a run that waits for its printer holds an
 activity slot for as long as it waits, so a small number there would stop new prints
@@ -16,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
+from datetime import timedelta
 
 from temporalio import activity
 
@@ -25,6 +28,12 @@ from temporalio import activity
 #: 390 MiB of the worker's 1Gi. An activity holds at most three copies of its file
 #: outside the child (30 MiB for the measured 10 MiB file), so this many hold 240 MiB.
 FILE_SLOTS = 8
+#: How long an activity that lays a file out may take: the layout's own clock limit
+#: (`layout_child.CHILD_WALL_S`) and the read, the repair and the upload around it. A
+#: preview slice's run (`bambuddy/operations.py`) and a print's plan
+#: (`workflows/printing.py` `PLAN_TIMEOUT`) take it, and both heartbeat;
+#: `tests/bambuddy/test_layout_child.py` checks the three.
+LAYOUT_ACTIVITY_TIMEOUT = timedelta(minutes=20)
 #: How often a wait for a slot looks again, and heartbeats inside an activity.
 WAIT_POLL_S = 0.5
 

@@ -27,6 +27,7 @@ from scadbuddy.bambuddy import operations as bambuddy_operations
 from scadbuddy.bambuddy import output_reader
 from scadbuddy.bambuddy import print_run as print_run_module
 from scadbuddy.bambuddy import send as send_module
+from scadbuddy.bambuddy.file_slots import LAYOUT_ACTIVITY_TIMEOUT
 from scadbuddy.bambuddy.layout_child import ChildLayouts
 from scadbuddy.bambuddy.print_run import RunRoute, run_route
 from scadbuddy.core.pg_listener import PgListener
@@ -495,6 +496,8 @@ async def test_the_print_workers_background_slice_takes_a_native_printers_route(
         monkeypatch.setattr(deps.settings_store, "load", lambda *args, **kwargs: hot_path)
         [kinds] = built
         [preview] = [kind for kind in kinds if kind.name == "preview_slice"]
+        # #10276: its run lays the file out, so it has the layout's time.
+        assert preview.run_timeout == LAYOUT_ACTIVITY_TIMEOUT
         request = {
             "library_file_id": NATIVE_ID_BASE + 1,
             "request": {

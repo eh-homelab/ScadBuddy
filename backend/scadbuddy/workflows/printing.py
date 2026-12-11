@@ -165,8 +165,11 @@ ACCEPT_TIMEOUT = timedelta(seconds=60)
 #: that will still be accepted (review #1061); one whose check ends past it is refused
 #: before its record, so none is (review #1061 (2) 2).
 CLIENT_ACCEPTING = timedelta(seconds=240)
-#: The upload is one 3MF (``DEFAULT_UPLOAD_TIMEOUT``, 180 s) plus the plates' reads.
-PLAN_TIMEOUT = timedelta(minutes=5)
+#: The plan lays the 3MF out, which waits its turn and may run long on a busy server
+#: (`bambuddy/file_slots.py` `LAYOUT_ACTIVITY_TIMEOUT`, which this is, #10276), then
+#: uploads it (``DEFAULT_UPLOAD_TIMEOUT``, 180 s) and reads the plates. It heartbeats, so
+#: a worker that died is noticed within ``HEARTBEAT``.
+PLAN_TIMEOUT = timedelta(minutes=20)
 SHORT = timedelta(seconds=60)
 #: ``DEFAULT_SLICE_TIMEOUT`` (600 s) and a margin; polled inside the activity.
 SLICE_WAIT_TIMEOUT = timedelta(seconds=660)

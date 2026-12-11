@@ -1,7 +1,8 @@
 """``python -m tests.bambuddy.layout_child_raises <job directory>``: the layout's child
 (`bambuddy/layout_child.py` `main`) made to end as `tests/bambuddy/test_layout_child.py`
-asks through the environment: stopped by a signal, asleep, ended with an exit code and no
-answer, or with its layout raising (a `ValueError`, or a `MemoryError`)."""
+asks through the environment: stopped by a signal, asleep, busy on a processor, slow (asleep,
+then the real layout), ended with an exit code and no answer, or with its layout raising (a
+`ValueError`, or a `MemoryError`)."""
 
 from __future__ import annotations
 
@@ -24,6 +25,16 @@ if __name__ == "__main__":
         os.kill(os.getpid(), signal.Signals(int(sent)))
     if seconds := os.environ.get("SCADBUDDY_TEST_LAYOUT_SLEEPS"):
         time.sleep(float(seconds))
+    if os.environ.get("SCADBUDDY_TEST_LAYOUT_SPINS"):
+        # After `main`'s own limit: processor time used until the kernel stops it.
+        def _spins(*_: object) -> bytes:
+            while True:
+                pass
+
+        sys.exit(layout_child.main(sys.argv[1:], _spins))
+    if seconds := os.environ.get("SCADBUDDY_TEST_LAYOUT_SLOW"):
+        time.sleep(float(seconds))
+        sys.exit(layout_child.main(sys.argv[1:]))
     if code := os.environ.get("SCADBUDDY_TEST_LAYOUT_EXITS"):
         sys.exit(int(code))
     sys.exit(layout_child.main(sys.argv[1:], _raises))

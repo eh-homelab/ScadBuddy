@@ -44,7 +44,8 @@ async def _round(path: Path, at_once: int) -> None:
 
 async def probe(path: Path, where: str, rounds: int, at_once: int) -> dict[str, object]:
     if where == "child":
-        send.use_layouts(ChildLayouts())
+        # Nothing kept: each round's layout is a child's, as a new file's is.
+        send.use_layouts(ChildLayouts(keep=0))
     len(path.read_bytes())
     gc.collect()
     start = rss()

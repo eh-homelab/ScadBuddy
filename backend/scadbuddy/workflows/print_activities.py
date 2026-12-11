@@ -35,7 +35,7 @@ from scadbuddy.bambuddy.dispatch import (
     start_slice,
     wait_slice,
 )
-from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM, UpstreamAnswer
+from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, UNAVAILABLE_PROBLEM, UpstreamAnswer
 from scadbuddy.bambuddy.filaments import FilamentPlan
 from scadbuddy.bambuddy.file_slots import holding_a_file
 from scadbuddy.bambuddy.output_reader import OutputNaming, OutputReader, invalid_meta, require
@@ -240,6 +240,14 @@ def problem(error: ApiError) -> PrintRunError:
 
 def raised_as(error: ApiError, kind: str, *, non_retryable: bool = True) -> ApplicationError:
     return ApplicationError(error.detail, problem(error), type=kind, non_retryable=non_retryable)
+
+
+def plan_failed(error: ApiError) -> ApplicationError:
+    """What ``print_plan`` raises for ``error``: a failure Temporal does not try again,
+    but for a layout that a busy server did not end (`bambuddy/layout_child.py`,
+    #10276). Nothing was laid out then, and a later attempt reuses what an earlier one
+    uploaded."""
+    return raised_as(error, FAILED, non_retryable=error.type != LAYOUT_BUSY_PROBLEM)
 
 
 class PrintActivities:
@@ -506,7 +514,7 @@ class PrintActivities:
                     )
                 )
         except ApiError as error:
-            raise raised_as(error, FAILED) from None
+            raise plan_failed(error) from None
         return await asyncio.to_thread(plate_clear_of, planned, self.d.settings_store, settings)
 
     async def _sb_spools(
