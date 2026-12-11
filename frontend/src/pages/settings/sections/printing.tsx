@@ -1,5 +1,5 @@
 import { Input } from '@/components/ui/input'
-import { ChoiceSelect } from '../../../components/settings/form'
+import { ChoiceSelect, SwitchField } from '../../../components/settings/form'
 import { useSettingsAgentField } from '../agentFields'
 import { api } from '../../../api/client'
 import { useAsync } from '../../../lib/useAsync'
@@ -19,6 +19,8 @@ export const fieldIds = {
   default_printer: 'printer',
   print_run_retention_seconds: 'print-run-retention',
   operation_retention_seconds: 'operation-retention',
+  render_mesh_check: 'setting-render_mesh_check',
+  render_mesh_check_severity: 'setting-render_mesh_check_severity',
 } as const
 
 /**
@@ -92,6 +94,37 @@ export function Component() {
           placeholder="Forever"
           value={value('operation_retention_seconds')}
           onChange={(event) => setField('operation_retention_seconds', event.target.value)}
+        />
+      </FieldRow>
+      {/* #10216 — the background mesh check of each saved output: stored choices, so no badge. */}
+      <FieldRow
+        id="setting-render_mesh_check"
+        {...docOf(form.settings, 'render_mesh_check')}
+        error={errors.render_mesh_check}
+      >
+        <SwitchField
+          id="setting-render_mesh_check"
+          label="Check in the background"
+          userOnly={false}
+          checked={value('render_mesh_check') === 'true'}
+          onCheckedChange={(checked) => setField('render_mesh_check', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
+      <FieldRow
+        id="setting-render_mesh_check_severity"
+        {...docOf(form.settings, 'render_mesh_check_severity')}
+        error={errors.render_mesh_check_severity}
+      >
+        <ChoiceSelect
+          id="setting-render_mesh_check_severity"
+          value={value('render_mesh_check_severity')}
+          onValueChange={(next) => setField('render_mesh_check_severity', next)}
+          disabled={value('render_mesh_check') !== 'true'}
+          choices={[
+            { value: 'error', label: 'Errors only' },
+            { value: 'warning', label: 'Warnings and errors' },
+            { value: 'info', label: 'Suggestions, warnings and errors' },
+          ]}
         />
       </FieldRow>
       <RuntimeRows form={form} section="printing" />
