@@ -9,7 +9,13 @@ import pytest
 
 from scadbuddy.slicing.presets import PresetFiles, apply_overrides
 from scadbuddy.slicing.profiles import Profiles
-from scadbuddy.slicing.project import project_config, project_settings
+from scadbuddy.slicing.project import (
+    MAX_PROJECT_FILAMENTS,
+    ProjectFilamentsError,
+    TooManyFilamentsError,
+    project_config,
+    project_settings,
+)
 from tests.conftest import SLICER_PROFILES_DIR
 
 MACHINE = "Test Printer 0.4 nozzle"
@@ -165,3 +171,63 @@ def test_an_h2c_project_has_what_bambu_studio_saves() -> None:
     assert len(config["nozzle_temperature"]) == variants
     assert config["different_settings_to_system"] == ["", "", "", ""]
     assert config["printable_height"] and config["printable_area"]
+
+
+def test_presets_that_are_not_one_per_filament_are_refused(profiles: Profiles) -> None:
+    """#10171: Bambu Studio refuses such a config and loads the geometry only."""
+    ten = {**OWN, "filament_colour": ["#FF0000"] * 10}
+
+    with pytest.raises(ProjectFilamentsError) as raised:
+        project_config(ten, _files(profiles), profiles)
+
+    assert (raised.value.filaments, raised.value.presets) == (10, 2)
+
+
+@pytest.mark.requires_slicer_profiles
+def test_ten_h2c_filaments_pass_bambu_studios_length_check() -> None:
+    """`filament_variant_lengths_valid` (PrintConfig.cpp, v02.09.02.62): one
+    `filament_self_index` per `filament_extruder_variant`, at least one per
+    `filament_colour`; and every filament has its own index."""
+    profiles = Profiles(SLICER_PROFILES_DIR)
+    names = ["Bambu PETG Basic @BBL H2C 0.4 nozzle", "Bambu PLA Basic @BBL H2C"] * 5
+    files = PresetFiles(
+        machine=_doc(profiles.machine("Bambu Lab H2C 0.4 nozzle")),
+        process=_doc(profiles.process("0.20mm Standard @BBL H2C")),
+        filaments=[_doc(profiles.filament(name)) for name in names],
+    )
+    own = {**OWN, "filament_colour": [f"#0000{slot:02X}" for slot in range(10)]}
+
+    config = project_config(own, files, profiles)
+
+    variants = config["filament_extruder_variant"]
+    index = config["filament_self_index"]
+    assert len(variants) == len(index) >= len(config["filament_colour"]) == 10
+    assert sorted({int(value) for value in index}) == list(range(1, 11))
+    assert config["filament_settings_id"] == names
+    assert len(config["filament_ids"]) == 10
+    # The process, each filament, the printer (`PresetBundle::full_fff_config`).
+    assert len(config["different_settings_to_system"]) == 12
+
+
+def _many(profiles: Profiles, count: int) -> tuple[dict[str, Any], PresetFiles]:
+    own = {**OWN, "filament_colour": ["#FF0000"] * count}
+    files = _files(profiles).model_copy(
+        update={"filaments": [_doc(profiles.filament("Test PLA"))] * count}
+    )
+    return own, files
+
+
+def test_a_project_holds_bambu_studios_most_filaments(profiles: Profiles) -> None:
+    own, files = _many(profiles, MAX_PROJECT_FILAMENTS)
+
+    config = project_config(own, files, profiles)
+
+    assert len(config["filament_settings_id"]) == MAX_PROJECT_FILAMENTS
+    assert len(config["filament_self_index"]) == MAX_PROJECT_FILAMENTS
+
+
+def test_more_filaments_than_bambu_studio_holds_are_refused(profiles: Profiles) -> None:
+    own, files = _many(profiles, MAX_PROJECT_FILAMENTS + 1)
+
+    with pytest.raises(TooManyFilamentsError):
+        project_config(own, files, profiles)

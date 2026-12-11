@@ -819,6 +819,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `project.py` (#10164) joins a plan's preset files into one Bambu Studio project config
   (`project_config`), for "Download for printer": `bambuddy/printer_export.py` and the
   route `GET /print/outputs/{output_id}/printer.3mf` (`docs/features/preview-and-3mf.md`).
+  The export plans every plate and joins the plates' plans (`printer_export.project_plan`,
+  #10171); `project_config` refuses presets that are not one per filament of the file
+  (`ProjectFilamentsError`). With `SCADBUDDY_TEST_BAMBU_STUDIO` naming a Bambu Studio CLI
+  (a program that takes its arguments), `tests/api/test_printer_export.py`
+  `test_bambu_studio_slices_every_plate_of_an_export` slices real exports with it.
   `process_values.py` `applied_to_copy` applies the filament presets' process
   values to a copy; the slice's prepare and that export both call it.
   What a native slice keeps of a file: `--load-settings` (ScadBuddy's process preset)
