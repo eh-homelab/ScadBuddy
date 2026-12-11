@@ -7,6 +7,7 @@ import base64
 import os
 import time
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -24,8 +25,10 @@ from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.render.bambu3mf import write_bambu_3mf
 from scadbuddy.render.split import ColourPart
+from scadbuddy.render_checks import checks as checks_module
 from scadbuddy.render_checks.checks import RenderChecks
 from scadbuddy.render_checks.component import RENDER_CHECKS
+from scadbuddy.render_checks.store import Verdict
 from scadbuddy.workflows import mesh_repair
 from tests.api.test_analyzers import _speck_beside_a_cube
 from tests.api.test_events import Recorded
@@ -76,6 +79,20 @@ def _ended(client: TestClient, output_id: str, timeout: float = 30.0) -> Any:
             return view
         assert time.monotonic() < deadline, view
         time.sleep(0.05)
+
+
+def _begin(client: TestClient, output_id: str) -> str:
+    """Begin the check of the output's file, as `RenderChecks._check` does; its sha256."""
+    state = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    sha256: str = state.outputs.model_sha(output_id)
+    _checks(client).store.begin(
+        sha256,
+        checks_module.VERSION,
+        output_id,
+        retry_after=checks_module.RETRY_FAILED_AFTER,
+        attempts=checks_module.FAILED_ATTEMPTS,
+    )
+    return sha256
 
 
 def _notices(events: Recorded, expected: int | None = None) -> int:
@@ -167,14 +184,14 @@ def test_a_dismissed_notice_leaves_the_list_and_keeps_its_findings(
     output_id = _unchecked_output(client, model, _part_off_the_bed)
     _check_now(client, output_id)
 
-    _ok(client.post(f"{CHECKS}/{output_id}/dismiss"), 204)
+    assert _ok(client.post(f"{CHECKS}/{output_id}/dismiss")) == {"dismissed": True}
     assert _ok(client.get(CHECKS)) == {"checks": []}
     assert _notices(events, 2) == 2, "the list changed again"
     view = _ok(client.get(f"{CHECKS}/{output_id}"))
     assert view["check"]["state"] == "dismissed"
     assert view["report"]["summary"]["warnings"] == 1
 
-    _ok(client.post(f"{CHECKS}/{output_id}/dismiss"), 204)
+    assert _ok(client.post(f"{CHECKS}/{output_id}/dismiss")) == {"dismissed": False}
     assert _notices(events) == 2
     _check_now(client, output_id)
     assert _ok(client.get(CHECKS)) == {"checks": []}, "a dismissed file is not announced again"
@@ -240,15 +257,11 @@ def test_a_check_left_pending_is_run_again_by_the_sweep(
     client: TestClient, model: str, events: Recorded, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A restart between the start and the end leaves a pending row and no notice."""
-    from datetime import timedelta
-
-    from scadbuddy.render_checks import checks as checks_module
-
     output_id = _unchecked_output(client, model, _part_off_the_bed)
     checks = _checks(client)
     state = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
     sha256 = state.outputs.model_sha(output_id)
-    assert checks.store.begin(sha256, checks_module.VERSION, output_id, model)
+    assert _begin(client, output_id) == sha256
     assert _ok(client.get(f"{CHECKS}/{output_id}"))["check"]["state"] == "pending"
 
     monkeypatch.setattr(checks_module, "LEFT_PENDING", timedelta(0))
@@ -261,8 +274,6 @@ def test_a_check_left_pending_is_run_again_by_the_sweep(
 def test_a_check_that_raised_is_tried_again(
     client: TestClient, model: str, events: Recorded, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from scadbuddy.render_checks import checks as checks_module
-
     output_id = _unchecked_output(client, model, _part_off_the_bed)
     checks = _checks(client)
     measured = checks._measured
@@ -280,6 +291,101 @@ def test_a_check_that_raised_is_tried_again(
     assert len(calls) == 2
     assert _ended(client, output_id)["check"]["state"] == "open"
     assert _notices(events, 1) == 1
+
+
+def test_an_output_just_saved_reads_as_pending_before_its_check_has_a_row(
+    client: TestClient, model: str
+) -> None:
+    """`output.created` reaches the listener after the save answers."""
+    output_id = _unchecked_output(client, model, _part_off_the_bed)
+    view = _ok(client.get(f"{CHECKS}/{output_id}"))
+    assert (view["check"]["state"], view["check"]["output_id"]) == ("pending", output_id)
+    assert view["report"] is None
+
+
+def test_a_failed_check_is_begun_again_after_a_while(
+    client: TestClient, model: str, events: Recorded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output_id = _unchecked_output(client, model, _part_off_the_bed)
+    checks = _checks(client)
+    sha256 = _begin(client, output_id)
+    failed = Verdict(state="failed", detail="TimeoutError")
+    assert checks.store.finish(sha256, checks_module.VERSION, failed)
+
+    _check_now(client, output_id)
+    assert _ok(client.get(f"{CHECKS}/{output_id}"))["check"]["state"] == "failed"
+
+    monkeypatch.setattr(checks_module, "RETRY_FAILED_AFTER", timedelta(0))
+    assert client.portal is not None
+    client.portal.call(checks.sweep)
+    assert _ended(client, output_id)["check"]["state"] == "open"
+    assert _notices(events, 1) == 1
+
+
+def test_a_file_too_large_to_check_is_not_begun_again(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output_id = _unchecked_output(client, model, _part_off_the_bed)
+    checks = _checks(client)
+    sha256 = _begin(client, output_id)
+    too_large = Verdict(state="failed", detail="too_large")
+    assert checks.store.finish(sha256, checks_module.VERSION, too_large)
+
+    monkeypatch.setattr(checks_module, "RETRY_FAILED_AFTER", timedelta(0))
+    assert client.portal is not None
+    client.portal.call(checks.sweep)
+    _check_now(client, output_id)
+    check = _ok(client.get(f"{CHECKS}/{output_id}"))["check"]
+    assert (check["state"], check["detail"]) == ("failed", "too_large")
+
+
+def test_a_check_outlives_the_output_that_was_checked_first(
+    client: TestClient, model: str, tmp_path: Path, events: Recorded
+) -> None:
+    """Two outputs hold the same file. The check names the output asked for, and the
+    notice moves to the second output when the first is deleted."""
+    _part_off_the_bed(tmp_path / "model.3mf")
+    same = (tmp_path / "model.3mf").read_bytes()
+
+    def write(path: Path) -> None:
+        path.write_bytes(same)
+
+    first = _unchecked_output(client, model, write)
+    second = _unchecked_output(client, model, write)
+    _check_now(client, first)
+    assert [row["output_id"] for row in _ok(client.get(CHECKS))["checks"]] == [first]
+    check = _ok(client.get(f"{CHECKS}/{second}"))["check"]
+    assert (check["state"], check["output_id"]) == ("open", second)
+
+    assert client.delete(f"/api/v1/outputs/{first}", headers=press()).status_code == 204
+    deadline = time.monotonic() + 10.0
+    while [row["output_id"] for row in _ok(client.get(CHECKS))["checks"]] != [second]:
+        assert time.monotonic() < deadline, _ok(client.get(CHECKS))
+        time.sleep(0.05)
+    assert _ok(client.get(f"{CHECKS}/{second}"))["check"]["state"] == "open"
+    assert _notices(events, 2) == 2, "the notice was announced, then announced as moved"
+
+
+def test_the_sweep_checks_every_output_it_missed(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More outputs than one page of the sweep, the first with no check to make."""
+    _ok(client.put("/api/v1/settings", json={"render_mesh_check": False}))
+    no_model = make_output(client, model)
+    state = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        state.outputs,
+        "model_sha",
+        lambda output_id, read=state.outputs.model_sha: (
+            None if output_id == no_model else read(output_id)
+        ),
+    )
+    missed = [_unchecked_output(client, model, _part_off_the_bed) for _ in range(2)]
+
+    monkeypatch.setattr(checks_module, "SWEEP_LIMIT", 1)
+    assert client.portal is not None
+    client.portal.call(_checks(client).sweep)
+    assert [_ended(client, each)["check"]["state"] for each in missed] == ["open", "open"]
 
 
 # --- on a blob store: the render worker measures the file ---------------------------

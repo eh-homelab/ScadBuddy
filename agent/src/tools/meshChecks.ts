@@ -88,17 +88,18 @@ export const meshCheckTools: Tool[] = [
     name: 'dismiss_mesh_check',
     label: "Dismiss an output's mesh check notice",
     description:
-      "Close the notice of an output's background mesh check, once the user has seen its findings. The findings stay: " +
+      "Close the notice of an output's background mesh check, once the user has seen its findings (`dismissed` is false when none waited). The findings stay: " +
       'get_output and run_analyzers still return them. To stop a finding from being reported, use record_analyzer_decision.',
     input: z.object({ output_id: outputId }),
     risk: 'write',
     routes: ['POST /api/v1/render-checks/{output_id}/dismiss'],
     title: () => 'Dismiss the mesh check notice',
     handler: async ({ output_id }, ctx) => {
-      await command(ctx, `dismiss the mesh check of ${output_id}`, (headers) =>
+      const answer = await command(ctx, `dismiss the mesh check of ${output_id}`, (headers) =>
         ctx.backend.POST('/api/v1/render-checks/{output_id}/dismiss', { params: { path: { output_id } }, headers }),
       )
-      return json({ output_id, dismissed: true })
+      // `dismissed` is false when no notice waited.
+      return json({ output_id, ...answer })
     },
   }),
 ]

@@ -274,18 +274,28 @@ runs:
   `render_mesh_check_severity` (`warning` by default). Only the write that ends a
   pending row announces it (`needs_you.changed` of source `mesh_checks`, realtime
   topic `needs-you:mesh_checks`), so one file gives one notice, on any number of API
-  replicas and after any number of checks.
+  replicas and after any number of checks. The row names an output that holds the
+  file, which the notice opens. When that output is deleted the row stays, and the
+  oldest other output of the same file takes it (`RenderCheckStore.adopt`, on
+  `output.deleted` and in the sweep); until one does, the notice is not listed.
 - **When it fails.** A check that raised (Temporal or the database did not answer) is
   tried again in the process (`RETRY_DELAYS`), and a row left `pending` is checked
   again at each API start and each `bus.resync` (`RenderChecks.sweep`), which also
-  checks an output saved in the last hour that no row names. A file the analysis
-  cannot read, or whose analyses are too large to carry, is `failed` and gets no
-  notice.
+  checks every output saved in the last hour that no row names. A file the analysis
+  cannot read, or whose run on the worker failed, is `failed` and gets no notice. A
+  `failed` row is begun again by the sweep, or when its file is saved again, after
+  `RETRY_FAILED_AFTER` and until it was begun `FAILED_ATTEMPTS` times
+  (`render_checks.attempts`). A file whose analyses are too large to carry
+  (`too_large`) is not begun again.
 
 The setting `render_mesh_check` (on by default) turns the check off. The routes are
 `api/render_checks.py`: `GET /render-checks` lists the notices that wait,
 `GET /render-checks/{output_id}` answers the output's check and one plate's findings
-from the kept analysis, and `POST /render-checks/{output_id}/dismiss` closes a notice.
+from the kept analysis, and `POST /render-checks/{output_id}/dismiss` closes a notice
+(`dismissed` is false when none waited). The check a read answers names the output
+asked for. An output saved less than `LEFT_PENDING` ago whose check has no row yet
+reads as `pending` (`RenderChecks.of_output`): its `output.created` is still on its
+way to the listener.
 The check starts from a saved output and not from a bare render job, because the kept
 analysis, the decisions' scopes and the print dialog are all keyed by a saved output.
 
