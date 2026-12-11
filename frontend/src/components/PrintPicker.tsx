@@ -1811,7 +1811,7 @@ export function PrintPicker({
     warnings: [...shown(check.verdict.warnings), ...slicedShort],
   }
   /** #6758 — the slicer settings still hold the tower place this dialog wrote, and a tower is printed. */
-  const towerMoved = check.verdict?.prime_tower != null && holdsMove(processOverrides, towerMove)
+  const towerMoved = (check.verdict?.prime_tower != null || check.primeTowerPending) && holdsMove(processOverrides, towerMove)
   const verdict = (
     <>
       <RackNozzleLine rack={check.verdict?.rack} algorithm={rackAlgorithm} />
