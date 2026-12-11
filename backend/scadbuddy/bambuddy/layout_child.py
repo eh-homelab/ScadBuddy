@@ -72,6 +72,9 @@ MAX_CONCURRENT = 1
 #: measured layout takes 18 s with its process's start; an operation's run and a print's
 #: plan each have 5 minutes for the repair, the layout and the upload.
 CHILD_TIMEOUT_S = 180.0
+#: The share of `CHILD_TIMEOUT_S` a child must have had to itself for its running past
+#: it to be the file's fault (`out_of_time`).
+STOPPED_SHARE = 0.5
 #: The problem type of a layout whose process was stopped.
 LAYOUT_STOPPED_PROBLEM = "https://scadbuddy.dev/problems/layout-stopped"
 
@@ -148,6 +151,20 @@ def main(argv: list[str], layout: Callable[..., bytes] = _laid_out_for) -> int:
     else:
         (directory / LAID).write_bytes(laid)
     return 0
+
+
+def out_of_time(budget: float, timeout: float) -> Exception:
+    """What a layout raises when its child ran past ``budget``, the part of ``timeout``
+    its wait for a slot left. A child that had at least `STOPPED_SHARE` of the whole
+    time is refused as stopped (`_stopped`): a file that large is refused whether or
+    not another layout held the slot when it came. A child that had less may be tried
+    again (`LayoutsBusyError`)."""
+    if budget >= timeout * STOPPED_SHARE:
+        return _stopped(f"the layout ran past its {budget:.0f} s")
+    return LayoutsBusyError(
+        f"the layout waited for other layouts and ran past the {budget:.0f} s left of"
+        f" its {timeout:.0f} s"
+    )
 
 
 async def _stop(child: asyncio.subprocess.Process) -> None:
@@ -230,10 +247,9 @@ class ChildLayouts:
     async def laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
         """`send._laid_out_for` in a child, once one of the process's slots is free. The
         wait for the slot and the child's run share one budget, ``timeout``, and the
-        child gets what the wait left. A caller that had to wait and whose budget then
-        ran out, in the wait or in its child's run, gets `LayoutsBusyError`, which may
-        be tried again; only a child that had the whole budget to itself is refused as
-        stopped."""
+        child gets what the wait left. A caller whose whole budget went on the wait
+        gets `LayoutsBusyError`, which may be tried again; a child that runs past what
+        it was left is judged by `out_of_time`."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._timeout
         gate = self._slots.semaphore()
@@ -248,23 +264,23 @@ class ChildLayouts:
             ) from None
         try:
             budget = deadline - loop.time() if queued else self._timeout
-            return await self._laid_out(payload, target, mended, budget, queued)
+            return await self._laid_out(payload, target, mended, budget)
         finally:
             gate.release()
 
     async def _laid_out(
-        self, payload: bytes, target: Target, mended: bytes | None, budget: float, queued: bool
+        self, payload: bytes, target: Target, mended: bytes | None, budget: float
     ) -> bytes:
         # Made on the loop: a cancel cannot arrive between its making and the `try`.
         directory = Path(tempfile.mkdtemp(prefix="scadbuddy-layout-", dir=self._directory))
         try:
             await asyncio.to_thread(_write_job, directory, payload, target, mended)
-            await self._run(directory, budget, queued)
+            await self._run(directory, budget)
             return await asyncio.to_thread(_read_answer, directory, payload)
         finally:
             await asyncio.shield(asyncio.to_thread(shutil.rmtree, directory, True))
 
-    async def _run(self, directory: Path, budget: float, queued: bool) -> None:
+    async def _run(self, directory: Path, budget: float) -> None:
         starting = asyncio.ensure_future(
             asyncio.create_subprocess_exec(
                 sys.executable,
@@ -287,13 +303,7 @@ class ChildLayouts:
         try:
             _, stderr = await asyncio.wait_for(child.communicate(), max(budget, 0.0))
         except TimeoutError:
-            if queued:
-                # The wait for the slot took part of the budget: a retry may finish.
-                raise LayoutsBusyError(
-                    f"the layout waited for other layouts and ran past what was left of"
-                    f" its {self._timeout:.0f} s"
-                ) from None
-            raise _stopped(f"the layout ran past its {self._timeout:.0f} s") from None
+            raise out_of_time(budget, self._timeout) from None
         finally:
             self.running -= 1
             await asyncio.shield(_stop(child))
@@ -310,8 +320,9 @@ class ChildLayouts:
             raise LayoutChildFailedError(f"the layout exited {child.returncode}: {said}")
         if said:
             # What the layout logged (a file past a cap that prints as it is): the
-            # child's own logging writes warnings to its stderr.
-            logger.warning("a layout's process said: %s", said)
+            # child's own logging writes warnings to its stderr. At info, so a warning
+            # an import of the child gives is not repeated as one for each layout.
+            logger.info("a layout's process said: %s", said)
 
 
 if __name__ == "__main__":
