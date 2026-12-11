@@ -140,11 +140,15 @@ def test_a_slot_count_that_is_no_count_is_one_slot() -> None:
 
 
 def test_an_extruder_map_the_printer_cannot_hold_is_the_extruders_own_order() -> None:
-    """The recorded printer reports two mounts, so a map names 0 and 1, each once."""
-    plain = machine_state(rack_status(), {**H2C, "physical_extruder_map": ["0", "1"]})
-    assert plain != machine_state(rack_status(), H2C)
+    """The recorded printer reports two mounts, so a map names 0 and 1, each once. The
+    first extruder has the rack's slots here, so the own order keeps the rack."""
+    rack_first = {**H2C, "extruder_max_nozzle_count": ["6", "1"]}
+    plain = machine_state(rack_status(), {**rack_first, "physical_extruder_map": ["0", "1"]})
+    assert plain["extruder_nozzle_count"] == ["6", "1"]
+    assert plain["extruder_nozzle_slot"] == ["0", "1", "2", "3", "4", "5", "6"]
+    assert plain != machine_state(rack_status(), rack_first)
     for wrong in (["1", "2"], ["-1", "0"], ["1", "1"], ["1"], ["1", "0", "2"], ["x", "0"], "10"):
-        state = machine_state(rack_status(), {**H2C, "physical_extruder_map": wrong})
+        state = machine_state(rack_status(), {**rack_first, "physical_extruder_map": wrong})
         assert state == plain, wrong
 
 
@@ -158,4 +162,14 @@ def test_the_rack_is_the_main_extruders() -> None:
     # The left's hotend in the first of its slots; the right's slots follow them.
     assert state["extruder_nozzle_count"] == ["1", "6"]
     assert state["extruder_nozzle_slot"] == ["0", "6", "7", "8", "9", "10", "11"]
+    assert state["extruder_nozzle_diameter"] == ["0.4", "0.2", "0.4", "0.4", "0.4", "0.4", "0.4"]
+    assert state["extruder_nozzle_volume_type"] == [
+        "High Flow",
+        "Standard",
+        "Standard",
+        "High Flow",
+        "Standard",
+        "High Flow",
+        "Standard",
+    ]
     assert state["extruder_nozzle_stats"] == ["High Flow#1", "Standard#3|High Flow#2"]
