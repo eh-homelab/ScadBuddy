@@ -219,7 +219,7 @@ async def test_a_child_past_its_time_is_stopped_and_refused_once(
 
     assert stopped.value.status == status.HTTP_503_SERVICE_UNAVAILABLE
     assert stopped.value.type == LAYOUT_STOPPED_PROBLEM
-    assert "ran past its" in stopped.value.detail
+    assert "ran past the" in stopped.value.detail
     assert slow.running == 0
     assert list(jobs.iterdir()) == []
 
@@ -260,6 +260,32 @@ async def test_a_layout_that_waited_and_then_ran_out_of_time_may_be_tried_again(
         await waiting
 
     assert busy.most_running == 1
+    assert busy.running == 0
+    assert list(jobs.iterdir()) == []
+
+
+async def test_a_layout_that_waited_a_moment_and_ran_past_its_time_is_refused_once(
+    payload: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10270 from the call to the refusal: the slot was held when the layout came, its
+    child still had most of the time, and ran past it."""
+    monkeypatch.setenv("SCADBUDDY_TEST_LAYOUT_SLEEPS", "60")
+    monkeypatch.setattr(layout_child, "CHILD_MODULE", "tests.bambuddy.layout_child_raises")
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    # The wait is a fortieth of the time: a slow runner still leaves the child over half.
+    busy = ChildLayouts(directory=jobs, timeout=4.0)
+    gate = busy._slots.semaphore()
+
+    await gate.acquire()
+    waiting = asyncio.ensure_future(busy.laid_out(payload, H2C, None))
+    await asyncio.sleep(0.1)
+    gate.release()
+    with pytest.raises(ApiError) as stopped:
+        await waiting
+
+    assert stopped.value.type == LAYOUT_STOPPED_PROBLEM
+    assert "of its 4 s" in stopped.value.detail
     assert busy.running == 0
     assert list(jobs.iterdir()) == []
 

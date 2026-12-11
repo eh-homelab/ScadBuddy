@@ -160,7 +160,7 @@ def out_of_time(budget: float, timeout: float) -> Exception:
     not another layout held the slot when it came. A child that had less may be tried
     again (`LayoutsBusyError`)."""
     if budget >= timeout * STOPPED_SHARE:
-        return _stopped(f"the layout ran past its {budget:.0f} s")
+        return _stopped(f"the layout ran past the {budget:.0f} s it had of its {timeout:.0f} s")
     return LayoutsBusyError(
         f"the layout waited for other layouts and ran past the {budget:.0f} s left of"
         f" its {timeout:.0f} s"
@@ -226,7 +226,8 @@ def _read_answer(directory: Path, payload: bytes) -> bytes:
 class ChildLayouts:
     """A process's layouts (`send.Layouts`), each in a child process of this module, at
     most ``concurrent`` at a time. A child that a signal stops (the kernel's, for its
-    memory), that runs out of memory itself or that runs past ``timeout`` is an
+    memory), that runs out of memory itself or that runs past what it was left of
+    ``timeout`` after having at least `STOPPED_SHARE` of it (`out_of_time`) is an
     `ApiError` (503, `LAYOUT_STOPPED_PROBLEM`), which an activity refuses once: the next
     attempt would be stopped the same way. Cancelled, it stops the child."""
 
