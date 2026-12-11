@@ -436,7 +436,7 @@ def test_the_report_says_that_what_floats_and_is_left_needs_supports(tmp_path: P
     repaired, report = repair_3mf(payload)
 
     [each] = report.objects
-    assert (each.floating_removed, each.floating_left) == (3, 2)
+    assert (each.floating_removed, each.floating_left, each.floating_uncut) == (3, 2, 0)
     assert report.summary.endswith(
         "3 floating starts removed; 2 floating regions remain; they need supports"
     )
@@ -483,7 +483,12 @@ def test_the_rounds_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     repaired, report = repair_3mf(payload)
     [each] = report.objects
     assert (each.floating_rounds, each.floating_removed) == (FLOAT_ROUNDS, FLOAT_ROUNDS)
-    assert each.floating_left == 1
+    assert (each.floating_left, each.floating_uncut) == (1, 1)
+    # Not "needs supports": the repair cuts a start this small, and stopped.
+    assert report.summary.endswith(
+        f"{FLOAT_ROUNDS} floating starts removed; "
+        "1 small floating start left when the repair's rounds ran out"
+    )
     _assert_closed_solids(repaired)
 
     # The work is bounded by the triangles read, never by a clock, so the same file

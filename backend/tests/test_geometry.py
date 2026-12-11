@@ -986,6 +986,21 @@ def test_a_piece_of_rim_apart_from_its_region_is_no_island() -> None:
     assert (count, found[0][0]) == (1, 64)
 
 
+def test_on_a_coarse_grid_a_narrow_island_is_a_start_by_its_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With cells of 0.15 mm the grid calls only what is three cells wide printable, and
+    takes everything as support. An island one cell wide is then a start when it is
+    as large as a line prints, and none when it is a speck."""
+    monkeypatch.setattr(geometry, "FLOAT_CELL_MM", 0.15)
+    assert geometry._line_cells(0.15) == (0, 1)
+    strip = _floating(_box((0.15, 3, 2), at=(25.05, 5, 5)))
+    assert strip.floating_cell_mm == pytest.approx(0.15)
+    assert strip.floating_total == 1
+    assert _floating(_box((0.15, 0.15, 2), at=(25.05, 5.05, 5))).floating_total == 0
+    assert _floating(_box((0.6, 0.6, 2), at=(25.05, 5.05, 5))).floating_total == 1
+
+
 def test_a_narrow_rim_beside_a_wide_layer_is_part_of_it() -> None:
     """A wall that steps out by 0.2 mm: the step is narrower than a line and rests on
     the wall beside it, as the slicer's printable layer keeps it."""

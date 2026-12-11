@@ -45,8 +45,10 @@ The steps, per object (one build item: the parts that print together):
    runs again, at most :data:`FLOAT_ROUNDS` times and within
    :data:`FLOAT_BUDGET_TRIANGLES`, until none is left. A larger island is a feature
    that needs supports: it is left and counted (``floating_left``), and the report
-   says so. What the check cannot see, the repair cannot cut: the slicer can still
-   warn of floating regions where two parts meet (that docstring says why).
+   says so. A small one that the rounds or the budget left is counted apart
+   (``floating_uncut``), with its own words. What the check cannot see, the repair
+   cannot cut: the slicer can still warn of floating regions where two parts meet
+   (that docstring says why).
 6. **Specks again**, for the pieces step 5 cut loose, and for a piece that the cuts
    or the writer's rounding left with less volume than a speck although it touches
    the part along an edge (:func:`_without_slivers`).
@@ -210,6 +212,8 @@ class ObjectRepair(BaseModel):
     #: Floating starts left: each larger than :data:`FLOAT_REMOVE_MM2`, or found when
     #: the rounds or :data:`FLOAT_BUDGET_TRIANGLES` ran out.
     floating_left: int = 0
+    #: Of those, the ones small enough to cut that the rounds or the budget left.
+    floating_uncut: int = 0
     #: The floating check did not run (``GeometryAnalysis.floating_skipped``'s reason).
     floating_skipped: str | None = None
     parts: list[PartRepair] = Field(default_factory=list)
@@ -234,7 +238,8 @@ class RepairReport(BaseModel):
             return _FILE_SKIPPED[self.skipped]
         parts = [part for each in self.objects for part in each.parts]
         trim = max((each.trim_mm for each in self.objects), default=0.0)
-        left = sum(each.floating_left for each in self.objects)
+        uncut = sum(each.floating_uncut for each in self.objects)
+        left = sum(each.floating_left for each in self.objects) - uncut
         unclosed = sum(1 for part in parts if part.skipped == "not_closed")
         unchecked = any(each.floating_skipped is not None for each in self.objects)
         said = [
@@ -257,6 +262,7 @@ class RepairReport(BaseModel):
                 if left
                 else ""
             ),
+            _counted(uncut, "small floating start", "left when the repair's rounds ran out"),
             _counted(
                 sum(1 for part in parts if part.reindexed and part.changed),
                 "part",
@@ -527,7 +533,10 @@ def _defloat(
             total = len(known) + check.total - len(check.starts)
         small = [start for start in known if start.area_mm2 < FLOAT_REMOVE_MM2]
         report.floating_left = total
-        if not small or round_index == FLOAT_ROUNDS or budget.triangles > FLOAT_BUDGET_TRIANGLES:
+        if not small:
+            return
+        if round_index == FLOAT_ROUNDS or budget.triangles > FLOAT_BUDGET_TRIANGLES:
+            report.floating_uncut = len(small)
             return
         # A start's box is its cells' outer edges, and a cell is filled when its centre
         # is. Half a cell more reaches the centre of each empty cell beside the island:
@@ -588,6 +597,7 @@ def _left_as_found(report: ObjectRepair, unwritten: set[str]) -> None:
     as ``not_closed``."""
     report.trim_mm = 0.0
     report.floating_removed = report.floating_rounds = report.floating_left = 0
+    report.floating_uncut = 0
     report.floating_skipped = None
     report.parts = [
         PartRepair(
