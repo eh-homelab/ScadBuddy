@@ -322,6 +322,7 @@ import type {
   LanCommandPending,
   ProfileOptions,
   RenderCheck,
+  RenderCheckDismissal,
   RenderCheckView,
 } from './types'
 import type {
@@ -2502,7 +2503,8 @@ export const api = {
     request<RenderCheckView>(`/render-checks/${seg(outputId)}?detail=advanced${plate === undefined ? '' : `&plate=${plate}`}`),
 
   /** #10216 — closes the notice; the findings stay in the print dialog. */
-  dismissRenderCheck: (outputId: string) => request<void>(`/render-checks/${seg(outputId)}/dismiss`, { method: 'POST' }),
+  dismissRenderCheck: (outputId: string) =>
+    request<RenderCheckDismissal>(`/render-checks/${seg(outputId)}/dismiss`, { method: 'POST' }),
 
   /**
    * #284 — ignore or suppress a finding at a scope; a suppression needs a reason. It

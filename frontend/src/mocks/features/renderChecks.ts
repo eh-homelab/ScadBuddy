@@ -95,6 +95,6 @@ export const handlers = [
     const waits = rows().some((row) => row.output_id === output.id && row.state === 'open')
     checks = checks.map((row) => (row.output_id === output.id && row.state === 'open' ? { ...row, state: 'dismissed' } : row))
     if (waits) announceNeedsYou('mesh_checks')
-    return new HttpResponse(null, { status: 204 })
+    return HttpResponse.json({ dismissed: waits })
   }),
 ]
