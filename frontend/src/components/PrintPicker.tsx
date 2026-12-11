@@ -1759,6 +1759,23 @@ export function PrintPicker({
   }, [pickOffered])
   const runRefuses = check.current && (check.verdict?.errors ?? []).length > 0
   /**
+   * #10219 — the slice of these choices ended on a mesh repair that could not run. A
+   * print would end the same way, so Print is held until a slice of them succeeds or
+   * the switch is turned off; the check is read again, to say whether the repair can
+   * run now.
+   */
+  const repairFailure = repairMesh && !sliced ? previewSlice.repairFailure : null
+  const reloadCheck = check.reload
+  useEffect(() => {
+    if (repairFailure !== null) reloadCheck()
+  }, [repairFailure, reloadCheck])
+  const resliceNow = previewSlice.reslice
+  const canResliceNow = previewSlice.canReslice
+  const retryRepair = useCallback(() => {
+    reloadCheck()
+    if (repairFailure !== null && canResliceNow) resliceNow()
+  }, [reloadCheck, repairFailure, canResliceNow, resliceNow])
+  /**
    * Every warning, in both modes: since #6885 Simple has the nozzle step too, so the
    * rack's `not-installed` note (once Advanced only, #772) shows there as well. The
    * mounted High Flow warning (#723, #797) never holds Print.
@@ -2504,6 +2521,8 @@ export function PrintPicker({
                 "Loading the accepted quote's setup…"
               : runRefuses
                 ? (check.verdict?.errors?.[0] ?? null)
+                : repairFailure !== null
+                  ? `The mesh repair failed: ${repairFailure}. Select "Check again" at the switch, or turn off "Repair the mesh".`
                 : quoting && unpriced
                   ? 'Choose a price-book filament for each slot.'
                   : null
@@ -2512,7 +2531,7 @@ export function PrintPicker({
    * inventory unread, a refusal the check found, a 422 for these choices.
    */
   const handingHolds =
-    handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || Boolean(sliced) || noPlate || Boolean(filamentError) || runRefuses
+    handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || Boolean(sliced) || noPlate || Boolean(filamentError) || runRefuses || repairFailure !== null
 
   const description =
     result || unanswered !== null
@@ -2668,6 +2687,7 @@ export function PrintPicker({
                 !planReady ||
                 refused ||
                 runRefuses ||
+                repairFailure !== null ||
                 ownProjects.loading ||
                 ownDefaultPending ||
                 projectCreating
@@ -2935,6 +2955,8 @@ export function PrintPicker({
                       onChange={setRepairMesh}
                       report={check.meshRepair}
                       pending={check.meshRepairPending}
+                      failure={repairFailure}
+                      onRetry={retryRepair}
                     />
                   )}
                   {partsUnquoted && (
