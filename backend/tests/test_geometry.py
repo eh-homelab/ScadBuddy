@@ -851,15 +851,17 @@ def _floating(*beside: trimesh.Trimesh) -> GeometryAnalysis:
 
 
 def test_a_block_narrower_than_a_line_in_mid_air_is_no_floating_start() -> None:
-    """The slicer prints nothing of it and gives no warning; a 0.6 mm block gets one."""
-    assert _floating(_box((0.3, 0.3, 2), at=(25, 5, 5))).floating_total == 0
+    """The slicer prints nothing of a 0.2 mm block and gives no warning; a 0.5 mm and
+    a 0.6 mm block get one."""
+    assert _floating(_box((0.2, 0.2, 2), at=(25, 5, 5))).floating_total == 0
+    assert _floating(_box((0.5, 0.5, 2), at=(25, 5, 5))).floating_total == 1
     assert _floating(_box((0.6, 0.6, 2), at=(25, 5, 5))).floating_total == 1
 
 
 def test_a_block_on_a_pin_narrower_than_a_line_is_a_floating_start() -> None:
-    """A pin 0.3 mm wide is no support: the slicer warns for a pin two layers high."""
+    """A pin 0.2 mm wide is no support: the slicer warns for a pin two layers high."""
     column = _box((2, 2, 4.6), at=(25, 5, 0))
-    pin = _box((0.3, 0.3, 0.4), at=(25.85, 5.85, 4.6))
+    pin = _box((0.2, 0.2, 0.4), at=(25.9, 5.9, 4.6))
     analysis = _floating(column, pin, _box((2, 2, 2), at=(25, 5, 5)))
     assert analysis.floating_total == 1
     assert analysis.floating_starts[0].height_mm == pytest.approx(5.0)
@@ -868,7 +870,7 @@ def test_a_block_on_a_pin_narrower_than_a_line_is_a_floating_start() -> None:
 def test_a_block_over_a_pin_one_layer_high_rests_on_what_is_under_the_pin() -> None:
     """The slicer looks two layers down, and gives no floating-regions warning."""
     column = _box((2, 2, 4.8), at=(25, 5, 0))
-    pin = _box((0.3, 0.3, 0.2), at=(25.85, 5.85, 4.8))
+    pin = _box((0.2, 0.2, 0.2), at=(25.9, 5.9, 4.8))
     assert _floating(column, pin, _box((2, 2, 2), at=(25, 5, 5))).floating_total == 0
 
 
@@ -881,26 +883,62 @@ def test_a_block_a_cell_clear_of_the_layer_under_it_is_a_floating_start() -> Non
     assert _floating(column, _box((2, 2, 2), at=(26.9, 5, 5))).floating_total == 0
 
 
+def _wedge(at: tuple[float, float, float]) -> trimesh.Trimesh:
+    """A prism 2 mm high on a right triangle 0.55 mm by 0.82 mm."""
+    corners = np.array([[0, 0], [0.55, 0], [0, 0.82]])
+    vertices = np.array([[x, y, z] for z in (0.0, 2.0) for x, y in corners]) + np.array(at)
+    faces = np.array(
+        [[0, 2, 1], [3, 4, 5], [0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4], [2, 0, 3], [2, 3, 5]]
+    )
+    return trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+
+
+def test_a_narrow_island_too_large_to_leave_out_is_a_floating_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10239: the repaired sculpt of #10166 kept two triangles of 0.28 mm² and
+    0.29 mm² in mid-air, which Bambu Studio's rule names (a line fits in them) and the
+    grid showed with no cell that has all its neighbours."""
+    wedge = _wedge((25.03, 5.04, 5))
+    assert wedge.is_volume
+    analysis = _floating(wedge)
+    assert analysis.floating_total == 1
+    assert analysis.floating_starts[0].area_mm2 == pytest.approx(0.55 * 0.82 / 2, abs=0.1)
+    # Without the size rule the grid's own test of what a line prints leaves it out.
+    monkeypatch.setattr(geometry, "FLOAT_MIN_MM2", 1e9)
+    assert _floating(wedge).floating_total == 0
+
+
+def test_a_block_that_hangs_on_a_wall_by_a_neck_narrower_than_a_line_is_a_floating_start() -> None:
+    """A 1 mm block joined to the cube's wall by a neck 0.5 mm long: the slicer warns
+    for a neck 0.2 mm wide, and not for one 0.6 mm wide."""
+    block = _box((1, 1, 5), at=(20.5, 5, 5))
+    thin = _floating(_box((0.5, 0.2, 5), at=(20, 5.4, 5)), block)
+    assert thin.floating_total == 1
+    assert thin.floating_starts[0].area_mm2 == pytest.approx(1.0, abs=0.3)
+    assert _floating(_box((0.5, 0.6, 5), at=(20, 5.2, 5)), block).floating_total == 0
+
+
+def test_a_piece_of_rim_apart_from_its_region_is_no_island() -> None:
+    """#10239: on a four-part model the check listed single grid cells of a sliver
+    beside a wide region as starts, and the repair cut them out; the slicer's own
+    floating regions were elsewhere."""
+    layer = np.zeros((14, 14), dtype=bool)
+    layer[1:9, 1:9] = True
+    layer[10, 10] = True
+    printable, core = geometry._extrudable(layer, 2)
+    # The lone cell is within a line width of the block's core, so it stays printable.
+    assert printable[10, 10] and not core[10, 10]
+    nothing = np.zeros_like(layer)
+    assert geometry._unsupported_islands(printable, nothing, 5)[1] == 2
+    found, count = geometry._unsupported_islands(printable, nothing, 5, core=core)
+    assert (count, found[0][0]) == (1, 64)
+
+
 def test_a_narrow_rim_beside_a_wide_layer_is_part_of_it() -> None:
     """A wall that steps out by 0.2 mm: the step is narrower than a line and rests on
     the wall beside it, as the slicer's printable layer keeps it."""
     assert _floating(_box((0.2, 20, 5), at=(20, 0, 5))).floating_total == 0
-
-
-def test_a_piece_of_rim_apart_from_its_region_is_no_floating_start() -> None:
-    """#10239: on a four-part model the check listed single grid cells of a sliver
-    beside a wide region as starts, and the repair cut them out; the slicer's own
-    floating regions were elsewhere. An island needs a cell of the layer's core."""
-    layer = np.zeros((12, 12), dtype=bool)
-    layer[1:7, 1:7] = True
-    layer[8, 8] = True
-    printable, core = geometry._extrudable(layer, 0.1)
-    # The lone cell is within a line width of the block's core, so it stays printable.
-    assert printable[8, 8] and not core[8, 8]
-    nothing = np.zeros_like(layer)
-    found, count = geometry._unsupported_islands(printable, nothing, 5, core)
-    assert count == 1
-    assert found[0][0] == 36
 
 
 def test_a_floating_start_is_reported_once_not_at_every_layer_above_it() -> None:
@@ -1089,9 +1127,9 @@ def test_more_row_crossings_over_the_whole_check_than_the_cap_skip_it(
 def test_only_the_islands_that_are_reported_are_measured_one_by_one() -> None:
     layer = np.zeros((40, 40), dtype=bool)
     layer[::4, ::4] = True
-    found, count = geometry._unsupported_islands(layer, np.zeros_like(layer), 3, layer)
+    found, count = geometry._unsupported_islands(layer, np.zeros_like(layer), 3)
     assert (len(found), count) == (3, 100)
-    assert geometry._unsupported_islands(layer, np.zeros_like(layer), 0, layer) == ([], 100)
+    assert geometry._unsupported_islands(layer, np.zeros_like(layer), 0) == ([], 100)
 
 
 def test_a_skipped_floating_check_says_why_in_the_analysis(

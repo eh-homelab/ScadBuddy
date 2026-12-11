@@ -423,7 +423,7 @@ def test_the_report_says_that_what_floats_and_is_left_needs_supports(tmp_path: P
 def test_a_block_narrower_than_a_line_in_mid_air_is_not_cut_out(tmp_path: Path) -> None:
     """#10239: the slicer prints nothing of it and warns of nothing, so it is no
     floating start, and the repair reports none removed."""
-    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.3, 0.3, 2), at=(15, 5, 5))))
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.2, 0.2, 2), at=(15, 5, 5))))
     assert _analysis(payload).floating_total == 0
 
     repaired, report = repair_3mf(payload)
@@ -439,7 +439,7 @@ def test_a_start_two_layers_over_a_cut_is_found_in_the_next_round(tmp_path: Path
     block's lowest layer is cut, the pin is no support, and the layer over the pin
     then floats."""
     block = _box((1, 1, 0.2), at=(10, 5, 4.2))
-    pin = _box((0.3, 0.3, 0.2), at=(10.35, 5.35, 4.4))
+    pin = _box((0.2, 0.2, 0.2), at=(10.4, 5.4, 4.4))
     upper = _box((1, 1, 0.4 + 0.3), at=(10, 5, 4.6))
     payload = _file(tmp_path, _joined(_table(), block, pin, upper))
     assert _analysis(payload).floating_total == 1

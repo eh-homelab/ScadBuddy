@@ -124,19 +124,26 @@ Methods and their limits
     - Only what a line can print counts, as an island and as support
       (:func:`_extrudable`; the slicer's ``lslices_extrudable``): a layer less what is
       narrower than :data:`LINE_WIDTH_MM`. A narrow rim beside a wide region stays, as
-      part of that region; a piece of rim that the grid shows apart from it is no
-      island (the slicer drops an island narrower than a fifth of a line width).
+      part of that region, and a region that hangs on the rest of its layer by a neck
+      narrower than a line is an island of its own. A line width is not a whole
+      number of cells (:func:`_line_cells`), so the grid takes the width that names
+      more starts each time: an island is what is 0.5 mm wide or more, apart at necks
+      under 0.5 mm, and support is what is 0.3 mm wide or more.
     - An island starts in mid-air when it touches no cell of the layer below, grown
       by :data:`FLOAT_REACH_CELLS` cells, and none of the layer under that one (the
       slicer looks two layers down, and grows the island by a tenth of a line width).
+    - An island narrower than that is still a start when it is
+      :data:`FLOAT_MIN_MM2` or more and nothing at all is under it, printable or not.
+      So the check lists some islands that the slicer leaves out (a block 0.4 mm
+      wide, a region on a neck of 0.45 mm).
     - The first layer rests on the bed.
 
     Measured 2026-12-10 with the v02.09.02.62 CLI (H2C 0.4 nozzle, "0.20mm Standard
     @BBL H2C", supports off) on a 20 mm cube with a block in mid-air beside it: a
-    0.3 mm block gets no warning and a 0.6 mm one gets it; a 2 mm block that rests on
-    a 0.3 mm pin two layers high gets it, and on a pin one layer high does not; a
-    block 0.1 mm clear of the column under it gets it, and one that touches the
-    column does not.
+    block 0.2 mm, 0.3 mm or 0.4 mm wide gets no warning and one 0.5 mm or 0.6 mm wide
+    gets it; a 2 mm block that rests on a pin 0.2 mm or 0.3 mm wide and two layers
+    high gets it, and on such a pin one layer high does not; a block 0.1 mm clear of
+    the column under it gets it, and one that touches the column does not.
 
     What the slicer says that this check does not: it names an island of 100 mm² or
     more a "floating cantilever", where this check lists it with the others; and it
@@ -144,6 +151,8 @@ Methods and their limits
     that is narrower than a line can be an island of its own for the slicer and part
     of its neighbour, or nothing, here (#10239: the slicer warned of floating regions
     on a four-part model, and not on the same model with its parts united into one).
+    A region under 0.5 mm wide that hangs on its layer by a narrow neck is also an
+    island for the slicer and none here. #10250 tracks both.
 
     A mesh can be an imported, untrusted model, so every
     allocation is bounded: the grid has at most :data:`FLOAT_MAX_CELLS` cells and
@@ -292,6 +301,9 @@ FLOAT_MAX_PAIRS = 16_000_000
 FLOAT_MAX_CUT_CROSSINGS = 4_000_000
 FLOAT_MAX_CROSSINGS = 200_000_000
 MAX_FLOATING_STARTS = 100
+#: The smallest island the floating check lists when the grid cannot call it printable
+#: (:func:`_extrudable`): a disc one line width across.
+FLOAT_MIN_MM2 = math.pi * (LINE_WIDTH_MM / 2) ** 2
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
@@ -1242,16 +1254,16 @@ def _reach(mask: npt.NDArray[np.bool_], cells: int) -> npt.NDArray[np.bool_]:
 
 
 def _extrudable(
-    layer: npt.NDArray[np.bool_], cell: float
+    layer: npt.NDArray[np.bool_], cells: int
 ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]:
-    """The cells of ``layer`` that a line can print, and the cells among them that are
-    half a line width or more inside the layer (the core). The first is the layer
-    less what is narrower than :data:`LINE_WIDTH_MM`, as the slicer makes it
-    (``lslices_extrudable``: the layer shrunk by half a line width, grown by a whole
-    one, and cut to the layer), so a narrow rim beside a wide region stays. With cells
-    wider than half a line width the grid cannot tell, and the layer comes back whole,
-    all of it core."""
-    cells = round(LINE_WIDTH_MM / 2 / cell)
+    """The cells of ``layer`` that a line can print, and its core. The first is the
+    layer less what is narrower than twice ``cells`` and a cell more, as the slicer
+    makes it with half a line width (``lslices_extrudable``: the layer shrunk by half
+    a line width, grown by a whole one, and cut to the layer), so a narrow rim beside
+    a wide region stays, and a region that hangs on the rest by a narrower neck comes
+    apart from it. The core is the layer shrunk: a piece of rim with no cell of it is
+    apart from its region on the grid only. With no ``cells`` the layer comes back
+    whole, all of it core."""
     if cells < 1 or not layer.any():
         return layer, layer
     core = ~_reach(~layer, cells)
@@ -1260,20 +1272,30 @@ def _extrudable(
     return layer & _reach(core, 2 * cells), core
 
 
+def _line_cells(cell: float) -> tuple[int, int]:
+    """Half a line width in whole cells, from below and from above: the grid shrinks a
+    layer by whole cells, and :data:`LINE_WIDTH_MM` is not a whole number of them. The
+    first is the most that surely leaves something of a region as wide as a line
+    wherever the grid lies on it (one cell of :data:`FLOAT_CELL_MM`: 0.3 mm and wider
+    stays); the second is half a line width to the nearest cell (two of them: 0.5 mm
+    and wider stays). On cells wider than a line both are none."""
+    return (int(LINE_WIDTH_MM / cell) - 1) // 2, round(LINE_WIDTH_MM / 2 / cell)
+
+
 def _unsupported_islands(
     layer: npt.NDArray[np.bool_],
     support: npt.NDArray[np.bool_],
     limit: int,
-    core: npt.NDArray[np.bool_],
+    min_cells: int = 0,
+    core: npt.NDArray[np.bool_] | None = None,
 ) -> tuple[list[tuple[int, int, int, int, int, float, float]], int]:
-    """The islands of ``layer`` (cells joined by a side or a corner) with no cell in
-    ``support`` and a cell in ``core``, and how many there are: each of the first
-    ``limit`` as its cell count, its first and last row, its first and last column,
-    and its centre (column, row). An island with no cell of the core is a rim that
-    the grid shows apart from the wide region it belongs to: narrower than a line,
-    and no start. Islands are found over each row's runs of cells, so the cost
-    follows the outline, not the area; only ``limit`` of them are measured one by
-    one."""
+    """The islands of ``layer`` (cells joined by a side or a corner) of ``min_cells``
+    cells or more with no cell in ``support`` (and, with ``core``, a cell in it), and
+    how many there are: each of the
+    first ``limit`` as its cell count, its first and last row, its first and last
+    column, and its centre (column, row). Islands are found over each row's runs of
+    cells, so the cost follows the outline, not the area; only ``limit`` of them are
+    measured one by one."""
     rows, columns = layer.shape
     width = columns + 1
     padded = np.zeros((rows, width + 1), dtype=bool)
@@ -1289,8 +1311,6 @@ def _unsupported_islands(
     held[:-1] = (layer & support).reshape(-1)
     bounds = np.stack([run_row * columns + run_start, run_row * columns + run_end], axis=1)
     supported = np.add.reduceat(held, bounds.reshape(-1))[0::2] > 0
-    held[:-1] = (layer & core).reshape(-1)
-    wide = np.add.reduceat(held, bounds.reshape(-1))[0::2] > 0
     # Each run's neighbours in the row above it: runs are in row then column order,
     # and one row's runs do not overlap, so the ones a run touches are consecutive.
     start_key = run_row * width + run_start
@@ -1313,9 +1333,16 @@ def _unsupported_islands(
         labels = updated
     island_supported = np.zeros(len(run_row), dtype=bool)
     np.logical_or.at(island_supported, labels, supported)
-    island_wide = np.zeros(len(run_row), dtype=bool)
-    np.logical_or.at(island_wide, labels, wide)
-    floating = np.flatnonzero(~island_supported[labels] & island_wide[labels])
+    held_up = island_supported[labels]
+    if min_cells > 1:
+        sizes = np.bincount(labels, weights=run_end - run_start, minlength=len(run_row))
+        held_up = held_up | (sizes[labels] < min_cells)
+    if core is not None:
+        held[:-1] = (layer & core).reshape(-1)
+        wide = np.zeros(len(run_row), dtype=bool)
+        np.logical_or.at(wide, labels, np.add.reduceat(held, bounds.reshape(-1))[0::2] > 0)
+        held_up = held_up | ~wide[labels]
+    floating = np.flatnonzero(~held_up)
     found: list[tuple[int, int, int, int, int, float, float]] = []
     unsupported = np.unique(labels[floating])
     for island in unsupported[:limit]:
@@ -1437,31 +1464,62 @@ def _floating_layers(
 
     found: list[FloatingStart] = []
     total = 0
-    # The printable cells of the layers drawn last: a layer is judged against the two
-    # under it.
-    printable: dict[int, tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]] = {}
+    # The layers drawn last, each as drawn and as a line can print it: a layer is
+    # judged against the two under it.
+    mask = npt.NDArray[np.bool_]
+    kept: dict[int, tuple[mask, mask, mask, mask]] = {}
+    small = math.ceil(FLOAT_MIN_MM2 / (cell * cell))
+    least, most = _line_cells(cell)
 
-    def extrudable(index: int) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_]]:
-        if index not in printable:
-            printable[index] = _extrudable(drawn(index), cell)
-        return printable[index]
+    def cut(index: int) -> tuple[mask, mask, mask, mask]:
+        """A layer as drawn, as support (what may be as wide as a line), and as
+        islands (what is as wide as a line for sure, apart at its narrow necks) with
+        their core."""
+        if index not in kept:
+            whole = drawn(index)
+            kept[index] = (whole, _extrudable(whole, least)[0], *_extrudable(whole, most))
+        return kept[index]
+
+    def unsupported(
+        layer: npt.NDArray[np.bool_],
+        under: Sequence[npt.NDArray[np.bool_]],
+        held: npt.NDArray[np.bool_] | None,
+        min_cells: int,
+        core: npt.NDArray[np.bool_] | None = None,
+    ) -> tuple[list[tuple[int, int, int, int, int, float, float]], int]:
+        """The islands of ``layer`` that rest on neither of the layers ``under`` it
+        (the nearer one last) and touch no cell of ``held``."""
+        if not layer.any():
+            return [], 0
+        support = _reach(under[-1], FLOAT_REACH_CELLS)
+        if held is not None:
+            support |= held
+        if len(under) == 2 and (layer & ~support).any():
+            support |= _reach(under[0], FLOAT_REACH_CELLS)
+        if not (layer & ~support).any():
+            return [], 0
+        return _unsupported_islands(
+            layer, support, MAX_FLOATING_STARTS - len(found), min_cells, core
+        )
 
     judged = range(layers) if only is None else sorted({i for i in only if 0 <= i < layers})
     for index in judged:
-        for old in [kept for kept in printable if kept < index - 2]:
-            del printable[old]
+        for old in [layer for layer in kept if layer < index - 2]:
+            del kept[old]
         # Lowest first, so a whole check draws each layer once and in order.
-        under = [extrudable(lower)[0] for lower in (index - 2, index - 1) if lower >= 0]
-        layer, core = extrudable(index)
-        if under and layer.any():
-            support = _reach(under[-1], FLOAT_REACH_CELLS)
-            if len(under) == 2 and (layer & ~support).any():
-                support |= _reach(under[0], FLOAT_REACH_CELLS)
-            islands, count = (
-                _unsupported_islands(layer, support, MAX_FLOATING_STARTS - len(found), core)
-                if (layer & ~support).any()
-                else ([], 0)
-            )
+        under = [cut(lower) for lower in (index - 2, index - 1) if lower >= 0]
+        whole, _, printable, core = cut(index)
+        if under:
+            # What a line can print, on what a line may print.
+            islands, count = unsupported(printable, [each[1] for each in under], None, 0, core)
+            # An island too narrow for the grid to call printable, but not too small
+            # to be: on anything at all.
+            if printable is not whole and (whole & ~printable).any():
+                more, more_count = unsupported(whole, [each[0] for each in under], printable, small)
+                islands, count = (
+                    islands + more[: MAX_FLOATING_STARTS - len(found) - len(islands)],
+                    (count + more_count),
+                )
             bottom = bed_z + index * LAYER_MM
             total += count
             for cells, row_a, row_b, column_a, column_b, column, row in islands:
