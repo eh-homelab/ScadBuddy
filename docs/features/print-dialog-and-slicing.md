@@ -120,7 +120,7 @@ finding: the geometry input is unavailable with the reason, and the mesh checks 
 which reads the output's 3MF, is in `skipped` with the same reason. The panel says "Mesh checks: after repair", that the repair runs, or, for
 `not_repaired`, that the findings are of the mesh as found and why the repair did not
 run (`components/print/AnalyzerPanel.tsx` `MESH_NOT_REPAIRED_TEXT`), and reads the run again while it is pending
-(`lib/useAnalysis.ts` `ANALYSIS_REPAIR_POLL_MS`). The fix routes and a run's accepted
+(`lib/useAnalysis.ts` `analysisPollMs`). The fix routes and a run's accepted
 fixes read the same context; a run waits for the repair (`repair_wait`). The agent's
 `print_output` sends `repair_mesh` to the analyzers when the print repairs the mesh,
 reads again while the report is `repair_pending`, and starts no print when the repair
@@ -314,8 +314,9 @@ repaired copy is measured in the API process. The fix routes and a print's accep
 fixes wait for the measurement for at most `analyzers/gather.py` `GEOMETRY_WAIT_END_S`; past it
 their mesh checks are in `skipped` too, and the measurement runs on.
 
-The dialog reads the checks again `lib/useAnalysis.ts` `ANALYSIS_REPAIR_POLL_MS` after a
-report with `geometry_pending`, and says in one line that the mesh is measured
+The dialog reads the checks again after a report with `geometry_pending`, first
+`lib/useAnalysis.ts` `ANALYSIS_REPAIR_POLL_MS` later, each later wait half as long again as
+the last, up to `ANALYSIS_POLL_MAX_MS` (`analysisPollMs`), and says in one line that the mesh is measured
 (`components/print/AnalyzerPanel.tsx` `MESH_MEASURING_TEXT`). The agent's `print_output`
 reads them again too and starts no print while the mesh checks have not run
 (`agent/src/tools/print.ts` `analysePrint`).

@@ -192,7 +192,7 @@ async def judge_repaired(
 
     An output's repaired copy is measured where this process has its meshes analysed
     (#10194, `render/analyser.py`), waited for at most ``geometry_wait`` seconds
-    (``None``: to its end); past that the context is `geometry_pending`. A library
+    (``None``: at most `gather.py` `GEOMETRY_WAIT_END_S`); past that the context is `geometry_pending`. A library
     file's copy is measured in this process, as the stored file is.
     """
     if context.request.repair_mesh is not True:

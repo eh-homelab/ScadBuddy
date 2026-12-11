@@ -95,7 +95,7 @@ async def gather_context(
     stack: AsyncExitStack,
 ) -> AnalysisContext:
     """``geometry_wait`` is how long an output's mesh analysis is waited for, in seconds
-    (#10194); past it the context is `geometry_pending`. ``None`` waits for its end.
+    (#10194); past it the context is `geometry_pending`. ``None`` waits at most :data:`GEOMETRY_WAIT_END_S`.
 
     ``stack`` holds the output's 3MF (`AnalysisContext.model_3mf`) while the caller
     runs the analyzers: the model blob's temporary file, removed when the caller closes

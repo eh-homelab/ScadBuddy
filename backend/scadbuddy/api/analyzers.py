@@ -414,8 +414,8 @@ async def analysis_context(
     repair that still runs (a print's accepted fixes, which must be judged); without
     it the context says the repair is pending. ``geometry_wait`` is how long the mesh's
     analysis is waited for, in seconds (#10194): past it the context is
-    `geometry_pending`. ``None`` (the fix routes, a print's accepted fixes) waits for
-    its end."""
+    `geometry_pending`. ``None`` (the fix routes, a print's accepted fixes) waits at
+    most `analyzers/gather.py` `GEOMETRY_WAIT_END_S`."""
     slug, params, meta = await asyncio.to_thread(_subject, target, outputs, catalogue)
     if meta is None and target.output_id is None and slug is not None:
         meta = await _newest_render(slug, params, outputs, schema)
