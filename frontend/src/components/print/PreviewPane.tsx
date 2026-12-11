@@ -172,16 +172,14 @@ type Props = {
   /** A slice that Reslice started is under way. */
   reslicing?: boolean
   /**
-   * #10195 — the slice under way repairs the mesh first ("Repair the mesh" is on) and
-   * its slicer has not started (`usePreviewSlice` `preparing`, ScadBuddy's own slicer
-   * only: Bambuddy's reports no progress, so nothing says when its repair is over).
+   * #10195, #10287 — the slice under way waits for the file's mesh repair, which still
+   * runs (`lib/sliceRepairWait.ts` `sliceWaitsForRepair`).
    */
   repairs?: boolean
 }
 
-/** #10195 — said while a slice that repairs the mesh first prepares its file (`repairs`). */
-export const SLICE_REPAIR_WAIT_TEXT =
-  'The slice waits for the mesh repair. A large file takes about a minute, then the slicing starts.'
+/** #10195 — said while the slice under way waits for the file's mesh repair (`repairs`). */
+export const SLICE_REPAIR_WAIT_TEXT = 'The slice waits for the mesh repair, then the slicing starts.'
 
 
 /** #4433 — the Reslice button: a refresh icon, a spinner while its slice runs. */

@@ -261,9 +261,10 @@ describe('PreviewPane: the native slicer (plan 2026-10-16 Task 14)', () => {
     )
   }
 
-  it('says the slice waits for the mesh repair while the slice prepares its file (#10195)', () => {
+  it('says the slice waits for the mesh repair, with no time it does not know (#10195, #10287)', () => {
     slicing(null, null, true, true)
     expect(screen.getByTestId('slice-repair-wait')).toHaveTextContent(SLICE_REPAIR_WAIT_TEXT)
+    expect(SLICE_REPAIR_WAIT_TEXT).not.toMatch(/minute|second/)
     expect(screen.getByTestId('slice-summary')).toContainElement(screen.getByTestId('slice-repair-wait'))
   })
 

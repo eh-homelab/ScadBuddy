@@ -39,12 +39,12 @@ export interface PreviewSliceState {
    */
   progress: number | null
   /**
-   * #10195 — ScadBuddy's own slicer runs the slice under way and prepares its copy of the
-   * file, which is where a print that repairs the mesh repairs it. A read's `preparing`
-   * says so; while no read can say, the slice prepares until one reports progress. False
-   * on Bambuddy's slicer, which reports neither.
+   * #10287 — the request that starts the slice under way has not answered: ScadBuddy
+   * plans the print and makes its copy of the file (a print that repairs the mesh takes
+   * the file's repair there, `bambuddy/send.py` `_laid_out_for`), and no slicer has the
+   * file yet. False once a slice job is followed, on either slicer.
    */
-  preparing: boolean
+  starting: boolean
   /** `result`'s toolpath, read from the slicer that made it; `null` with no result. */
   toolpathUrl: string | null
   error: string | null
@@ -117,7 +117,7 @@ export function usePreviewSlice(source: PrintSource | undefined, request: PrintR
   const [shown, setShown] = useState<Shown | null>(null)
   const [slicing, setSlicing] = useState(false)
   const [progress, setProgress] = useState<number | null>(null)
-  const [preparing, setPreparing] = useState(false)
+  const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [repairFailure, setRepairFailure] = useState<string | null>(null)
   const [warnings, setWarnings] = useState<FilamentWarning[]>(NO_WARNINGS)
@@ -142,13 +142,13 @@ export function usePreviewSlice(source: PrintSource | undefined, request: PrintR
     setSlicing(true)
     setReslicing(fresh)
     setProgress(null)
-    setPreparing(false)
+    setStarting(true)
     setError(null)
     setRepairFailure(null)
     setWarnings(NO_WARNINGS)
     const follow = (jobId: number, plan: NozzlePlan | null, slicer: Slicer) => {
       const realtime = getRealtime()
-      setPreparing(slicer === 'native')
+      setStarting(false)
       let ended = false
       let reading = false
       let again = false
@@ -174,17 +174,12 @@ export function usePreviewSlice(source: PrintSource | undefined, request: PrintR
           if (!FINISHED.has(answer.status)) {
             unfollowed = answer.followed === false
             setProgress(answer.progress ?? null)
-            // The read says which step runs when it can. When it cannot, the slicer has
-            // started once a read reports progress; a later one with none is its recording.
-            if (answer.preparing != null) setPreparing(answer.preparing)
-            else if (answer.progress != null) setPreparing(false)
             return
           }
           end()
           setSlicing(false)
           setReslicing(false)
           setProgress(null)
-          setPreparing(false)
           if (answer.status === 'completed') setShown({ source: own, request: key, result: answer, plan, slicer })
           else {
             supersede()
@@ -220,7 +215,7 @@ export function usePreviewSlice(source: PrintSource | undefined, request: PrintR
       setSlicing(false)
       setReslicing(false)
       setProgress(null)
-      setPreparing(false)
+      setStarting(false)
       supersede()
       setError(cause instanceof ApiError ? cause.detail : 'The background slice could not run.')
       setRepairFailure(repairFailureOf(cause))
@@ -252,7 +247,7 @@ export function usePreviewSlice(source: PrintSource | undefined, request: PrintR
     // Only the slice of the choices on screen: while new ones wait out the debounce, the
     // old slice's percentage would say how far the wrong slice got (review M5).
     progress: slicing && wanted !== null && wanted === key ? progress : null,
-    preparing: slicing && wanted !== null && wanted === key && preparing,
+    starting: slicing && wanted !== null && wanted === key && starting,
     toolpathUrl,
     error,
     repairFailure,

@@ -82,6 +82,7 @@ import { CarryBox, useFilamentPlan } from '../lib/useFilamentPlan'
 import { usePrintCheck } from '../lib/usePrintCheck'
 import { usePreviewSlice } from '../lib/usePreviewSlice'
 import { type PrintRoute, routeDescription } from '../lib/printRoute'
+import { sliceWaitsForRepair } from '../lib/sliceRepairWait'
 import { asSliced } from '../lib/slicedSides'
 import { usePrintChoices } from '../lib/usePrintChoices'
 import { usePrintProgress } from '../lib/usePrintProgress'
@@ -3449,7 +3450,12 @@ export function PrintPicker({
                 onReslice={sliced ? null : previewSlice.reslice}
                 canReslice={previewSlice.canReslice}
                 reslicing={previewSlice.reslicing}
-                repairs={repairChoice === true && previewSlice.preparing}
+                repairs={sliceWaitsForRepair({
+                  repairs: repairChoice === true,
+                  starting: previewSlice.starting,
+                  checkCurrent: check.current,
+                  repairPending: check.meshRepairPending,
+                })}
               />
             </div>
             </div>

@@ -41,14 +41,15 @@ finding is on the part that starts above the bed and names each part that reache
 bed (`analyzers/builtin.py` `_bed_gaps`), because the model is placed by its lowest
 point. The slicer's own warning of a sliced plate (`FilamentWarning` kind `slicer`) is
 advisory and has the tone of the checks' Warning badge (`lib/analyzers.ts`
-`ADVISORY_WARNING_TEXT`), in the slice summary and in a run's warnings. While a slice of
-a print that repairs the mesh prepares its file on ScadBuddy's own slicer
-(`lib/usePreviewSlice.ts` `preparing`, from `SlicePreview.preparing`: the slice's prepare
-activity is pending; while no read can say, no read has reported progress), the
-slice summary says that the slice waits for the repair
-(`components/print/PreviewPane.tsx` `SLICE_REPAIR_WAIT_TEXT`): the slice repairs its own
-copy before the slicer starts. Bambuddy's slicer reports neither, so nothing says
-when its repair is over, and the summary shows no such line there.
+`ADVISORY_WARNING_TEXT`), in the slice summary and in a run's warnings. The slice
+summary says that the slice waits for the mesh repair
+(`components/print/PreviewPane.tsx` `SLICE_REPAIR_WAIT_TEXT`) only while that is so
+(#10287, `lib/sliceRepairWait.ts` `sliceWaitsForRepair`): the print repairs the mesh, the
+request that starts the slice has not answered (`lib/usePreviewSlice.ts` `starting`: the
+start takes the file's repair before a slicer has the file), and the check of the choices
+on screen says that the file's repair still runs (`PrintCheck.mesh_repair_pending`). The
+line names no duration. A read of a running slice says nothing of the repair:
+`SlicePreview.preparing` is the slicer's own prepare step, after the repair.
 
 The switch "Apply filament process values" (#9992, `PrintRunRequest.filament_process_values`)
 is on when omitted and is a remembered choice (`ModelPrintChoices.filament_process_values`;

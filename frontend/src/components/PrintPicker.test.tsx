@@ -2285,6 +2285,80 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled(), { timeout: 5_000 })
   })
 
+  it('says the slice waits for the repair only while the check says the repair runs (#10287)', async () => {
+    let pending = true
+    let start: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      start = resolve
+    })
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/check', async ({ request }) => {
+        const body = (await request.json()) as { repair_mesh?: boolean }
+        const repairs = body.repair_mesh === true
+        return HttpResponse.json({
+          errors: [],
+          warnings: [],
+          filament_values_unknown: false,
+          prime_tower_pending: false,
+          mesh_repair_pending: repairs && pending,
+          ...(repairs && pending ? { mesh_repair_running_s: 1 } : {}),
+          ...(repairs && !pending
+            ? { mesh_repair: { changed: false, skipped: null, summary: 'nothing to repair', objects: [] } }
+            : {}),
+        })
+      }),
+      // The start of a slice that repairs the mesh does not answer until the test lets it.
+      http.post('/api/v1/print/outputs/:id/preview-slice', async ({ request }) => {
+        const body = (await request.clone().json()) as { repair_mesh?: boolean }
+        if (body.repair_mesh === true) await held
+        return undefined
+      }),
+    )
+    const { user } = renderPicker()
+    await loaded()
+    expect(screen.queryByTestId('slice-repair-wait')).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId('mesh-repair'))
+    expect(await screen.findByTestId('slice-repair-wait', undefined, { timeout: 5_000 })).toHaveTextContent(
+      'The slice waits for the mesh repair, then the slicing starts.',
+    )
+
+    // The repair ends: the check has its report, and the slice still makes its file.
+    pending = false
+    await screen.findByTestId('mesh-repair-report', undefined, { timeout: 5_000 })
+    await waitFor(() => expect(screen.queryByTestId('slice-repair-wait')).not.toBeInTheDocument())
+    expect(screen.getByTestId('slice-summary')).toHaveTextContent(/Slicing|Reslicing/)
+    start()
+  })
+
+  it('says nothing of a repair wait for a file whose repair is there, while the slicer prepares (#10287)', async () => {
+    let reads = 0
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      // Each read of the running slice says that the slicer prepares its file.
+      http.get('/api/v1/print/:kind/:id/preview-slices/:job', ({ params }) => {
+        reads += 1
+        return HttpResponse.json({
+          job_id: Number(params['job']),
+          status: 'running',
+          slots: [],
+          progress: null,
+          preparing: true,
+          slicer: 'native',
+          warnings: [],
+        })
+      }),
+    )
+    const { user } = renderPicker()
+    await loaded()
+    await user.click(screen.getByTestId('mesh-repair'))
+    await screen.findByTestId('mesh-repair-report')
+    const before = reads
+    await waitFor(() => expect(reads).toBeGreaterThan(before), { timeout: 5_000 })
+    expect(screen.queryByTestId('slice-repair-wait')).not.toBeInTheDocument()
+  })
+
   it('opens on a remembered "Repair the mesh" (#10166)', async () => {
     server.use(
       http.get('/api/v1/print/outputs/:id/choices', () =>
