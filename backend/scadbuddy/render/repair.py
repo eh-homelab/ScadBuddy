@@ -134,6 +134,7 @@ from scadbuddy.render.geometry import (
     _islands,
     floating_layer,
     floating_starts,
+    island_volumes,
 )
 from scadbuddy.render.split import ColourPart
 
@@ -188,6 +189,10 @@ class PartRepair(BaseModel):
     volume_after_mm3: float | None = None
     #: The part's file was rewritten.
     changed: bool = False
+    #: The part was a solid whose own vertex indices did not give every edge two
+    #: triangles (open or non-manifold edges as Bambu Studio counts them); it is
+    #: written so that they do.
+    reindexed: bool = False
     #: Why the part was left as it is; None when it was repaired or needed nothing.
     skipped: PartSkip | None = None
 
@@ -215,6 +220,9 @@ class RepairReport(BaseModel):
     changed: bool = False
     #: Why the whole file was left as it is.
     skipped: FileSkip | None = None
+    #: Why the repair could not be run, for ``skipped: unavailable`` (#10219): the
+    #: repairer's own words, which name no URL.
+    detail: str | None = None
     objects: list[ObjectRepair] = Field(default_factory=list)
 
     @computed_field  # type: ignore[prop-decorator]
@@ -248,6 +256,11 @@ class RepairReport(BaseModel):
                 if left
                 else ""
             ),
+            _counted(
+                sum(1 for part in parts if part.reindexed and part.changed),
+                "part",
+                "written with every edge paired",
+            ),
             _counted(unclosed, "part", "not closed and left as found"),
             "floating starts not checked" if unchecked else "",
         ]
@@ -258,7 +271,9 @@ class RepairReport(BaseModel):
 _FILE_SKIPPED: dict[FileSkip, str] = {
     "layout": "not repaired: ScadBuddy did not lay out this file",
     "too_large": "not repaired: the file is too large",
-    "unavailable": "not checked: the repair could not be run now; a print tries it again",
+    "unavailable": (
+        "not checked: the repair could not run; a print with the repair on fails until it can"
+    ),
     "unreadable": "not repaired: the file cannot be read",
 }
 
@@ -360,9 +375,7 @@ def _without_specks(part: _Part) -> None:
     islands, compact = np.unique(labels[welded[:, 0]], return_inverse=True)
     if len(islands) < 2:
         return
-    corners = unique[welded]
-    signed = np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6.0
-    volumes = np.abs(np.bincount(compact, weights=signed, minlength=len(islands)))
+    volumes = island_volumes(unique[welded], compact, len(islands))
     small = volumes < SPECK_MM3
     if not small.any() or small.all():
         return
@@ -391,9 +404,7 @@ def _without_slivers(
     pieces, compact = np.unique(labels[faces[:, 0]], return_inverse=True)
     if len(pieces) < 2:
         return solid, 0, 0.0
-    corners = vertices[faces]
-    signed = np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6.0
-    volumes = np.abs(np.bincount(compact, weights=signed, minlength=len(pieces)))
+    volumes = island_volumes(vertices[faces], compact, len(pieces))
     small = volumes < SPECK_MM3
     if not small.any() or small.all():
         return solid, 0, 0.0
@@ -751,8 +762,15 @@ _REPAIRERS: RepairerSource | None = None
 class RepairUnavailableError(Exception):
     """The process's repairer could not run the repair to an answer (the render worker,
     Temporal or the API did not answer, or the repair was stopped for its time or
-    memory). The file was not repaired. A send fails on it and is tried again; a check
-    answers with no repaired file (`bambuddy/print_run.py` `check_repair`)."""
+    memory). The file was not repaired. A slice, a send or an export ends on it with
+    one typed problem (`bambuddy/send.py` `laid_out_for`, `MeshRepairNotRunError`); a
+    check answers with no repaired file and holds Print (`bambuddy/print_run.py`
+    `check_repair`, `repair_errors`)."""
+
+    #: Whether asking the repairer again at once can give another answer (a transfer
+    #: that failed, an API that did not answer). False for a run that ended without a
+    #: result or outran its time: the same ask would wait and fail the same way.
+    again: bool = False
 
 
 def use_repairer(source: RepairerSource | None) -> RepairerSource | None:
@@ -857,10 +875,9 @@ def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
                 # A part that is a solid only with its vertices merged is written again:
                 # the file's own indices leave its edges open for a slicer that counts
                 # by them.
+                part_report.reindexed = not repeated and not _paired_by_index(mesh.faces)
                 part.touched = (
-                    repeated > 0
-                    or solid.num_tri() != len(mesh.faces)
-                    or not _paired_by_index(mesh.faces)
+                    repeated > 0 or solid.num_tri() != len(mesh.faces) or part_report.reindexed
                 )
                 parts.append(part)
             if not parts:

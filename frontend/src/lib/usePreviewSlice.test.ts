@@ -320,6 +320,35 @@ describe('usePreviewSlice: Reslice (#4433)', () => {
     expect(result.current.error).toBeNull()
   })
 
+  it('names the failed mesh repair of a slice, until the next slice starts (#10219)', async () => {
+    const failed = new ApiError({
+      type: 'https://scadbuddy.dev/problems/mesh-repair-failed',
+      title: 'Service Unavailable',
+      status: 503,
+      detail: 'The mesh repair failed, so the file was not sliced or sent: the mesh repair failed: ConnectTimeout. Try again, or turn off "Repair the mesh" to use the file as it is.',
+      reason: 'mesh_repair_failed',
+      repair_detail: 'the mesh repair failed: ConnectTimeout',
+    })
+    const start = vi
+      .spyOn(api, 'previewSlice')
+      .mockRejectedValueOnce(failed)
+      .mockRejectedValueOnce(new ApiError(502, 'slice job not found or expired'))
+    const { result } = renderHook(() => usePreviewSlice(source, request))
+    expect(result.current.repairFailure).toBeNull()
+    await advance(RESLICE_DEBOUNCE_MS)
+
+    expect(result.current.error).toBe(failed.detail)
+    expect(result.current.repairFailure).toBe('the mesh repair failed: ConnectTimeout')
+    expect(result.current.canReslice).toBe(true)
+
+    // Another failure is not the repair's.
+    act(() => result.current.reslice())
+    await advance(0)
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(result.current.error).toBe('slice job not found or expired')
+    expect(result.current.repairFailure).toBeNull()
+  })
+
   it('keeps the shown slice stale after a failed native Reslice of the same job, until a slice completes', async () => {
     // #4433 review: the fresh start answers the same job_id the shown slice has, and that
     // job then fails. The old figures stay, marked stale, with the error under them.

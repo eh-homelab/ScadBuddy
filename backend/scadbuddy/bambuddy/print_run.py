@@ -168,6 +168,7 @@ from scadbuddy.bambuddy.resolver import (
 from scadbuddy.bambuddy.send import (
     PART_SETTINGS_AS_IS,
     PART_SETTINGS_UNWRITABLE,
+    repair_reason,
     request_scope,
     resolve_print_options,
 )
@@ -1785,8 +1786,9 @@ async def check_repair(
     report only: a later check answers that report and starts no repair, each check's
     tower check lays out the file as found, and the send repairs it again. A repair the
     process's repairer could not run (`RepairUnavailableError`) is the report
-    ``skipped: unavailable`` with no repaired file, kept nowhere: the next check asks
-    again."""
+    ``skipped: unavailable`` with the repairer's reason as its ``detail`` and no
+    repaired file, kept nowhere: the next check asks again. :func:`repair_errors`
+    makes it one of the check's ``errors`` (#10219)."""
     if request.repair_mesh is not True or source.is_sliced:
         return RepairChecked()
     payload = await source.fetched_3mf(client)
@@ -1816,14 +1818,34 @@ async def check_repair(
     try:
         repaired, report = running.result()
     except RepairUnavailableError as unavailable:
-        # The check goes on with the file as found and says the repair was not run;
-        # a print runs the repair itself, and fails while it cannot.
+        # The check goes on with the file as found, says the repair was not run and
+        # holds Print (`repair_errors`); a print runs the repair itself, and fails
+        # while it cannot.
         logger.warning("a print check's mesh repair could not be run: %s", unavailable)
-        return RepairChecked(RepairReport(skipped="unavailable"), False, None)
+        return RepairChecked(
+            RepairReport(skipped="unavailable", detail=repair_reason(unavailable)), False, None
+        )
     if too_large_to_keep(repaired):
         # Every check of such a file judges the tower on the file as found.
         return RepairChecked(report, False, None)
     return RepairChecked(report, False, repaired)
+
+
+def repair_errors(repair: RepairChecked) -> list[str]:
+    """What a check refuses the print for when the repair it asks for could not be run
+    (#10219): the print would end with `send.MeshRepairNotRunError` at its slice, so
+    the dialog holds Print and starts no preview slice, as for any other of the
+    check's ``errors``. Empty for every other end of :func:`check_repair`: a file the
+    repair left as it is for its size, its layout or a failed read prints as found."""
+    report = repair.report
+    if report is None or report.skipped != "unavailable":
+        return []
+    reason = report.detail or "the repair could not be run"
+    return [
+        "The mesh repair could not run, so this print cannot start with "
+        f'"Repair the mesh" on: {reason}. '
+        'Check again in a minute, or turn off "Repair the mesh" to print the file as it is.'
+    ]
 
 
 async def check_tower(
@@ -2178,7 +2200,7 @@ async def check_print(
         else {}
     )
     return PrintCheck(
-        errors=errors,
+        errors=[*errors, *repair_errors(repair)],
         objects=objects,
         warnings=[
             *clearance,
@@ -2494,7 +2516,7 @@ async def _native_check(
         else {}
     )
     return PrintCheck(
-        errors=errors,
+        errors=[*errors, *repair_errors(repair)],
         objects=objects,
         warnings=[
             *clearance,

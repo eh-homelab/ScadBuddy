@@ -87,8 +87,15 @@ the file's sha256 (`slicing/mesh_repair.py` `MeshRepairs`; the content sweep rem
 record nothing touched for its grace, and the next caller repairs the file again), and
 the print worker reads it through the API (`crud/print.py` `RemoteMeshRepairs`, area
 `mesh-repairs`). So the dialog's check, the printer export and the send of one file
-share one run across pods. A repair that cannot be run fails the send's activity, which
-Temporal tries again. The print worker sends a file the API lacks to an upload URL the API gives (the internal blob route, `api/internal_blobs.py`, which streams it to the store) and reads the repaired file through a read URL, so no JSON route carries a file. The render worker reads the file to repair from a URL of the store and keeps the repaired file through core's area `blobs` on the CRUD port, as a `repaired` blob (`workflows/mesh_repair.py` `UploadedRepairs`, #10217): its pod reaches no route under `SCADBUDDY_API_INTERNAL_URL`. Each attempt asks core whether it takes the file before it reads or repairs anything, and the API records a repaired file only when the run's output names a `repaired` blob of that SHA-256 and size written after the run was scheduled (`MeshRepairs._kept`). A repair whose child process is stopped (it ran past its time, or a signal ended it) fails its activity with no retry and records nothing. For a time after a run ends without a result (`slicing/mesh_repair.py`: `FAILED_HOLD` after a stopped child, the shorter `TRANSIENT_HOLD` after any other failure) the API answers that failure to each caller of the file and starts no run, so the print worker's poll and the send's retries do not repeat it: the send fails as for any repair that cannot be run, and the dialog's check answers `mesh_repair.skipped: unavailable` and judges the tower on the file as found. Only a file the repair itself refuses for its size (`MAX_TRIANGLES`, or the blob route's 413) is reported `skipped: too_large` and prints as found. A check never runs the repair in
+share one run across pods. A repair that cannot be run ends the slice, the send, the
+quote or the printer export with one typed problem (#10219, `bambuddy/send.py`
+`laid_out_for`, `MeshRepairNotRunError`: 503, type
+`https://scadbuddy.dev/problems/mesh-repair-failed`, `reason: mesh_repair_failed`, the
+repairer's reason as `repair_detail`). Its text names the repair, the reason and the
+way on (try again, or turn off "Repair the mesh"). An activity records it as the run's
+or the operation's error and does not try again; `laid_out_for` itself asks the repairer
+again only after a failure worth another ask (`RepairUnavailableError.again`: a failed
+transfer, an API that did not answer). The print worker sends a file the API lacks to an upload URL the API gives (the internal blob route, `api/internal_blobs.py`, which streams it to the store) and reads the repaired file through a read URL, so no JSON route carries a file. The render worker reads the file to repair from a URL of the store and keeps the repaired file through core's area `blobs` on the CRUD port, as a `repaired` blob (`workflows/mesh_repair.py` `UploadedRepairs`, #10217): its pod reaches no route under `SCADBUDDY_API_INTERNAL_URL`. Each attempt asks core whether it takes the file before it reads or repairs anything, and the API records a repaired file only when the run's output names a `repaired` blob of that SHA-256 and size written after the run was scheduled (`MeshRepairs._kept`). A repair whose child process is stopped (it ran past its time, or a signal ended it) fails its activity with no retry and records nothing. For a time after a run ends without a result (`slicing/mesh_repair.py`: `FAILED_HOLD` after a stopped child, the shorter `TRANSIENT_HOLD` after any other failure) the API answers that failure to each caller of the file and starts no run, so the print worker's poll does not repeat it: the send fails as for any repair that cannot be run, and the dialog's check answers `mesh_repair.skipped: unavailable` with the reason as `mesh_repair.detail`, judges the tower on the file as found, and lists the refusal in its `errors` (`bambuddy/print_run.py` `repair_errors`), so the dialog holds Print and starts no preview slice. The repair switch says the reason and offers "Check again" (`components/print/MeshRepairSwitch.tsx`). A slice that ended on the problem is named at the switch too and holds Print until a slice of the choices succeeds or the switch is off (`lib/usePreviewSlice.ts` `repairFailure`). The agent's `print_output` starts no print while the analyzers answer `mesh_skipped: unavailable`. Only a file the repair itself refuses for its size (`MAX_TRIANGLES`, or the blob route's 413) is reported `skipped: too_large` and prints as found. A check never runs the repair in
 its own time: a kept repair dropped for newer ones is started again, as a pending check; a repaired file too large to keep (`render/repair.py` `REPAIRED_LARGEST`) keeps its report, which a later check answers; each check of such a file judges the tower on the file as found. A quote records the switch with its print
 setup and its print takes it from the quote; the agent's `print_output`,
 `order_item_quote` and `remember_model_print_choices` take `repair_mesh`. The module's
@@ -244,6 +251,72 @@ followed. A queue virtual printer queues each plate that the file's `slice_info.
 lists. A native slice lists its own plate only (read in Bambu Studio's source, cited in
 `virtual_dispatch.py`), but a sliced library file can list more, so the hand-over sends
 the file with its plate's entry alone (`only_plate`).
+
+### The background mesh check
+
+Each saved output's model is checked without a request waiting for it (#10216). When an
+output is saved the API hears `output.created` (`render_checks/checks.py`
+`listen_for_outputs`, wired in `main.py` `_flow_triggers`) and `RenderChecks.check`
+runs:
+
+- **Where it measures.** On a deployment with a blob store the API starts the
+  Standalone Activity `mesh_check` on the render worker's queue
+  `<render queue>-mesh-repair` (`workflows/mesh_check.py`), one run per file's sha256
+  and `render/geometry.py` `ANALYSIS_VERSION`. The activity reads the file through a
+  transfer URL and measures every plate in a child process
+  (`render/geometry_child.py`), under the analysis's own caps. It answers the analyses
+  in its result, so the worker needs no route and no database. With no blob store the
+  API measures the file itself, as the print dialog's first read does.
+- **What it keeps.** Each plate's analysis is written where the print dialog reads it
+  (`library/outputs.py` `OutputStore.keep_geometry`, the `output_derived` rows of
+  `OutputStore.geometry`). So `POST /analyzers/run` and the print check of that file
+  read the kept analysis and do not measure the file again
+  (`tests/api/test_render_checks.py`
+  `test_a_saved_output_is_checked_and_the_dialog_reads_the_kept_analysis`).
+- **What it judges.** The mesh rules that need no print choice
+  (`render_checks/checks.py` `MESH_RULES`: SB1001, SB1002, SB1004, SB1005, SB1006),
+  with the analyzer decisions of the output's scopes applied, so a dismissed finding
+  is not counted.
+- **What it records.** One row of `render_checks` per file's sha256 and analysis
+  version (`render_checks/store.py`): `pending`, then `clean`, `open`, `dismissed` or
+  `failed`. A row is `open` when a finding is at or above the setting
+  `render_mesh_check_severity` (`warning` by default). Only the write that ends a
+  pending row announces it (`needs_you.changed` of source `mesh_checks`, realtime
+  topic `needs-you:mesh_checks`), so one file gives one notice, on any number of API
+  replicas and after any number of checks. The row names an output that holds the
+  file, which the notice opens. When that output is deleted the row stays, and the
+  oldest other output of the same file takes it (`RenderCheckStore.adopt`, on
+  `output.deleted` and in the sweep); until one does, the notice is not listed.
+- **When it fails.** A check that raised (Temporal or the database did not answer) is
+  tried again in the process (`RETRY_DELAYS`), and a row left `pending` is checked
+  again at each API start and each `bus.resync` (`RenderChecks.sweep`), which also
+  checks every output saved in the last hour that no row names. A file the analysis
+  cannot read, or whose run on the worker failed, is `failed` and gets no notice. A
+  `failed` row is begun again by the sweep, or when its file is saved again, after
+  `RETRY_FAILED_AFTER` and until it was begun `FAILED_ATTEMPTS` times
+  (`render_checks.attempts`). A file whose analyses are too large to carry
+  (`too_large`) is not begun again. A worker of another build that answers at another
+  `ANALYSIS_VERSION` gives `version_mismatch`, a failure that is begun again, and the
+  next attempt starts a new run and does not read the old answer
+  (`RenderChecks._on_worker`).
+
+The setting `render_mesh_check` (on by default) turns the check off. The routes are
+`api/render_checks.py`: `GET /render-checks` lists the notices that wait,
+`GET /render-checks/{output_id}` answers the output's check and one plate's findings
+from the kept analysis, and `POST /render-checks/{output_id}/dismiss` closes a notice
+(`dismissed` is false when none waited). The check a read answers names the output
+asked for. An output saved less than `LEFT_PENDING` ago whose check has no row yet
+reads as `pending` (`RenderChecks.of_output`): its `output.created` is still on its
+way to the listener.
+The check starts from a saved output and not from a bare render job, because the kept
+analysis, the decisions' scopes and the print dialog are all keyed by a saved output.
+
+**The assistant.** The agent's `get_output` and `render_model` (with `save_output`)
+answer the check as `mesh_check` (`agent/src/tools/meshChecks.ts` `meshCheckOf`): the
+state, `pending` while the check runs, and the findings of the kept analysis. A check
+that cannot be read is said there and does not fail the tool. `get_render_job` says that
+a finished job is checked once it is saved. `list_mesh_checks` lists the notices that
+wait and `dismiss_mesh_check` closes one (`agent/test/meshChecks.test.ts`).
 
 ## Code
 

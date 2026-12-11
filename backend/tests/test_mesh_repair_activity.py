@@ -26,9 +26,10 @@ from scadbuddy.crud.wire import NOT_CONFIGURED
 from scadbuddy.render import repair
 from scadbuddy.render.repair import RepairReport
 from scadbuddy.slicing.models import TransferUrl
-from scadbuddy.store.api_uploads import ApiUploads
+from scadbuddy.store.api_uploads import API_UPLOAD_KINDS, ApiUploads
 from scadbuddy.workflows.mesh_repair import (
     CHILD_STOPPED,
+    KEEP_REFUSED,
     ChildFailedError,
     ChildStoppedError,
     KeepFailedError,
@@ -235,6 +236,21 @@ async def test_a_core_that_takes_no_repaired_file_fails_the_attempt_before_the_r
     assert "sig" not in str(failed.value) and failed.value.__cause__ is None
 
 
+async def test_a_repaired_file_too_large_for_core_is_not_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every attempt would make the same file, which core refuses at any time."""
+    monkeypatch.setitem(API_UPLOAD_KINDS, "repaired", 16)
+    core = Core()
+    activities = _activities(
+        _serves(_with_speck(tmp_path)), UploadedRepairs(_Bound(core, tmp_path / "spool"))
+    )
+    with pytest.raises(ApplicationError) as refused:
+        await activities.run(_input())
+    assert (refused.value.type, refused.value.non_retryable) == (KEEP_REFUSED, True)
+    assert "upload_too_large" in str(refused.value) and core.puts == []
+
+
 async def test_a_worker_with_no_upload_runs_keeps_no_file(tmp_path: Path) -> None:
     core = Core()
     uploads = UploadedRepairs(core.uploads(tmp_path / "spool"))  # never bound
@@ -430,7 +446,9 @@ async def test_a_failed_repair_reaches_the_print_worker_as_an_error() -> None:
         async def request(self, method: str, path: str, **sent: Any) -> httpx.Response:
             raise CrudRefusedError(503, {"reason": "mesh_repair_failed"})
 
-    with pytest.raises(CrudRefusedError):
+    # As a repair that could not be run (#10219), not as a CRUD error an activity
+    # would fail on as an unexpected failure.
+    with pytest.raises(repair.RepairUnavailableError, match="refused the repair"):
         await _remote(Failed()).repaired(b"file")
 
 
@@ -466,7 +484,13 @@ async def test_a_check_whose_repair_cannot_be_run_says_so_and_asks_again(
     try:
         for _ in range(2):
             checked = await print_run.check_repair(None, source, _Asked())
-            assert checked == (RepairReport(skipped="unavailable"), False, None)
+            assert checked == (
+                RepairReport(
+                    skipped="unavailable", detail="the mesh repair's file could not be sent"
+                ),
+                False,
+                None,
+            )
             assert RepairReport(skipped="unavailable").summary.startswith("not checked")
     finally:
         repair.use_repairer(previous)

@@ -86,6 +86,9 @@ REPAIRED_KIND: Literal["repaired"] = "repaired"
 SCOPE = BlobScope(folder="work")
 #: The `ApplicationError` type of a child that was stopped: not tried again.
 CHILD_STOPPED = "MeshRepairChildStopped"
+#: The `ApplicationError` type of a repaired file the store takes at no size
+#: (:class:`KeepRefusedError`): not tried again.
+KEEP_REFUSED = "MeshRepairFileRefused"
 
 
 def mesh_repair_queue(render_queue: str) -> str:
@@ -139,6 +142,11 @@ class KeepFailedError(RuntimeError):
     (`RepairedFiles`). Its text says why and holds no URL."""
 
 
+class KeepRefusedError(KeepFailedError):
+    """The repaired file is larger than the blob store takes from this worker. The
+    next attempt would make the same file: the activity fails with no retry."""
+
+
 def _answered(response: httpx.Response, what: str) -> None:
     if response.status_code >= httpx.codes.BAD_REQUEST:
         raise TransferFailedError(f"{what} answered {response.status_code}")
@@ -181,9 +189,8 @@ class UploadedRepairs:
         try:
             await self._uploads.upload(REPAIRED_KIND, file, sha256=sha256, size=size)
         except ApiUploadDeclinedError as declined:
-            raise KeepFailedError(
-                f"the API did not take the repaired file: {declined.reason}"
-            ) from None
+            refused = KeepRefusedError if declined.reason == "upload_too_large" else KeepFailedError
+            raise refused(f"the API did not take the repaired file: {declined.reason}") from None
         except (ApiUploadError, StoreFullError) as failed:
             raise KeepFailedError(f"the repaired file was not kept: {failed}") from None
         finally:
@@ -293,6 +300,8 @@ class MeshRepairActivities:
             # failure to the file's callers and starts no run for a while
             # (`slicing/mesh_repair.py` `FAILED_HOLD`).
             raise ApplicationError(str(stopped), type=CHILD_STOPPED, non_retryable=True) from None
+        except KeepRefusedError as refused:
+            raise ApplicationError(str(refused), type=KEEP_REFUSED, non_retryable=True) from None
         except httpx.HTTPError as error:
             raise TransferFailedError(
                 f"the read of the file to repair failed: {type(error).__name__}"
@@ -333,9 +342,13 @@ def mesh_repair_worker(
 ) -> Worker:
     """The worker of :func:`mesh_repair_queue`. Unversioned: a Standalone Activity has no
     workflow to pin, and each attempt is whole in one process."""
+    # Here, not at the top: `mesh_check` imports this module.
+    from scadbuddy.workflows.mesh_check import MeshCheckActivities
+
     return Worker(
         client,
         task_queue=mesh_repair_queue(render_queue),
-        activities=[activities.mesh_repair],
+        # The saved outputs' mesh_check (#10216) shares the queue and its slots.
+        activities=[activities.mesh_repair, MeshCheckActivities().mesh_check],
         max_concurrent_activities=MAX_CONCURRENT,
     )

@@ -513,6 +513,14 @@ describe('FilamentPicker', () => {
     expect(screen.getByTestId('filament-warnings-2')).toHaveTextContent('Load Elegoo')
   })
 
+  it('titles a filter with its chosen value, for a value the select cuts (#10220)', async () => {
+    const { user } = open()
+    await expand(user, 1)
+    expect(screen.getByTestId('filter-material')).not.toHaveAttribute('title')
+    await choose(user, screen.getByTestId('filter-material'), 'PLA')
+    expect(screen.getByTestId('filter-material')).toHaveAttribute('title', 'PLA')
+  })
+
   it('gives every slot a labelled radio group and every filter a label', async () => {
     const { user } = open()
     await expand(user, 1)

@@ -46,6 +46,7 @@ from tests.analyzers.conftest import (
     choices,
     context,
     cube,
+    cubes_sharing_an_edge_by_index,
     finned_cube,
     geometry_of,
     open_box,
@@ -80,6 +81,13 @@ def test_solids_that_only_touch_along_an_edge_are_no_non_manifold_error() -> Non
     assert geometry.parts[0].touching_edges == 1
     assert _run(NON_MANIFOLD, geometry=geometry) == []
     assert _run(OPEN_EDGES, geometry=geometry) == []
+
+
+def test_solids_that_share_an_edges_vertex_indices_are_a_non_manifold_error() -> None:
+    """#10238: Bambu Studio counts by index and reports this edge."""
+    [found] = _run(NON_MANIFOLD, geometry=geometry_of(cubes_sharing_an_edge_by_index()))
+    assert found.id == "SB1001"
+    assert "1 non-manifold edge." in found.message
 
 
 def test_a_wall_with_no_thickness_is_a_non_manifold_error_located_on_the_part() -> None:
