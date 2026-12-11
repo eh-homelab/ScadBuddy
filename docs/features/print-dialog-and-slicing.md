@@ -269,7 +269,11 @@ large file, and each one runs on and gives its answer to a later check:
   `CHECK_TOWER_WAIT_S`, then answers `prime_tower_pending` with no `prime_tower`
   (`print_run.check_tower_soon`). One judgement runs per file, printer model and tower
   choice (`_tower_key`) in the API process that answered. A check that reaches another
-  replica starts that replica's own judgement.
+  replica starts that replica's own judgement. The wait bounds the judgement only: the
+  check reads the file and hashes it for that key first. At most `TOWERS_RUNNING`
+  judgements run at a time; past that a check answers pending and starts none. A
+  judgement that failed with no check waiting is kept, and the next check of its key
+  answers that failure.
 
 The dialog reads the check again `lib/usePrintCheck.ts` `MESH_REPAIR_POLL_MS` after an
 answer with either flag, and says in one line that the tower is still checked
@@ -363,9 +367,23 @@ runs:
   `RETRY_FAILED_AFTER` and until it was begun `FAILED_ATTEMPTS` times
   (`render_checks.attempts`). A file whose analyses are too large to carry
   (`too_large`) is not begun again. A worker of another build that answers at another
-  `ANALYSIS_VERSION` gives `version_mismatch`, a failure that is begun again, and the
+  `ANALYSIS_VERSION` gives `version_mismatch`, a failure that is begun again however
+  many times it was begun (`render_checks/store.py` `NOT_COUNTED`), and the
   next attempt starts a new run and does not read the old answer
   (`RenderChecks._on_worker`).
+
+**The notice.** The frontend reads `GET /render-checks` as one more "Needs you" source
+(`frontend/src/lib/meshChecks.ts` `useMeshChecks`, on the realtime topic
+`needs-you:mesh_checks`; kind `mesh-check` in `lib/needsYou.ts`), so the bell counts it,
+the page toasts it and a hidden tab notifies the OS, as for the other kinds. The row's
+"Show findings…" opens `components/print/MeshCheckDialog.tsx`, a dialog the shell owns
+(`useMeshCheckDialog`). It shows the print dialog's own `AnalyzerPanel`, fed the stored
+report of `GET /render-checks/{output_id}` through the panel's `analysis` prop, so a
+finding is suppressed there as in the print dialog and nothing is measured again. Its
+actions: "Open the print dialog" (the output's `PrintPicker`), "Turn on Repair the
+mesh" (the model's remembered choice `repair_mesh`, #10166) and "Dismiss notice".
+Tests: `components/activity/NeedsYou.test.tsx`, e2e `e2e/mesh-check.spec.ts` (phone
+width, and Bambuddy's sandboxed frame); mocks `mocks/features/renderChecks.ts`.
 
 The setting `render_mesh_check` (on by default) turns the check off. The routes are
 `api/render_checks.py`: `GET /render-checks` lists the notices that wait,

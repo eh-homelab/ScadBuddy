@@ -24,7 +24,7 @@ import {
 } from '../../lib/analyzers'
 import { NEW_TAB } from '../../lib/embed'
 import { safeHttpUrl } from '../../lib/safeUrl'
-import { useAnalysis } from '../../lib/useAnalysis'
+import { useAnalysis, type Analysis } from '../../lib/useAnalysis'
 import { ChevronRightIcon } from 'lucide-react'
 import {
   AlertDialog,
@@ -346,6 +346,11 @@ interface Props {
    * says so instead of "goes with this print".
    */
   asQuoted?: number
+  /**
+   * #10216 — a report read elsewhere (an output's background mesh check): the panel shows
+   * it and runs no analysis of its own. `request` is then `null`, so no fix is previewed.
+   */
+  analysis?: Analysis
 }
 
 /**
@@ -360,8 +365,10 @@ export function AnalyzerPanel({
   children,
   onAcceptedFixes,
   asQuoted,
+  analysis,
 }: Props) {
-  const { report, error, checking, reload } = useAnalysis(target, request)
+  const own = useAnalysis(analysis ? undefined : target, analysis ? null : request)
+  const { report, error, checking, reload } = analysis ?? own
   const acceptedKey = report
     ? [...new Set((report.accepted_changes ?? []).map((row) => row.decision_id))].sort().join(',')
     : null
@@ -463,9 +470,10 @@ export function AnalyzerPanel({
         </>
       )}
 
-      {(accepted > 0 || (asQuoted ?? 0) > 0) && (
+      {!analysis && (accepted > 0 || (asQuoted ?? 0) > 0) && (
         // backend/scadbuddy/analyzers/apply.py: a print that names its accepted fixes is
-        // checked against them again and sends them with it.
+        // checked against them again and sends them with it. A report its owner read
+        // (`analysis`) is of no print.
         <p data-testid="accepted-changes" className="mt-1.5 text-[12px] text-faint">
           {asQuoted === undefined
             ? `${accepted} accepted ${accepted === 1 ? 'change goes' : 'changes go'} with this print.`
