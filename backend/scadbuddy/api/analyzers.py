@@ -401,6 +401,7 @@ async def analysis_context(
     *,
     stack: AsyncExitStack,
     repair_wait: bool = False,
+    geometry_wait: float | None = None,
 ) -> AnalysisContext:
     """``inventory`` reads the SB spool in a native route's trays; ``reads`` the SB
     spools Bambuddy's path offers (#6262 Task 7). ``stack`` holds the output's 3MF
@@ -411,7 +412,10 @@ async def analysis_context(
     (#10191, `analyzers/repaired.py` `judge_repaired`), by every caller alike: the
     run route, the fix routes and a print's accepted fixes. ``repair_wait`` waits for a
     repair that still runs (a print's accepted fixes, which must be judged); without
-    it the context says the repair is pending."""
+    it the context says the repair is pending. ``geometry_wait`` is how long the mesh's
+    analysis is waited for, in seconds (#10194): past it the context is
+    `geometry_pending`. ``None`` (the fix routes, a print's accepted fixes) waits for
+    its end."""
     slug, params, meta = await asyncio.to_thread(_subject, target, outputs, catalogue)
     if meta is None and target.output_id is None and slug is not None:
         meta = await _newest_render(slug, params, outputs, schema)
@@ -446,6 +450,7 @@ async def analysis_context(
         native=native,
         reads=reads,
         print_settings=print_settings,
+        geometry_wait=geometry_wait,
         stack=stack,
     )
 
@@ -461,6 +466,7 @@ async def analysis_context(
                     OutputSource(store=outputs, meta=meta, uploads=uploads, settings=settings),
                     warnings=meta.warnings,
                     wait=repair_wait,
+                    geometry_wait=geometry_wait,
                     stack=stack,
                 )
             return context
@@ -643,6 +649,13 @@ def list_analyzers() -> list[AnalyzerInfo]:
     return describe()
 
 
+#: How long `POST /analyzers/run` waits for the mesh's analysis (#10194), seconds. A
+#: large file's takes longer (measured in `docs/features/print-dialog-and-slicing.md`,
+#: "The check answers before the slow parts"): the report then says
+#: ``geometry_pending``, and the analysis runs on for the next run to read.
+RUN_GEOMETRY_WAIT_S = 3.0
+
+
 @router.post("/run", response_model=AnalysisReport, summary="Run the analyzers")
 async def post_run(
     body: AnalysisRun,
@@ -671,6 +684,9 @@ async def post_run(
     fixes; ``advanced`` adds evidence, locations, explanations, and the suppressed,
     ignored and ``hidden`` findings with the decision behind each.
 
+    While a large file's mesh is still measured, ``geometry_pending`` is true and the
+    mesh checks are in ``skipped``: run again.
+
     With a database that cannot be reached, the analyzers still run;
     ``decisions_available`` is false and ``decisions_reason`` says why.
     """
@@ -692,6 +708,7 @@ async def post_run(
         schema=schema,
         reads=filament.reads,
         stack=stack,
+        geometry_wait=RUN_GEOMETRY_WAIT_S,
     )
     try:
         stored = await asyncio.to_thread(decisions.list, scopes=context.scopes())

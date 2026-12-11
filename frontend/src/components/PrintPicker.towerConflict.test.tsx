@@ -88,6 +88,32 @@ describe('PrintPicker · prime tower before the slice (#6758)', () => {
     expect(await screen.findByTestId('tower-conflict')).toBeInTheDocument()
   })
 
+  it('keeps Undo while the check still judges the moved tower (#10194)', async () => {
+    // The move changes what the tower is judged by, so the next check starts a new
+    // judgement and answers pending.
+    server.use(
+      http.post('/api/v1/print/outputs/:id/check', async ({ request }) => {
+        const body = (await request.json()) as PrintRunRequest
+        const moved = body.process_overrides?.['wipe_tower_x'] !== undefined
+        return HttpResponse.json({
+          ...mockRackCheck(null),
+          prime_tower: moved ? null : mockTowerCheck(body),
+          prime_tower_pending: moved,
+        })
+      }),
+    )
+    const check = vi.spyOn(api, 'checkPrint')
+    renderPage(<PrintPicker open source={{ kind: 'output', output }} onClose={vi.fn()} onRan={vi.fn()} />)
+    await chooseNoSparseLayers()
+    fireEvent.click(await screen.findByRole('button', { name: 'Move the prime tower' }))
+
+    expect(await screen.findByTestId('tower-pending')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByTestId('tower-moved')).getByRole('button', { name: 'Undo' }))
+
+    await waitFor(() => expect(check.mock.calls.at(-1)?.[1]).not.toHaveProperty('process_overrides'))
+    expect(await screen.findByTestId('tower-conflict')).toBeInTheDocument()
+  })
+
   it('says nothing when the tower stands clear', async () => {
     const check = vi.spyOn(api, 'checkPrint')
     renderPage(<PrintPicker open source={{ kind: 'output', output }} onClose={vi.fn()} onRan={vi.fn()} />)

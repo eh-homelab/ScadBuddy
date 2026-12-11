@@ -288,6 +288,9 @@ class AnalysisContext:
     geometry: GeometryAnalysis | None = None
     #: Which mesh ``geometry`` and ``model_3mf`` are (`analyzers/repaired.py`).
     mesh: MeshJudged = "as_found"
+    #: The mesh is still measured (#10194, `analyzers/gather.py` `GEOMETRY_PENDING`):
+    #: ``geometry`` is not there yet.
+    geometry_pending: bool = False
     #: Why the repair did not run on the file, for a ``not_repaired`` mesh
     #: (`render/repair.py` `RepairReport.skipped`).
     mesh_skipped: FileSkip | None = None

@@ -12,6 +12,12 @@ type Props = {
   report?: PrintCheck['mesh_repair']
   /** The check's `mesh_repair_pending`: the repair of this file is still running. */
   pending?: boolean
+  /**
+   * The check's `mesh_repair_running_s`: how long the repair's run had run when the check
+   * answered. The time shown counts on from it. `null` or absent counts from when this
+   * component first saw `pending`.
+   */
+  runningSeconds?: number | null | undefined
   /** #10219 — why the repair of a slice of these choices could not run (`usePreviewSlice` `repairFailure`). */
   failure?: string | null
   /** #10219 — reads the check again, for a repair that could not run. */
@@ -31,12 +37,18 @@ function elapsedText(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
-/** Whole seconds since `running` became true; 0 while it is false. */
-function useElapsedSeconds(running: boolean): number {
+/**
+ * Whole seconds a run has run; 0 while `running` is false. `ranAlready` is how long the
+ * run had run when the server last said so (#10194): the count goes on from it, so a
+ * dialog opened again, or a check that reads the same run again, does not go back to
+ * zero. Each new value sets the count again. Only this browser's clock measures the
+ * time after it, so the server's clock need not agree with it.
+ */
+function useElapsedSeconds(running: boolean, ranAlready: number | null): number {
   const [seconds, setSeconds] = useState(0)
   useEffect(() => {
     if (!running) return
-    const started = Date.now()
+    const started = Date.now() - Math.max(0, ranAlready ?? 0) * 1000
     const tick = () => setSeconds(Math.floor((Date.now() - started) / 1000))
     tick()
     const timer = window.setInterval(tick, 1000)
@@ -45,7 +57,7 @@ function useElapsedSeconds(running: boolean): number {
       // A later run starts at zero in its first render, not at this run's last value.
       setSeconds(0)
     }
-  }, [running])
+  }, [running, ranAlready])
   return running ? seconds : 0
 }
 
@@ -53,18 +65,27 @@ function useElapsedSeconds(running: boolean): number {
  * #10166 — the request's `repair_mesh`. Off (the default), the file is sliced as it is;
  * on, the backend repairs the mesh first (`backend/scadbuddy/render/repair.py`) and the
  * check says what that changes in this file, or that the repair still runs
- * (`pending`), with the time it has run so far and no promise of a time (#10194).
+ * (`pending`), with the time its run has run so far (`runningSeconds`, from the run's own
+ * start) and no promise of a time (#10194).
  * A repair that could not run (the check's `skipped: unavailable`, or a slice that ended
  * on it, `failure`) is said here with its reason and both ways on (#10219).
  * Remembered per model or library file.
  */
-export function MeshRepairSwitch({ checked, onChange, report = null, pending = false, failure = null, onRetry }: Props) {
+export function MeshRepairSwitch({
+  checked,
+  onChange,
+  report = null,
+  pending = false,
+  runningSeconds = null,
+  failure = null,
+  onRetry,
+}: Props) {
   // The check could not run the repair (`skipped: unavailable`), or a slice ended on it.
   const unavailable = report?.skipped === 'unavailable'
   const failed = checked ? (unavailable ? (report.detail ?? 'the repair could not be run') : failure) : null
   const steps = checked && report && !unavailable ? report.summary.split('; ') : []
   const repairing = checked && pending && steps.length === 0 && failed === null
-  const elapsed = useElapsedSeconds(repairing)
+  const elapsed = useElapsedSeconds(repairing, runningSeconds ?? null)
   return (
     <div className={SWITCH_ROW}>
       <Switch

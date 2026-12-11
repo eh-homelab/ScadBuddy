@@ -183,16 +183,14 @@ class _Api:
 
 
 @pytest.mark.parametrize(
-    ("error", "again"),
+    "error",
     [
-        (CrudUnavailableError("GET mesh-repairs: no answer", "unreached"), False),
-        (CrudRefusedError(409, {"detail": "the file is no longer stored"}), False),
+        CrudUnavailableError("GET mesh-repairs: no answer", "unreached"),
+        CrudRefusedError(409, {"detail": "the file is no longer stored"}),
     ],
     ids=["no answer", "refused"],
 )
-async def test_the_print_workers_api_failures_are_the_repairs(
-    error: Exception, again: bool
-) -> None:
+async def test_the_print_workers_api_failures_are_the_repairs(error: Exception) -> None:
     """The print worker's client answers an API that does not answer, or refuses, as a
     repair that could not be run: no CRUD error escapes to fail an activity as an
     unexpected failure."""
@@ -200,7 +198,11 @@ async def test_the_print_workers_api_failures_are_the_repairs(
     with pytest.raises(MeshRepairApiError) as raised:
         await remote.repaired(b"file")
     assert isinstance(raised.value, RepairUnavailableError)
-    assert raised.value.again is again
+
+
+def test_an_api_failure_is_not_asked_again() -> None:
+    """The CRUD client already asked again within its budget."""
+    assert MeshRepairApiError.again is False
 
 
 async def test_an_api_that_answered_with_a_reason_is_quoted() -> None:
@@ -212,9 +214,8 @@ async def test_an_api_that_answered_with_a_reason_is_quoted() -> None:
         {"reason": "mesh_repair_failed", "detail": "The mesh repair could not be started."},
     )
     remote = RemoteMeshRepairs(_Api(away))  # type: ignore[arg-type]
-    with pytest.raises(MeshRepairApiError, match="could not be started") as raised:
+    with pytest.raises(MeshRepairApiError, match="could not be started"):
         await remote.repaired(b"file")
-    assert raised.value.again is False
 
 
 class _Source:

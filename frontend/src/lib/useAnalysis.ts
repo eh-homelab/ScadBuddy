@@ -7,7 +7,10 @@ import { useDebounced } from './useDebounced'
 /** How long the dialog's choices settle before the print is judged again. */
 export const ANALYSIS_DEBOUNCE_MS = 300
 
-/** #10191 — how long after a report whose `mesh` is `repair_pending` the next run is read. */
+/**
+ * #10191, #10194 — how long after a report whose `mesh` is `repair_pending`, or that says
+ * `geometry_pending`, the next run is read.
+ */
 export const ANALYSIS_REPAIR_POLL_MS = 2_000
 
 export interface Analysis {
@@ -35,7 +38,9 @@ export interface Analysis {
  * A request with `repair_mesh` is judged on the repaired mesh (#10191,
  * `backend/scadbuddy/analyzers/repaired.py`). While that repair runs the report's `mesh`
  * is `repair_pending` and it holds no mesh finding: the run is read again
- * `ANALYSIS_REPAIR_POLL_MS` later, until the repair is there.
+ * `ANALYSIS_REPAIR_POLL_MS` later, until the repair is there. A report of a large file
+ * answers before the mesh is measured (#10194, `geometry_pending`, the mesh checks in
+ * `skipped`); it is read again the same way, until the measurement is there.
  */
 export function useAnalysis(
   target: AnalysisTarget | undefined,
@@ -57,9 +62,10 @@ export function useAnalysis(
     live ? ['analyzers'] : [],
   )
 
-  // #10191: the answer on screen says the repair still runs, so run the checks again.
+  // #10191, #10194: the answer on screen says the repair or the mesh's measurement still
+  // runs, so run the checks again.
   const answered = state.data
-  const pending = !state.error && answered?.mesh === 'repair_pending'
+  const pending = !state.error && (answered?.mesh === 'repair_pending' || answered?.geometry_pending === true)
   const { reload } = state
   useEffect(() => {
     if (!pending) return

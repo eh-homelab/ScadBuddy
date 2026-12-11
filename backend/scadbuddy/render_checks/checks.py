@@ -332,8 +332,16 @@ class RenderChecks:
         # analysis: the print dialog reads it from there.
         try:
             analyses = await self._measured(meta, sha256)
-        except WorkerVersionError:
-            # Begun again later (`RETRY_FAILED_AFTER`), when the rollout has ended.
+        except WorkerVersionError as mismatch:
+            # Begun again later (`RETRY_FAILED_AFTER`), when the rollout has ended. Such a
+            # retry has no ceiling, so each one is logged: a worker that stays on another
+            # version shows as this line repeating.
+            logger.warning(
+                "a mesh check waits for a render worker at analysis version %s: %s",
+                ANALYSIS_VERSION,
+                mismatch,
+                extra={"output": output_id},
+            )
             await self._end(sha256, Verdict(state="failed", detail=VERSION_MISMATCH))
             return
         except ActivityFailureError as failed:

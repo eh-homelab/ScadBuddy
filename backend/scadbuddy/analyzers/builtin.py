@@ -99,7 +99,8 @@ def _mesh(
                     "colour, never on the preview split, whose seams are open by design. "
                     "Common causes in OpenSCAD are coincident faces, zero-thickness walls "
                     "and minkowski()/hull() edge cases. Bambu Studio reports these as "
-                    "named in the sources, and can repair some of them."
+                    "named in the sources, and can repair some of them. An edge where "
+                    "closed solids only touch, each with its own vertices, is not counted."
                 ),
                 location=DiagnosticLocation(
                     kind="mesh",
@@ -134,7 +135,8 @@ NON_MANIFOLD = Analyzer(
     severity="error",
     category="geometry",
     description=(
-        "Edges shared by three or more triangles in a part's closed solid. Error, as "
+        "Edges shared by three or more triangles in a part's closed solid, other than "
+        "edges where closed solids only touch, each with its own vertices. Error, as "
         "Bambu Studio reports them."
     ),
     sources=(src.MESH_DEFECT_SEVERITY, src.FIX_MODEL),
@@ -450,14 +452,18 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
             message=(
                 f"{count} place{'s' if count != 1 else ''} in the model start"
                 f"{'' if count != 1 else 's'} in mid-air: a layer island with nothing "
-                "under it in the layer below, and supports are off."
+                "under it in the two layers below, and supports are off."
             ),
             why=(
-                f"The parts together are cut every {LAYER_MM} mm and each island of a "
-                "layer is looked for in the layer below. An island with nothing under it "
-                "prints on air, which Bambu Studio reports as floating regions when "
-                "supports are off. This check does not know the layer height the print "
-                "uses, and a start smaller than a line width may not be sliced at all."
+                f"The parts together are cut every {LAYER_MM} mm. What is narrower than "
+                "a line is left out, as the slicer leaves it out, and each island of a "
+                "layer is looked for in the two layers below. An island with nothing "
+                "under it prints on air, which Bambu Studio reports as floating regions "
+                "when supports are off. The mesh repair cuts out only the small ones: a "
+                "larger one needs supports or another orientation. This check does not "
+                "know the layer height the print uses. The slicer can also warn of "
+                "floating regions that this check does not find, where two parts of "
+                "different colours meet along a sliver finer than the check's grid."
             ),
             location=DiagnosticLocation(
                 kind="mesh",
@@ -487,10 +493,16 @@ FLOATING_STARTS = Analyzer(
     severity="warning",
     category="geometry",
     description=(
-        "Layer islands with nothing under them in the layer below, while supports are "
-        "off. Warning, as Bambu Studio reports floating regions."
+        "Layer islands a line can print with nothing under them in the two layers "
+        "below, while supports are off. Warning, as Bambu Studio reports floating regions."
     ),
-    sources=(src.FLOATING_REGIONS, src.FLOATING_REGIONS_REASON, src.LAYER_HEIGHT),
+    sources=(
+        src.FLOATING_REGIONS,
+        src.FLOATING_REGIONS_REASON,
+        src.SHARP_TAIL_RULE,
+        src.EXTRUDABLE_SLICES,
+        src.LAYER_HEIGHT,
+    ),
     check=_floating,
     needs=frozenset({"geometry"}),
     fix_ids=(ENABLE_SUPPORT_FIX,),

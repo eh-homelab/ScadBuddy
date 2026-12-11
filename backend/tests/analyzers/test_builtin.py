@@ -46,6 +46,8 @@ from tests.analyzers.conftest import (
     choices,
     context,
     cube,
+    cubes_sharing_an_edge_by_index,
+    finned_cube,
     geometry_of,
     open_box,
     output,
@@ -73,8 +75,23 @@ def test_a_closed_cube_has_no_mesh_diagnostics() -> None:
     assert _run(OPEN_EDGES, geometry=geometry) == []
 
 
-def test_edges_shared_by_four_faces_are_a_non_manifold_error_located_on_the_part() -> None:
-    [found] = _run(NON_MANIFOLD, geometry=geometry_of(touching_cubes()))
+def test_solids_that_only_touch_along_an_edge_are_no_non_manifold_error() -> None:
+    """#10238: SB1001 listed the edges where a repaired part's closed solids touch."""
+    geometry = geometry_of(touching_cubes())
+    assert geometry.parts[0].touching_edges == 1
+    assert _run(NON_MANIFOLD, geometry=geometry) == []
+    assert _run(OPEN_EDGES, geometry=geometry) == []
+
+
+def test_solids_that_share_an_edges_vertex_indices_are_a_non_manifold_error() -> None:
+    """#10238: Bambu Studio counts by index and reports this edge."""
+    [found] = _run(NON_MANIFOLD, geometry=geometry_of(cubes_sharing_an_edge_by_index()))
+    assert found.id == "SB1001"
+    assert "1 non-manifold edge." in found.message
+
+
+def test_a_wall_with_no_thickness_is_a_non_manifold_error_located_on_the_part() -> None:
+    [found] = _run(NON_MANIFOLD, geometry=geometry_of(finned_cube()))
     assert found.id == "SB1001"
     assert found.key == "SB1001:part-1"
     assert found.severity == "error"

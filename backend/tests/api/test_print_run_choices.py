@@ -18,7 +18,7 @@ import threading
 import time
 import zipfile
 from collections import Counter
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from xml.etree import ElementTree as ET
 
@@ -2234,6 +2234,194 @@ def test_a_check_does_not_wait_for_a_long_mesh_repair(
 
 
 @respx.mock
+def test_a_pending_repair_says_when_its_run_started(
+    client: TestClient, model: str, paths: DataPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10194: a check that answers `mesh_repair_pending` carries the start of the
+    repair's run and how long it has run. A later check of the same run answers the
+    same start, so the dialog's time does not go back to zero."""
+    repair.forget_repairs()
+    output_id = two_colour_output(client, model, paths)
+    run_routes()
+    respx.get(f"{API}/printers/1/status").mock(return_value=httpx.Response(503))
+    asked = {
+        **body(tier="standard", nozzles=[{"size": "0.4"}]),
+        "filament_plan": ONE_ON_LEFT,
+        "repair_mesh": True,
+    }
+    release = threading.Event()
+
+    def slow(payload: bytes) -> tuple[bytes, repair.RepairReport]:
+        assert release.wait(timeout=60)
+        return repair.repaired_3mf(payload)
+
+    monkeypatch.setattr(print_run, "repaired_3mf", slow)
+    monkeypatch.setattr(print_run, "CHECK_REPAIR_WAIT_S", 0.05)
+    before = datetime.now(UTC)
+
+    first = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked).json()
+    time.sleep(0.2)
+    second = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked).json()
+
+    assert first["mesh_repair_pending"] is True and second["mesh_repair_pending"] is True
+    started = datetime.fromisoformat(first["mesh_repair_started_at"])
+    assert before <= started <= datetime.now(UTC)
+    assert second["mesh_repair_started_at"] == first["mesh_repair_started_at"]
+    assert 0 <= first["mesh_repair_running_s"] < second["mesh_repair_running_s"]
+    assert second["mesh_repair_running_s"] >= 0.2
+
+    monkeypatch.setattr(print_run, "CHECK_REPAIR_WAIT_S", 60.0)
+    release.set()
+    ready = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked).json()
+    assert ready["mesh_repair_pending"] is False
+    assert (ready["mesh_repair_started_at"], ready["mesh_repair_running_s"]) == (None, None)
+    repair.forget_repairs()
+
+
+@respx.mock
+def test_a_pending_repair_takes_the_start_its_repairer_read(
+    client: TestClient, model: str, paths: DataPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10194: where the repair runs for every replica (`slicing/mesh_repair.py`
+    `MeshRepairs`), the run started when its Standalone Activity did, which may be
+    before this process asked. The check answers that start."""
+    repair.forget_repairs()
+    output_id = two_colour_output(client, model, paths)
+    run_routes()
+    respx.get(f"{API}/printers/1/status").mock(return_value=httpx.Response(503))
+    asked = {
+        **body(tier="standard", nozzles=[{"size": "0.4"}]),
+        "filament_plan": ONE_ON_LEFT,
+        "repair_mesh": True,
+    }
+    earlier = datetime.now(UTC) - timedelta(minutes=3)
+    release = asyncio.Event()
+
+    async def joined(payload: bytes) -> tuple[bytes, repair.RepairReport]:
+        # As `MeshRepairs._run` does when it joins a run another replica started.
+        repair.note_started(repair.repair_key(payload), earlier)
+        await release.wait()
+        return repair.repaired_3mf(payload)
+
+    monkeypatch.setattr(print_run, "repairer", lambda: joined)
+    monkeypatch.setattr(print_run, "mesh_repaired", joined)
+    monkeypatch.setattr(print_run, "CHECK_REPAIR_WAIT_S", 0.05)
+
+    pending = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked).json()
+
+    assert pending["mesh_repair_pending"] is True
+    assert datetime.fromisoformat(pending["mesh_repair_started_at"]) == earlier
+    assert 180 <= pending["mesh_repair_running_s"] < 240
+    assert client.portal is not None
+    client.portal.call(release.set)
+    monkeypatch.setattr(print_run, "CHECK_REPAIR_WAIT_S", 60.0)
+    assert (
+        client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked).json()[
+            "mesh_repair_pending"
+        ]
+        is False
+    )
+    repair.forget_repairs()
+
+
+@respx.mock
+def test_a_check_does_not_wait_for_a_long_tower_judgement(
+    client: TestClient, model: str, paths: DataPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10194: a large file's layout outlasts the check (repair off). The check then
+    answers everything else with `prime_tower_pending`. The judgement runs on, once,
+    and the next check reads it."""
+    output_id = two_colour_output(client, model, paths)
+    run_routes()
+    respx.get(f"{API}/printers/1/status").mock(return_value=httpx.Response(503))
+    respx.get(f"{API}/slicer/preset-values").mock(
+        return_value=httpx.Response(200, json={"resolved": True, "values": {}})
+    )
+    asked = {**body(tier="standard", nozzles=[{"size": "0.4"}]), "filament_plan": ONE_ON_LEFT}
+    release = threading.Event()
+    towers: list[int] = []
+    real_tower = tower_check.tower_check
+
+    def slow(payload: bytes, *args: Any, **named: Any) -> Any:
+        towers.append(len(payload))
+        assert release.wait(timeout=60)
+        return real_tower(payload, *args, **named)
+
+    monkeypatch.setattr(print_run, "tower_check", slow)
+    monkeypatch.setattr(print_run, "CHECK_TOWER_WAIT_S", 0.05)
+
+    first = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
+    second = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
+
+    for early in (first, second):
+        assert early.status_code == 200, early.text
+        assert early.json()["prime_tower_pending"] is True
+        assert early.json()["prime_tower"] is None
+        # The rest of the check is whole.
+        assert early.json()["errors"] == []
+    assert len(towers) == 1
+
+    # The cap is reached by a judgement that no check waits for any more, and even one
+    # that the checks have forgotten still counts while its thread runs: another tower
+    # choice starts no thread, and its check answers pending. The slot frees only when
+    # the thread ends (below, where the same choice is judged).
+    other = {**asked, "prime_tower": {"enabled": True, "no_sparse_layers": True}}
+    monkeypatch.setattr(print_run, "TOWERS_RUNNING", 1)
+    assert not print_run._TOWER_WAITERS
+    kept = dict(print_run._CHECK_TOWERS)
+    print_run._CHECK_TOWERS.clear()
+    crowded = client.post(f"/api/v1/print/outputs/{output_id}/check", json=other)
+    print_run._CHECK_TOWERS.update(kept)
+    assert crowded.status_code == 200, crowded.text
+    assert crowded.json()["prime_tower_pending"] is True
+    assert crowded.json()["prime_tower"] is None
+    assert len(towers) == 1
+
+    # It ends with no check waiting: the next check reads it and judges nothing again.
+    release.set()
+    deadline = time.monotonic() + 30
+    while any(not task.done() for task in print_run._CHECK_TOWERS.values()):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    ready = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
+
+    assert ready.status_code == 200, ready.text
+    assert ready.json()["prime_tower_pending"] is False
+    assert ready.json()["prime_tower"] is not None
+    assert len(towers) == 1
+    assert print_run._CHECK_TOWERS == {}
+
+    # Another tower choice is another judgement.
+    monkeypatch.setattr(print_run, "CHECK_TOWER_WAIT_S", 60.0)
+    changed = client.post(f"/api/v1/print/outputs/{output_id}/check", json=other)
+    assert changed.json()["prime_tower_pending"] is False
+    assert len(towers) == 2
+
+    # A judgement that fails after its check stopped waiting is kept: the next check
+    # answers the failure and judges nothing again.
+    def failing(payload: bytes, *args: Any, **named: Any) -> Any:
+        towers.append(len(payload))
+        assert release.wait(timeout=60)
+        raise RuntimeError("the layout failed")
+
+    release.clear()
+    monkeypatch.setattr(print_run, "tower_check", failing)
+    monkeypatch.setattr(print_run, "CHECK_TOWER_WAIT_S", 0.05)
+    third = {**asked, "prime_tower": {"enabled": True, "width": 40}}
+    early = client.post(f"/api/v1/print/outputs/{output_id}/check", json=third)
+    assert early.json()["prime_tower_pending"] is True
+    release.set()
+    deadline = time.monotonic() + 30
+    while any(not task.done() for task in print_run._CHECK_TOWERS.values()):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    with pytest.raises(RuntimeError, match="the layout failed"):
+        client.post(f"/api/v1/print/outputs/{output_id}/check", json=third)
+    assert len(towers) == 3
+    assert print_run._CHECK_TOWERS == {}
+
+
+@respx.mock
 def test_a_check_judges_the_tower_on_a_repair_dropped_before_it_reads_it(
     client: TestClient, model: str, paths: DataPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2324,6 +2512,9 @@ def test_the_check_gives_the_runs_choice_refusal_word_for_word(
         "prime_tower": None,
         "mesh_repair": None,
         "mesh_repair_pending": False,
+        "mesh_repair_started_at": None,
+        "mesh_repair_running_s": None,
+        "prime_tower_pending": False,
         "filament_process_values": None,
         "filament_print_wide": None,
         "filament_values_unknown": False,

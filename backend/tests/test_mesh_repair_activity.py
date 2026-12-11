@@ -484,12 +484,10 @@ async def test_a_check_whose_repair_cannot_be_run_says_so_and_asks_again(
     try:
         for _ in range(2):
             checked = await print_run.check_repair(None, source, _Asked())
-            assert checked == (
-                RepairReport(
+            assert checked == print_run.RepairChecked(
+                report=RepairReport(
                     skipped="unavailable", detail="the mesh repair's file could not be sent"
-                ),
-                False,
-                None,
+                )
             )
             assert RepairReport(skipped="unavailable").summary.startswith("not checked")
     finally:

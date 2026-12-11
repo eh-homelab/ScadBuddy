@@ -97,6 +97,25 @@ FLOATING_REGIONS_REASON = Source(
     supports=["SB1005"],
 )
 
+SHARP_TAIL_RULE = Source(
+    url=f"{_STUDIO_TAG}/src/libslic3r/Support/TreeSupport.cpp#L1304-L1312",
+    title="Bambu Studio TreeSupport.cpp: detect_overhangs, a sharp tail (a floating region)",
+    quote="if (!overlaps(offset_ex(expoly, 0.1 * extrusion_width_scaled), lower_polys) &&",
+    accessed=ACCESSED_TAG,
+    supports=["SB1005"],
+)
+
+EXTRUDABLE_SLICES = Source(
+    url=f"{_STUDIO_TAG}/src/libslic3r/Support/TreeSupport.cpp#L1118-L1119",
+    title="Bambu Studio TreeSupport.cpp: detect_overhangs, what a line can print of a layer",
+    quote=(
+        "// Filter out areas whose diameter that is smaller than extrusion_width, "
+        "but we don't want to lose any details."
+    ),
+    accessed=ACCESSED_TAG,
+    supports=["SB1005"],
+)
+
 # --- overhangs --------------------------------------------------------------------
 
 SUPPORT_THRESHOLD_ANGLE = Source(
