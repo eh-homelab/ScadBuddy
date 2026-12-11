@@ -207,6 +207,8 @@ from scadbuddy.render.agent_migrations import migrate_agent
 from scadbuddy.render.previews import TIMEOUT_FACTOR as PREVIEW_TIMEOUT_FACTOR
 from scadbuddy.render.previews import PreviewUnrunError
 from scadbuddy.render.runner import probe_openscad_version
+from scadbuddy.render_checks.checks import listen_for_outputs
+from scadbuddy.render_checks.component import RENDER_CHECKS
 from scadbuddy.slicing.component import SLICING
 from scadbuddy.slicing.start import stop_lost_native_slices, sweep_native_slices
 from scadbuddy.spools.activities import (
@@ -2669,7 +2671,8 @@ def _flow_triggers(
 ) -> tuple[list[Callable[..., Any]], Callable[[], Coroutine[Any, Any, None]]]:
     """Flow triggers (#2484) on the library worker: their fires run here, beside the data
     volume; their Schedules are put right now and every `RECONCILE_INTERVAL`; their events
-    are heard by every replica, as is each print block's end (`tasks/block_end.py`). The
+    are heard by every replica, as is each print block's end (`tasks/block_end.py`) and
+    each saved output (`render_checks/checks.py`). The
     fire activities, and what stops the rest."""
     triggers = state.components.get(FLOW_TRIGGERS)
     schedules = asyncio.create_task(
@@ -2681,10 +2684,14 @@ def _flow_triggers(
         state.events, client, state.components.get(TASKS).store, state.print_runs.store
     )
 
+    # #10216: each saved output's mesh is checked in the background.
+    unlisten_outputs = listen_for_outputs(state.events, state.components.get(RENDER_CHECKS))
+
     async def stop_all() -> None:
         schedules.cancel()
         await unlisten()
         await unlisten_blocks()
+        await unlisten_outputs()
 
     return TriggerFires(triggers.store, lambda: triggers.flows, client, queue).all(), stop_all
 

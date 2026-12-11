@@ -266,12 +266,22 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   the file's sha256 and `REPAIR_VERSION`; the render worker sends it through core's area
   `blobs` as a `repaired` blob, #10217) or the print worker's `crud/print.py`
   `RemoteMeshRepairs` (area `mesh-repairs`). Tests: `tests/test_mesh_repair_activity.py`,
-  `tests/api/test_mesh_repair.py`. With `AnalysisRequest.repair_mesh` on, the analyzers judge that repaired
+  `tests/api/test_mesh_repair.py`. The background mesh check of a saved output (#10216,
+  `render_checks/`, `docs/features/print-dialog-and-slicing.md` "The background mesh
+  check"): the API hears `output.created` (`main._flow_triggers`,
+  `render_checks/checks.py` `listen_for_outputs`) and `RenderChecks.check` measures the
+  model on the same queue (the Standalone Activity `mesh_check`,
+  `workflows/mesh_check.py`, in a child process `render/geometry_child.py`; with no blob
+  store the API measures it), keeps each plate's analysis where `OutputStore.geometry`
+  reads it (`keep_geometry`), judges `MESH_RULES` with the decisions applied, and records
+  one `render_checks` row per file (`render_checks/store.py`). An `open` row is a
+  `needs_you.changed` of source `mesh_checks`. Routes `api/render_checks.py`; settings
+  `render_mesh_check` and `render_mesh_check_severity`. Tests:
+  `tests/test_mesh_check_activity.py`, `tests/api/test_render_checks.py`. With `AnalysisRequest.repair_mesh` on, the analyzers judge that repaired
   copy (#10191, `analyzers/repaired.py` `judge_repaired`, called by `api/analyzers.py`
   `analysis_context`), and `AnalysisReport.mesh` says which mesh they judged. On an S3
-  store `POST /analyzers/run` measures no mesh in the API process (#10194): the
-  measurement is the Standalone Activity `mesh_analysis` on `<render queue>-mesh-analysis`
-  (`workflows/mesh_analysis.py`, child process `render/geometry_child.py`, API side
+  store `POST /analyzers/run` measures no mesh in the API process (#10194): it joins
+  or starts the file's `mesh_check` run (`workflows/mesh_check.py`, #10216; API side
   `slicing/mesh_analysis.py` `MeshAnalyses`, hook `render/analyser.py` `use_analyser`),
   and the report says `geometry_pending` until it ends
   (`docs/features/print-dialog-and-slicing.md` "The check answers before the slow parts";

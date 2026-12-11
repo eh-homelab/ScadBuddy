@@ -749,7 +749,8 @@
         "choices": [
           "flow_grants",
           "home_returns",
-          "unknown_trays"
+          "unknown_trays",
+          "mesh_checks"
         ],
         "required": true
       }

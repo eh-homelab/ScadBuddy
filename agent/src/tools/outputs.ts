@@ -6,6 +6,7 @@ import { binary, binaryImage } from './binary.js'
 import { CAMERA, cameraQuery, outputId, slug, VIEW, VIEW_SIZE, withQuery } from './common.js'
 import { blob, defineTool, json, type Tool, ToolError } from './registry.js'
 import { backendPage, compositeKey, page, PAGED, pageInput, totalCount } from './pagination.js'
+import { meshCheckOf } from './meshChecks.js'
 import { getPlates, sourceOf, withSource } from './print.js'
 import { FROM_WORKSPACE_ONLY, uploadInit, withSent, workspaceFile, workspacePathInput, workspaceShaInput } from './workspaceUploads.js'
 
@@ -109,12 +110,16 @@ export const outputTools: Tool[] = [
     label: "Read an output's details",
     description: "One output's detail: parameters, model version, parts, colours, plates, and where it was sent or printed. " +
       '`layout_plates` lists each plate of an arranged or multi-plate output (index, bounding box, colours) ' +
-      'without reading the 3MF; `plates` is what the last print queued.',
+      'without reading the 3MF; `plates` is what the last print queued. `mesh_check` is the background check of the ' +
+      "output's mesh (#10216): `state` `pending` while it runs, then `clean`, `open` or `dismissed` with its `findings` " +
+      '(holes, loose pieces, a part off the bed, a place that starts in mid-air, pieces too small to print), or `failed`.',
     input: z.object({ output_id: outputId }),
     risk: 'read',
-    routes: ['GET /api/v1/outputs/{output_id}'],
-    handler: async ({ output_id }, { backend }) =>
-      json(await ok(backend.GET('/api/v1/outputs/{output_id}', { params: { path: { output_id } } }), `get output ${output_id}`)),
+    routes: ['GET /api/v1/outputs/{output_id}', 'GET /api/v1/render-checks/{output_id}'],
+    handler: async ({ output_id }, ctx) => {
+      const output = await ok(ctx.backend.GET('/api/v1/outputs/{output_id}', { params: { path: { output_id } } }), `get output ${output_id}`)
+      return json({ ...output, mesh_check: await meshCheckOf(ctx, output_id) })
+    },
   }),
 
   defineTool({

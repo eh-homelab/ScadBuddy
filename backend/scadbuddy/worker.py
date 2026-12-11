@@ -162,7 +162,6 @@ from scadbuddy.workflows.flow_activities import FlowActivities, FlowTaskActiviti
 from scadbuddy.workflows.flow_grants import FlowGrants
 from scadbuddy.workflows.flow_routes import FlowRoutes, api_client
 from scadbuddy.workflows.flows_client import connect_flows
-from scadbuddy.workflows.mesh_analysis import mesh_analysis_worker
 from scadbuddy.workflows.mesh_repair import (
     MeshRepairActivities,
     StoredRepairs,
@@ -573,14 +572,10 @@ async def _poll(
             seconds=config.render_timeout + ACTIVITY_TIMEOUT_MARGIN
         ),
     )
-    # The mesh repair's own queue (#10190) and the mesh analysis's (#10194), beside the
-    # render queue and outside its deployment version: they poll before the render worker
-    # does and stop after it.
-    async with (
-        mesh_repair_worker(
-            client, settings.temporal_task_queue_render, MeshRepairActivities(deps.repaired)
-        ),
-        mesh_analysis_worker(client, settings.temporal_task_queue_render),
+    # The mesh repair's own queue (#10190), beside the render queue and outside its
+    # deployment version: it polls before the render worker does and stops after it.
+    async with mesh_repair_worker(
+        client, settings.temporal_task_queue_render, MeshRepairActivities(deps.repaired)
     ):
         await _serve_versioned(
             client,
