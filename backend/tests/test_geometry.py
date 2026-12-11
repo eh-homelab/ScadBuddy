@@ -136,6 +136,57 @@ def test_cubes_sharing_an_edge_touch_there_and_are_no_defect() -> None:
     assert part.volume_mm3 == pytest.approx(2000.0)
 
 
+def _sharing_an_edge_by_index() -> trimesh.Trimesh:
+    """Two cubes that share an edge, written with one vertex per coordinate: the
+    edge's four triangles name the same two vertex indices."""
+    shared = cast(trimesh.Trimesh, trimesh.util.concatenate([_cube(), _cube(at=(10, 10, 0))]))
+    shared.merge_vertices()
+    assert len(shared.vertices) == 14
+    return shared
+
+
+def test_cubes_sharing_an_edge_and_its_vertex_indices_are_non_manifold_there() -> None:
+    """#10238: a slicer that counts by index reports this edge, so the checks do too,
+    whatever the directions of its triangles."""
+    analysis = analyze_geometry([_part(_sharing_an_edge_by_index())])
+
+    [part] = analysis.parts
+    assert (part.open_edges, part.non_manifold_edges, part.touching_edges) == (0, 1, 0)
+    [edge] = analysis.edges
+    assert (edge.kind, edge.faces) == ("non_manifold", 4)
+    assert sorted([edge.start, edge.end]) == [
+        pytest.approx((10, 10, 0)),
+        pytest.approx((10, 10, 10)),
+    ]
+    assert edge_defects(_sharing_an_edge_by_index()) == (0, 1)
+
+
+def test_a_flat_shell_on_an_edge_touches_with_its_own_vertices_and_is_non_manifold_without() -> (
+    None
+):
+    """Two triangles back to back that stand on a cube's edge. With vertices of their
+    own they are a closed shell with no volume that touches the cube; with the cube's
+    two vertices they put four triangles on its edge."""
+    cube = _cube()
+    first, second = (int(index) for index in cube.faces[0][:2])
+    tip = cube.vertices[first] + (cube.vertices[first] - cube.centroid)
+    count = len(cube.vertices)
+    apart = trimesh.Trimesh(
+        vertices=np.vstack([cube.vertices, cube.vertices[first], cube.vertices[second], tip]),
+        faces=np.vstack(
+            [cube.faces, [[count, count + 1, count + 2], [count + 1, count, count + 2]]]
+        ),
+        process=False,
+    )
+    joined = trimesh.Trimesh(
+        vertices=np.vstack([cube.vertices, tip]),
+        faces=np.vstack([cube.faces, [[first, second, count], [second, first, count]]]),
+        process=False,
+    )
+    assert edge_defects(apart) == (0, 0)
+    assert edge_defects(joined) == (0, 1)
+
+
 def test_cubes_sharing_a_face_touch_along_its_edges_and_are_no_defect() -> None:
     """#10238: two shells stacked face to face. Each is closed; the face they share is
     inside the part, which the repair removes and no slicer check names."""

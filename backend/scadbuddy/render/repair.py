@@ -130,6 +130,7 @@ from scadbuddy.render.geometry import (
     _islands,
     floating_layer,
     floating_starts,
+    island_volumes,
 )
 from scadbuddy.render.split import ColourPart
 
@@ -184,9 +185,9 @@ class PartRepair(BaseModel):
     volume_after_mm3: float | None = None
     #: The part's file was rewritten.
     changed: bool = False
-    #: The part was a closed surface whose triangles did not share their vertices along
-    #: every edge (open edges as Bambu Studio counts them); it is written with shared
-    #: vertices.
+    #: The part was a solid whose own vertex indices did not give every edge two
+    #: triangles (open or non-manifold edges as Bambu Studio counts them); it is
+    #: written so that they do.
     reindexed: bool = False
     #: Why the part was left as it is; None when it was repaired or needed nothing.
     skipped: PartSkip | None = None
@@ -246,7 +247,7 @@ class RepairReport(BaseModel):
             _counted(
                 sum(1 for part in parts if part.reindexed and part.changed),
                 "part",
-                "written with shared vertices",
+                "written with every edge paired",
             ),
             _counted(unclosed, "part", "not closed and left as found"),
             "floating starts not checked" if unchecked else "",
@@ -360,9 +361,7 @@ def _without_specks(part: _Part) -> None:
     islands, compact = np.unique(labels[welded[:, 0]], return_inverse=True)
     if len(islands) < 2:
         return
-    corners = unique[welded]
-    signed = np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6.0
-    volumes = np.abs(np.bincount(compact, weights=signed, minlength=len(islands)))
+    volumes = island_volumes(unique[welded], compact, len(islands))
     small = volumes < SPECK_MM3
     if not small.any() or small.all():
         return
@@ -391,9 +390,7 @@ def _without_slivers(
     pieces, compact = np.unique(labels[faces[:, 0]], return_inverse=True)
     if len(pieces) < 2:
         return solid, 0, 0.0
-    corners = vertices[faces]
-    signed = np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6.0
-    volumes = np.abs(np.bincount(compact, weights=signed, minlength=len(pieces)))
+    volumes = island_volumes(vertices[faces], compact, len(pieces))
     small = volumes < SPECK_MM3
     if not small.any() or small.all():
         return solid, 0, 0.0

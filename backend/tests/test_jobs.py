@@ -2033,10 +2033,19 @@ def test_a_part_that_is_not_closed_is_a_warning_with_its_edge_counts() -> None:
         process=False,
     )
     finned = ColourPart(4, "Color 4", "#FFFF00", wall)
-    assert jobs.open_part_warnings(_layout_of([closed, holed, shared, finned], [])) == [
+    # The same two solids with one vertex per coordinate: the edge's four triangles
+    # share its two vertex indices, which a slicer that counts by index reports.
+    by_index = cast(trimesh.Trimesh, touching.copy())
+    by_index.merge_vertices()
+    over_shared = ColourPart(5, "Color 5", "#00FFFF", by_index)
+    assert jobs.open_part_warnings(
+        _layout_of([closed, holed, shared, finned, over_shared], [])
+    ) == [
         "#00FF00: Color 2 is not a closed solid (3 open and 0 non-manifold edges); "
         "a slicer may report it or slice it wrongly",
         "#FFFF00: Color 4 is not a closed solid (2 open and 1 non-manifold edges); "
+        "a slicer may report it or slice it wrongly",
+        "#00FFFF: Color 5 is not a closed solid (0 open and 1 non-manifold edges); "
         "a slicer may report it or slice it wrongly",
     ]
 

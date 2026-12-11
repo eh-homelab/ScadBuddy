@@ -713,10 +713,12 @@ OPEN_PART_WARNING = (
 )
 
 
-#: A part's warning when its surface is closed but its triangles do not share vertex
-#: indices along every edge (#10238): the mesh checks, which merge vertices by
-#: coordinate, find no open edge; Bambu Studio counts a file's edges by its indices
-#: (`render/geometry.py`, the module docstring, "Edges").
+#: A part's warning when the mesh checks find no open and no non-manifold edge but
+#: its own vertex indices leave edges with one triangle (#10238): the checks merge
+#: vertices by coordinate; Bambu Studio counts a file's edges by its indices
+#: (`render/geometry.py`, the module docstring, "Edges"). An edge that the indices
+#: give three or more triangles is a non-manifold edge of the checks, with the other
+#: warning.
 UNSHARED_PART_WARNING = (
     "{colour}: {name} is a closed surface whose triangles do not share their "
     "vertices; a slicer may report open edges"
@@ -727,10 +729,11 @@ def open_part_warnings(layout: PlateLayout) -> list[str]:
     """One warning per part that is not a closed solid: a part with an open or
     non-manifold edge as the mesh checks count them (`render/geometry.py`
     `edge_defects`, which merges vertices by coordinate and takes an edge where closed
-    surfaces only touch as no defect), and a part with none that `result_parts`
-    reports as not watertight, whose own vertex indices leave edges unpaired
-    (:data:`UNSHARED_PART_WARNING`). A colour whose solid render fell back to the split
-    mesh has its own warning and none here: its seams are open by design."""
+    surfaces with their own vertices only touch as no defect), and a part with none
+    that `result_parts` reports as not watertight, whose own vertex indices leave
+    edges with one triangle (:data:`UNSHARED_PART_WARNING`). A colour whose solid
+    render fell back to the split mesh has its own warning and none here: its seams
+    are open by design."""
     # Imported here: `render/geometry.py` imports this module.
     from scadbuddy.render.geometry import edge_defects, split_colours
 

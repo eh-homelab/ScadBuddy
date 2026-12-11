@@ -306,10 +306,32 @@ def test_a_part_closed_only_with_its_vertices_merged_is_written_with_shared_indi
     [part] = report.objects[0].parts
     assert part.changed and part.reindexed
     assert part.volume_after_mm3 == pytest.approx(1000.0)
-    assert report.summary == "1 part written with shared vertices"
+    assert report.summary == "1 part written with every edge paired"
     _assert_closed_solids(repaired)
     again, _ = repair_3mf(repaired)
     assert again is repaired
+
+
+def test_cubes_that_share_an_edges_vertex_indices_are_written_with_the_edge_paired(
+    tmp_path: Path,
+) -> None:
+    """#10238: the edge's four triangles name the same two vertex indices, a
+    non-manifold edge as the checks and Bambu Studio count it. The repair writes each
+    cube's triangles on vertices of its own."""
+    shared = _joined(_box((10, 10, 10)), _box((10, 10, 10), at=(10, 10, 0)))
+    shared.merge_vertices()
+    payload = _file(tmp_path, shared)
+    [found] = _analysis(payload).parts
+    assert (found.open_edges, found.non_manifold_edges) == (0, 1)
+
+    repaired, report = repair_3mf(payload)
+
+    [part] = report.objects[0].parts
+    assert part.changed and part.reindexed
+    assert report.summary == "1 part written with every edge paired"
+    [after] = _analysis(repaired).parts
+    assert (after.open_edges, after.non_manifold_edges, after.touching_edges) == (0, 0, 1)
+    _assert_closed_solids(repaired)
 
 
 def test_a_piece_with_no_volume_that_touches_the_part_is_dropped(tmp_path: Path) -> None:
