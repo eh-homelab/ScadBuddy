@@ -28,7 +28,10 @@ The steps, per object (one build item: the parts that print together):
    face, as `render/solids.py` can leave them) are united into one solid, so no face
    is left inside the part. Pieces that meet only along an edge or at a point have no
    volume in common to join them: they stay separate solids that touch, and so do the
-   separate solids of one colour (a model's two eyes).
+   separate solids of one colour (a model's two eyes). The union also removes a
+   surface with no thickness, so a piece whose bodies only such a surface joined
+   comes out as one piece per body; the report counts that apart
+   (``pieces_separated``, :func:`_merged`).
 4. **Bed.** When a part starts less than one layer above the object's lowest point
    (SB1004's gap), every part is cut at the highest such start, so each of those parts
    rests on the bed. The send places the object again by its new lowest point
@@ -103,18 +106,18 @@ import io
 import logging
 import threading
 import zipfile
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from xml.etree import ElementTree as ET
 
 import manifold3d
 import numpy as np
 import numpy.typing as npt
 import trimesh
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from scadbuddy.render.bambu3mf import (
     CORE_NS,
@@ -163,37 +166,50 @@ MAX_TRIANGLES = 4_000_000
 DECIMALS = 6
 #: Part of a repaired copy's key (`send.Target.key`): raise it when a change to the
 #: repair makes a copy an older one wrote wrong.
-REPAIR_VERSION = 4
+REPAIR_VERSION = 5
 
 PartSkip = Literal["painted", "negative", "placed", "shared", "not_closed", "empty"]
 FileSkip = Literal["layout", "too_large", "unreadable", "unavailable"]
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
+#: A count or an amount of what the repair did. None is below zero: the report's models
+#: refuse one when they are built and when a step sets it (#10286;
+#: ``tests/test_repair.py`` ``test_no_count_or_amount_of_the_report_can_be_negative``).
+Count = Annotated[int, Field(ge=0)]
+Amount = Annotated[float, Field(ge=0)]
 
 
 class PartRepair(BaseModel):
     """What the repair did to one part (one object file)."""
 
+    model_config = ConfigDict(validate_assignment=True)
+
     file: str
     name: str = ""
-    triangles_before: int = 0
-    triangles_after: int = 0
+    triangles_before: Count = 0
+    triangles_after: Count = 0
     #: Triangles with a repeated corner, dropped.
-    degenerate_removed: int = 0
+    degenerate_removed: Count = 0
     #: Pieces under :data:`~scadbuddy.render.geometry.SPECK_MM3`, dropped, and their
     #: volume.
-    specks_removed: int = 0
-    specks_mm3: float = 0.0
-    #: How many fewer pieces the part is after its pieces that overlap or share a face
-    #: were united. Pieces that meet only along an edge or at a point are not united.
-    pieces_merged: int = 0
+    specks_removed: Count = 0
+    specks_mm3: Amount = 0.0
+    #: The pieces that the union joined to another piece, because they overlap it, share
+    #: a face with it or lie inside it: a group of pieces that became one counts each
+    #: piece but one. Pieces that meet only along an edge or at a point are not united.
+    pieces_merged: Count = 0
+    #: The pieces that the union made more: a piece whose bodies were joined only by a
+    #: surface with no thickness comes out as one piece per body, and each but one
+    #: counts. Counted apart from ``pieces_merged`` (:func:`_merged`), so a part can
+    #: have both, and more pieces after the union than before it (#10286).
+    pieces_separated: Count = 0
     #: The volume cut off below the object's new bed plane.
-    trimmed_mm3: float = 0.0
+    trimmed_mm3: Amount = 0.0
     #: The volume cut out under floating starts.
-    floating_removed_mm3: float = 0.0
-    volume_before_mm3: float | None = None
-    volume_after_mm3: float | None = None
+    floating_removed_mm3: Amount = 0.0
+    volume_before_mm3: Amount | None = None
+    volume_after_mm3: Amount | None = None
     #: The part's file was rewritten.
     changed: bool = False
     #: The part was a solid whose own vertex indices did not give every edge two
@@ -207,20 +223,22 @@ class PartRepair(BaseModel):
 class ObjectRepair(BaseModel):
     """What the repair did to one object (one build item's parts)."""
 
+    model_config = ConfigDict(validate_assignment=True)
+
     object_id: str
     #: How far the object's bed plane moved up, mm; 0 when no part had a gap.
-    trim_mm: float = 0.0
+    trim_mm: Amount = 0.0
     #: Floating starts cut out, over every round, and the rounds run.
-    floating_removed: int = 0
-    floating_rounds: int = 0
+    floating_removed: Count = 0
+    floating_rounds: Count = 0
     #: Floating starts left: each larger than :data:`FLOAT_REMOVE_MM2`, or found when
     #: the rounds or :data:`FLOAT_BUDGET_TRIANGLES` ran out.
-    floating_left: int = 0
+    floating_left: Count = 0
     #: Of those, the ones small enough to cut that the rounds or the budget left.
-    floating_uncut: int = 0
+    floating_uncut: Count = 0
     #: Of those, the ones the check counted and did not list
     #: (:data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS`): their size is not known.
-    floating_unsized: int = 0
+    floating_unsized: Count = 0
     #: The floating check did not run (``GeometryAnalysis.floating_skipped``'s reason).
     floating_skipped: str | None = None
     parts: list[PartRepair] = Field(default_factory=list)
@@ -259,6 +277,11 @@ class RepairReport(BaseModel):
                 sum(part.pieces_merged for part in parts),
                 "piece",
                 "that overlapped or shared a face merged",
+            ),
+            _counted(
+                sum(part.pieces_separated for part in parts),
+                "piece",
+                "separated where a join had no thickness",
             ),
             f"{trim:.3f} mm trimmed at the bed" if trim else "",
             _counted(
@@ -449,17 +472,68 @@ def _paired_by_index(faces: IntArray) -> bool:
     return bool((uses == 2).all())
 
 
+def _sources(piece: manifold3d.Manifold) -> list[int]:
+    """The original ids (``Manifold.original_id``) of the solids that ``piece``, a piece
+    of a boolean's result, has triangles from: Manifold keeps each triangle's source in
+    the mesh's runs, and a run with no triangle names a solid that gave this piece
+    none."""
+    mesh = piece.to_mesh64()
+    ids = np.asarray(mesh.run_original_id, dtype=np.int64)
+    lengths = np.diff(np.asarray(mesh.run_index, dtype=np.int64))
+    return [int(each) for each, length in zip(ids, lengths, strict=True) if length > 0]
+
+
 def _merged(part: _Part) -> None:
     """Unite the part's pieces that overlap or share a face into one solid each. Pieces
-    that meet only along an edge or at a point stay as they are."""
-    pieces = part.solid.decompose()
+    that meet only along an edge or at a point stay as they are.
+
+    The union has two effects on the number of pieces, and each has its own count,
+    measured from which piece each triangle of the result came from (:func:`_sources`),
+    never from the difference of the piece counts, which is the one less the other and
+    was below zero for a part the union left in more pieces (#10286). It joins pieces
+    (``pieces_merged``): the pieces that one piece of the result has triangles from,
+    less one, and a piece that left no triangle because it lies inside another. And it
+    removes a surface with no thickness, so a piece whose bodies only such a surface
+    joined comes out as one piece per body (``pieces_separated``): the pieces of the
+    result that have triangles of one piece, less one. Pieces of the part and of the
+    result that are linked that way form a group; a group of ``i`` pieces that comes
+    out as ``o`` counts ``i - 1`` merged and ``o - 1`` separated. Measured 2026-12-11
+    with manifold3d 4.0 on two cubes joined by a flat sheet: ``decompose`` gives one
+    piece, and its union with a box that overlaps one cube gives two."""
+    pieces = [piece.as_original() for piece in part.solid.decompose()]
     if len(pieces) < 2:
         return
     united = manifold3d.Manifold.batch_boolean(pieces, manifold3d.OpType.Add)
-    left = len(united.decompose())
-    if united.is_empty() or left == len(pieces):
+    if united.is_empty():
         return
-    part.report.pieces_merged += len(pieces) - left
+    # A group is a set of linked pieces, of the part and of the result: union-find over
+    # the part's pieces, with each piece of the result joining the pieces it came from.
+    group = list(range(len(pieces)))
+
+    def root(index: int) -> int:
+        while group[index] != index:
+            group[index] = group[group[index]]
+            index = group[index]
+        return index
+
+    index_of = {piece.original_id(): index for index, piece in enumerate(pieces)}
+    results: list[int] = []
+    for result in united.decompose():
+        sources = [index_of[each] for each in _sources(result) if each in index_of]
+        if not sources:
+            continue
+        for other in sources[1:]:
+            group[root(other)] = root(sources[0])
+        results.append(sources[0])
+    came_out = Counter(root(index) for index in results)
+    went_in = Counter(root(index) for index in range(len(pieces)))
+    # A piece with no triangle in the result is inside another piece: merged.
+    merged = sum(count - 1 if came_out[each] else count for each, count in went_in.items())
+    separated = sum(count - 1 for count in came_out.values())
+    if not merged and not separated:
+        return
+    part.report.pieces_merged += merged
+    part.report.pieces_separated += separated
     part.solid = united
     part.touched = True
 
@@ -486,7 +560,7 @@ def _trim(parts: Sequence[_Part], report: ObjectRepair) -> float:
             return floor
         cuts.append((part, cut))
     for part, cut in cuts:
-        part.report.trimmed_mm3 += _volume(part.solid) - _volume(cut)
+        part.report.trimmed_mm3 += max(0.0, _volume(part.solid) - _volume(cut))
         part.solid = cut
         part.touched = part.cut = True
     report.trim_mm = plane - floor

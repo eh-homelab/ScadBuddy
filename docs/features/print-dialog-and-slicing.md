@@ -65,7 +65,8 @@ off). On, the copy the print slices is repaired before it is laid out
 worker each layout runs in a child process, `bambuddy/layout_child.py`, #10237): each part is
 rebuilt as a closed solid with Manifold, its loose specks and zero-area triangles are
 dropped, its pieces that overlap or share a face are united (pieces that meet only
-along an edge stay separate solids), what dips below the bed is trimmed, and small
+along an edge stay separate solids; the report counts the pieces the union merged and the
+pieces it separated apart, `PartRepair.pieces_merged`, `pieces_separated`), what dips below the bed is trimmed, and small
 floating starts are cut out a layer at a time; a larger one is left and the report says
 that it needs supports. The stored file is never changed, and a
 repaired copy has its own key (`send.Target.key`). A sliced file, a file ScadBuddy did
