@@ -9,8 +9,12 @@ its grace, and the next caller repairs the file again.
   print worker's comes through a transfer URL, `MeshRepairs.upload` then `commit`, so
   the API never holds it whole).
 - The repair is the Standalone Activity `workflows/mesh_repair.py`
-  `MESH_REPAIR_ACTIVITY`, one run per file and version, which reads and writes through
-  transfer URLs (`slicing/transfer.py`).
+  `MESH_REPAIR_ACTIVITY`, one run per file and version. It reads the file through a
+  transfer URL (`slicing/transfer.py` `Transfers.mint_get`) and keeps the repaired file
+  itself, as the `repaired` blob of its bytes (`workflows/mesh_repair.py`
+  `RepairedFiles`, `REPAIRED_KIND`): the API mints no URL for it, since the render
+  worker's pod reaches no route under ``SCADBUDDY_API_INTERNAL_URL`` (#10217). The API
+  takes the worker's word for nothing but the report (`MeshRepairs._keep`).
 - The record is one more index key of the repaired file's blob (``ContentStore.link``;
   of the file's own blob when the repair changed nothing), with the report in its meta.
 
@@ -29,7 +33,7 @@ from fastapi import status
 from pydantic import BaseModel
 from temporalio.client import ActivityExecutionStatus, ActivityFailureError, Client
 from temporalio.common import ActivityIDConflictPolicy, ActivityIDReusePolicy
-from temporalio.exceptions import ActivityAlreadyStartedError
+from temporalio.exceptions import ActivityAlreadyStartedError, ApplicationError
 from temporalio.service import RPCError, RPCStatusCode
 
 from scadbuddy.core.problems import ApiError
@@ -48,25 +52,26 @@ from scadbuddy.slicing.transfer import (
     Transfers,
 )
 from scadbuddy.store.content import ContentStore
-from scadbuddy.store.content_models import BlobRef, BlobScope, content_index_key
+from scadbuddy.store.content_models import BlobRef, content_index_key
 from scadbuddy.workflows.mesh_repair import (
+    CHILD_STOPPED,
     HEARTBEAT_TIMEOUT,
+    KEEP_REFUSED,
     MESH_REPAIR_ACTIVITY,
+    REPAIRED_KIND,
     RETRY,
     SCHEDULE_TO_CLOSE,
+    SCOPE,
     START_TO_CLOSE,
     MeshRepairInput,
     MeshRepairOutput,
     mesh_repair_id,
     mesh_repair_queue,
 )
+from scadbuddy.workflows.mesh_repair import KIND as KIND
 
 logger = logging.getLogger(__name__)
 
-#: The kind the file to repair and the repaired file are stored as: swept when nothing
-#: holds or touches them (`store/content_models.py` `SWEPT_KINDS`).
-KIND: Literal["slice"] = "slice"
-SCOPE = BlobScope(folder="work")
 #: The record's meta key that holds the report.
 REPORT_META = "mesh_repair"
 #: How often :meth:`MeshRepairs.repaired` starts the repair again after a run whose
@@ -79,12 +84,20 @@ _JOINED = frozenset(
         ActivityExecutionStatus.PAUSED,
     }
 )
-#: How long a run that ended without a result (it failed every attempt, its child was
-#: stopped, it timed out or was cancelled) answers for its file: a caller that asks
-#: within this time is told of the failure and starts nothing, so a poll or a retry
-#: cannot run a repair that just failed again and again. After it, the next caller
-#: starts one run.
+#: How long a run whose child was stopped (`workflows/mesh_repair.py` `CHILD_STOPPED`:
+#: the next run would use the same time and memory) answers for its file: a caller
+#: that asks within this time is told of the failure and starts nothing, so a poll or
+#: a retry cannot run a repair that just failed again and again. After it, the next
+#: caller starts one run.
 FAILED_HOLD = timedelta(minutes=10)
+#: The failures the next run would repeat, held for `FAILED_HOLD`: a stopped child, and a
+#: repaired file larger than the store takes (`workflows/mesh_repair.py` `KEEP_REFUSED`).
+_SAME_AGAIN = frozenset({CHILD_STOPPED, KEEP_REFUSED})
+#: The same for a run that ended without a result for another reason (every attempt
+#: failed on a transfer or a lost worker, it timed out, it was cancelled): long enough
+#: for a client's retries of one read to start nothing, short enough that the send's
+#: next try runs the repair again.
+TRANSIENT_HOLD = timedelta(minutes=1)
 #: The ``reason`` of the 503 of a repair that could not be run.
 MESH_REPAIR_FAILED = "mesh_repair_failed"
 
@@ -105,11 +118,18 @@ class _RunFailedError(Exception):
 class MeshRepairStatus(BaseModel):
     #: ``missing``: the API does not hold the file, so the caller sends it. ``running``:
     #: the repair has not ended. ``done``: the report, and the repaired file to read.
-    #: ``failed``: the file's run ended without a result less than `FAILED_HOLD` ago,
+    #: ``failed``: the file's run ended without a result less than `FAILED_HOLD` ago (a
+    #: stopped child) or `TRANSIENT_HOLD` ago (any other end),
     #: and ``detail`` says why; nothing was started, and the caller fails or asks later.
     state: Literal["missing", "running", "done", "failed"]
     report: RepairReport | None = None
     detail: str | None = None
+
+
+#: How far the database's clock, which stamps a blob's row, may be behind Temporal's,
+#: which stamps a run's schedule time, before a file the run kept reads as older than
+#: the run (`MeshRepairs._keep`).
+CLOCK_SLACK = timedelta(minutes=1)
 
 
 def repaired_key(sha256: str) -> str:
@@ -138,24 +158,56 @@ class MeshRepairs:
         await self._content.touch(stat.key)
         return stat.ref, RepairReport.model_validate(stat.meta[REPORT_META])
 
-    async def _keep(self, sha256: str, output: MeshRepairOutput) -> None:
-        """Record ``output`` as the repair of the file with ``sha256``.
-        `TransferRecordError` when the repaired file is not stored (any more)."""
-        report = RepairReport.model_validate(output.report)
-        if output.pending_key is None:
+    async def _kept(self, sha256: str, output: MeshRepairOutput, scheduled: datetime) -> BlobRef:
+        """The blob to record as the repair of the file with ``sha256``, from the output
+        of the run scheduled at ``scheduled``. The worker runs beside template Python, so
+        its output is checked, not trusted (#10217):
+
+        - A file left as found is the file's own blob, whose key the API makes from
+          ``sha256``; the output names none.
+        - A changed file is named whole (a SHA-256 and a size, with a report that says
+          it changed), and is a :data:`REPAIRED_KIND` blob of that SHA-256 and size.
+          Only a mesh repair's worker writes that kind. On the render worker, core's
+          commit of the worker's upload reads the bytes and finds their SHA-256
+          (`tools/go/core/internal/blobstore` `CommitUpload`). In the API's own process
+          the activity hashes the file itself (`workflows/mesh_repair.py` `_digest`)
+          before `ContentStore.put`, and that process runs no template code. So the
+          worker cannot name a blob it did not hold.
+        - The blob's row was written or written again after the run was scheduled: a
+          blob only an earlier run kept is not this run's.
+
+        `TransferRecordError` otherwise, or when the blob is stored no more."""
+        changed = RepairReport.model_validate(output.report).changed
+        if output.sha256 is None and output.size is None and not changed:
             source = await self._content.stat(content_index_key(KIND, sha256))
             if source is None:
                 raise TransferRecordError(f"the file {sha256} is no longer stored")
-            ref = source.ref
-        else:
-            assert output.sha256 is not None and output.size is not None
-            key = await self._transfers().finish_pending(
-                output.pending_key, sha256=output.sha256, size=output.size
+            return source.ref
+        if output.sha256 is None or output.size is None or not changed:
+            raise TransferRecordError(
+                "the mesh repair's output does not name one repaired file: a changed file"
+                " has a sha256 and a size, a file left as found has neither"
             )
-            written = await self._content.stat(key)
-            if written is None:
-                raise TransferRecordError(f"the repaired file {key} is no longer stored")
-            ref = written.ref
+        key = content_index_key(REPAIRED_KIND, output.sha256)
+        kept = await self._content.stat(key)
+        if kept is None:
+            raise TransferRecordError(f"the repaired file {key} is not stored")
+        ref = kept.ref
+        if (ref.kind, ref.sha256, ref.size) != (REPAIRED_KIND, output.sha256, output.size):
+            raise TransferRecordError(
+                f"the repaired file {key} is {ref.size} bytes of kind {ref.kind},"
+                f" not {output.size} bytes"
+            )
+        if kept.touched_at < scheduled - CLOCK_SLACK:
+            raise TransferRecordError(f"the repaired file {key} was not kept by this run")
+        return ref
+
+    async def _keep(self, sha256: str, output: MeshRepairOutput, scheduled: datetime) -> None:
+        """Record ``output``, of the run scheduled at ``scheduled``, as the repair of the
+        file with ``sha256``. `TransferRecordError` when the output names no file this
+        run kept (:meth:`_kept`)."""
+        report = RepairReport.model_validate(output.report)
+        ref = await self._kept(sha256, output, scheduled)
         await self._content.link(
             repaired_key(sha256),
             ref,
@@ -168,8 +220,8 @@ class MeshRepairs:
         stored. A run that still runs is joined. One that ended well with no record of
         it yet (no caller waited at its end) is read, so its work is not done twice;
         ``fresh`` starts a run in its place, because that run's file was gone before
-        its record. One that ended without a result less than :data:`FAILED_HOLD` ago
-        is read too, for its failure: nothing is started."""
+        its record. One that ended without a result is read too, for its failure, and
+        nothing is started, while its hold lasts (:meth:`_held`)."""
         started = mesh_repair_id(sha256, REPAIR_VERSION)
         client = self._temporal()
         last = client.get_activity_handle(started, result_type=MeshRepairOutput)
@@ -186,21 +238,13 @@ class MeshRepairs:
             if described.status is ActivityExecutionStatus.COMPLETED:
                 if not fresh:
                     return last, True
-            elif (
-                described.close_time is not None
-                and datetime.now(UTC) - described.close_time < FAILED_HOLD
-            ):
+            elif await self._held(last, described.close_time):
                 return last, True
-        # Minted only for a start: a join writes through the run's own URL.
-        transfers = self._transfers()
-        put = transfers.mint_put()
         try:
             started_run = await client.start_activity(
                 MESH_REPAIR_ACTIVITY,
                 MeshRepairInput(
-                    source=await transfers.mint_get(content_index_key(KIND, sha256)),
-                    result=put.url,
-                    pending_key=put.pending_key,
+                    source=await self._transfers().mint_get(content_index_key(KIND, sha256))
                 ),
                 id=started,
                 task_queue=self._queue,
@@ -222,6 +266,24 @@ class MeshRepairs:
             note_started(sha256, datetime.now(UTC))
         return started_run, False
 
+    async def _held(self, last: Any, closed: datetime | None) -> bool:
+        """Whether the run of ``last``, which ended without a result at ``closed``,
+        still answers for its file: :data:`FAILED_HOLD` after a stopped child,
+        :data:`TRANSIENT_HOLD` after any other end."""
+        if closed is None:
+            return False
+        age = datetime.now(UTC) - closed
+        if age < TRANSIENT_HOLD:
+            return True
+        if age >= FAILED_HOLD:
+            return False
+        try:
+            await last.result()
+        except ActivityFailureError as failed:
+            cause = failed.__cause__
+            return isinstance(cause, ApplicationError) and cause.type in _SAME_AGAIN
+        return False
+
     async def _ended(self, sha256: str, wait: float | None, *, fresh: bool) -> bool:
         """Start or join the file's run (:meth:`_run`), wait up to ``wait`` seconds for
         it (``None``: to its end) and record it. False when it still runs. The result
@@ -232,6 +294,7 @@ class MeshRepairs:
             output: MeshRepairOutput = await asyncio.wait_for(
                 handle.result(), None if ended else wait
             )
+            scheduled: datetime = (await handle.describe()).schedule_time
         except TimeoutError:
             return False
         except ActivityFailureError as failed:
@@ -240,14 +303,15 @@ class MeshRepairs:
             raise MeshRepairFailedError(
                 f"the mesh repair could not be started or read: {type(error).__name__}"
             ) from None
-        await self._keep(sha256, output)
+        await self._keep(sha256, output, scheduled)
         return True
 
     async def status(self, sha256: str, *, wait: float = 0.0) -> MeshRepairStatus:
         """Where the repair of the file with ``sha256`` is, starting it when the API
         holds the file and no record. Waits up to ``wait`` seconds for a run to end. A
         run that ended without a result is the state ``failed`` and not an error, so a
-        client that retries errors does not start it again (`FAILED_HOLD`)."""
+        client that retries errors does not start it again while its hold lasts
+        (:meth:`_held`)."""
         fresh = False
         for _ in range(RECORD_TRIES):
             kept = await self._record(sha256)

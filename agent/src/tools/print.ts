@@ -281,7 +281,25 @@ type PrintAnalysis = {
   skipped: { id: string; title: string; missing: string[] }[]
   /** #10191: which mesh the mesh checks judged; `repaired` for a print that repairs it. */
   mesh: string
+  /** #10218: why the repair the print asks for did not run on the file; set with `mesh: not_repaired`. */
+  mesh_skipped?: string
+  /** #10218: what `mesh: not_repaired` means for the findings, in words. */
+  mesh_note?: string
 }
+
+/**
+ * #10218: said with `mesh: not_repaired`, by the report's `mesh_skipped` (backend
+ * `render/repair.py` `FileSkip`). The findings are then the file's as found.
+ */
+export const MESH_NOT_REPAIRED_NOTES: Record<string, string> = {
+  unavailable:
+    'The mesh repair could not run, so the mesh checks judged the mesh as found, not a repaired mesh. ' +
+    'A print with `repair_mesh` on fails until the repair can run.',
+  layout: 'The mesh was not repaired, because ScadBuddy did not lay out this file. The mesh checks judged the mesh as found.',
+  too_large: 'The mesh was not repaired, because the file is too large. The mesh checks judged the mesh as found.',
+  unreadable: 'The mesh was not repaired, because the repair cannot read the file. The mesh checks judged the mesh as found.',
+}
+export const MESH_NOT_REPAIRED_NOTE = 'The mesh was not repaired. The mesh checks judged the mesh as found.'
 
 /** The request fields the analyzers judge a print by (backend `api/accepted_fixes.py` `analysis_request`). */
 type AnalysedRun = Pick<
@@ -360,6 +378,12 @@ async function analysePrint(ctx: ToolContext, source: Source, name: string, requ
     findings,
     skipped: (report.skipped ?? []).map((row) => ({ id: row.id, title: row.title, missing: row.missing.map((input) => input.name) })),
     mesh: report.mesh ?? 'as_found',
+    ...(report.mesh === 'not_repaired'
+      ? {
+          ...(report.mesh_skipped ? { mesh_skipped: report.mesh_skipped } : {}),
+          mesh_note: MESH_NOT_REPAIRED_NOTES[report.mesh_skipped ?? ''] ?? MESH_NOT_REPAIRED_NOTE,
+        }
+      : {}),
   }
 }
 
@@ -832,7 +856,8 @@ export const PRINT_OUTPUT_INPUT = withSource({
         'starts removed, what dips below the bed trimmed. Omitted, it is what the model or file remembers ' +
         '(get_print_choices `model_choices.repair_mesh`) when the call leaves another choice to the dialog, else off. ' +
         'Sent only when on. A sliced file takes none. On, the analyzers before the print judge the repaired mesh ' +
-        '(#10191; `analysis.mesh` is `repaired`).',
+        '(#10191; `analysis.mesh` is `repaired`). When the repair did not run on the file, `analysis.mesh` is ' +
+        '`not_repaired`, `analysis.mesh_skipped` is the reason and the findings are of the mesh as found (#10218).',
     ),
   move_prime_tower: z
     .boolean()

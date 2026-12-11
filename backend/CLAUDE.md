@@ -258,12 +258,13 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   small floating starts, and reports what it changed (`RepairReport`, which the check
   answers as `PrintCheck.mesh_repair`, or `mesh_repair_pending`, with the run's start, while a long repair
   runs; `repaired_3mf` keeps a file's repair by its hash for the check, the tower check
-  and the send). On a deployment with a blob store no caller runs it in its own process
-  (#10190): `repaired` sends it to the process's repairer (`use_repairer`), the API's
+  and the send). On a deployment with a blob store, an internal URL and a
+  transfer key no caller runs it in its own process (#10190): `repaired` sends it to the process's repairer (`use_repairer`), the API's
   `slicing/mesh_repair.py` `MeshRepairs` (the Standalone Activity `mesh_repair` on the
   render worker's queue `<render queue>-mesh-repair`, `workflows/mesh_repair.py`, in a
   child process `render/repair_child.py`; the repaired file kept in the blob store by
-  the file's sha256 and `REPAIR_VERSION`) or the print worker's `crud/print.py`
+  the file's sha256 and `REPAIR_VERSION`; the render worker sends it through core's area
+  `blobs` as a `repaired` blob, #10217) or the print worker's `crud/print.py`
   `RemoteMeshRepairs` (area `mesh-repairs`). Tests: `tests/test_mesh_repair_activity.py`,
   `tests/api/test_mesh_repair.py`. With `AnalysisRequest.repair_mesh` on, the analyzers judge that repaired
   copy (#10191, `analyzers/repaired.py` `judge_repaired`, called by `api/analyzers.py`
@@ -818,6 +819,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `project.py` (#10164) joins a plan's preset files into one Bambu Studio project config
   (`project_config`), for "Download for printer": `bambuddy/printer_export.py` and the
   route `GET /print/outputs/{output_id}/printer.3mf` (`docs/features/preview-and-3mf.md`).
+  The export plans every plate and joins the plates' plans (`printer_export.project_plan`,
+  #10171); `project_config` refuses presets that are not one per filament of the file
+  (`ProjectFilamentsError`). With `SCADBUDDY_TEST_BAMBU_STUDIO` naming a Bambu Studio CLI
+  (a program that takes its arguments), `tests/api/test_printer_export.py`
+  `test_bambu_studio_slices_every_plate_of_an_export` slices real exports with it.
   `process_values.py` `applied_to_copy` applies the filament presets' process
   values to a copy; the slice's prepare and that export both call it.
   What a native slice keeps of a file: `--load-settings` (ScadBuddy's process preset)
