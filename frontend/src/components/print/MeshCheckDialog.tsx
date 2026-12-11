@@ -21,8 +21,9 @@ interface Props {
   check: RenderCheck
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** The notice was dismissed: the list reads again and the dialog closes. */
-  onDismissed: () => void
+  /** The dismissal was answered: the list reads again and the dialog closes. `closed`
+   *  is false when no notice waited (it was closed elsewhere). */
+  onDismissed: (closed: boolean) => void
   /** Opens the print dialog for the output. */
   onPrint: () => void
 }
@@ -54,7 +55,7 @@ export function MeshCheckDialog({ check, open, onOpenChange, onDismissed, onPrin
   const repairOn = repairSet || remembered?.repair_mesh === true
   const waits = (view.data?.check ?? check).state === 'open'
 
-  function run(action: () => Promise<unknown>, fallback: string, done: () => void) {
+  function run<T>(action: () => Promise<T>, fallback: string, done: (answer: T) => void) {
     setBusy(true)
     setRefusal(null)
     action()
@@ -102,7 +103,12 @@ export function MeshCheckDialog({ check, open, onOpenChange, onDismissed, onPrin
                   disabled={busy}
                   onClick={() =>
                     run(
-                      () => api.putModelChoices(check.slug, { ...remembered, repair_mesh: true }),
+                      // The PUT replaces the model's entry whole: read it again first, so a
+                      // choice saved elsewhere while this dialog was open is kept.
+                      async () => {
+                        const now = (await api.getChoices(outputId)).model_choices
+                        return api.putModelChoices(check.slug, { ...now, repair_mesh: true })
+                      },
                       'The choice was not saved.',
                       () => setRepairSet(true),
                     )
@@ -115,6 +121,15 @@ export function MeshCheckDialog({ check, open, onOpenChange, onDismissed, onPrin
                 </span>
               </div>
             )
+          )}
+          {choices.error && !repairOn && (
+            <p role="alert" data-testid="mesh-check-choices-error" className="text-destructive">
+              ScadBuddy could not read this model&rsquo;s remembered print choices, so Repair the mesh is not
+              offered here.{' '}
+              <button type="button" className="underline underline-offset-2" onClick={choices.reload}>
+                Try again
+              </button>
+            </p>
           )}
           {refusal && (
             <p role="alert" className="text-destructive">
@@ -129,7 +144,13 @@ export function MeshCheckDialog({ check, open, onOpenChange, onDismissed, onPrin
               type="button"
               variant="ghost"
               disabled={busy}
-              onClick={() => run(() => api.dismissRenderCheck(outputId), 'The notice was not dismissed.', onDismissed)}
+              onClick={() =>
+                run(
+                  () => api.dismissRenderCheck(outputId),
+                  'The notice was not dismissed.',
+                  (answer) => onDismissed(answer.dismissed),
+                )
+              }
             >
               Dismiss notice
             </Button>

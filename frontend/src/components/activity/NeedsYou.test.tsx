@@ -18,6 +18,7 @@ import { NeedsYouSection } from './NeedsYou'
 import { announceNeedsYou, emitRealtime } from '../../mocks/realtime'
 import { addTask, BLOCK_TASK, NOTIFY_TASK, setTask } from '../../mocks/features/tasks'
 import { seedMeshCheck } from '../../mocks/features/renderChecks'
+import { getToasts } from '../../lib/toast'
 
 const items = () => screen.queryAllByTestId('needs-you-item')
 const item = (label: string) => {
@@ -294,6 +295,64 @@ describe('NeedsYouSection (#6399)', () => {
     expect(remember).toHaveBeenCalledWith(check.slug, expect.objectContaining({ repair_mesh: true }))
     // The row stays: only Dismiss closes the notice.
     expect(items()).toHaveLength(3)
+  })
+
+  it('keeps a choice saved while the mesh check dialog was open (#10216)', async () => {
+    const remember = vi.spyOn(api, 'putModelChoices')
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(2))
+    const check = seedMeshCheck()
+    await waitFor(() => expect(items()).toHaveLength(3))
+    await user.click(within(item('Mesh check')).getByRole('button', { name: 'Show findings…' }))
+    const dialog = await screen.findByRole('dialog', { name: /Mesh check of/ })
+    const button = await within(dialog).findByRole('button', { name: 'Turn on Repair the mesh' })
+    // Saved elsewhere after the dialog read the choices.
+    await api.putModelChoices(check.slug, { filament_process_values: false })
+    remember.mockClear()
+    await user.click(button)
+    expect(await within(dialog).findByTestId('mesh-check-repair-on')).toBeInTheDocument()
+    expect(remember).toHaveBeenCalledWith(check.slug, expect.objectContaining({ filament_process_values: false, repair_mesh: true }))
+  })
+
+  it('says so when the remembered choices cannot be read, and reads them again (#10216)', async () => {
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(2))
+    seedMeshCheck()
+    await waitFor(() => expect(items()).toHaveLength(3))
+    const read = vi.spyOn(api, 'getChoices').mockRejectedValueOnce(new Error('down'))
+    await user.click(within(item('Mesh check')).getByRole('button', { name: 'Show findings…' }))
+    const dialog = await screen.findByRole('dialog', { name: /Mesh check of/ })
+    const line = await within(dialog).findByTestId('mesh-check-choices-error')
+    expect(within(dialog).queryByRole('button', { name: 'Turn on Repair the mesh' })).not.toBeInTheDocument()
+    await user.click(within(line).getByRole('button', { name: 'Try again' }))
+    expect(await within(dialog).findByRole('button', { name: 'Turn on Repair the mesh' })).toBeInTheDocument()
+    expect(within(dialog).queryByTestId('mesh-check-choices-error')).not.toBeInTheDocument()
+    read.mockRestore()
+  })
+
+  it('says a mesh check notice was already dismissed elsewhere (#10216)', async () => {
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(2))
+    const check = seedMeshCheck()
+    await waitFor(() => expect(items()).toHaveLength(3))
+    await user.click(within(item('Mesh check')).getByRole('button', { name: 'Show findings…' }))
+    const dialog = await screen.findByRole('dialog', { name: /Mesh check of/ })
+    const dismiss = await within(dialog).findByRole('button', { name: 'Dismiss notice' })
+    await api.dismissRenderCheck(check.output_id)
+    await user.click(dismiss)
+    await waitFor(() => expect(getToasts().map((toast) => toast.title)).toContainEqual(expect.stringMatching(/was already dismissed/)))
   })
 
   it('says the mesh check still runs, with no findings panel (#10216)', async () => {

@@ -30,10 +30,14 @@ export function useMeshCheckDialog(refresh: () => void): {
             check={opened}
             open
             onOpenChange={close}
-            onDismissed={() => {
+            onDismissed={(closed) => {
               setOpened(null)
               refresh()
-              toast({ title: `Dismissed the mesh check of ${meshCheckName(opened)}` })
+              toast({
+                title: closed
+                  ? `Dismissed the mesh check of ${meshCheckName(opened)}`
+                  : `The mesh check of ${meshCheckName(opened)} was already dismissed`,
+              })
             }}
             onPrint={() => {
               setPrinting(opened)
