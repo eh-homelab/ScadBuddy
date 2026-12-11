@@ -266,12 +266,13 @@ def _busy(wall: float, *, blocked: bool = False) -> ApiError:
     uninterruptible wait, the problem says so (and carries ``blocked``), so one that
     waits for good (a store that does not answer) shows in each attempt's answer."""
     waited = " Its process waited for the server's disk or memory." if blocked else ""
+    extensions: dict[str, Any] = {"blocked": True} if blocked else {}
     return ApiError(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         f"The file is not laid out for the printer yet: this server was too busy to end"
         f" its layout within {wall:.0f} s.{waited} Try again.",
         type_=LAYOUT_BUSY_PROBLEM,
-        blocked=blocked,
+        **extensions,
     )
 
 
@@ -302,7 +303,9 @@ def _cpu_used(pid: int) -> tuple[float, bool] | None:
     """The processor time process ``pid`` has used, in seconds, and whether it is in an
     uninterruptible wait now (proc(5), ``stat``'s ``utime`` and ``stime``, and its
     ``state`` ``D``: a read or write of a disk, or memory the kernel is getting back);
-    ``None`` where they cannot be read."""
+    ``None`` where they cannot be read. The state is one sample, taken when the child is
+    stopped: a child that hangs while it moves in and out of such waits can be read
+    either way."""
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
         # After the command's name, which may hold spaces, in its brackets.
