@@ -2361,16 +2361,20 @@ def test_a_check_does_not_wait_for_a_long_tower_judgement(
         assert early.json()["errors"] == []
     assert len(towers) == 1
 
-    # While as many judgements run as may and a check waits for each, another tower
-    # choice starts none: its check answers pending, and a later check starts it.
+    # The cap is reached by a judgement that no check waits for any more, and even one
+    # that the checks have forgotten still counts while its thread runs: another tower
+    # choice starts no thread, and its check answers pending. The slot frees only when
+    # the thread ends (below, where the same choice is judged).
     other = {**asked, "prime_tower": {"enabled": True, "no_sparse_layers": True}}
     monkeypatch.setattr(print_run, "TOWERS_RUNNING", 1)
-    (held,) = print_run._CHECK_TOWERS
-    print_run._TOWER_WAITERS[held] += 1
+    assert not print_run._TOWER_WAITERS
+    kept = dict(print_run._CHECK_TOWERS)
+    print_run._CHECK_TOWERS.clear()
     crowded = client.post(f"/api/v1/print/outputs/{output_id}/check", json=other)
-    del print_run._TOWER_WAITERS[held]
+    print_run._CHECK_TOWERS.update(kept)
     assert crowded.status_code == 200, crowded.text
     assert crowded.json()["prime_tower_pending"] is True
+    assert crowded.json()["prime_tower"] is None
     assert len(towers) == 1
 
     # It ends with no check waiting: the next check reads it and judges nothing again.

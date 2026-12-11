@@ -271,9 +271,9 @@ large file, and each one runs on and gives its answer to a later check:
   choice (`_tower_key`) in the API process that answered. A check that reaches another
   replica starts that replica's own judgement. The wait bounds the judgement only: the
   check reads the file and hashes it for that key first. At most `TOWERS_RUNNING`
-  judgements run at a time. Past that, a new tower choice takes the place of a running
-  judgement that no check waits for (`_room_for_tower`); when a check waits for each
-  one, the new check answers pending and starts none. A
+  judgements run at a time (`_room_for_tower`, over `_TOWER_WORK`). A judgement counts
+  until its layout thread returns, also when no check waits for it any more, and none is
+  cancelled. Past the cap a check answers pending and starts none. A
   judgement that failed with no check waiting is kept, and the next check of its key
   answers that failure.
 

@@ -1929,16 +1929,20 @@ _CHECK_TOWERS: OrderedDict[_TowerKey, asyncio.Task[TowerCheck | None]] = Ordered
 TOWERS_KEPT = 32
 #: How many judgements may run at one time. A judgement lays out the whole file in a
 #: thread and outlives its request, and each tower choice the dialog sends is a new one.
-#: Past this, a new choice takes the place of the oldest running judgement that no
-#: check waits for (:func:`_room_for_tower`); with every one waited for, the check
-#: answers pending and starts nothing, and a later check starts it.
+#: Past this, a check answers pending and starts nothing; a later check starts it.
 TOWERS_RUNNING = 2
+#: The judgements whose work still runs, whatever :data:`_CHECK_TOWERS` holds: the cap
+#: counts these. A judgement is never cancelled, because a cancel would end the task
+#: and leave its layout thread running uncounted. So a judgement leaves this set only
+#: when its thread has returned.
+_TOWER_WORK: set[asyncio.Task[TowerCheck | None]] = set()
 #: The checks that wait for each judgement now.
 _TOWER_WAITERS: Counter[_TowerKey] = Counter()
 
 
 def forget_tower_checks() -> None:
-    """Drop every tower judgement a check started or kept."""
+    """Drop every tower judgement a check started or kept. A judgement that still runs
+    stays counted until it ends."""
     _CHECK_TOWERS.clear()
     _TOWER_WAITERS.clear()
 
@@ -1985,18 +1989,15 @@ def _tower_ended(key: _TowerKey, ended: asyncio.Task[TowerCheck | None]) -> None
 
 
 def _room_for_tower() -> bool:
-    """Whether one more judgement may start. At the cap, the oldest running judgement
-    that no check waits for is cancelled and dropped: it is of a tower choice the
-    dialog has left, and the current choice must not wait behind it. Its layout thread
-    runs to its end; only its answer is dropped."""
-    running = [key for key, task in _CHECK_TOWERS.items() if not task.done()]
-    if len(running) < TOWERS_RUNNING:
-        return True
-    for key in running:
-        if not _TOWER_WAITERS[key]:
-            _CHECK_TOWERS.pop(key).cancel()
-            return True
-    return False
+    """Whether one more judgement may start: fewer than :data:`TOWERS_RUNNING` still
+    run. A judgement of a tower choice the dialog has left counts until its thread
+    returns, so a caller cannot start threads past the cap by asking for many files or
+    choices. A task of a closed event loop (a test's earlier app) never ends and is
+    not counted."""
+    loop = asyncio.get_running_loop()
+    for task in [task for task in _TOWER_WORK if task.done() or task.get_loop() is not loop]:
+        _TOWER_WORK.discard(task)
+    return len(_TOWER_WORK) < TOWERS_RUNNING
 
 
 async def check_tower_soon(
@@ -2026,6 +2027,8 @@ async def check_tower_soon(
         # The bytes go with the task: the request's client is closed by the time it ends.
         running = asyncio.create_task(check_tower(None, source, request, printer_model, payload))
         _CHECK_TOWERS[key] = running
+        _TOWER_WORK.add(running)
+        running.add_done_callback(_TOWER_WORK.discard)
         running.add_done_callback(partial(_tower_ended, key))
     _TOWER_WAITERS[key] += 1
     try:
