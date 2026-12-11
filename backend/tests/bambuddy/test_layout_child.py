@@ -410,6 +410,7 @@ def test_a_child_out_of_clock_time_is_busy_unless_it_hung() -> None:
     assert "waited for the server's disk or memory" in blocked.detail
     assert blocked.extensions == {"blocked": True}
     assert "waited for" not in worked.detail
+    assert worked.extensions == {}
 
 
 def test_a_directory_that_memory_backs_is_told_from_one_on_disk(tmp_path: Path) -> None:
