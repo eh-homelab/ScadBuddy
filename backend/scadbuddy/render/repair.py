@@ -123,6 +123,7 @@ from scadbuddy.render.bambu3mf import (
     object_model,
     parse_model,
     rezipped,
+    signed_volume,
 )
 from scadbuddy.render.geometry import (
     BED_GAP_MIN_MM,
@@ -912,7 +913,8 @@ def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
                     continue
                 vertices, faces = written
                 part.report.triangles_after = len(faces)
-                part.report.volume_after_mm3 = _volume(part.solid)
+                # Of the mesh as written: less the pieces the rounding left with no volume.
+                part.report.volume_after_mm3 = abs(signed_volume(vertices, faces))
                 part.report.changed = True
                 changed[part.report.file] = object_model(
                     ColourPart(
