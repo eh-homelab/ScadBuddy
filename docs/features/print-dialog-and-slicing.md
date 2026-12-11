@@ -285,6 +285,72 @@ spans): before the change the first check took 7.6 s, of which the tower's judge
 check answered `prime_tower_pending` in 3.8 s and the next check answered the tower in
 4.2 s. On prod the same file's first check took 46.8 s before the change (#10194).
 
+### The background mesh check
+
+Each saved output's model is checked without a request waiting for it (#10216). When an
+output is saved the API hears `output.created` (`render_checks/checks.py`
+`listen_for_outputs`, wired in `main.py` `_flow_triggers`) and `RenderChecks.check`
+runs:
+
+- **Where it measures.** On a deployment with a blob store the API starts the
+  Standalone Activity `mesh_check` on the render worker's queue
+  `<render queue>-mesh-repair` (`workflows/mesh_check.py`), one run per file's sha256
+  and `render/geometry.py` `ANALYSIS_VERSION`. The activity reads the file through a
+  transfer URL and measures every plate in a child process
+  (`render/geometry_child.py`), under the analysis's own caps. It answers the analyses
+  in its result, so the worker needs no route and no database. With no blob store the
+  API measures the file itself, as the print dialog's first read does.
+- **What it keeps.** Each plate's analysis is written where the print dialog reads it
+  (`library/outputs.py` `OutputStore.keep_geometry`, the `output_derived` rows of
+  `OutputStore.geometry`). So `POST /analyzers/run` and the print check of that file
+  read the kept analysis and do not measure the file again
+  (`tests/api/test_render_checks.py`
+  `test_a_saved_output_is_checked_and_the_dialog_reads_the_kept_analysis`).
+- **What it judges.** The mesh rules that need no print choice
+  (`render_checks/checks.py` `MESH_RULES`: SB1001, SB1002, SB1004, SB1005, SB1006),
+  with the analyzer decisions of the output's scopes applied, so a dismissed finding
+  is not counted.
+- **What it records.** One row of `render_checks` per file's sha256 and analysis
+  version (`render_checks/store.py`): `pending`, then `clean`, `open`, `dismissed` or
+  `failed`. A row is `open` when a finding is at or above the setting
+  `render_mesh_check_severity` (`warning` by default). Only the write that ends a
+  pending row announces it (`needs_you.changed` of source `mesh_checks`, realtime
+  topic `needs-you:mesh_checks`), so one file gives one notice, on any number of API
+  replicas and after any number of checks. The row names an output that holds the
+  file, which the notice opens. When that output is deleted the row stays, and the
+  oldest other output of the same file takes it (`RenderCheckStore.adopt`, on
+  `output.deleted` and in the sweep); until one does, the notice is not listed.
+- **When it fails.** A check that raised (Temporal or the database did not answer) is
+  tried again in the process (`RETRY_DELAYS`), and a row left `pending` is checked
+  again at each API start and each `bus.resync` (`RenderChecks.sweep`), which also
+  checks every output saved in the last hour that no row names. A file the analysis
+  cannot read, or whose run on the worker failed, is `failed` and gets no notice. A
+  `failed` row is begun again by the sweep, or when its file is saved again, after
+  `RETRY_FAILED_AFTER` and until it was begun `FAILED_ATTEMPTS` times
+  (`render_checks.attempts`). A file whose analyses are too large to carry
+  (`too_large`) is not begun again. A worker of another build that answers at another
+  `ANALYSIS_VERSION` gives `version_mismatch`, a failure that is begun again, and the
+  next attempt starts a new run and does not read the old answer
+  (`RenderChecks._on_worker`).
+
+The setting `render_mesh_check` (on by default) turns the check off. The routes are
+`api/render_checks.py`: `GET /render-checks` lists the notices that wait,
+`GET /render-checks/{output_id}` answers the output's check and one plate's findings
+from the kept analysis, and `POST /render-checks/{output_id}/dismiss` closes a notice
+(`dismissed` is false when none waited). The check a read answers names the output
+asked for. An output saved less than `LEFT_PENDING` ago whose check has no row yet
+reads as `pending` (`RenderChecks.of_output`): its `output.created` is still on its
+way to the listener.
+The check starts from a saved output and not from a bare render job, because the kept
+analysis, the decisions' scopes and the print dialog are all keyed by a saved output.
+
+**The assistant.** The agent's `get_output` and `render_model` (with `save_output`)
+answer the check as `mesh_check` (`agent/src/tools/meshChecks.ts` `meshCheckOf`): the
+state, `pending` while the check runs, and the findings of the kept analysis. A check
+that cannot be read is said there and does not fail the tool. `get_render_job` says that
+a finished job is checked once it is saved. `list_mesh_checks` lists the notices that
+wait and `dismiss_mesh_check` closes one (`agent/test/meshChecks.test.ts`).
+
 ## Code
 
 - UI: `frontend/src/components/PrintPicker.tsx:370` (design notes `:141-163`), steps in

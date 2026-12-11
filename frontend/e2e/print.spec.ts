@@ -344,8 +344,6 @@ test.describe('print dialog', () => {
     await expect(select).toHaveAttribute('title', long)
   })
 
-  // #944 — at phone width every slot's fieldset and spool rows ran past the screen's
-  // right edge, cutting off the grams, the "rests on" badge and the "prints in" colour.
   test('cuts a long value of a spool filter inside the dialog at phone width (#10220)', async ({ page }) => {
     const dialog = await openDialog(page)
     await page.setViewportSize({ width: 390, height: 844 })
@@ -372,6 +370,8 @@ test.describe('print dialog', () => {
     }
   })
 
+  // #944 — at phone width every slot's fieldset and spool rows ran past the screen's
+  // right edge, cutting off the grams, the "rests on" badge and the "prints in" colour.
   test('keeps the slots and spool rows inside the screen at phone width', async ({ page }) => {
     // Opened at desktop width: reaching the Print button on a phone is #362's problem.
     const dialog = await openDialog(page)
