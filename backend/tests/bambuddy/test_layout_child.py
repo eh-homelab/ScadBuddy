@@ -228,7 +228,7 @@ async def test_a_wait_for_the_slot_counts_against_the_layouts_time(
     payload: bytes, tmp_path: Path
 ) -> None:
     """The wait and the run share one budget, so a layout behind a slow one ends inside
-    its activity's time, as an error that may be tried again."""
+    its activity's time. A wait that takes the whole budget may be tried again."""
     jobs = tmp_path / "jobs"
     jobs.mkdir()
     busy = ChildLayouts(directory=jobs, timeout=0.2)
@@ -239,6 +239,37 @@ async def test_a_wait_for_the_slot_counts_against_the_layouts_time(
 
     assert busy.most_running == 0
     assert list(jobs.iterdir()) == []
+
+
+async def test_a_layout_that_waited_and_then_ran_out_of_time_may_be_tried_again(
+    payload: bytes, tmp_path: Path
+) -> None:
+    """Its child had only what the wait left, so running past that says nothing of the
+    file: never the refusal `layout-stopped`."""
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    busy = ChildLayouts(directory=jobs, timeout=0.6)
+    gate = busy._slots.semaphore()
+
+    await gate.acquire()
+    waiting = asyncio.ensure_future(busy.laid_out(payload, H2C, None))
+    await asyncio.sleep(0.2)
+    gate.release()
+    with pytest.raises(LayoutsBusyError, match="waited for other layouts"):
+        await waiting
+
+    assert busy.most_running == 1
+    assert busy.running == 0
+    assert list(jobs.iterdir()) == []
+
+
+async def test_another_layout_than_the_sends_is_refused_where_layouts_are_set(
+    payload: bytes, layouts: ChildLayouts
+) -> None:
+    with pytest.raises(TypeError):
+        await laid_out_for(payload, H2C, lambda found, _target: found)
+
+    assert await laid_out_for(payload, H2C, _laid_out_for) == _laid_out_for(payload, H2C)
 
 
 async def test_a_child_the_kernel_stops_is_refused_once(
@@ -392,3 +423,20 @@ async def test_a_cancelled_wait_for_a_file_slot_takes_none(
             await waiting
 
     assert not file_slots._FILES.semaphore().locked()
+
+
+def test_a_refusal_with_an_extension_that_is_not_json_stays_a_refusal(
+    payload: bytes, tmp_path: Path
+) -> None:
+    def refuses(*_: object) -> bytes:
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "no", slots={2, 1})
+
+    layout_child._write_job(tmp_path, payload, H2C, None)
+
+    assert layout_child.main([str(tmp_path)], refuses) == 0
+    with pytest.raises(ApiError) as refused:
+        layout_child._read_answer(tmp_path, payload)
+
+    assert refused.value.status == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert refused.value.detail == "no"
+    assert refused.value.extensions == {"slots": str({1, 2})}

@@ -636,10 +636,13 @@ async def laid_out_for(
     layout's thread runs it. A repair that cannot be run is `MeshRepairNotRunError`
     (#10219), for the send, the native copy and the printer export alike. With the
     process's layouts set (:func:`use_layouts`, #10237) the layout runs there, always as
-    :func:`_laid_out_for`."""
+    :func:`_laid_out_for`: another ``layout`` is a `TypeError` there."""
     mended = await _repaired_first(payload, target)
     layouts = _LAYOUTS
     if layouts is not None:
+        if layout is not None and layout is not _laid_out_for:
+            # Said rather than dropped: the process's layouts run `_laid_out_for` only.
+            raise TypeError("a process with its layouts set runs no layout of the caller's own")
         return await layouts.laid_out(payload, target, mended)
     layout = layout or _laid_out_for
     if mended is None:

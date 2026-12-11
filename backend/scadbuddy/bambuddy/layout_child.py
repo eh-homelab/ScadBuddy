@@ -130,7 +130,10 @@ def main(argv: list[str], layout: Callable[..., bytes] = _laid_out_for) -> int:
                     "type": refused.type,
                     "headers": refused.headers,
                     "extensions": refused.extensions,
-                }
+                },
+                # An extension that is not JSON crosses as its text: the refusal stays
+                # the layout's own.
+                default=str,
             )
         )
         return 0
@@ -226,12 +229,16 @@ class ChildLayouts:
 
     async def laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
         """`send._laid_out_for` in a child, once one of the process's slots is free. The
-        wait for the slot and the child's run share one budget, ``timeout``: a caller
-        whose wait takes all of it gets `LayoutsBusyError`, and the child gets what the
-        wait left."""
+        wait for the slot and the child's run share one budget, ``timeout``, and the
+        child gets what the wait left. A caller that had to wait and whose budget then
+        ran out, in the wait or in its child's run, gets `LayoutsBusyError`, which may
+        be tried again; only a child that had the whole budget to itself is refused as
+        stopped."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._timeout
         gate = self._slots.semaphore()
+        # Read before the acquire, with no suspension between: whether this caller waits.
+        queued = gate.locked()
         try:
             async with asyncio.timeout_at(deadline):
                 await gate.acquire()
@@ -240,23 +247,24 @@ class ChildLayouts:
                 f"no layout slot came free within {self._timeout:.0f} s"
             ) from None
         try:
-            return await self._laid_out(payload, target, mended, deadline - loop.time())
+            budget = deadline - loop.time() if queued else self._timeout
+            return await self._laid_out(payload, target, mended, budget, queued)
         finally:
             gate.release()
 
     async def _laid_out(
-        self, payload: bytes, target: Target, mended: bytes | None, budget: float
+        self, payload: bytes, target: Target, mended: bytes | None, budget: float, queued: bool
     ) -> bytes:
         # Made on the loop: a cancel cannot arrive between its making and the `try`.
         directory = Path(tempfile.mkdtemp(prefix="scadbuddy-layout-", dir=self._directory))
         try:
             await asyncio.to_thread(_write_job, directory, payload, target, mended)
-            await self._run(directory, budget)
+            await self._run(directory, budget, queued)
             return await asyncio.to_thread(_read_answer, directory, payload)
         finally:
             await asyncio.shield(asyncio.to_thread(shutil.rmtree, directory, True))
 
-    async def _run(self, directory: Path, budget: float) -> None:
+    async def _run(self, directory: Path, budget: float, queued: bool) -> None:
         starting = asyncio.ensure_future(
             asyncio.create_subprocess_exec(
                 sys.executable,
@@ -279,7 +287,7 @@ class ChildLayouts:
         try:
             _, stderr = await asyncio.wait_for(child.communicate(), max(budget, 0.0))
         except TimeoutError:
-            if budget < self._timeout:
+            if queued:
                 # The wait for the slot took part of the budget: a retry may finish.
                 raise LayoutsBusyError(
                     f"the layout waited for other layouts and ran past what was left of"
