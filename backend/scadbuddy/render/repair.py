@@ -70,7 +70,9 @@ repairer says (:func:`use_repairer`). The API's is ``slicing/mesh_repair.py``
 (``workflows/mesh_repair.py``), which runs :func:`repair_3mf` in a child process
 (``render/repair_child.py``), with the repaired file kept in the blob store by the
 file's sha256 and :data:`REPAIR_VERSION`, for every API replica and the print worker.
-The print worker's is the API's route (``crud/print.py`` ``RemoteMeshRepairs``). A
+The print worker's is the API's route (``crud/print.py`` ``RemoteMeshRepairs``), and
+that process keeps no repaired file of its own (:func:`use_repairer` ``keep``, #10237):
+each send reads the kept file through the route. A
 repairer that cannot run the repair raises :class:`RepairUnavailableError`. With
 no blob store (a one-process run, most tests) the repair runs in the caller's process,
 in a thread.
@@ -794,6 +796,8 @@ Repairer = Callable[[bytes], Awaitable[tuple[bytes, "RepairReport"]]]
 #: must run in this process (a deployment with no blob store).
 RepairerSource = Callable[[], Repairer | None]
 _REPAIRERS: RepairerSource | None = None
+#: Whether :func:`repaired` keeps the repairer's files in this process (:func:`_keep`).
+_KEEPS_REMOTE = True
 
 
 class RepairUnavailableError(Exception):
@@ -811,14 +815,17 @@ class RepairUnavailableError(Exception):
     again: bool = False
 
 
-def use_repairer(source: RepairerSource | None) -> RepairerSource | None:
+def use_repairer(source: RepairerSource | None, *, keep: bool = True) -> RepairerSource | None:
     """Send this process's repairs where ``source`` says (:func:`repaired`); ``None``
     runs them in this process again. The source it replaces comes back, for the caller
     to restore. The API sets its own (`slicing/component.py` `Slicing.repairer`) and the
     print worker the API's route (`crud/print.py` `RemoteMeshRepairs`), so no repair
-    runs in a pod too small for it (#10190)."""
-    global _REPAIRERS
+    runs in a pod too small for it (#10190). With ``keep`` off this process keeps none
+    of the repairer's files (:data:`_REPAIRED`) and asks the repairer each time: the
+    print worker's, whose repairer reads the kept file from the blob store (#10237)."""
+    global _REPAIRERS, _KEEPS_REMOTE
     previous, _REPAIRERS = _REPAIRERS, source
+    _KEEPS_REMOTE = keep
     return previous
 
 
@@ -830,10 +837,13 @@ def repairer() -> Repairer | None:
 async def repaired(payload: bytes) -> tuple[bytes, RepairReport]:
     """The repair of ``payload``, kept by its hash as :func:`repaired_3mf` keeps it:
     from this process's kept repairs, else from the process's repairer
-    (:func:`use_repairer`), else run here in a thread."""
+    (:func:`use_repairer`), else run here in a thread. A process whose repairer was set
+    with ``keep`` off keeps nothing and asks its repairer."""
     remote = repairer()
     if remote is None:
         return await asyncio.to_thread(repaired_3mf, payload)
+    if not _KEEPS_REMOTE:
+        return await remote(payload)
     key = await asyncio.to_thread(repair_key, payload)
     kept = kept_repair(key)
     if kept is not None:

@@ -172,6 +172,14 @@ flowchart LR
   CRUD route (`scadbuddy/api/crud_print.py:2242`).
 - **Talks to.** The API, Temporal, Bambuddy, printers over MQTT and FTPS
   (`scadbuddy/printers/lan.py:65-67`).
+- **Memory.** A print's plan and a preview slice lay the 3MF out for the printer. Each
+  layout runs in a child process, one at a time (`scadbuddy/bambuddy/layout_child.py`
+  `ChildLayouts`, #10237), so the worker's own process holds the file as found, the
+  repaired file and the laid-out file only, and no mesh. The worker runs no mesh repair
+  (the render worker does, #10190) and keeps no repaired file. A print's plan and a
+  preview slice's run take one of the process's file slots before they read the file
+  (`scadbuddy/bambuddy/file_slots.py` `holding_a_file`). The measured numbers are in
+  `layout_child.py`'s docstring.
 
 ## Projects worker
 
