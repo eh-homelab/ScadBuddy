@@ -333,9 +333,23 @@ runs:
   `RETRY_FAILED_AFTER` and until it was begun `FAILED_ATTEMPTS` times
   (`render_checks.attempts`). A file whose analyses are too large to carry
   (`too_large`) is not begun again. A worker of another build that answers at another
-  `ANALYSIS_VERSION` gives `version_mismatch`, a failure that is begun again, and the
+  `ANALYSIS_VERSION` gives `version_mismatch`, a failure that is begun again however
+  many times it was begun (`render_checks/store.py` `NOT_COUNTED`), and the
   next attempt starts a new run and does not read the old answer
   (`RenderChecks._on_worker`).
+
+**The notice.** The frontend reads `GET /render-checks` as one more "Needs you" source
+(`frontend/src/lib/meshChecks.ts` `useMeshChecks`, on the realtime topic
+`needs-you:mesh_checks`; kind `mesh-check` in `lib/needsYou.ts`), so the bell counts it,
+the page toasts it and a hidden tab notifies the OS, as for the other kinds. The row's
+"Show findings…" opens `components/print/MeshCheckDialog.tsx`, a dialog the shell owns
+(`useMeshCheckDialog`). It shows the print dialog's own `AnalyzerPanel`, fed the stored
+report of `GET /render-checks/{output_id}` through the panel's `analysis` prop, so a
+finding is suppressed there as in the print dialog and nothing is measured again. Its
+actions: "Open the print dialog" (the output's `PrintPicker`), "Turn on Repair the
+mesh" (the model's remembered choice `repair_mesh`, #10166) and "Dismiss notice".
+Tests: `components/activity/NeedsYou.test.tsx`, e2e `e2e/mesh-check.spec.ts` (phone
+width, and Bambuddy's sandboxed frame); mocks `mocks/features/renderChecks.ts`.
 
 The setting `render_mesh_check` (on by default) turns the check off. The routes are
 `api/render_checks.py`: `GET /render-checks` lists the notices that wait,

@@ -415,6 +415,14 @@ same way, `vite.config.ts`).
   the other kinds. A task that ends, is answered or is cancelled leaves with the next read.
   Mocks: `mocks/features/tasks.ts` `NOTIFY_TASK`, `BLOCK_TASK` (added with `addTask`) and an
   ended task in the defaults.
+- Mesh checks (#10216): `lib/meshChecks.ts` `useMeshChecks` reads `GET /render-checks` on the
+  realtime topic `needs-you:mesh_checks`, and each check is the kind `mesh-check` (source
+  `mesh-checks`, key `mesh-check:<sha256>`). The shell owns the dialog
+  (`components/print/useMeshCheckDialog.tsx`, `NeedsYou.showMeshCheck`):
+  `MeshCheckDialog.tsx` feeds the stored report to `AnalyzerPanel` (`analysis`), and offers the
+  output's print dialog, the model's remembered "Repair the mesh" and the notice's dismissal.
+  Mocks: `mocks/features/renderChecks.ts` `seedMeshCheck`, or `"1"` under `sessionStorage`
+  `MESH_CHECK_SEED_KEY`; e2e `e2e/mesh-check.spec.ts`.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
   "Dry box" switch in the place editor, `components/filament/LocationEditor.tsx`, shown only for a dry-storage kind, sets
   capacity 1; a 422 `box_has_many` shows its text). `lib/homeReturns.ts` `useHomeReturns` reads
@@ -792,9 +800,10 @@ same way, `vite.config.ts`).
   requests with the `sessionStorage` key `scadbuddy.mock.pending-input`
   (`mocks/features/pendingInput.ts`). The sources other than the agent's read on realtime topics,
   not a timer (#9258, `lib/followedRead.ts` `useFollowedRead`): the awaited spools and trays on
-  `print-runs` (each `print.run`); the home returns, the unknown trays and the grants on
+  `print-runs` (each `print.run`); the home returns, the unknown trays, the grants and the mesh checks on
   `needs-you:<list>`, the event `needs_you.changed` that database triggers publish at commit for
-  the writes that change the list (migrations `*_needs_you_*.sql`); the grants on
+  the writes that change the list (migrations `*_needs_you_*.sql`), and that the API publishes for
+  `mesh_checks` (`render_checks/checks.py`); the grants on
   `flows` too; the notify tasks on `tasks`. A hidden tab reads on a signal only while OS notifications are granted (so the
   new item is still notified), and otherwise once when it is shown again; a shown tab reads each
   `FALLBACK_MS`, or each `UNAVAILABLE_POLL_MS` while the socket is unavailable. The mocks announce
