@@ -21,7 +21,7 @@ from temporalio import activity
 from scadbuddy.bambuddy.archive_cache import ArchiveCache
 from scadbuddy.bambuddy.client import client_for, maybe_client
 from scadbuddy.bambuddy.component import ARCHIVE_CACHE
-from scadbuddy.bambuddy.file_slots import holding_a_file
+from scadbuddy.bambuddy.file_slots import LAYOUT_ACTIVITY_TIMEOUT, holding_a_file
 from scadbuddy.bambuddy.linking import owned_queue_items
 from scadbuddy.bambuddy.output_reader import LocalOutputs, OutputReader, invalid_meta, require
 from scadbuddy.bambuddy.preview import start_preview
@@ -403,12 +403,15 @@ def bambuddy_kinds_over(
         # #4433) can slice again: that costs one slice and queues nothing. ``sb`` (#6262
         # Task 5) was the route's read of the SB spools, not the client's request: out of
         # the key, so a repeat is its first answer whatever has changed since (§4.2). No
-        # route sends it since Task 6; it stays unkeyed for a request sent before.
+        # route sends it since Task 6; it stays unkeyed for a request sent before. Its
+        # run lays the 3MF out, which waits its turn and may run long on a busy server
+        # (#10276), so it has the layout's time; it heartbeats all the while.
         OperationKind(
             "preview_slice",
             no_check,
             preview_run,
             run_attempts=3,
+            run_timeout=LAYOUT_ACTIVITY_TIMEOUT,
             answers_running=True,
             unkeyed=frozenset({"sb"}),
         ),

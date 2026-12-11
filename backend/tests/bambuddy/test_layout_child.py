@@ -17,16 +17,16 @@ from typing import Any
 import pytest
 import trimesh
 from fastapi import status
+from temporalio.testing import ActivityEnvironment
 
 from scadbuddy.bambuddy import file_slots, layout_child
-from scadbuddy.bambuddy.errors import PLATE_FIT_PROBLEM
-from scadbuddy.bambuddy.file_slots import LoopGate, holding_a_file
+from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, PLATE_FIT_PROBLEM, tried_again
+from scadbuddy.bambuddy.file_slots import LAYOUT_ACTIVITY_TIMEOUT, LoopGate, holding_a_file
 from scadbuddy.bambuddy.layout_child import (
     LAYOUT_STOPPED_PROBLEM,
     ChildLayouts,
     LayoutChildFailedError,
     LayoutRaisedError,
-    LayoutsBusyError,
 )
 from scadbuddy.bambuddy.send import (
     MeshRepairNotRunError,
@@ -42,6 +42,8 @@ from scadbuddy.render.plate import plate_for
 from scadbuddy.render.repair import RepairReport, RepairUnavailableError
 from scadbuddy.render.split import ColourPart
 from scadbuddy.render.thumbnail import render_plate_thumbnails
+from scadbuddy.workflows.print_activities import plan_failed
+from scadbuddy.workflows.printing import PLAN_TIMEOUT
 
 H2C = Target(plate_for("Bambu Lab H2C"), "0.4", ("#101010", "#F0F0F0"))
 BACKEND = Path(__file__).resolve().parents[2]
@@ -157,10 +159,13 @@ async def test_an_exception_of_the_layout_names_its_type(
     assert _jobs(layouts) == []
 
 
-async def test_layouts_run_one_at_a_time(payload: bytes, layouts: ChildLayouts) -> None:
-    laid = await asyncio.gather(*(laid_out_for(payload, H2C) for _ in range(3)))
+async def test_layouts_run_one_at_a_time(tmp_path: Path, layouts: ChildLayouts) -> None:
+    files = _other_files(tmp_path, 3)
 
-    assert len(set(laid)) == 1
+    laid = await asyncio.gather(*(laid_out_for(file, H2C) for file in files))
+
+    assert len(set(laid)) == 3
+    assert layouts.started == 3
     assert layouts.most_running == 1
 
 
@@ -207,101 +212,221 @@ async def test_a_repairer_that_keeps_nothing_is_asked_each_time(payload: bytes) 
     assert repair.kept_report(repair.repair_key(payload)) is None
 
 
-async def test_a_child_past_its_time_is_stopped_and_refused_once(
-    payload: bytes, tmp_path: Path
+def _other_files(tmp_path: Path, count: int) -> list[bytes]:
+    """``count`` files that differ, so no two of their layouts are one layout."""
+    return [
+        _three_mf(tmp_path / f"part-{index}.3mf", *_boxes(size=10.0 + index))
+        for index in range(count)
+    ]
+
+
+async def test_callers_behind_a_slow_child_all_get_a_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """#10276: several callers, one slot, a slow child. A layout's time is its child's
+    own run, so the callers at the back, whose wait alone is longer than a child may
+    run, get their layouts too."""
+    monkeypatch.setenv("SCADBUDDY_TEST_LAYOUT_SLOW", "6")
+    monkeypatch.setattr(layout_child, "CHILD_MODULE", "tests.bambuddy.layout_child_raises")
     jobs = tmp_path / "jobs"
     jobs.mkdir()
-    slow = ChildLayouts(directory=jobs, timeout=0.05)
+    files = _other_files(tmp_path, 5)
+    # Each child sleeps 6 s of its 20 s, so a slow runner has room; the last caller
+    # waits for four of them, 24 s at least.
+    queued = ChildLayouts(directory=jobs, wall=20.0)
+
+    laid = await asyncio.gather(
+        *(queued.laid_out(file, H2C, None) for file in files), return_exceptions=True
+    )
+
+    assert [each if isinstance(each, BaseException) else "laid out" for each in laid] == [
+        "laid out"
+    ] * 5
+    assert laid == [_laid_out_for(file, H2C) for file in files]
+    assert queued.started == 5
+    assert queued.most_running == 1
+    assert list(jobs.iterdir()) == []
+
+
+async def test_layouts_of_one_file_for_one_target_share_one_child(
+    payload: bytes, layouts: ChildLayouts
+) -> None:
+    """A dialog's check, its preview and a print's plan that come together lay the file
+    out once. Another target is another layout."""
+    other = Target(plate_for("Bambu Lab H2C"), "0.4", ("#F0F0F0", "#101010"))
+    # A copy of the bytes: what names a layout is the content, not the object.
+    again = bytes(bytearray(payload))
+
+    first, second, third, recoloured = await asyncio.gather(
+        laid_out_for(payload, H2C),
+        laid_out_for(again, H2C),
+        laid_out_for(payload, H2C),
+        laid_out_for(payload, other),
+    )
+
+    assert first == second == third == _laid_out_for(payload, H2C)
+    assert recoloured == _laid_out_for(payload, other)
+    assert recoloured != first
+    assert layouts.started == 2
+
+
+async def test_a_layout_asked_again_is_the_kept_one(payload: bytes, tmp_path: Path) -> None:
+    """The preview's layout serves the plan that follows it on the same worker."""
+    keeping = ChildLayouts(directory=tmp_path)
+    first = await keeping.laid_out(payload, H2C, None)
+    again = await keeping.laid_out(payload, H2C, None)
+
+    assert again == first == _laid_out_for(payload, H2C)
+    assert keeping.started == 1
+
+    nothing_kept = ChildLayouts(directory=tmp_path, keep=0)
+    await nothing_kept.laid_out(payload, H2C, None)
+    await nothing_kept.laid_out(payload, H2C, None)
+    assert nothing_kept.started == 2
+
+
+async def test_the_kept_layouts_have_a_bound(payload: bytes, tmp_path: Path) -> None:
+    """The oldest kept layout goes when the newest takes its room."""
+    laid = len(_laid_out_for(payload, H2C))
+    other = _three_mf(tmp_path / "other.3mf", *_boxes(size=12.0))
+    # Room for one layout of these files, not for two.
+    keeping = ChildLayouts(directory=tmp_path, keep=laid + laid // 2)
+
+    await keeping.laid_out(payload, H2C, None)
+    await keeping.laid_out(other, H2C, None)
+    assert keeping.started == 2
+    await keeping.laid_out(other, H2C, None)
+    assert keeping.started == 2
+    await keeping.laid_out(payload, H2C, None)
+    assert keeping.started == 3
+
+
+async def test_a_kept_layout_that_is_the_file_as_found_is_the_callers_own_file(
+    tmp_path: Path,
+) -> None:
+    keeping = ChildLayouts(directory=tmp_path)
+    as_found = b"not a 3MF of any layout"
+    same = bytes(bytearray(as_found))
+
+    assert await keeping.laid_out(as_found, H2C, None) is as_found
+    assert await keeping.laid_out(same, H2C, None) is same
+    assert keeping.started == 1
+
+
+async def test_a_refused_layout_is_not_kept(tmp_path: Path) -> None:
+    wide = _three_mf(tmp_path / "wide.3mf", *_boxes(size=400.0))
+    keeping = ChildLayouts(directory=tmp_path)
+
+    for _ in range(2):
+        with pytest.raises(ApiError) as refused:
+            await keeping.laid_out(wide, H2C, None)
+        assert refused.value.type == PLATE_FIT_PROBLEM
+    assert keeping.started == 2
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the kernel's RLIMIT_CPU")
+async def test_a_child_past_its_processor_time_is_refused_once(
+    payload: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit that says a file is too large: the child's own processor time."""
+    monkeypatch.setenv("SCADBUDDY_TEST_LAYOUT_SPINS", "1")
+    monkeypatch.setattr(layout_child, "CHILD_MODULE", "tests.bambuddy.layout_child_raises")
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    # Its imports are inside the limit (about 3 s); the clock limit is far away.
+    large = ChildLayouts(directory=jobs, cpu=8.0, wall=600.0)
 
     with pytest.raises(ApiError) as stopped:
-        await slow.laid_out(payload, H2C, None)
+        await large.laid_out(payload, H2C, None)
 
     assert stopped.value.status == status.HTTP_503_SERVICE_UNAVAILABLE
     assert stopped.value.type == LAYOUT_STOPPED_PROBLEM
-    assert "ran past the" in stopped.value.detail
-    assert slow.running == 0
+    assert "more than 8 s of processor time" in stopped.value.detail
+    assert "too large" in stopped.value.detail
+    assert not tried_again(stopped.value)
+    assert large.running == 0
     assert list(jobs.iterdir()) == []
 
 
-async def test_a_wait_for_the_slot_counts_against_the_layouts_time(
-    payload: bytes, tmp_path: Path
-) -> None:
-    """The wait and the run share one budget, so a layout behind a slow one ends inside
-    its activity's time. A wait that takes the whole budget may be tried again."""
-    jobs = tmp_path / "jobs"
-    jobs.mkdir()
-    busy = ChildLayouts(directory=jobs, timeout=0.2)
-
-    async with busy._slots.semaphore():
-        with pytest.raises(LayoutsBusyError):
-            await busy.laid_out(payload, H2C, None)
-
-    assert busy.most_running == 0
-    assert list(jobs.iterdir()) == []
-
-
-async def test_a_layout_that_waited_and_then_ran_out_of_time_may_be_tried_again(
-    payload: bytes, tmp_path: Path
-) -> None:
-    """Its child had only what the wait left, so running past that says nothing of the
-    file: never the refusal `layout-stopped`."""
-    jobs = tmp_path / "jobs"
-    jobs.mkdir()
-    busy = ChildLayouts(directory=jobs, timeout=0.6)
-    gate = busy._slots.semaphore()
-
-    await gate.acquire()
-    waiting = asyncio.ensure_future(busy.laid_out(payload, H2C, None))
-    # More than half of its time: a slower runner only leaves the child less.
-    await asyncio.sleep(0.4)
-    gate.release()
-    with pytest.raises(LayoutsBusyError, match="waited for other layouts"):
-        await waiting
-
-    assert busy.most_running == 1
-    assert busy.running == 0
-    assert list(jobs.iterdir()) == []
-
-
-async def test_a_layout_that_waited_a_moment_and_ran_past_its_time_is_refused_once(
+async def test_a_child_past_its_clock_time_with_processor_time_left_may_be_tried_again(
     payload: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#10270 from the call to the refusal: the slot was held when the layout came, its
-    child still had most of the time, and ran past it."""
+    """A child that got no processor (asleep here) says nothing of its file: the answer
+    is the busy server's, which an activity tries again, never "too large"."""
     monkeypatch.setenv("SCADBUDDY_TEST_LAYOUT_SLEEPS", "60")
     monkeypatch.setattr(layout_child, "CHILD_MODULE", "tests.bambuddy.layout_child_raises")
     jobs = tmp_path / "jobs"
     jobs.mkdir()
-    # The wait is a fortieth of the time: a slow runner still leaves the child over half.
-    busy = ChildLayouts(directory=jobs, timeout=4.0)
-    gate = busy._slots.semaphore()
+    starved = ChildLayouts(directory=jobs, wall=0.5)
 
-    await gate.acquire()
-    waiting = asyncio.ensure_future(busy.laid_out(payload, H2C, None))
-    await asyncio.sleep(0.1)
-    gate.release()
-    with pytest.raises(ApiError) as stopped:
-        await waiting
+    with pytest.raises(ApiError) as busy:
+        await starved.laid_out(payload, H2C, None)
 
-    assert stopped.value.type == LAYOUT_STOPPED_PROBLEM
-    assert "of its 4 s" in stopped.value.detail
-    assert busy.running == 0
+    assert busy.value.status == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert busy.value.type == LAYOUT_BUSY_PROBLEM
+    assert "too large" not in busy.value.detail
+    assert tried_again(busy.value)
+    assert starved.running == 0
     assert list(jobs.iterdir()) == []
+    # Not kept: the next ask starts a child again.
+    with pytest.raises(ApiError):
+        await starved.laid_out(payload, H2C, None)
+    assert starved.started == 2
 
 
-def test_a_child_that_had_most_of_its_time_is_refused_whoever_held_the_slot() -> None:
-    """A file too large to lay out is refused as stopped also when it came behind
-    another layout: what counts is the time its child had."""
-    whole = layout_child.out_of_time(180.0, 180.0)
-    most = layout_child.out_of_time(179.0, 180.0)
-    half = layout_child.out_of_time(180.0 * layout_child.STOPPED_SHARE, 180.0)
-    little = layout_child.out_of_time(60.0, 180.0)
+async def test_a_caller_that_leaves_does_not_stop_a_layout_another_waits_for(
+    payload: bytes, layouts: ChildLayouts
+) -> None:
+    leaving = asyncio.ensure_future(laid_out_for(payload, H2C))
+    staying = asyncio.ensure_future(laid_out_for(payload, H2C))
+    while not layouts.running:
+        await asyncio.sleep(0.01)
+    leaving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await leaving
 
-    for refused in (whole, most, half):
-        assert isinstance(refused, ApiError)
-        assert refused.type == LAYOUT_STOPPED_PROBLEM
-    assert isinstance(little, LayoutsBusyError)
+    assert await staying == _laid_out_for(payload, H2C)
+    assert layouts.started == 1
+
+
+async def test_a_waiting_caller_heartbeats_with_what_its_layout_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A queued or slow layout shows as alive, and as what it does, on its activity."""
+    monkeypatch.setattr(layout_child, "BEAT_S", 0.05)
+    monkeypatch.setenv("SCADBUDDY_TEST_LAYOUT_SLOW", "0.5")
+    monkeypatch.setattr(layout_child, "CHILD_MODULE", "tests.bambuddy.layout_child_raises")
+    first, second = _other_files(tmp_path, 2)
+    queued = ChildLayouts(directory=tmp_path)
+    beats: list[str] = []
+    environment = ActivityEnvironment()
+    environment.on_heartbeat = lambda *details: beats.extend(str(each) for each in details)
+
+    async def both() -> None:
+        await asyncio.gather(queued.laid_out(first, H2C, None), queued.laid_out(second, H2C, None))
+
+    await environment.run(both)
+
+    assert "the layout waits for a slot" in beats
+    assert "the layout runs" in beats
+
+
+def test_an_activity_that_lays_out_has_more_than_the_layouts_time() -> None:
+    """A layout that runs to its clock limit ends inside its activity, which then
+    answers the busy server's problem instead of Temporal's timeout."""
+    assert layout_child.CHILD_CPU_S < layout_child.CHILD_WALL_S
+    assert LAYOUT_ACTIVITY_TIMEOUT.total_seconds() >= layout_child.CHILD_WALL_S + 180.0
+    assert PLAN_TIMEOUT == LAYOUT_ACTIVITY_TIMEOUT
+
+
+def test_a_plan_whose_layout_a_busy_server_did_not_end_is_tried_again() -> None:
+    busy = plan_failed(ApiError(503, "too busy", type_=LAYOUT_BUSY_PROBLEM))
+    stopped = plan_failed(ApiError(503, "too large", type_=LAYOUT_STOPPED_PROBLEM))
+    refused = plan_failed(ApiError(409, "does not fit", type_=PLATE_FIT_PROBLEM))
+
+    assert not busy.non_retryable
+    assert stopped.non_retryable
+    assert refused.non_retryable
 
 
 async def test_another_layout_than_the_sends_is_refused_where_layouts_are_set(

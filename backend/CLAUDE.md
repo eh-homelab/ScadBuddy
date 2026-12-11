@@ -293,7 +293,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `worker.run_print_worker`, #10237), and keeps no repaired file in its process
   (`use_repairer` `keep`): a layout's memory stays in the arena of the thread that ran
   it, which took the worker to its memory limit after a few preview slices (the measured
-  numbers are in `layout_child.py`). A print's plan and a preview slice's run, which
+  numbers are in `layout_child.py`). A layout's limits are its child's own run (#10276:
+  processor time, `layout-stopped`; clock time with processor time left, `layout-busy`,
+  which `errors.tried_again` and `print_activities.plan_failed` have an activity try
+  again), never its wait for the slot; layouts with one `layout_key` share one child and
+  the last ones are kept as files. A print's plan and a preview slice's run, which
   read the whole 3MF, take one of the process's file slots first
   (`bambuddy/file_slots.py` `holding_a_file`, `FILE_SLOTS`). Tests:
   `tests/bambuddy/test_layout_child.py` (`test_a_process_that_lays_out_file_after_file_stays_level` runs
