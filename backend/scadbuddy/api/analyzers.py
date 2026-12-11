@@ -569,6 +569,14 @@ def _find_fix(context: AnalysisContext, body: FixRequest) -> tuple[AnalyzerDiagn
     diagnostics, _ = run_checks(context)
     diagnostic = next((row for row in diagnostics if row.key == body.diagnostic_key), None)
     if diagnostic is None:
+        if context.geometry_pending:
+            # #10194: the mesh checks did not run, so a mesh finding is not "not reported
+            # any more". The measurement runs on; the same request sent again reads it.
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "the mesh of this file is still being measured, so this fix cannot be "
+                "checked yet. Try again in a minute.",
+            )
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
             f"{body.diagnostic_key} is not reported for this print (any more)",

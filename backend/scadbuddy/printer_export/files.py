@@ -35,6 +35,8 @@ KIND: Literal["slice"] = "slice"
 SCOPE = BlobScope(folder="work")
 #: The blob's ``meta`` key that names the output the file was made for.
 OUTPUT_META = "printer_export_of"
+#: The name of a local file while it is written.
+TEMP_PREFIX = ".export-"
 #: How much of a local file one read takes.
 CHUNK = 1024 * 1024
 #: How long the local store keeps an export.
@@ -102,13 +104,16 @@ class ExportFiles:
         self.local.mkdir(parents=True, exist_ok=True)
         cutoff = time.time() - LOCAL_MAX_AGE.total_seconds()
         for old in self.local.iterdir():
+            if old.name.startswith(TEMP_PREFIX):
+                # Another export's file, still written.
+                continue
             try:
                 if old.stat().st_mtime < cutoff:
                     old.unlink()
             except FileNotFoundError:
                 # Another export's prune removed it.
                 continue
-        fd, tmp = tempfile.mkstemp(dir=self.local, prefix=".export-")
+        fd, tmp = tempfile.mkstemp(dir=self.local, prefix=TEMP_PREFIX)
         try:
             with os.fdopen(fd, "wb") as file:
                 file.write(payload)

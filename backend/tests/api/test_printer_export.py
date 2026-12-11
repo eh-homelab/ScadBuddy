@@ -14,10 +14,10 @@ import subprocess
 import threading
 import time
 import zipfile
-from collections.abc import Iterator, Sequence
-from datetime import timedelta
+from collections.abc import AsyncGenerator, Iterator, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -36,7 +36,7 @@ from scadbuddy.bambuddy.printer_export import _own_colours, listed_filaments, pr
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
-from scadbuddy.printer_export.files import LOCAL_MAX_AGE, ExportFiles
+from scadbuddy.printer_export.files import LOCAL_MAX_AGE, OUTPUT_META, ExportFiles
 from scadbuddy.render import repair as repair_module
 from scadbuddy.render.bambu3mf import (
     MAX_SETTINGS_BYTES,
@@ -52,6 +52,8 @@ from scadbuddy.render.bambu3mf import (
 from scadbuddy.render.repair import RepairReport, repaired_3mf
 from scadbuddy.render.split import ColourPart
 from scadbuddy.slicing.project import MAX_PROJECT_FILAMENTS
+from scadbuddy.store.content import ContentStore
+from scadbuddy.store.content_models import BlobRef, BlobStat
 from scadbuddy.workflows.commands import start_command
 from tests.api.conftest import follow_operation
 from tests.api.test_print_filaments import prepared
@@ -1049,3 +1051,27 @@ def test_the_local_store_keeps_an_export_for_its_output_and_drops_old_ones(
     assert asyncio.run(files.read("b" * 32, kept)) == b"new export"
     assert asyncio.run(files.read("c" * 32, kept)) is None
     assert asyncio.run(files.read("a" * 32, old)) is None
+
+
+def test_the_store_answers_an_export_only_for_the_output_it_names() -> None:
+    """A blob whose ``printer_export_of`` names another output is not this output's
+    export, whatever its key."""
+    ref = BlobRef(sha256="e" * 64, kind="slice", backend="s3", backend_id="work/x", size=3)
+
+    class _Content:
+        async def stat(self, key: str) -> BlobStat | None:
+            return BlobStat(
+                key=key,
+                ref=ref,
+                slug=None,
+                meta={OUTPUT_META: "a" * 32},
+                touched_at=datetime.now(UTC),
+            )
+
+        async def get(self, asked: BlobRef) -> AsyncGenerator[bytes]:
+            yield b"3mf"
+
+    files = ExportFiles(cast(ContentStore, _Content()), Path("/nonexistent"))
+
+    assert asyncio.run(files.read("b" * 32, "e" * 64)) is None
+    assert asyncio.run(files.read("a" * 32, "e" * 64)) == b"3mf"
