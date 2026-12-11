@@ -48,7 +48,7 @@ import logging
 import shutil
 import sys
 import tempfile
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -211,13 +211,12 @@ class ChildLayouts:
         self.running = 0
         self.most_running = 0
 
-    @contextlib.asynccontextmanager
-    async def slot(self) -> AsyncIterator[None]:
-        async with self._slots.semaphore():
-            yield
-
     async def laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
-        """`send._laid_out_for` in a child. The caller holds :meth:`slot`."""
+        """`send._laid_out_for` in a child, once one of the process's slots is free."""
+        async with self._slots.semaphore():
+            return await self._laid_out(payload, target, mended)
+
+    async def _laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
         directory = Path(
             await asyncio.to_thread(
                 tempfile.mkdtemp, prefix="scadbuddy-layout-", dir=self._directory

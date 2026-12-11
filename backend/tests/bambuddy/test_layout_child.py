@@ -27,12 +27,18 @@ from scadbuddy.bambuddy.layout_child import (
     LayoutChildFailedError,
     LayoutRaisedError,
 )
-from scadbuddy.bambuddy.send import Target, _laid_out_for, laid_out_for, use_layouts
+from scadbuddy.bambuddy.send import (
+    MeshRepairNotRunError,
+    Target,
+    _laid_out_for,
+    laid_out_for,
+    use_layouts,
+)
 from scadbuddy.core.problems import ApiError
 from scadbuddy.render import repair
 from scadbuddy.render.bambu3mf import FilamentMap, write_bambu_3mf
 from scadbuddy.render.plate import plate_for
-from scadbuddy.render.repair import RepairReport
+from scadbuddy.render.repair import RepairReport, RepairUnavailableError
 from scadbuddy.render.split import ColourPart
 from scadbuddy.render.thumbnail import render_plate_thumbnails
 
@@ -157,31 +163,23 @@ async def test_layouts_run_one_at_a_time(payload: bytes, layouts: ChildLayouts) 
     assert layouts.most_running == 1
 
 
-async def test_a_waiting_layout_asks_for_no_repaired_file(
+async def test_a_repair_that_cannot_be_run_starts_no_child(
     payload: bytes, layouts: ChildLayouts
 ) -> None:
-    """The repaired file is read inside the layout's slot, so a caller that waits for
-    the slot holds only the file as found."""
-    asked: list[int] = []
-    repaired = _laid_out_for(payload, H2C)
+    """The repair comes first (#10219): its failure is the caller's, and no layout runs
+    on the file as found in the repaired file's place."""
 
-    async def remote(_: bytes) -> tuple[bytes, RepairReport]:
-        asked.append(layouts.running)
-        await asyncio.sleep(0)
-        return repaired, RepairReport()
+    async def down(_: bytes) -> tuple[bytes, RepairReport]:
+        raise RepairUnavailableError("the render worker did not answer")
 
-    replaced = repair.use_repairer(lambda: remote, keep=False)
+    replaced = repair.use_repairer(lambda: down, keep=False)
     try:
-        mending = Target(H2C.plate, "0.4", H2C.colours, repair=True)
-        async with layouts.slot():
-            waiting = asyncio.ensure_future(laid_out_for(payload, mending))
-            await asyncio.sleep(0.2)
-            assert asked == []
-        await waiting
+        with pytest.raises(MeshRepairNotRunError):
+            await laid_out_for(payload, Target(H2C.plate, "0.4", H2C.colours, repair=True))
     finally:
         repair.use_repairer(replaced)
 
-    assert asked == [0]
+    assert layouts.most_running == 0
 
 
 async def test_a_repairer_that_keeps_nothing_is_asked_each_time(payload: bytes) -> None:
@@ -216,8 +214,7 @@ async def test_a_child_past_its_time_is_stopped_and_refused_once(
     slow = ChildLayouts(directory=jobs, timeout=0.05)
 
     with pytest.raises(ApiError) as stopped:
-        async with slow.slot():
-            await slow.laid_out(payload, H2C, None)
+        await slow.laid_out(payload, H2C, None)
 
     assert stopped.value.status == status.HTTP_503_SERVICE_UNAVAILABLE
     assert stopped.value.type == LAYOUT_STOPPED_PROBLEM

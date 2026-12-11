@@ -421,6 +421,13 @@ opens every one and seals it again byte for byte).
     dismiss tool (D10). The resolve tool's errors name the Go route's code (`resolveOk`: only a code
     of `RESOLVE_CODES`, #8489), and a 404 with no code says the area `unknown-trays` is off.
     Tests: `test/filament.test.ts`.
+  - Mesh checks (#10216): `src/tools/meshChecks.ts`. `meshCheckOf` reads
+    `GET /api/v1/render-checks/{output_id}` and `get_output` and `render_model` (with
+    `save_output`) add its summary as `mesh_check`: the state (`pending` while the check runs)
+    and the findings of the stored report. A read that fails is said in the answer (`unread`)
+    and does not fail the tool. `get_render_job` says a finished job is checked once it is
+    saved. `list_mesh_checks` (`read`) lists the notices that wait and `dismiss_mesh_check`
+    (`write`) closes one. Tests: `test/meshChecks.test.ts`.
   - Devices (#8244): `device_list` (read), `device_call` (read for `nfc.read`, `code.scan` and
     `camera.capture`; `nfc.write` needs the caller's `outward` tier) and `device_call_confirm`
     (`outward`, `approval: 'none'`) are in `src/tools/devices.ts`, over Go core's device routes
