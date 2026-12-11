@@ -2249,6 +2249,42 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
   })
 
+  it('slices again on "Check again" after a slice ended on a failed repair, and frees Print when it succeeds (#10219)', async () => {
+    let failing = true
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/preview-slice', async ({ request }) => {
+        const body = (await request.clone().json()) as { repair_mesh?: boolean }
+        if (body.repair_mesh !== true || !failing) return undefined
+        return HttpResponse.json(
+          {
+            type: 'https://scadbuddy.dev/problems/mesh-repair-failed',
+            title: 'Service Unavailable',
+            status: 503,
+            detail: 'The mesh repair failed, so the file was not sliced or sent: a transfer failed.',
+            reason: 'mesh_repair_failed',
+            repair_detail: 'a transfer failed',
+          },
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        )
+      }),
+    )
+    const slices = watch('POST', '/preview-slice')
+    const { user } = renderPicker()
+    await loaded()
+    await user.click(screen.getByTestId('mesh-repair'))
+    const failed = await screen.findByTestId('mesh-repair-failed', undefined, { timeout: 5_000 })
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+
+    failing = false
+    const before = slices.bodies.length
+    await user.click(within(failed).getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(slices.bodies.length).toBeGreaterThan(before))
+    expect(slices.bodies.at(-1)).toMatchObject({ repair_mesh: true })
+    await waitFor(() => expect(screen.queryByTestId('mesh-repair-failed')).not.toBeInTheDocument(), { timeout: 5_000 })
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled(), { timeout: 5_000 })
+  })
+
   it('opens on a remembered "Repair the mesh" (#10166)', async () => {
     server.use(
       http.get('/api/v1/print/outputs/:id/choices', () =>
