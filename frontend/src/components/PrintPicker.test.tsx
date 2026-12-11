@@ -6115,6 +6115,59 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     expect(runs.bodies[0]).not.toHaveProperty('project_id')
   })
 
+  it('names no route until it knows the route, then the LAN route (#10288)', async () => {
+    setHotPath(true)
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    // The choices say which printers a run reaches over the LAN: held, the route is not known.
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', async () => {
+        await held
+        return undefined
+      }),
+    )
+    renderPicker()
+    await screen.findByTestId('print-loading')
+    const neutral = 'Choose the spools, and the nozzle, bed plate and quality in the summary row.'
+    expect(screen.getByText(neutral)).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(/Bambuddy slices|Bambu presets|over the LAN/)
+
+    release()
+    await loaded()
+    await waitFor(() => expect(screen.getByText(/ScadBuddy slices it and sends it to the printer over the LAN\.$/)).toBeInTheDocument())
+    expect(screen.queryByText(neutral)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Bambuddy slices and queues it/)).not.toBeInTheDocument()
+  })
+
+  it('names Bambuddy only once it knows the print takes Bambuddy\u2019s route (#10288)', async () => {
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', async () => {
+        await held
+        return undefined
+      }),
+    )
+    renderPicker()
+    await screen.findByTestId('print-loading')
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(/Bambuddy slices|Bambu presets/)
+
+    release()
+    await loaded()
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          'Choose the spools, and the nozzle, bed plate and quality in the summary row. ScadBuddy picks the Bambu presets, then Bambuddy slices and queues it.',
+        ),
+      ).toBeInTheDocument(),
+    )
+    expect(screen.getByText("Bambuddy's queue holds the print until each colour is loaded.")).toBeInTheDocument()
+  })
+
   it('offers "Wait for the right colour" on a LAN run too, on by default (#8683)', async () => {
     setHotPath(true)
     renderPicker()
