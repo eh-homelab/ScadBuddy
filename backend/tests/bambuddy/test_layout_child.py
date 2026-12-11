@@ -244,6 +244,20 @@ async def test_a_child_the_kernel_stops_is_refused_once(
     assert await laid_out_for(payload, H2C) == _laid_out_for(payload, H2C)
 
 
+async def test_a_layout_that_runs_out_of_memory_is_refused_once(
+    payload: bytes, layouts: ChildLayouts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SCADBUDDY_TEST_LAYOUT_OUT_OF_MEMORY", "1")
+    monkeypatch.setattr(layout_child, "CHILD_MODULE", "tests.bambuddy.layout_child_raises")
+
+    with pytest.raises(ApiError) as stopped:
+        await laid_out_for(payload, H2C)
+
+    assert stopped.value.status == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert stopped.value.type == LAYOUT_STOPPED_PROBLEM
+    assert "ran out of memory" in stopped.value.detail
+
+
 async def test_a_child_that_ends_with_no_answer_may_be_tried_again(
     payload: bytes, layouts: ChildLayouts, monkeypatch: pytest.MonkeyPatch
 ) -> None:

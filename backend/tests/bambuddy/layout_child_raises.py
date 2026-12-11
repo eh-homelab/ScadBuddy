@@ -1,7 +1,7 @@
 """``python -m tests.bambuddy.layout_child_raises <job directory>``: the layout's child
 (`bambuddy/layout_child.py` `main`) made to end as `tests/bambuddy/test_layout_child.py`
 asks through the environment: stopped by a signal, ended with an exit code and no
-answer, or with its layout raising."""
+answer, or with its layout raising (a `ValueError`, or a `MemoryError`)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from scadbuddy.bambuddy import layout_child
 
 
 def _raises(*_: object) -> bytes:
+    if os.environ.get("SCADBUDDY_TEST_LAYOUT_OUT_OF_MEMORY"):
+        raise MemoryError
     raise ValueError(os.environ["SCADBUDDY_TEST_LAYOUT_RAISES"])
 
 

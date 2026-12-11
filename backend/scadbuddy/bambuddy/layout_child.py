@@ -178,6 +178,9 @@ def _read_answer(directory: Path, payload: bytes) -> bytes:
     raised = directory / RAISED
     if raised.exists():
         sent = json.loads(raised.read_text())
+        if sent.get("type") == MemoryError.__qualname__:
+            # The next attempt would run out the same way, as a child the kernel stops.
+            raise _stopped("its process ran out of memory")
         raise LayoutRaisedError(str(sent.get("type")), str(sent.get("text")))
     if (directory / SAME).exists():
         return payload
@@ -190,9 +193,9 @@ def _read_answer(directory: Path, payload: bytes) -> bytes:
 class ChildLayouts:
     """A process's layouts (`send.Layouts`), each in a child process of this module, at
     most ``concurrent`` at a time. A child that a signal stops (the kernel's, for its
-    memory) or that runs past ``timeout`` is an `ApiError` (503,
-    `LAYOUT_STOPPED_PROBLEM`), which an activity refuses once: the next attempt would
-    be stopped the same way. Cancelled, it stops the child."""
+    memory), that runs out of memory itself or that runs past ``timeout`` is an
+    `ApiError` (503, `LAYOUT_STOPPED_PROBLEM`), which an activity refuses once: the next
+    attempt would be stopped the same way. Cancelled, it stops the child."""
 
     def __init__(
         self,
