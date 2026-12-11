@@ -12,6 +12,9 @@ IDs follow #284: ``SB0xxx`` the framework, ``SB1xxx`` geometry, ``SB2xxx`` mater
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import threading
+from collections import OrderedDict
 from collections.abc import Sequence
 
 from scadbuddy.analyzers import sources as src
@@ -46,7 +49,13 @@ from scadbuddy.render.geometry import (
     PartGeometry,
 )
 from scadbuddy.render.glb import BoundingBox
-from scadbuddy.render.plate import PlateFitError, TowerSettings, fit_problem, overshoots
+from scadbuddy.render.plate import (
+    PlateFitError,
+    PlateGeometry,
+    TowerSettings,
+    fit_problem,
+    overshoots,
+)
 
 #: Located edges a mesh diagnostic carries per part; the counts are always complete.
 MAX_EDGES_PER_DIAGNOSTIC = 100
@@ -858,6 +867,21 @@ LOW_FILAMENT = Analyzer(
 # --- SB4001: plate fit --------------------------------------------------------------
 
 
+#: The answers of :func:`_multi_plate_problem`'s layouts, by the file's sha256, the
+#: plate, ``tower_on`` and ``no_sparse``, newest last: the dialog reads the checks again
+#: while a measurement is pending, and each read laid the whole file out again (#10289).
+#: An answer is a short text or ``None``, so the bound is a count.
+_PLATE_PROBLEMS: OrderedDict[tuple[str, PlateGeometry, bool, bool], str | None] = OrderedDict()
+PLATE_PROBLEMS_KEPT = 256
+_PLATE_PROBLEMS_LOCK = threading.Lock()
+
+
+def forget_plate_problems() -> None:
+    """Drop the kept layout answers (tests)."""
+    with _PLATE_PROBLEMS_LOCK:
+        _PLATE_PROBLEMS.clear()
+
+
 def _multi_plate_problem(
     context: AnalysisContext, payload: bytes | None, tower_on: bool, no_sparse: bool
 ) -> tuple[int, str | None] | None:
@@ -868,17 +892,34 @@ def _multi_plate_problem(
     and colours; the output's ``bbox_mm`` spans every plate and would misjudge them.
     ``tower_on`` is the send's own (:func:`_tower_room`), and ``no_sparse`` the print's
     "No sparse layers" (``send.Target.no_sparse_layers``).
+
+    A file of one plate is not laid out: :func:`_plate_fit` judges it by its box, and
+    reads no ``problem`` of it. A multi-plate file is laid out once per file, plate and
+    tower choice (:data:`_PLATE_PROBLEMS`).
     """
     path = context.model_3mf
     plate = context.plate
     if path is None or plate is None or payload is None:
         return None
     count = len(plates_of(path))
+    if count < 2:
+        return count, None
+    key = (hashlib.sha256(payload).hexdigest(), plate, tower_on, no_sparse)
+    with _PLATE_PROBLEMS_LOCK:
+        if key in _PLATE_PROBLEMS:
+            _PLATE_PROBLEMS.move_to_end(key)
+            return count, _PLATE_PROBLEMS[key]
+    problem: str | None = None
     try:
         replate_3mf(payload, plate, tower_on=tower_on, no_sparse_layers=no_sparse)
     except PlateFitError as error:
-        return count, str(error)
-    return count, None
+        problem = str(error)
+    with _PLATE_PROBLEMS_LOCK:
+        _PLATE_PROBLEMS[key] = problem
+        _PLATE_PROBLEMS.move_to_end(key)
+        while len(_PLATE_PROBLEMS) > PLATE_PROBLEMS_KEPT:
+            _PLATE_PROBLEMS.popitem(last=False)
+    return count, problem
 
 
 def _tower_room(context: AnalysisContext, payload: bytes | None) -> tuple[bool, bool]:

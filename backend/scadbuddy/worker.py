@@ -61,7 +61,7 @@ from scadbuddy.core.metrics import Metrics, MetricsRole
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.settings import NoDatabaseSettings, Settings
 from scadbuddy.core.tracing import configure_tracing
-from scadbuddy.crud.client import CrudClient, wait_for_areas
+from scadbuddy.crud.client import READ_BUDGET, CrudClient, wait_for_areas
 from scadbuddy.crud.operations import RemoteOperationStore
 from scadbuddy.crud.print import (
     RemoteBbPull,
@@ -1065,7 +1065,9 @@ def render_crud(settings: Settings, metrics: Metrics | None = None) -> CrudClien
             " http://scadbuddy:8082"
         )
     credential = ServiceAuth(exchange_source("render", settings))
-    return CrudClient(settings.api_internal_url, "render", credential, metrics=metrics)
+    return CrudClient(
+        settings.api_internal_url, "render", credential, metrics=metrics, read_budget=READ_BUDGET
+    )
 
 
 def render_uploads(settings: Settings, crud: CrudClient) -> ApiUploads | None:
@@ -1326,7 +1328,9 @@ def build_print_deps(settings: Settings, crud: CrudClient | None = None) -> Prin
     # Every store below goes through the API's CRUD routes, so it holds no pool (#5298).
     credential = ServiceAuth(exchange_source("print", settings))
     metrics = worker_metrics(settings, "print")
-    crud = crud or CrudClient(settings.api_internal_url, "print", credential, metrics=metrics)
+    crud = crud or CrudClient(
+        settings.api_internal_url, "print", credential, metrics=metrics, read_budget=READ_BUDGET
+    )
     # Called from threads (`asyncio.to_thread`), so blocking. The settings store closes it.
     blocking = crud.blocking()
     settings_store = RemoteSettingsStore(blocking)
@@ -1720,7 +1724,13 @@ async def run_projects_worker(
         runtime = worker_runtime(SERVICE_NAMES["projects"])
         # #5298: flow runs, decisions, grants, operations, tasks and payload keys through the
         # API's CRUD routes. A key comes sealed and is opened here with the KEK (plan D10).
-        crud = CrudClient(settings.api_internal_url, "projects", credential, metrics=metrics)
+        crud = CrudClient(
+            settings.api_internal_url,
+            "projects",
+            credential,
+            metrics=metrics,
+            read_budget=READ_BUDGET,
+        )
         keys = RemotePayloadKeys(crud, kek)
         client = await connect_flows(
             settings.temporal_address, settings.temporal_namespace, keys, runtime=runtime
