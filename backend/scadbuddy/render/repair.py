@@ -184,6 +184,10 @@ class PartRepair(BaseModel):
     volume_after_mm3: float | None = None
     #: The part's file was rewritten.
     changed: bool = False
+    #: The part was a closed surface whose triangles did not share their vertices along
+    #: every edge (open edges as Bambu Studio counts them); it is written with shared
+    #: vertices.
+    reindexed: bool = False
     #: Why the part was left as it is; None when it was repaired or needed nothing.
     skipped: PartSkip | None = None
 
@@ -239,6 +243,11 @@ class RepairReport(BaseModel):
                 sum(each.floating_removed for each in self.objects), "floating start", "removed"
             ),
             _counted(left, "floating start", "left"),
+            _counted(
+                sum(1 for part in parts if part.reindexed and part.changed),
+                "part",
+                "written with shared vertices",
+            ),
             _counted(unclosed, "part", "not closed and left as found"),
             "floating starts not checked" if unchecked else "",
         ]
@@ -848,10 +857,9 @@ def _repair(payload: bytes) -> tuple[bytes, RepairReport]:
                 # A part that is a solid only with its vertices merged is written again:
                 # the file's own indices leave its edges open for a slicer that counts
                 # by them.
+                part_report.reindexed = not repeated and not _paired_by_index(mesh.faces)
                 part.touched = (
-                    repeated > 0
-                    or solid.num_tri() != len(mesh.faces)
-                    or not _paired_by_index(mesh.faces)
+                    repeated > 0 or solid.num_tri() != len(mesh.faces) or part_report.reindexed
                 )
                 parts.append(part)
             if not parts:

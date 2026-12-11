@@ -304,8 +304,9 @@ def test_a_part_closed_only_with_its_vertices_merged_is_written_with_shared_indi
     repaired, report = repair_3mf(payload)
 
     [part] = report.objects[0].parts
-    assert part.changed
+    assert part.changed and part.reindexed
     assert part.volume_after_mm3 == pytest.approx(1000.0)
+    assert report.summary == "1 part written with shared vertices"
     _assert_closed_solids(repaired)
     again, _ = repair_3mf(repaired)
     assert again is repaired
