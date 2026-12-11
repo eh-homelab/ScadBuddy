@@ -50,6 +50,14 @@ describe('TowerConflictNotice (#6758)', () => {
     expect(screen.queryByTestId('tower-pending')).not.toBeInTheDocument()
   })
 
+  it('keeps Undo for a moved tower while the tower is still checked (#10194)', () => {
+    const undo = vi.fn()
+    render(<TowerConflictNotice check={null} pending moved onMove={vi.fn()} onUndo={undo} />)
+    expect(screen.getByRole('status')).toHaveTextContent(TOWER_PENDING_TEXT)
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(undo).toHaveBeenCalledTimes(1)
+  })
+
   it('shows nothing with no conflict and no move', () => {
     const { container } = render(
       <TowerConflictNotice check={{ conflicts: [], fix: null }} moved={false} onMove={vi.fn()} onUndo={vi.fn()} />,

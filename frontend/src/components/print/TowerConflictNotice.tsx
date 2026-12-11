@@ -42,7 +42,7 @@ export const TOWER_PENDING_TEXT =
  * generic process overrides, #2998), so the check, the background slice and the run all
  * take the new place. An arranged output can also be arranged again with room for the
  * tower chosen here. While the check still judges the tower (`pending`, #10194) it says
- * so in one quiet line.
+ * so in one quiet line, under the moved tower's Undo when the dialog moved it.
  */
 export function TowerConflictNotice({
   check,
@@ -56,9 +56,19 @@ export function TowerConflictNotice({
   const conflicts = check?.conflicts ?? []
   if (pending && check == null) {
     return (
-      <p role="status" data-testid="tower-pending" className="mt-2 text-xs text-muted-foreground">
-        {TOWER_PENDING_TEXT}
-      </p>
+      <>
+        {moved && (
+          <p data-testid="tower-moved" className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span>The prime tower was moved.</span>
+            <Button type="button" variant="link" onClick={onUndo} className="h-auto p-0 text-xs">
+              Undo
+            </Button>
+          </p>
+        )}
+        <p role="status" data-testid="tower-pending" className="mt-2 text-xs text-muted-foreground">
+          {TOWER_PENDING_TEXT}
+        </p>
+      </>
     )
   }
   if (conflicts.length === 0) {

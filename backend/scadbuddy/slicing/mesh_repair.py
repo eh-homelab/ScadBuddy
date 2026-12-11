@@ -263,7 +263,14 @@ class MeshRepairs:
             # status read joins it and reads its start.
             started_run = client.get_activity_handle(started, result_type=MeshRepairOutput)
         else:
-            note_started(sha256, datetime.now(UTC))
+            # The start may have joined a run another replica started first
+            # (`USE_EXISTING`), so the run says when it began, not this clock.
+            try:
+                began: datetime = (await started_run.describe()).schedule_time
+            except (RPCError, OSError):
+                # The run stands; the next status read notes its own start.
+                began = datetime.now(UTC)
+            note_started(sha256, began)
         return started_run, False
 
     async def _held(self, last: Any, closed: datetime | None) -> bool:
