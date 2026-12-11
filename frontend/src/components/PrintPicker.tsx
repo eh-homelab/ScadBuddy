@@ -81,6 +81,7 @@ import { useAsync } from '../lib/useAsync'
 import { CarryBox, useFilamentPlan } from '../lib/useFilamentPlan'
 import { usePrintCheck } from '../lib/usePrintCheck'
 import { usePreviewSlice } from '../lib/usePreviewSlice'
+import { type PrintRoute, routeDescription } from '../lib/printRoute'
 import { asSliced } from '../lib/slicedSides'
 import { usePrintChoices } from '../lib/usePrintChoices'
 import { usePrintProgress } from '../lib/usePrintProgress'
@@ -666,6 +667,14 @@ export function PrintPicker({
     // Known once the choices are read, or once that read failed (as ActionBar counts a
     // failed Settings read settled); opening on a LAN row is still to come until it lands.
     (!lanLinked || ((choices !== null || loadError !== null) && nativeFirst === null))
+  /**
+   * #10288 — the route the print takes, once the dialog knows it: the path is known
+   * (`pathKnown`) and the choices are read, which say which printers a run reaches over
+   * the LAN. `null` until then, and when the choices could not be read: Bambuddy is an
+   * optional integration, so no text names its route before the dialog knows that the
+   * print takes it.
+   */
+  const route: PrintRoute | null = !pathKnown || choices === null ? null : native ? 'native' : 'bambuddy'
   /** #3818 (D6) — projects are Bambuddy's: a native print is filed in a native folder. */
   const project = native ? undefined : pageProjectGiven
   const { nozzles, tier, processName, bedType, overrides } = selection
@@ -2550,16 +2559,7 @@ export function PrintPicker({
               sliced
               ? "It opens on this print's own sliced file, with the printer, plate and spools it printed with. Change any of them, then print it as it was sliced."
               : 'It opens on what this print chose: its printer, plate, spools and settings. Change any of them, then print.'
-            : sliced
-        ? 'This file is sliced already. Choose the spools, and Bambuddy queues it as it is.'
-        : native
-          ? // #3818 — the hot path: ScadBuddy's own slicer, and the printer over the LAN.
-            picker.advanced
-            ? 'Choose the trays, nozzles, quality and plate. ScadBuddy slices it and sends it to the printer over the LAN.'
-            : 'Choose the trays, and the nozzle, bed plate and quality in the summary row. ScadBuddy slices it and sends it to the printer over the LAN.'
-          : picker.advanced
-            ? 'Choose the spools, nozzles, quality and plate. ScadBuddy picks the Bambu presets, then Bambuddy slices and queues it.'
-            : 'Choose the spools, and the nozzle, bed plate and quality in the summary row. ScadBuddy picks the Bambu presets, then Bambuddy slices and queues it.'
+            : routeDescription(route, Boolean(sliced), picker.advanced)
   const split = (choices || source) && !result && unanswered === null
   const footer = handingUnanswered !== null ? (
           <Button type="button" variant="outline" onClick={close}>
@@ -2834,7 +2834,7 @@ export function PrintPicker({
                       </Button>
                     </div>
                   )}
-                  {sliced && <SlicedSettings profile={sliced} />}
+                  {sliced && <SlicedSettings profile={sliced} route={route} />}
                   {trayTarget &&
                     trays.open
                       // A native run's tray is a choice already: asked until it is answered. With
@@ -2933,7 +2933,7 @@ export function PrintPicker({
                   )}
                   {/* #6218, #8683: on both paths; a native run waits in its own queue. */}
                   {filaments && (
-                    <ColourMatchSwitch value={forceColourMatch} onChange={setForceColourMatch} native={native} />
+                    <ColourMatchSwitch value={forceColourMatch} onChange={setForceColourMatch} route={route} />
                   )}
                   {/* #9992: a sliced file prints as it was sliced, so it takes no filament values. */}
                   {filaments && !sliced && (
