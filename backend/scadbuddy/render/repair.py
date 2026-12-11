@@ -525,6 +525,7 @@ def _defloat(
         if check.skipped is not None:
             report.floating_skipped = check.skipped
             report.floating_left = 0
+            report.floating_unsized = 0
             return
         assert check.cell is not None
         if only is None:
