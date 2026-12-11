@@ -314,7 +314,9 @@ repaired copy is measured in the API process. The fix routes and a print's accep
 fixes wait for the measurement for at most `analyzers/gather.py` `GEOMETRY_WAIT_END_S`; past it
 their mesh checks are in `skipped` too, and the measurement runs on. A print that names
 accepted fixes then answers 503 and says the mesh is still measured
-(`api/accepted_fixes.py` `_judged`); the same print sent again reads the measurement.
+(`api/accepted_fixes.py` `_judged`), and so does a fix route asked for a finding that is not
+reported yet (`api/analyzers.py` `_find_fix`); the same request sent again reads the
+measurement.
 
 The dialog reads the checks again after a report with `geometry_pending`, first
 `lib/useAnalysis.ts` `ANALYSIS_REPAIR_POLL_MS` later, each later wait half as long again as
