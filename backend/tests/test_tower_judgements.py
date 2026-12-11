@@ -1,5 +1,5 @@
 """The print check's kept tower judgements (#10194): `bambuddy/print_run.py`
-`_CHECK_TOWERS`, `_tower_ended` and `_room_for_tower`."""
+`_CHECK_TOWERS`, `_TOWER_WORK`, `_tower_ended` and `_room_for_tower`."""
 
 from __future__ import annotations
 
@@ -17,8 +17,10 @@ Key = tuple[str, str, str]
 @pytest.fixture(autouse=True)
 def _no_judgements() -> Iterator[None]:
     print_run.forget_tower_checks()
+    print_run._TOWER_WORK.clear()
     yield
     print_run.forget_tower_checks()
+    print_run._TOWER_WORK.clear()
 
 
 def _key(name: str) -> Key:
@@ -54,24 +56,24 @@ async def test_the_oldest_ended_judgements_go_past_the_cap_and_a_running_one_sta
     await running
 
 
-async def test_a_new_choice_takes_the_place_of_a_running_judgement_no_check_waits_for(
+async def test_the_cap_counts_a_judgement_until_its_work_ends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A judgement that no check waits for, and one the checks have dropped, still runs
+    its layout thread: each holds its slot until it ends, and none is cancelled."""
     monkeypatch.setattr(print_run, "TOWERS_RUNNING", 2)
     release = asyncio.Event()
-    waited = _started("waited", release)
-    left = _started("left", release)
-    print_run._TOWER_WAITERS[_key("waited")] += 1
+    work = [_started(name, release) for name in ("left", "dropped")]
+    for task in work:
+        print_run._TOWER_WORK.add(task)
+        task.add_done_callback(print_run._TOWER_WORK.discard)
+    del print_run._CHECK_TOWERS[_key("dropped")]
 
-    assert print_run._room_for_tower() is True
-
-    assert list(print_run._CHECK_TOWERS) == [_key("waited")]
-    with pytest.raises(asyncio.CancelledError):
-        await left
-    # Every running judgement is waited for: there is no room.
-    other = _started("other", release)
-    print_run._TOWER_WAITERS[_key("other")] += 1
     assert print_run._room_for_tower() is False
-    assert list(print_run._CHECK_TOWERS) == [_key("waited"), _key("other")]
+    assert not any(task.cancelled() or task.done() for task in work)
+
     release.set()
-    await asyncio.gather(waited, other)
+    await asyncio.gather(*work)
+    await asyncio.sleep(0)
+    assert print_run._room_for_tower() is True
+    assert not print_run._TOWER_WORK
