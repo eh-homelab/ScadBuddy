@@ -33,7 +33,8 @@ neither of its wait for a slot: its processor time (`CHILD_CPU_S`, the kernel's
 (`CHILD_WALL_S`). A child past its processor time is the file's fault and is refused
 (`LAYOUT_STOPPED_PROBLEM`). A child past its clock time with processor time left ran on
 a server too busy to give it a processor: `LAYOUT_BUSY_PROBLEM`, which an activity tries
-again. A layout that waits for a slot waits as long as its caller does, and its caller's
+again. One that used next to no processor time in its clock time hung, and is refused
+(`out_of_clock`). A layout that waits for a slot waits as long as its caller does, and its caller's
 activity heartbeats meanwhile. Measured on prod on 2026-12-11 (the cluster's Prometheus,
 `container_cpu_usage_seconds_total`, `container_pressure_cpu_waiting_seconds_total`,
 `node_cpu_seconds_total` and `node_load1` at 30 s to 60 s steps): two layouts of the
@@ -70,6 +71,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import resource
 import shutil
 import signal
@@ -111,8 +113,18 @@ CHILD_WALL_S = 900.0
 #: How often a caller that waits for its layout heartbeats, inside an activity.
 BEAT_S = 5.0
 #: The laid-out files one process keeps on disk, by `layout_key`, in bytes; the oldest
-#: go first. The measured file's layout is 10 MiB.
+#: go first. The measured file's layout is 10 MiB. On disk only: in a directory that
+#: memory backs (`on_memory`), a kept file would count against the worker's memory,
+#: which #10237 measured, so nothing is kept there. Prod's print worker has no volume
+#: at its temporary directory and a writable root file system, so the files are on the
+#: node's disk (`kubectl -n bambuddy get deploy scadbuddy-print -o json`, 2026-12-11).
 KEPT_BYTES = 128 * 1024 * 1024
+#: The file systems that memory backs.
+MEMORY_FILE_SYSTEMS = frozenset({"tmpfs", "ramfs"})
+#: The share of its clock time under which a child's processor time says that it hung:
+#: a child that got this little of a processor did not wait for one. The measured
+#: starved children had 0.63 of a processor and more (the module docstring).
+HUNG_SHARE = 0.02
 #: The problem type of a layout whose process was stopped.
 LAYOUT_STOPPED_PROBLEM = "https://scadbuddy.dev/problems/layout-stopped"
 
@@ -254,13 +266,65 @@ def _busy(wall: float) -> ApiError:
     )
 
 
+def on_memory(directory: Path, mounts: Path = Path("/proc/self/mountinfo")) -> bool:
+    """Whether memory backs ``directory``: the file system of the mount it is in is one
+    of `MEMORY_FILE_SYSTEMS`. ``False`` where the mounts cannot be read."""
+    try:
+        lines = mounts.read_text().splitlines()
+        where = directory.resolve()
+    except OSError:
+        return False
+    found: tuple[int, str] | None = None
+    for line in lines:
+        # mountinfo(5): "... <mount point> <options> [optional fields] - <type> ...".
+        fields, _, after = line.partition(" - ")
+        parts = fields.split()
+        if len(parts) < 5 or not after:
+            continue
+        point = Path(parts[4].replace("\\040", " "))
+        if where != point and point not in where.parents:
+            continue
+        if found is None or len(point.parts) >= found[0]:
+            found = (len(point.parts), after.split()[0])
+    return found is not None and found[1] in MEMORY_FILE_SYSTEMS
+
+
+def _cpu_used(pid: int) -> float | None:
+    """The processor time process ``pid`` has used, in seconds (proc(5), ``stat``'s
+    ``utime`` and ``stime``); ``None`` where it cannot be read."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        # After the command's name, which may hold spaces, in its brackets.
+        fields = stat.rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def out_of_clock(used: float | None, wall: float) -> ApiError:
+    """What a layout raises when its child ran for ``wall`` seconds of clock time and
+    used ``used`` seconds of processor time. A child that used next to none
+    (`HUNG_SHARE`) hung: it is refused once, since the next attempt would hang too. Any
+    other child ran on a busy server (`_busy`), as does one whose time cannot be
+    read."""
+    if used is not None and used < wall * HUNG_SHARE:
+        return ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            f"The file could not be laid out for the printer: its layout stopped making"
+            f" progress (it used {used:.0f} s of processor time in {wall:.0f} s).",
+            type_=LAYOUT_STOPPED_PROBLEM,
+        )
+    return _busy(wall)
+
+
 class _Kept:
     """A process's last layouts, as files of a directory of its own, at most ``room``
     bytes of them: the oldest go first. A layout that is the file as found is kept as
     an empty marker."""
 
-    def __init__(self, room: int) -> None:
+    def __init__(self, room: int, directory: Path | None = None) -> None:
         self._room = room
+        self._directory = directory
         self._made: tempfile.TemporaryDirectory[str] | None = None
         #: Key to (bytes on disk, whether the layout is the file as found), oldest first.
         self._index: OrderedDict[str, tuple[int, bool]] = OrderedDict()
@@ -268,7 +332,12 @@ class _Kept:
 
     def _path(self, key: str) -> Path:
         if self._made is None:
-            self._made = tempfile.TemporaryDirectory(prefix="scadbuddy-layouts-kept-")
+            self._made = tempfile.TemporaryDirectory(
+                prefix="scadbuddy-layouts-kept-", dir=self._directory
+            )
+            if on_memory(Path(self._made.name)):
+                logger.info("memory backs %s: no layout is kept", self._made.name)
+                self._room = 0
         return Path(self._made.name) / f"{key}.3mf"
 
     def read(self, key: str) -> tuple[bool, bytes | None]:
@@ -289,12 +358,12 @@ class _Kept:
 
     def keep(self, key: str, laid: bytes | None) -> None:
         size = 0 if laid is None else len(laid)
-        if size > self._room:
-            return
         with self._lock:
             try:
+                path = self._path(key)
+                if size > self._room or not self._room:
+                    return
                 if laid is not None:
-                    path = self._path(key)
                     part = path.with_suffix(".part")
                     part.write_bytes(laid)
                     part.replace(path)
@@ -354,8 +423,10 @@ class ChildLayouts:
     that a signal stops (the kernel's, for its memory), that runs out of memory itself
     or that uses more than ``cpu`` seconds of processor time is an `ApiError` (503,
     `LAYOUT_STOPPED_PROBLEM`), which an activity refuses once: the next attempt would
-    be stopped the same way. A child that runs for ``wall`` seconds with processor time
-    left is an `ApiError` (503, `LAYOUT_BUSY_PROBLEM`), which an activity tries again.
+    be stopped the same way. A child that runs for ``wall`` seconds is judged by
+    `out_of_clock`: busy (503, `LAYOUT_BUSY_PROBLEM`, which an activity tries again),
+    or hung, which is refused once too. ``kept`` is where the kept files'
+    directory is made; the system's temporary directory when left out.
     The wait for a slot has no limit of its own. A layout that every caller left stops
     its child."""
 
@@ -367,12 +438,13 @@ class ChildLayouts:
         wall: float = CHILD_WALL_S,
         keep: int = KEPT_BYTES,
         directory: Path | None = None,
+        kept: Path | None = None,
     ) -> None:
         self._cpu = cpu
         self._wall = wall
         self._directory = directory
         self._slots = LoopGate(concurrent)
-        self._kept = _Kept(keep)
+        self._kept = _Kept(keep, kept)
         self._flights: dict[str, _Flight] = {}
         #: How many children run now, the most that ran at once, and how many were
         #: started: for the tests.
@@ -477,8 +549,14 @@ class ChildLayouts:
         try:
             _, stderr = await asyncio.wait_for(child.communicate(), self._wall)
         except TimeoutError:
-            logger.warning("a layout's process ran past %.0f s and was stopped", self._wall)
-            raise _busy(self._wall) from None
+            # Read before the child is stopped: its entry in /proc goes with it.
+            used = _cpu_used(child.pid)
+            logger.warning(
+                "a layout's process ran past %.0f s and was stopped; processor time used: %s",
+                self._wall,
+                "not read" if used is None else f"{used:.1f} s",
+            )
+            raise out_of_clock(used, self._wall) from None
         finally:
             self.running -= 1
             await asyncio.shield(_stop(child))

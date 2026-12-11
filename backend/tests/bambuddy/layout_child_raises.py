@@ -1,6 +1,6 @@
 """``python -m tests.bambuddy.layout_child_raises <job directory>``: the layout's child
 (`bambuddy/layout_child.py` `main`) made to end as `tests/bambuddy/test_layout_child.py`
-asks through the environment: stopped by a signal, asleep, busy on a processor, slow (asleep,
+asks through the environment: stopped by a signal, hung, asleep, busy on a processor, slow (asleep,
 then the real layout), ended with an exit code and no answer, or with its layout raising (a
 `ValueError`, or a `MemoryError`)."""
 
@@ -10,6 +10,10 @@ import os
 import signal
 import sys
 import time
+
+if os.environ.get("SCADBUDDY_TEST_LAYOUT_HANGS"):
+    # Before the layout's imports: a hung child that used next to no processor time.
+    time.sleep(3600)
 
 from scadbuddy.bambuddy import layout_child
 
