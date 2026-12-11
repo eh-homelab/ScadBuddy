@@ -253,7 +253,8 @@ async def test_a_layout_that_waited_and_then_ran_out_of_time_may_be_tried_again(
 
     await gate.acquire()
     waiting = asyncio.ensure_future(busy.laid_out(payload, H2C, None))
-    await asyncio.sleep(0.2)
+    # More than half of its time: a slower runner only leaves the child less.
+    await asyncio.sleep(0.4)
     gate.release()
     with pytest.raises(LayoutsBusyError, match="waited for other layouts"):
         await waiting
@@ -261,6 +262,20 @@ async def test_a_layout_that_waited_and_then_ran_out_of_time_may_be_tried_again(
     assert busy.most_running == 1
     assert busy.running == 0
     assert list(jobs.iterdir()) == []
+
+
+def test_a_child_that_had_most_of_its_time_is_refused_whoever_held_the_slot() -> None:
+    """A file too large to lay out is refused as stopped also when it came behind
+    another layout: what counts is the time its child had."""
+    whole = layout_child.out_of_time(180.0, 180.0)
+    most = layout_child.out_of_time(179.0, 180.0)
+    half = layout_child.out_of_time(180.0 * layout_child.STOPPED_SHARE, 180.0)
+    little = layout_child.out_of_time(60.0, 180.0)
+
+    for refused in (whole, most, half):
+        assert isinstance(refused, ApiError)
+        assert refused.type == LAYOUT_STOPPED_PROBLEM
+    assert isinstance(little, LayoutsBusyError)
 
 
 async def test_another_layout_than_the_sends_is_refused_where_layouts_are_set(
