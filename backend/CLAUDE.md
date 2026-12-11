@@ -254,7 +254,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `render/repair.py` `repair_3mf` (#10166) is the print's "Repair the mesh"
   (`PrintRunRequest.repair_mesh`, a remembered choice, off when omitted): with Manifold
   (`manifold3d`) it rebuilds each part of a ScadBuddy-layout 3MF as a closed solid, drops
-  specks and zero-area triangles, unites touching pieces, trims below the bed and cuts out
+  specks and zero-area triangles, unites pieces that overlap or share a face, trims below the bed and cuts out
   small floating starts, and reports what it changed (`RepairReport`, which the check
   answers as `PrintCheck.mesh_repair`, or `mesh_repair_pending`, with the run's start, while a long repair
   runs; `repaired_3mf` keeps a file's repair by its hash for the check, the tower check

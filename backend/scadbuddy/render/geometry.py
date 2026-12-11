@@ -33,9 +33,32 @@ Frame
 Methods and their limits
     *Edges.* Vertices are merged by exact coordinate first, so two triangles that
     meet at the same point without sharing a vertex index still count as
-    connected. An edge used by one triangle is *open*; by three or more it is
-    *non-manifold* (typically two solids touching along a line or a
-    zero-thickness wall). Winding consistency is not checked.
+    connected. An edge used by one triangle is *open*. An edge used by three or more
+    is one of two kinds (:func:`edge_kinds`). It is *touching* when as many of its
+    triangles run along it one way as the other and the mesh's own vertex indices keep
+    them on separate edges: closed surfaces that meet along a line there (two solids
+    that share an edge, shells stacked face to face, one solid that touches itself),
+    each with its own vertices. Each of those surfaces is closed on its own, a level
+    cut through the edge is closed loops that meet at a point, and no slicer check
+    names it, so it is counted (``touching_edges``) and is no defect. Any other is
+    *non-manifold*: a surface that ends on another (a wall with no thickness that
+    stands on an edge), or surfaces that meet along an edge whose triangles share its
+    two vertex indices. A flat shell with vertices of its own (two triangles back to
+    back) that stands on an edge is closed and touches there: no defect, and the
+    repair drops it for its volume. Winding is checked only on such edges.
+
+    The one definition is shared: `render/repair.py` writes each part so that no edge
+    is open or non-manifold by it, and each part's own vertex indices pair every
+    edge's two triangles. Bambu Studio counts a loaded 3MF's edges by the file's
+    vertex indices, never by coordinate (``its_edge_diagnostics`` in
+    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/MeshDiagnostics.hpp,
+    called from ``fill_initial_stats`` in
+    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/TriangleMesh.cpp).
+    So it reports no defect at a touching edge, it reports a non-manifold edge where
+    the indices give an edge three or more triangles, and it reports open edges for a
+    part whose triangles share no indices although its surface is closed, which this
+    analysis does not (measured 2026-12-10 with the v02.09.02.62 CLI's ``mesh-stats``
+    log lines, #10238).
 
     *Overhangs.* A face's overhang angle is how far its outward normal tips below
     horizontal: 0 deg for a vertical wall, 90 deg for a flat ceiling. Buckets are
@@ -166,8 +189,9 @@ from scadbuddy.render.split import ColourPart, normalise_colour
 
 #: Bumped whenever a measurement changes meaning, so a cached analysis written by
 #: an older version is computed again rather than served. 3: weak joints (#2146).
-#: 4: bed gaps, floating starts and loose pieces (#10166).
-ANALYSIS_VERSION = 4
+#: 4: bed gaps, floating starts and loose pieces (#10166). 5: an edge where closed
+#: surfaces only touch is no non-manifold edge (#10238).
+ANALYSIS_VERSION = 5
 
 #: Overhang buckets, in degrees below horizontal.
 OVERHANG_ANGLES = (45, 60, 75)
@@ -274,6 +298,8 @@ class PartGeometry(BaseModel):
     edges_checked: bool
     open_edges: int | None = None
     non_manifold_edges: int | None = None
+    #: Edges where closed surfaces of the part meet along a line: no defect.
+    touching_edges: int | None = None
     #: Enclosed volume, only when the part is checked and closed.
     volume_mm3: float | None = None
 
@@ -632,12 +658,65 @@ def _welded(mesh: trimesh.Trimesh) -> tuple[FloatArray, IntArray]:
     return unique, inverse.reshape(-1)[faces]
 
 
-def _edge_counts(faces: IntArray) -> tuple[IntArray, IntArray]:
-    """Every undirected edge once, and how many triangles use it."""
-    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
-    edges.sort(axis=1)
-    unique, counts = np.unique(edges, axis=0, return_counts=True)
-    return unique.astype(np.int64), counts.astype(np.int64)
+def _own_faces(mesh: trimesh.Trimesh) -> IntArray:
+    """``mesh``'s triangles by its own vertex indices, as :func:`_welded` orders them."""
+    return np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3)
+
+
+def _edge_rows(faces: IntArray) -> tuple[IntArray, IntArray, IntArray, IntArray]:
+    """Every undirected edge once, the edge of each side of each triangle (the first
+    sides of every triangle, then the second, then the third), how many triangles use
+    each edge, and how many of them run along it from its lower vertex index to its
+    higher one."""
+    directed = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    forward = directed[:, 0] < directed[:, 1]
+    directed.sort(axis=1)
+    unique, inverse, counts = np.unique(directed, axis=0, return_inverse=True, return_counts=True)
+    inverse = inverse.reshape(-1)
+    ahead = np.bincount(inverse, weights=forward, minlength=len(unique))
+    return unique.astype(np.int64), inverse, counts.astype(np.int64), ahead.astype(np.int64)
+
+
+def _edge_uses(faces: IntArray) -> tuple[IntArray, IntArray, IntArray]:
+    """Every undirected edge once, how many triangles use it, and how many of them run
+    along it from its lower vertex index to its higher one."""
+    unique, _, counts, ahead = _edge_rows(faces)
+    return unique, counts, ahead
+
+
+class EdgeKinds(NamedTuple):
+    """The edges of a mesh whose vertices are merged by coordinate, by kind (the module
+    docstring, "Edges")."""
+
+    #: Each undirected edge once, as two vertex indices.
+    edges: IntArray
+    #: How many triangles use each edge.
+    uses: IntArray
+    #: Used by one triangle.
+    open: npt.NDArray[np.bool_]
+    #: Used by three or more triangles that do not pair up, or that the mesh's own
+    #: vertex indices put on one edge: a defect.
+    non_manifold: npt.NDArray[np.bool_]
+    #: Used by four or more triangles, as many one way as the other, on edges that the
+    #: mesh's own vertex indices keep apart: closed surfaces that meet along the edge.
+    #: No defect.
+    touching: npt.NDArray[np.bool_]
+
+
+def edge_kinds(faces: IntArray, own: IntArray | None = None) -> EdgeKinds:
+    """The edges of ``faces`` (vertex indices merged by coordinate) by kind: the one
+    definition the analysis (SB1001, SB1002), the render's warning and the mesh repair
+    share. ``own`` is the same triangles, in the same order, by the mesh's own vertex
+    indices: an edge that those indices give three or more triangles is non-manifold
+    whatever its triangles' directions, as a slicer that counts by index reports it.
+    Without ``own`` the merged indices are taken as the mesh's own."""
+    edges, rows, uses, ahead = _edge_rows(faces)
+    many = uses > 2
+    shared = np.zeros(len(edges), dtype=bool)
+    _, own_rows, own_uses, _ = _edge_rows(faces if own is None else own)
+    np.logical_or.at(shared, rows, own_uses[own_rows] > 2)
+    touching = many & (2 * ahead == uses) & ~shared
+    return EdgeKinds(edges, uses, uses == 1, many & ~touching, touching)
 
 
 def _face_geometry(vertices: FloatArray, faces: IntArray) -> tuple[FloatArray, FloatArray]:
@@ -993,12 +1072,13 @@ def weak_joints(
 
 def edge_defects(mesh: trimesh.Trimesh) -> tuple[int, int]:
     """``mesh``'s open and non-manifold edge counts, as the analysis counts them
-    (vertices merged by coordinate; see the module docstring, "Edges")."""
+    (vertices merged by coordinate; an edge where closed surfaces only touch, each
+    with its own vertices, is neither; see the module docstring, "Edges")."""
     _, faces = _welded(mesh)
     if len(faces) == 0:
         return 0, 0
-    _, counts = _edge_counts(faces)
-    return int((counts == 1).sum()), int((counts > 2).sum())
+    kinds = edge_kinds(faces, _own_faces(mesh))
+    return int(kinds.open.sum()), int(kinds.non_manifold.sum())
 
 
 def bed_gaps(
@@ -1031,6 +1111,15 @@ def bed_gaps(
     return found
 
 
+def island_volumes(corners: FloatArray, island: IntArray, count: int) -> FloatArray:
+    """The enclosed volume of each of ``count`` islands: ``corners`` is each triangle's
+    three points and ``island`` its island. Each triangle's tetrahedron against the
+    origin, as `bambu3mf.signed_volume` sums them for a whole mesh."""
+    signed = np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6.0
+    volumes: FloatArray = np.abs(np.bincount(island, weights=signed, minlength=count))
+    return volumes
+
+
 def _loose_pieces(
     vertices: FloatArray, faces: IntArray, labels: IntArray, number: int, colour: str
 ) -> LoosePieces | None:
@@ -1040,8 +1129,7 @@ def _loose_pieces(
     if len(islands) < 2:
         return None
     corners = vertices[faces]
-    signed = np.einsum("ij,ij->i", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6.0
-    volumes = np.abs(np.bincount(compact, weights=signed, minlength=len(islands)))
+    volumes = island_volumes(corners, compact, len(islands))
     loose = np.flatnonzero(volumes < SPECK_MM3)
     if len(loose) == 0:
         return None
@@ -1451,11 +1539,12 @@ def analyze_geometry(
             edges_checked=source == "solid",
         )
         if source == "solid":
-            unique_edges, counts = _edge_counts(faces)
-            open_mask = counts == 1
-            bad_mask = counts > 2
+            kinds = edge_kinds(faces, _own_faces(part.mesh))
+            unique_edges, counts = kinds.edges, kinds.uses
+            open_mask, bad_mask = kinds.open, kinds.non_manifold
             result.open_edges = int(open_mask.sum())
             result.non_manifold_edges = int(bad_mask.sum())
+            result.touching_edges = int(kinds.touching.sum())
             if result.open_edges == 0 and result.non_manifold_edges == 0:
                 result.volume_mm3 = abs(signed_volume(vertices, faces))
             checks: tuple[tuple[npt.NDArray[np.bool_], EdgeKind], ...] = (
