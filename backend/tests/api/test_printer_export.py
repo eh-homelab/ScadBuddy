@@ -28,7 +28,10 @@ from fastapi.testclient import TestClient
 from scadbuddy.api import printing
 from scadbuddy.bambuddy import printer_export as export_module
 from scadbuddy.bambuddy import send
-from scadbuddy.bambuddy.printer_export import listed_filaments
+from scadbuddy.bambuddy.dispatch import SlicePlan
+from scadbuddy.bambuddy.models import PresetRef
+from scadbuddy.bambuddy.print_run import PlatePlan
+from scadbuddy.bambuddy.printer_export import _own_colours, listed_filaments, project_plan
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
@@ -600,6 +603,58 @@ def test_settings_past_the_read_cap_are_refused_and_not_inflated(
         7,
     ]
     assert listed_filaments(_with_settings(b"not json")) == []
+
+
+def test_a_colour_that_is_not_text_keeps_the_later_colours_on_their_slots() -> None:
+    """#10240: the file's own colours are one per listed filament."""
+    payload = _with_settings(b'{"filament_colour": ["#FF0000", 7, "#0000FF"]}')
+
+    assert _own_colours(payload) == ["#FF0000", "", "#0000FF"]
+
+
+def _slice_plan(colours: list[str], presets: int) -> SlicePlan:
+    ref = PresetRef(source="cloud", id="GFG00")
+    return SlicePlan(
+        printer_preset=ref,
+        process_preset=ref,
+        filament_presets=[ref] * presets,
+        filament_colours=colours,
+        bed_type="Textured PEI Plate",
+    )
+
+
+def test_a_slot_whose_plan_states_no_colour_keeps_the_files_own() -> None:
+    """#10240: slot 2's plan has a preset and no colour, and slot 3 is past every plan.
+    Each takes the file's own colour; a slot whose own colour is unknown is white."""
+    plates = [PlatePlan(plate_id=1, plan=_slice_plan(["#111111"], 2))]
+
+    plan = project_plan(
+        plates, {1: {1, 2}}, filaments=4, own_colours=["#AAAAAA", "#BBBBBB", "#CCCCCC", ""]
+    )
+
+    assert plan is not None
+    assert plan.filament_colours == ["#111111", "#BBBBBB", "#CCCCCC", "#FFFFFF"]
+    assert len(plan.filament_presets) == 4
+
+
+def test_copy_settings_past_the_read_cap_are_a_422(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10240: the laid-out copy's settings are read within the same cap as the file's,
+    after the filament presets' process values are applied to it."""
+    output_id = _plated(client, model, [[1]], [9])
+
+    bomb = _with_settings(b'{"filament_colour": ["' + b" " * (2 * MAX_SETTINGS_BYTES) + b'"]}')
+
+    def grown(payload: bytes, files: Any, *args: Any) -> tuple[bytes, Any, None]:
+        return bomb, files.process, None
+
+    monkeypatch.setattr(export_module, "applied_to_copy", grown)
+
+    response = client.get(f"/api/v1/print/outputs/{output_id}/printer.3mf")
+
+    assert response.status_code == 422, response.text
+    assert "cannot be exported" in response.json()["detail"]
 
 
 # ── #10171: the export, read by Bambu Studio itself ───────────────────────────
