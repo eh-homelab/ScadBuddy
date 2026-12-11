@@ -62,6 +62,7 @@ from scadbuddy.library.settings_store import (
 )
 from scadbuddy.render.geometry import ANALYSIS_VERSION, GeometryAnalysis, NoSuchPlateError
 from scadbuddy.render_checks.store import (
+    NOT_COUNTED,
     CheckSeverity,
     RenderCheck,
     RenderCheckStore,
@@ -103,8 +104,10 @@ RETRY_FAILED_AFTER = timedelta(minutes=10)
 FAILED_ATTEMPTS = 3
 #: How many of a sweep's checks run at a time.
 SWEEP_CONCURRENCY = 4
-#: The ``detail`` of a check whose worker answered at another analysis version.
-VERSION_MISMATCH = "version_mismatch"
+#: The ``detail`` of a check whose worker answered at another analysis version. It
+#: does not use up :data:`FAILED_ATTEMPTS` (`render_checks/store.py` `NOT_COUNTED`): a
+#: slow rollout leaves no file unchecked.
+VERSION_MISMATCH = NOT_COUNTED[0]
 
 
 class WorkerVersionError(Exception):
@@ -329,8 +332,16 @@ class RenderChecks:
         # analysis: the print dialog reads it from there.
         try:
             analyses = await self._measured(meta, sha256)
-        except WorkerVersionError:
-            # Begun again later (`RETRY_FAILED_AFTER`), when the rollout has ended.
+        except WorkerVersionError as mismatch:
+            # Begun again later (`RETRY_FAILED_AFTER`), when the rollout has ended. Such a
+            # retry has no ceiling, so each one is logged: a worker that stays on another
+            # version shows as this line repeating.
+            logger.warning(
+                "a mesh check waits for a render worker at analysis version %s: %s",
+                ANALYSIS_VERSION,
+                mismatch,
+                extra={"output": output_id},
+            )
             await self._end(sha256, Verdict(state="failed", detail=VERSION_MISMATCH))
             return
         except ActivityFailureError as failed:

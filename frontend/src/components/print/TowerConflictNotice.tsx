@@ -5,6 +5,11 @@ import { Button } from '@/components/ui/button'
 type Props = {
   /** The check's `prime_tower`; `null` or absent when there is no tower to judge. */
   check: TowerCheck | null | undefined
+  /**
+   * The check's `prime_tower_pending` (#10194): the tower is still judged, so `check` is
+   * not there yet.
+   */
+  pending?: boolean
   /** The slicer settings still hold the tower place this dialog's Move wrote, and a tower is printed. */
   moved: boolean
   /** Write the check's fix into the process overrides. */
@@ -27,16 +32,45 @@ function where(conflict: TowerConflict): string | null {
   return `x ${mm(conflict.move_x)}, y ${mm(conflict.move_y)}`
 }
 
+export const TOWER_PENDING_TEXT =
+  'ScadBuddy is checking where the prime tower stands. The time depends on the size of the file. You can print before it ends.'
+
 /**
  * #6758 — the prime tower judged before the slice (`PrintCheck.prime_tower`): a tower the
  * slicer would refuse with "Object conflicts were detected", and the one-click fix. "Move
  * the prime tower" writes `wipe_tower_x`/`_y` into the print's slicer settings (the
  * generic process overrides, #2998), so the check, the background slice and the run all
  * take the new place. An arranged output can also be arranged again with room for the
- * tower chosen here.
+ * tower chosen here. While the check still judges the tower (`pending`, #10194) it says
+ * so in one quiet line, under the moved tower's Undo when the dialog moved it.
  */
-export function TowerConflictNotice({ check, moved, onMove, onUndo, onRearrange, arranging = false }: Props) {
+export function TowerConflictNotice({
+  check,
+  pending = false,
+  moved,
+  onMove,
+  onUndo,
+  onRearrange,
+  arranging = false,
+}: Props) {
   const conflicts = check?.conflicts ?? []
+  if (pending && check == null) {
+    return (
+      <>
+        {moved && (
+          <p data-testid="tower-moved" className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span>The prime tower was moved.</span>
+            <Button type="button" variant="link" onClick={onUndo} className="h-auto p-0 text-xs">
+              Undo
+            </Button>
+          </p>
+        )}
+        <p role="status" data-testid="tower-pending" className="mt-2 text-xs text-muted-foreground">
+          {TOWER_PENDING_TEXT}
+        </p>
+      </>
+    )
+  }
   if (conflicts.length === 0) {
     if (!moved) return null
     return (

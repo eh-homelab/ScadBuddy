@@ -58,6 +58,8 @@ import { useTagMadeToasts, useUnknownSpools } from '../lib/unknownSpools'
 import { useAwaitedSpools } from '../lib/awaitedSpools'
 import { useHomeReturns } from '../lib/homeReturns'
 import { useHomeReturnDialog } from './filament/useHomeReturnDialog'
+import { useMeshChecks } from '../lib/meshChecks'
+import { useMeshCheckDialog } from './print/useMeshCheckDialog'
 import { useUnknownSpoolDialog } from './filament/useUnknownSpoolDialog'
 import { useAttentionNotifications } from '../agent/attentionNotifications'
 import { useWebPush } from '../agent/webPush'
@@ -240,6 +242,8 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   const { spools: awaited, trays: awaitedTrays, refresh: refreshAwaited } = useAwaitedSpools()
   // #9889 — the open tasks a flow opened with `notify`.
   const { tasks: notifyTasks, refresh: refreshTasks } = useNotifyTasks()
+  // #10216 — the saved outputs whose background mesh check found something.
+  const { checks: meshChecks, refresh: refreshMeshChecks } = useMeshChecks()
   const waitingEntries = attention.counts?.waiting ?? NO_WAITING
   // Built from whichever reads have answered, so a failing one hides none of the others; null
   // until one has (unknown is not "nothing waits"). The toasts skip what waited at a source's
@@ -251,6 +255,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   const awaitedKnown = awaited !== null
   const awaitedTraysKnown = awaitedTrays !== null
   const tasksKnown = notifyTasks !== null
+  const meshChecksKnown = meshChecks !== null
   const needsSources = useMemo(
     () =>
       new Set<NeedsYouSource>([
@@ -262,13 +267,24 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
         ...(awaitedKnown ? (['awaited'] as const) : []),
         ...(awaitedTraysKnown ? (['awaited-trays'] as const) : []),
         ...(tasksKnown ? (['tasks'] as const) : []),
+        ...(meshChecksKnown ? (['mesh-checks'] as const) : []),
       ]),
-    [agentKnown, grantsKnown, filamentKnown, homesKnown, awaitedKnown, awaitedTraysKnown, tasksKnown],
+    [agentKnown, grantsKnown, filamentKnown, homesKnown, awaitedKnown, awaitedTraysKnown, tasksKnown, meshChecksKnown],
   )
   const needsItems = useMemo(
     () =>
-      agentKnown || grantsKnown || filamentKnown || homesKnown || awaitedKnown || awaitedTraysKnown || tasksKnown
-        ? needsYouItems(waitingEntries, grants, pairings, unknown?.trays, homes ?? [], awaited ?? [], awaitedTrays ?? [], notifyTasks ?? [])
+      agentKnown || grantsKnown || filamentKnown || homesKnown || awaitedKnown || awaitedTraysKnown || tasksKnown || meshChecksKnown
+        ? needsYouItems(
+            waitingEntries,
+            grants,
+            pairings,
+            unknown?.trays,
+            homes ?? [],
+            awaited ?? [],
+            awaitedTrays ?? [],
+            notifyTasks ?? [],
+            meshChecks ?? [],
+          )
         : null,
     [
       agentKnown,
@@ -278,6 +294,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
       awaitedKnown,
       awaitedTraysKnown,
       tasksKnown,
+      meshChecksKnown,
       waitingEntries,
       grants,
       pairings,
@@ -286,6 +303,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
       awaited,
       awaitedTrays,
       notifyTasks,
+      meshChecks,
     ],
   )
   const refreshNeeds = useCallback(() => {
@@ -295,7 +313,8 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
     refreshHomes()
     refreshAwaited()
     refreshTasks()
-  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited, refreshTasks])
+    refreshMeshChecks()
+  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited, refreshTasks, refreshMeshChecks])
   useNeedsYouToasts(needsItems, needsSources)
   const mainElement = useRef<HTMLElement>(null)
   useAttentionTitle(needsItems === null ? attention.waiting : needsItems.length, !embedded, usePageTitle(mainElement))
@@ -358,6 +377,10 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
     () => (notifyTasks !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], [], [], notifyTasks)) : null),
     [notifyTasks],
   )
+  const meshCheckNotices = useMemo(
+    () => (meshChecks !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], [], [], [], meshChecks)) : null),
+    [meshChecks],
+  )
   const pairingNotices = useMemo(() => needsYouNotices(needsYouItems(NO_WAITING, null, pairings)), [pairings])
   const navigate = useNavigate()
   const openNotice = useCallback(
@@ -377,6 +400,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   useAttentionNotifications(awaitedNotices, !embedded, openNotice)
   useAttentionNotifications(awaitedTrayNotices, !embedded, openNotice)
   useAttentionNotifications(taskNotices, !embedded, openNotice)
+  useAttentionNotifications(meshCheckNotices, !embedded, openNotice)
   // #815 — and with every tab closed, through Web Push; its click opens the session here.
   useWebPush(shown && !embedded, openNotice)
   const opener = useMemo<AssistantOpener | null>(
@@ -393,6 +417,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   )
   const { open: answerSpool, dialog: unknownSpoolDialog } = useUnknownSpoolDialog(needsItems, refreshNeeds)
   const { open: answerHome, dialog: homeReturnDialog } = useHomeReturnDialog(refreshNeeds)
+  const { open: showMeshCheck, dialog: meshCheckDialog } = useMeshCheckDialog(refreshNeeds)
   const needsYou = useMemo<NeedsYou>(
     () => ({
       items: needsItems,
@@ -400,6 +425,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
       refresh: refreshNeeds,
       answerSpool,
       answerHome,
+      showMeshCheck,
       openSession: shown
         ? (sessionId) => {
             if (sessionId) setOpenRequest({ sessionId })
@@ -407,7 +433,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
           }
         : null,
     }),
-    [needsItems, grants, refreshNeeds, answerSpool, answerHome, shown, openPanel],
+    [needsItems, grants, refreshNeeds, answerSpool, answerHome, showMeshCheck, shown, openPanel],
   )
   const closePanel = useCallback(() => {
     setOpen(false)
@@ -652,6 +678,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
         </SidebarProvider>
         {unknownSpoolDialog}
         {homeReturnDialog}
+        {meshCheckDialog}
       </TooltipProvider>
       </ModalCompanionContext.Provider>
       </NeedsYouContext.Provider>

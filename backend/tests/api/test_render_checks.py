@@ -447,12 +447,17 @@ def test_on_a_blob_store_the_render_worker_measures_the_file(
     assert cast(dict[str, Any], view["report"])["summary"]["headline"] == "Nothing to report"
 
 
+@pytest.mark.parametrize("step", [-1, 1], ids=["older worker", "newer worker"])
 def test_an_answer_of_another_analysis_version_is_measured_again(
-    remote_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    remote_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    step: int,
 ) -> None:
-    """The API and the render worker roll out apart: a worker of the build before
-    answers at its own version. The check fails as `version_mismatch`, and the next
-    attempt starts a new run under the same id and does not read that answer."""
+    """The API and the render worker roll out apart: a worker of another build answers
+    at its own version. The check fails as `version_mismatch`, which uses up no
+    attempt, and the next attempt starts a new run under the same id and does not read
+    that answer."""
     from scadbuddy.workflows import mesh_check
 
     def unique(path: Path) -> None:
@@ -464,12 +469,17 @@ def test_an_answer_of_another_analysis_version_is_measured_again(
         "/api/v1/models", json={"name": "Widget", "source": "width = 10;\n"}, headers=press()
     )
     output_id = _unchecked_output(remote_client, _ok(created, 201)["slug"], unique)
-    monkeypatch.setattr(mesh_check, "ANALYSIS_VERSION", ANALYSIS_VERSION - 1)
-    _check_now(remote_client, output_id)
-    check = _ok(remote_client.get(f"{CHECKS}/{output_id}"))["check"]
-    assert (check["state"], check["detail"]) == ("failed", "version_mismatch")
-
-    monkeypatch.undo()
+    monkeypatch.setattr(mesh_check, "ANALYSIS_VERSION", ANALYSIS_VERSION + step)
     monkeypatch.setattr(checks_module, "RETRY_FAILED_AFTER", timedelta(0))
+    monkeypatch.setattr(checks_module, "FAILED_ATTEMPTS", 1)
+    for _ in range(2):
+        _check_now(remote_client, output_id)
+        check = _ok(remote_client.get(f"{CHECKS}/{output_id}"))["check"]
+        assert (check["state"], check["detail"]) == ("failed", "version_mismatch")
+    # Each such retry is logged: it has no ceiling.
+    waits = [row for row in caplog.records if "waits for a render worker" in row.getMessage()]
+    assert len(waits) == 2
+
+    monkeypatch.setattr(mesh_check, "ANALYSIS_VERSION", ANALYSIS_VERSION)
     _check_now(remote_client, output_id)
     assert _ended(remote_client, output_id, timeout=60.0)["check"]["state"] == "clean"

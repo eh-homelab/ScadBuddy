@@ -41,6 +41,7 @@ from scadbuddy.render.repair import (
     REPAIR_VERSION,
     RepairReport,
     RepairUnavailableError,
+    note_started,
     repair_key,
 )
 from scadbuddy.slicing.models import TransferUrl
@@ -231,6 +232,8 @@ class MeshRepairs:
                 raise
         else:
             if described.status in _JOINED:
+                # The run's own start, the same on every replica that joins it.
+                note_started(sha256, described.schedule_time)
                 return last, False
             if described.status is ActivityExecutionStatus.COMPLETED:
                 if not fresh:
@@ -256,7 +259,18 @@ class MeshRepairs:
                 summary=f"repair the mesh of {sha256[:12]}",
             )
         except ActivityAlreadyStartedError:
+            # Another caller started it between the read and this start: the next
+            # status read joins it and reads its start.
             started_run = client.get_activity_handle(started, result_type=MeshRepairOutput)
+        else:
+            # The start may have joined a run another replica started first
+            # (`USE_EXISTING`), so the run says when it began, not this clock.
+            try:
+                began: datetime = (await started_run.describe()).schedule_time
+            except (RPCError, OSError):
+                # The run stands; the next status read notes its own start.
+                began = datetime.now(UTC)
+            note_started(sha256, began)
         return started_run, False
 
     async def _held(self, last: Any, closed: datetime | None) -> bool:

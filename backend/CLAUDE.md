@@ -256,7 +256,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`manifold3d`) it rebuilds each part of a ScadBuddy-layout 3MF as a closed solid, drops
   specks and zero-area triangles, unites pieces that overlap or share a face, trims below the bed and cuts out
   small floating starts, and reports what it changed (`RepairReport`, which the check
-  answers as `PrintCheck.mesh_repair`, or `mesh_repair_pending` while a long repair
+  answers as `PrintCheck.mesh_repair`, or `mesh_repair_pending`, with the run's start, while a long repair
   runs; `repaired_3mf` keeps a file's repair by its hash for the check, the tower check
   and the send). On a deployment with a blob store, an internal URL and a
   transfer key no caller runs it in its own process (#10190): `repaired` sends it to the process's repairer (`use_repairer`), the API's

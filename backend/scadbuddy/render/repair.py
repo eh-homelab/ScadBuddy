@@ -103,6 +103,7 @@ import zipfile
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 from xml.etree import ElementTree as ET
 
@@ -691,6 +692,7 @@ def forget_repairs() -> None:
     with _KEPT_LOCK:
         _REPAIRED.clear()
         _REPORTS.clear()
+        _STARTED.clear()
 
 
 def repair_key(payload: bytes) -> str:
@@ -760,6 +762,30 @@ def repaired_3mf(payload: bytes) -> tuple[bytes, RepairReport]:
                 _RUNNING.pop(key, None)
 
 
+#: When the run of a file's repair started, by the file's :func:`repair_key`, as the
+#: process's repairer read it (`slicing/mesh_repair.py` `MeshRepairs`: the Standalone
+#: Activity's schedule time, which every API replica reads alike). The newest
+#: ``STARTS_KEPT`` files.
+_STARTED: OrderedDict[str, datetime] = OrderedDict()
+STARTS_KEPT = 64
+
+
+def note_started(key: str, at: datetime) -> None:
+    """Record that the run of the repair of the file with ``key`` started at ``at``."""
+    with _KEPT_LOCK:
+        _STARTED[key] = at
+        _STARTED.move_to_end(key)
+        while len(_STARTED) > STARTS_KEPT:
+            _STARTED.popitem(last=False)
+
+
+def started_at(key: str) -> datetime | None:
+    """When the run of the repair of the file with ``key`` started, if a repairer said
+    so (:func:`note_started`)."""
+    with _KEPT_LOCK:
+        return _STARTED.get(key)
+
+
 #: Runs a file's repair outside this process and answers the repaired file and its
 #: report. It raises when the repair could not be run; it never answers the file as
 #: found for that.
@@ -779,8 +805,9 @@ class RepairUnavailableError(Exception):
     `check_repair`, `repair_errors`)."""
 
     #: Whether asking the repairer again at once can give another answer (a transfer
-    #: that failed, an API that did not answer). False for a run that ended without a
-    #: result or outran its time: the same ask would wait and fail the same way.
+    #: that failed). False for a run that ended without a result or outran its time,
+    #: where the same ask would wait and fail the same way, and for an API that did not
+    #: answer, which its client already asked again.
     again: bool = False
 
 

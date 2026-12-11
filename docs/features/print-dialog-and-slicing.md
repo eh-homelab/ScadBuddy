@@ -95,7 +95,7 @@ repairer's reason as `repair_detail`). Its text names the repair, the reason and
 way on (try again, or turn off "Repair the mesh"). An activity records it as the run's
 or the operation's error and does not try again; `laid_out_for` itself asks the repairer
 again only after a failure worth another ask (`RepairUnavailableError.again`: a failed
-transfer, an API that did not answer). The print worker sends a file the API lacks to an upload URL the API gives (the internal blob route, `api/internal_blobs.py`, which streams it to the store) and reads the repaired file through a read URL, so no JSON route carries a file. The render worker reads the file to repair from a URL of the store and keeps the repaired file through core's area `blobs` on the CRUD port, as a `repaired` blob (`workflows/mesh_repair.py` `UploadedRepairs`, #10217): its pod reaches no route under `SCADBUDDY_API_INTERNAL_URL`. Each attempt asks core whether it takes the file before it reads or repairs anything, and the API records a repaired file only when the run's output names a `repaired` blob of that SHA-256 and size written after the run was scheduled (`MeshRepairs._kept`). A repair whose child process is stopped (it ran past its time, or a signal ended it) fails its activity with no retry and records nothing. For a time after a run ends without a result (`slicing/mesh_repair.py`: `FAILED_HOLD` after a stopped child, the shorter `TRANSIENT_HOLD` after any other failure) the API answers that failure to each caller of the file and starts no run, so the print worker's poll does not repeat it: the send fails as for any repair that cannot be run, and the dialog's check answers `mesh_repair.skipped: unavailable` with the reason as `mesh_repair.detail`, judges the tower on the file as found, and lists the refusal in its `errors` (`bambuddy/print_run.py` `repair_errors`), so the dialog holds Print and starts no preview slice. The repair switch says the reason and offers "Check again" (`components/print/MeshRepairSwitch.tsx`). A slice that ended on the problem is named at the switch too and holds Print until a slice of the choices succeeds or the switch is off (`lib/usePreviewSlice.ts` `repairFailure`). The agent's `print_output` starts no print while the analyzers answer `mesh_skipped: unavailable`. Only a file the repair itself refuses for its size (`MAX_TRIANGLES`, or the blob route's 413) is reported `skipped: too_large` and prints as found. A check never runs the repair in
+transfer; not an API that did not answer, which the CRUD client already asked again). The print worker sends a file the API lacks to an upload URL the API gives (the internal blob route, `api/internal_blobs.py`, which streams it to the store) and reads the repaired file through a read URL, so no JSON route carries a file. The render worker reads the file to repair from a URL of the store and keeps the repaired file through core's area `blobs` on the CRUD port, as a `repaired` blob (`workflows/mesh_repair.py` `UploadedRepairs`, #10217): its pod reaches no route under `SCADBUDDY_API_INTERNAL_URL`. Each attempt asks core whether it takes the file before it reads or repairs anything, and the API records a repaired file only when the run's output names a `repaired` blob of that SHA-256 and size written after the run was scheduled (`MeshRepairs._kept`). A repair whose child process is stopped (it ran past its time, or a signal ended it) fails its activity with no retry and records nothing. For a time after a run ends without a result (`slicing/mesh_repair.py`: `FAILED_HOLD` after a stopped child, the shorter `TRANSIENT_HOLD` after any other failure) the API answers that failure to each caller of the file and starts no run, so the print worker's poll does not repeat it: the send fails as for any repair that cannot be run, and the dialog's check answers `mesh_repair.skipped: unavailable` with the reason as `mesh_repair.detail`, judges the tower on the file as found, and lists the refusal in its `errors` (`bambuddy/print_run.py` `repair_errors`), so the dialog holds Print and starts no preview slice. The repair switch says the reason and offers "Check again" (`components/print/MeshRepairSwitch.tsx`). A slice that ended on the problem is named at the switch too and holds Print until a slice of the choices succeeds or the switch is off (`lib/usePreviewSlice.ts` `repairFailure`). The agent's `print_output` starts no print while the analyzers answer `mesh_skipped: unavailable`. Only a file the repair itself refuses for its size (`MAX_TRIANGLES`, or the blob route's 413) is reported `skipped: too_large` and prints as found. A check never runs the repair in
 its own time: a kept repair dropped for newer ones is started again, as a pending check; a repaired file too large to keep (`render/repair.py` `REPAIRED_LARGEST`) keeps its report, which a later check answers; each check of such a file judges the tower on the file as found. A quote records the switch with its print
 setup and its print takes it from the quote; the agent's `print_output`,
 `order_item_quote` and `remember_model_print_choices` take `repair_mesh`. The module's
@@ -252,6 +252,45 @@ lists. A native slice lists its own plate only (read in Bambu Studio's source, c
 `virtual_dispatch.py`), but a sliced library file can list more, so the hand-over sends
 the file with its plate's entry alone (`only_plate`).
 
+### The check answers before the slow parts
+
+The print check (`POST /print/outputs/{id}/check`, `POST /print/library/{id}/check`)
+holds its request for a bounded time (#10194). Two of its parts can take longer on a
+large file, and each one runs on and gives its answer to a later check:
+
+- The mesh repair: the check waits `bambuddy/print_run.py` `CHECK_REPAIR_WAIT_S`, then
+  answers `mesh_repair_pending`. The answer carries the start of the repair's run
+  (`mesh_repair_started_at`) and how long it has run (`mesh_repair_running_s`). Where
+  the repair is a Standalone Activity, the start is the activity's schedule time, which
+  `slicing/mesh_repair.py` `MeshRepairs` notes when it starts or joins the run
+  (`render/repair.py` `note_started`). So each replica, and a dialog opened again,
+  answers the same start. The dialog counts on from `mesh_repair_running_s` with its own
+  clock (`components/print/MeshRepairSwitch.tsx`), so the browser's clock need not agree
+  with the server's.
+- The prime tower's judgement, which lays the file out as the send does: the check waits
+  `CHECK_TOWER_WAIT_S`, then answers `prime_tower_pending` with no `prime_tower`
+  (`print_run.check_tower_soon`). One judgement runs per file, printer model and tower
+  choice (`_tower_key`) in the API process that answered. A check that reaches another
+  replica starts that replica's own judgement. The wait bounds the judgement only: the
+  check reads the file and hashes it for that key first. At most `TOWERS_RUNNING`
+  judgements run at a time; past that a check answers pending and starts none. A
+  judgement that failed with no check waiting is kept, and the next check of its key
+  answers that failure.
+
+The dialog reads the check again `lib/usePrintCheck.ts` `MESH_REPAIR_POLL_MS` after an
+answer with either flag, and says in one line that the tower is still checked
+(`components/print/TowerConflictNotice.tsx`). The agent's `print_output` with
+`move_prime_tower` reads the check again while either flag is set
+(`agent/src/tools/print.ts` `moveTower`). A print does not wait for either: the send
+repairs and lays out the file itself.
+
+Measured on 2026-12-10 (WSL2, the routes called through a test client with the app's
+in-process worker, a 3MF of 741,040 triangles, repair off, durations from the request's
+spans): before the change the first check took 7.6 s, of which the tower's judgement
+6.9 s (`tower_check.layout` 3.6 s, `tower_check.plate_boxes` 2.7 s). After it the first
+check answered `prime_tower_pending` in 3.8 s and the next check answered the tower in
+4.2 s. On prod the same file's first check took 46.8 s before the change (#10194).
+
 ### The background mesh check
 
 Each saved output's model is checked without a request waiting for it (#10216). When an
@@ -296,9 +335,23 @@ runs:
   `RETRY_FAILED_AFTER` and until it was begun `FAILED_ATTEMPTS` times
   (`render_checks.attempts`). A file whose analyses are too large to carry
   (`too_large`) is not begun again. A worker of another build that answers at another
-  `ANALYSIS_VERSION` gives `version_mismatch`, a failure that is begun again, and the
+  `ANALYSIS_VERSION` gives `version_mismatch`, a failure that is begun again however
+  many times it was begun (`render_checks/store.py` `NOT_COUNTED`), and the
   next attempt starts a new run and does not read the old answer
   (`RenderChecks._on_worker`).
+
+**The notice.** The frontend reads `GET /render-checks` as one more "Needs you" source
+(`frontend/src/lib/meshChecks.ts` `useMeshChecks`, on the realtime topic
+`needs-you:mesh_checks`; kind `mesh-check` in `lib/needsYou.ts`), so the bell counts it,
+the page toasts it and a hidden tab notifies the OS, as for the other kinds. The row's
+"Show findings…" opens `components/print/MeshCheckDialog.tsx`, a dialog the shell owns
+(`useMeshCheckDialog`). It shows the print dialog's own `AnalyzerPanel`, fed the stored
+report of `GET /render-checks/{output_id}` through the panel's `analysis` prop, so a
+finding is suppressed there as in the print dialog and nothing is measured again. Its
+actions: "Open the print dialog" (the output's `PrintPicker`), "Turn on Repair the
+mesh" (the model's remembered choice `repair_mesh`, #10166) and "Dismiss notice".
+Tests: `components/activity/NeedsYou.test.tsx`, e2e `e2e/mesh-check.spec.ts` (phone
+width, and Bambuddy's sandboxed frame); mocks `mocks/features/renderChecks.ts`.
 
 The setting `render_mesh_check` (on by default) turns the check off. The routes are
 `api/render_checks.py`: `GET /render-checks` lists the notices that wait,
@@ -347,7 +400,8 @@ wait and `dismiss_mesh_check` closes one (`agent/test/meshChecks.test.ts`).
 
 ## Tests
 
-- Backend: `backend/tests/test_print_workflow.py`, `test_print_native_workflow.py`,
+- Backend: `backend/tests/api/test_print_run_choices.py` (the check, its pending
+  answers among them), `backend/tests/test_print_workflow.py`, `test_print_native_workflow.py`,
   `test_slice_replay.py`, `backend/tests/slicing/`, `backend/tests/api/test_slice_workflow.py`,
   `backend/tests/analyzers/`, `backend/tests/printers/test_virtual_dispatch.py` (virtual
   printers).
