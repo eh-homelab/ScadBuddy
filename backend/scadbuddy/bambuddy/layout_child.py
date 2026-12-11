@@ -72,6 +72,7 @@ import json
 import logging
 import math
 import os
+import re
 import resource
 import shutil
 import signal
@@ -119,6 +120,9 @@ BEAT_S = 5.0
 #: at its temporary directory and a writable root file system, so the files are on the
 #: node's disk (`kubectl -n bambuddy get deploy scadbuddy-print -o json`, 2026-12-11).
 KEPT_BYTES = 128 * 1024 * 1024
+#: mountinfo(5) writes a space, a tab, a newline and a backslash of a mount point as a
+#: backslash and three octal digits.
+_OCTAL = re.compile(r"\\([0-7]{3})")
 #: The file systems that memory backs.
 MEMORY_FILE_SYSTEMS = frozenset({"tmpfs", "ramfs"})
 #: The share of its clock time under which a child's processor time says that it hung:
@@ -281,7 +285,7 @@ def on_memory(directory: Path, mounts: Path = Path("/proc/self/mountinfo")) -> b
         parts = fields.split()
         if len(parts) < 5 or not after:
             continue
-        point = Path(parts[4].replace("\\040", " "))
+        point = Path(_OCTAL.sub(lambda found: chr(int(found.group(1), 8)), parts[4]))
         if where != point and point not in where.parents:
             continue
         if found is None or len(point.parts) >= found[0]:
@@ -289,25 +293,29 @@ def on_memory(directory: Path, mounts: Path = Path("/proc/self/mountinfo")) -> b
     return found is not None and found[1] in MEMORY_FILE_SYSTEMS
 
 
-def _cpu_used(pid: int) -> float | None:
-    """The processor time process ``pid`` has used, in seconds (proc(5), ``stat``'s
-    ``utime`` and ``stime``); ``None`` where it cannot be read."""
+def _cpu_used(pid: int) -> tuple[float, bool] | None:
+    """The processor time process ``pid`` has used, in seconds, and whether it is in an
+    uninterruptible wait now (proc(5), ``stat``'s ``utime`` and ``stime``, and its
+    ``state`` ``D``: a read or write of a disk, or memory the kernel is getting back);
+    ``None`` where they cannot be read."""
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
         # After the command's name, which may hold spaces, in its brackets.
         fields = stat.rsplit(")", 1)[1].split()
-        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+        used = (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+        return used, fields[0] == "D"
     except (OSError, ValueError, IndexError):
         return None
 
 
-def out_of_clock(used: float | None, wall: float) -> ApiError:
+def out_of_clock(used: float | None, wall: float, *, blocked: bool = False) -> ApiError:
     """What a layout raises when its child ran for ``wall`` seconds of clock time and
     used ``used`` seconds of processor time. A child that used next to none
     (`HUNG_SHARE`) hung: it is refused once, since the next attempt would hang too. Any
-    other child ran on a busy server (`_busy`), as does one whose time cannot be
-    read."""
-    if used is not None and used < wall * HUNG_SHARE:
+    other child ran on a busy server (`_busy`), as does one whose time cannot be read,
+    and one that is ``blocked``, in an uninterruptible wait when it was stopped: a
+    slow disk or a pod short of memory is the server's state, not the child's fault."""
+    if used is not None and not blocked and used < wall * HUNG_SHARE:
         return ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             f"The file could not be laid out for the printer: its layout stopped making"
@@ -550,13 +558,15 @@ class ChildLayouts:
             _, stderr = await asyncio.wait_for(child.communicate(), self._wall)
         except TimeoutError:
             # Read before the child is stopped: its entry in /proc goes with it.
-            used = _cpu_used(child.pid)
+            read = _cpu_used(child.pid)
+            used, blocked = read if read is not None else (None, False)
             logger.warning(
-                "a layout's process ran past %.0f s and was stopped; processor time used: %s",
+                "a layout's process ran past %.0f s and was stopped; processor time used: %s%s",
                 self._wall,
                 "not read" if used is None else f"{used:.1f} s",
+                ", in an uninterruptible wait" if blocked else "",
             )
-            raise out_of_clock(used, self._wall) from None
+            raise out_of_clock(used, self._wall, blocked=blocked) from None
         finally:
             self.running -= 1
             await asyncio.shield(_stop(child))

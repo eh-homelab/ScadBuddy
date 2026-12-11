@@ -383,8 +383,9 @@ async def test_a_child_that_hangs_is_refused_once(
     not wait for a processor. The next attempt would hang too, so it is not tried."""
     monkeypatch.setenv("SCADBUDDY_TEST_LAYOUT_HANGS", "1")
     monkeypatch.setattr(layout_child, "CHILD_MODULE", "tests.bambuddy.layout_child_raises")
-    # The sleep starts before any import of the child's, which a slow runner makes long.
-    hung = ChildLayouts(directory=tmp_path, wall=3.0)
+    # The sleep starts before any import of the child's. The interpreter's start is
+    # what it uses of its processor time, well under the 0.2 s this clock time allows.
+    hung = ChildLayouts(directory=tmp_path, wall=10.0)
 
     with pytest.raises(ApiError) as stopped:
         await hung.laid_out(payload, H2C, None)
@@ -400,8 +401,10 @@ def test_a_child_out_of_clock_time_is_busy_unless_it_hung() -> None:
     starved = layout_child.out_of_clock(900.0 * layout_child.HUNG_SHARE, 900.0)
     hung = layout_child.out_of_clock(1.0, 900.0)
     unread = layout_child.out_of_clock(None, 900.0)
+    # In an uninterruptible wait (a slow disk, a pod short of memory): the server's.
+    blocked = layout_child.out_of_clock(1.0, 900.0, blocked=True)
 
-    assert [each.type for each in (worked, starved, unread)] == [LAYOUT_BUSY_PROBLEM] * 3
+    assert [each.type for each in (worked, starved, unread, blocked)] == [LAYOUT_BUSY_PROBLEM] * 4
     assert hung.type == LAYOUT_STOPPED_PROBLEM
 
 
@@ -411,10 +414,13 @@ def test_a_directory_that_memory_backs_is_told_from_one_on_disk(tmp_path: Path) 
         "22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n"
         "30 22 0:25 / /tmp rw,nosuid shared:5 - tmpfs tmpfs rw\n"
         "31 30 8:2 / /tmp/on-disk rw - ext4 /dev/sdb1 rw\n"
+        "32 22 0:26 / /mnt/a\\040b\\134c rw - ramfs ramfs rw\n"
     )
 
     assert layout_child.on_memory(Path("/tmp/scadbuddy-layouts-kept-x"), mounts)
     assert not layout_child.on_memory(Path("/tmp/on-disk/kept"), mounts)
+    # A space and a backslash in a mount point, as mountinfo(5) writes them.
+    assert layout_child.on_memory(Path("/mnt/a b\\c/kept"), mounts)
     assert not layout_child.on_memory(Path("/var/tmp/kept"), mounts)
     assert not layout_child.on_memory(Path("/tmp/kept"), tmp_path / "no-such-file")
 
