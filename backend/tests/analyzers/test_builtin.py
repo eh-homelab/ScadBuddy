@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -39,7 +39,7 @@ from scadbuddy.render.bambu3mf import (
     write_plates_3mf,
 )
 from scadbuddy.render.geometry import GeometryAnalysis, analyze_geometry
-from scadbuddy.render.plate import PlateFitError, plate_for
+from scadbuddy.render.plate import PlateFitError, PlateGeometry, plate_for
 from scadbuddy.render.split import ColourPart
 from tests.analyzers.conftest import (
     basic_slot,
@@ -491,6 +491,41 @@ def test_a_multi_plate_output_is_checked_plate_by_plate(tmp_path: Path) -> None:
     [found] = _run(PLATE_FIT, output=wide, model_3mf=too_big, plate=mini)
     assert {e.label: e.value for e in found.evidence}["plates"] == 2
     assert any(e.label == "placement" for e in found.evidence)
+
+
+def test_plate_fit_lays_out_only_a_multi_plate_file_and_once_per_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10289: each read of the dialog's checks laid the whole file out again (2.2 s to
+    2.5 s of a 741,040-triangle file's answer, measured 2026-12-11), also for a file of
+    one plate, whose layout answers nothing the check uses. A multi-plate file is laid
+    out once per file, plate and tower choice."""
+    laid: list[str | None] = []
+    real = builtin.replate_3mf  # type: ignore[attr-defined]
+
+    def counted(payload: bytes, plate: PlateGeometry, **named: Any) -> bytes:
+        laid.append(plate.model)
+        return real(payload, plate, **named)
+
+    monkeypatch.setattr(builtin, "replate_3mf", counted)
+    builtin.forget_plate_problems()
+    one = tmp_path / "one.3mf"
+    write_plates_3mf([single_plate([part(cube())])], ["#FF0000"], one, thumbnails=None)
+    assert _run(PLATE_FIT, output=output(), model_3mf=one) == []
+    assert laid == []
+
+    wide = output(size=(400, 150, 150))
+    mini = plate_for("A1 mini")
+    too_big = _two_plates(tmp_path / "big.3mf", lid=200)
+    for _ in range(3):
+        [found] = _run(PLATE_FIT, output=wide, model_3mf=too_big, plate=mini)
+        assert any(e.label == "placement" for e in found.evidence)
+    assert laid == [mini.model]
+    # Another plate, or another file, is laid out again.
+    _run(PLATE_FIT, output=wide, model_3mf=too_big, plate=plate_for("H2C"))
+    _run(PLATE_FIT, output=wide, model_3mf=_two_plates(tmp_path / "fits.3mf", lid=150), plate=mini)
+    assert laid == [mini.model, plate_for("H2C").model, mini.model]
+    builtin.forget_plate_problems()
 
 
 def _crowded() -> list[ColourPart]:
