@@ -2390,6 +2390,29 @@ def test_a_check_does_not_wait_for_a_long_tower_judgement(
     assert changed.json()["prime_tower_pending"] is False
     assert len(towers) == 2
 
+    # A judgement that fails after its check stopped waiting is kept: the next check
+    # answers the failure and judges nothing again.
+    def failing(payload: bytes, *args: Any, **named: Any) -> Any:
+        towers.append(len(payload))
+        assert release.wait(timeout=60)
+        raise RuntimeError("the layout failed")
+
+    release.clear()
+    monkeypatch.setattr(print_run, "tower_check", failing)
+    monkeypatch.setattr(print_run, "CHECK_TOWER_WAIT_S", 0.05)
+    third = {**asked, "prime_tower": {"enabled": True, "width": 40}}
+    early = client.post(f"/api/v1/print/outputs/{output_id}/check", json=third)
+    assert early.json()["prime_tower_pending"] is True
+    release.set()
+    deadline = time.monotonic() + 30
+    while any(not task.done() for task in print_run._CHECK_TOWERS.values()):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    with pytest.raises(RuntimeError, match="the layout failed"):
+        client.post(f"/api/v1/print/outputs/{output_id}/check", json=third)
+    assert len(towers) == 3
+    assert print_run._CHECK_TOWERS == {}
+
 
 @respx.mock
 def test_a_check_judges_the_tower_on_a_repair_dropped_before_it_reads_it(
