@@ -284,7 +284,7 @@ SPECK_MM3 = LINE_WIDTH_MM * LINE_WIDTH_MM * LAYER_MM
 BED_GAP_MIN_MM = 1e-4
 MAX_LOOSE_BOXES = 20
 #: The floating-start grid: its cell, the most cells (a larger model gets coarser
-#: cells), the most layers, and how far (in cells) the layer below reaches sideways
+#: cells), the most layers, and how far (in cells) the layers below reach sideways
 #: as support.
 FLOAT_CELL_MM = 0.1
 FLOAT_MAX_CELLS = 1 << 21
@@ -442,7 +442,7 @@ class BedGap(BaseModel):
 
 
 class FloatingStart(BaseModel):
-    """An island of a layer with nothing under it in the layer below (#10166)."""
+    """An island of a layer with nothing under it in the two layers below (#10166, #10239)."""
 
     #: The bottom of its layer, in model coordinates, and that as a height over the bed.
     z: float
