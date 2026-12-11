@@ -7,7 +7,7 @@ import io
 import json
 import zipfile
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import manifold3d
 import numpy as np
@@ -33,6 +33,7 @@ from scadbuddy.render.bambu3mf import (
 from scadbuddy.render.geometry import (
     LAYER_MM,
     SPECK_MM3,
+    FloatingCheck,
     FloatingStart,
     GeometryAnalysis,
     analyze_3mf,
@@ -583,6 +584,33 @@ def test_a_floating_check_that_gives_up_is_said(
     _, report = repair_3mf(payload)
     [each] = report.objects
     assert (each.floating_skipped, each.floating_rounds, each.floating_left) == ("work", 0, 0)
+
+
+def test_a_later_round_that_gives_up_leaves_no_count_of_what_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first round's list is cut short, so the next round is a whole check; when
+    that one gives up, the report keeps none of the first round's counts."""
+    dots = [
+        _box((1, 1, 1), at=(2.0 * column, 2.0 * row, 3))
+        for column in range(12)
+        for row in range(10)
+    ]
+    payload = _file(tmp_path, _joined(_box((24, 20, 1)), *dots))
+    checks = iter([None, FloatingCheck([], 0, False, None, "work")])
+
+    def first_real_then_given_up(*args: Any, **kwargs: Any) -> FloatingCheck:
+        given_up = next(checks)
+        return floating_starts(*args, **kwargs) if given_up is None else given_up
+
+    monkeypatch.setattr(repair, "floating_starts", first_real_then_given_up)
+
+    _, report = repair_3mf(payload)
+
+    [each] = report.objects
+    assert (each.floating_skipped, each.floating_removed) == ("work", 100)
+    assert (each.floating_left, each.floating_uncut, each.floating_unsized) == (0, 0, 0)
+    assert report.summary.endswith("100 floating starts removed; floating starts not checked")
 
 
 def test_every_defect_at_once_leaves_closed_solids(tmp_path: Path) -> None:

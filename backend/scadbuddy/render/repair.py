@@ -46,7 +46,8 @@ The steps, per object (one build item: the parts that print together):
    :data:`FLOAT_BUDGET_TRIANGLES`, until none is left. A larger island is a feature
    that needs supports: it is left and counted (``floating_left``), and the report
    says so. A small one that the rounds or the budget left is counted apart
-   (``floating_uncut``), with its own words. What the check cannot see, the repair
+   (``floating_uncut``), with its own words, and so is one the check counted and
+   did not list (``floating_unsized``). What the check cannot see, the repair
    cannot cut: the slicer can still warn of floating regions where two parts meet
    (that docstring says why).
 6. **Specks again**, for the pieces step 5 cut loose, and for a piece that the cuts
@@ -524,7 +525,8 @@ def _defloat(
         del meshes
         if check.skipped is not None:
             report.floating_skipped = check.skipped
-            report.floating_left = 0
+            # No count of what is left: an earlier round's counts are of another mesh.
+            report.floating_left = report.floating_uncut = report.floating_unsized = 0
             return
         assert check.cell is not None
         if only is None:
