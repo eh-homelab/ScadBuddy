@@ -43,7 +43,7 @@ from scadbuddy.render.repair import RepairReport, RepairUnavailableError
 from scadbuddy.render.split import ColourPart
 from scadbuddy.render.thumbnail import render_plate_thumbnails
 from scadbuddy.workflows.print_activities import plan_failed
-from scadbuddy.workflows.printing import PLAN_TIMEOUT
+from scadbuddy.workflows.printing import PLAN_TIMEOUT, SLICED_UPLOAD_TIMEOUT
 
 H2C = Target(plate_for("Bambu Lab H2C"), "0.4", ("#101010", "#F0F0F0"))
 BACKEND = Path(__file__).resolve().parents[2]
@@ -348,16 +348,17 @@ async def test_a_child_past_its_processor_time_is_refused_once(
     assert list(jobs.iterdir()) == []
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/<pid>/stat")
 async def test_a_child_past_its_clock_time_with_processor_time_left_may_be_tried_again(
     payload: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A child that got no processor (asleep here) says nothing of its file: the answer
-    is the busy server's, which an activity tries again, never "too large"."""
-    monkeypatch.setenv("SCADBUDDY_TEST_LAYOUT_SLEEPS", "60")
+    """A child that worked all its clock time and did not end says nothing of its file:
+    the answer is the busy server's, which an activity tries again, never "too large"."""
+    monkeypatch.setenv("SCADBUDDY_TEST_LAYOUT_SPINS", "1")
     monkeypatch.setattr(layout_child, "CHILD_MODULE", "tests.bambuddy.layout_child_raises")
     jobs = tmp_path / "jobs"
     jobs.mkdir()
-    starved = ChildLayouts(directory=jobs, wall=0.5)
+    starved = ChildLayouts(directory=jobs, wall=2.0)
 
     with pytest.raises(ApiError) as busy:
         await starved.laid_out(payload, H2C, None)
@@ -372,6 +373,66 @@ async def test_a_child_past_its_clock_time_with_processor_time_left_may_be_tried
     with pytest.raises(ApiError):
         await starved.laid_out(payload, H2C, None)
     assert starved.started == 2
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/<pid>/stat")
+async def test_a_child_that_hangs_is_refused_once(
+    payload: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A child that used next to no processor time in its clock time (asleep here) did
+    not wait for a processor. The next attempt would hang too, so it is not tried."""
+    monkeypatch.setenv("SCADBUDDY_TEST_LAYOUT_HANGS", "1")
+    monkeypatch.setattr(layout_child, "CHILD_MODULE", "tests.bambuddy.layout_child_raises")
+    # The sleep starts before any import of the child's, which a slow runner makes long.
+    hung = ChildLayouts(directory=tmp_path, wall=3.0)
+
+    with pytest.raises(ApiError) as stopped:
+        await hung.laid_out(payload, H2C, None)
+
+    assert stopped.value.type == LAYOUT_STOPPED_PROBLEM
+    assert "stopped making progress" in stopped.value.detail
+    assert "too large" not in stopped.value.detail
+    assert not tried_again(stopped.value)
+
+
+def test_a_child_out_of_clock_time_is_busy_unless_it_hung() -> None:
+    worked = layout_child.out_of_clock(600.0, 900.0)
+    starved = layout_child.out_of_clock(900.0 * layout_child.HUNG_SHARE, 900.0)
+    hung = layout_child.out_of_clock(1.0, 900.0)
+    unread = layout_child.out_of_clock(None, 900.0)
+
+    assert [each.type for each in (worked, starved, unread)] == [LAYOUT_BUSY_PROBLEM] * 3
+    assert hung.type == LAYOUT_STOPPED_PROBLEM
+
+
+def test_a_directory_that_memory_backs_is_told_from_one_on_disk(tmp_path: Path) -> None:
+    mounts = tmp_path / "mountinfo"
+    mounts.write_text(
+        "22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n"
+        "30 22 0:25 / /tmp rw,nosuid shared:5 - tmpfs tmpfs rw\n"
+        "31 30 8:2 / /tmp/on-disk rw - ext4 /dev/sdb1 rw\n"
+    )
+
+    assert layout_child.on_memory(Path("/tmp/scadbuddy-layouts-kept-x"), mounts)
+    assert not layout_child.on_memory(Path("/tmp/on-disk/kept"), mounts)
+    assert not layout_child.on_memory(Path("/var/tmp/kept"), mounts)
+    assert not layout_child.on_memory(Path("/tmp/kept"), tmp_path / "no-such-file")
+
+
+async def test_nothing_is_kept_where_memory_backs_the_directory(
+    payload: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept file there would count against the worker's memory (#10237)."""
+    monkeypatch.setattr(layout_child, "on_memory", lambda _directory: True)
+    in_memory = ChildLayouts(directory=tmp_path, kept=tmp_path)
+
+    await in_memory.laid_out(payload, H2C, None)
+    await in_memory.laid_out(payload, H2C, None)
+
+    assert in_memory.started == 2
+    assert [
+        each for each in tmp_path.rglob("*.3mf") if each.parent.name.startswith("scadbuddy")
+    ] == []
 
 
 async def test_a_caller_that_leaves_does_not_stop_a_layout_another_waits_for(
@@ -417,6 +478,8 @@ def test_an_activity_that_lays_out_has_more_than_the_layouts_time() -> None:
     assert layout_child.CHILD_CPU_S < layout_child.CHILD_WALL_S
     assert LAYOUT_ACTIVITY_TIMEOUT.total_seconds() >= layout_child.CHILD_WALL_S + 180.0
     assert PLAN_TIMEOUT == LAYOUT_ACTIVITY_TIMEOUT
+    # A sliced file's upload lays nothing out and keeps its own time.
+    assert SLICED_UPLOAD_TIMEOUT < PLAN_TIMEOUT
 
 
 def test_a_plan_whose_layout_a_busy_server_did_not_end_is_tried_again() -> None:

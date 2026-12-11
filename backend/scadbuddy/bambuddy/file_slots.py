@@ -32,7 +32,8 @@ FILE_SLOTS = 8
 #: (`layout_child.CHILD_WALL_S`) and the read, the repair and the upload around it. A
 #: preview slice's run (`bambuddy/operations.py`) and a print's plan
 #: (`workflows/printing.py` `PLAN_TIMEOUT`) take it, and both heartbeat;
-#: `tests/bambuddy/test_layout_child.py` checks the three.
+#: `tests/bambuddy/test_layout_child.py`
+#: `test_an_activity_that_lays_out_has_more_than_the_layouts_time` checks each against it.
 LAYOUT_ACTIVITY_TIMEOUT = timedelta(minutes=20)
 #: How often a wait for a slot looks again, and heartbeats inside an activity.
 WAIT_POLL_S = 0.5
