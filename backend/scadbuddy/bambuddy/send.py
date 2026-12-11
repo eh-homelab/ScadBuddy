@@ -603,6 +603,29 @@ async def _mended(payload: bytes) -> bytes:
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+class Layouts(Protocol):
+    """Where a process runs its layouts when not in a thread of its own
+    (:func:`use_layouts`)."""
+
+    async def laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
+        """:func:`_laid_out_for`, run outside the caller's process. It raises what
+        :func:`_laid_out_for` raises."""
+        ...
+
+
+_LAYOUTS: Layouts | None = None
+
+
+def use_layouts(layouts: Layouts | None) -> Layouts | None:
+    """Run this process's layouts (:func:`laid_out_for`) where ``layouts`` says; ``None``
+    runs them in a thread of this process again. What it replaces comes back, for the
+    caller to restore. The print worker sets `bambuddy/layout_child.py` `ChildLayouts`
+    (#10237), so its own process never holds a layout's working memory."""
+    global _LAYOUTS
+    previous, _LAYOUTS = _LAYOUTS, layouts
+    return previous
+
+
 async def laid_out_for(
     payload: bytes, target: Target, layout: Callable[..., bytes] | None = None
 ) -> bytes:
@@ -611,18 +634,33 @@ async def laid_out_for(
     where the process's repairs run (`render/repair.py` `repairer`, #10190: the render
     worker, on a deployment), and its file goes to the layout; with no such place the
     layout's thread runs it. A repair that cannot be run is `MeshRepairNotRunError`
-    (#10219), for the send, the native copy and the printer export alike."""
-    mended: bytes | None = None
+    (#10219), for the send, the native copy and the printer export alike. With the
+    process's layouts set (:func:`use_layouts`, #10237) the layout runs there, always as
+    :func:`_laid_out_for`: another ``layout`` is a `TypeError` there."""
+    mended = await _repaired_first(payload, target)
+    layouts = _LAYOUTS
+    if layouts is not None:
+        if layout is not None and layout is not _laid_out_for:
+            # Said rather than dropped: the process's layouts run `_laid_out_for` only.
+            raise TypeError("a process with its layouts set runs no layout of the caller's own")
+        return await layouts.laid_out(payload, target, mended)
+    layout = layout or _laid_out_for
+    if mended is None:
+        return await asyncio.to_thread(layout, payload, target)
+    return await asyncio.to_thread(layout, payload, target, mended)
+
+
+async def _repaired_first(payload: bytes, target: Target) -> bytes | None:
+    """The repaired file of ``payload`` from the process's repairer (:func:`_mended`),
+    when ``target`` asks for the repair and the file is one the repair takes; else
+    ``None``."""
     if (
         target.repair
         and repairer() is not None
         and await asyncio.to_thread(layout_of, payload) == "scadbuddy"
     ):
-        mended = await _mended(payload)
-    layout = layout or _laid_out_for
-    if mended is None:
-        return await asyncio.to_thread(layout, payload, target)
-    return await asyncio.to_thread(layout, payload, target, mended)
+        return await _mended(payload)
+    return None
 
 
 def _laid_out_for(payload: bytes, target: Target, mended: bytes | None = None) -> bytes:
