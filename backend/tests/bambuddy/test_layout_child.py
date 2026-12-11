@@ -406,6 +406,10 @@ def test_a_child_out_of_clock_time_is_busy_unless_it_hung() -> None:
 
     assert [each.type for each in (worked, starved, unread, blocked)] == [LAYOUT_BUSY_PROBLEM] * 4
     assert hung.type == LAYOUT_STOPPED_PROBLEM
+    # A child that waits for good shows in its answer, not only in the worker's log.
+    assert "waited for the server's disk or memory" in blocked.detail
+    assert blocked.extensions == {"blocked": True}
+    assert "waited for" not in worked.detail
 
 
 def test_a_directory_that_memory_backs_is_told_from_one_on_disk(tmp_path: Path) -> None:
