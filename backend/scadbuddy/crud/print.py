@@ -1930,12 +1930,9 @@ class MeshRepairTransferError(RepairUnavailableError):
 
 
 class MeshRepairApiError(RepairUnavailableError):
-    """The API did not answer a mesh-repair call within the client's retries
-    (``again``), or refused it (#10219)."""
-
-    def __init__(self, detail: str, *, again: bool) -> None:
-        super().__init__(detail)
-        self.again = again
+    """The API did not answer a mesh-repair call within the client's retries, or
+    refused it (#10219). Not asked again: the client's own retries already spent their
+    budget, and more asks could outlast the caller's activity."""
 
 
 def _mesh_repair_http() -> httpx.AsyncClient:
@@ -1991,14 +1988,13 @@ class RemoteMeshRepairs:
         except CrudUnavailableError as away:
             said = away.problem.get("detail")
             raise MeshRepairApiError(
-                str(said) if said else "ScadBuddy's API did not answer", again=True
+                str(said) if said else "ScadBuddy's API did not answer"
             ) from None
         except CrudRefusedError as refused:
             if refused.problem.get("reason") != NOT_CONFIGURED:
                 raise MeshRepairApiError(
                     f"ScadBuddy's API refused the repair ({refused.status}): "
-                    f"{refused.problem.get('detail') or 'no reason given'}",
-                    again=False,
+                    f"{refused.problem.get('detail') or 'no reason given'}"
                 ) from None
         # An API with no blob store runs no repair elsewhere: a small deployment, where
         # this process runs it, as the API's own does.

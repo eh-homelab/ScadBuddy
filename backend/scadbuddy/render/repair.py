@@ -682,8 +682,9 @@ class RepairUnavailableError(Exception):
     `check_repair`, `repair_errors`)."""
 
     #: Whether asking the repairer again at once can give another answer (a transfer
-    #: that failed, an API that did not answer). False for a run that ended without a
-    #: result or outran its time: the same ask would wait and fail the same way.
+    #: that failed). False for a run that ended without a result or outran its time,
+    #: where the same ask would wait and fail the same way, and for an API that did not
+    #: answer, which its client already asked again.
     again: bool = False
 
 
