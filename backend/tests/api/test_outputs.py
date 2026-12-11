@@ -1118,6 +1118,10 @@ def test_an_output_from_before_inputs_reads_its_params_once_per_request(
     # the reads counted are the requests' (a CI shard of PR #10248 counted one of its).
     assert client.put("/api/v1/settings", json={"render_mesh_check": False}).status_code == 200
     job_id = _rendered(client, model, {"params": {"width": 12}})
+    # The background mesh check reads a saved output's params too (`RenderChecks`).
+    # It is off, so the requests' reads are counted.
+    off = client.put("/api/v1/settings", json={"render_mesh_check": False})
+    assert off.status_code == 200, off.text
     output = client.post(
         f"/api/v1/models/{model}/outputs", json={"job_id": job_id}, headers=press()
     ).json()

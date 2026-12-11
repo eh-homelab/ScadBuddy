@@ -477,8 +477,14 @@ def test_an_answer_of_another_analysis_version_is_measured_again(
         check = _ok(remote_client.get(f"{CHECKS}/{output_id}"))["check"]
         assert (check["state"], check["detail"]) == ("failed", "version_mismatch")
     # Each such retry is logged: it has no ceiling.
-    waits = [row for row in caplog.records if "waits for a render worker" in row.getMessage()]
-    assert len(waits) == 2
+    waits = [
+        row
+        for row in caplog.records
+        if "waits for a render worker" in row.getMessage()
+        and getattr(row, "output", None) == output_id
+    ]
+    # At least the two checks above: the sweep may check the same output too.
+    assert len(waits) >= 2
 
     monkeypatch.setattr(mesh_check, "ANALYSIS_VERSION", ANALYSIS_VERSION)
     _check_now(remote_client, output_id)
