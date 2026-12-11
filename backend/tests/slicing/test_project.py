@@ -231,3 +231,52 @@ def test_more_filaments_than_bambu_studio_holds_are_refused(profiles: Profiles) 
 
     with pytest.raises(TooManyFilamentsError):
         project_config(own, files, profiles)
+
+
+def test_each_value_is_written_as_bambu_studio_writes_its_type(profiles: Profiles) -> None:
+    """#10229: BBL's own preset files state a few values in a form Bambu Studio reads
+    and never writes, and it rewrote each when it saved the project."""
+    process = {
+        **profiles.process("leaf"),
+        "top_surface_density": "100",
+        "monotonic_travel_into_wall": "45.0",
+        "enable_long_retraction_when_cut": ["2"],
+    }
+    own = {**OWN, "best_object_pos": "0.3x0.5", "printable_area": ["0x0", "330x0"]}
+
+    config = project_config(own, _files(profiles, process), profiles)
+
+    # coPercent: the sign is written.
+    assert config["top_surface_density"] == "100%"
+    assert config["monotonic_travel_into_wall"] == "45%"
+    assert config["sparse_infill_density"] == "15%"
+    # coPoint: a comma. coPoints keeps the x.
+    assert config["best_object_pos"] == "0.3,0.5"
+    assert config["printable_area"] == ["0x0", "330x0"]
+    # coInt: one value, not a list of one.
+    assert config["enable_long_retraction_when_cut"] == "2"
+
+
+def test_a_value_of_no_known_form_is_kept(profiles: Profiles) -> None:
+    process = {
+        **profiles.process("leaf"),
+        "top_surface_density": "dense",
+        "enable_long_retraction_when_cut": ["1", "2"],
+        "not_a_bambu_studio_option": ["1"],
+    }
+    own = {**OWN, "best_object_pos": "left"}
+
+    config = project_config(own, _files(profiles, process), profiles)
+
+    assert config["top_surface_density"] == "dense"
+    assert config["enable_long_retraction_when_cut"] == ["1", "2"]
+    assert config["not_a_bambu_studio_option"] == ["1"]
+    assert config["best_object_pos"] == "left"
+
+
+def test_a_list_of_percents_keeps_its_unset_entries(profiles: Profiles) -> None:
+    own = {**OWN, "filament_shrink": ["100", "nil", "99.5%"]}
+
+    config = project_config(own, _files(profiles), profiles)
+
+    assert config["filament_shrink"] == ["100%", "nil", "99.5%"]
