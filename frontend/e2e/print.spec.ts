@@ -346,6 +346,32 @@ test.describe('print dialog', () => {
 
   // #944 — at phone width every slot's fieldset and spool rows ran past the screen's
   // right edge, cutting off the grams, the "rests on" badge and the "prints in" colour.
+  test('cuts a long value of a spool filter inside the dialog at phone width (#10220)', async ({ page }) => {
+    const dialog = await openDialog(page)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await dialog.getByTestId('change-slot-1').click()
+    const frame = (await dialog.boundingBox())!
+    const right = Math.min(390, frame.x + frame.width)
+    for (const filter of ['filter-material', 'filter-subtype', 'filter-brand']) {
+      const trigger = dialog.getByTestId(filter)
+      await trigger.scrollIntoViewIfNeeded()
+      const value = trigger.locator('[data-slot="select-value"]')
+      // The mock inventory has no long name, so the value's text is made long in place:
+      // the select's own styles then have to cut it.
+      const cut = await value.evaluate((node) => {
+        node.textContent = 'A filament maker with a very long name, and a longer product line (2026 edition)'
+        return {
+          clipped: node.scrollWidth > node.clientWidth,
+          ellipsis: node.ownerDocument.defaultView!.getComputedStyle(node).textOverflow,
+        }
+      })
+      expect(cut, filter).toEqual({ clipped: true, ellipsis: 'ellipsis' })
+      const box = (await trigger.boundingBox())!
+      expect(box.x, `${filter} starts inside the dialog`).toBeGreaterThanOrEqual(frame.x)
+      expect(box.x + box.width, `${filter} ends inside the dialog`).toBeLessThanOrEqual(right)
+    }
+  })
+
   test('keeps the slots and spool rows inside the screen at phone width', async ({ page }) => {
     // Opened at desktop width: reaching the Print button on a phone is #362's problem.
     const dialog = await openDialog(page)

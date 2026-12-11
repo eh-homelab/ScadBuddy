@@ -81,7 +81,7 @@ export function SlotPreset({ slot, presets, chosen, size, spool, onChange }: Pro
   )
   const chosenRow = chosen ? offered.find((row) => refKey(row.ref) === refKey(chosen)) : undefined
   // The whole name, for a value the select cuts (#10220).
-  const shown = chosen ? (labels.get(refKey(chosen)) ?? chosenRow?.name ?? '') : own.label
+  const shown = chosen ? (labels.get(refKey(chosen)) ?? chosenRow?.name ?? chosen.id) : own.label
   return (
     <div className={SLOT_SELECT_ROW}>
       <Label htmlFor={id} className="text-xs font-normal text-muted-foreground">
