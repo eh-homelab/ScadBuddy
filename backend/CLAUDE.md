@@ -290,7 +290,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   numbers are in `layout_child.py`). A print's plan and a preview slice's run, which
   read the whole 3MF, take one of the process's file slots first
   (`bambuddy/file_slots.py` `holding_a_file`, `FILE_SLOTS`). Tests:
-  `tests/bambuddy/test_layout_child.py` (its last test runs
+  `tests/bambuddy/test_layout_child.py` (`test_a_process_that_lays_out_file_after_file_stays_level` runs
   `tests/bambuddy/layout_memory_probe.py` and fails when a process grows with its
   layouts). `render/meshmatch.py`
   matches points and triangles in numpy (trimesh's proximity needs rtree, not installed).
