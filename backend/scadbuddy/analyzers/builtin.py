@@ -456,8 +456,10 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
             ),
             why=(
                 f"The parts together are cut every {LAYER_MM} mm. What is narrower than "
-                "a line is left out, as the slicer leaves it out, and each island of a "
-                "layer is looked for in the two layers below. An island with nothing "
+                "a line is left out, as the slicer leaves it out, unless it is at least "
+                "as large as a disc one line wide and has nothing at all under it, and "
+                "each island of a layer is looked for in the two layers below. An island "
+                "with nothing "
                 "under it prints on air, which Bambu Studio reports as floating regions "
                 "when supports are off. The mesh repair cuts out only the small ones: a "
                 "larger one needs supports or another orientation. This check does not "
@@ -493,8 +495,9 @@ FLOATING_STARTS = Analyzer(
     severity="warning",
     category="geometry",
     description=(
-        "Layer islands a line can print with nothing under them in the two layers "
-        "below, while supports are off. Warning, as Bambu Studio reports floating regions."
+        "Layer islands with nothing under them in the two layers below (a line's width "
+        "or more, or one line's disc in area with nothing at all under it), while "
+        "supports are off. Warning, as Bambu Studio reports floating regions."
     ),
     sources=(
         src.FLOATING_REGIONS,

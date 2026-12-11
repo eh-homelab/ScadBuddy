@@ -499,6 +499,41 @@ def test_the_rounds_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert not hasattr(repair, "time")
 
 
+def test_starts_the_check_counted_and_did_not_list_are_not_said_to_need_supports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10267: the check lists the first starts and counts the rest. The rest may be
+    small ones that the repair cuts, so the report does not say they need supports."""
+    dots = [
+        _box((1, 1, 1), at=(2.0 * column, 2.0 * row, 3))
+        for column in range(12)
+        for row in range(10)
+    ]
+    payload = _file(tmp_path, _joined(_box((24, 20, 1)), *dots))
+    monkeypatch.setattr(repair, "FLOAT_ROUNDS", 0)
+
+    _, report = repair_3mf(payload)
+
+    [each] = report.objects
+    assert (each.floating_left, each.floating_uncut, each.floating_unsized) == (120, 100, 20)
+    assert report.summary == (
+        "100 small floating starts left when the repair's rounds ran out; "
+        "20 more floating starts left and not sized"
+    )
+
+
+def test_the_volume_after_is_the_volume_of_the_mesh_in_the_file(tmp_path: Path) -> None:
+    """#10267: `volume_after_mm3` is read from the mesh as written."""
+    payload = _file(tmp_path, _joined(_table(), _stalactite()))
+
+    repaired, report = repair_3mf(payload)
+
+    [part] = report.objects[0].parts
+    [mesh] = _meshes(repaired)
+    assert part.changed
+    assert part.volume_after_mm3 == pytest.approx(abs(float(mesh.volume)), rel=1e-12)
+
+
 def test_a_cut_leaves_a_supported_ledge_beside_the_floating_start(tmp_path: Path) -> None:
     """A leg widens by 0.2 mm at 4.4 mm (a ledge its own wall supports). A stalactite
     hangs one empty grid cell from that ledge. The cuts take the stalactite and no

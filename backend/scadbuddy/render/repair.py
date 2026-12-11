@@ -215,6 +215,9 @@ class ObjectRepair(BaseModel):
     floating_left: int = 0
     #: Of those, the ones small enough to cut that the rounds or the budget left.
     floating_uncut: int = 0
+    #: Of those, the ones the check counted and did not list
+    #: (:data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS`): their size is not known.
+    floating_unsized: int = 0
     #: The floating check did not run (``GeometryAnalysis.floating_skipped``'s reason).
     floating_skipped: str | None = None
     parts: list[PartRepair] = Field(default_factory=list)
@@ -240,7 +243,8 @@ class RepairReport(BaseModel):
         parts = [part for each in self.objects for part in each.parts]
         trim = max((each.trim_mm for each in self.objects), default=0.0)
         uncut = sum(each.floating_uncut for each in self.objects)
-        left = sum(each.floating_left for each in self.objects) - uncut
+        unsized = sum(each.floating_unsized for each in self.objects)
+        left = sum(each.floating_left for each in self.objects) - uncut - unsized
         unclosed = sum(1 for part in parts if part.skipped == "not_closed")
         unchecked = any(each.floating_skipped is not None for each in self.objects)
         said = [
@@ -264,6 +268,7 @@ class RepairReport(BaseModel):
                 else ""
             ),
             _counted(uncut, "small floating start", "left when the repair's rounds ran out"),
+            _counted(unsized, "more floating start", "left and not sized"),
             _counted(
                 sum(1 for part in parts if part.reindexed and part.changed),
                 "part",
@@ -534,6 +539,7 @@ def _defloat(
             total = len(known) + check.total - len(check.starts)
         small = [start for start in known if start.area_mm2 < FLOAT_REMOVE_MM2]
         report.floating_left = total
+        report.floating_unsized = total - len(known)
         if not small:
             return
         if round_index == FLOAT_ROUNDS or budget.triangles > FLOAT_BUDGET_TRIANGLES:
@@ -598,7 +604,7 @@ def _left_as_found(report: ObjectRepair, unwritten: set[str]) -> None:
     as ``not_closed``."""
     report.trim_mm = 0.0
     report.floating_removed = report.floating_rounds = report.floating_left = 0
-    report.floating_uncut = 0
+    report.floating_uncut = report.floating_unsized = 0
     report.floating_skipped = None
     report.parts = [
         PartRepair(
