@@ -13,6 +13,7 @@ import manifold3d
 import numpy as np
 import pytest
 import trimesh
+from pydantic import BaseModel, ValidationError
 
 from scadbuddy.bambuddy.filaments import FilamentPlan
 from scadbuddy.bambuddy.print_run import PrintRunRequest, RecordedChoices
@@ -284,6 +285,105 @@ def test_a_solid_that_touches_itself_is_closed_before_and_after(tmp_path: Path) 
     [part] = _analysis(repaired).parts
     assert (part.open_edges, part.non_manifold_edges, part.touching_edges) == (0, 0, 1)
     _assert_closed_solids(repaired)
+
+
+def _bridged(count: int) -> trimesh.Trimesh:
+    """``count`` 10 mm cubes in a row, 10 mm apart, each joined to the next only by a
+    sheet with no thickness: one piece by its vertex indices, ``count`` bodies with
+    volume."""
+    solid = manifold3d.Manifold.cube((10.0, 10.0, 10.0))
+    for index in range(1, count):
+        solid += manifold3d.Manifold.cube((10.0, 10.0, 10.0)).translate((20.0 * index, 0.0, 0.0))
+        solid += manifold3d.Manifold.cube((12.0, 2.0, 2.0)).translate(
+            (20.0 * index - 11.0, 4.0, 4.0)
+        )
+    mesh = solid.to_mesh64()
+    vertices = np.asarray(mesh.vert_properties, dtype=np.float64)[:, :3].copy()
+    # Each bar's vertices, its rims on the cubes' faces too, go to the plane y = 5.
+    on_a_bar = (
+        (vertices[:, 1] > 3.5)
+        & (vertices[:, 1] < 6.5)
+        & (vertices[:, 2] > 3.5)
+        & (vertices[:, 2] < 6.5)
+    )
+    vertices[on_a_bar, 1] = 5.0
+    return trimesh.Trimesh(
+        vertices=vertices, faces=np.asarray(mesh.tri_verts, dtype=np.int64), process=False
+    )
+
+
+def test_a_union_that_separates_more_pieces_than_it_merges_counts_each(tmp_path: Path) -> None:
+    """#10286: three cubes joined only by sheets with no thickness are one piece, and a
+    box overlaps the first. The union joins the box to that cube and removes the
+    sheets, so the part goes from two pieces to three; the report read "-1 pieces
+    that overlapped or shared a face merged"."""
+    payload = _file(tmp_path, _joined(_bridged(3), _box((4, 4, 4), at=(-2, -2, 0))))
+
+    repaired, report = repair_3mf(payload)
+
+    [part] = report.objects[0].parts
+    assert (part.pieces_merged, part.pieces_separated, part.changed) == (1, 2, True)
+    assert part.volume_after_mm3 == pytest.approx(3 * 1000 + 64 - 16)
+    assert len(_meshes(repaired)[0].split(only_watertight=False)) == 3
+    _assert_closed_solids(repaired)
+    assert report.summary == (
+        "1 piece that overlapped or shared a face merged; "
+        "2 pieces separated where a join had no thickness"
+    )
+
+
+def test_a_merge_and_a_separation_that_leave_the_piece_count_are_both_counted(
+    tmp_path: Path,
+) -> None:
+    """#10286: the union joins the box to one cube and separates the other cube: two
+    pieces before and two after, which the difference of the counts read as nothing
+    done, and the part was left with the face inside it."""
+    payload = _file(tmp_path, _joined(_bridged(2), _box((4, 4, 4), at=(-2, -2, 0))))
+
+    repaired, report = repair_3mf(payload)
+
+    [part] = report.objects[0].parts
+    assert (part.pieces_merged, part.pieces_separated, part.changed) == (1, 1, True)
+    assert part.volume_after_mm3 == pytest.approx(2 * 1000 + 64 - 16)
+    _assert_closed_solids(repaired)
+
+
+def test_a_piece_wholly_inside_another_is_merged(tmp_path: Path) -> None:
+    """No triangle of the inner box is left in the union: it is one piece merged."""
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((2, 2, 2), at=(4, 4, 4))))
+
+    repaired, report = repair_3mf(payload)
+
+    [part] = report.objects[0].parts
+    assert (part.pieces_merged, part.pieces_separated) == (1, 0)
+    assert part.volume_after_mm3 == pytest.approx(1000.0)
+    _assert_closed_solids(repaired)
+
+
+def _numbers(model: type[BaseModel]) -> list[str]:
+    """The model's fields that hold a count or an amount."""
+    return [
+        name
+        for name, field in model.model_fields.items()
+        if field.annotation in (int, float, float | None)
+    ]
+
+
+@pytest.mark.parametrize("model", [repair.PartRepair, repair.ObjectRepair])
+def test_no_count_or_amount_of_the_report_can_be_negative(model: type[BaseModel]) -> None:
+    """#10286: every number the report holds is a count or an amount of what was done,
+    so the model refuses one below zero, when it is built and when it is set."""
+    needed = (
+        {"file": "3D/Objects/object_1.model"} if model is repair.PartRepair else {"object_id": "1"}
+    )
+    names = _numbers(model)
+    assert "pieces_merged" in names or model is repair.ObjectRepair
+    for name in names:
+        with pytest.raises(ValidationError):
+            model(**needed, **{name: -1})
+        built = model(**needed)
+        with pytest.raises(ValidationError):
+            setattr(built, name, -1)
 
 
 def test_a_part_closed_only_with_its_vertices_merged_is_written_with_shared_indices(
