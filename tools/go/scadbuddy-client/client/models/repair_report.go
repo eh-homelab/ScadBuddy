@@ -13,12 +13,100 @@ type RepairReport struct {
 	additionalData map[string]any
 	// The changed property
 	changed *bool
+	// The detail property
+	detail RepairReport_RepairReport_detailable
 	// The objects property
 	objects []ObjectRepairable
 	// The skipped property
 	skipped RepairReport_RepairReport_skippedable
 	// One line for a log or a person.
 	summary *string
+}
+
+// RepairReport_RepairReport_detail composed type wrapper for classes RepairReport_detailMember1able, string
+type RepairReport_RepairReport_detail struct {
+	// Composed type representation for type RepairReport_detailMember1able
+	repairReport_detailMember1 RepairReport_detailMember1able
+	// Composed type representation for type string
+	string *string
+}
+
+// NewRepairReport_RepairReport_detail instantiates a new RepairReport_RepairReport_detail and sets the default values.
+func NewRepairReport_RepairReport_detail() *RepairReport_RepairReport_detail {
+	m := &RepairReport_RepairReport_detail{}
+	return m
+}
+
+// CreateRepairReport_RepairReport_detailFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateRepairReport_RepairReport_detailFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewRepairReport_RepairReport_detail()
+	if parseNode != nil {
+		if val, err := parseNode.GetStringValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetString(val)
+		} else if val, err := parseNode.GetObjectValue(CreateRepairReport_detailMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(RepairReport_detailMember1able); ok {
+				result.SetRepairReportDetailMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *RepairReport_RepairReport_detail) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *RepairReport_RepairReport_detail) GetIsComposedType() bool {
+	return true
+}
+
+// GetRepairReportDetailMember1 gets the RepairReport_detailMember1 property value. Composed type representation for type RepairReport_detailMember1able
+// returns a RepairReport_detailMember1able when successful
+func (m *RepairReport_RepairReport_detail) GetRepairReportDetailMember1() RepairReport_detailMember1able {
+	return m.repairReport_detailMember1
+}
+
+// GetString gets the string property value. Composed type representation for type string
+// returns a *string when successful
+func (m *RepairReport_RepairReport_detail) GetString() *string {
+	return m.string
+}
+
+// Serialize serializes information the current object
+func (m *RepairReport_RepairReport_detail) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetString() != nil {
+		err := writer.WriteStringValue("", m.GetString())
+		if err != nil {
+			return err
+		}
+	} else if m.GetRepairReportDetailMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetRepairReportDetailMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetRepairReportDetailMember1 sets the RepairReport_detailMember1 property value. Composed type representation for type RepairReport_detailMember1able
+func (m *RepairReport_RepairReport_detail) SetRepairReportDetailMember1(value RepairReport_detailMember1able) {
+	m.repairReport_detailMember1 = value
+}
+
+// SetString sets the string property value. Composed type representation for type string
+func (m *RepairReport_RepairReport_detail) SetString(value *string) {
+	m.string = value
 }
 
 // RepairReport_RepairReport_skipped composed type wrapper for classes RepairReport_skippedMember1able, string
@@ -107,6 +195,14 @@ func (m *RepairReport_RepairReport_skipped) SetString(value *string) {
 	m.string = value
 }
 
+type RepairReport_RepairReport_detailable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetRepairReportDetailMember1() RepairReport_detailMember1able
+	GetString() *string
+	SetRepairReportDetailMember1(value RepairReport_detailMember1able)
+	SetString(value *string)
+}
+
 type RepairReport_RepairReport_skippedable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetRepairReportSkippedMember1() RepairReport_skippedMember1able
@@ -142,6 +238,12 @@ func (m *RepairReport) GetChanged() *bool {
 	return m.changed
 }
 
+// GetDetail gets the detail property value. The detail property
+// returns a RepairReport_RepairReport_detailable when successful
+func (m *RepairReport) GetDetail() RepairReport_RepairReport_detailable {
+	return m.detail
+}
+
 // GetFieldDeserializers the deserialization information for the current model
 // returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
 func (m *RepairReport) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
@@ -153,6 +255,16 @@ func (m *RepairReport) GetFieldDeserializers() map[string]func(i878a80d2330e89d2
 		}
 		if val != nil {
 			m.SetChanged(val)
+		}
+		return nil
+	}
+	res["detail"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateRepairReport_RepairReport_detailFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetDetail(val.(RepairReport_RepairReport_detailable))
 		}
 		return nil
 	}
@@ -221,6 +333,12 @@ func (m *RepairReport) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e
 			return err
 		}
 	}
+	{
+		err := writer.WriteObjectValue("detail", m.GetDetail())
+		if err != nil {
+			return err
+		}
+	}
 	if m.GetObjects() != nil {
 		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetObjects()))
 		for i, v := range m.GetObjects() {
@@ -258,6 +376,11 @@ func (m *RepairReport) SetChanged(value *bool) {
 	m.changed = value
 }
 
+// SetDetail sets the detail property value. The detail property
+func (m *RepairReport) SetDetail(value RepairReport_RepairReport_detailable) {
+	m.detail = value
+}
+
 // SetObjects sets the objects property value. The objects property
 func (m *RepairReport) SetObjects(value []ObjectRepairable) {
 	m.objects = value
@@ -277,10 +400,12 @@ type RepairReportable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.AdditionalDataHolder
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetChanged() *bool
+	GetDetail() RepairReport_RepairReport_detailable
 	GetObjects() []ObjectRepairable
 	GetSkipped() RepairReport_RepairReport_skippedable
 	GetSummary() *string
 	SetChanged(value *bool)
+	SetDetail(value RepairReport_RepairReport_detailable)
 	SetObjects(value []ObjectRepairable)
 	SetSkipped(value RepairReport_RepairReport_skippedable)
 	SetSummary(value *string)

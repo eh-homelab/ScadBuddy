@@ -35,6 +35,11 @@ describe('SlotPreset (#9094)', () => {
     expect(screen.getByLabelText('Filament preset for slot 2')).toHaveAttribute('title', long.name)
   })
 
+  it('titles the select with the id of a chosen preset that is not offered (#10220)', () => {
+    render(<SlotPreset slot={slot} presets={[]} chosen={{ source: 'local', id: 'gone-42' }} size="0.4" spool={silk} onChange={vi.fn()} />)
+    expect(screen.getByLabelText('Filament preset for slot 1')).toHaveAttribute('title', 'gone-42')
+  })
+
   it("says the spool's own preset row gives it", () => {
     show({ ...silk, slicer_filament_from: 'spool' })
     expect(screen.getByTestId('slot-preset-from-1')).toHaveTextContent('Set on the spool, for a 0.4 mm nozzle.')
