@@ -68,9 +68,9 @@ OOM_SCORE_ADJ = "1000"
 #: docstring's numbers a child peaks at 402 MiB, of which 160 MiB are its imports, beside
 #: a worker's process of 227 MiB: two children at a time would pass the worker's 1Gi.
 MAX_CONCURRENT = 1
-#: How long one child may run. The measured layout takes 18 s with its process's start;
-#: an operation's run and a print's plan each have 5 minutes for the repair, the layout
-#: and the upload.
+#: How long one layout may take, its wait for a slot and its child's run together. The
+#: measured layout takes 18 s with its process's start; an operation's run and a print's
+#: plan each have 5 minutes for the repair, the layout and the upload.
 CHILD_TIMEOUT_S = 180.0
 #: The problem type of a layout whose process was stopped.
 LAYOUT_STOPPED_PROBLEM = "https://scadbuddy.dev/problems/layout-stopped"
@@ -96,6 +96,11 @@ class LayoutRaisedError(RuntimeError):
     def __init__(self, kind: str, text: str) -> None:
         super().__init__(f"{kind}: {text}")
         self.kind = kind
+
+
+class LayoutsBusyError(RuntimeError):
+    """Other layouts held the process's slots for the whole budget. Nothing was laid
+    out; a retry may find a slot."""
 
 
 class LayoutChildFailedError(RuntimeError):
@@ -140,6 +145,14 @@ def main(argv: list[str], layout: Callable[..., bytes] = _laid_out_for) -> int:
     else:
         (directory / LAID).write_bytes(laid)
     return 0
+
+
+async def _stop(child: asyncio.subprocess.Process) -> None:
+    """Stop ``child`` when it still runs, and wait for its end."""
+    if child.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            child.kill()
+        await child.wait()
 
 
 def _refusal(sent: dict[str, Any]) -> ApiError:
@@ -212,55 +225,79 @@ class ChildLayouts:
         self.most_running = 0
 
     async def laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
-        """`send._laid_out_for` in a child, once one of the process's slots is free."""
-        async with self._slots.semaphore():
-            return await self._laid_out(payload, target, mended)
+        """`send._laid_out_for` in a child, once one of the process's slots is free. The
+        wait for the slot and the child's run share one budget, ``timeout``: a caller
+        whose wait takes all of it gets `LayoutsBusyError`, and the child gets what the
+        wait left."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._timeout
+        gate = self._slots.semaphore()
+        try:
+            async with asyncio.timeout_at(deadline):
+                await gate.acquire()
+        except TimeoutError:
+            raise LayoutsBusyError(
+                f"no layout slot came free within {self._timeout:.0f} s"
+            ) from None
+        try:
+            return await self._laid_out(payload, target, mended, deadline - loop.time())
+        finally:
+            gate.release()
 
-    async def _laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
-        directory = Path(
-            await asyncio.to_thread(
-                tempfile.mkdtemp, prefix="scadbuddy-layout-", dir=self._directory
-            )
-        )
+    async def _laid_out(
+        self, payload: bytes, target: Target, mended: bytes | None, budget: float
+    ) -> bytes:
+        # Made on the loop: a cancel cannot arrive between its making and the `try`.
+        directory = Path(tempfile.mkdtemp(prefix="scadbuddy-layout-", dir=self._directory))
         try:
             await asyncio.to_thread(_write_job, directory, payload, target, mended)
-            await self._run(directory)
+            await self._run(directory, budget)
             return await asyncio.to_thread(_read_answer, directory, payload)
         finally:
             await asyncio.shield(asyncio.to_thread(shutil.rmtree, directory, True))
 
-    async def _run(self, directory: Path) -> None:
-        child = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            CHILD_MODULE,
-            str(directory),
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
+    async def _run(self, directory: Path, budget: float) -> None:
+        starting = asyncio.ensure_future(
+            asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                CHILD_MODULE,
+                str(directory),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
         )
+        try:
+            child = await asyncio.shield(starting)
+        except asyncio.CancelledError:
+            # The start runs on: a child it made is stopped before the cancel goes on.
+            with contextlib.suppress(Exception):
+                await _stop(await starting)
+            raise
         self.running += 1
         self.most_running = max(self.most_running, self.running)
         try:
-            _, stderr = await asyncio.wait_for(child.communicate(), self._timeout)
+            _, stderr = await asyncio.wait_for(child.communicate(), max(budget, 0.0))
         except TimeoutError:
             raise _stopped(f"the layout ran past its {self._timeout:.0f} s") from None
         finally:
             self.running -= 1
-            if child.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    child.kill()
-                await asyncio.shield(child.wait())
+            await asyncio.shield(_stop(child))
+        said = stderr.decode(errors="replace")[-2000:].strip()
         if child.returncode is not None and child.returncode < 0:
             # Stopped by a signal it did not ask for: the kernel's, for its memory.
             logger.warning("a layout's process was stopped by signal %d", -child.returncode)
             raise _stopped(f"its process was stopped (signal {-child.returncode})")
         if child.returncode != 0:
-            tail = stderr.decode(errors="replace")[-2000:]
             if (directory / RAISED).exists():
                 # The layout's own exception: `_read_answer` raises it.
-                logger.warning("a layout raised: %s", tail)
+                logger.warning("a layout raised: %s", said)
                 return
-            raise LayoutChildFailedError(f"the layout exited {child.returncode}: {tail}")
+            raise LayoutChildFailedError(f"the layout exited {child.returncode}: {said}")
+        if said:
+            # What the layout logged (a file past a cap that prints as it is): the
+            # child's own logging writes warnings to its stderr.
+            logger.warning("a layout's process said: %s", said)
 
 
 if __name__ == "__main__":

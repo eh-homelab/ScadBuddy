@@ -26,6 +26,7 @@ from scadbuddy.bambuddy.layout_child import (
     ChildLayouts,
     LayoutChildFailedError,
     LayoutRaisedError,
+    LayoutsBusyError,
 )
 from scadbuddy.bambuddy.send import (
     MeshRepairNotRunError,
@@ -220,6 +221,23 @@ async def test_a_child_past_its_time_is_stopped_and_refused_once(
     assert stopped.value.type == LAYOUT_STOPPED_PROBLEM
     assert "ran past its" in stopped.value.detail
     assert slow.running == 0
+    assert list(jobs.iterdir()) == []
+
+
+async def test_a_wait_for_the_slot_counts_against_the_layouts_time(
+    payload: bytes, tmp_path: Path
+) -> None:
+    """The wait and the run share one budget, so a layout behind a slow one ends inside
+    its activity's time, as an error that may be tried again."""
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    busy = ChildLayouts(directory=jobs, timeout=0.2)
+
+    async with busy._slots.semaphore():
+        with pytest.raises(LayoutsBusyError):
+            await busy.laid_out(payload, H2C, None)
+
+    assert busy.most_running == 0
     assert list(jobs.iterdir()) == []
 
 
