@@ -293,6 +293,8 @@ export type FlowStandingGrant = Schemas['StandingGrantView']
 export type FlowRunTrigger = Schemas['RunTrigger']
 /** A route's 202: the operation to follow, `repeated` when an earlier press started it. */
 export type OperationAccepted = Schemas['OperationAccepted']
+/** #10194: a finished export for a printer: where its file is read and what it is saved as. */
+export type PrinterExport = Schemas['PrinterExport']
 /** #6949 K1 — a stock change still running after the route's wait (its 202): it ends by itself. */
 export type WorkflowAccepted = Schemas['WorkflowAccepted']
 

@@ -19,11 +19,11 @@ solids. **Send** uploads the output's 3MF into the print library as the `send` o
 printing is the print dialog's job.
 
 **Download 3MF** streams the saved file, byte for byte (`backend/scadbuddy/bambuddy/download.py`).
-**Download for printer** (#10164) builds a Bambu Studio project from it at each request and
-stores nothing. `GET /api/v1/print/outputs/{output_id}/printer.3mf` (`printer` or
-`printer_id` names the printer; else the printer in Settings, else the first printer a
-run reaches over the LAN) plans a print of plate 1 with the choices the print dialog
-opens on, through the run's own planner (`bambuddy/preview.py` `planned_slice`):
+**Download for printer** (#10164) builds a Bambu Studio project from it at each request.
+The export (`printer` or `printer_id` names the printer; else the printer in Settings,
+else the first printer a run reaches over the LAN) plans a print of plate 1 with the
+choices the print dialog opens on, through the run's own planner (`bambuddy/preview.py`
+`planned_slice`):
 
 - The layout is the send's (`bambuddy/send.py` `_laid_out_for`, through
   `bambuddy/printer_export.py` `ExportSource`): plate size, nozzles, reachable area, plate
@@ -46,6 +46,40 @@ A `printer` that is not a UUID is a 422 that names the parameter, and one the re
 has no row for is a 404, both before anything is planned (`api/printing.py`
 `_registry_id`, `_require_printer`, #10193). A `printer_id` Bambuddy does not have is
 Bambuddy's 404, which names the printer.
+
+The export has two routes (`api/printing.py`), which make the same file
+(`export_for_printer`):
+
+- `POST /api/v1/print/outputs/{output_id}/printer-export` (#10194) makes it as the
+  operation `printer_export` (`printer_export/operations.py`, on the `library` queue). The
+  route answers 202 once the operation's check has passed and its record is written
+  (`answers_running`), and the caller follows `GET /operations/{id}`. The check makes the
+  refusals that read no 3MF (`refuse_printer_export`); any other refusal is the
+  operation's `error`. The result names the file: `name`, `size`, `sha256` and `url`,
+  which is `GET /api/v1/print/outputs/{output_id}/printer-exports/{sha256}/printer.3mf`.
+  The finished file is kept by `printer_export/files.py` `ExportFiles`: on a remote store
+  a blob that nothing holds, which the content sweep removes after its grace; on the
+  local store a file under the data volume's cache, removed after `LOCAL_MAX_AGE`. The
+  read route answers a file only for the output it was made for. The same
+  `Idempotency-Key` and body never make the file a second time.
+- `GET /api/v1/print/outputs/{output_id}/printer.3mf` makes it in one request, which
+  stays open until the file is made, and keeps nothing.
+
+The page and the agent use the operation. The page (`frontend/src/lib/outputDownload.ts`
+`fileAddress`, `api.startPrinterExport`) starts it, follows it with `command()`, then
+reads the file; while the server makes the file, the buttons show one line with the time
+it has taken (`components/OutputDownloads.tsx`). The agent's `download_3mf` with
+`for_printer` follows it for `agent/src/tools/command.ts` `COMMAND_FOLLOW_MS`, then
+hands back the running operation; the model follows it with `get_operation` and reads
+the file with `export_sha256`.
+
+Measured on 2026-12-10 (WSL2, the routes called through a test client with the app's
+in-process worker, the store moto's S3, the test model's one-part output): the held GET
+took 1.5 s and 1.9 s; the POST answered 202 in 0.1 s, the operation succeeded 1.7 s
+after the start, each read of it took at most 0.03 s, and the file's read took less than
+0.1 s. On prod the held GET of a 3MF of 741,040 triangles took 62 s to 83 s with the
+repair off and 222 s with the repair on (#10194). That file is not measured here: the
+test's profile tree lacks the filament preset its plan names.
 Without Bambu Studio's profiles in the image the route answers 503. With no Bambuddy the
 route works for a printer linked over the LAN. Measured 2026-12-09 and 2026-12-10: the
 Bambu Studio 02.09.02.62 CLI sliced a file from this route, made with that version's
@@ -68,7 +102,8 @@ preset names kept). The file was not opened in the Bambu Studio GUI.
   `lib/outputDownload.test.ts` ("one place downloads an output") fails when another
   module names either route. `frontend/src/lib/savedOutput.ts` `savedOutputOf` finds the
   saved output of the values on screen, which the Customize page offers with no Generate.
-- Download for printer: `backend/scadbuddy/api/printing.py` `download_for_printer`,
+- Download for printer: `backend/scadbuddy/api/printing.py` `start_printer_export`,
+  `download_printer_export` and `download_for_printer`, `backend/scadbuddy/printer_export/`,
   `backend/scadbuddy/bambuddy/printer_export.py`, `backend/scadbuddy/slicing/project.py`;
   the agent's `download_3mf` with `for_printer` (`agent/src/tools/outputs.ts`). Tests:
   `backend/tests/api/test_printer_export.py`, `backend/tests/slicing/test_project.py`.

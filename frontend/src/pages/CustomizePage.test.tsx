@@ -629,7 +629,10 @@ describe('CustomizePage', () => {
     await user.click(screen.getByRole('button', { name: 'Download 3MF' }))
     await waitFor(() => expect(downloads).toHaveLength(2))
     const saved = 'a'.repeat(32)
-    expect(downloads).toEqual([`/api/v1/print/outputs/${saved}/printer.3mf`, `/api/v1/outputs/${saved}/model.3mf`])
+    expect(downloads).toEqual([
+      `/api/v1/print/outputs/${saved}/printer-exports/${'e'.repeat(64)}/printer.3mf`,
+      `/api/v1/outputs/${saved}/model.3mf`,
+    ])
     expect(saves).toEqual([])
 
     // Changed, the values on screen are no longer that output's.

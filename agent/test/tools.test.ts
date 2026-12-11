@@ -2668,14 +2668,37 @@ describe('binary results: inline under the cap, a link over it', () => {
     ])
   })
 
+  /** A finished export for a printer, as its start or its operation answers it (#10194). */
+  const PRINTER_EXPORT = {
+    name: 'keychain-printer.3mf',
+    url: `/api/v1/print/outputs/${OUT}/printer-exports/${'e'.repeat(64)}/printer.3mf`,
+    size: 2,
+    sha256: 'e'.repeat(64),
+  }
+  const EXPORT_OPERATION = {
+    id: 'op-export',
+    kind: 'printer_export',
+    subject: `printer_export:${OUT}`,
+    status: 'running',
+    result: null,
+    error: null,
+    created_at: '2026-12-10T12:00:00Z',
+    finished_at: null,
+  }
+
   it('downloads the project for a printer from the print route, with the printer asked for (#10164)', async () => {
     const PRINTER = '11111111-2222-4333-8444-555555555555'
-    const asked: string[] = []
+    const asked: unknown[] = []
+    const keys: (string | null)[] = []
     server.use(
-      http.get(`${BACKEND}/api/v1/print/outputs/${OUT}/printer.3mf`, ({ request }) => {
-        asked.push(new URL(request.url).search)
-        return new HttpResponse(new Uint8Array([5, 6]), { headers: { 'content-type': 'model/3mf' } })
+      http.post(`${BACKEND}/api/v1/print/outputs/${OUT}/printer-export`, async ({ request }) => {
+        asked.push(await request.json())
+        keys.push(request.headers.get('idempotency-key'))
+        return HttpResponse.json(PRINTER_EXPORT)
       }),
+      http.get(`${BACKEND}${PRINTER_EXPORT.url}`, () =>
+        new HttpResponse(new Uint8Array([5, 6]), { headers: { 'content-type': 'model/3mf' } }),
+      ),
     )
     const result = await runTool(
       tool('download_3mf'),
@@ -2683,11 +2706,78 @@ describe('binary results: inline under the cap, a link over it', () => {
       ctx({ maxInlineBytes: 16 }),
     )
     expect(result.isError).toBeFalsy()
-    expect(asked).toEqual([`?printer=${PRINTER}`])
+    expect(asked).toEqual([{ printer: PRINTER }])
+    expect(keys[0]).toMatch(/^[0-9a-f]{32}$/)
     expect(result.content[1]).toEqual({
       type: 'resource',
       resource: { uri: `scadbuddy://print/outputs/${OUT}/printer.3mf`, mimeType: 'model/3mf', blob: 'BQY=' },
     })
+  })
+
+  it('follows a printer project that is still made, then reads the file its operation names (#10194)', async () => {
+    let reads = 0
+    server.use(
+      http.post(`${BACKEND}/api/v1/print/outputs/${OUT}/printer-export`, () =>
+        HttpResponse.json(EXPORT_OPERATION, { status: 202 }),
+      ),
+      http.get(`${BACKEND}/api/v1/operations/op-export`, () => {
+        reads += 1
+        return HttpResponse.json(
+          reads < 2 ? EXPORT_OPERATION : { ...EXPORT_OPERATION, status: 'succeeded', result: PRINTER_EXPORT },
+        )
+      }),
+      http.get(`${BACKEND}${PRINTER_EXPORT.url}`, () =>
+        new HttpResponse(new Uint8Array([5, 6]), { headers: { 'content-type': 'model/3mf' } }),
+      ),
+    )
+    const result = await runTool(tool('download_3mf'), { output_id: OUT, for_printer: true }, ctx({ maxInlineBytes: 16 }))
+    expect(result.isError).toBeFalsy()
+    expect(reads).toBe(2)
+    expect(result.content[1]).toMatchObject({ type: 'resource', resource: { blob: 'BQY=' } })
+  })
+
+  it('hands back a printer project that outlasts the follow, and reads it later by its sha256 (#10194)', async () => {
+    let starts = 0
+    server.use(
+      http.post(`${BACKEND}/api/v1/print/outputs/${OUT}/printer-export`, () => {
+        starts += 1
+        return HttpResponse.json(EXPORT_OPERATION, { status: 202 })
+      }),
+      http.get(`${BACKEND}/api/v1/operations/op-export`, () => HttpResponse.json(EXPORT_OPERATION)),
+      http.get(`${BACKEND}${PRINTER_EXPORT.url}`, () =>
+        new HttpResponse(new Uint8Array([5, 6]), { headers: { 'content-type': 'model/3mf' } }),
+      ),
+    )
+    const running = await runTool(tool('download_3mf'), { output_id: OUT, for_printer: true }, ctx({ commandFollowMs: 0 }))
+    expect(running.isError).toBeFalsy()
+    const said = JSON.stringify(running.content)
+    expect(said).toContain('op-export')
+    expect(said).toContain('export_sha256')
+    expect(said).toContain('Do not start it again')
+
+    const later = await runTool(
+      tool('download_3mf'),
+      { output_id: OUT, for_printer: true, export_sha256: PRINTER_EXPORT.sha256 },
+      ctx({ maxInlineBytes: 16 }),
+    )
+    expect(later.isError).toBeFalsy()
+    expect(later.content[1]).toMatchObject({ type: 'resource', resource: { blob: 'BQY=' } })
+    expect(starts).toBe(1)
+  })
+
+  it("says the reason of a printer project that failed after it started (#10194)", async () => {
+    const error = { type: 'about:blank', title: 'Unprocessable', status: 422, detail: 'Slot 2 has no spool.' }
+    server.use(
+      http.post(`${BACKEND}/api/v1/print/outputs/${OUT}/printer-export`, () =>
+        HttpResponse.json(EXPORT_OPERATION, { status: 202 }),
+      ),
+      http.get(`${BACKEND}/api/v1/operations/op-export`, () =>
+        HttpResponse.json({ ...EXPORT_OPERATION, status: 'failed', error }),
+      ),
+    )
+    const result = await runTool(tool('download_3mf'), { output_id: OUT, for_printer: true }, ctx())
+    expect(result.isError).toBe(true)
+    expect(JSON.stringify(result.content)).toContain('Slot 2 has no spool.')
   })
 
   it('refuses a printer without for_printer, and a library file with it', async () => {
@@ -2708,7 +2798,7 @@ describe('binary results: inline under the cap, a link over it', () => {
     const detail =
       'There is no printer 00000000-0000-4000-8000-000000000000. Send the `id` of a printer the printers list gives.'
     server.use(
-      http.get(`${BACKEND}/api/v1/print/outputs/${OUT}/printer.3mf`, () =>
+      http.post(`${BACKEND}/api/v1/print/outputs/${OUT}/printer-export`, () =>
         HttpResponse.json(
           { type: 'about:blank', title: 'Refused', status, detail },
           { status, headers: { 'content-type': 'application/problem+json' } },
@@ -2729,7 +2819,7 @@ describe('binary results: inline under the cap, a link over it', () => {
   it('refuses a printer that is not a UUID without asking the print route (#10193)', async () => {
     let asked = 0
     server.use(
-      http.get(`${BACKEND}/api/v1/print/outputs/${OUT}/printer.3mf`, () => {
+      http.post(`${BACKEND}/api/v1/print/outputs/${OUT}/printer-export`, () => {
         asked += 1
         return new HttpResponse(null, { status: 500 })
       }),

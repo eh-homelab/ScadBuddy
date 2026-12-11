@@ -1,5 +1,6 @@
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { elapsedText, useElapsedSeconds } from '../lib/elapsed'
 import {
   OUTPUT_DOWNLOADS,
   useOutputDownloads,
@@ -23,6 +24,9 @@ interface Look {
  * A download in flight is `aria-disabled`, not `disabled` (#967: a disabled button drops
  * the keyboard focus it was pressed with to <body>), and `aria-busy`, with a spinner on
  * the one pressed. A failure stays until the next press, which tries again.
+ *
+ * #10194: while the server makes the file of the download in flight, one line says so
+ * with the time it has taken, so a long export does not look stalled.
  */
 export function OutputDownloadButtons({
   output,
@@ -37,6 +41,8 @@ export function OutputDownloadButtons({
   /** False when the caller shows `downloads.error` itself. */
   showError?: boolean
 }) {
+  const making = downloads.making ? OUTPUT_DOWNLOADS.find((way) => way.kind === downloads.busy)?.making : null
+  const elapsed = useElapsedSeconds(Boolean(making), null)
   return (
     <>
       {OUTPUT_DOWNLOADS.map((way) => (
@@ -59,6 +65,11 @@ export function OutputDownloadButtons({
           {way.label}
         </Button>
       ))}
+      {making && (
+        <span role="status" data-testid="download-making" className="text-[12px] text-muted-foreground">
+          {making}: <span className="tabular-nums">{elapsedText(elapsed)}</span>
+        </span>
+      )}
       {showError && downloads.error && (
         <span role="alert" className="text-[12px] text-destructive">
           {downloads.error}
