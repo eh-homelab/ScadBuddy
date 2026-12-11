@@ -230,6 +230,12 @@ export const outputTools: Tool[] = [
       }
       if (for_printer) {
         if (source.kind === 'library') throw new ToolError('`for_printer` takes an output, not a library file.')
+        if (export_sha256 !== undefined && (printer !== undefined || printer_id !== undefined)) {
+            throw new ToolError(
+              '`export_sha256` reads a project that is made already, for the printer its export named: ' +
+                'leave out `printer` and `printer_id`, or leave out `export_sha256` to make one for that printer.',
+            )
+        }
         const output_id = source.id
         // #10194: the project is made as an operation, so no request stays open while a
         // large file is laid out. A finished one is read by its sha256.

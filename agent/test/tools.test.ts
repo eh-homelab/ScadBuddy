@@ -2808,6 +2808,16 @@ describe('binary results: inline under the cap, a link over it', () => {
     expect(later.isError).toBeFalsy()
     expect(later.content[1]).toMatchObject({ type: 'resource', resource: { blob: 'BQY=' } })
     expect(starts).toBe(1)
+
+    // A printer named with a made project would be ignored: it is refused.
+    const both = await runTool(
+      tool('download_3mf'),
+      { output_id: OUT, for_printer: true, export_sha256: PRINTER_EXPORT.sha256, printer_id: 2 },
+      ctx(),
+    )
+    expect(both.isError).toBe(true)
+    expect(JSON.stringify(both.content)).toContain('leave out `printer` and `printer_id`')
+    expect(starts).toBe(1)
   })
 
   it("says the reason of a printer project that failed after it started (#10194)", async () => {

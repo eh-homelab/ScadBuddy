@@ -2280,18 +2280,23 @@ async def download_printer_export(
     `url`). 404 for an output that does not exist, and for a file that was never made
     for it or is no longer kept: start the export again."""
     meta = require_output(outputs, output_id)
-    payload = await files.read(output_id, sha256)
-    if payload is None:
+    found = await files.open(output_id, sha256)
+    if found is None:
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
             "This printer export is not kept any more, or was never made for this output."
             " Start it again with POST /print/outputs/{output_id}/printer-export.",
         )
-    return Response(
-        payload,
+    # The store's read is closed however the response ends, a caller gone early included.
+    closing = AsyncExitStack()
+    closing.push_async_callback(found.chunks.aclose)
+    return ClosingStreamingResponse(
+        found.chunks,
+        closing=closing,
         media_type=THREE_MF_MEDIA_TYPE,
         headers={
             "content-disposition": attachment(printer_export_name(meta)),
+            "content-length": str(found.size),
             "cache-control": "no-store",
         },
     )

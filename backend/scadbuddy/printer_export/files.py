@@ -17,6 +17,7 @@ import hashlib
 import os
 import tempfile
 import time
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -34,6 +35,8 @@ KIND: Literal["slice"] = "slice"
 SCOPE = BlobScope(folder="work")
 #: The blob's ``meta`` key that names the output the file was made for.
 OUTPUT_META = "printer_export_of"
+#: How much of a local file one read takes.
+CHUNK = 1024 * 1024
 #: How long the local store keeps an export.
 LOCAL_MAX_AGE = timedelta(days=1)
 
@@ -53,6 +56,20 @@ def export_key(output_id: str, sha256: str) -> str:
 
 def export_url(output_id: str, sha256: str) -> str:
     return f"/api/v1/print/outputs/{output_id}/printer-exports/{sha256}/printer.3mf"
+
+
+@dataclass(frozen=True)
+class ExportFile:
+    """A kept export, to stream."""
+
+    chunks: AsyncGenerator[bytes]
+    size: int
+
+
+async def _chunks(path: Path) -> AsyncGenerator[bytes]:
+    with await asyncio.to_thread(path.open, "rb") as file:
+        while chunk := await asyncio.to_thread(file.read, CHUNK):
+            yield chunk
 
 
 @dataclass(frozen=True)
@@ -100,19 +117,30 @@ class ExportFiles:
             Path(tmp).unlink(missing_ok=True)
             raise
 
-    async def read(self, output_id: str, sha256: str) -> bytes | None:
-        """The file of ``sha256`` made for ``output_id``, or None when none is kept."""
+    async def open(self, output_id: str, sha256: str) -> ExportFile | None:
+        """The file of ``sha256`` made for ``output_id``, to stream, or None when none
+        is kept. A blob is read from the store as it is sent, never whole in memory."""
         if self.content is not None:
             stat = await self.content.stat(export_key(output_id, sha256))
             if stat is None or stat.meta.get(OUTPUT_META) != output_id:
                 return None
-            return await self.content.read(stat.ref)
-        return await asyncio.to_thread(self._read_local, output_id, sha256)
-
-    def _read_local(self, output_id: str, sha256: str) -> bytes | None:
+            return ExportFile(self.content.get(stat.ref), stat.ref.size)
+        path = self._path(output_id, sha256)
         try:
-            return self._path(output_id, sha256).read_bytes()
+            size = (await asyncio.to_thread(path.stat)).st_size
         except FileNotFoundError:
+            return None
+        return ExportFile(_chunks(path), size)
+
+    async def read(self, output_id: str, sha256: str) -> bytes | None:
+        """:meth:`open`, read whole."""
+        found = await self.open(output_id, sha256)
+        if found is None:
+            return None
+        try:
+            return b"".join([chunk async for chunk in found.chunks])
+        except FileNotFoundError:
+            # The local file went between the stat and the read.
             return None
 
 
