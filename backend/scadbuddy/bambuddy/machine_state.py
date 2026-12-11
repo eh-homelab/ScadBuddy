@@ -36,11 +36,16 @@ back when it opens the project. Read at v02.09.02.62
 The extruders are in the slicer's order, which the printer preset's
 ``physical_extruder_map`` maps to the printer's own numbers
 (:mod:`scadbuddy.bambuddy.extruders`).
+
+The extruders, their slot counts and that map are read from the printer preset alone,
+never from the project's own config, which an uploaded 3MF can state. A slot count
+sizes nothing here: an extruder's slots are kept by position (:class:`_Slots`), so a
+count of any size costs no memory.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -76,36 +81,67 @@ def _nozzle(info: NozzleInfo | None) -> _Nozzle | None:
     return _Nozzle(diameter, VOLUME_TYPE["high_flow" if info.high_flow else "standard"])
 
 
-def _numbers(value: Any, count: int, default: list[int]) -> list[int]:
-    """A printer preset's list of whole numbers, one per extruder; ``default`` where the
-    preset states none or one that is not a number."""
+def _whole(value: Any) -> int | None:
+    try:
+        return int(str(value))
+    except ValueError:
+        return None
+
+
+def _slot_counts(value: Any, extruders: int) -> list[int]:
+    """The printer preset's ``extruder_max_nozzle_count``, one per extruder: 1 where the
+    preset states none, or one that is no number or below 1 (``slot_count`` in
+    ``PrintConfig.cpp`` reads it so)."""
     listed = value if isinstance(value, list) else []
-    found = list(default)
-    for index in range(min(count, len(listed))):
-        try:
-            found[index] = int(str(listed[index]))
-        except ValueError:
-            continue
-    return found
+    counts = [1] * extruders
+    for index in range(min(extruders, len(listed))):
+        count = _whole(listed[index])
+        if count is not None and count >= 1:
+            counts[index] = count
+    return counts
 
 
-def _slots(status: PrinterStatus, physical: int, count: int) -> list[_Nozzle | None]:
-    """The ``count`` slots of the extruder the printer numbers ``physical``."""
+def _physical(value: Any, extruders: int, mounts: int) -> list[int]:
+    """The printer preset's ``physical_extruder_map``: each extruder's number on the
+    printer. The extruders' own order unless the preset states one number per extruder,
+    each a mount the printer reports (below ``mounts``) and no number twice."""
+    identity = list(range(extruders))
+    if not isinstance(value, list) or len(value) != extruders:
+        return identity
+    found = [_whole(item) for item in value]
+    if any(number is None or not 0 <= number < mounts for number in found):
+        return identity
+    if len(set(found)) != extruders:
+        return identity
+    return [number for number in found if number is not None]
+
+
+#: An extruder's installed nozzles by slot position. Never a list of every slot: the
+#: slot count is a preset's number.
+_Slots = dict[int, _Nozzle]
+
+
+def _slots(status: PrinterStatus, physical: int, count: int) -> _Slots:
+    """The installed nozzles of the extruder the printer numbers ``physical``, which has
+    ``count`` slots."""
     mounted = _nozzle(status.nozzles[physical] if physical < len(status.nozzles) else None)
-    if count <= 1:
-        return [mounted]
-    slots: list[_Nozzle | None] = [None] * count
-    for entry in status.nozzle_rack:
-        position = entry.id - FIRST_RACK_ID
-        if 0 <= position < count:
-            slots[position] = _nozzle(entry)
-    if mounted is not None and None in slots:
-        slots[slots.index(None)] = mounted
+    slots: _Slots = {}
+    if count > 1:
+        for entry in status.nozzle_rack:
+            position = entry.id - FIRST_RACK_ID
+            nozzle = _nozzle(entry)
+            if 0 <= position < count and nozzle is not None:
+                slots[position] = nozzle
+    if mounted is not None:
+        # The first slot that holds none: at most one step per installed nozzle.
+        free = next(position for position in range(len(slots) + 1) if position not in slots)
+        if free < count:
+            slots[free] = mounted
     return slots
 
 
-def _stats(slots: Sequence[_Nozzle | None], diameter: float | None) -> str:
-    installed = [slot for slot in slots if slot is not None]
+def _stats(slots: _Slots, diameter: float | None) -> str:
+    installed = [slots[position] for position in sorted(slots)]
     printing = [slot for slot in installed if slot.diameter == diameter] or installed
     return "|".join(
         f"{flow}#{sum(slot.flow == flow for slot in printing)}"
@@ -125,33 +161,33 @@ def _diameter(value: Any) -> float | None:
         return None
 
 
-def machine_state(status: PrinterStatus, config: Mapping[str, Any]) -> dict[str, Any]:
-    """The project keys that state ``status``'s nozzles and AMS units, for a project
-    whose config (the printer preset's options among it) is ``config``.
+def machine_state(status: PrinterStatus, machine: Mapping[str, Any]) -> dict[str, Any]:
+    """The project keys that state ``status``'s nozzles and AMS units. ``machine`` is the
+    printer preset's own options (``slicing.project.machine_options``), never the
+    project's config.
 
     The nozzle keys are left out when the printer reports no nozzle at all, so the
     project keeps what it stated."""
-    sizes = config.get("nozzle_diameter")
+    sizes = machine.get("nozzle_diameter")
     diameters = [_diameter(size) for size in sizes] if isinstance(sizes, list) and sizes else [None]
     extruders = len(diameters)
-    identity = list(range(extruders))
-    physical = _numbers(config.get("physical_extruder_map"), extruders, identity)
-    counts = _numbers(config.get("extruder_max_nozzle_count"), extruders, [1] * extruders)
+    physical = _physical(machine.get("physical_extruder_map"), extruders, len(status.nozzles))
+    counts = _slot_counts(machine.get("extruder_max_nozzle_count"), extruders)
     slots = [_slots(status, physical[index], counts[index]) for index in range(extruders)]
 
     state: dict[str, Any] = {}
-    if any(slot is not None for extruder in slots for slot in extruder):
-        installed = [
-            (number, slot)
-            for number, slot in enumerate(slot for extruder in slots for slot in extruder)
-            if slot is not None
-        ]
+    if any(slots):
+        installed = []
+        first = 0
+        for index in range(extruders):
+            installed += [
+                (first + position, slots[index][position]) for position in sorted(slots[index])
+            ]
+            first += counts[index]
         stats = [_stats(slots[index], diameters[index]) for index in range(extruders)]
         state.update(
             {
-                "extruder_nozzle_count": [
-                    str(sum(slot is not None for slot in extruder)) for extruder in slots
-                ],
+                "extruder_nozzle_count": [str(len(extruder)) for extruder in slots],
                 "extruder_nozzle_slot": [str(number) for number, _ in installed],
                 "extruder_nozzle_diameter": [f"{slot.diameter:g}" for _, slot in installed],
                 "extruder_nozzle_volume_type": [slot.flow for _, slot in installed],

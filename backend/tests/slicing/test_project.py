@@ -13,6 +13,7 @@ from scadbuddy.slicing.project import (
     MAX_PROJECT_FILAMENTS,
     ProjectFilamentsError,
     TooManyFilamentsError,
+    machine_options,
     project_config,
     project_settings,
 )
@@ -280,3 +281,16 @@ def test_a_list_of_percents_keeps_its_unset_entries(profiles: Profiles) -> None:
     config = project_config(own, _files(profiles), profiles)
 
     assert config["filament_shrink"] == ["100%", "nil", "99.5%"]
+
+
+def test_the_printer_presets_options_hold_nothing_the_file_states(profiles: Profiles) -> None:
+    """#10229: the export reads a printer's extruders from these, so a count an
+    uploaded 3MF states never sizes them."""
+    files = _files(profiles)
+    stated = {**OWN, "extruder_max_nozzle_count": [str(10**18)]}
+
+    assert project_config(stated, files, profiles)["extruder_max_nozzle_count"] == [str(10**18)]
+    machine = machine_options(files)
+    assert "extruder_max_nozzle_count" not in machine
+    assert machine["nozzle_diameter"] == json.loads(files.machine)["nozzle_diameter"]
+    assert machine["nozzle_diameter"] != OWN["nozzle_diameter"]

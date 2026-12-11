@@ -302,6 +302,12 @@ def project_config(
     return {key: studio_value(key, value) for key, value in config.items()}
 
 
+def machine_options(files: PresetFiles) -> Flat:
+    """The options of ``files``' printer preset, and nothing a 3MF states."""
+    machine: Flat = json.loads(files.machine)
+    return _options(machine)
+
+
 def settings_file(config: Mapping[str, Any]) -> bytes:
     """``config`` as the file's bytes, in the writer's JSON shape."""
     return (json.dumps(config, indent=4, ensure_ascii=False) + "\n").encode("utf-8")

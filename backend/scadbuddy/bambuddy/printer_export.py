@@ -57,6 +57,7 @@ from scadbuddy.slicing.project import (
     ProjectFilamentsError,
     TooManyFilamentsError,
     check_filament_count,
+    machine_options,
     project_config,
     settings_file,
 )
@@ -356,7 +357,8 @@ async def printer_export(
         config = project_config(_own_config(copy), packaged, native.profiles)
         if printer is not None:
             # What the printer has, over the stats that steer a slice's grouping (#10229).
-            config.update(machine_state(printer, config))
+            # Read with the printer preset alone: the file's own config is the upload's.
+            config.update(machine_state(printer, machine_options(packaged)))
         return rezipped(
             copy,
             {**plate_maps_entry(copy, config), PROJECT_SETTINGS_NAME: settings_file(config)},

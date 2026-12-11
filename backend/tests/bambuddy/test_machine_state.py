@@ -122,3 +122,27 @@ def test_no_known_nozzle_states_no_nozzle_key() -> None:
     state = machine_state(status, ONE_NOZZLE)
 
     assert state == {"extruder_ams_count": ["1#0|4#1"], "has_filament_switcher": "0"}
+
+
+def test_a_slot_count_of_any_size_sizes_nothing() -> None:
+    """A preset's count is a number someone wrote. The slots are kept by position, so a
+    huge one lists the same nozzles and allocates nothing for the empty slots."""
+    huge = {**H2C, "extruder_max_nozzle_count": ["1", str(10**18)]}
+
+    assert machine_state(rack_status(), huge) == machine_state(rack_status(), H2C)
+
+
+def test_a_slot_count_that_is_no_count_is_one_slot() -> None:
+    for count in ("0", "-4", "six", None):
+        state = machine_state(rack_status(), {**H2C, "extruder_max_nozzle_count": ["1", count]})
+        assert state["extruder_nozzle_count"] == ["1", "1"], count
+        assert state["extruder_nozzle_slot"] == ["0", "1"], count
+
+
+def test_an_extruder_map_the_printer_cannot_hold_is_the_extruders_own_order() -> None:
+    """The recorded printer reports two mounts, so a map names 0 and 1, each once."""
+    plain = machine_state(rack_status(), {**H2C, "physical_extruder_map": ["0", "1"]})
+    assert plain != machine_state(rack_status(), H2C)
+    for wrong in (["1", "2"], ["-1", "0"], ["1", "1"], ["1"], ["1", "0", "2"], ["x", "0"], "10"):
+        state = machine_state(rack_status(), {**H2C, "physical_extruder_map": wrong})
+        assert state == plain, wrong
