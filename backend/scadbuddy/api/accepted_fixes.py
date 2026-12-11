@@ -157,6 +157,14 @@ class Fixes:
             # The run slices the repaired copy (#10191): its fixes are judged on it.
             repair_wait=True,
         )
+        if context.geometry_pending:
+            # #10194: the mesh checks did not run, so a mesh fix would read as "no longer
+            # reported". The measurement runs on; the same print sent again reads it.
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "the mesh of this file is still being measured, so the accepted fixes this "
+                "print names cannot be checked yet. Send the print again in a minute.",
+            )
         try:
             stored = await asyncio.to_thread(self.decisions.list, scopes=context.scopes())
         except DATABASE_ERRORS as error:

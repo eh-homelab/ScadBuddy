@@ -115,6 +115,11 @@ describe('MeshRepairSwitch (#10166)', () => {
       expect(screen.getByTestId('mesh-repair-elapsed')).toHaveTextContent('Running for 1:48')
       act(() => void vi.advanceTimersByTime(2_000))
       expect(screen.getByTestId('mesh-repair-elapsed')).toHaveTextContent('Running for 1:50')
+      // A value that is behind this count (its answer took a moment) does not step it back.
+      rerender(<MeshRepairSwitch checked onChange={vi.fn()} pending runningSeconds={109} />)
+      expect(screen.getByTestId('mesh-repair-elapsed')).toHaveTextContent('Running for 1:50')
+      act(() => void vi.advanceTimersByTime(1_000))
+      expect(screen.getByTestId('mesh-repair-elapsed')).toHaveTextContent('Running for 1:51')
     } finally {
       vi.useRealTimers()
     }

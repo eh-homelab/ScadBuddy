@@ -175,6 +175,7 @@ import type {
   FlowVersion,
   Operation,
   OperationAccepted,
+  PrinterExport,
   WorkflowAccepted,
   PrintRunRequest,
   PrintRunResult,
@@ -2150,8 +2151,20 @@ export const api = {
 
   downloadUrl: (id: string) => `${API_BASE}/outputs/${seg(id)}/model.3mf`,
 
-  /** #10164: the output as a Bambu Studio project for the default printer, presets packaged. */
-  printerDownloadUrl: (id: string) => `${API_BASE}/print/outputs/${seg(id)}/printer.3mf`,
+  /**
+   * #10164: the output as a Bambu Studio project for the default printer, presets packaged.
+   * #10194: made as an operation, so no request stays open while a large file is laid out.
+   * `onMaking` is told once the server has accepted the export and is making the file. The
+   * answer names the finished file: `url` to read it from, `name` to save it under.
+   */
+  startPrinterExport: (id: string, onMaking?: () => void) =>
+    command<PrinterExport>(
+      `/print/outputs/${seg(id)}/printer-export`,
+      { method: 'POST', body: JSON.stringify({}) },
+      '/operations',
+      newRequestId(),
+      onMaking && (() => onMaking()),
+    ),
 
   /**
    * #311 — one print. `printerMedia` also lists what the printer still holds, which

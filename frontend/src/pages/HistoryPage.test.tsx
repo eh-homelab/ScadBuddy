@@ -895,7 +895,9 @@ describe('HistoryPage', () => {
 
     await user.click(within(workshop).getByRole('button', { name: 'Download for printer' }))
 
-    await waitFor(() => expect(asked).toEqual([`/api/v1/print/outputs/${id}/printer.3mf`]))
+    await waitFor(() =>
+      expect(asked).toEqual([`/api/v1/print/outputs/${id}/printer-exports/${'e'.repeat(64)}/printer.3mf`]),
+    )
     await waitFor(() =>
       expect(within(workshop).getByRole('button', { name: 'Download for printer' })).not.toHaveAttribute('aria-busy'),
     )
@@ -904,7 +906,7 @@ describe('HistoryPage', () => {
 
   it("says why an output's project for the printer was refused, on its row (#10192)", async () => {
     server.use(
-      http.get('/api/v1/print/outputs/:id/printer.3mf', () =>
+      http.post('/api/v1/print/outputs/:id/printer-export', () =>
         HttpResponse.json(
           { title: 'Unprocessable', status: 422, detail: 'Slot 2 has no spool.' },
           { status: 422, headers: { 'Content-Type': 'application/problem+json' } },

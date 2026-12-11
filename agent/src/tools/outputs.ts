@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ok } from './call.js'
-import { command } from './command.js'
+import type { components } from '../api/schema.js'
+import { command, isRunning, type OperationRunning } from './command.js'
 import { binary, binaryImage } from './binary.js'
 import { CAMERA, cameraQuery, outputId, slug, VIEW, VIEW_SIZE, withQuery } from './common.js'
 import { blob, defineTool, json, type Tool, ToolError } from './registry.js'
@@ -186,7 +187,11 @@ export const outputTools: Tool[] = [
       "colour match), and the whole printer, process and filament presets with the model's remembered process " +
       'overrides in the file, so Bambu Studio opens it ready to slice with no preset installed. The printer is ' +
       '`printer` or `printer_id`, else the default printer in Settings. It fails as a print of those choices ' +
-      'would (a colour with no spool, a layout that does not fit); nothing is sent, sliced or printed.',
+      'would (a colour with no spool, a layout that does not fit); nothing is sent, sliced or printed. The ' +
+      'project is made as an operation, which takes minutes for a large model: when the answer is a running ' +
+      'operation, follow it with get_operation until its `status` is `succeeded`, then call this tool again ' +
+      "with `for_printer` and `export_sha256` (the `sha256` of the operation's `result`) to read the file. " +
+      'Do not start it again meanwhile.',
     input: withSource({
       for_printer: z
         .boolean()
@@ -198,6 +203,14 @@ export const outputTools: Tool[] = [
         .uuid()
         .optional()
         .describe("With `for_printer`: a registry printer's `id` (list_printers)"),
+      export_sha256: z
+        .string()
+        .regex(/^[0-9a-f]{64}$/)
+        .optional()
+        .describe(
+          "With `for_printer`: read the project a finished export made, by the `sha256` of its operation's " +
+            '`result`. Nothing is made again.',
+        ),
     }),
     risk: 'read',
     // A library file is read from Bambuddy; an output's saved file never is. The project
@@ -205,31 +218,60 @@ export const outputTools: Tool[] = [
     bambuddyScope: ['Read Status', 'Manage Library'],
     routes: [
       'GET /api/v1/outputs/{output_id}/model.3mf',
-      'GET /api/v1/print/outputs/{output_id}/printer.3mf',
+      'POST /api/v1/print/outputs/{output_id}/printer-export',
+      'GET /api/v1/print/outputs/{output_id}/printer-exports/{sha256}/printer.3mf',
       'GET /api/v1/print/library/{file_id}/file',
     ],
     handler: async (args, ctx) => {
       const source = sourceOf(args)
-      const { for_printer, printer, printer_id } = args
-      if (!for_printer && (printer !== undefined || printer_id !== undefined)) {
-        throw new ToolError('`printer` and `printer_id` need `for_printer`.')
+      const { for_printer, printer, printer_id, export_sha256 } = args
+      if (!for_printer && (printer !== undefined || printer_id !== undefined || export_sha256 !== undefined)) {
+        throw new ToolError('`printer`, `printer_id` and `export_sha256` need `for_printer`.')
       }
       if (for_printer) {
         if (source.kind === 'library') throw new ToolError('`for_printer` takes an output, not a library file.')
+        if (export_sha256 !== undefined && (printer !== undefined || printer_id !== undefined)) {
+            throw new ToolError(
+              '`export_sha256` reads a project that is made already, for the printer its export named: ' +
+                'leave out `printer` and `printer_id`, or leave out `export_sha256` to make one for that printer.',
+            )
+        }
         const output_id = source.id
-        const query = { ...(printer === undefined ? {} : { printer }), ...(printer_id === undefined ? {} : { printer_id }) }
+        // #10194: the project is made as an operation, so no request stays open while a
+        // large file is laid out. A finished one is read by its sha256.
+        let sha256 = export_sha256
+        let name = `${output_id}-printer.3mf`
+        if (sha256 === undefined) {
+          const what = `make the printer project of ${output_id}`
+          const made = (await command(ctx, what, (headers) =>
+            ctx.backend.POST('/api/v1/print/outputs/{output_id}/printer-export', {
+              params: { path: { output_id } },
+              body: { ...(printer === undefined ? {} : { printer }), ...(printer_id === undefined ? {} : { printer_id }) },
+              headers,
+              signal: ctx.signal,
+            }),
+          )) as components['schemas']['PrinterExport'] | OperationRunning
+          if (isRunning(made)) {
+            return json({
+              ...made,
+              next:
+                `${what} is still running. Follow it with get_operation until its status is succeeded, then ` +
+                "call download_3mf again with for_printer and export_sha256 set to the sha256 of the operation's " +
+                'result. Do not start it again.',
+            })
+          }
+          sha256 = made.sha256
+          name = made.name
+        }
+        const path = `/api/v1/print/outputs/${output_id}/printer-exports/${sha256}/printer.3mf`
         return binary(
-          ctx.backend.GET('/api/v1/print/outputs/{output_id}/printer.3mf', {
-            params: { path: { output_id }, query },
+          ctx.backend.GET('/api/v1/print/outputs/{output_id}/printer-exports/{sha256}/printer.3mf', {
+            params: { path: { output_id, sha256 } },
             parseAs: 'stream',
           }),
           `download the printer project of ${output_id}`,
           ctx,
-          {
-            path: withQuery(`/api/v1/print/outputs/${output_id}/printer.3mf`, query),
-            name: `${output_id}-printer.3mf`,
-            fallbackType: 'model/3mf',
-          },
+          { path, name, fallbackType: 'model/3mf' },
           (bytes, mimeType) => blob(`scadbuddy://print/outputs/${output_id}/printer.3mf`, bytes, mimeType),
         )
       }
