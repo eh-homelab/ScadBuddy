@@ -411,7 +411,11 @@ Top to bottom, the dialog is:
   so the dialog opens with the result and does not measure the file again. Settings ›
   Printing › Printing defaults has the switch (**Check each saved output's mesh**, on
   by default) and the level that counts as a finding (**Notify me from**: warnings and
-  errors by default). A finding you dismissed for the model is not counted.
+  errors by default). A finding you dismissed for the model is not counted. A check
+  that finds something shows under **Needs you** (the bell, and Activity) as **Mesh
+  check**. **Show findings…** opens the findings, where you can open the print dialog
+  for the output, turn on **Repair the mesh** for the model, suppress a finding, or
+  dismiss the notice. No print is held.
 - **Slice summary** — the time and filament of the last slice, under the preview. After
   a slice, the slicer's own warnings for the plate show here, for example "floating
   regions". They are advisory, in the same color as a Warning in Checks, and they do not

@@ -18,6 +18,10 @@ _COLUMNS = """c.sha256, o.output_id, o.slug, o.meta->>'name' AS name, c.state, c
 #: A ``failed`` check with one of these details is the file's own and is not begun again.
 NOT_RETRIED: tuple[str, ...] = ("too_large",)
 _RETRIED = "NOT (c.detail IS NOT NULL AND c.detail = ANY(%s))"
+#: A ``failed`` check with one of these details is begun again however many times it
+#: was begun: the failure is the deployment's (a rollout under way), not the file's.
+NOT_COUNTED: tuple[str, ...] = ("version_mismatch",)
+_UNCOUNTED = "(c.detail IS NOT NULL AND c.detail = ANY(%s))"
 
 
 class RenderCheck(BaseModel):
@@ -75,8 +79,8 @@ class RenderCheckStore:
     ) -> bool:
         """Record that the file's check runs. A row with no output takes ``output_id``.
         A ``failed`` row that ended more than ``retry_after`` ago, was begun fewer than
-        ``attempts`` times and is not :data:`NOT_RETRIED` is pending again. False when
-        the file's row was neither made nor made pending."""
+        ``attempts`` times (:data:`NOT_COUNTED` aside) and is not :data:`NOT_RETRIED` is
+        pending again. False when the file's row was neither made nor made pending."""
         with self._open().connection() as conn, conn.transaction():
             made = conn.execute(
                 """INSERT INTO render_checks (sha256, version, output_id)
@@ -93,12 +97,22 @@ class RenderCheckStore:
             )
             again = conn.execute(
                 f"""UPDATE render_checks c
-                    SET state = 'pending', attempts = c.attempts + 1, detail = NULL,
-                        created_at = now(), checked_at = NULL
+                    SET state = 'pending', detail = NULL, created_at = now(),
+                        checked_at = NULL,
+                        attempts = c.attempts + CASE WHEN {_UNCOUNTED} THEN 0 ELSE 1 END
                     WHERE c.sha256 = %s AND c.version = %s AND c.state = 'failed'
-                      AND c.attempts < %s AND c.checked_at < now() - %s AND {_RETRIED}
+                      AND (c.attempts < %s OR {_UNCOUNTED})
+                      AND c.checked_at < now() - %s AND {_RETRIED}
                     RETURNING c.sha256""",
-                [sha256, version, attempts, retry_after, list(NOT_RETRIED)],
+                [
+                    list(NOT_COUNTED),
+                    sha256,
+                    version,
+                    attempts,
+                    list(NOT_COUNTED),
+                    retry_after,
+                    list(NOT_RETRIED),
+                ],
             ).fetchone()
         return again is not None
 
@@ -195,11 +209,11 @@ class RenderCheckStore:
         with self._open().connection() as conn:
             rows = conn.execute(
                 f"""SELECT c.output_id FROM render_checks c
-                    WHERE c.state = 'failed' AND c.attempts < %s
+                    WHERE c.state = 'failed' AND (c.attempts < %s OR {_UNCOUNTED})
                       AND c.checked_at < now() - %s AND {_RETRIED}
                       AND c.output_id IS NOT NULL
                     ORDER BY c.checked_at LIMIT %s""",
-                [attempts, older_than, list(NOT_RETRIED), limit],
+                [attempts, list(NOT_COUNTED), older_than, list(NOT_RETRIED), limit],
             ).fetchall()
         return [row["output_id"] for row in rows]
 

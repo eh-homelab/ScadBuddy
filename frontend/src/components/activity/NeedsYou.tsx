@@ -10,6 +10,7 @@ import { actorText, flowRunPath } from '../../lib/flows'
 import { timeAgo } from '../../lib/format'
 import { awaitedSpoolTitle, trayWaitPlace } from '../../lib/awaitedSpools'
 import { homeReturnTitle, spoolCode } from '../../lib/homeReturns'
+import { meshCheckCounts, meshCheckName } from '../../lib/meshChecks'
 import { NEEDS_YOU_ID, NeedsYouContext, REVIEW_PARAM, reviewPath, runName, taskPath, type NeedsYouItem } from '../../lib/needsYou'
 import { traceAction } from '../../lib/traceAction'
 import { Button } from '@/components/ui/button'
@@ -48,6 +49,8 @@ function kindLabel(item: NeedsYouItem): string {
       return 'Spool to load'
     case 'task':
       return 'Flow task'
+    case 'mesh-check':
+      return 'Mesh check'
     case 'agent': {
       const { entry } = item
       if (entry.run) return entry.kind === 'approval' ? 'Flow run approval' : 'Flow run question'
@@ -77,6 +80,8 @@ function sourceText(item: NeedsYouItem): string {
       return `${spoolCode(item.spool)}${item.spool.effective?.colour_name ? `, ${item.spool.effective.colour_name}` : ''}`
     case 'task':
       return item.task.title
+    case 'mesh-check':
+      return meshCheckName(item.check)
     case 'agent': {
       const { entry } = item
       if (entry.run) return `Flow run ${entry.run.name}${entry.tool ? `, ${entry.tool}` : ''}`
@@ -107,6 +112,8 @@ function askText(item: NeedsYouItem): string {
       return `${awaitedSpoolTitle(item.spool)}${item.spool.names?.location ? `. It is stored in ${item.spool.names.location}` : ''}. Load it into a tray of the printer and the print starts.`
     case 'task':
       return "A flow run waits for your answer. Open the task to answer it on the run's page."
+    case 'mesh-check':
+      return `ScadBuddy checked this output's mesh after it was saved and found ${meshCheckCounts(item.check) || 'something'}. No print is held.`
     case 'pairing':
       return 'It could see this tab and change it as you can. Type the code it gave you in the pairing prompt on this page.'
   }
@@ -294,6 +301,15 @@ export function NeedsYouRow({
           </Link>
         </Button>
       )
+    }
+    if (item.kind === 'mesh-check') {
+      // The shell owns the dialog: this row goes away once the notice is dismissed.
+      const { check } = item
+      return ctx?.showMeshCheck ? (
+        <Button size="sm" aria-haspopup="dialog" onClick={() => ctx.showMeshCheck?.(check)}>
+          Show findings…
+        </Button>
+      ) : null
     }
     if (item.kind === 'home-return') {
       // The shell owns the dialog: this row goes away once the prompt is answered.
