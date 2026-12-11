@@ -22,8 +22,9 @@ printing is the print dialog's job.
 **Download for printer** (#10164) builds a Bambu Studio project from it at each request and
 stores nothing. `GET /api/v1/print/outputs/{output_id}/printer.3mf` (`printer` or
 `printer_id` names the printer; else the printer in Settings, else the first printer a
-run reaches over the LAN) plans a print of plate 1 with the choices the print dialog
-opens on, through the run's own planner (`bambuddy/preview.py` `planned_slice`):
+run reaches over the LAN) plans a print of every plate with the choices the print dialog
+opens on, through the run's own planner (`bambuddy/preview.py` `planned_slice` with
+`all_plates`, #10171):
 
 - The layout is the send's (`bambuddy/send.py` `_laid_out_for`, through
   `bambuddy/printer_export.py` `ExportSource`): plate size, nozzles, reachable area, plate
@@ -31,8 +32,25 @@ opens on, through the run's own planner (`bambuddy/preview.py` `planned_slice`):
   the mesh" (`render/repair.py` `repair_3mf`, #10166). The copy stays in memory and goes
   into no library.
 - Each slot takes the model's remembered spool while its colour still fits, else the
-  colour match (`bambuddy/filaments.py` `seed_plan`). A slot that only a later plate uses
-  gets no spool: it keeps the file's colour and the planner's padding preset.
+  colour match (`bambuddy/filaments.py` `seed_plan`), over each slot that any plate
+  prints (`bambuddy/choices.py` `all_plates`). `printer_export.py` `project_plan` joins
+  the plates' plans into one: each filament of the file takes the preset, colour and
+  filament settings of a plate that prints it. A printed slot with no spool is the
+  print's own 422 ("Plate N: Slot N has no spool chosen.").
+- A file that lists more filaments than `slicing/project.py` `MAX_PROJECT_FILAMENTS`
+  (Bambu Studio's `MAX_PHYSICAL_FILAMENT_COUNT`, `src/libslic3r/Model.hpp`, v02.09.02.62)
+  is refused with a 422 before any plan: the count sizes each per-filament list of the
+  project, and a 3MF is uploaded content.
+- `slicing/project.py` `project_config` refuses presets that are not one per filament of
+  the file (`ProjectFilamentsError`, a 409). Bambu Studio refuses such a config
+  (`filament_variant_lengths_valid`, PrintConfig.cpp, v02.09.02.62) and loads the
+  geometry only: every plate's pieces on one plate, in one colour. Measured 2026-12-10
+  with the CLI of 02.09.02.62: a ten-plate export with one filament's presets ended with
+  return code -6, "can not find suitable filament_extruder_variant or
+  filament_self_index"; the export of the same kind of file after #10171 sliced every
+  plate (`backend/tests/api/test_printer_export.py`
+  `test_bambu_studio_slices_every_plate_of_an_export`, which runs only where
+  `SCADBUDDY_TEST_BAMBU_STUDIO` names the CLI).
 - The presets are the files a native slice loads (`slicing/presets.py` `build_presets`),
   with the model's remembered `process_overrides` and the filament presets' process
   values, whatever `slicer_backend` says. `slicing/project.py` `project_config` joins them
