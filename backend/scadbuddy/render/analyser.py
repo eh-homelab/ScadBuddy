@@ -3,8 +3,8 @@
 `render/geometry.py` `analyze_3mf` of a large mesh takes most of a minute of one core.
 A process that must not spend that in a request (the API) names an :class:`Analyser`
 (:func:`use_analyser`): the API's is `slicing/mesh_analysis.py` `MeshAnalyses`, which
-runs the analysis on the render worker. With none named (a deployment with no blob
-store, a test, a worker) a caller analyses in its own process, as before."""
+has the file measured on the render worker. With none named (a deployment with no blob
+store, a test, a worker) a caller analyses in its own process."""
 
 from __future__ import annotations
 
@@ -20,9 +20,10 @@ class Analyser(Protocol):
     ) -> GeometryAnalysis | None:
         """The analysis of ``plate`` of the stored 3MF ``key``, whose bytes have
         ``sha256``, waited for at most ``wait`` seconds; ``None`` while it still runs.
-        Raises `render/geometry.py` `NoSuchPlateError` and `ValueError` as
-        `analyze_3mf` does, and `MeshAnalysisError` (a `ValueError`) for an analysis
-        that could not be run."""
+        Raises `render/geometry.py` `NoSuchPlateError`, `MeshAnalysisError` (a
+        `ValueError`) for an analysis that could not be run, and
+        `MeshAnalysisTooLargeError` for one the worker cannot answer: the caller then
+        analyses in its own process."""
         ...
 
     async def of_bytes(
@@ -38,6 +39,11 @@ class MeshAnalysisError(ValueError):
     reports this the same way."""
 
 
+class MeshAnalysisTooLargeError(Exception):
+    """The file's analyses are more than the worker's answer carries
+    (`workflows/mesh_check.py` `MAX_RESULT_BYTES`)."""
+
+
 AnalyserSource = Callable[[], Analyser | None]
 _source: AnalyserSource | None = None
 
@@ -50,5 +56,5 @@ def use_analyser(source: AnalyserSource | None) -> AnalyserSource | None:
 
 
 def analyser() -> Analyser | None:
-    """This process's analyser; ``None`` when it analyses in its own process."""
-    return None if _source is None else _source()
+    """This process's analyser, or ``None``: the caller analyses in its own process."""
+    return _source() if _source is not None else None

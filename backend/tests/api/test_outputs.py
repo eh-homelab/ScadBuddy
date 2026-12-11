@@ -851,6 +851,11 @@ def test_the_geometry_of_an_output_without_a_3mf_is_404(
     row = rows.get(created["id"])
     blobs = dataclasses.replace(row.blobs, model=None)
     name_blobs(rows, created["id"], blobs)
+    # The background mesh check (#10216) keeps the plate's analysis when the output is
+    # saved, and a kept analysis is answered without the file. This test is of the read
+    # that has none.
+    with rows._pool.connection() as conn:
+        conn.execute("DELETE FROM output_derived WHERE output_id = %s", (created["id"],))
 
     response = client.get(f"/api/v1/outputs/{created['id']}/geometry")
     assert response.status_code == 404

@@ -55,7 +55,7 @@ from scadbuddy.render.plate import plate_for
 from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.schema import ParamValue
 from scadbuddy.store.download_cache import DownloadCache
-from scadbuddy.workflows.mesh_analysis import SCHEDULE_TO_CLOSE
+from scadbuddy.workflows.mesh_check import SCHEDULE_TO_CLOSE
 
 logger = logging.getLogger(__name__)
 

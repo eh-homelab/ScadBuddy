@@ -35,6 +35,7 @@ from scadbuddy.bambuddy.client import BambuddyClient
 from scadbuddy.bambuddy.library_view import plate_analysis
 from scadbuddy.bambuddy.print_run import check_repair
 from scadbuddy.bambuddy.print_source import PrintSource
+from scadbuddy.render.analyser import MeshAnalysisTooLargeError
 from scadbuddy.render.analyser import analyser as mesh_analyser
 from scadbuddy.render.geometry import GeometryAnalysis, NoSuchPlateError, analyze_3mf
 from scadbuddy.render.objects3mf import read_plate_parts
@@ -131,9 +132,12 @@ async def _analysed(
         if kept is not None:
             _KEPT.move_to_end(key)
             return kept
-    analysis = await remote.of_bytes(
-        repaired, plate, warnings, wait=GEOMETRY_WAIT_END_S if wait is None else wait
-    )
+    try:
+        analysis = await remote.of_bytes(
+            repaired, plate, warnings, wait=GEOMETRY_WAIT_END_S if wait is None else wait
+        )
+    except MeshAnalysisTooLargeError:
+        return await asyncio.to_thread(_measured, repaired, plate, warnings, library)
     if analysis is not None:
         with _LOCK:
             _KEPT[key] = analysis
