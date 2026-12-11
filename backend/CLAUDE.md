@@ -832,7 +832,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   route `GET /print/outputs/{output_id}/printer.3mf` (`docs/features/preview-and-3mf.md`).
   The export plans every plate and joins the plates' plans (`printer_export.project_plan`,
   #10171); `project_config` refuses presets that are not one per filament of the file
-  (`ProjectFilamentsError`). With `SCADBUDDY_TEST_BAMBU_STUDIO` naming a Bambu Studio CLI
+  (`ProjectFilamentsError`), and writes each value as Bambu Studio writes its option's type
+  (`studio_value`, #10229; the types are the generated `option_types.py`,
+  `scripts/generate_option_types.py <version>`, which a Bambu Studio bump runs again).
+  The export also states the printer's own nozzles and AMS units
+  (`bambuddy/machine_state.py`); a print's file never does. With `SCADBUDDY_TEST_BAMBU_STUDIO` naming a Bambu Studio CLI
   (a program that takes its arguments), `tests/api/test_printer_export.py`
   `test_bambu_studio_slices_every_plate_of_an_export` slices real exports with it.
   `process_values.py` `applied_to_copy` applies the filament presets' process

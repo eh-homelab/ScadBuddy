@@ -13,6 +13,7 @@ from scadbuddy.slicing.project import (
     MAX_PROJECT_FILAMENTS,
     ProjectFilamentsError,
     TooManyFilamentsError,
+    machine_options,
     project_config,
     project_settings,
 )
@@ -231,3 +232,65 @@ def test_more_filaments_than_bambu_studio_holds_are_refused(profiles: Profiles) 
 
     with pytest.raises(TooManyFilamentsError):
         project_config(own, files, profiles)
+
+
+def test_each_value_is_written_as_bambu_studio_writes_its_type(profiles: Profiles) -> None:
+    """#10229: BBL's own preset files state a few values in a form Bambu Studio reads
+    and never writes, and it rewrote each when it saved the project."""
+    process = {
+        **profiles.process("leaf"),
+        "top_surface_density": "100",
+        "monotonic_travel_into_wall": "45.0",
+        "enable_long_retraction_when_cut": ["2"],
+    }
+    own = {**OWN, "best_object_pos": "0.3x0.5", "printable_area": ["0x0", "330x0"]}
+
+    config = project_config(own, _files(profiles, process), profiles)
+
+    # coPercent: the sign is written.
+    assert config["top_surface_density"] == "100%"
+    assert config["monotonic_travel_into_wall"] == "45%"
+    assert config["sparse_infill_density"] == "15%"
+    # coPoint: a comma. coPoints keeps the x.
+    assert config["best_object_pos"] == "0.3,0.5"
+    assert config["printable_area"] == ["0x0", "330x0"]
+    # coInt: one value, not a list of one.
+    assert config["enable_long_retraction_when_cut"] == "2"
+
+
+def test_a_value_of_no_known_form_is_kept(profiles: Profiles) -> None:
+    process = {
+        **profiles.process("leaf"),
+        "top_surface_density": "dense",
+        "enable_long_retraction_when_cut": ["1", "2"],
+        "not_a_bambu_studio_option": ["1"],
+    }
+    own = {**OWN, "best_object_pos": "left"}
+
+    config = project_config(own, _files(profiles, process), profiles)
+
+    assert config["top_surface_density"] == "dense"
+    assert config["enable_long_retraction_when_cut"] == ["1", "2"]
+    assert config["not_a_bambu_studio_option"] == ["1"]
+    assert config["best_object_pos"] == "left"
+
+
+def test_a_list_of_percents_keeps_its_unset_entries(profiles: Profiles) -> None:
+    own = {**OWN, "filament_shrink": ["100", "nil", "99.5%"]}
+
+    config = project_config(own, _files(profiles), profiles)
+
+    assert config["filament_shrink"] == ["100%", "nil", "99.5%"]
+
+
+def test_the_printer_presets_options_hold_nothing_the_file_states(profiles: Profiles) -> None:
+    """#10229: the export reads a printer's extruders from these, so a count an
+    uploaded 3MF states never sizes them."""
+    files = _files(profiles)
+    stated = {**OWN, "extruder_max_nozzle_count": [str(10**18)]}
+
+    assert project_config(stated, files, profiles)["extruder_max_nozzle_count"] == [str(10**18)]
+    machine = machine_options(files)
+    assert "extruder_max_nozzle_count" not in machine
+    assert machine["nozzle_diameter"] == json.loads(files.machine)["nozzle_diameter"]
+    assert machine["nozzle_diameter"] != OWN["nozzle_diameter"]

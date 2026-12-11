@@ -24,7 +24,8 @@ https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/PresetBu
 An option only the 3MF states (its colours, its filament map, its nozzles, its prime
 tower's place) is kept; one a preset states too takes the preset's value, as a slice
 with ``--load-settings`` takes it. An option no preset and no 3MF states is left out,
-and Bambu Studio fills its own default when it loads the file.
+and Bambu Studio fills its own default when it loads the file. Each value is written in
+the form Bambu Studio writes for the option's type (:func:`studio_value`).
 
 One filament preset per filament of the 3MF (#10171). Bambu Studio refuses a project
 whose ``filament_extruder_variant`` and ``filament_self_index`` do not cover every
@@ -48,9 +49,12 @@ and the options Bambu Studio fills from its defaults.
 from __future__ import annotations
 
 import json
+import math
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from scadbuddy.slicing.option_types import OPTION_TYPES
 from scadbuddy.slicing.presets import PresetFiles
 from scadbuddy.slicing.profiles import Flat, Kind, ProfileError, Profiles
 
@@ -190,6 +194,68 @@ def _different(flat: Flat, kind: Kind, profiles: Profiles) -> str:
     )
 
 
+#: The option types that hold one value (``ConfigOptionSingle`` and its like, Config.hpp).
+_ONE_VALUE = frozenset(
+    {
+        "coBool",
+        "coEnum",
+        "coFloat",
+        "coFloatOrPercent",
+        "coInt",
+        "coPercent",
+        "coPoint",
+        "coString",
+    }
+)
+_POINT_WITH_X = re.compile(r"\s*([-+0-9.eE]+)\s*x\s*([-+0-9.eE]+)\s*")
+
+
+def _percent(value: Any) -> Any:
+    """A number as ``ConfigOptionPercent::serialize`` writes it, with the sign; anything
+    else (a value with the sign, ``nil``, text that is no number) as it is."""
+    if not isinstance(value, str) or value.strip().endswith("%"):
+        return value
+    try:
+        number = float(value)
+    except ValueError:
+        return value
+    return f"{number:g}%" if math.isfinite(number) else value
+
+
+def studio_value(key: str, value: Any) -> Any:
+    """``value`` of option ``key`` in the form Bambu Studio writes for the option's type
+    (:data:`~scadbuddy.slicing.option_types.OPTION_TYPES`), where a preset file states it
+    in another form Bambu Studio also reads. Read at v02.09.02.62, src/libslic3r:
+
+    - an option of one value stated as a list of one: ``ConfigBase::load_from_json``
+      (Config.cpp) joins a JSON array and deserialises the text, and
+      ``ConfigBase::save_to_json`` writes one value;
+    - a percent with no sign: ``ConfigOptionPercent::deserialize`` (Config.hpp) takes the
+      sign as optional, and ``serialize`` writes it;
+    - a point as ``AxB``: ``ConfigOptionPoint::deserialize`` takes a comma or an ``x``,
+      and ``serialize`` writes a comma (``ConfigOptionPoints`` writes the ``x``).
+
+    A key the table does not hold, and a value of no such form, come back unchanged."""
+    kind = OPTION_TYPES.get(key)
+    if kind is None:
+        return value
+    if (
+        kind in _ONE_VALUE
+        and isinstance(value, list)
+        and len(value) == 1
+        and isinstance(value[0], str)
+    ):
+        value = value[0]
+    if kind == "coPercent":
+        return _percent(value)
+    if kind == "coPercents" and isinstance(value, list):
+        return [_percent(item) for item in value]
+    if kind == "coPoint" and isinstance(value, str):
+        point = _POINT_WITH_X.fullmatch(value)
+        return f"{point[1]},{point[2]}" if point else value
+    return value
+
+
 def project_config(
     own: Mapping[str, Any], files: PresetFiles, profiles: Profiles
 ) -> dict[str, Any]:
@@ -233,10 +299,20 @@ def project_config(
     if isinstance(printers, list) and printers:
         # ``full_fff_config`` keeps the process preset's own list under this name.
         config["print_compatible_printers"] = list(printers)
-    return config
+    return {key: studio_value(key, value) for key, value in config.items()}
+
+
+def machine_options(files: PresetFiles) -> Flat:
+    """The options of ``files``' printer preset, and nothing a 3MF states."""
+    machine: Flat = json.loads(files.machine)
+    return _options(machine)
+
+
+def settings_file(config: Mapping[str, Any]) -> bytes:
+    """``config`` as the file's bytes, in the writer's JSON shape."""
+    return (json.dumps(config, indent=4, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def project_settings(own: bytes, files: PresetFiles, profiles: Profiles) -> bytes:
-    """:func:`project_config` as the file's bytes, in the writer's JSON shape."""
-    config = project_config(json.loads(own), files, profiles)
-    return (json.dumps(config, indent=4, ensure_ascii=False) + "\n").encode("utf-8")
+    """:func:`project_config` as :func:`settings_file` writes it."""
+    return settings_file(project_config(json.loads(own), files, profiles))
