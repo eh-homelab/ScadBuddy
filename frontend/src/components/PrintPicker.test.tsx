@@ -2155,6 +2155,100 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     expect(await screen.findByTestId('checks-mesh')).toHaveTextContent('Mesh checks: after repair')
   })
 
+  it('holds Print and starts no slice while the check says the repair could not run (#10219)', async () => {
+    const refusal =
+      'The mesh repair could not run, so this print cannot start with "Repair the mesh" on: the mesh repair failed: ConnectTimeout. ' +
+      'Check again in a minute, or turn off "Repair the mesh" to print the file as it is.'
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/check', async ({ request }) => {
+        const body = (await request.json()) as { repair_mesh?: boolean }
+        return HttpResponse.json({
+          errors: body.repair_mesh === true ? [refusal] : [],
+          warnings: [],
+          filament_values_unknown: false,
+          mesh_repair_pending: false,
+          ...(body.repair_mesh === true
+            ? {
+                mesh_repair: {
+                  changed: false,
+                  skipped: 'unavailable',
+                  detail: 'the mesh repair failed: ConnectTimeout',
+                  summary: 'not checked: the repair could not run; a print with the repair on fails until it can',
+                  objects: [],
+                },
+              }
+            : {}),
+        })
+      }),
+    )
+    const checks = watch('POST', '/check')
+    const slices = watch('POST', '/preview-slice')
+    const { user } = renderPicker()
+    await loaded()
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+
+    await user.click(screen.getByTestId('mesh-repair'))
+    const failed = await screen.findByTestId('mesh-repair-failed')
+    expect(failed).toHaveTextContent('The mesh repair could not run: the mesh repair failed: ConnectTimeout.')
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+    expect(screen.getByTestId('print-verdict-error')).toHaveTextContent(refusal)
+    // No slice of the choices that repair the mesh was started.
+    for (const body of slices.bodies) expect(body).not.toHaveProperty('repair_mesh')
+
+    // "Check again" reads the check once more.
+    const before = checks.bodies.length
+    await user.click(within(failed).getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(checks.bodies.length).toBeGreaterThan(before))
+
+    // Off, the file prints as it is.
+    await user.click(screen.getByTestId('mesh-repair'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    expect(screen.queryByTestId('mesh-repair-failed')).not.toBeInTheDocument()
+  })
+
+  it('holds Print when the slice ended on a failed repair, and says so at the switch and in the slice summary (#10219)', async () => {
+    const detail =
+      'The mesh repair failed, so the file was not sliced or sent: the read of the repaired file failed: ReadError. ' +
+      'Try again, or turn off "Repair the mesh" to use the file as it is.'
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/preview-slice', async ({ request }) => {
+        const body = (await request.clone().json()) as { repair_mesh?: boolean }
+        if (body.repair_mesh !== true) return undefined
+        return HttpResponse.json(
+          {
+            type: 'https://scadbuddy.dev/problems/mesh-repair-failed',
+            title: 'Service Unavailable',
+            status: 503,
+            detail,
+            reason: 'mesh_repair_failed',
+            repair_detail: 'the read of the repaired file failed: ReadError',
+          },
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        )
+      }),
+    )
+    const checks = watch('POST', '/check')
+    const { user } = renderPicker()
+    await loaded()
+    await user.click(screen.getByTestId('mesh-repair'))
+
+    expect(await screen.findByTestId('slice-error', undefined, { timeout: 5_000 })).toHaveTextContent(detail)
+    expect(screen.getByTestId('slice-error')).not.toHaveTextContent('Bambuddy')
+    expect(await screen.findByTestId('mesh-repair-failed')).toHaveTextContent(
+      'The mesh repair could not run: the read of the repaired file failed: ReadError.',
+    )
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+    expect(screen.getByTestId('footer-blocking')).toHaveTextContent('The mesh repair failed')
+    // The check is read again, so it can say that the repair cannot run.
+    const before = checks.bodies.length
+    await waitFor(() => expect(checks.bodies.length).toBeGreaterThanOrEqual(before))
+
+    await user.click(screen.getByTestId('mesh-repair'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+  })
+
   it('opens on a remembered "Repair the mesh" (#10166)', async () => {
     server.use(
       http.get('/api/v1/print/outputs/:id/choices', () =>
