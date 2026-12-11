@@ -414,8 +414,8 @@ async def analysis_context(
     repair that still runs (a print's accepted fixes, which must be judged); without
     it the context says the repair is pending. ``geometry_wait`` is how long the mesh's
     analysis is waited for, in seconds (#10194): past it the context is
-    `geometry_pending`. ``None`` (the fix routes, a print's accepted fixes) waits for
-    its end."""
+    `geometry_pending`. ``None`` (the fix routes, a print's accepted fixes) waits at
+    most `analyzers/gather.py` `GEOMETRY_WAIT_END_S`."""
     slug, params, meta = await asyncio.to_thread(_subject, target, outputs, catalogue)
     if meta is None and target.output_id is None and slug is not None:
         meta = await _newest_render(slug, params, outputs, schema)
@@ -569,6 +569,14 @@ def _find_fix(context: AnalysisContext, body: FixRequest) -> tuple[AnalyzerDiagn
     diagnostics, _ = run_checks(context)
     diagnostic = next((row for row in diagnostics if row.key == body.diagnostic_key), None)
     if diagnostic is None:
+        if context.geometry_pending:
+            # #10194: the mesh checks did not run, so a mesh finding is not "not reported
+            # any more". The measurement runs on; the same request sent again reads it.
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "the mesh of this file is still being measured, so this fix cannot be "
+                "checked yet. Try again in a minute.",
+            )
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
             f"{body.diagnostic_key} is not reported for this print (any more)",

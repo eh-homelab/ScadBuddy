@@ -21,6 +21,8 @@ import pytest
 import trimesh
 from fastapi.testclient import TestClient
 
+from scadbuddy.analyzers import gather as gather_module
+from scadbuddy.analyzers import repaired as repaired_module
 from scadbuddy.analyzers.gather import GEOMETRY_PENDING
 from scadbuddy.analyzers.repaired import forget_analyses
 from scadbuddy.api import analyzers as analyzers_api
@@ -40,6 +42,7 @@ from scadbuddy.workflows import mesh_check, mesh_repair
 from scadbuddy.workflows.mesh_repair import ChildStoppedError
 from tests.api.test_analyzers import _geometry_input, _ids, _run
 from tests.api.test_mesh_repair import INTERNAL, _AsTheRenderPod
+from tests.api.test_print_run_choices import run_request
 from tests.api.test_send import make_output
 from tests.support.saved_outputs import rewrite_model
 
@@ -327,3 +330,61 @@ def test_with_the_repair_on_the_worker_measures_the_repaired_copy(
     assert _geometry_input(ready)["available"] is True
     # The speck is gone from the mesh the checks read.
     assert "SB1006" not in _ids(ready)
+
+
+def _wait_briefly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The callers that must have the analysis give up on it at once."""
+    monkeypatch.setattr(gather_module, "GEOMETRY_WAIT_END_S", 0.05)
+    monkeypatch.setattr(repaired_module, "GEOMETRY_WAIT_END_S", 0.05)
+
+
+def test_a_fix_of_a_file_still_measured_says_so_not_that_its_finding_is_gone(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fix routes wait for the measurement for a bounded time. Past it a mesh
+    finding is not reported yet, which is not "not reported any more"."""
+    output_id = make_output(client, model)
+    rewrite_model(client, output_id, _own_speck)
+    child = _Child(monkeypatch)
+    child.hold.set()
+    _wait_briefly(monkeypatch)
+    body = {
+        "target": {"output_id": output_id},
+        "request": {},
+        "diagnostic_key": "SB1006",
+        "fix_id": "repair_mesh",
+    }
+    try:
+        early = client.post("/api/v1/analyzers/fixes/preview", json=body)
+    finally:
+        child.hold.clear()
+
+    assert early.status_code == 503, early.text
+    assert "still being measured" in early.json()["detail"]
+    # Once the file is measured, a finding that is not there is a 404 again.
+    _until_measured(client, output_id)
+    gone = client.post("/api/v1/analyzers/fixes/preview", json={**body, "diagnostic_key": "SB0000"})
+    assert gone.status_code == 404, gone.text
+
+
+def test_a_print_with_accepted_fixes_of_a_file_still_measured_is_refused_and_says_so(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A print's accepted fixes are checked against the mesh checks. While those have
+    not run the print is refused with the reason, and nothing is sliced or sent."""
+    output_id = make_output(client, model)
+    rewrite_model(client, output_id, _own_speck)
+    child = _Child(monkeypatch)
+    child.hold.set()
+    _wait_briefly(monkeypatch)
+    try:
+        refused = client.post(
+            f"/api/v1/print/outputs/{output_id}/run",
+            json={**run_request(), "accepted_fixes": ["0" * 32]},
+        )
+    finally:
+        child.hold.clear()
+
+    assert refused.status_code == 503, refused.text
+    assert "still being measured" in refused.json()["detail"]
+    assert "accepted fixes" in refused.json()["detail"]

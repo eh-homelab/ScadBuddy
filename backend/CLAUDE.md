@@ -280,7 +280,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `tests/test_mesh_check_activity.py`, `tests/api/test_render_checks.py`. With `AnalysisRequest.repair_mesh` on, the analyzers judge that repaired
   copy (#10191, `analyzers/repaired.py` `judge_repaired`, called by `api/analyzers.py`
   `analysis_context`), and `AnalysisReport.mesh` says which mesh they judged. On an S3
-  store `POST /analyzers/run` measures no mesh in the API process (#10194): it joins
+  store where the mesh repair runs on the render worker (`slicing/component.py`
+  `Slicing.analyser`), `POST /analyzers/run` measures an output's mesh off the API
+  process (#10194): it joins
   or starts the file's `mesh_check` run (`workflows/mesh_check.py`, #10216; API side
   `slicing/mesh_analysis.py` `MeshAnalyses`, hook `render/analyser.py` `use_analyser`),
   and the report says `geometry_pending` until it ends
@@ -851,6 +853,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `project.py` (#10164) joins a plan's preset files into one Bambu Studio project config
   (`project_config`), for "Download for printer": `bambuddy/printer_export.py` and the
   route `GET /print/outputs/{output_id}/printer.3mf` (`docs/features/preview-and-3mf.md`).
+  The page and the agent make that file as the operation `printer_export` (#10194,
+  `printer_export/operations.py`, route `POST /print/outputs/{output_id}/printer-export`),
+  and read the finished file from `printer_export/files.py` `ExportFiles`.
   The export plans every plate and joins the plates' plans (`printer_export.project_plan`,
   #10171); `project_config` refuses presets that are not one per filament of the file
   (`ProjectFilamentsError`), and writes each value as Bambu Studio writes its option's type

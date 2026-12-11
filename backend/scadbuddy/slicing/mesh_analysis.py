@@ -181,7 +181,18 @@ class MeshAnalyses:
         sha256 = await asyncio.to_thread(lambda: hashlib.sha256(payload).hexdigest())
 
         async def stored() -> None:
-            await self._content.put(KIND, payload, name="mesh-analysis.3mf", scope=SCOPE)
+            try:
+                await self._content.put(KIND, payload, name="mesh-analysis.3mf", scope=SCOPE)
+            except Exception as error:
+                # Whatever the store raised: the caller reports a mesh it cannot have
+                # analysed, and the rest of its answer stands.
+                logger.warning(
+                    "could not store a file for its mesh analysis",
+                    extra={"sha256": sha256, "error": type(error).__name__},
+                )
+                raise MeshAnalysisError(
+                    f"the file could not be stored for its mesh analysis: {type(error).__name__}"
+                ) from None
 
         return await self._analysis(
             content_index_key(KIND, sha256), sha256, plate, warnings, wait, stored

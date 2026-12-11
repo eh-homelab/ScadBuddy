@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import { api } from '../api/client'
+import { ApiError, OFFLINE, UNANSWERED, api } from '../api/client'
 import { DownloadBlockedError, downloadBlob } from './embed'
 import { useLatest } from './useLatest'
 
@@ -19,7 +19,7 @@ export const OUTPUT_DOWNLOADS = [
     kind: 'file',
     label: 'Download 3MF',
     hint: null,
-    url: (id: string) => api.downloadUrl(id),
+    making: null,
     fallbackName: (output: DownloadableOutput) => `${output.slug}-${output.id}.3mf`,
     failure: 'Download failed.',
   },
@@ -29,7 +29,8 @@ export const OUTPUT_DOWNLOADS = [
     kind: 'printer',
     label: 'Download for printer',
     hint: 'A Bambu Studio project for your default printer (else the printer the print dialog opens on), with its spools and presets in the file',
-    url: (id: string) => api.printerDownloadUrl(id),
+    // #10194: the server lays the file out first, which takes minutes for a large model.
+    making: 'Making the file for the printer',
     fallbackName: (output: DownloadableOutput) => `${output.slug}-${output.id}-printer.3mf`,
     failure: 'Download for printer failed.',
   },
@@ -76,26 +77,51 @@ async function refusalDetail(response: Response): Promise<string | null> {
 }
 
 /**
+ * Where one download's file is read from, and the name its maker gives it. The saved
+ * 3MF is at its own route. The project for a printer is made first (#10194): the export
+ * is started as an operation and followed to its end (`api.startPrinterExport`), and its
+ * result names the finished file. `onMaking` is told once the server is making it.
+ */
+async function fileAddress(
+  output: DownloadableOutput,
+  download: OutputDownload,
+  onMaking?: () => void,
+): Promise<{ url: string; name: string | null }> {
+  if (download.kind === 'file') return { url: api.downloadUrl(output.id), name: null }
+  const made = await api.startPrinterExport(output.id, onMaking)
+  return { url: made.url, name: made.name }
+}
+
+/**
  * The file of one download: its bytes and the name the server gives it. This is the one
- * place that asks a route for an output's 3MF, so a download that becomes "start, then
- * read until it is ready" changes here only. It runs inside `downloadBlob`'s `load`,
+ * place that asks a route for an output's 3MF. It runs inside `downloadBlob`'s `load`,
  * after the escape popup is open, so it may take as many requests as it needs. A
  * refusal throws `OutputDownloadError` with the server's reason when it gives one.
  */
 async function loadOutputFile(
   output: DownloadableOutput,
   download: OutputDownload,
+  onMaking?: () => void,
 ): Promise<{ blob: Blob; name: string }> {
-  const response = await fetch(download.url(output.id))
-  if (!response.ok) {
+  let address: { url: string; name: string | null }
+  try {
+    address = await fileAddress(output, download, onMaking)
+  } catch (cause) {
     // The server's own sentence says what to change (a slot with no spool, a 3MF it
     // cannot read); the status alone says nothing a person can act on.
+    // An answer that never came has no sentence of the server's.
+    const answered = cause instanceof ApiError && cause.problem.type !== UNANSWERED && cause.problem.type !== OFFLINE
+    const reason = answered ? cause.detail : null
+    throw new OutputDownloadError(reason ? `${download.label} failed: ${reason}` : download.failure)
+  }
+  const response = await fetch(address.url)
+  if (!response.ok) {
     const reason = await refusalDetail(response)
     throw new OutputDownloadError(reason ? `${download.label} failed: ${reason}` : download.failure)
   }
   return {
     blob: await response.blob(),
-    name: sentName(response.headers.get('content-disposition')) ?? download.fallbackName(output),
+    name: sentName(response.headers.get('content-disposition')) ?? address.name ?? download.fallbackName(output),
   }
 }
 
@@ -106,13 +132,18 @@ async function loadOutputFile(
  * `OutputDownloadError` whose message is the sentence to show: a blocked or closed
  * popup's own, the server's reason, or the way's `failure`.
  */
-export async function downloadOutput(output: DownloadableOutput, kind: OutputDownloadKind): Promise<string> {
+export async function downloadOutput(
+  output: DownloadableOutput,
+  kind: OutputDownloadKind,
+  /** Told once the server is making the file (a way with `making`), before it is read. */
+  onMaking?: () => void,
+): Promise<string> {
   const download = OUTPUT_DOWNLOADS.find((way) => way.kind === kind)!
   let name = download.fallbackName(output)
   try {
     await downloadBlob(
       async () => {
-        const file = await loadOutputFile(output, download)
+        const file = await loadOutputFile(output, download, onMaking)
         name = file.name
         return file.blob
       },
@@ -130,6 +161,8 @@ export async function downloadOutput(output: DownloadableOutput, kind: OutputDow
 export interface OutputDownloadsState {
   /** The way whose download is in flight. One at a time: a press during it does nothing. */
   busy: OutputDownloadKind | null
+  /** True while the server is making the file of the download in flight (#10194). */
+  making: boolean
   /** Why the last download did not happen. Cleared when the next one starts. */
   error: string | null
   start: (kind: OutputDownloadKind) => void
@@ -145,6 +178,7 @@ export function useOutputDownloads(
   on: { started?: () => void; saved?: (name: string) => void; failed?: (message: string) => void } = {},
 ): OutputDownloadsState {
   const [busy, setBusy] = useState<OutputDownloadKind | null>(null)
+  const [making, setMaking] = useState(false)
   const [failure, setFailure] = useState<{ of: string; message: string } | null>(null)
   // The press handler outlives the render that made it; the callbacks it calls are the newest.
   const callbacks = useLatest(on)
@@ -157,7 +191,7 @@ export function useOutputDownloads(
       setBusy(kind)
       setFailure(null)
       callbacks.current.started?.()
-      void downloadOutput(output, kind)
+      void downloadOutput(output, kind, () => setMaking(true))
         .then(
           (name) => callbacks.current.saved?.(name),
           (cause: unknown) => {
@@ -169,11 +203,12 @@ export function useOutputDownloads(
         .finally(() => {
           flying.current = false
           setBusy(null)
+          setMaking(false)
         })
     },
     [output, callbacks],
   )
 
   // A failure is the failure of the output it was for, not of the one on show now.
-  return { busy, error: failure && failure.of === output?.id ? failure.message : null, start }
+  return { busy, making, error: failure && failure.of === output?.id ? failure.message : null, start }
 }

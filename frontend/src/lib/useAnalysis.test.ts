@@ -5,7 +5,13 @@ import type { AnalysisReport, AnalysisRequest } from '../api/types'
 import { analysisReport } from '../mocks/analyzers'
 import * as fixtures from '../mocks/fixtures'
 import { fakeRealtime } from './realtime.fake'
-import { ANALYSIS_DEBOUNCE_MS, useAnalysis } from './useAnalysis'
+import {
+  ANALYSIS_DEBOUNCE_MS,
+  ANALYSIS_POLL_MAX_MS,
+  ANALYSIS_REPAIR_POLL_MS,
+  analysisPollMs,
+  useAnalysis,
+} from './useAnalysis'
 
 const OUTPUT = fixtures.outputs[0]!
 const TARGET = { output_id: OUTPUT.id }
@@ -129,5 +135,23 @@ describe('useAnalysis', () => {
     await settle()
     expect(result.current.error?.message).toBe('down')
     expect(result.current.report).toBeNull()
+  })
+
+  it('reads a pending report again, each time after a longer wait, up to a longest (#10194)', async () => {
+    run.mockImplementation(() => Promise.resolve({ ...report('still measured'), geometry_pending: true }))
+    renderHook(() => useAnalysis(TARGET, request('0.4')))
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(run).toHaveBeenCalledTimes(1)
+
+    // Just before each wait ends nothing is read; at its end one more read goes out.
+    for (let reads = 0; reads < 4; reads += 1) {
+      await settle(analysisPollMs(reads) - 1)
+      expect(run).toHaveBeenCalledTimes(reads + 1)
+      await settle(1)
+      expect(run).toHaveBeenCalledTimes(reads + 2)
+    }
+    expect(analysisPollMs(0)).toBe(ANALYSIS_REPAIR_POLL_MS)
+    expect(analysisPollMs(1)).toBeGreaterThan(analysisPollMs(0))
+    expect(analysisPollMs(50)).toBe(ANALYSIS_POLL_MAX_MS)
   })
 })

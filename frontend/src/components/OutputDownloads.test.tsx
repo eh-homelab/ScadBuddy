@@ -6,6 +6,14 @@ import { OutputDownloads } from './OutputDownloads'
 
 const output = { id: 'a'.repeat(32), slug: 'name-keychain' }
 const top = window.top
+/** A finished export for the printer, as its start answers it (#10194). */
+const made = () =>
+  Response.json({
+    name: 'name-keychain-printer.3mf',
+    url: `/api/v1/print/outputs/${output.id}/printer-exports/${'e'.repeat(64)}/printer.3mf`,
+    size: 3,
+    sha256: 'e'.repeat(64),
+  })
 
 function deferred<T>() {
   let release!: (value: T) => void
@@ -33,8 +41,12 @@ describe('OutputDownloads (#10192)', () => {
   })
 
   it('marks the pressed download busy, keeps its focus, and starts no second one meanwhile', async () => {
+    // The export's start is held; the file's read then answers at once.
     const held = deferred<Response>()
-    const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(() => held.promise)
+    const fetched = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(() => held.promise)
+      .mockImplementation(() => Promise.resolve(new Response(new Blob(['3mf']))))
     const user = userEvent.setup()
     render(<OutputDownloads output={output} variant="link" />)
     const printer = screen.getByRole('button', { name: 'Download for printer' })
@@ -53,7 +65,7 @@ describe('OutputDownloads (#10192)', () => {
     await user.click(printer)
     expect(fetched).toHaveBeenCalledTimes(1)
 
-    held.release(new Response(new Blob(['3mf'])))
+    held.release(made())
     await waitFor(() => expect(printer).not.toHaveAttribute('aria-busy'))
     expect(file).not.toHaveAttribute('aria-disabled')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -65,6 +77,8 @@ describe('OutputDownloads (#10192)', () => {
       .mockResolvedValueOnce(
         Response.json({ title: 'Unprocessable', status: 422, detail: 'Slot 2 has no spool.' }, { status: 422 }),
       )
+      // The second press: the start, then the file it names.
+      .mockResolvedValueOnce(made())
       .mockResolvedValueOnce(new Response(new Blob(['3mf'])))
     const user = userEvent.setup()
     render(<OutputDownloads output={output} variant="link" />)
@@ -74,7 +88,7 @@ describe('OutputDownloads (#10192)', () => {
 
     await user.click(screen.getByRole('button', { name: 'Download for printer' }))
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
-    expect(fetched).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(fetched).toHaveBeenCalledTimes(3))
   })
 
   it('says to allow pop-ups when the escape popup is blocked inside Bambuddy, and asks for no file', async () => {
