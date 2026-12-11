@@ -1,10 +1,11 @@
 /**
  * #9413 — fleet tmux sessions: core's `GET /api/v1/fleet/tmux`,
- * `POST /api/v1/fleet/machines/{machine_id}/tmux-sessions` and
- * `POST /api/v1/fleet/sessions/{session_id}/tmux-send` (`tools/go/core/internal/fleet/tmux.go`).
+ * `POST /api/v1/fleet/machines/{machine_id}/tmux-sessions`,
+ * `POST /api/v1/fleet/sessions/{session_id}/tmux-send` and, #9904,
+ * `POST /api/v1/fleet/sessions/{session_id}/tmux-capture` (`tools/go/core/internal/fleet/tmux.go`).
  * Python does not serve them, so they are not in `schema.d.ts`. Only a person signed in
  * themselves may call them. Each write is a command that the machine's fleetd runs at its next
- * read; core never answers a command's text back.
+ * read; core never answers a send's text back.
  */
 import { request } from './client'
 
@@ -64,5 +65,30 @@ export function sendFleetText(sessionId: string, machineId: string, text: string
   return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/tmux-send`, {
     method: 'POST',
     body: JSON.stringify({ machine_id: machineId, text }),
+  })
+}
+
+/**
+ * #9904 — a capture read's answer (`POST /api/v1/fleet/sessions/{session_id}/tmux-capture`).
+ * `waiting`: no capture answered since the last read. `done`: `pane` is the pane's text with its
+ * colors as escape sequences. `failed`: `reason` is fleetd's code, such as `pane-gone`.
+ */
+export interface PaneView {
+  state: 'waiting' | 'done' | 'failed'
+  pane: string | null
+  reason: string | null
+  captured_at: string | null
+}
+
+/**
+ * Takes the newest capture of the session's tmux pane that fleetd answered (core deletes it as it
+ * answers) and asks fleetd for the next one. Gated as a send: `fleet_tmux_send`, and the machine's
+ * person unless `fleet_tmux_any_person` is on.
+ */
+export function captureFleetPane(sessionId: string, machineId: string, signal?: AbortSignal): Promise<PaneView> {
+  return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/tmux-capture`, {
+    method: 'POST',
+    body: JSON.stringify({ machine_id: machineId }),
+    signal,
   })
 }

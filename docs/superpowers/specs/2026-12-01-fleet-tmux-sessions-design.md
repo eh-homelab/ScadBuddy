@@ -97,14 +97,37 @@ the command at once (`immediate`), a session that waits on a dialog may not.
   loads the text into a tmux buffer of its own, pastes it with `paste-buffer -p` (bracketed
   paste, so a newline does not submit early) and sends Enter.
 
+## 5a. Capture: a read-only view of a pane (#9904)
+
+The session page's Terminal tab shows a live session's pane, read-only. A capture is a third
+command kind on the same queue (migration `20261210T1733Z_fleet_tmux_capture.sql`); it adds no
+setting and no permission:
+
+- The page asks core `POST /api/v1/fleet/sessions/{session_id}/tmux-capture {machine_id}` 2 seconds
+  after each answer while the tab is open. Core checks it exactly as a send: `fleet_tmux_send` on,
+  the machine's person unless `fleet_tmux_any_person`, the same route auth (class `person`,
+  `PersonAlso`), and a live row with a pane (422 `not-in-tmux`). A claim checks the same setting
+  and person again.
+- Core answers the newest capture of that pane that this person asked for and fleetd answered,
+  and deletes its row in the same statement (`done` with the pane's text, `failed` with fleetd's
+  reason), or `waiting`. Then it queues the next capture, unless one of the person's is in
+  flight, so a view holds at most one waiting command.
+- fleetd finds the pane as for a send (§5), reads it with `tmux -S <socket> capture-pane -p -e
+  -t <pane>` (the visible screen, colors as SGR sequences), types nothing, and reports the text in
+  the result's `text`. It does not send a failed capture report again.
+
+A capture waits for fleetd's next rescan poll, so the view lags by up to `--interval` (10 s by
+default). A stream (`pipe-pane` over a connection fleetd holds open) would be smoother; fleetd
+holds no connection to core today, so polling on the queue reuses every existing check.
+
 ## 6. Settings (all off by default; Settings → Administration)
 
 | Setting | On means |
 |---|---|
 | `fleet_remote_control_after_rotation` | fleetd types `/remote-control` into a rotated dir's tmux sessions |
 | `fleet_tmux_spawn` | a person may ask a machine for a new tmux session |
-| `fleet_tmux_send` | a person may send text to a machine's tmux session |
-| `fleet_tmux_any_person` | any person signed in may spawn or send on any machine, not only the person whose token registered it |
+| `fleet_tmux_send` | a person may send text to a machine's tmux session, and view its pane (§5a) |
+| `fleet_tmux_any_person` | any person signed in may spawn, send or view a pane (§5a) on any machine, not only the person whose token registered it |
 
 A machine's owner is the person whose `fleet` token registered it, as for the rescan. A
 machine a bootstrap proof registered, or whose token row is gone, has no owner, so only
@@ -130,12 +153,16 @@ session, which may run tools. The boundary is:
   parent), found from `/proc` at the time of the send.
 - Spawn types no text of the person's: only the quoted path of `claude`, in a directory the
   registry already knows and fleetd finds under `$HOME`.
+- A capture (§5a) reads what the terminal shows, which can hold secrets. Whoever may send to a
+  pane may read it, and no one else. The pane's text travels fleetd → core in the result, and
+  core → the person in the read that deletes its row. An unread capture is deleted at its expiry
+  by the same clearing as an expired send's text. No audit and no log holds it.
 
 ## 8. Failure modes
 
 | Case | What happens |
 |---|---|
-| Session not in tmux | rc result `not-in-tmux`; send refused by core (422 `not-in-tmux`), or `failed` `not-in-tmux` when the pane went away |
+| Session not in tmux | rc result `not-in-tmux`; send or capture refused by core (422 `not-in-tmux`), or `failed` `not-in-tmux` when the pane went away; the Terminal tab says "Not in tmux" |
 | Pane gone, or its process is not the session's | `failed` `pane-gone` |
 | `tmux` or `claude` not found | `failed` `no-tmux` or `no-claude` |
 | A tmux session of that name exists | `failed` `name-taken` |

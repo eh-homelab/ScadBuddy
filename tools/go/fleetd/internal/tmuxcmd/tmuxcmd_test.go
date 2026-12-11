@@ -64,6 +64,7 @@ type fakeTmux struct {
 	calls [][]string
 	stdin []string
 	fail  string // a subcommand that fails
+	pane  []byte // capture-pane's output, when set
 }
 
 func (f *fakeTmux) Run(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
@@ -78,6 +79,12 @@ func (f *fakeTmux) Run(_ context.Context, stdin []byte, args ...string) ([]byte,
 		}
 		if a == "has-session" {
 			return nil, errors.New("can't find session")
+		}
+		if a == "capture-pane" && f.pane != nil {
+			return f.pane, nil
+		}
+		if a == "capture-pane" {
+			return []byte("\x1b[1m> \x1b[0mhello\n"), nil
 		}
 	}
 	return nil, nil
@@ -253,5 +260,80 @@ func TestNothingIsListedWhileNoCommandWaits(t *testing.T) {
 	w.r.Run(context.Background(), 0)
 	if len(w.core.claimed) != 0 {
 		t.Fatalf("claimed %v", w.core.claimed)
+	}
+}
+
+func (w *world) capture(id string) {
+	s := session
+	w.core.waiting = append(w.core.waiting, Command{ID: id, Kind: "capture", SessionID: &s})
+}
+
+func TestACaptureReportsTheSessionsPaneWithItsColors(t *testing.T) {
+	w := newWorld(t, false)
+	w.capture("c1")
+	w.r.Run(context.Background(), 1)
+	got := w.core.reports["c1"]
+	if got.Result != "done" || got.Text == nil || *got.Text != "\x1b[1m> \x1b[0mhello\n" {
+		t.Fatalf("report %+v", got)
+	}
+	last := strings.Join(w.tmux.calls[len(w.tmux.calls)-1], " ")
+	if last != "-S /tmp/tmux-1000/default capture-pane -p -e -t %4" {
+		t.Fatalf("calls %v", w.tmux.calls)
+	}
+	for _, c := range w.tmux.calls {
+		if c[2] == "send-keys" || c[2] == "paste-buffer" || c[2] == "load-buffer" {
+			t.Fatalf("a capture typed: %v", c)
+		}
+	}
+}
+
+func TestACaptureOfASessionNotInTmuxOrGoneFails(t *testing.T) {
+	w := newWorld(t, false)
+	w.rows = []discover.Row{{SessionID: session, Live: true, PID: 999}}
+	w.capture("c1")
+	w.r.Run(context.Background(), 1)
+	if got := w.core.reports["c1"]; got.Reason != "not-in-tmux" || got.Text != nil {
+		t.Fatalf("report %+v", got)
+	}
+	w.rows = []discover.Row{{SessionID: session, Live: true, PID: 4242}}
+	w.tmux.fail = "capture-pane"
+	w.capture("c2")
+	w.r.Run(context.Background(), 1)
+	if got := w.core.reports["c2"]; got.Reason != "pane-gone" || got.Text != nil {
+		t.Fatalf("report %+v", got)
+	}
+}
+
+// A capture's report that fails is not kept to send again: the pane's text stays in memory no
+// longer than one report, and the view asks for the next capture.
+func TestAFailedCaptureReportIsNotKept(t *testing.T) {
+	w := newWorld(t, false)
+	w.capture("c1")
+	w.core.failNext = &registry.ProblemError{Status: 503}
+	w.r.Run(context.Background(), 1)
+	if len(w.r.unsent) != 0 {
+		t.Fatalf("kept %v", w.r.unsent)
+	}
+	w.r.Run(context.Background(), 0)
+	if _, ok := w.core.reports["c1"]; ok {
+		t.Fatal("reported again")
+	}
+}
+
+// A pane larger than core takes keeps its bottom: whole lines, cut at a line boundary, so no
+// escape sequence or UTF-8 rune is split and core accepts the report.
+func TestAnOversizedCaptureKeepsThePanesLastLines(t *testing.T) {
+	w := newWorld(t, false)
+	line := "\x1b[38;2;10;20;30mé\x1b[0m " + strings.Repeat("x", 90) + "\n"
+	w.tmux.pane = []byte(strings.Repeat(line, CaptureTextMax/len(line)+50) + "the last line\n")
+	w.capture("c1")
+	w.r.Run(context.Background(), 1)
+	got := w.core.reports["c1"]
+	if got.Result != "done" || got.Text == nil {
+		t.Fatalf("report %+v", got)
+	}
+	text := *got.Text
+	if len(text) > CaptureTextMax || !strings.HasSuffix(text, "\nthe last line\n") || !strings.HasPrefix(text, "\x1b[38;2;10;20;30m") {
+		t.Fatalf("kept %d bytes, starting %q, ending %q", len(text), text[:20], text[len(text)-20:])
 	}
 }

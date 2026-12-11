@@ -20,7 +20,7 @@ export function sendTextLength(text: string): number {
 }
 
 /** Why a command did not run, by the reason code fleetd reported (`tools/go/fleetd/internal/tmuxcmd`) or core's claim wrote (`tools/go/core/internal/fleet/tmux.go` `claim`). */
-const REASON_TEXT: Record<string, string> = {
+export const REASON_TEXT: Record<string, string> = {
   'not-in-tmux': 'the session is not in a tmux pane',
   'pane-gone': 'the tmux pane is gone',
   'no-tmux': 'tmux is not installed on the machine',
@@ -34,6 +34,7 @@ const REASON_TEXT: Record<string, string> = {
   'no-text': 'the send reached fleetd with no text or no session',
   'no-dir': 'the session reached fleetd with no directory or no name',
   'unknown-kind': 'this fleetd does not know that kind of command',
+  'no-session': 'the capture reached fleetd with no session',
 }
 
 /** A command's state as a short sentence, and the tone it shows in. */

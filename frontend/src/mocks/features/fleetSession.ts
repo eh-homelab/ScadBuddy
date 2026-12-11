@@ -11,7 +11,8 @@ import { FLEET_SESSIONS, LAPTOP } from './fleet'
  * the page. Every other session is a 404, as another person's is. `appendFleetSessionEvents` adds
  * events and tells the page on `fleet:session:<id>`, as a chunk's commit does, and so do
  * `addFleetSessionEdit` (an edit and its touch count) and `growFleetSessionFile` (a side file's text);
- * `setPendingChunks` answers the touches read as a session whose chunks are still being counted.
+ * `setPendingChunks` answers the touches read as a session whose chunks are still being counted;
+ * `notInTmux` answers its host with no tmux pane (#9904).
  */
 
 export const FLEET_SESSION_ID = FLEET_SESSIONS[1]!.session_id
@@ -136,6 +137,7 @@ let touches: SessionTouch[] = []
 let edits: Record<string, EditAt[]> = {}
 let content: Record<string, string> = {}
 let files: SessionFile[] = []
+let inTmux = true
 
 export function reset() {
   transcripts = { 'transcript.jsonl': [...SEED], [SUBAGENT]: [...SUBAGENT_SEED] }
@@ -144,8 +146,14 @@ export function reset() {
   edits = { ...EDITS }
   content = { ...CONTENT }
   files = [...FILES]
+  inTmux = true
 }
 reset()
+
+/** The touches read answers the session's host with no tmux pane. */
+export function notInTmux() {
+  inTmux = false
+}
 
 const tellPage = (path: string) => emitRealtime('fleet.session_files', [fleetSessionTopic(FLEET_SESSION_ID)], { session_id: FLEET_SESSION_ID, path })
 
@@ -195,7 +203,7 @@ export const handlers = [
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()
     const left = pending
     pending = Math.max(0, pending - 1)
-    return HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: left > 0 ? touches.slice(0, 1) : touches, more: false, refs: REFS, hosts: HOSTS, pending_chunks: left })
+    return HttpResponse.json({ session_id: FLEET_SESSION_ID, touches: left > 0 ? touches.slice(0, 1) : touches, more: false, refs: REFS, hosts: inTmux ? HOSTS : HOSTS.map((host) => ({ ...host, tmux_pane: null })), pending_chunks: left })
   }),
   http.get(`${base}/touches/edits`, ({ params, request }) => {
     if (params.sessionId !== FLEET_SESSION_ID) return notFound()
