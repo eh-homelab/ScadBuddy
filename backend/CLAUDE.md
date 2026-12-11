@@ -842,7 +842,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`studio_value`, #10229; the types are the generated `option_types.py`,
   `scripts/generate_option_types.py <version>`, which a Bambu Studio bump runs again).
   The export also states the printer's own nozzles and AMS units
-  (`bambuddy/machine_state.py`); a print's file never does. With `SCADBUDDY_TEST_BAMBU_STUDIO` naming a Bambu Studio CLI
+  (`bambuddy/machine_state.py`); a print's file does not (`tests/api/test_printer_export.py` `test_the_file_a_print_slices_keeps_its_own_nozzle_stats`). With `SCADBUDDY_TEST_BAMBU_STUDIO` naming a Bambu Studio CLI
   (a program that takes its arguments), `tests/api/test_printer_export.py`
   `test_bambu_studio_slices_every_plate_of_an_export` slices real exports with it.
   `process_values.py` `applied_to_copy` applies the filament presets' process

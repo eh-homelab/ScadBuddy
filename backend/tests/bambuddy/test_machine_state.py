@@ -146,3 +146,16 @@ def test_an_extruder_map_the_printer_cannot_hold_is_the_extruders_own_order() ->
     for wrong in (["1", "2"], ["-1", "0"], ["1", "1"], ["1"], ["1", "0", "2"], ["x", "0"], "10"):
         state = machine_state(rack_status(), {**H2C, "physical_extruder_map": wrong})
         assert state == plain, wrong
+
+
+def test_the_rack_is_the_main_extruders() -> None:
+    """Bambu Studio gives the rack's hotends to the extruder the printer numbers 0
+    (`DevNozzle::AtRightExtruder`), whatever slot count the other side states."""
+    both = {**H2C, "extruder_max_nozzle_count": ["6", "6"]}
+
+    state = machine_state(rack_status(), both)
+
+    # The left's hotend in the first of its slots; the right's slots follow them.
+    assert state["extruder_nozzle_count"] == ["1", "6"]
+    assert state["extruder_nozzle_slot"] == ["0", "6", "7", "8", "9", "10", "11"]
+    assert state["extruder_nozzle_stats"] == ["High Flow#1", "Standard#3|High Flow#2"]

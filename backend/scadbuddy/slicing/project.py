@@ -311,8 +311,3 @@ def machine_options(files: PresetFiles) -> Flat:
 def settings_file(config: Mapping[str, Any]) -> bytes:
     """``config`` as the file's bytes, in the writer's JSON shape."""
     return (json.dumps(config, indent=4, ensure_ascii=False) + "\n").encode("utf-8")
-
-
-def project_settings(own: bytes, files: PresetFiles, profiles: Profiles) -> bytes:
-    """:func:`project_config` as :func:`settings_file` writes it."""
-    return settings_file(project_config(json.loads(own), files, profiles))
