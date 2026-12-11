@@ -279,6 +279,12 @@ class ChildLayouts:
         try:
             _, stderr = await asyncio.wait_for(child.communicate(), max(budget, 0.0))
         except TimeoutError:
+            if budget < self._timeout:
+                # The wait for the slot took part of the budget: a retry may finish.
+                raise LayoutsBusyError(
+                    f"the layout waited for other layouts and ran past what was left of"
+                    f" its {self._timeout:.0f} s"
+                ) from None
             raise _stopped(f"the layout ran past its {self._timeout:.0f} s") from None
         finally:
             self.running -= 1
