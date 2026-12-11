@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import type { PrintCheck } from '../../api/types'
@@ -11,6 +12,10 @@ type Props = {
   report?: PrintCheck['mesh_repair']
   /** The check's `mesh_repair_pending`: the repair of this file is still running. */
   pending?: boolean
+  /** #10219 — why the repair of a slice of these choices could not run (`usePreviewSlice` `repairFailure`). */
+  failure?: string | null
+  /** #10219 — reads the check again, for a repair that could not run. */
+  onRetry?: () => void
 }
 
 export const MESH_REPAIR_ON_TEXT =
@@ -49,11 +54,16 @@ function useElapsedSeconds(running: boolean): number {
  * on, the backend repairs the mesh first (`backend/scadbuddy/render/repair.py`) and the
  * check says what that changes in this file, or that the repair still runs
  * (`pending`), with the time it has run so far and no promise of a time (#10194).
+ * A repair that could not run (the check's `skipped: unavailable`, or a slice that ended
+ * on it, `failure`) is said here with its reason and both ways on (#10219).
  * Remembered per model or library file.
  */
-export function MeshRepairSwitch({ checked, onChange, report = null, pending = false }: Props) {
-  const steps = checked && report ? report.summary.split('; ') : []
-  const repairing = checked && pending && steps.length === 0
+export function MeshRepairSwitch({ checked, onChange, report = null, pending = false, failure = null, onRetry }: Props) {
+  // The check could not run the repair (`skipped: unavailable`), or a slice ended on it.
+  const unavailable = report?.skipped === 'unavailable'
+  const failed = checked ? (unavailable ? (report.detail ?? 'the repair could not be run') : failure) : null
+  const steps = checked && report && !unavailable ? report.summary.split('; ') : []
+  const repairing = checked && pending && steps.length === 0 && failed === null
   const elapsed = useElapsedSeconds(repairing)
   return (
     <div className={SWITCH_ROW}>
@@ -82,6 +92,20 @@ export function MeshRepairSwitch({ checked, onChange, report = null, pending = f
             Running for {elapsedText(elapsed)}
           </span>
         </>
+      )}
+      {failed !== null && (
+        <p className="col-start-2 text-xs text-warn" role="alert" data-testid="mesh-repair-failed">
+          The mesh repair could not run: {failed}. A print with the repair on cannot start. Turn this switch off to
+          print the file as it is, or{' '}
+          {onRetry ? (
+            <Button type="button" variant="link" onClick={onRetry} className="h-auto p-0 text-xs text-inherit underline">
+              Check again
+            </Button>
+          ) : (
+            'check again'
+          )}
+          {' '}in a minute.
+        </p>
       )}
       {steps.length > 0 && (
         <div className="col-start-2 grid gap-0.5 text-xs" role="status" data-testid="mesh-repair-report">

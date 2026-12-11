@@ -448,15 +448,18 @@ class AnalyzerDecisionEvent(BaseEvent):
 
 #: A "Needs you" list (#9258): the flow grants waiting for a decision (`GET
 #: /flow-grant-requests`), the spools whose home dry box waits for an answer (`GET
-#: /filament/spools?awaiting_home=true`), and the unknown trays (`GET /filament/unknown-trays`).
-NeedsYouSource = Literal["flow_grants", "home_returns", "unknown_trays"]
+#: /filament/spools?awaiting_home=true`), the unknown trays (`GET /filament/unknown-trays`),
+#: and the saved outputs whose background mesh check found something (`GET /render-checks`,
+#: #10216).
+NeedsYouSource = Literal["flow_grants", "home_returns", "unknown_trays", "mesh_checks"]
 
 
 class NeedsYouChanged(BaseEvent):
     """A "Needs you" list may have changed (#9258): re-read ``source``'s list. Postgres
     triggers publish it (`scadbuddy_publish_event`, migrations ``*_needs_you_*.sql``) in the
-    writer's own transaction, so every writer, Python's or Go's, announces it. Published on
-    ``needs-you:<source>``."""
+    writer's own transaction, so every writer, Python's or Go's, announces it; the API
+    publishes ``mesh_checks`` itself after its write (`render_checks/checks.py`).
+    Published on ``needs-you:<source>``."""
 
     kind: Literal["needs_you.changed"] = "needs_you.changed"
     source: NeedsYouSource
