@@ -9,19 +9,28 @@ choose from here. The send bar only uploads (#312); this is the only path that p
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, Self
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple, Protocol, Self
 
 from fastapi import status
-from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 from pydantic.json_schema import SkipJsonSchema
 
 from scadbuddy.bambuddy.catalogue import Catalogue, ReadCatalogue
@@ -106,8 +115,10 @@ from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.part_settings import (
     PartSettings,
     PartSettingsMap,
+    SlotId,
     inexact_part_settings,
     laid_under,
+    non_part_refusal,
     normalised,
     overrides_of,
     parts_set_only,
@@ -141,6 +152,7 @@ from scadbuddy.bambuddy.process_overrides import (
     ProcessOverrides,
     host_side_keys,
     host_side_message,
+    joined_text,
     merged_filament_settings,
     normalised_filament_settings,
     normalised_overrides,
@@ -158,6 +170,7 @@ from scadbuddy.bambuddy.resolver import (
 from scadbuddy.bambuddy.send import (
     PART_SETTINGS_AS_IS,
     PART_SETTINGS_UNWRITABLE,
+    repair_reason,
     request_scope,
     resolve_print_options,
 )
@@ -244,12 +257,33 @@ from scadbuddy.rack.usage import (
 from scadbuddy.render.bambu3mf import (
     FilamentMap,
     PartSettingsUnwritableError,
+    PlateVolumes,
     part_settings_slots,
     plate_overrides,
+    plate_volumes,
     stated_tower_off,
+    takes_part_defaults,
 )
 from scadbuddy.render.plate import plate_for
+from scadbuddy.render.repair import (
+    RepairReport,
+    RepairUnavailableError,
+    kept_repair,
+    kept_report,
+    repair_key,
+    repaired_3mf,
+    repairer,
+    too_large_to_keep,
+)
+from scadbuddy.render.repair import (
+    repaired as mesh_repaired,
+)
+from scadbuddy.render.repair import (
+    started_at as repair_started_at,
+)
 from scadbuddy.slicing.catalogue import catalogue_for
+from scadbuddy.slicing.own_presets import sb_ref
+from scadbuddy.slicing.process_values import per_part, print_wide, slot_process_values
 from scadbuddy.slicing.profiles import ProfileError, ProfileImageError, Profiles
 from scadbuddy.slicing.values import values_for
 
@@ -401,6 +435,13 @@ class PrintRunRequest(BaseModel):
     #: Omitted means whatever those and the process say (on, unless the plate prints
     #: one filament).
     prime_tower: PrimeTowerChoice | None = None
+    #: Apply each slot's filament preset's process values (#9992): the "Apply filament
+    #: process values" switch. Omitted is on. Only the native slicer applies them;
+    #: Bambuddy's slicer never does, whatever this says.
+    filament_process_values: bool | None = None
+    #: Repair the file's meshes before the slice (#10166): the "Repair the mesh" switch
+    #: (`render/repair.py`). Omitted is off. Only a file ScadBuddy laid out is repaired.
+    repair_mesh: bool | None = None
     #: Accepted analyzer fixes this print applies (#284), by the decision id
     #: ``POST /analyzers/fixes/apply`` answered (``accepted_changes[].decision_id`` on a
     #: run). Before the run starts each is checked again against this request: one no
@@ -654,6 +695,8 @@ class RecordedChoices(BaseModel):
     filament_profiles: list[str] = Field(default_factory=list)
     supports: SupportsChoice | None = None
     prime_tower: PrimeTowerChoice | None = None
+    filament_process_values: bool | None = None
+    repair_mesh: bool | None = None
 
     @classmethod
     def of(cls, request: PrintRunRequest) -> RecordedChoices:
@@ -665,6 +708,8 @@ class RecordedChoices(BaseModel):
             filament_profiles=request.filament_profiles,
             supports=request.supports,
             prime_tower=request.prime_tower,
+            filament_process_values=request.filament_process_values,
+            repair_mesh=request.repair_mesh,
         )
 
 
@@ -1094,8 +1139,9 @@ PART_SETTINGS_SLICED = (
 async def part_settings_refusal(
     source: PrintSource, request: PrintRunRequest, client: BambuddyClient | None
 ) -> str | None:
-    """Why ``request``'s ``part_settings`` cannot print from ``source`` (#5571): it is
-    sliced (:data:`PART_SETTINGS_SLICED`); its 3MF is one nothing can be written into
+    """Why ``request``'s ``part_settings`` cannot print from ``source`` (#5571): a slot
+    sets a key Bambu Studio does not take per part (:func:`non_part_refusal`, #10024); it
+    is sliced (:data:`PART_SETTINGS_SLICED`); its 3MF is one nothing can be written into
     (``layout_of`` ``as_is``: past the caps, sliced, or with no
     ``project_settings.config``; or a library file with no 3MF to lay out), which prints
     as it is, so its copy could never carry them (:data:`PART_SETTINGS_AS_IS`); its
@@ -1112,6 +1158,9 @@ async def part_settings_refusal(
     (``part_settings_slots``, #5637)."""
     if request.part_settings is None:
         return None
+    misplaced = non_part_refusal(request.part_settings)
+    if misplaced is not None:
+        return misplaced
     if source.is_sliced:
         return PART_SETTINGS_SLICED
     try:
@@ -1174,6 +1223,22 @@ async def run_part_settings(
     return laid_under(await template_part_settings(source, client), request.part_settings)
 
 
+class SlotProcessValues(BaseModel):
+    """The process values of the ScadBuddy filament preset ``ref`` (named ``name``) in
+    ``slot`` (#9992), sorted as a slice sorts them (`slicing/process_values.py`): the
+    ones written on the slot's printed parts, and the print-wide ones, as the slice
+    takes them when the request's own ``process_overrides`` set no key (#10069). A
+    value the slice skips is left out: one whose key another source of the plan's
+    process overrides sets (:func:`planned_process_overrides` with ``own=False``), and
+    a per-part one the template's ``part_print_settings`` set for the slot."""
+
+    slot: int
+    ref: str
+    name: str
+    per_part: dict[str, ProcessValue]
+    print_wide: dict[str, ProcessValue]
+
+
 class PrintCheck(BaseModel):
     """What the run would refuse for the dialog's choices before Print (#755, #760).
     ``errors`` holds the run's 422 detail word for word (#758 review); ``warnings`` what
@@ -1205,16 +1270,61 @@ class PrintCheck(BaseModel):
     #: number, so choosing it is still a change and is sent.
     process_inexact: list[str] = Field(default_factory=list)
     #: What a slot prints with when the request sets nothing (#5627, #5626): for each slot
-    #: a template's ``part_print_settings`` set (:func:`template_part_settings`), the
-    #: process's values with the template's laid over them, per key, as
-    #: :func:`run_part_settings` lays the request over the template's. A slot not listed
-    #: prints with ``process_part_settings``. ``None`` when that is ``None``, or when the
-    #: template sets nothing.
+    #: that a template's ``part_print_settings`` (:func:`template_part_settings`) or the
+    #: slot's ScadBuddy filament preset sets (#9992, ``filament_process_values``), the
+    #: process's values, the filament's per-part values over them, then the template's,
+    #: per key, as :func:`run_part_settings` lays the request over the template's. A slot
+    #: not listed prints with ``process_part_settings``. ``None`` when that is ``None``,
+    #: or when neither sets anything.
     slot_part_settings: PartSettingsMap | None = None
+    #: The keys of each slot's ``slot_part_settings`` rounded to fit a control from the
+    #: slot's filament value (#9992), as ``process_inexact`` for the process's: the
+    #: filament's own value is not that number, so choosing it is still a change. A slot
+    #: with none is left out.
+    slot_inexact: dict[SlotId, list[str]] = Field(default_factory=dict)
     #: The prime tower on each plate printed, judged before the slice by the tower this
     #: request chooses (#6758, :func:`check_tower`), with a fix the dialog and the agent
-    #: send as process overrides. ``None`` when there is no tower to judge.
+    #: send as process overrides. ``None`` when there is no tower to judge, and while
+    #: it is still judged (``prime_tower_pending``).
     prime_tower: TowerCheck | None = None
+    #: The tower is still judged (the file's layout outlasted
+    #: :data:`CHECK_TOWER_WAIT_S`, #10194), so this check has no ``prime_tower``: check
+    #: again. The rest of the check is whole.
+    prime_tower_pending: bool = False
+    #: What "Repair the mesh" changes in the file (#10166, :func:`check_repair`); ``None``
+    #: when the request does not ask for it, there is no file to repair, or the repair
+    #: is still running (``mesh_repair_pending``).
+    mesh_repair: RepairReport | None = None
+    #: The file's repair is still running (it outlasted :data:`CHECK_REPAIR_WAIT_S`), so
+    #: this check has no ``mesh_repair`` and judged no ``prime_tower``: check again.
+    mesh_repair_pending: bool = False
+    #: When the run of that repair started (#10194), only with ``mesh_repair_pending``:
+    #: the run every check and every API replica waits for, not this check's own wait.
+    mesh_repair_started_at: datetime | None = None
+    #: How long that run had run when this check answered, in seconds, only with
+    #: ``mesh_repair_pending``. A client counts on from it, so its clock need not agree
+    #: with the server's.
+    mesh_repair_running_s: float | None = None
+    #: The process values of each slot's ScadBuddy filament preset that the slice applies
+    #: (#9992), for the plate the check covers; only a slot that has some is listed. On a
+    #: copy with a painted part on the plate, the slice writes no per-part value
+    #: (`slicing_activities.FILAMENT_PARTS_SKIPPED`), so each ``per_part`` is empty.
+    #: The same holds for a copy with no ``model_settings.config`` or one whose parts
+    #: cannot be written (`render/bambu3mf.py` `takes_part_defaults`).
+    #: ``None`` when the slice applies none: no slot's preset has any, the request turned
+    #: them off, or the slicer is Bambuddy's; and when the check does not know them: it
+    #: covers several plates (:attr:`filament_values_unknown`), it did not ask for the
+    #: baselines (``process_values``), or no copy is read.
+    filament_process_values: list[SlotProcessValues] | None = None
+    #: The print-wide values the slice takes of those, one per key over the plate's
+    #: slots (`slicing/process_values.py` `print_wide`); ``None`` as
+    #: :attr:`filament_process_values`.
+    filament_print_wide: dict[str, ProcessValue] | None = None
+    #: The slice may apply filament process values that this check did not read (#9992):
+    #: it covers several plates, each with its own slots, and a slot's preset on one of
+    #: them has some. The baselines then hold none of them, so a value equal to one is
+    #: still a change.
+    filament_values_unknown: bool = False
 
     _parts_set_only = model_serializer(mode="wrap")(
         lambda self, handler: parts_set_only(
@@ -1568,8 +1678,9 @@ async def _slot_errors(
     reads: SbSpoolReads | None = None,
     printer_reads: PrinterReads | None = None,
     early_presets: EarlyPresets | None = None,
-) -> list[str]:
-    """The run's slot refusals for ``request``, judged before anything is uploaded for it
+) -> tuple[list[str], list[Resolved]]:
+    """The run's slot refusals for ``request`` (with each plate's resolution, which the
+    check's filament baselines read), judged before anything is uploaded for it
     (#1050): read from a copy Bambuddy already has, which has the same slots as the one
     the run prints, as :func:`filament_options` reads them. An output's slots and a
     library file's are read from the file itself (#2720, #2550); with neither and no copy
@@ -1583,10 +1694,10 @@ async def _slot_errors(
     (`resolve_plates` ``early``)."""
     if source.is_sliced or prepared.catalogue is None:
         # Nothing resolves a preset for a sliced file (#2671); Bambuddy maps its slots.
-        return []
+        return [], []
     read_file = await source.file_read_already(client)
     if read_file is None:
-        return []
+        return [], []
     per_plate = await gather_plate_options(
         client,
         library_file_id=read_file.id,
@@ -1609,7 +1720,7 @@ async def _slot_errors(
             with_trays(options, prepared.printer_status, prepared.printer_id)
             for options in per_plate
         ]
-    _, errors = await resolve_plates(
+    resolved, errors = await resolve_plates(
         client,
         prepared.plate_ids,
         per_plate,
@@ -1619,7 +1730,7 @@ async def _slot_errors(
         presets=presets,
         early=None if native else early_presets,
     )
-    return errors
+    return errors, resolved
 
 
 def _names_a_printer(
@@ -1633,21 +1744,162 @@ def _names_a_printer(
     )
 
 
+#: How long a print check waits for a file's mesh repair (#10166), seconds. A large
+#: file's repair takes longer (the measured numbers are in `render/repair.py`): the
+#: check then answers ``mesh_repair_pending``, and the repair goes on for the next check
+#: to read.
+CHECK_REPAIR_WAIT_S = 5.0
+#: The repairs the checks started and that still run, by the file's
+#: `render/repair.py` `repair_key`.
+_CHECK_REPAIRS: dict[str, asyncio.Task[tuple[bytes, RepairReport]]] = {}
+#: When each of those was started here. The repairer's own time of the run
+#: (`render/repair.py` `started_at`) is used before this one.
+_CHECK_REPAIR_STARTS: dict[str, datetime] = {}
+
+
+def _repair_ended(key: str, ended: asyncio.Task[tuple[bytes, RepairReport]]) -> None:
+    if _CHECK_REPAIRS.get(key) is ended:
+        del _CHECK_REPAIRS[key]
+        _CHECK_REPAIR_STARTS.pop(key, None)
+    if not ended.cancelled() and ended.exception() is not None:
+        # Read here, so a failure no check waited for is logged once, with its cause.
+        logger.error("the mesh repair for a print check failed", exc_info=ended.exception())
+
+
+class RepairChecked(NamedTuple):
+    """What :func:`check_repair` found."""
+
+    #: What the repair changes; ``None`` when it is not asked for or still runs.
+    report: RepairReport | None = None
+    #: The repair still runs.
+    pending: bool = False
+    #: The repaired file, for the tower check to lay out; ``None`` with no report, and
+    #: for a repaired file too large to keep (`render/repair.py` `REPAIRED_LARGEST`).
+    repaired: bytes | None = None
+    #: When the run that is ``pending`` started; ``None`` when nothing is pending.
+    started_at: datetime | None = None
+
+    def running_s(self) -> float | None:
+        """How long the pending run has run, in seconds."""
+        if self.started_at is None:
+            return None
+        return max(0.0, (datetime.now(UTC) - self.started_at).total_seconds())
+
+
+class RepairAsked(Protocol):
+    """What :func:`check_repair` reads of a request: a run's, or the analyzers'
+    (#10191, `analyzers/context.py` `AnalysisRequest`)."""
+
+    @property
+    def repair_mesh(self) -> bool | None: ...
+
+
+async def check_repair(
+    client: BambuddyClient | None, source: PrintSource, request: RepairAsked
+) -> RepairChecked:
+    """What the print's "Repair the mesh" changes in ``source`` (#10166,
+    `render/repair.py` `repaired_3mf`), from the source's one fetch, whether the repair
+    still runs, and the repaired file. There is no report when the request does not ask
+    for the repair, for a sliced file, for one with no bytes, and while the repair runs.
+
+    The repair runs where the process's repairs run (`render/repair.py` `repairer`,
+    #10190: on a deployment the render worker, which every API replica and the print
+    worker share one run and one kept file of), else in a thread here.
+    The check never runs the repair in its own time: it starts it, waits
+    :data:`CHECK_REPAIR_WAIT_S`, and answers pending when the repair takes longer. That
+    repair runs on, and each later check waits for the same one. The repaired file goes
+    to :func:`check_tower` from here, so the tower check runs no repair either. The
+    repair is kept by the file (`render/repair.py` `_REPAIRED`), so the send uses this
+    run; a file whose kept repair was dropped for newer ones is repaired again, as a
+    pending check. A repaired file too large to keep (`REPAIRED_LARGEST`) keeps its
+    report only: a later check answers that report and starts no repair, each check's
+    tower check lays out the file as found, and the send repairs it again. A repair the
+    process's repairer could not run (`RepairUnavailableError`) is the report
+    ``skipped: unavailable`` with the repairer's reason as its ``detail`` and no
+    repaired file, kept nowhere: the next check asks again. :func:`repair_errors`
+    makes it one of the check's ``errors`` (#10219)."""
+    if request.repair_mesh is not True or source.is_sliced:
+        return RepairChecked()
+    payload = await source.fetched_3mf(client)
+    if payload is None:
+        return RepairChecked()
+    key = await asyncio.to_thread(repair_key, payload)
+    running = _CHECK_REPAIRS.get(key)
+    if running is not None and running.get_loop() is not asyncio.get_running_loop():
+        running = None  # another event loop's (a test's earlier app): not awaitable here
+    if running is None:
+        kept = kept_repair(key)
+        if kept is not None:
+            return RepairChecked(kept[1], False, kept[0])
+        report_only = kept_report(key)
+        if report_only is not None:
+            return RepairChecked(report_only, False, None)
+        running = asyncio.create_task(
+            traced_thread("print_check.mesh_repair", repaired_3mf, payload)
+            if repairer() is None
+            else mesh_repaired(payload)
+        )
+        _CHECK_REPAIRS[key] = running
+        _CHECK_REPAIR_STARTS[key] = datetime.now(UTC)
+        running.add_done_callback(partial(_repair_ended, key))
+    done, _ = await asyncio.wait({running}, timeout=CHECK_REPAIR_WAIT_S)
+    if not done:
+        # The run's own start where the repairer read it (one run for every replica),
+        # else when this process started the repair.
+        started = repair_started_at(key) or _CHECK_REPAIR_STARTS.get(key)
+        return RepairChecked(pending=True, started_at=started)
+    try:
+        repaired, report = running.result()
+    except RepairUnavailableError as unavailable:
+        # The check goes on with the file as found, says the repair was not run and
+        # holds Print (`repair_errors`); a print runs the repair itself, and fails
+        # while it cannot.
+        logger.warning("a print check's mesh repair could not be run: %s", unavailable)
+        return RepairChecked(
+            RepairReport(skipped="unavailable", detail=repair_reason(unavailable)), False, None
+        )
+    if too_large_to_keep(repaired):
+        # Every check of such a file judges the tower on the file as found.
+        return RepairChecked(report, False, None)
+    return RepairChecked(report, False, repaired)
+
+
+def repair_errors(repair: RepairChecked) -> list[str]:
+    """What a check refuses the print for when the repair it asks for could not be run
+    (#10219): the print would end with `send.MeshRepairNotRunError` at its slice, so
+    the dialog holds Print and starts no preview slice, as for any other of the
+    check's ``errors``. Empty for every other end of :func:`check_repair`: a file the
+    repair left as it is for its size, its layout or a failed read prints as found."""
+    report = repair.report
+    if report is None or report.skipped != "unavailable":
+        return []
+    reason = report.detail or "the repair could not be run"
+    return [
+        "The mesh repair could not run, so this print cannot start with "
+        f'"Repair the mesh" on: {reason}. '
+        'Check again in a minute, or turn off "Repair the mesh" to print the file as it is.'
+    ]
+
+
 async def check_tower(
     client: BambuddyClient | None,
     source: PrintSource,
     request: PrintRunRequest,
     printer_model: str | None,
+    repaired: bytes | None = None,
 ) -> TowerCheck | None:
     """The prime tower of ``source`` for ``request`` on a ``printer_model``, judged before
     the slice (#6758, :func:`~scadbuddy.bambuddy.tower_check.tower_check`): the tower the
     request chooses (``prime_tower``, ``process_overrides``) over the template's
-    ``print_settings``, on the file as the run lays it out, for the plates it prints. It
+    ``print_settings``, on the file as the run lays it out, for the plates it prints.
+    ``repaired`` is :func:`check_repair`'s repaired file for a request that repairs the
+    mesh (#10166): the run lays that file out, and the repair can move an object's box,
+    by which the layout centres it. It
     reads the source's one fetch, which the check reads anyway. ``None`` for a sliced
     file, one with no bytes to lay out, or no printer model."""
     if source.is_sliced or printer_model is None:
         return None
-    payload = await source.fetched_3mf(client)
+    payload = repaired if repaired is not None else await source.fetched_3mf(client)
     if payload is None:
         return None
     return await traced_thread(
@@ -1662,6 +1914,134 @@ async def check_tower(
             plates=request.asked_plates(),
         ),
     )
+
+
+#: How long a print check waits for the tower's judgement (#10194), seconds. The
+#: layout of a large file takes longer (measured in `docs/features/print-dialog-and-slicing.md`,
+#: "The check answers before the slow parts"): the check then answers
+#: ``prime_tower_pending``, and the judgement goes on for the next check to read.
+CHECK_TOWER_WAIT_S = 3.0
+#: The tower judgements the checks started, by what decides them (:func:`_tower_key`):
+#: the ones that still run, and the ones that ended after their check stopped waiting,
+#: kept until a check reads them. At most :data:`TOWERS_KEPT`, the oldest ended first out.
+_TowerKey = tuple[str, str, str]
+_CHECK_TOWERS: OrderedDict[_TowerKey, asyncio.Task[TowerCheck | None]] = OrderedDict()
+TOWERS_KEPT = 32
+#: How many judgements may run at one time. A judgement lays out the whole file in a
+#: thread and outlives its request, and each tower choice the dialog sends is a new one.
+#: Past this, a check answers pending and starts nothing; a later check starts it.
+TOWERS_RUNNING = 2
+#: The judgements whose work still runs, whatever :data:`_CHECK_TOWERS` holds: the cap
+#: counts these. A judgement is never cancelled, because a cancel would end the task
+#: and leave its layout thread running uncounted. So a judgement leaves this set only
+#: when its thread has returned.
+_TOWER_WORK: set[asyncio.Task[TowerCheck | None]] = set()
+#: The checks that wait for each judgement now.
+_TOWER_WAITERS: Counter[_TowerKey] = Counter()
+
+
+def forget_tower_checks() -> None:
+    """Drop every tower judgement a check started or kept. A judgement that still runs
+    stays counted until it ends."""
+    _CHECK_TOWERS.clear()
+    _TOWER_WAITERS.clear()
+
+
+class TowerChecked(NamedTuple):
+    """What :func:`check_tower_soon` found."""
+
+    #: The judgement; ``None`` with no tower to judge, and while ``pending``.
+    check: TowerCheck | None = None
+    #: The judgement still runs.
+    pending: bool = False
+
+
+def _tower_key(
+    payload: bytes, request: PrintRunRequest, source: PrintSource, model: str
+) -> _TowerKey:
+    """What decides :func:`check_tower`'s answer for ``payload``. Blocking (a hash)."""
+    asked = {
+        "choice": None
+        if request.prime_tower is None
+        else request.prime_tower.model_dump(mode="json"),
+        "overrides": tower_overrides(request),
+        "template": source.print_settings,
+        "plates": request.asked_plates(),
+    }
+    return repair_key(payload), model, json.dumps(asked, sort_keys=True, default=str)
+
+
+def _tower_ended(key: _TowerKey, ended: asyncio.Task[TowerCheck | None]) -> None:
+    if not ended.cancelled() and ended.exception() is not None:
+        # The exception is read here, so asyncio does not report it as never retrieved.
+        # A check that waits raises it to its own request, which logs it, so the
+        # judgement is dropped. With no check waiting it is logged here and kept: the
+        # next check of the key raises it, and does not start a judgement that fails
+        # the same way at each poll.
+        if _TOWER_WAITERS[key]:
+            if _CHECK_TOWERS.get(key) is ended:
+                del _CHECK_TOWERS[key]
+        else:
+            logger.error("a print check's tower judgement failed", exc_info=ended.exception())
+    kept = [each for each, task in _CHECK_TOWERS.items() if task.done()]
+    for each in kept[: max(0, len(_CHECK_TOWERS) - TOWERS_KEPT)]:
+        del _CHECK_TOWERS[each]
+
+
+def _room_for_tower() -> bool:
+    """Whether one more judgement may start: fewer than :data:`TOWERS_RUNNING` still
+    run. A judgement of a tower choice the dialog has left counts until its thread
+    returns, so a caller cannot start threads past the cap by asking for many files or
+    choices. A task of a closed event loop (a test's earlier app) never ends and is
+    not counted."""
+    loop = asyncio.get_running_loop()
+    for task in [task for task in _TOWER_WORK if task.done() or task.get_loop() is not loop]:
+        _TOWER_WORK.discard(task)
+    return len(_TOWER_WORK) < TOWERS_RUNNING
+
+
+async def check_tower_soon(
+    client: BambuddyClient | None,
+    source: PrintSource,
+    request: PrintRunRequest,
+    printer_model: str | None,
+    repaired: bytes | None = None,
+) -> TowerChecked:
+    """:func:`check_tower`, never in the check's own time (#10194): the check starts the
+    judgement, waits :data:`CHECK_TOWER_WAIT_S`, and answers pending when the file's
+    layout takes longer. That judgement runs on, and the next check of the same file,
+    printer and tower choices reads it (a judgement is read once, then judged again from
+    the kept layout, `bambuddy/tower_check.py` `_LAID_OUT`)."""
+    if source.is_sliced or printer_model is None:
+        return TowerChecked()
+    payload = repaired if repaired is not None else await source.fetched_3mf(client)
+    if payload is None:
+        return TowerChecked()
+    key = await asyncio.to_thread(_tower_key, payload, request, source, printer_model)
+    running = _CHECK_TOWERS.get(key)
+    if running is not None and running.get_loop() is not asyncio.get_running_loop():
+        running = None  # another event loop's (a test's earlier app): not awaitable here
+    if running is None:
+        if not _room_for_tower():
+            return TowerChecked(pending=True)
+        # The bytes go with the task: the request's client is closed by the time it ends.
+        running = asyncio.create_task(check_tower(None, source, request, printer_model, payload))
+        _CHECK_TOWERS[key] = running
+        _TOWER_WORK.add(running)
+        running.add_done_callback(_TOWER_WORK.discard)
+        running.add_done_callback(partial(_tower_ended, key))
+    _TOWER_WAITERS[key] += 1
+    try:
+        done, _ = await asyncio.wait({running}, timeout=CHECK_TOWER_WAIT_S)
+    finally:
+        _TOWER_WAITERS[key] -= 1
+        if not _TOWER_WAITERS[key]:
+            del _TOWER_WAITERS[key]
+    if not done:
+        return TowerChecked(pending=True)
+    if _CHECK_TOWERS.get(key) is running:
+        del _CHECK_TOWERS[key]
+    return TowerChecked(running.result())
 
 
 def _refused_check(error: RunRefusalError) -> PrintCheck:
@@ -1721,7 +2101,7 @@ async def check_print(
     the status judged is the LAN report's. An API that cannot open access codes (no
     KEK) is the run's 503, raised as it is. Like the run, a check makes the registry row
     of a Bambuddy printer that has none (`PrinterStore.ensure_bambuddy`): that row is the printer's
-    identity, made once and idempotently, as the printers strip makes it on a read
+    identity, made once and idempotently, as the printers read makes it
     (`printers_now`), so a check that writes it changes nothing a run would not.
 
     On a printer a run reaches natively (`run_route`, plan 2026-10-18 D2) the check is
@@ -1908,7 +2288,7 @@ async def check_print(
         # The run's 422 after its upload (#1050): every slot refusal, joined as it joins
         # them.
         with span("print_check.slot_errors"):
-            slot_errors = await _slot_errors(
+            slot_errors, resolved = await _slot_errors(
                 client,
                 source,
                 request,
@@ -1949,14 +2329,41 @@ async def check_print(
                 nozzle_plan=nozzle_plan,
                 one_plate=len(await source.plate_ids(client)) <= 1,
             )
-    preset_warnings = await _preset_warnings(client, source, settings, request, process, read)
-    # #6758: the tower the request chooses, judged before the slice.
+    presets_read = await _preset_reads(client, source, settings, request, process, read)
+    repair = await check_repair(client, source, request)
+    # #6758: the tower the request chooses, judged before the slice, on the repaired
+    # file when the request repairs it: so not while that repair still runs.
     with span("print_check.tower"):
-        prime_tower = await check_tower(client, source, request, prepared.printer_model)
+        tower = (
+            TowerChecked()
+            if repair.pending
+            else await check_tower_soon(
+                client, source, request, prepared.printer_model, repair.repaired
+            )
+        )
     # Last, so the reads above (`read` keeps each preset's answer) are not made again.
-    baselines = await _part_baselines(source, process, read, client) if process_values else {}
+    baselines = (
+        await _part_baselines(
+            source,
+            process,
+            read,
+            client,
+            await _filament_values(
+                source,
+                client,
+                request,
+                prepared,
+                resolved,
+                profiles,
+                presets_read,
+                native_slicing=settings.slicer_backend == "native",
+            ),
+        )
+        if process_values
+        else {}
+    )
     return PrintCheck(
-        errors=errors,
+        errors=[*errors, *repair_errors(repair)],
         objects=objects,
         warnings=[
             *clearance,
@@ -1976,27 +2383,49 @@ async def check_print(
                 )
             ),
             *planned,
-            *preset_warnings,
+            *presets_read.warnings,
         ],
         rack=rack_view,
         nozzle_plan=nozzle_plan,
-        prime_tower=prime_tower,
+        prime_tower=tower.check,
+        prime_tower_pending=tower.pending,
+        mesh_repair=repair.report,
+        mesh_repair_pending=repair.pending,
+        mesh_repair_started_at=repair.started_at,
+        mesh_repair_running_s=repair.running_s(),
         **baselines,
     )
 
 
-async def _preset_warnings(
+@dataclass(frozen=True)
+class PresetReads:
+    """What :func:`_preset_reads` read of the request's choices against the process
+    preset's values."""
+
+    #: What the check says of them, in the order :func:`_preset_reads` names.
+    warnings: list[FilamentWarning]
+    #: The applied filament profiles' process overrides (`profile_overrides`).
+    from_profiles: dict[str, ProcessValue]
+    #: The supports as process overrides (`support_overrides`).
+    supports: dict[str, ProcessValue]
+    #: The supports as the plan takes them when the request's own ``process_overrides``
+    #: set no key: what :func:`_filament_values` compares against (#10069).
+    unasked_supports: dict[str, ProcessValue]
+
+
+async def _preset_reads(
     client: BambuddyClient | None,
     source: PrintSource,
     settings: StoredSettings,
     request: PrintRunRequest,
     process: PresetRef | None,
     read: ReadPresetValues,
-) -> list[FilamentWarning]:
-    """What the check says of the request's choices against the process preset's values,
-    in this order: a profile the run cannot apply (#717) and its filament settings on
-    Bambuddy's slicer (#2799), a support setting it cannot apply (#1899), a prime tower
-    setting (#3628) and a process override (#2998) the preset has no value for."""
+) -> PresetReads:
+    """The request's filament profiles and supports as the plan reads them, and what the
+    check says of the request's choices against the process preset's values, in this
+    order: a profile the run cannot apply (#717) and its filament settings on Bambuddy's
+    slicer (#2799), a support setting it cannot apply (#1899), a prime tower setting
+    (#3628) and a process override (#2998) the preset has no value for."""
     with span("print_check.profile_overrides"):
         profiles = await profile_overrides(
             client,
@@ -2005,15 +2434,15 @@ async def _preset_warnings(
             read=read,
             native_slicer=settings.slicer_backend == "native",
         )
+    wanted = wanted_settings(source.print_settings, request.supports)
+    asked = without_overridden(wanted, request.overrides())
     with span("print_check.support_overrides"):
-        _, supports = await support_overrides(
-            client,
-            process,
-            without_overridden(
-                wanted_settings(source.print_settings, request.supports),
-                request.overrides(),
-            ),
-            read=read,
+        shaped, supports = await support_overrides(client, process, asked, read=read)
+        # Read again from `read`'s answer only when the request's overrides took some out.
+        unasked = (
+            shaped
+            if asked == wanted
+            else (await support_overrides(client, process, wanted, read=read))[0]
         )
     with span("print_check.prime_tower_warnings"):
         tower = await prime_tower_warnings(
@@ -2021,7 +2450,12 @@ async def _preset_warnings(
         )
     with span("print_check.override_warnings"):
         overridden = await _override_warnings(request, process, read)
-    return [*profiles.warnings, *supports, *tower, *overridden]
+    return PresetReads(
+        warnings=[*profiles.warnings, *supports, *tower, *overridden],
+        from_profiles=profiles.process,
+        supports=shaped,
+        unasked_supports=unasked,
+    )
 
 
 async def _drop(*tasks: asyncio.Task[Any] | None) -> None:
@@ -2194,7 +2628,7 @@ async def _native_check(
     else:
         errors = []
     with span("print_check.slot_errors"):
-        slot_errors = await _slot_errors(
+        slot_errors, resolved = await _slot_errors(
             None,
             source,
             request,
@@ -2216,14 +2650,41 @@ async def _native_check(
         else None
     )
     read = values_for(None, native=profiles)
-    preset_warnings = await _preset_warnings(None, source, settings, request, process, read)
-    # #6758: the tower the request chooses, judged before the slice.
+    presets_read = await _preset_reads(None, source, settings, request, process, read)
+    repair = await check_repair(None, source, request)
+    # #6758: the tower the request chooses, judged before the slice, on the repaired
+    # file when the request repairs it: so not while that repair still runs.
     with span("print_check.tower"):
-        prime_tower = await check_tower(None, source, request, prepared.printer_model)
+        tower = (
+            TowerChecked()
+            if repair.pending
+            else await check_tower_soon(
+                None, source, request, prepared.printer_model, repair.repaired
+            )
+        )
     # Last, so the reads above (`read` keeps each preset's answer) are not made again.
-    baselines = await _part_baselines(source, process, read, None) if process_values else {}
+    baselines = (
+        await _part_baselines(
+            source,
+            process,
+            read,
+            None,
+            await _filament_values(
+                source,
+                None,
+                request,
+                prepared,
+                resolved,
+                profiles,
+                presets_read,
+                native_slicing=True,
+            ),
+        )
+        if process_values
+        else {}
+    )
     return PrintCheck(
-        errors=errors,
+        errors=[*errors, *repair_errors(repair)],
         objects=objects,
         warnings=[
             *clearance,
@@ -2242,11 +2703,16 @@ async def _native_check(
                     prepared.printer_name,
                 )
             ),
-            *preset_warnings,
+            *presets_read.warnings,
         ],
         rack=rack_view,
         nozzle_plan=nozzle_plan,
-        prime_tower=prime_tower,
+        prime_tower=tower.check,
+        prime_tower_pending=tower.pending,
+        mesh_repair=repair.report,
+        mesh_repair_pending=repair.pending,
+        mesh_repair_started_at=repair.started_at,
+        mesh_repair_running_s=repair.running_s(),
         **baselines,
     )
 
@@ -2256,10 +2722,16 @@ async def _part_baselines(
     process: PresetRef | None,
     read: ReadPresetValues,
     client: BambuddyClient | None,
+    filament: FilamentBaselines | None = None,
 ) -> dict[str, Any]:
     """``PrintCheck.process_part_settings`` and ``slot_part_settings`` (#5627): what each
     slot prints with when the request sets nothing, which the dialog's controls open on
-    and compare against."""
+    and compare against: the process's values, each slot's filament preset's per-part
+    values over them (``filament``, #9992), and the template's over those. Also the
+    check's filament values, without a per-part one the template sets for the slot (the
+    slice skips a key the part states). A slot whose filament values do not fit
+    :class:`PartSettings` (too long, too many) is laid without them and logged: the
+    read is advisory."""
     with span("print_check.process_part_settings"):
         read_parts = await _process_part_settings(source, process, read)
     process_parts, inexact = read_parts if read_parts else (None, [])
@@ -2268,18 +2740,194 @@ async def _part_baselines(
         with span("print_check.template_part_settings"):
             template = await template_part_settings(source, client)
     under = process_parts.model_dump(exclude_none=True) if process_parts else {}
+    from_template = {
+        slot: settings.model_dump(exclude_none=True) for slot, settings in (template or {}).items()
+    }
+    listed = [
+        slot.model_copy(
+            update={
+                "per_part": {
+                    k: v
+                    for k, v in slot.per_part.items()
+                    if k not in from_template.get(slot.slot, {})
+                }
+            }
+        )
+        for slot in (filament.slots or [] if filament else [])
+    ]
+    listed = [slot for slot in listed if slot.per_part or slot.print_wide]
+    per_slot = {slot.slot: slot.per_part for slot in listed if slot.per_part}
+    slot_settings: dict[int, PartSettings] = {}
+    laid: set[int] = set()
+    for slot in sorted({*from_template, *per_slot}) if process_parts else []:
+        try:
+            from_filament = _filament_part_settings(per_slot.get(slot, {}))
+            slot_settings[slot] = PartSettings(
+                **{**under, **from_filament, **from_template.get(slot, {})}
+            )
+        except ValidationError as error:
+            logger.info(
+                "a slot's filament process values do not fit its part settings",
+                extra={"slot": slot, "error": str(error)},
+            )
+            if slot in from_template:
+                slot_settings[slot] = PartSettings(**{**under, **from_template[slot]})
+            continue
+        if slot in per_slot:
+            laid.add(slot)
+    # A filament value rounded to fit a control, on a slot that lays the filament's.
+    slot_inexact = {
+        slot: rounded for slot in sorted(laid) if (rounded := inexact_part_settings(per_slot[slot]))
+    }
     return {
         "process_part_settings": process_parts,
         "process_inexact": inexact,
-        "slot_part_settings": (
-            {
-                slot: PartSettings(**{**under, **settings.model_dump(exclude_none=True)})
-                for slot, settings in template.items()
-            }
-            if template
-            else None
-        ),
+        "slot_part_settings": slot_settings or None,
+        "slot_inexact": slot_inexact,
+        "filament_process_values": listed or None,
+        "filament_print_wide": filament.print_wide if filament and listed else None,
+        "filament_values_unknown": filament.unknown if filament else False,
     }
+
+
+def _filament_part_settings(values: Mapping[str, ProcessValue]) -> dict[str, Any]:
+    """A slot's per-part filament values as the dialog's part settings: the named
+    fields as the process's own are read (`process_part_settings`), every other key as
+    it is."""
+    named = process_part_settings(values).model_dump(exclude_none=True)
+    others = {k: v for k, v in values.items() if k not in PartSettings.model_fields}
+    return {**named, **others}
+
+
+@dataclass(frozen=True)
+class FilamentBaselines:
+    """What :func:`_filament_values` read for the check (#9992)."""
+
+    #: Each slot that has values, as `PrintCheck.filament_process_values`; ``None``
+    #: when the slice takes none, or they are unknown.
+    slots: list[SlotProcessValues] | None = None
+    #: `PrintCheck.filament_print_wide`.
+    print_wide: dict[str, ProcessValue] | None = None
+    #: `PrintCheck.filament_values_unknown`.
+    unknown: bool = False
+
+
+def _plate_read(
+    payload: bytes,
+    plate_id: int | None,
+    defaults: tuple[tuple[int, tuple[tuple[str, str], ...]], ...],
+    skip: frozenset[str],
+) -> tuple[PlateVolumes, bool]:
+    """The plate's volumes and painting (`plate_volumes`), and whether its parts take
+    ``defaults`` as the slice writes them (`takes_part_defaults`), in one thread. A copy
+    with a painted part or no ``model_settings.config`` takes none, as the slice skips
+    them, so its parts are not read again."""
+    read = plate_volumes(payload, plate_id)
+    if not defaults:
+        return read, True
+    takes = not read.painted and read.settings
+    return read, takes and takes_part_defaults(payload, defaults, skip=skip)
+
+
+async def _filament_values(
+    source: PrintSource,
+    client: BambuddyClient | None,
+    request: PrintRunRequest,
+    prepared: PreparedRun,
+    resolved: list[Resolved],
+    profiles: Profiles | None,
+    presets_read: PresetReads,
+    *,
+    native_slicing: bool,
+) -> FilamentBaselines:
+    """The process values the slice would take from the slots' ScadBuddy filament
+    presets (#9992) and the print-wide ones over the slots, as `slice_prepare` takes
+    them when the request's own ``process_overrides`` (the dialog's "Slicer settings")
+    set no key: each is the baseline a value the person types is compared with
+    (#10069). So no per-part or print-wide one whose key the plan sets from another
+    source (:func:`planned_process_overrides` with ``own=False``: the filament
+    profiles and supports in ``presets_read``, the template's ``print_settings``, the
+    prime tower, the print sequence), and no print-wide ``curr_bed_type`` when the
+    plan names a plate type; a key only the request's overrides set keeps the
+    filament's value. No per-part one on a copy with a painted part on the plate
+    (`plate_volumes`), with no ``model_settings.config``, or whose parts cannot be
+    written (`takes_part_defaults`). None when it takes none:
+    Bambuddy's slicer, the request's switch off, no resolved plate, no ScadBuddy presets
+    to read (``profiles.own``), or no slot's preset has any. A check of several plates
+    reads none (each plate has its own slots), and says they are unknown when a slot's
+    preset on one of them has some."""
+    if (
+        not native_slicing
+        or profiles is None
+        or profiles.own is None
+        or request.filament_process_values is False
+        or not resolved
+    ):
+        return FilamentBaselines()
+    if len(prepared.plate_ids) != 1 or len(resolved) != 1:
+        every = list({ref.id: ref for plate in resolved for ref in plate.filament_presets}.values())
+        with span("print_check.filament_process_values"):
+            found = await slot_process_values(every, profiles)
+        return FilamentBaselines(unknown=bool(found))
+    own_presets = profiles.own
+    refs = resolved[0].filament_presets
+    with span("print_check.filament_process_values"):
+        values = await slot_process_values(refs, profiles)
+        if not values:
+            return FilamentBaselines()
+        # The source's one fetch, which the tower check reads too.
+        payload = await source.fetched_3mf(client)
+        stated_off = payload is not None and await traced_thread(
+            "print_check.stated_tower_off", stated_tower_off, payload
+        )
+        skip = frozenset(
+            planned_process_overrides(
+                source,
+                request,
+                from_profiles=presets_read.from_profiles,
+                supports=presets_read.unasked_supports,
+                stated_off=stated_off,
+                own=False,
+            )
+        )
+        names = {sb_ref(row.id): row.name for row in await own_presets.rows()}
+        parts = {
+            slot: {k: v for k, v in own.items() if k not in skip}
+            for slot, own in per_part(values).items()
+        }
+        defaults = tuple(
+            (slot, tuple((k, joined_text(v)) for k, v in sorted(own.items())))
+            for slot, own in sorted(parts.items())
+            if own
+        )
+        read = None
+        takes = True
+        # The slot volumes weigh a print-wide value of several slots; `painted` and
+        # `takes` drop every per-part one. One read of the copy gives them all.
+        if (len(values) > 1 or defaults) and payload is not None:
+            plate = None if source.slices_whole_file else prepared.plate_ids[0]
+            read, takes = await traced_thread(
+                "print_check.slot_volumes", _plate_read, payload, plate, defaults, skip
+            )
+    skipped = read is not None and (read.painted or not takes)
+    # The slice writes no print-wide value over a key the plan states, `curr_bed_type`
+    # among them when the plan names a plate type (`presets.py` `with_print_wide`).
+    stated = skip | ({"curr_bed_type"} if resolved[0].bed_type else set())
+    wide = {slot: {k: v for k, v in own.items() if k not in stated} for slot, own in values.items()}
+    slots = [
+        SlotProcessValues(
+            slot=slot,
+            ref=refs[slot - 1].id,
+            name=names.get(refs[slot - 1].id, refs[slot - 1].id),
+            per_part={} if skipped else parts[slot],
+            print_wide=print_wide({slot: own}, None),
+        )
+        for slot, own in sorted(wide.items())
+    ]
+    listed = [slot for slot in slots if slot.per_part or slot.print_wide]
+    if not listed:
+        return FilamentBaselines()
+    return FilamentBaselines(listed, print_wide(wide, None if read is None else read.volumes))
 
 
 async def _process_part_settings(
@@ -3002,8 +3650,9 @@ async def all_native(
     native: Collection[str] | None = None,
 ) -> bool:
     """Whether every registry printer is one a run reaches natively (D2), so the
-    printers strip asks Bambuddy nothing (D4): a printer on Bambuddy's path still reads
-    Bambuddy's status, and its listing finds a printer the registry has not seen yet.
+    printers read (`GET /printers/now`) asks Bambuddy nothing (D4): a printer on
+    Bambuddy's path still reads Bambuddy's status, and its listing finds a printer the
+    registry has not seen yet.
     ``native`` is :func:`lan_printers`' answer, when the caller has read it already."""
     if not native_backends(settings):
         return False
@@ -4031,6 +4680,42 @@ async def queue_plate(
     )
 
 
+def planned_process_overrides(
+    source: PrintSource,
+    request: PrintRunRequest,
+    *,
+    from_profiles: Mapping[str, ProcessValue],
+    supports: Mapping[str, ProcessValue],
+    stated_off: bool,
+    own: bool = True,
+) -> dict[str, ProcessValue]:
+    """``SlicePlan.process_overrides``, each source over the ones before it: the applied
+    filament profiles' (``from_profiles``, `profile_overrides`), the template's
+    ``print_settings``, the shaped ``supports`` (`support_overrides`), the tower a file
+    states off (``stated_off``, `file_tower_overrides`), the request's tower and
+    ``print_sequence``, then the request's own ``process_overrides``. With ``own``
+    false, the plan as it would be if the request's ``process_overrides`` set no key:
+    the print check's filament baselines skip a key this sets (#10069)."""
+    overrides = request.overrides() if own else {}
+    dropped = template_keys_dropped(request.prime_tower)
+    return {
+        **from_profiles,
+        **{
+            k: v
+            for k, v in source.print_settings.items()
+            # A support key the template set as a list is not `supports`' (it
+            # shapes single values only), so it goes as written (#2998).
+            if (k not in SUPPORT_KEYS or isinstance(v, list)) and k not in dropped
+        },
+        **supports,
+        **file_tower_overrides(stated_off, request.prime_tower, overrides),
+        **prime_tower_overrides(request.prime_tower),
+        **({} if request.print_sequence is None else {"print_sequence": request.print_sequence}),
+        # #2998: any setting the request names, over everything above.
+        **overrides,
+    }
+
+
 async def plan_run(
     client: BambuddyClient | None,
     source: PrintSource,
@@ -4166,7 +4851,6 @@ async def plan_run(
     )
     # #2998: nor any process override; a key the preset lacks is said, and sent.
     tower_warnings += await _override_warnings(request, process, read)
-    tower_dropped = template_keys_dropped(request.prime_tower)
     # An Arrange with the tower off states it in the file (#3770), but the slicer's process
     # preset replaces the file's own `enable_prime_tower`: the "0" goes as an override
     # unless the print says on or off, and a print that says on gets room for the tower.
@@ -4220,6 +4904,7 @@ async def plan_run(
         # As the print check judges it (`check_tower`): the slice's "No sparse layers",
         # never the file's own value.
         no_sparse_layers=slice_no_sparse(request, source.print_settings),
+        repair=request.repair_mesh is True,
         # #6820: the slicer applies a plate's own settings over the process file, so
         # the request's choices a plate can state are written over the plates' too, the
         # explicit override over the `print_sequence` shorthand, as in the plan below.
@@ -4320,6 +5005,7 @@ async def plan_run(
             # #2799: a profile's filament settings go into the matching slots' filament
             # files, which only the native slicer slices with; #9179: the request's own
             # over them, key by key (`prepare_run` refuses them on Bambuddy's slicer).
+            filament_process_values=native_slicing and request.filament_process_values is not False,
             filament_overrides=(
                 merged_filament_settings(
                     slot_filament_overrides(applied_profiles, options, request.filament_plan),
@@ -4328,26 +5014,13 @@ async def plan_run(
                 if native_slicing
                 else {}
             ),
-            process_overrides={
-                **from_profiles,
-                **{
-                    k: v
-                    for k, v in source.print_settings.items()
-                    # A support key the template set as a list is not `supports`' (it
-                    # shapes single values only), so it goes as written (#2998).
-                    if (k not in SUPPORT_KEYS or isinstance(v, list)) and k not in tower_dropped
-                },
-                **supports,
-                **file_tower_overrides(stated_off, request.prime_tower, request.overrides()),
-                **prime_tower_overrides(request.prime_tower),
-                **(
-                    {}
-                    if request.print_sequence is None
-                    else {"print_sequence": request.print_sequence}
-                ),
-                # #2998: any setting the request names, over everything above.
-                **request.overrides(),
-            },
+            process_overrides=planned_process_overrides(
+                source,
+                request,
+                from_profiles=from_profiles,
+                supports=supports,
+                stated_off=stated_off,
+            ),
         )
         ready.append((plate_id, options, resolved, plan))
     if errors:
@@ -4584,9 +5257,11 @@ def finish_run(
     planned: PlannedRun,
     outcomes: list[QueueOutcome],
     queued: list[QueuedPlate] | None = None,
+    slice_warnings: Sequence[FilamentWarning] = (),
 ) -> PrintRunResult:
     """Report what was queued, with each plate's rack picks and warnings (``queued``,
-    one per outcome, and a LAN start's own, #4545), linked to Bambuddy's queue unless
+    one per outcome, and a LAN start's own, #4545) and what a native slice recorded of each
+    plate the run sliced (``slice_warnings``, #10165), linked to Bambuddy's queue unless
     its settings are gone (``None``)."""
     warnings = list(planned.warnings)
     if queued and all(plate.picks for plate in queued):
@@ -4597,7 +5272,7 @@ def finish_run(
         warnings = [warning for warning in warnings if warning not in swapped]
     lan = [outcome.lan.warnings for outcome in outcomes if outcome.lan is not None]
     lan += [o.handed_over.warnings for o in outcomes if o.handed_over is not None]
-    for plate_warnings in [*(plate.warnings for plate in queued or []), *lan]:
+    for plate_warnings in [*(plate.warnings for plate in queued or []), *lan, slice_warnings]:
         # A rack warning repeated on every plate is one fact, shown once (spec §6).
         warnings += [warning for warning in plate_warnings if warning not in warnings]
     if not outcomes and planned.lan_start:

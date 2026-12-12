@@ -97,7 +97,7 @@ type Subject struct {
 	LibraryFileID int64
 }
 
-// KeyOf is the group a copy of subject belongs to, as print_groups.py group_key: at family
+// KeyOf is the group a copy of subject belongs to: at family
 // level a template's (its root's) or a library file's; at file level an output's or a
 // library file's; any other copy with an archive stands alone as print:<archive>. A copy
 // with none of these (no archive, and neither an output nor a library file at file level)

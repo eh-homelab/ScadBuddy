@@ -1,8 +1,8 @@
 # The hot-path stack (#3818 tier A, plan 2026-10-18 Task 13): ScadBuddy with its own
 # store, library and slicer, a fake LAN printer and a Bambuddy that fails every call.
 # `e2e-stack/run.sh` brings it up as project `sb-hotpath`, seeds it (`seed.sh`) and runs
-# `frontend/e2e/real-hot-path.spec.ts` against it, and on the first stack also
-# `frontend/e2e/inventory-core.spec.ts`; read run.sh before running this alone.
+# `frontend/e2e/real-hot-path.spec.ts` against it, and on the first stack the specs its
+# `run_once` names; read run.sh before running this alone.
 #
 # Images: `app`, `slicer` and `tools` are this repo's Dockerfile, built by run.sh
 # (`--target runtime`, `--target slicer`, `--target test`), named by SB_HOTPATH_APP_IMAGE,
@@ -18,9 +18,9 @@
 # fetch. MinIO would be one more image and a credentialed bucket setup for nothing the
 # test needs.
 #
-# Host ports: the app on 18080, the printer's control port on 18081 and the recorder on
-# 18000 (SB_HOTPATH_RECORDER_PORT, on a host where that one is taken), the three the spec
-# reads. The printer's MQTT and FTPS ports are never published: the app reaches them on
+# Host ports: the app on 18080, the printer's control port on 18081, core's public port on
+# 18082 and the recorder on 18000 (SB_HOTPATH_RECORDER_PORT, on a host where that one is
+# taken), the ones the specs read. The printer's MQTT and FTPS ports are never published: the app reaches them on
 # this network, and through published ports on Docker Desktop the FTPS data connection
 # never arrives (e2e-stack/fake-printer/Dockerfile).
 name: sb-hotpath
@@ -111,7 +111,9 @@ services:
       retries: 40
 
   # scadbuddy-core (tools/go/core, #6949 K1): the inventory's CRUD reads on 8082 and the
-  # inventory worker on the Temporal queue `inventory`. It is a container of its own here;
+  # inventory worker on the Temporal queue `inventory`; the filament presets' routes on its
+  # public port (#9992), whose writes run on its library-run worker, each write's activity
+  # on the app's library queue. It is a container of its own here;
   # on prod it is a container in the API's pod. It starts after the app, because the app
   # applies the migrations whose tables core reads. Its image has no curl and core has no
   # probe command, so it has no healthcheck: `up --wait` waits only until it runs, and a
@@ -132,11 +134,19 @@ services:
       # Python's own CRUD listener (SCADBUDDY_CRUD_PORT, 8082 by default).
       SCADBUDDY_CORE_UPSTREAM: http://app:8080
       SCADBUDDY_CORE_CRUD_UPSTREAM: http://app:8082
-      SCADBUDDY_CORE_AREAS: inventory,inventory:read
+      SCADBUDDY_CORE_AREAS: inventory,inventory:read,filament-presets
       SCADBUDDY_CORE_CRUD_LISTEN: ":8082"
       SCADBUDDY_TEMPORAL_ADDRESS: temporal:7233
       SCADBUDDY_TEMPORAL_NAMESPACE: default
       SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY: inventory
+      # The presets' documents are blobs in the S3 store, whose secret the app seals under
+      # this key.
+      SCADBUDDY_SECRET_KEY_FILE: /run/secrets/kek
+    secrets:
+      - kek
+    # Its public port, where the presets' routes are: the app on 18080 does not serve them.
+    ports:
+      - "127.0.0.1:18082:8080"
 
   slicer:
     image: ${SB_HOTPATH_SLICER_IMAGE:-scadbuddy-slicer:hot-path}

@@ -14,7 +14,8 @@ Area ``approvals``:
 - ``POST …/approvals/settle``: a decision, written once, with its span's context, its session
   events and its ``approval`` audit row in one transaction (``approval: null`` when another
   decision won or it had expired);
-- ``POST …/approvals/consume``: a sessionless approval used once, by its asker, for its input.
+- ``POST …/approvals/consume``: a sessionless approval used once, by its asker, for its input;
+- ``POST …/approvals/release``: that use given back, only the one made at ``used_at`` (#9994).
 
 An approval id travels in the body or the query, never the path.
 """
@@ -292,3 +293,16 @@ async def consume(body: Consume, state: StateDep) -> One:
     by = {"kind": body.by.kind, "id": body.by.id}
     used = await _in_conn(state, lambda c: approvals.consume(c, body.id, by, body.input_hash))
     return One(approval=None if used is None else Row.model_validate(used))
+
+
+class Release(Consume):
+    used_at: datetime
+
+
+@router.post("/approvals/release", name="crud_agent_approvals_release")
+async def release(body: Release, state: StateDep) -> One:
+    by = {"kind": body.by.kind, "id": body.by.id}
+    freed = await _in_conn(
+        state, lambda c: approvals.release(c, body.id, by, body.input_hash, body.used_at)
+    )
+    return One(approval=None if freed is None else Row.model_validate(freed))

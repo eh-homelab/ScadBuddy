@@ -17,6 +17,7 @@ import { jobOf } from '../../../components/filament/eventText'
 import { CATALOGS } from '../../../components/filament/catalogs'
 import { checksSave, entityMock, marksOf, rowPropertiesRefusal, saveRowProperties } from '../entities'
 import { itemByNumber, kindByNumber, nextItemNumber } from '../inventory'
+import { catalogKey } from '../../../lib/catalogKey'
 import { nextNumber } from '../../nextNumber'
 import { announceNeedsYou } from '../../realtime'
 
@@ -1000,13 +1001,6 @@ const ALIASED = { materials: 'material', subtypes: 'subtype', brands: 'brand', c
 type Aliased = keyof typeof ALIASED
 const isAliased = (kind: string): kind is Aliased => kind in ALIASED
 type AliasedRow = { id: string; name: string; aliases: string[]; material_id?: string | null }
-
-/** `catalog_key`: `+` read as `PLUS` (R-6706-17), then the letters and digits, upper case. */
-export const catalogKey = (name: string) =>
-  name
-    .replace(/\+/g, 'PLUS')
-    .replace(/[^\p{L}\p{N}]/gu, '')
-    .toUpperCase()
 
 /** The row of `kind` that holds `name`'s key in `scope` (a subtype's material), but `self`'s own names. */
 function keyHolder(kind: Aliased, name: string, scope: string | null, self?: string, skipSelf = true): AliasedRow | undefined {

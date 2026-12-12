@@ -706,6 +706,58 @@ def template_objects(plates: Sequence[PlateParts], *, declared: int) -> list[Pla
     return written
 
 
+#: A part's warning when it is not a closed solid (#10166), after its colour.
+OPEN_PART_WARNING = (
+    "{colour}: {name} is not a closed solid ({open} open and {non_manifold} "
+    "non-manifold edges); a slicer may report it or slice it wrongly"
+)
+
+
+#: A part's warning when the mesh checks find no open and no non-manifold edge but
+#: its own vertex indices leave edges with one triangle (#10238): the checks merge
+#: vertices by coordinate; Bambu Studio counts a file's edges by its indices
+#: (`render/geometry.py`, the module docstring, "Edges"). An edge that the indices
+#: give three or more triangles is a non-manifold edge of the checks, with the other
+#: warning.
+UNSHARED_PART_WARNING = (
+    "{colour}: {name} is a closed surface whose triangles do not share their "
+    "vertices; a slicer may report open edges"
+)
+
+
+def open_part_warnings(layout: PlateLayout) -> list[str]:
+    """One warning per part that is not a closed solid: a part with an open or
+    non-manifold edge as the mesh checks count them (`render/geometry.py`
+    `edge_defects`, which merges vertices by coordinate and takes an edge where closed
+    surfaces with their own vertices only touch as no defect), and a part with none
+    that `result_parts` reports as not watertight, whose own vertex indices leave
+    edges with one triangle (:data:`UNSHARED_PART_WARNING`). A colour whose solid
+    render fell back to the split mesh has its own warning and none here: its seams
+    are open by design."""
+    # Imported here: `render/geometry.py` imports this module.
+    from scadbuddy.render.geometry import edge_defects, split_colours
+
+    split = split_colours(layout.warnings, layout.colours)
+    warnings: list[str] = []
+    for plate in layout.plates:
+        for part in plate.parts:
+            if part.negative or part.colour in split:
+                continue
+            open_edges, non_manifold = edge_defects(part.mesh)
+            if part.watertight and not open_edges and not non_manifold:
+                continue
+            warning = (
+                OPEN_PART_WARNING.format(
+                    colour=part.colour, name=part.name, open=open_edges, non_manifold=non_manifold
+                )
+                if open_edges or non_manifold
+                else UNSHARED_PART_WARNING.format(colour=part.colour, name=part.name)
+            )
+            if warning not in warnings:
+                warnings.append(warning)
+    return warnings
+
+
 def result_parts(layout: PlateLayout) -> list[PartInfo]:
     """One entry per extruder: the name the first plate to use it gives it, and whether
     every plate's part of that colour is a closed solid. A slot no plate uses (a planned
@@ -1469,6 +1521,7 @@ async def finish_piece_stage(
             [plate.parts for plate in layout.plates], config=config, executor=thumbnail_executor
         )
     warnings += thumbnail_warnings
+    warnings += await asyncio.to_thread(open_part_warnings, layout)
     warnings += unreadable_colour_warnings(schema, params)
     fonts_env = env_for(config.data_dir)
     warnings += await asyncio.to_thread(

@@ -7,7 +7,7 @@ import (
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91 "github.com/microsoft/kiota-abstractions-go/serialization"
 )
 
-// PartSettings the process settings for the parts of one slot; each omitted one is the process's. Any Bambu Studio key (#2998): the named fields are the dialog's first six, and every other key is kept as sent, but a host-side key (“process_overrides.HOST_SIDE_KEYS“), which is dropped.
+// PartSettings the process settings for the parts of one slot; each omitted one is the process's. The named fields are the dialog's first six, and every other key is kept as sent, but a host-side key (“process_overrides.HOST_SIDE_KEYS“), which is dropped. A key Bambu Studio does not take per part is kept here, so a stored request still reads, and refused where a print or a template uses it (:func:`non_part_refusal`, #10024).
 type PartSettings struct {
 	// Stores additional data not described in the OpenAPI description found when deserializing. Can be used for serialization as well.
 	additionalData map[string]any

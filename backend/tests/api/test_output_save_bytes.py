@@ -210,6 +210,10 @@ def test_create_run_files_from_staged_3mf(
     assert created.status_code == 201, created.text
     slug = created.json()["slug"]
     job_id = _finished_job(client, slug)
+    # The background mesh check reads the model blob in the API when no render worker
+    # takes it (`RenderChecks._measured`). It is off, so the save's reads are counted.
+    off = client.put("/api/v1/settings", json={"render_mesh_check": False})
+    assert off.status_code == 200, off.text
     downloads: list[str] = []
     local_blob = OutputBytes.local_blob
 

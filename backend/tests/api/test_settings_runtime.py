@@ -725,8 +725,8 @@ def test_the_hot_paths_backends_start_with_no_bambuddy(
     native library and the native slicer with ``bambuddy_url`` unset, and its settings
     say so; only a route that is Bambuddy's by nature asks for one."""
     # Imported here: that module imports this one's helpers.
-    from tests.api.test_print_preview_native import _settings as _native_settings
-    from tests.api.test_print_preview_native import dialog_profiles
+    from tests.support.native_app import dialog_profiles
+    from tests.support.native_app import native_settings as _native_settings
 
     kek_file = tmp_path / "kek"
     kek_file.write_text(base64.b64encode(os.urandom(32)).decode())

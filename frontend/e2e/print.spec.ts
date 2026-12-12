@@ -42,7 +42,7 @@ test.describe('print dialog', () => {
     await dialog.getByRole('switch', { name: 'Advanced' }).click()
 
     await dialog.getByRole('radio', { name: /0\.2 mm/ }).check()
-    await choose(page, dialog.getByLabel('Process'), '0.08mm High Quality @BBL H2C 0.2 nozzle')
+    await choose(page, dialog.getByRole('combobox', { name: 'Process' }), '0.08mm High Quality @BBL H2C 0.2 nozzle')
     await dialog.getByRole('button', { name: 'Print', exact: true }).click()
 
     const queued = dialog.getByTestId('queued-items')
@@ -114,10 +114,10 @@ test.describe('print dialog', () => {
 
   test('names a process and a slot preset in Advanced mode', async ({ page }) => {
     const dialog = await openDialog(page)
-    await expect(dialog.getByLabel('Process')).toHaveCount(0)
+    await expect(dialog.getByRole('combobox', { name: 'Process' })).toHaveCount(0)
 
     await dialog.getByRole('switch', { name: 'Advanced' }).click()
-    await choose(page, dialog.getByLabel('Process'), '0.24mm Standard @BBL H2C')
+    await choose(page, dialog.getByRole('combobox', { name: 'Process' }), '0.24mm Standard @BBL H2C')
     await choose(page, dialog.getByLabel('Filament preset for slot 1'), 'Bambu ABS @BBL H2C')
     // High Flow is offered per side, and sliced as High Flow (#484): nothing says otherwise.
     await dialog.getByRole('radio', { name: 'Left High Flow' }).check()
@@ -143,7 +143,7 @@ test.describe('print dialog', () => {
     await noSparse.uncheck()
     await noSparse.check()
 
-    const run = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    const run = page.waitForRequest((request) => request.method() === 'POST' && /\/print\/(outputs|library)\/[^/]+\/run$/.test(request.url()))
     await dialog.getByRole('button', { name: 'Print', exact: true }).click()
     expect((await run).postDataJSON()).toMatchObject({
       prime_tower: { enabled: true, no_sparse_layers: true },
@@ -162,7 +162,7 @@ test.describe('print dialog', () => {
     await top.fill('8')
     await expect(dialog.getByTestId('part-settings-toggle-2')).toContainText('(1 changed)')
 
-    const run = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    const run = page.waitForRequest((request) => request.method() === 'POST' && /\/print\/(outputs|library)\/[^/]+\/run$/.test(request.url()))
     await dialog.getByRole('button', { name: 'Print', exact: true }).click()
     expect((await run).postDataJSON()).toMatchObject({ part_settings: { '2': { top_shell_layers: '8' } } })
     await expect(dialog.getByTestId('queued-items')).toContainText('Queue #')
@@ -188,7 +188,7 @@ test.describe('print dialog', () => {
     await dialog.getByRole('button', { name: 'Slicer settings', exact: true }).click()
     await expect(dialog.getByTestId('print-section-slicer')).toContainText('1 filament setting')
 
-    const run = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    const run = page.waitForRequest((request) => request.method() === 'POST' && /\/print\/(outputs|library)\/[^/]+\/run$/.test(request.url()))
     await dialog.getByRole('button', { name: 'Print', exact: true }).click()
     expect((await run).postDataJSON()).toMatchObject({ filament_settings: { '1': { cooling_slowdown_logic: '1' } } })
     await expect(dialog.getByTestId('queued-items')).toContainText('Queue #')
@@ -205,7 +205,7 @@ test.describe('print dialog', () => {
     await expect(again.getByTestId('simple-filament-settings')).toContainText('slot 1 cooling_slowdown_logic 1')
     await expect(again.getByTestId('simple-filament-settings')).toContainText("Bambuddy's slicer takes none")
     await expect(again.getByTestId('filament-settings-toggle')).toHaveCount(0)
-    const second = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    const second = page.waitForRequest((request) => request.method() === 'POST' && /\/print\/(outputs|library)\/[^/]+\/run$/.test(request.url()))
     await again.getByRole('button', { name: 'Print', exact: true }).click()
     expect((await second).postDataJSON()).not.toHaveProperty('filament_settings')
   })
@@ -214,7 +214,7 @@ test.describe('print dialog', () => {
     const dialog = await openDialog(page)
     await expect(dialog.getByTestId('simple-filament-settings')).toHaveCount(0)
 
-    const run = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    const run = page.waitForRequest((request) => request.method() === 'POST' && /\/print\/(outputs|library)\/[^/]+\/run$/.test(request.url()))
     await dialog.getByRole('button', { name: 'Print', exact: true }).click()
     expect((await run).postDataJSON()).not.toHaveProperty('filament_settings')
     await expect(dialog.getByTestId('queued-items')).toContainText('Queue #')
@@ -290,6 +290,84 @@ test.describe('print dialog', () => {
       spool!,
     )
     await expect(dialog.getByRole('button', { name: 'Print', exact: true })).toBeInViewport({ ratio: 1 })
+  })
+
+  // #10077 — at phone width the Re-arrange button wraps below the Arrange select
+  // rather than overlapping it, and the select keeps its width. At desktop width the two share one row.
+  test('keeps the Arrange select and its button apart at phone width (#10077)', async ({ page }) => {
+    const dialog = await openDialog(page)
+    const select = dialog.getByLabel('Arrange for')
+    const button = dialog.getByRole('button', { name: 'Re-arrange for these spools' })
+    await button.scrollIntoViewIfNeeded()
+    const wide = { select: (await select.boundingBox())!, button: (await button.boundingBox())! }
+    expect(wide.select.y < wide.button.y + wide.button.height && wide.button.y < wide.select.y + wide.select.height, 'one row at desktop width').toBe(true)
+    expect(wide.select.x + wide.select.width, 'side by side at desktop width').toBeLessThanOrEqual(wide.button.x)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await button.scrollIntoViewIfNeeded()
+    const a = (await select.boundingBox())!
+    const b = (await button.boundingBox())!
+    const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y
+    expect(apart, `select ${JSON.stringify(a)} and button ${JSON.stringify(b)} do not overlap`).toBe(true)
+    expect(a.width, 'the select stays wide enough to read').toBeGreaterThanOrEqual(200)
+  })
+
+  // #10220 — a long filament preset name made its select wider than the slot card, so
+  // the card clipped the end of the name and the select's arrow.
+  test('cuts a long filament preset name inside the slot card at phone width (#10220)', async ({ page }) => {
+    const long = 'Cookiecad PETG Magic Dark Magic (3DFP 7JdoWkaDB) @H2C 0.2n'
+    const dialog = await openDialog(page)
+    await dialog.getByRole('switch', { name: 'Advanced' }).click()
+    await dialog.getByRole('radio', { name: /0\.2 mm/ }).check()
+    const select = dialog.getByLabel('Filament preset for slot 1')
+    await choose(page, select, long)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await select.scrollIntoViewIfNeeded()
+
+    const card = (await dialog.getByTestId('filament-slot-1').boundingBox())!
+    const right = Math.min(390, card.x + card.width)
+    for (const trigger of await dialog.getByTestId('filament-slot-1').getByRole('combobox').all()) {
+      const box = (await trigger.boundingBox())!
+      expect(box.x, 'the select starts inside the card').toBeGreaterThanOrEqual(card.x)
+      expect(box.x + box.width, 'the select ends inside the card').toBeLessThanOrEqual(right)
+      const arrow = (await trigger.locator('svg').last().boundingBox())!
+      expect(arrow.x + arrow.width, 'the arrow is inside the select').toBeLessThanOrEqual(box.x + box.width)
+    }
+    const settings = (await dialog.getByTestId('slot-settings-1').boundingBox())!
+    expect(settings.x + settings.width, 'the rows under the spool fit the card').toBeLessThanOrEqual(right)
+    // The name is cut with an ellipsis, and the whole name stays readable.
+    const value = select.locator('[data-slot="select-value"]')
+    const cut = await value.evaluate((node) => ({
+      clipped: node.scrollWidth > node.clientWidth,
+      ellipsis: node.ownerDocument.defaultView!.getComputedStyle(node).textOverflow,
+    }))
+    expect(cut).toEqual({ clipped: true, ellipsis: 'ellipsis' })
+    await expect(select).toHaveAttribute('title', long)
+  })
+
+  test('cuts a long value of a spool filter inside the dialog at phone width (#10220)', async ({ page }) => {
+    const dialog = await openDialog(page)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await dialog.getByTestId('change-slot-1').click()
+    const frame = (await dialog.boundingBox())!
+    const right = Math.min(390, frame.x + frame.width)
+    for (const filter of ['filter-material', 'filter-subtype', 'filter-brand']) {
+      const trigger = dialog.getByTestId(filter)
+      await trigger.scrollIntoViewIfNeeded()
+      const value = trigger.locator('[data-slot="select-value"]')
+      // The mock inventory has no long name, so the value's text is made long in place:
+      // the select's own styles then have to cut it.
+      const cut = await value.evaluate((node) => {
+        node.textContent = 'A filament maker with a very long name, and a longer product line (2026 edition)'
+        return {
+          clipped: node.scrollWidth > node.clientWidth,
+          ellipsis: node.ownerDocument.defaultView!.getComputedStyle(node).textOverflow,
+        }
+      })
+      expect(cut, filter).toEqual({ clipped: true, ellipsis: 'ellipsis' })
+      const box = (await trigger.boundingBox())!
+      expect(box.x, `${filter} starts inside the dialog`).toBeGreaterThanOrEqual(frame.x)
+      expect(box.x + box.width, `${filter} ends inside the dialog`).toBeLessThanOrEqual(right)
+    }
   })
 
   // #944 — at phone width every slot's fieldset and spool rows ran past the screen's

@@ -73,6 +73,15 @@ func (e *env) get(path string) (int, string, any) {
 	return rec.Code, rec.Header().Get("Cache-Control"), v
 }
 
+// processPreset is a preset made as preset(manual, ...) is, of kind process: manual, with
+// no spool type and no Bambuddy preset.
+func (e *env) processPreset(name string, docs ...string) int64 {
+	e.t.Helper()
+	id := e.preset("manual", name, docs...)
+	e.exec(`UPDATE filament_presets SET kind = 'process', type_id = NULL, bb_preset_id = NULL WHERE id = $1`, id)
+	return id
+}
+
 // preset inserts a preset as sb_presets.create_on and version_on write it: the row at the
 // last document's version, one version row and one blob_refs hold per document, and each
 // document kept in the store as its packed blob.
@@ -175,5 +184,41 @@ func TestAnEmptyListIsAnEmptyArray(t *testing.T) {
 	e := newEnv(t)
 	if status, _, body := e.get(listPath); status != http.StatusOK || jsonv.Dumps(body) != "[]" {
 		t.Fatalf("%d %s", status, jsonv.Dumps(body))
+	}
+}
+
+func TestTheListIsFilamentPresetsUnlessAskedForProcess(t *testing.T) {
+	e := newEnv(t)
+	filament := e.preset("manual", "a filament", `{"name":"a filament"}`)
+	process := e.processPreset("b process", `{"name":"b process","inherits":"0.20mm Standard @BBL H2C"}`)
+
+	for query, want := range map[string]struct {
+		id   int64
+		kind string
+		mir  string
+	}{"": {filament, "filament", "pending"}, "?kind=filament": {filament, "filament", "pending"},
+		"?kind=process": {process, "process", "none"}} {
+		status, _, body := e.get(listPath + query)
+		rows, _ := body.([]any)
+		if status != http.StatusOK || len(rows) != 1 || number(rows[0], "id") != fmt.Sprint(want.id) ||
+			field(rows[0], "kind") != want.kind || field(rows[0], "mirror") != want.mir {
+			t.Errorf("%q: %d %s", query, status, jsonv.Dumps(body))
+		}
+	}
+	_, _, detail := e.get(fmt.Sprintf("%s/%d", listPath, process))
+	if field(detail, "kind") != "process" || field(detail, "mirror") != "none" {
+		t.Errorf("detail %s", jsonv.Dumps(detail))
+	}
+}
+
+func TestAnUnknownKindIs422(t *testing.T) {
+	e := newEnv(t)
+	for _, query := range []string{"kind=x", "kind=", "kind=Process"} {
+		status, _, body := e.get(listPath + "?" + query)
+		if status != http.StatusUnprocessableEntity ||
+			!strings.Contains(jsonv.Dumps(body), `"loc":["query","kind"]`) ||
+			!strings.Contains(jsonv.Dumps(body), "kind is one of filament and process") {
+			t.Errorf("%s: %d %s", query, status, jsonv.Dumps(body))
+		}
 	}
 }

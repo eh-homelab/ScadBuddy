@@ -13,6 +13,8 @@ import {
   printPath,
   printSequence,
   processOverrides,
+  filamentProcessValues,
+  repairMesh,
   filamentSettings,
   sbPlanIds,
   setupPhrase,
@@ -715,6 +717,10 @@ const sliceQuote = z
         "profile's. Only the native slicer takes them (422 on Bambuddy's). Recorded in the quote's print setup " +
         '(`choices.filament_settings`), so order_item_print slices what was priced',
     ),
+    // #9992: the switch, sliced with and recorded as filament_settings are.
+    filament_process_values: filamentProcessValues.optional(),
+    // #10166: the mesh repair, sliced with and recorded as the switch above is.
+    repair_mesh: repairMesh.optional(),
     // #9091: profiles, sliced with and recorded as process_overrides are.
     filament_profiles: z
       .array(z.string().max(64))

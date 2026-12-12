@@ -13,7 +13,8 @@ import { PrintPicker } from './PrintPicker'
 // #5627, #2998 — "Settings for this colour" in the filament step: every key of the process
 // listed, each showing the slot's default (the mocked check's `process_part_settings` over
 // the process's values) as its placeholder; only changed ones are sent, as typed, and they
-// are remembered with the model's other choices. Any key is taken, none refused.
+// are remembered with the model's other choices. Any key a part takes is taken (#10024:
+// the process-values answer's `part_keys`), with any value.
 
 const output = fixtures.outputs[0] as Output
 
@@ -187,6 +188,22 @@ describe('PrintPicker · settings per colour (#5627)', () => {
     expect(run.mock.calls[0]?.[1]).toMatchObject({
       part_settings: { '1': { sparse_infill_density: '150', ironing_speed: '30' } },
     })
+  })
+
+  it('lists and adds only the keys a part takes (#10024)', async () => {
+    renderPage(<PrintPicker open source={{ kind: 'output', output }} onClose={vi.fn()} onRan={vi.fn()} />)
+    await loaded()
+    const slot = await openSlot(1)
+    // `skirt_loops` is a process value, but no part takes it.
+    await waitFor(() => expect(within(slot).queryByTestId('part-settings-1-skirt_loops-value')).toBeNull())
+    expect(field(slot, 'outer_wall_speed')).toBeInTheDocument()
+    fireEvent.change(within(slot).getByTestId('part-settings-1-new-key'), { target: { value: 'layer_height' } })
+    fireEvent.change(within(slot).getByTestId('part-settings-1-new-value'), { target: { value: '0.1' } })
+    fireEvent.click(within(slot).getByTestId('part-settings-1-add'))
+    expect(within(slot).getByTestId('part-settings-1-refused')).toHaveTextContent(
+      'layer_height: Bambu Studio does not take this setting per part.',
+    )
+    expect(screen.getByTestId('part-settings-toggle-1')).not.toHaveTextContent('changed')
   })
 
   it('sends no field when nothing is changed, and the check sees what Print sends', async () => {

@@ -105,6 +105,8 @@ class PrintChoices(BaseModel):
     #: (``extruders._flows``, #484), so it must not change.
     nozzles: list[NozzleChoice] = Field(min_length=1, max_length=2)
     tier: Tier | None = "standard"
+    #: A process by name, or a ScadBuddy process preset by its ``sb-<id>`` ref (applied
+    #: only on the native slicer, ``_resolve_choices``).
     process_name: str | None = None
     bed_type: str = Field(default=DEFAULT_BED, max_length=64)
     filament_overrides: dict[int, PresetRef] = Field(default_factory=dict)
@@ -152,6 +154,20 @@ def _named(rows: list[PresetChoice], name: str, printer: str | None = None) -> P
             for row in rows
             if row.name == name and (printer is None or printer in row.compatible_printers)
         ]
+    )
+
+
+def _own_process(catalogue: Catalogue, ref: str, printer: str) -> PresetRef | None:
+    """The ScadBuddy process preset ``ref`` (``sb-<id>``) when the catalogue holds it
+    for ``printer``."""
+    wanted = PresetRef(source="local", id=ref)
+    return next(
+        (
+            row.ref
+            for row in catalogue.process
+            if row.ref == wanted and printer in row.compatible_printers
+        ),
+        None,
     )
 
 
@@ -287,15 +303,39 @@ def _resolve_choices(choices: PrintChoices, catalogue: Catalogue) -> _ChoiceResu
 
     printer = _bambu_printer(size)
     process_name = choices.process_name or TIERS[size][choices.tier or "standard"]
-    process_ref = _named(catalogue.process, process_name, printer)
-    if process_ref is None:
-        errors.append(
-            FilamentWarning(
-                kind="no-process",
-                message=f"{process_name!r} is not a process {catalogue.owner} has for a "
-                f"{size} mm nozzle.{catalogue.native_note}",
-            )
+    if sb_id(process_name) is not None:
+        process_ref = (
+            _own_process(catalogue, process_name, printer) if catalogue.is_native else None
         )
+        if process_ref is None:
+            errors.append(
+                FilamentWarning(
+                    kind="no-process",
+                    message=f"ScadBuddy process preset {process_name} is not one ScadBuddy "
+                    f"has for a {size} mm nozzle."
+                    if catalogue.is_native
+                    else f"ScadBuddy process preset {process_name} is applied only when "
+                    "ScadBuddy slices: choose one of Bambuddy's processes.",
+                )
+            )
+    else:
+        # A name names a system preset first; a ScadBuddy one only when no system
+        # preset has it.
+        process_ref = _named(
+            [row for row in catalogue.process if sb_id(row.ref.id) is None], process_name, printer
+        ) or _named(
+            [row for row in catalogue.process if sb_id(row.ref.id) is not None],
+            process_name,
+            printer,
+        )
+        if process_ref is None:
+            errors.append(
+                FilamentWarning(
+                    kind="no-process",
+                    message=f"{process_name!r} is not a process {catalogue.owner} has for a "
+                    f"{size} mm nozzle.{catalogue.native_note}",
+                )
+            )
     return _ChoiceResult(
         printer_preset_name=name,
         printer_preset=printer_ref,

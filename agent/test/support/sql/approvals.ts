@@ -242,4 +242,16 @@ export class SqlApprovals implements ApprovalRoutes {
     )
     return row
   }
+
+  async release(id: string, by: Pick<Owner, 'kind' | 'id'>, inputHash: string, usedAt: string): Promise<ApprovalRow | undefined> {
+    const [row] = await this.#sql.unsafe<ApprovalRow[]>(
+      `UPDATE ai_approvals SET consumed_at = NULL
+       WHERE id = $1 AND session_id IS NULL AND requested_by_kind = $2 AND requested_by_id = $3
+         AND input_hash = $4 AND decision = 'approved' AND revoked_at IS NULL
+         AND date_trunc('milliseconds', consumed_at) = date_trunc('milliseconds', $5::timestamptz)
+       RETURNING ${COLUMNS}`,
+      [id, by.kind, by.id, inputHash, usedAt],
+    )
+    return row
+  }
 }

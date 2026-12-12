@@ -197,6 +197,42 @@ func TestAPreparedApprovalIsUsedOnceByItsAsker(t *testing.T) {
 	expect(t, a.post("/approvals/consume", use), none)
 }
 
+// #9994: a confirm whose action may still run gives its use back, and only that use.
+func TestAUseIsGivenBackOnlyAsItWasMade(t *testing.T) {
+	a := pendingAPI(t)
+	body := map[string]any{"approval": newApproval(nil, nil), "per_principal": 5, "total": 50, "evict_reason": "full"}
+	id := a.post("/approvals/create-prepared", body)["approval"].(map[string]any)["id"].(string)
+	a.post("/approvals/settle", settleBody(id, "approved", nil))
+	use := map[string]any{"id": id, "by": askerWho, "input_hash": hash64}
+	none := map[string]any{"approval": nil}
+	usedAt := a.post("/approvals/consume", use)["approval"].(map[string]any)["consumed_at"]
+	giveBack := map[string]any{"id": id, "by": askerWho, "input_hash": hash64, "used_at": usedAt}
+	for _, change := range []map[string]any{
+		{"used_at": "2026-01-01T00:00:00Z"},
+		{"input_hash": strings.Repeat("b", 64)},
+		{"by": map[string]any{"kind": "bearer", "id": "agent-2"}},
+		{"id": "../x"},
+	} {
+		refused := map[string]any{}
+		for k, v := range giveBack {
+			refused[k] = v
+		}
+		for k, v := range change {
+			refused[k] = v
+		}
+		expect(t, a.post("/approvals/release", refused), none)
+	}
+	if a.post("/approvals/release", giveBack)["approval"].(map[string]any)["consumed_at"] != nil {
+		t.Fatal("not given back")
+	}
+	// Given back once: the approval is used again, and the old use is not given back twice.
+	expect(t, a.post("/approvals/release", giveBack), none)
+	if a.post("/approvals/consume", use)["approval"].(map[string]any)["consumed_at"] == nil {
+		t.Fatal("not used again")
+	}
+	expect(t, a.post("/approvals/release", giveBack), none)
+}
+
 func TestAPrepareKeepsItsBounds(t *testing.T) {
 	a := pendingAPI(t)
 	prepare := func(by map[string]any, traces []string) map[string]any {

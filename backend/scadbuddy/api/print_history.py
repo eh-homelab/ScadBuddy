@@ -29,7 +29,7 @@ from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
 import psycopg
-from fastapi import APIRouter, Path, Query, Response, status
+from fastapi import APIRouter, Header, Path, Query, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
@@ -162,7 +162,20 @@ class PrintCover(_Response):
 
 
 class PrintSummary(_Response):
-    archive_id: int
+    #: The row's key in the list, stable across pages. This handler gives
+    #: ``archive:<archive id>``. Go core's answer gives the copy's id
+    #: (``tools/go/core/internal/printgroups`` ``Copy.ID``): ``lan:<run>:<start>`` for every
+    #: LAN start, with an archive or not, ``archive:<archive id>`` for an archived print
+    #: from Bambuddy's queue or an import, ``send:<queue item>`` for a queue send with no
+    #: archive yet and ``wait:<run>:<list>:<place>`` for a run still waiting to start.
+    id: str
+    #: The Bambuddy archive; None for a LAN start that no archive records, which only
+    #: Go core's answer lists. The print page (``GET /prints/{archive_id}``) needs one.
+    archive_id: int | None
+    #: The ScadBuddy print run the print came from, which ties a LAN start with no
+    #: archive to its printer's working job; None when the list does not read it (this
+    #: handler reads none).
+    run_id: str | None = None
     #: The output printed; None for a library file's print (``library_file_id``) and
     #: for an imported one.
     output_id: str | None
@@ -199,6 +212,10 @@ class PrintSummary(_Response):
     #: when no schema could be read for it, and for a library file's print.
     params_diff: dict[str, ParamValue] | None
     run_count: int
+    #: The 3D preview's URL, the detail's ``preview_glb`` file: the output's preview,
+    #: or the plate printed of a library file ScadBuddy can read a mesh from. None for
+    #: anything else.
+    preview_glb_url: str | None = None
 
 
 class PrintPage(_Response):
@@ -511,6 +528,8 @@ class PrintAgainSeed(_Response):
     filament_profiles: list[str] | None = None
     supports: SupportsChoice | None = None
     prime_tower: PrimeTowerChoice | None = None
+    filament_process_values: bool | None = None
+    repair_mesh: bool | None = None
     part_settings: PartSettingsMap | None = None
     process_overrides: dict[str, ProcessValue] | None = None
     filament_settings: dict[int, dict[str, ProcessValue]] | None = None
@@ -541,6 +560,7 @@ class PrintAgain(_Response):
 
 
 class PrintDetail(PrintSummary):
+    archive_id: int
     #: The output the print came from; None for a library file's print and for an
     #: imported one.
     provenance: PrintProvenance | None
@@ -763,6 +783,8 @@ def _again_seed(
             "filament_profiles": chosen.filament_profiles,
             "supports": chosen.supports,
             "prime_tower": chosen.prime_tower,
+            "filament_process_values": chosen.filament_process_values,
+            "repair_mesh": chosen.repair_mesh,
         }
     )
 
@@ -927,6 +949,7 @@ def _summary(
     else:
         name = (archive.print_name if archive is not None else None) or link.name
     return PrintSummary(
+        id=f"archive:{link.archive_id}",
         archive_id=link.archive_id,
         queue_item_id=link.queue_item_id,
         output_id=None if meta is None else meta.id,
@@ -1204,6 +1227,17 @@ async def _bounded[T](calls: Sequence[Awaitable[T]], limit: int) -> list[T]:
     return list(await asyncio.gather(*(run(call) for call in calls)))
 
 
+#: #10142 — a list read that wants ScadBuddy's own records only. Go core serves
+#: `GET /api/v1/prints` from them and ignores this header; this handler reads Bambuddy for
+#: every row, so with the header at ``1`` it answers 404 before it opens a Bambuddy client.
+#: The History page sends it on the hot path's backends and takes the 404 as "not served".
+RECORDS_ONLY_HEADER = "X-ScadBuddy-Records-Only"
+RECORDS_ONLY_REFUSAL = (
+    "this list reads Bambuddy's archives; "
+    f"a request with {RECORDS_ONLY_HEADER}: 1 asks for ScadBuddy's own records only"
+)
+
+
 @router.get(
     "",
     response_model=PrintPage,
@@ -1247,7 +1281,10 @@ async def list_prints(
     q: Annotated[str | None, Query(max_length=200)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
     cursor: Annotated[str | None, Query(pattern=CURSOR_PATTERN)] = None,
+    records_only: Annotated[str | None, Header(alias=RECORDS_ONLY_HEADER)] = None,
 ) -> PrintPage:
+    if records_only == "1":
+        raise ApiError(status.HTTP_404_NOT_FOUND, RECORDS_ONLY_REFUSAL)
     if slug is not None and library_file_id is not None:
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -1270,6 +1307,8 @@ async def list_prints(
     items: list[PrintSummary] = []
     #: The outputs of the prints in ``items``, by index, for their ``params_diff``.
     shown: dict[int, _Output] = {}
+    #: Each print in ``items``'s link and archive, by index, for its ``preview_glb_url``.
+    sources: list[tuple[LinkedPrint, ArchiveDetail | None]] = []
 
     scanned = 0
 
@@ -1282,6 +1321,21 @@ async def list_prints(
             if index not in shown
             else item.model_copy(update={"params_diff": await defaults.diff(shown[index])})
             for index, item in enumerate(items)
+        ]
+        library_files = [await files.file(link.library_file_id) for link, _ in sources]
+        previews = await asyncio.to_thread(
+            lambda: [
+                _preview_glb_url(
+                    outputs, shown[index].meta if index in shown else None, link, archive, file
+                )
+                for index, ((link, archive), file) in enumerate(
+                    zip(sources, library_files, strict=True)
+                )
+            ]
+        )
+        diffed = [
+            item.model_copy(update={"preview_glb_url": preview})
+            for item, preview in zip(diffed, previews, strict=True)
         ]
         named = await _named(cache, client, diffed)
         return PrintPage(items=await _counted(attachments, named), next_cursor=next_cursor)
@@ -1347,6 +1401,7 @@ async def list_prints(
                 if output is not None:
                     shown[len(items)] = output
                 items.append(summary)
+                sources.append((link, archive))
                 if len(items) == limit:
                     # A further linked row, whether or not it will pass the filters:
                     # one row from Postgres, no Bambuddy read (#609 review).
@@ -1363,9 +1418,13 @@ async def list_prints(
 
 async def _counted(attachments: AttachmentStore, items: list[PrintSummary]) -> list[PrintSummary]:
     """Each print with how many photos and videos were added to it (#309)."""
-    counts = await attachments.counts([item.archive_id for item in items])
+    counts = await attachments.counts(
+        [item.archive_id for item in items if item.archive_id is not None]
+    )
     return [
-        item.model_copy(update={"attachment_count": counts.get(item.archive_id, 0)})
+        item
+        if item.archive_id is None
+        else item.model_copy(update={"attachment_count": counts.get(item.archive_id, 0)})
         for item in items
     ]
 
@@ -1432,19 +1491,44 @@ def _library_files(
     files = [
         PrintFile(kind="library_file", name=file.filename, size=file.file_size, url=f"{base}/file")
     ]
-    # A sliced file has no mesh ScadBuddy reads (#2671): its preview would be a 422.
-    if printable(file.file_type) and not is_sliced(file.file_type):
-        plate = (archive.plate_id if archive is not None else None) or link.plate_id or 1
+    preview = _library_preview_url(link, archive, file)
+    if preview is not None:
         stem = PurePosixPath(file.filename).stem or f"library-{file_id}"
-        files.append(
-            PrintFile(
-                kind="preview_glb",
-                name=f"{stem}.glb",
-                size=None,
-                url=f"{base}/preview.glb?plate={plate}",
-            )
-        )
+        files.append(PrintFile(kind="preview_glb", name=f"{stem}.glb", size=None, url=preview))
     return files
+
+
+def _library_preview_url(
+    link: LinkedPrint, archive: ArchiveDetail | None, file: LibraryFile | None
+) -> str | None:
+    """The preview of the plate a library print printed, read from the file as a print
+    of it reads it; None once the file is gone."""
+    file_id = link.library_file_id
+    if file_id is None or file is None:
+        return None
+    # A sliced file has no mesh ScadBuddy reads (#2671): its preview would be a 422.
+    if not printable(file.file_type) or is_sliced(file.file_type):
+        return None
+    plate = (archive.plate_id if archive is not None else None) or link.plate_id or 1
+    return f"/api/v1/print/library/{file_id}/preview.glb?plate={plate}"
+
+
+def _output_url(output_id: str, route: str) -> str:
+    return f"/api/v1/outputs/{output_id}/{route}"
+
+
+def _preview_glb_url(
+    outputs: OutputStore,
+    meta: OutputMeta | None,
+    link: LinkedPrint,
+    archive: ArchiveDetail | None,
+    file: LibraryFile | None,
+) -> str | None:
+    """The URL `_files` gives the print's ``preview_glb`` file, or None when it lists
+    none. Blocking."""
+    if meta is not None:
+        return _output_url(meta.id, PREVIEW_NAME) if outputs.has_role(meta.id, "preview") else None
+    return _library_preview_url(link, archive, file)
 
 
 def _output_files(outputs: OutputStore, meta: OutputMeta) -> list[PrintFile]:
@@ -1464,7 +1548,7 @@ def _output_files(outputs: OutputStore, meta: OutputMeta) -> list[PrintFile]:
                     kind=kind,
                     name=download,
                     size=size,
-                    url=f"/api/v1/outputs/{meta.id}/{route}",
+                    url=_output_url(meta.id, route),
                 )
             )
     return files
@@ -1693,6 +1777,8 @@ async def get_print(
             run,
         )
         files = await asyncio.to_thread(_files, outputs, meta, archive, own_files)
+        preview = next((f.url for f in files if f.kind == "preview_glb"), None)
+        summary = summary.model_copy(update={"preview_glb_url": preview})
         bambuddy_url = client.config.web_url(ARCHIVES_PAGE) if archive is not None else None
 
     return PrintDetail(

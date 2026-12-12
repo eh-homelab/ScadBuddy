@@ -24,6 +24,7 @@ from scadbuddy.auth.service_credentials import ExchangeReader, ServiceAuth
 from scadbuddy.core.metrics import Metrics
 from scadbuddy.core.tracing import configure_tracing
 from scadbuddy.crud.client import (
+    READ_BUDGET,
     CrudClient,
     CrudRefusedError,
     CrudSyncClient,
@@ -442,6 +443,99 @@ def test_a_calls_budget_replaces_the_clients() -> None:
     assert clock.now == pytest.approx(1.0)
     assert failed.value.failure == "unavailable" and not failed.value.passes
     clock.now = 0.0
+    with pytest.raises(CrudUnavailableError):
+        client.request("GET", PATH)
+    assert clock.now == pytest.approx(30.0)
+
+
+class _SlowApi:
+    """An API that takes each try and answers ``slow`` of them late: each such try ends
+    in `httpx.ReadTimeout` after the client's 10 s, on the fake clock."""
+
+    def __init__(self, clock: FakeClock, slow: int, last: httpx.Response) -> None:
+        self.clock = clock
+        self.slow = slow
+        self.last = last
+        self.methods: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.methods.append(request.method)
+        if len(self.methods) <= self.slow:
+            self.clock.now += 10.0
+            raise httpx.ReadTimeout("slow")
+        return self.last
+
+
+def _read_budget_client(api: _SlowApi, read_budget: float | None) -> CrudClient:
+    return CrudClient(
+        "http://api",
+        "print",
+        ServiceAuth(Source()),
+        transport=httpx.MockTransport(api),
+        unavailable_budget=30.0,
+        read_budget=read_budget,
+        backoff=0.25,
+        clock=api.clock,
+        sleep=api.clock.sleep,
+    )
+
+
+async def test_a_safe_read_the_api_is_slow_to_answer_is_tried_within_the_read_budget() -> None:
+    """#10289: a print worker's read of its presets timed out three times within the
+    30 s budget (10 s a try) while the API laid out and measured a large file, and the
+    preview slice's attempt failed; the next attempt read the same route a few seconds
+    later. A safe read whose tries the API took is tried again within ``read_budget``."""
+    api = _SlowApi(FakeClock(), slow=5, last=ok())
+    client = _read_budget_client(api, READ_BUDGET)
+    try:
+        response = await client.request("GET", PATH)
+    finally:
+        await client.aclose()
+    assert response.json() == {"ok": True}
+    assert len(api.methods) == 6
+    assert 50.0 < api.clock.now < READ_BUDGET
+
+
+@pytest.mark.parametrize(
+    ("method", "named", "read_budget"),
+    [
+        # A write may have run: it keeps the budget every failure has.
+        ("PUT", None, READ_BUDGET),
+        # A call that names its own bound keeps it.
+        ("GET", 30.0, READ_BUDGET),
+        # A client made with none (the storefront edge's) keeps the one budget.
+        ("GET", None, None),
+    ],
+)
+async def test_only_a_safe_read_with_no_bound_of_its_own_takes_the_read_budget(
+    method: str, named: float | None, read_budget: float | None
+) -> None:
+    api = _SlowApi(FakeClock(), slow=5, last=ok())
+    client = _read_budget_client(api, read_budget)
+    try:
+        with pytest.raises(CrudUnavailableError) as failed:
+            await client.request(method, PATH, json={}, idempotency_key="k", budget=named)
+    finally:
+        await client.aclose()
+    assert failed.value.failure == "transport"
+    assert len(api.methods) == 3
+
+
+def test_a_safe_read_that_the_api_refuses_keeps_the_one_budget() -> None:
+    """Only a try the API took and is slow to answer gets the read budget: a 503 says
+    the API answered, and keeps ``unavailable_budget``."""
+    clock = FakeClock()
+    client = CrudSyncClient(
+        "http://api",
+        "print",
+        ServiceAuth(Source()),
+        transport=httpx.MockTransport(Script(problem(503))),
+        unavailable_budget=30.0,
+        read_budget=READ_BUDGET,
+        backoff=0.5,
+        clock=clock,
+        sleep=lambda seconds: setattr(clock, "now", clock.now + seconds),
+    )
     with pytest.raises(CrudUnavailableError):
         client.request("GET", PATH)
     assert clock.now == pytest.approx(30.0)

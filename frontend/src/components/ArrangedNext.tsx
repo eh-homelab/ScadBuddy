@@ -1,12 +1,12 @@
-import { api } from '../api/client'
 import type { Output } from '../api/types'
 import { ArrangedPlates } from './ArrangedPlates'
-import { BlobDownload } from './BlobDownload'
+import { OutputDownloads } from './OutputDownloads'
 import { Button } from '@/components/ui/button'
 
 /**
  * #2287 — what follows an Arrange, where it ends: its result is saved, and nothing of it
- * has gone to Bambuddy yet. Print opens the print dialog with it; Download saves its 3MF.
+ * has gone to Bambuddy yet. Print opens the print dialog with it; the downloads save its 3MF
+ * (`OutputDownloads`: the saved file and the project for the printer).
  * #2282 — the result itself comes first: its plates, so the layout is seen before it prints.
  */
 export function ArrangedNext({ output, sent, onPrint }: { output: Output; sent: boolean; onPrint: () => void }) {
@@ -18,13 +18,11 @@ export function ArrangedNext({ output, sent, onPrint }: { output: Output; sent: 
         <Button type="button" size="sm" onClick={onPrint}>
           Print
         </Button>
-        <BlobDownload
-          url={api.downloadUrl(output.id)}
-          filename={`${output.slug}-${output.id}.3mf`}
+        <OutputDownloads
+          output={output}
+          variant="link"
           className="text-[13px] font-medium text-primary underline-offset-4 hover:underline"
-        >
-          Download
-        </BlobDownload>
+        />
       </div>
     </>
   )

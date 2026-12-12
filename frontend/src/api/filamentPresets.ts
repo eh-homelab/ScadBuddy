@@ -7,13 +7,17 @@ import { ApiError, request } from './client'
  * shows it; `agent/src/api/filamentPresets.ts` holds the same shapes.
  */
 
+/** #9991 — a filament preset, or a process preset of ScadBuddy's own (a `manual` one, never sent to Bambuddy). */
+export type PresetKind = 'filament' | 'process'
 export type PresetSource = '3dfp' | 'bambuddy' | 'manual'
-export type PresetMirror = 'sent' | 'pending' | 'failed' | 'bambuddy_owned'
+/** `none`: a process preset, which is never sent to Bambuddy. */
+export type PresetMirror = 'sent' | 'pending' | 'failed' | 'bambuddy_owned' | 'none'
 
 export interface PresetRow {
   id: number
   /** `sb-<id>`. */
   ref: string
+  kind: PresetKind
   name: string
   source: PresetSource
   version: number
@@ -31,6 +35,8 @@ export interface PresetRow {
   mirror_error_at: string | null
   used_by_types: number
   used_by_spools: number
+  /** #10123 — how many AMS slots' saved presets name the preset's `ref`. */
+  used_by_slots: number
   created_at: string
   updated_at: string
   /** The preset a fork follows, at the base's current version; null for a whole preset. */
@@ -89,6 +95,10 @@ export interface PresetDetail extends PresetRow {
   document: Record<string, unknown> | null
   document_error: string | null
   forks: PresetForkRow[]
+  /** #10158 — how many remembered print choices name the preset as their process, as the delete counts them. */
+  used_by_choices: number
+  /** #10158 — how many quotes of open order items name the preset, as the delete counts them. */
+  used_by_quotes: number
 }
 
 export interface PresetKeyChange {
@@ -122,8 +132,10 @@ export function problemCode(cause: unknown): string | null {
 /** A 404 with no problem `code`: the server has no such route (the presets area is not switched on). */
 export const routeMissing = (cause: unknown): boolean => cause instanceof ApiError && cause.status === 404 && problemCode(cause) === null
 
-export async function listPresets(query: { source?: PresetSource; typeId?: string } = {}): Promise<PresetList> {
+/** The presets of `kind`; the server answers filament presets when it is left out. */
+export async function listPresets(query: { kind?: PresetKind; source?: PresetSource; typeId?: string } = {}): Promise<PresetList> {
   const params = new URLSearchParams()
+  if (query.kind) params.set('kind', query.kind)
   if (query.source) params.set('source', query.source)
   if (query.typeId) params.set('type_id', query.typeId)
   const text = params.toString()
@@ -260,5 +272,54 @@ export const detachPreset = (id: number, body: PresetDetach, key: string): Promi
 
 export const rebasePreset = (id: number, body: PresetRebase, key: string): Promise<PresetEdited> => keyedPost<PresetEdited>(`/${id}/rebase`, body, key)
 
+/** A Bambu Studio process preset of the image's profile tree, and the printers it names. */
+export interface SystemPreset {
+  name: string
+  compatible_printers: string[]
+}
+
+/** Bambu Studio's process presets. The server reads its profile tree for them, which can take seconds. */
+export const listSystemPresets = (kind: 'process'): Promise<SystemPreset[]> => request<SystemPreset[]>(`${PATH}/system?kind=${kind}`)
+
+/** The body of a copy of a Bambu process: a `manual` process preset that inherits `system_name`, named other than it. */
+export interface PresetFromSystem {
+  kind: 'process'
+  system_name: string
+  name: string
+  message?: string
+}
+
+/** A copy of a Bambu process, keyed as every write is; answers 201 with the new preset. */
+export const presetFromSystem = (body: PresetFromSystem, key: string): Promise<PresetDetail> => keyedPost<PresetDetail>('/from-system', body, key)
+
 /** "Send again" needs no key: the server joins a send that is open. */
 export const mirrorPreset = (id: number): Promise<MirrorAgainResult> => request<MirrorAgainResult>(`${PATH}/${id}/mirror`, { method: 'POST' })
+
+/** #10123 — what names a preset, as a `preset_in_use` problem's `used_by` lists it. */
+export interface PresetUsedBy {
+  types: { id: string; code: string }[]
+  spools: { id: string; number: number }[]
+  slots: { printer_id: string; ams_id: number; tray_id: number }[]
+  forks: { id: number; ref: string; name: string }[]
+  /** Remembered print choices whose `field` (`process_name`) is the ref: a template's (`template`) or a library file's (`library_file_id`). */
+  choices: { subject: string; template: string | null; library_file_id: number | null; field: string }[]
+  /** Slice quotes an open order item may still print whose setup names the ref in `field` (`process_name` or `filament_overrides`). */
+  quotes: { quote_id: string; order_id: string; order_item_id: string; field: string }[]
+}
+
+/**
+ * #10123 — a delete's answer: the version it was at, what came of its Bambuddy copy (`deleted`,
+ * `gone` when Bambuddy no longer held it, `none`, or `left` when no Bambuddy is set up) and the
+ * commit that removed its file from the presets repository, null until git has taken it.
+ */
+export interface PresetDeleted {
+  preset_id: number
+  ref: string
+  version: number
+  bambuddy: 'deleted' | 'gone' | 'none' | 'left'
+  commit: string | null
+}
+
+/** A delete of a preset nothing uses, at the version the person saw, keyed as the other writes are. */
+export const deletePreset = (id: number, expectedVersion: number, key: string): Promise<PresetDeleted> =>
+  request<PresetDeleted>(`${PATH}/${id}?expected_version=${expectedVersion}`, { method: 'DELETE', headers: { 'Idempotency-Key': key } })

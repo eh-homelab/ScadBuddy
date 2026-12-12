@@ -12,11 +12,12 @@
 # pending-input-vectors.json (#7709, #7712), tagreads reads test-fixtures/filament/tag-uid-vectors.json (#8226),
 # devices reads device-assertion-vectors.json (#8574) and costing reads cost-refusal-vectors.json
 # (#9734), jsonv reads unstorable-vectors.json (#9922) and the preset-fork rules read
-# preset-fork-vectors.json (#9990). Core's inventory store reads
+# preset-fork-vectors.json (#9990), and the preset detail's uses read preset-use-vectors.json
+# (#10158). Core's inventory store reads
 # backend/scadbuddy/filament/shopping.py `_ITEM_LOCK` (#9146). Core's invoice-file read and
 # invoice proposal read test-fixtures/inventory/invoice-text-wire.json (#8774).
 set -euo pipefail
-if grep -qE '^(go\.work(\.sum)?$|vendor/|tools/go/|backend/scadbuddy/migrations(_agent)?/|backend/scadbuddy/filament/shopping\.py$|backend/scadbuddy/(entities|crud)/shared/|backend/tests/fixtures/((event-stream|auth|plugin-seal|workspace-seal|blob-upload|pack-dir|preset-fork|python-json|activity-title|fetch-grant|assistant-cost|filament-preset|secret|payload|subject|approval-hash|response-hash|pending-input|device-assertion|cost-refusal|unstorable)-vectors|unknown-tray-vectors|unknown-trays-block)\.json$|docs/inventory-model/|scripts/generate-go-client\.(sh|jq)$|\.github/scripts/generate-go-client-jq\.test\.sh$|\.github/workflows/(ci|go-module-ci)\.yml$|\.github/scripts/select-go(\.test)?\.sh$|\.github/scripts/changed-paths\.sh$|agent/test/fixtures/rate-limit-reset-vectors\.json$|test-fixtures/filament/(preset-wire|tag-uid-vectors)\.json$|test-fixtures/inventory/invoice-text-wire\.json$)'; then
+if grep -qE '^(go\.work(\.sum)?$|vendor/|tools/go/|backend/scadbuddy/migrations(_agent)?/|backend/scadbuddy/filament/shopping\.py$|backend/scadbuddy/(entities|crud)/shared/|backend/tests/fixtures/((event-stream|auth|plugin-seal|workspace-seal|blob-upload|pack-dir|preset-fork|preset-use|python-json|activity-title|fetch-grant|assistant-cost|filament-preset|secret|payload|subject|approval-hash|response-hash|pending-input|device-assertion|cost-refusal|unstorable)-vectors|unknown-tray-vectors|unknown-trays-block)\.json$|docs/inventory-model/|scripts/generate-go-client\.(sh|jq)$|\.github/scripts/generate-go-client-jq\.test\.sh$|\.github/workflows/(ci|go-module-ci)\.yml$|\.github/scripts/select-go(\.test)?\.sh$|\.github/scripts/changed-paths\.sh$|agent/test/fixtures/rate-limit-reset-vectors\.json$|test-fixtures/filament/(preset-wire|tag-uid-vectors)\.json$|test-fixtures/inventory/invoice-text-wire\.json$)'; then
   echo true
 else
   echo false

@@ -405,6 +405,42 @@ def test_a_lan_starts_warnings_are_the_runs() -> None:
     assert finish_run(None, planned, outcomes).warnings == [left]
 
 
+def test_what_the_slicer_said_of_a_plate_is_in_the_runs_warnings() -> None:
+    """#10165: a sliced plate's warnings reach the run's, after the plan's,
+    also for a run queued on a busy printer, which has started nothing."""
+    from scadbuddy.bambuddy.filaments import FilamentWarning, slicer_warnings
+
+    planned_warning = FilamentWarning(kind="mixed-materials", message="PLA and PETG.")
+    planned = PlannedRun(
+        library_file_id=41,
+        printer_id=1,
+        nozzle_size="0.4",
+        copies=1,
+        options=PrintOptions(),
+        plates=[],
+        path="native",
+        lan_start=True,
+        warnings=[planned_warning],
+    )
+    floating = "It seems object part.stl has floating regions."
+    said = slicer_warnings([floating, " ", f"{floating} ", "Large overhangs."], 2)
+    assert said == [
+        FilamentWarning(kind="slicer", plate_id=2, message=floating),
+        FilamentWarning(kind="slicer", plate_id=2, message="Large overhangs."),
+    ]
+    assert said[0].model_dump() == {
+        "kind": "slicer",
+        "slot_id": None,
+        "plate_id": 2,
+        "message": floating,
+    }
+    outcome = QueueOutcome(sliced_library_file_id=77, printer_id=1, lan=OURS)
+    started = finish_run(None, planned, [outcome], slice_warnings=said)
+    assert started.warnings == [planned_warning, *said]
+    queued = finish_run(None, planned, [], slice_warnings=said)
+    assert queued.warnings == [planned_warning, *said]
+
+
 SECOND = LanStarted(subtask_name="scadbuddy-abcd1234-p1-c2", started_at=at(hours=2), plate_id=1)
 
 

@@ -6,6 +6,11 @@ import type { Operation } from './registry.js'
 
 /** Backend operations deliberately left without a tool, each with the reason. */
 export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
+  {
+    operation: 'GET /api/v1/print/outputs/{output_id}/printer.3mf',
+    reason:
+      'The project for a printer in one request that stays open while the file is made, kept for callers of an older build. download_3mf makes the same file as an operation it can follow (#10194): POST …/printer-export, then GET …/printer-exports/{sha256}/printer.3mf.',
+  },
   ...(
     [
       'POST /api/v1/filament/invoices/{invoice_id}/file',
@@ -652,7 +657,7 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
   ).map((operation) => ({
     operation,
     reason:
-      "Serves Bambuddy's picture of a queue item or a printer's job to the Prints page (#3742); list_print_queue " +
+      "Serves Bambuddy's picture of a queue item or a printer's job to the History page (#3742); list_print_queue " +
       'and get_printers_now give its URL as `picture`, and an agent has no use for the bytes.',
   })),
   ...(['GET /api/v1/print/models/{slug}/projects', 'PUT /api/v1/print/models/{slug}/project'] as const).map(

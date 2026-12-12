@@ -40,6 +40,7 @@ from scadbuddy.auth.service_credentials import (
 from scadbuddy.bambuddy.archive_cache import ArchiveCache
 from scadbuddy.bambuddy.client import BambuddyClient, client_for
 from scadbuddy.bambuddy.follow import FollowActivities, Follower
+from scadbuddy.bambuddy.layout_child import ChildLayouts
 from scadbuddy.bambuddy.operations import bambuddy_kinds_over
 from scadbuddy.bambuddy.output_reader import REMOTE_TIMEOUT, RemoteBlobs, RemoteOutputs
 from scadbuddy.bambuddy.progress import (
@@ -51,6 +52,7 @@ from scadbuddy.bambuddy.progress import (
     run_reader,
 )
 from scadbuddy.bambuddy.runs import newest_failed_from
+from scadbuddy.bambuddy.send import Layouts, use_layouts
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.core.config import ACTIVITY_TIMEOUT_MARGIN, INSTALL_CONCURRENCY, Config
 from scadbuddy.core.logging import configure_logging
@@ -59,7 +61,7 @@ from scadbuddy.core.metrics import Metrics, MetricsRole
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.settings import NoDatabaseSettings, Settings
 from scadbuddy.core.tracing import configure_tracing
-from scadbuddy.crud.client import CrudClient, wait_for_areas
+from scadbuddy.crud.client import READ_BUDGET, CrudClient, wait_for_areas
 from scadbuddy.crud.operations import RemoteOperationStore
 from scadbuddy.crud.print import (
     RemoteBbPull,
@@ -68,6 +70,7 @@ from scadbuddy.crud.print import (
     RemoteFilamentSync,
     RemoteFilamentTrays,
     RemoteLanImports,
+    RemoteMeshRepairs,
     RemoteNativeSlices,
     RemoteOutcomes,
     RemoteOutputPrints,
@@ -125,6 +128,7 @@ from scadbuddy.printers.store import PrinterStore
 from scadbuddy.printers.watch import WatchActivities
 from scadbuddy.rack.usage import lan_settle_hook, settle_hook
 from scadbuddy.render.jobs import prune_revision_exports
+from scadbuddy.render.repair import RepairerSource, use_repairer
 from scadbuddy.render.runner import probe_openscad_version
 from scadbuddy.slicing.catalogue import slices_native, warm_catalogue
 from scadbuddy.slicing.profiles import Profiles
@@ -160,6 +164,12 @@ from scadbuddy.workflows.flow_activities import FlowActivities, FlowTaskActiviti
 from scadbuddy.workflows.flow_grants import FlowGrants
 from scadbuddy.workflows.flow_routes import FlowRoutes, api_client
 from scadbuddy.workflows.flows_client import connect_flows
+from scadbuddy.workflows.mesh_repair import (
+    MeshRepairActivities,
+    StoredRepairs,
+    UploadedRepairs,
+    mesh_repair_worker,
+)
 from scadbuddy.workflows.operation_activities import operation_activities
 from scadbuddy.workflows.pipeline_activities import PipelineActivities
 from scadbuddy.workflows.pipelines import TRANSFER
@@ -254,8 +264,8 @@ def build_worker_deps(
     uploads' rows, ``leases`` the library leases and pin holds, ``slots`` the install
     slots, each through the API's CRUD routes
     (#5298): the worker holds no database. Its caller closes their clients. ``blob_uploads``
-    stores its pieces and outputs through core's area blobs (#8584, `render_uploads`);
-    the store closes it."""
+    stores its pieces and outputs, and its mesh repairs' repaired files (#10217),
+    through core's area blobs (#8584, `render_uploads`); the store closes it."""
     backend = current.store_backend
     if backend == "local":
         raise LocalStoreRefusedError(LOCAL_STORE_REFUSED)
@@ -316,6 +326,9 @@ def build_worker_deps(
         fonts_mirror=store.fonts,
         remote_assets=store.remote_assets,
         stored_solid_concurrency=stored_solid_concurrency(store.source),
+        # Through core's area blobs, on the one port this pod reaches (#10217); with the
+        # uploads off (`render_uploads`), the worker keeps no repaired file.
+        repaired=None if blob_uploads is None else UploadedRepairs(blob_uploads),
     )
     # #9626: the caps saved in Settings, now and on each change the worker reads.
     apply_saved_caps(store, config, current)
@@ -351,6 +364,7 @@ def worker_deps_from_state(state: AppState) -> WorkerDeps:
         remote_assets=state.store.remote_assets,
         openscad_version=state.openscad_version or "",
         stored_solid_concurrency=stored_solid_concurrency(state.store.source),
+        repaired=None if state.store.content is None else StoredRepairs(state.store.content),
     )
 
 
@@ -560,17 +574,22 @@ async def _poll(
             seconds=config.render_timeout + ACTIVITY_TIMEOUT_MARGIN
         ),
     )
-    await _serve_versioned(
-        client,
-        [worker],
-        stop,
-        build_id=build_id,
-        deployment_name=DEPLOYMENT_NAME,
-        task_queue=settings.temporal_task_queue_render,
-        drain_timeout=2 * config.activity_timeout + 120 if drain else None,
-        stop_now=stop_now,
-        ready=(settings.temporal_task_queue_render, routed) if routed is not None else None,
-    )
+    # The mesh repair's own queue (#10190), beside the render queue and outside its
+    # deployment version: it polls before the render worker does and stops after it.
+    async with mesh_repair_worker(
+        client, settings.temporal_task_queue_render, MeshRepairActivities(deps.repaired)
+    ):
+        await _serve_versioned(
+            client,
+            [worker],
+            stop,
+            build_id=build_id,
+            deployment_name=DEPLOYMENT_NAME,
+            task_queue=settings.temporal_task_queue_render,
+            drain_timeout=2 * config.activity_timeout + 120 if drain else None,
+            stop_now=stop_now,
+            ready=(settings.temporal_task_queue_render, routed) if routed is not None else None,
+        )
 
 
 async def _until_written(write: Callable[[], Awaitable[None]], failed: str) -> None:
@@ -1046,7 +1065,9 @@ def render_crud(settings: Settings, metrics: Metrics | None = None) -> CrudClien
             " http://scadbuddy:8082"
         )
     credential = ServiceAuth(exchange_source("render", settings))
-    return CrudClient(settings.api_internal_url, "render", credential, metrics=metrics)
+    return CrudClient(
+        settings.api_internal_url, "render", credential, metrics=metrics, read_budget=READ_BUDGET
+    )
 
 
 def render_uploads(settings: Settings, crud: CrudClient) -> ApiUploads | None:
@@ -1307,7 +1328,9 @@ def build_print_deps(settings: Settings, crud: CrudClient | None = None) -> Prin
     # Every store below goes through the API's CRUD routes, so it holds no pool (#5298).
     credential = ServiceAuth(exchange_source("print", settings))
     metrics = worker_metrics(settings, "print")
-    crud = crud or CrudClient(settings.api_internal_url, "print", credential, metrics=metrics)
+    crud = crud or CrudClient(
+        settings.api_internal_url, "print", credential, metrics=metrics, read_budget=READ_BUDGET
+    )
     # Called from threads (`asyncio.to_thread`), so blocking. The settings store closes it.
     blocking = crud.blocking()
     settings_store = RemoteSettingsStore(blocking)
@@ -1407,7 +1430,8 @@ def build_print_deps(settings: Settings, crud: CrudClient | None = None) -> Prin
         read_run=run_reader(lan, bambuddy_client, links, uploads=uploads),
     )
     # The image's profiles, read once for the dialog's starts and the runs' reuse keys,
-    # with ScadBuddy's own filament presets (#7176); no Bambuddy local preset (#7244).
+    # with ScadBuddy's own filament and process presets (#7176, #9991); no Bambuddy local
+    # preset (#7244).
     native = native_slice_starter(
         settings,
         Profiles.installed(settings.slicer_profiles_dir, own=RemoteFilamentPresets(crud)),
@@ -1549,6 +1573,7 @@ PRINT_CRUD_AREAS = frozenset(
         "sensor-notify",
         "own-presets",
         "unknown-trays",
+        "mesh-repairs",
     }
 )
 
@@ -1574,6 +1599,10 @@ async def run_print_worker(
         )
     deps = await asyncio.to_thread(build_print_deps, settings, crud)
     warming: asyncio.Task[None] | None = None
+    repairs_replaced: RepairerSource | None = None
+    repairs_set = False
+    layouts_replaced: Layouts | None = None
+    layouts_set = False
     try:
         # During a roll the API pod may be older than this worker: read the settings and
         # poll Temporal only once it serves every area the worker calls.
@@ -1587,6 +1616,14 @@ async def run_print_worker(
             slices_native(deps.settings_store),
         )
         await deps.events.start()
+        # This process runs no mesh repair of its own (#10190): the API's route does.
+        # It keeps no repaired file either (#10237): the blob store holds it.
+        mesh_repairs = RemoteMeshRepairs(deps.crud)
+        repairs_replaced = use_repairer(lambda: mesh_repairs.repaired, keep=False)
+        repairs_set = True
+        # Each layout runs in a child process, one at a time (#10237).
+        layouts_replaced = use_layouts(ChildLayouts())
+        layouts_set = True
         client = await _own_client(settings, client, SERVICE_NAMES["bambuddy"])
         queue = settings.temporal_task_queue_bambuddy
         build_id = settings.revision
@@ -1625,6 +1662,10 @@ async def run_print_worker(
                 server.should_exit = True
                 await serving
     finally:
+        if layouts_set:
+            use_layouts(layouts_replaced)
+        if repairs_set:
+            use_repairer(repairs_replaced)
         if warming is not None:
             warming.cancel()
             await asyncio.gather(warming, return_exceptions=True)
@@ -1683,7 +1724,13 @@ async def run_projects_worker(
         runtime = worker_runtime(SERVICE_NAMES["projects"])
         # #5298: flow runs, decisions, grants, operations, tasks and payload keys through the
         # API's CRUD routes. A key comes sealed and is opened here with the KEK (plan D10).
-        crud = CrudClient(settings.api_internal_url, "projects", credential, metrics=metrics)
+        crud = CrudClient(
+            settings.api_internal_url,
+            "projects",
+            credential,
+            metrics=metrics,
+            read_budget=READ_BUDGET,
+        )
         keys = RemotePayloadKeys(crud, kek)
         client = await connect_flows(
             settings.temporal_address, settings.temporal_namespace, keys, runtime=runtime

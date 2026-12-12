@@ -5,6 +5,7 @@ package models
 
 import (
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91 "github.com/microsoft/kiota-abstractions-go/serialization"
+	i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e "time"
 )
 
 // PrintCheck what the run would refuse for the dialog's choices before Print (#755, #760). “errors“ holds the run's 422 detail word for word (#758 review); “warnings“ what it would carry back as advisories.
@@ -13,24 +14,214 @@ type PrintCheck struct {
 	additionalData map[string]any
 	// The errors property
 	errors []string
+	// The filament_print_wide property
+	filament_print_wide i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	// The filament_process_values property
+	filament_process_values []SlotProcessValuesable
+	// The filament_values_unknown property
+	filament_values_unknown *bool
+	// The mesh_repair property
+	mesh_repair RepairReportable
+	// The mesh_repair_pending property
+	mesh_repair_pending *bool
+	// The mesh_repair_running_s property
+	mesh_repair_running_s PrintCheck_PrintCheck_mesh_repair_running_sable
+	// The mesh_repair_started_at property
+	mesh_repair_started_at PrintCheck_PrintCheck_mesh_repair_started_atable
 	// The nozzle_plan property
 	nozzle_plan NozzlePlanable
 	// The objects property
 	objects PrintCheck_PrintCheck_objectsable
 	// The prime_tower property
 	prime_tower TowerCheckable
+	// The prime_tower_pending property
+	prime_tower_pending *bool
 	// The process_inexact property
 	process_inexact []string
 	// The process_part_settings property
 	process_part_settings PartSettingsable
 	// The rack property
 	rack RackPickViewable
+	// The slot_inexact property
+	slot_inexact PrintCheck_slot_inexactable
 	// The slot_part_settings property
 	slot_part_settings i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	// The unknown_trays property
 	unknown_trays []UnknownSpoolRefable
 	// The warnings property
 	warnings []FilamentWarningable
+}
+
+// PrintCheck_PrintCheck_mesh_repair_running_s composed type wrapper for classes float64, PrintCheck_mesh_repair_running_sMember1able
+type PrintCheck_PrintCheck_mesh_repair_running_s struct {
+	// Composed type representation for type float64
+	double *float64
+	// Composed type representation for type PrintCheck_mesh_repair_running_sMember1able
+	printCheck_mesh_repair_running_sMember1 PrintCheck_mesh_repair_running_sMember1able
+}
+
+// NewPrintCheck_PrintCheck_mesh_repair_running_s instantiates a new PrintCheck_PrintCheck_mesh_repair_running_s and sets the default values.
+func NewPrintCheck_PrintCheck_mesh_repair_running_s() *PrintCheck_PrintCheck_mesh_repair_running_s {
+	m := &PrintCheck_PrintCheck_mesh_repair_running_s{}
+	return m
+}
+
+// CreatePrintCheck_PrintCheck_mesh_repair_running_sFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreatePrintCheck_PrintCheck_mesh_repair_running_sFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewPrintCheck_PrintCheck_mesh_repair_running_s()
+	if parseNode != nil {
+		if val, err := parseNode.GetFloat64Value(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetDouble(val)
+		} else if val, err := parseNode.GetObjectValue(CreatePrintCheck_mesh_repair_running_sMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(PrintCheck_mesh_repair_running_sMember1able); ok {
+				result.SetPrintCheckMeshRepairRunningSMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetDouble gets the double property value. Composed type representation for type float64
+// returns a *float64 when successful
+func (m *PrintCheck_PrintCheck_mesh_repair_running_s) GetDouble() *float64 {
+	return m.double
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *PrintCheck_PrintCheck_mesh_repair_running_s) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *PrintCheck_PrintCheck_mesh_repair_running_s) GetIsComposedType() bool {
+	return true
+}
+
+// GetPrintCheckMeshRepairRunningSMember1 gets the PrintCheck_mesh_repair_running_sMember1 property value. Composed type representation for type PrintCheck_mesh_repair_running_sMember1able
+// returns a PrintCheck_mesh_repair_running_sMember1able when successful
+func (m *PrintCheck_PrintCheck_mesh_repair_running_s) GetPrintCheckMeshRepairRunningSMember1() PrintCheck_mesh_repair_running_sMember1able {
+	return m.printCheck_mesh_repair_running_sMember1
+}
+
+// Serialize serializes information the current object
+func (m *PrintCheck_PrintCheck_mesh_repair_running_s) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetDouble() != nil {
+		err := writer.WriteFloat64Value("", m.GetDouble())
+		if err != nil {
+			return err
+		}
+	} else if m.GetPrintCheckMeshRepairRunningSMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetPrintCheckMeshRepairRunningSMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetDouble sets the double property value. Composed type representation for type float64
+func (m *PrintCheck_PrintCheck_mesh_repair_running_s) SetDouble(value *float64) {
+	m.double = value
+}
+
+// SetPrintCheckMeshRepairRunningSMember1 sets the PrintCheck_mesh_repair_running_sMember1 property value. Composed type representation for type PrintCheck_mesh_repair_running_sMember1able
+func (m *PrintCheck_PrintCheck_mesh_repair_running_s) SetPrintCheckMeshRepairRunningSMember1(value PrintCheck_mesh_repair_running_sMember1able) {
+	m.printCheck_mesh_repair_running_sMember1 = value
+}
+
+// PrintCheck_PrintCheck_mesh_repair_started_at composed type wrapper for classes i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time, PrintCheck_mesh_repair_started_atMember1able
+type PrintCheck_PrintCheck_mesh_repair_started_at struct {
+	// Composed type representation for type i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
+	dateTimeOffset *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
+	// Composed type representation for type PrintCheck_mesh_repair_started_atMember1able
+	printCheck_mesh_repair_started_atMember1 PrintCheck_mesh_repair_started_atMember1able
+}
+
+// NewPrintCheck_PrintCheck_mesh_repair_started_at instantiates a new PrintCheck_PrintCheck_mesh_repair_started_at and sets the default values.
+func NewPrintCheck_PrintCheck_mesh_repair_started_at() *PrintCheck_PrintCheck_mesh_repair_started_at {
+	m := &PrintCheck_PrintCheck_mesh_repair_started_at{}
+	return m
+}
+
+// CreatePrintCheck_PrintCheck_mesh_repair_started_atFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreatePrintCheck_PrintCheck_mesh_repair_started_atFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewPrintCheck_PrintCheck_mesh_repair_started_at()
+	if parseNode != nil {
+		if val, err := parseNode.GetTimeValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetDateTimeOffset(val)
+		} else if val, err := parseNode.GetObjectValue(CreatePrintCheck_mesh_repair_started_atMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(PrintCheck_mesh_repair_started_atMember1able); ok {
+				result.SetPrintCheckMeshRepairStartedAtMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetDateTimeOffset gets the DateTimeOffset property value. Composed type representation for type i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
+// returns a *Time when successful
+func (m *PrintCheck_PrintCheck_mesh_repair_started_at) GetDateTimeOffset() *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time {
+	return m.dateTimeOffset
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *PrintCheck_PrintCheck_mesh_repair_started_at) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *PrintCheck_PrintCheck_mesh_repair_started_at) GetIsComposedType() bool {
+	return true
+}
+
+// GetPrintCheckMeshRepairStartedAtMember1 gets the PrintCheck_mesh_repair_started_atMember1 property value. Composed type representation for type PrintCheck_mesh_repair_started_atMember1able
+// returns a PrintCheck_mesh_repair_started_atMember1able when successful
+func (m *PrintCheck_PrintCheck_mesh_repair_started_at) GetPrintCheckMeshRepairStartedAtMember1() PrintCheck_mesh_repair_started_atMember1able {
+	return m.printCheck_mesh_repair_started_atMember1
+}
+
+// Serialize serializes information the current object
+func (m *PrintCheck_PrintCheck_mesh_repair_started_at) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetDateTimeOffset() != nil {
+		err := writer.WriteTimeValue("", m.GetDateTimeOffset())
+		if err != nil {
+			return err
+		}
+	} else if m.GetPrintCheckMeshRepairStartedAtMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetPrintCheckMeshRepairStartedAtMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetDateTimeOffset sets the DateTimeOffset property value. Composed type representation for type i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
+func (m *PrintCheck_PrintCheck_mesh_repair_started_at) SetDateTimeOffset(value *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time) {
+	m.dateTimeOffset = value
+}
+
+// SetPrintCheckMeshRepairStartedAtMember1 sets the PrintCheck_mesh_repair_started_atMember1 property value. Composed type representation for type PrintCheck_mesh_repair_started_atMember1able
+func (m *PrintCheck_PrintCheck_mesh_repair_started_at) SetPrintCheckMeshRepairStartedAtMember1(value PrintCheck_mesh_repair_started_atMember1able) {
+	m.printCheck_mesh_repair_started_atMember1 = value
 }
 
 // PrintCheck_PrintCheck_objects composed type wrapper for classes int32, PrintCheck_objectsMember1able
@@ -119,6 +310,22 @@ func (m *PrintCheck_PrintCheck_objects) SetPrintCheckObjectsMember1(value PrintC
 	m.printCheck_objectsMember1 = value
 }
 
+type PrintCheck_PrintCheck_mesh_repair_running_sable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetDouble() *float64
+	GetPrintCheckMeshRepairRunningSMember1() PrintCheck_mesh_repair_running_sMember1able
+	SetDouble(value *float64)
+	SetPrintCheckMeshRepairRunningSMember1(value PrintCheck_mesh_repair_running_sMember1able)
+}
+
+type PrintCheck_PrintCheck_mesh_repair_started_atable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetDateTimeOffset() *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
+	GetPrintCheckMeshRepairStartedAtMember1() PrintCheck_mesh_repair_started_atMember1able
+	SetDateTimeOffset(value *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time)
+	SetPrintCheckMeshRepairStartedAtMember1(value PrintCheck_mesh_repair_started_atMember1able)
+}
+
 type PrintCheck_PrintCheck_objectsable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetInteger() *int32
@@ -131,6 +338,12 @@ type PrintCheck_PrintCheck_objectsable interface {
 func NewPrintCheck() *PrintCheck {
 	m := &PrintCheck{}
 	m.SetAdditionalData(make(map[string]any))
+	filament_values_unknownValue := false
+	m.SetFilamentValuesUnknown(&filament_values_unknownValue)
+	mesh_repair_pendingValue := false
+	m.SetMeshRepairPending(&mesh_repair_pendingValue)
+	prime_tower_pendingValue := false
+	m.SetPrimeTowerPending(&prime_tower_pendingValue)
 	return m
 }
 
@@ -172,6 +385,82 @@ func (m *PrintCheck) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		return nil
 	}
+	res["filament_print_wide"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.CreateUntypedNodeFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFilamentPrintWide(val.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable))
+		}
+		return nil
+	}
+	res["filament_process_values"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetCollectionOfObjectValues(CreateSlotProcessValuesFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			res := make([]SlotProcessValuesable, len(val))
+			for i, v := range val {
+				if v != nil {
+					res[i] = v.(SlotProcessValuesable)
+				}
+			}
+			m.SetFilamentProcessValues(res)
+		}
+		return nil
+	}
+	res["filament_values_unknown"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFilamentValuesUnknown(val)
+		}
+		return nil
+	}
+	res["mesh_repair"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateRepairReportFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetMeshRepair(val.(RepairReportable))
+		}
+		return nil
+	}
+	res["mesh_repair_pending"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetMeshRepairPending(val)
+		}
+		return nil
+	}
+	res["mesh_repair_running_s"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreatePrintCheck_PrintCheck_mesh_repair_running_sFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetMeshRepairRunningS(val.(PrintCheck_PrintCheck_mesh_repair_running_sable))
+		}
+		return nil
+	}
+	res["mesh_repair_started_at"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreatePrintCheck_PrintCheck_mesh_repair_started_atFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetMeshRepairStartedAt(val.(PrintCheck_PrintCheck_mesh_repair_started_atable))
+		}
+		return nil
+	}
 	res["nozzle_plan"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreateNozzlePlanFromDiscriminatorValue)
 		if err != nil {
@@ -199,6 +488,16 @@ func (m *PrintCheck) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		if val != nil {
 			m.SetPrimeTower(val.(TowerCheckable))
+		}
+		return nil
+	}
+	res["prime_tower_pending"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetPrimeTowerPending(val)
 		}
 		return nil
 	}
@@ -235,6 +534,16 @@ func (m *PrintCheck) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		if val != nil {
 			m.SetRack(val.(RackPickViewable))
+		}
+		return nil
+	}
+	res["slot_inexact"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreatePrintCheck_slot_inexactFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSlotInexact(val.(PrintCheck_slot_inexactable))
 		}
 		return nil
 	}
@@ -283,6 +592,48 @@ func (m *PrintCheck) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 	return res
 }
 
+// GetFilamentPrintWide gets the filament_print_wide property value. The filament_print_wide property
+// returns a UntypedNodeable when successful
+func (m *PrintCheck) GetFilamentPrintWide() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable {
+	return m.filament_print_wide
+}
+
+// GetFilamentProcessValues gets the filament_process_values property value. The filament_process_values property
+// returns a []SlotProcessValuesable when successful
+func (m *PrintCheck) GetFilamentProcessValues() []SlotProcessValuesable {
+	return m.filament_process_values
+}
+
+// GetFilamentValuesUnknown gets the filament_values_unknown property value. The filament_values_unknown property
+// returns a *bool when successful
+func (m *PrintCheck) GetFilamentValuesUnknown() *bool {
+	return m.filament_values_unknown
+}
+
+// GetMeshRepair gets the mesh_repair property value. The mesh_repair property
+// returns a RepairReportable when successful
+func (m *PrintCheck) GetMeshRepair() RepairReportable {
+	return m.mesh_repair
+}
+
+// GetMeshRepairPending gets the mesh_repair_pending property value. The mesh_repair_pending property
+// returns a *bool when successful
+func (m *PrintCheck) GetMeshRepairPending() *bool {
+	return m.mesh_repair_pending
+}
+
+// GetMeshRepairRunningS gets the mesh_repair_running_s property value. The mesh_repair_running_s property
+// returns a PrintCheck_PrintCheck_mesh_repair_running_sable when successful
+func (m *PrintCheck) GetMeshRepairRunningS() PrintCheck_PrintCheck_mesh_repair_running_sable {
+	return m.mesh_repair_running_s
+}
+
+// GetMeshRepairStartedAt gets the mesh_repair_started_at property value. The mesh_repair_started_at property
+// returns a PrintCheck_PrintCheck_mesh_repair_started_atable when successful
+func (m *PrintCheck) GetMeshRepairStartedAt() PrintCheck_PrintCheck_mesh_repair_started_atable {
+	return m.mesh_repair_started_at
+}
+
 // GetNozzlePlan gets the nozzle_plan property value. The nozzle_plan property
 // returns a NozzlePlanable when successful
 func (m *PrintCheck) GetNozzlePlan() NozzlePlanable {
@@ -301,6 +652,12 @@ func (m *PrintCheck) GetPrimeTower() TowerCheckable {
 	return m.prime_tower
 }
 
+// GetPrimeTowerPending gets the prime_tower_pending property value. The prime_tower_pending property
+// returns a *bool when successful
+func (m *PrintCheck) GetPrimeTowerPending() *bool {
+	return m.prime_tower_pending
+}
+
 // GetProcessInexact gets the process_inexact property value. The process_inexact property
 // returns a []string when successful
 func (m *PrintCheck) GetProcessInexact() []string {
@@ -317,6 +674,12 @@ func (m *PrintCheck) GetProcessPartSettings() PartSettingsable {
 // returns a RackPickViewable when successful
 func (m *PrintCheck) GetRack() RackPickViewable {
 	return m.rack
+}
+
+// GetSlotInexact gets the slot_inexact property value. The slot_inexact property
+// returns a PrintCheck_slot_inexactable when successful
+func (m *PrintCheck) GetSlotInexact() PrintCheck_slot_inexactable {
+	return m.slot_inexact
 }
 
 // GetSlotPartSettings gets the slot_part_settings property value. The slot_part_settings property
@@ -346,6 +709,54 @@ func (m *PrintCheck) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c
 		}
 	}
 	{
+		err := writer.WriteObjectValue("filament_print_wide", m.GetFilamentPrintWide())
+		if err != nil {
+			return err
+		}
+	}
+	if m.GetFilamentProcessValues() != nil {
+		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetFilamentProcessValues()))
+		for i, v := range m.GetFilamentProcessValues() {
+			if v != nil {
+				cast[i] = v.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable)
+			}
+		}
+		err := writer.WriteCollectionOfObjectValues("filament_process_values", cast)
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteBoolValue("filament_values_unknown", m.GetFilamentValuesUnknown())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("mesh_repair", m.GetMeshRepair())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteBoolValue("mesh_repair_pending", m.GetMeshRepairPending())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("mesh_repair_running_s", m.GetMeshRepairRunningS())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("mesh_repair_started_at", m.GetMeshRepairStartedAt())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteObjectValue("nozzle_plan", m.GetNozzlePlan())
 		if err != nil {
 			return err
@@ -359,6 +770,12 @@ func (m *PrintCheck) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c
 	}
 	{
 		err := writer.WriteObjectValue("prime_tower", m.GetPrimeTower())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteBoolValue("prime_tower_pending", m.GetPrimeTowerPending())
 		if err != nil {
 			return err
 		}
@@ -377,6 +794,12 @@ func (m *PrintCheck) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c
 	}
 	{
 		err := writer.WriteObjectValue("rack", m.GetRack())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("slot_inexact", m.GetSlotInexact())
 		if err != nil {
 			return err
 		}
@@ -430,6 +853,41 @@ func (m *PrintCheck) SetErrors(value []string) {
 	m.errors = value
 }
 
+// SetFilamentPrintWide sets the filament_print_wide property value. The filament_print_wide property
+func (m *PrintCheck) SetFilamentPrintWide(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable) {
+	m.filament_print_wide = value
+}
+
+// SetFilamentProcessValues sets the filament_process_values property value. The filament_process_values property
+func (m *PrintCheck) SetFilamentProcessValues(value []SlotProcessValuesable) {
+	m.filament_process_values = value
+}
+
+// SetFilamentValuesUnknown sets the filament_values_unknown property value. The filament_values_unknown property
+func (m *PrintCheck) SetFilamentValuesUnknown(value *bool) {
+	m.filament_values_unknown = value
+}
+
+// SetMeshRepair sets the mesh_repair property value. The mesh_repair property
+func (m *PrintCheck) SetMeshRepair(value RepairReportable) {
+	m.mesh_repair = value
+}
+
+// SetMeshRepairPending sets the mesh_repair_pending property value. The mesh_repair_pending property
+func (m *PrintCheck) SetMeshRepairPending(value *bool) {
+	m.mesh_repair_pending = value
+}
+
+// SetMeshRepairRunningS sets the mesh_repair_running_s property value. The mesh_repair_running_s property
+func (m *PrintCheck) SetMeshRepairRunningS(value PrintCheck_PrintCheck_mesh_repair_running_sable) {
+	m.mesh_repair_running_s = value
+}
+
+// SetMeshRepairStartedAt sets the mesh_repair_started_at property value. The mesh_repair_started_at property
+func (m *PrintCheck) SetMeshRepairStartedAt(value PrintCheck_PrintCheck_mesh_repair_started_atable) {
+	m.mesh_repair_started_at = value
+}
+
 // SetNozzlePlan sets the nozzle_plan property value. The nozzle_plan property
 func (m *PrintCheck) SetNozzlePlan(value NozzlePlanable) {
 	m.nozzle_plan = value
@@ -445,6 +903,11 @@ func (m *PrintCheck) SetPrimeTower(value TowerCheckable) {
 	m.prime_tower = value
 }
 
+// SetPrimeTowerPending sets the prime_tower_pending property value. The prime_tower_pending property
+func (m *PrintCheck) SetPrimeTowerPending(value *bool) {
+	m.prime_tower_pending = value
+}
+
 // SetProcessInexact sets the process_inexact property value. The process_inexact property
 func (m *PrintCheck) SetProcessInexact(value []string) {
 	m.process_inexact = value
@@ -458,6 +921,11 @@ func (m *PrintCheck) SetProcessPartSettings(value PartSettingsable) {
 // SetRack sets the rack property value. The rack property
 func (m *PrintCheck) SetRack(value RackPickViewable) {
 	m.rack = value
+}
+
+// SetSlotInexact sets the slot_inexact property value. The slot_inexact property
+func (m *PrintCheck) SetSlotInexact(value PrintCheck_slot_inexactable) {
+	m.slot_inexact = value
 }
 
 // SetSlotPartSettings sets the slot_part_settings property value. The slot_part_settings property
@@ -479,22 +947,40 @@ type PrintCheckable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.AdditionalDataHolder
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetErrors() []string
+	GetFilamentPrintWide() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	GetFilamentProcessValues() []SlotProcessValuesable
+	GetFilamentValuesUnknown() *bool
+	GetMeshRepair() RepairReportable
+	GetMeshRepairPending() *bool
+	GetMeshRepairRunningS() PrintCheck_PrintCheck_mesh_repair_running_sable
+	GetMeshRepairStartedAt() PrintCheck_PrintCheck_mesh_repair_started_atable
 	GetNozzlePlan() NozzlePlanable
 	GetObjects() PrintCheck_PrintCheck_objectsable
 	GetPrimeTower() TowerCheckable
+	GetPrimeTowerPending() *bool
 	GetProcessInexact() []string
 	GetProcessPartSettings() PartSettingsable
 	GetRack() RackPickViewable
+	GetSlotInexact() PrintCheck_slot_inexactable
 	GetSlotPartSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	GetUnknownTrays() []UnknownSpoolRefable
 	GetWarnings() []FilamentWarningable
 	SetErrors(value []string)
+	SetFilamentPrintWide(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
+	SetFilamentProcessValues(value []SlotProcessValuesable)
+	SetFilamentValuesUnknown(value *bool)
+	SetMeshRepair(value RepairReportable)
+	SetMeshRepairPending(value *bool)
+	SetMeshRepairRunningS(value PrintCheck_PrintCheck_mesh_repair_running_sable)
+	SetMeshRepairStartedAt(value PrintCheck_PrintCheck_mesh_repair_started_atable)
 	SetNozzlePlan(value NozzlePlanable)
 	SetObjects(value PrintCheck_PrintCheck_objectsable)
 	SetPrimeTower(value TowerCheckable)
+	SetPrimeTowerPending(value *bool)
 	SetProcessInexact(value []string)
 	SetProcessPartSettings(value PartSettingsable)
 	SetRack(value RackPickViewable)
+	SetSlotInexact(value PrintCheck_slot_inexactable)
 	SetSlotPartSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
 	SetUnknownTrays(value []UnknownSpoolRefable)
 	SetWarnings(value []FilamentWarningable)

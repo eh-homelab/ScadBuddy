@@ -2,7 +2,7 @@ import { trace } from '@opentelemetry/api'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { useState, type ComponentProps } from 'react'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { api } from '../api/client'
+import { api, printRunPoll } from '../api/client'
 import type { Job, Output, Settings } from '../api/types'
 import { bridge } from '../agent/bridge'
 import { NO_EXTRA, type InputsExtra } from '../lib/inputs'
@@ -391,6 +391,120 @@ describe('keyboard focus and announcements (#967)', () => {
     await waitFor(() => expect(download).not.toHaveAttribute('aria-disabled', 'true'))
     expect(download).toHaveFocus()
     await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent('Downloaded'))
+  })
+
+  it('makes the project for the printer as an operation, says so while it runs, then downloads it (#10164, #10194)', async () => {
+    const id = outputs[0]!.id
+    const file = `/api/v1/print/outputs/${id}/printer-exports/${'e'.repeat(64)}/printer.3mf`
+    const operation = {
+      id: 'op1',
+      kind: 'printer_export',
+      subject: `printer_export:${id}`,
+      status: 'running',
+      result: null,
+      error: null,
+      created_at: '2026-12-10T12:00:00Z',
+      finished_at: null,
+    }
+    const made = { name: `name-keychain-${id}-printer.3mf`, url: file, size: 3, sha256: 'e'.repeat(64) }
+    // The operation's read is held, so the wait can be seen.
+    let finish!: (response: Response) => void
+    const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input)
+      if (url.endsWith('/printer-export')) return Promise.resolve(Response.json(operation, { status: 202 }))
+      if (url.endsWith('/operations/op1')) return new Promise((resolve) => (finish = resolve))
+      return Promise.resolve(new Response(new Blob(['3mf'])))
+    })
+    const interval = printRunPoll.intervalMs
+    printRunPoll.intervalMs = 1
+    onTestFinished(() => {
+      printRunPoll.intervalMs = interval
+    })
+    const { user } = setup(false, job, outputs[0])
+
+    await user.click(screen.getByRole('button', { name: 'Download for printer' }))
+
+    const making = await screen.findByTestId('download-making')
+    expect(making).toHaveAttribute('role', 'status')
+    expect(making).toHaveTextContent(/^Making the file for the printer: \d+:\d\d$/)
+    expect(screen.getByRole('button', { name: 'Download for printer' })).toHaveAttribute('aria-busy', 'true')
+    await waitFor(() => expect(finish).toBeDefined())
+    finish(Response.json({ ...operation, status: 'succeeded', result: made }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('action-status')).toHaveTextContent(`Downloaded name-keychain-${id}-printer.3mf.`),
+    )
+    expect(screen.queryByTestId('download-making')).not.toBeInTheDocument()
+    expect(fetched).toHaveBeenCalledWith(file)
+  })
+
+  it("says why the printer's project was refused", async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        Response.json({ title: 'Unprocessable', status: 422, detail: 'Slot 2 has no spool.' }, { status: 422 }),
+      ),
+    )
+    const { user } = setup(false, job, outputs[0])
+
+    await user.click(screen.getByRole('button', { name: 'Download for printer' }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('action-status')).toHaveTextContent(
+        'Download for printer failed: Slot 2 has no spool.',
+      ),
+    )
+  })
+
+  it('has no download before an output exists', () => {
+    setup()
+    expect(screen.getByRole('button', { name: 'Download 3MF' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Download for printer' })).toBeDisabled()
+  })
+
+  it("says the server's reason when the saved 3MF is refused too (#10192)", async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(Response.json({ title: 'Gone', status: 410, detail: 'The file is no longer stored.' }, { status: 410 })),
+    )
+    const { user } = setup(false, job, outputs[0])
+
+    await user.click(screen.getByRole('button', { name: 'Download 3MF' }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('action-status')).toHaveTextContent('Download 3MF failed: The file is no longer stored.'),
+    )
+  })
+
+  it('keeps a download busy, and then its failure, while More is closed on a phone (#10192)', async () => {
+    // #1741 — at a phone's width the downloads are in More, which unmounts them when it closes.
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    try {
+      const held = deferred<Response>()
+      // A copy for each request: a body can be read only once.
+      vi.spyOn(globalThis, 'fetch').mockImplementation(() => held.promise.then((response) => response.clone()))
+      const { user } = setup(false, job, outputs[0])
+      await user.click(screen.getByTestId('more-actions'))
+      await user.click(screen.getByRole('button', { name: 'Download for printer' }))
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Download for printer' })).not.toBeInTheDocument())
+
+      await user.click(screen.getByTestId('more-actions'))
+      expect(screen.getByRole('button', { name: 'Download for printer' })).toHaveAttribute('aria-busy', 'true')
+      expect(screen.getByRole('button', { name: 'Download 3MF' })).toHaveAttribute('aria-disabled', 'true')
+      await user.keyboard('{Escape}')
+
+      held.release(Response.json({ status: 422, detail: 'Slot 2 has no spool.' }, { status: 422 }))
+      // In the bar itself, so it is seen with More closed.
+      expect(
+        await screen.findByText('Download for printer failed: Slot 2 has no spool.', { selector: '[role="alert"]' }),
+      ).toBeInTheDocument()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 

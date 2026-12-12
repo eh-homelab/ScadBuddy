@@ -34,7 +34,7 @@ import logging
 import math
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
@@ -60,11 +60,16 @@ from scadbuddy.filament.preset_history import FROM_3DFP, commit_written, import_
 from scadbuddy.filament.preset_mirror import mirror_pending
 from scadbuddy.filament.profile_fill import fill_quietly
 from scadbuddy.filament.sb_presets import (
+    NAME_TRIES,
+    FilamentPreset,
     FilamentPresetStore,
+    NamedDocuments,
+    NameMovedError,
     create_on,
-    document_bytes,
-    keep_document,
+    kept_name_on,
+    likely_name,
     lock_presets_on,
+    name_holder_on,
     version_on,
 )
 from scadbuddy.filament.types import SpoolTypeStore, list_edit
@@ -805,15 +810,18 @@ class _File:
 @dataclass(frozen=True)
 class _Write:
     """A fetched file's document as ScadBuddy keeps it (cleaned, the type's temperatures
-    applied), kept as blob ``key``."""
+    applied), kept as a blob under each name its write may give it (#10100)."""
 
     file: _File
-    key: str
-    sha256: str
-    doc: dict[str, Any]
+    named: NamedDocuments
     #: The keys whose values differ from the preset's current document, read before the
     #: end; ``None`` when the key has no fetched preset yet.
     changed: list[str] | None
+
+    @property
+    def doc(self) -> dict[str, Any]:
+        """The document under the file's own name."""
+        return self.named.doc
 
 
 async def import_run(
@@ -897,10 +905,10 @@ async def _import_once(
 
     pool = state.settings_store.pool
     run_id = row["id"]
-    ending = await _import(state, row, failures, printers)
+    prepared = await _import(state, row, failures, printers)
     first_presets: list[bool] = []
 
-    def finish() -> Replay:
+    def finish(ending: _Ending, last: bool = False) -> Replay:
         with pool.connection() as conn, traced_transaction(conn):
             again = idempotent(conn, "profile-fetch", key, IMPORT_ROUTE, asked)
             if again is not None:
@@ -915,7 +923,7 @@ async def _import_once(
                     "SELECT 1 FROM filament_spool_type_presets WHERE type_id = %s LIMIT 1",
                     (type_id,),
                 ).fetchone()
-                _write_presets(conn, now, ending)
+                _write_presets(conn, now, ending, last=last)
                 first_presets.append(had is None and bool(ending.presets))
                 with list_edit(conn, type_id, "presets", by):
                     SpoolTypeStore.merge_presets(conn, type_id, ending.presets)
@@ -945,7 +953,18 @@ async def _import_once(
             record(conn, "profile-fetch", key, IMPORT_ROUTE, asked, reply)
             return reply
 
-    done = await asyncio.to_thread(finish)
+    for _ in range(NAME_TRIES - 1):
+        ending = _attempt(prepared)
+        try:
+            done = await asyncio.to_thread(finish, ending)
+            break
+        except NameMovedError as moved:
+            # A name decided under the lock had no document kept (#10100): keep it, again.
+            await moved.named.keep(state.store.blobs, moved.name)
+    else:
+        # The last try skips a preset whose name moved again (#10105).
+        ending = _attempt(prepared)
+        done = await asyncio.to_thread(finish, ending, True)
     if ending.written:
         # The versions to git after the commit (#9989); a failure never fails the import.
         await commit_written(state.components.get(FILAMENT).history, pool, state.store.blobs)
@@ -970,6 +989,18 @@ async def _import_once(
             actor=row["started_by"],
         )
     return ImportOutcome.model_validate(done.body)
+
+
+def _attempt(prepared: _Ending) -> _Ending:
+    """A copy of ``prepared`` for one try of the end's transaction, whose writes
+    (`_write_presets`) fill its own lists."""
+    return replace(
+        prepared,
+        missing=list(prepared.missing),
+        presets=list(prepared.presets),
+        notes=list(prepared.notes),
+        written=list(prepared.written),
+    )
 
 
 def _stored_outcome(row: Any) -> ImportOutcome:
@@ -1043,9 +1074,18 @@ async def _import(
         doc = dict(docs[f.sha256] or {})
         for note in apply_type_temps(doc, *temps):
             ending.notes.append(f"{f.printer_model} {f.nozzle} mm: {note}")
-        key, sha256 = await keep_document(state.store.blobs, document_bytes(doc))
-        changed = await _changed_keys(own, row["type_id"], f, doc)
-        ending.writes.append(_Write(f, key, sha256, doc, changed))
+        named = NamedDocuments(doc, f.name)
+        current = await asyncio.to_thread(own.fetched, row["type_id"], f.printer_model, f.nozzle)
+        name = (
+            f.name
+            if current is None
+            else await asyncio.to_thread(likely_name, state.settings_store.pool, current.id, f.name)
+        )
+        await named.keep(state.store.blobs, f.name, name)
+        changed = (
+            None if current is None else await _changed_keys(own, current, named.document(name))
+        )
+        ending.writes.append(_Write(f, named, changed))
     settings = await asyncio.to_thread(state.settings_store.load)
     if printers and settings.bambuddy_url:
         # K values are the printers' calibrations, read through Bambuddy (Decision 12).
@@ -1126,15 +1166,13 @@ def apply_type_temps(doc: dict[str, Any], low: int | None, high: int | None) -> 
 
 
 async def _changed_keys(
-    own: FilamentPresetStore, type_id: UUID, f: _File, doc: dict[str, Any]
-) -> list[str] | None:
-    """The keys of ``doc`` that differ from the type's fetched preset of ``f``'s key;
-    ``None`` when it has none yet. Read before the write takes the presets' lock, so the
-    note it makes is best-effort: a version written meanwhile is compared against the
-    one read here."""
-    current = await asyncio.to_thread(own.fetched, type_id, f.printer_model, f.nozzle)
-    if current is None:
-        return None
+    own: FilamentPresetStore, current: FilamentPreset, doc: dict[str, Any]
+) -> list[str]:
+    """The keys of ``doc`` that differ from ``current``'s document, ``doc`` under the name
+    its write is likely to give it (`likely_name`). Read before the write takes the
+    presets' lock, so the note it makes is best-effort: a version written meanwhile is
+    compared against the one read here, and after a write under another name
+    (`NameMovedError`) ``name`` and ``filament_settings_id`` can be listed or left out wrongly."""
     old = await own.read(current.blob_key) or {}
     return sorted(k for k in {*old, *doc} if old.get(k) != doc.get(k))
 
@@ -1143,11 +1181,13 @@ async def _changed_keys(
 MAX_NAMED_KEYS: Final = 12
 
 
-def _write_presets(conn: Conn, run: Any, ending: _Ending) -> None:
+def _write_presets(conn: Conn, run: Any, ending: _Ending, *, last: bool = False) -> None:
     """Each of ``ending.writes`` made the type's ScadBuddy preset of its key: a new
     ``3dfp`` preset, or a new version of the one there when the document changed
     (Decision 3), each a note. Fills ``ending.presets`` and ``ending.written``. On
-    ``conn``, in the end's transaction."""
+    ``conn``, in the end's transaction. `NameMovedError` when a preset's name decided here
+    has no document kept; with ``last`` (the last of `NAME_TRIES`), that preset is skipped
+    instead, with a warning and a missing key, and the next fetch writes it (#10105)."""
     # The presets' lock first, as an adoption takes it, so one making this key's
     # preset meanwhile is seen here, never a unique violation.
     lock_presets_on(conn)
@@ -1155,19 +1195,40 @@ def _write_presets(conn: Conn, run: Any, ending: _Ending) -> None:
         f = w.file
         found = conn.execute(
             "SELECT id FROM filament_presets WHERE source = '3dfp' AND type_id = %s"
-            " AND printer_model = %s AND nozzle_diameter = %s",
+            " AND printer_model = %s AND nozzle_diameter = %s AND deleted_at IS NULL",
             (run["type_id"], f.printer_model, f.nozzle),
         ).fetchone()
         made = dict(
-            name=f.name,
-            key=w.key,
-            sha256=w.sha256,
-            doc=w.doc,
             made_by=run["started_by"],
             fetch_run_id=run["id"],
             message=import_message(FROM_3DFP),
         )
+        name = f.name
         if found is None:
+            key, sha256 = w.named.blob(name)
+            holder = name_holder_on(conn, f.name, "filament")
+            if holder is not None and _same_file(conn, holder, f, sha256):
+                # Another spool type fetched this file (#10096): its preset is this
+                # type's too, as no second preset can have the name.
+                ending.notes.append(
+                    f"{f.printer_model} {f.nozzle} mm: uses {sb_ref(holder)}, the preset"
+                    " another spool type fetched from the same file"
+                )
+                ending.presets.append(_bound(run, f, holder, name))
+                continue
+            if holder is not None:
+                # A name names one preset (#10093): the key is missing, as a file the site
+                # did not give is, until a person renames one of the two.
+                ending.missing.append(
+                    MissingKey(
+                        printer_model=f.printer_model,
+                        nozzle_diameter=f.nozzle,
+                        reason=_taken_reason(conn, holder, f),
+                    )
+                )
+                if ending.status == "imported":
+                    ending.status = "partial"
+                continue
             preset_id = create_on(
                 conn,
                 source="3dfp",
@@ -1175,31 +1236,129 @@ def _write_presets(conn: Conn, run: Any, ending: _Ending) -> None:
                 printer_model=f.printer_model,
                 nozzle_diameter=f.nozzle,
                 tdfp_id=run["tdfp_id"],
+                name=name,
+                key=key,
+                sha256=sha256,
+                doc=w.doc,
                 **made,
             )
             ending.written.append(preset_id)
         else:
             preset_id = found["id"]
-            version = version_on(conn, preset_id, **made, fork=None)
+            # A re-fetch never fails on a name (#10096): a new name another preset has
+            # is not taken, and the rest of the file is, under the name kept (#10100).
+            name, holder = kept_name_on(conn, preset_id, f.name)
+            try:
+                key, sha256 = w.named.blob(name)
+            except NameMovedError:
+                if not last:
+                    raise
+                logger.warning(
+                    "a 3DFP preset was not refreshed: its name moved at each try",
+                    extra={"preset": sb_ref(preset_id), "tries": NAME_TRIES},
+                )
+                ending.missing.append(
+                    MissingKey(
+                        printer_model=f.printer_model,
+                        nozzle_diameter=f.nozzle,
+                        reason=f"filament preset {sb_ref(preset_id)} was renamed while this"
+                        " fetch wrote it: fetch again",
+                    )
+                )
+                if ending.status == "imported":
+                    ending.status = "partial"
+                continue
+            if holder is not None:
+                ending.notes.append(
+                    f"{f.printer_model} {f.nozzle} mm: {sb_ref(preset_id)} keeps its name"
+                    f" {name}: filament preset {sb_ref(holder)} already has the name {f.name}"
+                )
+            version = version_on(
+                conn,
+                preset_id,
+                name=name,
+                key=key,
+                sha256=sha256,
+                doc=w.named.document(name),
+                fork=None,
+                **made,
+            )
             if version is not None:
                 ending.written.append(preset_id)
                 keys = w.changed or []
                 named = ", ".join(keys[:MAX_NAMED_KEYS])
                 more = len(keys) - MAX_NAMED_KEYS
                 ending.notes.append(
-                    f"{f.printer_model} {f.nozzle} mm: version {version} of {f.name}"
+                    f"{f.printer_model} {f.nozzle} mm: version {version} of {name}"
                     + (f"; changed {named}" if named else "")
                     + (f" and {more} more" if more > 0 else "")
                 )
-        ending.presets.append(
-            TypePreset(
-                type_id=run["type_id"],
-                printer_model=f.printer_model,
-                nozzle_diameter=f.nozzle,
-                slicer_filament=sb_ref(preset_id),
-                slicer_filament_name=f.name,
-            )
-        )
+                shared = _other_types(conn, preset_id, run["type_id"])
+                if shared:
+                    # A type of the same file shares the preset (#10100): say what changed
+                    # for it too.
+                    whose = (
+                        f"spool type {shared[0]}, which slices"
+                        if len(shared) == 1
+                        else f"spool types {', '.join(shared)}, which slice"
+                    )
+                    ending.notes.append(
+                        f"{f.printer_model} {f.nozzle} mm: {sb_ref(preset_id)} is also the"
+                        f" preset of {whose} with version {version} now"
+                    )
+        ending.presets.append(_bound(run, f, preset_id, name))
+
+
+def _other_types(conn: Conn, preset_id: int, type_id: UUID) -> list[str]:
+    """The codes of the spool types other than ``type_id`` bound to preset ``preset_id``
+    (#10100: another type of the same 3DFP file shares the preset, `_same_file`)."""
+    rows = conn.execute(
+        "SELECT DISTINCT t.code FROM filament_spool_type_presets b"
+        " JOIN filament_spool_types t ON t.id = b.type_id"
+        " WHERE b.preset_id = %s AND b.type_id <> %s ORDER BY t.code",
+        (preset_id, type_id),
+    ).fetchall()
+    return [str(row["code"]) for row in rows]
+
+
+def _bound(run: Any, f: _File, preset_id: int, name: str) -> TypePreset:
+    """The run's type bound to preset ``preset_id``, named ``name``, at ``f``'s key."""
+    return TypePreset(
+        type_id=run["type_id"],
+        printer_model=f.printer_model,
+        nozzle_diameter=f.nozzle,
+        slicer_filament=sb_ref(preset_id),
+        slicer_filament_name=name,
+    )
+
+
+def _fetched_sha256(conn: Conn, holder: int, f: _File) -> str | None:
+    """The document hash of preset ``holder`` when it is a ``3dfp`` preset of ``f``'s
+    printer model and nozzle (another spool type's fetch of this filament), else
+    ``None``."""
+    row = conn.execute(
+        "SELECT sha256 FROM filament_presets WHERE id = %s AND source = '3dfp'"
+        " AND printer_model = %s AND nozzle_diameter = %s",
+        (holder, f.printer_model, f.nozzle),
+    ).fetchone()
+    return None if row is None else str(row["sha256"])
+
+
+def _same_file(conn: Conn, holder: int, f: _File, sha256: str) -> bool:
+    """Whether preset ``holder`` is a fetched preset of ``f``'s key whose document is
+    ``sha256``'s: the same file, with the same temperatures applied."""
+    return _fetched_sha256(conn, holder, f) == sha256
+
+
+def _taken_reason(conn: Conn, holder: int, f: _File) -> str:
+    """Why ``f``'s key gets no preset when preset ``holder`` has its name (#10093)."""
+    ref = sb_ref(holder)
+    if _fetched_sha256(conn, holder, f) is None:
+        return f"filament preset {ref} already has this name"
+    return (
+        f"filament preset {ref}, another spool type's preset of this filament, already has"
+        f" this name: choose {ref} for this type, or rename {ref} and fetch again"
+    )
 
 
 def _failed(error: str, missing: dict[tuple[str, str], str]) -> _Ending:

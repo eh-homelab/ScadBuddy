@@ -66,7 +66,9 @@ def test_none_is_empty_and_a_parameter_that_sets_nothing_is_dropped() -> None:
     ],
 )
 def test_any_key_or_value_is_taken(settings: dict[str, object]) -> None:
-    """#2998: no key, value or range is refused; the slicer judges each."""
+    """#2998: no value or range is refused; the slicer judges each. A key Bambu Studio
+    does not take per part (`layer_height`) is read too, and refused at the print
+    (`Catalogue.part_print_settings`, #10024)."""
     meta = meta_from_raw({"part_print_settings": {"letter_color": settings}}, "demo")
 
     assert meta.part_print_settings == {"letter_color": settings}

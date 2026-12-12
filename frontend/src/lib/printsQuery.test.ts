@@ -1,13 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_PRINTS_QUERY,
+  PRINTS_GROUP_KEY,
   PRINTS_VIEW_KEY,
   apiFilters,
   clearPrintFilters,
   isFiltered,
   parsePrintsQuery,
+  readStoredPrintsGroup,
   readStoredPrintsView,
+  resetStoredPrintsGroup,
   resetStoredPrintsView,
+  storePrintsGroup,
   storePrintsView,
   toPrintsParams,
 } from './printsQuery'
@@ -26,6 +30,7 @@ describe('print history URL state (#310)', () => {
       q: 'nova',
       file: '',
       view: 'list',
+      group: 'none',
     })
     expect(
       parsePrintsQuery(new URLSearchParams('printer=abc&from=yesterday&to=2026-13-40&view=grid')),
@@ -85,6 +90,57 @@ describe('print history URL state (#310)', () => {
     expect(apiFilters(query, 'name-keychain')).toEqual({ slug: 'name-keychain', status: 'failed' })
     expect(parsePrintsQuery(new URLSearchParams('file=0')).file).toBe('')
     expect(parsePrintsQuery(new URLSearchParams('file=x1')).file).toBe('')
+  })
+})
+
+describe('group by in the URL (#9561)', () => {
+  it('reads and writes group, leaving none out', () => {
+    const query = parsePrintsQuery(new URLSearchParams('status=failed&group=family'))
+    expect(query.group).toBe('family')
+    expect(toPrintsParams(query).toString()).toBe('status=failed&group=family')
+    expect(toPrintsParams({ ...query, group: 'file' }).toString()).toBe('status=failed&group=file')
+    expect(toPrintsParams({ ...query, group: 'none' }).toString()).toBe('status=failed')
+    // Grouping is no filter: the API's filters leave it out.
+    expect(apiFilters(query)).toEqual({ status: 'failed' })
+  })
+
+  it('reads an unknown group as none', () => {
+    expect(parsePrintsQuery(new URLSearchParams('group=printer')).group).toBe('none')
+    expect(parsePrintsQuery(new URLSearchParams('group=none')).group).toBe('none')
+    expect(parsePrintsQuery(new URLSearchParams('')).group).toBe('none')
+  })
+
+  it('keeps the group when the filters clear', () => {
+    const query = { ...DEFAULT_PRINTS_QUERY, status: 'failed', view: 'list' as const, group: 'file' as const }
+    expect(clearPrintFilters(query)).toEqual({ ...DEFAULT_PRINTS_QUERY, view: 'list', group: 'file' })
+    expect(isFiltered({ ...DEFAULT_PRINTS_QUERY, group: 'family' })).toBe(false)
+  })
+})
+
+describe('the remembered group (#9561)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    resetStoredPrintsGroup()
+    localStorage.clear()
+  })
+
+  it('remembers the group, in memory when storage throws', () => {
+    expect(readStoredPrintsGroup()).toBeNull()
+    storePrintsGroup('family')
+    expect(localStorage.getItem(PRINTS_GROUP_KEY)).toBe('family')
+    expect(readStoredPrintsGroup()).toBe('family')
+    localStorage.setItem(PRINTS_GROUP_KEY, 'printer')
+    expect(readStoredPrintsGroup()).toBeNull()
+
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('denied', 'SecurityError')
+    })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('denied', 'SecurityError')
+    })
+    expect(readStoredPrintsGroup()).toBeNull()
+    storePrintsGroup('file')
+    expect(readStoredPrintsGroup()).toBe('file')
   })
 })
 

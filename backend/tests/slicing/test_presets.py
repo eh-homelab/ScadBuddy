@@ -30,7 +30,7 @@ from scadbuddy.store.local import LocalBlobStore
 from tests.conftest import SLICER_PROFILES_DIR, PgPool
 from tests.filament.test_preset_writes import _make
 from tests.slicing.conftest import PROFILES
-from tests.slicing.test_own_presets import MemoryOwn
+from tests.slicing.test_own_presets import SILK, MemoryOwn, _plan
 
 BASE = "https://bambuddy.test"
 API = f"{BASE}/api/v1"
@@ -638,3 +638,71 @@ async def test_a_forks_filament_file_equals_the_whole_preset_it_replaces(
     assert files["sb-2"].pop("name") == "Fork"
     assert files["sb-1"] == files["sb-2"]
     assert files["sb-2"]["nozzle_temperature"] == ["230"]
+
+
+def _with_values(values: Any) -> dict[str, Any]:
+    return {**SILK, "process_overrides": values}
+
+
+async def test_an_own_filament_file_holds_no_process_values(plan: SlicePlan) -> None:
+    """The values never reach a Bambu Studio filament file as a key (#9992)."""
+    own = MemoryOwn({12: _with_values({"wall_loops": "4", "outer_wall_speed": ["120"]})})
+    on = _plan(plan, "sb-12").model_copy(update={"filament_process_values": True})
+    for built in (on, _plan(plan, "sb-12")):
+        files = await build_presets(built, Profiles(PROFILES, own=own), None)
+        assert "process_overrides" not in json.loads(files.filaments[0])
+        assert "wall_loops" not in json.loads(files.filaments[0])
+
+
+async def test_the_files_carry_each_slots_values_when_on(plan: SlicePlan) -> None:
+    own = MemoryOwn({12: _with_values({"wall_loops": "4"}), 13: SILK | {"name": "Plain"}})
+    refs = [PresetRef(source="local", id="sb-13"), PresetRef(source="local", id="sb-12")]
+    on = plan.model_copy(update={"filament_presets": refs, "filament_process_values": True})
+    files = await build_presets(on, Profiles(PROFILES, own=own), None)
+    assert files.filament_process_values == {2: {"wall_loops": "4"}}
+
+
+async def test_the_files_carry_none_when_off(plan: SlicePlan) -> None:
+    own = MemoryOwn({12: _with_values({"wall_loops": "4"})})
+    files = await build_presets(_plan(plan, "sb-12"), Profiles(PROFILES, own=own), None)
+    assert files.filament_process_values == {}
+
+
+async def test_a_changed_process_value_changes_the_key(plan: SlicePlan) -> None:
+    own = MemoryOwn({12: _with_values({"wall_loops": "4"})})
+    profiles = Profiles(PROFILES, own=own)
+    on = _plan(plan, "sb-12").model_copy(update={"filament_process_values": True})
+    first = await build_presets(on, profiles, None)
+    own.docs[12] = _with_values({"wall_loops": "5"})
+    second = await build_presets(on, profiles, None)
+    version = profiles.version
+
+    def key(files: Any) -> str:
+        return native_preset_key(on, 1, version, files.from_bambuddy, files.filament_process_values)
+
+    assert key(first) != key(second)
+    assert "/filament_values_1=wall_loops=" + json.dumps("4") + "/flatten=" in key(first)
+
+
+def test_a_plan_without_values_keys_as_before(plan: SlicePlan) -> None:
+    literal = (
+        "native@02.08.02.61/standard:Test Printer 0.4 nozzle/standard:leaf/"
+        "cloud:GF_PLA,standard:Test PETG/plate1/Textured PEI Plate/"
+        "colours=#FF0000,#00FF00/flatten=2"
+    )
+    assert native_preset_key(plan, 1, "02.08.02.61") == literal
+    assert native_preset_key(plan, 1, "02.08.02.61", None, {}) == literal
+    assert native_preset_key(plan, 1, "02.08.02.61", None, {1: {}}) == literal
+
+
+def test_the_merge_rule_revision_is_in_a_key_with_values_only(
+    plan: SlicePlan, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scadbuddy.slicing import process_values
+
+    values = {1: {"outer_wall_acceleration": "0"}}
+    before = native_preset_key(plan, 1, "02.08.02.61", None, values)
+    without = native_preset_key(plan, 1, "02.08.02.61")
+    monkeypatch.setattr(process_values, "MERGE_REVISION", process_values.MERGE_REVISION + 1)
+    assert native_preset_key(plan, 1, "02.08.02.61", None, values) != before
+    assert native_preset_key(plan, 1, "02.08.02.61") == without

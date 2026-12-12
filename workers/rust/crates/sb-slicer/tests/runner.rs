@@ -84,6 +84,24 @@ async fn a_slice_reports_progress_warnings_and_its_output() {
 }
 
 #[tokio::test]
+async fn a_plates_warning_in_the_result_file_is_kept_once() {
+    // The pipe carries "thin wall" and the result file repeats it; the floating-regions
+    // warning is in the result file only (#10165).
+    let (result, _seen, _p) = run_fake("plate-warning").await;
+    let outcome = result.unwrap();
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(
+        outcome.warnings,
+        vec![
+            "thin wall".to_owned(),
+            "It seems object part.stl has floating regions. Please re-orient the object or \
+             enable support generation."
+                .to_owned(),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_progress_line_split_across_reads_is_read_whole() {
     let (result, seen, _p) = run_fake("split").await;
     let outcome = result.unwrap();

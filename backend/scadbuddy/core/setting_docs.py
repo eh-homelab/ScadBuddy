@@ -733,6 +733,22 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "How long the list of Bambuddy sync passes keeps a pass, failed ones too. 1 to"
             " 3650. Empty is the default, 30 days.",
         ),
+        "render_mesh_check": SettingDoc(
+            "Check each saved output's mesh",
+            "On, ScadBuddy checks the mesh of each output you save, in the background: holes"
+            " and loose pieces, a part off the bed, a place that starts in mid-air and pieces"
+            ' too small to print. A finding at or above the level of "Notify me from" shows'
+            " under Needs you, with a button that opens the findings. The print dialog"
+            " then reads the stored result and does not"
+            " measure the file again. Off, the mesh is checked only when the print dialog"
+            " asks.",
+        ),
+        "render_mesh_check_severity": SettingDoc(
+            "Notify me from",
+            "The least severe finding of the background mesh check that sends a notice:"
+            " errors only, warnings and errors, or suggestions too. A finding you"
+            " dismissed for the model sends none.",
+        ),
         "filament_burn_window_days": SettingDoc(
             "Burn window, days",
             "Days of print history the burn rate and the forecast look at. 1 to 365.",

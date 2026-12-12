@@ -1,9 +1,9 @@
-import { GitForkIcon, XIcon } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router'
+import { CopyPlusIcon, GitForkIcon, XIcon } from 'lucide-react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
 import { listTypes } from '../../api/filament'
-import { listPresets, mirrorPreset, type PresetMirror, type PresetRow, type PresetSource } from '../../api/filamentPresets'
+import { listPresets, mirrorPreset, type PresetKind, type PresetMirror, type PresetRow, type PresetSource } from '../../api/filamentPresets'
 import { ScanQueryBox } from '../../components/filament/ScanQueryBox'
 import { fixed, withCurrent } from '../../components/search/fields'
 import type { QueryField } from '../../components/search/QueryBox'
@@ -12,9 +12,11 @@ import { readQueryText, writeQueryText } from '../../lib/queryTokens'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
+import { FromSystemDialog } from './FromSystemDialog'
 import { count } from './plural'
-import { BEHIND_TONE, behindText, canSendAgain, OUTCOME_TEXT, sendFailure, WRITES_OFF_TEXT } from './presetWrites'
+import { BEHIND_TONE, behindText, canSendAgain, OUTCOME_TEXT, printerLabel, sendFailure, WRITES_OFF_TEXT } from './presetWrites'
 
 const SOURCES: { id: PresetSource; label: string }[] = [
   { id: '3dfp', label: '3DFP' },
@@ -24,24 +26,30 @@ const SOURCES: { id: PresetSource; label: string }[] = [
 
 const SOURCE_LABEL: Record<PresetSource, string> = { '3dfp': '3DFP', bambuddy: 'Bambuddy', manual: 'Manual' }
 
-const MIRROR_LABEL: Record<PresetMirror, string> = { sent: 'Sent', pending: 'Pending', failed: 'Failed', bambuddy_owned: 'In Bambuddy' }
+const MIRROR_LABEL: Record<PresetMirror, string> = { sent: 'Sent', pending: 'Pending', failed: 'Failed', bambuddy_owned: 'In Bambuddy', none: 'Not sent' }
 
 const MIRROR_HINT: Record<PresetMirror, string> = {
   sent: 'Bambuddy has this version.',
   pending: 'Bambuddy has not got this version yet.',
   failed: 'The last send to Bambuddy failed.',
   bambuddy_owned: 'Bambuddy owns this preset.',
+  none: 'A process preset stays in ScadBuddy.',
 }
 
 const message = (cause: unknown) => (cause instanceof ApiError ? cause.detail : 'The presets could not be loaded. Try again.')
 
-/** The query box's keys (#9487): the preset's source and its type, by the type's code. */
+/** The query box's keys (#9487): the preset's source and its type, by the type's code. A process preset has neither. */
 const PRESET_KEYS = new Set(['source', 'type'])
+const NO_KEYS = new Set<string>()
 
 /** The first 8 characters of an id: the name of a type whose code is not loaded. */
 const shortId = (id: string) => id.slice(0, 8)
 
-const searchDoc = (row: PresetRow) => [row.name, row.ref, row.printer_model, row.filament_type, row.nozzle_diameter].filter(Boolean).join(' ').toLowerCase()
+/** A process preset's printers, each as its model and nozzle. */
+const printersText = (row: PresetRow) => row.compatible_printers.map(printerLabel).join(', ')
+
+const searchDoc = (row: PresetRow) =>
+  [row.name, row.ref, row.printer_model, row.filament_type, row.nozzle_diameter, row.kind === 'process' && printersText(row)].filter(Boolean).join(' ').toLowerCase()
 
 /**
  * #9990 — the rows in list order, each fork right under its base when the base is shown (its forks
@@ -89,12 +97,96 @@ function MirrorState({ row }: { row: PresetRow }) {
   )
 }
 
-/** #7204 — the Presets tab: ScadBuddy's own filament presets, from the three sources, with where each stands in Bambuddy. */
+/** The name cell: a fork's mark, the link to the preset's page and how far behind its base it is. */
+function NameCell({ row, depth }: { row: PresetRow; depth: number }) {
+  const behind = behindText(row)
+  return (
+    <td className="px-2 py-1.5" style={depth > 0 ? { paddingLeft: `${0.5 + depth * 1.25}rem` } : undefined}>
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+        {row.base && <ForkMark base={row.base} pin={row.base_version} />}
+        <Link to={filamentLinks.preset(row.id)} className="font-medium underline-offset-4 hover:underline">
+          {row.name}
+        </Link>
+        {behind && row.base && (
+          <Badge variant="outline" className={cn(BEHIND_TONE, 'font-normal')} title={`${row.base.ref} is at v${row.base.version}. This fork follows v${row.base_version}.`}>
+            {behind}
+          </Badge>
+        )}
+      </div>
+    </td>
+  )
+}
+
+const KIND_LABEL: Record<PresetKind, string> = { filament: 'Filament', process: 'Process' }
+
+/** A column after Name; `end` puts its head and cells on the right, for numbers. */
+interface Column {
+  label: string
+  end?: boolean
+}
+
+const FILAMENT_COLUMNS: Column[] = [
+  { label: 'Source' },
+  { label: 'Type' },
+  { label: 'Printer' },
+  { label: 'Version', end: true },
+  { label: 'Bambuddy' },
+  { label: 'Bambuddy id', end: true },
+  { label: 'Used by', end: true },
+]
+
+const PROCESS_COLUMNS: Column[] = [{ label: 'Printers' }, { label: 'Version', end: true }]
+
+/** The table of either kind: Name, then `columns`, a row per preset with each fork under its base, and `empty` when no row shows. */
+function PresetTable({ columns, shown, cells, empty }: { columns: Column[]; shown: PresetRow[]; cells: (row: PresetRow) => ReactNode; empty: string }) {
+  return (
+    <div className="relative overflow-x-auto rounded-md border">
+      <table aria-label="Presets" className="w-full text-left text-[13px]">
+        <thead className="bg-muted/50 text-muted-foreground">
+          <tr>
+            <th scope="col" className="px-2 py-1.5 font-medium">
+              Name
+            </th>
+            {columns.map((column) => (
+              <th key={column.label} scope="col" className={cn('px-2 py-1.5 font-medium', column.end && 'text-right')}>
+                {column.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {forkTree(shown).map(({ row, depth }) => (
+            <tr key={row.id} data-preset={row.id} data-depth={depth} className="border-t">
+              <NameCell row={row} depth={depth} />
+              {cells(row)}
+            </tr>
+          ))}
+          {shown.length === 0 && (
+            <tr className="border-t">
+              <td colSpan={columns.length + 1} className="px-2 py-3 text-muted-foreground">
+                {empty}
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+/**
+ * #7204 — the Presets tab: ScadBuddy's own filament presets, from the three sources, with where
+ * each stands in Bambuddy. #9991: the switch shows its process presets (`?kind=process`) instead,
+ * which are never sent to Bambuddy and have no type, and copies a Bambu process into a new one.
+ */
 export function PresetsTab() {
   const [params, setParams] = useSearchParams()
-  const source = SOURCES.find((one) => one.id === params.get('source'))?.id ?? null
+  const navigate = useNavigate()
+  const kind: PresetKind = params.get('kind') === 'process' ? 'process' : 'filament'
+  const isProcess = kind === 'process'
+  const source = isProcess ? null : (SOURCES.find((one) => one.id === params.get('source'))?.id ?? null)
   const search = params.get('q') ?? ''
-  const typeId = params.get('type_id')
+  const typeId = isProcess ? null : params.get('type_id')
   const [rows, setRows] = useState<PresetRow[] | null>(null)
   const [served, setServed] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -102,13 +194,14 @@ export function PresetsTab() {
   const [sending, setSending] = useState<number | null>(null)
   const [writesOff, setWritesOff] = useState(false)
   const [notice, setNotice] = useState<{ text: string; warn: boolean } | null>(null)
+  const [copying, setCopying] = useState(false)
 
   useEffect(() => {
     let live = true
-    // A new filter drops the last answer: the old type's rows never show under the new label.
+    // A new filter or kind drops the last answer: the old rows never show under the new label.
     setRows(null)
     setError(null)
-    listPresets({ typeId: typeId ?? undefined }).then(
+    listPresets(isProcess ? { kind: 'process' } : { typeId: typeId ?? undefined }).then(
       (list) => {
         if (!live) return
         setRows(list.rows)
@@ -120,16 +213,18 @@ export function PresetsTab() {
       },
     )
     // The type codes, beside the list: a type that cannot be read shows by its place in the list only.
-    listTypes({ includeArchived: true }).then(
-      (types) => {
-        if (live) setTypeCodes(new Map(types.map((type) => [type.id, type.code])))
-      },
-      () => {},
-    )
+    if (!isProcess) {
+      listTypes({ includeArchived: true }).then(
+        (types) => {
+          if (live) setTypeCodes(new Map(types.map((type) => [type.id, type.code])))
+        },
+        () => {},
+      )
+    }
     return () => {
       live = false
     }
-  }, [typeId])
+  }, [typeId, isProcess])
 
   const setParam = (key: string, value: string | null) => {
     const next = new URLSearchParams(params)
@@ -140,28 +235,48 @@ export function PresetsTab() {
 
   // The type is named by its code in the box, by its id while the codes are not loaded.
   const typeText = typeId ? (typeCodes.get(typeId) ?? typeId) : ''
-  const box = useQueryText(params.toString(), writeQueryText([['source', source ?? ''], ['type', typeText]], search, PRESET_KEYS))
+  const keys = isProcess ? NO_KEYS : PRESET_KEYS
+  const box = useQueryText(params.toString(), writeQueryText(isProcess ? [] : [['source', source ?? ''], ['type', typeText]], search, keys))
   // Memoized: the box re-reads an open list when its fields change identity.
   const fields = useMemo<QueryField[]>(
-    () => [
-      { key: 'source', label: 'Source', values: fixed(SOURCES.map((one) => ({ value: one.id, label: one.label }))) },
-      { key: 'type', label: 'Type', values: fixed(withCurrent([...typeCodes.values()].map((code) => ({ value: code, label: code })), typeText)) },
-    ],
-    [typeCodes, typeText],
+    () =>
+      isProcess
+        ? []
+        : [
+            { key: 'source', label: 'Source', values: fixed(SOURCES.map((one) => ({ value: one.id, label: one.label }))) },
+            { key: 'type', label: 'Type', values: fixed(withCurrent([...typeCodes.values()].map((code) => ({ value: code, label: code })), typeText)) },
+          ],
+    [isProcess, typeCodes, typeText],
   )
   /** The box's text as the URL's `q`, `source` and `type_id`; a value it does not know (a half-typed one) filters nothing. */
   const onText = (text: string) => {
-    const { values, free } = readQueryText(text, PRESET_KEYS)
+    const { values, free } = readQueryText(text, keys)
     const typedSource = values.get('source')?.at(-1) ?? ''
     const typedType = values.get('type')?.at(-1) ?? ''
     const next = new URLSearchParams(params)
     const put = (key: string, value: string) => (value ? next.set(key, value) : next.delete(key))
     put('q', free.trim())
+    if (isProcess) {
+      box.typed(text, next.toString())
+      setParams(next, { replace: true })
+      return
+    }
     put('source', SOURCES.some((one) => one.id === typedSource) ? typedSource : '')
     const typed = typedType === typeText ? typeId : ([...typeCodes].find(([, code]) => code === typedType)?.[0] ?? (typeCodes.has(typedType) ? typedType : ''))
     put('type_id', typed ?? '')
     box.typed(text, next.toString())
     setParams(next, { replace: true })
+  }
+
+  /** The switch: the other kind's list, with no source or type filter (a process preset has neither). */
+  const switchKind = (next: PresetKind) => {
+    if (next === kind) return
+    const changed = new URLSearchParams(params)
+    if (next === 'process') changed.set('kind', 'process')
+    else changed.delete('kind')
+    changed.delete('source')
+    changed.delete('type_id')
+    setParams(changed, { replace: true })
   }
 
   const sendAgain = async (row: PresetRow) => {
@@ -187,10 +302,21 @@ export function PresetsTab() {
     </Button>
   )
 
+  const kindSwitch = (
+    <ToggleGroup type="single" variant="outline" size="sm" spacing={0} value={kind} onValueChange={(value) => value && switchKind(value as PresetKind)} aria-label="Kind of preset">
+      {(['filament', 'process'] as const).map((one) => (
+        <ToggleGroupItem key={one} value={one} className="px-3">
+          {KIND_LABEL[one]}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
+  )
+
   if (error) {
-    // The type chip stays: a type id the server refuses must not leave the URL as the only way out.
+    // The type chip and the switch stay: a type id or a kind the server refuses must not leave the URL as the only way out.
     return (
       <div className="flex flex-col items-start gap-2">
+        {kindSwitch}
         <p role="alert" className="text-[13px] text-warn">
           {error}
         </p>
@@ -201,7 +327,22 @@ export function PresetsTab() {
   // The box stays in its place while a new type's list loads, so a pick in it keeps the caret.
   const searchRow = (
     <div className="flex flex-wrap items-center gap-3">
-      <ScanQueryBox label="Search presets" placeholder="Search: name, printer, material, or key:value" value={box.text} fields={fields} onChange={onText} className="w-full sm:w-96" />
+      {kindSwitch}
+      <ScanQueryBox
+        label="Search presets"
+        placeholder={isProcess ? 'Search: name or printer' : 'Search: name, printer, material, or key:value'}
+        value={box.text}
+        fields={fields}
+        onChange={onText}
+        className="w-full sm:w-96"
+      />
+      {isProcess && served && (
+        <Button type="button" variant="outline" size="sm" className="sm:ml-auto" onClick={() => setCopying(true)}>
+          <CopyPlusIcon />
+          New from a Bambu process
+        </Button>
+      )}
+      {copying && <FromSystemDialog onMade={(made) => navigate(filamentLinks.preset(made.id))} onClose={() => setCopying(false)} />}
     </div>
   )
   if (!rows)
@@ -214,82 +355,63 @@ export function PresetsTab() {
   if (!served) return <p className="text-[13px] text-muted-foreground">Presets are not on yet on this server.</p>
 
   const needle = search.trim().toLowerCase()
-  const shown = rows.filter((row) => (!source || row.source === source) && (!needle || searchDoc(row).includes(needle)))
+  // A server that does not know kinds answers filament presets, with no `kind`, whatever the switch asks for.
+  const shown = rows.filter((row) => (row.kind ?? 'filament') === kind && (!source || row.source === source) && (!needle || searchDoc(row).includes(needle)))
   return (
     <section aria-label="Presets" className="flex flex-col gap-2">
       {searchRow}
-      {notice && (
+      {notice && !isProcess && (
         <p role={notice.warn ? 'alert' : 'status'} className={cn('text-[13px]', notice.warn ? 'text-warn' : 'text-muted-foreground')}>
           {notice.text}
         </p>
       )}
-      <div className="relative overflow-x-auto rounded-md border">
-        <table aria-label="Presets" className="w-full text-left text-[13px]">
-          <thead className="bg-muted/50 text-muted-foreground">
-            <tr>
-              <th scope="col" className="px-2 py-1.5 font-medium">Name</th>
-              <th scope="col" className="px-2 py-1.5 font-medium">Source</th>
-              <th scope="col" className="px-2 py-1.5 font-medium">Type</th>
-              <th scope="col" className="px-2 py-1.5 font-medium">Printer</th>
-              <th scope="col" className="px-2 py-1.5 text-right font-medium">Version</th>
-              <th scope="col" className="px-2 py-1.5 font-medium">Bambuddy</th>
-              <th scope="col" className="px-2 py-1.5 text-right font-medium">Bambuddy id</th>
-              <th scope="col" className="px-2 py-1.5 text-right font-medium">Used by</th>
-            </tr>
-          </thead>
-          <tbody>
-            {forkTree(shown).map(({ row, depth }) => {
-              const behind = behindText(row)
-              return (
-                <tr key={row.id} data-preset={row.id} data-depth={depth} className="border-t">
-                  <td className="px-2 py-1.5" style={depth > 0 ? { paddingLeft: `${0.5 + depth * 1.25}rem` } : undefined}>
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                      {row.base && <ForkMark base={row.base} pin={row.base_version} />}
-                      <Link to={filamentLinks.preset(row.id)} className="font-medium underline-offset-4 hover:underline">
-                        {row.name}
-                      </Link>
-                      {behind && row.base && (
-                        <Badge variant="outline" className={cn(BEHIND_TONE, 'font-normal')} title={`${row.base.ref} is at v${row.base.version}. This fork follows v${row.base_version}.`}>
-                          {behind}
-                        </Badge>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-2 py-1.5">{SOURCE_LABEL[row.source]}</td>
-                  <td className="px-2 py-1.5">
-                    {row.type_id ? (
-                      <Link to={filamentLinks.type(row.type_id)} aria-label={typeCodes.get(row.type_id) ?? `Type ${row.type_id}`} className="underline-offset-4 hover:underline">
-                        {typeCodes.get(row.type_id) ?? shortId(row.type_id)}
-                      </Link>
-                    ) : (
-                      <span className="text-muted-foreground" aria-label="No type">—</span>
-                    )}
-                  </td>
-                  <td className="px-2 py-1.5">{[row.printer_model, row.nozzle_diameter && `${row.nozzle_diameter} mm`].filter(Boolean).join(', ')}</td>
-                  <td className="px-2 py-1.5 text-right tabular-nums">{`v${row.version}`}</td>
-                  <td className="px-2 py-1.5">
-                    <MirrorState row={row} />
-                    {canSendAgain(row) && !writesOff && (
-                      <Button type="button" variant="outline" size="sm" className="mt-1" disabled={sending !== null} onClick={() => sendAgain(row)}>
-                        Send again
-                      </Button>
-                    )}
-                  </td>
-                  <td className="px-2 py-1.5 text-right tabular-nums">{row.bb_preset_id ?? <span className="text-muted-foreground">None</span>}</td>
-                  <td className="px-2 py-1.5 text-right tabular-nums">{`${count(row.used_by_types, 'type')}, ${count(row.used_by_spools, 'spool')}`}</td>
-                </tr>
-              )
-            })}
-            {shown.length === 0 && (
-              <tr className="border-t">
-                <td colSpan={8} className="px-2 py-3 text-muted-foreground">
-                  {rows.length === 0 ? (typeId ? 'No preset has this type.' : 'No presets yet. Fetch a profile on a type, or pull from Bambuddy.') : needle ? `No preset matches “${search}”.` : 'No preset has this source.'}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      {isProcess ? (
+        <PresetTable
+          columns={PROCESS_COLUMNS}
+          shown={shown}
+          empty={needle ? `No preset matches “${search}”.` : 'No process presets yet. Copy a Bambu process to make one.'}
+          cells={(row) => (
+            <>
+              <td className="px-2 py-1.5">{printersText(row) || <span className="text-muted-foreground">None named</span>}</td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{`v${row.version}`}</td>
+            </>
+          )}
+        />
+      ) : (
+        <PresetTable
+          columns={FILAMENT_COLUMNS}
+          shown={shown}
+          empty={rows.length === 0 ? (typeId ? 'No preset has this type.' : 'No presets yet. Fetch a profile on a type, or pull from Bambuddy.') : needle ? `No preset matches “${search}”.` : 'No preset has this source.'}
+          cells={(row) => (
+            <>
+              <td className="px-2 py-1.5">{SOURCE_LABEL[row.source]}</td>
+              <td className="px-2 py-1.5">
+                {row.type_id ? (
+                  <Link to={filamentLinks.type(row.type_id)} aria-label={typeCodes.get(row.type_id) ?? `Type ${row.type_id}`} className="underline-offset-4 hover:underline">
+                    {typeCodes.get(row.type_id) ?? shortId(row.type_id)}
+                  </Link>
+                ) : (
+                  <span className="text-muted-foreground" aria-label="No type">
+                    —
+                  </span>
+                )}
+              </td>
+              <td className="px-2 py-1.5">{[row.printer_model, row.nozzle_diameter && `${row.nozzle_diameter} mm`].filter(Boolean).join(', ')}</td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{`v${row.version}`}</td>
+              <td className="px-2 py-1.5">
+                <MirrorState row={row} />
+                {canSendAgain(row) && !writesOff && (
+                  <Button type="button" variant="outline" size="sm" className="mt-1" disabled={sending !== null} onClick={() => sendAgain(row)}>
+                    Send again
+                  </Button>
+                )}
+              </td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{row.bb_preset_id ?? <span className="text-muted-foreground">None</span>}</td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{`${count(row.used_by_types, 'type')}, ${count(row.used_by_spools, 'spool')}`}</td>
+            </>
+          )}
+        />
+      )}
     </section>
   )
 }

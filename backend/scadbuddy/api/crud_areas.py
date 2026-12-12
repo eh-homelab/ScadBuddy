@@ -178,7 +178,8 @@ from scadbuddy.crud.guard import CrudCaller, crud_router
 #: ``…/agent/fetch-grants``, a one-off fetch's grant minted here, so the agent mounts no KEK
 #: (#5299 step 12, `api/crud_agent_keys.py`).
 #: The print ``own-presets`` area is ``…/print/own-presets`` and its
-#: ``/documents``: ScadBuddy's own filament presets a native run reads (#7176).
+#: ``/documents``: ScadBuddy's own filament and process presets a native run reads
+#: (#7176, #9991).
 #: The profile-fetch ``runs`` area is ``…/profile-fetch/runs/{id}/files/{sha256}``,
 #: ``…/import`` and ``…/failed``: a fetch's preset files, their import as the type's
 #: ScadBuddy presets (#7176), and its failure (#6625, `api/crud_profile_fetch.py`).
@@ -188,6 +189,9 @@ from scadbuddy.crud.guard import CrudCaller, crud_router
 #: (#7143): `scadbuddy-core` serves it when ``SCADBUDDY_CORE_AREAS`` names it. Python has
 #: no route for it, and lists the name here, as it lists every area, so a worker's wait
 #: cannot see the Go switch. A worker whose route is missing runs on (G3).
+#: The print ``mesh-repairs`` area is ``…/print/mesh-repairs/{sha256}`` with its
+#: ``/upload`` and ``/file`` (#10190): the mesh repair the render worker runs for the
+#: print worker.
 CRUD_AREAS: dict[CrudCaller, list[str]] = {
     "projects": ["flows", "operations", "payload-keys", "tasks"],
     "render": ["settings", "jobs", "refs", "blob-index", "assets", "libraries"],
@@ -214,6 +218,7 @@ CRUD_AREAS: dict[CrudCaller, list[str]] = {
         "sensor-notify",
         "own-presets",
         "unknown-trays",
+        "mesh-repairs",
     ],
     "storefront": [
         "listings",
