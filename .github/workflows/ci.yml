@@ -263,7 +263,7 @@ jobs:
       # runs on ubuntu-latest, so there is no custom label left to declare.
       # Bring it back with the file if a job ever moves back onto a pool.
       - name: actionlint
-        uses: raven-actions/actionlint@v2.2.0
+        uses: raven-actions/actionlint@v2.3.0
         with:
           fail-on-error: true
           flags: -ignore create-github-app-token
