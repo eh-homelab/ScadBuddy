@@ -1,6 +1,7 @@
 package filamentpresets
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -72,6 +73,24 @@ func TestIsCredentialMatchesPython(t *testing.T) {
 	}
 }
 
+// hostSideKeys is Python's HOST_SIDE_KEYS, and each key is host-side as Python's
+// is_host_side says (#10069).
+func TestIsHostSideMatchesPython(t *testing.T) {
+	want := []string{}
+	for _, k := range member(vectors(t), "host_side_list").([]any) {
+		want = append(want, k.(string))
+	}
+	if got := slices.Sorted(maps.Keys(hostSideKeys)); !slices.Equal(got, want) {
+		t.Errorf("hostSideKeys = %v, Python's HOST_SIDE_KEYS = %v", got, want)
+	}
+	for _, c := range cases(t, "host_side_keys") {
+		key, want := member(c, "key").(string), member(c, "host_side").(bool)
+		if got := isHostSide(key); got != want {
+			t.Errorf("isHostSide(%q) = %v, Python says %v", key, got, want)
+		}
+	}
+}
+
 func TestStripCredentialsMatchesPython(t *testing.T) {
 	for _, c := range cases(t, "documents") {
 		in, out := member(c, "in").(jsonv.Object), member(c, "out").(jsonv.Object)
@@ -122,9 +141,9 @@ func TestForkChangesMatchPython(t *testing.T) {
 func TestConflictsMatchPython(t *testing.T) {
 	for _, c := range casesOf(t, forkVectors(t), "behind") {
 		atPin, now := member(c, "at_pin").(jsonv.Object), member(c, "now").(jsonv.Object)
-		// The vectors' own keys are Python's sorted({*clean(own), "name"}).
+		// The vectors' own keys are Python's sorted({*flat(clean(own)), "name"}).
 		own := []string{"name"}
-		for _, m := range StripCredentials(member(c, "own").(jsonv.Object)) {
+		for _, m := range Flat(StripCredentials(member(c, "own").(jsonv.Object))) {
 			if m.Key != "name" && m.Key != headerKey {
 				own = append(own, m.Key)
 			}
@@ -158,19 +177,21 @@ func TestMirrorStateCoversEachCase(t *testing.T) {
 	s, other := "aa", "bb"
 	failure, note := "Bambuddy: 500", "Bambuddy also holds a preset of this name"
 	for _, c := range []struct {
+		kind     string
 		source   string
 		mirrored *string
 		err      *string
 		want     string
 	}{
-		{"bambuddy", &s, nil, "bambuddy_owned"},
-		{"manual", nil, nil, "pending"},
-		{"manual", &other, &failure, "failed"},
-		{"3dfp", &s, nil, "sent"},
-		{"3dfp", &s, &note, "sent"},
+		{"filament", "bambuddy", &s, nil, "bambuddy_owned"},
+		{"filament", "manual", nil, nil, "pending"},
+		{"filament", "manual", &other, &failure, "failed"},
+		{"filament", "3dfp", &s, nil, "sent"},
+		{"filament", "3dfp", &s, &note, "sent"},
+		{"process", "manual", nil, nil, "none"},
 	} {
-		if got := MirrorState(c.source, s, c.mirrored, c.err); got != c.want {
-			t.Errorf("MirrorState(%s, %v, %v) = %s, want %s", c.source, c.mirrored, c.err, got, c.want)
+		if got := MirrorState(c.kind, c.source, s, c.mirrored, c.err); got != c.want {
+			t.Errorf("MirrorState(%s, %s, %v, %v) = %s, want %s", c.kind, c.source, c.mirrored, c.err, got, c.want)
 		}
 	}
 }

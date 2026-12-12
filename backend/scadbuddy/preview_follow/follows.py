@@ -2,7 +2,7 @@
 
 Nothing announces a background slice's progress. Bambuddy broadcasts nothing for a
 slice job (`bambuddy/follow.py`), and the native slicer's percent is only in its
-activity's heartbeat (`slicing.start.slice_progress`). So the API process reads the
+activity's heartbeat (`slicing.start.slice_state`). So the API process reads the
 slice itself, as the dialog used to, and publishes `PreviewSliceEvent` on
 ``preview-slice:<slicer>:<job id>`` when the read changes. The dialog then reads once
 per event, and polls only while the socket is unavailable (`usePreviewSlice.ts`).
@@ -216,7 +216,7 @@ class PreviewFollows:
     async def _watch(self, slicer: Slicer, job_id: int, seen: SlicePreview, read: Reader) -> Kind:
         """Read the slice until its follow ends, publishing each change. The kind of the
         last event, which `_follow` publishes once the claim is released."""
-        last = (seen.status, seen.progress)
+        last = (seen.status, seen.progress, seen.preparing)
         until = self._clock() + self.limit
         quiet = 0
         while self._clock() < until and quiet < self.quiet_reads:
@@ -230,8 +230,8 @@ class PreviewFollows:
                 return "preview_slice.settled"
             if now.status in FINISHED:
                 return "preview_slice.settled"
-            if (now.status, now.progress) != last:
-                last = (now.status, now.progress)
+            if (now.status, now.progress, now.preparing) != last:
+                last = (now.status, now.progress, now.preparing)
                 quiet = 0
                 emit(
                     self.events,

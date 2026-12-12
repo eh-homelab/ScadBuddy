@@ -19,18 +19,25 @@ stack it runs `e2e/real-tower-reach.spec.ts` (#9441, `E2E_TOWER_REACH=1`) under 
 rule: the dialog's background slice of the Name Keychain sent again with the H2C tower's
 brim 0.5 mm (`BRIM_OVERRUN`) inside x 25, then inside x 325; each slice must complete, and
 its toolpath's tower must reach within 1 mm of that edge. Each tower's measured x extent is
-in the job log (`#9441 left edge:` and `#9441 right edge:`).
+in the job log (`#9441 left edge:` and `#9441 right edge:`). Then `e2e/real-process-values.spec.ts`
+(#9992, `E2E_PROCESS_VALUES=1`), under the same rule: through core's presets routes on its port
+18082 it makes two filament presets from `Bambu PLA Basic @BBL H2C` with process values, a fork
+that owns one and pulls its base; then it prints the Name Keychain twice over the LAN on the fake
+printer with the dialog's choices, slot 1 on the fork and slot 2 on the other preset with a part
+setting of its own, and reads each print's sliced library file: its parts' and print-wide values
+with `filament_process_values` on, and none of the fork's with it off.
 
 ## Layout
 - `e2e-stack/` — the real-stack e2e of the hot path (#4602): `compose.yaml` (ScadBuddy on
   moto's S3, the Temporal dev server, the slicer worker, a fake LAN printer, a
   Bambuddy recorder that fails every call, and `core`: scadbuddy-core from
-  `tools/go/core/Dockerfile` with areas `inventory,inventory:read`, its CRUD port on 8082
-  (the app's `SCADBUDDY_CORE_CRUD_URL`) and its inventory worker on the Temporal queue
-  `inventory`; it has no healthcheck, since its image has no curl), `run.sh` (builds, brings up, seeds with
+  `tools/go/core/Dockerfile` with areas `inventory,inventory:read,filament-presets`, its CRUD
+  port on 8082 (the app's `SCADBUDDY_CORE_CRUD_URL`), its inventory worker on the Temporal
+  queue `inventory`, and its public port on the host's 18082 for the presets' routes, which
+  the app does not serve; it has no healthcheck, since its image has no curl), `run.sh` (builds, brings up, seeds with
   `seed.sh`, runs `frontend/e2e/real-hot-path.spec.ts` and, on the first stack,
-  `frontend/e2e/inventory-core.spec.ts` and `frontend/e2e/real-tower-reach.spec.ts`
-  (`run_once`), tears down by compose project),
+  `frontend/e2e/inventory-core.spec.ts`, `frontend/e2e/real-tower-reach.spec.ts` and
+  `frontend/e2e/real-process-values.spec.ts` (`run_once`), tears down by compose project),
   `fake-printer/` (MQTT and FTPS) and `bambuddy-recorder/`; `seed.sh` makes a spool
   (`new-spool`) for each untagged filled tray in `fake-printer/report.json`, as a set-up
   printer has, or the print is refused with `unknown_spool_loaded` (#7143); their tests are

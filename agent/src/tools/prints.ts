@@ -122,8 +122,10 @@ export const printHistoryTools: Tool[] = [
       "ScadBuddy's print history, newest first: each print's status, printer, times, filament, cover image and the " +
       'parameters that differ from the template defaults; a Bambuddy library file\'s print names the file ' +
       '(`library_file_name`); a print imported onto a model (import_print, or the print watcher: list_auto_imports) ' +
-      'names that model (`slug`), and one imported onto a library file names that file. A LAN-only printer\'s print the watcher recorded has no archive and is not here: ' +
-      'list_lan_auto_imports. Filter by template (`slug`) or by one library file (`library_file_id`, not both), ' +
+      'names that model (`slug`), and one imported onto a library file names that file. Each print has a row `id`; ' +
+      'a LAN start no Bambuddy archive records can be listed with `archive_id` null and its `run_id` (get_print takes an ' +
+      "archive id, so it has no detail there). A LAN-only printer's print the watcher recorded: list_lan_auto_imports. " +
+      'Filter by template (`slug`) or by one library file (`library_file_id`, not both), ' +
       'Bambuddy `status` (completed, failed, printing, … or deleted_in_bambuddy), `printer_id`, start day ' +
       '(`from`/`to`, inclusive) and text `q` (output, library file or print name, parameter values). Pass ' +
       '`next_cursor` back as `cursor` for the next page: with a narrow filter a page can be short or empty and ' +
@@ -137,7 +139,8 @@ export const printHistoryTools: Tool[] = [
       to: day.optional(),
       q: z.string().min(1).max(200).optional(),
       limit: z.number().int().min(1).max(100).optional(),
-      cursor: z.string().regex(/^[1-9][0-9]{0,17}$/, 'must be a next_cursor from list_prints').optional(),
+      // An archive id from Python's handler, or Go core's opaque base64url cursor (#10126).
+      cursor: z.string().regex(/^[A-Za-z0-9_-]{1,512}$/, 'must be a next_cursor from list_prints').optional(),
     }),
     risk: 'read',
     routes: ['GET /api/v1/prints'],

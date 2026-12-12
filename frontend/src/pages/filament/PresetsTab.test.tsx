@@ -2,10 +2,11 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { listTypes } from '../../api/filament'
 import { listPresets } from '../../api/filamentPresets'
-import { BEHIND_FORK, EVEN_FORK, FORK_BASE, mirrorShows, presetsOff, writesOff } from '../../mocks/features/filament/presets'
+import { BEHIND_FORK, DROPPED_PROCESS, EVEN_FORK, FORK_BASE, mirrorShows, presetsOff, PROCESS_FORK, PROCESS_PRESET, writesOff } from '../../mocks/features/filament/presets'
 import { T } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
 import { http, HttpResponse } from 'msw'
+import { Route, Routes, useLocation } from 'react-router'
 import { addToQueryBox } from '../../test/queryBox'
 import { renderPage } from '../../test/utils'
 import { PresetsTab } from './PresetsTab'
@@ -217,5 +218,87 @@ describe('the Presets tab', () => {
     const failed = all.find((row) => row.mirror === 'failed')!
     await user.click(within(rowOf(presetRows(await presets()), failed.id)).getByRole('button', { name: 'Send again' }))
     expect(await screen.findByText('My PLA, slower: The send failed. See the reason with the preset.')).toBeInTheDocument()
+  })
+
+  describe('process presets (#9991)', () => {
+    const columns = () => within(screen.getByRole('table', { name: 'Presets' })).getAllByRole('columnheader').map((cell) => cell.textContent)
+
+    it('lists process presets under the Process switch and keeps filament as the default', async () => {
+      const { user } = renderPage(<PresetsTab />)
+      const filament = presetRows(await presets())
+      const { rows: all } = await listPresets()
+      expect(filament).toHaveLength(all.length)
+      expect(screen.getByRole('radio', { name: 'Filament' })).toHaveAttribute('aria-checked', 'true')
+      expect(screen.queryByRole('button', { name: 'New from a Bambu process' })).not.toBeInTheDocument()
+      await user.click(screen.getByRole('radio', { name: 'Process' }))
+      expect(screen.getByRole('radio', { name: 'Process' })).toHaveAttribute('aria-checked', 'true')
+      await waitFor(() => expect(presetRows(screen.getByRole('table', { name: 'Presets' })).map((row) => Number(row.dataset.preset))).toEqual([PROCESS_PRESET, PROCESS_FORK, DROPPED_PROCESS]))
+      // A fork sits under its base, as for filament.
+      const fork = rowOf(presetRows(await presets()), PROCESS_FORK)
+      expect(fork.dataset.depth).toBe('1')
+      expect(within(fork).getByRole('img', { name: /^Fork of Draft 0.20mm Standard @H2C at v1$/ })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'New from a Bambu process' })).toBeInTheDocument()
+      await user.click(screen.getByRole('radio', { name: 'Filament' }))
+      await waitFor(() => expect(presetRows(screen.getByRole('table', { name: 'Presets' }))).toHaveLength(all.length))
+    })
+
+    it('keeps the switch when the process list fails', async () => {
+      server.use(http.get('/api/v1/filament/presets', () => HttpResponse.json({ detail: 'down' }, { status: 500 })))
+      const { user } = renderPage(<PresetsTab />, { route: '/?kind=process' })
+      expect(await screen.findByRole('alert')).toHaveTextContent('down')
+      server.resetHandlers()
+      await user.click(screen.getByRole('radio', { name: 'Filament' }))
+      const { rows: all } = await listPresets()
+      expect(presetRows(await presets())).toHaveLength(all.length)
+    })
+
+    it('shows no filament preset under Process when the server does not know kinds', async () => {
+      const { rows: filament } = await listPresets()
+      server.use(http.get('/api/v1/filament/presets', () => HttpResponse.json(filament.map(({ kind: _kind, ...row }) => row))))
+      renderPage(<PresetsTab />, { route: '/?kind=process' })
+      expect(await screen.findByText('No process presets yet. Copy a Bambu process to make one.')).toBeInTheDocument()
+    })
+
+    it('opens on the process list from the URL', async () => {
+      renderPage(<PresetsTab />, { route: '/?kind=process' })
+      const rows = presetRows(await presets())
+      expect(rows.map((row) => Number(row.dataset.preset))).toEqual([PROCESS_PRESET, PROCESS_FORK, DROPPED_PROCESS])
+    })
+
+    it('a process preset row shows no type or mirror', async () => {
+      renderPage(<PresetsTab />, { route: '/?kind=process' })
+      const row = rowOf(presetRows(await presets()), PROCESS_PRESET)
+      expect(columns()).not.toContain('Source')
+      expect(columns()).not.toContain('Type')
+      expect(columns()).not.toContain('Bambuddy')
+      expect(columns()).not.toContain('Bambuddy id')
+      expect(within(row).getByRole('link', { name: 'Draft 0.20mm Standard @H2C' })).toHaveAttribute('href', `/filament/presets/${PROCESS_PRESET}`)
+      expect(within(row).getByText('H2C 0.4 mm')).toBeInTheDocument()
+      expect(within(row).queryByText('Manual')).not.toBeInTheDocument()
+      expect(within(row).queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument()
+    })
+
+    it('copies a Bambu process and opens it', async () => {
+      function Opened() {
+        return <p>{`Opened ${useLocation().pathname}`}</p>
+      }
+      const { user } = renderPage(
+        <Routes>
+          <Route path="/filament/presets" element={<PresetsTab />} />
+          <Route path="/filament/presets/:id" element={<Opened />} />
+        </Routes>,
+        { route: '/filament/presets?kind=process' },
+      )
+      await presets()
+      await user.click(screen.getByRole('button', { name: 'New from a Bambu process' }))
+      const dialog = await screen.findByRole('dialog', { name: 'New from a Bambu process' })
+      await user.click(await within(dialog).findByRole('radio', { name: /0\.16mm Optimal @BBL H2C/ }))
+      expect(within(dialog).getByRole('textbox', { name: 'Name' })).toHaveValue('0.16mm Optimal @BBL H2C (ScadBuddy)')
+      await user.click(within(dialog).getByRole('button', { name: 'Copy process' }))
+      const opened = await screen.findByText(/^Opened \/filament\/presets\/\d+$/)
+      const id = Number(opened.textContent!.split('/').pop())
+      const { rows } = await listPresets({ kind: 'process' })
+      expect(rows.find((row) => row.id === id)).toMatchObject({ name: '0.16mm Optimal @BBL H2C (ScadBuddy)', kind: 'process' })
+    })
   })
 })

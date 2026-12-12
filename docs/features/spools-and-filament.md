@@ -269,6 +269,62 @@ The Presets view's writes (plan R2, R7, R11, R12, P21 to P25; restore and commit
 - `POST /api/v1/filament/presets/{preset_id}/mirror` sends one preset to Bambuddy again. It
   answers 200 and `{outcome, preset}`. `outcome` is `sent`, `failed`, `busy`, `in_sync` or
   `pending`.
+- `DELETE /api/v1/filament/presets/{preset_id}?expected_version=N` (#10123) deletes a preset of
+  any source and kind that nothing uses. It answers 200 and `{preset_id, ref, version,
+  bambuddy, commit}`. It is refused 409 `preset_in_use` while a spool type, a spool, an AMS
+  slot (its saved preset is the `sb-<id>` ref), a fork, a remembered print choice (a template's
+  or a library file's `process_name` is the `sb-<id>` ref) or a slice quote that an open order
+  item may still print (its `process_name` or a slot's `filament_overrides` names the ref) names
+  the preset; `used_by` lists them (`types`, `spools`, `slots`, `forks`, `choices`, `quotes`).
+  The tables that name a preset by its ref with no foreign key are locked in the delete's
+  transaction before the check, so none can name it between the check and the commit
+  (`REF_TABLES`). The delete is soft: the row gets `deleted_at`, every
+  list, read and print choice leaves it out, its versions stay, and the presets repository gets
+  a commit that removes its file (trailer `ScadBuddy-Preset-Deleted`). A binding can no longer
+  name it (the migration `filament_preset_deletes`' trigger, which the type and spool routes
+  answer as an unknown preset). When the preset has a Bambuddy copy and Bambuddy is configured,
+  the copy is deleted first, under the mirror's lock (`bambuddy` `deleted`, or `gone` for a 404);
+  any other Bambuddy failure is 502 `bambuddy_failed` and deletes nothing, a mirror run that
+  holds the lock is 409 `mirror_busy`, a write that holds a lock on `REF_TABLES` for longer than `REF_LOCK_WAIT_MS` is 409 `preset_busy` (try again), and a copy of another Bambuddy is 409 `instance_changed`.
+  With no Bambuddy the copy is left (`left`) and the deleted preset keeps its Bambuddy id, so no
+  import of Bambuddy's presets adopts it again (`backend/scadbuddy/filament/preset_writes.py`
+  `delete_preset`). The preset page's "Delete…" is off while anything the delete refuses for
+  uses the preset, and says what and what to do (`frontend/src/pages/filament/presetWrites.ts`
+  `inUseText`). The detail's `used_by_choices` and `used_by_quotes` (#10158) count the
+  remembered print choices and the open order items' quotes by `used_by_on`'s rule, a quote once
+  whichever of its fields names the preset (`tools/go/core/internal/filamentpresets/uses.go`);
+  `backend/tests/fixtures/preset-use-vectors.json`, which
+  `backend/tests/filament/test_preset_use_vectors.py` writes from `used_by_on`, holds Go to the
+  same cases. A use saved after the page was read is still refused 409 `preset_in_use`, named
+  by the refusal's `used_by`. The agent's tools are `filament_preset_delete` and
+  `process_preset_delete`, both approved first.
+
+A name names one preset of its kind (#10093). A copy, a copy of a Bambu preset, a fork, an
+edit or a restore that would give a preset a name another filament preset (or, for a process
+preset, another process preset) has is 409 `name_taken`, with that preset's ref as
+`preset_ref`. An edit that keeps a name the preset already shares is written. The Bambuddy
+import does not adopt a preset whose name is taken: its bindings keep Bambuddy's id, and the
+API's start warns about those ids apart from the ids Bambuddy does not hold. A 3DFP fetch
+makes no preset for a file whose name is taken: that key is `missing` and the run `partial`,
+except when the name is another spool type's preset fetched from the same file with the same
+values, which the type is then bound to (#10096; `backend/scadbuddy/filament/sb_presets.py`
+`name_free_on`). A refresh never fails on a name (#10096): when Bambuddy renames a preset it
+owns, or a 3DFP re-fetch renames a file, to a name another preset has, the preset keeps its
+name and takes the rest of the new version; the refresh logs a warning, and the fetch a note,
+that names the preset with that name (`sb_presets.py` `kept_name_on`). The version's document
+holds the kept name too, in `name` and in each `filament_settings_id` entry that held the
+file's name, so the version and its document agree and a restore of it gives that name
+(#10100, `sb_presets.py` `NamedDocuments`). The mirror then sends a fetched preset to Bambuddy
+under the kept name, as ScadBuddy cannot hold two presets with one name. A kept name catches
+up: a Bambuddy preset keeps the `bb_updated_at` it had, so each refresh reads it again, and the
+next refresh or re-fetch after the other preset gives the name up takes it. When a re-fetch
+writes a new version of a preset that another spool type shares (a type of the same file,
+above), its notes name those types. Presets that shared a
+name before this rule stay as they are. The print dialog lists each ScadBuddy preset by its
+`sb-` ref, and a name two of them share shows with the ref after it
+(`backend/scadbuddy/bambuddy/choices.py` `filament_presets_by_size`,
+`frontend/src/lib/printChoices.ts` `presetLabels`); a spool's preset is shown by its
+`slicer_filament_ref` (`bambuddy/filaments.py` `SpoolOption`).
 
 Copy, edit and restore take an optional `message`, the version's commit message: 1 to 2000
 characters with no NUL, whose first line is not blank and is at most 200 characters, else 422
@@ -327,14 +383,14 @@ printer model and a nozzle (`PresetForms.tsx` `ForkForm`, `RebaseForm`, `DetachD
 to its fork, and the fork takes that spool type as its own `type_id`, so the Presets tab's type
 filter lists it under that type. It is a flow in the page over the fork route and `PUT
 /api/v1/filament/types/{type_id}/presets`, with no route of its own. The list shows the types
-whose material is the preset's material (compared without regard to case), the preset's own
+whose material, archived or not, has the preset's material as its name or an alias (compared without regard to case), the preset's own
 type's brand first, then by colour name; "Show all types" shows the rest. A preset with no
 material lists every type and has no switch. Opening the dialog or "Re-base…" closes the
 inline "Fork" form. Each fork is named by default with the type's colour name (or
 `T-<number>`) put before the preset name's last ` @` suffix, `DEEPLEE PLA Silk X @H2C 0.6n`
 and Amethyst giving `DEEPLEE PLA Silk X Amethyst @H2C 0.6n`, and after the name when there is
-no suffix. A name over 200 characters loses the end of the preset's words, never the colour
-or the suffix. The name can be edited. For each type in turn the dialog forks the preset under that
+no suffix. A name over 200 characters loses the end of the preset's words; only a colour and suffix
+that alone exceed 200 characters lose their end. The name can be edited. For each type in turn the dialog forks the preset under that
 type's own `Idempotency-Key`, reads the type, and writes its bindings back with the row for
 the preset's printer model and nozzle set to the fork (added when the type has none) and every
 other row as it was. Each type shows "Forked", "Bound" or its failure. "Try again" runs again
@@ -345,9 +401,80 @@ many forks it made and which types are not bound. A 503 `writes_not_configured` 
 dialog and says that writes are not on; after a fork an earlier type made, the notice also says
 what was made and not bound, and the page reads the preset again.
 
+Process presets (#9991, plan `docs/superpowers/plans/2026-12-06-process-presets.md`). Each
+preset has a `kind`, `filament` or `process`, set when the preset is made. A process preset
+holds slicer process settings, and an edit sets its keys as for a filament preset, with no list
+of allowed keys (#2998). It is `manual`, with no spool type and no Bambuddy id (the CHECK
+`filament_presets_process_manual`), and a binding to a spool type or spool that names one is 422
+`preset_unknown` (the foreign key on `(preset_id, preset_kind)`). It stays in ScadBuddy: the
+mirror selects filament presets only (`preset_mirror.py`, tested by
+`test_a_process_preset_is_never_mirrored`), its mirror state is `none`, and a send again of it is
+409 `not_mirrored`. The list takes `?kind=` (`filament` or `process`; left out, it is
+`filament`), and the routes by id serve both kinds. A fork has its base's kind, and a re-base
+onto a preset of the other kind is 409 `kind_mismatch`. A process preset starts as a copy of one
+of Bambu Studio's process presets:
+
+- `GET /api/v1/filament/presets/system?kind=process` lists the image's Bambu Studio process
+  presets, each with its `compatible_printers`. Go starts the Python activity
+  `filament_preset_system_list` under `LibraryRun`, as for the writes; an image with no profile
+  tree is 503 `no_system_presets`.
+- `POST /api/v1/filament/presets/from-system` (body `{kind: "process", system_name, name,
+  message?}`, with an `Idempotency-Key`) makes a `manual` process preset at version 1 whose
+  document is `{name, inherits: <system name>, compatible_printers}`. It answers 201 and the
+  new preset's detail. A system name the tree lacks is 404 `system_preset_not_found`, and a
+  name equal to the system name is 422 `invalid_input`. The default commit message is
+  `Copy "<system name>" from Bambu Studio <version>`
+  (`backend/scadbuddy/filament/process_presets.py`,
+  `tools/go/core/internal/filamentpresets/systemcopy.go`). With `kind: "filament"` (#9992) it
+  makes a `manual` filament preset the same way, over one of the tree's instantiable filament
+  presets, and mirrors it as any manual filament preset.
+
+The slice reads each key the document does not set from the inherited Bambu preset. The
+print dialog offers process presets when ScadBuddy slices, not on Bambuddy's path
+([print-dialog-and-slicing.md](print-dialog-and-slicing.md)). The Presets tab has a "Filament
+| Process" switch (`?kind=process`). The process view lists each process preset with its
+printers, forks under their base, and "New from a Bambu process" (`FromSystemDialog.tsx`: a
+searchable list of the system presets, each with its printer models and nozzle sizes, the
+H2C's first; a name and an optional commit message; the copy opens its page). A process preset's page is `PresetPage.tsx`. It says "Process preset", its printers
+and "Inherits <system name>", and its document does not show the values it inherits from the
+Bambu preset. It has no mirror state, "Send again", type, use counts or "Fork for colours".
+Copy, edit, restore, fork, pull, detach, re-base (onto a process preset) and the compare are
+as for a filament preset, and its back link opens the process view. The agent's tools are
+`process_preset_*` (`agent/src/tools/processPresets.ts`), with no mirror tool.
+
+A process preset whose document does not flatten over the image's tree (its `inherits` names a
+Bambu process the tree lacks, or a loop) is not offered when ScadBuddy slices
+(`backend/scadbuddy/slicing/catalogue.py` `_own_choices`), and a remembered ref to it falls back
+to the tier (#10020). The catalogue keeps why, the flatten error with the tree's paths taken
+out (`drop_reason`), as `Catalogue.own_dropped`. Two reads list it as
+`own_process_presets_dropped`, each row a `ref` and a `reason`: the dialog's choices
+(`ChoicesView`, empty unless `own_process_presets_applied`) and `POST /print/process-values`
+(empty on Bambuddy's path, which reads no ScadBuddy process preset). On `native` that read no
+longer needs Bambuddy configured. A process preset's page reads `POST /print/process-values`
+once (`PresetPage.tsx` `useDropReason`) and, while its ref is listed, shows "Not offered when
+ScadBuddy slices: <reason>" under the header; a failed or unserved read shows nothing. The mock's
+`DROPPED_PROCESS` is such a preset.
+
+A filament preset's process values (#9992, plan
+`docs/superpowers/plans/2026-12-07-process-values-per-part.md`). A filament preset's document
+may hold `process_overrides`, a map of Bambu Studio process keys to a text or a list of
+texts, with no list of allowed keys (#2998). A slice on ScadBuddy's own slicer applies them
+while the print dialog's switch "Apply filament process values" is on
+([print-dialog-and-slicing.md](print-dialog-and-slicing.md)). The page shows them as
+"Process values" above the document's other keys ("Bambu Studio keys"), one row for each key,
+and the document's filter narrows them too (`PresetPage.tsx` `ProcessValues`). A preset with
+none says so, and while it can be edited (a manual preset, with writes on) its "Add a process
+value" opens "Edit" with the focus in the empty process value row (`EditForm`
+`focusProcess`). On a fork each row is marked "own" or "from
+sb-<base> v<n>" by its dotted key, `process_overrides.<key>`, which is how `own_keys` names
+it. A process preset has no such section. "Edit" shows them as rows of their own, with "Add
+a process value", and sends each as `process_overrides.<key>` in `set` and `unset`
+(`PresetForms.tsx` `EditForm`). The versions and the compare list each changed value by its
+dotted key (`processValues.ts` `expandProcessChanges`), as the base changes and the pull do.
+
 Go checks the body and then starts core's workflow `LibraryRun`. Its one step is a
 Python activity on the `library` queue (`filament_preset_copy`, `filament_preset_edit`,
-`filament_preset_restore` or `filament_preset_mirror_again`,
+`filament_preset_restore`, `filament_preset_mirror_again` or `filament_preset_delete`,
 `backend/scadbuddy/filament/preset_writes.py`; `filament_preset_fork`, `filament_preset_pull`,
 `filament_preset_detach` or `filament_preset_rebase`,
 `backend/scadbuddy/filament/preset_fork_writes.py`), which the API
@@ -373,7 +500,10 @@ The codes (each is the problem's `code`): 404 `preset_not_found` and `version_no
 `version_moved` (with `current_version`), `document_missing`, `mirror_off`, `not_configured`,
 `instance_changed` and `not_mirrored`; 422 `key_refused` (with the `key`; the key is `name`, a
 print-host credential key, a key that does not match `[A-Za-z0-9_.-]{1,128}`, or a key that is both set
-and unset), `invalid_input` and `idempotency_key_reused`; 503 `preset_write_pending` and
+and unset; for a filament process value, #9992, the bare `process_overrides`, or a
+`process_overrides.<key>` whose `<key>` does not match `[A-Za-z0-9_]{1,110}` or is a credential
+key, and in the activity a host-side key too), `invalid_input` (also a process value on a
+process preset) and `idempotency_key_reused`; 503 `preset_write_pending` and
 `writes_not_configured`. An edit sets and unsets at most 500 keys, and a `set` value is a
 string or a list of strings (an empty list is allowed). A name is 1 to 200 characters.
 

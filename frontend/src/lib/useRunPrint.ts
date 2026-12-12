@@ -59,6 +59,18 @@ interface RunInput {
   planChanged: boolean
   /** #6218 — Bambuddy's queue waits for each slot's colour; remembered with the spools. */
   forceColourMatch?: boolean
+  /**
+   * #9992 — the "Apply filament process values" switch: sent as `false` only when off, and
+   * remembered as `false` only when off. `null` when this print cannot choose (a sliced
+   * file, or Bambuddy's slicer): nothing is sent, and what is remembered stays.
+   */
+  filamentProcessValues?: boolean | null
+  /**
+   * #10166 — the "Repair the mesh" switch: sent as `true` only when on, and remembered as
+   * `true` only when on. `null` for a sliced file: nothing is sent, and what is remembered
+   * stays.
+   */
+  repairMesh?: boolean | null
   /** `null` leaves the quantity to the remembered options (#124). */
   copies: number | null
   /**
@@ -124,6 +136,8 @@ export function printRunBody({
   registryPrinter = null,
   plan,
   forceColourMatch = true,
+  filamentProcessValues = null,
+  repairMesh = null,
   printChoices,
   copies,
   plate,
@@ -146,6 +160,10 @@ export function printRunBody({
   plan: SlotChoice[]
   /** #6218 — sent as the plan's `force_colour_match`; on unless switched off. */
   forceColourMatch?: boolean
+  /** #9992 — sent as `filament_process_values: false` only when `false`. */
+  filamentProcessValues?: boolean | null
+  /** #10166 — sent as `repair_mesh: true` only when `true`. */
+  repairMesh?: boolean | null
   printChoices: NonNullable<ReturnType<typeof printChoicesOf>>
   copies: number | null
   plate: PlateChoice
@@ -172,6 +190,8 @@ export function printRunBody({
     ...(folderId !== null ? { folder_id: folderId } : projectId === undefined ? {} : { project_id: projectId }),
     options,
     ...sliceOverrides(printSequence, supports, filamentProfiles, primeTower, partSettings, processOverrides, filamentSettings),
+    ...(filamentProcessValues === false ? { filament_process_values: false } : {}),
+    ...(repairMesh === true ? { repair_mesh: true } : {}),
     rack_position: rackPosition,
     rack_algorithm: rackAlgorithm,
   }
@@ -193,6 +213,8 @@ export function useRunPrint({
   plan,
   planChanged,
   forceColourMatch = true,
+  filamentProcessValues = null,
+  repairMesh = null,
   copies,
   projectId,
   folderId = null,
@@ -253,6 +275,7 @@ export function useRunPrint({
     bedType,
     plan,
     forceColourMatch,
+    filamentProcessValues,
     overrides,
     printerId,
     platesKey,
@@ -273,7 +296,8 @@ export function useRunPrint({
   /**
    * #78 / spec §7 — what this model reopens on next time: the printer, the nozzles,
    * tier and process, the print sequence (#4970), the settings per slot (#5627), whether
-   * the queue waits for each slot's colour (#6218), the process settings (#2998) but the
+   * the queue waits for each slot's colour (#6218), whether the filament presets' process
+   * values apply (#9992), the process settings (#2998) but the
    * tower place (#6796), and the spools where they differ from the suggestion
    * (re-sending the suggestion is not a choice). Best effort, and only once the print has
    * started.
@@ -295,6 +319,11 @@ export function useRunPrint({
     const last = choices?.model_choices
     // #6796: the tower place fits this file only; the next print starts from its own.
     const remembered = rememberedOverrides(processOverrides)
+    // #9992: nothing remembered reads as on, so only "off" is written; a print that cannot
+    // choose keeps what is remembered.
+    const valuesOn = (filamentProcessValues ?? last?.filament_process_values) !== false
+    // #10166: nothing remembered reads as off, so only "on" is written.
+    const repairOn = (repairMesh ?? last?.repair_mesh) === true
     const next = {
       printer_id: printerId,
       // #5167 — the server keeps the registry printer only; with none named it keeps the
@@ -323,7 +352,9 @@ export function useRunPrint({
       JSON.stringify(next) === JSON.stringify(before) &&
       samePartSettings(partSettings, last?.part_settings) &&
       sameOverrides(remembered, last?.process_overrides) &&
-      sameFilamentSettings(filamentSettings, last?.filament_settings)
+      sameFilamentSettings(filamentSettings, last?.filament_settings) &&
+      valuesOn === (last?.filament_process_values !== false) &&
+      repairOn === (last?.repair_mesh === true)
     )
       return null
     if (!source) return null
@@ -333,6 +364,8 @@ export function useRunPrint({
       process_overrides: remembered,
       // #9179: the filament settings per slot, kept per model or file as the slots are.
       filament_settings: filamentSettings,
+      ...(valuesOn ? {} : { filament_process_values: false }),
+      ...(repairOn ? { repair_mesh: true } : {}),
     }
   }
 
@@ -364,6 +397,8 @@ export function useRunPrint({
           registryPrinter,
           plan,
           forceColourMatch,
+          filamentProcessValues,
+          repairMesh,
           printChoices,
           copies,
           plate,

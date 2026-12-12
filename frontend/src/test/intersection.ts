@@ -39,10 +39,10 @@ export class FakeIntersectionObserver {
     return []
   }
 
-  fire(within: Element) {
+  fire(within: Element, isIntersecting = true) {
     const entries = [...this.targets]
       .filter((target) => within.contains(target))
-      .map((target) => ({ target, isIntersecting: true }) as IntersectionObserverEntry)
+      .map((target) => ({ target, isIntersecting }) as IntersectionObserverEntry)
     if (entries.length > 0) this.callback(entries, this as unknown as IntersectionObserver)
   }
 }
@@ -52,6 +52,17 @@ export function intersect(within: Element) {
   inView.add(within)
   act(() => {
     for (const observer of [...observers]) observer.fire(within)
+  })
+}
+
+/**
+ * Every watched element inside `within` (itself included) leaves the view. An element
+ * said to be in view that holds `within`, or lies inside it, is out of view after this.
+ */
+export function leave(within: Element) {
+  for (const element of [...inView]) if (within.contains(element) || element.contains(within)) inView.delete(element)
+  act(() => {
+    for (const observer of [...observers]) observer.fire(within, false)
   })
 }
 

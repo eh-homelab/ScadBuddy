@@ -1,6 +1,6 @@
-"""The filament preset's credential keys and key diff, which Go core's copy reads too
-(#7204): each key, each document and each diff written here by Python's own functions, so
-Go strips and compares as Python does.
+"""The filament preset's credential keys, host-side keys and key diff, which Go core's
+copy reads too (#7204, #10069): each key, each document and each diff written here by
+Python's own functions, so Go strips, refuses and compares as Python does.
 
 `python -m tests.filament.test_filament_preset_vectors` (or
 `UPDATE_FILAMENT_PRESET_VECTORS=1 uv run --frozen pytest
@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from scadbuddy.bambuddy.process_overrides import HOST_SIDE_KEYS, is_host_side
 from scadbuddy.core.credentials import is_credential, strip_credentials
 
 FILE = Path(__file__).parents[1] / "fixtures" / "filament-preset-vectors.json"
@@ -28,6 +29,20 @@ KEYS = [
     "",
     "PR\u0130NTHOST_AP\u0130KEY",
     "D\u00fcse_Temperatur",
+]
+
+#: Sub-keys of a process value's key (`preset_writes._key_allowed`), so ASCII only.
+HOST_SIDE_PROBES = [
+    "post_process",
+    "Post_Process",
+    "printhost_anything",
+    "print_host_extra",
+    "PRINTHOST_PORT",
+    "host_type",
+    "hosttype",
+    "outer_wall_speed",
+    "printhost",
+    "filename_format_x",
 ]
 
 DOCUMENTS: list[dict[str, Any]] = [
@@ -61,6 +76,11 @@ def _changed(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
 def build() -> dict[str, Any]:
     return {
         "credential_keys": [{"key": k, "credential": is_credential(k)} for k in KEYS],
+        "host_side_list": sorted(HOST_SIDE_KEYS),
+        "host_side_keys": [
+            {"key": k, "host_side": is_host_side(k)}
+            for k in [*sorted(HOST_SIDE_KEYS), *HOST_SIDE_PROBES]
+        ],
         "documents": [{"in": d, "out": strip_credentials(d)} for d in DOCUMENTS],
         "diffs": [
             {"old": o, "new": n, "changed": _changed(strip_credentials(o), strip_credentials(n))}

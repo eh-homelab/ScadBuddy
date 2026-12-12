@@ -789,7 +789,7 @@ async def test_a_blob_store_that_cannot_be_read_leaves_out_the_sb_densities() ->
         async def rows(self) -> list[Any]:
             return []
 
-        async def documents(self, ids: Any) -> dict[int, dict[str, Any]]:
+        async def documents(self, ids: Any, kind: str = "filament") -> dict[int, dict[str, Any]]:
             raise OSError("the blob store is not answering")
 
     assert await own_densities(Broken(), ["sb-5", "GFA00"]) == {}
@@ -800,7 +800,7 @@ async def test_an_sb_preset_gives_its_documents_density() -> None:
         async def rows(self) -> list[Any]:
             return []
 
-        async def documents(self, ids: Any) -> dict[int, dict[str, Any]]:
+        async def documents(self, ids: Any, kind: str = "filament") -> dict[int, dict[str, Any]]:
             return {5: {"name": "Mine", "filament_density": ["1.24"]}, 6: {"name": "None"}}
 
     assert await own_densities(Own(), ["sb-5", "sb-6", "7"]) == {

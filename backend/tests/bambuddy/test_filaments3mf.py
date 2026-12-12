@@ -15,6 +15,8 @@ from scadbuddy.bambuddy.filaments3mf import (
     read_filaments,
     same_family,
 )
+from scadbuddy.render.bambu3mf import MODEL_SETTINGS_NAME
+from tests.bambuddy.test_part_settings import UNINFLATABLE, uninflatable
 
 SETTINGS = {
     "filament_colour": ["#FF0000", "#0000FF", "#FFFFFF"],
@@ -54,9 +56,9 @@ SLICE_INFO = """<config>
 </config>"""
 
 
-def archive(entries: dict[str, Any]) -> io.BytesIO:
+def archive(entries: dict[str, Any], compression: int = zipfile.ZIP_STORED) -> io.BytesIO:
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as zipped:
+    with zipfile.ZipFile(buffer, "w", compression) as zipped:
         for name, content in entries.items():
             zipped.writestr(name, content if isinstance(content, str) else json.dumps(content))
     buffer.seek(0)
@@ -199,6 +201,18 @@ def test_a_sliced_project_answers_slice_info_s_used_filaments() -> None:
 def test_a_file_this_cannot_read_is_refused_for_bambuddy_to_answer(payload: io.BytesIO) -> None:
     with pytest.raises(UnreadableFilamentsError):
         read_filaments(payload)
+
+
+@pytest.mark.parametrize("how", UNINFLATABLE)
+def test_settings_that_cannot_be_inflated_are_unreadable(how: str) -> None:
+    """#10065: an entry zipfile cannot inflate is :class:`UnreadableFilamentsError`, as a
+    file that is not a 3MF is, never the error zipfile raised."""
+    entries = {"Metadata/project_settings.config": SETTINGS, MODEL_SETTINGS_NAME: MODEL_SETTINGS}
+    deflated = archive(entries, zipfile.ZIP_DEFLATED).getvalue()
+    payload = uninflatable(deflated, MODEL_SETTINGS_NAME, how)
+
+    with pytest.raises(UnreadableFilamentsError, match="could not be read"):
+        read_filaments(io.BytesIO(payload))
 
 
 SLICED_SETTINGS = {

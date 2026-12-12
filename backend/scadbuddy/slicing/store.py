@@ -201,6 +201,20 @@ class NativeSliceStore:
             "UPDATE native_slices SET input_sha256 = %s WHERE id = %s", (input_sha256, slice_id)
         )
 
+    async def warn(self, slice_id: int, warnings: list[str]) -> None:
+        """The prepare's own warnings, on the running row (#9992): the record puts them
+        before the slicer's (`warnings`), and `running` clears them for the next
+        execution."""
+        await self._execute(
+            "UPDATE native_slices SET warnings = %s WHERE id = %s AND status = 'running'",
+            (Jsonb(warnings), slice_id),
+        )
+
+    async def warnings(self, slice_id: int) -> list[str]:
+        """The row's warnings: while it runs, the ones `warn` kept."""
+        row = await self._one(f"SELECT {_COLUMNS} FROM native_slices WHERE id = %s", (slice_id,))
+        return [] if row is None else row.warnings
+
     async def finish(
         self,
         slice_id: int,

@@ -4,7 +4,7 @@
 # every call, and runs frontend/e2e/real-hot-path.spec.ts twice: with the recorder as
 # bambuddy_url (AC1: it sees no call) and with none (AC2). A recorder pass that fails
 # names the calls it saw: that is AC1's check working, not a flake (#4629 removed the
-# last ones, from the dialog's analyzers and the Prints page).
+# last ones, from the dialog's analyzers and the History page).
 #
 # No job here is a required check: none is in ci.yml's `CI Summary` needs (plan
 # decision 6). The `stack` job runs weekly and on demand, never on a PR: it builds three

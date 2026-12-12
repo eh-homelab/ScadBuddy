@@ -17,6 +17,8 @@ import { setMockAwaitedTrays } from '../../mocks/features/filament'
 import { NeedsYouSection } from './NeedsYou'
 import { announceNeedsYou, emitRealtime } from '../../mocks/realtime'
 import { addTask, BLOCK_TASK, NOTIFY_TASK, setTask } from '../../mocks/features/tasks'
+import { seedMeshCheck } from '../../mocks/features/renderChecks'
+import { getToasts } from '../../lib/toast'
 
 const items = () => screen.queryAllByTestId('needs-you-item')
 const item = (label: string) => {
@@ -253,6 +255,149 @@ describe('NeedsYouSection (#6399)', () => {
     await waitFor(() => expect(items()).toHaveLength(1))
     await user.click(screen.getByRole('button', { name: 'Answer in the assistant' }))
     expect(openSession).toHaveBeenCalledWith('00000000-0000-4000-8000-000000002000')
+  })
+
+  it('lists a mesh check, shows its findings in a dialog, and drops the row when the notice is dismissed (#10216)', async () => {
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(2))
+    seedMeshCheck()
+    await waitFor(() => expect(items()).toHaveLength(3))
+    const row = item('Mesh check')
+    expect(row).toHaveTextContent('found 1 suggestion')
+    await user.click(within(row).getByRole('button', { name: 'Show findings…' }))
+    const dialog = await screen.findByRole('dialog', { name: /Mesh check of/ })
+    // The print dialog's own panel, with the stored report: nothing is analysed again.
+    expect(await within(dialog).findByTestId('diagnostic-SB1002:part-2')).toHaveTextContent('Open edges')
+    expect(within(dialog).getAllByTestId(/^diagnostic-/)).toHaveLength(1)
+    await user.click(within(dialog).getByRole('button', { name: 'Dismiss notice' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /Mesh check of/ })).not.toBeInTheDocument())
+    await waitFor(() => expect(items()).toHaveLength(2))
+  })
+
+  it('remembers Repair the mesh for the model from the mesh check dialog (#10216)', async () => {
+    const remember = vi.spyOn(api, 'putModelChoices')
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(2))
+    const check = seedMeshCheck()
+    await waitFor(() => expect(items()).toHaveLength(3))
+    await user.click(within(item('Mesh check')).getByRole('button', { name: 'Show findings…' }))
+    const dialog = await screen.findByRole('dialog', { name: /Mesh check of/ })
+    await user.click(await within(dialog).findByRole('button', { name: 'Turn on Repair the mesh' }))
+    expect(await within(dialog).findByTestId('mesh-check-repair-on')).toBeInTheDocument()
+    expect(remember).toHaveBeenCalledWith(check.slug, expect.objectContaining({ repair_mesh: true }))
+    // The row stays: only Dismiss closes the notice.
+    expect(items()).toHaveLength(3)
+  })
+
+  it('keeps a choice saved while the mesh check dialog was open (#10216)', async () => {
+    const remember = vi.spyOn(api, 'putModelChoices')
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(2))
+    const check = seedMeshCheck()
+    await waitFor(() => expect(items()).toHaveLength(3))
+    await user.click(within(item('Mesh check')).getByRole('button', { name: 'Show findings…' }))
+    const dialog = await screen.findByRole('dialog', { name: /Mesh check of/ })
+    const button = await within(dialog).findByRole('button', { name: 'Turn on Repair the mesh' })
+    // Saved elsewhere after the dialog read the choices.
+    await api.putModelChoices(check.slug, { filament_process_values: false })
+    remember.mockClear()
+    await user.click(button)
+    expect(await within(dialog).findByTestId('mesh-check-repair-on')).toBeInTheDocument()
+    expect(remember).toHaveBeenCalledWith(check.slug, expect.objectContaining({ filament_process_values: false, repair_mesh: true }))
+  })
+
+  it('says so when the remembered choices cannot be read, and reads them again (#10216)', async () => {
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(2))
+    seedMeshCheck()
+    await waitFor(() => expect(items()).toHaveLength(3))
+    const read = vi.spyOn(api, 'getChoices').mockRejectedValueOnce(new Error('down'))
+    await user.click(within(item('Mesh check')).getByRole('button', { name: 'Show findings…' }))
+    const dialog = await screen.findByRole('dialog', { name: /Mesh check of/ })
+    const line = await within(dialog).findByTestId('mesh-check-choices-error')
+    expect(within(dialog).queryByRole('button', { name: 'Turn on Repair the mesh' })).not.toBeInTheDocument()
+    await user.click(within(line).getByRole('button', { name: 'Try again' }))
+    expect(await within(dialog).findByRole('button', { name: 'Turn on Repair the mesh' })).toBeInTheDocument()
+    expect(within(dialog).queryByTestId('mesh-check-choices-error')).not.toBeInTheDocument()
+    read.mockRestore()
+  })
+
+  it('says a mesh check notice was already dismissed elsewhere (#10216)', async () => {
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(2))
+    const check = seedMeshCheck()
+    await waitFor(() => expect(items()).toHaveLength(3))
+    await user.click(within(item('Mesh check')).getByRole('button', { name: 'Show findings…' }))
+    const dialog = await screen.findByRole('dialog', { name: /Mesh check of/ })
+    const dismiss = await within(dialog).findByRole('button', { name: 'Dismiss notice' })
+    await api.dismissRenderCheck(check.output_id)
+    await user.click(dismiss)
+    await waitFor(() => expect(getToasts().map((toast) => toast.title)).toContainEqual(expect.stringMatching(/was already dismissed/)))
+  })
+
+  it('says the mesh check still runs, with no findings panel (#10216)', async () => {
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(2))
+    const check = seedMeshCheck()
+    await waitFor(() => expect(items()).toHaveLength(3))
+    server.use(
+      http.get('/api/v1/render-checks/:id', () =>
+        HttpResponse.json({ enabled: true, check: { ...check, state: 'pending' }, plate: 1, report: null }),
+      ),
+    )
+    await user.click(within(item('Mesh check')).getByRole('button', { name: 'Show findings…' }))
+    const dialog = await screen.findByRole('dialog', { name: /Mesh check of/ })
+    expect(await within(dialog).findByRole('status')).toHaveTextContent('still checking this mesh')
+    expect(within(dialog).queryByTestId('print-checks')).not.toBeInTheDocument()
+  })
+
+  it('says the mesh check did not finish, with no findings panel (#10216)', async () => {
+    const { user } = renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(2))
+    const check = seedMeshCheck()
+    await waitFor(() => expect(items()).toHaveLength(3))
+    server.use(
+      http.get('/api/v1/render-checks/:id', () =>
+        HttpResponse.json({
+          enabled: true,
+          check: { ...check, state: 'failed', detail: 'TimeoutError' },
+          plate: 1,
+          report: null,
+        }),
+      ),
+    )
+    await user.click(within(item('Mesh check')).getByRole('button', { name: 'Show findings…' }))
+    const dialog = await screen.findByRole('dialog', { name: /Mesh check of/ })
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('The check did not finish: TimeoutError')
+    expect(within(dialog).queryByTestId('print-checks')).not.toBeInTheDocument()
   })
 
   it('shows nothing while nothing waits', async () => {

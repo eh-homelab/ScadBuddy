@@ -11,6 +11,7 @@ import { formatDuration, formatValue } from '../../lib/format'
 import { useAsync } from '../../lib/useAsync'
 import type { PrintsView } from '../../lib/printsQuery'
 import { libraryPrintsPath, printerLabel, printLabel, printPath } from './prints'
+import { JobMedia, MEDIA_COLUMN } from './JobMedia'
 import { LiveDetails, LiveStatus } from './LiveJobItem'
 import type { LiveJob } from './liveJobs'
 import { PrintStatus } from './PrintStatus'
@@ -33,33 +34,57 @@ interface Props {
  * One print in the history (#310). The name is the item's one link, and its ::after
  * stretches over the whole item, so a click anywhere opens the print (#311); the image
  * sits above it and opens the lightbox (#275) instead.
+ *
+ * #10126 — a print with no archive (a LAN start no archive records) has no print page
+ * and no media to read: its name is plain text and its image opens nothing, as a stack
+ * copy with none. The rest of the row is the same.
  */
 export function PrintItem({ print, view, templateName, onOpenMedia, live = null }: Props) {
   const label = printLabel(print)
   const subject = subjectOf(print)
   const raised = 'relative z-10'
   const cards = view === 'cards'
+  const archiveId = print.archive_id
+  const open = archiveId !== null ? () => onOpenMedia(print) : undefined
   return (
-    <li data-print={print.archive_id} className="min-w-0">
+    <li data-print={archiveId ?? undefined} data-print-id={print.id} className="min-w-0">
       <Card
         className={cn(
-          'relative h-full gap-0 py-0 transition-shadow hover:ring-foreground/20 hover:shadow-sm',
+          'relative h-full gap-0 py-0',
+          archiveId !== null && 'transition-shadow hover:ring-foreground/20 hover:shadow-sm',
           cards ? 'flex-col' : 'flex-row items-start gap-3 p-2.5',
         )}
       >
-        <div className={cards ? 'p-3 pb-0' : 'w-24 shrink-0 sm:w-28'}>
-          <Cover print={print} label={label} className={raised} onOpen={() => onOpenMedia(print)} />
+        <div className={cards ? 'p-3 pb-0' : live?.kind === 'working' ? MEDIA_COLUMN : 'w-24 shrink-0 sm:w-28'}>
+          {live?.kind === 'working' ? (
+            // #9561 — a printing row switches between its model and its camera.
+            <JobMedia
+              card={live.card}
+              picture={print.cover?.url ?? live.card.printer.picture}
+              previewGlbUrl={print.preview_glb_url}
+              label={label}
+              outputId={print.output_id}
+              slug={print.slug}
+              onOpen={open}
+            />
+          ) : (
+            <Cover print={print} label={label} className={raised} onOpen={open} />
+          )}
         </div>
 
         <div className={`min-w-0 flex-1 ${cards ? 'px-3 pt-2.5 pb-3' : ''}`}>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h2 className="min-w-0 truncate text-sm font-medium">
-              <Link
-                to={printPath(print.archive_id)}
-                className="outline-none after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:after:ring-3 focus-visible:after:ring-ring/50"
-              >
-                {label}
-              </Link>
+              {archiveId !== null ? (
+                <Link
+                  to={printPath(archiveId)}
+                  className="outline-none after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:after:ring-3 focus-visible:after:ring-ring/50"
+                >
+                  {label}
+                </Link>
+              ) : (
+                label
+              )}
             </h2>
             {live ? <LiveStatus job={live} /> : <PrintStatus status={print.status} />}
           </div>
@@ -100,7 +125,8 @@ function Cover({
   print: PrintSummary
   label: string
   className: string
-  onOpen: () => void
+  /** Opens the lightbox; with none (no archive to read media of) the image is only shown. */
+  onOpen?: () => void
 }) {
   const overlay = 'border-transparent bg-black/65 text-white'
   const badges = (
@@ -137,6 +163,22 @@ function Cover({
       </div>
     )
   }
+  const image = (
+    <img
+      src={print.cover.url}
+      alt=""
+      loading="lazy"
+      className={`size-full ${print.cover.kind === 'photo' ? 'object-cover' : 'object-contain'}`}
+    />
+  )
+  if (!onOpen) {
+    return (
+      <div data-testid="print-cover" className={`${className} ${frame}`}>
+        {image}
+        {badges}
+      </div>
+    )
+  }
   return (
     <Button
       variant="ghost"
@@ -144,12 +186,7 @@ function Cover({
       onClick={onOpen}
       className={cn(className, frame, 'h-auto cursor-zoom-in p-0 hover:bg-muted active:not-aria-[haspopup]:translate-y-0')}
     >
-      <img
-        src={print.cover.url}
-        alt=""
-        loading="lazy"
-        className={`size-full ${print.cover.kind === 'photo' ? 'object-cover' : 'object-contain'}`}
-      />
+      {image}
       {badges}
     </Button>
   )

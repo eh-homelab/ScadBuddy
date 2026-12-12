@@ -1,6 +1,7 @@
+import { useId } from 'react'
 import { LayersIcon, LibraryIcon, PrinterIcon } from 'lucide-react'
 import { api } from '../../../api/client'
-import type { Activity, PrintRun } from '../../../api/types'
+import type { Activity, FilamentWarning, PrintRun } from '../../../api/types'
 import { bambuddyLink } from '../../../lib/bambuddyLinks'
 import { safeHttpUrl } from '../../../lib/safeUrl'
 import { AssetThumb, Lineage, type LineageStep } from './Lineage'
@@ -76,7 +77,27 @@ function steps(run: PrintRun): LineageStep[] {
   ]
 }
 
-/** A print run's sliced plates, its printer and slice settings, and what it was made from. */
+/** What the run was warned of (#10165): the plan's advisories and what a native slice recorded of each plate. */
+function Warnings({ warnings }: { warnings: FilamentWarning[] }) {
+  const heading = useId()
+  if (warnings.length === 0) return null
+  return (
+    <section role="group" aria-labelledby={heading}>
+      <h3 id={heading} className="mb-2 text-xs text-muted-foreground">
+        Warnings
+      </h3>
+      <ul className="space-y-1 text-[12.5px]">
+        {warnings.map((warning, index) => (
+          <li key={`${warning.kind}:${warning.plate_id ?? ''}:${index}`} className="break-words">
+            {warning.message}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+/** A print run's sliced plates, its printer, warnings and slice settings, and what it was made from. */
 export function PrintRunHero({ row }: RendererProps) {
   const runId = sourceIdOf(row)
   const run = useRowAsset(runId, api.getPrintRun)
@@ -99,6 +120,7 @@ export function PrintRunHero({ row }: RendererProps) {
         {result && <Fact label="Copies">{result.copies}</Fact>}
         {result?.slice_job_id != null && <Fact label="Slice job">#{result.slice_job_id}</Fact>}
       </HeroLayout>
+      {result && <Warnings warnings={result.warnings ?? []} />}
       {result && <SliceSettings result={result} />}
       <Lineage steps={steps(data)} />
     </div>

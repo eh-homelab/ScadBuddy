@@ -1,5 +1,7 @@
 import type {
+  AnalysisReport,
   AnalyzerDiagnostic,
+  AnalyzerPlace,
   AnalyzerSeverity,
   DiagnosticLocation,
   ScopeRef,
@@ -23,6 +25,25 @@ export const SEVERITY_LABEL: Record<AnalyzerSeverity, string> = {
   hidden: 'Hidden',
 }
 
+/**
+ * #10195 — the text colour of an advisory warning: the checks' "Warning" badge
+ * (`AnalyzerPanel.tsx` `TONE`) and the slicer's own warning of a sliced plate
+ * (`FilamentPicker.tsx` `WARNING_TONE.slicer`) use this one tone.
+ */
+export const ADVISORY_WARNING_TEXT = 'text-primary'
+
+/** #10195 — how many of a finding's places the dialog lists before "more places". */
+export const PLACES_SHOWN = 5
+
+/**
+ * #10195 — one place of a finding that has several (a floating start): where it is on
+ * the plate, how high it starts, and its size.
+ */
+export function describePlace(place: AnalyzerPlace): string {
+  const [x, y] = place.centre
+  return `x ${x.toFixed(1)}, y ${y.toFixed(1)}, ${place.height_mm.toFixed(1)} mm above the bed · ${formatBbox(place.bbox)}`
+}
+
 /** Where a finding is, in the words the dialog uses; the backend's own vocabulary is `kind`. */
 export function describeLocation(location: DiagnosticLocation): string {
   switch (location.kind) {
@@ -33,7 +54,18 @@ export function describeLocation(location: DiagnosticLocation): string {
       } else if (location.colour) {
         parts.push(`The ${location.colour} part`)
       }
-      if (location.bbox) parts.push(`a ${formatBbox(location.bbox)} region`)
+      const places = location.places?.length ?? 0
+      // The finding's message counts every place; fewer are located when the analysis
+      // keeps only some, and the line then says both numbers.
+      const total = location.places_total ?? places
+      if (places > 1) {
+        // Each place is listed under this line; the box is the one around all of them.
+        parts.push(total > places ? `${places} of ${total} places located` : `${places} located places`)
+        if (location.bbox) parts.push(`all inside a ${formatBbox(location.bbox)} region`)
+      } else {
+        if (places === 1 && total > 1) parts.push(`1 of ${total} places located`)
+        if (location.bbox) parts.push(`a ${formatBbox(location.bbox)} region`)
+      }
       const edges = location.edges?.length ?? 0
       if (edges > 0) {
         parts.push(
@@ -159,3 +191,21 @@ export function partition(diagnostics: AnalyzerDiagnostic[]): {
   }
   return { shown, setAside }
 }
+
+/**
+ * #10218 — said when the print asks for the repair and it did not run on this file, by
+ * the report's `mesh_skipped` (`backend/scadbuddy/render/repair.py` `FileSkip`). The
+ * findings under it are the file's as found.
+ */
+export const MESH_NOT_REPAIRED_TEXT: Record<NonNullable<AnalysisReport['mesh_skipped']>, string> = {
+  unavailable:
+    'The mesh repair could not run. These findings are of the mesh as found, not of a repaired mesh. A print with the repair on fails until the repair can run.',
+  layout:
+    'The mesh was not repaired, because ScadBuddy did not lay out this file. These findings are of the mesh as found.',
+  too_large: 'The mesh was not repaired, because the file is too large. These findings are of the mesh as found.',
+  unreadable:
+    'The mesh was not repaired, because the repair cannot read the file. These findings are of the mesh as found.',
+}
+
+/** Said for a `not_repaired` report that names no reason this build knows. */
+export const MESH_NOT_REPAIRED_FALLBACK = 'The mesh was not repaired. These findings are of the mesh as found.'

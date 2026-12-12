@@ -15,6 +15,7 @@ from typing import Any
 from scadbuddy.filament.preset_forks import (
     clean,
     conflicts,
+    flat,
     fork_changes,
     merge,
     pulled,
@@ -137,6 +138,41 @@ BEHIND: list[tuple[str, dict[str, Any], dict[str, Any], dict[str, Any], list[str
         {"name": "F", "a": "9"},
         ["b", "x"],
     ),
+    (
+        "the base changes a process value the fork does not own",
+        {"name": "B", "process_overrides": {"outer_wall_speed": "200", "bridge_flow": "1"}},
+        {"name": "B", "process_overrides": {"outer_wall_speed": "200", "bridge_flow": "0.9"}},
+        {"name": "F", "process_overrides": {"outer_wall_speed": "150"}},
+        [],
+    ),
+    (
+        "the base changes a process value the fork owns",
+        {"name": "B", "process_overrides": {"outer_wall_speed": "200", "bridge_flow": "1"}},
+        {"name": "B", "process_overrides": {"outer_wall_speed": "180", "bridge_flow": "1"}},
+        {"name": "F", "process_overrides": {"outer_wall_speed": "150", "wall_loops": "3"}},
+        [],
+    ),
+    (
+        "take the base's for a process value",
+        {"name": "B", "process_overrides": {"outer_wall_speed": "200", "bridge_flow": "1"}},
+        {"name": "B", "process_overrides": {"outer_wall_speed": "180", "bridge_flow": "1"}},
+        {"name": "F", "process_overrides": {"outer_wall_speed": "150", "wall_loops": "3"}},
+        ["process_overrides.outer_wall_speed"],
+    ),
+    (
+        "the base drops its process values",
+        {"name": "B", "a": "1", "process_overrides": {"outer_wall_speed": "200"}},
+        {"name": "B", "a": "1"},
+        {"name": "F", "process_overrides": {"bridge_flow": "0.9"}},
+        [],
+    ),
+    (
+        "a credential key among the process values",
+        {"name": "B", "process_overrides": {"printhost_apikey": "x", "wall_loops": "2"}},
+        {"name": "B", "process_overrides": {"printhost_apikey": "y", "wall_loops": "3"}},
+        {"name": "F", "process_overrides": {"printhost_password": "p", "wall_loops": "4"}},
+        [],
+    ),
 ]
 
 
@@ -156,7 +192,7 @@ def _behind(
         "own": own,
         "take_base": take_base,
         "changes": changes,
-        "conflicts": conflicts(changes, sorted({*clean(own), "name"})),
+        "conflicts": conflicts(changes, sorted({*flat(clean(own)), "name"})),
         "pulled": merged,
         "pulled_own_keys": list(own_keys),
     }
@@ -175,6 +211,20 @@ def _chain() -> dict[str, Any]:
     return {"name": "a chain of 4", "whole": whole, "owns": owns, "merged": merged}
 
 
+def _dotted_credential_chain() -> dict[str, Any]:
+    whole: dict[str, Any] = {"name": "B", "process_overrides": {"wall_loops": "2"}}
+    owns: list[dict[str, Any]] = [{"name": "F", "process_overrides.printhost_user": "u"}]
+    merged = whole
+    for own in owns:
+        merged = merge(merged, own)
+    return {
+        "name": "a dotted credential key in an own is dropped",
+        "whole": whole,
+        "owns": owns,
+        "merged": merged,
+    }
+
+
 REBASES: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
     ("keys only the base has join", {"name": "P", "a": "1"}, {"name": "B", "a": "1", "b": "2"}),
     (
@@ -182,13 +232,18 @@ REBASES: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
         {"name": "P", "a": "1", "b": "2", "c": ["1", "2"]},
         {"name": "B", "a": "1", "b": "3", "c": ["1", "2"]},
     ),
+    (
+        "a process value equal to the base's is not own",
+        {"name": "P", "process_overrides": {"outer_wall_speed": "180", "wall_loops": "3"}},
+        {"name": "B", "process_overrides": {"outer_wall_speed": "180", "bridge_flow": "1"}},
+    ),
 ]
 
 
 def build() -> dict[str, Any]:
     return {
         "behind": [_behind(*case) for case in BEHIND],
-        "chains": [_chain()],
+        "chains": [_chain(), _dotted_credential_chain()],
         "rebases": [
             {"name": n, "doc": d, "base": b, "own": rebased_own(d, b)} for n, d, b in REBASES
         ],

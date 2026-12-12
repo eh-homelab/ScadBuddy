@@ -49,6 +49,7 @@ from scadbuddy.analyzers.model import (
     diff_digest,
     fingerprint,
 )
+from scadbuddy.analyzers.repaired import LibraryRead, judge_repaired
 from scadbuddy.analyzers.runner import (
     AnalysisReport,
     AnalyzerInfo,
@@ -74,11 +75,12 @@ from scadbuddy.api.library_print import choices_file, native_library_source
 from scadbuddy.api.models import require_model_exists
 from scadbuddy.api.params import require_valid_params, schema_of
 from scadbuddy.api.printing import native_filaments
+from scadbuddy.bambuddy.client import client_for
 from scadbuddy.bambuddy.filaments import FilamentOptions
 from scadbuddy.bambuddy.options import library_options_scope
 from scadbuddy.bambuddy.output_reader import LocalOutputs
 from scadbuddy.bambuddy.print_run import RunRoute, run_route
-from scadbuddy.bambuddy.print_source import OutputSource, PrintSource
+from scadbuddy.bambuddy.print_source import LibrarySource, OutputSource, PrintSource
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
 from scadbuddy.core.events import AnalyzerDecisionEvent, EventBus, emit
 from scadbuddy.core.gitrepo import COMMIT_ID_PATTERN
@@ -92,6 +94,7 @@ from scadbuddy.library.settings_store import ModelPrintChoices, SettingsStore, S
 from scadbuddy.library.slugs import MAX_MODEL_ID_LENGTH, MODEL_ID_PATTERN
 from scadbuddy.print_library.component import PrintLibraryDep
 from scadbuddy.print_library.native import NativeLibrary
+from scadbuddy.print_library.reads import served_reads
 from scadbuddy.printers.component import Printers, PrintersDep
 from scadbuddy.printers.hot_path import native_backends
 from scadbuddy.render.provenance import source_version
@@ -397,11 +400,22 @@ async def analysis_context(
     reads: SbSpoolReads | None = None,
     *,
     stack: AsyncExitStack,
+    repair_wait: bool = False,
+    geometry_wait: float | None = None,
 ) -> AnalysisContext:
     """``inventory`` reads the SB spool in a native route's trays; ``reads`` the SB
     spools Bambuddy's path offers (#6262 Task 7). ``stack`` holds the output's 3MF
     while the caller runs the analyzers on the context (#7256): the caller closes it
-    after the run."""
+    after the run.
+
+    A request with ``repair_mesh`` on is judged on the repaired copy the print slices
+    (#10191, `analyzers/repaired.py` `judge_repaired`), by every caller alike: the
+    run route, the fix routes and a print's accepted fixes. ``repair_wait`` waits for a
+    repair that still runs (a print's accepted fixes, which must be judged); without
+    it the context says the repair is pending. ``geometry_wait`` is how long the mesh's
+    analysis is waited for, in seconds (#10194): past it the context is
+    `geometry_pending`. ``None`` (the fix routes, a print's accepted fixes) waits at
+    most `analyzers/gather.py` `GEOMETRY_WAIT_END_S`."""
     slug, params, meta = await asyncio.to_thread(_subject, target, outputs, catalogue)
     if meta is None and target.output_id is None and slug is not None:
         meta = await _newest_render(slug, params, outputs, schema)
@@ -436,8 +450,54 @@ async def analysis_context(
         native=native,
         reads=reads,
         print_settings=print_settings,
+        geometry_wait=geometry_wait,
         stack=stack,
     )
+
+    async def repaired(context: AnalysisContext, *, on_native: bool) -> AnalysisContext:
+        """``context`` on the mesh the print slices (#10191)."""
+        if request.repair_mesh is not True:
+            return context
+        if target.library_file_id is None:
+            if meta is not None:
+                await judge_repaired(
+                    context,
+                    None,
+                    OutputSource(store=outputs, meta=meta, uploads=uploads, settings=settings),
+                    warnings=meta.warnings,
+                    wait=repair_wait,
+                    geometry_wait=geometry_wait,
+                    stack=stack,
+                )
+            return context
+        async with AsyncExitStack() as held:
+            try:
+                # As the library file's own check reads it (`check_for_library`).
+                client = (
+                    await held.enter_async_context(client_for(settings))
+                    if settings.bambuddy_url and not on_native
+                    else None
+                )
+                source = await LibrarySource.load(
+                    client,
+                    target.library_file_id,
+                    uploads=uploads,
+                    settings=settings,
+                    files=served_reads(target.library_file_id, client, native),
+                )
+                await judge_repaired(
+                    context,
+                    client,
+                    source,
+                    library=LibraryRead(budget),
+                    wait=repair_wait,
+                    stack=stack,
+                )
+            except ApiError as error:
+                # The file's own read says why in `inputs`; the repair adds nothing.
+                logger.info("no mesh repair was read for the analyzers: %s", error.detail)
+        return context
+
     route: RunRoute | None = None
     #: Why the named registry printer cannot be judged (gone, a disagreeing pair): the
     #: analysis goes on without it, as `dialog_route` would, and says so.
@@ -493,20 +553,30 @@ async def analysis_context(
                 plate_ids=request.plate_ids,
             )
 
-        return await gather(route=route, trays=trays)
+        return await repaired(await gather(route=route, trays=trays), on_native=True)
     library_file_id: int | None = None
     if meta is not None:
         # Any copy will do: every one is this output's 3MF, and the filament read only
         # needs the plate's slots.
         copies = await uploads.for_output(meta.id)
         library_file_id = copies[-1].id if copies else None
-    return await gather(library_file_id=library_file_id, refused=refused)
+    return await repaired(
+        await gather(library_file_id=library_file_id, refused=refused), on_native=False
+    )
 
 
 def _find_fix(context: AnalysisContext, body: FixRequest) -> tuple[AnalyzerDiagnostic, Fix]:
     diagnostics, _ = run_checks(context)
     diagnostic = next((row for row in diagnostics if row.key == body.diagnostic_key), None)
     if diagnostic is None:
+        if context.geometry_pending:
+            # #10194: the mesh checks did not run, so a mesh finding is not "not reported
+            # any more". The measurement runs on; the same request sent again reads it.
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "the mesh of this file is still being measured, so this fix cannot be "
+                "checked yet. Try again in a minute.",
+            )
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
             f"{body.diagnostic_key} is not reported for this print (any more)",
@@ -587,6 +657,13 @@ def list_analyzers() -> list[AnalyzerInfo]:
     return describe()
 
 
+#: How long `POST /analyzers/run` waits for the mesh's analysis (#10194), seconds. A
+#: large file's takes longer (measured in `docs/features/print-dialog-and-slicing.md`,
+#: "The check answers before the slow parts"): the report then says
+#: ``geometry_pending``, and the analysis runs on for the next run to read.
+RUN_GEOMETRY_WAIT_S = 3.0
+
+
 @router.post("/run", response_model=AnalysisReport, summary="Run the analyzers")
 async def post_run(
     body: AnalysisRun,
@@ -615,6 +692,9 @@ async def post_run(
     fixes; ``advanced`` adds evidence, locations, explanations, and the suppressed,
     ignored and ``hidden`` findings with the decision behind each.
 
+    While a large file's mesh is still measured, ``geometry_pending`` is true and the
+    mesh checks are in ``skipped``: run again.
+
     With a database that cannot be reached, the analyzers still run;
     ``decisions_available`` is false and ``decisions_reason`` says why.
     """
@@ -636,6 +716,7 @@ async def post_run(
         schema=schema,
         reads=filament.reads,
         stack=stack,
+        geometry_wait=RUN_GEOMETRY_WAIT_S,
     )
     try:
         stored = await asyncio.to_thread(decisions.list, scopes=context.scopes())

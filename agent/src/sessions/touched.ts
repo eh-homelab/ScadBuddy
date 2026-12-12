@@ -417,6 +417,8 @@ export const EXTRACTORS: Readonly<Record<string, Extractor>> = {
   apply_analyzer_fix: () => [],
   record_analyzer_decision: () => [],
   remove_analyzer_decision: () => [],
+  // A mesh check's notice (#10216) is the Needs-you list's, not a resource.
+  dismiss_mesh_check: () => [],
   // Models.
   create_model: (_input, result) => modelCreated(result),
   import_model: (_input, result) => modelCreated(result),
@@ -803,6 +805,18 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   'filament_preset_detach',
   'filament_preset_rebase',
   'filament_preset_mirror',
+  // #10123: a delete marks the preset deleted; a preset is no recorded resource kind.
+  'filament_preset_delete',
+  // #9991: a process preset is no recorded resource kind either.
+  'process_preset_from_system',
+  'process_preset_copy',
+  'process_preset_update',
+  'process_preset_restore',
+  'process_preset_fork',
+  'process_preset_pull',
+  'process_preset_detach',
+  'process_preset_rebase',
+  'process_preset_delete',
   'filament_spool_upsert',
   'filament_spool_set_presets',
   'filament_spool_set_k_values',

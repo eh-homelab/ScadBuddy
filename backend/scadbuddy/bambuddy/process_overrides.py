@@ -115,7 +115,8 @@ _CREDENTIAL = "is a print host's credential"
 #: ``print_host_webui``, ``printhost_*``, ``host_type``). The ``CLI*ConfigDef`` options
 #: there (``export_*``, ``outputdir``, ``datadir`` …) are command-line flags, which no
 #: preset file sets. Any other key whose name starts ``printhost_`` or ``print_host`` is
-#: stripped too (:func:`is_host_side`).
+#: stripped too (:func:`is_host_side`). Go core's copy, `filamentpresets` `hostSideKeys`, is
+#: held to this one by `tests/fixtures/filament-preset-vectors.json` (#10069).
 HOST_SIDE_KEYS: dict[str, str] = {
     "post_process": _RUNS,
     "filename_format": _WRITES,
@@ -174,6 +175,23 @@ def without_host_side[V](values: Mapping[str, V], *, where: str) -> dict[str, V]
         )
     return {key: value for key, value in values.items() if not is_host_side(key)}
 
+
+#: Settings naming a filament for one feature of a part (#9680). Bambu Studio adds each
+#: to the part's filaments: the part's own value, else its object's, else the project's
+#: when that names one of the file's filaments; a ``0`` at the part or object stops the
+#: lookup and adds nothing (``ModelVolume::get_extruders`` and
+#: ``GlobalFeatureFilaments::from_config``, ``src/libslic3r/Model.cpp`` at v02.09.02.62,
+#: https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Model.cpp).
+#: ``get_extruders`` takes a part's or object's value unbounded, but the region the slice
+#: prints clamps a slot past the file's filaments to slot 1
+#: (``region_config_from_model_volume``, ``src/libslic3r/PrintObject.cpp`` at
+#: v02.09.02.62), so slot 1 is what counts here (#9789). Bambu Studio's default for each
+#: key is ``0`` (``PrintConfig.cpp`` and BBL ``fdm_process_common.json`` at v02.09.02.62).
+#: They are a part's structure and not a process value: Bambu Studio's
+#: ``apply_to_print_region_config`` skips them on a part (``PrintObject.cpp`` at
+#: v02.09.02.62). `scripts/generate_part_keys.py` keeps a copy it must hold without this
+#: package; `tests/slicing/test_part_keys.py` checks the two are equal.
+FEATURE_FILAMENT_KEYS = ("wall_filament", "sparse_infill_filament", "solid_infill_filament")
 
 #: The keys a part's ``<metadata>`` in ``model_settings.config`` carries for the file's own
 #: structure, never a slicer setting (``render/bambu3mf.py`` writes ``name`` and

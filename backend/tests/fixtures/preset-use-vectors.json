@@ -1,0 +1,541 @@
+{
+  "item_done": [
+    "fulfilled",
+    "cancelled"
+  ],
+  "order_done": [
+    "closed",
+    "cancelled"
+  ],
+  "cases": [
+    {
+      "name": "nothing names it",
+      "choices": [],
+      "orders": [],
+      "used_by_choices": 0,
+      "used_by_quotes": 0
+    },
+    {
+      "name": "a template's and a library file's remembered choices",
+      "choices": [
+        {
+          "subject": "my-model",
+          "choices": {
+            "process_name": "$ref",
+            "tier": "fine"
+          }
+        },
+        {
+          "subject": "library:12",
+          "choices": {
+            "process_name": "$ref"
+          }
+        },
+        {
+          "subject": "other-model",
+          "choices": {
+            "process_name": "0.20mm Standard @BBL H2C"
+          }
+        }
+      ],
+      "orders": [],
+      "used_by_choices": 2,
+      "used_by_quotes": 0
+    },
+    {
+      "name": "a remembered choice names it elsewhere than its process_name",
+      "choices": [
+        {
+          "subject": "nested",
+          "choices": {
+            "process_name": {
+              "id": "$ref"
+            }
+          }
+        },
+        {
+          "subject": "listed",
+          "choices": [
+            "$ref"
+          ]
+        },
+        {
+          "subject": "filament",
+          "choices": {
+            "filament_overrides": {
+              "1": {
+                "id": "$ref"
+              }
+            }
+          }
+        }
+      ],
+      "orders": [],
+      "used_by_choices": 0,
+      "used_by_quotes": 0
+    },
+    {
+      "name": "an open item's accepted quote names it as its process",
+      "choices": [],
+      "orders": [
+        {
+          "status": "accepted",
+          "items": [
+            {
+              "status": "approved",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "nozzles": [
+                        {
+                          "size": "0.4"
+                        }
+                      ],
+                      "process_name": "$ref"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "used_by_choices": 0,
+      "used_by_quotes": 1
+    },
+    {
+      "name": "an open item's accepted quote names it as a slot's filament",
+      "choices": [],
+      "orders": [
+        {
+          "status": "in_production",
+          "items": [
+            {
+              "status": "printing",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "nozzles": [
+                        {
+                          "size": "0.4"
+                        }
+                      ],
+                      "filament_overrides": {
+                        "2": {
+                          "source": "local",
+                          "id": "$ref"
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "used_by_choices": 0,
+      "used_by_quotes": 1
+    },
+    {
+      "name": "a quote that names it twice counts once",
+      "choices": [],
+      "orders": [
+        {
+          "status": "accepted",
+          "items": [
+            {
+              "status": "queued",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "process_name": "$ref",
+                      "filament_overrides": {
+                        "1": {
+                          "source": "local",
+                          "id": "$ref"
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "used_by_choices": 0,
+      "used_by_quotes": 1
+    },
+    {
+      "name": "every quote of an item that accepted none",
+      "choices": [],
+      "orders": [
+        {
+          "status": "quoted",
+          "items": [
+            {
+              "status": "quoted",
+              "quotes": [
+                {
+                  "accepted": false,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "nozzles": [
+                        {
+                          "size": "0.4"
+                        }
+                      ],
+                      "process_name": "$ref"
+                    }
+                  }
+                },
+                {
+                  "accepted": false,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "nozzles": [
+                        {
+                          "size": "0.4"
+                        }
+                      ],
+                      "filament_overrides": {
+                        "2": {
+                          "source": "local",
+                          "id": "$ref"
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "used_by_choices": 0,
+      "used_by_quotes": 2
+    },
+    {
+      "name": "a quote the item did not accept, beside one it did",
+      "choices": [],
+      "orders": [
+        {
+          "status": "accepted",
+          "items": [
+            {
+              "status": "approved",
+              "quotes": [
+                {
+                  "accepted": false,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "nozzles": [
+                        {
+                          "size": "0.4"
+                        }
+                      ],
+                      "process_name": "$ref"
+                    }
+                  }
+                },
+                {
+                  "accepted": true,
+                  "choices": null
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "used_by_choices": 0,
+      "used_by_quotes": 0
+    },
+    {
+      "name": "a fulfilled or a cancelled item",
+      "choices": [],
+      "orders": [
+        {
+          "status": "accepted",
+          "items": [
+            {
+              "status": "fulfilled",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "nozzles": [
+                        {
+                          "size": "0.4"
+                        }
+                      ],
+                      "process_name": "$ref"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "status": "accepted",
+          "items": [
+            {
+              "status": "cancelled",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "nozzles": [
+                        {
+                          "size": "0.4"
+                        }
+                      ],
+                      "process_name": "$ref"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "used_by_choices": 0,
+      "used_by_quotes": 0
+    },
+    {
+      "name": "a closed or a cancelled order",
+      "choices": [],
+      "orders": [
+        {
+          "status": "closed",
+          "items": [
+            {
+              "status": "approved",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "nozzles": [
+                        {
+                          "size": "0.4"
+                        }
+                      ],
+                      "process_name": "$ref"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "status": "cancelled",
+          "items": [
+            {
+              "status": "approved",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "nozzles": [
+                        {
+                          "size": "0.4"
+                        }
+                      ],
+                      "process_name": "$ref"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "used_by_choices": 0,
+      "used_by_quotes": 0
+    },
+    {
+      "name": "a quote with no recorded setup, or one that names it as no field",
+      "choices": [],
+      "orders": [
+        {
+          "status": "accepted",
+          "items": [
+            {
+              "status": "approved",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": null
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "status": "accepted",
+          "items": [
+            {
+              "status": "approved",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "filament_overrides": [
+                        "$ref"
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "status": "accepted",
+          "items": [
+            {
+              "status": "approved",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "filament_overrides": {
+                        "1": "$ref"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "status": "accepted",
+          "items": [
+            {
+              "status": "approved",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "process_name": "0.20mm Standard @BBL H2C"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "status": "accepted",
+          "items": [
+            {
+              "status": "approved",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": [
+                    "$ref"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "used_by_choices": 0,
+      "used_by_quotes": 0
+    },
+    {
+      "name": "choices and quotes together",
+      "choices": [
+        {
+          "subject": "my-other-model",
+          "choices": {
+            "process_name": "$ref"
+          }
+        }
+      ],
+      "orders": [
+        {
+          "status": "accepted",
+          "items": [
+            {
+              "status": "approved",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "nozzles": [
+                        {
+                          "size": "0.4"
+                        }
+                      ],
+                      "process_name": "$ref"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "status": "printed",
+              "quotes": [
+                {
+                  "accepted": true,
+                  "choices": {
+                    "printer_id": 1,
+                    "choices": {
+                      "nozzles": [
+                        {
+                          "size": "0.4"
+                        }
+                      ],
+                      "filament_overrides": {
+                        "2": {
+                          "source": "local",
+                          "id": "$ref"
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "used_by_choices": 1,
+      "used_by_quotes": 2
+    }
+  ]
+}

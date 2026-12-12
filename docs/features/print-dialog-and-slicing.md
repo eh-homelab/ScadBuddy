@@ -30,6 +30,163 @@ the remembered ones, or an order item's print its quote's, and names those of th
 output prints. On Bambuddy's slicer Simple leaves them out and says so (#9230). The
 storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes none.
 
+The mesh checks' text and the slice summary (#10195). SB1005 is one finding, and its
+location lists each floating start as a place (`analyzers/model.py` `MeshPlace` in
+`DiagnosticLocation.places`: its box, its centre, its height over the bed and its area,
+nearest the bed first, for each start the analysis located; `places_total` is the
+count of every start, which the panel's "Where" line gives beside a smaller located
+count, `lib/analyzers.ts` `describeLocation`); the panel lists the first `lib/analyzers.ts` `PLACES_SHOWN` and
+folds the rest (`components/print/AnalyzerPanel.tsx`, `describePlace`). SB1004's gap
+finding is on the part that starts above the bed and names each part that reaches the
+bed (`analyzers/builtin.py` `_bed_gaps`), because the model is placed by its lowest
+point. The slicer's own warning of a sliced plate (`FilamentWarning` kind `slicer`) is
+advisory and has the tone of the checks' Warning badge (`lib/analyzers.ts`
+`ADVISORY_WARNING_TEXT`), in the slice summary and in a run's warnings. The slice
+summary says that the slice waits for the mesh repair
+(`components/print/PreviewPane.tsx` `SLICE_REPAIR_WAIT_TEXT`) only while that is so
+(#10287, `lib/sliceRepairWait.ts` `sliceWaitsForRepair`): the print repairs the mesh, the
+request that starts the slice has not answered (`lib/usePreviewSlice.ts` `starting`: the
+start takes the file's repair before a slicer has the file), and the check of the choices
+on screen says that the file's repair still runs (`PrintCheck.mesh_repair_pending`). The
+line names no duration. A read of a running slice says nothing of the repair:
+`SlicePreview.preparing` is the slicer's own prepare step, after the repair.
+
+The switch "Apply filament process values" (#9992, `PrintRunRequest.filament_process_values`)
+is on when omitted and is a remembered choice (`ModelPrintChoices.filament_process_values`;
+nothing remembered reads as on). On the native slicer it sets
+`SlicePlan.filament_process_values` (`print_run.plan_run`), so each slot's filament preset's
+process values reach the slice; off, none does. Bambuddy's slicer has no channel for them,
+so its plan never sets the flag, whatever the request says. A quote records the switch with
+its print setup (`orders/quote.py` `SETUP_FIELDS`) and its print takes it from the quote,
+and Print again opens on the one the run chose (`RecordedChoices`).
+The switch "Repair the mesh" (#10166, `PrintRunRequest.repair_mesh`) is off when omitted
+and is a remembered choice (`ModelPrintChoices.repair_mesh`; nothing remembered reads as
+off). On, the copy the print slices is repaired before it is laid out
+(`bambuddy/send.py` `_laid_out_for`, `render/repair.py` `repaired_3mf`; on the print
+worker each layout runs in a child process, `bambuddy/layout_child.py`, #10237): each part is
+rebuilt as a closed solid with Manifold, its loose specks and zero-area triangles are
+dropped, its pieces that overlap or share a face are united (pieces that meet only
+along an edge stay separate solids; the report counts the pieces the union merged and the
+pieces it separated apart, `PartRepair.pieces_merged`, `pieces_separated`), what dips below the bed is trimmed, and small
+floating starts are cut out a layer at a time; a larger one is left and the report says
+that it needs supports. The stored file is never changed, and a
+repaired copy has its own key (`send.Target.key`). A sliced file, a file ScadBuddy did
+not lay out, and a painted, negative or open part are left as they are. The check
+answers what the repair changes in the file (`PrintCheck.mesh_repair`, a `RepairReport`
+with a one-line `summary`), which the dialog lists under the switch
+(`components/print/MeshRepairSwitch.tsx`). The check's prime tower is judged on the
+repaired file (`bambuddy/print_run.py` `check_tower` `repaired`), because the repair
+can move an object's box. The check waits `bambuddy/print_run.py` `CHECK_REPAIR_WAIT_S`
+for a file's repair; when the repair takes longer the check answers
+`mesh_repair_pending` with no `mesh_repair` and no `prime_tower`, the repair runs on,
+and the dialog checks again (`lib/usePrintCheck.ts` `MESH_REPAIR_POLL_MS`), as the
+agent's `print_output` does before it moves a tower. A file's repair depends on the file
+alone (no step reads a clock), and one process keeps it by the file's hash, so the
+check, the tower check and the send use one result. On a deployment with a blob store, an internal URL and a transfer key
+no API pod and no print worker runs the repair itself (#10190): the API starts it as a
+Standalone Activity on the render worker (`workflows/mesh_repair.py`, one run per file
+and `REPAIR_VERSION`, in a child process), keeps the repaired file in the blob store by
+the file's sha256 (`slicing/mesh_repair.py` `MeshRepairs`; the content sweep removes a
+record nothing touched for its grace, and the next caller repairs the file again), and
+the print worker reads it through the API (`crud/print.py` `RemoteMeshRepairs`, area
+`mesh-repairs`). So the dialog's check, the printer export and the send of one file
+share one run across pods. A repair that cannot be run ends the slice, the send, the
+quote or the printer export with one typed problem (#10219, `bambuddy/send.py`
+`laid_out_for`, `MeshRepairNotRunError`: 503, type
+`https://scadbuddy.dev/problems/mesh-repair-failed`, `reason: mesh_repair_failed`, the
+repairer's reason as `repair_detail`). Its text names the repair, the reason and the
+way on (try again, or turn off "Repair the mesh"). An activity records it as the run's
+or the operation's error and does not try again; `laid_out_for` itself asks the repairer
+again only after a failure worth another ask (`RepairUnavailableError.again`: a failed
+transfer; not an API that did not answer, which the CRUD client already asked again). The print worker sends a file the API lacks to an upload URL the API gives (the internal blob route, `api/internal_blobs.py`, which streams it to the store) and reads the repaired file through a read URL, so no JSON route carries a file. The render worker reads the file to repair from a URL of the store and keeps the repaired file through core's area `blobs` on the CRUD port, as a `repaired` blob (`workflows/mesh_repair.py` `UploadedRepairs`, #10217): its pod reaches no route under `SCADBUDDY_API_INTERNAL_URL`. Each attempt asks core whether it takes the file before it reads or repairs anything, and the API records a repaired file only when the run's output names a `repaired` blob of that SHA-256 and size written after the run was scheduled (`MeshRepairs._kept`). A repair whose child process is stopped (it ran past its time, or a signal ended it) fails its activity with no retry and records nothing. For a time after a run ends without a result (`slicing/mesh_repair.py`: `FAILED_HOLD` after a stopped child, the shorter `TRANSIENT_HOLD` after any other failure) the API answers that failure to each caller of the file and starts no run, so the print worker's poll does not repeat it: the send fails as for any repair that cannot be run, and the dialog's check answers `mesh_repair.skipped: unavailable` with the reason as `mesh_repair.detail`, judges the tower on the file as found, and lists the refusal in its `errors` (`bambuddy/print_run.py` `repair_errors`), so the dialog holds Print and starts no preview slice. The repair switch says the reason and offers "Check again" (`components/print/MeshRepairSwitch.tsx`). A slice that ended on the problem is named at the switch too and holds Print until a slice of the choices succeeds or the switch is off (`lib/usePreviewSlice.ts` `repairFailure`). The agent's `print_output` starts no print while the analyzers answer `mesh_skipped: unavailable`. Only a file the repair itself refuses for its size (`MAX_TRIANGLES`, or the blob route's 413) is reported `skipped: too_large` and prints as found. A check never runs the repair in
+its own time: a kept repair dropped for newer ones is started again, as a pending check; a repaired file too large to keep (`render/repair.py` `REPAIRED_LARGEST`) keeps its report, which a later check answers; each check of such a file judges the tower on the file as found. A quote records the switch with its print
+setup and its print takes it from the quote; the agent's `print_output`,
+`order_item_quote` and `remember_model_print_choices` take `repair_mesh`. The module's
+docstring has the steps, the limits and the measured time.
+
+With the switch on, the mesh checks judge the repaired mesh (#10191,
+`backend/scadbuddy/analyzers/repaired.py` `judge_repaired`). `AnalysisRequest.repair_mesh`
+carries the choice, and `api/analyzers.py` `analysis_context` gives the analyzers the
+geometry of the repaired copy that `check_repair` keeps, measured as the stored file is
+(an output's by `render/geometry.py` `analyze_3mf`; a library file's by its own reader
+within the request's read budget, `bambuddy/library_view.py` `plate_analysis`) and kept
+in the process by the repaired bytes' hash. The stored file's analysis is not written over. The report says which mesh it
+judged (`AnalysisReport.mesh`): `as_found`, `repaired` (also for a file in which the
+repair found nothing to change), `not_repaired` when the repair did not run on the file
+(#10218: `AnalysisReport.mesh_skipped` is the check's `mesh_repair.skipped`, and the
+findings are the file's as found), `repair_pending` while the repair runs, or
+`repair_unread` for a repaired file too large to keep. What each end of `check_repair`
+gives is the table `OUTCOMES` in `backend/tests/analyzers/test_repaired.py`. A `repair_pending` or `repair_unread` report holds no mesh
+finding: the geometry input is unavailable with the reason, and the mesh checks are in
+`skipped`. A `repair_unread` report of an output also has no output input, so plate fit,
+which reads the output's 3MF, is in `skipped` with the same reason. The panel says "Mesh checks: after repair", that the repair runs, or, for
+`not_repaired`, that the findings are of the mesh as found and why the repair did not
+run (`components/print/AnalyzerPanel.tsx` `MESH_NOT_REPAIRED_TEXT`), and reads the run again while it is pending
+(`lib/useAnalysis.ts` `analysisPollMs`). The fix routes and a run's accepted
+fixes read the same context; a run waits for the repair (`repair_wait`). The agent's
+`print_output` sends `repair_mesh` to the analyzers when the print repairs the mesh,
+reads again while the report is `repair_pending`, and starts no print when the repair
+outlasts its reads (`agent/src/tools/print.ts` `analysePrint`); `run_analyzers` takes
+`repair_mesh` too.
+
+The check, asked for the baselines (`process_values`), names what the slice would apply:
+`PrintCheck.filament_process_values` (each slot's `per_part` and `print_wide` values) and
+`filament_print_wide` (one value per key over the plate's slots), both `null` when the
+slice applies none (no slot's preset has any, among the other causes `PrintCheck` lists).
+A check of several plates reads none, since each plate has its own slots, and sets
+`filament_values_unknown` when a slot's preset on one of them has some. A preset that
+cannot be read is left out (`process_values.slot_process_values`); the run's own slice
+refuses with the reason. Each slot's per-part values also sit under the template's in
+`slot_part_settings` (`print_run._part_baselines`), with a density rounded to fit a control
+named in `slot_inexact`; a slot whose values do not fit a part setting is laid without
+them. Each value is a baseline: what the slice takes when the dialog does not send that
+key (#10069). So `per_part` and `print_wide` leave out a key that a source of the plan's
+process overrides other than the request's own `process_overrides` sets
+(`print_run.planned_process_overrides` with `own=False`: the applied filament profiles',
+the template's `print_settings`, the supports, the tower and the print sequence), and
+`print_wide` leaves out `curr_bed_type` when the plan names a plate type; a key only the
+request's own `process_overrides` set keeps the filament's value. `per_part` also leaves
+out a key the template's part settings set for the slot. On a copy with a painted part on the plate, with
+no `model_settings.config`, or whose parts cannot be written (`render/bambu3mf.py`
+`takes_part_defaults`), the slice writes no per-part value (`FILAMENT_PARTS_SKIPPED`), so
+the check lists no slot's `per_part` value and lays none.
+The dialog shows the switch under the spools (`components/print/FilamentValuesSwitch.tsx`),
+shown off and disabled with a note while `ChoicesView.own_process_presets_applied` is
+false (what is remembered stays as it is). Its help sits under its label, as "Wait for the
+right colour"'s does (`components/print/switchRow.ts`). Before the baselines are read, the
+dialog tells from its choices alone whether a chosen slot slices with a ScadBuddy filament
+preset, the only kind that holds process values (`lib/printChoices.ts` `ownPresetChosen`: the
+slot's chosen preset, else its spool's own, an `sb-` ref or a name the nozzle size's
+`filament_presets` give an `sb-` ref); when none does, the switch says "None of these spools'
+presets sets process values." in place of "may". An order item's print sends the switch either
+way, so a change from the quote is refused `requote_needed`; every other request sends
+`false` only when it is off. Once "Slicer settings" or a slot's settings is opened, the
+check reads the baselines: the switch names each slot's preset and its keys, and "Slicer
+settings" compares with `filament_print_wide` laid over the process's values, so a value
+equal to what the slice takes is not sent. An edit in "Slicer settings" keeps the values
+read and reads no preset again (`usePrintCheck` `processKey`); a key it sets over a slot's
+filament per-part value lays the process's value for that slot, as the slice does
+(`lib/partSettings.ts` `slotBaselines`),
+and a rounded filament density is compared as the filament's own value. A change of the
+spools, the switch, the printer or the plate drops them until the next check answers.
+While the values are not read, or `filament_values_unknown` is set, a value equal to a
+baseline is sent, in "Slicer settings" and in a slot's settings (`PrintPicker`
+`keepEqual`, `SlicerSettingsEditor` `partial`).
+
+The quality step (`components/print/QualityStep.tsx`) chooses the process: the tier's,
+or any process for the nozzle size in its "Bambu" group (`ChoicesView.processes`). On the
+native slicer it also has a "ScadBuddy" group, ScadBuddy's own process presets
+(`ChoicesView.own_process_presets`, #9991), each sent as its `sb-<id>` ref in
+`process_name` and shown by its name, also in the summary row (`processLabel`). A group
+with nothing in it is not shown. On Bambuddy's path
+(`own_process_presets_applied` false) there is no such group, and the step says that
+ScadBuddy's own process presets apply only when ScadBuddy slices. A remembered process
+the size does not offer, a ScadBuddy one there included, falls back to the tier and is
+never sent; for a ScadBuddy one the step says which tier this print uses instead. The
+agent's `print_output` does the same with a remembered ScadBuddy one and says so in its
+answer's `process_note`; a ScadBuddy one it is given by hand is sent as given.
+Settings' remembered choices show a ScadBuddy process by its ref.
+
 The printer is a choice in the summary row, in Simple and in Advanced. While Bambuddy is
 set up, the list also holds Bambuddy's virtual printers, each by its own name with its
 mode beside it (#9494, the owner's decision of 2026-12-01, which reverses #4972). The
@@ -98,6 +255,183 @@ lists. A native slice lists its own plate only (read in Bambu Studio's source, c
 `virtual_dispatch.py`), but a sliced library file can list more, so the hand-over sends
 the file with its plate's entry alone (`only_plate`).
 
+### The check answers before the slow parts
+
+The print check (`POST /print/outputs/{id}/check`, `POST /print/library/{id}/check`)
+holds its request for a bounded time (#10194). Two of its parts can take longer on a
+large file, and each one runs on and gives its answer to a later check:
+
+- The mesh repair: the check waits `bambuddy/print_run.py` `CHECK_REPAIR_WAIT_S`, then
+  answers `mesh_repair_pending`. The answer carries the start of the repair's run
+  (`mesh_repair_started_at`) and how long it has run (`mesh_repair_running_s`). Where
+  the repair is a Standalone Activity, the start is the activity's schedule time, which
+  `slicing/mesh_repair.py` `MeshRepairs` notes when it starts or joins the run
+  (`render/repair.py` `note_started`). So each replica, and a dialog opened again,
+  answers the same start. The dialog counts on from `mesh_repair_running_s` with its own
+  clock (`components/print/MeshRepairSwitch.tsx`), so the browser's clock need not agree
+  with the server's.
+- The prime tower's judgement, which lays the file out as the send does: the check waits
+  `CHECK_TOWER_WAIT_S`, then answers `prime_tower_pending` with no `prime_tower`
+  (`print_run.check_tower_soon`). One judgement runs per file, printer model and tower
+  choice (`_tower_key`) in the API process that answered. A check that reaches another
+  replica starts that replica's own judgement. The wait bounds the judgement only: the
+  check reads the file and hashes it for that key first. At most `TOWERS_RUNNING`
+  judgements run at a time (`_room_for_tower`, over `_TOWER_WORK`). A judgement counts
+  until its layout thread returns, also when no check waits for it any more, and none is
+  cancelled. Past the cap a check answers pending and starts none. A
+  judgement that failed with no check waiting is kept, and the next check of its key
+  answers that failure.
+
+The dialog reads the check again `lib/usePrintCheck.ts` `MESH_REPAIR_POLL_MS` after an
+answer with either flag, and says in one line that the tower is still checked
+(`components/print/TowerConflictNotice.tsx`). The agent's `print_output` with
+`move_prime_tower` reads the check again while either flag is set
+(`agent/src/tools/print.ts` `moveTower`). A print does not wait for either: the send
+repairs and lays out the file itself.
+
+Measured on 2026-12-10 (WSL2, the routes called through a test client with the app's
+in-process worker, a 3MF of 741,040 triangles, repair off, durations from the request's
+spans): before the change the first check took 7.6 s, of which the tower's judgement
+6.9 s (`tower_check.layout` 3.6 s, `tower_check.plate_boxes` 2.7 s). After it the first
+check answered `prime_tower_pending` in 3.8 s and the next check answered the tower in
+4.2 s. On prod the same file's first check took 46.8 s before the change (#10194).
+
+The checks (`POST /analyzers/run`) answer before a large file's mesh is measured
+(#10194). On a deployment whose store is S3 and where the mesh repair runs on the render
+worker (`slicing/component.py` `Slicing.analyser`), the API measures no mesh in its own
+process for this route. A file with no kept analysis is measured by the run of "The
+background mesh check" below (the Standalone Activity `mesh_check`, one run per file's
+sha256 and `ANALYSIS_VERSION`): `slicing/mesh_analysis.py` `MeshAnalyses` joins the run
+that a saved output's check started, or starts it. So a dialog that opens while that
+check still runs, and every replica, wait for one measurement. The route waits
+`api/analyzers.py` `RUN_GEOMETRY_WAIT_S`, then answers `geometry_pending: true` with the
+mesh checks in `skipped` and the rest of the report whole. The run goes on, the output
+keeps its result (`library/outputs.py` `OutputStore.geometry_soon`), and a later run
+reads it. A run that ended without a result answers that failure for `MeshAnalyses`
+`FAILED_HOLD` and starts nothing, so the polls do not repeat it. An analysis that is
+more than the activity answers (`workflows/mesh_check.py` `MAX_RESULT_BYTES`) is measured
+in the API process, in the request. With the repair on, the repaired copy of an output
+is measured the same way (`analyzers/repaired.py` `judge_repaired`); a library file's
+repaired copy is measured in the API process. The fix routes and a print's accepted
+fixes wait for the measurement for at most `analyzers/gather.py` `GEOMETRY_WAIT_END_S`; past it
+their mesh checks are in `skipped` too, and the measurement runs on. A print that names
+accepted fixes then answers 503 and says the mesh is still measured
+(`api/accepted_fixes.py` `_judged`), and so does a fix route asked for a finding that is not
+reported yet (`api/analyzers.py` `_find_fix`); the same request sent again reads the
+measurement.
+
+The dialog reads the checks again after a report with `geometry_pending`, first
+`lib/useAnalysis.ts` `ANALYSIS_REPAIR_POLL_MS` later, each later wait half as long again as
+the last, up to `ANALYSIS_POLL_MAX_MS` (`analysisPollMs`), and says in one line that the mesh is measured
+(`components/print/AnalyzerPanel.tsx` `MESH_MEASURING_TEXT`). The agent's `print_output`
+reads them again too and starts no print while the mesh checks have not run
+(`agent/src/tools/print.ts` `analysePrint`).
+
+Measured on 2026-12-10 (the same machine, file and method, the store moto's S3, the
+render worker in the test's process and its child on the same CPUs): before the change
+the first run of the checks took 37.5 s and the second 2.7 s. After it the first run
+answered `geometry_pending` in 6.1 s, each later run in 5.9 s to 9.6 s, and the run
+42.4 s after the first request answered the mesh findings in 4.8 s; the run after that
+took 2.8 s. About 3 s of each answer is the route's other work on this file, which this
+change does not move. On prod the same file's first run took 151.6 s before the change
+(#10194).
+
+Part of that work was plate fit (SB4001), which laid the whole file out
+(`replate_3mf`) on each run of the checks (#10289). It lays out only a file of more
+than one plate, whose plates it judges one by one, and keeps the answer by the file's
+sha256, the plate and the tower choice (`analyzers/builtin.py` `_multi_plate_problem`,
+`_PLATE_PROBLEMS`); a file of one plate is judged by its box. Measured on 2026-12-11
+(the same machine, file and method, repair off, a check and a run of the checks sent
+together, four rounds): each run of the checks took 6.2 s to 9.6 s before (the layout
+2.2 s to 2.5 s of each), and 3.6 s to 5.2 s after.
+
+A worker's read of a CRUD route that the API took and did not answer in time
+(`httpx.ReadTimeout`) is tried again within `crud/client.py` `READ_BUDGET`, not
+`UNAVAILABLE_BUDGET`, which every other failure keeps (#10289): on prod a preview slice's read of its
+presets (`crud/print.py` `documents`) timed out three times while the API worked on a
+large file, and the slice's attempt failed. A write, and a call that names its own
+budget, keep theirs.
+
+### The background mesh check
+
+Each saved output's model is checked without a request waiting for it (#10216). When an
+output is saved the API hears `output.created` (`render_checks/checks.py`
+`listen_for_outputs`, wired in `main.py` `_flow_triggers`) and `RenderChecks.check`
+runs:
+
+- **Where it measures.** On a deployment with a blob store the API starts the
+  Standalone Activity `mesh_check` on the render worker's queue
+  `<render queue>-mesh-repair` (`workflows/mesh_check.py`), one run per file's sha256
+  and `render/geometry.py` `ANALYSIS_VERSION`. The activity reads the file through a
+  transfer URL and measures every plate in a child process
+  (`render/geometry_child.py`), under the analysis's own caps. It answers the analyses
+  in its result, so the worker needs no route and no database. With no blob store the
+  API measures the file itself, as the print dialog's first read does.
+- **What it keeps.** Each plate's analysis is written where the print dialog reads it
+  (`library/outputs.py` `OutputStore.keep_geometry`, the `output_derived` rows of
+  `OutputStore.geometry`). So `POST /analyzers/run` and the print check of that file
+  read the kept analysis and do not measure the file again
+  (`tests/api/test_render_checks.py`
+  `test_a_saved_output_is_checked_and_the_dialog_reads_the_kept_analysis`).
+- **What it judges.** The mesh rules that need no print choice
+  (`render_checks/checks.py` `MESH_RULES`: SB1001, SB1002, SB1004, SB1005, SB1006),
+  with the analyzer decisions of the output's scopes applied, so a dismissed finding
+  is not counted.
+- **What it records.** One row of `render_checks` per file's sha256 and analysis
+  version (`render_checks/store.py`): `pending`, then `clean`, `open`, `dismissed` or
+  `failed`. A row is `open` when a finding is at or above the setting
+  `render_mesh_check_severity` (`warning` by default). Only the write that ends a
+  pending row announces it (`needs_you.changed` of source `mesh_checks`, realtime
+  topic `needs-you:mesh_checks`), so one file gives one notice, on any number of API
+  replicas and after any number of checks. The row names an output that holds the
+  file, which the notice opens. When that output is deleted the row stays, and the
+  oldest other output of the same file takes it (`RenderCheckStore.adopt`, on
+  `output.deleted` and in the sweep); until one does, the notice is not listed.
+- **When it fails.** A check that raised (Temporal or the database did not answer) is
+  tried again in the process (`RETRY_DELAYS`), and a row left `pending` is checked
+  again at each API start and each `bus.resync` (`RenderChecks.sweep`), which also
+  checks every output saved in the last hour that no row names. A file the analysis
+  cannot read, or whose run on the worker failed, is `failed` and gets no notice. A
+  `failed` row is begun again by the sweep, or when its file is saved again, after
+  `RETRY_FAILED_AFTER` and until it was begun `FAILED_ATTEMPTS` times
+  (`render_checks.attempts`). A file whose analyses are too large to carry
+  (`too_large`) is not begun again. A worker of another build that answers at another
+  `ANALYSIS_VERSION` gives `version_mismatch`, a failure that is begun again however
+  many times it was begun (`render_checks/store.py` `NOT_COUNTED`), and the
+  next attempt starts a new run and does not read the old answer
+  (`RenderChecks._on_worker`).
+
+**The notice.** The frontend reads `GET /render-checks` as one more "Needs you" source
+(`frontend/src/lib/meshChecks.ts` `useMeshChecks`, on the realtime topic
+`needs-you:mesh_checks`; kind `mesh-check` in `lib/needsYou.ts`), so the bell counts it,
+the page toasts it and a hidden tab notifies the OS, as for the other kinds. The row's
+"Show findings…" opens `components/print/MeshCheckDialog.tsx`, a dialog the shell owns
+(`useMeshCheckDialog`). It shows the print dialog's own `AnalyzerPanel`, fed the stored
+report of `GET /render-checks/{output_id}` through the panel's `analysis` prop, so a
+finding is suppressed there as in the print dialog and nothing is measured again. Its
+actions: "Open the print dialog" (the output's `PrintPicker`), "Turn on Repair the
+mesh" (the model's remembered choice `repair_mesh`, #10166) and "Dismiss notice".
+Tests: `components/activity/NeedsYou.test.tsx`, e2e `e2e/mesh-check.spec.ts` (phone
+width, and Bambuddy's sandboxed frame); mocks `mocks/features/renderChecks.ts`.
+
+The setting `render_mesh_check` (on by default) turns the check off. The routes are
+`api/render_checks.py`: `GET /render-checks` lists the notices that wait,
+`GET /render-checks/{output_id}` answers the output's check and one plate's findings
+from the kept analysis, and `POST /render-checks/{output_id}/dismiss` closes a notice
+(`dismissed` is false when none waited). The check a read answers names the output
+asked for. An output saved less than `LEFT_PENDING` ago whose check has no row yet
+reads as `pending` (`RenderChecks.of_output`): its `output.created` is still on its
+way to the listener.
+The check starts from a saved output and not from a bare render job, because the kept
+analysis, the decisions' scopes and the print dialog are all keyed by a saved output.
+
+**The assistant.** The agent's `get_output` and `render_model` (with `save_output`)
+answer the check as `mesh_check` (`agent/src/tools/meshChecks.ts` `meshCheckOf`): the
+state, `pending` while the check runs, and the findings of the kept analysis. A check
+that cannot be read is said there and does not fail the tool. `get_render_job` says that
+a finished job is checked once it is saved. `list_mesh_checks` lists the notices that
+wait and `dismiss_mesh_check` closes one (`agent/test/meshChecks.test.ts`).
+
 ## Code
 
 - UI: `frontend/src/components/PrintPicker.tsx:370` (design notes `:141-163`), steps in
@@ -127,7 +461,8 @@ the file with its plate's entry alone (`only_plate`).
 
 ## Tests
 
-- Backend: `backend/tests/test_print_workflow.py`, `test_print_native_workflow.py`,
+- Backend: `backend/tests/api/test_print_run_choices.py` (the check, its pending
+  answers among them), `backend/tests/test_print_workflow.py`, `test_print_native_workflow.py`,
   `test_slice_replay.py`, `backend/tests/slicing/`, `backend/tests/api/test_slice_workflow.py`,
   `backend/tests/analyzers/`, `backend/tests/printers/test_virtual_dispatch.py` (virtual
   printers).

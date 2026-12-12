@@ -95,6 +95,10 @@ class SlicePlan(BaseModel):
     #: and a plan for Bambuddy's slicer carries none. Defaults empty, so a plan in a
     #: workflow's history reads as before.
     filament_overrides: dict[int, dict[str, ProcessValue]] = Field(default_factory=dict)
+    #: Apply each slot's filament preset's process values (#9992). Native slicer only:
+    #: Bambuddy's ``SliceRequest`` has no such field, so :func:`slice_request` never
+    #: sends it. Defaults off, so a plan in a workflow's history reads as before.
+    filament_process_values: bool = False
     #: Slice the file as a whole (``plate: 0``) rather than by its plate number: set
     #: for a library file of one plate (#2180). Naming a plate makes Bambuddy repaint
     #: any slot it thinks that plate leaves unused, and it cannot see colour painted

@@ -82,6 +82,13 @@ from scadbuddy.render.plate import (
 from scadbuddy.render.provenance import content_key
 from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.recolour import recolour_3mf
+from scadbuddy.render.repair import (
+    REPAIR_VERSION,
+    RepairUnavailableError,
+    repaired_3mf,
+    repairer,
+)
+from scadbuddy.render.repair import repaired as mesh_repaired
 from scadbuddy.render.split import ColourPart, normalise_colour
 
 logger = logging.getLogger(__name__)
@@ -224,6 +231,8 @@ _TOWER_ON = "+tower"
 #: (:attr:`Target.no_sparse_layers`): that copy keeps the option's keep-out and rod band,
 #: so it is never reused for a print without the option, nor the other way round.
 _NO_SPARSE = "+nosparse"
+#: A copy whose parts were repaired (#10166), then the repair's version.
+_REPAIRED = "~repair"
 #: Why a print's settings per part (#5571) are refused for a 3MF nothing can be
 #: written into (``layout_of`` ``as_is``), or a library file with no 3MF to lay out: it
 #: prints as it is, so it cannot carry them.
@@ -328,6 +337,9 @@ class Target:
     #: value): the layout keeps the option's keep-out and rod band
     #: (:func:`replate_3mf` and :func:`towers_within_reach` ``no_sparse_layers``).
     no_sparse_layers: bool = False
+    #: The print's "Repair the mesh" choice (#10166): a file ScadBuddy laid out has its
+    #: parts repaired first (`render/repair.py` `repair_3mf`).
+    repair: bool = False
 
     @property
     def key(self) -> str:
@@ -375,6 +387,10 @@ class Target:
             key = f"{key}{_TOWER_ON}"
         if self.no_sparse_layers:
             key = f"{key}{_NO_SPARSE}"
+        if self.repair:
+            # A repaired file must not be reused for a print that asks for none, nor the
+            # other way round; the version, so a change to the repair makes a new copy.
+            key = f"{key}{_REPAIRED}{REPAIR_VERSION}"
         if self.colours is not None:
             # A file recoloured for other spools must not be reused for these.
             key = f"{key}{_RECOLORED}{','.join(self.colours)}"
@@ -400,6 +416,7 @@ class Target:
             tower_on=self.tower_on,
             plate_settings=self.plate_settings,
             no_sparse_layers=self.no_sparse_layers,
+            repair=self.repair,
         ).key
 
 
@@ -418,6 +435,7 @@ async def target_for(
     tower_on: bool = False,
     plate_settings: PlateOverrides | None = None,
     no_sparse_layers: bool = False,
+    repair: bool = False,
 ) -> Target:
     """The plate and nozzle the 3MF is laid out for.
 
@@ -436,8 +454,8 @@ async def target_for(
 
     ``part_settings`` are the print's settings per slot (#5571), only the print run's.
     ``tower_on`` is the run's too (:attr:`Target.tower_on`, #3770), and so are
-    ``plate_settings`` (:attr:`Target.plate_settings`, #6820) and ``no_sparse_layers``
-    (:attr:`Target.no_sparse_layers`).
+    ``plate_settings`` (:attr:`Target.plate_settings`, #6820), ``no_sparse_layers``
+    (:attr:`Target.no_sparse_layers`) and ``repair`` (:attr:`Target.repair`, #10166).
     """
     chosen = tuple(colours) if colours is not None else None
     stats = tuple(nozzle_stats) if nozzle_stats is not None else None
@@ -454,6 +472,7 @@ async def target_for(
             tower_on,
             plate_settings,
             no_sparse_layers,
+            repair,
         )
     printer_id = printer_id if printer_id is not None else settings.printer_id
     if printer_id is not None and client is None:
@@ -475,6 +494,7 @@ async def target_for(
             tower_on,
             plate_settings,
             no_sparse_layers,
+            repair,
         )
     printer = next((row for row in await client.printers() if row.id == printer_id), None)
     model = printer.model if printer is not None else None
@@ -489,6 +509,7 @@ async def target_for(
         tower_on,
         plate_settings,
         no_sparse_layers,
+        repair,
     )
 
 
@@ -524,7 +545,125 @@ def _with_plates(payload: bytes, settings: PlateOverrides | None) -> bytes:
         return payload
 
 
-def _laid_out_for(payload: bytes, target: Target) -> bytes:
+#: The problem ``type`` of a slice, a send, a quote or an export whose mesh repair could
+#: not be run (#10219).
+MESH_REPAIR_FAILED_PROBLEM = "https://scadbuddy.dev/problems/mesh-repair-failed"
+#: Its ``reason``: the one `slicing/mesh_repair.py` `MESH_REPAIR_FAILED` names.
+MESH_REPAIR_FAILED = "mesh_repair_failed"
+#: How often :func:`laid_out_for` asks the repairer for one file when the failure is
+#: worth another ask (`RepairUnavailableError.again`), and the pause between asks.
+REPAIR_TRIES = 3
+REPAIR_RETRY_PAUSE_S = 2.0
+
+
+class MeshRepairNotRunError(ApiError):
+    """The print asks for the mesh repair and the repair could not be run, so nothing
+    was laid out, sliced or sent (#10219). One problem for every caller of
+    :func:`laid_out_for`: it names the repair, the repairer's reason
+    (``repair_detail``) and the way on. An activity that maps an `ApiError` records it
+    as the run's or the operation's error and does not try again (`bambuddy/errors.py`
+    `is_transient` is false for it): the next ask is the user's."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            f"The mesh repair failed, so the file was not sliced or sent: {reason}. "
+            'Try again, or turn off "Repair the mesh" to use the file as it is.',
+            type_=MESH_REPAIR_FAILED_PROBLEM,
+            reason=MESH_REPAIR_FAILED,
+            repair_detail=reason,
+        )
+
+
+def repair_reason(error: RepairUnavailableError) -> str:
+    """Why the repair could not be run, in the repairer's words, as part of a sentence."""
+    said = error.detail if isinstance(error, ApiError) else str(error)
+    return said.strip().rstrip(".") or "the repair could not be run"
+
+
+repair_pause: Callable[[float], Awaitable[None]] = asyncio.sleep
+"""The wait between two asks of the repairer; a test puts its own in its place."""
+
+
+async def _mended(payload: bytes) -> bytes:
+    """``payload`` repaired where the process's repairs run. A failure worth another
+    ask is asked again, at most :data:`REPAIR_TRIES` times; then, and for any other
+    failure at once, `MeshRepairNotRunError`."""
+    for tried in range(1, REPAIR_TRIES + 1):
+        try:
+            mended, report = await mesh_repaired(payload)
+        except RepairUnavailableError as unavailable:
+            if unavailable.again and tried < REPAIR_TRIES:
+                logger.warning("the mesh repair is asked again: %s", repair_reason(unavailable))
+                await repair_pause(REPAIR_RETRY_PAUSE_S)
+                continue
+            raise MeshRepairNotRunError(repair_reason(unavailable)) from None
+        logger.info("mesh repair: %s", report.summary)
+        return mended
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+class Layouts(Protocol):
+    """Where a process runs its layouts when not in a thread of its own
+    (:func:`use_layouts`)."""
+
+    async def laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
+        """:func:`_laid_out_for`, run outside the caller's process. It raises what
+        :func:`_laid_out_for` raises."""
+        ...
+
+
+_LAYOUTS: Layouts | None = None
+
+
+def use_layouts(layouts: Layouts | None) -> Layouts | None:
+    """Run this process's layouts (:func:`laid_out_for`) where ``layouts`` says; ``None``
+    runs them in a thread of this process again. What it replaces comes back, for the
+    caller to restore. The print worker sets `bambuddy/layout_child.py` `ChildLayouts`
+    (#10237), so its own process never holds a layout's working memory."""
+    global _LAYOUTS
+    previous, _LAYOUTS = _LAYOUTS, layouts
+    return previous
+
+
+async def laid_out_for(
+    payload: bytes, target: Target, layout: Callable[..., bytes] | None = None
+) -> bytes:
+    """:func:`_laid_out_for` (or the caller's own name for it, ``layout``) off the event
+    loop. A repair the target asks for runs first
+    where the process's repairs run (`render/repair.py` `repairer`, #10190: the render
+    worker, on a deployment), and its file goes to the layout; with no such place the
+    layout's thread runs it. A repair that cannot be run is `MeshRepairNotRunError`
+    (#10219), for the send, the native copy and the printer export alike. With the
+    process's layouts set (:func:`use_layouts`, #10237) the layout runs there, always as
+    :func:`_laid_out_for`: another ``layout`` is a `TypeError` there."""
+    mended = await _repaired_first(payload, target)
+    layouts = _LAYOUTS
+    if layouts is not None:
+        if layout is not None and layout is not _laid_out_for:
+            # Said rather than dropped: the process's layouts run `_laid_out_for` only.
+            raise TypeError("a process with its layouts set runs no layout of the caller's own")
+        return await layouts.laid_out(payload, target, mended)
+    layout = layout or _laid_out_for
+    if mended is None:
+        return await asyncio.to_thread(layout, payload, target)
+    return await asyncio.to_thread(layout, payload, target, mended)
+
+
+async def _repaired_first(payload: bytes, target: Target) -> bytes | None:
+    """The repaired file of ``payload`` from the process's repairer (:func:`_mended`),
+    when ``target`` asks for the repair and the file is one the repair takes; else
+    ``None``."""
+    if (
+        target.repair
+        and repairer() is not None
+        and await asyncio.to_thread(layout_of, payload) == "scadbuddy"
+    ):
+        return await _mended(payload)
+    return None
+
+
+def _laid_out_for(payload: bytes, target: Target, mended: bytes | None = None) -> bytes:
     """Lay the 3MF out for ``target`` as whoever laid it out allows (:func:`layout_of`),
     the same for a render and a library file (#1752).
 
@@ -539,7 +678,10 @@ def _laid_out_for(payload: bytes, target: Target) -> bytes:
     (:func:`objects_within_reach`, #6820). Its towers then move as
     :func:`towers_within_reach` says. The nozzles and colours are
     stated (:func:`state_nozzles`), and its covers redrawn in those colours
-    (:func:`_recoloured_covers`, #6170). Either way each painted filament is named on a part
+    (:func:`_recoloured_covers`, #6170). ScadBuddy's own file has its parts repaired
+    first when the print asks (:attr:`Target.repair`, #10166); an author's file never
+    has; ``mended`` is that repair's file when the caller ran it already
+    (:func:`laid_out_for`). Either way each painted filament is named on a part
     that prints nothing (:func:`hint_painted_slots`, #4013). Anything else comes back
     unchanged, and so takes no settings per part: a ``target`` with some is refused
     (422, :data:`PART_SETTINGS_AS_IS`), as the run refuses it first
@@ -582,6 +724,14 @@ def _laid_out_for(payload: bytes, target: Target) -> bytes:
             laid = payload
         # Outside the guard: a copy keyed with its part settings always carries them.
         return _with_plates(_with_parts(laid, target.part_settings), target.plate_settings)
+    if target.repair:
+        # Before the replate, which places each object by its new lowest point. The
+        # print check's run of the same file is used again (`repaired_3mf`).
+        if mended is not None:
+            payload = mended
+        else:
+            payload, repaired = repaired_3mf(payload)
+            logger.info("mesh repair: %s", repaired.summary)
     try:
         payload = replate_3mf(
             payload,
@@ -1111,7 +1261,7 @@ async def upload_copy(
     # Re-plating is mesh work that took ~23 s on a big output, on the event loop every
     # other request shares (#2354).
     with span("upload.layout", attributes={"scadbuddy.subject": printable.key}):
-        payload = await asyncio.to_thread(_laid_out_for, fetched, target)
+        payload = await laid_out_for(fetched, target)
     folder = folder_id if folder_id is not None else settings.library_folder_id
     project_stem = (
         stem if stem is not None and folder is not None and not is_inbox(folder, settings) else None

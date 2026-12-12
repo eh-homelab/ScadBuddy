@@ -174,6 +174,11 @@ export function reset(): void {
   queue = PRINT_QUEUE
 }
 
+/** The queue the mock serves now, for the mocks that read it. */
+export function currentPrintQueue(): QueueItem[] {
+  return queue
+}
+
 export function setPrintQueue(items: QueueItem[]): void {
   queue = items
 }

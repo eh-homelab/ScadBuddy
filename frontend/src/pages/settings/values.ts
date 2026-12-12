@@ -55,7 +55,14 @@ const ID_FIELDS: readonly FieldName[] = ['library_folder_id', 'last_project_id']
 export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
   connection: ['bambuddy_url', 'bambuddy_web_urls', 'bambuddy_api_key', 'bambuddy_render_api_key'],
   'server-address': ['public_url'],
-  printing: ['default_printer', 'print_run_retention_seconds', 'operation_retention_seconds'],
+  // #10216 — and the background mesh check of each saved output (stored only).
+  printing: [
+    'default_printer',
+    'print_run_retention_seconds',
+    'operation_retention_seconds',
+    'render_mesh_check',
+    'render_mesh_check_severity',
+  ],
   // #4699 — the print watcher's settings; only a person saves them (403 `person_only`).
   // #6041 — and the LAN-only printers it leaves alone, by registry id.
   'print-watcher': [
@@ -275,6 +282,9 @@ export function baseline(settings: Settings, name: FieldName): string {
   // #6868 — on until the settings say otherwise, as the backend's default.
   if (name === 'filament_shopping_auto_add_empty') return settings.filament_shopping_auto_add_empty === false ? 'false' : 'true'
   if (name === 'filament_preset_mirror') return settings.filament_preset_mirror === false ? 'false' : 'true'
+  // #10216 — on, from warnings, until the settings say otherwise, as the backend's defaults.
+  if (name === 'render_mesh_check') return settings.render_mesh_check === false ? 'false' : 'true'
+  if (name === 'render_mesh_check_severity') return settings.render_mesh_check_severity ?? 'warning'
   // #8612 — off until the settings say otherwise, as the backend's default.
   if (name === 'fleet_session_files_upload') return settings.fleet_session_files_upload === true ? 'true' : 'false'
   if (name === 'fleet_capture_logins') return settings.fleet_capture_logins === true ? 'true' : 'false'
@@ -326,7 +336,8 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     name === 'display_unit' ||
     name === 'destination_sort' ||
     name === 'library_backend' ||
-    name === 'slicer_backend'
+    name === 'slicer_backend' ||
+    name === 'render_mesh_check_severity'
   )
     return raw
   if (
@@ -335,6 +346,7 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     name === 'filament_shopping_auto_add_empty' ||
     name === 'filament_preset_mirror' ||
     name === 'filament_auto_add_unknown_rfid' ||
+    name === 'render_mesh_check' ||
     name === 'fleet_session_files_upload' ||
     name === 'fleet_capture_logins' ||
     name === 'fleet_forget_any_machine' ||

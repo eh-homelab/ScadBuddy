@@ -20,12 +20,14 @@ Where a preset comes from:
   2026-10-18 against the live ``ghcr.io/maziggy/bambuddy:daily@sha256:99684c2f…`` with
   ``source=cloud&id=GFSB00_22``), so a cloud user preset in the printer or filament slot
   is refused.
-- A ``local`` filament ref ``sb-<id>`` is ScadBuddy's own preset (#7176,
-  :attr:`Profiles.own`, `slicing/own_presets.py`): its current document, flattened over
-  the tree by its ``inherits`` (:meth:`Profiles.flatten_over`), so a parent this Bambu
-  Studio lacks refuses it, naming the parent, rather than slicing a document that the CLI
-  would fill from its defaults. It is never read from Bambuddy. Its key carries the built
-  file's digest in the same ``from_bambuddy`` slot, so a new version slices again.
+- A ``local`` filament or process ref ``sb-<id>`` is ScadBuddy's own preset of that
+  slot's kind (#7176, #9991, :attr:`Profiles.own`, `slicing/own_presets.py`,
+  :func:`own_flat`): its current document, flattened over the tree by its ``inherits``
+  (:meth:`Profiles.flatten_over`), so a parent this Bambu Studio lacks refuses it, naming
+  the parent, rather than slicing a document that the CLI would fill from its defaults.
+  A preset of the other kind is refused as one ScadBuddy does not have. It is never read
+  from Bambuddy. Its key carries the built file's digest in the same ``from_bambuddy``
+  slot, so a new version slices again.
 - Any other ``local`` ref is a Bambuddy local preset, of any slot, and is refused (#7244,
   the owner's decision of 2026-11-23: ScadBuddy owns its presets, and the native slicer
   reads no Bambuddy local preset, from a copy or from Bambuddy). A filament one is
@@ -75,7 +77,7 @@ from scadbuddy.bambuddy.dispatch import SlicePlan, slice_request
 from scadbuddy.bambuddy.models import PresetRef, ProcessValue
 from scadbuddy.bambuddy.process_overrides import without_host_side
 from scadbuddy.core.credentials import strip_credentials
-from scadbuddy.slicing.own_presets import sb_id
+from scadbuddy.slicing.own_presets import PresetKind, sb_id, split_process_values
 from scadbuddy.slicing.profiles import (
     Flat,
     Kind,
@@ -87,6 +89,8 @@ from scadbuddy.slicing.profiles import (
 
 Slot = Literal["printer", "process", "filament"]
 _KINDS: dict[Slot, Kind] = {"printer": "machine", "process": "process", "filament": "filament"}
+#: The kind of ScadBuddy preset each slot reads (#9991); the printer slot reads none.
+_OWN_KINDS: dict[Slot, PresetKind] = {"process": "process", "filament": "filament"}
 
 
 class PresetFiles(BaseModel):
@@ -101,6 +105,11 @@ class PresetFiles(BaseModel):
     #: preset's document), for :func:`native_preset_key`. A file the image's tree built
     #: is not in it.
     from_bambuddy: dict[str, str] = Field(default_factory=dict)
+    #: The process values of each filament slot's ScadBuddy preset (slot from 1), only
+    #: with :attr:`SlicePlan.filament_process_values` on and only a slot that has some.
+    #: They are no key of any file here; the prepare applies them to the 3MF (#9992), and
+    #: :func:`native_preset_key` keys them.
+    filament_process_values: dict[int, dict[str, ProcessValue]] = Field(default_factory=dict)
 
 
 def _host_safe(document: Flat, where: str) -> Flat:
@@ -160,8 +169,9 @@ async def _resolve(
     profiles: Profiles,
     client: BambuddyClient | None,
     names: _Names,
-) -> tuple[Flat, bool]:
-    """The ``slot`` preset ``ref`` names, and whether Bambuddy's values built it."""
+) -> tuple[Flat, bool, dict[str, ProcessValue]]:
+    """The ``slot`` preset ``ref`` names, whether Bambuddy's values built it, and the
+    process values of a ScadBuddy filament preset (:func:`own_flat`)."""
     kind = _KINDS[slot]
     if ref.source == "orca_cloud":
         raise ProfileError(
@@ -175,11 +185,12 @@ async def _resolve(
             if name is not None:
                 found = await asyncio.to_thread(profiles.find, kind, name)
         if found is not None:
-            return await asyncio.to_thread(getattr(profiles, kind), found), False
+            return await asyncio.to_thread(getattr(profiles, kind), found), False, {}
     if ref.source == "local":
         own_id = sb_id(ref.id)
         if own_id is not None:
-            return await _own(slot, ref, own_id, profiles), True
+            flat, own_values = await own_flat(slot, ref, own_id, profiles)
+            return flat, True, own_values
         raise ProfileError(bambuddy_local_refusal(slot, ref.id))
     name = await names.of(ref) or ref.id
     if slot != "process":
@@ -208,7 +219,7 @@ async def _resolve(
     # Already flattened by Bambuddy's slicer, its parent and includes applied (#4714);
     # flatten() checks every value is text.
     own = {key: value for key, value in values.values.items() if key not in ("inherits", "include")}
-    return flatten(name, {name: own}.get), True
+    return flatten(name, {name: own}.get), True, {}
 
 
 def bambuddy_local_refusal(slot: str, preset_id: str) -> str:
@@ -223,26 +234,35 @@ def bambuddy_local_refusal(slot: str, preset_id: str) -> str:
     return f"{what}: ScadBuddy reads no Bambuddy local preset. Choose one of Bambu Studio's"
 
 
-async def _own(slot: Slot, ref: PresetRef, preset_id: int, profiles: Profiles) -> Flat:
-    """A ScadBuddy preset's file (#7176, `slicing/own_presets.py`): its current document,
-    flattened over the image's tree by its ``inherits`` (the module's docstring). Never
-    read from Bambuddy, with a client or without."""
+async def own_flat(
+    slot: Slot, ref: PresetRef, preset_id: int, profiles: Profiles
+) -> tuple[Flat, dict[str, ProcessValue]]:
+    """A ScadBuddy preset's file (#7176, #9991, `slicing/own_presets.py`): the current
+    document of the preset of ``slot``'s kind, flattened over the image's tree by its
+    ``inherits`` (the module's docstring), and, for a filament preset, its process values
+    (`own_presets.split_process_values`), which the file does not hold (#9992). Never read
+    from Bambuddy, with a client or without."""
     what = f"the native slicer cannot read ScadBuddy {slot} preset {ref.id}"
-    if slot != "filament":
-        raise ProfileError(f"{what}: ScadBuddy's own presets are filament presets")
+    kind = _OWN_KINDS.get(slot)
+    if kind is None:
+        raise ProfileError(f"{what}: ScadBuddy's own presets are filament and process presets")
     if profiles.own is None:
         raise ProfileError(f"{what}: this process reads no ScadBuddy presets")
-    doc = (await profiles.own.documents([preset_id])).get(preset_id)
+    doc = (await profiles.own.documents([preset_id], kind)).get(preset_id)
     if doc is None:
-        raise ProfileError(f"{what}: ScadBuddy has no such preset")
+        raise ProfileError(f"{what}: ScadBuddy has no such {kind} preset")
     if not doc:
         raise ProfileError(f"{what}: it holds no settings")
     name = doc.get("name")
     name = name if isinstance(name, str) and name else ref.id
+    process_values: dict[str, ProcessValue] = {}
+    if slot == "filament":
+        doc, process_values = split_process_values(doc, where=f"ScadBuddy filament preset {name}")
     try:
-        return await asyncio.to_thread(
+        flat = await asyncio.to_thread(
             profiles.flatten_over, _KINDS[slot], name, strip_credentials(doc)
         )
+        return flat, process_values
     except ProfileImageError:
         raise
     except ProfileError as error:
@@ -291,16 +311,20 @@ async def build_presets(
     Bambuddy holds (a process preset's values, a local preset's document); without one,
     only the image's presets resolve."""
     names = _Names(client)
-    machine, machine_held = await _resolve("printer", plan.printer_preset, profiles, client, names)
-    process, process_held = await _resolve("process", plan.process_preset, profiles, client, names)
-    filaments = [
+    machine, machine_held, _ = await _resolve(
+        "printer", plan.printer_preset, profiles, client, names
+    )
+    process, process_held, _ = await _resolve(
+        "process", plan.process_preset, profiles, client, names
+    )
+    resolved_filaments = [
         await _resolve("filament", ref, profiles, client, names) for ref in plan.filament_presets
     ]
     # #2799: a slot's filament settings go into its own file, which the CLI honours; the
     # same keys in the process file are ignored (the module's docstring).
     filaments = [
         (apply_overrides(filament, plan.filament_overrides.get(slot, {})), held)
-        for slot, (filament, held) in enumerate(filaments, start=1)
+        for slot, (filament, held, _) in enumerate(resolved_filaments, start=1)
     ]
     # #2998: a host-side setting never reaches the slicer, even from a plan whose request
     # skipped validation (one in a workflow's history from before it, say).
@@ -320,6 +344,11 @@ async def build_presets(
     filament_documents = [
         _document(_host_safe(filament, "filament preset")) for filament, _ in filaments
     ]
+    filament_values = {
+        slot: values
+        for slot, (_, _, values) in enumerate(resolved_filaments, start=1)
+        if plan.filament_process_values and values
+    }
     from_bambuddy: dict[str, str] = {}
     if machine_held:
         from_bambuddy["printer"] = _digest(machine_document)
@@ -335,7 +364,22 @@ async def build_presets(
         process=process_document,
         filaments=filament_documents,
         from_bambuddy=from_bambuddy,
+        filament_process_values=filament_values,
     )
+
+
+def with_print_wide(process: bytes, values: Mapping[str, ProcessValue], plan: SlicePlan) -> bytes:
+    """``process``, the file :func:`build_presets` made for ``plan``, with the filament
+    presets' print-wide process ``values`` written over it (#9992). A key the plan sets
+    (its ``process_overrides``, or ``curr_bed_type`` by its plate type) keeps the plan's
+    value, and no host-side setting or credential is written."""
+    stated = set(plan.process_overrides)
+    if plan.bed_type:
+        stated.add("curr_bed_type")
+    flat = apply_overrides(
+        json.loads(process), {key: value for key, value in values.items() if key not in stated}
+    )
+    return _document(_host_safe(flat, "filament process values"))
 
 
 #: How :func:`~scadbuddy.slicing.profiles.flatten` reads the image's presets, in every
@@ -345,7 +389,11 @@ FLATTEN_REVISION = 2
 
 
 def native_preset_key(
-    plan: SlicePlan, plate_id: int, version: str, from_bambuddy: Mapping[str, str] | None = None
+    plan: SlicePlan,
+    plate_id: int,
+    version: str,
+    from_bambuddy: Mapping[str, str] | None = None,
+    filament_values: Mapping[int, Mapping[str, ProcessValue]] | None = None,
 ) -> str:
     """What makes two native slices the same: Bambuddy's preset key behind the image's
     Bambu Studio version, so a native slice never answers for a Bambuddy one, and a new
@@ -366,6 +414,12 @@ def native_preset_key(
     A slot's filament overrides (#2799) follow, when it has any: they change that slot's
     file, and a plan without them keys as it did before.
 
+    A slot's filament process values (:attr:`PresetFiles.filament_process_values`) follow
+    those, each as JSON, when it has any (#9992 Ruling 9): they change the slice but no
+    file here, and ``from_bambuddy["process"]`` digests the process file without them, so
+    a plan without them keys as it did before. Their segments start with
+    :data:`~scadbuddy.slicing.process_values.MERGE_REVISION`, the merge rule's revision.
+
     :data:`FLATTEN_REVISION` ends it (#4714): the image's version does not change when
     :func:`~scadbuddy.slicing.profiles.flatten` does, and a slice flattened before
     ``include`` was applied carries another machine's G-code, so it is never reused."""
@@ -384,7 +438,18 @@ def native_preset_key(
     for number, values in sorted(plan.filament_overrides.items()):
         if values:
             # Each value as JSON, as the process overrides are (#2804).
-            key += f"/filament_{number}=" + ",".join(
-                f"{k}={json.dumps(v)}" for k, v in sorted(values.items())
-            )
+            key += f"/filament_{number}=" + _joined(values)
+    merged = {n: v for n, v in sorted((filament_values or {}).items()) if v}
+    if merged:
+        # Imported here: process_values imports this module.
+        from scadbuddy.slicing import process_values as merge_rule
+
+        key += f"/filament_values_rev={merge_rule.MERGE_REVISION}"
+    for number, process_values in merged.items():
+        key += f"/filament_values_{number}=" + _joined(process_values)
     return key + f"/flatten={FLATTEN_REVISION}"
+
+
+def _joined(values: Mapping[str, ProcessValue]) -> str:
+    """``values`` as a slice key writes them: each key and its JSON value, sorted by key."""
+    return ",".join(f"{k}={json.dumps(v)}" for k, v in sorted(values.items()))

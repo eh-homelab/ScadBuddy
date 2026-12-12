@@ -23,6 +23,8 @@ import {
   MAX_PRESET_TAGS,
   MAX_PRESET_NAME,
   MAX_PRESETS,
+  MOCK_FILAMENT_PRINT_WIDE,
+  MOCK_FILAMENT_PROCESS_VALUES,
   resetMockState,
   setMockMedia,
   setMockPlateSlots,
@@ -1426,6 +1428,33 @@ describe('library print', () => {
   it('runs a sliced file and refuses a missing one', async () => {
     await expect(api.runLibraryPrint(104, runBody)).resolves.toMatchObject({ library_file_id: 104 })
     await expect(api.runLibraryPrint(999, runBody)).rejects.toMatchObject({ status: 404 })
+  })
+})
+
+describe("the output check mock's filament values (#9992)", () => {
+  beforeEach(() => resetMockState())
+
+  const body = {
+    printer_id: 1,
+    filament_plan: { slots: [], force_colour_match: false, ids: 'sb' },
+    choices: { nozzles: DEFAULT_NOZZLES, tier: 'standard', process_name: null, bed_type: 'Textured PEI Plate', filament_overrides: {} },
+    plate_id: 1,
+    all_plates: false,
+  } as PrintRunRequest
+  const id = outputs[0]!.id
+
+  it('answers them with the baselines while the switch is on', async () => {
+    const checked = await api.checkPrint(id, body, true)
+    expect(checked.filament_process_values).toEqual(MOCK_FILAMENT_PROCESS_VALUES)
+    expect(checked.filament_print_wide).toEqual(MOCK_FILAMENT_PRINT_WIDE)
+  })
+
+  it('answers none without the baselines, or with the switch off', async () => {
+    const unasked = await api.checkPrint(id, body, false)
+    expect(unasked.filament_process_values ?? null).toBeNull()
+    const off = await api.checkPrint(id, { ...body, filament_process_values: false }, true)
+    expect(off.filament_process_values ?? null).toBeNull()
+    expect(off.filament_print_wide ?? null).toBeNull()
   })
 })
 

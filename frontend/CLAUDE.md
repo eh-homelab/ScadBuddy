@@ -415,6 +415,14 @@ same way, `vite.config.ts`).
   the other kinds. A task that ends, is answered or is cancelled leaves with the next read.
   Mocks: `mocks/features/tasks.ts` `NOTIFY_TASK`, `BLOCK_TASK` (added with `addTask`) and an
   ended task in the defaults.
+- Mesh checks (#10216): `lib/meshChecks.ts` `useMeshChecks` reads `GET /render-checks` on the
+  realtime topic `needs-you:mesh_checks`, and each check is the kind `mesh-check` (source
+  `mesh-checks`, key `mesh-check:<sha256>`). The shell owns the dialog
+  (`components/print/useMeshCheckDialog.tsx`, `NeedsYou.showMeshCheck`):
+  `MeshCheckDialog.tsx` feeds the stored report to `AnalyzerPanel` (`analysis`), and offers the
+  output's print dialog, the model's remembered "Repair the mesh" and the notice's dismissal.
+  Mocks: `mocks/features/renderChecks.ts` `seedMeshCheck`, or `"1"` under `sessionStorage`
+  `MESH_CHECK_SEED_KEY`; e2e `e2e/mesh-check.spec.ts`.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
   "Dry box" switch in the place editor, `components/filament/LocationEditor.tsx`, shown only for a dry-storage kind, sets
   capacity 1; a 422 `box_has_many` shows its text). `lib/homeReturns.ts` `useHomeReturns` reads
@@ -490,11 +498,31 @@ same way, `vite.config.ts`).
   "Detach" are `PresetForms.tsx` `ForkForm`, `RebaseForm` and `DetachDialog`, and "Fork for
   colours…" is `ForkForColoursDialog.tsx` (one fork per picked spool type, each under its own
   `Idempotency-Key`, then the type's binding for the preset's printer model and nozzle through
-  `setTypePresets`). The feature doc is
+  `setTypePresets`). Process presets (#9991): the tab's "Filament | Process" switch
+  (`?kind=process`) shows the process view, with no source, type or mirror column, and its "New
+  from a Bambu process" opens `FromSystemDialog.tsx` (`listSystemPresets`, then
+  `presetFromSystem`; the copy opens its page). A process preset's page is the same
+  `PresetPage.tsx` (`isProcess`): it says "Process preset" and "Inherits <system name>" (from
+  the document's `inherits`), hides the mirror state, "Send again", the type, the use counts and
+  "Fork for colours", and its back link opens the process view. `RebaseForm` lists the presets
+  of the preset's own kind. While the native slicer drops a process preset, its page says why
+  (#10020, `useDropReason`, from `POST /print/process-values` `own_process_presets_dropped`). The
+  mock's process presets are `PROCESS_PRESET`, its fork `PROCESS_FORK` and `DROPPED_PROCESS`,
+  which the mock's process values list as dropped, its Bambu processes `SYSTEM_PRESETS`, and `noSystemPresets()` is an image with
+  no profile tree. A filament preset's process values (#9992, `process_overrides`) are a
+  section of the page's document and rows of `EditForm` of their own, edited by the dotted key
+  `process_overrides.<key>` (`processValues.ts`); the mock's are `PROCESS_VALUES` and its fork
+  `PROCESS_VALUES_FORK`. The feature doc is
   [spools-and-filament.md](../docs/features/spools-and-filament.md). A copy, an edit of a manual preset, a restore of one of its older versions (#9989, `RestoreDialog`, with an optional commit message that the copy and edit forms take too, `presetWrites.ts` `messageProblem`) and "Send again" (shown for a `failed` or `pending` mirror, on the tab and the page) are `PresetForms.tsx` and `presetWrites.ts`: one `Idempotency-Key` for each opened form or restore confirm (1 to 200 characters; each write but a send again needs it), sent again after a 503 `preset_write_pending` with the body first sent, the form's fields locked; clearing a whole list text sends `[]`, and only an empty item inside a non-empty list is refused in the form; a 409 `version_moved` reads the preset again; a 503 `writes_not_configured` says writes are not on yet (`writesOff()` in the mock: core has no `SCADBUDDY_TEMPORAL_ADDRESS`). The mock checks as Go's `writes.go` does: the path id, then the writes, then the key (428 with none, 422 `invalid_input` for a length outside 1 to 200), then the body, and its `isCredential` is Go's rule, U+0130 included. A 404 with no `code` means Python answered
   because core does not serve the area yet. The tab then shows "Presets are not on yet on
   this server." in place of the table, and the page shows it in place of the versions and the
-  document (`PresetsTab.tsx`, `PresetPage.tsx`).
+  document (`PresetsTab.tsx`, `PresetPage.tsx`). "Delete…" (#10123, `PresetForms.tsx`
+  `DeleteDialog`) is off while a type, a spool, an AMS slot, a fork, a remembered print choice or
+  an open order item's quote uses the preset (the detail's counts, `used_by_choices` and
+  `used_by_quotes` since #10158), and says which and what to do (`presetWrites.ts` `inUseText`);
+  the mock's `PROCESS_PRESET` has a remembered choice and an open quote (`Seeded.uses`). Its confirm sends core's `DELETE` with the shown version and
+  a key, a 409 `preset_in_use` closes it and names what uses the preset now, remembered print choices and open order items' quotes included (`deleteFailure`), and
+  a delete that landed replaces the page with what it did to the Bambuddy copy (`deletedCopyText`).
   Codes and labels (#6955): `/x/:code` (`pages/CodePage.tsx`) asks `GET /api/v1/codes/{code}` and opens
   the spool, place or item kind (`codeTarget`, `inventoryPaths.kind`), or, when a flow's inputs take the thing, shows `CodeCard` with those flows (#9833), and sends a 404 text with no code shape to `lib/scanSearch.ts` `scanSearchPath` (#8372); `filament/locations/:id` (`pages/filament/LocationPage.tsx`) is a place's page, with its files and links (entity `location:<id>`, #6950). Its "Edit details" (#9827) opens the place editor in place, the item and unit pages' edit-in-place shape. The Locations tab's add and edit form is the same editor (#9830): `components/filament/LocationEditor.tsx`, with its rules in `components/filament/locationRules.ts` (tests `locationRules.test.ts`). It sends `PATCH /filament/locations/{id}` with the changed fields only (`patchOf`; a stored blank label or note counts as none, any other is compared as stored, so a save strips its spaces, #9839), and an untouched form sends nothing. A field the person has not changed follows the reloaded place (`rebaseOf`, #9845); one they changed that the reloaded place also changed is named before the save writes over it (`conflictsOf`, #9843). It shows the API's refusal detail in the form (a name taken, a loop, `box_has_many`). What it edits follows `roleOf` and `editsOf`: a new place and a person's place every field, a printer's own place its parent ("Inside") and note, an AMS unit its name and note, and a tray nothing. "Inside" is `pages/inventory/PlaceSelect.tsx` over `parentChoices`: no place under the place itself, no archived place and no printer's place. `LocationTree` reads its rows' roles with the same `roleOf`. A person's place also has Archive and Restore. The
   Locations tab's name opens that page, its count badge opens the spools filter, and "Print printer
@@ -772,9 +800,10 @@ same way, `vite.config.ts`).
   requests with the `sessionStorage` key `scadbuddy.mock.pending-input`
   (`mocks/features/pendingInput.ts`). The sources other than the agent's read on realtime topics,
   not a timer (#9258, `lib/followedRead.ts` `useFollowedRead`): the awaited spools and trays on
-  `print-runs` (each `print.run`); the home returns, the unknown trays and the grants on
+  `print-runs` (each `print.run`); the home returns, the unknown trays, the grants and the mesh checks on
   `needs-you:<list>`, the event `needs_you.changed` that database triggers publish at commit for
-  the writes that change the list (migrations `*_needs_you_*.sql`); the grants on
+  the writes that change the list (migrations `*_needs_you_*.sql`), and that the API publishes for
+  `mesh_checks` (`render_checks/checks.py`); the grants on
   `flows` too; the notify tasks on `tasks`. A hidden tab reads on a signal only while OS notifications are granted (so the
   new item is still notified), and otherwise once when it is shown again; a shown tab reads each
   `FALLBACK_MS`, or each `UNAVAILABLE_POLL_MS` while the socket is unavailable. The mocks announce

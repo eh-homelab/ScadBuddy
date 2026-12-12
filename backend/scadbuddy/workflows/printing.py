@@ -49,7 +49,7 @@ from temporalio.exceptions import TimeoutError as TemporalTimeoutError
 with workflow.unsafe.imports_passed_through():
     from scadbuddy.bambuddy.dispatch import QueueOutcome, SliceStarted
     from scadbuddy.bambuddy.extruders import Side
-    from scadbuddy.bambuddy.filaments import FilamentPlan
+    from scadbuddy.bambuddy.filaments import FilamentPlan, FilamentWarning, slicer_warnings
     from scadbuddy.bambuddy.models import ProcessValue
     from scadbuddy.bambuddy.options import lan_calibrations
     from scadbuddy.bambuddy.print_run import PlannedRun, PlatePlan, PrintRunResult, QueuedPlate
@@ -165,8 +165,14 @@ ACCEPT_TIMEOUT = timedelta(seconds=60)
 #: that will still be accepted (review #1061); one whose check ends past it is refused
 #: before its record, so none is (review #1061 (2) 2).
 CLIENT_ACCEPTING = timedelta(seconds=240)
-#: The upload is one 3MF (``DEFAULT_UPLOAD_TIMEOUT``, 180 s) plus the plates' reads.
-PLAN_TIMEOUT = timedelta(minutes=5)
+#: The plan lays the 3MF out, which waits its turn and may run long on a busy server
+#: (`bambuddy/file_slots.py` `LAYOUT_ACTIVITY_TIMEOUT`, which this is, #10276), then
+#: uploads it (``DEFAULT_UPLOAD_TIMEOUT``, 180 s) and reads the plates. It heartbeats, so
+#: a worker that died is noticed within ``HEARTBEAT``.
+PLAN_TIMEOUT = timedelta(minutes=20)
+#: A sliced file's upload beside its copy: one 3MF (``DEFAULT_UPLOAD_TIMEOUT``, 180 s)
+#: and a margin. It lays nothing out, so it does not take the plan's time.
+SLICED_UPLOAD_TIMEOUT = timedelta(minutes=5)
 SHORT = timedelta(seconds=60)
 #: ``DEFAULT_SLICE_TIMEOUT`` (600 s) and a margin; polled inside the activity.
 SLICE_WAIT_TIMEOUT = timedelta(seconds=660)
@@ -532,6 +538,10 @@ class _PlateStarts:
         #: Whether a hand-over to a virtual printer was tried (#9494): only the first
         #: one's refusal says nothing was sent.
         self.handed_any = False
+        #: What a native slice recorded of each plate this run sliced (#10165): the
+        #: prepare's, then the slicer's warnings, for ``print_finish`` and each
+        #: ``PrintLanSequence`` start to put in the result's warnings.
+        self.slice_warnings: list[FilamentWarning] = []
 
     async def _lan_check(
         self, planned: PlannedRun, run_id: str, *, plate_clear: bool
@@ -640,6 +650,13 @@ class _PlateStarts:
             if outlived is None:
                 raise
             raise outlived from None
+        # Workflow state only (#10165): it schedules nothing, so a recorded history
+        # replays unchanged, and one from before `NativeSliced.warnings` adds none.
+        self.slice_warnings += [
+            warning
+            for warning in slicer_warnings(sliced.warnings, plate.plate_id)
+            if warning not in self.slice_warnings
+        ]
         return sliced
 
     async def _follow_run(self, input: PrintRunInput) -> None:
@@ -1071,7 +1088,7 @@ class PrintRunWorkflow(_PlateStarts):
             ),
             result_type=int,
             task_queue=planned.library_queue,
-            start_to_close_timeout=PLAN_TIMEOUT,
+            start_to_close_timeout=SLICED_UPLOAD_TIMEOUT,
             heartbeat_timeout=HEARTBEAT,
             retry_policy=READ_RETRY,
         )
@@ -1203,6 +1220,7 @@ class PrintRunWorkflow(_PlateStarts):
                     planned=planned,
                     outcomes=outcomes,
                     queued=queued,
+                    slice_warnings=self.slice_warnings,
                 ),
                 result_type=PrintRunResult,
                 start_to_close_timeout=SHORT,
@@ -1299,6 +1317,7 @@ class PrintRunWorkflow(_PlateStarts):
                     planned=planned,
                     outcomes=outcomes,
                     queued=[],
+                    slice_warnings=self.slice_warnings,
                 ),
                 result_type=PrintRunResult,
                 start_to_close_timeout=SHORT,
@@ -1522,6 +1541,7 @@ class PrintRunWorkflow(_PlateStarts):
                     planned=planned,
                     outcomes=[outcome],
                     queued=[],
+                    slice_warnings=self.slice_warnings,
                 ),
                 result_type=PrintRunResult,
                 start_to_close_timeout=SHORT,
@@ -1610,6 +1630,7 @@ class PrintRunWorkflow(_PlateStarts):
                     planned=planned,
                     outcomes=[],
                     queued=[],
+                    slice_warnings=self.slice_warnings,
                 ),
                 result_type=PrintRunResult,
                 start_to_close_timeout=SHORT,
@@ -2168,9 +2189,15 @@ class LanSequenceWorkflow(_PlateStarts):
                         **first,
                         "lan": [*result.lan, taken],
                         "lan_waiting": result.lan_waiting[1:],
+                        # The start's own, and what a plate sliced again here was
+                        # warned of (#10165, `_slice_run`).
                         "warnings": [
                             *result.warnings,
-                            *(w for w in taken.warnings if w not in result.warnings),
+                            *(
+                                w
+                                for w in [*taken.warnings, *self.slice_warnings]
+                                if w not in result.warnings
+                            ),
                         ],
                     }
                 )

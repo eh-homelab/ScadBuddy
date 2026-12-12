@@ -30,6 +30,7 @@ from scadbuddy.filament.preset_history import (
     commit_all_pending,
     commit_pending,
     detach_message,
+    file_text,
     fork_message,
     preset_path,
     pull_message,
@@ -38,6 +39,7 @@ from scadbuddy.filament.preset_history import (
 from scadbuddy.filament.rfid_push import try_lock_on
 from scadbuddy.filament.sb_presets import create_on, document_bytes, keep_document, version_on
 from scadbuddy.library.repo_lock import PgRepoCoordinator, presets_coordinator
+from scadbuddy.slicing.own_presets import PresetKind
 from scadbuddy.store.local import LocalBlobStore
 from scadbuddy.workflows.housekeeping import PRESET_HISTORY_SWEEP
 from tests.conftest import PgPool
@@ -76,6 +78,7 @@ async def _create(
     doc: dict[str, Any],
     at: datetime,
     fork: ForkPin | None = None,
+    kind: PresetKind = "filament",
 ) -> int:
     key, sha256 = await keep_document(blobs, document_bytes(doc))
     with pool.connection() as conn, conn.transaction():
@@ -88,6 +91,7 @@ async def _create(
             doc=doc,
             made_by="user:ann",
             fork=fork,
+            kind=kind,
         )
         conn.execute(
             "UPDATE filament_preset_versions SET made_at = %s WHERE preset_id = %s", (at, made)
@@ -632,6 +636,53 @@ async def test_a_fork_version_commits_its_own_keys_and_the_header(
     assert _commit_of(pg_pool, fork, 1) == only.commit
     assert PULLED_TRAILER not in only.trailers
     assert "printhost_apikey" not in raw
+
+
+async def test_a_process_version_commits_under_process(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> None:
+    doc = {"name": "Draft 0.2", "layer_height": "0.2", "printhost_apikey": "secret-key"}
+    made = await _create(pg_pool, blobs, "Draft 0.2", doc, T0, kind="process")
+
+    assert await commit_pending(history, pg_pool, blobs) == 1
+
+    path = preset_path(made, "process")
+    assert path == f"process/{made}.json"
+    (only,) = history.log_for(path)
+    assert history.log_for(preset_path(made)) == []
+    assert history.read_at(only.commit, path).decode() == file_text(json.dumps(doc).encode())
+    assert only.trailers[PRESET_TRAILER] == f"sb-{made}"
+    assert only.trailers[PRESET_VERSION_TRAILER] == "1"
+    assert _commit_of(pg_pool, made, 1) == only.commit
+
+
+async def test_a_process_fork_version_commits_its_header(
+    pg_pool: PgPool, blobs: LocalBlobStore, history: PresetHistory
+) -> None:
+    base = await _create(
+        pg_pool, blobs, "Base", {"name": "Base", "a": "1", "b": "1"}, T0, kind="process"
+    )
+    await commit_pending(history, pg_pool, blobs)
+    fork = await _create(
+        pg_pool,
+        blobs,
+        "Fork",
+        {"name": "Fork", "a": "1", "b": "2"},
+        T0 + timedelta(minutes=1),
+        ForkPin.of(base, 1, ["b"]),
+        kind="process",
+    )
+
+    assert await commit_pending(history, pg_pool, blobs) == 1
+
+    path = preset_path(fork, "process")
+    (only,) = history.log_for(path)
+    committed = json.loads(history.read_at(only.commit, path))
+    assert committed == {
+        HEADER_KEY: _header(base, 1, _commit_of(pg_pool, base, 1)),
+        "b": "2",
+        "name": "Fork",
+    }
 
 
 async def test_a_fork_version_waits_for_its_base_commit(

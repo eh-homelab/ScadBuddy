@@ -274,6 +274,27 @@ so it shows exactly what the 3MF will contain, with the bounding box in mm. Then
   settings (`print_settings` in its `model.json`, such as the name keychain's prime
   tower), the file carries them, and Bambu Studio shows them as changes to the system
   process. **Print** slices with them too.
+- **Download for printer** downloads the same output as a Bambu Studio project for your
+  default printer (**Settings › Printing**). With no default printer set, it is the
+  first printer ScadBuddy reaches over the LAN, else the printer the print dialog opens
+  on. The file is laid out for that printer, each
+  colour is on the spool the print dialog would choose (the spool you chose for this
+  model before, else the closest colour), and the printer, process and filament presets
+  are inside the file with the process settings you changed for this model. Bambu Studio
+  opens it ready to slice on a PC that has none of those presets installed. Nothing is
+  sent or printed. When a print of the output would be refused (for example, a colour
+  has no spool), the download is refused with the same reason. An output with more than
+  one plate keeps every plate, and each colour that any plate prints needs a spool.
+
+  Both downloads work on a saved output. After **Generate** they are on. They are also
+  on when you open the page again (a reload, a link, **Edit** in History) and an output
+  of this revision with the values on screen is saved: the bar says "Saved" with its
+  name, and no new Generate is necessary. A changed value turns them off until the next
+  **Generate**. Each History row, and the next-step row after an arrange (in History and in the
+  Library), has the same
+  two downloads. While one download runs, its button shows a spinner and the other one
+  waits. A refused download shows the reason beside the buttons; press the button again
+  to retry.
 - **Send to Bambuddy** uploads the output to the library, laid out for the printer set
   in Settings, or on the default plate without one. It doesn't slice or queue; use **Print** for that. If ScadBuddy's own URL
   is set, the library file gets an "Edit in ScadBuddy" link that opens these parameters
@@ -354,6 +375,50 @@ Top to bottom, the dialog is:
   Filament, so a color only a later plate uses gets a spool too.
 - **Print options** — Bambuddy's own queue-item options (manual start, waiting for
   filament, and the rest), remembered per print, per printer or per model as before.
+- **Repair the mesh** — a switch under Filament, off by default and remembered per
+  model or library file. On, ScadBuddy repairs a copy of the file before the slice: it closes
+  each part, removes loose specks and small floating starts, and trims what dips below
+  the bed. Your file does not change. Under the switch, "In this file" lists what the
+  repair changes. While the repair of a large file runs, the dialog says that it runs
+  and for how long, and the slice summary says that the slice waits for it. A file that is already sliced takes no repair. When the repair
+  cannot run, the switch says why, **Print** is held, and no slice starts. Select
+  **Check again** after a minute, or turn the switch off to print the file as it is. A
+  slice that stops because the repair failed says the same in the slice summary.
+- **Checks** — what ScadBuddy found in the print before the slice. Every finding is
+  advisory: none stops **Print**. (A mesh repair that cannot run is not a finding; it
+  holds **Print** at the switch.) Each has a code, a "Where" line and its sources, and
+  some offer a fix you can preview. With **Repair the mesh** on, the mesh checks read
+  the repaired mesh, and the panel says "Mesh checks: after repair". When the repair did
+  not run on the file, the panel says so with the reason (the repair could not run, the
+  file is too large, the file cannot be read, or ScadBuddy did not lay out the file), and
+  the findings are then of the mesh as found. The mesh checks include:
+  - **SB1004, a part does not start at the bed.** The model is placed by its lowest
+    point. When one part ends a little lower than another, the other part starts above
+    the bed by less than a layer, and its first layer prints over a gap or over a thin
+    skin of the lower part. The finding names both parts. Make the parts end at the same
+    height in the model, or turn on **Repair the mesh**.
+  - **SB1005, parts of the model start in mid-air.** A layer has an island with nothing
+    under it, and supports are off. The finding lists each place: its x and y in the
+    model's own coordinates, its height above the bed and its size, lowest first. Turn on supports (the
+    finding offers that fix), change the model, or turn on **Repair the mesh**, which
+    removes the small ones.
+  - **SB1006, loose pieces too small to print.** A part has specks smaller than one
+    line of filament. They slice as stray dots or not at all. **Repair the mesh**
+    removes them.
+
+  ScadBuddy also runs the mesh checks in the background each time you save an output,
+  so the dialog opens with the result and does not measure the file again. Settings ›
+  Printing › Printing defaults has the switch (**Check each saved output's mesh**, on
+  by default) and the level that counts as a finding (**Notify me from**: warnings and
+  errors by default). A finding you dismissed for the model is not counted. A check
+  that finds something shows under **Needs you** (the bell, and Activity) as **Mesh
+  check**. **Show findings…** opens the findings, where you can open the print dialog
+  for the output, turn on **Repair the mesh** for the model, suppress a finding, or
+  dismiss the notice. No print is held.
+- **Slice summary** — the time and filament of the last slice, under the preview. After
+  a slice, the slicer's own warnings for the plate show here, for example "floating
+  regions". They are advisory, in the same color as a Warning in Checks, and they do not
+  stop **Print**.
 - **Project** — file the print under a Bambuddy project. Opened from the Customize page
   it is the page's own picker. In Simple mode the step is hidden, but a "Filed under:
   *project* (change)" line names where the print goes; **change** switches to Advanced
@@ -437,7 +502,8 @@ project, the same as an output's.
 
 - **History** lists every output generated for a model, with the parameters that
   differ from the defaults and any Bambuddy library and queue ids. Each output has
-  **Edit** (reopen it in the customizer), **Send again** and **Delete**.
+  **Edit** (reopen it in the customizer), **Download 3MF**, **Download for printer**
+  (the same two downloads as on the customize page), **Send again** and **Delete**.
 - **Versions** shows the model's revision history. Every upload, source edit,
   metadata change, restore and delete is a commit in a git repository on the data
   volume. You can diff two revisions, **Customize this version** (render an old

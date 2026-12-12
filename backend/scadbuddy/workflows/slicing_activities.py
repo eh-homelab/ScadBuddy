@@ -41,7 +41,13 @@ from scadbuddy.print_library.native import NativeLibrary, blob_key
 from scadbuddy.print_library.reads import reads_for
 from scadbuddy.slicing.component import NO_CONTENT_STORE, Slicing
 from scadbuddy.slicing.models import SlicePlateInput
-from scadbuddy.slicing.presets import build_presets, native_preset_key, needs_bambuddy
+from scadbuddy.slicing.presets import (
+    PresetFiles,
+    build_presets,
+    native_preset_key,
+    needs_bambuddy,
+)
+from scadbuddy.slicing.process_values import applied_to_copy
 from scadbuddy.slicing.profiles import ProfileError, ProfileImageError
 from scadbuddy.slicing.start import start_native_slice
 from scadbuddy.slicing.store import HOLDER, NativeSlice, SliceSubjectError
@@ -80,6 +86,14 @@ COPY_CHANGED = "The copy changed while the slice started: slice again."
 #: put with (`api/internal_library.py` `PUT_ROUTE_LIMIT`, #7499): one past it is no
 #: copy ScadBuddy laid out, and could fill the spool's volume.
 MAX_INPUT_BYTES = MAX_DOWNLOAD_BYTES + LAYOUT_HEADROOM
+#: The slice's warning when the copy's parts cannot take the filament presets' per-part
+#: process values (#9992): a part on the plate is painted, the file has no
+#: ``model_settings.config``, or its parts cannot be written. Its print-wide values still
+#: apply.
+FILAMENT_PARTS_SKIPPED = (
+    "The filament presets' per-part process values were not applied: this file's parts"
+    " are painted or cannot be written."
+)
 
 
 #: What `_refused` names besides the plan's own refusals (Task 13 review M3): a slice
@@ -222,7 +236,13 @@ class SliceActivities:
                 raise _refused(str(error), status=UNAVAILABLE) from None
             except ProfileError as error:
                 raise _refused(str(error)) from None
-        built = native_preset_key(input.plan, input.plate_id, profiles.version, files.from_bambuddy)
+        built = native_preset_key(
+            input.plan,
+            input.plate_id,
+            profiles.version,
+            files.from_bambuddy,
+            files.filament_process_values,
+        )
         if built != input.preset_key:
             # What Bambuddy holds for a preset (a process preset's values, a local
             # preset's document) changed since the start keyed this slice.
@@ -230,9 +250,17 @@ class SliceActivities:
                 "A preset Bambuddy holds changed while the slice started: slice again.",
                 status=AGAIN,
             )
+        process = files.process
+        if files.filament_process_values:
+            defaulted, process, warnings = await self._filament_values(content, input, key, files)
+            if defaulted != key:
+                key = defaulted
+                await self._hold(content, key, input.slice_id)
+            if warnings:
+                await self.slicing.store.warn(input.slice_id, warnings)
         documents = [
             ("machine.json", files.machine),
-            ("process.json", files.process),
+            ("process.json", process),
             *((f"filament_{i}.json", doc) for i, doc in enumerate(files.filaments, start=1)),
         ]
         keys: list[str] = []
@@ -244,6 +272,31 @@ class SliceActivities:
             return await self._minted(transfers, input, key, keys)
         except TransferUnavailableError as error:
             raise _refused(str(error), status=UNAVAILABLE) from None
+
+    @staticmethod
+    async def _filament_values(
+        content: ContentStore, input: SliceWorkflowInput, key: str, files: PresetFiles
+    ) -> tuple[str, bytes, list[str]]:
+        """The input's key, the process file and the prepare's warnings with the filament
+        presets' process values applied (#9992, `process_values.applied_to_copy`): the
+        copy with its per-part defaults goes in a ``slice`` blob of its own when they
+        change it, and skipped per-part values are said with `FILAMENT_PARTS_SKIPPED`."""
+        stat = await content.stat(key)
+        if stat is None:
+            raise _refused(
+                f"library file {input.library_file_id} is no longer stored", status=AGAIN
+            )
+        copy = await content.read(stat.ref)
+        plan = input.plan
+        written, process, skipped = await asyncio.to_thread(
+            applied_to_copy, copy, files, plan, None if plan.whole_file else input.plate_id
+        )
+        if skipped:
+            return key, process, [FILAMENT_PARTS_SKIPPED]
+        if written == copy:
+            return key, process, []
+        ref = await content.put("slice", written, name="input.3mf", scope=_SCOPE)
+        return f"slice-{ref.sha256}", process, []
 
     @staticmethod
     async def _minted(
@@ -294,7 +347,10 @@ class SliceActivities:
                 return await self._failed(input.slice_id, LOST_PUT)
             # Held at once: nothing keeps it between the PUT and this (Ruling C5).
             await self._hold(transfers.content, key, input.slice_id)
-            return await self._completed(input.slice_id, key, input.output.warnings)
+            # The prepare's own warnings (`SliceActivities._filament_values`) go first.
+            kept = await self.slicing.store.warnings(input.slice_id)
+            warnings = [*kept, *(w for w in input.output.warnings if w not in kept)]
+            return await self._completed(input.slice_id, key, warnings)
         if input.reused_blob_key is not None:
             # Not timed: a reuse slices nothing, and would pull the slices' p50 down.
             return await self._completed(
@@ -407,6 +463,7 @@ class RunActivities:
         row = await heartbeating(self._started(input))
         if row.status == "completed" and row.sliced_blob_key is not None:
             key = row.sliced_blob_key
+            warnings = row.warnings
         else:
             result = await self._waited(row.workflow_id)
             if result.status != "completed" or result.sliced_blob_key is None:
@@ -414,13 +471,16 @@ class RunActivities:
                 code = result.failure_status or (422 if result.refused else 502)
                 raise _run_failed(code, "The slice failed", failure)
             key = result.sliced_blob_key
+            warnings = result.warnings
         if input.run_id is not None:
             # A LAN run's own file (#6122), held while the slice's row still holds it.
             held = await asyncio.to_thread(hold_run_file, self.slicing.refs.pool, input.run_id, key)
             if not held:
                 # The run ended first (#6586): its read URL of the key is then refused.
                 logger.debug("print run %s ended before it held %s", input.run_id, key)
-        return NativeSliced(slice_id=row.id, preset_key=row.preset_key, sliced_blob_key=key)
+        return NativeSliced(
+            slice_id=row.id, preset_key=row.preset_key, sliced_blob_key=key, warnings=warnings
+        )
 
     async def _started(self, input: SliceRunInput) -> NativeSlice:
         """The slice started, or the dialog's joined: its row."""

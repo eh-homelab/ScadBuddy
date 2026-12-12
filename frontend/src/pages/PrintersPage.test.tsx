@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { Link, Route, Routes, useLocation } from 'react-router'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
@@ -460,6 +460,55 @@ it('shows no hotend usage heading at any point when no printer has a rack', asyn
   await waitFor(() => expect(screen.queryByText('Loading hotend usage')).toBeNull())
   expect(section()).not.toBeVisible()
   expect(screen.queryByRole('heading', { name: 'Hotend usage' })).toBeNull()
+})
+
+it('asks Bambuddy for its targets once a shown printer is linked to Bambuddy (#10060)', async () => {
+  const targets = vi.spyOn(api, 'getBambuddyTargets')
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  renderPage(<Pages />, { route: '/printers' })
+  await swatches(await card(H2C_NAME))
+  await waitFor(() => expect(targets).toHaveBeenCalledTimes(1))
+})
+
+it('asks Bambuddy for nothing when every shown printer is LAN-only (#10060)', async () => {
+  const targets = vi.spyOn(api, 'getBambuddyTargets')
+  setPrintersNow([])
+  setLanLinked(GARAGE)
+  setMockPrinterModel(GARAGE, 'P1S')
+  renderPage(<Pages />, { route: '/printers' })
+  await screen.findByRole('region', { name: 'Garage' })
+  // The decision is an effect of the render that drew the card; this settles it and its read.
+  await act(async () => {})
+  expect(targets).not.toHaveBeenCalled()
+})
+
+it('still shows the hotend usage when the printers read fails and Bambuddy answers (#10063)', async () => {
+  const targets = vi.spyOn(api, 'getBambuddyTargets')
+  setLanLinked(H2C)
+  strip.now = { cards: null, error: 'The printers could not be read.' }
+  renderPage(<Pages />, { route: '/printers' })
+  await screen.findByRole('region', { name: 'Hotend usage for 3DP-31B-598' })
+  expect(targets).toHaveBeenCalledTimes(1)
+})
+
+it('keeps asking Bambuddy for nothing when a read fails after a good LAN-only read (#10085)', async () => {
+  const targets = vi.spyOn(api, 'getBambuddyTargets')
+  setLanLinked(GARAGE)
+  setMockPrinterModel(GARAGE, 'P1S')
+  const lanOnly = asCard({ ...PRINTERS_NOW[0]!, printer_id: null })
+  strip.now = { cards: [lanOnly], error: null }
+  const { rerender } = renderPage(<Pages />, { route: '/printers' })
+  await screen.findByRole('region', { name: H2C_NAME })
+  await act(async () => {})
+  expect(targets).not.toHaveBeenCalled()
+
+  strip.now = { cards: [lanOnly], error: 'The printers could not be read.' }
+  rerender(<Pages />)
+  await screen.findByRole('navigation', { name: 'Printers' })
+  await act(async () => {})
+  expect(screen.getByRole('region', { name: H2C_NAME })).toBeInTheDocument()
+  expect(targets).not.toHaveBeenCalled()
 })
 
 it('says when there are no printers, and where to add one', async () => {

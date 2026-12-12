@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
-import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest'
 import { z } from 'zod'
 import type {
   FilamentPresetBase,
+  FilamentPresetDeleted,
   FilamentPresetDetail,
   FilamentPresetDiff,
   FilamentPresetFork,
@@ -2446,6 +2447,8 @@ describe('filament preset read tools (#7204)', () => {
     fork_row: Record<string, unknown>
     detail: Record<string, unknown>
     fork_detail: Record<string, unknown>
+    process_row: Record<string, unknown>
+    process_detail: Record<string, unknown>
     diff: Record<string, unknown>
   }
   const PRESETS = `${BACKEND}/api/v1/filament/presets`
@@ -2460,19 +2463,19 @@ describe('filament preset read tools (#7204)', () => {
   it('keeps the hand-written wire types to the keys Go writes (N8)', () => {
     const keys = <T,>(all: Record<keyof T, true>) => Object.keys(all).sort()
     const row = keys<FilamentPresetRow>({
-      id: true, ref: true, name: true, source: true, version: true, type_id: true, printer_model: true,
+      id: true, ref: true, kind: true, name: true, source: true, version: true, type_id: true, printer_model: true,
       nozzle_diameter: true, filament_type: true, filament_colour: true, compatible_printers: true, sha256: true,
       bb_preset_id: true, bb_instance: true, mirror: true, mirror_error: true, mirror_error_at: true,
-      used_by_types: true, used_by_spools: true, created_at: true, updated_at: true,
+      used_by_types: true, used_by_spools: true, used_by_slots: true, created_at: true, updated_at: true,
       base: true, base_version: true, own_keys: true, behind: true, changes: true, conflicts: true, changes_error: true,
     })
     const detail = keys<FilamentPresetDetail>({
-      id: true, ref: true, name: true, source: true, version: true, type_id: true, printer_model: true,
+      id: true, ref: true, kind: true, name: true, source: true, version: true, type_id: true, printer_model: true,
       nozzle_diameter: true, filament_type: true, filament_colour: true, compatible_printers: true, sha256: true,
       bb_preset_id: true, bb_instance: true, mirror: true, mirror_error: true, mirror_error_at: true,
-      used_by_types: true, used_by_spools: true, created_at: true, updated_at: true,
+      used_by_types: true, used_by_spools: true, used_by_slots: true, created_at: true, updated_at: true,
       base: true, base_version: true, own_keys: true, behind: true, changes: true, conflicts: true, changes_error: true,
-      versions: true, document: true, document_error: true, forks: true,
+      versions: true, document: true, document_error: true, forks: true, used_by_choices: true, used_by_quotes: true,
     })
     const version = keys<FilamentPresetVersion>({
       version: true, sha256: true, made_by: true, made_at: true, fetch_run_id: true, bb_updated_at: true,
@@ -2489,6 +2492,8 @@ describe('filament preset read tools (#7204)', () => {
     expect(sorted(wire.fork_row)).toEqual(row)
     expect(sorted(wire.detail)).toEqual(detail)
     expect(sorted(wire.fork_detail)).toEqual(detail)
+    expect(sorted(wire.process_row)).toEqual(row)
+    expect(sorted(wire.process_detail)).toEqual(detail)
     expect(sorted(versions[0]!)).toEqual(version)
     for (const one of wire.fork_detail.versions as object[]) expect(sorted(one)).toEqual(version)
     expect(sorted(wire.fork_row.base as object)).toEqual(base)
@@ -2585,6 +2590,8 @@ describe('filament preset write tools (#7204)', () => {
   }
   const PRESETS = `${BACKEND}/api/v1/filament/presets`
   const NAMES = ['filament_preset_copy', 'filament_preset_update', 'filament_preset_mirror', 'filament_preset_restore']
+  // #9991: each write by id reads the preset's kind first.
+  beforeEach(() => server.use(http.get(`${PRESETS}/:preset_id`, () => HttpResponse.json(wire.detail))))
 
   it.each(NAMES)('%s is outward tier, gated, with no OpenAPI route', (name) => {
     expect(tool(name).risk).toBe('outward')
@@ -2743,6 +2750,27 @@ describe('filament preset write tools (#7204)', () => {
     expect(firstText(out)).toMatchObject({ changed: true, preset: { id: 7, version: 3 } })
   })
 
+  it('passes a dotted process key through as given (#9992)', async () => {
+    let seen: unknown
+    server.use(
+      http.patch(`${PRESETS}/7`, async ({ request }) => {
+        seen = await request.json()
+        return HttpResponse.json(wire.edited)
+      }),
+    )
+    const update = tool('filament_preset_update')
+    const input = {
+      preset_id: 7,
+      expected_version: 3,
+      set: { 'process_overrides.outer_wall_speed': '120', 'process_overrides.wall_loops': ['4'] },
+      unset: ['process_overrides.skirt_loops'],
+    }
+    await update.execute(update.parse(input), ctx('outward'))
+    expect(seen).toEqual({ expected_version: 3, set: input.set, unset: input.unset })
+    expect(update.description).toContain('process_overrides.<key>')
+    expect(update.description).toContain('bare `process_overrides`')
+  })
+
   it('says a stale edit is version_moved and names the current version', async () => {
     server.use(
       http.patch(`${PRESETS}/7`, () =>
@@ -2855,6 +2883,8 @@ describe('filament preset fork tools (#9990)', () => {
   }
   const PRESETS = `${BACKEND}/api/v1/filament/presets`
   const NAMES = ['filament_preset_fork', 'filament_preset_pull', 'filament_preset_detach', 'filament_preset_rebase']
+  // #9991: each write by id reads the preset's kind first.
+  beforeEach(() => server.use(http.get(`${PRESETS}/:preset_id`, () => HttpResponse.json(wire.fork_detail))))
   const INPUTS: Record<string, Record<string, unknown>> = {
     filament_preset_fork: { preset_id: 7, name: 'Red' },
     filament_preset_pull: { preset_id: 12, expected_version: 2, base_version: 3 },
@@ -3096,5 +3126,113 @@ describe('filament preset fork tools (#9990)', () => {
       expect(activities[name]).toBeTypeOf('function')
       expect(calls[toolCallActivity(name)]).toBeTypeOf('function')
     }
+  })
+})
+
+describe('filament preset delete (#10123)', () => {
+  const wire = JSON.parse(readFileSync(`${import.meta.dirname}/../../test-fixtures/filament/preset-wire.json`, 'utf8')) as {
+    detail: Record<string, unknown>
+    process_detail: Record<string, unknown>
+    deleted: Record<string, unknown>
+  }
+  const PRESETS = `${BACKEND}/api/v1/filament/presets`
+  const NAMES = ['filament_preset_delete', 'process_preset_delete']
+
+  it.each(NAMES)('%s is outward tier, gated, with no OpenAPI route, and touches no recorded kind', async (name) => {
+    expect(tool(name).risk).toBe('outward')
+    expect(tool(name).gated).toBe(true)
+    expect(tool(name).routes).toEqual([])
+    expect(TOUCHES_NOTHING.has(name)).toBe(true)
+    const svc = services()
+    expect((await effectiveTool(tool(name), svc)).risk).toBe('outward')
+  })
+
+  it('sends a DELETE with the expected version and a key, and answers the outcome', async () => {
+    let seen: { key: string | null; version: string | null } | undefined
+    server.use(
+      http.get(`${PRESETS}/7`, () => HttpResponse.json(wire.detail)),
+      http.delete(`${PRESETS}/7`, ({ request }) => {
+        seen = { key: request.headers.get('Idempotency-Key'), version: new URL(request.url).searchParams.get('expected_version') }
+        return HttpResponse.json({ ...wire.deleted, preset_id: 7, ref: 'sb-7' })
+      }),
+    )
+    const remove = tool('filament_preset_delete')
+    const out = await remove.execute(remove.parse({ preset_id: 7, expected_version: 3 }), ctx('outward'))
+    expect(seen?.key).toBeTruthy()
+    expect(seen?.version).toBe('3')
+    expect(firstText(out)).toMatchObject({ preset_id: 7, bambuddy: 'deleted' })
+    expect(remove.summarize({ preset_id: 7, expected_version: 3 })).toBe('Delete filament preset 7 (at version 3)')
+  })
+
+  it('names what uses a preset it may not delete', async () => {
+    server.use(
+      http.get(`${PRESETS}/7`, () => HttpResponse.json(wire.detail)),
+      http.delete(`${PRESETS}/7`, () =>
+        HttpResponse.json(
+          {
+            type: 'about:blank',
+            title: 'Conflict',
+            status: 409,
+            code: 'preset_in_use',
+            detail: 'in use',
+            used_by: {
+              types: [{ id: '5d0c8f1e-0000-4000-8000-000000010123', code: 'PLA-BLUE' }],
+              spools: [{ id: '5d0c8f1e-0000-4000-8000-000000000001', number: 12 }],
+              slots: [],
+              forks: [{ id: 9, ref: 'sb-9', name: 'Mine' }],
+              choices: [
+                { subject: 'library:12', template: null, library_file_id: 12, field: 'process_name' },
+                { subject: 'tag', template: 'tag', library_file_id: null, field: 'process_name' },
+              ],
+              quotes: [{ quote_id: 'q1', order_id: 'o1', order_item_id: 'i1', field: 'filament_overrides' }],
+            },
+          },
+          { status: 409, headers: { 'content-type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    const remove = tool('filament_preset_delete')
+    const run = remove.execute(remove.parse({ preset_id: 7, expected_version: 3 }), ctx('outward'))
+    await expect(run).rejects.toMatchObject({ problem: 'preset_in_use', status: 409 })
+    await expect(run).rejects.toThrow(
+      /type PLA-BLUE.*spool #12.*fork sb-9.*remembered print choices of library file 12.*remembered print choices of template tag.*quote q1 of order item i1 \(order o1, filament_overrides\)/,
+    )
+  })
+
+  it('refuses a preset of the other kind and names the twin', async () => {
+    let deleted = false
+    server.use(
+      http.get(`${PRESETS}/7`, () => HttpResponse.json(wire.detail)),
+      http.get(`${PRESETS}/21`, () => HttpResponse.json(wire.process_detail)),
+      http.delete(`${PRESETS}/:id`, () => {
+        deleted = true
+        return HttpResponse.json(wire.deleted)
+      }),
+    )
+    const filament = tool('filament_preset_delete')
+    await expect(filament.execute(filament.parse({ preset_id: 21, expected_version: 1 }), ctx('outward'))).rejects.toThrow(
+      /process_preset_delete/,
+    )
+    const process = tool('process_preset_delete')
+    await expect(process.execute(process.parse({ preset_id: 7, expected_version: 1 }), ctx('outward'))).rejects.toThrow(
+      /filament_preset_delete/,
+    )
+    expect(deleted).toBe(false)
+  })
+
+  it("keeps the delete's hand-written answer to the keys Go writes", () => {
+    const keys: Record<keyof FilamentPresetDeleted, true> = { preset_id: true, ref: true, version: true, bambuddy: true, commit: true }
+    expect(Object.keys(wire.deleted).sort()).toEqual(Object.keys(keys).sort())
+  })
+
+  it('describes the refusals and the Bambuddy copy', () => {
+    for (const name of NAMES) {
+      const d = tool(name).description
+      for (const word of ['preset_in_use', 'version_moved', '`used_by`', 'Approved first', 'remembered print choice', '`choices`', '`quotes`'])
+        expect(d, name).toContain(word)
+      expect(d, name).not.toMatch(/dropped at the next print/)
+    }
+    const d = tool('filament_preset_delete').description
+    for (const word of ['bambuddy_failed', 'mirror_busy', 'preset_busy', 'instance_changed', '`left`', '`gone`']) expect(d).toContain(word)
   })
 })

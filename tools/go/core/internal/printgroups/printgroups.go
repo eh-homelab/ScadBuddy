@@ -1,7 +1,8 @@
 // Package printgroups is the Prints page's stacks (epic #9561, area print-groups): the print
 // history grouped by the same file (one output, or one library file) or by template family
 // (a template and the templates that hang from it through upstream), with each group's
-// counts, and the copies of one group.
+// counts, and the copies of one group. Area prints-list (prints.go, #10002) is the flat
+// History list over the same read.
 //
 // It reads ScadBuddy's own print records only (store.go copiesSQL: print_links,
 // print_sends, print_runs, print_outcomes, lan_print_archives, filament_spool_events),
@@ -44,10 +45,11 @@ const (
 // modelID is library/slugs.py MODEL_ID_PATTERN.
 var modelID = regexp.MustCompile(`^(builtin:)?[a-z0-9][a-z0-9-]{0,99}$`)
 
-// PublicAreas are the area's routes, for core's router.
+// PublicAreas are the areas' routes, for core's router: the stacks (Area) and the flat
+// list (PrintsArea, prints.go).
 func PublicAreas(pool *pgxpool.Pool, _ *seal.Keys) map[string][]auth.Public {
 	g := &PrintGroups{Pool: pool}
-	return map[string][]auth.Public{Area: g.Public()}
+	return map[string][]auth.Public{Area: g.Public(), PrintsArea: {g.printsRoute()}}
 }
 
 // PrintGroups serves the routes over the API's database.
@@ -55,6 +57,15 @@ type PrintGroups struct {
 	Pool *pgxpool.Pool
 	// Enricher, when set, fills facts the records lack (enrich.go). Core sets none.
 	Enricher Enricher
+	// maxCopies is the most copies one read takes; 0 is MaxCopies.
+	maxCopies int
+}
+
+func (g *PrintGroups) most() int {
+	if g.maxCopies > 0 {
+		return g.maxCopies
+	}
+	return MaxCopies
 }
 
 // Public are the area's routes, class api as the prints routes Python serves.
@@ -162,22 +173,28 @@ func pageArgs(r *http.Request, def, most int) (int, string, error) {
 	return int(limit), cursor, nil
 }
 
-// read is the filtered copies, enriched, and the families when by is family.
+// read is the filtered copies, enriched, and the families when by is family. With key
+// set, it reads only the copies that key can name.
 type read struct {
 	copies   []Copy
 	capped   bool
 	families Families
 }
 
-func (g *PrintGroups) read(ctx context.Context, f Filters, families bool) (read, error) {
+func (g *PrintGroups) read(ctx context.Context, f Filters, families bool, key *Key) (read, error) {
 	span := trace.SpanFromContext(ctx)
 	tracer := span.TracerProvider().Tracer(tracerName)
 	rctx, readSpan := tracer.Start(ctx, "print_groups.read")
 	var out read
 	var err error
-	out.copies, out.capped, err = readCopies(rctx, g.Pool, f, MaxCopies)
-	if err == nil && families {
+	if families {
 		out.families, err = readFamilies(rctx, g.Pool)
+	}
+	if err == nil {
+		if key != nil {
+			f.group = groupOf(*key, out.families.Roots)
+		}
+		out.copies, out.capped, err = readCopies(rctx, g.Pool, f, g.most())
 	}
 	readSpan.End()
 	if err != nil {
@@ -204,7 +221,7 @@ func (g *PrintGroups) read(ctx context.Context, f Filters, families bool) (read,
 	}
 	if out.capped {
 		slog.WarnContext(ctx, "print groups: the read stopped at the newest copies; older ones are not counted",
-			"max_copies", MaxCopies)
+			"max_copies", g.most())
 	}
 	return out, nil
 }
@@ -223,7 +240,7 @@ func (g *PrintGroups) list(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	got, err := g.read(ctx, f, by == ByFamily)
+	got, err := g.read(ctx, f, by == ByFamily, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +285,7 @@ func (g *PrintGroups) copies(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	got, err := g.read(ctx, f, key.Level == ByFamily)
+	got, err := g.read(ctx, f, key.Level == ByFamily, &key)
 	if err != nil {
 		return nil, err
 	}

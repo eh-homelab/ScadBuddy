@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api/client'
-import { behindText, colourForkName, forkFailure, NAME_MAX, SEND_PENDING_TEXT, sendFailure, writeFailure } from './presetWrites'
+import { behindText, colourForkName, forkFailure, fromSystemFailure, NAME_MAX, nozzleSizes, printerLabel, printerModels, SEND_PENDING_TEXT, sendFailure, writeFailure } from './presetWrites'
 
 function pending() {
   return new ApiError({ title: 'Unavailable', status: 503, detail: 'not done yet', code: 'preset_write_pending' } as never)
@@ -31,7 +31,7 @@ describe('behindText (#9990)', () => {
 describe('forkFailure (#9990)', () => {
   const problem = (status: number, code: string, extra: Record<string, unknown> = {}) => new ApiError({ title: 'x', status, detail: 'the detail.', code, ...extra } as never)
 
-  it.each(['not_a_fork', 'base_moved', 'cycle', 'depth_exceeded', 'same_base', 'base_not_found'])('has its own text for %s', (code) => {
+  it.each(['not_a_fork', 'base_moved', 'cycle', 'depth_exceeded', 'same_base', 'base_not_found', 'kind_mismatch'])('has its own text for %s', (code) => {
     const text = forkFailure(problem(409, code)).text
     expect(text).not.toBe(writeFailure(problem(409, code)).text)
     expect(text).toMatch(/\.$/)
@@ -78,7 +78,46 @@ describe('colourForkName', () => {
     expect(name.endsWith(' Amethyst @H2C 0.6n')).toBe(true)
   })
 
+  it('cuts the end of the colour and suffix when they alone exceed NAME_MAX', () => {
+    const name = colourForkName(`Base @${'s'.repeat(250)}`, 'Amethyst')
+    expect(Array.from(name)).toHaveLength(NAME_MAX)
+    expect(name.startsWith(' Amethyst @')).toBe(true)
+  })
+
   it('cuts the end of a name with no suffix', () => {
     expect(Array.from(colourForkName('🎨'.repeat(250), 'Red'))).toHaveLength(NAME_MAX)
+  })
+})
+
+describe('fromSystemFailure (#9991)', () => {
+  const problem = (status: number, code: string, detail = 'the detail.') => new ApiError({ title: 'x', status, detail, code } as never)
+
+  it.each(['system_preset_not_found', 'no_system_presets'])('has its own text for %s', (code) => {
+    const text = fromSystemFailure(problem(404, code)).text
+    expect(text).not.toBe(writeFailure(problem(404, code)).text)
+    expect(text).toMatch(/\.$/)
+  })
+
+  it('names what the server refused as not valid, and keeps the flags', () => {
+    expect(fromSystemFailure(problem(422, 'invalid_input', "the name is the system preset's own name")).text).toBe("The copy is not valid: the name is the system preset's own name.")
+    const pending = fromSystemFailure(problem(503, 'preset_write_pending'))
+    expect(pending.pending).toBe(true)
+    expect(pending.text).toContain('The copy has not finished yet')
+    expect(fromSystemFailure(problem(503, 'writes_not_configured')).off).toBe(true)
+  })
+})
+
+describe('printers and nozzles (#9991)', () => {
+  it('names a Bambu printer by its model and nozzle', () => {
+    expect(printerLabel('Bambu Lab H2C 0.4 nozzle')).toBe('H2C 0.4 mm')
+    expect(printerLabel('My printer')).toBe('My printer')
+  })
+
+  it('lists the nozzle sizes the printers name, once each, smallest first', () => {
+    expect(nozzleSizes(['Bambu Lab H2C 0.6 nozzle', 'Bambu Lab X1C 0.4 nozzle', 'Bambu Lab H2C 0.4 nozzle', 'Other'])).toEqual(['0.4', '0.6'])
+  })
+
+  it('lists the printer models the printers name, once each, in their order', () => {
+    expect(printerModels(['Bambu Lab H2C 0.4 nozzle', 'Bambu Lab X1 Carbon 0.4 nozzle', 'Bambu Lab H2C 0.6 nozzle', 'Other'])).toEqual(['H2C', 'X1 Carbon', 'Other'])
   })
 })

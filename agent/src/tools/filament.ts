@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { filamentPresetClient } from '../api/filamentPresets.js'
+import { filamentPresetClient, type FilamentPresetUsedBy } from '../api/filamentPresets.js'
 import type { components } from '../api/schema.js'
 import { labelDraftClient } from '../api/labelDrafts.js'
 import { tagReadClient } from '../api/tagReads.js'
@@ -25,7 +25,7 @@ import {
   typeSearchDoc,
   typeSkus,
 } from './filamentSearch.js'
-import { defineTool, idempotencyKey, json, ToolError, type Tool } from './registry.js'
+import { defineTool, idempotencyKey, json, ToolError, type Tool, type ToolContext } from './registry.js'
 import { rawUploadInit, workspaceFile, workspacePathInput, workspaceShaInput } from './workspaceUploads.js'
 
 // ScadBuddy's own filament inventory (#6261, epic #6260): the catalogs a spool type or a
@@ -48,11 +48,18 @@ const CHIP_FIELDS =
  * #7204: the preset routes are Go's. Until core serves the area `filament-presets`, the path goes on to
  * Python, which answers a 404 with no `code`; a real answer of Go's has one (`preset_not_found`).
  */
-async function presetOk<T>(pending: Promise<{ data?: T; error?: unknown; response: Response }>, what: string): Promise<T> {
+export async function presetOk<T>(pending: Promise<{ data?: T; error?: unknown; response: Response }>, what: string): Promise<T> {
   const result = await pending
   const status = result.response.status
   const problem = result.error as
-    | { code?: unknown; current_version?: unknown; current_base_version?: unknown; key?: unknown; detail?: unknown }
+    | {
+        code?: unknown
+        current_version?: unknown
+        current_base_version?: unknown
+        key?: unknown
+        detail?: unknown
+        used_by?: unknown
+      }
     | undefined
   const code = problem?.code
   if (status === 404 && typeof code !== 'string') {
@@ -73,7 +80,9 @@ async function presetOk<T>(pending: Promise<{ data?: T; error?: unknown; respons
             } Read the fork again, then repeat the pull.`
           : KEYED_CODES.has(code) && typeof problem?.key === 'string'
             ? ` The key is ${JSON.stringify(problem.key)}.`
-            : ''
+            : code === 'preset_in_use'
+              ? ` Nothing was deleted. It is used by: ${usedByText(problem?.used_by)}.`
+              : ''
     throw new ToolError(
       `${what} failed (HTTP ${status}, ${code}).${extra}`,
       status,
@@ -82,6 +91,56 @@ async function presetOk<T>(pending: Promise<{ data?: T; error?: unknown; respons
     )
   }
   return ok(Promise.resolve(result), what)
+}
+
+/** #10123: the DELETE of a preset by id at `expected_version`, with the call's key. */
+export const deletePreset = (ctx: ToolContext, preset_id: number, expected_version: number, what: string) =>
+  presetOk(
+    filamentPresetClient(ctx.backend).DELETE('/api/v1/filament/presets/{preset_id}', {
+      params: { path: { preset_id }, query: { expected_version }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
+    }),
+    what,
+  )
+
+/** #10123: what a `preset_in_use` problem's `used_by` names, as one line. The names are the backend's, so untrusted. */
+function usedByText(used: unknown): string {
+  const by = (used ?? {}) as Partial<FilamentPresetUsedBy>
+  const parts = [
+    ...(by.types ?? []).map((t) => `type ${t.code}`),
+    ...(by.spools ?? []).map((s) => `spool #${s.number}`),
+    ...(by.slots ?? []).map((s) => `slot ${s.ams_id}/${s.tray_id} of printer ${s.printer_id}`),
+    ...(by.forks ?? []).map((f) => `fork ${f.ref}`),
+    ...(by.choices ?? []).map((c) =>
+      c.library_file_id != null
+        ? `remembered print choices of library file ${c.library_file_id} (${c.field})`
+        : `remembered print choices of template ${c.template ?? c.subject} (${c.field})`,
+    ),
+    ...(by.quotes ?? []).map((q) => `quote ${q.quote_id} of order item ${q.order_item_id} (order ${q.order_id}, ${q.field})`),
+  ]
+  return parts.length > 0 ? parts.join(', ') : 'something the answer does not name'
+}
+
+/** #10123: the delete's description, shared by the filament and process tools. */
+export const DELETE_TEXT =
+  '`expected_version` is the `version` you read; a newer one is refused 409 `version_moved` with `current_version`, ' +
+  'and nothing is deleted. The delete is refused 409 `preset_in_use` while a spool type, a spool, an AMS slot, ' +
+  'a fork, a remembered print choice (a template\'s or a library file\'s `process_name` is the preset\'s `ref`) or ' +
+  'the setup of a slice quote that an open order item may still print names the preset; the problem\'s `used_by` ' +
+  'lists them (`types`, `spools`, `slots`, `forks`, `choices`, `quotes`): change those first (remember another ' +
+  'process with remember_model_print_choices, or quote the item again with order_item_quote). A deleted preset ' +
+  'leaves every list and read, its versions and its history stay, and the presets ' +
+  'repository gets a commit that removes its file (`commit`, null until git has taken it).'
+
+/** #9991: the preset, read first: a filament preset tool must not write a process preset. */
+async function filamentDetail(ctx: ToolContext, preset_id: number, twin: string) {
+  const detail = await presetOk(
+    filamentPresetClient(ctx.backend).GET('/api/v1/filament/presets/{preset_id}', { params: { path: { preset_id } } }),
+    `read filament preset ${preset_id}`,
+  )
+  if (detail.kind === 'process') {
+    throw new ToolError(`preset ${preset_id} is a process preset, not a filament preset: use ${twin} for it`)
+  }
+  return detail
 }
 
 /** #9990: the preset problems that carry the refused `key`. */
@@ -110,7 +169,7 @@ const subjectOf = (message: string) => message.split('\n', 1)[0]!.replace(/\r$/,
  * points as Go counts runes, with no NUL; its first line (`subjectOf`) is the commit subject, not
  * blank as Python's `str.strip` sees it (`isPythonSpace`) and at most 200 characters.
  */
-const presetMessage = z
+export const presetMessage = z
   .string()
   .refine((s) => [...s].length >= 1 && [...s].length <= 2000, 'a message is 1 to 2000 characters')
   .refine((s) => !s.includes('\0'), 'the message holds a NUL character')
@@ -122,16 +181,16 @@ const presetMessage = z
       'the rest its body; 2000 characters in all, with no NUL',
   )
 
-const MESSAGE_RULE = '(1 to 2000 characters with no NUL; its first line, the subject, not blank and at most 200 characters)'
+export const MESSAGE_RULE = '(1 to 2000 characters with no NUL; its first line, the subject, not blank and at most 200 characters)'
 
-const MESSAGE_TEXT =
+export const MESSAGE_TEXT =
   `\`message\` is the commit message of the version it makes ${MESSAGE_RULE}; without one the commit says what the write did.`
 
 /** How much of a message's subject a write's summary shows. */
 const SUMMARY_SUBJECT_MAX = 80
 
 /** ` with message "<subject>"` for a write's summary, the subject cut to `SUMMARY_SUBJECT_MAX` characters; empty with no message. */
-const withMessage = (message: string | undefined) => {
+export const withMessage = (message: string | undefined) => {
   if (message === undefined) return ''
   const subject = [...subjectOf(message)]
   const shown = subject.length > SUMMARY_SUBJECT_MAX ? `${subject.slice(0, SUMMARY_SUBJECT_MAX).join('')}…` : subject.join('')
@@ -2811,14 +2870,15 @@ const tools: Tool[] = [
       'answer. Problems, each with a `code`: 422 `invalid_input` (the name, the message or the call is not valid), 422 ' +
       '`idempotency_key_reused`, 404 `preset_not_found`, 409 `document_missing` (the store lost the preset ' +
       'document), 503 `writes_not_configured`, and 503 `preset_write_pending` (the write may still run: read the ' +
-      'presets before you repeat it). Any other failure is 500. Writes ScadBuddy, and Bambuddy through the mirror. Approved first.',
+      'presets before you repeat it). Any other failure is 500. Writes ScadBuddy, and Bambuddy through the mirror. Approved first. A process preset is refused: write it with process_preset_copy.',
     input: z.object({ preset_id: z.number().int().positive(), name: z.string().min(1).max(200), message: presetMessage }),
     risk: 'outward',
     source: SOURCE,
     routes: [],
     summarize: ({ preset_id, name, message }) => `Copy filament preset ${preset_id} as "${name}"${withMessage(message)}`,
-    handler: async ({ preset_id, ...body }, ctx) =>
-      json(
+    handler: async ({ preset_id, ...body }, ctx) => {
+      await filamentDetail(ctx, preset_id, 'process_preset_copy')
+      return json(
         await presetOk(
           filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/copy', {
             params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
@@ -2826,7 +2886,8 @@ const tools: Tool[] = [
           }),
           `copy filament preset ${preset_id}`,
         ),
-      ),
+      )
+    },
   }),
 
   defineTool({
@@ -2837,7 +2898,9 @@ const tools: Tool[] = [
       'any other one first with filament_preset_copy. `expected_version` is the `version` you read; a newer one ' +
       'is refused 409 `version_moved` with `current_version`, and nothing is written. `name` renames it (1 to ' +
       '200 characters). `set` gives settings by key; a value is a string or a list of strings. `unset` lists the ' +
-      'keys to remove. A key matches `^[A-Za-z0-9_.-]{1,128}$`. `set` and `unset` hold at most 500 keys together. ' +
+      'keys to remove. A process value (a Bambu Studio process key, applied per part, #9992) is the key ' +
+      '`process_overrides.<key>`, for example `process_overrides.outer_wall_speed`; a bare `process_overrides` is ' +
+      'refused 422 `key_refused`. A key matches `^[A-Za-z0-9_.-]{1,128}$`. `set` and `unset` hold at most 500 keys together. ' +
       'An edit needs a `name`, a `set` or an `unset`. `name` and credential keys are refused as keys. ' +
       'On a fork, a `set` key becomes one the fork sets itself, and an `unset` of such a key gives it the ' +
       "base's value again; an `unset` of a key the fork does not set is refused 422 `key_inherited` (with the " +
@@ -2850,7 +2913,7 @@ const tools: Tool[] = [
       'manual: copy it first), 409 `version_moved`, 422 `key_refused` (with the `key`), 422 `key_inherited`, 422 `invalid_input`, 422 ' +
       '`idempotency_key_reused`, 404 `preset_not_found`, 409 `document_missing`, 503 `writes_not_configured`, and ' +
       '503 `preset_write_pending` (the write may still run: read the preset before you repeat it). Any other ' +
-      'failure is 500. Writes ScadBuddy, and Bambuddy through the mirror. Approved first.',
+      'failure is 500. Writes ScadBuddy, and Bambuddy through the mirror. Approved first. A process preset is refused: write it with process_preset_update.',
     input: z.object({
       preset_id: z.number().int().positive(),
       expected_version: z.number().int().positive(),
@@ -2864,8 +2927,9 @@ const tools: Tool[] = [
     routes: [],
     summarize: ({ preset_id, expected_version, message }) =>
       `Edit filament preset ${preset_id} (from version ${expected_version})${withMessage(message)}`,
-    handler: async ({ preset_id, ...body }, ctx) =>
-      json(
+    handler: async ({ preset_id, ...body }, ctx) => {
+      await filamentDetail(ctx, preset_id, 'process_preset_update')
+      return json(
         await presetOk(
           filamentPresetClient(ctx.backend).PATCH('/api/v1/filament/presets/{preset_id}', {
             params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
@@ -2873,7 +2937,8 @@ const tools: Tool[] = [
           }),
           `edit filament preset ${preset_id}`,
         ),
-      ),
+      )
+    },
   }),
 
   defineTool({
@@ -2895,7 +2960,7 @@ const tools: Tool[] = [
       '409 `document_missing` (the store lost that version\'s document), 422 `invalid_input`, 422 ' +
       '`idempotency_key_reused`, 503 `writes_not_configured`, and 503 `preset_write_pending` (the write may ' +
       'still run: read the preset before you repeat it). Any other failure is 500. Writes ScadBuddy, and ' +
-      'Bambuddy through the mirror. Approved first.',
+      'Bambuddy through the mirror. Approved first. A process preset is refused: write it with process_preset_restore.',
     input: z.object({
       preset_id: z.number().int().positive(),
       version: z.number().int().positive(),
@@ -2907,8 +2972,9 @@ const tools: Tool[] = [
     routes: [],
     summarize: ({ preset_id, version, expected_version, message }) =>
       `Restore filament preset ${preset_id} to version ${version} (from version ${expected_version})${withMessage(message)}`,
-    handler: async ({ preset_id, ...body }, ctx) =>
-      json(
+    handler: async ({ preset_id, ...body }, ctx) => {
+      await filamentDetail(ctx, preset_id, 'process_preset_restore')
+      return json(
         await presetOk(
           filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/restore', {
             params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
@@ -2916,7 +2982,8 @@ const tools: Tool[] = [
           }),
           `restore filament preset ${preset_id} to version ${body.version}`,
         ),
-      ),
+      )
+    },
   }),
 
   defineTool({
@@ -2938,7 +3005,7 @@ const tools: Tool[] = [
       'document), 422 `invalid_input` (the name, the message or the call is not valid), 422 ' +
       '`idempotency_key_reused`, 503 `writes_not_configured`, and 503 `preset_write_pending` (the write may ' +
       'still run: read the presets before you repeat it). Any other failure is 500. Writes ScadBuddy, and ' +
-      'Bambuddy through the mirror. Approved first.',
+      'Bambuddy through the mirror. Approved first. A process preset is refused: write it with process_preset_fork.',
     input: z.object({
       preset_id: z.number().int().positive(),
       name: z.string().min(1).max(200),
@@ -2949,8 +3016,9 @@ const tools: Tool[] = [
     source: SOURCE,
     routes: [],
     summarize: ({ preset_id, name, message }) => `Fork sb-${preset_id} as "${name}"${withMessage(message)}`,
-    handler: async ({ preset_id, ...body }, ctx) =>
-      json(
+    handler: async ({ preset_id, ...body }, ctx) => {
+      await filamentDetail(ctx, preset_id, 'process_preset_fork')
+      return json(
         await presetOk(
           filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/fork', {
             params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
@@ -2958,7 +3026,8 @@ const tools: Tool[] = [
           }),
           `fork filament preset ${preset_id}`,
         ),
-      ),
+      )
+    },
   }),
 
   defineTool({
@@ -2984,7 +3053,7 @@ const tools: Tool[] = [
       '`preset_not_found`, 409 `document_missing`, 422 `invalid_input`, 422 `idempotency_key_reused`, 503 ' +
       '`writes_not_configured`, and 503 `preset_write_pending` (the write may still run: read the preset ' +
       'before you repeat it). Any other failure is 500. Writes ScadBuddy, and Bambuddy through the mirror. ' +
-      'Approved first.',
+      'Approved first. A process preset is refused: write it with process_preset_pull.',
     input: z.object({
       preset_id: z.number().int().positive(),
       expected_version: z.number().int().positive(),
@@ -3003,8 +3072,9 @@ const tools: Tool[] = [
         `${took}${withMessage(message)}`
       )
     },
-    handler: async ({ preset_id, ...body }, ctx) =>
-      json(
+    handler: async ({ preset_id, ...body }, ctx) => {
+      await filamentDetail(ctx, preset_id, 'process_preset_pull')
+      return json(
         await presetOk(
           filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/pull', {
             params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
@@ -3012,7 +3082,8 @@ const tools: Tool[] = [
           }),
           `pull into filament preset ${preset_id}`,
         ),
-      ),
+      )
+    },
   }),
 
   defineTool({
@@ -3030,7 +3101,7 @@ const tools: Tool[] = [
       '404 `preset_not_found`, 409 `document_missing`, 422 `invalid_input`, 422 `idempotency_key_reused`, 503 ' +
       '`writes_not_configured`, and 503 `preset_write_pending` (the write may still run: read the preset ' +
       'before you repeat it). Any other failure is 500. Writes ScadBuddy, and Bambuddy through the mirror. ' +
-      'Approved first.',
+      'Approved first. A process preset is refused: write it with process_preset_detach.',
     input: z.object({
       preset_id: z.number().int().positive(),
       expected_version: z.number().int().positive(),
@@ -3041,8 +3112,9 @@ const tools: Tool[] = [
     routes: [],
     summarize: ({ preset_id, expected_version, message }) =>
       `Detach sb-${preset_id} from its base (from version ${expected_version})${withMessage(message)}`,
-    handler: async ({ preset_id, ...body }, ctx) =>
-      json(
+    handler: async ({ preset_id, ...body }, ctx) => {
+      await filamentDetail(ctx, preset_id, 'process_preset_detach')
+      return json(
         await presetOk(
           filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/detach', {
             params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
@@ -3050,7 +3122,8 @@ const tools: Tool[] = [
           }),
           `detach filament preset ${preset_id}`,
         ),
-      ),
+      )
+    },
   }),
 
   defineTool({
@@ -3071,7 +3144,7 @@ const tools: Tool[] = [
       '`base_not_found`, 404 `preset_not_found`, 409 `document_missing`, 422 `invalid_input`, 422 ' +
       '`idempotency_key_reused`, 503 `writes_not_configured`, and 503 `preset_write_pending` (the write may ' +
       'still run: read the preset before you repeat it). Any other failure is 500. Writes ScadBuddy, and ' +
-      'Bambuddy through the mirror. Approved first.',
+      'Bambuddy through the mirror. Approved first. A process preset is refused: write it with process_preset_rebase.',
     input: z.object({
       preset_id: z.number().int().positive(),
       base_id: z.number().int().positive(),
@@ -3083,8 +3156,9 @@ const tools: Tool[] = [
     routes: [],
     summarize: ({ preset_id, base_id, expected_version, message }) =>
       `Rebase sb-${preset_id} onto sb-${base_id} (from version ${expected_version})${withMessage(message)}`,
-    handler: async ({ preset_id, ...body }, ctx) =>
-      json(
+    handler: async ({ preset_id, ...body }, ctx) => {
+      await filamentDetail(ctx, preset_id, 'process_preset_rebase')
+      return json(
         await presetOk(
           filamentPresetClient(ctx.backend).POST('/api/v1/filament/presets/{preset_id}/rebase', {
             params: { path: { preset_id }, header: { 'Idempotency-Key': idempotencyKey(ctx) } },
@@ -3092,7 +3166,8 @@ const tools: Tool[] = [
           }),
           `re-base filament preset ${preset_id} onto ${body.base_id}`,
         ),
-      ),
+      )
+    },
   }),
 
   defineTool({
@@ -3120,6 +3195,35 @@ const tools: Tool[] = [
           `send filament preset ${preset_id} again`,
         ),
       ),
+  }),
+
+  defineTool({
+    name: 'filament_preset_delete',
+    label: 'Delete a filament preset',
+    description:
+      'Delete a filament preset that nothing uses (#10123), of any `source`. ' +
+      DELETE_TEXT +
+      ' When the preset has a Bambuddy copy (`bb_preset_id`) and Bambuddy is configured, the copy is deleted too. ' +
+      'The answer is `preset_id`, `ref`, `version` (the version it was at), `commit` and `bambuddy`: `deleted`, ' +
+      '`gone` (Bambuddy no longer held it), `none` (it had no copy) or `left` (no Bambuddy is configured, so the ' +
+      'copy stays there and no Bambuddy preset import brings it back). A repeat of the same call gets the first ' +
+      'answer. Problems, each with a `code`: 409 `preset_in_use`, 409 `version_moved`, 502 `bambuddy_failed` ' +
+      '(Bambuddy refused or did not answer the delete of its copy; nothing was deleted), 409 `mirror_busy` (the ' +
+      'mirror was sending presets: try again), 409 `preset_busy` (a write to a table that names presets held up ' +
+      'the delete: try again), 409 `instance_changed` (the Bambuddy URL changed: reset the links ' +
+      'first), 404 `preset_not_found`, 422 `invalid_input`, 422 `idempotency_key_reused`, 503 ' +
+      '`writes_not_configured`, and 503 `preset_write_pending` (the delete may still run: read the preset before ' +
+      'you repeat it). Any other failure is 500. Writes ScadBuddy and Bambuddy. Approved first. A process preset ' +
+      'is refused: delete it with process_preset_delete.',
+    input: z.object({ preset_id: z.number().int().positive(), expected_version: z.number().int().positive() }),
+    risk: 'outward',
+    source: SOURCE,
+    routes: [],
+    summarize: ({ preset_id, expected_version }) => `Delete filament preset ${preset_id} (at version ${expected_version})`,
+    handler: async ({ preset_id, expected_version }, ctx) => {
+      await filamentDetail(ctx, preset_id, 'process_preset_delete')
+      return json(await deletePreset(ctx, preset_id, expected_version, `delete filament preset ${preset_id}`))
+    },
   }),
 
   defineTool({

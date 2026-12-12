@@ -73,6 +73,20 @@ const request = {
     "The print's Bambu Studio process settings (#2998), as print_output takes them. An `enable_support` here " +
       'wins over `supports`, as the send does; plate fit (SB4001) also reads the tower keys.',
   ),
+  repair_mesh: z
+    .boolean()
+    .optional()
+    .describe(
+      "The print's mesh repair (#10166), as print_output takes it. On, the checks that need the geometry input " +
+        "(the SB100x mesh checks) judge the repaired mesh the print slices (#10191), and the report's `mesh` is `repaired`. " +
+        'When the repair did not run on the file, `mesh` is `not_repaired` and `mesh_skipped` is the reason ' +
+        '(`unavailable`: it could not be run or it failed; `layout`, `too_large`, `unreadable`): the findings are ' +
+        'then of the mesh as found (#10218). ' +
+        'While the repair runs `mesh` is `repair_pending` and those checks are in `skipped`: run again. ' +
+        'A repaired file too large to keep is `repair_unread`: those checks, and plate fit (SB4001) for an output, ' +
+        'are in `skipped`, and the print repairs the file again. ' +
+        'Omit for the file as it is.',
+    ),
 }
 
 const scopeKind = z.enum(['global', 'material', 'printer', 'template', 'template_version', 'configuration', 'print'])
@@ -140,6 +154,8 @@ export const analyzerTools: Tool[] = [
       'nozzles, quality, plate and options; each omitted is what the print dialog would use). Returns located, ' +
       "cited diagnostics, each with its `key`, the scopes it falls in, the decisions that apply to it, and fixes " +
       'to preview with preview_analyzer_fix. ' +
+      "While a large file's mesh is still measured the report says `geometry_pending: true` and the mesh checks " +
+      '(SB100x) are in `skipped`: run again after a few seconds, until it is false. ' +
       SUBJECT +
       " `detail` 'advanced' also lists info-level findings.",
     input: z

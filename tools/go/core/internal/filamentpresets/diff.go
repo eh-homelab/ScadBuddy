@@ -107,7 +107,7 @@ func serveDiff(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, blobs
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var current int64
-	err = tx.QueryRow(ctx, `SELECT version FROM filament_presets WHERE id = $1`, id).Scan(&current)
+	err = tx.QueryRow(ctx, `SELECT version FROM filament_presets WHERE id = $1 AND deleted_at IS NULL`, id).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeCode(w, r, presetNotFound)
 		return
