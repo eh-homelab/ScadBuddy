@@ -43,27 +43,27 @@ describe('usePreviewSlice on the native slicer', () => {
   it.each(['native', 'bambuddy'] as const)(
     'says the slice starts until the request that starts it answers, on the %s slicer (#10287)',
     async (slicer) => {
-    let answer: (value: PreviewStarted) => void = () => undefined
-    vi.spyOn(api, 'previewSlice').mockReturnValue(
-      new Promise<PreviewStarted>((resolve) => {
-        answer = resolve
-      }),
-    )
-    // A read of the running slice that says its slicer prepares: not the start.
-    vi.spyOn(api, 'getPreviewSlice').mockResolvedValue({ ...running(null, slicer), preparing: true })
-    const { result, unmount } = renderHook(() => usePreviewSlice(source, request))
+      let answer: (value: PreviewStarted) => void = () => undefined
+      vi.spyOn(api, 'previewSlice').mockReturnValue(
+        new Promise<PreviewStarted>((resolve) => {
+          answer = resolve
+        }),
+      )
+      // A read of the running slice that says its slicer prepares: not the start.
+      vi.spyOn(api, 'getPreviewSlice').mockResolvedValue({ ...running(null, slicer), preparing: true })
+      const { result, unmount } = renderHook(() => usePreviewSlice(source, request))
 
-    await advance(RESLICE_DEBOUNCE_MS)
-    expect(result.current.slicing).toBe(true)
-    expect(result.current.starting).toBe(true)
+      await advance(RESLICE_DEBOUNCE_MS)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.starting).toBe(true)
 
-    await act(async () => {
-      answer(started(slicer))
-      await Promise.resolve()
-    })
-    await advance(0)
-    expect(result.current.slicing).toBe(true)
-    expect(result.current.starting).toBe(false)
+      await act(async () => {
+        answer(started(slicer))
+        await Promise.resolve()
+      })
+      await advance(0)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.starting).toBe(false)
       unmount()
     },
   )
