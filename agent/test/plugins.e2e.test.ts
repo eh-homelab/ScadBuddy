@@ -403,6 +403,7 @@ describe.skipIf(cliMissing !== undefined)(
         remotePlugins: forward(plugin(mcp.url)),
       })
       let argv: string[] = []
+      let stdin = ''
       options.spawnClaudeCodeProcess = (spawnOptions) => {
         argv = spawnOptions.args
         const child = spawn(spawnOptions.command, spawnOptions.args, {
@@ -410,16 +411,30 @@ describe.skipIf(cliMissing !== undefined)(
           env: spawnOptions.env,
           stdio: ['pipe', 'pipe', 'pipe'],
         })
+        const write = child.stdin.write.bind(child.stdin) as (...args: unknown[]) => boolean
+        child.stdin.write = ((chunk: unknown, ...rest: unknown[]) => {
+          stdin += String(chunk)
+          return write(chunk, ...rest)
+        }) as typeof child.stdin.write
         return child as unknown as SpawnedProcess
       }
       const messages: SDKMessage[] = []
       for await (const m of query({ prompt: 'hi', options })) messages.push(m)
       expect(messages.some((m) => m.type === 'result')).toBe(true)
-      const config = JSON.parse(argv[argv.indexOf('--mcp-config') + 1] ?? '{}') as {
-        mcpServers: Record<string, { url: string; headers?: unknown }>
-      }
-      expect(config.mcpServers['my-memory']?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/p\/[A-Za-z0-9_-]{24}$/)
-      expect(config.mcpServers['my-memory']?.headers).toBeUndefined()
+      // The SDK hands the MCP servers to the CLI in its `initialize` control request on
+      // stdin, not in a `--mcp-config` argument (measured with SDK 0.3.340).
+      type Initialize = { mcpServers?: Record<string, { url: string; headers?: unknown }> }
+      const initialize = stdin
+        .split('\n')
+        .filter((line) => line.trim() !== '')
+        .map((line) => JSON.parse(line) as { type?: string; request?: { subtype?: string } & Initialize })
+        .find((m) => m.type === 'control_request' && m.request?.subtype === 'initialize')?.request
+      const servers = initialize?.mcpServers ?? {}
+      expect(servers['my-memory']?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/p\/[A-Za-z0-9_-]{24}$/)
+      expect(servers['my-memory']?.headers).toBeUndefined()
+      expect(argv).not.toContain('--mcp-config')
+      expect(stdin).not.toContain(PLUGIN_TOKEN)
+      expect(stdin).not.toContain(mcp.url)
       expect(argv.join(' ')).not.toContain(PLUGIN_TOKEN)
       expect(argv.join(' ')).not.toContain(mcp.url)
       expect(Object.values(options.env ?? {}).join(' ')).not.toContain(PLUGIN_TOKEN)

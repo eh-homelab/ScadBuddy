@@ -134,6 +134,8 @@ github.com/microsoft/kiota-serialization-multipart-go
 github.com/microsoft/kiota-serialization-text-go
 # github.com/modelcontextprotocol/go-sdk v1.8.0
 ## explicit; go 1.25.0
+# github.com/modelcontextprotocol/go-sdk v1.9.0
+## explicit; go 1.25.0
 github.com/modelcontextprotocol/go-sdk/auth
 github.com/modelcontextprotocol/go-sdk/internal/authutil
 github.com/modelcontextprotocol/go-sdk/internal/json
@@ -322,7 +324,7 @@ go.opentelemetry.io/proto/slim/otlp/common/v1
 go.opentelemetry.io/proto/slim/otlp/logs/v1
 go.opentelemetry.io/proto/slim/otlp/metrics/v1
 go.opentelemetry.io/proto/slim/otlp/resource/v1
-# go.temporal.io/api v1.64.3
+# go.temporal.io/api v1.64.4
 ## explicit; go 1.25.4
 go.temporal.io/api/activity/v1
 go.temporal.io/api/batch/v1
@@ -360,6 +362,7 @@ go.temporal.io/api/rules/v1
 go.temporal.io/api/schedule/v1
 go.temporal.io/api/sdk/v1
 go.temporal.io/api/serviceerror
+go.temporal.io/api/session/v1
 go.temporal.io/api/taskqueue/v1
 go.temporal.io/api/temporalnexus
 go.temporal.io/api/temporalproto
