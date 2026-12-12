@@ -950,6 +950,10 @@ def test_the_request_id_is_part_of_the_key_and_its_absence_keeps_the_old_key() -
                 "dropped_settings": True,
                 # #9179: nor this one.
                 "filament_settings": True,
+                # #9992: nor this one.
+                "filament_process_values": True,
+                # #10166: nor this one.
+                "repair_mesh": True,
                 # #6262 Task 7 review I1: nor the plan's ``ids``, here its default "bb".
                 "filament_plan": {"ids"},
             },
@@ -1014,6 +1018,17 @@ def test_the_prime_tower_is_part_of_the_key_only_when_chosen() -> None:
         {**body(), "prime_tower": {"enabled": False, "no_sparse_layers": True}}
     )
     assert run_key("a" * 32, off_sparse) == run_key("a" * 32, off)
+
+
+def test_the_run_key_is_unchanged_without_the_field() -> None:
+    """#9992: a request that does not name "Apply filament process values" keys as it did
+    before the field existed; each choice is a print of its own."""
+    plain = PrintRunRequest.model_validate(body())
+    unset = PrintRunRequest.model_validate({**body(), "filament_process_values": None})
+    on = PrintRunRequest.model_validate({**body(), "filament_process_values": True})
+    off = PrintRunRequest.model_validate({**body(), "filament_process_values": False})
+    assert run_key("a" * 32, plain) == run_key("a" * 32, unset)
+    assert len({run_key("a" * 32, r) for r in (plain, on, off)}) == 3
 
 
 def test_chosen_plates_are_part_of_the_key_only_when_sent() -> None:

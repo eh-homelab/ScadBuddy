@@ -11,6 +11,7 @@ dependencies = [
     "httpx>=0.28",
     "lxml>=5.3",
     "networkx>=3.4",
+    "manifold3d>=4.0",
     "numpy>=2.1",
     "pillow>=13",
     "prometheus-client>=0.21",
@@ -26,7 +27,7 @@ dependencies = [
     "opentelemetry-instrumentation-fastapi>=0.66b0,<0.67",
     "opentelemetry-instrumentation-psycopg>=0.66b0,<0.67",
     "temporalio[opentelemetry]>=1.37.0",
-    "cryptography>=44,<51",
+    "cryptography>=44,<52",
     # temporal-agent-harness by a full SHA, as phase 5 pins its SDK (plan
     # 2026-10-09-durable-phase-6-flows.md Ruling 1): main past 0.6.0, for c0f148f9 (#171),
     # whose stubs keep a parameter's default (#2636). The code-mode extra is exactly
@@ -88,7 +89,7 @@ dev = [
 # The profile-fetch worker's browser driver (#6625, plan Decision 4): only its image
 # installs this group, so the app image does not carry Playwright. Pinned exactly.
 profile-fetch = [
-    "playwright==1.65.2",
+    "playwright==1.65.3",
 ]
 
 [tool.ruff]
@@ -112,6 +113,12 @@ ignore_missing_imports = true
 # pypdfium2 ships no py.typed marker (5.15.2): its names are Any here (#7216).
 [[tool.mypy.overrides]]
 module = ["pypdfium2", "pypdfium2.*"]
+ignore_missing_imports = true
+
+# manifold3d ships one extension module with no stubs (4.0.0): its names are Any here
+# (#10166).
+[[tool.mypy.overrides]]
+module = ["manifold3d"]
 ignore_missing_imports = true
 
 # Harness tools and agents are declared with its (untyped) decorators.

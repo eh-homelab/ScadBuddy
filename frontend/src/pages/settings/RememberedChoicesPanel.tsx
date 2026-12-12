@@ -45,7 +45,10 @@ function describeChoices(choices: ModelPrintChoices, printerName: (id: number | 
   const printer = choices.printer_id ?? choices.printer
   if (printer !== null && printer !== undefined) parts.push(printerName(printer))
   if (choices.tier) parts.push(`${choices.tier} quality`)
-  if (choices.process_name) parts.push(choices.process_name)
+  // #9991 — a ScadBuddy process preset is remembered by its `sb-<id>` ref; no name is read here.
+  if (choices.process_name) {
+    parts.push(/^sb-[1-9][0-9]{0,17}$/.test(choices.process_name) ? `ScadBuddy process ${choices.process_name}` : choices.process_name)
+  }
   if (choices.print_sequence) parts.push(choices.print_sequence)
   // #2998 — the slicer settings set by key.
   const settings = Object.keys(choices.process_overrides ?? {}).length
@@ -61,6 +64,10 @@ function describeChoices(choices: ModelPrintChoices, printerName: (id: number | 
   if (choices.nozzles?.length) parts.push(`nozzles ${choices.nozzles.map((n) => n.size).join(' / ')} mm`)
   // #6218 — on is the default, so only "off" is worth naming.
   if (choices.force_colour_match === false) parts.push('any colour')
+  // #9992 — the same for "Apply filament process values".
+  if (choices.filament_process_values === false) parts.push('no filament process values')
+  // #10166 — off is the default, so only "on" is worth naming.
+  if (choices.repair_mesh === true) parts.push('mesh repair')
   return parts.join(' · ') || 'Choices remembered'
 }
 

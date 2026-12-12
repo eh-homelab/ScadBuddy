@@ -357,6 +357,13 @@ async def test_a_native_sliced_upload_left_unanswered_is_taken(tmp_path: Path) -
     assert native.uploads == []
 
 
+#: A support-necessity warning as Bambu Studio words it (#10165).
+FLOATING = (
+    "It seems object part.stl has floating regions. Please re-orient the object or"
+    " enable support generation."
+)
+
+
 @pytest.mark.parametrize("taken", [True, False])
 @pytest.mark.parametrize("run_id", ["run-7", None])
 async def test_slice_run_holds_the_file_for_a_lan_run_only(
@@ -386,7 +393,7 @@ async def test_slice_run_holds_the_file_for_a_lan_run_only(
         status="completed",
         failure=None,
         sliced_blob_key=key,
-        warnings=[],
+        warnings=[FLOATING],
         created_at=at,
         started_at=at,
         finished_at=at,
@@ -409,7 +416,10 @@ async def test_slice_run_holds_the_file_for_a_lan_run_only(
         SliceRunInput(library_file_id=COPY, plan=PLAN, plate_id=1, subject="out-1", run_id=run_id),
     )
 
-    assert sliced == NativeSliced(slice_id=9, preset_key="k", sliced_blob_key=key)
+    # #10165: with the row's warnings, the slicer's own text.
+    assert sliced == NativeSliced(
+        slice_id=9, preset_key="k", sliced_blob_key=key, warnings=[FLOATING]
+    )
     assert held == ([] if run_id is None else [("the pool", run_id, key)])
     logged = [r.getMessage() for r in caplog.records if r.name == slicing_activities.__name__]
     if run_id is not None and not taken:

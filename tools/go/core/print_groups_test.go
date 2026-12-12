@@ -48,3 +48,40 @@ func TestThePrintGroupsAreaServesTheStacks(t *testing.T) {
 		}
 	}
 }
+
+// Area prints-list (#10002) serves the flat History list from Go with no Bambuddy;
+// without the area the path goes on to Python, whose handler stays.
+func TestThePrintsListAreaServesTheFlatList(t *testing.T) {
+	pool := testdb.New(t)
+	if _, err := pool.Exec(t.Context(), `INSERT INTO outputs (output_id, slug, meta, created_at)
+		VALUES ('o1', 'keychain', '{"name":"Keychain"}', now());
+		INSERT INTO print_links (subject, archive_id, matched_by) VALUES ('output:o1', 5, 'content_hash')`); err != nil {
+		t.Fatal(err)
+	}
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	get := func(areas, path string) (int, map[string]any) {
+		router, err := newRouter(pool, next, nil, areas, "", nil, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set(auth.RequestHeader, "1")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		out := map[string]any{}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	status, body := get("prints-list", "/api/v1/prints")
+	items, _ := body["items"].([]any)
+	if status != 200 || len(items) != 1 || items[0].(map[string]any)["archive_id"] != float64(5) {
+		t.Fatalf("list: %d %v", status, body)
+	}
+	for _, c := range []struct{ areas, path string }{
+		{"", "/api/v1/prints"}, {"print-groups", "/api/v1/prints"}, {"prints-list", "/api/v1/prints/5"},
+	} {
+		if status, _ := get(c.areas, c.path); status != http.StatusTeapot {
+			t.Errorf("%s with areas %q: %d, not Python's", c.path, c.areas, status)
+		}
+	}
+}

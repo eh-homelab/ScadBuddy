@@ -201,7 +201,7 @@ func TestAGroupsCopies(t *testing.T) {
 		t.Fatalf("o1 %d %v", code, body)
 	}
 	first := items[0].(map[string]any)
-	for _, field := range []string{"archive_id", "run_id", "subject", "output_id", "slug", "library_file_id", "output_name",
+	for _, field := range []string{"id", "archive_id", "run_id", "subject", "output_id", "slug", "library_file_id", "output_name",
 		"status", "printer", "printer_id", "printer_name", "started_at", "ended_at", "seconds", "filament_grams", "cover"} {
 		if _, ok := first[field]; !ok {
 			t.Errorf("a copy has no %q: %v", field, first)
@@ -242,6 +242,57 @@ func TestAGroupsWireShape(t *testing.T) {
 		"success_percent", "average_seconds", "filament_grams"} {
 		if _, ok := counts[field]; !ok {
 			t.Errorf("counts have no %q", field)
+		}
+	}
+}
+
+// The copies route reads only its group's copies, so an older group's page is whole when
+// the history holds more newer copies than one read takes.
+func TestAnOlderGroupsCopiesPastTheCap(t *testing.T) {
+	a := newApp(t)
+	a.groups.maxCopies = 2
+	a.template("fam", "Fam", "")
+	a.template("fam-copy", "Fam copy", "fam")
+	a.output("o-a", "fam-copy", "A")
+	a.output("o-b", "fam", "B")
+	a.output("o-new", "other", "New")
+	a.link("output:o-a", 1, "content_hash", nil, nil)
+	a.link("output:o-b", 2, "content_hash", nil, nil)
+	a.link("library:5", 3, "content_hash", nil, nil)
+	a.link("model:lone", 4, "import", nil, nil)
+	a.exec(`UPDATE print_links SET first_seen = now() - make_interval(days => 10 - archive_id::int)`)
+	for _, archive := range []int64{10, 11, 12} {
+		a.link("output:o-new", archive, "content_hash", nil, nil)
+		a.exec(`UPDATE print_links SET first_seen = now() - make_interval(mins => 20 - archive_id::int) WHERE archive_id = $1`, archive)
+	}
+	for key, want := range map[string][]float64{
+		"file:output:o-a":  {1},
+		"family:fam":       {2, 1},
+		"file:library:5":   {3},
+		"family:library:5": {3},
+		"print:4":          {4},
+		// More copies than one read takes: the page stops at the newest.
+		"file:output:o-new": {12, 11},
+	} {
+		code, body := a.raw("/api/v1/print-groups/" + url.PathEscape(key) + "/copies")
+		if code != 200 {
+			t.Errorf("%s: %d %v", key, code, body)
+			continue
+		}
+		items, _ := body["items"].([]any)
+		var got []float64
+		for _, item := range items {
+			got = append(got, item.(map[string]any)["archive_id"].(float64))
+		}
+		if len(got) != len(want) {
+			t.Errorf("%s: archives %v, want %v", key, got, want)
+			continue
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("%s: archives %v, want %v", key, got, want)
+				break
+			}
 		}
 	}
 }

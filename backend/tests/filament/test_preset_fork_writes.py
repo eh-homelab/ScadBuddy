@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
 import pytest
+import respx
 
 from scadbuddy import main
 from scadbuddy.filament.preset_fork_writes import (
@@ -39,7 +40,7 @@ from scadbuddy.filament.sb_presets import version_on
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.store.local import LocalBlobStore
 from tests.conftest import PgPool
-from tests.filament.test_preset_writes import OFF, Writes, _count, _doc, _make, _refused
+from tests.filament.test_preset_writes import API, OFF, ON, Writes, _count, _doc, _make, _refused
 from tests.filament.test_sb_presets import _type
 
 pytestmark = pytest.mark.requires_postgres
@@ -279,6 +280,55 @@ async def test_unsetting_an_own_key_takes_the_base_value_back(
     assert (done.version, done.changed) == (3, True)
     assert await _doc(pg_pool, writes.blobs, fork) == {"name": "Fork", "a": "1", "b": "1"}
     assert _pin_row(pg_pool, fork)["own_keys"] == ["name"]
+
+
+async def test_an_edit_of_a_fork_owns_each_process_value_it_sets(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    """A fork owns a process value by its dotted key, never the whole map: the base's
+    other values still read through, and an unset takes the base's value back."""
+    writes = _writes(pg_pool, tmp_path)
+    values = {"outer_wall_speed": "200", "bridge_flow": "1"}
+    base = await _make(pg_pool, writes.blobs, {"name": "Base", "process_overrides": values})
+    fork = (await writes.fork(base, "Fork")).preset_id
+
+    await writes.edit(
+        fork, "e1", expected_version=1, set={"process_overrides.outer_wall_speed": "150"}
+    )
+    await writes.edit(fork, "e2", expected_version=2, name="Fork 2")
+    await writes.edit(fork, "e3", expected_version=3, name="Fork 3")
+
+    assert await _doc(pg_pool, writes.blobs, fork) == {
+        "name": "Fork 3",
+        "process_overrides": {"outer_wall_speed": "150", "bridge_flow": "1"},
+    }
+    assert _pin_row(pg_pool, fork)["own_keys"] == ["name", "process_overrides.outer_wall_speed"]
+
+    done = await writes.edit(
+        fork, "e4", expected_version=4, set={"process_overrides.wall_loops": "3"}
+    )
+
+    assert (done.version, done.changed) == (5, True)
+    assert await _doc(pg_pool, writes.blobs, fork) == {
+        "name": "Fork 3",
+        "process_overrides": {"outer_wall_speed": "150", "bridge_flow": "1", "wall_loops": "3"},
+    }
+    owned = ["name", "process_overrides.outer_wall_speed", "process_overrides.wall_loops"]
+    assert _pin_row(pg_pool, fork)["own_keys"] == owned
+    fifth = _version_row(pg_pool, fork, 5)
+    assert fifth is not None and fifth["own_keys"] == owned
+
+    await writes.edit(fork, "e5", expected_version=5, unset=["process_overrides.outer_wall_speed"])
+
+    assert await _doc(pg_pool, writes.blobs, fork) == {
+        "name": "Fork 3",
+        "process_overrides": {"outer_wall_speed": "200", "bridge_flow": "1", "wall_loops": "3"},
+    }
+    assert _pin_row(pg_pool, fork)["own_keys"] == ["name", "process_overrides.wall_loops"]
+    error = await _refused(
+        writes.edit(fork, "e6", expected_version=6, unset=["process_overrides.bridge_flow"])
+    )
+    assert error.type == "key_inherited"
 
 
 async def test_unsetting_an_inherited_key_is_key_inherited(pg_pool: PgPool, tmp_path: Path) -> None:
@@ -680,6 +730,24 @@ async def test_a_rebase_owns_only_what_differs(pg_pool: PgPool, tmp_path: Path) 
     )
 
 
+async def test_a_rebase_owns_each_process_value_that_differs(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    mine = {"name": "Mine", "process_overrides": {"outer_wall_speed": "150", "bridge_flow": "1"}}
+    preset = await _make(pg_pool, writes.blobs, mine)
+    theirs = {"name": "Base", "process_overrides": {"outer_wall_speed": "200", "bridge_flow": "1"}}
+    base = await _make(pg_pool, writes.blobs, theirs)
+
+    await writes.rebase(preset, base_id=base, expected_version=1)
+
+    assert await _doc(pg_pool, writes.blobs, preset) == mine
+    owned = ["name", "process_overrides.outer_wall_speed"]
+    assert _pin_row(pg_pool, preset)["own_keys"] == owned
+    rebased = _version_row(pg_pool, preset, 2)
+    assert rebased is not None and rebased["own_keys"] == owned
+
+
 async def test_a_rebase_onto_itself_or_its_fork_is_cycle(pg_pool: PgPool, tmp_path: Path) -> None:
     writes = _writes(pg_pool, tmp_path)
     preset = await _make(pg_pool, writes.blobs, {"name": "Mine", "a": "1"})
@@ -801,3 +869,134 @@ async def test_the_pull_detach_and_rebase_activities_write(pg_pool: PgPool, tmp_
 
     assert [done.version for done in (pulled, detached, rebased)] == [3, 4, 5]
     assert _pin_row(pg_pool, fork)["base_id"] == other
+
+
+async def test_a_fork_of_a_process_preset_is_a_process_preset(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Draft", "a": "1"}, kind="process")
+
+    made = await writes.fork(base, "Draft fork")
+
+    row = _pin_row(pg_pool, made.preset_id)
+    assert (row["source"], row["base_id"], row["base_version"], row["type_id"]) == (
+        "manual",
+        base,
+        1,
+        None,
+    )
+    with pg_pool.connection() as conn:
+        kind = conn.execute(
+            "SELECT kind FROM filament_presets WHERE id = %s", (made.preset_id,)
+        ).fetchone()
+    assert kind is not None and kind["kind"] == "process"
+    assert made.mirror == "off"
+
+
+async def test_a_process_fork_named_as_its_parent_is_invalid_input(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    doc = {"name": "Draft (ScadBuddy)", "inherits": "Draft"}
+    base = await _make(pg_pool, writes.blobs, doc, kind="process")
+    before = _count(pg_pool)
+
+    error = await _refused(writes.fork(base, "Draft"))
+
+    assert error.type == "invalid_input"
+    assert _count(pg_pool) == before
+
+
+async def test_a_fork_of_a_process_preset_names_no_type(pg_pool: PgPool, tmp_path: Path) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Draft"}, kind="process")
+    before = (_count(pg_pool), writes.blobs.keys())
+
+    error = await _refused(writes.fork(base, "Typed", type_id=_type(pg_pool, "PLA-P")))
+
+    assert error.type == "invalid_input"
+    assert (_count(pg_pool), writes.blobs.keys()) == before
+
+
+async def test_a_pull_of_a_process_fork_takes_the_base_changes(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(
+        pg_pool, writes.blobs, {"name": "Base", "a": "1", "b": "1", "c": "1"}, kind="process"
+    )
+    fork = (await writes.fork(base, "Fork", "pf")).preset_id
+    await writes.edit(fork, "pe", expected_version=1, set={"b": "9"})
+    await writes.edit(base, "pb", expected_version=1, set={"a": "2", "b": "2"})
+
+    done = await writes.pull(fork, expected_version=2, base_version=2)
+
+    assert (done.version, done.changed) == (3, True)
+    assert await _doc(pg_pool, writes.blobs, fork) == {
+        "name": "Fork",
+        "a": "2",
+        "b": "9",
+        "c": "1",
+    }
+    row = _pin_row(pg_pool, fork)
+    assert (row["base_id"], row["base_version"], row["own_keys"]) == (base, 2, ["b", "name"])
+
+
+@respx.mock
+async def test_every_process_write_answers_mirror_off(pg_pool: PgPool, tmp_path: Path) -> None:
+    writes = _writes(pg_pool, tmp_path, ON)
+    listing = respx.get(f"{API}/local-presets/")
+    create = respx.post(f"{API}/local-presets/")
+    base = await _make(pg_pool, writes.blobs, {"name": "Base", "a": "1"}, kind="process")
+    other = await _make(pg_pool, writes.blobs, {"name": "Other", "a": "2"}, kind="process")
+    pulled_fork = (await writes.fork(base, "Pulled", "f1")).preset_id
+    detached_fork = (await writes.fork(base, "Detached", "f2")).preset_id
+    rebased_fork = (await writes.fork(base, "Rebased", "f3")).preset_id
+    edited = await writes.edit(base, "e1", expected_version=1, set={"a": "3"})
+    restored_fork = (await writes.fork(base, "Restored", "f4")).preset_id
+    await writes.edit(restored_fork, "e2", expected_version=1, set={"a": "4"})
+
+    answers = [
+        await writes.pull(pulled_fork, expected_version=1, base_version=edited.version),
+        await writes.detach(detached_fork, expected_version=1),
+        await writes.rebase(rebased_fork, base_id=other, expected_version=1),
+        await writes.restore(restored_fork, version=1, expected_version=2),
+    ]
+
+    assert [answer.mirror for answer in answers] == ["off"] * 4
+    assert not listing.called and not create.called
+
+
+async def test_a_rebase_onto_another_kind_is_kind_mismatch(pg_pool: PgPool, tmp_path: Path) -> None:
+    writes = _writes(pg_pool, tmp_path)
+    filament = await _make(pg_pool, writes.blobs, {"name": "Filament", "a": "1"})
+    process = await _make(pg_pool, writes.blobs, {"name": "Process", "a": "2"}, kind="process")
+    before = (_pin_row(pg_pool, filament), _pin_row(pg_pool, process), writes.blobs.keys())
+
+    onto_process = await _refused(
+        writes.rebase(filament, "to-process", base_id=process, expected_version=1)
+    )
+    onto_filament = await _refused(
+        writes.rebase(process, "to-filament", base_id=filament, expected_version=1)
+    )
+
+    assert (onto_process.type, onto_filament.type) == ("kind_mismatch", "kind_mismatch")
+    assert onto_process.message == (
+        f"filament preset {filament} is a filament preset and sb-{process} a process one"
+    )
+    assert onto_filament.message == (
+        f"filament preset {process} is a process preset and sb-{filament} a filament one"
+    )
+    assert (_pin_row(pg_pool, filament), _pin_row(pg_pool, process), writes.blobs.keys()) == before
+
+
+async def test_a_fork_to_a_taken_name_is_name_taken(pg_pool: PgPool, tmp_path: Path) -> None:
+    """#10093: a fork named as its base, or as any other preset of its kind, is refused."""
+    writes = _writes(pg_pool, tmp_path)
+    base = await _make(pg_pool, writes.blobs, {"name": "Base", "a": "1"})
+
+    error = await _refused(writes.fork(base, "Base"))
+
+    assert (error.type, error.details) == ("name_taken", (f"sb-{base}",))
+    assert _count(pg_pool) == 1

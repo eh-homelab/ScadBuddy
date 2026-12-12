@@ -59,6 +59,21 @@ async def settle(follows: PreviewFollows) -> None:
     raise AssertionError("the follow did not end")
 
 
+async def test_a_change_of_step_with_no_progress_is_published() -> None:
+    """#10209: the recording of a native slice reads no progress, as its prepare does.
+    The step is a change of its own, so a dialog reads it."""
+    bus, seen = watching()
+    follows = PreviewFollows(bus, interval=0)
+    preparing = SlicePreview(job_id=7, status="running", preparing=True)
+    recording = SlicePreview(job_id=7, status="running", preparing=False)
+    read = reads(preparing, preparing, recording, SlicePreview(job_id=7, status="completed"))
+
+    await follows.read("native", 7, SUBJECT, read)
+    await settle(follows)
+
+    assert kinds(seen) == ["preview_slice.progress", "preview_slice.settled"]
+
+
 async def test_a_running_slice_is_followed_to_its_end_and_each_change_published() -> None:
     bus, seen = watching()
     follows = PreviewFollows(bus, interval=0)

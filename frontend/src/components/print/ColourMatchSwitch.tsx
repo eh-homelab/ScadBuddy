@@ -1,11 +1,17 @@
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import type { PrintRoute } from '../../lib/printRoute'
+import { SWITCH_HELP, SWITCH_ROW } from './switchRow'
 
 type Props = {
   value: boolean
   onChange: (on: boolean) => void
-  /** #8683 — a native run: ScadBuddy's own queue waits, not Bambuddy's. */
-  native?: boolean
+  /**
+   * #8683, #10288 — the print's route: on a native run ScadBuddy's own queue waits, on
+   * Bambuddy's route Bambuddy's. `null` while the dialog does not know: the help then
+   * names neither.
+   */
+  route?: PrintRoute | null
 }
 
 /**
@@ -17,9 +23,9 @@ type Props = {
  * a tray holds each chosen spool, then maps that tray; off, it prints from the trays it
  * planned and is refused when a chosen spool is in none.
  */
-export function ColourMatchSwitch({ value, onChange, native = false }: Props) {
+export function ColourMatchSwitch({ value, onChange, route = null }: Props) {
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+    <div className={SWITCH_ROW}>
       <Switch
         id="print-colour-match"
         checked={value}
@@ -28,10 +34,12 @@ export function ColourMatchSwitch({ value, onChange, native = false }: Props) {
         data-testid="colour-match"
       />
       <Label htmlFor="print-colour-match">Wait for the right colour</Label>
-      <span id="print-colour-match-help" className="text-xs text-muted-foreground">
-        {native
+      <span id="print-colour-match-help" className={SWITCH_HELP}>
+        {route === 'native'
           ? 'The print waits on the printer until each chosen spool is loaded.'
-          : "Bambuddy's queue holds the print until each colour is loaded."}
+          : route === 'bambuddy'
+            ? "Bambuddy's queue holds the print until each colour is loaded."
+            : 'The print waits until each colour is loaded.'}
       </span>
     </div>
   )

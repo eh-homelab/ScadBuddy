@@ -420,8 +420,10 @@ def test_a_run_page_lists_a_question_before_its_callback_is_parked(
         return dataclasses.replace(await original(self), pending_callbacks=[])
 
     monkeypatch.setattr(AgentClient, "get_status", not_parked_yet)
-    view = client.get(f"/api/v1/workflow-runs/{run_id}").json()
-    assert view["live"] is True
+    # A status query that outlasts `_STATUS_SECONDS` (a loaded runner) gives a page read from
+    # the row alone, `live` False; this case is the live read's, so the test waits for one
+    # (#10161).
+    view = until(client, run_id, lambda v: v["live"])
     [early] = view["pending"]
     assert early["call_id"] == entry["call_id"]
     assert early["kind"] == "answer"
@@ -429,7 +431,7 @@ def test_a_run_page_lists_a_question_before_its_callback_is_parked(
     # A question whose task is no longer open is not listed from the row.
     with psycopg.connect(pg_conninfo, autocommit=True) as conn:
         conn.execute("UPDATE tasks SET state = 'cancelled' WHERE id = %s", (entry["call_id"],))
-    assert client.get(f"/api/v1/workflow-runs/{run_id}").json()["pending"] == []
+    assert until(client, run_id, lambda v: v["live"])["pending"] == []
 
 
 def test_a_run_page_does_not_list_again_a_question_answered_meanwhile(

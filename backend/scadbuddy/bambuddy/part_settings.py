@@ -7,8 +7,10 @@ layers on raised letters, say. They go into the laid-out 3MF as each part's
 the process preset for that part alone. The process preset and the whole-print
 overrides stay as they are.
 
-Any Bambu Studio key is taken (#2998, the owner's decision of 2026-11-14): no allowlist,
-no type or range check. Each value is written as a Bambu config stores it
+Only a key Bambu Studio takes per part is taken (#10024): ``slicing/part_keys.py``
+``PART_KEYS``, the keys of its ``PrintRegionConfig``, which it fills from a part's own
+settings; a print or a template that sets another is refused (:func:`non_part_refusal`).
+No type or range check (#2998): each value is written as a Bambu config stores it
 (``process_overrides.scalar_text``), and the slicer judges it. The six keys the dialog
 first offered (#5627) stay named fields, so a request that sets them keys as before
 (``runs.run_key``): ``top_shell_layers``, ``bottom_shell_layers``, ``wall_loops``,
@@ -36,6 +38,7 @@ from scadbuddy.bambuddy.process_overrides import (
 )
 from scadbuddy.render.bambu3mf import PartOverrides
 from scadbuddy.render.colours import colour_hex
+from scadbuddy.slicing.part_keys import BAMBU_STUDIO_VERSION, PART_KEYS
 
 #: The part settings the process's own value is read for, to open the dialog's first
 #: controls on (#5627, :func:`process_part_settings`), each with whether it is a number.
@@ -75,9 +78,11 @@ def parts_set_only(
 
 class PartSettings(BaseModel):
     """The process settings for the parts of one slot; each omitted one is the
-    process's. Any Bambu Studio key (#2998): the named fields are the dialog's first six,
-    and every other key is kept as sent, but a host-side key
-    (``process_overrides.HOST_SIDE_KEYS``), which is dropped."""
+    process's. The named fields are the dialog's first six, and every other key is kept
+    as sent, but a host-side key (``process_overrides.HOST_SIDE_KEYS``), which is
+    dropped. A key Bambu Studio does not take per part is kept here, so a stored request
+    still reads, and refused where a print or a template uses it
+    (:func:`non_part_refusal`, #10024)."""
 
     model_config = ConfigDict(extra="allow")
     #: Every other key: a value, or a list for a per-extruder option; null is unset, as
@@ -151,6 +156,32 @@ def unknown_slots(value: PartSettingsMap | None, slots: Collection[int]) -> list
     """The slots ``value`` names that no printed part of the file is made in: ``slots``
     are those its parts are (:func:`~scadbuddy.render.bambu3mf.printed_part_slots`)."""
     return [slot for slot in (normalised(value) or {}) if slot not in slots]
+
+
+def non_part_keys(settings: Mapping[str, Any]) -> list[str]:
+    """The keys of ``settings`` Bambu Studio does not take per part (#10024): not in
+    ``slicing/part_keys.py`` ``PART_KEYS``, sorted."""
+    return sorted(key for key in settings if key not in PART_KEYS)
+
+
+def non_part_problem(where: str, keys: Sequence[str], *, instead: str) -> str:
+    """Why ``keys``, set by ``where``, cannot go on a part (#10024), and the field that
+    sets them for the whole print (``instead``)."""
+    return (
+        f"{where} sets {', '.join(keys)}, which Bambu Studio {BAMBU_STUDIO_VERSION} does not"
+        " take per part: a part takes only its region's settings (PrintRegionConfig). Set"
+        f" it for the whole print in {instead} instead."
+    )
+
+
+def non_part_refusal(value: PartSettingsMap | None) -> str | None:
+    """Why ``value``, a request's ``part_settings``, cannot print (#10024): the first slot
+    that sets a key Bambu Studio does not take per part; ``None`` when none does."""
+    for slot, settings in (normalised(value) or {}).items():
+        keys = non_part_keys(settings.model_dump(exclude_none=True))
+        if keys:
+            return non_part_problem(f"part_settings slot {slot}", keys, instead="process_overrides")
+    return None
 
 
 def dumped(value: PartSettingsMap | None) -> dict[str, dict[str, Any]] | None:

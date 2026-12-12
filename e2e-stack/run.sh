@@ -7,7 +7,9 @@
 # frontend/e2e/inventory-core.spec.ts (#6949 K1): the inventory's writes go from the
 # API through Temporal to scadbuddy-core's worker, and its reads to core's CRUD port.
 # Then frontend/e2e/real-tower-reach.spec.ts (#9441): real slices of an H2C plate whose
-# prime tower brim stands at the edge of both extruders' reach.
+# prime tower brim stands at the edge of both extruders' reach. Then
+# frontend/e2e/real-process-values.spec.ts (#9992): a filament preset's process values,
+# made through scadbuddy-core, in the sliced files of two LAN prints on the fake printer.
 #
 #   run.sh [--mode recorder|unset|both] [--keep] [--no-build]
 #   run.sh --auth [--keep] [--no-build]
@@ -210,10 +212,12 @@ for index in "${!modes[@]}"; do
   # The once-a-run specs, on the first mode's stack, after the hot path: bambuddy_url does
   # not change what they do. A failure here does not stop the next mode; the run fails at
   # the end. The inventory goes through scadbuddy-core; the tower-reach spec slices an H2C
-  # plate whose tower brim stands at the reach edge (#9441).
+  # plate whose tower brim stands at the reach edge (#9441); the process-values spec prints
+  # twice with a filament preset's process values on and off (#9992).
   if [ "$index" = 0 ]; then
     run_once inventory-core E2E_INVENTORY_CORE app core temporal
     run_once real-tower-reach E2E_TOWER_REACH app slicer temporal
+    run_once real-process-values E2E_PROCESS_VALUES app core slicer printer temporal
   fi
   if [ "$index" -lt $((${#modes[@]} - 1)) ]; then
     down

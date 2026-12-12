@@ -34,7 +34,9 @@ from scadbuddy.filament.preset_mirror import LOCK
 from scadbuddy.filament.preset_writes import (
     COMMIT_READ_TIMEOUT,
     COPY_ACTIVITY,
+    DELETE_ACTIVITY,
     EDIT_ACTIVITY,
+    INVALID_INPUT,
     MAX_EDIT_KEYS,
     MIRROR_AGAIN_ACTIVITY,
     PRESET_WRITE_ACTIVITIES,
@@ -177,7 +179,7 @@ def _row(pool: PgPool, preset_id: int) -> dict[str, Any]:
     with pool.connection() as conn:
         row = conn.execute(
             "SELECT name, source, version, blob_key, type_id, printer_model, nozzle_diameter,"
-            " tdfp_id, bb_preset_id, mirrored_sha256 FROM filament_presets WHERE id = %s",
+            " tdfp_id, bb_preset_id, mirrored_sha256, kind FROM filament_presets WHERE id = %s",
             (preset_id,),
         ).fetchone()
     assert row is not None
@@ -341,6 +343,12 @@ _MANY = {f"k{i}": "1" for i in range(MAX_EDIT_KEYS + 1)}
         {"set": {"a": "1"}, "unset": ["a"]},
         {"set": _MANY},
         {},
+        {"set": {"process_overrides": {"wall_loops": "3"}}},
+        {"unset": ["process_overrides"]},
+        {"set": {"process_overrides.": "1"}},
+        {"set": {"process_overrides.a.b": "1"}},
+        {"unset": ["process_overrides.a-b"]},
+        {"set": {"process_overrides." + "k" * 111: "1"}},
     ],
     ids=[
         "name",
@@ -353,6 +361,12 @@ _MANY = {f"k{i}": "1" for i in range(MAX_EDIT_KEYS + 1)}
         "both",
         "501",
         "empty edit",
+        "bare process_overrides",
+        "unset bare process_overrides",
+        "empty sub-key",
+        "dotted sub-key",
+        "dashed sub-key",
+        "111 sub-key (the whole key is past KEY's 128)",
     ],
 )
 def test_refused_keys(fields: dict[str, Any]) -> None:
@@ -360,6 +374,67 @@ def test_refused_keys(fields: dict[str, Any]) -> None:
         PresetEditInput.model_validate(
             {"preset_id": 1, "expected_version": 1, "actor": "ann", "idempotency_key": "k"} | fields
         )
+
+
+def test_a_process_value_key_is_its_dotted_key_up_to_128_characters() -> None:
+    key = "process_overrides." + "k" * 110
+    edit = PresetEditInput.model_validate(
+        {"preset_id": 1, "expected_version": 1, "actor": "ann", "idempotency_key": "k"}
+        | {"set": {key: "1"}, "unset": ["process_overrides.bridge_flow"]}
+    )
+    assert len(key) == 128
+    assert edit.set == {key: "1"}
+
+
+async def test_an_edit_sets_and_unsets_a_process_value(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Mine", "a": "1"})
+    writes = Writes(pg_pool, blobs, OFF)
+
+    await writes.edit(
+        made,
+        "e1",
+        expected_version=1,
+        set={"process_overrides.outer_wall_speed": "150", "process_overrides.wall_loops": ["3"]},
+    )
+    assert await _doc(pg_pool, blobs, made) == {
+        "name": "Mine",
+        "a": "1",
+        "process_overrides": {"outer_wall_speed": "150", "wall_loops": ["3"]},
+    }
+    await writes.edit(made, "e2", expected_version=2, unset=["process_overrides.wall_loops"])
+    assert await _doc(pg_pool, blobs, made) == {
+        "name": "Mine",
+        "a": "1",
+        "process_overrides": {"outer_wall_speed": "150"},
+    }
+
+    done = await writes.edit(
+        made, "e3", expected_version=3, unset=["process_overrides.outer_wall_speed"]
+    )
+
+    assert (done.version, done.changed) == (4, True)
+    assert await _doc(pg_pool, blobs, made) == {"name": "Mine", "a": "1"}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"set": {"process_overrides.wall_loops": "3"}}, {"unset": ["process_overrides.wall_loops"]}],
+    ids=["set", "unset"],
+)
+async def test_a_process_preset_refuses_process_values(
+    pg_pool: PgPool, tmp_path: Path, fields: dict[str, Any]
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Draft", "wall_loops": "2"}, kind="process")
+    before = blobs.keys()
+
+    error = await _refused(Writes(pg_pool, blobs, OFF).edit(made, expected_version=1, **fields))
+
+    assert error.type == INVALID_INPUT
+    assert "process preset" in str(error)
+    assert _row(pg_pool, made)["version"] == 1
+    assert blobs.keys() == before
 
 
 def test_a_copy_name_is_one_to_two_hundred_characters() -> None:
@@ -567,6 +642,7 @@ def test_the_library_worker_serves_the_preset_activities(monkeypatch: pytest.Mon
         EDIT_ACTIVITY,
         MIRROR_AGAIN_ACTIVITY,
         RESTORE_ACTIVITY,
+        DELETE_ACTIVITY,
     ]
     assert all(fn in served for fn in made[0].values())
 
@@ -594,8 +670,19 @@ _RESTORE = {
         # Refused before the type check, so the value is never in a failure.
         ({"set": {"printhost_apikey": 12345}}, "printhost_apikey"),
         ({"unset": ["my_token", 7]}, "my_token"),
+        ({"set": {"process_overrides.printhost_user": "u"}}, "process_overrides.printhost_user"),
+        ({"set": {"process_overrides.post_process": "x"}}, "process_overrides.post_process"),
+        ({"unset": ["process_overrides.print_host"]}, "process_overrides.print_host"),
     ],
-    ids=["credential", "both", "credential not a string", "unset not all strings"],
+    ids=[
+        "credential",
+        "both",
+        "credential not a string",
+        "unset not all strings",
+        "credential process value",
+        "host-side process value",
+        "unset host-side process value",
+    ],
 )
 async def test_an_edit_activity_refuses_a_refused_key_once(
     fields: dict[str, Any], key: str
@@ -1166,3 +1253,192 @@ async def test_a_write_answers_no_commit_when_the_read_back_runs_past_its_bound(
 
     assert (done.version, done.changed, done.commit) == (2, True, None)
     assert _row(pg_pool, made)["version"] == 2
+
+
+async def test_a_copy_of_a_process_preset_is_a_process_preset(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    source = await _make(pg_pool, blobs, {"name": "Draft", "wall_loops": "2"}, kind="process")
+
+    made = await Writes(pg_pool, blobs, OFF).copy(source, "Draft too")
+
+    row = _row(pg_pool, made.preset_id)
+    assert (row["kind"], row["source"], row["type_id"], row["bb_preset_id"]) == (
+        "process",
+        "manual",
+        None,
+        None,
+    )
+    assert await _doc(pg_pool, blobs, made.preset_id) == {"name": "Draft too", "wall_loops": "2"}
+
+
+@pytest.mark.requires_git
+async def test_an_edit_of_a_process_preset_sets_any_key(
+    pg_pool: PgPool, tmp_path: Path, history: PresetHistory
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Draft", "wall_loops": "2"}, kind="process")
+
+    done = await Writes(pg_pool, blobs, OFF, history).edit(
+        made, expected_version=1, set={"wall_loops": "3", "bridge_flow": "0.9"}
+    )
+
+    assert (done.version, done.changed) == (2, True)
+    assert await _doc(pg_pool, blobs, made) == {
+        "name": "Draft",
+        "wall_loops": "3",
+        "bridge_flow": "0.9",
+    }
+    assert done.commit is not None
+    path = preset_path(made, "process")
+    assert path == f"process/{made}.json"
+    assert json.loads(history.read_at(done.commit, path))["wall_loops"] == "3"
+    assert history.log_for(path)[0].commit == done.commit
+    assert history.log_for(preset_path(made)) == []
+
+
+async def test_a_restore_of_a_process_preset_keeps_its_kind(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Draft", "wall_loops": "2"}, kind="process")
+    writes = Writes(pg_pool, blobs, OFF)
+    await writes.edit(made, expected_version=1, set={"wall_loops": "3"})
+
+    done = await writes.restore(made, version=1, expected_version=2)
+
+    assert (done.version, done.changed) == (3, True)
+    assert _row(pg_pool, made)["kind"] == "process"
+    assert await _doc(pg_pool, blobs, made) == {"name": "Draft", "wall_loops": "2"}
+
+
+async def test_a_process_copy_named_as_its_parent_is_invalid_input(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    doc = {"name": "Draft (ScadBuddy)", "inherits": "Draft", "wall_loops": "2"}
+    source = await _make(pg_pool, blobs, doc, kind="process")
+    before = _count(pg_pool)
+
+    error = await _refused(Writes(pg_pool, blobs, OFF).copy(source, "Draft"))
+
+    assert error.type == INVALID_INPUT
+    assert "inherits" in str(error)
+    assert _count(pg_pool) == before
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"name": "Draft"}, {"set": {"inherits": "Draft (ScadBuddy)"}}],
+    ids=["a rename", "a set of inherits"],
+)
+async def test_a_process_edit_that_names_it_as_its_parent_is_invalid_input(
+    pg_pool: PgPool, tmp_path: Path, fields: dict[str, Any]
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    doc = {"name": "Draft (ScadBuddy)", "inherits": "Draft", "wall_loops": "2"}
+    made = await _make(pg_pool, blobs, doc, kind="process")
+
+    error = await _refused(Writes(pg_pool, blobs, OFF).edit(made, expected_version=1, **fields))
+
+    assert error.type == INVALID_INPUT
+    assert _row(pg_pool, made)["version"] == 1
+
+
+async def test_a_filament_copy_named_as_its_inherits_is_written(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    source = await _make(pg_pool, blobs, {"name": "Mine", "inherits": "Base"})
+
+    made = await Writes(pg_pool, blobs, OFF).copy(source, "Base")
+
+    assert made.version == 1
+
+
+@respx.mock
+async def test_a_process_write_answers_mirror_off(pg_pool: PgPool, tmp_path: Path) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Draft", "wall_loops": "2"}, kind="process")
+    listing = respx.get(f"{API}/local-presets/")
+    create = respx.post(f"{API}/local-presets/")
+    writes = Writes(pg_pool, blobs, ON)
+
+    edited = await writes.edit(made, expected_version=1, set={"wall_loops": "3"})
+    copied = await writes.copy(made, "Draft too")
+
+    assert (edited.mirror, copied.mirror) == ("off", "off")
+    assert not listing.called and not create.called
+
+
+# --- #10093: a name names one preset of its kind ------------------------------------
+
+
+def _rename(pool: PgPool, preset_id: int, name: str) -> None:
+    """``preset_id`` named ``name`` as data written before #10093 may be, past the writes'
+    check."""
+    with pool.connection() as conn:
+        conn.execute("UPDATE filament_presets SET name = %s WHERE id = %s", (name, preset_id))
+
+
+async def test_a_copy_to_a_name_another_preset_has_is_name_taken(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    taken = await _make(pg_pool, blobs, {"name": "Inland Blue @H2C"}, source="bambuddy")
+    source = await _make(pg_pool, blobs, {"name": "Other @H2C"})
+
+    error = await _refused(Writes(pg_pool, blobs, OFF).copy(source, " Inland Blue @H2C "))
+
+    assert error.type == "name_taken"
+    assert error.details == (f"sb-{taken}",)
+    assert "Inland Blue" not in str(error)
+    assert _count(pg_pool) == 2
+
+
+async def test_a_copy_to_a_name_only_a_preset_of_the_other_kind_has_is_written(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    await _make(pg_pool, blobs, {"name": "Draft"}, kind="process")
+    source = await _make(pg_pool, blobs, {"name": "Silk @H2C"})
+
+    made = await Writes(pg_pool, blobs, OFF).copy(source, "Draft")
+
+    assert _row(pg_pool, made.preset_id)["name"] == "Draft"
+
+
+async def test_an_edit_or_a_restore_to_a_taken_name_is_name_taken(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    taken = await _make(pg_pool, blobs, {"name": "Taken"})
+    made = await _make(pg_pool, blobs, {"name": "Mine", "a": "1"})
+    writes = Writes(pg_pool, blobs, OFF)
+
+    error = await _refused(writes.edit(made, expected_version=1, name="Taken"))
+    assert (error.type, error.details) == ("name_taken", (f"sb-{taken}",))
+
+    # Version 1 was named "Mine"; a preset named so since makes the restore of it refused.
+    await writes.edit(made, "e2", expected_version=1, name="Renamed")
+    _rename(pg_pool, taken, "Mine")
+    error = await _refused(writes.restore(made, version=1, expected_version=2))
+    assert (error.type, error.details) == ("name_taken", (f"sb-{taken}",))
+    assert _row(pg_pool, made)["name"] == "Renamed"
+
+
+async def test_a_preset_that_already_shares_its_name_is_still_edited(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    """Data written before #10093 is neither renamed nor locked: an edit that keeps the
+    shared name is written."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    await _make(pg_pool, blobs, {"name": "Shared"}, source="bambuddy")
+    made = await _make(pg_pool, blobs, {"name": "Mine", "a": "1"})
+    _rename(pg_pool, made, "Shared")
+
+    done = await Writes(pg_pool, blobs, OFF).edit(made, expected_version=1, set={"a": "2"})
+
+    assert (done.version, done.changed) == (2, True)
+    assert _row(pg_pool, made)["name"] == "Shared"

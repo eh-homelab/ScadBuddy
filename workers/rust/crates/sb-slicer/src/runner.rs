@@ -263,6 +263,7 @@ pub async fn run(
         &stdout.lock().expect("stdout lock"),
     ));
     let result = std::fs::read(dir.path().join(RESULT_FILE)).unwrap_or_default();
+    merge_warnings(&mut warnings, cli_warnings(&result));
     let errors = match cli_result(&result) {
         Some(reason) if log_errors.is_empty() => reason,
         Some(reason) => format!("{reason}\n{log_errors}"),
@@ -299,6 +300,43 @@ pub fn cli_result(json: &[u8]) -> Option<String> {
     let code = value.get("return_code")?.as_i64()?;
     let message = value.get("error_string")?.as_str()?.trim();
     (code != 0 && !message.is_empty()).then(|| format!("{message} (return code {code})"))
+}
+
+/// Each sliced plate's `warning_message` in `result.json`, in plate order, blank ones
+/// left out. Empty for a file that is missing or does not parse.
+///
+/// `record_exit_reson` writes `sliced_plates[].warning_message`, a string that holds the
+/// plate's last slicing warning, or `""` for none
+/// ([`BambuStudio.cpp` at v02.09.02.62](https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/BambuStudio.cpp):
+/// `plate_json["warning_message"]`, set from `g_slicing_warnings` in the slice loop).
+/// The `--pipe` lines carry the same text (`cli_callback_mgr_t::notify`, `"warning"`),
+/// but not reliably: `update` keeps one message, so a progress update that follows a
+/// warning before the notify thread runs replaces it, and `notify` cuts a line at
+/// `PIPE_BUFFER_SIZE`, which leaves a long one unparsable.
+pub fn cli_warnings(json: &[u8]) -> Vec<String> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    value
+        .get("sliced_plates")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|plate| plate.get("warning_message")?.as_str())
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Adds each of `more` that `warnings` does not hold yet, compared trimmed: a warning
+/// the pipe and `result.json` both carry is kept once.
+fn merge_warnings(warnings: &mut Vec<String>, more: Vec<String>) {
+    for warning in more {
+        if !warnings.iter().any(|kept| kept.trim() == warning) {
+            warnings.push(warning);
+        }
+    }
 }
 
 /// The messages of the last [`ERROR_LINES`] `[error]` lines of the CLI's log, one a line.
@@ -481,6 +519,39 @@ mod tests {
             .collect::<String>();
         assert_eq!(cli_errors(&many), "e3\ne4\ne5");
         assert_eq!(cli_errors("[t] [x] [info]    fine\n"), "");
+    }
+
+    #[test]
+    fn a_results_plate_warnings_are_read_and_kept_once() {
+        let floating = "It seems object part.stl has floating regions. Please re-orient the object or enable support generation.";
+        let result = serde_json::to_vec(&serde_json::json!({
+            "error_string": "Success.",
+            "return_code": 0,
+            "sliced_plates": [
+                {"id": 1, "warning_message": floating},
+                {"id": 2, "warning_message": ""},
+                {"id": 3, "warning_message": " Large overhangs. "},
+                {"id": 4},
+            ],
+        }))
+        .unwrap();
+        assert_eq!(cli_warnings(&result), [floating, "Large overhangs."]);
+        assert!(cli_warnings(br#"{"error_string": "Success.", "return_code": 0}"#).is_empty());
+        assert!(cli_warnings(br#"{"sliced_plates": {"warning_message": "x"}}"#).is_empty());
+        assert!(cli_warnings(b"not json").is_empty());
+        assert!(cli_warnings(b"").is_empty());
+
+        // The pipe carried the first warning already, with a trailing space.
+        let mut warnings = vec![format!("{floating} "), "From the pipe only.".to_owned()];
+        merge_warnings(&mut warnings, cli_warnings(&result));
+        assert_eq!(
+            warnings,
+            [
+                format!("{floating} ").as_str(),
+                "From the pipe only.",
+                "Large overhangs."
+            ]
+        );
     }
 
     #[test]

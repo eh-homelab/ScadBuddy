@@ -305,6 +305,9 @@ func TestEditMapsEachFailureType(t *testing.T) {
 			status: 422, code: "key_refused", ext: "key", extValue: `"printhost_apikey"`},
 		{failure: Failure{Type: "idempotency_key_reused", Message: "another body"}, status: 422, code: "idempotency_key_reused", problemType: keyReusedProblem},
 		{failure: Failure{Type: "invalid_input", Message: "set.a: not a string", Detail: json.RawMessage(`[{"loc":["set","a"],"msg":"not a string"}]`)}, status: 422, code: "invalid_input"},
+		// #10093: a name names one preset of its kind.
+		{failure: Failure{Type: "name_taken", Message: "Another filament preset, sb-2, has this name: choose another name.", Detail: json.RawMessage(`"sb-2"`)},
+			status: 409, code: "name_taken", ext: "preset_ref", extValue: `"sb-2"`, wantedDetail: "Another filament preset, sb-2, has this name: choose another name."},
 		{failure: Failure{Type: "mirror_off"}, path: "mirror", status: 409, code: "mirror_off"},
 		{failure: Failure{Type: "not_configured"}, path: "mirror", status: 409, code: "not_configured"},
 		{failure: Failure{Type: "instance_changed"}, path: "mirror", status: 409, code: "instance_changed"},
@@ -538,6 +541,62 @@ func TestAnEditOfTheHeaderKeyIsRefused(t *testing.T) {
 	}
 	if n := len(e.starter.started()); n != 0 {
 		t.Errorf("%d writes started", n)
+	}
+}
+
+// Plan ruling 11: a process value is edited by its dotted key, process_overrides.<key>. The
+// bare map, and a sub-key outside [A-Za-z0-9_]{1,110}, are no key of an edit: the whole key
+// stays within 128 characters.
+func TestEditFieldsRefusesABareProcessOverrides(t *testing.T) {
+	long := "process_overrides." + strings.Repeat("k", 111)
+	for _, c := range []struct{ fields, key string }{
+		{`"set":{"process_overrides":{"outer_wall_speed":"150"}}`, "process_overrides"},
+		{`"unset":["process_overrides"]`, "process_overrides"},
+		{`"set":{"process_overrides.":"1"}`, "process_overrides."},
+		{`"set":{"process_overrides.a.b":"1"}`, "process_overrides.a.b"},
+		{`"unset":["process_overrides.a-b"]`, "process_overrides.a-b"},
+		{`"set":{"` + long + `":"1"}`, long[:shownKey] + "…"},
+	} {
+		_, bad := editFields(jsonv.MustParse(`{"expected_version":1,` + c.fields + `}`).(jsonv.Object))
+		if bad == nil || bad.code != keyRefused || bad.key != c.key {
+			t.Errorf("%s: %+v", c.fields, bad)
+		}
+	}
+	body := `{"expected_version":1,"set":{"process_overrides.outer_wall_speed":"150"},"unset":["process_overrides.bridge_flow"]}`
+	if _, bad := editFields(jsonv.MustParse(body).(jsonv.Object)); bad != nil {
+		t.Errorf("a dotted key: %+v", bad)
+	}
+	if !processSubKey.MatchString(strings.Repeat("k", 110)) || processSubKey.MatchString(strings.Repeat("k", 111)) {
+		t.Errorf("a sub-key is 1 to 110 characters")
+	}
+	at110 := `{"expected_version":1,"set":{"process_overrides.` + strings.Repeat("k", 110) + `":"1"}}`
+	if _, bad := editFields(jsonv.MustParse(at110).(jsonv.Object)); bad != nil {
+		t.Errorf("a 110-character sub-key: %+v", bad)
+	}
+}
+
+// A credential key is refused as a process value too, by its sub-key's name.
+func TestEditFieldsRefusesACredentialSubKey(t *testing.T) {
+	for _, key := range []string{"process_overrides.printhost_user", "process_overrides.printhost_apikey"} {
+		for _, fields := range []string{`"set":{"` + key + `":"x"}`, `"unset":["` + key + `"]`} {
+			_, bad := editFields(jsonv.MustParse(`{"expected_version":1,` + fields + `}`).(jsonv.Object))
+			if bad == nil || bad.code != keyRefused || bad.key != key {
+				t.Errorf("%s: %+v", fields, bad)
+			}
+		}
+	}
+}
+
+// A host-side key is refused as a process value, by its sub-key's name, as Python's
+// preset_writes.py _key_allowed refuses it (#10069).
+func TestEditFieldsRefusesAHostSideSubKey(t *testing.T) {
+	for _, key := range []string{"process_overrides.post_process", "process_overrides.Filename_Format", "process_overrides.printhost_port", "process_overrides.print_host_webui"} {
+		for _, fields := range []string{`"set":{"` + key + `":"x"}`, `"unset":["` + key + `"]`} {
+			_, bad := editFields(jsonv.MustParse(`{"expected_version":1,` + fields + `}`).(jsonv.Object))
+			if bad == nil || bad.code != keyRefused || bad.key != key {
+				t.Errorf("%s: %+v", fields, bad)
+			}
+		}
 	}
 }
 

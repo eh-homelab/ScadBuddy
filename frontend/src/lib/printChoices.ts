@@ -1,5 +1,6 @@
 import type {
   ChoicesView,
+  FilamentPresetOption,
   FilamentSettings,
   NozzleChoice,
   PartSettingsMap,
@@ -9,6 +10,7 @@ import type {
   PrintRunRequest,
   PrintSequence,
   ProcessOverrides,
+  SpoolOption,
   SupportsChoice,
 } from '../api/types'
 import { apiParts } from './partSettings'
@@ -33,6 +35,71 @@ export function defaultsOf(choices: ChoicesView): NozzleChoice[] {
 /** A preset's identity as one string, for a `<select>` value. */
 export function refKey(ref: PresetRef): string {
   return `${ref.source}:${ref.id}`
+}
+
+/** A ScadBuddy preset's ref (`backend/scadbuddy/slicing/own_presets.py` `PREFIX`). */
+function ownRef(id: string | null | undefined): boolean {
+  return (id ?? '').startsWith('sb-')
+}
+
+/**
+ * #10093 — each preset's label by `refKey`: its name, and its ref after the name when another
+ * preset of `presets` has the same name, since two ScadBuddy presets may share one.
+ */
+export function presetLabels(presets: readonly FilamentPresetOption[]): Map<string, string> {
+  const counts = new Map<string, number>()
+  for (const row of presets) counts.set(row.name, (counts.get(row.name) ?? 0) + 1)
+  return new Map(presets.map((row) => [refKey(row.ref), (counts.get(row.name) ?? 0) > 1 ? `${row.name} (${row.ref.id})` : row.name]))
+}
+
+/**
+ * Whether `spool`'s own preset at `size` is a ScadBuddy preset, as the slicer takes it
+ * (`backend/scadbuddy/bambuddy/resolver.py` `resolve`): `null` when the dialog cannot tell
+ * without reading it. A Bambuddy-path row names its preset's ref in `slicer_filament`; a
+ * native row of an SB spool names a ScadBuddy preset's ref in `slicer_filament_ref`, and a
+ * server without that field names only the preset's name, which `presets` (the nozzle size's
+ * filament presets the choices list) tells apart.
+ */
+function spoolPresetOwn(spool: SpoolOption, presets: readonly FilamentPresetOption[], size: string): boolean | null {
+  if (ownRef(spool.slicer_filament)) return true
+  // No SB spool: the tray's reported preset, never ScadBuddy's own.
+  if (spool.sb_number == null) return false
+  if (spool.slicer_filament_size && Number(spool.slicer_filament_size) !== Number(size)) return null
+  // No preset for the size: the tray's, else Bambu's Generic.
+  if (!spool.slicer_filament_name) return false
+  if (spool.spool_id > 0 && spool.slicer_filament) return false
+  // The server names a ScadBuddy preset by its ref, as two of them may share a name (#10093).
+  if (spool.slicer_filament_ref !== undefined) return ownRef(spool.slicer_filament_ref)
+  const named = presets.filter((row) => row.name === spool.slicer_filament_name)
+  if (named.some((row) => row.ref.source === 'local' && ownRef(row.ref.id))) return true
+  return named.length > 0 ? false : null
+}
+
+/**
+ * #9992 — whether a slot of `plan` slices with a ScadBuddy filament preset, the only kind that
+ * sets process values: the slot's chosen preset (`overrides`), else its spool's own. Told from
+ * the choices alone, with no request. `true` when one does, `false` when none does, `null`
+ * when a slot's preset cannot be told or no slot has a spool.
+ */
+export function ownPresetChosen(
+  plan: readonly { slot_id: number; spool_id?: number | null }[],
+  spools: readonly SpoolOption[],
+  overrides: Readonly<Record<string, PresetRef>>,
+  presets: readonly FilamentPresetOption[],
+  size: string,
+): boolean | null {
+  let told = false
+  let unknown = false
+  for (const choice of plan) {
+    const chosen = overrides[String(choice.slot_id)]
+    const spool = spools.find((row) => row.spool_id === choice.spool_id)
+    if (!spool) continue
+    told = true
+    const own = chosen ? chosen.source === 'local' && ownRef(chosen.id) : spoolPresetOwn(spool, presets, size)
+    if (own === true) return true
+    if (own === null) unknown = true
+  }
+  return !told || unknown ? null : false
 }
 
 /**

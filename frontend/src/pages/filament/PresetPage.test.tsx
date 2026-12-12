@@ -1,10 +1,12 @@
-import { cleanup, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it } from 'vitest'
-import { BEHIND_FORK, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, presetsOff, writesOff } from '../../mocks/features/filament/presets'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import { BEHIND_FORK, DROPPED_PROCESS, EVEN_FORK, FORK_BASE, LOST_PRESET, mirrorShows, PROCESS_FORK, PROCESS_PRESET, PROCESS_VALUES, PROCESS_VALUES_FORK, presetsOff, writesOff } from '../../mocks/features/filament/presets'
+import { setProcessValues } from '../../mocks/features/processValues'
 import { server } from '../../mocks/server'
-import { detachPreset, forkPreset, getPreset, type PresetDetach } from '../../api/filamentPresets'
+import { copyPreset, detachPreset, editPreset, forkPreset, getPreset, presetFromSystem, type PresetDetach } from '../../api/filamentPresets'
 import { T } from '../../mocks/features/filament/seed'
+import { widthLimits } from '../../test/fieldWidth'
 import { choose, optionsOf } from '../../test/select'
 import { renderPage } from '../../test/utils'
 import { PresetPage } from './PresetPage'
@@ -401,6 +403,15 @@ describe('the preset page', () => {
       expect(await within(dialog).findByText(text)).toBeInTheDocument()
     })
 
+    it("says so when the old version's name is another preset's (409 name_taken, #10093)", async () => {
+      await editPreset(3, { expected_version: 2, name: 'Renamed PLA' }, 'rename')
+      const copy = await copyPreset(1, 'My PLA, slower', 'copy')
+      const { user } = show(3)
+      const dialog = await openRestore(user)
+      await user.click(within(dialog).getByRole('button', { name: 'Restore' }))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(`Another filament preset, ${copy.ref}, has this name: choose another name.`)
+    })
+
     describe('the pin', () => {
       const pinned = (current: { id: number; version: number } | null, old: { id: number; version: number } | null) => {
         const versions = versionsOf([2, 1]).map((one) => (one.version === 1 && old ? { ...one, base_id: old.id, base_version: old.version } : one))
@@ -728,11 +739,74 @@ describe('the preset page', () => {
       expect(await within(form).findByText('The change is not valid: an edit needs a name, a key to set or a key to unset.')).toBeInTheDocument()
     })
 
+    describe('a name another preset has (409 name_taken, #10093)', () => {
+      const TAKEN = 'Another filament preset, sb-2, has this name: choose another name.'
+
+      it('says so in the copy form', async () => {
+        const { user } = show(1)
+        await user.click(await screen.findByRole('button', { name: 'Make a copy' }))
+        const name = screen.getByRole('textbox', { name: 'Name' })
+        await user.clear(name)
+        await user.type(name, 'Bambuddy PETG HF')
+        await user.click(screen.getByRole('button', { name: 'Create copy' }))
+        expect(await screen.findByRole('alert')).toHaveTextContent(TAKEN)
+        expect(screen.getByRole('heading', { level: 1, name: 'Bambu PLA Basic @H2C 0.4' })).toBeInTheDocument()
+      })
+
+      it('says so in the edit form', async () => {
+        const { user } = show(3)
+        const form = await openEdit(user)
+        const name = within(form).getByRole('textbox', { name: 'Name' })
+        await user.clear(name)
+        await user.type(name, 'Bambuddy PETG HF')
+        await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+        expect(await within(form).findByRole('alert')).toHaveTextContent(TAKEN)
+      })
+
+      it('says so in the fork form', async () => {
+        const { user } = show(1)
+        await user.click(await screen.findByRole('button', { name: 'Fork' }))
+        const form = screen.getByRole('form', { name: 'Fork this preset' })
+        const name = within(form).getByRole('textbox', { name: 'Name' })
+        await user.clear(name)
+        await user.type(name, 'Bambuddy PETG HF')
+        await user.click(within(form).getByRole('button', { name: 'Create fork' }))
+        expect(await within(form).findByRole('alert')).toHaveTextContent(TAKEN)
+      })
+    })
+
     it('says why Edit is off when the preset has no document', async () => {
       server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ version: 2, document: null, document_error: 'document_missing', versions: versionsOf([2, 1]) }))))
       show(3)
       expect(await screen.findByRole('button', { name: 'Edit' })).toBeDisabled()
       expect(screen.getByText('The document is not in the store, so this preset cannot be edited.')).toBeInTheDocument()
+    })
+
+    it('gives the commit message the width of the name field', async () => {
+      const { user } = show(3)
+      const form = await openEdit(user)
+      const name = within(form).getByRole('textbox', { name: 'Name' })
+      expect(widthLimits(name, form)).not.toEqual([])
+      expect(widthLimits(within(form).getByRole('textbox', { name: 'Commit message' }), form)).toEqual(widthLimits(name, form))
+    })
+
+    it('shows a one-line value as one line with no resize grip, and gives a list a line for each item', async () => {
+      const { user } = show(3)
+      const form = await openEdit(user)
+      const temp = within(form).getByRole('textbox', { name: 'Value of nozzle_temperature' })
+      expect(temp).toHaveValue('220')
+      expect(temp).toHaveAttribute('rows', '1')
+      expect(temp).toHaveClass('resize-none')
+      await user.type(temp, '{Enter}230')
+      expect(temp).toHaveAttribute('rows', '2')
+      expect(temp).not.toHaveClass('resize-none')
+      await user.type(within(form).getByRole('textbox', { name: 'New key' }), 'k')
+      const added = within(form).getByRole('textbox', { name: 'New value' })
+      expect(added).toHaveAttribute('rows', '1')
+      expect(added).toHaveClass('resize-none')
+      await user.type(added, 'a{Enter}b')
+      expect(added).toHaveAttribute('rows', '2')
+      expect(added).not.toHaveClass('resize-none')
     })
 
     it('refuses an empty list item in the form, and sends nothing', async () => {
@@ -953,9 +1027,8 @@ describe('the preset page', () => {
       const name = within(form).getByLabelText('Name')
       expect(name).toBe(within(form).getByRole('textbox', { name: 'Name' }))
       expect(within(form).getByText('Name').tagName).toBe('LABEL')
-      const wide = (field: HTMLElement) => field.closest('div[class*="sm:w-"]')
-      expect(wide(name)).not.toBeNull()
-      expect(wide(name)!.className).toBe(wide(within(form).getByLabelText('Commit message'))!.className)
+      expect(widthLimits(name, form)).not.toEqual([])
+      expect(widthLimits(name, form)).toEqual(widthLimits(within(form).getByLabelText('Commit message'), form))
     })
 
     it('closes the inline fork form when "Fork for colours" or "Re-base" opens', async () => {
@@ -1120,6 +1193,532 @@ describe('the preset page', () => {
       show(3)
       expect(await screen.findByRole('heading', { level: 1, name: 'My PLA, slower' })).toBeInTheDocument()
       expect(screen.queryByRole('region', { name: 'Forks' })).not.toBeInTheDocument()
+    })
+  })
+
+  describe('process presets (#9991)', () => {
+    it("a process preset's page names its kind and what it inherits", async () => {
+      show(PROCESS_PRESET)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Draft 0.20mm Standard @H2C' })).toBeInTheDocument()
+      expect(screen.getByText('Process preset')).toBeInTheDocument()
+      expect(screen.getByText(/^Inherits/).closest('p')).toHaveTextContent('Inherits 0.20mm Standard @BBL H2C')
+      expect(screen.getByText('H2C 0.4 mm')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Process presets' })).toHaveAttribute('href', '/filament/presets?kind=process')
+      expect(screen.queryByText('Not sent to Bambuddy')).not.toBeInTheDocument()
+      expect(screen.queryByText(/^Used by/)).not.toBeInTheDocument()
+      expect(screen.queryByText('Manual')).not.toBeInTheDocument()
+    })
+
+    describe('why the native slicer does not offer it (#10020)', () => {
+      const NOT_OFFERED = /^Not offered when ScadBuddy slices/
+      /** Counts the reads of the process values; each goes on to the mock's own answer. */
+      const countReads = () => {
+        const seen = { reads: 0, answered: 0 }
+        const onAnswer = ({ request }: { request: Request }) => {
+          if (new URL(request.url).pathname === '/api/v1/print/process-values') seen.answered += 1
+        }
+        server.events.on('response:mocked', onAnswer)
+        onTestFinished(() => server.events.removeListener('response:mocked', onAnswer))
+        server.use(
+          http.post('/api/v1/print/process-values', () => {
+            seen.reads += 1
+          }),
+        )
+        return seen
+      }
+      /** The read reached the mock and its answer went out; a tick later the page has applied it. */
+      const settled = async (seen: { answered: number }) => {
+        await waitFor(() => expect(seen.answered).toBe(1))
+        await act(() => new Promise((done) => setTimeout(done, 0)))
+      }
+
+      it('says why while the slicer lists the preset as dropped', async () => {
+        show(DROPPED_PROCESS)
+        expect((await screen.findByText(NOT_OFFERED)).closest('p')).toHaveTextContent(
+          'Not offered when ScadBuddy slices: preset Retired 0.20mm Standard inherits 0.20mm Standard @BBL X1E: no such preset',
+        )
+      })
+
+      const saveAnEdit = async (user: ReturnType<typeof show>['user']) => {
+        await user.click(await screen.findByRole('button', { name: 'Edit' }))
+        const form = screen.getByRole('form', { name: 'Edit preset' })
+        await user.type(within(form).getByRole('textbox', { name: 'New key' }), 'wall_loops')
+        await user.type(within(form).getByRole('textbox', { name: 'New value' }), '3')
+        await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+        expect(await screen.findByText('Saved as v2.')).toBeInTheDocument()
+      }
+
+      it('reads the drop list again after an edit saves a new version, and drops the line once fixed', async () => {
+        const { user } = show(DROPPED_PROCESS)
+        expect(await screen.findByText(NOT_OFFERED)).toBeInTheDocument()
+        setProcessValues({ process: { source: 'cloud', id: 'GP004' }, resolved: true, values: {}, own_process_presets_dropped: [] })
+        const seen = countReads()
+        await saveAnEdit(user)
+        await waitFor(() => expect(seen.reads).toBe(1))
+        await waitFor(() => expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument())
+      })
+
+      it('shows the line after an edit that breaks the preset', async () => {
+        setProcessValues({ process: { source: 'cloud', id: 'GP004' }, resolved: true, values: {}, own_process_presets_dropped: [] })
+        const seen = countReads()
+        const { user } = show(DROPPED_PROCESS)
+        expect(await screen.findByText('Process preset')).toBeInTheDocument()
+        await waitFor(() => expect(seen.reads).toBe(1))
+        await settled(seen)
+        expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument()
+        setProcessValues({
+          process: { source: 'cloud', id: 'GP004' },
+          resolved: true,
+          values: {},
+          own_process_presets_dropped: [{ ref: `sb-${DROPPED_PROCESS}`, reason: 'preset Retired 0.20mm Standard inherits Gone: no such preset' }],
+        })
+        await saveAnEdit(user)
+        expect((await screen.findByText(NOT_OFFERED)).closest('p')).toHaveTextContent('inherits Gone: no such preset')
+      })
+
+      it('says nothing for a process preset the slicer offers', async () => {
+        const seen = countReads()
+        show(PROCESS_PRESET)
+        expect(await screen.findByText('Process preset')).toBeInTheDocument()
+        await waitFor(() => expect(seen.reads).toBe(1))
+        await settled(seen)
+        expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument()
+      })
+
+      it('says nothing when the read is not served', async () => {
+        server.use(http.post('/api/v1/print/process-values', () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })))
+        const seen = countReads()
+        show(DROPPED_PROCESS)
+        expect(await screen.findByText('Process preset')).toBeInTheDocument()
+        await waitFor(() => expect(seen.reads).toBe(1))
+        await settled(seen)
+        expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument()
+      })
+
+      it("says nothing on Bambuddy's slicer, which applies no ScadBuddy process preset", async () => {
+        setProcessValues({ process: { source: 'cloud', id: 'GP004' }, resolved: true, values: {}, own_process_presets_dropped: [] })
+        const seen = countReads()
+        show(DROPPED_PROCESS)
+        expect(await screen.findByText('Process preset')).toBeInTheDocument()
+        await waitFor(() => expect(seen.reads).toBe(1))
+        await settled(seen)
+        expect(screen.queryByText(NOT_OFFERED)).not.toBeInTheDocument()
+      })
+
+      it('does not read it for a filament preset', async () => {
+        const seen = countReads()
+        show(3)
+        expect(await screen.findByRole('heading', { level: 1, name: 'My PLA, slower' })).toBeInTheDocument()
+        await new Promise((done) => setTimeout(done, 50))
+        expect(seen.reads).toBe(0)
+      })
+    })
+
+    it('names no parent when the document inherits no name', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ kind: 'process', mirror: 'none', document: { name: 'Stub', inherits: ['not a name'] } }))))
+      show(3)
+      expect(await screen.findByText('Process preset')).toBeInTheDocument()
+      expect(screen.queryByText(/^Inherits/)).not.toBeInTheDocument()
+    })
+
+    it('a process preset offers no send and no Fork for colours', async () => {
+      // The fields a filament preset shows them for are set, so only the kind hides them.
+      server.use(
+        http.get('/api/v1/filament/presets/3', () =>
+          HttpResponse.json(
+            detail({ kind: 'process', mirror: 'failed', mirror_error: 'Bambuddy said no', type_id: T.JADE, printer_model: 'H2C', nozzle_diameter: '0.4', document: { name: 'Stub', inherits: '0.20mm Standard @BBL H2C' } }),
+          ),
+        ),
+      )
+      show(3)
+      expect(await screen.findByText('Process preset')).toBeInTheDocument()
+      for (const name of ['Make a copy', 'Edit', 'Fork', 'Re-base…']) expect(screen.getByRole('button', { name })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Fork for colours…' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: 'Type' })).not.toBeInTheDocument()
+      expect(screen.queryByText('Send to Bambuddy failed')).not.toBeInTheDocument()
+      expect(screen.queryByText('Bambuddy said no')).not.toBeInTheDocument()
+    })
+
+    it('a re-base of a process preset offers only process presets', async () => {
+      const other = await presetFromSystem({ kind: 'process', system_name: '0.16mm Optimal @BBL H2C', name: 'Fine walls' }, 'key-fine')
+      const { user } = show(PROCESS_FORK)
+      await user.click(await screen.findByRole('button', { name: 'Re-base…' }))
+      const dialog = screen.getByRole('alertdialog', { name: 'Re-base Draft, four walls' })
+      const pick = within(dialog).getByRole('combobox', { name: 'New base' })
+      await waitFor(() => expect(pick).toBeEnabled())
+      expect(await optionsOf(user, pick)).toEqual([`Fine walls${other.ref} v1`, `Retired 0.20mm Standardsb-${DROPPED_PROCESS} v1`])
+      await choose(user, pick, /Fine walls/)
+      await user.click(within(dialog).getByRole('button', { name: 'Re-base' }))
+      expect(await screen.findByText(`Re-based onto ${other.ref} v1 as v2.`)).toBeInTheDocument()
+    })
+
+    it('an edit of a process preset sets any key', async () => {
+      const { user } = show(PROCESS_PRESET)
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      await user.type(within(form).getByRole('textbox', { name: 'New key' }), 'wall_loops')
+      await user.type(within(form).getByRole('textbox', { name: 'New value' }), '3')
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      expect(await screen.findByText('Saved as v2.')).toBeInTheDocument()
+      const row = within(screen.getByRole('region', { name: 'Document' })).getByText('wall_loops').closest('tr')!
+      expect(row).toHaveTextContent('3')
+    })
+  })
+
+  describe("a filament preset's process values (#9992)", () => {
+    const processTable = () => within(screen.getByRole('region', { name: 'Document' })).getByRole('table', { name: 'Process values' })
+    const rowOf = (table: HTMLElement, key: string) => within(table).getByText(key, { exact: true }).closest('tr')!
+
+    it("lists a filament preset's process values", async () => {
+      show(PROCESS_VALUES)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Quiet PLA walls' })).toBeInTheDocument()
+      const doc = screen.getByRole('region', { name: 'Document' })
+      expect(within(doc).getByRole('heading', { name: 'Process values' })).toBeInTheDocument()
+      const table = processTable()
+      expect(rowOf(table, 'outer_wall_speed')).toHaveTextContent('120')
+      expect(rowOf(table, 'bridge_flow')).toHaveTextContent('0.9')
+      const keys = within(doc).getByRole('table', { name: 'Document keys' })
+      expect(within(keys).getByText('nozzle_temperature')).toBeInTheDocument()
+      expect(within(keys).queryByText('process_overrides')).not.toBeInTheDocument()
+    })
+
+    it('says a filament preset sets no process values, and a process preset shows no such section', async () => {
+      show(3)
+      const doc = await screen.findByRole('region', { name: 'Document' })
+      expect(await within(doc).findByText('This preset sets no process values.')).toBeInTheDocument()
+      cleanup()
+      show(PROCESS_PRESET)
+      expect(await screen.findByText('Process preset')).toBeInTheDocument()
+      expect(within(screen.getByRole('region', { name: 'Document' })).queryByRole('heading', { name: 'Process values' })).not.toBeInTheDocument()
+    })
+
+    it('explains how the slice applies the values, and names the switch', async () => {
+      show(PROCESS_VALUES)
+      const doc = await screen.findByRole('region', { name: 'Document' })
+      const text = within(doc).getByText(/Apply filament process values/).textContent!
+      expect(text).toContain('whole plate')
+      expect(text).toContain('most careful value')
+      expect(text).toContain('template')
+    })
+
+    it('does not say a filter matches no key while process values match it', async () => {
+      const { user } = show(PROCESS_VALUES)
+      const doc = await screen.findByRole('region', { name: 'Document' })
+      await user.type(within(doc).getByRole('combobox', { name: 'Filter keys' }), 'bridge_flow')
+      expect(within(doc).queryByText(/No key matches/)).not.toBeInTheDocument()
+      expect(rowOf(processTable(), 'bridge_flow')).toBeInTheDocument()
+      await user.clear(within(doc).getByRole('combobox', { name: 'Filter keys' }))
+      await user.type(within(doc).getByRole('combobox', { name: 'Filter keys' }), 'zzz')
+      expect(within(doc).getByText('No key matches “zzz”.')).toBeInTheDocument()
+    })
+
+    it("an edit form's filter that matches only process values does not say no key matches", async () => {
+      const { user } = show(PROCESS_VALUES)
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      await user.type(within(form).getByRole('combobox', { name: 'Filter keys to edit' }), 'bridge_flow')
+      expect(within(form).queryByText(/No key matches/)).not.toBeInTheDocument()
+      expect(within(form).getByRole('textbox', { name: 'Value of process value bridge_flow' })).toBeInTheDocument()
+      await user.clear(within(form).getByRole('combobox', { name: 'Filter keys to edit' }))
+      await user.type(within(form).getByRole('combobox', { name: 'Filter keys to edit' }), 'zzz')
+      expect(within(form).getByText('No key matches “zzz”.')).toBeInTheDocument()
+    })
+
+    it('an edit form of a process preset has no process values block', async () => {
+      const { user } = show(PROCESS_PRESET)
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      expect(within(form).queryByText('Process values')).not.toBeInTheDocument()
+      expect(within(form).queryByRole('textbox', { name: 'New process key' })).not.toBeInTheDocument()
+    })
+
+    it("puts the process values above the document's keys (#10073)", async () => {
+      show(PROCESS_VALUES)
+      const doc = await screen.findByRole('region', { name: 'Document' })
+      const process = within(doc).getByRole('table', { name: 'Process values' })
+      const keys = within(doc).getByRole('table', { name: 'Document keys' })
+      expect(process.compareDocumentPosition(keys) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(within(doc).getByRole('heading', { name: 'Bambu Studio keys' })).toBeInTheDocument()
+    })
+
+    it('the empty state opens the edit at an empty process value row (#10073)', async () => {
+      const { user } = show(3)
+      const doc = await screen.findByRole('region', { name: 'Document' })
+      await user.click(await within(doc).findByRole('button', { name: 'Add a process value' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      const row = within(form).getByRole('textbox', { name: 'New process key' })
+      expect(row).toHaveValue('')
+      await waitFor(() => expect(row).toHaveFocus())
+      expect(screen.getByRole('button', { name: 'Edit' })).toHaveAttribute('aria-expanded', 'true')
+    })
+
+    it('the empty state focuses the process value row of an edit already open (#10073)', async () => {
+      const { user } = show(3)
+      const name = (await screen.findByRole('heading', { level: 1 })).textContent
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      expect(within(form).getByRole('textbox', { name: 'New process key' })).not.toHaveFocus()
+      await user.type(within(form).getByRole('textbox', { name: 'Name' }), ' 2')
+      await user.click(within(screen.getByRole('region', { name: 'Document' })).getByRole('button', { name: 'Add a process value' }))
+      // The same form: what was typed stays.
+      expect(within(form).getByRole('textbox', { name: 'Name' })).toHaveValue(`${name} 2`)
+      await waitFor(() => expect(within(form).getByRole('textbox', { name: 'New process key' })).toHaveFocus())
+    })
+
+    it('the empty state moves the focus to the add-another button once the empty process value row holds text (#10081)', async () => {
+      const { user } = show(3)
+      await user.click(await within(await screen.findByRole('region', { name: 'Document' })).findByRole('button', { name: 'Add a process value' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      const row = within(form).getByRole('textbox', { name: 'New process key' })
+      await waitFor(() => expect(row).toHaveFocus())
+      await user.type(row, 'bridge_flow')
+      await user.click(within(screen.getByRole('region', { name: 'Document' })).getByRole('button', { name: 'Add a process value' }))
+      // No empty row is left, so the focus goes to the button that adds one; no row is added for it.
+      await waitFor(() => expect(within(form).getByRole('button', { name: 'Add another process value' })).toHaveFocus())
+      expect(within(form).getAllByRole('textbox', { name: 'New process key' })).toHaveLength(1)
+    })
+
+    it('does not offer "Add a process value" once writes are off', async () => {
+      const { user } = show(3)
+      const doc = await screen.findByRole('region', { name: 'Document' })
+      expect(await within(doc).findByRole('button', { name: 'Add a process value' })).toBeInTheDocument()
+      writesOff()
+      await user.click(await screen.findByRole('button', { name: 'Restore this version, v1' }))
+      await user.click(within(screen.getByRole('alertdialog', { name: 'Restore v1?' })).getByRole('button', { name: 'Restore' }))
+      expect(await screen.findByText('Writes are not on yet on this server.')).toBeInTheDocument()
+      expect(within(screen.getByRole('region', { name: 'Document' })).queryByRole('button', { name: 'Add a process value' })).not.toBeInTheDocument()
+    })
+
+    it('an edit sends a dotted process key', async () => {
+      const seen: unknown[] = []
+      server.use(
+        http.patch(`/api/v1/filament/presets/${PROCESS_VALUES}`, async ({ request }) => {
+          seen.push(await request.json())
+          return HttpResponse.json({ changed: true, preset: detail({ id: PROCESS_VALUES, version: 2 }) })
+        }),
+      )
+      const { user } = show(PROCESS_VALUES)
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      expect(within(form).queryByRole('textbox', { name: 'Value of process_overrides' })).not.toBeInTheDocument()
+      const speed = within(form).getByRole('textbox', { name: 'Value of process value outer_wall_speed' })
+      await user.clear(speed)
+      await user.type(speed, '100')
+      await user.click(within(form).getByRole('checkbox', { name: 'Remove process value bridge_flow' }))
+      await user.type(within(form).getByRole('textbox', { name: 'New process key' }), 'inner_wall_speed')
+      await user.type(within(form).getByRole('textbox', { name: 'New process value' }), '150')
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      await waitFor(() => expect(seen).toHaveLength(1))
+      expect(seen[0]).toEqual({
+        expected_version: 1,
+        set: { 'process_overrides.outer_wall_speed': '100', 'process_overrides.inner_wall_speed': '150' },
+        unset: ['process_overrides.bridge_flow'],
+      })
+    })
+
+    it('a saved edit shows the new value, and the versions name each changed process value', async () => {
+      const { user } = show(PROCESS_VALUES)
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      const speed = within(form).getByRole('textbox', { name: 'Value of process value outer_wall_speed' })
+      await user.clear(speed)
+      await user.type(speed, '100')
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      expect(await screen.findByText('Saved as v2. Sent to Bambuddy.')).toBeInTheDocument()
+      expect(rowOf(processTable(), 'outer_wall_speed')).toHaveTextContent('100')
+      const versions = screen.getByRole('list', { name: 'Keys changed in v2' })
+      expect(await within(versions).findByText('process_overrides.outer_wall_speed')).toBeInTheDocument()
+      expect(within(versions).queryByText('process_overrides')).not.toBeInTheDocument()
+      const compare = screen.getByRole('table', { name: 'Changed keys, v1 to v2' })
+      const row = within(compare).getByText('process_overrides.outer_wall_speed').closest('tr')!
+      expect(within(row).getByText('120')).toBeInTheDocument()
+      expect(within(row).getByText('100')).toBeInTheDocument()
+      expect(within(compare).queryByText('process_overrides.bridge_flow')).not.toBeInTheDocument()
+    })
+
+    it('a fork marks its own process value', async () => {
+      const { user } = show(PROCESS_VALUES_FORK)
+      expect(await screen.findByRole('heading', { level: 1, name: 'Quiet PLA walls, slower' })).toBeInTheDocument()
+      const table = processTable()
+      expect(within(rowOf(table, 'outer_wall_speed')).getByText('own')).toBeInTheDocument()
+      expect(rowOf(table, 'outer_wall_speed')).toHaveTextContent('80')
+      expect(within(rowOf(table, 'bridge_flow')).getByText(`from sb-${PROCESS_VALUES} v1`)).toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'Edit' }))
+      const form = screen.getByRole('form', { name: 'Edit preset' })
+      expect(within(form).getByRole('checkbox', { name: "Use the base's value for process value outer_wall_speed" })).toBeInTheDocument()
+      expect(within(form).queryByRole('checkbox', { name: /bridge_flow/ })).not.toBeInTheDocument()
+      await user.click(within(form).getByRole('checkbox', { name: "Use the base's value for process value outer_wall_speed" }))
+      await user.click(within(form).getByRole('button', { name: 'Save edit' }))
+      expect(await screen.findByText(/^Saved as v2/)).toBeInTheDocument()
+      expect(rowOf(processTable(), 'outer_wall_speed')).toHaveTextContent('120')
+      expect(within(rowOf(processTable(), 'outer_wall_speed')).getByText(`from sb-${PROCESS_VALUES} v1`)).toBeInTheDocument()
+    })
+  })
+
+  describe('delete (#10123)', () => {
+    const deletes = () => {
+      const seen: { key: string | null; version: string | null }[] = []
+      server.use(
+        http.delete('/api/v1/filament/presets/:id', ({ request }) => {
+          seen.push({ key: request.headers.get('Idempotency-Key'), version: new URL(request.url).searchParams.get('expected_version') })
+        }),
+      )
+      return seen
+    }
+
+    it('deletes an unused preset after a confirm, with its version and a key, and says what came of its Bambuddy copy', async () => {
+      const seen = deletes()
+      const { user } = show(2)
+      await user.click(await screen.findByRole('button', { name: 'Delete…' }))
+      const dialog = await screen.findByRole('alertdialog', { name: 'Delete Bambuddy PETG HF?' })
+      expect(within(dialog).getByText(/Its copy in Bambuddy is deleted too/)).toBeInTheDocument()
+      await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+      expect(await screen.findByRole('heading', { level: 1, name: 'Deleted Bambuddy PETG HF' })).toBeInTheDocument()
+      expect(screen.getByText(/Its copy in Bambuddy was deleted too/)).toBeInTheDocument()
+      expect(seen).toEqual([{ key: expect.any(String), version: '1' }])
+      await expect(getPreset(2)).rejects.toThrow()
+    })
+
+    it('keeps the preset when the confirm is cancelled', async () => {
+      const seen = deletes()
+      const { user } = show(2)
+      await user.click(await screen.findByRole('button', { name: 'Delete…' }))
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(seen).toEqual([])
+      expect(screen.getByRole('heading', { level: 1, name: 'Bambuddy PETG HF' })).toBeInTheDocument()
+    })
+
+    it('turns the button off and says what uses the preset', async () => {
+      show(1)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAccessibleDescription('In use by 1 type and 2 spools. Move them to another preset first.')
+    })
+
+    it('says "it" when one thing uses the preset', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_types: 1, used_by_spools: 0 }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toHaveAccessibleDescription('In use by 1 type. Move it to another preset first.')
+    })
+
+    it('says "it" for one AMS slot', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_types: 0, used_by_spools: 0, used_by_slots: 1 }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toHaveAccessibleDescription('In use by 1 AMS slot. Move it to another preset first.')
+    })
+
+    it('asks to detach or delete a fork, which no move takes away', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_types: 0, used_by_spools: 0, forks: [{ id: 4, ref: 'sb-4', name: 'Mine', base_version: 1, behind: false }] }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toHaveAccessibleDescription('In use by 1 fork. Detach or delete the fork first.')
+    })
+
+    it('names several bindings and forks in the plural', async () => {
+      const fork = (id: number) => ({ id, ref: `sb-${id}`, name: `Mine ${id}`, base_version: 1, behind: false })
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_types: 1, used_by_spools: 2, forks: [fork(4), fork(5)] }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toHaveAccessibleDescription('In use by 1 type, 2 spools and 2 forks. Move the type and the 2 spools to another preset. Detach or delete the forks first.')
+    })
+
+    it("counts a base's forks and the AMS slots that name it", async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_slots: 1, forks: [{ id: 4, ref: 'sb-4', name: 'Mine', base_version: 1, behind: false }] }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAccessibleDescription('In use by 1 AMS slot and 1 fork. Move the AMS slot to another preset. Detach or delete the fork first.')
+    })
+
+    // #10158: the delete also refuses while a remembered print choice or an open order quote names the preset.
+    it('asks to change a remembered print choice', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_choices: 1, used_by_quotes: 0 }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAccessibleDescription('In use by 1 remembered print choice. Change the remembered choice first.')
+    })
+
+    it('asks to requote or close the order items of open quotes', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_choices: 0, used_by_quotes: 2 }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAccessibleDescription("In use by 2 open order quotes. Requote or close the quotes' order items first.")
+    })
+
+    it('names a binding beside remembered choices, and moves only the binding', async () => {
+      server.use(http.get('/api/v1/filament/presets/3', () => HttpResponse.json(detail({ used_by_types: 1, used_by_choices: 2 }))))
+      show(3)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toHaveAccessibleDescription('In use by 1 type and 2 remembered print choices. Move the type to another preset. Change the 2 remembered choices first.')
+    })
+
+    it("counts a process preset's remembered choice, open quote and fork", async () => {
+      show(PROCESS_PRESET)
+      const button = await screen.findByRole('button', { name: 'Delete…' })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAccessibleDescription(
+        "In use by 1 remembered print choice, 1 open order quote and 1 fork. Change the remembered choice. Requote or close the quote's order item. Detach or delete the fork first.",
+      )
+    })
+
+    it('names what the server says uses it, and loads the preset again', async () => {
+      server.use(
+        http.delete('/api/v1/filament/presets/:id', () =>
+          problem(409, 'preset_in_use', 'in use', {
+            used_by: { types: [{ id: T.JADE, code: 'PLA-JADE' }], spools: [{ id: 'x', number: 12 }], slots: [], forks: [] },
+          }),
+        ),
+      )
+      const { user } = show(2)
+      await user.click(await screen.findByRole('button', { name: 'Delete…' }))
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+      expect(await screen.findByText('Something uses this preset now: type PLA-JADE, spool #12. Nothing was deleted.')).toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    })
+
+    it('names the remembered print choices and the order quotes that use it', async () => {
+      server.use(
+        http.delete('/api/v1/filament/presets/:id', () =>
+          problem(409, 'preset_in_use', 'in use', {
+            used_by: {
+              types: [],
+              spools: [],
+              slots: [],
+              forks: [],
+              choices: [
+                { subject: 'library:12', template: null, library_file_id: 12, field: 'process_name' },
+                { subject: 'tag', template: 'tag', library_file_id: null, field: 'process_name' },
+              ],
+              quotes: [{ quote_id: 'q1', order_id: 'o1', order_item_id: 'i1', field: 'process_name' }],
+            },
+          }),
+        ),
+      )
+      const { user } = show(2)
+      await user.click(await screen.findByRole('button', { name: 'Delete…' }))
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+      expect(
+        await screen.findByText(
+          'Something uses this preset now: the remembered print choices of library file 12, the remembered print choices of template tag, a quote of an open order item. Nothing was deleted.',
+        ),
+      ).toBeInTheDocument()
+    })
+
+    it('keeps the preset and says so when Bambuddy refuses to delete its copy', async () => {
+      server.use(http.delete('/api/v1/filament/presets/:id', () => problem(502, 'bambuddy_failed', 'Bambuddy did not delete local preset 12: 403')))
+      const { user } = show(2)
+      await user.click(await screen.findByRole('button', { name: 'Delete…' }))
+      const dialog = await screen.findByRole('alertdialog')
+      await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+      expect(await within(dialog).findByText('Bambuddy did not delete its copy, so nothing was deleted: Bambuddy did not delete local preset 12: 403.')).toBeInTheDocument()
+      expect(await getPreset(2)).toMatchObject({ id: 2 })
     })
   })
 })

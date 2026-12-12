@@ -37,6 +37,120 @@
       "credential": false
     }
   ],
+  "host_side_list": [
+    "bed_custom_model",
+    "bed_custom_texture",
+    "filename_format",
+    "host_type",
+    "post_process",
+    "print_host",
+    "print_host_webui",
+    "printhost_apikey",
+    "printhost_authorization_type",
+    "printhost_cafile",
+    "printhost_password",
+    "printhost_port",
+    "printhost_ssl_ignore_revoke",
+    "printhost_user"
+  ],
+  "host_side_keys": [
+    {
+      "key": "bed_custom_model",
+      "host_side": true
+    },
+    {
+      "key": "bed_custom_texture",
+      "host_side": true
+    },
+    {
+      "key": "filename_format",
+      "host_side": true
+    },
+    {
+      "key": "host_type",
+      "host_side": true
+    },
+    {
+      "key": "post_process",
+      "host_side": true
+    },
+    {
+      "key": "print_host",
+      "host_side": true
+    },
+    {
+      "key": "print_host_webui",
+      "host_side": true
+    },
+    {
+      "key": "printhost_apikey",
+      "host_side": true
+    },
+    {
+      "key": "printhost_authorization_type",
+      "host_side": true
+    },
+    {
+      "key": "printhost_cafile",
+      "host_side": true
+    },
+    {
+      "key": "printhost_password",
+      "host_side": true
+    },
+    {
+      "key": "printhost_port",
+      "host_side": true
+    },
+    {
+      "key": "printhost_ssl_ignore_revoke",
+      "host_side": true
+    },
+    {
+      "key": "printhost_user",
+      "host_side": true
+    },
+    {
+      "key": "post_process",
+      "host_side": true
+    },
+    {
+      "key": "Post_Process",
+      "host_side": true
+    },
+    {
+      "key": "printhost_anything",
+      "host_side": true
+    },
+    {
+      "key": "print_host_extra",
+      "host_side": true
+    },
+    {
+      "key": "PRINTHOST_PORT",
+      "host_side": true
+    },
+    {
+      "key": "host_type",
+      "host_side": true
+    },
+    {
+      "key": "hosttype",
+      "host_side": false
+    },
+    {
+      "key": "outer_wall_speed",
+      "host_side": false
+    },
+    {
+      "key": "printhost",
+      "host_side": false
+    },
+    {
+      "key": "filename_format_x",
+      "host_side": false
+    }
+  ],
   "documents": [
     {
       "in": {

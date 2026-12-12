@@ -77,6 +77,8 @@ export interface ApprovalRoutes {
   ): Promise<{ approval: ApprovalRow | undefined; evicted: ApprovalRow[] }>
   settle(call: SettleCall): Promise<{ approval: ApprovalRow | undefined; logged: Logged[] }>
   consume(id: string, by: Pick<Owner, 'kind' | 'id'>, inputHash: string): Promise<ApprovalRow | undefined>
+  /** Gives back the one use `consume` made at `usedAt` (#9994); undefined when it was not that use. */
+  release(id: string, by: Pick<Owner, 'kind' | 'id'>, inputHash: string, usedAt: string): Promise<ApprovalRow | undefined>
 }
 
 const who = (o: Pick<Owner, 'kind' | 'id'>) => ({ kind: o.kind, id: o.id })
@@ -151,6 +153,13 @@ export class CrudApprovals implements ApprovalRoutes {
   async consume(id: string, by: Pick<Owner, 'kind' | 'id'>, inputHash: string): Promise<ApprovalRow | undefined> {
     const { approval } = await this.#call<{ approval: WireRow | null }>('a prepared action used', '/approvals/consume', {
       body: wellFormed({ id, by: who(by), input_hash: inputHash }),
+    })
+    return approval ? rowOf(approval) : undefined
+  }
+
+  async release(id: string, by: Pick<Owner, 'kind' | 'id'>, inputHash: string, usedAt: string): Promise<ApprovalRow | undefined> {
+    const { approval } = await this.#call<{ approval: WireRow | null }>('a prepared action given back', '/approvals/release', {
+      body: wellFormed({ id, by: who(by), input_hash: inputHash, used_at: usedAt }),
     })
     return approval ? rowOf(approval) : undefined
   }

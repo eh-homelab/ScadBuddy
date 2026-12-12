@@ -53,6 +53,10 @@ NO_DIALOG_CHOICES: dict[str, object] = {
     "print_sequence": None,
     # #6218: nothing remembered, which the dialog and the agent read as on.
     "force_colour_match": None,
+    # #9992: "Apply filament process values", nothing remembered, which reads as on.
+    "filament_process_values": None,
+    # #10166: "Repair the mesh", nothing remembered, which reads as off.
+    "repair_mesh": None,
 }
 
 

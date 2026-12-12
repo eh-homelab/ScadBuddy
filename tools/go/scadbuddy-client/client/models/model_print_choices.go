@@ -7,12 +7,14 @@ import (
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91 "github.com/microsoft/kiota-abstractions-go/serialization"
 )
 
-// ModelPrintChoices what the print dialog last chose for one model (#78). “printer“ is the registry printer it printed on (#5167). “printer_id“ is not stored: a load gives the Bambuddy printer that “printer“ links, and a save of a “printer_id“ with no “printer“ keeps the registry printer that links it. “filament_plan“ is only a plan the user moved off the auto-match: a spool no longer in the inventory is dropped by the picker, which then falls back to the auto-match for that slot. “nozzles“, “tier“ and “process_name“ are the spool-first dialog's own choices (spec 2026-09-27 §7). “print_sequence“ is its Print sequence (#4970), “None“ for the template's or the process's. “part_settings“ are its slicer settings per filament slot (#5627, “bambuddy/part_settings.py“), a model's or a library file's (#5628). Kept per model or file only, never at the print options' global or printer scope, since a slot number means one file's colour. “force_colour_match“ is the spool step's "Wait for the right colour" (#6218), kept beside the spools it applies to; “None“ is nothing remembered, which the dialog and the agent read as on. “process_overrides“ are its "Slicer settings" (#2998, “bambuddy/process_overrides.py“): any Bambu Studio process key, kept in the stored jsonb with the rest, so no migration. “filament_settings“ are its filament settings by key per slot (#9179), kept the same way. All default to "nothing remembered", so a settings file written before them still loads; an empty “nozzles“ means the dialog's default.
+// ModelPrintChoices what the print dialog last chose for one model (#78). “printer“ is the registry printer it printed on (#5167). “printer_id“ is not stored: a load gives the Bambuddy printer that “printer“ links, and a save of a “printer_id“ with no “printer“ keeps the registry printer that links it. “filament_plan“ is only a plan the user moved off the auto-match: a spool no longer in the inventory is dropped by the picker, which then falls back to the auto-match for that slot. “nozzles“, “tier“ and “process_name“ are the spool-first dialog's own choices (spec 2026-09-27 §7); “process_name“ is a process's name or a ScadBuddy process preset's “sb-<id>“ ref. “print_sequence“ is its Print sequence (#4970), “None“ for the template's or the process's. “part_settings“ are its slicer settings per filament slot (#5627, “bambuddy/part_settings.py“), a model's or a library file's (#5628). Kept per model or file only, never at the print options' global or printer scope, since a slot number means one file's colour. “force_colour_match“ is the spool step's "Wait for the right colour" (#6218), kept beside the spools it applies to; “None“ is nothing remembered, which the dialog and the agent read as on. “process_overrides“ are its "Slicer settings" (#2998, “bambuddy/process_overrides.py“): any Bambu Studio process key, kept in the stored jsonb with the rest, so no migration. “filament_settings“ are its filament settings by key per slot (#9179), kept the same way. “filament_process_values“ is its "Apply filament process values" switch (#9992); “None“ is nothing remembered, which reads as on. “repair_mesh“ is its "Repair the mesh" switch (#10166); “None“ is nothing remembered, which reads as off. All default to "nothing remembered", so a settings file written before them still loads; an empty “nozzles“ means the dialog's default.
 type ModelPrintChoices struct {
 	// Stores additional data not described in the OpenAPI description found when deserializing. Can be used for serialization as well.
 	additionalData map[string]any
 	// The filament_plan property
 	filament_plan []SlotChoiceable
+	// The filament_process_values property
+	filament_process_values ModelPrintChoices_ModelPrintChoices_filament_process_valuesable
 	// The filament_settings property
 	filament_settings i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	// The force_colour_match property
@@ -31,8 +33,96 @@ type ModelPrintChoices struct {
 	process_name ModelPrintChoices_ModelPrintChoices_process_nameable
 	// The process_overrides property
 	process_overrides i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	// The repair_mesh property
+	repair_mesh ModelPrintChoices_ModelPrintChoices_repair_meshable
 	// The tier property
 	tier ModelPrintChoices_ModelPrintChoices_tierable
+}
+
+// ModelPrintChoices_ModelPrintChoices_filament_process_values composed type wrapper for classes bool, ModelPrintChoices_filament_process_valuesMember1able
+type ModelPrintChoices_ModelPrintChoices_filament_process_values struct {
+	// Composed type representation for type bool
+	boolean *bool
+	// Composed type representation for type ModelPrintChoices_filament_process_valuesMember1able
+	modelPrintChoices_filament_process_valuesMember1 ModelPrintChoices_filament_process_valuesMember1able
+}
+
+// NewModelPrintChoices_ModelPrintChoices_filament_process_values instantiates a new ModelPrintChoices_ModelPrintChoices_filament_process_values and sets the default values.
+func NewModelPrintChoices_ModelPrintChoices_filament_process_values() *ModelPrintChoices_ModelPrintChoices_filament_process_values {
+	m := &ModelPrintChoices_ModelPrintChoices_filament_process_values{}
+	return m
+}
+
+// CreateModelPrintChoices_ModelPrintChoices_filament_process_valuesFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateModelPrintChoices_ModelPrintChoices_filament_process_valuesFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewModelPrintChoices_ModelPrintChoices_filament_process_values()
+	if parseNode != nil {
+		if val, err := parseNode.GetBoolValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetBoolean(val)
+		} else if val, err := parseNode.GetObjectValue(CreateModelPrintChoices_filament_process_valuesMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(ModelPrintChoices_filament_process_valuesMember1able); ok {
+				result.SetModelPrintChoicesFilamentProcessValuesMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetBoolean gets the boolean property value. Composed type representation for type bool
+// returns a *bool when successful
+func (m *ModelPrintChoices_ModelPrintChoices_filament_process_values) GetBoolean() *bool {
+	return m.boolean
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *ModelPrintChoices_ModelPrintChoices_filament_process_values) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *ModelPrintChoices_ModelPrintChoices_filament_process_values) GetIsComposedType() bool {
+	return true
+}
+
+// GetModelPrintChoicesFilamentProcessValuesMember1 gets the ModelPrintChoices_filament_process_valuesMember1 property value. Composed type representation for type ModelPrintChoices_filament_process_valuesMember1able
+// returns a ModelPrintChoices_filament_process_valuesMember1able when successful
+func (m *ModelPrintChoices_ModelPrintChoices_filament_process_values) GetModelPrintChoicesFilamentProcessValuesMember1() ModelPrintChoices_filament_process_valuesMember1able {
+	return m.modelPrintChoices_filament_process_valuesMember1
+}
+
+// Serialize serializes information the current object
+func (m *ModelPrintChoices_ModelPrintChoices_filament_process_values) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetBoolean() != nil {
+		err := writer.WriteBoolValue("", m.GetBoolean())
+		if err != nil {
+			return err
+		}
+	} else if m.GetModelPrintChoicesFilamentProcessValuesMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetModelPrintChoicesFilamentProcessValuesMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetBoolean sets the boolean property value. Composed type representation for type bool
+func (m *ModelPrintChoices_ModelPrintChoices_filament_process_values) SetBoolean(value *bool) {
+	m.boolean = value
+}
+
+// SetModelPrintChoicesFilamentProcessValuesMember1 sets the ModelPrintChoices_filament_process_valuesMember1 property value. Composed type representation for type ModelPrintChoices_filament_process_valuesMember1able
+func (m *ModelPrintChoices_ModelPrintChoices_filament_process_values) SetModelPrintChoicesFilamentProcessValuesMember1(value ModelPrintChoices_filament_process_valuesMember1able) {
+	m.modelPrintChoices_filament_process_valuesMember1 = value
 }
 
 // ModelPrintChoices_ModelPrintChoices_force_colour_match composed type wrapper for classes bool, ModelPrintChoices_force_colour_matchMember1able
@@ -465,6 +555,92 @@ func (m *ModelPrintChoices_ModelPrintChoices_process_name) SetString(value *stri
 	m.string = value
 }
 
+// ModelPrintChoices_ModelPrintChoices_repair_mesh composed type wrapper for classes bool, ModelPrintChoices_repair_meshMember1able
+type ModelPrintChoices_ModelPrintChoices_repair_mesh struct {
+	// Composed type representation for type bool
+	boolean *bool
+	// Composed type representation for type ModelPrintChoices_repair_meshMember1able
+	modelPrintChoices_repair_meshMember1 ModelPrintChoices_repair_meshMember1able
+}
+
+// NewModelPrintChoices_ModelPrintChoices_repair_mesh instantiates a new ModelPrintChoices_ModelPrintChoices_repair_mesh and sets the default values.
+func NewModelPrintChoices_ModelPrintChoices_repair_mesh() *ModelPrintChoices_ModelPrintChoices_repair_mesh {
+	m := &ModelPrintChoices_ModelPrintChoices_repair_mesh{}
+	return m
+}
+
+// CreateModelPrintChoices_ModelPrintChoices_repair_meshFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateModelPrintChoices_ModelPrintChoices_repair_meshFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewModelPrintChoices_ModelPrintChoices_repair_mesh()
+	if parseNode != nil {
+		if val, err := parseNode.GetBoolValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetBoolean(val)
+		} else if val, err := parseNode.GetObjectValue(CreateModelPrintChoices_repair_meshMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(ModelPrintChoices_repair_meshMember1able); ok {
+				result.SetModelPrintChoicesRepairMeshMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetBoolean gets the boolean property value. Composed type representation for type bool
+// returns a *bool when successful
+func (m *ModelPrintChoices_ModelPrintChoices_repair_mesh) GetBoolean() *bool {
+	return m.boolean
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *ModelPrintChoices_ModelPrintChoices_repair_mesh) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *ModelPrintChoices_ModelPrintChoices_repair_mesh) GetIsComposedType() bool {
+	return true
+}
+
+// GetModelPrintChoicesRepairMeshMember1 gets the ModelPrintChoices_repair_meshMember1 property value. Composed type representation for type ModelPrintChoices_repair_meshMember1able
+// returns a ModelPrintChoices_repair_meshMember1able when successful
+func (m *ModelPrintChoices_ModelPrintChoices_repair_mesh) GetModelPrintChoicesRepairMeshMember1() ModelPrintChoices_repair_meshMember1able {
+	return m.modelPrintChoices_repair_meshMember1
+}
+
+// Serialize serializes information the current object
+func (m *ModelPrintChoices_ModelPrintChoices_repair_mesh) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetBoolean() != nil {
+		err := writer.WriteBoolValue("", m.GetBoolean())
+		if err != nil {
+			return err
+		}
+	} else if m.GetModelPrintChoicesRepairMeshMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetModelPrintChoicesRepairMeshMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetBoolean sets the boolean property value. Composed type representation for type bool
+func (m *ModelPrintChoices_ModelPrintChoices_repair_mesh) SetBoolean(value *bool) {
+	m.boolean = value
+}
+
+// SetModelPrintChoicesRepairMeshMember1 sets the ModelPrintChoices_repair_meshMember1 property value. Composed type representation for type ModelPrintChoices_repair_meshMember1able
+func (m *ModelPrintChoices_ModelPrintChoices_repair_mesh) SetModelPrintChoicesRepairMeshMember1(value ModelPrintChoices_repair_meshMember1able) {
+	m.modelPrintChoices_repair_meshMember1 = value
+}
+
 // ModelPrintChoices_ModelPrintChoices_tier composed type wrapper for classes ModelPrintChoices_tierMember1able, string
 type ModelPrintChoices_ModelPrintChoices_tier struct {
 	// Composed type representation for type ModelPrintChoices_tierMember1able
@@ -551,6 +727,14 @@ func (m *ModelPrintChoices_ModelPrintChoices_tier) SetString(value *string) {
 	m.string = value
 }
 
+type ModelPrintChoices_ModelPrintChoices_filament_process_valuesable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetBoolean() *bool
+	GetModelPrintChoicesFilamentProcessValuesMember1() ModelPrintChoices_filament_process_valuesMember1able
+	SetBoolean(value *bool)
+	SetModelPrintChoicesFilamentProcessValuesMember1(value ModelPrintChoices_filament_process_valuesMember1able)
+}
+
 type ModelPrintChoices_ModelPrintChoices_force_colour_matchable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetBoolean() *bool
@@ -589,6 +773,14 @@ type ModelPrintChoices_ModelPrintChoices_process_nameable interface {
 	GetString() *string
 	SetModelPrintChoicesProcessNameMember1(value ModelPrintChoices_process_nameMember1able)
 	SetString(value *string)
+}
+
+type ModelPrintChoices_ModelPrintChoices_repair_meshable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetBoolean() *bool
+	GetModelPrintChoicesRepairMeshMember1() ModelPrintChoices_repair_meshMember1able
+	SetBoolean(value *bool)
+	SetModelPrintChoicesRepairMeshMember1(value ModelPrintChoices_repair_meshMember1able)
 }
 
 type ModelPrintChoices_ModelPrintChoices_tierable interface {
@@ -635,6 +827,16 @@ func (m *ModelPrintChoices) GetFieldDeserializers() map[string]func(i878a80d2330
 				}
 			}
 			m.SetFilamentPlan(res)
+		}
+		return nil
+	}
+	res["filament_process_values"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateModelPrintChoices_ModelPrintChoices_filament_process_valuesFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFilamentProcessValues(val.(ModelPrintChoices_ModelPrintChoices_filament_process_valuesable))
 		}
 		return nil
 	}
@@ -734,6 +936,16 @@ func (m *ModelPrintChoices) GetFieldDeserializers() map[string]func(i878a80d2330
 		}
 		return nil
 	}
+	res["repair_mesh"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateModelPrintChoices_ModelPrintChoices_repair_meshFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetRepairMesh(val.(ModelPrintChoices_ModelPrintChoices_repair_meshable))
+		}
+		return nil
+	}
 	res["tier"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreateModelPrintChoices_ModelPrintChoices_tierFromDiscriminatorValue)
 		if err != nil {
@@ -751,6 +963,12 @@ func (m *ModelPrintChoices) GetFieldDeserializers() map[string]func(i878a80d2330
 // returns a []SlotChoiceable when successful
 func (m *ModelPrintChoices) GetFilamentPlan() []SlotChoiceable {
 	return m.filament_plan
+}
+
+// GetFilamentProcessValues gets the filament_process_values property value. The filament_process_values property
+// returns a ModelPrintChoices_ModelPrintChoices_filament_process_valuesable when successful
+func (m *ModelPrintChoices) GetFilamentProcessValues() ModelPrintChoices_ModelPrintChoices_filament_process_valuesable {
+	return m.filament_process_values
 }
 
 // GetFilamentSettings gets the filament_settings property value. The filament_settings property
@@ -807,6 +1025,12 @@ func (m *ModelPrintChoices) GetProcessOverrides() i878a80d2330e89d26896388a3f487
 	return m.process_overrides
 }
 
+// GetRepairMesh gets the repair_mesh property value. The repair_mesh property
+// returns a ModelPrintChoices_ModelPrintChoices_repair_meshable when successful
+func (m *ModelPrintChoices) GetRepairMesh() ModelPrintChoices_ModelPrintChoices_repair_meshable {
+	return m.repair_mesh
+}
+
 // GetTier gets the tier property value. The tier property
 // returns a ModelPrintChoices_ModelPrintChoices_tierable when successful
 func (m *ModelPrintChoices) GetTier() ModelPrintChoices_ModelPrintChoices_tierable {
@@ -823,6 +1047,12 @@ func (m *ModelPrintChoices) Serialize(writer i878a80d2330e89d26896388a3f487eef27
 			}
 		}
 		err := writer.WriteCollectionOfObjectValues("filament_plan", cast)
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("filament_process_values", m.GetFilamentProcessValues())
 		if err != nil {
 			return err
 		}
@@ -888,6 +1118,12 @@ func (m *ModelPrintChoices) Serialize(writer i878a80d2330e89d26896388a3f487eef27
 		}
 	}
 	{
+		err := writer.WriteObjectValue("repair_mesh", m.GetRepairMesh())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteObjectValue("tier", m.GetTier())
 		if err != nil {
 			return err
@@ -910,6 +1146,11 @@ func (m *ModelPrintChoices) SetAdditionalData(value map[string]any) {
 // SetFilamentPlan sets the filament_plan property value. The filament_plan property
 func (m *ModelPrintChoices) SetFilamentPlan(value []SlotChoiceable) {
 	m.filament_plan = value
+}
+
+// SetFilamentProcessValues sets the filament_process_values property value. The filament_process_values property
+func (m *ModelPrintChoices) SetFilamentProcessValues(value ModelPrintChoices_ModelPrintChoices_filament_process_valuesable) {
+	m.filament_process_values = value
 }
 
 // SetFilamentSettings sets the filament_settings property value. The filament_settings property
@@ -957,6 +1198,11 @@ func (m *ModelPrintChoices) SetProcessOverrides(value i878a80d2330e89d26896388a3
 	m.process_overrides = value
 }
 
+// SetRepairMesh sets the repair_mesh property value. The repair_mesh property
+func (m *ModelPrintChoices) SetRepairMesh(value ModelPrintChoices_ModelPrintChoices_repair_meshable) {
+	m.repair_mesh = value
+}
+
 // SetTier sets the tier property value. The tier property
 func (m *ModelPrintChoices) SetTier(value ModelPrintChoices_ModelPrintChoices_tierable) {
 	m.tier = value
@@ -966,6 +1212,7 @@ type ModelPrintChoicesable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.AdditionalDataHolder
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetFilamentPlan() []SlotChoiceable
+	GetFilamentProcessValues() ModelPrintChoices_ModelPrintChoices_filament_process_valuesable
 	GetFilamentSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	GetForceColourMatch() ModelPrintChoices_ModelPrintChoices_force_colour_matchable
 	GetNozzles() []NozzleChoiceable
@@ -975,8 +1222,10 @@ type ModelPrintChoicesable interface {
 	GetPrintSequence() ModelPrintChoices_ModelPrintChoices_print_sequenceable
 	GetProcessName() ModelPrintChoices_ModelPrintChoices_process_nameable
 	GetProcessOverrides() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
+	GetRepairMesh() ModelPrintChoices_ModelPrintChoices_repair_meshable
 	GetTier() ModelPrintChoices_ModelPrintChoices_tierable
 	SetFilamentPlan(value []SlotChoiceable)
+	SetFilamentProcessValues(value ModelPrintChoices_ModelPrintChoices_filament_process_valuesable)
 	SetFilamentSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
 	SetForceColourMatch(value ModelPrintChoices_ModelPrintChoices_force_colour_matchable)
 	SetNozzles(value []NozzleChoiceable)
@@ -986,5 +1235,6 @@ type ModelPrintChoicesable interface {
 	SetPrintSequence(value ModelPrintChoices_ModelPrintChoices_print_sequenceable)
 	SetProcessName(value ModelPrintChoices_ModelPrintChoices_process_nameable)
 	SetProcessOverrides(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
+	SetRepairMesh(value ModelPrintChoices_ModelPrintChoices_repair_meshable)
 	SetTier(value ModelPrintChoices_ModelPrintChoices_tierable)
 }

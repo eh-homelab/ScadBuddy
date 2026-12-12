@@ -213,6 +213,8 @@ def preview_request(request: SliceQuoteRequest) -> PrintRunRequest:
         print_sequence=request.print_sequence,
         process_overrides=request.process_overrides,
         filament_settings=request.filament_settings,
+        filament_process_values=request.filament_process_values,
+        repair_mesh=request.repair_mesh,
         filament_profiles=request.filament_profiles,
     )
 

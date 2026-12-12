@@ -10,8 +10,13 @@ import type {
   ScopeRef,
 } from '../../api/types'
 import {
+  ADVISORY_WARNING_TEXT,
+  MESH_NOT_REPAIRED_FALLBACK,
+  MESH_NOT_REPAIRED_TEXT,
+  PLACES_SHOWN,
   SEVERITY_LABEL,
   describeLocation,
+  describePlace,
   partition,
   scopeLabel,
   scopesForFinding,
@@ -19,7 +24,7 @@ import {
 } from '../../lib/analyzers'
 import { NEW_TAB } from '../../lib/embed'
 import { safeHttpUrl } from '../../lib/safeUrl'
-import { useAnalysis } from '../../lib/useAnalysis'
+import { useAnalysis, type Analysis } from '../../lib/useAnalysis'
 import { ChevronRightIcon } from 'lucide-react'
 import {
   AlertDialog,
@@ -44,10 +49,25 @@ import { SuppressForm } from './SuppressForm'
 /** A severity's badge (`Badge`), in the callout colours `PrintVerdict` uses. */
 const TONE: Record<AnalyzerSeverity, string> = {
   error: 'border-destructive/40 bg-destructive/10 text-destructive',
-  warning: 'border-primary/50 bg-primary/10 text-primary',
+  warning: `border-primary/50 bg-primary/10 ${ADVISORY_WARNING_TEXT}`,
   info: 'border-border bg-muted text-muted-foreground',
   hidden: 'border-border bg-transparent text-muted-foreground',
 }
+
+/** #10191 — said beside the headline when the mesh checks judged the repaired mesh. */
+export const MESH_REPAIRED_TEXT = 'Mesh checks: after repair'
+
+/** #10191 — said in place of the mesh findings while the file's repair runs. */
+export const MESH_REPAIR_PENDING_TEXT =
+  'ScadBuddy is repairing the mesh. The mesh checks run on the repaired mesh when the repair ends.'
+
+/** #10194 — said in place of the mesh findings while a large file's mesh is measured. */
+export const MESH_MEASURING_TEXT =
+  'ScadBuddy is measuring the mesh. The mesh checks come when that ends. The time depends on the size of the file.'
+
+/** #10191 — said when the repaired file is too large for the checks to read. */
+export const MESH_REPAIR_UNREAD_TEXT =
+  'The repaired file is too large for the checks to read. The print repairs the file before the slice.'
 
 /** A text-sized link button, for the actions inside a sentence. */
 const INLINE = 'h-auto p-0 text-[12px] text-inherit underline underline-offset-2 hover:text-foreground'
@@ -101,6 +121,7 @@ function DiagnosticItem({ diagnostic, scopes, decisions, target, request, onChan
   const [suppressing, setSuppressing] = useState(false)
   const [previewing, setPreviewing] = useState<string | null>(null)
   const applied = diagnostic.decision
+  const places = diagnostic.location?.places ?? []
   const acceptedFix =
     applied?.decision.kind === 'accept'
       ? diagnostic.fixes?.find((row) => row.id === applied.decision.fix_id)
@@ -125,6 +146,25 @@ function DiagnosticItem({ diagnostic, scopes, decisions, target, request, onChan
         <p className="mt-0.5 text-[12px] text-subtle">
           Where: {describeLocation(diagnostic.location)}
         </p>
+      )}
+      {places.length > 1 && (
+        // #10195: each place of the finding, nearest the bed first, so it can be found.
+        <div data-testid={`places-${diagnostic.key}`} className="text-[12px] text-subtle">
+          <ol className="mt-0.5 list-decimal space-y-0.5 pl-5 sb-num">
+            {places.slice(0, PLACES_SHOWN).map((place, index) => (
+              <li key={index}>{describePlace(place)}</li>
+            ))}
+          </ol>
+          {places.length > PLACES_SHOWN && (
+            <Disclosure summary={`${places.length - PLACES_SHOWN} more places`}>
+              <ol start={PLACES_SHOWN + 1} className="mt-0.5 list-decimal space-y-0.5 pl-5 sb-num">
+                {places.slice(PLACES_SHOWN).map((place, index) => (
+                  <li key={index}>{describePlace(place)}</li>
+                ))}
+              </ol>
+            </Disclosure>
+          )}
+        </div>
       )}
       {diagnostic.why && <p className="mt-0.5 text-[12px] text-faint">{diagnostic.why}</p>}
       <SourceList sources={diagnostic.sources} />
@@ -306,6 +346,11 @@ interface Props {
    * says so instead of "goes with this print".
    */
   asQuoted?: number
+  /**
+   * #10216 — a report read elsewhere (an output's background mesh check): the panel shows
+   * it and runs no analysis of its own. `request` is then `null`, so no fix is previewed.
+   */
+  analysis?: Analysis
 }
 
 /**
@@ -320,8 +365,10 @@ export function AnalyzerPanel({
   children,
   onAcceptedFixes,
   asQuoted,
+  analysis,
 }: Props) {
-  const { report, error, checking, reload } = useAnalysis(target, request)
+  const own = useAnalysis(analysis ? undefined : target, analysis ? null : request)
+  const { report, error, checking, reload } = analysis ?? own
   const acceptedKey = report
     ? [...new Set((report.accepted_changes ?? []).map((row) => row.decision_id))].sort().join(',')
     : null
@@ -357,6 +404,39 @@ export function AnalyzerPanel({
         {checking && <Skeleton aria-hidden="true" className="h-3 w-16" data-testid="checks-checking" />}
       </div>
 
+      {report?.mesh === 'repaired' && (
+        <p data-testid="checks-mesh" className="mt-1 text-[12px] text-faint">
+          {MESH_REPAIRED_TEXT}
+        </p>
+      )}
+      {report?.mesh === 'not_repaired' && (
+        <p
+          role="status"
+          data-testid="checks-mesh"
+          className={cn(
+            'mt-1 text-[12px]',
+            report.mesh_skipped === 'unavailable' ? ADVISORY_WARNING_TEXT : 'text-muted-foreground',
+          )}
+        >
+          {(report.mesh_skipped && MESH_NOT_REPAIRED_TEXT[report.mesh_skipped]) ?? MESH_NOT_REPAIRED_FALLBACK}
+        </p>
+      )}
+      {report?.mesh === 'repair_pending' && (
+        <p role="status" data-testid="checks-mesh" className="mt-1 text-[12px] text-muted-foreground">
+          {MESH_REPAIR_PENDING_TEXT}
+        </p>
+      )}
+      {report?.geometry_pending === true && report.mesh !== 'repair_pending' && (
+        <p role="status" data-testid="checks-measuring" className="mt-1 text-[12px] text-muted-foreground">
+          {MESH_MEASURING_TEXT}
+        </p>
+      )}
+      {report?.mesh === 'repair_unread' && (
+        <p data-testid="checks-mesh" className="mt-1 text-[12px] text-muted-foreground">
+          {MESH_REPAIR_UNREAD_TEXT}
+        </p>
+      )}
+
       {children}
 
       {error && (
@@ -390,9 +470,10 @@ export function AnalyzerPanel({
         </>
       )}
 
-      {(accepted > 0 || (asQuoted ?? 0) > 0) && (
+      {!analysis && (accepted > 0 || (asQuoted ?? 0) > 0) && (
         // backend/scadbuddy/analyzers/apply.py: a print that names its accepted fixes is
-        // checked against them again and sends them with it.
+        // checked against them again and sends them with it. A report its owner read
+        // (`analysis`) is of no print.
         <p data-testid="accepted-changes" className="mt-1.5 text-[12px] text-faint">
           {asQuoted === undefined
             ? `${accepted} accepted ${accepted === 1 ? 'change goes' : 'changes go'} with this print.`

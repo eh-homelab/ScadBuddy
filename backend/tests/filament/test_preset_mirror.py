@@ -23,6 +23,7 @@ from scadbuddy.filament.bb_sync_results import ResetRefusedError, reset_links, r
 from scadbuddy.filament.preset_mirror import (
     LOCK,
     MirrorAgain,
+    for_outside,
     instance_of,
     mirror_again,
     mirror_pending,
@@ -37,15 +38,17 @@ from scadbuddy.filament.sb_presets import (
     create_on,
     document_bytes,
     keep_document,
+    refresh_bambuddy,
     version_on,
 )
 from scadbuddy.library.settings_store import StoredSettings
+from scadbuddy.slicing.own_presets import PresetKind
 from scadbuddy.store.local import LocalBlobStore
 from tests.conftest import PgPool
 from tests.filament.test_bambuddy_pull import _filament
 from tests.filament.test_preset_fork_writes import ForkWrites
 from tests.filament.test_preset_writes import OFF
-from tests.filament.test_sb_presets import MemoryPresets, _bind, _held, _type
+from tests.filament.test_sb_presets import MemoryPresets, _bind, _held, _kept_by_bambuddy, _type
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -89,12 +92,15 @@ async def _make(
     source: str = "3dfp",
     bb_id: int | None = None,
     instance: str | None = None,
+    kind: PresetKind = "filament",
+    name: str | None = None,
 ) -> int:
+    """A preset of ``doc``, named ``name``, else as ``doc`` names itself."""
     key, sha256 = await keep_document(blobs, document_bytes(doc))
     with pool.connection() as conn, conn.transaction():
         return create_on(
             conn,
-            name=doc["name"],
+            name=name or doc["name"],
             source=source,  # type: ignore[arg-type]
             key=key,
             sha256=sha256,
@@ -102,6 +108,7 @@ async def _make(
             made_by="t",
             bb_preset_id=bb_id,
             bb_instance=instance,
+            kind=kind,
         )
 
 
@@ -154,6 +161,32 @@ async def test_a_new_preset_is_created_and_a_changed_one_rewritten_in_place(
     assert json.loads(update.calls[0].request.content) == {"name": "Silk @H2C", "setting": second}
     assert create.call_count == 1
     assert _row(pg_pool, made)["mirrored_sha256"] == sha256
+
+
+@respx.mock
+async def test_the_mirror_never_sends_process_values(
+    pg_pool: PgPool, tmp_path: Path, client: BambuddyClient
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    doc = {"name": "Silk @H2C", "filament_type": ["PLA"]}
+    made = await _make(pg_pool, blobs, doc | {"process_overrides": {"outer_wall_speed": "150"}})
+    listed()
+    create = respx.post(f"{API}/local-presets/").mock(
+        return_value=httpx.Response(200, json=_preset_json(141, "Silk @H2C"))
+    )
+
+    assert await mirror_with(client, pg_pool, store, HERE) == 1
+
+    assert json.loads(create.calls[0].request.content)["setting"] == doc
+    row = _row(pg_pool, made)
+    assert row["mirrored_sha256"] == row["sha256"]
+
+
+def test_for_outside_drops_only_the_process_values() -> None:
+    doc = {"name": "A", "process_overrides": {"wall_loops": "3"}, "nozzle_temperature": ["220"]}
+    assert for_outside(doc) == {"name": "A", "nozzle_temperature": ["220"]}
+    assert for_outside({"name": "A"}) == {"name": "A"}
 
 
 @respx.mock
@@ -258,6 +291,28 @@ async def test_a_refusal_is_kept_on_the_preset_and_bambuddys_own_are_never_sent(
     row = _row(pg_pool, refused)
     assert row["mirror_error"] is not None and row["mirrored_sha256"] is None
     assert _row(pg_pool, theirs)["mirror_error"] is None
+
+
+@respx.mock
+async def test_a_process_preset_is_never_mirrored(
+    pg_pool: PgPool, tmp_path: Path, client: BambuddyClient
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    store = FilamentPresetStore(pg_pool, lambda: blobs)
+    made = await _make(pg_pool, blobs, {"name": "Draft 0.2"}, source="manual", kind="process")
+    beside = await _make(pg_pool, blobs, {"name": "Plain PLA"}, source="manual")
+    listed()
+    create = respx.post(f"{API}/local-presets/").mock(
+        return_value=httpx.Response(200, json=_preset_json(1, "Plain PLA"))
+    )
+
+    assert await mirror_pending(pg_pool, store, ON) == 1
+    assert await mirror_with(client, pg_pool, store, HERE) == 0
+
+    assert create.call_count == 1
+    assert json.loads(create.calls[0].request.content)["setting"] == {"name": "Plain PLA"}
+    assert _row(pg_pool, made)["mirrored_sha256"] is None
+    assert _row(pg_pool, beside)["mirrored_sha256"] is not None
 
 
 async def test_the_setting_or_no_bambuddy_turns_it_off(pg_pool: PgPool, tmp_path: Path) -> None:
@@ -754,6 +809,54 @@ async def test_a_preset_imported_from_bambuddy_proves_it_by_its_import_time(
         assert _instance(pg_pool) == OLD
 
 
+async def test_a_preset_that_kept_its_name_proves_it_by_the_version_it_took(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    """#10105: a ``bambuddy`` preset that kept its name keeps the ``bb_updated_at`` it had,
+    so each refresh reads it again (#10100). The proof times it by the version it took,
+    Bambuddy's ``updated_at`` then: listed at that time, it proves the same Bambuddy, and a
+    reset with ``expect_kept`` keeps the links."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    held = MemoryPresets()
+    preset_id, _ = await _kept_by_bambuddy(pg_pool, blobs, held)
+    assert await refresh_bambuddy(pg_pool, blobs, held) == 1
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_presets SET bb_instance = %s WHERE id = %s", (OLD, preset_id))
+    _links_name(pg_pool, OLD)
+    assert _stamp_of(pg_pool, preset_id) == "2026-11-20T01:00:00"
+    presets = _catalogue(_stamped(7, "Inland Blue @H2C", "2026-11-23T02:00:00"))
+
+    preview = reset_preview(_filament(pg_pool), HERE, ([], []), presets=presets)
+    assert (preview.same_bambuddy, preview.changed_since_pull) == (True, False)
+    done = reset_links(_filament(pg_pool), OLD, HERE, ([], []), presets=presets, expect_kept=True)
+    assert (done.kept, _row(pg_pool, preset_id)["bb_instance"]) == (True, HERE)
+
+
+async def test_a_rename_only_edit_that_kept_its_name_proves_it_by_bambuddys_time(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    """#10109: Bambuddy renamed a ``bambuddy`` preset to a name another ScadBuddy preset
+    has, with no other edit. Under the name it kept, the document is the one it holds, so
+    the refresh writes no version, and the row keeps its old stamp (#10100). The current
+    version still records Bambuddy's ``updated_at`` of that read, so the proof times the
+    preset by it: listed at that time, it proves the same Bambuddy, and a reset with
+    ``expect_kept`` keeps the links."""
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    held = MemoryPresets()
+    preset_id, _ = await _kept_by_bambuddy(pg_pool, blobs, held, edited=False)
+    assert await refresh_bambuddy(pg_pool, blobs, held) == 0
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_presets SET bb_instance = %s WHERE id = %s", (OLD, preset_id))
+    _links_name(pg_pool, OLD)
+    assert _stamp_of(pg_pool, preset_id) == "2026-11-20T01:00:00"
+    presets = _catalogue(_stamped(7, "Inland Blue @H2C", "2026-11-23T02:00:00"))
+
+    preview = reset_preview(_filament(pg_pool), HERE, ([], []), presets=presets)
+    assert (preview.same_bambuddy, preview.changed_since_pull) == (True, False)
+    done = reset_links(_filament(pg_pool), OLD, HERE, ([], []), presets=presets, expect_kept=True)
+    assert (done.kept, _row(pg_pool, preset_id)["bb_instance"]) == (True, HERE)
+
+
 async def test_untimed_preset_links_prove_nothing(pg_pool: PgPool, tmp_path: Path) -> None:
     """Presets the mirror sent before it kept Bambuddy's time have no stamp: at least
     half the links must be timed on both sides, as for spools, or nothing is proven."""
@@ -777,10 +880,11 @@ async def test_a_lost_create_left_behind_a_newer_version_is_named_on_the_preset(
     blobs = LocalBlobStore(tmp_path / "blobs")
     store = FilamentPresetStore(pg_pool, lambda: blobs)
     made = await _make(pg_pool, blobs, {"name": "Twice", "nozzle_temperature_range_low": ["200"]})
-    await _make(
-        pg_pool, blobs, {"name": "Twice", "filament_type": ["PETG"]}, bb_id=41, instance=HERE
-    )
+    doc = {"name": "Twice", "filament_type": ["PETG"]}
+    await _make(pg_pool, blobs, doc, bb_id=41, instance=HERE, name="Once")
     with pg_pool.connection() as conn:
+        # Two presets of one name, as data written before #10093 may hold.
+        conn.execute("UPDATE filament_presets SET name = 'Twice' WHERE bb_preset_id = 41")
         conn.execute("UPDATE filament_presets SET mirrored_sha256 = sha256 WHERE bb_preset_id = 41")
         conn.execute("UPDATE filament_presets SET mirror_create_floor = 40 WHERE id = %s", (made,))
     listed(_preset_json(41, "Twice"), _preset_json(42, "Twice"))
@@ -1026,3 +1130,18 @@ async def test_send_again_past_its_timeout_is_pending(pg_pool: PgPool, tmp_path:
 
     assert await _again(pg_pool, blobs, made, timeout=0.05) == "pending"
     assert _row(pg_pool, made)["mirrored_sha256"] is None
+
+
+async def test_sending_a_process_preset_again_is_not_mirrored(
+    pg_pool: PgPool, tmp_path: Path
+) -> None:
+    blobs = LocalBlobStore(tmp_path / "blobs")
+    made = await _make(pg_pool, blobs, {"name": "Draft 0.2"}, source="manual", kind="process")
+
+    with pytest.raises(ApplicationError) as refused:
+        await _again(pg_pool, blobs, made)
+
+    assert refused.value.type == "not_mirrored"
+    assert refused.value.message == (
+        f"filament preset {made} is a process preset: it is not sent to Bambuddy"
+    )

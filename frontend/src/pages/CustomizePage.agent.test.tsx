@@ -167,6 +167,8 @@ describe('customizer tools', () => {
 
   it('opens the send dialog but can never confirm the send', async () => {
     const send = vi.spyOn(api, 'sendOutput')
+    // No output of these values is saved yet, so there is nothing to send before Generate.
+    server.use(http.get('/api/v1/models/name-keychain/outputs', () => HttpResponse.json([])))
     await open()
 
     const early = await call('open_print_dialog', { kind: 'send' })

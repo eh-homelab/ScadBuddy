@@ -35,8 +35,9 @@ from scadbuddy.bambuddy.dispatch import (
     start_slice,
     wait_slice,
 )
-from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM, UpstreamAnswer
+from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, UNAVAILABLE_PROBLEM, UpstreamAnswer
 from scadbuddy.bambuddy.filaments import FilamentPlan
+from scadbuddy.bambuddy.file_slots import holding_a_file
 from scadbuddy.bambuddy.output_reader import OutputNaming, OutputReader, invalid_meta, require
 from scadbuddy.bambuddy.part_settings import normalised
 from scadbuddy.bambuddy.preview import reusable_slice
@@ -239,6 +240,14 @@ def problem(error: ApiError) -> PrintRunError:
 
 def raised_as(error: ApiError, kind: str, *, non_retryable: bool = True) -> ApplicationError:
     return ApplicationError(error.detail, problem(error), type=kind, non_retryable=non_retryable)
+
+
+def plan_failed(error: ApiError) -> ApplicationError:
+    """What ``print_plan`` raises for ``error``: a failure Temporal does not try again,
+    but for a layout that a busy server did not end (`bambuddy/layout_child.py`,
+    #10276). Nothing was laid out then, and a later attempt reuses what an earlier one
+    uploaded."""
+    return raised_as(error, FAILED, non_retryable=error.type != LAYOUT_BUSY_PROBLEM)
 
 
 class PrintActivities:
@@ -458,7 +467,12 @@ class PrintActivities:
 
     @activity.defn(name="print_plan")
     async def plan(self, input: PlanInput) -> PlannedRun:
-        """The upload and every plate resolved; nothing sliced yet."""
+        """The upload and every plate resolved; nothing sliced yet. It reads and lays
+        out the print's 3MF, so it runs in one of the process's file slots (#10237)."""
+        async with holding_a_file():
+            return await self._plan(input)
+
+    async def _plan(self, input: PlanInput) -> PlannedRun:
         settings = await self._settings()
         # The check's decision (`lan_start`, D2): a native run builds no client (D3).
         native = input.accepted.prepared.lan_start
@@ -500,7 +514,7 @@ class PrintActivities:
                     )
                 )
         except ApiError as error:
-            raise raised_as(error, FAILED) from None
+            raise plan_failed(error) from None
         return await asyncio.to_thread(plate_clear_of, planned, self.d.settings_store, settings)
 
     async def _sb_spools(
@@ -760,7 +774,7 @@ class PrintActivities:
                 logger.warning(
                     "run %s queued without a Bambuddy link: %s", input.run_id, error.detail
                 )
-        result = finish_run(config, planned, input.outcomes, input.queued)
+        result = finish_run(config, planned, input.outcomes, input.queued, input.slice_warnings)
         # #5627: what the copy was laid out with, for the print record; #2998: and the
         # process settings the request set, so a reprint sends them again.
         return result.model_copy(

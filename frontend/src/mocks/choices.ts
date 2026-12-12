@@ -84,6 +84,24 @@ export const choicesView: ChoicesView = {
     '0.8': [],
   },
   model_choices: { printer_id: null, filament_plan: [] },
+  // #9991 — Bambuddy's path: ScadBuddy's own process presets are not applied, so none is listed.
+  own_process_presets: {},
+  own_process_presets_applied: false,
+}
+
+/** #9991 — ScadBuddy's own process presets by nozzle size, each chosen by its `sb-<id>` ref. */
+export const ownProcessPresets: NonNullable<ChoicesView['own_process_presets']> = {
+  '0.2': [{ ref: 'sb-31', name: 'Fine text 0.08mm @H2C 0.2 nozzle' }],
+  '0.4': [{ ref: 'sb-32', name: 'Strong walls 0.20mm @H2C' }],
+  '0.6': [{ ref: 'sb-33', name: 'Quick draft 0.30mm @H2C 0.6 nozzle' }],
+  '0.8': [{ ref: 'sb-34', name: 'Vase 0.40mm @H2C 0.8 nozzle' }],
+}
+
+/** The native slicer's view (`native_choices_for`): Bambu's processes, and ScadBuddy's own applied. */
+export const nativeChoicesView: ChoicesView = {
+  ...choicesView,
+  own_process_presets: ownProcessPresets,
+  own_process_presets_applied: true,
 }
 
 /** What `POST /print/outputs/{id}/run` answers: the spool-first run only slices and queues. */

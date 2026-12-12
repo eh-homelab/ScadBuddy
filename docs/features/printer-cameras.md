@@ -187,7 +187,9 @@ settings `SCADBUDDY_CAMERA_EDGE_WHEP_URL`, `SCADBUDDY_CAMERA_EDGE_HLS_URL`,
 [§6.7](../superpowers/specs/2026-11-23-printer-camera-recording-design.md#67-live-view)).
 Otherwise the page shows Bambuddy's MJPEG view, but only for a printer that is not on the
 native path: the native path asks Bambuddy nothing, so such a printer shows no camera
-(`PrinterCamera.tsx` `canShowCamera`).
+(`PrinterCamera.tsx` `canShowCamera`). A printing row on History offers the same camera
+under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by the same
+`canShowCamera`, and plays its stream while the row is on screen.
 
 - **The proxy** (`api/camera.py`). The browser calls only the API's origin. The API forwards
   to the edge with HTTP Basic auth of the edge read user on every call, and forwards no
@@ -276,8 +278,8 @@ The hooks need `curl`, so the camera images take the release binary on
   `auth/exchange.py` `SERVICE_ACCOUNTS` (`scadbuddy-camera`, `scadbuddy-camera-relay`,
   `scadbuddy-camera-edge`); the browser's routes `backend/scadbuddy/api/camera.py` and
   `api/streaming.py` (`ClosingStreamingResponse`).
-- Frontend: `frontend/src/components/prints/LivePlayer.tsx`, `hlsLoader.ts`, `printers/PrinterCamera.tsx`
-  (`CameraLive`, `CameraFeeds`), `src/mocks/features/camera.ts`.
+- Frontend: `frontend/src/components/prints/LivePlayer.tsx`, `hlsLoader.ts`, `JobMedia.tsx`,
+  `printers/PrinterCamera.tsx` (`CameraLive`, `CameraFeeds`, `CameraStream`), `src/mocks/features/camera.ts`.
 - Agent: `agent/src/tools/print.ts` `get_printer_camera_state` (`read`) and
   `reconnect_printer_camera` (`write`: it restarts ScadBuddy's own pull and sends nothing to the
   printer, so it needs no approval). The live routes are `NOT_A_TOOL` entries in

@@ -315,3 +315,28 @@ func TestAReadOfAGoneRequestLogsNothing(t *testing.T) {
 		t.Errorf("a live request logged %q", logged.String())
 	}
 }
+
+// Plan ruling 12: ForkChanges names each process value by its dotted key, as Python's
+// fork_changes does in the vectors.
+func TestForkChangesFlattensProcessValues(t *testing.T) {
+	seen := false
+	for _, c := range casesOf(t, forkVectors(t), "behind") {
+		atPin, now := member(c, "at_pin").(jsonv.Object), member(c, "now").(jsonv.Object)
+		if !atPin.Has(processOverrides) && !now.Has(processOverrides) {
+			continue
+		}
+		seen = true
+		got, want := changesText(ForkChanges(atPin, now)), jsonv.Dumps(member(c, "changes"))
+		if got != want || !strings.Contains(want, `"key":"`+processPrefix) {
+			t.Errorf("%s: ForkChanges\n got %s\nwant %s", member(c, "name"), got, want)
+		}
+	}
+	if !seen {
+		t.Fatal("no fork vector holds process values")
+	}
+	doc := jsonv.MustParse(`{"name":"F","process_overrides":{"outer_wall_speed":"200","wall_loops":["2"]},"a":"1"}`).(jsonv.Object)
+	want := `{"name":"F","process_overrides.outer_wall_speed":"200","process_overrides.wall_loops":["2"],"a":"1"}`
+	if got := jsonv.Dumps(Flat(doc)); got != want {
+		t.Errorf("Flat\n got %s\nwant %s", got, want)
+	}
+}

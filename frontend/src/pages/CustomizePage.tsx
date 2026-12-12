@@ -52,6 +52,7 @@ import {
   type InputsExtra,
   type JsonObject,
 } from '../lib/inputs'
+import { savedOutputOf } from '../lib/savedOutput'
 import { migrateIfOld, type MigrateOutcome } from '../lib/useMigratedInputs'
 import { applyPreset, presetInputs } from '../lib/presets'
 import { saveOutput } from '../lib/saveOutput'
@@ -499,12 +500,22 @@ export function CustomizePage() {
     (job.model_version ?? null) === (reopenedOutput.model_version ?? null) &&
     sameJson(job.params, { ...defaultValues(schema), ...reopenedOutput.params }) &&
     sameJson(extra, reopenedInputs.extra)
+  // #10192 — the same for an output of an earlier visit that nothing reopened: after a
+  // reload the page knows of no Generate, but the model's saved outputs may hold one of
+  // exactly what is on screen (`savedOutputOf`). Download, Send and Print act on it.
+  const doneJob = upToDate && job?.status === 'done' ? job : undefined
+  const savedBefore = useMemo(
+    () => (schema && doneJob ? savedOutputOf(outputsState.data ?? [], doneJob, defaultValues(schema), extra, inputsVersion) : undefined),
+    [outputsState.data, doneJob, schema, extra, inputsVersion],
+  )
   const output =
     settled && !invalid && saved && saved.jobId === job?.id && sameJson(saved.extra, extra)
       ? saved.output
       : reopenedOnScreen
         ? reopenedOutput
-        : undefined
+        : settled && !invalid
+          ? savedBefore
+          : undefined
 
   // #289 — a multi-plate render is checked plate by plate.
   const targets = useMemo(() => fitTargets(job), [job])

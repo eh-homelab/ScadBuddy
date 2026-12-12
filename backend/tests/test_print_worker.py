@@ -26,6 +26,9 @@ from scadbuddy import worker as worker_module
 from scadbuddy.bambuddy import operations as bambuddy_operations
 from scadbuddy.bambuddy import output_reader
 from scadbuddy.bambuddy import print_run as print_run_module
+from scadbuddy.bambuddy import send as send_module
+from scadbuddy.bambuddy.file_slots import LAYOUT_ACTIVITY_TIMEOUT
+from scadbuddy.bambuddy.layout_child import ChildLayouts
 from scadbuddy.bambuddy.print_run import RunRoute, run_route
 from scadbuddy.core.pg_listener import PgListener
 from scadbuddy.core.secrets import load_kek
@@ -45,6 +48,7 @@ from scadbuddy.print_library.ids import NATIVE_ID_BASE
 from scadbuddy.printers.models import LanLink, PrinterCreate, PrinterPatch
 from scadbuddy.printers.reports import PrinterReportStore
 from scadbuddy.printers.store import PrinterStore
+from scadbuddy.render import repair as repair_module
 from scadbuddy.slicing import catalogue as native_catalogue_module
 from scadbuddy.worker import (
     ApiUrlMissingError,
@@ -310,6 +314,35 @@ async def test_the_print_worker_never_drains(
 
 
 @pytest.mark.requires_postgres
+async def test_the_print_worker_lays_out_in_child_processes_and_keeps_no_repaired_file(
+    pg_conninfo: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10237: while it serves, its layouts are `ChildLayouts` and its repairer's files
+    are not kept in the process; both go back as they were when it stops."""
+    serving: dict[str, Any] = {}
+
+    async def serve(_client: Any, _workers: Any, _stop: Any, **_kwargs: Any) -> None:
+        serving.update(layouts=send_module._LAYOUTS, keeps=repair_module._KEEPS_REMOTE)
+
+    monkeypatch.setattr(worker_module, "_serve_versioned", serve)
+    monkeypatch.setattr(worker_module, "bambuddy_worker", lambda *_a, **_k: "bambuddy")
+    monkeypatch.setattr(worker_module, "follow_worker", lambda *_a, **_k: "follow")
+    before = (send_module._LAYOUTS, repair_module.repairer(), repair_module._KEEPS_REMOTE)
+
+    await run_print_worker(
+        print_settings(pg_conninfo, tmp_path, revision="b1"),
+        health_port=None,
+        client=cast(Client, object()),
+        crud=static_print_crud(),
+    )
+
+    assert isinstance(serving["layouts"], ChildLayouts)
+    assert serving["keeps"] is False
+    after = (send_module._LAYOUTS, repair_module.repairer(), repair_module._KEEPS_REMOTE)
+    assert after == before
+
+
+@pytest.mark.requires_postgres
 async def test_the_print_worker_serves_before_the_native_catalogue_is_built(
     pg_conninfo: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -463,6 +496,8 @@ async def test_the_print_workers_background_slice_takes_a_native_printers_route(
         monkeypatch.setattr(deps.settings_store, "load", lambda *args, **kwargs: hot_path)
         [kinds] = built
         [preview] = [kind for kind in kinds if kind.name == "preview_slice"]
+        # #10276: its run lays the file out, so it has the layout's time.
+        assert preview.run_timeout == LAYOUT_ACTIVITY_TIMEOUT
         request = {
             "library_file_id": NATIVE_ID_BASE + 1,
             "request": {

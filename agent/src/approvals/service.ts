@@ -60,7 +60,8 @@ import type { ApprovalRoutes, NewApprovalRow } from './crudApprovals.js'
 // like any other (so `authorize` refuses self-approval here too); and
 // `confirm_action` runs it only when `consumePrepared()` returns the row:
 // approved, unused, not voided, within `usable_until`, same principal, same
-// input hash, in one UPDATE, so it is used exactly once. Nothing parks for
+// input hash, in one UPDATE, so one confirm at a time uses it. A use whose action
+// answered that it may still run is given back (`releasePrepared`, #9994). Nothing parks for
 // these: a confirm before the decision answers "pending" and the client asks
 // again.
 
@@ -670,6 +671,16 @@ export class ApprovalService {
     if (!isUuid(id)) return undefined
     const used = await this.deps.routes.consume(id, by, hash)
     return used ? record(used) : undefined
+  }
+
+  /**
+   * Gives back the use `consumePrepared` made at `usedAt` (#9994), when the action answered that
+   * it may still run, so `confirm_action` can send it again. Only that use, only while the
+   * approval is approved and not withdrawn; `usable_until` is checked again at the next use.
+   */
+  async releasePrepared(id: string, by: Owner, hash: string, usedAt: string): Promise<boolean> {
+    if (!isUuid(id)) return false
+    return (await this.deps.routes.release(id, by, hash, usedAt)) !== undefined
   }
 
   /**

@@ -1,7 +1,7 @@
 package printgroups
 
 // Roots maps each id that appears in upstreams, as a key or as a value, to the root of its
-// family, as library/families.py family_roots does: a duplicate records its source as
+// family: a duplicate records its source as
 // upstream, so copies of copies share one root; a deleted upstream still roots its copies
 // by its id; a cycle (a hand edit can make one) has the smallest id of the cycle as its
 // root, so every member of the cycle, and every chain that leads into it, resolves to it.

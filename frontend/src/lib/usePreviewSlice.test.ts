@@ -40,6 +40,84 @@ describe('usePreviewSlice on the native slicer', () => {
     vi.restoreAllMocks()
   })
 
+  it.each(['native', 'bambuddy'] as const)(
+    'says the slice starts until the request that starts it answers, on the %s slicer (#10287)',
+    async (slicer) => {
+      let answer: (value: PreviewStarted) => void = () => undefined
+      vi.spyOn(api, 'previewSlice').mockReturnValue(
+        new Promise<PreviewStarted>((resolve) => {
+          answer = resolve
+        }),
+      )
+      // A read of the running slice that says its slicer prepares: not the start.
+      vi.spyOn(api, 'getPreviewSlice').mockResolvedValue({ ...running(null, slicer), preparing: true })
+      const { result, unmount } = renderHook(() => usePreviewSlice(source, request))
+
+      await advance(RESLICE_DEBOUNCE_MS)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.starting).toBe(true)
+
+      await act(async () => {
+        answer(started(slicer))
+        await Promise.resolve()
+      })
+      await advance(0)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.starting).toBe(false)
+      unmount()
+    },
+  )
+
+  it.each(['answers', 'fails'] as const)(
+    'keeps saying the slice starts when an older start %s after new choices started another (#10298)',
+    async (outcome) => {
+      const starts: { resolve: (value: PreviewStarted) => void; reject: (cause: unknown) => void }[] = []
+      vi.spyOn(api, 'previewSlice').mockImplementation(
+        () =>
+          new Promise<PreviewStarted>((resolve, reject) => {
+            starts.push({ resolve, reject })
+          }),
+      )
+      vi.spyOn(api, 'getPreviewSlice').mockResolvedValue(running(null, 'native'))
+      const { result, rerender } = renderHook(({ wanted }) => usePreviewSlice(source, wanted), {
+        initialProps: { wanted: request },
+      })
+      await advance(RESLICE_DEBOUNCE_MS)
+      expect(starts).toHaveLength(1)
+
+      rerender({ wanted: { ...request, copies: 2 } as PrintRunRequest })
+      await advance(RESLICE_DEBOUNCE_MS)
+      expect(starts).toHaveLength(2)
+      expect(result.current.starting).toBe(true)
+
+      await act(async () => {
+        if (outcome === 'answers') starts[0]?.resolve(started('native'))
+        else starts[0]?.reject(new Error('down'))
+        await Promise.resolve()
+      })
+      await advance(0)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.starting).toBe(true)
+      expect(result.current.error).toBeNull()
+
+      await act(async () => {
+        starts[1]?.resolve(started('native'))
+        await Promise.resolve()
+      })
+      await advance(0)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.starting).toBe(false)
+    },
+  )
+
+  it('stops saying the slice starts when the start fails (#10287)', async () => {
+    vi.spyOn(api, 'previewSlice').mockRejectedValue(new Error('down'))
+    const { result } = renderHook(() => usePreviewSlice(source, request))
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(result.current.slicing).toBe(false)
+    expect(result.current.starting).toBe(false)
+  })
+
   it('follows the progress of each read while the slice runs, one read per event (#265)', async () => {
     vi.spyOn(api, 'previewSlice').mockResolvedValue(started('native'))
     const read = vi
@@ -265,6 +343,35 @@ describe('usePreviewSlice: Reslice (#4433)', () => {
     expect(start).toHaveBeenCalledTimes(3)
     expect(start).toHaveBeenLastCalledWith('out-1', request, true)
     expect(result.current.error).toBeNull()
+  })
+
+  it('names the failed mesh repair of a slice, until the next slice starts (#10219)', async () => {
+    const failed = new ApiError({
+      type: 'https://scadbuddy.dev/problems/mesh-repair-failed',
+      title: 'Service Unavailable',
+      status: 503,
+      detail: 'The mesh repair failed, so the file was not sliced or sent: the mesh repair failed: ConnectTimeout. Try again, or turn off "Repair the mesh" to use the file as it is.',
+      reason: 'mesh_repair_failed',
+      repair_detail: 'the mesh repair failed: ConnectTimeout',
+    })
+    const start = vi
+      .spyOn(api, 'previewSlice')
+      .mockRejectedValueOnce(failed)
+      .mockRejectedValueOnce(new ApiError(502, 'slice job not found or expired'))
+    const { result } = renderHook(() => usePreviewSlice(source, request))
+    expect(result.current.repairFailure).toBeNull()
+    await advance(RESLICE_DEBOUNCE_MS)
+
+    expect(result.current.error).toBe(failed.detail)
+    expect(result.current.repairFailure).toBe('the mesh repair failed: ConnectTimeout')
+    expect(result.current.canReslice).toBe(true)
+
+    // Another failure is not the repair's.
+    act(() => result.current.reslice())
+    await advance(0)
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(result.current.error).toBe('slice job not found or expired')
+    expect(result.current.repairFailure).toBeNull()
   })
 
   it('keeps the shown slice stale after a failed native Reslice of the same job, until a slice completes', async () => {

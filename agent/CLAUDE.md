@@ -421,6 +421,13 @@ opens every one and seals it again byte for byte).
     dismiss tool (D10). The resolve tool's errors name the Go route's code (`resolveOk`: only a code
     of `RESOLVE_CODES`, #8489), and a 404 with no code says the area `unknown-trays` is off.
     Tests: `test/filament.test.ts`.
+  - Mesh checks (#10216): `src/tools/meshChecks.ts`. `meshCheckOf` reads
+    `GET /api/v1/render-checks/{output_id}` and `get_output` and `render_model` (with
+    `save_output`) add its summary as `mesh_check`: the state (`pending` while the check runs)
+    and the findings of the stored report. A read that fails is said in the answer (`unread`)
+    and does not fail the tool. `get_render_job` says a finished job is checked once it is
+    saved. `list_mesh_checks` (`read`) lists the notices that wait and `dismiss_mesh_check`
+    (`write`) closes one. Tests: `test/meshChecks.test.ts`.
   - Devices (#8244): `device_list` (read), `device_call` (read for `nfc.read`, `code.scan` and
     `camera.capture`; `nfc.write` needs the caller's `outward` tier) and `device_call_confirm`
     (`outward`, `approval: 'none'`) are in `src/tools/devices.ts`, over Go core's device routes
@@ -647,15 +654,16 @@ opens every one and seals it again byte for byte).
     and needs the binding (none is `no_messaging_plugin`) but no contact.
   - Filament presets (#7204): `filament_preset_list`, `filament_preset_get` and `filament_preset_diff` (all `read`),
     and `filament_preset_copy`, `filament_preset_update`, `filament_preset_restore` (#9989),
-    `filament_preset_fork`, `filament_preset_pull`, `filament_preset_detach`, `filament_preset_rebase` (#9990)
-    and `filament_preset_mirror` (`outward`; a stale write is `version_moved`, which `presetOk` answers with the
+    `filament_preset_fork`, `filament_preset_pull`, `filament_preset_detach`, `filament_preset_rebase` (#9990),
+    `filament_preset_delete` (#10123) and `filament_preset_mirror` (`outward`; a stale write is `version_moved`, which `presetOk` answers with the
     current version, and a pull whose base moved is `base_moved`, answered with `current_base_version`)
     in `tools/filament.ts`. They call Go core's routes under `/api/v1/filament/presets`
     (`tools/go/core/internal/filamentpresets`), which Python does not serve, so each has
     `routes: []`. The writes other than the mirror take an optional commit `message`, checked as core checks
     it (`presetMessage`), and send an `Idempotency-Key`
     (`idempotencyKey(ctx)`, so a repeat of one call gets the first answer; core answers 428 with none);
-    `filament_preset_mirror` needs none. They are outward (`test/filament.test.ts` checks the tier in
+    `filament_preset_mirror` needs none. Each write by `preset_id` but the mirror reads the preset first and refuses a
+    process preset with a `ToolError` that names its `process_preset_*` twin (#9991). They are outward (`test/filament.test.ts` checks the tier in
     classic and durable modes), so a person approves them first, and they write Bambuddy as well
     through the mirror while the setting `filament_preset_mirror` is on.
     A pull's `take_base` names the conflicts that take the base's value; `filament_preset_get` and
@@ -667,11 +675,35 @@ opens every one and seals it again byte for byte).
     422 `key_refused`, `key_inherited` and `not_a_conflict` (each with the `key`), `invalid_input` and
     `idempotency_key_reused`; 404 `preset_not_found`, `version_not_found`, `base_not_found` and `type_not_found` (a fork's `type_id`);
     503 `writes_not_configured` (core has no Temporal address) and `preset_write_pending` (the
-    write may still run: the descriptions say to read the presets before a repeat). Core refuses
+    write may still run: the descriptions say to read the presets before a repeat). A delete (#10123) sends
+    `expected_version` in the query and adds 409 `preset_in_use` (with `used_by`, which `presetOk` names in its
+    error), 409 `mirror_busy`, 409 `preset_busy` and 502 `bambuddy_failed`. Core refuses
     an update, restore, pull, detach or re-base of a preset that is not `manual`; a fork's base may be of any
     source. A 404 with no `code` means core does not serve the area yet. `presetOk` then
-    throws a `ToolError` that names the area `filament-presets`. Tests: `test/filament.test.ts`
-    and the wire fixture `test-fixtures/filament/preset-wire.json`.
+    throws a `ToolError` that names the area `filament-presets`. A filament preset's process value
+    (#9992) is the `set` or `unset` key `process_overrides.<key>`, passed to core as given; a bare
+    `process_overrides` is core's 422 `key_refused`. A print's switch "Apply filament process values" is
+    `filament_process_values` on `print_output` (omitted: the remembered choice, else on; sent only
+    when off), `order_item_quote`'s `slice` and `remember_model_print_choices` (`print.ts`
+    `filamentProcessValues`). Tests: `test/filament.test.ts`, `test/libraryPrint.test.ts`,
+    `test/orders.test.ts` and the wire fixture `test-fixtures/filament/preset-wire.json`.
+  - Process presets (#9991): `process_preset_list`, `process_preset_get`, `process_preset_diff` and
+    `process_preset_system_list` (all `read`), and `process_preset_from_system`, `process_preset_copy`,
+    `process_preset_update`, `process_preset_restore`, `process_preset_fork`, `process_preset_pull`,
+    `process_preset_detach`, `process_preset_rebase` and `process_preset_delete` (`outward`) in
+    `tools/processPresets.ts`. A process
+    preset is a `filament_presets` row of `kind` `process`, so the tools call the same Go routes as the filament
+    preset tools (`routes: []`; `presetOk`, `presetMessage` and `withMessage` are `tools/filament.ts`'s), with
+    `?kind=process` on the list and `GET …/presets/system?kind=process` and `POST …/presets/from-system` for
+    Bambu's own process presets. `process_preset_get`, `process_preset_diff` and every write that takes a `preset_id` read the preset first and
+    refuse one of another `kind` with a `ToolError` that names the `filament_preset_*` twin. Their answers carry
+    `ui_path` as the filament presets' do. There is no mirror tool: the mirror selects `kind = 'filament'` only
+    (`backend/tests/filament/test_preset_mirror.py` `test_a_process_preset_is_never_mirrored`). A print chooses one as `process_name: "sb-<id>"`, applied only when ScadBuddy
+    slices (`print.ts`; `get_print_choices` answers `own_process_presets` and `own_process_presets_applied`); `print_output`
+    drops a remembered one that `own_process_presets` does not list for the size, prints at the remembered tier and
+    says so in `process_note`, and sends an explicit one as given. The
+    new codes are `kind_mismatch`, `system_preset_not_found` and `no_system_presets`. Tests:
+    `test/processPresets.test.ts`.
   - The inventory (#7067, `docs/features/inventory.md`): `tools/inventory.ts`, the `inventory_*` tools
     (kinds, items, lots, units, moves, and `inventory_operation_get`, which reads a write that answered 202), `read` for the lists and gets and
     `write` for the rest, `inventory_lot_recost` included (Ruling 8); each answer but that one's carries `ui_path`
