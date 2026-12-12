@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { ACCEPTING_MS, command, reattach, reattachFollowing, RESPOND_ASYNC } from './command.js'
 import { binaryImage } from './binary.js'
 import type { BackendClient } from '../api/backend.js'
+import type { components } from '../api/schema.js'
 import { ok } from './call.js'
 import { outputId, slug } from './common.js'
 import { type ApprovalNeeds, defineTool, idempotencyKey, json, type Tool, type ToolContext, ToolError, toolErrorText } from './registry.js'
@@ -130,13 +131,17 @@ export function setupPhrase(args: {
   print_sequence?: string | undefined
   process_overrides?: Record<string, unknown> | undefined
   filament_settings?: Record<string, Record<string, unknown>> | undefined
+  filament_process_values?: boolean | undefined
+  repair_mesh?: boolean | undefined
 }): string {
   return (
     supportsPhrase(args.supports) +
     towerPhrase(args.prime_tower) +
     (args.print_sequence === undefined ? '' : `, printed ${args.print_sequence}`) +
     processOverridesPhrase(args.process_overrides) +
-    filamentSettingsPhrase(args.filament_settings)
+    filamentSettingsPhrase(args.filament_settings) +
+    (args.filament_process_values === false ? ', without the filament process values' : '') +
+    (args.repair_mesh === true ? ', with the mesh repaired first' : '')
   )
 }
 
@@ -269,9 +274,154 @@ export function followed(run: PrintRun) {
   }
 }
 
+/** #10166: what the analyzers found over a print, as print_output answers it. */
+type PrintAnalysis = {
+  headline: string
+  findings: { key: string; severity: string; title: string; message: string; status: string; fixes: string[] }[]
+  skipped: { id: string; title: string; missing: string[] }[]
+  /** #10191: which mesh the mesh checks judged; `repaired` for a print that repairs it. */
+  mesh: string
+  /** #10218: why the repair the print asks for did not run on the file; set with `mesh: not_repaired`. */
+  mesh_skipped?: string
+  /** #10218: what `mesh: not_repaired` means for the findings, in words. */
+  mesh_note?: string
+}
+
+/**
+ * #10218: said with `mesh: not_repaired`, by the report's `mesh_skipped` (backend
+ * `render/repair.py` `FileSkip`). The findings are then the file's as found. A repair
+ * that could not run (`unavailable`) has no note: it starts no print (#10219).
+ */
+export const MESH_NOT_REPAIRED_NOTES: Record<string, string> = {
+  layout: 'The mesh was not repaired, because ScadBuddy did not lay out this file. The mesh checks judged the mesh as found.',
+  too_large: 'The mesh was not repaired, because the file is too large. The mesh checks judged the mesh as found.',
+  unreadable: 'The mesh was not repaired, because the repair cannot read the file. The mesh checks judged the mesh as found.',
+}
+export const MESH_NOT_REPAIRED_NOTE = 'The mesh was not repaired. The mesh checks judged the mesh as found.'
+
+/** The request fields the analyzers judge a print by (backend `api/accepted_fixes.py` `analysis_request`). */
+type AnalysedRun = Pick<
+  components['schemas']['AnalysisRequest'],
+  | 'printer_id'
+  | 'printer'
+  | 'filament_plan'
+  | 'choices'
+  | 'plate_id'
+  | 'all_plates'
+  | 'copies'
+  | 'options'
+  | 'path'
+  | 'prime_tower'
+  | 'print_sequence'
+  | 'supports'
+  | 'process_overrides'
+  | 'repair_mesh'
+>
+
+/**
+ * #10166: the analyzers over the print as it will run, before anything is sliced. An
+ * open error-severity finding refuses the print: a person decides it first, by an
+ * accepted fix or an `ignore` decision, as the print dialog records its decisions. A
+ * failed read of the analyzers fails the call, so no print starts unchecked.
+ *
+ * #10191: a print that repairs the mesh is judged on the repaired mesh, as the print
+ * dialog judges it. While the repair runs the report holds no mesh finding
+ * (`mesh: repair_pending`), so it is read again, at most `REPAIR_CHECKS` times; a
+ * repair that outlasts them refuses the print, which the mesh checks did not judge.
+ *
+ * #10194: the run answers before a large file's mesh is measured (`geometry_pending`,
+ * the mesh checks in `skipped`). It is read again the same way, and a measurement
+ * that outlasts the reads refuses the print.
+ *
+ * #10219: a repair that could not run (`mesh: not_repaired`, `mesh_skipped:
+ * unavailable`) refuses the print too: its slice would end with the backend's
+ * `mesh_repair_failed` problem.
+ */
+async function analysePrint(ctx: ToolContext, source: Source, name: string, request: AnalysedRun): Promise<PrintAnalysis> {
+  const read = () =>
+    ok(
+      ctx.backend.POST('/api/v1/analyzers/run', {
+        signal: ctx.signal,
+        body: {
+          target: source.kind === 'library' ? { library_file_id: source.id } : { output_id: source.id },
+          request,
+          detail: 'simple',
+        },
+      }),
+      `run the analyzers before printing ${name}`,
+    )
+  const waiting = (r: { mesh?: string; geometry_pending?: boolean }) =>
+    r.mesh === 'repair_pending' || r.geometry_pending === true
+  let report = await read()
+  for (let reads = 1; waiting(report) && reads < REPAIR_CHECKS; reads += 1) report = await read()
+  if (report.mesh === 'repair_pending') {
+    throw new ToolError(
+      `print ${name} was not started: the mesh repair of this file is still running, so the mesh checks did not ` +
+        'judge the repaired mesh. Call print_output again in a minute. Nothing was sliced or sent.',
+    )
+  }
+  if (report.geometry_pending === true) {
+    throw new ToolError(
+      `print ${name} was not started: the mesh of this file is still being measured, so the mesh checks did not ` +
+        'run. Call print_output again in a minute. Nothing was sliced or sent.',
+    )
+  }
+  if (report.mesh === 'not_repaired' && report.mesh_skipped === 'unavailable') {
+    // #10219: the print would end on the same repair at its slice, after a longer wait.
+    throw new ToolError(
+      `print ${name} was not started: the mesh repair could not run, and a print with \`repair_mesh\` on cannot start ` +
+        'without it. Call print_output again in a minute, or with `repair_mesh` false to print the file as it is ' +
+        '(the mesh checks then judge the mesh as found). Nothing was sliced or sent.',
+    )
+  }
+  const findings = report.diagnostics.map((row) => ({
+    key: row.key,
+    severity: row.severity,
+    title: row.title,
+    message: row.message,
+    status: row.status ?? 'open',
+    fixes: (row.fixes ?? []).map((fix) => fix.id),
+  }))
+  const blocking = findings.filter((row) => row.severity === 'error' && row.status === 'open')
+  if (blocking.length > 0) {
+    // The narrowest scope a decision about this print is stored at.
+    const scope = report.scopes.at(-1)
+    throw new ToolError(
+      `print ${name} was not started: the analyzers report ${blocking.length} error finding${blocking.length === 1 ? '' : 's'} ` +
+        `that no decision covers: ${blocking.map((row) => `${row.key} (${row.message})`).join('; ')}. ` +
+        'Show them to the user. To print anyway after the user agrees, record an `ignore` decision for each with ' +
+        `record_analyzer_decision${scope ? ` (scope ${JSON.stringify({ kind: scope.kind, key: scope.key })} is this print's)` : ''}, ` +
+        'or accept one of its fixes (preview_analyzer_fix, apply_analyzer_fix) and name the decision in ' +
+        '`accepted_fixes`; then call print_output again. Nothing was sliced or sent.',
+    )
+  }
+  return {
+    headline: report.summary.headline,
+    findings,
+    skipped: (report.skipped ?? []).map((row) => ({ id: row.id, title: row.title, missing: row.missing.map((input) => input.name) })),
+    mesh: report.mesh ?? 'as_found',
+    ...(report.mesh === 'not_repaired'
+      ? {
+          ...(report.mesh_skipped ? { mesh_skipped: report.mesh_skipped } : {}),
+          mesh_note: MESH_NOT_REPAIRED_NOTES[report.mesh_skipped ?? ''] ?? MESH_NOT_REPAIRED_NOTE,
+        }
+      : {}),
+  }
+}
+
 /** A failed run is the tool's error, in the backend's own words; a running one says how to follow it. */
-function runOutcome(run: PrintRun, ctx: ToolContext, tower?: TowerAnswer) {
-  const extra = tower === undefined ? {} : { prime_tower: tower }
+function runOutcome(
+  run: PrintRun,
+  ctx: ToolContext,
+  tower?: TowerAnswer,
+  processNote?: string,
+  analysis?: PrintAnalysis,
+) {
+  const extra = {
+    ...(tower === undefined ? {} : { prime_tower: tower }),
+    ...(processNote === undefined ? {} : { process_note: processNote }),
+    ...(analysis === undefined ? {} : { analysis }),
+  }
   if (run.status === 'failed') {
     const error = run.error
     // #6758: a slice the prime tower failed names the way to move it first.
@@ -312,30 +462,56 @@ const NO_FREE_SPOT_NOTE =
   'prime_tower), turn off "No sparse layers", or move the objects, then print again.'
 
 /**
+ * #10166, #10194: how many times `moveTower` reads the check while it answers
+ * `mesh_repair_pending` or `prime_tower_pending`. Each read waits in the backend for the repair
+ * (`print_run.py` `CHECK_REPAIR_WAIT_S`) or the tower's judgement (`CHECK_TOWER_WAIT_S`), so no
+ * pause is added here.
+ */
+export const REPAIR_CHECKS = 60
+
+/** #10166: the answer's note when the file's mesh repair outlasted every check. */
+const REPAIR_PENDING_NOTE =
+  'The mesh repair of this file is still running, so the prime tower was not checked or moved. ' +
+  'The print repairs the file itself. To have the tower checked first, call print_output again in a minute.'
+
+/** #10194: the answer's note when the tower's judgement outlasted every check. */
+const TOWER_PENDING_NOTE =
+  'ScadBuddy is still checking where the prime tower stands in this file, so the tower was not moved. ' +
+  'The print goes on. To have the tower checked first, call print_output again in a minute.'
+
+/**
  * #6758: the print dialog's check before the slice (`POST …/check`) for `body`, and, when a
  * prime tower conflicts and the check finds a free spot, its fix written into
  * `body.process_overrides` (`wipe_tower_x`/`_y`, over the caller's), as the dialog's "Move the
- * prime tower" writes it. The run then takes it.
+ * prime tower" writes it. The run then takes it. A check that says the file's mesh repair
+ * still runs (#10166), or that the tower is still judged (#10194), has no verdict of the
+ * tower, so it is read again, at most `REPAIR_CHECKS` times.
  */
 async function moveTower(
   ctx: ToolContext,
   source: ReturnType<typeof sourceOf>,
   body: { process_overrides?: Record<string, unknown> } & Record<string, unknown>,
 ): Promise<TowerAnswer> {
-  const verdict = await ok(
-    source.kind === 'library'
-      ? ctx.backend.POST('/api/v1/print/library/{file_id}/check', {
-          params: { path: { file_id: source.id } },
-          signal: ctx.signal,
-          body: body as never,
-        })
-      : ctx.backend.POST('/api/v1/print/outputs/{output_id}/check', {
-          params: { path: { output_id: source.id } },
-          signal: ctx.signal,
-          body: body as never,
-        }),
-    'check the prime tower',
-  )
+  const read = () =>
+    ok(
+      source.kind === 'library'
+        ? ctx.backend.POST('/api/v1/print/library/{file_id}/check', {
+            params: { path: { file_id: source.id } },
+            signal: ctx.signal,
+            body: body as never,
+          })
+        : ctx.backend.POST('/api/v1/print/outputs/{output_id}/check', {
+            params: { path: { output_id: source.id } },
+            signal: ctx.signal,
+            body: body as never,
+          }),
+      'check the prime tower',
+    )
+  let verdict = await read()
+  const pending = () => verdict.mesh_repair_pending === true || verdict.prime_tower_pending === true
+  for (let reads = 1; pending() && reads < REPAIR_CHECKS; reads += 1) verdict = await read()
+  if (verdict.mesh_repair_pending) return { conflicts: [], moved: false, note: REPAIR_PENDING_NOTE }
+  if (verdict.prime_tower_pending) return { conflicts: [], moved: false, note: TOWER_PENDING_NOTE }
   const check = verdict.prime_tower
   const fix = check?.fix ?? null
   if (fix !== null) body.process_overrides = { ...(body.process_overrides ?? {}), ...fix }
@@ -393,8 +569,9 @@ export const settingValue = z.union([settingScalar, z.array(settingScalar)])
 
 /**
  * `PrintRunRequest.part_settings` (#5571): Bambu Studio process settings for the parts of one
- * filament slot, written into the laid-out 3MF as per-part overrides. Any key (#2998): the
- * backend's `PartSettings` keeps every key sent, with no allowlist or range check.
+ * filament slot, written into the laid-out 3MF as per-part overrides. Only a key Bambu Studio
+ * takes per part (#10024): the backend refuses any other (422), and `get_process_values` answers
+ * the keys as `part_keys`, so this schema holds no copy of them. No value or range check (#2998).
  */
 const SLOT_KEY = /^[1-9][0-9]*$/
 export const partSettings = z
@@ -408,9 +585,11 @@ export const partSettings = z
   .optional()
   .describe(
     'Slicer settings for the parts of one filament slot (#5571), keyed by slot id (from 1, as `filament_plan`), ' +
-      'e.g. {"2": {"top_shell_layers": 8}} for 8 top layers on slot 2\'s parts only. Any Bambu Studio process key ' +
-      'is accepted, with no allowlist, except the host-side ones (post_process, print_host*), which are dropped (#2998): e.g. top_shell_layers, wall_loops, sparse_infill_density (a number ' +
-      "is a percent), sparse_infill_pattern, ironing_type; the slicer judges each key and value. Each omitted " +
+      'e.g. {"2": {"top_shell_layers": 8}} for 8 top layers on slot 2\'s parts only. Only a key Bambu Studio takes ' +
+      "per part is accepted (#10024: get_process_values' `part_keys`); any other is refused (422), so set it for the " +
+      'whole print in process_overrides. Host-side keys (post_process, print_host*) are dropped (#2998). E.g. ' +
+      'top_shell_layers, wall_loops, sparse_infill_density (a number ' +
+      "is a percent), sparse_infill_pattern, ironing_type; the slicer judges each value. Each omitted " +
       "setting is the process's. An output and a library file take them; a library file's slot is the filament its " +
       "author gave the part, and a setting replaces the part's own value for that key. A slot no printed part of the " +
       'file is made in (one only painted on faces among them) is refused (422). A painted part takes the settings of ' +
@@ -604,6 +783,23 @@ export const primeTowerChoice = z
       'else the process (on whenever a plate uses more than one filament).',
   )
 
+/** #9992: "Apply filament process values", the switch the dialog, the quote and the remembered choice share. */
+export const filamentProcessValues = z
+  .boolean()
+  .describe(
+    "Whether a filament preset's process values (its `process_overrides.<key>` settings) reach the slice, per part and " +
+      'per slot (#9992). Off, none does. Only the native slicer applies them. Omit for the default, on',
+  )
+
+/** #10166: "Repair the mesh", the switch the dialog, the quote and the remembered choice share. */
+export const repairMesh = z
+  .boolean()
+  .describe(
+    'Whether the mesh is repaired before the slice (#10166): each part closed, loose specks and small floating ' +
+      'starts removed, and what dips below the bed trimmed. It changes the geometry that prints, never the stored ' +
+      'file. Omit for the default, off',
+  )
+
 export const PRINT_OUTPUT_INPUT = withSource({
   printer_id: z.number().int().optional(),
   printer: registryPrinter
@@ -632,7 +828,7 @@ export const PRINT_OUTPUT_INPUT = withSource({
     .optional(),
   nozzles: nozzles.optional().describe('One size for the job; a second entry is the other extruder'),
   tier: tier.optional(),
-  process_name: z.string().max(200).optional().describe('A Bambu process by name, in place of `tier`'),
+  process_name: z.string().max(200).optional().describe('A Bambu process by name or a ScadBuddy process preset as `sb-<id>` (process_preset_list; applied only when ScadBuddy slices, refused `no-process` when Bambuddy slices), in place of `tier`'),
   bed_type: z.string().max(64).optional(),
   // `catchall`, not `z.record`: see `params` in common.ts.
   filament_overrides: z
@@ -668,6 +864,26 @@ export const PRINT_OUTPUT_INPUT = withSource({
   part_settings: partSettings,
   process_overrides: processOverrides,
   filament_settings: filamentSettings,
+  filament_process_values: filamentProcessValues
+    .optional()
+    .describe(
+      "Whether a filament preset's process values apply to this print (#9992). Omitted, it is what the model or file " +
+        'remembers (get_print_choices `model_choices.filament_process_values`) when the call leaves another choice to the ' +
+        'dialog, else on. Sent only when off.',
+    ),
+  repair_mesh: repairMesh
+    .optional()
+    .describe(
+      'Whether the mesh is repaired before the slice (#10166): each part closed, loose specks and small floating ' +
+        'starts removed, what dips below the bed trimmed. Omitted, it is what the model or file remembers ' +
+        '(get_print_choices `model_choices.repair_mesh`) when the call leaves another choice to the dialog, else off. ' +
+        'Sent only when on. A sliced file takes none. On, the analyzers before the print judge the repaired mesh ' +
+        '(#10191; `analysis.mesh` is `repaired`). When the repair did not run on the file, `analysis.mesh` is ' +
+        '`not_repaired`, `analysis.mesh_skipped` is the reason and the findings are of the mesh as found (#10218). ' +
+        'A repair that could not run (`unavailable`) starts no print (#10219): call again in a minute, or with ' +
+        '`repair_mesh` false. A run or an operation that ends on a failed repair says so in its error ' +
+        '(`reason: mesh_repair_failed`), with the repair\'s own reason.',
+    ),
   move_prime_tower: z
     .boolean()
     .optional()
@@ -789,6 +1005,8 @@ function printSummary(args: PrintOutputArgs, printerName?: string, lan = false):
     `${partSettingsPhrase(args.part_settings)}` +
     `${processOverridesPhrase(args.process_overrides)}` +
     `${filamentSettingsPhrase(args.filament_settings)}` +
+    `${args.filament_process_values === false ? ', without the filament process values' : ''}` +
+    `${args.repair_mesh === true ? ', with the mesh repaired first' : ''}` +
     `${args.move_prime_tower ? ', moving the prime tower to a free spot when the slicer would refuse it' : ''}` +
     `${args.accepted_fixes?.length ? `, applying ${args.accepted_fixes.length} accepted analyzer fix${args.accepted_fixes.length === 1 ? '' : 'es'} (${args.accepted_fixes.join(', ')})` : ''}` +
     `${defaulted ? ' (other choices as the print dialog opens)' : ''}`
@@ -811,10 +1029,13 @@ export const printTools: Tool[] = [
       'Everything the print dialog offers for an output, or a Bambuddy library file (`library_file_id`), in ' +
       'one read: printers (and the one chosen), the installed nozzles, quality tiers and Bambu processes per ' +
       'nozzle size, filament presets per size, plate types with the one last printed on, the filament step ' +
-      "(as get_print_filaments), the model's (or the file's) remembered choices, and its plates by index and " +
+      "(as get_print_filaments), the model's (or the file's) remembered choices (`filament_process_values` among them, #9992: " +
+      'null or true is on; `repair_mesh`, #10166: null or false is off), and its plates by index and ' +
       'name (what each holds; `null` when nothing names it; empty, with `plates_error` saying why, when ' +
       'they cannot be read: then report that rather than assume plate 1), which ' +
-      'print_output takes as `plate_id`. What ' +
+      'print_output takes as `plate_id`. `own_process_presets` lists, per nozzle size, the ScadBuddy process ' +
+      'presets that fit it (each chosen as `process_name: "sb-<id>"`), and `own_process_presets_applied` is true only ' +
+      'when ScadBuddy slices the print: where it is false, a ScadBuddy process is not applied. What ' +
       'print_output fills omitted choices from.',
     input: withSource({
       printer_id: z.number().int().optional(),
@@ -867,14 +1088,15 @@ export const printTools: Tool[] = [
     description:
       'Every value of the Bambu Studio process preset these print choices resolve to (#2998): each key and the ' +
       'value it prints with when nothing overrides it, flattened over the preset\'s inherits chain. These are ' +
-      "the keys print_output's `process_overrides` (and part_settings, order_item_quote, remember_model_print_choices) " +
-      'most often set, but any other Bambu Studio key is accepted too: the slicer judges it. `resolved: false` ' +
+      "the keys print_output's `process_overrides` (and order_item_quote, remember_model_print_choices) " +
+      'most often set, but any other Bambu Studio key is accepted too: the slicer judges it. `part_keys` lists the ' +
+      'only keys `part_settings` takes, the ones Bambu Studio takes per part (#10024). `resolved: false` ' +
       'with a `reason` when the values could not be read. Labels and sections are not given: Bambu Studio keeps ' +
       'its option definitions in its binary.',
     input: z.object({
       nozzles: nozzles.optional().describe('As print_output takes them; omit for 0.4 mm standard'),
       tier: tier.optional().describe("Omit for 'standard'"),
-      process_name: z.string().max(200).optional().describe('A Bambu process by name, in place of `tier`'),
+      process_name: z.string().max(200).optional().describe('A Bambu process by name or a ScadBuddy process preset as `sb-<id>` (process_preset_list; applied only when ScadBuddy slices, refused `no-process` when Bambuddy slices), in place of `tier`'),
     }),
     risk: 'read',
     source: "Bambu Studio's process presets, from Bambuddy or the image's profiles",
@@ -1652,7 +1874,7 @@ export const printTools: Tool[] = [
       'the slicer settings per filament slot (`part_settings`, #5627), whether the print waits for ' +
       'each slot\'s colour (`force_colour_match`, #6218, #8683; nothing remembered is on), and any Bambu Studio ' +
       'process settings (`process_overrides`, #2998: every key accepted, the slicer judges it) and filament settings per ' +
-      'slot (`filament_settings`, #9179). Replaces the entry whole: an omitted ' +
+      'slot (`filament_settings`, #9179), and whether the filament presets\' process values apply (`filament_process_values`, #9992; nothing remembered is on), and whether the mesh is repaired before the slice (`repair_mesh`, #10166; nothing remembered is off). Replaces the entry whole: an omitted ' +
       'part is forgotten, and passing nothing forgets them all (get_print_choices shows the current ' +
       '`model_choices`). Settings per slot are kept per model or library file only, never by set_print_options: ' +
       "a slot number names one file's colour.",
@@ -1670,7 +1892,7 @@ export const printTools: Tool[] = [
         filament_plan: z.array(slotChoice).optional().describe('Only spools moved off the suggestion'),
         nozzles: z.array(nozzleChoice).max(2).optional(),
         tier: tier.nullable().optional(),
-        process_name: z.string().max(200).nullable().optional().describe('An Advanced-mode Bambu process, in place of a tier'),
+        process_name: z.string().max(200).nullable().optional().describe('An Advanced-mode Bambu process by name or a ScadBuddy process preset as `sb-<id>` (process_preset_list; applied only when ScadBuddy slices, refused `no-process` when Bambuddy slices), in place of a tier'),
         print_sequence: z
           .enum(['by layer', 'by object'])
           .nullable()
@@ -1692,6 +1914,14 @@ export const printTools: Tool[] = [
             "every key but the host-side ones is accepted, and the slicer judges it. They win over a filament profile's. " +
             'Omit to forget them.',
         ),
+        filament_process_values: filamentProcessValues
+          .nullable()
+          .optional()
+          .describe("Whether a filament preset's process values apply (#9992); omit or null for the default, on"),
+        repair_mesh: repairMesh
+          .nullable()
+          .optional()
+          .describe('Whether the mesh is repaired before the slice (#10166); omit or null for the default, off'),
       })
       .refine((o) => (o.slug === undefined) !== (o.library_file_id === undefined), {
         message: 'name one: slug or library_file_id',
@@ -1713,6 +1943,8 @@ export const printTools: Tool[] = [
         force_colour_match,
         process_overrides,
         filament_settings,
+        filament_process_values,
+        repair_mesh,
       },
       { backend },
     ) => {
@@ -1728,6 +1960,8 @@ export const printTools: Tool[] = [
         force_colour_match: force_colour_match ?? null,
         process_overrides: process_overrides ?? null,
         filament_settings: filament_settings ?? null,
+        filament_process_values: filament_process_values ?? null,
+        repair_mesh: repair_mesh ?? null,
       }
       if (library_file_id !== undefined) {
         return json(
@@ -1841,7 +2075,8 @@ export const printTools: Tool[] = [
       "the way the print dialog opens: the chosen printer, the model's (or file's) remembered nozzles, tier or " +
       "process and spools (else 0.4 mm with one flow for both sides, High Flow when either side has a High Flow " +
       "nozzle of that size and Standard otherwise, the Standard tier and the suggested spools), and the printer's " +
-      'preselected plate type. A choice the backend cannot resolve (mixed nozzle sizes, a slot with no ' +
+      'preselected plate type. A remembered ScadBuddy process preset (`sb-<id>`) that this print cannot apply falls ' +
+      'back to the remembered tier, and `process_note` in the answer says so. A choice the backend cannot resolve (mixed nozzle sizes, a slot with no ' +
       'spool or preset) is refused before anything is sliced. `project_id` files the print under a Bambuddy ' +
       'project: omit it for the default project (`last_project_id`), or pass null for "No project". ' +
       '`folder_id` (from list_print_projects\' `folders`) puts the 3MF in a library folder of no project ' +
@@ -1863,6 +2098,10 @@ export const printTools: Tool[] = [
       '`result` (warnings, queue item ids; over the LAN, `path: "native"` and a `follow` handle instead), or ' +
       'hands back the still-running run to poll with get_print_run. Then follow the print with ' +
       'get_print_progress. ' +
+      'Before anything is sliced the print analyzers judge the print (as run_analyzers does), and `analysis` in ' +
+      'the answer lists what they found. An open error finding refuses the print: after the user agrees, ' +
+      'ignore it with record_analyzer_decision or accept one of its fixes and name it in `accepted_fixes`, ' +
+      'then call again. ' +
       "A `printer` that links a Bambuddy printer is checked against the print's choices (as get_print_choices " +
       'reads them) before the approval and again before the run, to learn whether it prints over the LAN: ' +
       'if that read fails, the call fails with it and nothing is approved or sent. ' +
@@ -1875,6 +2114,7 @@ export const printTools: Tool[] = [
       'POST /api/v1/print/library/{file_id}/run',
       'POST /api/v1/print/outputs/{output_id}/check',
       'POST /api/v1/print/library/{file_id}/check',
+      'POST /api/v1/analyzers/run',
       'GET /api/v1/print/runs/{run_id}',
       'GET /api/v1/printers/{printer_id}',
     ],
@@ -1934,8 +2174,14 @@ export const printTools: Tool[] = [
       let slots = args.filament_plan?.slots
       // #6218: what the model or file remembers, else on.
       let forceColourMatch = args.filament_plan?.force_colour_match
+      // #9992: on unless named off in the call or remembered off.
+      let processValues = args.filament_process_values
+      // #10166: off unless named on in the call or remembered on.
+      let repair = args.repair_mesh
       let chosenTier: z.infer<typeof tier> | null | undefined = args.tier
       let processName: string | null | undefined = args.process_name
+      // Why a remembered process was dropped, for the answer.
+      let processNote: string | undefined
       if (processName !== undefined) chosenTier = null
       // Fill what was left out the way the dialog does (frontend PrintPicker
       // `seedDialog`, spool-first spec §7), from the one read the dialog opens
@@ -1960,6 +2206,8 @@ export const printTools: Tool[] = [
         bedType ??= view.bed_type
         const last = view.model_choices
         forceColourMatch ??= last?.force_colour_match ?? true
+        processValues ??= last?.filament_process_values ?? true
+        repair ??= last?.repair_mesh ?? false
         const remembered = last?.nozzles ?? []
         // With nothing remembered, the printer's defaults: one flow for both sides, High
         // Flow when either side has a High Flow nozzle of the size (#1895, #4272). A
@@ -1970,6 +2218,18 @@ export const printTools: Tool[] = [
         if (chosenTier === undefined && processName === undefined) {
           // A remembered process belongs to the remembered nozzle size.
           processName = remembered.length > 0 && args.nozzles === undefined ? (last?.process_name ?? null) : null
+          // A remembered ScadBuddy process preset this print cannot apply (Bambuddy slices,
+          // or the size no longer offers it) falls back to the tier, as the dialog's
+          // QualityStep `stale` does: a remembered process is never required.
+          const size = chosenNozzles[0]?.size
+          if (
+            processName?.startsWith('sb-') &&
+            !(size !== undefined && view.own_process_presets?.[size]?.some((option) => option.ref === processName))
+          ) {
+            const fallback = last?.tier ?? 'standard'
+            processNote = `The remembered process preset ${processName} does not apply to this print, so it prints at ${fallback} quality.`
+            processName = null
+          }
           chosenTier = processName ? null : (last?.tier ?? 'standard')
         }
         if (slots === undefined) {
@@ -2046,9 +2306,31 @@ export const printTools: Tool[] = [
         ...(args.process_overrides === undefined ? {} : { process_overrides: args.process_overrides }),
         // #9179: any filament setting per slot, as given.
         ...(args.filament_settings === undefined ? {} : { filament_settings: args.filament_settings }),
+        // #9992: sent only when off; the backend's default is on.
+        ...(processValues === false ? { filament_process_values: false } : {}),
+        // #10166: sent only when on; the backend's default is off.
+        ...(repair === true ? { repair_mesh: true } : {}),
         ...(args.accepted_fixes?.length ? { accepted_fixes: args.accepted_fixes } : {}),
         request_id: requestId,
       }
+      // #10166: the analyzers judge the print the run will make, before the slice.
+      const analysis = await analysePrint(ctx, source, sourceName(args), {
+        printer_id: body.printer_id,
+        ...(args.printer === undefined ? {} : { printer: args.printer }),
+        filament_plan: body.filament_plan,
+        choices: body.choices,
+        plate_id: body.plate_id,
+        all_plates: body.all_plates,
+        copies: body.copies,
+        options: body.options,
+        ...(args.path === undefined ? {} : { path: args.path }),
+        ...(args.prime_tower === undefined ? {} : { prime_tower: args.prime_tower }),
+        ...(args.print_sequence === undefined ? {} : { print_sequence: args.print_sequence }),
+        ...(body.supports === undefined ? {} : { supports: body.supports }),
+        ...(args.process_overrides === undefined ? {} : { process_overrides: args.process_overrides }),
+        // #10191: the mesh checks judge the repaired mesh when the run repairs it.
+        ...(repair === true ? { repair_mesh: true } : {}),
+      })
       // #6758: the dialog's check before the slice, and its fix for the prime tower.
       const tower = args.move_prime_tower ? await moveTower(ctx, source, body) : undefined
       // A run no worker has picked up yet is a 202 followed to the run, not a 503
@@ -2077,7 +2359,7 @@ export const printTools: Tool[] = [
           "shows the print once it starts; check it and Bambuddy's queue before printing again, as calling " +
           'print_output again would be a second print.',
       )
-      return runOutcome(await waitForRun(ctx, started), ctx, tower)
+      return runOutcome(await waitForRun(ctx, started), ctx, tower, processNote, analysis)
     },
   }),
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import timedelta
+from typing import NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 from temporalio.api.enums.v1 import WorkflowExecutionStatus
@@ -19,12 +20,17 @@ from scadbuddy.bambuddy.client import BambuddyClient
 from scadbuddy.bambuddy.dispatch import SlicePlan
 from scadbuddy.core.settings import Settings
 from scadbuddy.slicing.models import SliceProgress
-from scadbuddy.slicing.presets import build_presets, native_preset_key
+from scadbuddy.slicing.presets import PresetFiles, build_presets, native_preset_key
 from scadbuddy.slicing.profiles import Profiles
 from scadbuddy.slicing.store import NativeSlice, NativeSliceStore, native_workflow_id
 from scadbuddy.workflows.commands import SHORT_TASK_TIMEOUT
 from scadbuddy.workflows.slicing import SliceWorkflow
-from scadbuddy.workflows.slicing_models import SLICE_PLATE, SliceWorkflowInput
+from scadbuddy.workflows.slicing_models import (
+    PREPARE_ACTIVITY,
+    RECORD_ACTIVITY,
+    SLICE_PLATE,
+    SliceWorkflowInput,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +144,9 @@ async def native_slice_key(
     slice was recorded under (Task 13). A `ProfileError` propagates."""
     profiles = starter.profiles
     files = await build_presets(plan, profiles, client)
-    return native_preset_key(plan, plate_id, profiles.version, files.from_bambuddy)
+    return native_preset_key(
+        plan, plate_id, profiles.version, files.from_bambuddy, files.filament_process_values
+    )
 
 
 class NativeSliceKeys:
@@ -149,20 +157,25 @@ class NativeSliceKeys:
     def __init__(self, starter: NativeSliceStarter, client: BambuddyClient | None) -> None:
         self.starter = starter
         self.client = client
-        self._held: dict[str, asyncio.Task[dict[str, str]]] = {}
+        self._held: dict[str, asyncio.Task[PresetFiles]] = {}
 
     async def key(self, plan: SlicePlan, plate_id: int) -> str:
         built = plan.model_dump_json()
         task = self._held.get(built)
         if task is None:
-            task = asyncio.ensure_future(self._from_bambuddy(plan))
+            task = asyncio.ensure_future(self._build(plan))
             self._held[built] = task
         held = await asyncio.shield(task)
-        return native_preset_key(plan, plate_id, self.starter.profiles.version, held)
+        return native_preset_key(
+            plan,
+            plate_id,
+            self.starter.profiles.version,
+            held.from_bambuddy,
+            held.filament_process_values,
+        )
 
-    async def _from_bambuddy(self, plan: SlicePlan) -> dict[str, str]:
-        files = await build_presets(plan, self.starter.profiles, self.client)
-        return files.from_bambuddy
+    async def _build(self, plan: SlicePlan) -> PresetFiles:
+        return await build_presets(plan, self.starter.profiles, self.client)
 
 
 async def _has_execution(temporal: Client, workflow_id: str) -> bool:
@@ -204,25 +217,42 @@ async def sweep_native_slices(
     return await store.sweep(finished_older_than)
 
 
-async def slice_progress(temporal: Client, workflow_id: str) -> SliceProgress | None:
-    """The last heartbeat of the execution's pending ``slice_plate``, None when there is
-    none (preparing, recording, done) or it has not beaten yet. The worker's first beat
-    is all zeros (`SliceProgress::default`), so a slice that started reads 0, not None.
-    An execution Temporal has no record of (never started, or past its retention) is
-    None too (Task 12 review M1)."""
+class SliceState(NamedTuple):
+    """Where a running slice's execution stands (`slice_state`)."""
+
+    #: The last heartbeat of the pending ``slice_plate``; None when there is none
+    #: (preparing, recording, done) or it has not beaten yet.
+    progress: SliceProgress | None
+    #: True while the prepare activity is pending, False while the slice or the record
+    #: activity is. None when no activity is pending (between two activities, done, or
+    #: an execution Temporal has no record of).
+    preparing: bool | None
+
+
+async def slice_state(temporal: Client, workflow_id: str) -> SliceState:
+    """`SliceState` of the execution, from its pending activities. The worker's first
+    beat is all zeros (`SliceProgress::default`), so a slice that started reads 0, not
+    None. An execution Temporal has no record of (never started, or past its retention)
+    reads as nothing pending (Task 12 review M1)."""
     try:
         description = await temporal.get_workflow_handle(workflow_id).describe()
     except RPCError as error:
         if error.status == RPCStatusCode.NOT_FOUND:
-            return None
+            return SliceState(None, None)
         raise
+    preparing: bool | None = None
     for pending in description.raw_description.pending_activities:
-        if pending.activity_type.name != SLICE_PLATE:
+        name = pending.activity_type.name
+        if name == PREPARE_ACTIVITY:
+            preparing = True
+        elif name == RECORD_ACTIVITY:
+            preparing = False
+        if name != SLICE_PLATE:
             continue
         if not pending.heartbeat_details.payloads:
-            return None
+            return SliceState(None, False)
         (progress,) = await temporal.data_converter.decode(
             pending.heartbeat_details.payloads[:1], [SliceProgress]
         )
-        return progress if isinstance(progress, SliceProgress) else None
-    return None
+        return SliceState(progress if isinstance(progress, SliceProgress) else None, False)
+    return SliceState(None, preparing)

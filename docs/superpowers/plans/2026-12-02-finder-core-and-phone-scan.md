@@ -414,7 +414,7 @@ Expected: PASS
   - `public sealed record FindHit(string Ref, string? Code, string Title, string? Subtitle, string? Swatch, string? Badge, string MatchLabel, string MatchValue, int[][] Spans, bool Fits);`
   - `public sealed record FindSection(string Kind, string Label, int Count, bool AskedFor, bool Folded, FindHit[] Hits);`
   - `public sealed record FindGroup(string? Code, FindSection[] Sections);`
-  - `ScanResult` gains `FindGroup[]? Groups` and `string? Accept`.
+  - `ScanResult` gains two optional positional parameters at its end: `public sealed record ScanResult(string? Code, string? Name, string? Kind, bool Fits, FindGroup[]? Groups = null, string? Accept = null);`. The four-argument constructions (`OldReplyWithoutFindKeepsTheOldOutcome`, the existing tests in `TaskFormTests.cs`) still compile.
   - `ReadOutcome` gains `Hits`: there is no accept and some section has hits.
 
 - [ ] **Step 1: Write the failing tests**

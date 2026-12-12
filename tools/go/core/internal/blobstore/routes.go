@@ -72,13 +72,20 @@ const uploadMax = 256 << 20
 // each with the most bytes one blob of it holds. A presigned upload reads no bytes at
 // begin, so a scan's photo, whose type Put reads from its bytes, is not one. A render's
 // piece and output (#8584) are the render worker's, which stores them through this area
-// rather than with the store's keys.
-var UploadKinds = map[string]int64{"tag_dump": Kinds["tag_dump"], "piece": uploadMax, "output": uploadMax}
+// rather than with the store's keys. A mesh repair's repaired file (#10217) is the render
+// worker's too: its pod reaches the API on the CRUD port only.
+var UploadKinds = map[string]int64{
+	"tag_dump": Kinds["tag_dump"], "piece": uploadMax, "output": uploadMax, "repaired": uploadMax,
+}
 
 // CallerUploadKinds are the UploadKinds each named caller may begin; a caller it does not
 // name may begin defaultUploadKinds only. The render worker's credential is readable by the
-// template Python in its pod, so it gets its pieces and outputs and nothing else (#8584).
-var CallerUploadKinds = map[string][]string{"render": {"piece", "output"}}
+// template Python in its pod, so it gets its pieces and outputs (#8584) and its mesh
+// repairs' repaired files (#10217), and nothing else. "repaired" is a kind no other caller
+// writes, so a blob of it is bytes this caller sent and CommitUpload checked: the API
+// records a repair from no other kind (backend/scadbuddy/slicing/mesh_repair.py
+// `MeshRepairs._kept`). It never gets "slice", the kind of the slicer's files.
+var CallerUploadKinds = map[string][]string{"render": {"piece", "output", "repaired"}}
 
 // defaultUploadKinds are the kinds a caller CallerUploadKinds does not name may begin.
 var defaultUploadKinds = []string{"tag_dump"}

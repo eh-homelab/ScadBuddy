@@ -1,9 +1,25 @@
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { ApiError } from '../../../api/client'
-import { copyPreset, detachPreset, diffPreset, editPreset, forkPreset, getPreset, listPresets, mirrorPreset, pullPreset, rebasePreset, restorePreset, routeMissing, type PresetEdit } from '../../../api/filamentPresets'
+import {
+  copyPreset,
+  detachPreset,
+  diffPreset,
+  editPreset,
+  forkPreset,
+  getPreset,
+  listPresets,
+  listSystemPresets,
+  mirrorPreset,
+  presetFromSystem,
+  pullPreset,
+  rebasePreset,
+  restorePreset,
+  routeMissing,
+  type PresetEdit,
+} from '../../../api/filamentPresets'
 import { resetMockState } from '../../handlers'
-import { BEHIND_FORK, EVEN_FORK, FORK_BASE, FORK_RULES, LOST_PRESET, keyReused, mirrorShows, presetsOff, writePending, writesOff } from './presets'
+import { BEHIND_FORK, EVEN_FORK, FORK_BASE, FORK_RULES, LOST_PRESET, PROCESS_FORK, PROCESS_PRESET, keyReused, mirrorShows, noSystemPresets, presetsOff, writePending, writesOff } from './presets'
 import { T } from './seed'
 
 // #7204 — the preset mocks answer as `tools/go/core/internal/filamentpresets` does.
@@ -13,6 +29,8 @@ const wire = JSON.parse(readFileSync(`${import.meta.dirname}/../../../../../test
   fork_row: object
   detail: { versions: object[]; forks: object[] }
   fork_detail: object
+  process_row: object
+  process_detail: object
   edited: object
   mirror_again_outcome: object
   diff: { changes: object[] }
@@ -112,6 +130,34 @@ describe('the preset mocks (#7204)', () => {
       const again = await editPreset(3, { expected_version: 3, set: { nozzle_temperature: '225' } }, 'e2')
       expect(again).toMatchObject({ changed: false })
       expect(again.preset.version).toBe(3)
+    })
+
+    it('edit a process value by its dotted key, and drop the map with its last value (#9992)', async () => {
+      const set = await editPreset(3, { expected_version: 2, set: { 'process_overrides.outer_wall_speed': '150' } }, 'e1')
+      expect(set.preset.document).toMatchObject({ process_overrides: { outer_wall_speed: '150' } })
+      expect(set.preset.document).not.toHaveProperty(['process_overrides.outer_wall_speed'])
+      const unset = await editPreset(3, { expected_version: 3, unset: ['process_overrides.outer_wall_speed'] }, 'e2')
+      expect(unset.preset.document).not.toHaveProperty('process_overrides')
+    })
+
+    it.each([
+      ['the bare map', { unset: ['process_overrides'] }, 'process_overrides'],
+      ['a sub-key of 111 characters (the whole key is past 128)', { set: { [`process_overrides.${'k'.repeat(111)}`]: '1' } }, `process_overrides.${'k'.repeat(46)}…`],
+      ['a dotted sub-key', { set: { 'process_overrides.a.b': '1' } }, 'process_overrides.a.b'],
+      ['a credential sub-key', { set: { 'process_overrides.printhost_user': 'u' } }, 'process_overrides.printhost_user'],
+    ])('refuse %s of process_overrides as key_refused, as Go does', async (_what, body, key) => {
+      const cause = await failure(editPreset(3, { expected_version: 2, ...body } as PresetEdit, 'k'))
+      expect(cause).toMatchObject({ status: 422, problem: { code: 'key_refused', key } })
+    })
+
+    it('refuse a process value on a process preset as invalid_input, as the activity does', async () => {
+      const cause = await failure(editPreset(PROCESS_PRESET, { expected_version: 1, set: { 'process_overrides.wall_loops': '3' } }, 'k'))
+      expect(cause).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+    })
+
+    it('take a process value whose sub-key is 110 characters', async () => {
+      const edited = await editPreset(3, { expected_version: 2, set: { [`process_overrides.${'k'.repeat(110)}`]: '1' } }, 'k')
+      expect(edited.changed).toBe(true)
     })
 
     it('send a failed preset again, and say in_sync for a sent one', async () => {
@@ -303,6 +349,25 @@ describe('the preset mocks (#7204)', () => {
       })
     })
 
+    it('answer 409 name_taken with preset_ref for a copy, an edit, a restore or a fork to a name another preset has (#10093)', async () => {
+      const takenBy = (ref: string) => ({ status: 409, detail: `Another filament preset, ${ref}, has this name: choose another name.`, problem: { code: 'name_taken', preset_ref: ref } })
+      expect(await failure(copyPreset(1, 'Bambuddy PETG HF', 'c1'))).toMatchObject(takenBy('sb-2'))
+      expect(await failure(forkPreset(1, 'Bambuddy PETG HF', 'f1'))).toMatchObject(takenBy('sb-2'))
+      expect(await failure(editPreset(3, { expected_version: 2, name: 'Bambuddy PETG HF' }, 'e1'))).toMatchObject(takenBy('sb-2'))
+      // A restore takes the old version's name: v1's, once a copy has it.
+      expect(await editPreset(3, { expected_version: 2, name: 'Renamed PLA' }, 'e2')).toMatchObject({ changed: true, preset: { version: 3 } })
+      const copy = await copyPreset(1, 'My PLA, slower', 'c2')
+      expect(await failure(restorePreset(3, { version: 1, expected_version: 3 }, 'r1'))).toMatchObject(takenBy(copy.ref))
+      // A process preset's name is of another kind, and a preset keeps a name it has.
+      expect((await copyPreset(1, 'Draft 0.20mm Standard @H2C', 'c3')).name).toBe('Draft 0.20mm Standard @H2C')
+      expect(await editPreset(3, { expected_version: 3, name: 'Renamed PLA', set: { nozzle_temperature: '230' } }, 'e3')).toMatchObject({ changed: true })
+      expect(await failure(copyPreset(PROCESS_FORK, 'Draft 0.20mm Standard @H2C', 'c4'))).toMatchObject({
+        status: 409,
+        detail: `Another process preset, sb-${PROCESS_PRESET}, has this name: choose another name.`,
+        problem: { code: 'name_taken', preset_ref: `sb-${PROCESS_PRESET}` },
+      })
+    })
+
     it('answer 503 writes_not_configured on every write while writesOff() is on', async () => {
       writesOff()
       expect(await failure(mirrorPreset(3))).toMatchObject({ status: 503, problem: { code: 'writes_not_configured' } })
@@ -413,6 +478,14 @@ describe('the preset mocks (#7204)', () => {
       expect(edited.preset).toMatchObject({ base_version: 1, own_keys: ['name', 'nozzle_temperature'], document: { nozzle_temperature: ['230'], filament_colour: ['#FFFFFF'] } })
     })
 
+    it('an edit of a fork owns a process value by its dotted key, through later edits (#9992)', async () => {
+      await editPreset(BEHIND_FORK, { expected_version: 1, set: { 'process_overrides.outer_wall_speed': '150' } }, 'e1')
+      await editPreset(BEHIND_FORK, { expected_version: 2, name: 'Renamed' }, 'e2')
+      const edited = await editPreset(BEHIND_FORK, { expected_version: 3, name: 'Renamed again' }, 'e3')
+      expect(edited.preset.own_keys).toEqual(['filament_colour', 'name', 'process_overrides.outer_wall_speed'])
+      expect(edited.preset.document).toMatchObject({ process_overrides: { outer_wall_speed: '150' } })
+    })
+
     it('a detach keeps the document and drops the pin; a rebase owns only what differs', async () => {
       const detached = await detachPreset(BEHIND_FORK, { expected_version: 1 }, 'd1')
       expect(detached.preset).toMatchObject({ version: 2, base: null, base_version: null, own_keys: null, behind: false })
@@ -443,6 +516,81 @@ describe('the preset mocks (#7204)', () => {
     })
   })
 
+  describe('process presets (#9991)', () => {
+    it('the list answers by kind', async () => {
+      const filament = await listPresets()
+      expect(filament.rows.length).toBeGreaterThan(0)
+      expect(filament.rows.every((row) => row.kind === 'filament')).toBe(true)
+      expect((await listPresets({ kind: 'filament' })).rows).toEqual(filament.rows)
+      const { rows } = await listPresets({ kind: 'process' })
+      expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining([PROCESS_PRESET, PROCESS_FORK]))
+      for (const row of rows) {
+        expect(row).toMatchObject({ kind: 'process', source: 'manual', type_id: null, printer_model: null, bb_preset_id: null, mirror: 'none' })
+        expect(keys(row)).toEqual(keys(wire.process_row))
+      }
+      expect(keys(await getPreset(PROCESS_PRESET))).toEqual(keys(wire.process_detail))
+      expect(rows.find((row) => row.id === PROCESS_FORK)).toMatchObject({ base: { id: PROCESS_PRESET }, behind: false })
+      const response = await fetch('/api/v1/filament/presets?kind=resin')
+      expect(response.status).toBe(422)
+    })
+
+    it('lists the Bambu process presets with their printers', async () => {
+      const presets = await listSystemPresets('process')
+      expect(presets.length).toBeGreaterThan(1)
+      for (const preset of presets) expect(keys(preset)).toEqual(['compatible_printers', 'name'])
+      noSystemPresets()
+      expect(await failure(listSystemPresets('process'))).toMatchObject({ status: 503, problem: { code: 'no_system_presets' } })
+    })
+
+    it('from-system makes a manual process preset that inherits the system one', async () => {
+      const [system] = await listSystemPresets('process')
+      const made = await presetFromSystem({ kind: 'process', system_name: system!.name, name: 'My standard' }, 'fs1')
+      expect(keys(made)).toEqual(keys(wire.process_detail))
+      expect(made).toMatchObject({ kind: 'process', source: 'manual', version: 1, name: 'My standard', mirror: 'none', compatible_printers: system!.compatible_printers })
+      expect(made.document).toEqual({ name: 'My standard', inherits: system!.name, compatible_printers: system!.compatible_printers })
+      expect(made.versions[0]!.message).toBe(`Copy ${JSON.stringify(system!.name)} from Bambu Studio 02.05.00.66`)
+      expect((await presetFromSystem({ kind: 'process', system_name: system!.name, name: 'My standard' }, 'fs1')).id).toBe(made.id)
+      expect((await listPresets({ kind: 'process' })).rows.filter((row) => row.name === 'My standard')).toHaveLength(1)
+      expect((await listPresets()).rows.some((row) => row.name === 'My standard')).toBe(false)
+      const named = await presetFromSystem({ kind: 'process', system_name: system!.name, name: 'With a message', message: 'Mine' }, 'fs2')
+      expect(named.versions[0]!.message).toBe('Mine')
+    })
+
+    it('refuses a from-system as Go and the activity do', async () => {
+      const [system] = await listSystemPresets('process')
+      const from = (body: object, key = 'k') => failure(presetFromSystem(body as Parameters<typeof presetFromSystem>[0], key))
+      expect(await from({ kind: 'process', system_name: system!.name, name: ` ${system!.name} ` })).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+      expect(await from({ kind: 'rubber', system_name: system!.name, name: 'x' })).toMatchObject({ status: 422, problem: { code: 'invalid_input', detail: 'kind is filament or process' } })
+      expect(await from({ kind: 'filament', system_name: system!.name, name: ' ' + system!.name })).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+      expect(await from({ kind: 'filament', system_name: system!.name, name: 'x' })).toMatchObject({ status: 404, problem: { code: 'system_preset_not_found' } })
+      expect(await from({ kind: 'process', system_name: 'No such process', name: 'x' })).toMatchObject({ status: 404, problem: { code: 'system_preset_not_found' } })
+      const response = await fetch('/api/v1/filament/presets/from-system', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } })
+      expect(response.status).toBe(428)
+      writePending()
+      expect(await from({ kind: 'process', system_name: system!.name, name: 'x' })).toMatchObject({ status: 503, problem: { code: 'preset_write_pending' } })
+      resetMockState()
+      noSystemPresets()
+      expect(await from({ kind: 'process', system_name: system!.name, name: 'x' })).toMatchObject({ status: 503, problem: { code: 'no_system_presets' } })
+      writesOff()
+      expect(await from({ kind: 'process', system_name: system!.name, name: 'x' })).toMatchObject({ status: 503, problem: { code: 'writes_not_configured' } })
+    })
+
+    it('a rebase across kinds is kind_mismatch', async () => {
+      const cause = await failure(rebasePreset(3, { base_id: PROCESS_PRESET, expected_version: 2 }, 'k1'))
+      expect(cause).toMatchObject({ status: 409, problem: { code: 'kind_mismatch' } })
+      expect((await getPreset(3)).version).toBe(2)
+    })
+
+    it('a write keeps a process preset unmirrored, and a send again is not_mirrored', async () => {
+      const edited = await editPreset(PROCESS_PRESET, { expected_version: 1, set: { wall_loops: '3' } }, 'w1')
+      expect(edited.preset).toMatchObject({ kind: 'process', mirror: 'none', version: 2 })
+      const fork = await forkPreset(PROCESS_PRESET, 'Process fork', 'w2')
+      expect(fork).toMatchObject({ kind: 'process', mirror: 'none', type_id: null })
+      expect(await failure(forkPreset(PROCESS_PRESET, 'Typed', 'w3', undefined, T.ORANGE))).toMatchObject({ status: 422, problem: { code: 'invalid_input' } })
+      expect(await failure(mirrorPreset(PROCESS_PRESET))).toMatchObject({ status: 409, problem: { code: 'not_mirrored' } })
+    })
+  })
+
   describe('the fork rules, held to the shared vectors (#9990)', () => {
     type Doc = Record<string, unknown>
     const vectors = JSON.parse(readFileSync(`${import.meta.dirname}/../../../../../backend/tests/fixtures/preset-fork-vectors.json`, 'utf8')) as {
@@ -454,7 +602,7 @@ describe('the preset mocks (#7204)', () => {
     it.each(vectors.behind.map((one) => [one.name, one] as const))('changes, conflicts and pull: %s', (_, one) => {
       const changes = FORK_RULES.forkChanges(one.at_pin, one.now)
       expect(changes).toEqual(one.changes)
-      expect(FORK_RULES.conflictsOf(changes, [...Object.keys(FORK_RULES.merge({}, one.own)), 'name'])).toEqual(one.conflicts)
+      expect(FORK_RULES.conflictsOf(changes, [...Object.keys(FORK_RULES.flat(FORK_RULES.merge({}, one.own))), 'name'])).toEqual(one.conflicts)
       const { document, ownKeys } = FORK_RULES.pulledOf(one.now, one.own, one.take_base)
       expect(document).toEqual(one.pulled)
       expect(ownKeys).toEqual(one.pulled_own_keys)
@@ -466,6 +614,11 @@ describe('the preset mocks (#7204)', () => {
 
     it.each(vectors.rebases.map((one) => [one.name, one] as const))('re-base: %s', (_, one) => {
       expect(FORK_RULES.rebasedOwn(one.doc, one.base)).toEqual(one.own)
+    })
+
+    it('merge strips a dotted credential key in its map (#9992)', () => {
+      const merged = FORK_RULES.merge({ name: 'B', process_overrides: { wall_loops: '2' } }, { name: 'F', 'process_overrides.printhost_user': 'u' })
+      expect(merged).toEqual({ name: 'F', process_overrides: { wall_loops: '2' } })
     })
   })
 })

@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { describe, expect, it } from 'vitest'
-import type { AnalysisRequest, AnalyzerDiagnostic } from '../../api/types'
+import type { AnalysisRequest, AnalyzerDiagnostic, AnalyzerPlace } from '../../api/types'
 import {
   analysisReport,
   crashedDiagnostic,
@@ -11,7 +11,8 @@ import {
 import * as fixtures from '../../mocks/fixtures'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
-import { AnalyzerPanel } from './AnalyzerPanel'
+import { MESH_NOT_REPAIRED_FALLBACK, MESH_NOT_REPAIRED_TEXT } from '../../lib/analyzers'
+import { AnalyzerPanel, MESH_MEASURING_TEXT, MESH_REPAIRED_TEXT, MESH_REPAIR_PENDING_TEXT } from './AnalyzerPanel'
 
 const output = fixtures.outputs[0]!
 const request: AnalysisRequest = {
@@ -124,6 +125,130 @@ describe('AnalyzerPanel', () => {
     expect(screen.getByTestId('checks-skipped')).toHaveTextContent(
       'SB3002 Not enough filament: the output is not uploaded yet',
     )
+  })
+
+  it('lists each place of a finding that has several, the rest folded (#10195)', async () => {
+    const place = (index: number): AnalyzerPlace => ({
+      bbox: { min: [index, 3, index], max: [index + 2, 5, index + 0.2], size: [2, 2, 0.2] },
+      centre: [index + 1, 4, index],
+      height_mm: index,
+      area_mm2: 4,
+    })
+    const floating: AnalyzerDiagnostic = {
+      ...overhangDiagnostic,
+      id: 'SB1005',
+      key: 'SB1005',
+      severity: 'warning',
+      title: 'Parts of the model start in mid-air',
+      message: '7 places in the model start in mid-air',
+      location: {
+        kind: 'mesh',
+        bbox: { min: [1, 3, 1], max: [9, 5, 7.2], size: [8, 2, 6.2] },
+        edges_truncated: false,
+        places: [1, 2, 3, 4, 5, 6, 7].map(place),
+      },
+    }
+    reportWith([floating])
+    const { user } = renderPanel()
+    const finding = await screen.findByTestId('diagnostic-SB1005')
+    expect(finding).toHaveTextContent('Where: 7 located places · all inside a 8.0 × 2.0 × 6.2 mm region')
+    const places = within(finding).getByTestId('places-SB1005')
+    expect(within(places).getAllByRole('listitem')).toHaveLength(5)
+    expect(places).toHaveTextContent('x 2.0, y 4.0, 1.0 mm above the bed · 2.0 × 2.0 × 0.2 mm')
+    await user.click(within(places).getByText('2 more places'))
+    expect(within(places).getAllByRole('listitem')).toHaveLength(7)
+    expect(places).toHaveTextContent('x 8.0, y 4.0, 7.0 mm above the bed')
+  })
+
+  it('says nothing about the mesh for a print that does not repair it (#10191)', async () => {
+    renderPanel()
+    expect(await screen.findByTestId('checks-headline')).toBeVisible()
+    expect(screen.queryByTestId('checks-mesh')).toBeNull()
+  })
+
+  it('says the mesh checks judged the repaired mesh (#10191)', async () => {
+    reportWith([overhangDiagnostic], { mesh: 'repaired' })
+    renderPanel({ request: { ...request, repair_mesh: true } })
+    expect(await screen.findByTestId('checks-mesh')).toHaveTextContent(MESH_REPAIRED_TEXT)
+    expect(screen.getByTestId('diagnostic-SB1003')).toBeVisible()
+  })
+
+  it.each(['unavailable', 'layout', 'too_large', 'unreadable'] as const)(
+    'says the findings are of the mesh as found when the repair did not run: %s (#10218)',
+    async (skipped) => {
+      reportWith([overhangDiagnostic], { mesh: 'not_repaired', mesh_skipped: skipped })
+      renderPanel({ request: { ...request, repair_mesh: true } })
+      const line = await screen.findByTestId('checks-mesh')
+      expect(line).toHaveTextContent(MESH_NOT_REPAIRED_TEXT[skipped])
+      expect(line).toHaveTextContent('of the mesh as found')
+      expect(line).not.toHaveTextContent(MESH_REPAIRED_TEXT)
+      // The file's own findings stay in view.
+      expect(screen.getByTestId('diagnostic-SB1003')).toBeVisible()
+    },
+  )
+
+  it('says the mesh was not repaired when the report names no reason (#10218)', async () => {
+    reportWith([overhangDiagnostic], { mesh: 'not_repaired' })
+    renderPanel({ request: { ...request, repair_mesh: true } })
+    expect(await screen.findByTestId('checks-mesh')).toHaveTextContent(MESH_NOT_REPAIRED_FALLBACK)
+  })
+
+  it('waits for the repair and then shows the repaired mesh\u2019s findings (#10191)', async () => {
+    let repaired = false
+    const repairing = { ...request, repair_mesh: true }
+    server.use(
+      http.post('/api/v1/analyzers/run', () =>
+        !repaired
+          ? HttpResponse.json({
+              ...analysisReport(output, repairing, []),
+              mesh: 'repair_pending',
+              skipped: [
+                {
+                  id: 'SB1001',
+                  title: 'Open edges',
+                  missing: [{ name: 'geometry', available: false, reason: 'the mesh repair is still running' }],
+                },
+              ],
+            })
+          : HttpResponse.json(analysisReport(output, repairing, [overhangDiagnostic])),
+      ),
+    )
+    renderPanel({ request: repairing })
+    expect(await screen.findByTestId('checks-mesh')).toHaveTextContent(MESH_REPAIR_PENDING_TEXT)
+    expect(screen.queryByTestId('diagnostic-SB1001:part-2')).toBeNull()
+    repaired = true
+    // The run is read again by itself, and the repaired mesh's findings replace the line.
+    expect(await screen.findByTestId('diagnostic-SB1003', undefined, { timeout: 5_000 })).toBeVisible()
+    expect(screen.getByTestId('checks-mesh')).toHaveTextContent(MESH_REPAIRED_TEXT)
+  })
+
+  it('says the mesh is still measured, then shows its findings (#10194)', async () => {
+    let measured = false
+    server.use(
+      http.post('/api/v1/analyzers/run', () =>
+        !measured
+          ? HttpResponse.json({
+              ...analysisReport(output, request, []),
+              geometry_pending: true,
+              skipped: [
+                {
+                  id: 'SB1001',
+                  title: 'Open edges',
+                  missing: [{ name: 'geometry', available: false, reason: 'the mesh is still being measured' }],
+                },
+              ],
+            })
+          : HttpResponse.json(analysisReport(output, request, [overhangDiagnostic])),
+      ),
+    )
+    renderPanel({ request })
+    expect(await screen.findByTestId('checks-measuring')).toHaveTextContent(MESH_MEASURING_TEXT)
+    expect(MESH_MEASURING_TEXT).not.toMatch(/minute|second/)
+    expect(screen.queryByTestId('diagnostic-SB1003')).toBeNull()
+    measured = true
+    // The run is read again by itself, and the findings replace the line.
+    expect(await screen.findByTestId('diagnostic-SB1003', undefined, { timeout: 5_000 })).toBeVisible()
+    expect(screen.queryByTestId('checks-measuring')).toBeNull()
   })
 
   it('sets suppressed and hidden findings aside, with the reason and the scope', async () => {

@@ -50,9 +50,19 @@ export function printerLabel(id: number): string {
   return `Printer ${id}`
 }
 
-/** What a history item names a print by: its output's name, else its archive. */
+/** What a history item names a print by: its output's name, else its archive, if any. */
 export function printLabel(print: Pick<PrintSummary, 'archive_id' | 'output_name'>): string {
-  return print.output_name ?? `Print #${print.archive_id}`
+  return print.output_name ?? (print.archive_id !== null ? `Print #${print.archive_id}` : 'Print')
+}
+
+/**
+ * #10126 — whether a list row already shows `print`: the same row `id`, or the same
+ * archive (a row Python's handler listed, then core's, names one archive by two ids).
+ */
+export function shownIn(rows: readonly PrintSummary[]): (print: PrintSummary) => boolean {
+  const ids = new Set(rows.map((row) => row.id))
+  const archives = new Set(rows.flatMap((row) => (row.archive_id === null ? [] : [row.archive_id])))
+  return (print) => ids.has(print.id) || (print.archive_id !== null && archives.has(print.archive_id))
 }
 
 /**

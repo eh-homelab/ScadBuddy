@@ -35,8 +35,8 @@ describe('ArrangedNext (#2287)', () => {
       saved = typeof filename === 'function' ? filename() : filename
     })
     const { user } = renderPage(<ArrangedNext output={output} sent={false} onPrint={vi.fn()} />)
-    expect(screen.queryByRole('link', { name: 'Download' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Download' }))
+    expect(screen.queryByRole('link', { name: 'Download 3MF' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Download 3MF' }))
     await waitFor(() => expect(loaded).toBeInstanceOf(Blob))
     // No name from the server: its slug and id.
     expect(saved).toBe(`${output.slug}-${output.id}.3mf`)
@@ -57,7 +57,7 @@ describe('ArrangedNext (#2287)', () => {
       saved = typeof filename === 'function' ? filename() : filename
     })
     const { user } = renderPage(<ArrangedNext output={output} sent={false} onPrint={vi.fn()} />)
-    await user.click(screen.getByRole('button', { name: 'Download' }))
+    await user.click(screen.getByRole('button', { name: 'Download 3MF' }))
     // One rule for every download of an output: the server's `download_filename`.
     await waitFor(() => expect(saved).toBe('name-keychain-réagan.3mf'))
   })
@@ -112,10 +112,10 @@ describe('ArrangedNext (#2287)', () => {
   it('says why when the popup is blocked or closed', async () => {
     vi.mocked(downloadBlob).mockRejectedValueOnce(new DownloadBlockedError())
     const { user } = renderPage(<ArrangedNext output={output} sent={false} onPrint={vi.fn()} />)
-    await user.click(screen.getByRole('button', { name: 'Download' }))
+    await user.click(screen.getByRole('button', { name: 'Download 3MF' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(new DownloadBlockedError().message)
     vi.mocked(downloadBlob).mockRejectedValueOnce(new DownloadWindowClosedError())
-    await user.click(screen.getByRole('button', { name: 'Download' }))
+    await user.click(screen.getByRole('button', { name: 'Download 3MF' }))
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent(new DownloadWindowClosedError().message),
     )

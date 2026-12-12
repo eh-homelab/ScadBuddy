@@ -371,13 +371,16 @@ slicer is the only judge.
 A print can set process settings on the parts of one filament slot: more top layers on
 raised letters, say. The print run's request and the slice quote's take
 `part_settings`, a map from the slot (`slot_id`, from 1, as `filament_plan` numbers
-it) to any Bambu Studio keys (`bambuddy/part_settings.py` `PartSettings`, open since
-#2998). The six the dialog first offered stay named fields, so a request that sets them
+it) to the Bambu Studio keys a part takes (`bambuddy/part_settings.py` `PartSettings`).
+The six the dialog first offered stay named fields, so a request that sets them
 keys as before: `top_shell_layers`, `bottom_shell_layers`, `wall_loops`,
 `sparse_infill_density` (a number is written `N%`), `sparse_infill_pattern` and
-`ironing_type`. No key, value or range is refused (#2998); each is written as a Bambu
-config stores it, and the slicer judges it. Slot 0 is still a 422 from the request's
-validation. A slot that no printed part of
+`ironing_type`. A key Bambu Studio does not take per part (not in
+`slicing/part_keys.py` `PART_KEYS`, its `PrintRegionConfig`) is a 422 from `prepare_run`
+(`part_settings_refusal`, #10024), and a template's `part_print_settings` that sets one
+is refused at the print (`Catalogue.part_print_settings`). No value or range is refused
+(#2998); each is written as a Bambu config stores it, and the slicer judges it. Slot 0 is
+still a 422 from the request's validation. A slot that no printed part of
 the file is made in is a 422 from `prepare_run` (`part_settings_refusal`, which reads the
 file's `model_settings.config` with `printed_part_slots`), so the dialog's check lists
 it too. A slot only painted on another part's faces is among them: it has no part of its

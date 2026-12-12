@@ -415,3 +415,54 @@ func TestFamiliesReadTheUpstreamsOfMine(t *testing.T) {
 		t.Fatalf("names %v %v", names, err)
 	}
 }
+
+// status=queued reads the queued copies, and only them, with or without a narrowing filter.
+func TestTheQueuedStatusReadsTheQueuedCopies(t *testing.T) {
+	s := newSeed(t)
+	p := s.printer("X1", 2)
+	s.output("out-8", "box", "Box")
+	s.send(300, "output:out-8", nil, 2, false)
+	s.send(301, "output:out-8", nil, 9, false)
+	s.link("output:out-8", 41, "content_hash", nil, 2)
+	s.run("run-8", "out-8", p, time.Minute, map[string]any{
+		"lan":         []any{map[string]any{"subtask_name": "box-1", "started_at": "2026-12-01T10:00:00Z"}},
+		"lan_waiting": []any{2}})
+	ids := func(f Filters) map[string]bool {
+		out := map[string]bool{}
+		for _, c := range s.read(f) {
+			if c.Status != StatusQueued {
+				t.Errorf("%+v: a copy that is not queued: %+v", f, c)
+			}
+			out[c.ID] = true
+		}
+		return out
+	}
+	if got := ids(Filters{Status: StatusQueued}); len(got) != 3 || !got["send:300"] || !got["send:301"] || !got["wait:run-8:lan:1"] {
+		t.Errorf("queued %v", got)
+	}
+	two := int64(2)
+	if got := ids(Filters{Status: StatusQueued, PrinterID: &two}); len(got) != 2 || !got["send:300"] || !got["wait:run-8:lan:1"] {
+		t.Errorf("queued on printer 2 %v", got)
+	}
+}
+
+// A LAN start is one copy: lan_print_archives refuses a second archive for it (the index
+// lan_print_archives_one_per_start), and its archive is no copy of its own.
+func TestALanStartWithTwoArchivesIsOneCopy(t *testing.T) {
+	s := newSeed(t)
+	s.output("out-9", "tray", "Tray")
+	s.run("run-9", "out-9", nil, time.Hour, map[string]any{"lan": []any{
+		map[string]any{"subtask_name": "tray", "started_at": "2026-12-01T10:00:00Z", "ended": "done"}}})
+	s.exec(`INSERT INTO lan_print_archives (archive_id, run_id, subtask_name) VALUES (60, 'run-9', 'tray')`)
+	if _, err := s.pool.Exec(context.Background(),
+		`INSERT INTO lan_print_archives (archive_id, run_id, subtask_name) VALUES (61, 'run-9', 'tray')`); err == nil ||
+		!strings.Contains(err.Error(), "lan_print_archives_one_per_start") {
+		t.Fatalf("a second archive for one start: %v", err)
+	}
+	s.link("output:out-9", 60, "content_hash", nil, nil)
+	copies := s.read(Filters{})
+	if len(copies) != 1 || copies[0].ID != "lan:run-9:1" || copies[0].ArchiveID == nil || *copies[0].ArchiveID != 60 ||
+		copies[0].Status != StatusCompleted {
+		t.Fatalf("copies %+v", copies)
+	}
+}

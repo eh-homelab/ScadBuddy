@@ -175,6 +175,7 @@ import type {
   FlowVersion,
   Operation,
   OperationAccepted,
+  PrinterExport,
   WorkflowAccepted,
   PrintRunRequest,
   PrintRunResult,
@@ -321,6 +322,9 @@ import type {
   KProfileWriteResult,
   LanCommandPending,
   ProfileOptions,
+  RenderCheck,
+  RenderCheckDismissal,
+  RenderCheckView,
 } from './types'
 import type {
   McpAuthSetting,
@@ -440,6 +444,13 @@ function modelFilterParams({ q, tags, origin }: Omit<ModelFilters, 'sort'>): URL
   if (origin !== 'all') query.set('origin', origin)
   return query
 }
+
+/**
+ * #10142 — `GET /prints` with this header at `1` asks for ScadBuddy's own records only.
+ * Go core serves the list from them and ignores it; Python's route reads Bambuddy, so it
+ * answers 404 (`backend/scadbuddy/api/print_history.py` `RECORDS_ONLY_HEADER`).
+ */
+export const RECORDS_ONLY_HEADER = 'X-ScadBuddy-Records-Only'
 
 /** A JSON call to `API_BASE` + `path`; a non-2xx answer throws `ApiError`. Feature clients (`api/filament.ts`) build on it. */
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -2141,6 +2152,21 @@ export const api = {
   downloadUrl: (id: string) => `${API_BASE}/outputs/${seg(id)}/model.3mf`,
 
   /**
+   * #10164: the output as a Bambu Studio project for the default printer, presets packaged.
+   * #10194: made as an operation, so no request stays open while a large file is laid out.
+   * `onMaking` is told once the server has accepted the export and is making the file. The
+   * answer names the finished file: `url` to read it from, `name` to save it under.
+   */
+  startPrinterExport: (id: string, onMaking?: () => void) =>
+    command<PrinterExport>(
+      `/print/outputs/${seg(id)}/printer-export`,
+      { method: 'POST', body: JSON.stringify({}) },
+      '/operations',
+      newRequestId(),
+      onMaking && (() => onMaking()),
+    ),
+
+  /**
    * #311 — one print. `printerMedia` also lists what the printer still holds, which
    * asks the printer, so the page does it only when told to.
    */
@@ -2482,6 +2508,17 @@ export const api = {
   runAnalyzers: (body: AnalysisRun) =>
     request<AnalysisReport>('/analyzers/run', { method: 'POST', body: JSON.stringify(body) }),
 
+  /** #10216 — the saved outputs whose background mesh check has a notice that waits. */
+  listRenderChecks: () => request<{ checks: RenderCheck[] }>('/render-checks').then((body) => body.checks),
+
+  /** #10216 — an output's background mesh check, with the findings of one plate in full. */
+  getRenderCheck: (outputId: string, plate?: number) =>
+    request<RenderCheckView>(`/render-checks/${seg(outputId)}?detail=advanced${plate === undefined ? '' : `&plate=${plate}`}`),
+
+  /** #10216 — closes the notice; the findings stay in the print dialog. */
+  dismissRenderCheck: (outputId: string) =>
+    request<RenderCheckDismissal>(`/render-checks/${seg(outputId)}/dismiss`, { method: 'POST' }),
+
   /**
    * #284 — ignore or suppress a finding at a scope; a suppression needs a reason. It
    * replaces an earlier decision about the same rule and instance at that scope
@@ -2763,8 +2800,13 @@ export const api = {
   getFarmStats: () => request<ArchiveStats>('/farm/stats'),
 
   /** #308 — the print history, newest first, a page at a time; `cursor` is the last
-   * page's `next_cursor`. */
-  listPrints: (filters: PrintFilters, page: { cursor?: string | null; limit?: number } = {}) => {
+   * page's `next_cursor`. With `recordsOnly`, the read asks for ScadBuddy's own records only
+   * (`RECORDS_ONLY_HEADER`). */
+  listPrints: (
+    filters: PrintFilters,
+    page: { cursor?: string | null; limit?: number } = {},
+    options: { recordsOnly?: boolean } = {},
+  ) => {
     const search = new URLSearchParams()
     for (const [key, value] of Object.entries(filters)) {
       if (value !== undefined && value !== '') search.set(key, String(value))
@@ -2772,7 +2814,7 @@ export const api = {
     if (page.limit !== undefined) search.set('limit', String(page.limit))
     if (page.cursor) search.set('cursor', page.cursor)
     const suffix = search.size > 0 ? `?${search.toString()}` : ''
-    return request<PrintPage>(`/prints${suffix}`)
+    return request<PrintPage>(`/prints${suffix}`, options.recordsOnly ? { headers: { [RECORDS_ONLY_HEADER]: '1' } } : undefined)
   },
   /** The activity list, newest first, a page at a time; `cursor` is the last page's
    * `next_cursor`. A `kind` or `status` of several comma-joined values is sent repeated. */

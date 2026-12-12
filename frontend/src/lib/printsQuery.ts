@@ -2,13 +2,16 @@ import { resolveTime } from './timeRange'
 
 /**
  * #310 — the print history's filters and view, kept in the URL
- * (`?slug=&status=&printer=&from=&to=&q=&file=&view=cards|list`, plan §2.7) so
+ * (`?slug=&status=&printer=&from=&to=&q=&file=&view=cards|list&group=file|family`, plan §2.7) so
  * back/forward and deep links work, as the catalogue's are (#276). On a template's Prints
  * tab the template comes from the route, and `slug` in the URL is ignored. `file` is one
  * Bambuddy library file's prints (#1755); a template leaves it out, since a print is of
  * one or the other.
  */
 export type PrintsView = 'cards' | 'list'
+
+/** #9561 — how Happened is stacked: not at all, by the same file, or by the template's family. */
+export type PrintsGroupBy = 'none' | 'file' | 'family'
 
 export type PrintsQuery = {
   slug: string
@@ -23,6 +26,8 @@ export type PrintsQuery = {
   /** A Bambuddy library file id, as text; '' is every print. */
   file: string
   view: PrintsView
+  /** The URL's `group`; none is left out of it. */
+  group: PrintsGroupBy
 }
 
 export const DEFAULT_PRINTS_QUERY: PrintsQuery = {
@@ -34,6 +39,7 @@ export const DEFAULT_PRINTS_QUERY: PrintsQuery = {
   q: '',
   file: '',
   view: 'cards',
+  group: 'none',
 }
 
 /** At most 15 digits: every such id is a safe integer, so `Number()` keeps it exact.
@@ -57,6 +63,7 @@ export function parsePrintsQuery(params: URLSearchParams): PrintsQuery {
   const printer = params.get('printer') ?? ''
   const file = params.get('file') ?? ''
   const view = params.get('view')
+  const group = params.get('group')
   return {
     slug: params.get('slug') ?? '',
     status: params.get('status') ?? '',
@@ -66,6 +73,7 @@ export function parsePrintsQuery(params: URLSearchParams): PrintsQuery {
     q: params.get('q') ?? '',
     file: PRINTS_ID.test(file) ? file : '',
     view: view === 'list' || view === 'cards' ? view : DEFAULT_PRINTS_QUERY.view,
+    group: group === 'file' || group === 'family' ? group : 'none',
   }
 }
 
@@ -80,16 +88,17 @@ export function toPrintsParams(query: PrintsQuery): URLSearchParams {
   if (query.q.trim()) params.set('q', query.q)
   if (query.file) params.set('file', query.file)
   if (query.view !== DEFAULT_PRINTS_QUERY.view) params.set('view', query.view)
+  if (query.group !== 'none') params.set('group', query.group)
   return params
 }
 
-/** `query` with no filter, keeping its view. */
+/** `query` with no filter, keeping its view and its group. */
 export function clearPrintFilters(query: PrintsQuery): PrintsQuery {
-  return { ...DEFAULT_PRINTS_QUERY, view: query.view }
+  return { ...DEFAULT_PRINTS_QUERY, view: query.view, group: query.group }
 }
 
 export function isFiltered(query: PrintsQuery): boolean {
-  return toPrintsParams({ ...query, view: DEFAULT_PRINTS_QUERY.view }).size > 0
+  return toPrintsParams({ ...query, view: DEFAULT_PRINTS_QUERY.view, group: 'none' }).size > 0
 }
 
 /** The filters of `GET /api/v1/prints`; `fixedSlug` is a template's Prints tab. */
@@ -149,4 +158,33 @@ export function storePrintsView(view: PrintsView): void {
 /** For tests: forget the in-memory choice. */
 export function resetStoredPrintsView(): void {
   fallback = null
+}
+
+/** #9561 — the group this browser last chose, kept as the view is. */
+export const PRINTS_GROUP_KEY = 'scadbuddy.prints.group'
+
+let groupFallback: PrintsGroupBy | null = null
+
+export function readStoredPrintsGroup(): PrintsGroupBy | null {
+  if (groupFallback) return groupFallback
+  try {
+    const value = window.localStorage.getItem(PRINTS_GROUP_KEY)
+    return value === 'none' || value === 'file' || value === 'family' ? value : null
+  } catch {
+    return null
+  }
+}
+
+export function storePrintsGroup(group: PrintsGroupBy): void {
+  try {
+    window.localStorage.setItem(PRINTS_GROUP_KEY, group)
+    groupFallback = null
+  } catch {
+    groupFallback = group
+  }
+}
+
+/** For tests: forget the in-memory choice. */
+export function resetStoredPrintsGroup(): void {
+  groupFallback = null
 }

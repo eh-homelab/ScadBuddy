@@ -39,8 +39,10 @@ from typing import Any, BinaryIO
 from pydantic import BaseModel, Field
 
 from scadbuddy.bambuddy.models import FilamentRequirement, FilamentRequirements
+from scadbuddy.bambuddy.process_overrides import FEATURE_FILAMENT_KEYS
 from scadbuddy.render.bambu3mf import (
     _GCODE,
+    _UNINFLATABLE,
     MAX_SETTINGS_BYTES,
     MODEL_SETTINGS_NAME,
     PROJECT_SETTINGS_NAME,
@@ -103,18 +105,6 @@ _NO_FILAMENT = {"negative_part", "support_blocker", "support_enforcer"}
 #: (``filament_diameter``'s length) prints with slot 1 (``Print::support_material_extruders``,
 #: ``src/libslic3r/Print.cpp`` at v02.09.02.62, #9789).
 _SUPPORT_FILAMENTS = ("support_filament", "support_interface_filament")
-#: Settings naming a filament for one feature of a part (#9680). Bambu Studio adds each
-#: to the part's filaments: the part's own value, else its object's, else the project's
-#: when that names one of the file's filaments; a ``0`` at the part or object stops the
-#: lookup and adds nothing (``ModelVolume::get_extruders`` and
-#: ``GlobalFeatureFilaments::from_config``, ``src/libslic3r/Model.cpp`` at v02.09.02.62,
-#: https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Model.cpp).
-#: ``get_extruders`` takes a part's or object's value unbounded, but the region the slice
-#: prints clamps a slot past the file's filaments to slot 1
-#: (``region_config_from_model_volume``, ``src/libslic3r/PrintObject.cpp`` at
-#: v02.09.02.62), so slot 1 is what counts here (#9789). Bambu Studio's default for each
-#: key is ``0`` (``PrintConfig.cpp`` and BBL ``fdm_process_common.json`` at v02.09.02.62).
-_FEATURE_FILAMENTS = ("wall_filament", "sparse_infill_filament", "solid_infill_filament")
 _PAINT = PAINT_ATTRIBUTE.encode()
 _CHUNK = 1024 * 1024
 
@@ -401,12 +391,12 @@ def _filament_count(settings: dict[str, Any]) -> int | None:
 
 
 def _project_features(settings: dict[str, Any]) -> dict[str, int | None]:
-    """The project's ``_FEATURE_FILAMENTS``, each ``None`` unless it names one of the
+    """The project's ``FEATURE_FILAMENT_KEYS``, each ``None`` unless it names one of the
     file's filaments (:func:`_filament_count`, as Bambu Studio bounds it; any positive
     slot when the file states no diameters)."""
     count = _filament_count(settings)
     found: dict[str, int | None] = {}
-    for key in _FEATURE_FILAMENTS:
+    for key in FEATURE_FILAMENT_KEYS:
         slot = _number(_first(settings.get(key)))
         found[key] = slot if slot and slot > 0 and (count is None or slot <= count) else None
     return found
@@ -436,12 +426,12 @@ def _plate_slots(
         ]
         for part in parts or [{}]:
             slots.add(_number(part.get("extruder")) or own)
-            for key in _FEATURE_FILAMENTS:
+            for key in FEATURE_FILAMENT_KEYS:
                 stated = part.get(key, meta.get(key))
                 slot = project[key] if stated is None else _number(stated)
                 if slot is None or slot <= 0:
                     continue
-                # A slot past the file's filaments prints with slot 1 (_FEATURE_FILAMENTS).
+                # A slot past the file's filaments prints with slot 1 (FEATURE_FILAMENT_KEYS).
                 slots.add(1 if count is not None and slot > count else slot)
         objects[obj.get("id", "")] = slots
     support: set[int] = set()
@@ -471,7 +461,8 @@ def read_filaments(
     payload: BinaryIO, budget: ReadBudget | None = None, *, sliced: bool = False
 ) -> LocalFilaments:
     """``payload``'s filament slots, as :class:`LocalFilaments`. A file that is not a
-    3MF, or whose settings cannot be read, is :class:`UnreadableFilamentsError`; so is
+    3MF, or whose settings cannot be read or inflated (``_UNINFLATABLE``, #10065), is
+    :class:`UnreadableFilamentsError`; so is
     one with G-code in it unless ``sliced`` says it is a sliced file (#2671), which is
     then read with its :class:`SlicedProfile`, and must hold G-code."""
     try:
@@ -496,7 +487,7 @@ def read_filaments(
         raise UnreadableFilamentsError("the file is not a 3MF archive") from None
     except ArchiveTooLargeError as error:
         raise UnreadableFilamentsError(str(error)) from None
-    except (KeyError, OSError, EOFError) as error:
+    except (KeyError, OSError, *_UNINFLATABLE) as error:
         reason = type(error).__name__
         raise UnreadableFilamentsError(f"the 3MF could not be read ({reason})") from None
     return LocalFilaments(project=project, sliced=used, plate_slots=plate_slots, profile=profile)

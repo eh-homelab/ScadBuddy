@@ -21,6 +21,7 @@ import {
   warningsFor,
   type SpoolFilters,
 } from '../lib/filaments'
+import { ADVISORY_WARNING_TEXT } from '../lib/analyzers'
 import { spoolCode } from '../lib/homeReturns'
 import { restoreSpool } from '../lib/spoolRestore'
 import { useLatest } from '../lib/useLatest'
@@ -34,6 +35,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { SLOT_SELECT } from './print/slotSelect'
 import { IdentifySpool } from './filament/IdentifySpool'
 import { NeedsTypeBadge } from './filament/NeedsTypeBadge'
 import { SpoolNumberLink } from './filament/SpoolNumberLink'
@@ -130,6 +132,9 @@ const WARNING_TONE: Record<FilamentWarning['kind'], string> = {
   'object-conflict': 'text-warn',
   // #6781 — by object on a plate that is one object of several colours: it has no effect.
   'by-object-one-object': 'text-warn',
+  // #10165 — what a native slice recorded of a plate, such as floating regions. Advisory,
+  // so in the checks' warning tone (#10195), not the red of a warning about the run.
+  slicer: ADVISORY_WARNING_TEXT,
 }
 
 /**
@@ -175,12 +180,12 @@ function FilterSelect({
 }) {
   const id = `${testId}-select`
   return (
-    <div className="grid gap-1">
+    <div className="grid min-w-0 gap-1">
       <Label htmlFor={id} className="text-xs font-normal text-muted-foreground">
         {label}
       </Label>
       <Select value={value || ANY} onValueChange={(next) => onChange(next === ANY ? '' : next)}>
-        <SelectTrigger id={id} size="sm" className="min-w-24" data-testid={testId}>
+        <SelectTrigger id={id} size="sm" className={cn(SLOT_SELECT, 'max-w-full min-w-24')} title={value || undefined} data-testid={testId}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

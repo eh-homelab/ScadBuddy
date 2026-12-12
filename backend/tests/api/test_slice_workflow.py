@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 import pytest
 import respx
+import trimesh
 from fastapi.testclient import TestClient
 from temporalio.api.enums.v1 import EventType, RetryState
 from temporalio.client import Client, WorkflowFailureError
@@ -38,12 +39,23 @@ from scadbuddy.main import create_app
 from scadbuddy.print_library.component import PRINT_LIBRARY
 from scadbuddy.print_library.ids import NATIVE_ID_BASE
 from scadbuddy.print_library.native import NativeLibrary, blob_key
+from scadbuddy.render import bambu3mf
+from scadbuddy.render.bambu3mf import (
+    PartSettingsUnwritableError,
+    slot_volumes,
+    with_part_settings,
+    write_bambu_3mf,
+)
+from scadbuddy.render.split import ColourPart, Paint
+from scadbuddy.slicing import process_values
 from scadbuddy.slicing.component import SLICING, Slicing
 from scadbuddy.slicing.models import SliceProgress
-from scadbuddy.slicing.presets import native_preset_key
+from scadbuddy.slicing.presets import build_presets, native_preset_key
 from scadbuddy.slicing.profiles import ProfileError
 from scadbuddy.slicing.start import (
-    slice_progress,
+    SliceState,
+    native_slice_key,
+    slice_state,
     start_native_slice,
     stop_lost_native_slices,
     sweep_native_slices,
@@ -53,10 +65,14 @@ from scadbuddy.store.content import ContentStore, sweep_content
 from scadbuddy.store.content_models import BlobScope
 from scadbuddy.workflows.commands import SHORT_TASK_TIMEOUT
 from scadbuddy.workflows.slicing import SLICE_RETRY, SliceWorkflow
+from scadbuddy.workflows.slicing_activities import FILAMENT_PARTS_SKIPPED
 from scadbuddy.workflows.slicing_models import SLICE_PLATE, SliceWorkflowInput
 from tests.api.test_send import API, configure
+from tests.bambuddy.test_part_settings import without_model_settings
 from tests.slicing.conftest import PROFILES
+from tests.slicing.test_own_presets import SILK, MemoryOwn
 from tests.support.fake_slicer import INTERNAL, SLICED, FakeSlicer, fake_slicer_worker
+from tests.support.part_settings import model_settings, part_values, two_colours
 
 pytestmark = [pytest.mark.requires_postgres, pytest.mark.requires_temporal]
 
@@ -416,7 +432,7 @@ def test_progress_reads_the_slice_plate_heartbeat(
     seen: list[SliceProgress | None] = []
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        progress = _call(slice_client, partial(slice_progress, temporal, row.workflow_id))
+        progress = _call(slice_client, partial(slice_state, temporal, row.workflow_id)).progress
         seen.append(progress)
         if progress is not None and progress.total_percent == 40:
             break
@@ -425,10 +441,69 @@ def test_progress_reads_the_slice_plate_heartbeat(
         plate_index=0, plate_count=1, plate_percent=40, total_percent=40, message="Slicing"
     )
     assert all(p is None or p.total_percent in (0, 40) for p in seen)
+    # The slicer runs, so the slice no longer prepares its file.
+    state = _call(slice_client, partial(slice_state, temporal, row.workflow_id))
+    assert state == SliceState(progress=seen[-1], preparing=False)
 
     _set(slice_client, slicer)
     assert _finished(slice_client, row).status == "completed"
-    assert _call(slice_client, partial(slice_progress, temporal, row.workflow_id)) is None
+    assert _call(slice_client, partial(slice_state, temporal, row.workflow_id)) == SliceState(
+        progress=None, preparing=None
+    )
+
+
+def test_a_slice_whose_prepare_runs_reads_as_preparing(
+    slice_client: TestClient, slicer: FakeSlicer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10209: the prepare activity is pending, so the state says the slice prepares."""
+    store = _slicing(slice_client).store
+    running = store.running
+    preparing = threading.Event()
+    release = threading.Event()
+
+    async def held_running(slice_id: int) -> Any:
+        preparing.set()
+        await asyncio.to_thread(release.wait, 30)
+        return await running(slice_id)
+
+    monkeypatch.setattr(store, "running", held_running)
+    row = _start(slice_client)
+    assert preparing.wait(60), "the prepare never ran"
+    temporal: Client = _slicing(slice_client).temporal()
+    try:
+        state = _call(slice_client, partial(slice_state, temporal, row.workflow_id))
+    finally:
+        release.set()
+    assert state == SliceState(progress=None, preparing=True)
+    assert _finished(slice_client, row).status == "completed"
+
+
+def test_a_slice_whose_record_runs_reads_as_not_preparing(
+    slice_client: TestClient, slicer: FakeSlicer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10209: the slicer has finished and the record activity is pending. The read has
+    no progress, as a prepare's has none, and says that the slice does not prepare."""
+    store = _slicing(slice_client).store
+    finish = store.finish
+    recording = threading.Event()
+    release = threading.Event()
+
+    async def held_finish(slice_id: int, **fields: Any) -> float | None:
+        if fields["status"] == "completed":
+            recording.set()
+            await asyncio.to_thread(release.wait, 30)
+        return await finish(slice_id, **fields)
+
+    monkeypatch.setattr(store, "finish", held_finish)
+    row = _start(slice_client)
+    assert recording.wait(60), "the record never ran"
+    temporal: Client = _slicing(slice_client).temporal()
+    try:
+        state = _call(slice_client, partial(slice_state, temporal, row.workflow_id))
+    finally:
+        release.set()
+    assert state == SliceState(progress=None, preparing=False)
+    assert _finished(slice_client, row).status == "completed"
 
 
 def _payloads(history_json: str) -> list[bytes]:
@@ -498,7 +573,7 @@ def _wait_for_slicing(client: TestClient, row: NativeSlice) -> None:
     temporal = _slicing(client).temporal()
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        if _call(client, partial(slice_progress, temporal, row.workflow_id)) is not None:
+        if _call(client, partial(slice_state, temporal, row.workflow_id)).progress is not None:
             return
         time.sleep(0.2)
     pytest.fail("the slice never reached slice_plate")
@@ -663,15 +738,26 @@ def test_no_slicer_worker_fails_the_slice_saying_so(slice_client: TestClient) ->
                 # What the start keys PLAN by, or the drift check refuses it first.
                 preset_key=native_preset_key(PLAN, 1, starter.profiles.version),
                 slicer_queue=f"{starter.slicer_queue}-nobody",
-                slicer_wait=timedelta(seconds=2),
+                slicer_wait=timedelta(seconds=5),
             ),
             id=row.workflow_id,
             task_queue=starter.library_queue,
         )
         return row
 
-    row = _finished(slice_client, _call(slice_client, start))
+    started = _call(slice_client, start)
+    # #10209: a slice that waits for a slicer worker has left its prepare.
+    temporal: Client = slicing.temporal()
+    states: list[SliceState] = []
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        states.append(_call(slice_client, partial(slice_state, temporal, started.workflow_id)))
+        if states[-1].preparing is False or _row(slice_client, started).status != "running":
+            break
+        time.sleep(0.05)
+    row = _finished(slice_client, started)
 
+    assert SliceState(progress=None, preparing=False) in states
     assert row.status == "failed"
     assert row.failure is not None and row.failure.startswith("No slicer worker took the slice")
     assert _holds(slice_client, row) == set()
@@ -989,3 +1075,328 @@ def test_a_native_id_where_the_native_library_does_not_serve_is_refused(
         " serve here"
     )
     assert slicer.calls == 0
+
+
+# -- #9992: the filament presets' process values ----------------------------------------
+
+#: A two-colour copy (slot 1 a 40x40x4 base, slot 2 a 20x20x6 block) under two ids.
+VALUES_COPY = 45
+VALUES_OTHER = 46
+#: Slot 1's preset: a part key, a speed set print-wide and a key with no careful order.
+ONE: dict[str, Any] = {
+    **SILK,
+    "name": "One",
+    "process_overrides": {
+        "outer_wall_speed": "100",
+        "initial_layer_speed": "30",
+        "brim_width": "3",
+    },
+}
+TWO: dict[str, Any] = {
+    **SILK,
+    "name": "Two",
+    "process_overrides": {
+        "outer_wall_speed": "150",
+        "initial_layer_speed": "50",
+        "brim_width": "5",
+    },
+}
+VALUES_PLAN = PLAN.model_copy(
+    update={
+        "filament_presets": [
+            PresetRef(source="local", id="sb-1"),
+            PresetRef(source="local", id="sb-2"),
+        ],
+        "filament_process_values": True,
+    }
+)
+
+
+def _with_values(client: TestClient, router: respx.MockRouter, copy: bytes) -> None:
+    """Bambuddy serves ``copy`` as `VALUES_COPY` and `VALUES_OTHER`; the slice reads
+    ScadBuddy's presets 1 (`ONE`) and 2 (`TWO`) from memory."""
+    for file_id in (VALUES_COPY, VALUES_OTHER):
+        router.get(f"{API}/library/files/{file_id}/download").mock(
+            return_value=httpx.Response(200, content=copy)
+        )
+    profiles = _slicing(client).profiles
+    assert profiles is not None
+    profiles.own = MemoryOwn({1: ONE, 2: TWO})
+
+
+def _sliced(slicer: FakeSlicer) -> tuple[bytes, dict[str, Any]]:
+    """The input 3MF and the process file the last slice downloaded."""
+    downloaded = slicer.downloads[-1]
+    process: dict[str, Any] = json.loads(downloaded[2])
+    return downloaded[0], process
+
+
+def _built_process(client: TestClient, plan: SlicePlan) -> dict[str, Any]:
+    """The process file `build_presets` makes for ``plan``, before the prepare's values."""
+    profiles = _slicing(client).profiles
+    assert profiles is not None
+
+    async def build() -> dict[str, Any]:
+        process: dict[str, Any] = json.loads((await build_presets(plan, profiles, None)).process)
+        return process
+
+    return _call(client, build)
+
+
+def test_each_slot_gets_its_own_presets_part_values(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    copy = two_colours(tmp_path)
+    _with_values(slice_client, bambuddy, copy)
+
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    assert row.warnings == ["a warning"]
+    sent, _ = _sliced(slicer)
+    assert sent != copy
+    written = model_settings(sent)
+    assert part_values(written, "outer_wall_speed") == [(1, ["100"]), (2, ["150"])]
+    # A print-wide key goes on no part.
+    assert part_values(written, "initial_layer_speed") == [(1, []), (2, [])]
+    # The input is a held blob of its own; the row keeps the copy's sha.
+    sha = hashlib.sha256(copy).hexdigest()
+    assert row.input_sha256 == sha
+    assert {f"slice-{sha}", f"slice-{hashlib.sha256(sent).hexdigest()}"} <= _holds(
+        slice_client, row
+    )
+
+
+def test_the_dialogs_part_setting_wins(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    copy = with_part_settings(two_colours(tmp_path), ((1, (("outer_wall_speed", "77"),)),))
+    _with_values(slice_client, bambuddy, copy)
+
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    sent, _ = _sliced(slicer)
+    assert part_values(model_settings(sent), "outer_wall_speed") == [(1, ["77"]), (2, ["150"])]
+
+
+def test_a_plan_override_beats_the_filament_value(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    _with_values(slice_client, bambuddy, two_colours(tmp_path))
+    plan = VALUES_PLAN.model_copy(
+        update={"process_overrides": {"outer_wall_speed": "90", "initial_layer_speed": "20"}}
+    )
+
+    row = _slice(slice_client, VALUES_COPY, plan=plan)
+
+    assert row.status == "completed", row.failure
+    sent, process = _sliced(slicer)
+    # Per part: no default is written, so the process file's override applies.
+    assert part_values(model_settings(sent), "outer_wall_speed") == [(1, []), (2, [])]
+    assert process["outer_wall_speed"] == ["90", "90"]
+    # Print-wide: the plan's value, never the filament's.
+    assert process["initial_layer_speed"] == "20"
+    assert process["brim_width"] == "3"
+
+
+def test_print_wide_values_go_into_the_process_file(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    _with_values(slice_client, bambuddy, two_colours(tmp_path))
+
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    _, process = _sliced(slicer)
+    built = _built_process(slice_client, VALUES_PLAN)
+    # The lowest speed of the slots; a key with no order takes the larger slot's (slot 1).
+    assert process == {**built, "initial_layer_speed": "30", "brim_width": "3"}
+    # A part key is not written print-wide.
+    assert process["outer_wall_speed"] == ["200", "200"]
+
+
+def _big_second_slot(tmp_path: Path) -> bytes:
+    """Two colours where slot 2 (a 40x40x10 block) is far larger than slot 1 (a 10x10x2
+    plate), so the larger slot is not slot 1."""
+    out = tmp_path / "big-second.3mf"
+    write_bambu_3mf(
+        [
+            ColourPart(1, "Color 1", "#FFFFFF", trimesh.creation.box((10, 10, 2))),
+            ColourPart(2, "Color 2", "#800080", trimesh.creation.box((40, 40, 10))),
+        ],
+        out,
+        thumbnails=None,
+    )
+    return out.read_bytes()
+
+
+def test_the_slot_volumes_choose_the_print_wide_value(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    _with_values(slice_client, bambuddy, _big_second_slot(tmp_path))
+
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    _, process = _sliced(slicer)
+    # `brim_width` has no careful order: slot 2 prints more, so its value wins; with no
+    # volumes the lowest slot's ("3") would.
+    assert process["brim_width"] == "5"
+    assert process["initial_layer_speed"] == "30"
+
+
+def test_a_copy_whose_parts_cannot_be_written_keeps_the_input_and_the_print_wide_values(
+    slice_client: TestClient,
+    slicer: FakeSlicer,
+    bambuddy: respx.MockRouter,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(*_: object, **__: object) -> bytes:
+        raise PartSettingsUnwritableError("a part did not take outer_wall_speed")
+
+    monkeypatch.setattr(process_values, "with_part_defaults", refuse)
+    copy = two_colours(tmp_path)
+    _with_values(slice_client, bambuddy, copy)
+
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    assert row.warnings == [FILAMENT_PARTS_SKIPPED, "a warning"]
+    sent, process = _sliced(slicer)
+    assert sent == copy
+    assert process["initial_layer_speed"] == "30"
+    assert process["brim_width"] == "3"
+
+
+def test_a_copy_with_no_model_settings_says_its_part_values_were_skipped(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    """A copy with no `model_settings.config` has no part to take the per-part values, so
+    the slice says it skipped them; the print-wide values still apply (#9992 review M8)."""
+    copy = without_model_settings(two_colours(tmp_path))
+    _with_values(slice_client, bambuddy, copy)
+
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    assert row.warnings == [FILAMENT_PARTS_SKIPPED, "a warning"]
+    sent, process = _sliced(slicer)
+    assert sent == copy
+    assert process["initial_layer_speed"] == "30"
+
+
+def test_a_copy_with_no_volumes_still_gets_its_part_values(
+    slice_client: TestClient,
+    slicer: FakeSlicer,
+    bambuddy: respx.MockRouter,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mesh past the triangle cap gives no volumes, but its parts are writable."""
+    monkeypatch.setattr(bambu3mf, "MAX_VOLUME_TRIANGLES", 5)
+    copy = two_colours(tmp_path)
+    assert slot_volumes(copy, 1) is None
+    _with_values(slice_client, bambuddy, copy)
+
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    assert row.warnings == ["a warning"]
+    sent, process = _sliced(slicer)
+    assert part_values(model_settings(sent), "outer_wall_speed") == [(1, ["100"]), (2, ["150"])]
+    # With no volumes, a key with no order takes the lowest slot's value.
+    assert process["brim_width"] == "3"
+    assert process["initial_layer_speed"] == "30"
+
+
+def test_off_applies_nothing(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    copy = two_colours(tmp_path)
+    _with_values(slice_client, bambuddy, copy)
+    off = VALUES_PLAN.model_copy(update={"filament_process_values": False})
+
+    row = _slice(slice_client, VALUES_COPY, plan=off)
+
+    assert row.status == "completed", row.failure
+    sent, process = _sliced(slicer)
+    assert sent == copy
+    assert f"slice-{hashlib.sha256(copy).hexdigest()}" in _holds(slice_client, row)
+    assert process == _built_process(slice_client, off)
+    assert "initial_layer_speed" not in process
+    assert "/filament_values_" not in row.preset_key
+
+
+def test_a_painted_copy_takes_print_wide_values_only(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    """A painted part prints in several slots' filaments, so no one slot's per-part
+    values may set it: the copy is sliced as it is, with the warning."""
+    box = trimesh.creation.box((10, 10, 10))
+    codes = ("8",) + ("",) * (len(box.faces) - 1)
+    out = tmp_path / "painted.3mf"
+    write_bambu_3mf(
+        [
+            ColourPart(1, "Color 1", "#FF0000", box, Paint(codes, ("#FF0000", "#00FF00"))),
+            ColourPart(2, "Color 2", "#00FF00", trimesh.creation.box((5, 5, 5))),
+        ],
+        out,
+        thumbnails=None,
+    )
+    copy = out.read_bytes()
+    _with_values(slice_client, bambuddy, copy)
+
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    assert row.warnings == [FILAMENT_PARTS_SKIPPED, "a warning"]
+    sent, process = _sliced(slicer)
+    assert sent == copy
+    assert process["initial_layer_speed"] == "30"
+    # With no volumes, a key with no order takes the lowest slot's value.
+    assert process["brim_width"] == "3"
+
+
+def test_a_reuse_keeps_the_copys_sha(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    copy = two_colours(tmp_path)
+    _with_values(slice_client, bambuddy, copy)
+    first = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+    assert first.status == "completed", first.failure
+    calls = slicer.calls
+
+    second = _slice(slice_client, VALUES_OTHER, plan=VALUES_PLAN)
+
+    assert second.status == "completed", second.failure
+    assert first.input_sha256 == second.input_sha256 == hashlib.sha256(copy).hexdigest()
+    assert second.sliced_blob_key == first.sliced_blob_key
+    assert second.warnings == first.warnings
+    assert slicer.calls == calls
+
+
+def test_the_start_key_is_the_prepare_key_with_values(
+    slice_client: TestClient, slicer: FakeSlicer, bambuddy: respx.MockRouter, tmp_path: Path
+) -> None:
+    """The key the start names a slice by is the one `slice_prepare` builds, filament
+    process values included (#9992 Ruling 9): a drift would refuse every such slice."""
+    _with_values(slice_client, bambuddy, two_colours(tmp_path))
+    starter = _slicing(slice_client).starter
+    assert starter is not None
+    profiles = starter.profiles
+
+    async def keys() -> tuple[str, str]:
+        files = await build_presets(VALUES_PLAN, profiles, None)
+        prepared = native_preset_key(
+            VALUES_PLAN, 1, profiles.version, files.from_bambuddy, files.filament_process_values
+        )
+        return await native_slice_key(starter, VALUES_PLAN, 1, None), prepared
+
+    started, prepared = _call(slice_client, keys)
+    row = _slice(slice_client, VALUES_COPY, plan=VALUES_PLAN)
+
+    assert row.status == "completed", row.failure
+    assert row.preset_key == started == prepared
+    assert "/filament_values_1=" in started and "/filament_values_2=" in started

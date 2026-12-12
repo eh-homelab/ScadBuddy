@@ -21,6 +21,8 @@ type SlicePreview struct {
 	followed SlicePreview_SlicePreview_followedable
 	// The job_id property
 	job_id *int32
+	// The preparing property
+	preparing SlicePreview_SlicePreview_preparingable
 	// The print_time_seconds property
 	print_time_seconds SlicePreview_SlicePreview_print_time_secondsable
 	// The progress property
@@ -381,6 +383,92 @@ func (m *SlicePreview_SlicePreview_followed) SetSlicePreviewFollowedMember1(valu
 	m.slicePreview_followedMember1 = value
 }
 
+// SlicePreview_SlicePreview_preparing composed type wrapper for classes bool, SlicePreview_preparingMember1able
+type SlicePreview_SlicePreview_preparing struct {
+	// Composed type representation for type bool
+	boolean *bool
+	// Composed type representation for type SlicePreview_preparingMember1able
+	slicePreview_preparingMember1 SlicePreview_preparingMember1able
+}
+
+// NewSlicePreview_SlicePreview_preparing instantiates a new SlicePreview_SlicePreview_preparing and sets the default values.
+func NewSlicePreview_SlicePreview_preparing() *SlicePreview_SlicePreview_preparing {
+	m := &SlicePreview_SlicePreview_preparing{}
+	return m
+}
+
+// CreateSlicePreview_SlicePreview_preparingFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateSlicePreview_SlicePreview_preparingFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewSlicePreview_SlicePreview_preparing()
+	if parseNode != nil {
+		if val, err := parseNode.GetBoolValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetBoolean(val)
+		} else if val, err := parseNode.GetObjectValue(CreateSlicePreview_preparingMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(SlicePreview_preparingMember1able); ok {
+				result.SetSlicePreviewPreparingMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetBoolean gets the boolean property value. Composed type representation for type bool
+// returns a *bool when successful
+func (m *SlicePreview_SlicePreview_preparing) GetBoolean() *bool {
+	return m.boolean
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *SlicePreview_SlicePreview_preparing) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *SlicePreview_SlicePreview_preparing) GetIsComposedType() bool {
+	return true
+}
+
+// GetSlicePreviewPreparingMember1 gets the SlicePreview_preparingMember1 property value. Composed type representation for type SlicePreview_preparingMember1able
+// returns a SlicePreview_preparingMember1able when successful
+func (m *SlicePreview_SlicePreview_preparing) GetSlicePreviewPreparingMember1() SlicePreview_preparingMember1able {
+	return m.slicePreview_preparingMember1
+}
+
+// Serialize serializes information the current object
+func (m *SlicePreview_SlicePreview_preparing) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetBoolean() != nil {
+		err := writer.WriteBoolValue("", m.GetBoolean())
+		if err != nil {
+			return err
+		}
+	} else if m.GetSlicePreviewPreparingMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetSlicePreviewPreparingMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetBoolean sets the boolean property value. Composed type representation for type bool
+func (m *SlicePreview_SlicePreview_preparing) SetBoolean(value *bool) {
+	m.boolean = value
+}
+
+// SetSlicePreviewPreparingMember1 sets the SlicePreview_preparingMember1 property value. Composed type representation for type SlicePreview_preparingMember1able
+func (m *SlicePreview_SlicePreview_preparing) SetSlicePreviewPreparingMember1(value SlicePreview_preparingMember1able) {
+	m.slicePreview_preparingMember1 = value
+}
+
 // SlicePreview_SlicePreview_print_time_seconds composed type wrapper for classes float64, SlicePreview_print_time_secondsMember1able
 type SlicePreview_SlicePreview_print_time_seconds struct {
 	// Composed type representation for type float64
@@ -585,6 +673,14 @@ type SlicePreview_SlicePreview_followedable interface {
 	SetSlicePreviewFollowedMember1(value SlicePreview_followedMember1able)
 }
 
+type SlicePreview_SlicePreview_preparingable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetBoolean() *bool
+	GetSlicePreviewPreparingMember1() SlicePreview_preparingMember1able
+	SetBoolean(value *bool)
+	SetSlicePreviewPreparingMember1(value SlicePreview_preparingMember1able)
+}
+
 type SlicePreview_SlicePreview_print_time_secondsable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetDouble() *float64
@@ -679,6 +775,16 @@ func (m *SlicePreview) GetFieldDeserializers() map[string]func(i878a80d2330e89d2
 		}
 		if val != nil {
 			m.SetJobId(val)
+		}
+		return nil
+	}
+	res["preparing"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateSlicePreview_SlicePreview_preparingFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetPreparing(val.(SlicePreview_SlicePreview_preparingable))
 		}
 		return nil
 	}
@@ -797,6 +903,12 @@ func (m *SlicePreview) GetJobId() *int32 {
 	return m.job_id
 }
 
+// GetPreparing gets the preparing property value. The preparing property
+// returns a SlicePreview_SlicePreview_preparingable when successful
+func (m *SlicePreview) GetPreparing() SlicePreview_SlicePreview_preparingable {
+	return m.preparing
+}
+
 // GetPrintTimeSeconds gets the print_time_seconds property value. The print_time_seconds property
 // returns a SlicePreview_SlicePreview_print_time_secondsable when successful
 func (m *SlicePreview) GetPrintTimeSeconds() SlicePreview_SlicePreview_print_time_secondsable {
@@ -867,6 +979,12 @@ func (m *SlicePreview) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e
 	}
 	{
 		err := writer.WriteInt32Value("job_id", m.GetJobId())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("preparing", m.GetPreparing())
 		if err != nil {
 			return err
 		}
@@ -965,6 +1083,11 @@ func (m *SlicePreview) SetJobId(value *int32) {
 	m.job_id = value
 }
 
+// SetPreparing sets the preparing property value. The preparing property
+func (m *SlicePreview) SetPreparing(value SlicePreview_SlicePreview_preparingable) {
+	m.preparing = value
+}
+
 // SetPrintTimeSeconds sets the print_time_seconds property value. The print_time_seconds property
 func (m *SlicePreview) SetPrintTimeSeconds(value SlicePreview_SlicePreview_print_time_secondsable) {
 	m.print_time_seconds = value
@@ -1008,6 +1131,7 @@ type SlicePreviewable interface {
 	GetFilamentUsedG() SlicePreview_SlicePreview_filament_used_gable
 	GetFollowed() SlicePreview_SlicePreview_followedable
 	GetJobId() *int32
+	GetPreparing() SlicePreview_SlicePreview_preparingable
 	GetPrintTimeSeconds() SlicePreview_SlicePreview_print_time_secondsable
 	GetProgress() SlicePreview_SlicePreview_progressable
 	GetSlicer() *SlicePreview_slicer
@@ -1020,6 +1144,7 @@ type SlicePreviewable interface {
 	SetFilamentUsedG(value SlicePreview_SlicePreview_filament_used_gable)
 	SetFollowed(value SlicePreview_SlicePreview_followedable)
 	SetJobId(value *int32)
+	SetPreparing(value SlicePreview_SlicePreview_preparingable)
 	SetPrintTimeSeconds(value SlicePreview_SlicePreview_print_time_secondsable)
 	SetProgress(value SlicePreview_SlicePreview_progressable)
 	SetSlicer(value *SlicePreview_slicer)

@@ -5,18 +5,21 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Output, PrinterNow, PrintPage, PrintProgress, PrintSummary } from '../api/types'
 import { QUEUE_SHOWN } from '../components/prints/liveJobs'
 import { NOW_POLL_MS } from '../components/printers/usePrintersNow'
-import { REFRESH_AGAIN_MS } from '../components/prints/PrintHistory'
+import { REFRESH_AGAIN_MS } from '../components/prints/useRefreshOnJobChange'
 import { PRINTERS_NOW, setPrintersNow } from '../mocks/features/printersNow'
 import { PRINT_QUEUE, setPrintQueue } from '../mocks/features/printQueue'
 import { outputs, prints, queuedSliceProgress } from '../mocks/fixtures'
 import { fakeRealtime } from '../lib/realtime.fake'
 import { server } from '../mocks/server'
-import { PRINTS_VIEW_KEY, resetStoredPrintsView } from '../lib/printsQuery'
+import { PRINTS_GROUP_KEY, PRINTS_VIEW_KEY, resetStoredPrintsGroup, resetStoredPrintsView } from '../lib/printsQuery'
+import { setPrintGroupsServed } from '../mocks/features/printGroups'
 import { intersect } from '../test/intersection'
 import type { UserEvent } from '@testing-library/user-event'
 import { addToQueryBox } from '../test/queryBox'
 import { renderPage } from '../test/utils'
 import { setHotPath } from '../mocks/features/hotPath'
+import { setPrintsListServedByCore } from '../mocks/handlers'
+import { RECORDS_ONLY_HEADER } from '../api/client'
 import { LAN_PRINTER, addLanRecord } from '../mocks/features/printWatch'
 import { resetBambuddyLinks, setBambuddyLinks } from '../lib/bambuddyLinks'
 import { App } from '../App'
@@ -112,6 +115,7 @@ async function item(archiveId: number): Promise<HTMLElement> {
 
 afterEach(() => {
   resetStoredPrintsView()
+  resetStoredPrintsGroup()
   localStorage.clear()
 })
 
@@ -238,6 +242,7 @@ describe('PrintsPage (#310): the global print history', () => {
   it("names a library print by its file, and filters to that file's prints (#1755)", async () => {
     const library = {
       ...summaryOf(35),
+      id: 'archive:90',
       archive_id: 90,
       output_id: null,
       slug: null,
@@ -311,6 +316,40 @@ describe('PrintsPage (#310): the global print history', () => {
     expect(await screen.findByText('No prints match')).toBeInTheDocument()
     await user.click(screen.getAllByRole('button', { name: 'Clear filters' }).at(-1)!)
     await waitFor(async () => expect(await shown()).toHaveLength(4))
+  })
+
+  // #10126 — core lists a LAN start no archive records: keyed by its id, no print page.
+  it('shows a print with no archive by its id, with no link and no media to open', async () => {
+    noLiveJobs()
+    const lan = {
+      ...summaryOf(35),
+      id: 'lan:r9:1',
+      archive_id: null,
+      run_id: 'r9',
+      output_name: 'Keychain over the LAN',
+      status: 'failed',
+      has_timelapse: false,
+    } satisfies PrintPage['items'][number]
+    const again = { ...lan, id: 'lan:r9:2', output_name: 'Keychain again' }
+    server.use(
+      http.get('/api/v1/prints', () =>
+        HttpResponse.json({ items: [again, lan, summaryOf(35)], next_cursor: null } satisfies PrintPage),
+      ),
+    )
+    render()
+    await waitFor(async () => expect(await shown()).toEqual(['35']))
+    const row = document.querySelector('[data-print-id="lan:r9:1"]')
+    if (!(row instanceof HTMLElement)) throw new Error('no row for lan:r9:1')
+    expect(document.querySelectorAll('[data-print-id^="lan:r9:"]')).toHaveLength(2)
+    expect(row).toHaveTextContent('Keychain over the LAN')
+    expect(row).toHaveTextContent('Failed')
+    expect(row).toHaveTextContent('3DP-31B-598')
+    expect(row).toHaveTextContent('16.4 g')
+    expect(within(row).queryByRole('link')).toBeNull()
+    expect(within(row).queryByRole('button', { name: /Open media/ })).toBeNull()
+    // The cover still shows; it only opens nothing.
+    expect(row.querySelector('img')).not.toBeNull()
+    expect(within(await item(35)).getAllByRole('link').length).toBeGreaterThan(0)
   })
 
   it('says when nothing has been printed yet', async () => {
@@ -614,6 +653,7 @@ describe('a sent output Bambuddy has forgotten (#898)', () => {
 describe("a library file's print, as an output's (#1751)", () => {
   const libraryPrint = (fields: Partial<PrintPage['items'][number]> = {}) => ({
     ...summaryOf(35),
+    id: 'archive:90',
     archive_id: 90,
     output_id: null,
     slug: null,
@@ -840,6 +880,51 @@ describe('TemplatePrintsPage (#310): a template’s Prints tab', () => {
     expect(within(screen.getByRole('list', { name: 'Happened' })).queryByText('Printing 66% · 54m left')).toBeNull()
   })
 
+  // #10013 — a job started from Bambuddy or on the printer carries no `scadbuddy.slug`.
+  it("lifts a job ScadBuddy did not start into Happening when the template's history lists its print", async () => {
+    setPrintersNow([PRINTERS_NOW[0]!, { ...PRINTERS_NOW[1]!, scadbuddy: null }, PRINTERS_NOW[2]!])
+    server.use(
+      http.get('/api/v1/prints', () =>
+        HttpResponse.json({ items: [{ ...summaryOf(37), status: 'printing' }, summaryOf(35)], next_cursor: null } satisfies PrintPage),
+      ),
+    )
+    render('/m/name-keychain/prints')
+    const happening = await screen.findByRole('list', { name: 'Happening' })
+    await waitFor(() => expect(within(happening).getAllByRole('listitem').map((row) => row.getAttribute('data-print'))).toEqual(['37']))
+    expect(within(happening).getByText('Printing 66% · 54m left')).toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Happened' })).queryByText('Printing 66% · 54m left')).toBeNull()
+  })
+
+  it("leaves out of Happening a job with no tie to the template", async () => {
+    setPrintersNow([PRINTERS_NOW[0]!, { ...PRINTERS_NOW[1]!, scadbuddy: null }, PRINTERS_NOW[2]!])
+    server.use(
+      http.get('/api/v1/prints', () => HttpResponse.json({ items: [summaryOf(35)], next_cursor: null } satisfies PrintPage)),
+    )
+    render('/m/name-keychain/prints')
+    await waitFor(async () => expect(await shown()).toEqual(['35']))
+    expect(screen.queryByRole('list', { name: 'Happening' })).toBeNull()
+    expect(screen.queryByText('Printing 66% · 54m left')).toBeNull()
+  })
+
+  it("leaves another template's job out of Happening when its printer still lists this template's stale print", async () => {
+    // Printer 2 prints the gear template, with no archive yet; the history still marks
+    // this template's archive 37 printing on printer 2, whose end Bambuddy missed.
+    setPrintersNow([
+      PRINTERS_NOW[0]!,
+      { ...PRINTERS_NOW[1]!, archive_id: null, scadbuddy: { ...PRINTERS_NOW[1]!.scadbuddy!, slug: 'gear', archive_id: null } },
+      PRINTERS_NOW[2]!,
+    ])
+    server.use(
+      http.get('/api/v1/prints', () =>
+        HttpResponse.json({ items: [{ ...summaryOf(37), status: 'printing' }], next_cursor: null } satisfies PrintPage),
+      ),
+    )
+    render('/m/name-keychain/prints')
+    await waitFor(async () => expect(await shown()).toEqual(['37']))
+    expect(screen.queryByRole('list', { name: 'Happening' })).toBeNull()
+    expect(screen.queryByText('Printing 66% · 54m left')).toBeNull()
+  })
+
   it('lists only this template’s prints, with no template filter', async () => {
     let asked: string | null = null
     server.use(
@@ -1045,6 +1130,37 @@ describe('one list (#3745): the printers above, each print once below', () => {
     )
   })
 
+  // #9561 — Camera | Model on a printing row.
+  it('a printing row switches between its model and its camera', async () => {
+    const { user } = render()
+    const row = await item(37)
+    const show = within(row).getByRole('radiogroup', { name: /^Show for / })
+    expect(within(show).getByRole('radio', { name: 'Model' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(row).getByRole('button', { name: /^Open the 3D view of / })).toBeInTheDocument()
+    intersect(row)
+    await user.click(within(show).getByRole('radio', { name: 'Camera' }))
+    expect(within(row).getByAltText('Live camera of 3DP-77A-114')).toBeInTheDocument()
+    expect(within(row).queryByTestId('job-picture')).toBeNull()
+    await user.click(within(show).getByRole('radio', { name: 'Model' }))
+    expect(within(row).queryByAltText('Live camera of 3DP-77A-114')).toBeNull()
+    expect(within(row).getByTestId('job-picture')).toBeInTheDocument()
+    // A job the history does not list switches too, with no 3D view to offer.
+    const bambuddy = await screen.findByTestId('printer-job-1')
+    expect(within(bambuddy).getByRole('radiogroup', { name: /^Show for / })).toBeInTheDocument()
+    expect(within(bambuddy).queryByRole('button', { name: /3D view/ })).toBeNull()
+  })
+
+  it('a queued row and a finished row have no switch', async () => {
+    render()
+    const queued = await screen.findByTestId('queue-item-259')
+    const finished = await item(35)
+    for (const row of [queued, finished]) {
+      expect(within(row).queryByRole('radiogroup', { name: /^Show for / })).toBeNull()
+      expect(within(row).queryByRole('radio', { name: 'Camera' })).toBeNull()
+    }
+    expect(within(finished).getByRole('button', { name: /^Open media of / })).toBeInTheDocument()
+  })
+
   it('moves a row from queued to printing to finished in place, never two rows at once', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     onTestFinished(() => {
@@ -1078,7 +1194,7 @@ describe('one list (#3745): the printers above, each print once below', () => {
 
     // ScadBuddy links its archive: the history is read again, and row 41 is that print,
     // still with its live state.
-    history([{ ...summaryOf(37), archive_id: 41, status: 'printing' }, summaryOf(35)])
+    history([{ ...summaryOf(37), id: 'archive:41', archive_id: 41, status: 'printing' }, summaryOf(35)])
     setPrintersNow([PRINTERS_NOW[0]!, { ...printing, linked: true }, PRINTERS_NOW[2]!])
     await act(async () => {
       await vi.advanceTimersByTimeAsync(NOW_POLL_MS)
@@ -1087,7 +1203,7 @@ describe('one list (#3745): the printers above, each print once below', () => {
     expect(await item(41)).toHaveTextContent('Printing 66% · 54m left')
 
     // Finished: the history is read again, and the same row has the archive's outcome.
-    history([{ ...summaryOf(37), archive_id: 41, status: 'completed' }, summaryOf(35)])
+    history([{ ...summaryOf(37), id: 'archive:41', archive_id: 41, status: 'completed' }, summaryOf(35)])
     setPrintersNow([PRINTERS_NOW[0]!, { ...printing, linked: true, activity: 'finished' }, PRINTERS_NOW[2]!])
     await act(async () => {
       await vi.advanceTimersByTimeAsync(NOW_POLL_MS)
@@ -1175,13 +1291,14 @@ describe('one list (#3745): the printers above, each print once below', () => {
 })
 
 describe("Bambuddy's lists on the hot path (#4629)", () => {
-  it('shows the working jobs at once, and reads the queue and the history only once asked', async () => {
-    setHotPath(true)
+  /** Each `/farm/*` and `/prints` read the page makes, the list's with its records-only header. */
+  function watchReads(): { asked: string[]; printersRead: () => boolean } {
     const asked: string[] = []
     let printersRead = false
     const listener = ({ request }: { request: Request }) => {
       const path = new URL(request.url).pathname
-      if (path.startsWith('/api/v1/farm/') || path === '/api/v1/prints') asked.push(path)
+      if (path === '/api/v1/prints' && request.headers.get(RECORDS_ONLY_HEADER) === '1') asked.push(`${path} records-only`)
+      else if (path.startsWith('/api/v1/farm/') || path === '/api/v1/prints') asked.push(path)
     }
     const answered = ({ request }: { request: Request }) => {
       if (new URL(request.url).pathname === '/api/v1/print/printers/now') printersRead = true
@@ -1192,21 +1309,69 @@ describe("Bambuddy's lists on the hot path (#4629)", () => {
       server.events.removeListener('request:start', listener)
       server.events.removeListener('response:mocked', answered)
     })
+    return { asked, printersRead: () => printersRead }
+  }
+
+  // #10142 — core serves the list from ScadBuddy's own records: only Bambuddy's queue waits.
+  it("lists the prints at once where core serves them, and reads Bambuddy's queue only once asked", async () => {
+    setHotPath(true)
+    const reads = watchReads()
+    const { user } = render()
+    const show = await screen.findByRole('button', { name: "Show Bambuddy's queue" })
+    await waitFor(async () => expect(await shown()).toContain('35'))
+    await waitFor(() => expect(reads.printersRead()).toBe(true))
+    expect(reads.asked.every((read) => read === '/api/v1/prints records-only')).toBe(true)
+    expect(reads.asked.length).toBeGreaterThan(0)
+    expect(screen.queryByTestId('import-print')).toBeNull()
+
+    await user.click(show)
+    await waitFor(() => expect(reads.asked).toEqual(expect.arrayContaining(['/api/v1/farm/queue', '/api/v1/farm/stats'])))
+    expect(reads.asked).not.toContain('/api/v1/prints')
+    expect(screen.queryByRole('button', { name: "Show Bambuddy's queue" })).toBeNull()
+    expect(screen.getByTestId('import-print')).toBeInTheDocument()
+  })
+
+  // #10142 — Python's route reads Bambuddy for the list, so it refuses the records-only read.
+  it('shows the working jobs at once, and reads the queue and the history only once asked, where Python answers the list', async () => {
+    setHotPath(true)
+    setPrintsListServedByCore(false)
+    const reads = watchReads()
     const { user } = render()
     const show = await screen.findByRole('button', { name: "Show Bambuddy's queue and print history" })
     // The printers' read answers, and the page asks Bambuddy nothing.
-    await waitFor(() => expect(printersRead).toBe(true))
-    expect(asked).toEqual([])
+    await waitFor(() => expect(reads.printersRead()).toBe(true))
+    expect(reads.asked.every((read) => read === '/api/v1/prints records-only')).toBe(true)
+    expect(screen.queryByText(/Could not load the prints/)).toBeNull()
 
     await user.click(show)
     await waitFor(() =>
-      expect(asked).toEqual(expect.arrayContaining(['/api/v1/prints', '/api/v1/farm/queue', '/api/v1/farm/stats'])),
+      expect(reads.asked).toEqual(expect.arrayContaining(['/api/v1/prints', '/api/v1/farm/queue', '/api/v1/farm/stats'])),
     )
     expect(screen.queryByRole('button', { name: "Show Bambuddy's queue and print history" })).toBeNull()
+    await waitFor(async () => expect(await shown()).toContain('35'))
+  })
+
+  it('sends no records-only read where Bambuddy is configured', async () => {
+    const reads = watchReads()
+    render()
+    await waitFor(async () => expect(await shown()).toContain('35'))
+    expect(reads.asked).toContain('/api/v1/prints')
+    expect(reads.asked).not.toContain('/api/v1/prints records-only')
+    expect(screen.queryByTestId('print-bambuddy-lists')).toBeNull()
+  })
+
+  // #10005 — a failed printers read leaves Happening without the working jobs: the page says why.
+  it('says when the printers read failed', async () => {
+    server.use(
+      http.get('/api/v1/print/printers/now', () => HttpResponse.json({ detail: 'could not reach the printers' }, { status: 502 })),
+    )
+    render()
+    expect(await screen.findByTestId('now-printing-error')).toHaveTextContent('Could not read the printers')
   })
 
   it('lists a working job before Bambuddy is asked, from the printers read (#3745)', async () => {
     setHotPath(true)
+    setPrintsListServedByCore(false)
     server.use(
       http.get('/api/v1/print/printers/now', () =>
         HttpResponse.json({ printers: [{ ...PRINTERS_NOW[1]!, path: 'native' as const }] }),
@@ -1223,9 +1388,104 @@ describe('Unsorted imports on History (#4699)', () => {
   it("shows the print watcher's inbox, read from ScadBuddy only, before Bambuddy's lists are asked for", async () => {
     setHotPath(true)
     render()
-    await screen.findByRole('button', { name: "Show Bambuddy's queue and print history" })
+    await screen.findByRole('button', { name: "Show Bambuddy's queue" })
     const inbox = await screen.findByRole('list', { name: 'Unsorted imports' })
     expect(within(inbox).getByTestId('unsorted-9104')).toHaveTextContent('Benchy')
     expect(within(inbox).getByTestId('unsorted-9105')).toHaveTextContent('Vase')
+  })
+})
+
+describe('stacks (#9561)', () => {
+  const [reagan, nova, workshop] = outputs as [Output, Output, Output]
+
+  /** The stacks under Happened, by key, in order. */
+  async function stacks(): Promise<string[]> {
+    const happened = await screen.findByRole('list', { name: 'Happened' })
+    return [...happened.querySelectorAll('li[data-group]')].map((item) => item.getAttribute('data-group') ?? '')
+  }
+
+  it('groups by same file from the URL, one stack per file', async () => {
+    noLiveJobs()
+    render('/history?group=file')
+    await waitFor(async () =>
+      expect(await stacks()).toEqual([`file:output:${nova.id}`, `file:output:${reagan.id}`, `file:output:${workshop.id}`]),
+    )
+    const happened = screen.getByRole('list', { name: 'Happened' })
+    expect(happened.querySelector('[data-print]')).toBeNull()
+    expect(within(happened).getByRole('img', { name: '1 done, 1 failed, 0 printing, 0 queued' })).toBeInTheDocument()
+    const groupBy = screen.getByRole('radiogroup', { name: 'Group by' })
+    expect(within(groupBy).getByRole('radio', { name: 'Same file' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('writes the group into the URL and remembers it', async () => {
+    noLiveJobs()
+    const { user } = render()
+    await waitFor(async () => expect(await shown()).toHaveLength(4))
+    const groupBy = screen.getByRole('radiogroup', { name: 'Group by' })
+    await user.click(within(groupBy).getByRole('radio', { name: 'Family' }))
+    expect(location()).toBe('/history?group=family')
+    expect(localStorage.getItem(PRINTS_GROUP_KEY)).toBe('family')
+    await waitFor(async () => expect(await stacks()).toEqual(['family:name-keychain']))
+    await user.click(within(groupBy).getByRole('radio', { name: 'None' }))
+    expect(location()).toBe('/history')
+    expect(localStorage.getItem(PRINTS_GROUP_KEY)).toBe('none')
+    await waitFor(async () => expect(await shown()).toHaveLength(4))
+  })
+
+  it('stays flat on a filter change when the URL says group=none over a stored group (#10120)', async () => {
+    noLiveJobs()
+    localStorage.setItem(PRINTS_GROUP_KEY, 'file')
+    const { user } = render('/history?group=none')
+    await waitFor(async () => expect(await shown()).toHaveLength(4))
+    await addToQueryBox(user, 'Search prints', 'status:')
+    await user.click(await screen.findByRole('option', { name: /^Failed/ }))
+    await waitFor(async () => expect(await shown()).toEqual(['36']))
+    expect(location()).toBe('/history?status=failed&group=none')
+    expect(document.querySelector('[data-group]')).toBeNull()
+  })
+
+  it('opens in the group this browser last chose when the URL names none', async () => {
+    noLiveJobs()
+    localStorage.setItem(PRINTS_GROUP_KEY, 'file')
+    render()
+    await waitFor(async () => expect(await stacks()).toHaveLength(3))
+  })
+
+  it('filters before grouping', async () => {
+    noLiveJobs()
+    render('/history?group=file&status=failed')
+    await waitFor(async () => expect(await stacks()).toEqual([`file:output:${reagan.id}`]))
+    expect(screen.getByRole('img', { name: '0 done, 1 failed, 0 printing, 0 queued' })).toBeInTheDocument()
+  })
+
+  it('keeps Happening flat while Happened is grouped', async () => {
+    render('/history?group=file')
+    const happening = await screen.findByRole('list', { name: 'Happening' })
+    await waitFor(() => expect(within(happening).getAllByRole('listitem').length).toBeGreaterThan(0))
+    expect(happening.querySelector('[data-group]')).toBeNull()
+    expect(happening.querySelector('[data-print="37"]')).not.toBeNull()
+    await waitFor(async () => expect(await stacks()).toHaveLength(3))
+  })
+
+  it("groups a template's prints by family on its Prints tab", async () => {
+    noLiveJobs()
+    let asked: string | null = null
+    server.events.on('request:start', ({ request }) => {
+      const url = new URL(request.url)
+      if (url.pathname === '/api/v1/print-groups') asked = url.searchParams.get('slug')
+    })
+    onTestFinished(() => server.events.removeAllListeners('request:start'))
+    render('/m/name-keychain/prints?group=family')
+    await waitFor(async () => expect(await stacks()).toEqual(['family:name-keychain']))
+    expect(asked).toBe('name-keychain')
+  })
+
+  it('hides Group by and lists the prints flat where core serves no stacks', async () => {
+    noLiveJobs()
+    setPrintGroupsServed(false)
+    render('/history?group=file')
+    await waitFor(async () => expect(await shown()).toHaveLength(4))
+    await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Group by' })).toBeNull())
+    expect(document.querySelector('[data-group]')).toBeNull()
   })
 })

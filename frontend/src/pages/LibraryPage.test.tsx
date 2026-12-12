@@ -243,7 +243,8 @@ describe('LibraryPage', () => {
     // #2287 — it is not sent anywhere yet; Print opens the print dialog with the result.
     const next = screen.getByRole('group', { name: 'Next step' })
     expect(next).toHaveTextContent('Not sent to Bambuddy yet')
-    expect(within(next).getByRole('button', { name: 'Download' })).toBeInTheDocument()
+    expect(within(next).getByRole('button', { name: 'Download 3MF' })).toBeInTheDocument()
+    expect(within(next).getByRole('button', { name: 'Download for printer' })).toBeInTheDocument()
     await user.click(within(next).getByRole('button', { name: 'Print' }))
     expect(await screen.findByRole('dialog', { name: 'Print' })).toBeInTheDocument()
   })
@@ -1204,7 +1205,9 @@ describe('LibraryPage, folders and projects (#3650)', () => {
 /** #1031 — a print of a library file, as `GET /prints?library_file_id=` lists it. */
 function libraryPrint(fileId: number, archiveId: number, status: string): PrintSummary {
   return {
+    id: `archive:${archiveId}`,
     archive_id: archiveId,
+    run_id: null,
     output_id: null,
     slug: null,
     library_file_id: fileId,
@@ -1223,6 +1226,7 @@ function libraryPrint(fileId: number, archiveId: number, status: string): PrintS
     attachment_count: 0,
     params_diff: null,
     run_count: 1,
+    preview_glb_url: null,
   }
 }
 

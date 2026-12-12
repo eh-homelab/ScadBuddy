@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import io
 import json
+import re
+import struct
 import time
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -16,6 +19,7 @@ import pytest
 import trimesh
 from pydantic import ValidationError
 
+from scadbuddy.bambuddy import print_run
 from scadbuddy.bambuddy.part_settings import (
     PartSettings,
     inexact_part_settings,
@@ -32,22 +36,31 @@ from scadbuddy.bambuddy.send import (
     _laid_out_for,
 )
 from scadbuddy.core.problems import ApiError
+from scadbuddy.render import bambu3mf
 from scadbuddy.render.bambu3mf import (
     MAX_MODEL_SETTINGS_BYTES,
     MODEL_SETTINGS_NAME,
     PROJECT_SETTINGS_NAME,
+    ROOT_MODEL_NAME,
     PartSettingsUnwritableError,
     layout_of,
     part_settings_slots,
+    plate_volumes,
     printed_part_slots,
     rezipped,
+    set_part_defaults,
     set_part_settings,
+    slot_volumes,
+    takes_part_defaults,
+    with_part_defaults,
     with_part_settings,
+    with_plate_settings,
     write_bambu_3mf,
 )
 from scadbuddy.render.plate import plate_for
-from scadbuddy.render.split import ColourPart
+from scadbuddy.render.split import ColourPart, Paint
 from tests.support.fixtures import makerworld_path
+from tests.support.part_settings import model_settings, part_values, two_colours
 
 
 def body(**extra: Any) -> dict[str, Any]:
@@ -298,35 +311,17 @@ def test_a_self_closing_part_takes_its_settings_and_leaves_the_next_part_alone()
     )
 
 
-def _two_colours(tmp_path: Path) -> bytes:
-    base = trimesh.creation.box((40, 40, 4))
-    block = trimesh.creation.box((20, 20, 6))
-    block.apply_translation((0, 0, 5))
-    out = tmp_path / "model.3mf"
-    write_bambu_3mf(
-        [ColourPart(1, "Color 1", "#FFFFFF", base), ColourPart(2, "Color 2", "#800080", block)],
-        out,
-        thumbnails=None,
-    )
-    return out.read_bytes()
-
-
-def _model_settings(payload: bytes) -> str:
-    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-        return archive.read(MODEL_SETTINGS_NAME).decode()
-
-
 def test_the_laid_out_copy_carries_the_settings_and_nothing_else_changes(
     tmp_path: Path,
 ) -> None:
-    payload = _two_colours(tmp_path)
+    payload = two_colours(tmp_path)
     plate = plate_for("H2C")
     plain = _laid_out_for(payload, Target(plate, "0.4"))
     parts = _laid_out_for(
         payload, Target(plate, "0.4", part_settings=((2, (("top_shell_layers", "8"),)),))
     )
-    settings = _model_settings(parts)
-    assert settings == _model_settings(plain).replace(
+    settings = model_settings(parts)
+    assert settings == model_settings(plain).replace(
         '   <metadata key="extruder" value="2"/>\n  </part>',
         '   <metadata key="extruder" value="2"/>\n'
         '   <metadata key="top_shell_layers" value="8"/>\n  </part>',
@@ -351,7 +346,7 @@ def without_project_settings(payload: bytes) -> bytes:
 def test_a_file_that_prints_as_it_is_refuses_part_settings(tmp_path: Path) -> None:
     """#5571 review: nothing is written into an ``as_is`` file, so a target with settings
     per part is refused rather than laid out under a key that names them."""
-    payload = without_project_settings(_two_colours(tmp_path))
+    payload = without_project_settings(two_colours(tmp_path))
     assert layout_of(payload) == "as_is"
     plate = plate_for("H2C")
     assert _laid_out_for(payload, Target(plate, "0.4")) == payload
@@ -365,10 +360,10 @@ def test_a_file_that_prints_as_it_is_refuses_part_settings(tmp_path: Path) -> No
 
 
 def author_two_colours(tmp_path: Path, model_settings: str | None = None) -> bytes:
-    """:func:`_two_colours` as its author saved it in Bambu Studio (a real process
+    """:func:`two_colours` as its author saved it in Bambu Studio (a real process
     preset, so ``layout_of`` says ``author``), its ``model_settings.config`` replaced by
     ``model_settings`` when given."""
-    payload = _two_colours(tmp_path)
+    payload = two_colours(tmp_path)
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         settings = json.loads(archive.read(PROJECT_SETTINGS_NAME))
     settings["print_settings_id"] = "0.20mm Standard @BBL H2C"
@@ -406,33 +401,13 @@ def test_the_layout_and_the_parts_are_read_in_one_pass(
 
 
 def test_a_file_nothing_can_be_written_into_has_no_slots(tmp_path: Path) -> None:
-    payload = _two_colours(tmp_path)
+    payload = two_colours(tmp_path)
     assert part_settings_slots(payload) == {1, 2}
     # `as_is`: the run refuses it (PART_SETTINGS_AS_IS).
     assert part_settings_slots(without_project_settings(payload)) is None
     assert part_settings_slots(b"not a zip") is None
     # No model_settings.config: no part carries settings, so every slot is unknown.
     assert part_settings_slots(without_model_settings(payload)) == set()
-
-
-def _part_values(model_settings: str, key: str) -> list[tuple[int | None, list[str]]]:
-    """Each printed part's slot (its ``extruder``, else its object's) and its values for
-    ``key``, read with ElementTree rather than the writer's own regexes."""
-    found: list[tuple[int | None, list[str]]] = []
-    for obj in ET.fromstring(model_settings).iter("object"):
-        own_metadata = obj.findall("metadata")
-        own = next(
-            (int(m.get("value", "")) for m in own_metadata if m.get("key") == "extruder"), None
-        )
-        for part in obj.iter("part"):
-            if part.get("subtype", "normal_part") != "normal_part":
-                continue
-            metadata = part.findall("metadata")
-            slot = next(
-                (int(m.get("value", "")) for m in metadata if m.get("key") == "extruder"), own
-            )
-            found.append((slot, [m.get("value", "") for m in metadata if m.get("key") == key]))
-    return found
 
 
 def test_an_authors_file_keeps_its_layout_and_its_parts_take_the_settings(
@@ -447,7 +422,7 @@ def test_an_authors_file_keeps_its_layout_and_its_parts_take_the_settings(
     plain = _laid_out_for(payload, Target(plate, "0.4"))
 
     assert layout_of(laid) == "author"
-    assert _part_values(_model_settings(laid), "top_shell_layers") == [(1, []), (2, ["8"])]
+    assert part_values(model_settings(laid), "top_shell_layers") == [(1, []), (2, ["8"])]
     with zipfile.ZipFile(io.BytesIO(plain)) as a, zipfile.ZipFile(io.BytesIO(laid)) as b:
         for name in a.namelist():
             if name != MODEL_SETTINGS_NAME:
@@ -457,7 +432,7 @@ def test_an_authors_file_keeps_its_layout_and_its_parts_take_the_settings(
 def test_the_requests_setting_replaces_the_parts_own_per_key(tmp_path: Path) -> None:
     """#5628: a Bambu Studio file can set a key on a part already; the request's value
     replaces it, and the part's other keys stay."""
-    own = _model_settings(author_two_colours(tmp_path)).replace(
+    own = model_settings(author_two_colours(tmp_path)).replace(
         '   <metadata key="extruder" value="2"/>\n',
         '   <metadata key="extruder" value="2"/>\n'
         '   <metadata key="top_shell_layers" value="3"/>\n'
@@ -466,10 +441,10 @@ def test_the_requests_setting_replaces_the_parts_own_per_key(tmp_path: Path) -> 
     payload = author_two_colours(tmp_path, own)
     target = Target(plate_for("H2C"), "0.4", part_settings=((2, (("top_shell_layers", "8"),)),))
 
-    written = _model_settings(_laid_out_for(payload, target))
+    written = model_settings(_laid_out_for(payload, target))
 
-    assert _part_values(written, "top_shell_layers") == [(1, []), (2, ["8"])]
-    assert _part_values(written, "wall_loops") == [(1, []), (2, ["2"])]
+    assert part_values(written, "top_shell_layers") == [(1, []), (2, ["8"])]
+    assert part_values(written, "wall_loops") == [(1, []), (2, ["2"])]
 
 
 @pytest.mark.requires_fixtures
@@ -500,7 +475,7 @@ def test_a_real_library_files_parts_take_their_slots_settings(name: str) -> None
     plain = _laid_out_for(payload, Target(plate, "0.4"))
 
     assert layout_of(laid) == layout_of(plain)
-    parts = _part_values(_model_settings(laid), "top_shell_layers")
+    parts = part_values(model_settings(laid), "top_shell_layers")
     assert parts
     assert all(values == [str(10 + (slot or 0))] for slot, values in parts), parts
     with zipfile.ZipFile(io.BytesIO(plain)) as a, zipfile.ZipFile(io.BytesIO(laid)) as b:
@@ -611,7 +586,7 @@ def test_an_objects_extruder_after_its_parts_is_its_slot() -> None:
     )
     assert printed_part_slots(text) == {2}
     written = set_part_settings(text, ((2, (("wall_loops", "3"),)),))
-    assert _part_values(written, "wall_loops") == [(2, ["3"])]
+    assert part_values(written, "wall_loops") == [(2, ["3"])]
 
 
 def test_a_part_the_writer_reads_as_another_slot_is_refused() -> None:
@@ -638,7 +613,6 @@ def test_a_nested_object_with_a_part_outside_any_object_is_refused() -> None:
     Together the two counts match, and the old check zipped the written part ``a`` with
     the old part ``b`` and passed. The check now compares the walk with the document
     order part by part and refuses the file."""
-    from xml.etree import ElementTree as ET
 
     from scadbuddy.render.bambu3mf import _check_written
 
@@ -651,3 +625,447 @@ def test_a_nested_object_with_a_part_outside_any_object_is_refused() -> None:
     )
     with pytest.raises(PartSettingsUnwritableError, match="exactly one object"):
         _check_written(ET.fromstring(text), ET.fromstring(text), {2: (("wall_loops", "3"),)})
+
+
+# ── #9992: a slot's defaults, and each slot's printed volume ────────────────────────
+
+DEFAULTED = """<config>
+ <object id="4">
+  <metadata key="extruder" value="1"/>
+  <metadata key="seam_position" value="aligned"/>
+  <part id="1" subtype="normal_part">
+   <metadata key="outer_wall_speed" value="40"/>
+  </part>
+  <part id="2" subtype="normal_part"/>
+  <part id="3" subtype="normal_part">
+   <metadata key="extruder" value="2"/>
+  </part>
+  <part id="4" subtype="negative_part"/>
+ </object>
+</config>
+"""
+
+
+def test_part_defaults_fill_only_unset_keys() -> None:
+    written = set_part_defaults(
+        DEFAULTED, ((1, (("outer_wall_speed", "60"), ("wall_loops", "3"))),)
+    )
+
+    # Part 1 keeps its own speed; its sibling of the slot gets both defaults.
+    assert part_values(written, "outer_wall_speed") == [(1, ["40"]), (1, ["60"]), (2, [])]
+    assert part_values(written, "wall_loops") == [(1, ["3"]), (1, ["3"]), (2, [])]
+
+
+def test_an_objects_own_value_beats_the_default() -> None:
+    written = set_part_defaults(DEFAULTED, ((1, (("seam_position", "rear"), ("wall_loops", "3"))),))
+
+    assert part_values(written, "seam_position") == [(1, []), (1, []), (2, [])]
+    assert 'value="aligned"' in written
+    assert part_values(written, "wall_loops")[0] == (1, ["3"])
+
+
+def test_skipped_keys_are_not_written() -> None:
+    written = set_part_defaults(
+        DEFAULTED, ((1, (("outer_wall_speed", "60"), ("wall_loops", "3"))),), skip={"wall_loops"}
+    )
+
+    assert part_values(written, "wall_loops") == [(1, []), (1, []), (2, [])]
+    assert part_values(written, "outer_wall_speed")[1] == (1, ["60"])
+
+
+def test_defaults_go_only_to_the_slots_parts() -> None:
+    written = set_part_defaults(DEFAULTED, ((2, (("wall_loops", "3"),)),))
+
+    # Only part 3 prints in slot 2; the negative part of the object takes nothing.
+    assert part_values(written, "wall_loops") == [(1, []), (1, []), (2, ["3"])]
+    assert written.count('key="wall_loops"') == 1
+    assert set_part_defaults(DEFAULTED, ((7, (("wall_loops", "3"),)),)) == DEFAULTED
+    assert set_part_defaults(DEFAULTED, ()) == DEFAULTED
+
+
+def test_a_copy_takes_part_defaults_and_nothing_else_changes(tmp_path: Path) -> None:
+    payload = two_colours(tmp_path)
+
+    written = with_part_defaults(payload, ((2, (("wall_loops", "4"),)),))
+
+    assert part_values(model_settings(written), "wall_loops") == [(1, []), (2, ["4"])]
+    assert with_part_defaults(payload, ()) == payload
+    assert with_part_defaults(without_model_settings(payload), ((2, (("wall_loops", "4"),)),)) == (
+        without_model_settings(payload)
+    )
+    with pytest.raises(PartSettingsUnwritableError):
+        with_part_defaults(b"not a zip", ((2, (("wall_loops", "4"),)),))
+
+
+def test_an_archive_declared_past_the_cap_is_not_rezipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rezip inflates each entry it does not copy raw, so the entries' declared sizes
+    are summed against the archive's cap before any is."""
+    payload = two_colours(tmp_path)
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        declared = sum(info.file_size for info in archive.infolist())
+    monkeypatch.setattr(bambu3mf, "MAX_UNCOMPRESSED_BYTES", declared - 1)
+
+    with pytest.raises(PartSettingsUnwritableError, match="inflates past"):
+        with_part_defaults(payload, ((2, (("wall_loops", "4"),)),))
+    with pytest.raises(PartSettingsUnwritableError, match="inflates past"):
+        with_part_settings(payload, ((2, (("wall_loops", "4"),)),))
+    with pytest.raises(PartSettingsUnwritableError, match="inflates past"):
+        with_plate_settings(payload, (("bed_type", "Textured PEI Plate"),))
+
+    monkeypatch.setattr(bambu3mf, "MAX_UNCOMPRESSED_BYTES", declared)
+    assert part_values(
+        model_settings(with_part_defaults(payload, ((2, (("wall_loops", "4"),)),))), "wall_loops"
+    ) == [(1, []), (2, ["4"])]
+
+
+def test_slot_volumes_sum_each_slots_parts(tmp_path: Path) -> None:
+    payload = two_colours(tmp_path)
+
+    expected = {1: 40 * 40 * 4, 2: 20 * 20 * 6}
+    assert slot_volumes(payload, 1) == pytest.approx(expected, abs=1e-6)
+    assert slot_volumes(payload, None) == pytest.approx(expected, abs=1e-6)
+    assert slot_volumes(payload, 2) == {}
+
+
+def test_two_parts_of_a_slot_add_up(tmp_path: Path) -> None:
+    payload = two_colours(tmp_path)
+    settings = model_settings(payload).replace(
+        'key="extruder" value="2"', 'key="extruder" value="1"'
+    )
+
+    together = rezipped(payload, {MODEL_SETTINGS_NAME: settings.encode()})
+
+    assert slot_volumes(together, 1) == pytest.approx({1: 6400 + 2400}, abs=1e-6)
+
+
+def _painted(tmp_path: Path) -> bytes:
+    """Slot 1 a box with one face painted in slot 2's filament, and slot 2 a box."""
+    box = trimesh.creation.box((10, 10, 10))
+    codes = ("8",) + ("",) * (len(box.faces) - 1)
+    out = tmp_path / "painted.3mf"
+    write_bambu_3mf(
+        [
+            ColourPart(1, "Color 1", "#FF0000", box, Paint(codes, ("#FF0000", "#00FF00"))),
+            ColourPart(2, "Color 2", "#00FF00", trimesh.creation.box((5, 5, 5))),
+        ],
+        out,
+        thumbnails=None,
+    )
+    return out.read_bytes()
+
+
+def test_slot_volumes_of_a_painted_file_is_none(tmp_path: Path) -> None:
+    assert slot_volumes(_painted(tmp_path), 1) is None
+
+
+def test_plate_volumes_tell_a_painted_part(tmp_path: Path) -> None:
+    assert plate_volumes(_painted(tmp_path), 1) == bambu3mf.PlateVolumes(None, painted=True)
+    plain = plate_volumes(two_colours(tmp_path), 1)
+    assert not plain.painted
+    assert plain.volumes == pytest.approx({1: 40 * 40 * 4, 2: 20 * 20 * 6}, abs=1e-6)
+    assert plate_volumes(b"not a zip", None) == bambu3mf.PlateVolumes(
+        None, painted=False, settings=False
+    )
+    assert not plate_volumes(without_model_settings(two_colours(tmp_path)), 1).settings
+
+
+def test_plate_volumes_past_the_triangle_cap_scan_for_painting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parse stops at the cap before it reads every part, so the model entries'
+    bytes are scanned for a painted triangle instead."""
+    monkeypatch.setattr(bambu3mf, "MAX_VOLUME_TRIANGLES", 5)
+
+    assert plate_volumes(_painted(tmp_path), 1) == bambu3mf.PlateVolumes(None, painted=True)
+    assert plate_volumes(two_colours(tmp_path), 1) == bambu3mf.PlateVolumes(None, painted=False)
+
+
+def test_the_painting_scan_finds_an_attribute_split_across_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bambu3mf, "MAX_VOLUME_TRIANGLES", 5)
+    payload = _painted(tmp_path)
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        entry = next(
+            archive.read(name)
+            for name in archive.namelist()
+            if name.endswith(".model") and b'paint_color="8"' in archive.read(name)
+        )
+    # A read ends inside the attribute's name.
+    monkeypatch.setattr(bambu3mf, "_CHUNK", entry.index(b'paint_color="8"') + 4)
+
+    assert plate_volumes(payload, 1).painted
+
+
+def _respelled(payload: bytes) -> bytes:
+    """``payload`` with its painted attribute spelled as XML also allows (single quotes,
+    blanks around ``=``) and its first mesh entry named with no ``.model`` suffix."""
+    old, new = "3D/Objects/object_1.model", "3D/Objects/object_1.mesh"
+    buffer = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(payload)) as archive,
+        zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as out,
+    ):
+        for info in archive.infolist():
+            data = archive.read(info)
+            if info.filename == ROOT_MODEL_NAME:
+                data = data.replace(f"/{old}".encode(), f"/{new}".encode())
+            data = data.replace(b'paint_color="8"', b"paint_color = '8'")
+            out.writestr(new if info.filename == old else info.filename, data)
+    return buffer.getvalue()
+
+
+def test_the_painting_scan_reads_every_spelling_and_every_mesh_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9992 review M4: the scan finds a painted attribute in single quotes with blanks
+    around ``=``, in an entry a component names by any name."""
+    monkeypatch.setattr(bambu3mf, "MAX_VOLUME_TRIANGLES", 5)
+    payload = _respelled(_painted(tmp_path))
+
+    assert plate_volumes(payload, 1).painted
+    assert not plate_volumes(_respelled(two_colours(tmp_path)), 1).painted
+
+
+def uninflatable(payload: bytes, name: str, how: str) -> bytes:
+    """``payload`` with entry ``name`` made one :mod:`zipfile` cannot inflate: an unknown
+    compression method or the encrypted flag in its central directory record, or a
+    deflate stream that starts with a reserved block type."""
+    data = bytearray(payload)
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        info = archive.getinfo(name)
+        start = archive.start_dir
+    if how == "corrupt":
+        name_length, extra_length = struct.unpack_from("<HH", data, info.header_offset + 26)
+        data[info.header_offset + 30 + name_length + extra_length] = 0xFF
+        return bytes(data)
+    at = start
+    while data[at : at + 4] == b"PK\x01\x02":
+        lengths = struct.unpack_from("<HHH", data, at + 28)
+        if data[at + 46 : at + 46 + lengths[0]].decode() == name:
+            if how == "method":
+                struct.pack_into("<H", data, at + 10, 99)
+            else:
+                flags = struct.unpack_from("<H", data, at + 8)[0]
+                struct.pack_into("<H", data, at + 8, flags | 0x1)
+            return bytes(data)
+        at += 46 + sum(lengths)
+    raise AssertionError(f"{name} is not in the central directory")
+
+
+#: The ways :func:`uninflatable` breaks an entry.
+UNINFLATABLE = ("method", "encrypted", "corrupt")
+
+
+@pytest.mark.parametrize("how", UNINFLATABLE)
+@pytest.mark.parametrize("name", ["3D/Objects/object_1.model", MODEL_SETTINGS_NAME])
+def test_an_entry_that_cannot_be_inflated_counts_as_painted(
+    tmp_path: Path, name: str, how: str
+) -> None:
+    """#9992 review M3: :mod:`zipfile`'s other errors fail closed, as painted, rather than
+    escaping the slice's prepare or the check."""
+    payload = uninflatable(two_colours(tmp_path), name, how)
+
+    assert plate_volumes(payload, 1) == bambu3mf.PlateVolumes(None, painted=True)
+
+
+def test_a_file_that_takes_part_defaults(tmp_path: Path) -> None:
+    """#9992 review M9: what the check reads before it lays a slot's per-part values."""
+    payload = two_colours(tmp_path)
+    defaults = ((2, (("wall_loops", "4"),)),)
+    nested = _edited(
+        payload,
+        settings=lambda text: text.replace(
+            '  <part id="1"', '  <object id="9">\n   <part id="7"/>\n  </object>\n  <part id="1"', 1
+        ),
+    )
+
+    assert takes_part_defaults(payload, defaults)
+    assert not takes_part_defaults(without_model_settings(payload), defaults)
+    assert not takes_part_defaults(nested, defaults)
+    assert not takes_part_defaults(b"not a zip", defaults)
+    # #9992 review M3: an uninflatable `model_settings.config`, as `plate_volumes` reads it.
+    for how in UNINFLATABLE:
+        assert not takes_part_defaults(uninflatable(payload, MODEL_SETTINGS_NAME, how), defaults)
+
+
+@pytest.mark.parametrize("how", UNINFLATABLE)
+def test_the_checks_plate_read_keeps_a_copy_it_cannot_inflate(tmp_path: Path, how: str) -> None:
+    """#9992 review M3: the check's read of a copy (`print_run._plate_read`) whose
+    `model_settings.config` cannot be inflated answers painted and takes no part value,
+    as the slice skips them, rather than raising into a 500."""
+    payload = uninflatable(two_colours(tmp_path), MODEL_SETTINGS_NAME, how)
+    defaults = ((2, (("wall_loops", "4"),)),)
+
+    read, takes = print_run._plate_read(payload, 1, defaults, frozenset())
+
+    assert read == bambu3mf.PlateVolumes(None, painted=True)
+    assert not takes
+
+
+def test_slot_volumes_of_a_file_without_settings_or_a_zip_is_none(tmp_path: Path) -> None:
+    payload = two_colours(tmp_path)
+
+    assert slot_volumes(without_model_settings(payload), 1) is None
+    assert slot_volumes(b"not a zip", None) is None
+
+
+def _edited(
+    payload: bytes,
+    *,
+    root: Callable[[str], str] = lambda text: text,
+    settings: Callable[[str], str] = lambda text: text,
+) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        old_root = archive.read(ROOT_MODEL_NAME).decode()
+    return rezipped(
+        payload,
+        {
+            ROOT_MODEL_NAME: root(old_root).encode(),
+            MODEL_SETTINGS_NAME: settings(model_settings(payload)).encode(),
+        },
+    )
+
+
+CUBES = {1: 40 * 40 * 4, 2: 20 * 20 * 6}
+
+
+def test_a_components_scale_scales_its_volume(tmp_path: Path) -> None:
+    scaled = _edited(
+        two_colours(tmp_path),
+        root=lambda text: re.sub(
+            r'(objectid="2"[^>]*transform=")[^"]*', r"\g<1>2 0 0 0 2 0 0 0 2 0 0 0", text
+        ),
+    )
+
+    assert slot_volumes(scaled, 1) == pytest.approx({1: CUBES[1], 2: CUBES[2] * 8}, abs=1e-6)
+
+
+def test_a_build_items_scale_scales_every_part(tmp_path: Path) -> None:
+    resized = _edited(
+        two_colours(tmp_path),
+        root=lambda text: re.sub(
+            r'(<item [^>]*transform=")[^"]*', r"\g<1>2 0 0 0 2 0 0 0 2 128 128 2", text
+        ),
+    )
+
+    assert slot_volumes(resized, None) == pytest.approx(
+        {1: CUBES[1] * 8, 2: CUBES[2] * 8}, abs=1e-6
+    )
+
+
+def test_each_instance_of_an_object_counts(tmp_path: Path) -> None:
+    twice = _edited(
+        two_colours(tmp_path),
+        settings=lambda text: text.replace(
+            "  </model_instance>\n",
+            "  </model_instance>\n  <model_instance>\n"
+            '   <metadata key="object_id" value="3"/>\n'
+            '   <metadata key="instance_id" value="1"/>\n  </model_instance>\n',
+        ),
+    )
+
+    assert slot_volumes(twice, 1) == pytest.approx({1: CUBES[1] * 2, 2: CUBES[2] * 2}, abs=1e-6)
+
+
+def _two_plates(tmp_path: Path) -> bytes:
+    """Slot 1's cube is object 3 on plate 1, slot 2's cube object 4 on plate 2."""
+
+    def root(text: str) -> str:
+        second = re.search(r"    <component[^>]*objectid=\"2\"[^>]*/>\n", text)
+        assert second is not None
+        text = text.replace(second.group(0), "")
+        return text.replace(
+            "  </object>\n </resources>",
+            f'  </object>\n  <object id="4" type="model">\n   <components>\n{second.group(0)}'
+            "   </components>\n  </object>\n </resources>",
+        )
+
+    def settings(text: str) -> str:
+        part = re.search(r'  <part id="2".*?</part>\n', text, re.DOTALL)
+        assert part is not None
+        text = text.replace(part.group(0), "").replace(
+            " </object>\n <plate>",
+            f' </object>\n <object id="4">\n  <metadata key="extruder" value="2"/>\n'
+            f"{part.group(0)} </object>\n <plate>",
+        )
+        return text.replace(
+            "</plate>\n",
+            "</plate>\n <plate>\n"
+            '  <metadata key="plater_id" value="2"/>\n'
+            "  <model_instance>\n"
+            '   <metadata key="object_id" value="4"/>\n'
+            "  </model_instance>\n </plate>\n",
+        )
+
+    return _edited(two_colours(tmp_path), root=root, settings=settings)
+
+
+def test_a_plates_volumes_are_its_objects(tmp_path: Path) -> None:
+    payload = _two_plates(tmp_path)
+
+    assert slot_volumes(payload, 1) == pytest.approx({1: CUBES[1]}, abs=1e-6)
+    assert slot_volumes(payload, 2) == pytest.approx({2: CUBES[2]}, abs=1e-6)
+    assert slot_volumes(payload, None) == pytest.approx(CUBES, abs=1e-6)
+
+
+def test_the_triangle_cap_leaves_no_volumes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = two_colours(tmp_path)
+    monkeypatch.setattr(bambu3mf, "MAX_VOLUME_TRIANGLES", 12)
+
+    assert slot_volumes(payload, 1) is None
+
+    monkeypatch.setattr(bambu3mf, "MAX_VOLUME_TRIANGLES", 24)
+    assert slot_volumes(payload, 1) == pytest.approx(CUBES, abs=1e-6)
+
+
+def test_a_part_in_the_root_model_is_read_without_a_path(tmp_path: Path) -> None:
+    payload = two_colours(tmp_path)
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        meshes = {
+            number: re.search(
+                r"<mesh>.*</mesh>",
+                archive.read(f"3D/Objects/object_{number}.model").decode(),
+                re.DOTALL,
+            )
+            for number in (1, 2)
+        }
+
+    def root(text: str) -> str:
+        text = re.sub(r' p:path="[^"]*"', "", text)
+        objects = "".join(
+            f'  <object id="{number}" type="model">\n   {found.group(0)}\n  </object>\n'
+            for number, found in meshes.items()
+            if found is not None
+        )
+        return text.replace('  <object id="3"', objects + '  <object id="3"', 1)
+
+    inline = _edited(payload, root=root)
+
+    assert slot_volumes(inline, 1) == pytest.approx(CUBES, abs=1e-6)
+
+
+def test_a_nested_object_has_no_volumes(tmp_path: Path) -> None:
+    nested = _edited(
+        two_colours(tmp_path),
+        settings=lambda text: text.replace(
+            '  <part id="1"', '  <object id="9">\n   <part id="7"/>\n  </object>\n  <part id="1"', 1
+        ),
+    )
+
+    assert slot_volumes(nested, 1) is None
+
+
+def test_a_single_quoted_key_is_read_as_stated() -> None:
+    quoted = DEFAULTED.replace(
+        '<metadata key="outer_wall_speed" value="40"/>',
+        "<metadata key='outer_wall_speed' value='40'/>",
+    )
+
+    written = set_part_defaults(quoted, ((1, (("outer_wall_speed", "60"),)),))
+
+    assert part_values(written, "outer_wall_speed") == [(1, ["40"]), (1, ["60"]), (2, [])]

@@ -1,6 +1,14 @@
 import { useMemo } from 'react'
 import { readQueryText, writeQueryText } from '../../lib/queryTokens'
-import { clearPrintFilters, isFiltered, PRINTS_ID, toPrintsParams, type PrintsQuery, type PrintsView } from '../../lib/printsQuery'
+import {
+  clearPrintFilters,
+  isFiltered,
+  PRINTS_ID,
+  toPrintsParams,
+  type PrintsGroupBy,
+  type PrintsQuery,
+  type PrintsView,
+} from '../../lib/printsQuery'
 import { fixed, withCurrent } from '../search/fields'
 import { ListSearch } from '../search/ListSearch'
 import type { QueryField } from '../search/QueryBox'
@@ -15,6 +23,12 @@ const VIEWS: Array<{ value: PrintsView; label: string }> = [
   { value: 'list', label: 'List' },
 ]
 
+const GROUPS: Array<{ value: PrintsGroupBy; label: string }> = [
+  { value: 'none', label: 'None' },
+  { value: 'file', label: 'Same file' },
+  { value: 'family', label: 'Family' },
+]
+
 interface Props {
   query: PrintsQuery
   /** `replace` is set while typing, so each key does not fill the history. */
@@ -27,6 +41,8 @@ interface Props {
   printers: Map<number, string | null>
   /** #1755 — the name of the library file `query.file` names, once a print of it says. */
   fileName?: string | null
+  /** #9561 — offer "Group by": false where core serves no stacks. */
+  canGroup?: boolean
 }
 
 /** The box's text for the history's filters. */
@@ -44,11 +60,11 @@ function printsText(query: PrintsQuery): string {
 
 /**
  * #310, #9487 — the print history's filters: one query box (`template:`, `file:`, `status:`,
- * `printer:` and free text over names and parameters), the date range, and the Cards/List
- * view. A key's value the box does not offer (a half-typed one) filters nothing, except the
- * value already in force.
+ * `printer:` and free text over names and parameters), the date range, the Cards/List
+ * view, and #9561's "Group by" (None, Same file, Family). A key's value the box does not
+ * offer (a half-typed one) filters nothing, except the value already in force.
  */
-export function PrintFilterBar({ query, onChange, templates, printers, fileName }: Props) {
+export function PrintFilterBar({ query, onChange, templates, printers, fileName, canGroup = false }: Props) {
   const box = useQueryText(toPrintsParams(query).toString(), printsText(query))
 
   const fields = useMemo<QueryField[]>(() => {
@@ -140,6 +156,33 @@ export function PrintFilterBar({ query, onChange, templates, printers, fileName 
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
+        {canGroup && (
+          <div className="flex items-center gap-2">
+            <span aria-hidden="true" className="text-xs text-muted-foreground">
+              Group by
+            </span>
+            <ToggleGroup
+              type="single"
+              aria-label="Group by"
+              variant="outline"
+              size="sm"
+              spacing={0}
+              value={query.group}
+              onValueChange={(next) => {
+                if (!next) return
+                const changed = { ...query, group: next as PrintsGroupBy }
+                box.keep(toPrintsParams(changed).toString())
+                onChange(changed)
+              }}
+            >
+              {GROUPS.map((option) => (
+                <ToggleGroupItem key={option.value} value={option.value} className="px-3 text-xs">
+                  {option.label}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </div>
+        )}
       </ListSearch>
     </div>
   )

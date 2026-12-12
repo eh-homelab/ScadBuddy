@@ -31,7 +31,8 @@ def test_every_analyzer_cites_a_quoted_source(analyzer: Analyzer) -> None:
 def test_every_source_is_pinned_and_says_what_it_supports(source: Source) -> None:
     assert source.supports
     if "github.com/bambulab/BambuStudio" in source.url:
-        assert sources.BAMBU_STUDIO_COMMIT in source.url
+        pins = (sources.BAMBU_STUDIO_COMMIT, sources.BAMBU_STUDIO_TAG)
+        assert any(f"/blob/{pin}/" in source.url for pin in pins)
     if "github.com/eh-homelab/ScadBuddy/blob" in source.url:
         assert sources.SCADBUDDY_COMMIT in source.url
 

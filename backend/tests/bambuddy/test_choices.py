@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import cast
@@ -6,7 +7,13 @@ from typing import cast
 import psycopg
 import pytest
 
+from scadbuddy.bambuddy.catalogue import Catalogue, PresetChoice
 from scadbuddy.bambuddy.choices import (
+    ChoicesView,
+    DroppedOwnProcess,
+    OwnProcessOption,
+    _view,
+    filament_presets_by_size,
     installed_nozzles,
     last_bed_type,
     nozzle_warning,
@@ -14,10 +21,11 @@ from scadbuddy.bambuddy.choices import (
     plate_warning,
 )
 from scadbuddy.bambuddy.client import BambuddyClient
-from scadbuddy.bambuddy.filaments import FilamentPlan
+from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan
 from scadbuddy.bambuddy.hardware import plate_unlisted_warning
-from scadbuddy.bambuddy.models import Archive, NozzleChoice, PrinterStatus
+from scadbuddy.bambuddy.models import Archive, NozzleChoice, PresetRef, PrinterStatus
 from scadbuddy.bambuddy.print_run import PreparedPlates, PrintRunRequest, _hardware_warnings
+from scadbuddy.bambuddy.print_source import PrintSource
 from scadbuddy.bambuddy.resolver import PrintChoices
 from scadbuddy.core.problems import ApiError
 from scadbuddy.library.settings_store import StoredSettings
@@ -231,3 +239,99 @@ def test_an_unreadable_registry_leaves_bambuddys_problem_as_it_was() -> None:
         asyncio.run(read())
     assert raised.value is problem
     assert "lan_printers" not in problem.extensions
+
+
+def _catalogue_with_own_process() -> Catalogue:
+    def process(source: str, id_: str, name: str) -> PresetChoice:
+        return PresetChoice(
+            ref=PresetRef(source=source, id=id_),  # type: ignore[arg-type]
+            name=name,
+            compatible_printers=["Bambu Lab H2C 0.4 nozzle"],
+        )
+
+    return Catalogue(
+        printer=[],
+        process=[
+            process("standard", "GP1", "0.20mm Standard @BBL H2C"),
+            process("local", "sb-7", "Mine"),
+        ],
+        filament=[],
+    )
+
+
+def _view_of(catalogue: Catalogue, *, own_applied: bool) -> ChoicesView:
+    return _view(
+        StoredSettings(),
+        catalogue,
+        cast("PrintSource", SimpleNamespace(is_sliced=False, sliced_profile=None)),
+        FilamentOptions(library_file_id=None),
+        printers=[],
+        printer_id=None,
+        status=None,
+        last=None,
+        model=None,
+        remembered=None,
+        own_applied=own_applied,
+    )
+
+
+def test_the_native_view_lists_scadbuddy_processes_apart() -> None:
+    view = _view_of(_catalogue_with_own_process(), own_applied=True)
+    assert view.own_process_presets["0.4"] == [OwnProcessOption(ref="sb-7", name="Mine")]
+    assert view.processes["0.4"] == ["0.20mm Standard @BBL H2C"]
+    assert view.own_process_presets_applied is True
+
+
+def test_the_native_view_says_why_a_process_preset_is_dropped() -> None:
+    """#10020: each of ScadBuddy's process presets the catalogue drops, with why."""
+    catalogue = dataclasses.replace(
+        _catalogue_with_own_process(), own_dropped={"sb-8": "preset Orphan inherits X"}
+    )
+    assert _view_of(catalogue, own_applied=True).own_process_presets_dropped == [
+        DroppedOwnProcess(ref="sb-8", reason="preset Orphan inherits X")
+    ]
+    assert _view_of(catalogue, own_applied=False).own_process_presets_dropped == []
+
+
+def test_bambuddys_view_says_scadbuddy_processes_are_not_applied() -> None:
+    view = _view_of(_catalogue_with_own_process(), own_applied=False)
+    assert view.own_process_presets == {}
+    assert view.processes["0.4"] == ["0.20mm Standard @BBL H2C"]
+    assert view.own_process_presets_applied is False
+
+
+def test_two_own_presets_of_one_name_are_both_offered_by_their_refs() -> None:
+    """#10093: two ScadBuddy presets share a name (prod's sb-2, adopted from Bambuddy, and
+    sb-147, a 3DFP fetch). The list keys them by ``sb-`` ref, so both are offered, while
+    one name in several of Bambu's tiers is still offered once."""
+    printer = "Bambu Lab H2C 0.4 nozzle"
+    shared = "Inland PLA+/Pro Blue (3DFP tSyCloTJg) @H2C"
+    bambu = "Bambu PLA Basic @BBL H2C"
+
+    def row(ref: PresetRef, name: str, material: str) -> PresetChoice:
+        return PresetChoice(
+            ref=ref,
+            name=name,
+            filament_type=material,
+            compatible_printers=[printer],
+        )
+
+    catalogue = Catalogue(
+        printer=[],
+        process=[],
+        filament=[
+            row(PresetRef(source="standard", id=bambu), bambu, "PLA"),
+            row(PresetRef(source="cloud", id="GFSA00"), bambu, "PLA"),
+            row(PresetRef(source="local", id="sb-2"), shared, "PLA+"),
+            row(PresetRef(source="local", id="sb-147"), shared, "PLA"),
+        ],
+        native_setting_ids={},
+    )
+    offered = [
+        (row.ref.source, row.ref.id, row.name) for row in filament_presets_by_size(catalogue)["0.4"]
+    ]
+    assert offered == [
+        ("cloud", "GFSA00", bambu),
+        ("local", "sb-147", shared),
+        ("local", "sb-2", shared),
+    ]

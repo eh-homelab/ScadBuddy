@@ -16,7 +16,8 @@ import type {
   SendResult,
   Settings,
 } from '../api/types'
-import { DownloadBlockedError, downloadBlob, openExternal } from '../lib/embed'
+import { openExternal } from '../lib/embed'
+import { useOutputDownloads } from '../lib/outputDownload'
 import { fitLabel, fitMessages } from '../lib/plate'
 import type { CameraView } from '../lib/framing'
 import type { SnapshotOptions } from '../lib/snapshot'
@@ -29,6 +30,7 @@ import { ColorStrip } from './ColorStrip'
 import { AddToOrderDialog } from './orders/AddToOrderDialog'
 import { ColoursDialog } from './ColoursDialog'
 import { ImageDialog } from './ImageDialog'
+import { OutputDownloadButtons } from './OutputDownloads'
 import { PrintPicker } from './PrintPicker'
 import { breadcrumbs, useProjectList } from '../lib/projects'
 import { useSubscription } from '../lib/realtime'
@@ -148,7 +150,8 @@ export function ActionBar({
   onRan,
 }: Props) {
   const [generating, setGenerating] = useState(false)
-  const [downloading, setDownloading] = useState(false)
+  /** The output on show when the running Generate was pressed; `undefined` while none runs. */
+  const [savingOver, setSavingOver] = useState<string | null | undefined>(undefined)
   const [sendOpen, setSendOpen] = useState(false)
   const [printOpen, setPrintOpen] = useState(false)
   const [imageOpen, setImageOpen] = useState(false)
@@ -386,6 +389,7 @@ export function ActionBar({
     generation.current?.abort()
     generation.current = controller
     setGenerating(true)
+    setSavingOver(output?.id ?? null)
     setError(null)
     // Matched on the job Generate was asked to save, not a re-render it made for it.
     const resume = unfinished?.requested.id === job.id ? unfinished : null
@@ -437,6 +441,7 @@ export function ActionBar({
       throw new AgentToolError('failed', message)
     } finally {
       setGenerating(false)
+      setSavingOver(undefined)
     }
   }
 
@@ -569,28 +574,19 @@ export function ActionBar({
     if (dialogOpen) event.preventDefault()
   }
 
-  async function download() {
-    if (!output || downloading) return
-    setDownloading(true)
-    setError(null)
-    setAnnouncement('')
-    try {
-      // Fetched as a blob and saved through lib/embed, so it works inside Bambuddy's
-      // sandboxed iframe (a popup that escapes the sandbox, opened before the fetch).
-      await downloadBlob(async () => {
-        const response = await fetch(api.downloadUrl(output.id))
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        return await response.blob()
-      }, `${slug}-${output.id}.3mf`)
-      setAnnouncement(`Downloaded ${slug}-${output.id}.3mf.`)
-    } catch (cause) {
-      const message = cause instanceof DownloadBlockedError ? cause.message : 'Download failed.'
+  // Held here, not by the buttons: on a phone they are in More, which unmounts them when
+  // it closes, and a download's busy state and its failure must outlive that (#10192).
+  const downloads = useOutputDownloads(output, {
+    started: () => {
+      setError(null)
+      setAnnouncement('')
+    },
+    saved: (name) => setAnnouncement(`Downloaded ${name}.`),
+    failed: (message) => {
       setError(message)
       setAnnouncement(message)
-    } finally {
-      setDownloading(false)
-    }
-  }
+    },
+  })
 
   // #317 — Generate files the editable 3MF in this project's Bambuddy folder.
   const projectPicker = (
@@ -653,18 +649,10 @@ export function ActionBar({
       )}
     </div>
   )
-  const downloadButton = (
-    <Button
-      type="button"
-      variant="outline"
-      className="h-9"
-      onClick={() => void download()}
-      disabled={!output}
-      aria-disabled={downloading || undefined}
-    >
-      {downloading && <Spinner />}
-      Download 3MF
-    </Button>
+  // #10192 — every download of the output, from the one list: the saved 3MF and the
+  // project for the printer. A failure shows in the bar's own alert.
+  const downloadButtons = (
+    <OutputDownloadButtons output={output} downloads={downloads} variant="button" showError={false} />
   )
   const sendButton = (
     <Button type="button" variant="outline" className="h-9" onClick={() => setSendOpen(true)} disabled={!output}>
@@ -716,7 +704,12 @@ export function ActionBar({
               {error}
             </span>
           )}
-          {!error && output && !stale && (
+          {/*
+            Not for the output Generate was pressed over (an earlier Generate's, or an
+            earlier visit's, #10192) while that Generate runs: "Saved" would read as the
+            answer to the press.
+          */}
+          {!error && output && !stale && output.id !== savingOver && (
             <span className="truncate text-xs text-ok">
               Saved {output.name ?? output.id.slice(0, 8)}
             </span>
@@ -786,7 +779,7 @@ export function ActionBar({
               >
                 {projectPicker}
                 <div className="flex flex-wrap items-center gap-2">
-                  {downloadButton}
+                  {downloadButtons}
                   {sendButton}
                   {printButton}
                 </div>
@@ -797,7 +790,7 @@ export function ActionBar({
           <div className="flex flex-wrap items-center gap-2">
             {projectPicker}
             {generateButtons}
-            {downloadButton}
+            {downloadButtons}
             {sendButton}
             {printButton}
           </div>

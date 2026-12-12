@@ -73,7 +73,8 @@ task screens that flows already use. Other reasons get other flows.
   existing Temporal workflow and activities, and the existing trigger code where it lives
   today.
 - Event payloads on the bus carry ids, not data (`core/events.py`). The blocked facts are
-  read when the trigger fires, as `PrintOutcome`'s are.
+  read when the trigger fires, as an order event's are (`flow_triggers/events.py`
+  `_change_fires`).
 - Event triggers are capped (`MAX_EVENT_FIRES_PER_HOUR`); a block fires a trigger at most
   once.
 - `confirm_plate_clear` is an outward tool. A flow can call it only under the trigger's
@@ -85,7 +86,10 @@ task screens that flows already use. Other reasons get other flows.
 1. **A `print.blocked` trigger event (chosen).** The workflow publishes the block; event
    triggers start flows; the flows ask through `prompt`. It reuses triggers, grants, the
    realtime topics and the task screens. The new parts are the event kind and its facts,
-   a camera context block, the closing of a task when its block ends, and task notices.
+   the trigger subject kind `printer` (`flow_triggers/models.py` `SubjectKind`, with its
+   matching and the trigger editor's choice), a camera context block, the closing of a task
+   when its block ends (a new task state `ended`, `tasks/models.py` `TaskState`, and a
+   migration that adds it to the `tasks` table's state check), and task notices.
 2. **The workflow calls registered flows while it waits.** No event; the print workflow
    starts the flows itself. It ties the print workflow to flows and repeats what event
    triggers already do (filters, grants, caps, duplicates).
@@ -129,7 +133,7 @@ the wait is shown live by the run, not by the event. No table and no migration.
 or `other`.
 
 Both go on the existing bus as id-only events (`run_id`, `block_id`). The trigger code reads
-the block's record by its id when it fires (`flow_triggers/events.py` `trigger_event`), so
+the block's record by its id when it fires (`flow_triggers/events.py` `fire_event`), so
 the facts and the `reason` match hold even when the run has moved on. The fire key is the
 block id, so one block fires each trigger once (`fire_workflow_id`, `REJECT_DUPLICATE`).
 A `print.blocked` trigger whose block has already ended when it would fire is skipped
@@ -142,8 +146,12 @@ block N+1 before a flow's confirm arrives, that confirm is for N.
 
 - `POST /print/runs/{run_id}/plate-cleared` and the `confirm_plate_clear` tool take an
   optional `block_id`. The plate-clear signal carries it.
-- The workflow accepts a signal with a `block_id` only while that block is the open one;
-  otherwise the route answers 409 `block_ended` and nothing starts.
+- The workflow accepts a signal with a `block_id` only while that block is the open one
+  and waits for a plate clear, and ignores it otherwise. That check is the guard: a Temporal
+  signal cannot refuse. The route answers 409 `block_ended`, and sends no signal, when the
+  run's stored record has no such open block. That read can lag the workflow, so the 409 is
+  best-effort: a confirm that passes it after block N ended reaches the workflow and is
+  ignored there.
 - A signal with no `block_id` (the Prints page, the assistant, older callers) keeps today's
   behaviour.
 - The "Plate clear" flow always sends the block id it was fired for.
@@ -151,7 +159,8 @@ block N+1 before a flow's confirm arrives, that confirm is for N.
 ### Triggers (G2)
 
 - `EventKind` gains `print.blocked` and `print.unblocked`.
-- Their subjects are `printer` (a registry printer) and `template` (as `print.finished`).
+- Their subjects are `printer` (a registry printer, a new `SubjectKind`) and `template` (as
+  `print.finished`).
 - `MATCHABLE` lets a trigger match on `reason`.
 - `trigger()` returns `PrintBlocked` and `PrintUnblocked` models with the facts above.
 - The agent's trigger tools (`agent/src/tools/flowTriggers.ts`) and the Workflows UI's
@@ -162,7 +171,7 @@ block N+1 before a flow's confirm arrives, that confirm is for N.
 `prompt` and `wait_for_human` take `block: str | None`. With a block id:
 
 - The task is linked to the block.
-- When that block ends, the task closes as `ended`, its card says why ("The plate was said
+- When that block ends, the task closes in the new state `ended`, its card says why ("The plate was said
   clear"), and the call raises `BlockEnded` in the script, which a flow may
   catch to tidy up.
 - A block that already ended when the task would open raises `BlockEnded` at once, and no

@@ -1335,6 +1335,9 @@ export const settings: Settings = {
   // #6868: an empty spool adds its type to the shopping list; stored only, on by default.
   filament_shopping_auto_add_empty: true,
   filament_preset_mirror: true,
+  // #10216: each saved output's mesh is checked in the background; stored only.
+  render_mesh_check: true,
+  render_mesh_check_severity: 'warning',
   // #7156: off holds Bambuddy's auto-add of unknown RFID spools off; stored only, on by default.
   filament_auto_add_unknown_rfid: true,
   // #8574: a paired phone answers its owner's flow questions; stored only, on by default.
@@ -1914,15 +1917,17 @@ export const filamentOptions: FilamentOptions = {
 function printOf(
   archive_id: number,
   output: Output,
-  fields: Partial<PrintSummary> & Pick<PrintSummary, 'status'>,
+  fields: Partial<Omit<PrintSummary, 'id' | 'archive_id'>> & Pick<PrintSummary, 'status'>,
   { failureReason = null, ...detail }: Partial<Omit<PrintDetail, keyof PrintSummary>> & {
     failureReason?: string | null
   } = {},
 ): PrintDetail {
   const prints = `/api/v1/prints/${archive_id}`
   const download = `name-keychain-${(output.name ?? output.id).toLowerCase()}`
-  const summary: PrintSummary = {
+  const summary: PrintSummary & { archive_id: number } = {
+    id: `archive:${archive_id}`,
     archive_id,
+    run_id: null,
     output_id: output.id,
     slug: output.slug,
     library_file_id: null,
@@ -1940,6 +1945,7 @@ function printOf(
     attachment_count: 0,
     params_diff: { name: output.params?.['name'] ?? '' },
     run_count: 1,
+    preview_glb_url: `/api/v1/outputs/${output.id}/preview.glb`,
     ...fields,
   }
   return {
@@ -2034,6 +2040,8 @@ function printOf(
         part_settings: null,
         process_overrides: null,
         filament_settings: null,
+        filament_process_values: null,
+        repair_mesh: null,
       },
     },
     // The summary's own fields went in above; these are the detail's, a disjoint set.

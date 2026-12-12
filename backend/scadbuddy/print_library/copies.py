@@ -42,6 +42,7 @@ from scadbuddy.bambuddy.send import (
     _copy_lock,
     _hinted,
     _laid_out_for,
+    laid_out_for,
     versioned,
 )
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore, LibraryCopy
@@ -176,7 +177,7 @@ async def ensure_native_copy(
         with span("upload.fetch", attributes={"scadbuddy.subject": printable.key}):
             fetched = await printable.fetch()
         with span("upload.layout", attributes={"scadbuddy.subject": printable.key}):
-            payload = await asyncio.to_thread(_laid_out_for, fetched, target)
+            payload = await laid_out_for(fetched, target, _laid_out_for)
         digest = hashlib.sha256(payload).hexdigest()
         for copy in await uploads.for_output(printable.key, native=True):
             if copy.folder_id != folder_id or copy.target_key != target_key:

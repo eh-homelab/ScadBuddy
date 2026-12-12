@@ -117,7 +117,7 @@ test.describe('print dialog on the H2C', () => {
     await expect(dialog.getByTestId('plates-summary')).toContainText('Plates 1 and 3 (2 of 3)')
 
     // Several plates are one print request.
-    const run = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    const run = page.waitForRequest((request) => request.method() === 'POST' && /\/print\/(outputs|library)\/[^/]+\/run$/.test(request.url()))
     await dialog.getByRole('button', { name: 'Print', exact: true }).click()
     expect((await run).postDataJSON()).toMatchObject({ plate_ids: [1, 3], all_plates: false })
   })

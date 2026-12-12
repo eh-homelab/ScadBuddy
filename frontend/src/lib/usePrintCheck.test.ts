@@ -5,7 +5,7 @@ import type { PrintCheck, PrintRunRequest } from '../api/types'
 import * as fixtures from '../mocks/fixtures'
 import type { PrintSource } from './printSource'
 import { ANALYSIS_DEBOUNCE_MS } from './useAnalysis'
-import { usePrintCheck } from './usePrintCheck'
+import { MESH_REPAIR_POLL_MS, usePrintCheck } from './usePrintCheck'
 
 const OUTPUT = fixtures.outputs[0]!
 const SOURCE: PrintSource = { kind: 'output', output: OUTPUT }
@@ -24,7 +24,7 @@ function request(size: Size): PrintRunRequest {
 }
 
 function verdict(error: string): PrintCheck {
-  return { errors: [error], warnings: [], rack: null }
+  return { errors: [error], warnings: [], rack: null, filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false }
 }
 
 async function settle(ms = 0) {
@@ -54,6 +54,66 @@ describe('usePrintCheck', () => {
     expect(result.current.verdict).toEqual(verdict('refused'))
     expect(result.current.current).toBe(true)
     expect(result.current.error).toBeUndefined()
+  })
+
+  it('reads the check again while the mesh repair is pending, then stops (#10166)', async () => {
+    const pending: PrintCheck = { ...verdict('none'), errors: [], mesh_repair_pending: true, prime_tower_pending: false }
+    const report = { changed: true, skipped: null, summary: '1 loose piece removed', objects: [] }
+    const ready: PrintCheck = { ...verdict('none'), errors: [], mesh_repair: report, mesh_repair_pending: false, prime_tower_pending: false }
+    check.mockResolvedValueOnce(pending).mockResolvedValueOnce(pending).mockResolvedValue(ready)
+    const { result } = renderHook(() => usePrintCheck(SOURCE, request('0.4')))
+    await settle()
+    expect(result.current.meshRepairPending).toBe(true)
+    expect(result.current.meshRepair).toBeNull()
+    expect(check).toHaveBeenCalledTimes(1)
+
+    await settle(MESH_REPAIR_POLL_MS)
+    expect(check).toHaveBeenCalledTimes(2)
+    expect(result.current.meshRepairPending).toBe(true)
+
+    await settle(MESH_REPAIR_POLL_MS)
+    expect(check).toHaveBeenCalledTimes(3)
+    expect(result.current.meshRepairPending).toBe(false)
+    expect(result.current.meshRepair).toEqual(report)
+
+    await settle(MESH_REPAIR_POLL_MS * 3)
+    expect(check).toHaveBeenCalledTimes(3)
+  })
+
+  it('reads the check again while the prime tower is still judged, then stops (#10194)', async () => {
+    const pending: PrintCheck = { ...verdict('none'), errors: [], prime_tower_pending: true }
+    const tower = { conflicts: [], fix: null }
+    const ready: PrintCheck = { ...verdict('none'), errors: [], prime_tower: tower }
+    check.mockResolvedValueOnce(pending).mockResolvedValue(ready)
+    const { result } = renderHook(() => usePrintCheck(SOURCE, request('0.4')))
+    await settle()
+    expect(result.current.primeTowerPending).toBe(true)
+    expect(result.current.verdict?.prime_tower ?? null).toBeNull()
+    expect(check).toHaveBeenCalledTimes(1)
+
+    await settle(MESH_REPAIR_POLL_MS)
+    expect(check).toHaveBeenCalledTimes(2)
+    expect(result.current.primeTowerPending).toBe(false)
+    expect(result.current.verdict?.prime_tower).toEqual(tower)
+
+    await settle(MESH_REPAIR_POLL_MS * 3)
+    expect(check).toHaveBeenCalledTimes(2)
+  })
+
+  it("gives how long the pending repair's run has run, and nothing once it ended (#10194)", async () => {
+    const pending: PrintCheck = {
+      ...verdict('none'),
+      errors: [],
+      mesh_repair_pending: true,
+      mesh_repair_started_at: '2026-12-10T10:00:00Z',
+      mesh_repair_running_s: 95.4,
+    }
+    check.mockResolvedValueOnce(pending).mockResolvedValue({ ...verdict('none'), errors: [] })
+    const { result } = renderHook(() => usePrintCheck(SOURCE, request('0.4')))
+    await settle()
+    expect(result.current.meshRepairRunningSeconds).toBe(95.4)
+    await settle(MESH_REPAIR_POLL_MS)
+    expect(result.current.meshRepairRunningSeconds).toBeNull()
   })
 
   it('reads nothing until the dialog has a request', async () => {
@@ -134,6 +194,7 @@ describe('usePrintCheck', () => {
     const parts = (top: number): PrintCheck => ({
       errors: [],
       warnings: [],
+      filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false,
       rack: null,
       process_part_settings: { top_shell_layers: top },
     })
@@ -166,7 +227,7 @@ describe('usePrintCheck', () => {
   })
 
   it("asks for the process's values only until they are read for this process (#5686)", async () => {
-    const parts: PrintCheck = { errors: [], warnings: [], rack: null, process_part_settings: { top_shell_layers: 5 } }
+    const parts: PrintCheck = { errors: [], warnings: [], rack: null, filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false, process_part_settings: { top_shell_layers: 5 } }
     check.mockResolvedValue(parts)
     const { result, rerender } = renderHook(
       ({ size, top }: { size: Size; top?: number }) =>
@@ -196,10 +257,83 @@ describe('usePrintCheck', () => {
     expect(check.mock.calls[2]![2]).toBe(true)
   })
 
+  it('keeps the filament values across a slicer-setting edit and reads no preset again (#9992)', async () => {
+    const baselines: PrintCheck = {
+      errors: [],
+      warnings: [],
+      rack: null,
+      filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false,
+      process_part_settings: { top_shell_layers: 5 },
+      filament_process_values: [{ slot: 1, ref: 'sb-41', name: 'PLA Speedy @H2C', per_part: {}, print_wide: { skirt_loops: '3' } }],
+      filament_print_wide: { skirt_loops: '3' },
+    }
+    check.mockResolvedValue(baselines)
+    const { result, rerender } = renderHook(
+      ({ overrides, off }: { overrides?: Record<string, string>; off?: boolean }) =>
+        usePrintCheck(
+          SOURCE,
+          {
+            ...request('0.4'),
+            ...(overrides === undefined ? {} : { process_overrides: overrides }),
+            ...(off ? { filament_process_values: false } : {}),
+          },
+          true,
+        ),
+      { initialProps: {} as { overrides?: Record<string, string>; off?: boolean } },
+    )
+    await settle()
+    expect(result.current.filamentPrintWide).toEqual({ skirt_loops: '3' })
+
+    // A slicer setting typed in: the values hold at once, and the next check reads no preset.
+    rerender({ overrides: { wall_loops: '4' } })
+    expect(result.current.filamentPrintWide).toEqual({ skirt_loops: '3' })
+    expect(result.current.filamentProcessValues).toHaveLength(1)
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(check).toHaveBeenCalledTimes(2)
+    expect(check.mock.calls[1]![2]).toBe(false)
+    expect(result.current.filamentPrintWide).toEqual({ skirt_loops: '3' })
+
+    // The switch decides them: switched off, they are dropped until the next check answers.
+    check.mockResolvedValue({ ...baselines, filament_process_values: null, filament_print_wide: null })
+    rerender({ overrides: { wall_loops: '4' }, off: true })
+    expect(result.current.filamentPrintWide).toBeNull()
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(check.mock.calls[2]![2]).toBe(true)
+  })
+
+  it('keeps the values when a slicer setting it read them with is taken away (#10069)', async () => {
+    // The check's baselines are what the slice takes without the request's own slicer
+    // settings, so values read with one serve the request without it.
+    check.mockResolvedValue({
+      errors: [],
+      warnings: [],
+      rack: null,
+      filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false,
+      process_part_settings: { top_shell_layers: 5 },
+    })
+    const { result, rerender } = renderHook(
+      ({ overrides }: { overrides?: Record<string, string> }) =>
+        usePrintCheck(
+          SOURCE,
+          { ...request('0.4'), ...(overrides === undefined ? {} : { process_overrides: overrides }) },
+          true,
+        ),
+      { initialProps: { overrides: { wall_loops: '3' } } as { overrides?: Record<string, string> } },
+    )
+    await settle()
+    expect(result.current.processValuesRead).toBe(true)
+
+    rerender({ overrides: { skirt_loops: '2' } })
+    expect(result.current.processValuesRead).toBe(true)
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(check.mock.calls.at(-1)![2]).toBe(false)
+    expect(result.current.processValuesRead).toBe(true)
+  })
+
   it("asks again after a check that could not read the process's values (#5686)", async () => {
     check
-      .mockResolvedValueOnce({ errors: [], warnings: [], rack: null, process_part_settings: null })
-      .mockResolvedValueOnce({ errors: [], warnings: [], rack: null, process_part_settings: { top_shell_layers: 5 } })
+      .mockResolvedValueOnce({ errors: [], warnings: [], rack: null, filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false, process_part_settings: null })
+      .mockResolvedValueOnce({ errors: [], warnings: [], rack: null, filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false, process_part_settings: { top_shell_layers: 5 } })
     const { result, rerender } = renderHook(
       ({ top }: { top?: number }) =>
         usePrintCheck(
@@ -222,7 +356,7 @@ describe('usePrintCheck', () => {
   })
 
   it("reads the process's values again when the dialog opens again (#5698)", async () => {
-    check.mockResolvedValue({ errors: [], warnings: [], rack: null, process_part_settings: { top_shell_layers: 5 } })
+    check.mockResolvedValue({ errors: [], warnings: [], rack: null, filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false, process_part_settings: { top_shell_layers: 5 } })
     const { rerender } = renderHook(({ asks }: { asks: boolean }) => usePrintCheck(SOURCE, request('0.4'), asks), {
       initialProps: { asks: true },
     })
@@ -239,7 +373,7 @@ describe('usePrintCheck', () => {
   })
 
   it('keeps the values when a late answer for a source left behind lands (#5686)', async () => {
-    check.mockResolvedValue({ errors: [], warnings: [], rack: null, process_part_settings: { top_shell_layers: 5 } })
+    check.mockResolvedValue({ errors: [], warnings: [], rack: null, filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false, process_part_settings: { top_shell_layers: 5 } })
     let answer!: (value: PrintCheck) => void
     vi.spyOn(api, 'checkLibraryPrint').mockReturnValue(new Promise((resolve) => (answer = resolve)))
     const { result, rerender } = renderHook(({ source }) => usePrintCheck(source, request('0.4'), true), {
@@ -253,14 +387,14 @@ describe('usePrintCheck', () => {
     rerender({ source: SOURCE })
     expect(result.current.processPartSettings).toEqual({ top_shell_layers: 5 })
 
-    answer({ errors: [], warnings: [], rack: null, process_part_settings: { top_shell_layers: 9 } })
+    answer({ errors: [], warnings: [], rack: null, filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false, process_part_settings: { top_shell_layers: 9 } })
     await settle()
     expect(result.current.processValuesRead).toBe(true)
     expect(result.current.processPartSettings).toEqual({ top_shell_layers: 5 })
   })
 
   it("keeps the process's values when a re-check fails, but never another process's (#5686)", async () => {
-    const parts: PrintCheck = { errors: [], warnings: [], rack: null, process_part_settings: { top_shell_layers: 5 } }
+    const parts: PrintCheck = { errors: [], warnings: [], rack: null, filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false, process_part_settings: { top_shell_layers: 5 } }
     check.mockResolvedValueOnce(parts)
     const { result, rerender } = renderHook(
       ({ size, top }: { size: Size; top?: number }) =>

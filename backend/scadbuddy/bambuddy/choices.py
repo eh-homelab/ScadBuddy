@@ -62,6 +62,7 @@ from scadbuddy.printers.virtual_dispatch import VirtualTarget, virtual_targets
 from scadbuddy.rack.usage import RackUsage, record_seen
 from scadbuddy.render.plate import bed_types_for
 from scadbuddy.slicing.catalogue import catalogue_for
+from scadbuddy.slicing.own_presets import sb_id
 from scadbuddy.slicing.profiles import Profiles
 
 if TYPE_CHECKING:
@@ -100,6 +101,30 @@ class TierOption(BaseModel):
     process_name: str
 
 
+class OwnProcessOption(BaseModel):
+    """One of ScadBuddy's own process presets, chosen by its ``sb-<id>`` ref."""
+
+    ref: str
+    name: str
+
+
+class DroppedOwnProcess(BaseModel):
+    """One of ScadBuddy's own process presets the native slicer does not offer (#10020)."""
+
+    #: Its ``sb-<id>`` ref.
+    ref: str
+    #: Why: the error the profile tree gave when the preset was flattened over it.
+    reason: str
+
+
+def dropped_own_processes(catalogue: Catalogue) -> list[DroppedOwnProcess]:
+    """``catalogue``'s `Catalogue.own_dropped`, by ref."""
+    return [
+        DroppedOwnProcess(ref=ref, reason=reason)
+        for ref, reason in sorted(catalogue.own_dropped.items())
+    ]
+
+
 class FilamentPresetOption(BaseModel):
     """One row of Advanced mode's per-slot override: all the dialog reads of a preset."""
 
@@ -120,6 +145,15 @@ class ChoicesView(BaseModel):
     default_nozzles: list[NozzleChoice] = Field(default_factory=lambda: default_nozzles(None))
     tiers: dict[str, list[TierOption]] = Field(default_factory=dict)
     processes: dict[str, list[str]] = Field(default_factory=dict)
+    #: ScadBuddy's own process presets, by size and name: listed apart from ``processes``,
+    #: and empty unless ``own_process_presets_applied``.
+    own_process_presets: dict[str, list[OwnProcessOption]] = Field(default_factory=dict)
+    #: Whether a run with this view's catalogue applies ScadBuddy's process presets: true
+    #: on the native slicer, false on Bambuddy's path, which never reads one.
+    own_process_presets_applied: bool = False
+    #: ScadBuddy's own process presets the native slicer does not offer, with why
+    #: (#10020); empty unless ``own_process_presets_applied``.
+    own_process_presets_dropped: list[DroppedOwnProcess] = Field(default_factory=list)
     #: The plates the chosen printer's model takes, by ``curr_bed_type`` (#2366); every
     #: plate for a model the profiles do not know.
     bed_types: list[str] = Field(default_factory=lambda: list(bed_types_for(None)))
@@ -133,7 +167,7 @@ class ChoicesView(BaseModel):
     opening_choices: PrintChoices | None = None
     filaments: FilamentOptions
     #: Task 9 R5 — the filament presets each nozzle size takes, for Advanced mode's
-    #: per-slot override. One row per name, the resolver's preferred tier winning.
+    #: per-slot override (`filament_presets_by_size`).
     filament_presets: dict[str, list[FilamentPresetOption]] = Field(default_factory=dict)
     #: What this model last printed with (#78), so the dialog reopens on those spools.
     model_choices: ModelPrintChoices = Field(default_factory=ModelPrintChoices)
@@ -158,6 +192,10 @@ class ChoicesView(BaseModel):
 
 
 def filament_presets_by_size(catalogue: Catalogue) -> dict[str, list[FilamentPresetOption]]:
+    """The filament presets each nozzle size takes, by name. A name in several of Bambu's
+    tiers is one row, the resolver's preferred tier winning; each of ScadBuddy's own
+    presets is a row of its own, keyed by its ``sb-`` ref, since two of them may share a
+    name (#10093)."""
     out: dict[str, list[FilamentPresetOption]] = {}
     for size in SIZES:
         printer = f"Bambu Lab H2C {size} nozzle"
@@ -165,14 +203,15 @@ def filament_presets_by_size(catalogue: Catalogue) -> dict[str, list[FilamentPre
         for row in catalogue.filament:
             if printer not in row.compatible_printers:
                 continue
-            held = best.get(row.name)
+            key = row.ref.id if sb_id(row.ref.id) is not None else f"name:{row.name}"
+            held = best.get(key)
             if held is None or _SOURCE_ORDER.get(row.ref.source, 9) < _SOURCE_ORDER.get(
                 held.ref.source, 9
             ):
-                best[row.name] = row
+                best[key] = row
         out[size] = [
             FilamentPresetOption(ref=row.ref, name=row.name, filament_type=row.filament_type)
-            for row in sorted(best.values(), key=lambda row: row.name.lower())
+            for row in sorted(best.values(), key=lambda row: (row.name.lower(), row.ref.id))
         ]
     return out
 
@@ -284,6 +323,7 @@ async def choices_for(
     native: Profiles | None = None,
     refresh_claim: RefreshClaim | None = None,
     reads: SbSpoolReads | None = None,
+    all_plates: bool = False,
 ) -> ChoicesView:
     """The dialog's choices, read in two waves (#2504): ``source`` and the printers
     together, then everything that needs the chosen printer together, its status read
@@ -296,7 +336,9 @@ async def choices_for(
     rack's state is recorded by the second wave, so a failed catalogue read raises after
     it is written, not before (#2907). With ``native`` (the image's profiles) the
     catalogue is theirs (``slicing/catalogue.py``), and no preset is read from Bambuddy.
-    The filament step offers ScadBuddy's own spools, read from ``reads`` (#6262 Task 7)."""
+    The filament step offers ScadBuddy's own spools, read from ``reads`` (#6262 Task 7),
+    for plate 1's slots, or with ``all_plates`` for every slot any plate prints
+    (:func:`~scadbuddy.bambuddy.print_run.filament_options`)."""
     presets = asyncio.ensure_future(
         # A native run's presets are the image's own: nothing read from Bambuddy, and
         # nothing kept under `cache` (#3818 tier A).
@@ -314,6 +356,8 @@ async def choices_for(
             printer_id=printer_id,
             rack=rack,
             reads=reads,
+            own_applied=native is not None,
+            all_plates=all_plates,
         )
     finally:
         # A failed source or printer list answers without the catalogue; a catalogue
@@ -333,6 +377,8 @@ async def _choices(
     printer_id: int | None,
     rack: RackUsage | None,
     reads: SbSpoolReads | None,
+    own_applied: bool,
+    all_plates: bool = False,
 ) -> ChoicesView:
     loaded, listed = await asyncio.gather(source, client.printers(), return_exceptions=True)
     ready = settled(loaded)
@@ -355,7 +401,7 @@ async def _choices(
     if printer_id is None:
         read_presets, read = await asyncio.gather(
             presets,
-            filament_options(client, ready, printer_id=None, reads=reads),
+            filament_options(client, ready, printer_id=None, reads=reads, all_plates=all_plates),
             return_exceptions=True,
         )
         catalogue = settled(read_presets)
@@ -366,7 +412,14 @@ async def _choices(
             presets,
             _record_seen(rack, settings.registry_printer(printer_id), reading),
             _last_bed_type(client, printer_id),
-            filament_options(client, ready, printer_id=printer_id, status=reading, reads=reads),
+            filament_options(
+                client,
+                ready,
+                printer_id=printer_id,
+                status=reading,
+                reads=reads,
+                all_plates=all_plates,
+            ),
             return_exceptions=True,
         )
         catalogue = settled(read_presets)
@@ -385,6 +438,7 @@ async def _choices(
         last=last,
         model=next((row.model for row in printers if row.id == printer_id), None),
         remembered=remembered,
+        own_applied=own_applied,
     )
 
 
@@ -400,18 +454,32 @@ def _view(
     last: str | None,
     model: str | None,
     remembered: ModelPrintChoices | None,
+    own_applied: bool,
     registry_printer: str | None = None,
 ) -> ChoicesView:
+    fits = {size: f"Bambu Lab H2C {size} nozzle" for size in SIZES}
     processes = {
         size: sorted(
             {
                 row.name
                 for row in catalogue.process
-                if f"Bambu Lab H2C {size} nozzle" in row.compatible_printers
+                if sb_id(row.ref.id) is None and printer in row.compatible_printers
             }
         )
-        for size in SIZES
+        for size, printer in fits.items()
     }
+    own = {
+        size: sorted(
+            (
+                OwnProcessOption(ref=row.ref.id, name=row.name)
+                for row in catalogue.process
+                if sb_id(row.ref.id) is not None and printer in row.compatible_printers
+            ),
+            key=lambda option: (option.name.lower(), option.ref),
+        )
+        for size, printer in fits.items()
+    }
+    offered = {size: found for size, found in own.items() if found} if own_applied else {}
     bed = dialog_bed_type(settings, last=last, printer=registry_printer, printer_id=printer_id)
     bed_types = list(bed_types_for(model))
     return ChoicesView(
@@ -426,6 +494,9 @@ def _view(
             for size, names in TIERS.items()
         },
         processes=processes,
+        own_process_presets=offered,
+        own_process_presets_applied=own_applied,
+        own_process_presets_dropped=dropped_own_processes(catalogue) if own_applied else [],
         last_bed_type=last,
         bed_type=bed,
         opening_choices=opening_choices(remembered, status, bed),
@@ -453,13 +524,14 @@ async def native_choices_for(
     rows: list[PrinterRow],
     held: TrayView | None,
     rack: RackUsage | None = None,
+    all_plates: bool = False,
 ) -> ChoicesView:
     """:func:`choices_for` on a native run (#3818 tier A, plan 2026-10-18 D2-D5), with no
     Bambuddy call: the printers are the registry's ``rows`` that link one, the status is
     ``route``'s from the printer's LAN report (D4), the presets the image's (D5) and the
     filaments the loaded trays with the SB spool ``held`` names in each (D1, #6262). No
     plate is preselected from Bambuddy's archives: the remembered one is, as when those
-    are unreadable."""
+    are unreadable. ``all_plates`` is :func:`choices_for`'s."""
     if profiles is None:
         raise ApiError(http.HTTP_503_SERVICE_UNAVAILABLE, NATIVE_SLICER_UNAVAILABLE)
     assert route.row is not None and route.status is not None, "a native route is a report's"
@@ -471,6 +543,7 @@ async def native_choices_for(
         printer_id=route.printer_id,
         trays_from=status,
         held=held,
+        all_plates=all_plates,
     )
     await record_seen(rack, route.row.id, status)
     printers = [
@@ -489,6 +562,7 @@ async def native_choices_for(
         last=None,
         model=route.row.model,
         remembered=remembered,
+        own_applied=True,
         registry_printer=route.row.id,
     )
 
@@ -508,6 +582,7 @@ async def choices_for_output(
     rack: RackUsage | None = None,
     refresh_claim: RefreshClaim | None = None,
     reads: SbSpoolReads | None = None,
+    all_plates: bool = False,
 ) -> ChoicesView:
     return await choices_for(
         client,
@@ -520,6 +595,7 @@ async def choices_for_output(
         rack=rack,
         refresh_claim=refresh_claim,
         reads=reads,
+        all_plates=all_plates,
     )
 
 

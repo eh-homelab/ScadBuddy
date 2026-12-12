@@ -58,7 +58,14 @@ from scadbuddy.store.download_cache import DownloadCache
 
 logger = logging.getLogger(__name__)
 
+#: The longest a caller that must have the analysis (a fix route, a print's accepted
+#: fixes) waits for it. Past it the mesh checks are in ``skipped`` with
+#: :data:`GEOMETRY_PENDING`, the measurement runs on, and the caller asks again. A 3MF of
+#: 741,040 triangles was measured in about 40 s on a laptop and 150 s on prod (#10194).
+GEOMETRY_WAIT_END_S = 300.0
 NO_BAMBUDDY = "Bambuddy is not configured"
+#: Why the mesh checks did not run while the file's mesh is measured (#10194).
+GEOMETRY_PENDING = "the mesh is still being measured; the mesh checks come after that"
 #: Why a library file's print has no output: what plate fit reads (#1753).
 LIBRARY_NO_OUTPUT = "a library file prints where its author placed it; ScadBuddy made no output"
 BAMBUDDY_INPUTS: tuple[InputName, ...] = ("printer", "filaments", "inventory")
@@ -84,9 +91,14 @@ async def gather_context(
     refused: str | None = None,
     reads: SbRows | None = None,
     print_settings: dict[str, ProcessValue] | None = None,
+    geometry_wait: float | None = None,
     stack: AsyncExitStack,
 ) -> AnalysisContext:
-    """``stack`` holds the output's 3MF (`AnalysisContext.model_3mf`) while the caller
+    """``geometry_wait`` is how long an output's mesh analysis is waited for, in seconds
+    (#10194); past it the context is `geometry_pending`. ``None`` waits at most
+    :data:`GEOMETRY_WAIT_END_S`.
+
+    ``stack`` holds the output's 3MF (`AnalysisContext.model_3mf`) while the caller
     runs the analyzers: the model blob's temporary file, removed when the caller closes
     it (#7256, #7257).
 
@@ -124,7 +136,7 @@ async def gather_context(
         context.unavailable["geometry"] = "this configuration has not been rendered yet"
     else:
         context.model_3mf = await _model_path(outputs, meta, stack)
-        await _read_geometry(context, outputs, meta)
+        await _read_geometry(context, outputs, meta, geometry_wait)
 
     if route is not None:
         context.printer = route.printer
@@ -182,12 +194,19 @@ async def _model_path(outputs: OutputStore, meta: OutputMeta, stack: AsyncExitSt
     return await stack.enter_async_context(outputs.local_role(meta.id, "model"))
 
 
-async def _read_geometry(context: AnalysisContext, outputs: OutputStore, meta: OutputMeta) -> None:
+async def _read_geometry(
+    context: AnalysisContext, outputs: OutputStore, meta: OutputMeta, wait: float | None
+) -> None:
     # The plate this print sends (#289): each plate of a multi-plate output is
     # measured on its own, as ``GET /outputs/{id}/geometry?plate=`` does.
     plate = context.request.plate_id
     try:
-        context.geometry = await outputs.geometry(meta.id, plate)
+        context.geometry = await outputs.geometry_soon(
+            meta.id, plate, wait=GEOMETRY_WAIT_END_S if wait is None else wait
+        )
+        if context.geometry is None:
+            context.geometry_pending = True
+            context.unavailable["geometry"] = GEOMETRY_PENDING
     except NoSuchPlateError as error:
         context.unavailable["geometry"] = str(error)
     except FileNotFoundError:

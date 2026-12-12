@@ -23,14 +23,17 @@ import { Button } from '@/components/ui/button'
  * its printer there. The page makes the reads it made before: the printers
  * (`usePrintersNow`), Bambuddy's queue (`usePrintQueue`) and the history's pages.
  *
- * On the hot path's backends (#3818 tier A, `nativeBackends`) the queue and the archive
- * history are Bambuddy's, so they are read only once asked for (#4629): opening the
- * page asks Bambuddy nothing, and the printers and their jobs are the LAN reports'
- * (`get_printers_now`). Until Settings answer neither is read, so a native page never
- * asks first; a failed Settings read reads both, as before.
+ * On the hot path's backends (#3818 tier A, `nativeBackends`) Bambuddy's queue is read
+ * only once asked for (#4629): opening the page asks Bambuddy nothing, and the printers
+ * and their jobs are the LAN reports' (`get_printers_now`). The print list asks for
+ * ScadBuddy's own records only (#10142, `PrintHistory` `recordsOnly`): where core serves
+ * it, it shows at once. Python's route reads Bambuddy's archives, so it answers that read
+ * 404, and then the list too waits for the button, as the queue does. Until Settings
+ * answer nothing is read, so a native page never asks first; a failed Settings read reads
+ * all of it, as before.
  *
  * "Import print" (#4698) links a Bambuddy archive ScadBuddy did not print to a model
- * (`ImportPrintDialog`); it reads Bambuddy, so it shows with Bambuddy's lists.
+ * (`ImportPrintDialog`); it reads Bambuddy, so it shows with Bambuddy's queue.
  *
  * "Unsorted imports" (#4699) is the print watcher's inbox (`UnsortedImports`). It reads
  * ScadBuddy only, so it shows at once, on every backend; an import from it reads the
@@ -41,10 +44,14 @@ export function PrintsPage() {
   const settled = settings.data !== undefined || settings.error !== undefined
   const lazy = nativeBackends(settings.data)
   const [asked, setAsked] = useState(false)
+  // #10142 — false once the records-only list read answers 404 (Python's route).
+  const [listServed, setListServed] = useState(true)
   const [importing, setImporting] = useState(false)
   // #4698: an import adds a print to the history, which reads again for it.
   const [imports, setImports] = useState(0)
   const bambuddy = settled && (!lazy || asked)
+  const recordsOnly = lazy && listServed
+  const list = settled && (bambuddy || recordsOnly)
   const now = usePrintersNow()
   const working = useMemo(() => (now.cards === null ? null : liveJobs(now.cards, [])), [now.cards])
   const queue = usePrintQueue(
@@ -73,14 +80,25 @@ export function PrintsPage() {
               Import print
             </Button>
           )}
+          {list && !bambuddy && (
+            <Button variant="outline" size="sm" onClick={() => setAsked(true)} data-testid="print-bambuddy-lists">
+              Show Bambuddy's queue
+            </Button>
+          )}
         </div>
         <ImportPrintDialog open={importing} onOpenChange={setImporting} onImported={() => setImports((n) => n + 1)} />
         <UnsortedImports version={imports} onImported={() => setImports((n) => n + 1)} />
+        <PrintersReadError error={now.error} />
         {settled &&
-          (bambuddy ? (
+          (list ? (
             <>
-              <QueueNotes queue={queue} tail={queueTail(queue.items ?? [])} filtered={filtered} />
-              <PrintHistory key={imports} live={jobs} />
+              {bambuddy && <QueueNotes queue={queue} tail={queueTail(queue.items ?? [])} filtered={filtered} />}
+              <PrintHistory
+                key={imports}
+                live={jobs}
+                recordsOnly={recordsOnly}
+                onNotServed={() => setListServed(false)}
+              />
             </>
           ) : (
             <>
@@ -119,14 +137,20 @@ function WorkingOnly({ jobs }: { jobs: LiveJob[] }) {
 /**
  * #310 — a template's Prints tab (`/m/:slug/prints`): the same list, for this template.
  * #9561 — its Happening part holds the printers' working jobs of this template
- * (`scadbuddy.slug`); it does not read Bambuddy's queue.
+ * (`scadbuddy.slug`, or a print its history lists, #10013); it does not read Bambuddy's queue.
  */
 export function TemplatePrintsPage() {
   const { slug = '' } = useParams()
   const model = useAsync(() => api.getModel(slug), [slug])
   const now = usePrintersNow()
+  // A job ScadBuddy started for another template is never this template's, so it neither
+  // shows here nor reloads the history when it ends. `PrintHistory` keeps the rest that are
+  // this template's (`historyParts` `slug`).
   const live = useMemo(
-    () => liveJobs(now.cards ?? [], []).filter((job) => job.kind === 'working' && job.card.printer.scadbuddy?.slug === slug),
+    () =>
+      liveJobs(now.cards ?? [], []).filter(
+        (job) => job.kind !== 'working' || (job.card.printer.scadbuddy?.slug ?? slug) === slug,
+      ),
     [now.cards, slug],
   )
   return (
@@ -143,10 +167,21 @@ export function TemplatePrintsPage() {
           <span className="text-faint">/</span>
           <h1 className="text-[13px] font-medium">Prints</h1>
         </div>
+        <PrintersReadError error={now.error} />
         <LanPrintsNote slug={slug} />
         <PrintHistory key={slug} fixedSlug={slug} live={live} />
       </div>
     </div>
+  )
+}
+
+/** #10005 — the printers read failed, so Happening may lack a working job: say why. */
+function PrintersReadError({ error }: { error: string | null }) {
+  if (error === null) return null
+  return (
+    <p role="status" className="mb-3 text-[13px] text-subtle" data-testid="now-printing-error">
+      Could not read the printers, so jobs printing now may be out of date or missing: {error}
+    </p>
   )
 }
 

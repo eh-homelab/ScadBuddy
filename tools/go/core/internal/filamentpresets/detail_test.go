@@ -228,4 +228,12 @@ func TestTheAnswersHaveTheWireKeys(t *testing.T) {
 	sameKeys(t, "fork detail", detail, want)
 	sameKeys(t, "fork detail version", field(detail, "versions").([]any)[0], field(want, "versions").([]any)[0])
 	sameKeys(t, "fork detail fork", field(detail, "forks").([]any)[0], field(want, "forks").([]any)[0])
+
+	process := e.processPreset("Process", `{"name":"Process","inherits":"0.20mm Standard @BBL H2C"}`)
+	_, _, rows := e.get(listPath + "?kind=process")
+	sameKeys(t, "process row", rows.([]any)[0], field(fixture, "process_row"))
+	_, _, detail = e.get(fmt.Sprintf("%s/%d", listPath, process))
+	want = field(fixture, "process_detail")
+	sameKeys(t, "process detail", detail, want)
+	sameKeys(t, "process detail version", field(detail, "versions").([]any)[0], field(want, "versions").([]any)[0])
 }

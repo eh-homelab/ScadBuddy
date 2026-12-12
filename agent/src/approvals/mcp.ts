@@ -27,7 +27,9 @@ import { ApprovalError, type ApprovalRecord, type ApprovalService } from './serv
 //            request, so an MCP client cannot approve what it prepared.
 //   confirm  `claim()` → `consumePrepared()`: approved, unused, not voided,
 //            within `usable_until`, the same principal, the same input hash;
-//            one UPDATE, so the call runs exactly once.
+//            one UPDATE, so one confirm at a time runs the call.
+//   release  the action answered that it may still run (#9994): the use is given back,
+//            so a confirm sends it again under the same Idempotency-Key.
 //
 // The full input is never stored (the table holds the hash and a scrubbed
 // summary), so `confirm_action` takes the arguments again and they must hash
@@ -175,6 +177,17 @@ export class ApprovalActions implements OutwardActions {
         reason: `The approval of ${what} is no longer usable (already used, withdrawn or out of time); nothing was sent.`,
       }
     }
-    return { status: 'approved', action: asAction(used), byPerson: used.decidedBy?.kind === 'browser' }
+    return {
+      status: 'approved',
+      action: asAction(used),
+      byPerson: used.decidedBy?.kind === 'browser',
+      ...(used.consumedAt === null ? {} : { usedAt: used.consumedAt }),
+    }
+  }
+
+  async release(id: string, principal: Principal, input: Record<string, unknown>, usedAt: string): Promise<boolean> {
+    const approval = await this.#record(id, principal)
+    if (!approval) return false
+    return await this.#approvals.releasePrepared(id, ownerOf(principal), this.#approvals.hash(approval.tool, input), usedAt)
   }
 }

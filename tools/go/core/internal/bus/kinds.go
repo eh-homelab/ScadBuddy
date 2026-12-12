@@ -22,7 +22,7 @@ func choice(name string, values ...string) Field {
 
 // NeedsYouSources are core/events.py NeedsYouSource: the "Needs you" lists a
 // needs_you.changed event names (#9258).
-var NeedsYouSources = []string{"flow_grants", "home_returns", "unknown_trays"}
+var NeedsYouSources = []string{"flow_grants", "home_returns", "unknown_trays", "mesh_checks"}
 
 // Kinds are core/events.py's typed kinds and their fields, in the order pydantic writes
 // them. The shared vectors (backend/tests/fixtures/event-stream-vectors.json, "kinds") are

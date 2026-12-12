@@ -442,10 +442,14 @@ function Details({
               {(prints.data?.items ?? []).map((print) => {
                 const when = print.started_at ? new Date(print.started_at) : null
                 return (
-                  <li key={print.archive_id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <Link to={printPath(print.archive_id)} className="min-w-0 truncate text-primary hover:underline">
-                      {printLabel(print)}
-                    </Link>
+                  <li key={print.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    {print.archive_id !== null ? (
+                      <Link to={printPath(print.archive_id)} className="min-w-0 truncate text-primary hover:underline">
+                        {printLabel(print)}
+                      </Link>
+                    ) : (
+                      <span className="min-w-0 truncate">{printLabel(print)}</span>
+                    )}
                     <PrintStatus status={print.status} />
                     <span className="text-xs text-muted-foreground">
                       {[

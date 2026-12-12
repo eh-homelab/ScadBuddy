@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { api, ApiError } from '../../api/client'
 import type { PrintRunRequest } from '../../api/types'
-import { MOCK_PROCESS_PARTS } from '../handlers'
+import { MOCK_FILAMENT_PRINT_WIDE, MOCK_FILAMENT_PROCESS_VALUES, MOCK_PROCESS_PARTS } from '../handlers'
 import { MULTI_PLATE_FILE } from './library'
 
 describe('library print check mock (#755)', () => {
@@ -11,6 +11,7 @@ describe('library print check mock (#755)', () => {
       warnings: [],
       rack: null,
       process_part_settings: null,
+      filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false,
       prime_tower: { conflicts: [], fix: null },
     })
   })
@@ -18,6 +19,12 @@ describe('library print check mock (#755)', () => {
   it("gives the process's part settings only when asked (#5627)", async () => {
     const checked = await api.checkLibraryPrint(MULTI_PLATE_FILE, {} as PrintRunRequest, true)
     expect(checked.process_part_settings).toEqual(MOCK_PROCESS_PARTS)
+  })
+
+  it('answers the default filament values for a body without choices (#10073)', async () => {
+    const checked = await api.checkLibraryPrint(MULTI_PLATE_FILE, {} as PrintRunRequest, true)
+    expect(checked.filament_process_values).toEqual(MOCK_FILAMENT_PROCESS_VALUES)
+    expect(checked.filament_print_wide).toEqual(MOCK_FILAMENT_PRINT_WIDE)
   })
 
   it('refuses a file the library does not have, as the run does', async () => {

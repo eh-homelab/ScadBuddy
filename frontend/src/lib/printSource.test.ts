@@ -46,7 +46,7 @@ describe('printSource', () => {
     await sourceApi(LIBRARY).run({} as never)
     await sourceApi(LIBRARY).remember({ filament_plan: [] })
     expect(run).toHaveBeenCalledWith(89, {}, undefined, undefined)
-    const check = vi.spyOn(api, 'checkLibraryPrint').mockResolvedValue({ errors: [], warnings: [] })
+    const check = vi.spyOn(api, 'checkLibraryPrint').mockResolvedValue({ errors: [], warnings: [], filament_values_unknown: false, mesh_repair_pending: false, prime_tower_pending: false })
     await sourceApi(LIBRARY).check({} as never)
     expect(check).toHaveBeenCalledWith(89, {}, undefined)
     expect(remember).toHaveBeenCalledWith(89, { filament_plan: [] })

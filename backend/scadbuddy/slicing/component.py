@@ -20,13 +20,18 @@ from scadbuddy.filament.component import FILAMENT
 from scadbuddy.filament.preset_history import PresetHistory, backfill_at_start
 from scadbuddy.filament.sb_presets import FilamentPresetStore, adopt_at_start
 from scadbuddy.library.settings_store import settings_kek
+from scadbuddy.render.analyser import Analyser, use_analyser
+from scadbuddy.render.repair import Repairer, use_repairer
 from scadbuddy.slicing.catalogue import slices_native, warm_catalogue
+from scadbuddy.slicing.mesh_analysis import MeshAnalyses
+from scadbuddy.slicing.mesh_repair import MeshRepairs
 from scadbuddy.slicing.profiles import Profiles
 from scadbuddy.slicing.start import NativeSliceStarter, native_slice_starter
 from scadbuddy.slicing.store import NativeSliceStore
 from scadbuddy.slicing.transfer import TransferPuts, Transfers
 from scadbuddy.slicing.transfer_token import transfer_key
 from scadbuddy.store.refs import BlobRefs
+from scadbuddy.store.s3 import S3ContentBackend
 
 #: Why `transfers` fails on the local store (Ruling: native slicing needs a ContentStore).
 NO_CONTENT_STORE = (
@@ -44,12 +49,15 @@ class Slicing:
         self.puts = TransferPuts(core.projection.pool)
         self.refs = BlobRefs(core.projection.pool)
         self._transfers: Transfers | None = None
+        self._mesh_repairs: MeshRepairs | None = None
+        self._mesh_analyses: MeshAnalyses | None = None
 
     @cached_property
     def own(self) -> FilamentPresetStore:
-        """ScadBuddy's own filament presets (#7176); the blob store is asked at each read,
-        as it is set after the components are built, and the configured Bambuddy at each
-        list, so a catalogue maps only that Bambuddy's preset ids (#7223)."""
+        """ScadBuddy's own filament and process presets (#7176, #9991); the blob store is
+        asked at each read, as it is set after the components are built, and the
+        configured Bambuddy at each list, so a catalogue maps only that Bambuddy's preset
+        ids (#7223)."""
         settings = self.core.settings_store
 
         def instance() -> str | None:
@@ -60,8 +68,8 @@ class Slicing:
 
     @cached_property
     def profiles(self) -> Profiles | None:
-        """The image's tree, with ScadBuddy's own filament presets (#7176). No Bambuddy
-        local preset is read (#7244)."""
+        """The image's tree, with ScadBuddy's own filament and process presets (#7176,
+        #9991). No Bambuddy local preset is read (#7244)."""
         return Profiles.installed(self.core.settings.slicer_profiles_dir, own=self.own)
 
     @cached_property
@@ -82,6 +90,54 @@ class Slicing:
                 secret=None if kek is None else transfer_key(kek),
             )
         return self._transfers
+
+    def mesh_repairs(self) -> MeshRepairs:
+        """The mesh repairs on the render worker (#10190). `RuntimeError` without a
+        content store, as `transfers`; the repair then runs in the caller's process."""
+        if self._mesh_repairs is None:
+            content = self.core.store.content
+            if content is None:
+                raise RuntimeError(NO_CONTENT_STORE)
+            self._mesh_repairs = MeshRepairs(
+                content,
+                self.transfers,
+                self.temporal,
+                self.core.settings.temporal_task_queue_render,
+            )
+        return self._mesh_repairs
+
+    def analyser(self) -> Analyser | None:
+        """`render/analyser.py` `AnalyserSource` for the API's process (#10194): the
+        mesh analyses on the render worker, or ``None`` (a caller analyses in this
+        process) where the repair runs in this process too (:meth:`repairer`), and on a
+        store that is not S3. The worker only reads the file, by the URL
+        `slicing/transfer.py` `Transfers.mint_get` gives: on S3 a presigned URL of the
+        store, which a render pod reaches; on another store the internal blob route,
+        which it does not (#10217)."""
+        content = self.core.store.content
+        if content is None or not isinstance(content.backend, S3ContentBackend):
+            return None
+        if self.repairer() is None:
+            return None
+        if self._mesh_analyses is None:
+            self._mesh_analyses = MeshAnalyses(
+                content,
+                self.transfers,
+                self.temporal,
+                self.core.settings.temporal_task_queue_render,
+            )
+        return self._mesh_analyses
+
+    def repairer(self) -> Repairer | None:
+        """`render/repair.py` `RepairerSource` for the API's process: the repairs on the
+        render worker, or ``None`` (the repair runs in this process) on a deployment
+        with no content store, no internal URL or no key to sign a transfer with."""
+        try:
+            repairs = self.mesh_repairs()
+            self.transfers().require_internal()
+        except RuntimeError:
+            return None
+        return repairs.repaired
 
     def temporal(self) -> Client:
         """The API's client, the one print runs start on."""
@@ -133,9 +189,15 @@ async def _run(slicing: Slicing) -> AsyncIterator[None]:
         slicing.profiles,
         slices_native(slicing.core.settings_store),
     )
+    # This process's mesh repairs run on the render worker from here on (#10190).
+    replaced = use_repairer(slicing.repairer)
+    # And its mesh analyses (#10194).
+    analysed = use_analyser(slicing.analyser)
     try:
         yield
     finally:
+        use_analyser(analysed)
+        use_repairer(replaced)
         adopting.cancel()
         await asyncio.gather(adopting, return_exceptions=True)
         if backfilling is not None:

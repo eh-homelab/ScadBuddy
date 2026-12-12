@@ -330,10 +330,11 @@ class Profiles:
     """The image's BBL presets, each kind indexed by name and ``setting_id`` on its
     first use. Every read is file I/O: an async caller runs it in a thread.
 
-    ``own`` is ScadBuddy's own filament presets (#7176, `slicing/own_presets.py`), which a
-    native run offers and slices over this tree; it rides here because every reader of the
-    tree on a native run (the catalogue, the slice's files) reads it too. ``None``: only
-    the tree's presets. No Bambuddy local preset is read (#7244)."""
+    ``own`` is ScadBuddy's own filament and process presets (#7176, #9991,
+    `slicing/own_presets.py`), which a native run offers and slices over this tree; it
+    rides here because every reader of the tree on a native run (the catalogue, the
+    slice's files) reads it too. ``None``: only the tree's presets. No Bambuddy local
+    preset is read (#7244)."""
 
     def __init__(self, root: Path, *, own: OwnPresets | None = None) -> None:
         self.root = root
@@ -380,7 +381,7 @@ class Profiles:
 
     def flatten_over(self, kind: Kind, name: str, doc: dict[str, Any]) -> Flat:
         """``doc``, a ``kind`` preset outside the tree named ``name`` (a user's own: one of
-        ScadBuddy's filament presets, #7176), flattened over the tree's preset its
+        ScadBuddy's filament or process presets, #7176, #9991), flattened over the tree's preset its
         ``inherits`` names and that one's chain, child over parent as :func:`flatten`
         applies it. That is how Bambu Studio loads a user preset
         (``PresetCollection::load_presets``, Preset.cpp, v02.08.02.61,

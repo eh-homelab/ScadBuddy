@@ -45,9 +45,14 @@ const (
 	editActivity    = "filament_preset_edit"
 	mirrorActivity  = "filament_preset_mirror_again"
 	restoreActivity = "filament_preset_restore"
+	deleteActivity  = "filament_preset_delete"
 
 	writeMirrorBound = 30 * time.Second
 	resendBound      = 60 * time.Second
+	// deleteBound covers a delete's waits (#10123): preset_writes.py MIRROR_LOCK_WAIT and
+	// BAMBUDDY_DELETE_TIMEOUT, then preset_history.py WRITE_COMMIT_TIMEOUT and
+	// preset_writes.py COMMIT_READ_TIMEOUT.
+	deleteBound = 45 * time.Second
 	// An activity's start-to-close is its bound plus activityMargin, and the route waits for
 	// it that plus waitMargin (R11).
 	activityMargin = 30 * time.Second
@@ -66,7 +71,12 @@ const (
 	maxKeyChars = 200
 )
 
-var editKey = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+var (
+	editKey = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+	// processSubKey is the sub-key of a process value's key, process_overrides.<sub-key>
+	// (preset_writes.py PROCESS_SUB_KEY), so the whole key fits editKey: 110 is editKey's 128 less len("process_overrides.").
+	processSubKey = regexp.MustCompile(`^[A-Za-z0-9_]{1,110}$`)
+)
 
 // The problem types of crud/idempotency.py: KEY_REQUIRED_PROBLEM and KEY_PROBLEM.
 const (
@@ -81,6 +91,8 @@ var activityCodes = map[string]bool{
 	notConfigured: true, instanceChanged: true, notMirrored: true,
 	keyInherited: true, notAFork: true, baseMoved: true, cycle: true, depthExceeded: true, sameBase: true,
 	notAConflict: true, baseNotFound: true, typeNotFound: true,
+	noSystemPresets: true, systemPresetNotFound: true, kindMismatch: true, nameTaken: true,
+	presetInUse: true, bambuddyFailed: true, mirrorBusy: true, presetBusy: true,
 }
 
 // Edited is the answer of an edit, a restore, a pull, a detach and a re-base: whether it
@@ -239,7 +251,7 @@ func (x *writer) mirror(w http.ResponseWriter, r *http.Request) {
 		unreadable(w, r, result)
 		return
 	}
-	row, _, _, err := read(r.Context(), x.pool, id)
+	stored, err := read(r.Context(), x.pool, id, false)
 	if errors.Is(err, errNoPreset) {
 		writeCode(w, r, presetNotFound)
 		return
@@ -249,48 +261,116 @@ func (x *writer) mirror(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The row carries a behind fork's changes and conflicts, as the list and the detail do.
-	answer(w, r, MirrorAgainOutcome{Outcome: outcome, Preset: withForkState(r.Context(), x.blobs, []Row{*row})[0]})
+	answer(w, r, MirrorAgainOutcome{Outcome: outcome, Preset: withForkState(r.Context(), x.blobs, []Row{stored.Row})[0]})
 }
 
-// begin checks what every write checks before its body: the path's preset id, a Temporal,
-// and (keyed) the Idempotency-Key, 428 when it is missing (R12). Then it reads the body as
-// a JSON object, when keyed. ok is false when it has answered.
+// begin checks what every write on a preset checks before its body: the path's preset id,
+// then beginBody. ok is false when it has answered.
 func (x *writer) begin(w http.ResponseWriter, r *http.Request, keyed bool) (id int64, key string, body jsonv.Object, ok bool) {
 	id, ok = presetID(r)
 	if !ok {
 		writeCode(w, r, presetNotFound)
 		return 0, "", nil, false
 	}
+	key, body, ok = x.beginBody(w, r, keyed)
+	return id, key, body, ok
+}
+
+// beginBody checks what a write with no path id checks: a Temporal, and (keyed) the
+// Idempotency-Key, 428 when it is missing (R12). Then it reads the body as a JSON object,
+// when keyed. ok is false when it has answered.
+func (x *writer) beginBody(w http.ResponseWriter, r *http.Request, keyed bool) (key string, body jsonv.Object, ok bool) {
 	if x.starter == nil {
 		writeCode(w, r, writesNotConfigured)
-		return 0, "", nil, false
+		return "", nil, false
 	}
 	if !keyed {
-		return id, "", nil, true
+		return "", nil, true
 	}
-	values := r.Header.Values("Idempotency-Key")
-	if len(values) == 0 {
-		httpx.WriteProblem(w, r, &httpx.Problem{Status: http.StatusPreconditionRequired, Type: keyRequiredProblem,
-			Detail: "This write needs an Idempotency-Key header. Nothing was done."})
-		return 0, "", nil, false
-	}
-	key = values[0]
-	if n := utf8.RuneCountInString(key); n < 1 || n > maxKeyChars {
-		refuse(w, r, &refusal{code: invalidInput, detail: fmt.Sprintf("the Idempotency-Key is 1 to %d characters", maxKeyChars)})
-		return 0, "", nil, false
+	key, ok = idempotencyKey(w, r)
+	if !ok {
+		return "", nil, false
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, DocumentLimit))
 	if err != nil {
 		refuse(w, r, &refusal{code: invalidInput, detail: "the body is not readable, or larger than 1 MiB"})
-		return 0, "", nil, false
+		return "", nil, false
 	}
 	v, err := jsonv.Parse(raw)
 	body, isObject := v.(jsonv.Object)
 	if err != nil || !isObject {
 		refuse(w, r, &refusal{code: invalidInput, detail: "the body is not a JSON object"})
-		return 0, "", nil, false
+		return "", nil, false
 	}
-	return id, key, body, true
+	return key, body, true
+}
+
+// idempotencyKey is the request's Idempotency-Key: 428 when it is missing (R12), 422 when
+// it is not 1 to maxKeyChars characters. ok is false when it has answered.
+func idempotencyKey(w http.ResponseWriter, r *http.Request) (string, bool) {
+	values := r.Header.Values("Idempotency-Key")
+	if len(values) == 0 {
+		httpx.WriteProblem(w, r, &httpx.Problem{Status: http.StatusPreconditionRequired, Type: keyRequiredProblem,
+			Detail: "This write needs an Idempotency-Key header. Nothing was done."})
+		return "", false
+	}
+	key := values[0]
+	if n := utf8.RuneCountInString(key); n < 1 || n > maxKeyChars {
+		refuse(w, r, &refusal{code: invalidInput, detail: fmt.Sprintf("the Idempotency-Key is 1 to %d characters", maxKeyChars)})
+		return "", false
+	}
+	return key, true
+}
+
+// Deleted is the answer of a delete (#10123): the preset, the version it was at, what came
+// of its Bambuddy copy (preset_writes.py BambuddyCopy) and the commit that removed its file
+// from the presets' repository, null while git has not taken it.
+type Deleted struct {
+	PresetID int64   `json:"preset_id"`
+	Ref      string  `json:"ref"`
+	Version  int32   `json:"version"`
+	Bambuddy string  `json:"bambuddy"`
+	Commit   *string `json:"commit"`
+}
+
+// delete deletes the path's preset at the query's expected_version (#10123) through the
+// activity filament_preset_delete, keyed as the other writes are. It takes no body.
+func (x *writer) delete(w http.ResponseWriter, r *http.Request) {
+	id, ok := presetID(r)
+	if !ok {
+		writeCode(w, r, presetNotFound)
+		return
+	}
+	if x.starter == nil {
+		writeCode(w, r, writesNotConfigured)
+		return
+	}
+	key, ok := idempotencyKey(w, r)
+	if !ok {
+		return
+	}
+	expected := r.URL.Query().Get("expected_version")
+	if !positive.MatchString(expected) {
+		refuse(w, r, &refusal{code: invalidInput, detail: "expected_version: the query's version, an integer above 0"})
+		return
+	}
+	caller := libraryrun.Actor(auth.CallerOf(r.Context()))
+	input := jsonv.Object{
+		{Key: "preset_id", Value: id}, {Key: "expected_version", Value: json.Number(expected)},
+		{Key: "actor", Value: caller}, {Key: "idempotency_key", Value: key},
+	}
+	write := Write{WorkflowID: keyedID("delete", caller, key, id, input), Activity: deleteActivity, Input: input}
+	result, ok := x.run(w, r, write, deleteBound, "")
+	if !ok {
+		return
+	}
+	var out Deleted
+	if err := json.Unmarshal(result, &out); err != nil || out.PresetID != id || out.Bambuddy == "" {
+		unreadable(w, r, result)
+		return
+	}
+	out.Ref = ref(out.PresetID)
+	answer(w, r, out)
 }
 
 // run starts write with its timeout, its bound plus activityMargin, and waits for it at most
@@ -326,6 +406,15 @@ func (x *writer) run(w http.ResponseWriter, r *http.Request, write Write, bound 
 			var key string
 			if json.Unmarshal(f.Detail, &key) == nil {
 				extra = append(extra, httpx.Field{Key: "key", Value: key})
+			}
+		case nameTaken:
+			var ref string
+			if json.Unmarshal(f.Detail, &ref) == nil {
+				extra = append(extra, httpx.Field{Key: "preset_ref", Value: ref})
+			}
+		case presetInUse:
+			if used, err := jsonv.Parse(f.Detail); err == nil {
+				extra = append(extra, httpx.Field{Key: "used_by", Value: used})
 			}
 		}
 		writeCodeDetail(w, r, f.Type, f.Message, extra...)
@@ -387,6 +476,18 @@ func nameOf(body jsonv.Object, required bool) (any, *refusal) {
 	return s, nil
 }
 
+// processKeyAllowed is false for the bare processOverrides, and for a process value's key
+// (processPrefix and a sub-key) whose sub-key is outside processSubKey, names a credential
+// (plan ruling 11) or is host-side (isHostSide), as preset_writes.py _key_allowed refuses
+// it. Any other key passes.
+func processKeyAllowed(key string) bool {
+	if key == processOverrides {
+		return false
+	}
+	sub, isProcess := strings.CutPrefix(key, processPrefix)
+	return !isProcess || processSubKey.MatchString(sub) && !IsCredential(sub) && !isHostSide(sub)
+}
+
 // editFields are the edit's fields in PresetEditInput's order, checked as its validators
 // check them (R7): a refused key of set, then of unset, first; then each field's shape;
 // then the edit as a whole.
@@ -395,7 +496,7 @@ func editFields(body jsonv.Object) (jsonv.Object, *refusal) {
 	unset, hasUnset := body.Get("unset")
 	for _, v := range []any{set, unset} {
 		for _, key := range keysOf(v) {
-			if !editKey.MatchString(key) || key == nameKey || key == headerKey || IsCredential(key) {
+			if !editKey.MatchString(key) || key == nameKey || key == headerKey || IsCredential(key) || !processKeyAllowed(key) {
 				return nil, &refusal{code: keyRefused, key: shown(key)}
 			}
 		}

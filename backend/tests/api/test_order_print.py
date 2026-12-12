@@ -58,7 +58,6 @@ from tests.api.test_orders import create_order
 from tests.api.test_orders_lifecycle import add_item, problem, quote_and_accept
 from tests.api.test_print_filaments import queue_route, slice_routes
 from tests.api.test_print_library import flow_copy_routes, library_file, one_color
-from tests.api.test_print_preview_native import kek_file  # noqa: F401
 from tests.api.test_print_run_accepted_fixes import _accept as accept_fix
 from tests.api.test_print_run_choices import body, follow_run, run_routes
 from tests.api.test_print_run_native import (
@@ -73,6 +72,7 @@ from tests.api.test_settings_runtime import _state
 from tests.api.test_versions import SECOND, SLUG, put_source, upload
 from tests.orders.test_lifecycle import BY
 from tests.support.fake_slicer import fake_slicer_worker
+from tests.support.native_app import kek_file  # noqa: F401
 from tests.support.operations import press
 from tests.support.sb_rows import seed_app_sb_spools
 
@@ -1045,6 +1045,52 @@ def test_a_print_whose_choices_differ_from_the_quotes_wants_a_new_quote(
     queue_route()
     attempt = answered(bambuddy, bambuddy.post(f"{shop.path}/print", json=body(), headers=press()))
     assert attempt["sliced_sha256"] == quote["sliced_sha256"]
+
+
+@pytest.mark.parametrize(
+    ("quoted", "printed", "refused"),
+    [(False, True, True), (None, True, False), (False, None, False)],
+)
+def test_the_filament_values_switch_is_part_of_the_quotes_setup(
+    bambuddy: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    quoted: bool | None,
+    printed: bool | None,
+    refused: bool,
+) -> None:
+    """#9992: a print that turns "Apply filament process values" on over a quote made
+    with it off wants a new quote; unset and on are one choice, so a print that says on
+    over a quote that left it out prints the quote's slice, as does one that sends none."""
+    sent: list[PrintRunRequest] = []
+
+    async def recorded(*args: Any, request: PrintRunRequest, **kwargs: Any) -> Any:
+        sent.append(request)
+        return await accept_run(*args, request=request, **kwargs)
+
+    monkeypatch.setattr(printing_api, "accept_run", recorded)
+    shop = QuoteShop(bambuddy)
+    BambuddySlices({1: sliced_plate(1, 3600, [12.5, 3.0])})
+    extra: dict[str, Any] = {} if quoted is None else {"filament_process_values": quoted}
+    started = shop.post(**extra)
+    assert started.status_code == 202, started.text
+    op = follow_operation(bambuddy, started.json(), timeout=120, poll=0.2)
+    assert op["status"] == "succeeded", op.get("error")
+    quote = op["result"]
+    _accepted(bambuddy, shop, quote)
+    asked = {**body(), **({} if printed is None else {"filament_process_values": printed})}
+
+    if refused:
+        refusal = problem(
+            bambuddy.post(f"{shop.path}/print", json=asked, headers=press()), "requote_needed"
+        )
+        assert refusal["differs"] == ["filament_process_values"]
+        assert not sent
+        return
+    queue_route()
+    attempt = answered(bambuddy, bambuddy.post(f"{shop.path}/print", json=asked, headers=press()))
+    assert attempt["sliced_sha256"] == quote["sliced_sha256"]
+    [request] = sent
+    assert request.filament_process_values == (quoted if printed is None else printed)
 
 
 def test_a_test_print_with_no_choices_prints_its_quotes_setup(

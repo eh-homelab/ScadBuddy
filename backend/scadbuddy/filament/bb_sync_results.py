@@ -783,15 +783,26 @@ PresetListing = Sequence[LocalPreset] | None
 def _preset_links(conn: Conn, instance: str | None) -> dict[int, datetime | None]:
     """The presets' links a delete of ``instance``'s links drops (`_reset_counts`), each
     Bambuddy id with Bambuddy's ``updated_at`` as ScadBuddy last took it (``bb_updated_at``):
-    the mirror's last write, or for a preset imported from Bambuddy, its last import."""
-    return {
-        row["bb_preset_id"]: _stamp(row["bb_updated_at"])
-        for row in conn.execute(
-            "SELECT bb_preset_id, bb_updated_at FROM filament_presets"
-            " WHERE bb_preset_id IS NOT NULL AND (bb_instance IS NULL OR bb_instance = %s)",
-            (instance,),
-        )
-    }
+    the mirror's last write, or for a preset imported from Bambuddy, its last import. A
+    ``bambuddy`` preset that kept its name keeps the stamp it had on its row
+    (`sb_presets._take_version`), and its current version holds Bambuddy's of the last
+    read, also after a rename only, which writes no version (#10109), so a ``bambuddy``
+    preset's time is the later of its row's and its current version's (#10105). A rename
+    only moves that version's stamp in place, so the Presets view's history
+    (`Detail.versions`) shows Bambuddy's later time for it, not the time its document was
+    taken."""
+    links: dict[int, datetime | None] = {}
+    for row in conn.execute(
+        "SELECT p.bb_preset_id, p.bb_updated_at,"
+        " CASE WHEN p.source = 'bambuddy' THEN v.bb_updated_at END AS taken"
+        " FROM filament_presets p LEFT JOIN filament_preset_versions v"
+        " ON v.preset_id = p.id AND v.version = p.version"
+        " WHERE p.bb_preset_id IS NOT NULL AND (p.bb_instance IS NULL OR p.bb_instance = %s)",
+        (instance,),
+    ):
+        stamps = [s for s in (_stamp(row["bb_updated_at"]), _stamp(row["taken"])) if s]
+        links[row["bb_preset_id"]] = max(stamps, default=None)
+    return links
 
 
 def wants_preset_listing(store: Filament) -> bool:
@@ -845,7 +856,8 @@ def _proof_of(
     presets' links of ``instance`` (``presets``, its filament local presets, #7343) under
     the same rule. A preset's time is Bambuddy's ``updated_at`` as ScadBuddy last took it: the
     mirror's last write (`preset_mirror._mirrored`), or for a preset imported from Bambuddy,
-    its last import (`sb_presets.import_presets`, `refresh_bambuddy`). Either is Bambuddy's
+    its last import (`sb_presets.import_presets`, `refresh_bambuddy`; `_preset_links` says
+    which stamp a preset that kept its name gives). Either is Bambuddy's
     ``onupdate=func.now()``, so another Bambuddy would need a preset under the same id
     written at the same recorded time. A preset with
     no time (sent before the mirror kept one, and not written by the mirror since) is only

@@ -1,6 +1,6 @@
-import { Suspense, lazy, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
-import type { Job, Output, ParamValue, PrintDetail } from '../../api/types'
+import type { ParamValue, PrintDetail } from '../../api/types'
 import { DownloadBlockedError, downloadBlob, isEmbedded } from '../../lib/embed'
 import { formatBytes, formatDuration, formatValue } from '../../lib/format'
 import { useAsync } from '../../lib/useAsync'
@@ -10,11 +10,9 @@ import { Hint } from '../Hint'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '../ui/spinner'
-import { useDisplayUnit } from '../../lib/units'
-
-const Preview = lazy(async () => ({ default: (await import('../Preview')).Preview }))
+import { MeshFrame, MeshPreview } from './MeshPreview'
+import { printLabel } from './prints'
 
 type PrintFile = PrintDetail['files'][number]
 
@@ -251,7 +249,9 @@ export function PrintFiles({ print }: { print: PrintDetail }) {
 function FileView({ print, entry }: { print: PrintDetail; entry: Entry }) {
   switch (entry.kind) {
     case 'preview_glb':
-      return <MeshView print={print} url={entry.url} />
+      return (
+        <MeshPreview url={entry.url} outputId={print.output_id} slug={print.slug} label={printLabel(print)} />
+      )
     case 'output_3mf':
       return <ModelView print={print} meshUrl={print.files.find((file) => file.kind === 'preview_glb')?.url ?? null} />
     case 'sliced':
@@ -279,53 +279,6 @@ function FileView({ print, entry }: { print: PrintDetail; entry: Entry }) {
   }
 }
 
-/** A mesh in the 3D viewer, framed by the output's box when the print has an output. */
-function MeshView({ print, url }: { print: PrintDetail; url: string }) {
-  const output = useAsync(
-    async () => (print.output_id ? await api.getOutput(print.output_id).catch(() => null) : null),
-    [print.output_id],
-  )
-  return <Mesh print={print} url={url} output={output.data ?? null} loading={output.loading} />
-}
-
-/** The mesh, given its output as read by the view it is in (#3108: read once). */
-function Mesh({
-  print,
-  url,
-  output,
-  loading,
-}: {
-  print: PrintDetail
-  url: string
-  output: Output | null
-  loading: boolean
-}) {
-  const unit = useDisplayUnit()
-  if (loading) {
-    return (
-      <div role="status" aria-label="Loading the 3D preview">
-        <Skeleton className="aspect-[4/3] w-full rounded-lg" />
-      </div>
-    )
-  }
-  const job: Job = {
-    id: print.output_id ?? `print-${print.archive_id}`,
-    slug: print.slug ?? '',
-    status: 'done',
-    created_at: output?.created_at ?? '',
-    preview_url: url,
-    bbox_mm: output?.bbox_mm ?? null,
-    colors: output?.colors ?? null,
-  }
-  return (
-    <div data-testid="file-mesh" className="aspect-[4/3] w-full overflow-hidden rounded-lg">
-      <Suspense fallback={null}>
-        <Preview job={job} unit={unit} rendering={false} />
-      </Suspense>
-    </div>
-  )
-}
-
 /** The editable 3MF: its mesh when ScadBuddy still has the preview, colours, and plates. */
 function ModelView({ print, meshUrl }: { print: PrintDetail; meshUrl: string | null }) {
   const id = print.output_id
@@ -335,7 +288,16 @@ function ModelView({ print, meshUrl }: { print: PrintDetail; meshUrl: string | n
   const colours = output.data?.colors ?? []
   return (
     <div className="space-y-3">
-      {meshUrl && <Mesh print={print} url={meshUrl} output={output.data ?? null} loading={output.loading} />}
+      {meshUrl && (
+        <MeshFrame
+          url={meshUrl}
+          outputId={id}
+          slug={print.slug}
+          label={printLabel(print)}
+          output={output.data ?? null}
+          loading={output.loading}
+        />
+      )}
       {colours.length > 0 && (
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
           Colours

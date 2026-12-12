@@ -17,7 +17,7 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import cached_property, partial
@@ -121,6 +121,9 @@ class Catalogue:
     #: offers, to that preset's ``sb-<id>`` (#7176), so a ``local`` ref to that id (a
     #: remembered choice) resolves to the ScadBuddy preset.
     local_aliases: dict[str, str] = field(default_factory=dict)
+    #: On the image's own catalogue, each of ScadBuddy's process presets it does not
+    #: offer because the tree cannot flatten it, by ``sb-<id>`` ref, with why (#10020).
+    own_dropped: dict[str, str] = field(default_factory=dict)
 
     @property
     def is_native(self) -> bool:
@@ -145,9 +148,12 @@ class Catalogue:
 
     @cached_property
     def _offered(self) -> dict[str, frozenset[str]]:
-        """Each field's preset names, built once per catalogue."""
+        """Each field's ``standard`` preset names, built once per catalogue: a ScadBuddy
+        preset named like a system one does not offer it."""
         return {
-            field: frozenset(row.name for row in getattr(self, field))
+            field: frozenset(
+                row.name for row in getattr(self, field) if row.ref.source == "standard"
+            )
             for field in ("printer", "process", "filament")
         }
 
@@ -186,14 +192,22 @@ class Catalogue:
                 return PresetRef(source="local", id=alias)
         return None
 
-    def with_own(self, filament: list[PresetChoice], aliases: dict[str, str]) -> Catalogue:
-        """This catalogue with ScadBuddy's own filament presets' rows after its own
-        (``slicing/catalogue.py`` ``with_own``, #7176), and ``aliases`` added to its
-        `local_aliases`."""
+    def with_own(
+        self,
+        filament: list[PresetChoice],
+        aliases: dict[str, str],
+        process: Sequence[PresetChoice] = (),
+        dropped: dict[str, str] | None = None,
+    ) -> Catalogue:
+        """This catalogue with ScadBuddy's own filament and process presets' rows after
+        its own (``slicing/catalogue.py`` ``with_own``, #7176, #9991), ``aliases``
+        added to its `local_aliases` and ``dropped`` to its `own_dropped`."""
         return dataclasses.replace(
             self,
+            process=[*self.process, *process],
             filament=[*self.filament, *filament],
             local_aliases={**self.local_aliases, **aliases},
+            own_dropped={**self.own_dropped, **(dropped or {})},
         )
 
     def names(self) -> dict[tuple[str, str], str]:

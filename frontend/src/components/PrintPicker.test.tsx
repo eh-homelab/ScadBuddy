@@ -3,9 +3,9 @@ import { HttpResponse, delay, http } from 'msw'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, printRunPoll, rackAlgorithmSave } from '../api/client'
-import type { AnalysisRequest, Output, PrinterRow, PrintRunRequest, PrintRunResult } from '../api/types'
+import type { AnalysisRequest, OrderItemPrintRequest, Output, PrinterRow, PrintRunRequest, PrintRunResult } from '../api/types'
 import { analysisReport, openEdgesDiagnostic } from '../mocks/analyzers'
-import { choicesView, queuedResult } from '../mocks/choices'
+import { choicesView, nativeChoicesView, queuedResult } from '../mocks/choices'
 import * as fixtures from '../mocks/fixtures'
 import { setSilkPreview, silkPreview } from '../mocks/features/filamentProfiles'
 import { printersState } from '../mocks/features/printers'
@@ -26,6 +26,7 @@ import { startTracing } from '../lib/tracing'
 import { installTestTracing } from '../test/tracing'
 import { renderPage } from '../test/utils'
 import { PrintPicker } from './PrintPicker'
+import { FILAMENT_VALUES_NONE_TEXT, FILAMENT_VALUES_OFF_TEXT } from './print/FilamentValuesSwitch'
 import { chooseProject, openPicker } from '../test/projectPicker'
 import { choose, optionDisabled, optionNames } from '../test/select'
 
@@ -377,9 +378,9 @@ describe('PrintPicker', () => {
 
   it('shows the Advanced process list only when toggled', async () => {
     renderPicker()
-    expect(screen.queryByLabelText(/process/i)).toBeNull()
+    expect(screen.queryByLabelText(/^process$/i)).toBeNull()
     fireEvent.click(await screen.findByRole('switch', { name: /advanced/i }))
-    expect(screen.getByLabelText(/process/i)).toBeInTheDocument()
+    expect(screen.getByLabelText(/^process$/i)).toBeInTheDocument()
   })
 
   it('sends the whole run request, with the plan the server suggested', async () => {
@@ -1836,6 +1837,754 @@ describe('PrintPicker · Printer', () => {
     renderPicker({ onPrinterModel })
     await loaded()
     await waitFor(() => expect(onPrinterModel).toHaveBeenLastCalledWith('H2C'))
+  })
+})
+
+describe("PrintPicker · ScadBuddy's process presets (#9991)", () => {
+  it("names a chosen ScadBuddy process in the summary row by its name, not its ref", async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const { user } = renderPicker()
+    await loaded()
+    await user.click(screen.getByTestId('print-summary-quality-open'))
+    await choose(user, screen.getByLabelText('Process'), 'Strong walls 0.20mm @H2C')
+    expect(screen.getByTestId('print-summary-quality')).toHaveTextContent('Strong walls 0.20mm @H2C')
+    expect(screen.getByTestId('print-summary-quality')).not.toHaveTextContent('sb-32')
+  })
+})
+
+describe('PrintPicker · "Apply filament process values" (#9992)', () => {
+  const filamentSwitch = () => screen.getByRole('switch', { name: 'Apply filament process values' })
+
+  /** Checks that answer the baselines with slot 1's filament values; each is held while `hold.on`. */
+  function filamentBaselines() {
+    const hold = { on: false, waiting: [] as (() => void)[] }
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/check', async ({ request }) => {
+        if (hold.on) await new Promise<void>((resolve) => hold.waiting.push(resolve))
+        const asked = new URL(request.url).searchParams.get('process_values') === 'true'
+        return HttpResponse.json({
+          errors: [],
+          warnings: [],
+          ...(asked
+            ? {
+                process_part_settings: {},
+                filament_process_values: [
+                  {
+                    slot: 1,
+                    ref: 'sb-41',
+                    name: 'PLA Speedy @H2C',
+                    per_part: { outer_wall_speed: ['250', '250'] },
+                    print_wide: { skirt_loops: '3' },
+                  },
+                ],
+                filament_print_wide: { skirt_loops: '3' },
+              }
+            : {}),
+        })
+      }),
+    )
+    const release = () => {
+      hold.on = false
+      for (const resolve of hold.waiting.splice(0)) resolve()
+    }
+    return { hold, release }
+  }
+
+  async function openSlicerSettings() {
+    await loaded()
+    await showAdvanced()
+    fireEvent.click(await screen.findByTestId('slicer-settings-toggle'))
+    const list = await screen.findByTestId('slicer-settings')
+    const field = (key: string) => within(list).getByTestId(`slicer-settings-${key}-value`)
+    // The process says 0; the filament preset's print-wide value 3 is what the slice uses.
+    await waitFor(() => expect(field('skirt_loops')).toHaveAttribute('placeholder', '3'))
+    return field
+  }
+
+  it('keeps the filament values over a slicer-setting edit, and reads no preset again', async () => {
+    const { hold, release } = filamentBaselines()
+    const checks = watch('POST', '/check')
+    renderPicker()
+    const field = await openSlicerSettings()
+    const asked = checks.urls.filter((url) => url.includes('process_values=true')).length
+
+    hold.on = true
+    fireEvent.change(field('wall_loops'), { target: { value: '4' } })
+    // At once, and while the check for the edit is out: still the filament's 3.
+    expect(field('skirt_loops')).toHaveAttribute('placeholder', '3')
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { wall_loops: '4' } }))
+    expect(field('skirt_loops')).toHaveAttribute('placeholder', '3')
+
+    // The process's 0, typed while that check is out, differs from the filament's 3: it is sent.
+    fireEvent.change(field('skirt_loops'), { target: { value: '0' } })
+    release()
+    await waitFor(() =>
+      expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { wall_loops: '4', skirt_loops: '0' } }),
+    )
+    expect(field('skirt_loops')).toHaveAttribute('placeholder', '3')
+    // A slicer setting does not decide the presets' values, so no later check reads them.
+    expect(checks.urls.filter((url) => url.includes('process_values=true'))).toHaveLength(asked)
+  })
+
+  it('sends a value equal to the process while a spool change has the filament values read again', async () => {
+    const { hold, release } = filamentBaselines()
+    const checks = watch('POST', '/check')
+    const { user } = renderPicker()
+    const field = await openSlicerSettings()
+
+    hold.on = true
+    const slot = screen.getByTestId('filament-slot-2')
+    await user.click(within(slot).getByTestId('change-slot-2'))
+    await user.click(within(slot).getByTestId('spool-22'))
+    // The spools decide the filament values: until the check answers, the process's 0 is
+    // not known to be what the slice takes, so it is still sent.
+    fireEvent.change(field('skirt_loops'), { target: { value: '0' } })
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { skirt_loops: '0' } }))
+    release()
+    await waitFor(() => expect(field('skirt_loops')).toHaveAttribute('placeholder', '3'))
+  })
+
+  it("sends the process's value typed after the baselines were read under a slicer setting (#10069)", async () => {
+    const { hold, release } = filamentBaselines()
+    const checks = watch('POST', '/check')
+    const { user } = renderPicker()
+    const field = await openSlicerSettings()
+    fireEvent.change(field('skirt_loops'), { target: { value: '5' } })
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { skirt_loops: '5' } }))
+    const asked = checks.urls.filter((url) => url.includes('process_values=true')).length
+
+    // A spool change reads the baselines again, with the slicer setting still sent. The
+    // check answers the filament's 3, what the slice takes without that setting.
+    hold.on = true
+    const slot = screen.getByTestId('filament-slot-2')
+    await user.click(within(slot).getByTestId('change-slot-2'))
+    await user.click(within(slot).getByTestId('spool-22'))
+    await waitFor(() => expect(checks.urls.filter((url) => url.includes('process_values=true'))).toHaveLength(asked + 1))
+    expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { skirt_loops: '5' } })
+    release()
+    await waitFor(() => expect(field('skirt_loops')).toHaveAttribute('placeholder', '3'))
+
+    // The process's 0 differs from that baseline, so it is sent.
+    fireEvent.change(field('skirt_loops'), { target: { value: '0' } })
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { skirt_loops: '0' } }))
+    expect(field('skirt_loops')).toHaveValue('0')
+  })
+
+  it('shows the switch off and disabled when Bambuddy slices, and keeps what is remembered', async () => {
+    const remembered = watch('PUT', '/choices')
+    const { user } = renderPicker()
+    await loaded()
+    // On by default, but Bambuddy's slicer takes no filament values: shown off.
+    expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(filamentSwitch()).toBeDisabled()
+
+    const slot = await screen.findByTestId('filament-slot-2')
+    await user.click(within(slot).getByTestId('change-slot-2'))
+    await user.click(within(slot).getByTestId('spool-22'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await waitFor(() => expect(remembered.bodies).toHaveLength(1))
+    expect(remembered.bodies[0]).not.toHaveProperty('filament_process_values')
+  })
+
+  it("opens on Print again's switch, and keeps the remembered one when the print names none", async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...nativeChoicesView,
+          model_choices: { printer_id: null, filament_plan: [], filament_process_values: false },
+        }),
+      ),
+    )
+    const again = (seed: Partial<PrintRunRequest>) =>
+      renderPage(<PrintPicker open source={{ kind: 'output', output }} again={{ seed }} onClose={vi.fn()} onRan={vi.fn()} />)
+    const first = again({ printer_id: 1, plate_id: 1, copies: 1, filament_process_values: true })
+    await loaded()
+    await waitFor(() => expect(filamentSwitch()).toHaveAttribute('aria-checked', 'true'))
+    first.unmount()
+
+    again({ printer_id: 1, plate_id: 1, copies: 1 })
+    await loaded()
+    // The print's own seed is partial: a switch it names none of stays as remembered.
+    await waitFor(() => expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false'))
+  })
+
+  it("opens a batch step on its seed's switch, and on when a whole seed names none", async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...nativeChoicesView,
+          model_choices: { printer_id: null, filament_plan: [], filament_process_values: false },
+        }),
+      ),
+    )
+    const step = (seed: PrintRunRequest) =>
+      renderPage(
+        <PrintPicker
+          open
+          source={{ kind: 'output', output }}
+          onClose={vi.fn()}
+          onRan={vi.fn()}
+          batch={{
+            title: 'File 1 of 2',
+            strip: () => null,
+            seed,
+            seedIsOwn: true,
+            seedSlots: [],
+            onBack: null,
+            onSkip: vi.fn(),
+            onNext: vi.fn(),
+            onJump: vi.fn(),
+            last: false,
+            busy: false,
+          }}
+        />,
+      )
+    const seed = { printer_id: 1, plate_id: 1, copies: 1 } as PrintRunRequest
+    const first = step({ ...seed, filament_process_values: false })
+    await loaded()
+    await waitFor(() => expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false'))
+    first.unmount()
+
+    // A whole seed that leaves it out was chosen with the switch on, whatever is remembered.
+    step(seed)
+    await loaded()
+    await waitFor(() => expect(filamentSwitch()).toHaveAttribute('aria-checked', 'true'))
+  })
+
+  it("sends an order item's switch as shown, on as well as off, and names a change from the quote", async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const start = vi.fn<(body: OrderItemPrintRequest) => Promise<void>>(() => Promise.resolve())
+    const seed = {
+      printer_id: 1,
+      choices: { nozzles: [{ size: '0.4', flow: 'standard' }] },
+      all_plates: true,
+      filament_process_values: false,
+    } as PrintRunRequest
+    const { user } = renderPage(
+      <PrintPicker
+        open
+        source={{ kind: 'output', output }}
+        onClose={vi.fn()}
+        onRan={vi.fn()}
+        itemPrint={{ orderId: 'o1', itemId: 'i1', seed, start }}
+      />,
+    )
+    await loaded()
+    // The quote was off: the dialog opens off, and that is no change.
+    await waitFor(() => expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(screen.getByTestId('run-item-print')).toBeEnabled())
+    // The seed names no tier, so the notice may name the quality; never the switch.
+    expect(screen.queryByTestId('setup-unquoted')?.textContent ?? '').not.toContain('filament process values')
+
+    await user.click(filamentSwitch())
+    await waitFor(() => expect(screen.getByTestId('setup-unquoted')).toHaveTextContent(/filament process values/))
+    await user.click(screen.getByTestId('run-item-print'))
+    await waitFor(() => expect(start).toHaveBeenCalled())
+    expect(start.mock.calls[0]![0]).toMatchObject({ filament_process_values: true })
+  })
+
+  it("says \"may\" while a chosen spool's preset is ScadBuddy's, read from the choices alone (#10073)", async () => {
+    const spools = (nativeChoicesView.filaments?.spools ?? []).map((row) =>
+      row.spool_id === 21 ? { ...row, sb_number: 21, slicer_filament: 'sb-41', slicer_filament_name: 'PLA Speedy @H2C' } : row,
+    )
+    const view = { ...nativeChoicesView, filaments: { ...nativeChoicesView.filaments!, spools } }
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(view)))
+    const checks = watch('POST', '/check')
+    const { user } = renderPicker()
+    await loaded()
+    expect(
+      screen.getByText("A spool's ScadBuddy filament preset may give the slice its filament process values."),
+    ).toBeInTheDocument()
+    // The text came from the choices: no check had asked for the presets' values.
+    expect(checks.urls.filter((url) => url.includes('process_values=true'))).toHaveLength(0)
+
+    // Slot 1 takes another spool, whose preset is Bambu's: none of the spools' presets sets any.
+    const slot = await screen.findByTestId('filament-slot-1')
+    await user.click(within(slot).getByTestId('change-slot-1'))
+    await user.click(within(slot).getByTestId('spool-26'))
+    expect(await screen.findByText(FILAMENT_VALUES_NONE_TEXT)).toBeInTheDocument()
+  })
+
+  it('"Repair the mesh" is off by default and sends nothing (#10166)', async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const checks = watch('POST', '/check')
+    const runs = watch('POST', '/run')
+    renderPicker()
+    await loaded()
+    expect(screen.getByTestId('mesh-repair')).toHaveAttribute('aria-checked', 'false')
+    await waitFor(() => expect(checks.bodies.length).toBeGreaterThan(0))
+    for (const body of checks.bodies) expect(body).not.toHaveProperty('repair_mesh')
+    expect(screen.queryByTestId('mesh-repair-report')).not.toBeInTheDocument()
+    expect(runs.bodies).toHaveLength(0)
+  })
+
+  it('"Repair the mesh" on sends repair_mesh, shows what it changes and is remembered (#10166)', async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const checks = watch('POST', '/check')
+    const runs = watch('POST', '/run')
+    const remembered = watch('PUT', '/choices')
+    const { user } = renderPicker()
+    await loaded()
+
+    await user.click(screen.getByTestId('mesh-repair'))
+    expect(screen.getByTestId('mesh-repair')).toHaveAttribute('aria-checked', 'true')
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ repair_mesh: true }))
+    expect(await screen.findByTestId('mesh-repair-report')).toHaveTextContent('2 loose pieces removed')
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await screen.findByTestId('queued-items')
+    await waitFor(() => expect(remembered.bodies).toHaveLength(1))
+
+    expect(runs.bodies[0]).toMatchObject({ repair_mesh: true })
+    expect(remembered.bodies[0]).toMatchObject({ repair_mesh: true })
+  })
+
+  it('"Repair the mesh" on has the checks judge the repaired mesh (#10191)', async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const analyses = watch('POST', '/run', '/api/v1/analyzers/')
+    const { user } = renderPicker()
+    await loaded()
+    await waitFor(() => expect(analyses.bodies.length).toBeGreaterThan(0))
+    for (const body of analyses.bodies) expect(body.request).not.toHaveProperty('repair_mesh')
+    expect(screen.queryByTestId('checks-mesh')).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId('mesh-repair'))
+    await waitFor(() => expect(analyses.bodies.at(-1)).toMatchObject({ request: { repair_mesh: true } }))
+    expect(await screen.findByTestId('checks-mesh')).toHaveTextContent('Mesh checks: after repair')
+  })
+
+  it('holds Print and starts no slice while the check says the repair could not run (#10219)', async () => {
+    const refusal =
+      'The mesh repair could not run, so this print cannot start with "Repair the mesh" on: the mesh repair failed: ConnectTimeout. ' +
+      'Check again in a minute, or turn off "Repair the mesh" to print the file as it is.'
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/check', async ({ request }) => {
+        const body = (await request.json()) as { repair_mesh?: boolean }
+        return HttpResponse.json({
+          errors: body.repair_mesh === true ? [refusal] : [],
+          warnings: [],
+          filament_values_unknown: false,
+          mesh_repair_pending: false,
+          ...(body.repair_mesh === true
+            ? {
+                mesh_repair: {
+                  changed: false,
+                  skipped: 'unavailable',
+                  detail: 'the mesh repair failed: ConnectTimeout',
+                  summary: 'not checked: the repair could not run; a print with the repair on fails until it can',
+                  objects: [],
+                },
+              }
+            : {}),
+        })
+      }),
+    )
+    const checks = watch('POST', '/check')
+    const slices = watch('POST', '/preview-slice')
+    const { user } = renderPicker()
+    await loaded()
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+
+    await user.click(screen.getByTestId('mesh-repair'))
+    const failed = await screen.findByTestId('mesh-repair-failed')
+    expect(failed).toHaveTextContent('The mesh repair could not run: the mesh repair failed: ConnectTimeout.')
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+    expect(screen.getByTestId('print-verdict-error')).toHaveTextContent(refusal)
+    // No slice of the choices that repair the mesh was started.
+    for (const body of slices.bodies) expect(body).not.toHaveProperty('repair_mesh')
+
+    // "Check again" reads the check once more.
+    const before = checks.bodies.length
+    await user.click(within(failed).getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(checks.bodies.length).toBeGreaterThan(before))
+
+    // Off, the file prints as it is.
+    await user.click(screen.getByTestId('mesh-repair'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    expect(screen.queryByTestId('mesh-repair-failed')).not.toBeInTheDocument()
+  })
+
+  it('holds Print when the slice ended on a failed repair, and says so at the switch and in the slice summary (#10219)', async () => {
+    const detail =
+      'The mesh repair failed, so the file was not sliced or sent: the read of the repaired file failed: ReadError. ' +
+      'Try again, or turn off "Repair the mesh" to use the file as it is.'
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/preview-slice', async ({ request }) => {
+        const body = (await request.clone().json()) as { repair_mesh?: boolean }
+        if (body.repair_mesh !== true) return undefined
+        return HttpResponse.json(
+          {
+            type: 'https://scadbuddy.dev/problems/mesh-repair-failed',
+            title: 'Service Unavailable',
+            status: 503,
+            detail,
+            reason: 'mesh_repair_failed',
+            repair_detail: 'the read of the repaired file failed: ReadError',
+          },
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        )
+      }),
+    )
+    const checks = watch('POST', '/check')
+    const { user } = renderPicker()
+    await loaded()
+    await user.click(screen.getByTestId('mesh-repair'))
+
+    expect(await screen.findByTestId('slice-error', undefined, { timeout: 5_000 })).toHaveTextContent(detail)
+    expect(screen.getByTestId('slice-error')).not.toHaveTextContent('Bambuddy')
+    expect(await screen.findByTestId('mesh-repair-failed')).toHaveTextContent(
+      'The mesh repair could not run: the read of the repaired file failed: ReadError.',
+    )
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+    expect(screen.getByTestId('footer-blocking')).toHaveTextContent('The mesh repair failed')
+    // The check is read again, so it can say that the repair cannot run.
+    const before = checks.bodies.length
+    await waitFor(() => expect(checks.bodies.length).toBeGreaterThanOrEqual(before))
+
+    await user.click(screen.getByTestId('mesh-repair'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+  })
+
+  it('slices again on "Check again" after a slice ended on a failed repair, and frees Print when it succeeds (#10219)', async () => {
+    let failing = true
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/preview-slice', async ({ request }) => {
+        const body = (await request.clone().json()) as { repair_mesh?: boolean }
+        if (body.repair_mesh !== true || !failing) return undefined
+        return HttpResponse.json(
+          {
+            type: 'https://scadbuddy.dev/problems/mesh-repair-failed',
+            title: 'Service Unavailable',
+            status: 503,
+            detail: 'The mesh repair failed, so the file was not sliced or sent: a transfer failed.',
+            reason: 'mesh_repair_failed',
+            repair_detail: 'a transfer failed',
+          },
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        )
+      }),
+    )
+    const slices = watch('POST', '/preview-slice')
+    const { user } = renderPicker()
+    await loaded()
+    await user.click(screen.getByTestId('mesh-repair'))
+    const failed = await screen.findByTestId('mesh-repair-failed', undefined, { timeout: 5_000 })
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+
+    failing = false
+    const before = slices.bodies.length
+    await user.click(within(failed).getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(slices.bodies.length).toBeGreaterThan(before))
+    expect(slices.bodies.at(-1)).toMatchObject({ repair_mesh: true })
+    await waitFor(() => expect(screen.queryByTestId('mesh-repair-failed')).not.toBeInTheDocument(), { timeout: 5_000 })
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled(), { timeout: 5_000 })
+  })
+
+  it('says the slice waits for the repair only while the check says the repair runs (#10287)', async () => {
+    let pending = true
+    let start: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      start = resolve
+    })
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/check', async ({ request }) => {
+        const body = (await request.json()) as { repair_mesh?: boolean }
+        const repairs = body.repair_mesh === true
+        return HttpResponse.json({
+          errors: [],
+          warnings: [],
+          filament_values_unknown: false,
+          prime_tower_pending: false,
+          mesh_repair_pending: repairs && pending,
+          ...(repairs && pending ? { mesh_repair_running_s: 1 } : {}),
+          ...(repairs && !pending
+            ? { mesh_repair: { changed: false, skipped: null, summary: 'nothing to repair', objects: [] } }
+            : {}),
+        })
+      }),
+      // The start of a slice that repairs the mesh does not answer until the test lets it.
+      http.post('/api/v1/print/outputs/:id/preview-slice', async ({ request }) => {
+        const body = (await request.clone().json()) as { repair_mesh?: boolean }
+        if (body.repair_mesh === true) await held
+        return undefined
+      }),
+    )
+    const { user } = renderPicker()
+    await loaded()
+    expect(screen.queryByTestId('slice-repair-wait')).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId('mesh-repair'))
+    expect(await screen.findByTestId('slice-repair-wait', undefined, { timeout: 5_000 })).toHaveTextContent(
+      'The slice waits for the mesh repair, then the slicing starts.',
+    )
+
+    // The repair ends: the check has its report, and the slice still makes its file.
+    pending = false
+    await screen.findByTestId('mesh-repair-report', undefined, { timeout: 5_000 })
+    await waitFor(() => expect(screen.queryByTestId('slice-repair-wait')).not.toBeInTheDocument())
+    expect(screen.getByTestId('slice-summary')).toHaveTextContent(/Slicing|Reslicing/)
+    start()
+  })
+
+  it('says nothing of a repair wait for a file whose repair is there, while the slicer prepares (#10287)', async () => {
+    let reads = 0
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      // Each read of the running slice says that the slicer prepares its file.
+      http.get('/api/v1/print/:kind/:id/preview-slices/:job', ({ params }) => {
+        reads += 1
+        return HttpResponse.json({
+          job_id: Number(params['job']),
+          status: 'running',
+          slots: [],
+          progress: null,
+          preparing: true,
+          slicer: 'native',
+          warnings: [],
+        })
+      }),
+    )
+    const { user } = renderPicker()
+    await loaded()
+    await user.click(screen.getByTestId('mesh-repair'))
+    await screen.findByTestId('mesh-repair-report')
+    const before = reads
+    await waitFor(() => expect(reads).toBeGreaterThan(before), { timeout: 5_000 })
+    expect(screen.queryByTestId('slice-repair-wait')).not.toBeInTheDocument()
+  })
+
+  it('opens on a remembered "Repair the mesh" (#10166)', async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...nativeChoicesView,
+          model_choices: { printer_id: null, filament_plan: [], repair_mesh: true },
+        }),
+      ),
+    )
+    const checks = watch('POST', '/check')
+    renderPicker()
+    await loaded()
+    await waitFor(() => expect(screen.getByTestId('mesh-repair')).toHaveAttribute('aria-checked', 'true'))
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ repair_mesh: true }))
+  })
+
+  it('the switch is on by default and sends nothing', async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const checks = watch('POST', '/check')
+    const runs = watch('POST', '/run')
+    const remembered = watch('PUT', '/choices')
+    const { user } = renderPicker()
+    await loaded()
+    expect(filamentSwitch()).toHaveAttribute('aria-checked', 'true')
+    expect(filamentSwitch()).toBeEnabled()
+    // #10073 — every suggested spool's preset is Bambu's, so none can carry process values.
+    expect(screen.getByText(FILAMENT_VALUES_NONE_TEXT)).toBeInTheDocument()
+    // Print does not wait for the debounced check, so wait for one here.
+    await waitFor(() => expect(checks.bodies.length).toBeGreaterThan(0))
+
+    // A spool other than the suggestion, so the print remembers its choices.
+    const slot = await screen.findByTestId('filament-slot-2')
+    await user.click(within(slot).getByTestId('change-slot-2'))
+    await user.click(within(slot).getByTestId('spool-22'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await screen.findByTestId('queued-items')
+    await waitFor(() => expect(remembered.bodies).toHaveLength(1))
+
+    expect(checks.bodies.length).toBeGreaterThan(0)
+    for (const body of checks.bodies) expect(body).not.toHaveProperty('filament_process_values')
+    expect(runs.bodies[0]).not.toHaveProperty('filament_process_values')
+    expect(remembered.bodies[0]).not.toHaveProperty('filament_process_values')
+  })
+
+  it('off sends filament_process_values false and remembers it', async () => {
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const checks = watch('POST', '/check')
+    const runs = watch('POST', '/run')
+    const remembered = watch('PUT', '/choices')
+    const { user } = renderPicker()
+    await loaded()
+
+    await user.click(filamentSwitch())
+    expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false')
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ filament_process_values: false }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await screen.findByTestId('queued-items')
+    await waitFor(() => expect(remembered.bodies).toHaveLength(1))
+
+    expect(runs.bodies[0]).toMatchObject({ filament_process_values: false })
+    expect(remembered.bodies[0]).toMatchObject({ filament_process_values: false })
+  })
+
+  it('opens on a remembered off switch', async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...nativeChoicesView,
+          model_choices: { printer_id: null, filament_plan: [], filament_process_values: false },
+        }),
+      ),
+    )
+    const runs = watch('POST', '/run')
+    const { user } = renderPicker()
+    await loaded()
+    await waitFor(() => expect(filamentSwitch()).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await waitFor(() => expect(runs.bodies).toHaveLength(1))
+    expect(runs.bodies[0]).toMatchObject({ filament_process_values: false })
+  })
+
+  it('says filament values are not applied when Bambuddy slices', async () => {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...choicesView,
+          model_choices: { printer_id: null, filament_plan: [], filament_process_values: false },
+        }),
+      ),
+    )
+    const checks = watch('POST', '/check')
+    const runs = watch('POST', '/run')
+    const { user } = renderPicker()
+    await loaded()
+    expect(filamentSwitch()).toBeDisabled()
+    expect(screen.getByText(FILAMENT_VALUES_OFF_TEXT)).toBeInTheDocument()
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await waitFor(() => expect(runs.bodies).toHaveLength(1))
+    for (const body of checks.bodies) expect(body).not.toHaveProperty('filament_process_values')
+    expect(runs.bodies[0]).not.toHaveProperty('filament_process_values')
+  })
+
+  /** Checks that answer the baselines with `asked` laid over the process's own `wall_loops` 2. */
+  function baselines(asked: Record<string, unknown>) {
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/check', ({ request }) =>
+        HttpResponse.json({
+          errors: [],
+          warnings: [],
+          ...(new URL(request.url).searchParams.get('process_values') === 'true'
+            ? { process_part_settings: { wall_loops: 2 }, ...asked }
+            : {}),
+        }),
+      ),
+    )
+  }
+
+  /** Opens slot 1's settings once the check has read the baselines; its field by key. */
+  async function openSlotOne() {
+    fireEvent.click(await screen.findByTestId('part-settings-toggle-1'))
+    const list = await screen.findByTestId('part-settings-1')
+    const field = (key: string) => within(list).getByTestId(`part-settings-1-${key}-value`)
+    await waitFor(() => expect(field('wall_loops')).toBeEnabled())
+    return field
+  }
+
+  const slotOne = (perPart: Record<string, string>) => ({
+    slot: 1,
+    ref: 'sb-41',
+    name: 'PLA Speedy @H2C',
+    per_part: perPart,
+    print_wide: {},
+  })
+
+  it("sends a slot's value equal to the filament's when a slicer setting sets the key (review I1)", async () => {
+    baselines({
+      slot_part_settings: { '1': { wall_loops: 4 } },
+      filament_process_values: [slotOne({ wall_loops: '4' })],
+      filament_print_wide: {},
+    })
+    const checks = watch('POST', '/check')
+    renderPicker()
+    await loaded()
+    await showAdvanced()
+    fireEvent.click(await screen.findByTestId('slicer-settings-toggle'))
+    const field = await openSlotOne()
+    await waitFor(() => expect(field('wall_loops')).toHaveAttribute('placeholder', '4'))
+    const slicer = await screen.findByTestId('slicer-settings')
+    fireEvent.change(within(slicer).getByTestId('slicer-settings-wall_loops-value'), { target: { value: '3' } })
+
+    // The slice writes no filament default for a key a slicer setting sets: the slot
+    // prints the process's 2 under the print-wide 3, so the filament's 4 is a change.
+    await waitFor(() => expect(field('wall_loops')).toHaveAttribute('placeholder', '2'))
+    fireEvent.change(field('wall_loops'), { target: { value: '4' } })
+    await waitFor(() =>
+      expect(checks.bodies.at(-1)).toMatchObject({
+        process_overrides: { wall_loops: '3' },
+        part_settings: { '1': { wall_loops: '4' } },
+      }),
+    )
+  })
+
+  it('keeps a value equal to the baseline while the check covers several plates (review I2)', async () => {
+    baselines({ filament_values_unknown: true })
+    const checks = watch('POST', '/check')
+    renderPicker()
+    await loaded()
+    await showAdvanced()
+    fireEvent.click(await screen.findByTestId('slicer-settings-toggle'))
+    const field = await openSlotOne()
+    const slicer = await screen.findByTestId('slicer-settings')
+    const wide = within(slicer).getByTestId('slicer-settings-skirt_loops-value')
+    await waitFor(() => expect(wide).toHaveAttribute('placeholder', '0'))
+
+    // A plate's filament values may differ from the process's: both values are sent.
+    fireEvent.change(wide, { target: { value: '0' } })
+    fireEvent.change(field('wall_loops'), { target: { value: '2' } })
+    await waitFor(() =>
+      expect(checks.bodies.at(-1)).toMatchObject({
+        process_overrides: { skirt_loops: '0' },
+        part_settings: { '1': { wall_loops: '2' } },
+      }),
+    )
+  })
+
+  it("sends a slot's rounded filament density as a change (review M6)", async () => {
+    baselines({
+      slot_part_settings: { '1': { wall_loops: 2, sparse_infill_density: 16 } },
+      slot_inexact: { '1': ['sparse_infill_density'] },
+      filament_process_values: [slotOne({ sparse_infill_density: '15.5%' })],
+      filament_print_wide: {},
+    })
+    const checks = watch('POST', '/check')
+    renderPicker()
+    await loaded()
+    const field = await openSlotOne()
+    await waitFor(() => expect(field('sparse_infill_density')).toHaveAttribute('placeholder', '15.5%'))
+
+    // The check rounds it to 16 for a control, but the slot prints 15.5%: 16 is sent, 15.5% is not.
+    fireEvent.change(field('sparse_infill_density'), { target: { value: '16' } })
+    await waitFor(() =>
+      expect(checks.bodies.at(-1)).toMatchObject({ part_settings: { '1': { sparse_infill_density: '16' } } }),
+    )
+    fireEvent.change(field('sparse_infill_density'), { target: { value: '15.5%' } })
+    await waitFor(() => expect(checks.bodies.at(-1)).not.toHaveProperty('part_settings'))
+  })
+
+  it('sends a print-wide value equal to the process but not to the filament', async () => {
+    filamentBaselines()
+    const checks = watch('POST', '/check')
+    renderPicker()
+    const field = await openSlicerSettings()
+    const named = screen.getByTestId('filament-values-slots')
+    // NozzlePlan's form of a slot: "Slot N: name".
+    expect(named).toHaveTextContent('Slot 1: PLA Speedy @H2C')
+    expect(named).toHaveTextContent('outer_wall_speed')
+    expect(named).toHaveTextContent('skirt_loops')
+
+    fireEvent.change(field('skirt_loops'), { target: { value: '0' } })
+    await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ process_overrides: { skirt_loops: '0' } }))
   })
 })
 
@@ -5440,6 +6189,59 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     expect(runs.bodies[0]).not.toHaveProperty('project_id')
   })
 
+  it('names no route until it knows the route, then the LAN route (#10288)', async () => {
+    setHotPath(true)
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    // The choices say which printers a run reaches over the LAN: held, the route is not known.
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', async () => {
+        await held
+        return undefined
+      }),
+    )
+    renderPicker()
+    await screen.findByTestId('print-loading')
+    const neutral = 'Choose the spools, and the nozzle, bed plate and quality in the summary row.'
+    expect(screen.getByText(neutral)).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(/Bambuddy slices|Bambu presets|over the LAN/)
+
+    release()
+    await loaded()
+    await waitFor(() => expect(screen.getByText(/ScadBuddy slices it and sends it to the printer over the LAN\.$/)).toBeInTheDocument())
+    expect(screen.queryByText(neutral)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Bambuddy slices and queues it/)).not.toBeInTheDocument()
+  })
+
+  it('names Bambuddy only once it knows the print takes Bambuddy\u2019s route (#10288)', async () => {
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', async () => {
+        await held
+        return undefined
+      }),
+    )
+    renderPicker()
+    await screen.findByTestId('print-loading')
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(/Bambuddy slices|Bambu presets/)
+
+    release()
+    await loaded()
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          'Choose the spools, and the nozzle, bed plate and quality in the summary row. ScadBuddy picks the Bambu presets, then Bambuddy slices and queues it.',
+        ),
+      ).toBeInTheDocument(),
+    )
+    expect(screen.getByText("Bambuddy's queue holds the print until each colour is loaded.")).toBeInTheDocument()
+  })
+
   it('offers "Wait for the right colour" on a LAN run too, on by default (#8683)', async () => {
     setHotPath(true)
     renderPicker()
@@ -5991,7 +6793,10 @@ describe('PrintPicker · the registry printer it names', () => {
       await loaded()
       // Bambuddy's default project, never the native "template's folder".
       await waitFor(() => expect(screen.getByTestId('print-filed-under')).toHaveTextContent('Filed under: Gridfinity Bins'))
-      expect(screen.queryByText(/over the LAN/)).not.toBeInTheDocument()
+      // #9992: the filament values switch's own note names the LAN on Bambuddy's slicer.
+      expect(
+        screen.queryByText(/over the LAN/, { ignore: 'script, style, #print-filament-values-help' }),
+      ).not.toBeInTheDocument()
       await user.click(screen.getByRole('switch', { name: 'Advanced' }))
       expect(await screen.findByRole('combobox', { name: /Project/ })).toBeInTheDocument()
       expect(screen.queryByRole('combobox', { name: 'Folder' })).not.toBeInTheDocument()

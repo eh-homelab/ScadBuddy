@@ -21,6 +21,7 @@ import { inspectTools } from './inspect.js'
 import { inventoryTools } from './inventory.js'
 import { inventoryOfferAliases, purchasingTools } from './purchasing.js'
 import { libraryTools } from './libraries.js'
+import { meshCheckTools } from './meshChecks.js'
 import { meshModelTools } from './meshModels.js'
 import { deviceTools } from './devices.js'
 import { nfcTools } from './nfc.js'
@@ -29,6 +30,7 @@ import { outputTools } from './outputs.js'
 import { printTools } from './print.js'
 import { receivingTools } from './receiving.js'
 import { printHistoryTools, printMediaTools } from './prints.js'
+import { processPresetTools } from './processPresets.js'
 import type { Tier } from '../auth/principal.js'
 import type { Tool } from './registry.js'
 import { sessionTools } from './sessions.js'
@@ -58,6 +60,7 @@ export const ALL_TOOLS: readonly Tool[] = [
   ...meshModelTools,
   ...customizerTools,
   ...outputTools,
+  ...meshCheckTools,
   ...arrangeTools,
   ...historyTools,
   ...sourceFileTools,
@@ -81,6 +84,7 @@ export const ALL_TOOLS: readonly Tool[] = [
   ...printerSlotTools,
   ...printerKProfileTools,
   ...filamentTools,
+  ...processPresetTools,
   ...filamentPurchasingTools,
   ...nfcTools,
   ...deviceTools,

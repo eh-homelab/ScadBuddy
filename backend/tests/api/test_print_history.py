@@ -38,6 +38,7 @@ from scadbuddy.bambuddy.subject import PrintSubject, library_slug
 from scadbuddy.bambuddy.uploads import LibraryCopy, SlicedCopy
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.problems import ApiError
+from scadbuddy.library.outputs import OutputStore
 from scadbuddy.print_library.ids import NATIVE_ID_BASE
 from scadbuddy.printers.lan_models import LanStarted
 from tests.api.test_send import API, BASE, configure, make_output
@@ -131,7 +132,10 @@ def test_a_linked_print_is_listed_with_its_summary(client: TestClient, model: st
     assert body["next_cursor"] is None
     [summary] = body["items"]
     assert summary == {
+        # #10126: the row's key; every print this handler lists has an archive.
+        "id": "archive:35",
         "archive_id": 35,
+        "run_id": None,
         "output_id": output_id,
         "slug": model,
         "library_file_id": None,
@@ -158,7 +162,67 @@ def test_a_linked_print_is_listed_with_its_summary(client: TestClient, model: st
         # make_output renders width 12; the template's default is 10.
         "params_diff": {"width": 12},
         "run_count": 1,
+        "preview_glb_url": f"/api/v1/outputs/{output_id}/preview.glb",
     }
+
+
+@respx.mock
+def test_a_print_lists_its_3d_preview_url(client: TestClient, model: str) -> None:
+    """#9561: the URL the detail's ``preview_glb`` file has, so a printing row can open
+    the 3D view without the detail."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35)
+    link_library(client, 89, 90)
+    mock_archive(35)
+    mock_archive(90, plate_id=2, timelapse_path=None)
+    mock_detail_reads()
+    library_file_route(89)
+
+    listed = client.get("/api/v1/prints")
+
+    assert listed.status_code == 200, listed.text
+    urls = {item["archive_id"]: item["preview_glb_url"] for item in listed.json()["items"]}
+    assert urls == {
+        35: f"/api/v1/outputs/{output_id}/preview.glb",
+        90: "/api/v1/print/library/89/preview.glb?plate=2",
+    }
+    for archive_id, url in urls.items():
+        detail = client.get(f"/api/v1/prints/{archive_id}").json()
+        assert detail["preview_glb_url"] == url
+        assert {"kind": "preview_glb", "url": url}.items() <= next(
+            file for file in detail["files"] if file["kind"] == "preview_glb"
+        ).items()
+
+
+@respx.mock
+def test_a_print_whose_output_has_no_preview_has_none(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35)
+    mock_archive(35)
+    monkeypatch.setattr(OutputStore, "has_role", lambda self, _id, role: role != "preview")
+
+    [summary] = client.get("/api/v1/prints").json()["items"]
+
+    assert summary["preview_glb_url"] is None
+
+
+@respx.mock
+def test_a_sliced_library_files_print_has_no_preview(client: TestClient) -> None:
+    """#2671: a sliced file has no mesh ScadBuddy reads, so its preview would be a 422."""
+    configure(client)
+    link_library(client, 89, 90)
+    mock_archive(90, timelapse_path=None)
+    library_file_route(89, filename="bracket.gcode.3mf", file_type="gcode.3mf")
+
+    listed = client.get("/api/v1/prints", params={"library_file_id": 89})
+
+    assert listed.status_code == 200, listed.text
+    [summary] = listed.json()["items"]
+    assert summary["preview_glb_url"] is None
 
 
 @respx.mock
@@ -227,6 +291,30 @@ def test_a_deleted_archive_is_listed_not_dropped(client: TestClient, model: str)
 def test_with_nothing_linked_the_list_is_empty(client: TestClient) -> None:
     configure(client)
     assert client.get("/api/v1/prints").json() == {"items": [], "next_cursor": None}
+
+
+@respx.mock
+def test_a_records_only_read_is_not_served_here_and_asks_bambuddy_nothing(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10142 — Go core serves the list from ScadBuddy's own records; this handler reads
+    Bambuddy, so a read that asks for the records only gets a 404 and opens no client."""
+    configure(client)
+    link(client, make_output(client, model), 35)
+    opened: list[object] = []
+
+    def no_client(*args: object, **kwargs: object) -> object:
+        opened.append(args)
+        raise AssertionError("a records-only read opened a Bambuddy client")
+
+    monkeypatch.setattr(print_history, "client_for", no_client)
+
+    response = client.get("/api/v1/prints", headers={print_history.RECORDS_ONLY_HEADER: "1"})
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == print_history.RECORDS_ONLY_REFUSAL
+    assert opened == []
+    assert not respx.calls
 
 
 @respx.mock
@@ -623,6 +711,7 @@ def test_the_detail_joins_provenance_files_media_and_outcome(
     body = response.json()
     # Everything the summary has, too.
     assert body["archive_id"] == 35
+    assert body["id"] == "archive:35"
     assert body["params_diff"] == {"width": 12}
     meta = state(client).outputs.get(output_id)
     assert body["provenance"] == {
@@ -1194,6 +1283,32 @@ def test_print_again_opens_on_the_output_with_what_its_run_chose(
     assert seed["options"]["timelapse"] is True
     assert seed["print_sequence"] == "by object"
     assert seed["process_overrides"] == {"wall_loops": "3"}
+
+
+@respx.mock
+def test_print_again_opens_on_the_switch(client: TestClient, model: str) -> None:
+    """#9992: Print again opens with "Apply filament process values" as the run chose it."""
+    configure(client)
+    output_id = make_output(client, model)
+    link(client, output_id, 35, printer_id=1, queue_item_id=7, plate_id=1)
+    queued_run(
+        client,
+        output_id,
+        model,
+        PrintRunResult(
+            library_file_id=1,
+            copies=1,
+            queue_item_ids=[7],
+            request=CHOSEN.model_copy(update={"filament_process_values": False}),
+        ),
+    )
+    respx.get(f"{API}/archives/35").mock(return_value=httpx.Response(404))
+    respx.get(f"{API}/archives/35/runs").mock(return_value=httpx.Response(404))
+    mock_bambuddy_lists()
+
+    again = client.get("/api/v1/prints/35").json()["print_again"]
+
+    assert again["seed"]["filament_process_values"] is False
 
 
 @pytest.mark.parametrize("kept", [True, False])
@@ -2094,6 +2209,21 @@ def test_a_print_is_dated_by_its_utc_day_whatever_the_clock_says() -> None:
     assert _day(link, None) == date(2026, 9, 26)
 
 
+def test_a_list_row_may_have_no_archive_but_the_print_page_has_one() -> None:
+    """#10126: Go core lists a LAN start with no archive; the print page is an archive's."""
+
+    def archive_id(model: type[print_history.PrintSummary]) -> dict[str, Any]:
+        schema = model.model_json_schema(mode="serialization")
+        assert "id" in schema["required"]
+        assert schema["properties"]["id"]["type"] == "string"
+        field: dict[str, Any] = schema["properties"]["archive_id"]
+        return field
+
+    listed = archive_id(print_history.PrintSummary)
+    assert {kind["type"] for kind in listed["anyOf"]} == {"integer", "null"}
+    assert archive_id(print_history.PrintDetail)["type"] == "integer"
+
+
 def _print_89(*runs: ArchiveRun) -> print_history.PrintOutcome:
     """#950's /prints/89: a 15.01 g archive whose one run read a whole spool."""
     summary = print_history.PrintSummary.model_construct(
@@ -2194,7 +2324,11 @@ def link_library(client: TestClient, file_id: int, archive_id: int) -> None:
 
 
 def library_file_route(
-    file_id: int, *, deleted: bool = False, filename: str = "bracket.3mf"
+    file_id: int,
+    *,
+    deleted: bool = False,
+    filename: str = "bracket.3mf",
+    file_type: str = "3mf",
 ) -> respx.Route:
     # The detail names the printed plate from the file's plates (#2055); none by default.
     respx.get(f"{API}/library/files/{file_id}/plates").mock(
@@ -2213,7 +2347,7 @@ def library_file_route(
                 json={
                     "id": file_id,
                     "filename": filename,
-                    "file_type": "3mf",
+                    "file_type": file_type,
                     "file_size": 1234,
                 },
             )

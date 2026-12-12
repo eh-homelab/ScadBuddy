@@ -1,4 +1,5 @@
-"""ScadBuddy's own filament presets (#7176, plan 2026-11-23-scadbuddy-filament-presets.md).
+"""ScadBuddy's own filament presets (#7176, plan 2026-11-23-scadbuddy-filament-presets.md),
+and its process presets in the same table, by ``kind`` (#9991).
 
 ScadBuddy is the record of a filament preset. A preset is a row of ``filament_presets``
 whose current document is a blob (``blob_refs`` holder `HOLDER`, holder id
@@ -40,6 +41,7 @@ import io
 import json
 import logging
 from collections.abc import Callable, Collection
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final, Literal, Protocol
 from uuid import UUID
@@ -65,7 +67,7 @@ from scadbuddy.filament.preset_history import (
 from scadbuddy.filament.rfid_push import acquire_lock
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.orders.attachments import keep_file, read_blob
-from scadbuddy.slicing.own_presets import OwnRow, facts, sb_id, sb_ref
+from scadbuddy.slicing.own_presets import OwnRow, PresetKind, facts, sb_id, sb_ref
 from scadbuddy.store import BlobStore
 
 logger = logging.getLogger(__name__)
@@ -167,6 +169,9 @@ class FilamentPreset(BaseModel):
     base_id: int | None
     base_version: int | None
     own_keys: list[str] | None
+    #: What the preset is for; a ``process`` one is manual and never bound, mirrored or
+    #: fetched (migration ``process_presets``).
+    kind: PresetKind
     created_at: datetime
     updated_at: datetime
 
@@ -199,6 +204,126 @@ def lock_presets_on(conn: Conn) -> None:
     _lock(conn)
 
 
+class NameTakenError(Exception):
+    """A write would give a preset a name another preset of its kind has (#10093): a name
+    names one preset, so a list that shows presets by name never shows one for another.
+    ``holder`` is that other preset's id. The message never holds the name."""
+
+    def __init__(self, kind: PresetKind, holder: int) -> None:
+        super().__init__(f"{kind} preset {sb_ref(holder)} already has this name")
+        self.kind, self.holder = kind, holder
+
+
+def name_holder_on(
+    conn: Conn, name: str, kind: PresetKind, *, but: int | None = None
+) -> int | None:
+    """The id of a preset of ``kind`` named ``name``, other than ``but``, or ``None``
+    (#10093). Under `LOCK`, so no write names one meanwhile. Rows that shared a name before
+    #10093 stay as they are: the oldest is answered. A deleted preset holds no name."""
+    row = conn.execute(
+        "SELECT id FROM filament_presets WHERE name = %s AND kind = %s"
+        " AND id IS DISTINCT FROM %s AND deleted_at IS NULL ORDER BY id LIMIT 1",
+        (name, kind, but),
+    ).fetchone()
+    return None if row is None else int(row["id"])
+
+
+def name_free_on(conn: Conn, name: str, kind: PresetKind, *, but: int | None = None) -> None:
+    """Raise `NameTakenError` when `name_holder_on` answers a preset."""
+    holder = name_holder_on(conn, name, kind, but=but)
+    if holder is not None:
+        raise NameTakenError(kind, holder)
+
+
+def kept_name_on(conn: Conn, preset_id: int, name: str) -> tuple[str, int | None]:
+    """The name a refresh writes for preset ``preset_id`` (#10096): ``name`` and ``None``
+    when it is the preset's own name or no other preset of its kind has it; else the
+    preset's current name and the id of the preset that has ``name``. A refresh (a
+    Bambuddy edit, a 3DFP re-fetch) writes the rest of its document either way, under the
+    name answered (`NamedDocuments`). Under `LOCK`."""
+    row = conn.execute(
+        "SELECT name, kind FROM filament_presets WHERE id = %s", (preset_id,)
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"no filament preset {preset_id}")
+    if row["name"] == name:
+        return name, None
+    holder = name_holder_on(conn, name, row["kind"], but=preset_id)
+    return (name, None) if holder is None else (row["name"], holder)
+
+
+def likely_name(pool: ConnectionPool[Conn], preset_id: int, name: str) -> str:
+    """The name `kept_name_on` answers now, read without `LOCK`: a guess at the name a
+    refresh's transaction will decide, so its document can be kept before it."""
+    with pool.connection() as conn:
+        return kept_name_on(conn, preset_id, name)[0]
+
+
+#: The field of a filament preset's document, besides ``name``, that holds the preset's own
+#: name: Bambu Studio's user preset files carry it, a list of one entry per filament.
+SETTINGS_ID: Final = "filament_settings_id"
+
+
+def named_document(doc: dict[str, Any], name: str) -> dict[str, Any]:
+    """A copy of ``doc`` whose ``name`` is ``name``, and whose `SETTINGS_ID` entries that
+    held ``doc``'s own name hold ``name`` (#10100)."""
+    own = doc.get("name")
+    named = {**doc, "name": name}
+    ids = named.get(SETTINGS_ID)
+    if isinstance(ids, str) and ids == own:
+        named[SETTINGS_ID] = name
+    elif isinstance(ids, list):
+        named[SETTINGS_ID] = [name if entry == own else entry for entry in ids]
+    return named
+
+
+class NameMovedError(Exception):
+    """The name a refresh's transaction decided (`kept_name_on`) has no document kept for
+    it in ``named``: the caller keeps one (`NamedDocuments.keep`) and writes again."""
+
+    def __init__(self, named: NamedDocuments, name: str) -> None:
+        super().__init__("a preset's name moved since its document was kept")
+        self.named, self.name = named, name
+
+
+@dataclass
+class NamedDocuments:
+    """A refreshed document under each name its write may give it (#10100): ``wanted``,
+    the name it brings, or the preset's own name when another preset has ``wanted``
+    (`kept_name_on`). The name the version keeps is the one its document holds, so the
+    version's row and its document agree, and a restore of it gives that name. Each
+    name's document is kept as a blob before the write's transaction (`keep`), which
+    takes the one of the name it decides (`blob`)."""
+
+    doc: dict[str, Any]
+    wanted: str
+    kept: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+    def document(self, name: str) -> dict[str, Any]:
+        """The document under ``name``: ``doc`` itself under ``wanted``."""
+        return self.doc if name == self.wanted else named_document(self.doc, name)
+
+    async def keep(self, blobs: BlobStore, *names: str) -> None:
+        """The document under each of ``names`` kept as a blob (`keep_document`)."""
+        for name in names:
+            if name not in self.kept:
+                self.kept[name] = await keep_document(blobs, document_bytes(self.document(name)))
+
+    def blob(self, name: str) -> tuple[str, str]:
+        """The key and sha256 of the document under ``name``; `NameMovedError` when
+        none was kept."""
+        try:
+            return self.kept[name]
+        except KeyError:
+            raise NameMovedError(self, name) from None
+
+
+#: How many times a refresh keeps a document under a name its transaction decided and
+#: writes again (`NameMovedError`). After the last, it skips that preset with a warning
+#: that names it and writes the rest; the next refresh tries it again.
+NAME_TRIES: Final = 3
+
+
 def _lock(conn: Conn) -> None:
     conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (LOCK,))
 
@@ -223,19 +348,22 @@ def create_on(
     mirrored_sha256: str | None = None,
     message: Message = None,
     fork: ForkPin | None = None,
+    kind: PresetKind = "filament",
 ) -> int:
-    """A new preset at version 1, its blob ``key`` held, with ``message`` for its commit
-    (`preset_history.py`) and ``fork``'s pin on the row and the version; its id. On
-    ``conn``, in the caller's transaction."""
+    """A new preset of ``kind`` at version 1, its blob ``key`` held, with ``message`` for
+    its commit (`preset_history.py`) and ``fork``'s pin on the row and the version; its id.
+    `NameTakenError` when another preset of ``kind`` has ``name`` (#10093). On ``conn``, in
+    the caller's transaction."""
     _lock(conn)
+    name_free_on(conn, name, kind)
     filament_type, colour, printers = facts(doc)
     base_id, base_version, own_keys = _pin(fork)
     row = conn.execute(
         "INSERT INTO filament_presets (name, source, type_id, printer_model, nozzle_diameter,"
         " tdfp_id, fetch_run_id, blob_key, sha256, filament_type, filament_colour,"
         " compatible_printers, bb_preset_id, bb_instance, bb_updated_at, mirrored_sha256,"
-        " base_id, base_version, own_keys)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        " base_id, base_version, own_keys, kind)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
         " RETURNING id",
         (
             name,
@@ -257,6 +385,7 @@ def create_on(
             base_id,
             base_version,
             own_keys,
+            kind,
         ),
     ).fetchone()
     assert row is not None
@@ -301,11 +430,13 @@ def version_on(
     (``None`` for no fork) on the row and the version, ``pulled`` marking a pull from the
     base, and ``message`` for its commit (`preset_history.py`); that version, or ``None``
     when the preset holds this document and this pin already (its ``bb_updated_at`` is
-    still moved to the one given, so a refresh does not read it again). On ``conn``, in
-    the caller's transaction, under the preset's row lock."""
+    still moved to the one given, so a refresh does not read it again).
+    `NameTakenError` when ``name`` is a new name for the preset that another preset of its
+    kind has (#10093, #10096). On ``conn``, in the caller's transaction, under the preset's
+    row lock."""
     row = conn.execute(
-        "SELECT version, sha256, base_id, base_version, own_keys FROM filament_presets"
-        " WHERE id = %s FOR UPDATE",
+        "SELECT name, kind, version, sha256, base_id, base_version, own_keys"
+        " FROM filament_presets WHERE id = %s FOR UPDATE",
         (preset_id,),
     ).fetchone()
     if row is None:
@@ -318,6 +449,8 @@ def version_on(
                 (bb_updated_at, preset_id),
             )
         return None
+    if name != row["name"]:
+        name_free_on(conn, name, row["kind"], but=preset_id)
     version: int = row["version"] + 1
     filament_type, colour, printers = facts(doc)
     conn.execute(
@@ -419,18 +552,25 @@ def rebind_on(conn: Conn, bb_preset_id: int, preset_id: int) -> int:
 
 
 def by_bb_id_on(
-    conn: Conn, bb_preset_ids: Collection[int], instance: str | None = None
+    conn: Conn,
+    bb_preset_ids: Collection[int],
+    instance: str | None = None,
+    *,
+    deleted: bool = False,
 ) -> dict[int, int]:
     """The ScadBuddy preset that is each of ``bb_preset_ids`` (`FilamentPreset.bb_preset_id`),
     by Bambuddy id; one with none is left out. With ``instance``, only a preset of that
     Bambuddy (or of an unrecorded one) counts: an id of another Bambuddy names another
-    preset."""
+    preset. Only presets that are not deleted count; with ``deleted``, only deleted ones
+    (#10123): a deleted preset whose Bambuddy copy was left keeps its id, so no import
+    makes it again."""
     if not bb_preset_ids:
         return {}
     rows = conn.execute(
         "SELECT id, bb_preset_id FROM filament_presets WHERE bb_preset_id = ANY(%s)"
-        " AND (%s::text IS NULL OR bb_instance IS NULL OR bb_instance = %s)",
-        (sorted(set(bb_preset_ids)), instance, instance),
+        " AND (%s::text IS NULL OR bb_instance IS NULL OR bb_instance = %s)"
+        " AND (deleted_at IS NOT NULL) = %s",
+        (sorted(set(bb_preset_ids)), instance, instance, deleted),
     ).fetchall()
     return {row["bb_preset_id"]: row["id"] for row in rows}
 
@@ -449,7 +589,8 @@ def record_instance_on(conn: Conn, instance: str | None) -> None:
 
 class FilamentPresetStore:
     """``filament_presets`` and their documents. ``blobs`` is asked at each read, as the
-    app's blob store is set after its components are built. Reads in a thread."""
+    app's blob store is set after its components are built. Reads in a thread. Every read
+    leaves a deleted preset out (#10123)."""
 
     def __init__(
         self,
@@ -464,7 +605,8 @@ class FilamentPresetStore:
     def get(self, preset_id: int) -> FilamentPreset | None:
         with self._pool.connection() as conn:
             row = conn.execute(
-                f"SELECT {_COLUMNS} FROM filament_presets WHERE id = %s", (preset_id,)
+                f"SELECT {_COLUMNS} FROM filament_presets WHERE id = %s AND deleted_at IS NULL",
+                (preset_id,),
             ).fetchone()
         return None if row is None else FilamentPreset.model_validate(row)
 
@@ -473,14 +615,17 @@ class FilamentPresetStore:
         with self._pool.connection() as conn:
             row = conn.execute(
                 f"SELECT {_COLUMNS} FROM filament_presets WHERE source = '3dfp'"
-                " AND type_id = %s AND printer_model = %s AND nozzle_diameter = %s",
+                " AND type_id = %s AND printer_model = %s AND nozzle_diameter = %s"
+                " AND deleted_at IS NULL",
                 (type_id, printer_model, nozzle),
             ).fetchone()
         return None if row is None else FilamentPreset.model_validate(row)
 
     def all(self) -> list[FilamentPreset]:
         with self._pool.connection() as conn:
-            rows = conn.execute(f"SELECT {_COLUMNS} FROM filament_presets ORDER BY id").fetchall()
+            rows = conn.execute(
+                f"SELECT {_COLUMNS} FROM filament_presets WHERE deleted_at IS NULL ORDER BY id"
+            ).fetchall()
         return [FilamentPreset.model_validate(row) for row in rows]
 
     async def rows(self) -> list[OwnRow]:
@@ -503,11 +648,14 @@ class FilamentPresetStore:
                     if p.bb_instance is None or instance is None or p.bb_instance == instance
                     else None
                 ),
+                kind=p.kind,
             )
             for p in await asyncio.to_thread(self.all)
         ]
 
-    async def documents(self, ids: Collection[int]) -> dict[int, dict[str, Any]]:
+    async def documents(
+        self, ids: Collection[int], kind: PresetKind = "filament"
+    ) -> dict[int, dict[str, Any]]:
         if not ids:
             return {}
         wanted = sorted(set(ids))
@@ -515,7 +663,9 @@ class FilamentPresetStore:
         def keys() -> dict[int, str]:
             with self._pool.connection() as conn:
                 rows = conn.execute(
-                    "SELECT id, blob_key FROM filament_presets WHERE id = ANY(%s)", (wanted,)
+                    "SELECT id, blob_key FROM filament_presets WHERE id = ANY(%s) AND kind = %s"
+                    " AND deleted_at IS NULL",
+                    (wanted, kind),
                 ).fetchall()
             return {row["id"]: row["blob_key"] for row in rows}
 
@@ -578,7 +728,7 @@ def _fetched_key(conn: Conn, bb_preset_id: int) -> dict[str, Any] | None:
         " AND n.nozzle = b.nozzle_diameter AND n.entry ->> 'preset_id' = b.slicer_filament"
         " AND NOT EXISTS (SELECT 1 FROM filament_presets p WHERE p.source = '3dfp'"
         " AND p.type_id = b.type_id AND p.printer_model = b.printer_model"
-        " AND p.nozzle_diameter = b.nozzle_diameter)"
+        " AND p.nozzle_diameter = b.nozzle_diameter AND p.deleted_at IS NULL)"
         " ORDER BY f.started_at DESC, f.id LIMIT 1",
         (str(bb_preset_id),),
     ).fetchone()
@@ -594,7 +744,8 @@ def _adopt_one(
 ) -> bool:
     """Kept preset ``detail`` (its document ``doc``, kept as blob ``key``) made a
     ScadBuddy preset, and its bindings moved to it; false when another adoption made it
-    first, whose preset the bindings then name."""
+    first, whose preset the bindings then name, or when a deleted preset is that Bambuddy
+    preset (#10123), whose bindings keep the Bambuddy id."""
     with pool.connection() as conn, conn.transaction():
         _lock(conn)
         again = by_bb_id_on(conn, [detail.id], instance)
@@ -602,6 +753,8 @@ def _adopt_one(
             rebind_on(conn, detail.id, again[detail.id])
             # Blob ``key`` stays unheld on purpose: the blob sweep reclaims it once its
             # grace ends (`keep_document`).
+            return False
+        if by_bb_id_on(conn, [detail.id], instance, deleted=True):
             return False
         fetched = _fetched_key(conn, detail.id)
         preset_id = create_on(
@@ -633,32 +786,87 @@ def _take_version(
     pool: ConnectionPool[Conn],
     preset_id: int,
     detail: LocalPresetDetail,
-    doc: dict[str, Any],
-    key: str,
-    sha256: str,
+    named: NamedDocuments,
 ) -> bool:
     """Bambuddy's edit of ``bambuddy`` preset ``preset_id`` as its next version; whether
-    the document changed."""
+    the document changed. A new name another preset of its kind has is not taken: the
+    preset keeps its name, takes the rest under that name (`NamedDocuments`), and a
+    warning names that preset (#10096). Such a preset keeps the ``bb_updated_at`` it had,
+    so each refresh reads it again and takes the new name once it is free (#10100). Its
+    current version records Bambuddy's ``updated_at`` of this read, also when the document
+    did not change (a rename only), so the proof of the same Bambuddy reads it
+    (`bb_sync_results._preset_links`, #10109).
+    `NameMovedError` when ``named`` holds no document for the name decided."""
     with pool.connection() as conn, conn.transaction():
+        _lock(conn)
+        name, holder = kept_name_on(conn, preset_id, detail.name)
+        key, sha256 = named.blob(name)
+        stamp = conn.execute(
+            "SELECT bb_updated_at FROM filament_presets WHERE id = %s", (preset_id,)
+        ).fetchone()
         version = version_on(
             conn,
             preset_id,
-            name=detail.name,
+            name=name,
             key=key,
             sha256=sha256,
-            doc=doc,
+            doc=named.document(name),
             made_by="bambuddy",
             fork=None,
             bb_updated_at=detail.updated_at,
             message=import_message(FROM_BAMBUDDY),
         )
+        if holder is not None and stamp is not None:
+            conn.execute(
+                "UPDATE filament_presets SET bb_updated_at = %s WHERE id = %s",
+                (stamp["bb_updated_at"], preset_id),
+            )
+        if holder is not None and version is None and detail.updated_at is not None:
+            # The current version holds Bambuddy's document as of this read.
+            conn.execute(
+                "UPDATE filament_preset_versions v SET bb_updated_at = %s"
+                " FROM filament_presets p"
+                " WHERE p.id = %s AND v.preset_id = p.id AND v.version = p.version",
+                (detail.updated_at, preset_id),
+            )
+        if holder is not None and version is not None:
+            logger.warning(
+                "a Bambuddy preset kept its name: another ScadBuddy preset has its new one",
+                extra={"preset": sb_ref(preset_id), "holder": sb_ref(holder)},
+            )
         if version is not None:
-            # Bambuddy holds this document: it is its own.
+            # The document is Bambuddy's own. Bambuddy holds it under the name it gave,
+            # which is not this version's name when the preset kept its name.
             conn.execute(
                 "UPDATE filament_presets SET mirrored_sha256 = %s WHERE id = %s",
                 (sha256, preset_id),
             )
         return version is not None
+
+
+async def _take_named(
+    pool: ConnectionPool[Conn],
+    blobs: BlobStore,
+    preset_id: int,
+    detail: LocalPresetDetail,
+    named: NamedDocuments,
+    name: str,
+) -> bool:
+    """`_take_version` with ``named`` kept under ``name`` first, and under the name its
+    transaction decided when that differs, at most `NAME_TRIES` times. When the name moves
+    at each try, the preset is skipped with a warning (``False``): its ``bb_updated_at``
+    stays, so the next refresh reads it again."""
+    for _ in range(NAME_TRIES):
+        await named.keep(blobs, name)
+        try:
+            return await asyncio.to_thread(_take_version, pool, preset_id, detail, named)
+        except NameMovedError as moved:
+            name = moved.name
+    logger.warning(
+        "a Bambuddy preset was not refreshed: its name moved at each try",
+        extra={"preset": sb_ref(preset_id), "tries": NAME_TRIES},
+    )
+    return False
 
 
 async def adopt_held(
@@ -668,17 +876,22 @@ async def adopt_held(
     instance: str | None = None,
     *,
     history: PresetHistory | None = None,
+    name_taken: set[int] | None = None,
 ) -> int:
     """Every binding that names a Bambuddy local preset ``held`` holds as a filament
     preset names a ScadBuddy preset instead (Decision 6); how many presets it made. One
     whose preset ``held`` lacks keeps its Bambuddy id, which the native slicer refuses
     (#7244). A preset already made for that id is reused. The presets it made are
-    committed to ``history`` after their transactions (`preset_history.commit_written`)."""
+    committed to ``history`` after their transactions (`preset_history.commit_written`).
+    The ids it did not adopt because a ScadBuddy preset has their name (#10093) are added
+    to ``name_taken``. An id a deleted preset holds (#10123) is neither adopted nor
+    rebound: its bindings keep the Bambuddy id."""
 
     def bound() -> tuple[set[int], dict[int, int]]:
         with pool.connection() as conn:
             ids = _bound_bb_ids(conn)
-            return ids, by_bb_id_on(conn, ids, instance)
+            gone = by_bb_id_on(conn, ids, instance, deleted=True)
+            return ids - gone.keys(), by_bb_id_on(conn, ids, instance)
 
     ids, known = await asyncio.to_thread(bound)
     if not ids:
@@ -703,6 +916,15 @@ async def adopt_held(
 
         try:
             made += await asyncio.to_thread(_adopt_one, pool, detail, doc, key, sha256, instance)
+        except NameTakenError as error:
+            # A name names one preset (#10093): the bindings keep the Bambuddy id, which
+            # the print dialog names, until a person renames one of the two.
+            if name_taken is not None:
+                name_taken.add(bb_id)
+            logger.warning(
+                "a Bambuddy local preset was not adopted: a ScadBuddy preset has its name",
+                extra={"bb_preset_id": bb_id, "preset": sb_ref(error.holder)},
+            )
         except Exception as error:
             # One preset ScadBuddy cannot hold (a name past the column's CHECK) never stops
             # the ids after it; its bindings keep the Bambuddy id, and the next refresh
@@ -737,7 +959,7 @@ async def refresh_bambuddy(
         with pool.connection() as conn:
             return conn.execute(
                 "SELECT id, bb_preset_id, bb_updated_at, sha256 FROM filament_presets"
-                " WHERE source = 'bambuddy' AND bb_preset_id IS NOT NULL"
+                " WHERE source = 'bambuddy' AND bb_preset_id IS NOT NULL AND deleted_at IS NULL"
                 " AND (%(instance)s::text IS NULL OR bb_instance IS NULL"
                 " OR bb_instance = %(instance)s)",
                 {"instance": instance},
@@ -759,14 +981,13 @@ async def refresh_bambuddy(
         detail = docs.get(p["bb_preset_id"])
         if detail is None or not detail.setting:
             continue
-        doc = dict(detail.setting)
-        body = document_bytes(doc)
+        named = NamedDocuments(dict(detail.setting), detail.name)
+        name = await asyncio.to_thread(likely_name, pool, p["id"], detail.name)
+        body = document_bytes(named.document(name))
         if detail.updated_at is None and hashlib.sha256(body).hexdigest() == p["sha256"]:
             # With no stamp, every refresh reads it: an unchanged document writes no blob.
             continue
-        key, sha256 = await keep_document(blobs, body)
-
-        changed += await asyncio.to_thread(_take_version, pool, p["id"], detail, doc, key, sha256)
+        changed += await _take_named(pool, blobs, p["id"], detail, named, name)
     if changed:
         await commit_written(history, pool, blobs)
     return changed
@@ -905,6 +1126,7 @@ async def adopt_at_start(
                     extra={"count": len(ids)},
                 )
                 return
+            taken: set[int] = set()
             async with client_for(settings) as client:
                 made = await adopt_held(
                     pool,
@@ -912,17 +1134,24 @@ async def adopt_at_start(
                     LivePresets(client),
                     instance_for(settings.bambuddy_url),
                     history=history,
+                    name_taken=taken,
                 )
             left = await asyncio.to_thread(bound_bb_ids, pool)
             logger.info(
                 "adopted the Bambuddy local presets bindings named",
                 extra={"made": made, "left": len(left)},
             )
-            if left:
+            if left - taken:
                 logger.warning(
                     "bindings still name Bambuddy local presets Bambuddy does not hold;"
                     " the native slicer refuses them",
-                    extra={"bb_preset_ids": sorted(left)},
+                    extra={"bb_preset_ids": sorted(left - taken)},
+                )
+            if left & taken:
+                logger.warning(
+                    "bindings still name Bambuddy local presets whose names ScadBuddy presets"
+                    " have; the native slicer refuses them until one of each pair is renamed",
+                    extra={"bb_preset_ids": sorted(left & taken)},
                 )
             return
         except Exception as error:

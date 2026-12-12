@@ -98,4 +98,27 @@ test.describe('print history (#310)', () => {
     await page.goto('/m/name-keychain/prints')
     await expect(page.getByRole('region', { name: 'Prints' })).toHaveAttribute('data-view', 'list')
   })
+
+  test('groups the history by same file and expands a stack (#9561)', async ({ page }) => {
+    await page.goto('/history')
+    await expect(prints(page)).toHaveCount(4)
+    await page.getByRole('radiogroup', { name: 'Group by' }).getByRole('radio', { name: 'Same file' }).click()
+    await expect(page).toHaveURL(/\/history\?group=file$/)
+    const happened = page.getByRole('list', { name: 'Happened' })
+    await expect(happened.locator('li[data-group]')).toHaveCount(3)
+    // Happening stays flat.
+    await expect(page.getByRole('list', { name: 'Happening' }).locator('[data-group]')).toHaveCount(0)
+
+    const reagan = happened.locator('li[data-group]').filter({ has: page.getByRole('heading', { name: 'Reagan' }) })
+    await expect(reagan.getByRole('img', { name: '1 done, 1 failed, 0 printing, 0 queued' })).toBeVisible()
+    await reagan.getByRole('button', { name: 'Show copies' }).click()
+    const copies = reagan.getByRole('list', { name: 'Copies of Reagan' })
+    await expect(copies.getByRole('listitem')).toHaveCount(2)
+    await copies.getByRole('link').first().click()
+    await expect(page).toHaveURL(/\/history\/35$/)
+
+    // The choice is remembered for a visit with no group in the URL.
+    await page.goto('/history')
+    await expect(page.getByRole('list', { name: 'Happened' }).locator('li[data-group]')).toHaveCount(3)
+  })
 })

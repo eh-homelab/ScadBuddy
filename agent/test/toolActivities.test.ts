@@ -829,6 +829,10 @@ describe('print_output through the durable gate (#4442 gate review)', () => {
       if (url.pathname === `/api/v1/print/runs/${RUN}`) {
         return Response.json({ id: RUN, output_id: OUT, status: 'succeeded', created_at: '2026-10-20T00:00:00Z', result: { library_file_id: 5, copies: 1, bambuddy_url: 'http://b', queue_item_ids: [9] } })
       }
+      // #10166: print_output runs the analyzers before the print; nothing found here.
+      if (url.pathname === '/api/v1/analyzers/run') {
+        return Response.json({ summary: { headline: 'No problems found', errors: 0, warnings: 0, suggestions: 0 }, diagnostics: [], skipped: [], scopes: [] })
+      }
       return Response.json({})
     })
   }

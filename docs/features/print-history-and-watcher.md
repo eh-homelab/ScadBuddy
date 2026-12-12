@@ -12,13 +12,65 @@ file of ScadBuddy's own library by hand (**Import print**, `backend/scadbuddy/ap
 seen on Bambuddy or on LAN-only printers. Print again opens the print dialog on a past
 print's own sliced file, else on its output or library file, seeded with that print's
 printer, plate, spools, options and slicer settings (`PrintDetail.print_again`, #9480), and
-runs a print run like every other print. See README
+runs a print run like every other print.
+
+**Group by** (None, Same file, Family; `?group=file|family`, remembered in
+`scadbuddy.prints.group`, #9561) stacks Happened while Happening stays flat. Same file is
+one output or one library file; Family is a template, its duplicates through `upstream`
+and their copies. A collapsed stack (`frontend/src/components/prints/PrintStack.tsx`)
+shows the newest copy's cover, a bar of done, failed and cancelled, printing and queued
+copies, the totals (a dash where the records give no success, average or filament, and
+the copies of unknown outcome named), and a chip per printer; it expands in place to its
+copies, and a copy with an archive links to its print. A filter applies before grouping.
+The stacks come from core's Go routes `GET /api/v1/print-groups` and
+`GET /api/v1/print-groups/{key}/copies` (area `print-groups`, typed by hand in
+`frontend/src/api/printGroups.ts`), over ScadBuddy's own print records. Where core
+answers 404, History stays flat and hides Group by once a grouped read has answered 404. See README
 ["The print watcher"](../../README.md#the-print-watcher-4699).
+
+A printing row (a printer's working or paused job) has a Camera | Model switch under its
+picture when its printer's camera can be shown (`frontend/src/components/prints/JobMedia.tsx`, #9561). It starts on the choice
+stored in `localStorage` under `scadbuddy.prints.jobView`, which is Model until one is
+made; a switch changes that row and the stored choice. Model is the plate's render, with a
+3D view when the print has a preview (`PrintSummary.preview_glb_url`, the detail's
+`preview_glb` file). Camera is offered on the terms of the printer's page (see
+[printer-cameras.md](printer-cameras.md) "Live view"); its stream plays while the row is on
+screen (`frontend/src/lib/useOnScreen.ts`) and stops when the row leaves it.
 
 ## How it works
 
-History reads Bambuddy's archives plus ScadBuddy's own run records. The watcher is a
-housekeeping sweep (`housekeeping_auto_import_prints`) that links new archives to
+The flat list of Happened (`GET /api/v1/prints`) has two handlers. Python's
+(`backend/scadbuddy/api/print_history.py` `list_prints`) reads Bambuddy's archives plus
+ScadBuddy's own run records, and answers 409 with no Bambuddy configured. Core's area
+`prints-list` (`tools/go/core/internal/printgroups/prints.go`, #10002) answers the same
+`PrintPage` from ScadBuddy's own records only, with no Bambuddy: the copies the stacks
+read that started, newest first, with an archive or not (#10126); a queued copy is no row
+of it, whatever `status` asks. A fact only Bambuddy's archive holds is empty there
+(`has_timelapse` false, `run_count` 0, `params_diff` null, the cover the output's
+thumbnail, never a photo). Each row has a stable `id`, the copy's (`archive:<archive id>`,
+`lan:<run>:<start>`), and an `archive_id` that is null for a LAN start no archive records;
+it names its `run_id` too. Python's rows always have an archive, and their `id` is
+`archive:<archive id>`. History keys its flat rows on `id`
+(`frontend/src/components/prints/PrintHistory.tsx`, `PrintItem.tsx`). A row with no archive
+has no link to a print page and no media lightbox, as a stack copy with none; the rest of
+the row shows as any other. A printing row with no archive takes its printer's working job
+by its `run_id` (`liveJobs.ts` `printOf`). Its cursor is its own: one in the shape Python
+gives (an archive id) reads as no cursor and answers the first page, whose rows the
+History page already shows drop out by `id` or archive id; any other cursor it did not give
+is a 422. Where core does not serve the area, the path goes on to Python.
+
+On the hot path's backends (`frontend/src/lib/printerRegistry.ts` `nativeBackends`, #10142)
+History reads the list with the header `X-ScadBuddy-Records-Only: 1`
+(`frontend/src/api/client.ts` `RECORDS_ONLY_HEADER`). Core ignores the header and
+answers as above, so the list shows at once. Python's handler answers that read 404 before
+it opens a Bambuddy client (`print_history.py` `RECORDS_ONLY_HEADER`). History then shows
+only the printers' working jobs and the button "Show Bambuddy's queue and print history",
+and once it is pressed it reads the list with no header. In both cases Bambuddy's queue
+(`/api/v1/farm/queue`, `/farm/stats`) and Import print wait for the button, which reads
+"Show Bambuddy's queue" while the list shows. On other backends History sends no header
+and reads the queue and the list at once.
+
+The watcher is a housekeeping sweep (`housekeeping_auto_import_prints`) that links new archives to
 models; a LAN job start nudges it at once. LAN-only printers' jobs come from
 `printer_reports` through the `LanAutoImport` workflow.
 
@@ -33,13 +85,14 @@ is null, or the status `unknown`. What a copy is, and what is unknown, is in
 
 - UI: `frontend/src/pages/PrintsPage.tsx` (`PrintsPage`), `PrintDetailPage.tsx`, `QueueItemPage.tsx`,
   `frontend/src/components/prints/` (LiveJobItem, PrintQueue, PrintHistory,
-  UnsortedImports, ImportPrintDialog); Print again is `PrintDetailPage.tsx` opening
+  UnsortedImports, ImportPrintDialog, JobMedia, MeshPreview); Print again is `PrintDetailPage.tsx` opening
   `frontend/src/components/PrintPicker.tsx` with `again`.
 - Routes: `backend/scadbuddy/api/print_history.py` (`/prints`; Print again's file and seed:
-  `_print_again`, `_again_seed`),
+  `_print_again`, `_again_seed`; the 3D preview's URL: `_preview_glb_url`),
   `backend/scadbuddy/api/print_imports.py:92`, `backend/scadbuddy/api/print_attachments.py:49`,
   `backend/scadbuddy/api/farm.py:31`; stacks: `GET /api/v1/print-groups` and
-  `…/{key}/copies` in `tools/go/core/internal/printgroups` (Go only).
+  `…/{key}/copies` in `tools/go/core/internal/printgroups` (Go only); the flat list's Go
+  copy: `tools/go/core/internal/printgroups/prints.go`.
 - Watcher: `backend/scadbuddy/print_watch/sweep.py`, `nudge.py`, `lan.py:298`;
   `backend/scadbuddy/workflows/lan_auto_import.py:80`.
 
@@ -53,8 +106,11 @@ is null, or the status `unknown`. What a copy is, and what is unknown, is in
 
 ## Tests
 
-- Backend: `backend/tests/test_print_watch*.py`, `backend/tests/api/test_print_progress.py`.
+- Backend: `backend/tests/test_print_watch*.py`, `backend/tests/api/test_print_progress.py`,
+  `backend/tests/api/test_print_history.py`.
 - Go: `tools/go/core/internal/printgroups/*_test.go`, `tools/go/core/print_groups_test.go`.
+- Unit: `frontend/src/components/prints/JobMedia.test.tsx`, `frontend/src/lib/useOnScreen.test.ts`,
+  `frontend/src/pages/PrintsPage.test.tsx`.
 - e2e: `frontend/e2e/print-history.spec.ts`, `print-detail.spec.ts`,
   `import-print.spec.ts`, `output-rename.spec.ts`.
 

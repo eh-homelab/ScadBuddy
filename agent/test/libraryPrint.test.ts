@@ -1,17 +1,30 @@
+import { MockActivityEnvironment } from '@temporalio/testing'
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { tiersUpTo } from '../src/auth/principal.js'
 import { NOT_A_TOOL } from '../src/tools/coverage.js'
+import { REPAIR_CHECKS } from '../src/tools/print.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
-import { runTool, type Tool, type ToolContext } from '../src/tools/registry.js'
+import { effectiveTool, runTool, type Tool, type ToolContext } from '../src/tools/registry.js'
+import { toolActivities, toolCallActivities } from '../src/temporal/toolActivities.js'
+import { toolCallActivity } from '../src/temporal/toolCall.js'
+import { TOOL_TIER_ACTIVITY } from '../src/temporal/toolTier.js'
 import { BACKEND, firstText, services } from './helpers/mcp.js'
 
 // #1756 (epic #1749, rows A1-A3): a library file prints through the same tools as an
 // output; only the route differs. A call names one source: `output_id` or
 // `library_file_id`.
 
-const server = setupServer()
+// #10166: print_output runs the analyzers before every print; a clean report unless a
+// test gives its own.
+const CLEAN_ANALYSIS = {
+  summary: { headline: 'No problems found', errors: 0, warnings: 0, suggestions: 0 },
+  diagnostics: [],
+  skipped: [],
+  scopes: [],
+}
+const server = setupServer(http.post(`${BACKEND}/api/v1/analyzers/run`, () => HttpResponse.json(CLEAN_ANALYSIS)))
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => server.resetHandlers())
 afterAll(() => server.close())
@@ -33,6 +46,27 @@ function ctx(overrides: Partial<ToolContext> = {}): ToolContext {
 }
 
 const FILE = 42
+const SESSION = '0b6c1e4e-7d3a-4f5e-9a51-3f1c2d4e5f60'
+
+/**
+ * Runs `name` through the durable session's call activity (`toolCallActivities`), its
+ * approval recorded; whether it answered ok.
+ */
+async function durableCall(name: string, input: Record<string, unknown>): Promise<boolean> {
+  const calls = toolCallActivities(ALL_TOOLS, {
+    services: services(),
+    sessions: { ownerOf: async () => ({ kind: 'browser', id: 'browser', label: 'You' }) },
+    approvals: { approved: async () => true },
+  })
+  const env = new MockActivityEnvironment({
+    activityId: 'call',
+    workflowExecution: { workflowId: `session-${SESSION}-call-toolu_1`, runId: 'call-run' },
+    activityType: toolCallActivity(name),
+    taskQueue: 'agent-tools',
+  })
+  const result = (await env.run(calls[toolCallActivity(name)]!, { tool: name, input })) as { ok: boolean }
+  return result.ok
+}
 const LIB = `${BACKEND}/api/v1/print/library/${FILE}`
 const OUT = '0123456789abcdef0123456789abcdef'
 
@@ -187,7 +221,23 @@ describe('the library routes', () => {
       force_colour_match: null,
       process_overrides: null,
       filament_settings: null,
+      filament_process_values: null,
+      repair_mesh: null,
     })
+  })
+
+  it('remembers whether the filament process values apply (#9992)', async () => {
+    let body: Record<string, unknown> | undefined
+    server.use(
+      http.put(`${LIB}/choices`, async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json({})
+      }),
+    )
+    const t = tool('remember_model_print_choices')
+    await t.execute({ library_file_id: FILE, filament_process_values: false }, ctx())
+    expect(body).toMatchObject({ filament_process_values: false })
+    expect(t.description).toContain('filament_process_values')
   })
 
   it("forgets a library file's remembered choices when given nothing else (#1964)", async () => {
@@ -212,6 +262,8 @@ describe('the library routes', () => {
       force_colour_match: null,
       process_overrides: null,
       filament_settings: null,
+      filament_process_values: null,
+      repair_mesh: null,
     })
     // And the listing says so, rather than sending the user to Settings.
     const listing = tool('get_remembered_choices').description
@@ -427,6 +479,123 @@ describe('print_output on a library file', () => {
     })
   })
 
+  describe('the filament process values switch (#9992)', () => {
+    /** The run's body for a call with `given`, the model remembering `remembered`. */
+    function serve(remembered: Record<string, unknown>) {
+      const sent: Record<string, unknown>[] = []
+      server.use(
+        http.get(`${LIB}/choices`, () =>
+          HttpResponse.json({
+            printer_id: 1,
+            bed_type: 'Cool Plate',
+            filaments: { slots: [{ slot_id: 1, colour_matches: [10] }], suggested: [{ slot_id: 1, spool_id: 10 }] },
+            model_choices: { tier: 'fine', ...remembered },
+          }),
+        ),
+        http.post(`${LIB}/run`, async ({ request }) => {
+          sent.push((await request.json()) as Record<string, unknown>)
+          return HttpResponse.json({ ...running, status: 'succeeded' }, { status: 200 })
+        }),
+      )
+      return sent
+    }
+
+    it.each([
+      ['nothing remembered', {}, {}, undefined],
+      ['remembered null', { filament_process_values: null }, {}, undefined],
+      ['remembered on', { filament_process_values: true }, {}, undefined],
+      ['remembered off', { filament_process_values: false }, {}, false],
+      ['named on over a remembered off', { filament_process_values: false }, { filament_process_values: true }, undefined],
+      ['named off', {}, { filament_process_values: false }, false],
+    ])('sends it only when off: %s', async (_case, remembered, given, sent) => {
+      const bodies = serve(remembered)
+      await tool('print_output').execute({ library_file_id: FILE, ...given }, ctx())
+      if (sent === undefined) expect(bodies[0]).not.toHaveProperty('filament_process_values')
+      else expect(bodies[0]).toMatchObject({ filament_process_values: sent })
+    })
+
+    it.each([
+      ['nothing remembered', {}, {}, undefined],
+      ['remembered null', { repair_mesh: null }, {}, undefined],
+      ['remembered off', { repair_mesh: false }, {}, undefined],
+      ['remembered on', { repair_mesh: true }, {}, true],
+      ['named off over a remembered on', { repair_mesh: true }, { repair_mesh: false }, undefined],
+      ['named on', {}, { repair_mesh: true }, true],
+    ])('sends the mesh repair only when on (#10166): %s', async (_case, remembered, given, sent) => {
+      const bodies = serve(remembered)
+      await tool('print_output').execute({ library_file_id: FILE, ...given }, ctx())
+      if (sent === undefined) expect(bodies[0]).not.toHaveProperty('repair_mesh')
+      else expect(bodies[0]).toMatchObject({ repair_mesh: sent })
+    })
+
+    it('names the mesh repair in the approval line only when on (#10166)', () => {
+      const t = tool('print_output')
+      expect(t.summarize({ library_file_id: FILE, repair_mesh: true })).toContain('with the mesh repaired first')
+      expect(t.summarize({ library_file_id: FILE })).not.toContain('mesh repaired')
+      expect(t.summarize({ library_file_id: FILE, repair_mesh: false })).not.toContain('mesh repaired')
+    })
+
+    it('print_output and remember_model_print_choices take the mesh repair from the durable call activity (#10166)', async () => {
+      const bodies = serve({ repair_mesh: true })
+      expect(await durableCall('print_output', { library_file_id: FILE })).toBe(true)
+      expect(bodies[0]).toMatchObject({ repair_mesh: true })
+      let body: Record<string, unknown> | undefined
+      server.use(
+        http.put(`${LIB}/choices`, async ({ request }) => {
+          body = (await request.json()) as Record<string, unknown>
+          return HttpResponse.json({})
+        }),
+      )
+      expect(await durableCall('remember_model_print_choices', { library_file_id: FILE, repair_mesh: true })).toBe(true)
+      expect(body).toMatchObject({ repair_mesh: true })
+      expect(tool('remember_model_print_choices').description).toContain('repair_mesh')
+    })
+
+    it('names it in the approval line only when off', () => {
+      const t = tool('print_output')
+      expect(t.summarize({ library_file_id: FILE, filament_process_values: false })).toContain(
+        'without the filament process values',
+      )
+      expect(t.summarize({ library_file_id: FILE })).not.toContain('filament process values')
+    })
+
+    it.each(['print_output', 'remember_model_print_choices'])(
+      '%s answers its tier in classic mode and from the durable tool_tier activity',
+      async (name) => {
+        const svc = services()
+        const classic = (await effectiveTool(tool(name), svc)).risk
+        const env = new MockActivityEnvironment({
+          activityId: 'tier-1',
+          workflowExecution: { workflowId: `session-${SESSION}`, runId: 'run-1' },
+          activityType: TOOL_TIER_ACTIVITY,
+          taskQueue: 'agent-tools',
+        })
+        const activities = toolActivities(ALL_TOOLS, { services: svc, sessions: { ownerOf: async () => undefined } })
+        expect(await env.run(activities[TOOL_TIER_ACTIVITY]!, { tool: name })).toEqual({ tier: classic, disabled: false })
+      },
+    )
+
+    it('print_output sends a remembered off from the durable call activity, as in classic mode', async () => {
+      const bodies = serve({ filament_process_values: false })
+      expect(await durableCall('print_output', { library_file_id: FILE })).toBe(true)
+      expect(bodies[0]).toMatchObject({ filament_process_values: false })
+    })
+
+    it('remember_model_print_choices keeps an off switch from the durable call activity, as in classic mode', async () => {
+      let body: Record<string, unknown> | undefined
+      server.use(
+        http.put(`${LIB}/choices`, async ({ request }) => {
+          body = (await request.json()) as Record<string, unknown>
+          return HttpResponse.json({})
+        }),
+      )
+      expect(await durableCall('remember_model_print_choices', { library_file_id: FILE, filament_process_values: false })).toBe(
+        true,
+      )
+      expect(body).toMatchObject({ filament_process_values: false })
+    })
+  })
+
   it('sends the filament profiles it is told to, and names them in its approval line (#717)', async () => {
     let body: Record<string, unknown> | undefined
     server.use(
@@ -494,6 +663,102 @@ describe('print_output on a library file', () => {
     expect(body?.['process_overrides']).toEqual({ skirt_loops: 2, wipe_tower_x: ['157.243'], wipe_tower_y: ['5'] })
     expect(firstText(result)).toMatchObject({ prime_tower: { conflicts: [conflict], moved: true } })
     expect(t.summarize(args)).toContain('moving the prime tower to a free spot')
+  })
+
+  it('reads the check again while the mesh repair runs, then moves the tower (#10166)', async () => {
+    let checks = 0
+    let body: Record<string, unknown> | undefined
+    let stuck = false
+    const conflict = { plate_id: 1, reason: 'keep-out', x: 200, y: 150, move_x: 157.243, move_y: 5, message: 'Plate 1: …' }
+    server.use(
+      http.get(`${LIB}/choices`, () =>
+        HttpResponse.json({
+          printer_id: 1,
+          bed_type: 'Cool Plate',
+          filaments: { slots: [{ slot_id: 1, colour_matches: [10] }], suggested: [{ slot_id: 1, spool_id: 10 }] },
+          model_choices: { tier: 'fine' },
+        }),
+      ),
+      http.post(`${LIB}/check`, () => {
+        checks += 1
+        // A check that still waits for the repair judged no tower.
+        if (stuck || checks < 3) return HttpResponse.json({ errors: [], warnings: [], mesh_repair_pending: true })
+        return HttpResponse.json({
+          errors: [],
+          warnings: [],
+          mesh_repair_pending: false,
+          prime_tower: { conflicts: [conflict], fix: { wipe_tower_x: ['157.243'], wipe_tower_y: ['5'] } },
+        })
+      }),
+      http.post(`${LIB}/run`, async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json({ ...running, status: 'succeeded' }, { status: 200 })
+      }),
+    )
+    const args = { library_file_id: FILE, repair_mesh: true, move_prime_tower: true }
+    const result = await tool('print_output').execute(args, ctx())
+
+    expect(checks).toBe(3)
+    expect(body).toMatchObject({ repair_mesh: true, process_overrides: { wipe_tower_x: ['157.243'], wipe_tower_y: ['5'] } })
+    expect(firstText(result)).toMatchObject({ prime_tower: { moved: true } })
+
+    // A repair that outlasts every read: the print goes on, and the answer says the tower was not checked.
+    stuck = true
+    checks = 0
+    const late = await tool('print_output').execute(args, ctx())
+    expect(checks).toBe(REPAIR_CHECKS)
+    expect(body).not.toHaveProperty('process_overrides')
+    const answer = firstText(late) as { prime_tower: { conflicts: unknown[]; moved: boolean; note?: string } }
+    expect(answer.prime_tower).toMatchObject({ conflicts: [], moved: false })
+    expect(answer.prime_tower.note).toContain('mesh repair of this file is still running')
+  })
+
+  it('reads the check again while the prime tower is still judged, then moves the tower (#10194)', async () => {
+    let checks = 0
+    let body: Record<string, unknown> | undefined
+    let stuck = false
+    const conflict = { plate_id: 1, reason: 'keep-out', x: 200, y: 150, move_x: 157.243, move_y: 5, message: 'Plate 1: …' }
+    server.use(
+      http.get(`${LIB}/choices`, () =>
+        HttpResponse.json({
+          printer_id: 1,
+          bed_type: 'Cool Plate',
+          filaments: { slots: [{ slot_id: 1, colour_matches: [10] }], suggested: [{ slot_id: 1, spool_id: 10 }] },
+          model_choices: { tier: 'fine' },
+        }),
+      ),
+      http.post(`${LIB}/check`, () => {
+        checks += 1
+        // A check that answered before the tower was judged has no verdict of it.
+        if (stuck || checks < 3) return HttpResponse.json({ errors: [], warnings: [], prime_tower_pending: true })
+        return HttpResponse.json({
+          errors: [],
+          warnings: [],
+          prime_tower_pending: false,
+          prime_tower: { conflicts: [conflict], fix: { wipe_tower_x: ['157.243'], wipe_tower_y: ['5'] } },
+        })
+      }),
+      http.post(`${LIB}/run`, async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json({ ...running, status: 'succeeded' }, { status: 200 })
+      }),
+    )
+    const args = { library_file_id: FILE, move_prime_tower: true }
+    const result = await tool('print_output').execute(args, ctx())
+
+    expect(checks).toBe(3)
+    expect(body).toMatchObject({ process_overrides: { wipe_tower_x: ['157.243'], wipe_tower_y: ['5'] } })
+    expect(firstText(result)).toMatchObject({ prime_tower: { moved: true } })
+
+    // A judgement that outlasts every read: the print goes on, and the answer says the tower was not moved.
+    stuck = true
+    checks = 0
+    const late = await tool('print_output').execute(args, ctx())
+    expect(checks).toBe(REPAIR_CHECKS)
+    expect(body).not.toHaveProperty('process_overrides')
+    const answer = firstText(late) as { prime_tower: { conflicts: unknown[]; moved: boolean; note?: string } }
+    expect(answer.prime_tower).toMatchObject({ conflicts: [], moved: false })
+    expect(answer.prime_tower.note).toContain('still checking where the prime tower stands')
   })
 
   it('says when a conflicting prime tower has no free spot to move to (#6758)', async () => {

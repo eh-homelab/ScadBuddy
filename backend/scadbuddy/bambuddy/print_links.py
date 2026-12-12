@@ -223,7 +223,7 @@ JobMatchedBy = Literal["queue_item", "lan_start"]
 
 class ScadBuddyJob(BaseModel):
     """A queue item or printer job that ScadBuddy queued or started (#3741): what the
-    Prints page's "Queued from ScadBuddy" badge marks. It is found only by a record of
+    History's "Queued from ScadBuddy" badge marks. It is found only by a record of
     that job itself (`PrintLinkStore.jobs`): its queue item's send, reprint or link, or,
     for a printer job with no Bambuddy queue item, a run's LAN start on that printer. An
     archive ScadBuddy linked is not enough, since Bambuddy's own reprint of it prints the

@@ -1,4 +1,5 @@
 import { HttpResponse, delay, http } from 'msw'
+import { RECORDS_ONLY_HEADER } from '../api/client'
 import type {
   ArrangeRequest,
   Asset,
@@ -109,6 +110,35 @@ export const MOCK_PROCESS_PARTS: NonNullable<PrintCheck['process_part_settings']
   ironing_type: 'no ironing',
 }
 
+/**
+ * #9992 — the filament values the check answers with the baselines while the switch is
+ * on: slot 1's ScadBuddy filament preset sets one print-wide value. The backend answers
+ * none on Bambuddy's slicer, which the dialog's switch shows off there.
+ */
+export const MOCK_FILAMENT_PROCESS_VALUES: NonNullable<PrintCheck['filament_process_values']> = [
+  { slot: 1, ref: 'sb-41', name: 'PLA Speedy @H2C', per_part: {}, print_wide: { skirt_loops: '2' } },
+]
+export const MOCK_FILAMENT_PRINT_WIDE: NonNullable<PrintCheck['filament_print_wide']> = { skirt_loops: '2' }
+
+/**
+ * #9992 — the check's filament values, for a check that `asked` for the baselines: none once
+ * slot 1 is given another preset than `sb-41`.
+ */
+export function mockFilamentValues(asked: boolean, body: PrintRunRequest): Partial<PrintCheck> {
+  if (!asked || body.filament_process_values === false) return {}
+  const slotOne = body.choices?.filament_overrides?.['1']
+  if (slotOne && slotOne.id !== MOCK_FILAMENT_PROCESS_VALUES[0]!.ref) return {}
+  return { filament_process_values: MOCK_FILAMENT_PROCESS_VALUES, filament_print_wide: MOCK_FILAMENT_PRINT_WIDE }
+}
+
+/** #10166 — what the check answers for a request with "Repair the mesh" on. */
+export const MOCK_MESH_REPAIR: NonNullable<PrintCheck['mesh_repair']> = {
+  changed: true,
+  skipped: null,
+  summary: '2 loose pieces removed; 0.010 mm trimmed at the bed',
+  objects: [],
+}
+
 /** `ModelPrintChoices()` on the backend: every field at its default. */
 export const NO_MODEL_CHOICES: Required<ModelPrintChoices> = {
   printer_id: null,
@@ -122,6 +152,8 @@ export const NO_MODEL_CHOICES: Required<ModelPrintChoices> = {
   force_colour_match: null,
   process_overrides: null,
   filament_settings: null,
+  filament_process_values: null,
+  repair_mesh: null,
 }
 
 /** The backend's forget rule (`set_model_choices`): the body equals `ModelPrintChoices()`. */
@@ -134,6 +166,8 @@ export function isNoModelChoices(choices: ModelPrintChoices): boolean {
     choices.process_name == null &&
     choices.print_sequence == null &&
     choices.force_colour_match == null &&
+    choices.filament_process_values == null &&
+    choices.repair_mesh == null &&
     !Object.keys(choices.process_overrides ?? {}).length &&
     !Object.keys(choices.filament_settings ?? {}).length
   )
@@ -368,7 +402,18 @@ export function resetMockState(): void {
   state.sidebarLinkId = 0
   state.seq = 0
   state.pendingPreviews.clear()
+  printsListByCore = true
   for (const feature of features) feature.reset?.()
+}
+
+/**
+ * #10142 — who answers `GET /prints`: core (true, the default) ignores
+ * `RECORDS_ONLY_HEADER`; Python (false) answers a read with it at `1` 404.
+ */
+let printsListByCore = true
+
+export function setPrintsListServedByCore(value: boolean): void {
+  printsListByCore = value
 }
 
 /** As the backend's `PreviewScheduler.request`: queue a default render of `slug`. */
@@ -1212,8 +1257,8 @@ function printSummary(print: PrintDetail): PrintPage['items'][number] {
   return summary
 }
 
-/** `api/print_history.py` `_matches`. */
-function printMatches(print: PrintDetail, query: URLSearchParams): boolean {
+/** `api/print_history.py` `_matches`; the print groups mock filters with it too. */
+export function printMatches(print: PrintDetail, query: URLSearchParams): boolean {
   const status = query.get('status')
   if (status !== null && print.status !== status) return false
   const printer = query.get('printer_id')
@@ -3246,6 +3291,32 @@ export const handlers = [
     })
   }),
 
+  // #10194: the project for a printer is made as an operation; the mock answers the
+  // finished file at once.
+  http.post(`${base}/print/outputs/:id/printer-export`, ({ params }) => {
+    const output = state.outputs.find((o) => o.id === params['id'])
+    if (!output) return problem(404, 'Output not found')
+    const sha256 = 'e'.repeat(64)
+    return HttpResponse.json({
+      name: `${output.slug}-${output.id}-printer.3mf`,
+      url: `${base}/print/outputs/${output.id}/printer-exports/${sha256}/printer.3mf`,
+      size: 4,
+      sha256,
+    })
+  }),
+
+  // #10164: the project for a printer; the mock serves the same stub under its own name.
+  http.get(`${base}/print/outputs/:id/printer-exports/:sha256/printer.3mf`, ({ params }) => {
+    const output = state.outputs.find((o) => o.id === params['id'])
+    if (!output) return problem(404, 'Output not found')
+    return HttpResponse.arrayBuffer(new Uint8Array([0x50, 0x4b, 0x03, 0x04]).buffer, {
+      headers: {
+        'Content-Type': 'model/3mf',
+        'Content-Disposition': `attachment; filename="${output.slug}-${output.id}-printer.3mf"`,
+      },
+    })
+  }),
+
   http.get(`${base}/outputs/:id/preview.glb`, ({ params }) => {
     const output = state.outputs.find((o) => o.id === params['id'])
     if (!output) return problem(404, 'Output not found')
@@ -3258,6 +3329,9 @@ export const handlers = [
 
   // #308 — the prints API, filtered and paged as `api/print_history.py` does.
   http.get(`${base}/prints`, ({ request }) => {
+    if (!printsListByCore && request.headers.get(RECORDS_ONLY_HEADER) === '1') {
+      return problem(404, 'Not Found', "this list reads Bambuddy's archives")
+    }
     const query = new URL(request.url).searchParams
     const limit = Number(query.get('limit') ?? 50)
     const cursor = query.get('cursor')
@@ -3697,6 +3771,8 @@ export const handlers = [
       errors: [...(rack.errors ?? []), ...unknownTrays.map((tray) => `Printer has an unknown spool in ${tray.slot}: link it on the Filament page first.`)],
       ...(unknownTrays.length > 0 ? { unknown_trays: unknownTrays } : {}),
       process_part_settings: asked ? MOCK_PROCESS_PARTS : null,
+      ...mockFilamentValues(asked, body),
+      ...(body.repair_mesh === true ? { mesh_repair: MOCK_MESH_REPAIR } : {}),
       // #6758 — the prime tower judged before the slice.
       prime_tower: mockTowerCheck(body),
     })
