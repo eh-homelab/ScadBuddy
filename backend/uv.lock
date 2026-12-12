@@ -2234,11 +2234,11 @@ wheels = [
 
 [[package]]
 name = "types-regex"
-version = "2026.11.24.20261126"
+version = "2026.11.30.20261201"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/b5/d8/fff28dd0a86661fd721d7cf5442181465751dec14125328bd66078ce3a93/types_regex-2026.11.24.20261126.tar.gz", hash = "sha256:ea26c165246c27ac5da072f5e1b039a2b42610ca216401a9fd3b46269bb4e2ff", size = 14607, upload-time = "2026-11-26T10:07:57.501Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9a/0e/652e00909179e2fc3e6c71390550d95ac6abd96692fcb65b6b4243386c90/types_regex-2026.11.30.20261201.tar.gz", hash = "sha256:269829c3a82e7e3eb18e731ec2f198f62880c5db82906f2e854a3431a115d5f9", size = 14671, upload-time = "2026-12-01T18:12:25.029Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d3/f9/2c6daf581ef7b7bec1ce854eab0faf1c22760ada819c327724969ff30b61/types_regex-2026.11.24.20261126-py3-none-any.whl", hash = "sha256:456556f3c4cb12fb1346c7c3d52a47770d671718460e5dacbdbcedbeef18bd03", size = 11236, upload-time = "2026-11-26T10:07:56.551Z" },
+    { url = "https://files.pythonhosted.org/packages/31/85/ffe478e3204e9deebafce4f319c6d62257ecbd17ab58bbbcfa2c4878720f/types_regex-2026.11.30.20261201-py3-none-any.whl", hash = "sha256:46af7ed1c3f4492452312b31b211f410f1afbd128203f3bf253cd5755dcc3490", size = 11237, upload-time = "2026-12-01T18:12:24.07Z" },
 ]
 
 [[package]]
