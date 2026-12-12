@@ -40,32 +40,75 @@ describe('usePreviewSlice on the native slicer', () => {
     vi.restoreAllMocks()
   })
 
-  it('says the slice starts until the request that starts it answers, on either slicer (#10287)', async () => {
-    for (const slicer of ['native', 'bambuddy'] as const) {
-      let answer: (value: PreviewStarted) => void = () => undefined
-      vi.spyOn(api, 'previewSlice').mockReturnValue(
-        new Promise<PreviewStarted>((resolve) => {
-          answer = resolve
-        }),
-      )
-      // A read of the running slice that says its slicer prepares: not the start.
-      vi.spyOn(api, 'getPreviewSlice').mockResolvedValue({ ...running(null, slicer), preparing: true })
-      const { result, unmount } = renderHook(() => usePreviewSlice(source, request))
+  it.each(['native', 'bambuddy'] as const)(
+    'says the slice starts until the request that starts it answers, on the %s slicer (#10287)',
+    async (slicer) => {
+    let answer: (value: PreviewStarted) => void = () => undefined
+    vi.spyOn(api, 'previewSlice').mockReturnValue(
+      new Promise<PreviewStarted>((resolve) => {
+        answer = resolve
+      }),
+    )
+    // A read of the running slice that says its slicer prepares: not the start.
+    vi.spyOn(api, 'getPreviewSlice').mockResolvedValue({ ...running(null, slicer), preparing: true })
+    const { result, unmount } = renderHook(() => usePreviewSlice(source, request))
 
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(result.current.slicing).toBe(true)
+    expect(result.current.starting).toBe(true)
+
+    await act(async () => {
+      answer(started(slicer))
+      await Promise.resolve()
+    })
+    await advance(0)
+    expect(result.current.slicing).toBe(true)
+    expect(result.current.starting).toBe(false)
+      unmount()
+    },
+  )
+
+  it.each(['answers', 'fails'] as const)(
+    'keeps saying the slice starts when an older start %s after new choices started another (#10298)',
+    async (outcome) => {
+      const starts: { resolve: (value: PreviewStarted) => void; reject: (cause: unknown) => void }[] = []
+      vi.spyOn(api, 'previewSlice').mockImplementation(
+        () =>
+          new Promise<PreviewStarted>((resolve, reject) => {
+            starts.push({ resolve, reject })
+          }),
+      )
+      vi.spyOn(api, 'getPreviewSlice').mockResolvedValue(running(null, 'native'))
+      const { result, rerender } = renderHook(({ wanted }) => usePreviewSlice(source, wanted), {
+        initialProps: { wanted: request },
+      })
       await advance(RESLICE_DEBOUNCE_MS)
-      expect(result.current.slicing).toBe(true)
+      expect(starts).toHaveLength(1)
+
+      rerender({ wanted: { ...request, copies: 2 } as PrintRunRequest })
+      await advance(RESLICE_DEBOUNCE_MS)
+      expect(starts).toHaveLength(2)
       expect(result.current.starting).toBe(true)
 
       await act(async () => {
-        answer(started(slicer))
+        if (outcome === 'answers') starts[0]?.resolve(started('native'))
+        else starts[0]?.reject(new Error('down'))
+        await Promise.resolve()
+      })
+      await advance(0)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.starting).toBe(true)
+      expect(result.current.error).toBeNull()
+
+      await act(async () => {
+        starts[1]?.resolve(started('native'))
         await Promise.resolve()
       })
       await advance(0)
       expect(result.current.slicing).toBe(true)
       expect(result.current.starting).toBe(false)
-      unmount()
-    }
-  })
+    },
+  )
 
   it('stops saying the slice starts when the start fails (#10287)', async () => {
     vi.spyOn(api, 'previewSlice').mockRejectedValue(new Error('down'))

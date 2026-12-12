@@ -968,3 +968,22 @@ def test_the_trimmed_object_is_placed_on_the_bed_again(tmp_path: Path) -> None:
     analysis = analyze_3mf(io.BytesIO(laid))
     assert analysis.bed_gaps == []
     assert analysis.bed_z == 0.0
+
+
+def test_a_report_the_model_refuses_is_logged_as_the_repairs_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    payload = _file(tmp_path, trimesh.creation.box(extents=(10, 10, 10)))
+
+    def refused(_payload: bytes) -> tuple[bytes, RepairReport]:
+        repair.PartRepair(file="3D/Objects/part.model").pieces_merged = -1
+        return _payload, RepairReport()
+
+    monkeypatch.setattr(repair, "_repair", refused)
+    with caplog.at_level("WARNING", logger=repair.__name__):
+        mended, report = repair_3mf(payload)
+
+    assert mended == payload
+    assert report.skipped == "unreadable"
+    assert [record.levelname for record in caplog.records] == ["ERROR"]
+    assert "its own model refuses" in caplog.text

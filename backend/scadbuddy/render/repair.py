@@ -117,7 +117,7 @@ import manifold3d
 import numpy as np
 import numpy.typing as npt
 import trimesh
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, computed_field
 
 from scadbuddy.render.bambu3mf import (
     CORE_NS,
@@ -521,6 +521,8 @@ def _merged(part: _Part) -> None:
     for result in united.decompose():
         sources = [index_of[each] for each in _sources(result) if each in index_of]
         if not sources:
+            # Counted as neither merged nor separated: no piece of the part is its source.
+            logger.debug("a piece of the union names no piece of the part as its source")
             continue
         for other in sources[1:]:
             group[root(other)] = root(sources[0])
@@ -945,6 +947,11 @@ def repair_3mf(payload: bytes) -> tuple[bytes, RepairReport]:
         return _repair(payload)
     except (TooManyTrianglesError, ArchiveTooLargeError):
         return payload, RepairReport(skipped="too_large")
+    except ValidationError:
+        # A count the report refuses is a fault of the repair, not of the file. The file
+        # still comes back unchanged, so a print goes on with the file as found.
+        logger.exception("the mesh repair made a report its own model refuses")
+        return payload, RepairReport(skipped="unreadable")
     except (zipfile.BadZipFile, ET.ParseError, ValueError, KeyError, EOFError) as error:
         logger.warning("the 3MF could not be read for the mesh repair: %s", type(error).__name__)
         return payload, RepairReport(skipped="unreadable")
