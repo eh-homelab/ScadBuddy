@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from scadbuddy.render.diagnostics import (
     MAX_DIAGNOSTICS,
     Diagnostic,
@@ -77,6 +79,20 @@ def test_output_that_is_not_a_diagnostic_is_left_out() -> None:
         )
         == []
     )
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Can't parse file 'model.scad'!",
+        "ERROR: Can't parse file 'model.scad'!",
+        "Current top level object is empty.",
+        "ERROR: Current top level object is empty.",
+    ],
+)
+def test_a_summary_line_is_left_out_with_or_without_its_prefix(summary: str) -> None:
+    """OpenSCAD 2026.12.07 prints these with an `ERROR:` prefix, 2026.11.23 without."""
+    assert parse_diagnostics([summary]) == []
 
 
 def test_a_flood_is_capped_and_counted() -> None:

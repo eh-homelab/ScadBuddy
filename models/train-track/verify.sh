@@ -107,7 +107,10 @@ def docker(script, ok_empty=False):
                         IMAGE, "bash", "-ec", script], capture_output=True, text=True)
     err = r.stderr
     if ok_empty:
+        # An empty result is the answer here. OpenSCAD 2026.12.07 logs it as
+        # "ERROR: Current top level object is empty."
         err = err.replace("WARNING: No top level geometry to render", "")
+        err = err.replace("ERROR: Current top level object is empty.", "")
     if r.returncode or "WARNING" in err or "ERROR" in err:
         print(r.stderr)
         sys.exit("FAIL: OpenSCAD reported errors or warnings")
