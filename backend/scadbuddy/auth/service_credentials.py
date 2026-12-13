@@ -96,7 +96,9 @@ ExchangedProof = Literal["k8s", "bootstrap", "inprocess"]
 #: shared area `/internal/crud/blobs/` (#8584, `tools/go/core/internal/blobstore`): it
 #: uploads its pieces and outputs there (`store/api_uploads.py`), not with the store's keys,
 #: and its mesh repairs' repaired files (#10217, `workflows/mesh_repair.py`).
-#: No other caller holds it. The
+#: The print worker holds it for its layouts (#10278, `bambuddy/shared_layouts.py`):
+#: core lets it keep and read layouts only, and no other caller may
+#: (`blobstore.LayoutCallers`). No other caller holds it. The
 #: storefront edge (#5282) reaches only its own, `/internal/crud/storefront/`. The agent
 #: reports the assistant's spend on an order through its own (`crud.agent`, #5330). The
 #: intake worker (#6133) reaches only its own, `/internal/crud/intake/`. The
@@ -108,7 +110,7 @@ ExchangedProof = Literal["k8s", "bootstrap", "inprocess"]
 #: minted in process by the API and reaches only `/internal/crud/inventory/`.
 SCOPES: Mapping[ServiceCaller, frozenset[str]] = {
     "agent": frozenset({"api", "internal.workspace", "crud.agent"}),
-    "print": frozenset({"internal.outputs", "internal.library", "crud.print"}),
+    "print": frozenset({"internal.outputs", "internal.library", "crud.print", "crud.blobs"}),
     "projects": frozenset({"flow.host", "crud.projects"}),
     "render": frozenset({"crud.render", "crud.blobs"}),
     "storefront": frozenset({"crud.storefront"}),
