@@ -6,12 +6,14 @@ any file but a small one, so the API's process keeps no layout's working memory.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import resource
 import subprocess
 import sys
 import time
+import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -45,7 +47,12 @@ from scadbuddy.core.settings import Settings
 from scadbuddy.crud.print import RemotePrinterStore
 from scadbuddy.main import create_app
 from scadbuddy.render import objects3mf
-from scadbuddy.render.bambu3mf import PlateParts, write_bambu_3mf, write_plates_3mf
+from scadbuddy.render.bambu3mf import (
+    PROJECT_SETTINGS_NAME,
+    PlateParts,
+    write_bambu_3mf,
+    write_plates_3mf,
+)
 from scadbuddy.render.plate import plate_for
 from scadbuddy.render.split import ColourPart
 from tests.analyzers.conftest import output as output_meta
@@ -542,6 +549,41 @@ async def test_a_kept_layout_has_its_boxes_again_after_the_memo_dropped_them(
 
     assert again == first and first is not None
     assert children.started == 1
+
+
+async def test_a_kept_layout_that_left_the_file_as_found_has_its_boxes_again(
+    payload: bytes, children: ChildLayouts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A layout that changes nothing answers the file as found: the boxes its child
+    read are that file's, and a second ask, answered from the kept layouts, gives them
+    back after the memo dropped them."""
+    with zipfile.ZipFile(io.BytesIO(payload)) as source:
+        kept = {name: source.read(name) for name in source.namelist()}
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as copy:
+        for name, data in kept.items():
+            # With no project settings nothing can be stated into the file: `as_is`.
+            if name != PROJECT_SETTINGS_NAME:
+                copy.writestr(name, data)
+    as_found = out.getvalue()
+    target = Target(H2C)
+    expected = objects3mf.plate_boxes(as_found)
+    objects3mf.forget_plate_boxes()
+
+    assert await children.laid_out(as_found, target, None) is as_found
+    assert children.started == 1
+    objects3mf.forget_plate_boxes()
+
+    def no_parse(*args: Any, **named: Any) -> Any:
+        raise AssertionError("this process parsed the file's meshes")
+
+    monkeypatch.setattr(objects3mf, "_plate_boxes", no_parse)
+
+    assert await children.laid_out(as_found, target, None) is as_found
+    assert children.started == 1
+    again = objects3mf.kept_plate_boxes(as_found)
+    assert again is not None and again.count == expected.count
+    assert sorted(again.boxes) == sorted(expected.boxes)
 
 
 async def test_a_one_plate_file_and_a_small_file_start_no_child(

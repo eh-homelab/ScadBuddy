@@ -1055,6 +1055,8 @@ async def _fit(payload: bytes, key: tuple[str, PlateGeometry, bool, bool]) -> No
 
         try:
             problem = await asyncio.to_thread(replated)
+        except MemoryError:
+            raise  # not the file's fault to name, as in `send._refusing`
         except Exception as error:
             # A file the replate cannot read is refused in the layout's own words, as
             # the process's layouts refuse it (`send.LayoutRefusedError`, #10311).

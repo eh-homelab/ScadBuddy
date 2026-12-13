@@ -620,7 +620,8 @@ class ChildLayouts:
         return payload if laid is None else laid
 
     def _note_boxes(self, key: str, laid: bytes) -> None:
-        """Keep the boxes a child read of ``laid`` under the layout's key, so a layout
+        """Keep the boxes a child read of ``laid`` (the bytes its caller gets: the file
+        as found for a layout that left it as it is) under the layout's key, so a layout
         answered from the kept files has them again. Blocking (a hash)."""
         boxes = kept_plate_boxes(laid)
         if boxes is None:
@@ -642,10 +643,13 @@ class ChildLayouts:
         kept, laid = await asyncio.to_thread(self._kept.read, key)
         if kept:
             boxes = self._kept_boxes.get(key)
-            if boxes is not None and laid is not None:
-                # The memo of boxes may have dropped this file since its child ran.
+            if boxes is not None:
+                # The memo of boxes may have dropped this file since its child ran. The
+                # boxes are those of the bytes the caller gets: the file as found when
+                # the layout left it as it is.
                 self._kept_boxes.move_to_end(key)
-                await asyncio.to_thread(keep_plate_boxes, laid, boxes)
+                answered = payload if laid is None else laid
+                await asyncio.to_thread(keep_plate_boxes, answered, boxes)
             return laid
         if self._shared is not None:
             flight.state = "the layout is looked for among the workers' kept layouts"
@@ -665,8 +669,8 @@ class ChildLayouts:
                 "a layout's child ended in %.1f s", asyncio.get_running_loop().time() - began
             )
             await asyncio.to_thread(self._kept.keep, key, laid)
-            if self._boxes and laid is not None:
-                await asyncio.to_thread(self._note_boxes, key, laid)
+            if self._boxes:
+                await asyncio.to_thread(self._note_boxes, key, found)
         finally:
             gate.release()
         if self._shared is not None and self._sharing:
