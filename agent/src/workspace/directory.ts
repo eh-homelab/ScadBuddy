@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, open, readdir, realpath, rm, stat, utimes } from '
 import path from 'node:path'
 import type { SessionPresence } from '../sessions/presence.js'
 import { isUuid } from '../harness/uuid.js'
-import { sha256, type WorkspaceFiles, WORKSPACE_PATH_MAX, WorkspaceError, type WorkspaceErrorCode, WORKSPACE_MAX_FILES, type WorkspaceRef } from './store.js'
+import { DEFAULT_WORKSPACE_MAX_BYTES, sha256, type WorkspaceFiles, WORKSPACE_PATH_MAX, WorkspaceError, type WorkspaceErrorCode, WORKSPACE_MAX_FILES, type WorkspaceRef } from './store.js'
 
 // A session's working directory, Claude Code's `cwd` (plan 2026-10-13 Step 9.5, #4773 R3,
 // decision Q5 as built): `<root>/<session id>/`, where root is SCADBUDDY_SESSION_DIR (a capped
@@ -460,6 +460,8 @@ export class SessionDirectory {
   readonly #exists: (sessionId: string) => Promise<boolean>
   readonly #maxEntries: number
   readonly #warm: (sessionId: string) => boolean
+  /** The last workspace cap the API answered (`usage`); the default until one is read. */
+  #lastCap = DEFAULT_WORKSPACE_MAX_BYTES
 
   constructor(
     files: Pick<WorkspaceFiles, 'list' | 'read' | 'write' | 'delete' | 'limits' | 'fileCount' | 'maxFiles'>,
@@ -726,10 +728,19 @@ export class SessionDirectory {
    * The bytes the directory holds now, every entry counted (a link as itself), and the workspace
    * cap (`workspace_max_bytes`); `overEntries` past MAX_ENTRIES entries. lstat only, and the count
    * stops once past either, so a turn's check every 15 s stays cheap however large the tree grows:
-   * `bytes` is exact only up to the cap, never a measure of the directory past it.
+   * `bytes` is exact only up to the cap, never a measure of the directory past it. When the API
+   * does not answer the cap's setting (a refused credential, a restart), the last cap it answered
+   * is used, else the default: no process in the directory can cause that failure, so it does
+   * not count as past the cap.
    */
   async usage(placement: Placement): Promise<{ bytes: number; cap: number; maxEntries: number; overEntries?: boolean }> {
-    const { workspaceMaxBytes } = await this.#files.limits()
+    const workspaceMaxBytes = await this.#files.limits().then(
+      ({ workspaceMaxBytes: cap }) => (this.#lastCap = cap),
+      (err: unknown) => {
+        console.warn(`session directory cap: the workspace cap could not be read (${err instanceof Error ? err.message : String(err)}); the last cap read (${this.#lastCap} bytes) is used`)
+        return this.#lastCap
+      },
+    )
     const { bytes, entries } = await measure(placement.dir, workspaceMaxBytes, this.#maxEntries)
     const out = { bytes, cap: workspaceMaxBytes, maxEntries: this.#maxEntries }
     return entries > this.#maxEntries ? { ...out, overEntries: true } : out
