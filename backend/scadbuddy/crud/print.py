@@ -1083,7 +1083,8 @@ class RemotePrinterStore(PrinterStore):
 
 #: The `PrinterStore` methods only the API calls: Settings > Printers' routes, the
 #: Bambuddy sync (`printers/bambuddy_sync.py` `sync_printers`, from the API's route and
-#: housekeeping), the strip (`bambuddy/printers_now.py`) and the LAN link. The print
+#: housekeeping), the strip (`bambuddy/printers_now.py`), the LAN link and the model fill
+#: at the printers component's start (`printers/component.py` `_fill_models`). The print
 #: worker has no route for them (#5298 Task 29). ``link_bambuddy`` merges rows, as
 #: ``ensure_bambuddy_written`` may, so it runs with the API's privileges only. Their async
 #: forms (#8795) are the API routes' and the Bambuddy sync's only.
@@ -1101,6 +1102,7 @@ PRINTERS_API_ONLY = (
     "record_bambuddy_view",
     "set_lan_sync_error",
     "delete",
+    "fill_models",
     # `MergePrinter`'s step 2 (#6949 K1 Task 16): the API's library worker runs it.
     "merge_commit",
 )
