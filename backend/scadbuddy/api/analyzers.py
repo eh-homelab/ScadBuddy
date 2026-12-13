@@ -39,7 +39,7 @@ from scadbuddy.analyzers.builtin import lay_out_for_plate_fit
 from scadbuddy.analyzers.component import DecisionsDep
 from scadbuddy.analyzers.context import AnalysisContext, AnalysisRequest
 from scadbuddy.analyzers.decisions import DecisionStore, new_decision_id, valid_scope
-from scadbuddy.analyzers.gather import gather_context
+from scadbuddy.analyzers.gather import gather_context, plate_fit_wait
 from scadbuddy.analyzers.model import (
     SCOPE_ORDER,
     AnalyzerDiagnostic,
@@ -431,6 +431,7 @@ async def analysis_context(
     analysis is waited for, in seconds (#10194): past it the context is
     `geometry_pending`. ``None`` (the fix routes, a print's accepted fixes) waits at
     most `analyzers/gather.py` `GEOMETRY_WAIT_END_S`."""
+    began = asyncio.get_running_loop().time()
     slug, params, meta = await asyncio.to_thread(_subject, target, outputs, catalogue)
     if meta is None and target.output_id is None and slug is not None:
         meta = await _newest_render(slug, params, outputs, schema)
@@ -485,7 +486,7 @@ async def analysis_context(
                     stack=stack,
                 )
                 # The repaired copy is another file: plate fit's layout is its own (#10249).
-                await lay_out_for_plate_fit(context, geometry_wait)
+                await lay_out_for_plate_fit(context, plate_fit_wait(began, geometry_wait))
             return context
         async with AsyncExitStack() as held:
             try:

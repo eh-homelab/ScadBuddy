@@ -21,10 +21,13 @@ from scadbuddy.analyzers.context import AnalysisContext, AnalysisRequest
 from scadbuddy.analyzers.runner import build_report
 from scadbuddy.bambuddy import filaments3mf
 from scadbuddy.bambuddy.filaments3mf import (
+    LocalFilaments,
+    SlicedProfile,
     UnreadableFilamentsError,
     filaments_of,
     read_filaments,
 )
+from scadbuddy.bambuddy.models import FilamentRequirement
 from scadbuddy.bambuddy.send import plate_filaments
 from scadbuddy.render import bambu3mf, file_facts
 from scadbuddy.render.bambu3mf import (
@@ -215,10 +218,10 @@ def test_facts_of_an_unknown_layout_are_not_kept(tmp_path: Path) -> None:
     assert stated_tower_off(payload) is False
 
 
-def _two_plates(path: Path) -> None:
+def _two_plates(path: Path, size: float = 20.0) -> None:
     plates = [
         PlateParts(
-            (ColourPart(1, "Color 1", "#FF6AC1", trimesh.creation.box(extents=(20, 20, 5))),),
+            (ColourPart(1, "Color 1", "#FF6AC1", trimesh.creation.box(extents=(size, size, 5))),),
             (1,),
         )
         for _ in range(2)
@@ -278,3 +281,66 @@ async def test_the_checks_do_not_wait_for_a_long_layout_of_a_multi_plate_file(
     assert report.plate_fit_pending is False
     assert "SB4001" not in {row.id for row in report.skipped}
     assert len(laid) == 1
+
+
+async def test_a_pending_layout_of_another_file_does_not_mark_the_file_that_is_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With "Repair the mesh" on, the context's file changes to the repaired copy. A
+    layout of the file as found that is still running must not leave the report
+    `plate_fit_pending` once the copy, the file the print slices, has its answer."""
+    found = tmp_path / "found.3mf"
+    _two_plates(found)
+    copy = tmp_path / "repaired.3mf"
+    _two_plates(copy, size=22.0)
+    release = asyncio.Event()
+    real = builtin._fit
+    held = len(found.read_bytes())
+
+    async def slow_for_the_file_as_found(payload: bytes, key: Any) -> None:
+        if len(payload) == held and payload == found.read_bytes():
+            await release.wait()
+        await real(payload, key)
+
+    monkeypatch.setattr(builtin, "_fit", slow_for_the_file_as_found)
+    context = _context(found)
+    try:
+        await lay_out_for_plate_fit(context, 0.05)
+        assert context.plate_fit_pending is True
+
+        # As `judge_repaired` does: the context is on the repaired copy from here on.
+        context.model_3mf = copy
+        await lay_out_for_plate_fit(context, 30.0)
+    finally:
+        release.set()
+
+    assert context.plate_fit_pending is False
+    assert "plate" not in context.unavailable
+    report = build_report(context, [], detail="advanced")
+    assert report.plate_fit_pending is False
+    assert "SB4001" not in {row.id for row in report.skipped}
+
+
+def test_the_filaments_a_worker_sends_survive_the_trip() -> None:
+    """A fact worker's filaments cross as JSON (`FileFacts.filaments`): every field of
+    `LocalFilaments` comes back as it was read."""
+    need = FilamentRequirement(
+        slot_id=2, type="PLA", color="#1F6FEB", used_grams=1.5, used_meters=0.5
+    )
+    read = LocalFilaments(
+        project=[need],
+        sliced={1: [need], 3: [need]},
+        plate_slots={1: [1, 2], 2: [2]},
+        profile=SlicedProfile(
+            printer_model="Bambu Lab H2C",
+            printer_preset="Bambu Lab H2C 0.4 nozzle",
+            process="0.20mm Standard @BBL H2C",
+            bed_type="Textured PEI Plate",
+            nozzle_diameters=["0.4", "0.4"],
+        ),
+    )
+    digest = digest_of(b"a file")
+
+    file_facts.keep_facts(digest, FileFacts("author", False, read.model_dump_json(), None))
+
+    assert filaments3mf._FILAMENTS.get(digest, False) == (True, read)

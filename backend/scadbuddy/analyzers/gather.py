@@ -198,13 +198,21 @@ async def gather_context(
         context.base.choices_origin = context.choices_origin
     # Plate fit's layout of a multi-plate file (#10249), waited for within what is left
     # of the run's one wait (#10293): a run that waited for the mesh answers pending.
-    await lay_out_for_plate_fit(
-        context,
-        None
-        if geometry_wait is None
-        else max(PLATE_FIT_WAIT_LEAST_S, began + geometry_wait - loop.time()),
-    )
+    # Not for an output whose print repairs the mesh: the caller lays out the file that
+    # is judged once the repaired copy is known (`api/analyzers.py` `analysis_context`).
+    if not (request.repair_mesh is True and meta is not None and library_subject is None):
+        await lay_out_for_plate_fit(context, plate_fit_wait(began, geometry_wait))
     return context
+
+
+def plate_fit_wait(began: float, geometry_wait: float | None) -> float | None:
+    """How long plate fit's layout is waited for by a run that began at ``began`` (the
+    running loop's time) and waits ``geometry_wait`` seconds in all: what is left of
+    that wait, at least :data:`PLATE_FIT_WAIT_LEAST_S`. ``None`` waits until it ends."""
+    if geometry_wait is None:
+        return None
+    left = began + geometry_wait - asyncio.get_running_loop().time()
+    return max(PLATE_FIT_WAIT_LEAST_S, left)
 
 
 async def _warm_model(path: Path | None) -> None:
