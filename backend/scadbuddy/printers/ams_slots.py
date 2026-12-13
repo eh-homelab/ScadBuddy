@@ -403,8 +403,13 @@ def known_slot(ams_id: int, tray_id: int, units: Sequence[AmsUnit] | None = None
 
 
 def rack_unit(status: PrinterStatus, ams_id: int) -> bool:
-    """Whether the printer reports unit ``ams_id`` as a rack AMS (`ams_types.is_rack`)."""
-    return any(unit.id == ams_id and is_rack(unit.ams_type) for unit in status.ams)
+    """Whether the printer reports unit ``ams_id`` as a rack AMS (`rack_in`)."""
+    return rack_in(status.ams, ams_id)
+
+
+def rack_in(units: Sequence[AmsUnit], ams_id: int) -> bool:
+    """Whether ``units`` hold unit ``ams_id`` with a rack AMS type (`ams_types.is_rack`)."""
+    return any(unit.id == ams_id and is_rack(unit.ams_type) for unit in units)
 
 
 def global_tray(ams_id: int, tray_id: int) -> int | None:

@@ -126,8 +126,8 @@ def _presence_bits(block: dict[str, Any]) -> int | None:
 
 def _presence_bit(ams_id: int, tray_id: int, ams_type: int | None = None) -> int | None:
     """Where a tray's presence is in ``tray_exist_bits``: ``ams_id * 4 + tray`` for an
-    AMS (0-15, the A2L folded to 6), ``16 + (ams_id - 128)`` for an AMS-HT (128-135), a
-    rack AMS's slot by its type (`ams_types.rack_tray`, Bambu Studio's
+    AMS (0-15, the A2L folded to 6), ``16 + (ams_id - 128)`` for an AMS-HT (128-135), for
+    any other id a rack AMS's slot by its type (`ams_types.rack_tray`, Bambu Studio's
     ``DevAmsTray::get_tray_flag_bit``; prod's H3C on 2026-12-13 reported ``15f0000000``
     with its AMS-3H's slots 0-4, 6 and 8 holding a spool, #10306); ``None`` for any other
     unit, whose layout is unknown (Bambuddy
@@ -137,14 +137,12 @@ def _presence_bit(ams_id: int, tray_id: int, ams_type: int | None = None) -> int
 
     The HT bits 16-23 are also AMS units 4 and 5's bits, so :func:`ams_units` vetoes by no
     bit two reported trays share: nothing says whose it is (#4377)."""
-    if is_rack(ams_type):
-        return rack_tray(ams_type, tray_id)
     unit = _A2L_BITS if ams_id == _A2L_PHYSICAL else ams_id
     if 128 <= unit <= 135:
         return 16 + (unit - 128)
     if 0 <= unit <= 15:
         return unit * 4 + tray_id
-    return None
+    return rack_tray(ams_type, tray_id)
 
 
 def ams_units(report: dict[str, Any]) -> list[AmsUnit]:

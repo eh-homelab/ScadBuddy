@@ -630,6 +630,16 @@ def test_a_unit_without_a_rack_type_takes_no_rack_bits() -> None:
     assert [(unit.ams_type, unit.tray[0].exists) for unit in status.ams] == [(None, None)]
 
 
+def test_a_fixed_unit_keeps_its_own_bits_whatever_its_type() -> None:
+    """The review of #10337: an id 0-15 or 128-135 tells its bits by the id alone, so a rack
+    type on it does not move them to the rack's global trays."""
+    trays = [{"id": str(k), "tray_type": "", "state": 27} for k in range(4)]
+    unit = {"id": "1", "info": "240002006", "tray": trays}
+    report = _lan({"ams": {"tray_exist_bits": "30", "ams": [unit]}})
+    status = status_from_report(row(), report, now=report.received_at)
+    assert [tray.exists for tray in status.ams[0].tray] == [True, True, False, False]
+
+
 @pytest.mark.parametrize(("snow", "slot"), [(0x2003, (32, 3)), (0x2008, (32, 8)), (0x2803, None)])
 def test_snow_decodes_a_slot_of_a_reported_rack_as_it_is(snow: int, slot: object) -> None:
     assert decode_snow(snow, racks={32}) == slot

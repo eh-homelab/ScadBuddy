@@ -53,7 +53,6 @@ from scadbuddy.filament.presets import (
 )
 from scadbuddy.filament.rfid_slots import override_bound
 from scadbuddy.printers import ams_slots as sc
-from scadbuddy.printers.ams_types import is_rack
 from scadbuddy.printers.component import LanCommandsDep, PrintersDep
 from scadbuddy.printers.lan_command_models import (
     LanCommandOutcome,
@@ -322,9 +321,10 @@ async def get_printer_ams(
 
     def label(ams_id: int) -> str | None:
         place = places.get(ams_id)
-        # The place's own default, which names the unit by its id alone (`place_label`).
-        default = f"{row.name} {unit_label(ams_id)}"
-        return None if place is None or place.name == default else place.name
+        # The place's own default, which names the unit by its id alone (`place_label`), or
+        # the name a unit outside the known ranges was given before #10306 (`_old_default`).
+        defaults = {f"{row.name} {unit_label(ams_id)}", f"{row.name} {_old_default(ams_id)}"}
+        return None if place is None or place.name in defaults else place.name
 
     return sc.AmsView(
         printer_id=row.id,
@@ -795,11 +795,19 @@ async def clear_printer_slot_preset(
     await asyncio.to_thread(printers.command_data.clear_slot_preset, owner, ams_id, tray_id)
 
 
+def _old_default(ams_id: int) -> str:
+    """The unit name places were given before #10306, which read every id under 128 as an
+    AMS letter and every other one but 255 as an AMS-HT: prod's H3C's AMS-3H, unit 32, has
+    the place "<printer> AMS-a" (measured 2026-12-13)."""
+    if ams_id >= 128 and ams_id != EXTERNAL:
+        return f"HT-{chr(65 + ams_id - 128)}"
+    return f"AMS-{chr(65 + ams_id)}"
+
+
 def _unit(ams_id: int, units: list[AmsUnit]) -> None:
     """422 for a unit no printer has: an AMS 0-15, an AMS-HT 128-135, or a unit the
-    printer's report (``units``) gives a rack AMS type (`ams_slots.rack_unit`)."""
-    rack = any(unit.id == ams_id and is_rack(unit.ams_type) for unit in units)
-    if not (0 <= ams_id <= 15 or 128 <= ams_id <= 135 or rack):
+    printer's report (``units``) gives a rack AMS type (`ams_slots.rack_in`)."""
+    if not (0 <= ams_id <= 15 or 128 <= ams_id <= 135 or sc.rack_in(units, ams_id)):
         raise sc.invalid(
             f"no printer has AMS {ams_id}: an AMS is 0-15, an AMS-HT 128-135, a rack AMS a"
             " unit its printer reports"

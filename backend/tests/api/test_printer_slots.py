@@ -1662,3 +1662,23 @@ def test_a_rack_ams_units_label_is_set_and_cleared(client: TestClient) -> None:
     assert unit()["label"] == "Rack"
     assert client.delete(f"/api/v1/printers/{pid}/ams/32/label").status_code == 200
     assert unit()["label"] is None
+
+
+def test_a_rack_ams_units_old_automatic_name_is_no_label(client: TestClient) -> None:
+    """The review of #10337: a place made before #10306 named unit 32 "<printer> AMS-a", as
+    prod's H3C's is (measured 2026-12-13). The view counts that name as no label too."""
+    pid = lan_printer(client, with_rack(idle()))
+    filament(client).locations.name_ams_unit(UUID(pid), 32, "H2C AMS-a")
+    units = client.get(f"/api/v1/printers/{pid}/ams").json()["units"]
+    unit = next(u for u in units if u["ams_id"] == 32)
+    assert (unit["unit"], unit["label"], unit["place_name"]) == ("AMS-3H", None, "H2C AMS-a")
+
+
+def test_a_hotend_fed_from_a_rack_slot_is_named_by_the_rack(client: TestClient) -> None:
+    """The review of #10337: ``snow`` 0x2003 is the AMS-3H's own slot 3, not a slot of an AMS
+    with a letter."""
+    report = feeding(with_rack(idle()), right=32 << 8 | 3)
+    report["device"]["extruder"]["info"][0].update(star=32 << 8 | 8)
+    pid = lan_printer(client, report)
+    nozzle = client.get(f"/api/v1/printers/{pid}/ams").json()["nozzles"][0]
+    assert (nozzle["slot_now"], nozzle["slot_target"]) == ("AMS-3H slot 4", "AMS-3H slot 9")
