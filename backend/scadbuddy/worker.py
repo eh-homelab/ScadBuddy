@@ -1603,6 +1603,7 @@ async def run_print_worker(
     repairs_replaced: RepairerSource | None = None
     repairs_set = False
     layouts_replaced: Layouts | None = None
+    child_layouts: ChildLayouts | None = None
     layouts_set = False
     try:
         # During a roll the API pod may be older than this worker: read the settings and
@@ -1624,7 +1625,8 @@ async def run_print_worker(
         repairs_set = True
         # Each layout runs in a child process, one at a time (#10237), and is kept in
         # the blob store, through the API, for the other print workers (#10278).
-        layouts_replaced = use_layouts(ChildLayouts(shared=ApiLayouts(deps.crud)))
+        child_layouts = ChildLayouts(shared=ApiLayouts(deps.crud))
+        layouts_replaced = use_layouts(child_layouts)
         layouts_set = True
         client = await _own_client(settings, client, SERVICE_NAMES["bambuddy"])
         queue = settings.temporal_task_queue_bambuddy
@@ -1666,6 +1668,9 @@ async def run_print_worker(
     finally:
         if layouts_set:
             use_layouts(layouts_replaced)
+        if child_layouts is not None:
+            # Before the client they use is closed.
+            await child_layouts.aclose()
         if repairs_set:
             use_repairer(repairs_replaced)
         if warming is not None:
