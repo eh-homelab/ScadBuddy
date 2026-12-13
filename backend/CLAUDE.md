@@ -302,7 +302,13 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   when stopped, which is `layout-stopped` too,
   `out_of_clock`), never its wait for the slot; layouts with one `layout_key` share one
   child and the last ones are kept as files, except in a directory that memory backs
-  (`on_memory`). A print's plan and a preview slice's run, which
+  (`on_memory`). A layout is also kept in the blob store for the other print workers
+  (#10278: `layout_child.SharedLayouts`, `bambuddy/shared_layouts.py` `ApiLayouts`, the
+  blob kind `layout` through core's area `blobs`, `tools/go/core/internal/blobstore`
+  `layouts.go`): a worker looks there, checks the bytes' SHA-256, and only then starts a
+  child; any failure there leaves the layout to the worker. A change that makes
+  `send._laid_out_for` give other bytes raises `layout_child.LAYOUT_VERSION`, which is
+  part of `layout_key`. Tests: `tests/bambuddy/test_shared_layouts.py`. A print's plan and a preview slice's run, which
   read the whole 3MF, take one of the process's file slots first
   (`bambuddy/file_slots.py` `holding_a_file`, `FILE_SLOTS`). Tests:
   `tests/bambuddy/test_layout_child.py` (`test_a_process_that_lays_out_file_after_file_stays_level` runs

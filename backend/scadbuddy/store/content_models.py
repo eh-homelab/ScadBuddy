@@ -31,6 +31,10 @@ BlobKind = Literal[
     "webhook",
     #: A mesh repair's repaired file (#10217, `workflows/mesh_repair.py` `REPAIRED_KIND`).
     "repaired",
+    #: A file laid out for a printer, which the print workers keep for each other (#10278,
+    #: `bambuddy/shared_layouts.py`), written by core (`tools/go/core/internal/blobstore`
+    #: `LayoutKind`).
+    "layout",
 ]
 #: What a put stores: bytes, or a seekable file read from its start, which is hashed and
 #: uploaded a chunk at a time rather than held whole (#503).
@@ -69,7 +73,9 @@ def blob_digest(data: BlobData) -> tuple[str, int]:
 #: until the call's retention deletes the call, #8251)
 #: and a payment webhook delivery's sealed body and headers (#8675, held
 #: `(payment_webhook_delivery, <delivery id>)` until the retention prune deletes its row)
-#: by `blob_refs` and grace.
+#: by `blob_refs` and grace. A print worker's layout (#10278) is held by nothing: its row
+#: goes once no worker read it for the grace (`tools/go/core/internal/blobstore` `readLayout`
+#: marks a read).
 #: Assets have `AssetStore.sweep`; fonts and library files are skipped here:
 #: `print_library/sweep.py` `sweep_library` purges their trash and collects the blobs no
 #: row names.
@@ -84,6 +90,7 @@ SWEPT_KINDS: tuple[BlobKind, ...] = (
     "scan_image",
     "webhook",
     "repaired",
+    "layout",
 )
 
 
