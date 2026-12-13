@@ -2090,7 +2090,8 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
       status: 'failed',
       may_have_queued: true,
       error: failed,
-      note: expect.stringContaining("may still have been queued: check Bambuddy's queue"),
+      // #10295: the printer first; Bambuddy's queue only for a print that went through it.
+      note: expect.stringMatching(/may still have been sent: .*check the printer .*Bambuddy's queue when the print went through Bambuddy/),
     })
   })
 

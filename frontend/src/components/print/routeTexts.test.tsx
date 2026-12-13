@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ColourMatchSwitch } from './ColourMatchSwitch'
 import { SlicedSettings } from './SlicedSettings'
+import { unansweredAdvice } from '../../lib/printRoute'
 
 describe('the print route in the dialog’s help (#10288)', () => {
   it('names no route in the colour wait’s help until the route is known', () => {
@@ -28,5 +29,14 @@ describe('the print route in the dialog’s help (#10288)', () => {
     expect(screen.getByTestId('sliced-settings')).not.toHaveTextContent('Bambuddy')
     rerender(<SlicedSettings profile={profile} route="bambuddy" />)
     expect(screen.getByTestId('sliced-settings')).toHaveTextContent('Sliced already: Bambuddy queues it as it is, with these settings.')
+  })
+
+  it('names Bambuddy after a Print with no answer only where the print went to Bambuddy (#10295)', () => {
+    expect(unansweredAdvice(null, false)).not.toMatch(/Bambuddy|printer|queue/)
+    expect(unansweredAdvice('native', false)).toMatch(/Check the printer and ScadBuddy's queue/)
+    expect(unansweredAdvice('native', false)).not.toMatch(/Bambuddy/)
+    expect(unansweredAdvice('bambuddy', false)).toMatch(/Check Bambuddy's queue/)
+    // A virtual printer's run is planned natively, and its file goes to Bambuddy.
+    expect(unansweredAdvice('native', true)).toMatch(/may still have reached Bambuddy/)
   })
 })

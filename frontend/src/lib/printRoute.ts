@@ -24,3 +24,23 @@ export function routeDescription(route: PrintRoute | null, sliced: boolean, adva
     : 'Choose the spools, and the nozzle, bed plate and quality in the summary row.'
   return route === 'bambuddy' ? `${choose} ScadBuddy picks the Bambu presets, then Bambuddy slices and queues it.` : choose
 }
+
+/**
+ * #10295 — what the dialog says after a Print whose answer never arrived (`useRunPrint`
+ * `unanswered`): where to look before printing again. `handedOver` is a run on one of
+ * Bambuddy's virtual printers, whose file goes to Bambuddy. Only a print known to take
+ * Bambuddy's route, or to hand its file to Bambuddy, names Bambuddy; an unknown route
+ * names no place.
+ */
+export function unansweredAdvice(route: PrintRoute | null, handedOver: boolean): string {
+  if (handedOver) {
+    return 'The file may still have reached Bambuddy. Look for it there before printing again, or it may print twice.'
+  }
+  if (route === 'native') {
+    return "The print may still have started. Check the printer and ScadBuddy's queue before printing again, or it may print twice."
+  }
+  if (route === 'bambuddy') {
+    return "The print may still have been queued. Check Bambuddy's queue before printing again, or it may print twice."
+  }
+  return 'The print may still have been sent. Check whether it started before printing again, or it may print twice.'
+}
