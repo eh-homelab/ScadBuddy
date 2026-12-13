@@ -139,7 +139,9 @@ export function PrintProgressPanel({ progress, polling, plates = [] }: Props) {
           {copies.map((copy, index) => (
             <li key={index} data-testid={`print-progress-copy-${index}`}>
               <span>
-                {copyLabel(copy, plates)} on {copy.printer_name ?? 'a printer Bambuddy picks'}
+                {/* #10295 — only Bambuddy's queue picks a printer; a LAN run's is the one it was sent to. */}
+                {copyLabel(copy, plates)} on{' '}
+                {copy.printer_name ?? (progress.route === 'lan' ? 'the printer' : 'a printer Bambuddy picks')}
               </span>
               {copy.queue_entry_id ? (
                 <>

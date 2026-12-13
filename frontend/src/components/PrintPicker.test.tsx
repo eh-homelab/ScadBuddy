@@ -1463,6 +1463,14 @@ describe('PrintPicker · Advanced and refusals (fix round 1)', () => {
   })
 })
 
+/** #10295 — a run that failed after it may have been sent: the dialog offers no Print again. */
+const LOST_RUN = new ApiError({
+  title: 'Gateway Timeout',
+  status: 504,
+  detail: 'The server took too long to answer (HTTP 504).',
+  may_have_queued: true,
+})
+
 describe('PrintPicker · A run that got no answer (#470)', () => {
   // runPrint re-sends an unanswered press (same request_id) before it gives up.
   beforeEach(() => {
@@ -6189,6 +6197,34 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     expect(runs.bodies[0]).not.toHaveProperty('project_id')
   })
 
+  it("sends a LAN run with no answer to the printer and ScadBuddy's queue, never Bambuddy's (#10295)", async () => {
+    setHotPath(true)
+    let settingsReads = 0
+    vi.spyOn(api, 'runPrint').mockRejectedValueOnce(LOST_RUN)
+    server.use(
+      http.get('/api/v1/settings', () => {
+        settingsReads += 1
+        return HttpResponse.json(fixtures.settings)
+      }),
+    )
+    const { user } = renderPicker()
+    await loaded()
+    await waitFor(() => expect(screen.getByText(/sends it to the printer over the LAN\.$/)).toBeInTheDocument())
+    const before = settingsReads
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+
+    const alert = await screen.findByTestId('run-unanswered')
+    expect(alert).toHaveTextContent(
+      "The print may still have started. Check the printer and ScadBuddy's queue before printing again, or it may print twice.",
+    )
+    expect(alert).not.toHaveTextContent('Bambuddy')
+    expect(screen.getByRole('link', { name: 'Open the queue' })).toHaveAttribute('href', '/history')
+    expect(screen.queryByRole('button', { name: /Bambuddy's queue/ })).toBeNull()
+    // A LAN run reads no Bambuddy setting for a queue link.
+    expect(settingsReads).toBe(before)
+    expect(screen.queryByRole('button', { name: /^Print$/ })).toBeNull()
+  })
+
   it('names no route until it knows the route, then the LAN route (#10288)', async () => {
     setHotPath(true)
     let release: () => void = () => undefined
@@ -6373,6 +6409,27 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
       '/settings/library/projects#projects',
       '/settings/printers/printers#printers',
     ])
+  })
+
+  it('names no Bambuddy for a LAN-only row while Bambuddy lists no printer (#10295)', async () => {
+    setHotPath(true)
+    const lanOnly = { ...HOT_PRINTER, bambuddy_printer_id: null, bambuddy_active: false }
+    server.use(
+      http.get('/api/v1/printers', () => HttpResponse.json([lanOnly])),
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...choicesView,
+          printers: [],
+          printer_id: null,
+          lan_printers: [],
+          lan_blocked: [{ printer: lanOnly.id, reasons: ['no_access_code'], seen_at: null }],
+        }),
+      ),
+    )
+    renderPicker()
+    const said = await screen.findByTestId('lan-blocked')
+    expect(said).toHaveTextContent(`${lanOnly.name} cannot print over the LAN yet: it has no access code (Settings).`)
+    expect(said).not.toHaveTextContent('Bambuddy')
   })
 
   it('keeps another printer chosen after it opened on the native one, while its read is out', async () => {
@@ -6750,6 +6807,23 @@ describe("PrintPicker · Bambuddy's virtual printers", () => {
     await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ printer: VIRTUAL.id }))
     expect(checks.bodies.at(-1)?.printer_id ?? null).toBeNull()
     expect(screen.getByRole('combobox', { name: 'Printer' })).toHaveTextContent('Bambuddy')
+  })
+
+  it('sends a hand-over with no answer to Bambuddy, with no queue of either kind (#10295)', async () => {
+    setHotPath(true)
+    withVirtual()
+    vi.spyOn(api, 'runPrint').mockRejectedValueOnce(LOST_RUN)
+    const { user } = renderPicker()
+    await loaded()
+    await choose(user, await screen.findByRole('combobox', { name: 'Printer' }), /^Bambuddy \(H2C\)/)
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+
+    expect(await screen.findByTestId('run-unanswered')).toHaveTextContent(
+      'The file may still have reached Bambuddy. Look for it there before printing again, or it may print twice.',
+    )
+    expect(screen.queryByRole('link', { name: 'Open the queue' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Bambuddy's queue/ })).toBeNull()
   })
 
   it('offers it in Advanced too', async () => {
