@@ -265,6 +265,7 @@ from scadbuddy.render.bambu3mf import (
     stated_tower_off,
     takes_part_defaults,
 )
+from scadbuddy.render.file_facts import has_fact_workers
 from scadbuddy.render.file_facts import warm as warm_facts
 from scadbuddy.render.plate import plate_for
 from scadbuddy.render.repair import (
@@ -2551,11 +2552,11 @@ async def _override_warnings(
 async def _own_file(source: PrintSource) -> bytes | None:
     """``source``'s 3MF for :func:`warm_facts`, or ``None``: advisory, so a read that
     fails here is left to the check's own read, which says why."""
-    if source.is_sliced:
+    if source.is_sliced or not has_fact_workers():
         return None
     try:
         return await source.fetched_3mf(None)
-    except (ApiError, OSError):
+    except Exception:  # advisory: the check's own read refuses the file in its own words
         return None
 
 

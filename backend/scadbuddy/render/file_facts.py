@@ -232,6 +232,12 @@ def use_fact_workers(workers: FactWorkers | None) -> FactWorkers | None:
     return previous
 
 
+def has_fact_workers() -> bool:
+    """Whether this process reads large files' facts in workers (:func:`warm` does
+    something)."""
+    return _WORKERS is not None
+
+
 async def warm(payload: bytes | None, large: Callable[[bytes], bool]) -> None:
     """Have ``payload``'s facts kept before the caller's readers ask for them: read in a
     fact worker when this process has them and ``large(payload)`` says the file is not
