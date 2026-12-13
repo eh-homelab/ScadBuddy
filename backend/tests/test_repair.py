@@ -1048,13 +1048,13 @@ def test_the_floating_step_changes_no_more_than_its_bound(
     while the bound lasts, and the rest are left and reported, never cut."""
     dots = [_box((1, 1, 0.2), at=(2.0 * column, 0, 3 + 0.4 * column)) for column in range(8)]
     payload = _file(tmp_path, _joined(_box((16, 4, 1)), *dots))
-    monkeypatch.setattr(repair, "FLOAT_CHANGE_MM3", 0.65)
+    monkeypatch.setattr(repair, "FLOAT_CHANGE_MM3", 0.7)
 
     repaired, report = repair_3mf(payload)
 
     [each] = report.objects
     assert (each.floating_removed, each.floating_left, each.floating_uncut) == (3, 5, 5)
-    assert each.parts[0].floating_removed_mm3 <= 0.65
+    assert each.parts[0].floating_removed_mm3 <= 0.7
     assert report.summary == (
         "3 floating starts removed (0.60 mm\u00b3); "
         "5 small floating starts left when the repair's rounds or its bound ran out"

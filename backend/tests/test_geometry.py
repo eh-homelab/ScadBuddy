@@ -1164,6 +1164,22 @@ def test_a_layer_with_more_small_islands_than_the_cap_is_cut_short(
     assert (check.total, check.truncated, check.skipped) == (50, True, None)
 
 
+def test_the_island_cap_of_a_layer_counts_every_part_alone_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Small islands that rest on the plate are judged and are no starts. As two parts
+    they are judged once joined and once more part by part: past the cap the layer is
+    cut short, where the joined layer alone stays under it."""
+    dots = [_box((1, 1, 1), at=(2.0 * column, 0, 1)) for column in range(12)]
+    plate = _box((24, 2, 1))
+    one = [_arrays(_joined(plate, *dots))]
+    two = [_arrays(_joined(plate, *dots[:6])), _arrays(_joined(*dots[6:]))]
+    low, high = one[0][0].min(axis=0), one[0][0].max(axis=0)
+    monkeypatch.setattr(geometry, "FLOAT_MAX_LAYER_ISLANDS", 16)
+    assert floating_starts(one, low, high).truncated is False
+    assert floating_starts(two, low, high).truncated is True
+
+
 def test_a_cut_that_does_not_close_skips_the_check() -> None:
     """A mesh given to the check with a side missing: the cut's ring has an edge with
     no triangle on its other side."""

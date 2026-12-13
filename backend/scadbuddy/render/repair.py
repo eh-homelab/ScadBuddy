@@ -689,21 +689,23 @@ def _defloat(
             report.floating_uncut = len(small)
             return
         # The starts this round takes out: lowest first, while the object's bound lasts.
-        taken: list[tuple[FloatingStart, list[FloatArray]]] = []
+        # Each is charged its cutter's whole volume: the most it can change.
+        taken: list[tuple[FloatingStart, manifold3d.Manifold]] = []
         for start, rings in small:
-            volume = start.area_mm2 * LAYER_MM
+            prism = _prism(rings, start.z)
+            volume = _volume(prism)
             if changed + volume > FLOAT_CHANGE_MM3:
                 break
             changed += volume
-            taken.append((start, rings))
+            taken.append((start, prism))
         if not taken:
             report.floating_uncut = len(small)
             return
         cutters: list[manifold3d.Manifold] = []
         received: dict[int, list[manifold3d.Manifold]] = {}
-        for start, rings in taken:
-            prism = _prism(rings, start.z)
-            if start.kind == "seam" and start.beside is not None:
+        for start, prism in taken:
+            # A seam's other part is one of `parts`: the check saw no other.
+            if start.kind == "seam" and start.beside is not None and start.beside < len(parts):
                 received.setdefault(start.beside, []).append(prism)
             else:
                 cutters.append(prism)
