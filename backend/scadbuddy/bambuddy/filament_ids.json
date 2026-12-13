@@ -1,0 +1,362 @@
+{
+  "source": "bambulab/BambuStudio v02.09.02.62 resources/profiles/BBL/filament/*.json",
+  "generator": "backend/scripts/generate_filament_ids.py",
+  "filament_ids": {
+    "GFA00": {
+      "name": "Bambu PLA Basic",
+      "material": "PLA"
+    },
+    "GFA01": {
+      "name": "Bambu PLA Matte",
+      "material": "PLA"
+    },
+    "GFA02": {
+      "name": "Bambu PLA Metal",
+      "material": "PLA"
+    },
+    "GFA05": {
+      "name": "Bambu PLA Silk",
+      "material": "PLA"
+    },
+    "GFA06": {
+      "name": "Bambu PLA Silk+",
+      "material": "PLA"
+    },
+    "GFA07": {
+      "name": "Bambu PLA Marble",
+      "material": "PLA"
+    },
+    "GFA08": {
+      "name": "Bambu PLA Sparkle",
+      "material": "PLA"
+    },
+    "GFA09": {
+      "name": "Bambu PLA Tough",
+      "material": "PLA"
+    },
+    "GFA10": {
+      "name": "Bambu PLA Tough+",
+      "material": "PLA"
+    },
+    "GFA11": {
+      "name": "Bambu PLA Aero",
+      "material": "PLA-AERO"
+    },
+    "GFA12": {
+      "name": "Bambu PLA Glow",
+      "material": "PLA"
+    },
+    "GFA13": {
+      "name": "Bambu PLA Dynamic",
+      "material": "PLA"
+    },
+    "GFA15": {
+      "name": "Bambu PLA Galaxy",
+      "material": "PLA"
+    },
+    "GFA16": {
+      "name": "Bambu PLA Wood",
+      "material": "PLA"
+    },
+    "GFA17": {
+      "name": "Bambu PLA Translucent",
+      "material": "PLA"
+    },
+    "GFA18": {
+      "name": "Bambu PLA Lite",
+      "material": "PLA"
+    },
+    "GFA19": {
+      "name": "Bambu PLA Pure",
+      "material": "PLA"
+    },
+    "GFA20": {
+      "name": "Bambu PLA Palette",
+      "material": "PLA"
+    },
+    "GFA50": {
+      "name": "Bambu PLA-CF",
+      "material": "PLA-CF"
+    },
+    "GFB00": {
+      "name": "Bambu ABS",
+      "material": "ABS"
+    },
+    "GFB01": {
+      "name": "Bambu ASA",
+      "material": "ASA"
+    },
+    "GFB02": {
+      "name": "Bambu ASA-Aero",
+      "material": "ASA-AERO"
+    },
+    "GFB50": {
+      "name": "Bambu ABS-GF",
+      "material": "ABS-GF"
+    },
+    "GFB51": {
+      "name": "Bambu ASA-CF",
+      "material": "ASA-CF"
+    },
+    "GFB60": {
+      "name": "PolyLite ABS",
+      "material": "ABS"
+    },
+    "GFB61": {
+      "name": "PolyLite ASA",
+      "material": "ASA"
+    },
+    "GFB98": {
+      "name": "Generic ASA",
+      "material": "ASA"
+    },
+    "GFB99": {
+      "name": "Generic ABS",
+      "material": "ABS"
+    },
+    "GFC00": {
+      "name": "Bambu PC",
+      "material": "PC"
+    },
+    "GFC01": {
+      "name": "Bambu PC FR",
+      "material": "PC"
+    },
+    "GFC99": {
+      "name": "Generic PC",
+      "material": "PC"
+    },
+    "GFG00": {
+      "name": "Bambu PETG Basic",
+      "material": "PETG"
+    },
+    "GFG01": {
+      "name": "Bambu PETG Translucent",
+      "material": "PETG"
+    },
+    "GFG02": {
+      "name": "Bambu PETG HF",
+      "material": "PETG"
+    },
+    "GFG03": {
+      "name": "Bambu PETG Matte",
+      "material": "PETG"
+    },
+    "GFG50": {
+      "name": "Bambu PETG-CF",
+      "material": "PETG-CF"
+    },
+    "GFG60": {
+      "name": "PolyLite PETG",
+      "material": "PETG"
+    },
+    "GFG96": {
+      "name": "Generic PETG HF",
+      "material": "PETG"
+    },
+    "GFG97": {
+      "name": "Generic PCTG",
+      "material": "PCTG"
+    },
+    "GFG98": {
+      "name": "Generic PETG-CF",
+      "material": "PETG-CF"
+    },
+    "GFG99": {
+      "name": "Generic PETG",
+      "material": "PETG"
+    },
+    "GFL00": {
+      "name": "PolyLite PLA",
+      "material": "PLA"
+    },
+    "GFL01": {
+      "name": "PolyTerra PLA",
+      "material": "PLA"
+    },
+    "GFL03": {
+      "name": "eSUN PLA+",
+      "material": "PLA"
+    },
+    "GFL04": {
+      "name": "Overture PLA",
+      "material": "PLA"
+    },
+    "GFL05": {
+      "name": "Overture Matte PLA",
+      "material": "PLA"
+    },
+    "GFL95": {
+      "name": "Generic PLA High Speed",
+      "material": "PLA"
+    },
+    "GFL96": {
+      "name": "Generic PLA Silk",
+      "material": "PLA"
+    },
+    "GFL98": {
+      "name": "Generic PLA-CF",
+      "material": "PLA-CF"
+    },
+    "GFL99": {
+      "name": "Generic PLA",
+      "material": "PLA"
+    },
+    "GFN03": {
+      "name": "Bambu PA-CF",
+      "material": "PA-CF"
+    },
+    "GFN04": {
+      "name": "Bambu PAHT-CF",
+      "material": "PA-CF"
+    },
+    "GFN05": {
+      "name": "Bambu PA6-CF",
+      "material": "PA6-CF"
+    },
+    "GFN06": {
+      "name": "Bambu PPA-CF",
+      "material": "PPA-CF"
+    },
+    "GFN08": {
+      "name": "Bambu PA6-GF",
+      "material": "PA-GF"
+    },
+    "GFN96": {
+      "name": "Generic PPA-GF",
+      "material": "PPA-GF"
+    },
+    "GFN97": {
+      "name": "Generic PPA-CF",
+      "material": "PPA-CF"
+    },
+    "GFN98": {
+      "name": "Generic PA-CF",
+      "material": "PA-CF"
+    },
+    "GFN99": {
+      "name": "Generic PA",
+      "material": "PA"
+    },
+    "GFP95": {
+      "name": "Generic PP-GF",
+      "material": "PP-GF"
+    },
+    "GFP96": {
+      "name": "Generic PP-CF",
+      "material": "PP-CF"
+    },
+    "GFP97": {
+      "name": "Generic PP",
+      "material": "PP"
+    },
+    "GFP98": {
+      "name": "Generic PE-CF",
+      "material": "PE-CF"
+    },
+    "GFP99": {
+      "name": "Generic PE",
+      "material": "PE"
+    },
+    "GFR98": {
+      "name": "Generic PHA",
+      "material": "PHA"
+    },
+    "GFR99": {
+      "name": "Generic EVA",
+      "material": "EVA"
+    },
+    "GFS00": {
+      "name": "Bambu Support W",
+      "material": "PLA"
+    },
+    "GFS01": {
+      "name": "Bambu Support G",
+      "material": "PA"
+    },
+    "GFS02": {
+      "name": "Bambu Support For PLA",
+      "material": "PLA"
+    },
+    "GFS03": {
+      "name": "Bambu Support For PA/PET",
+      "material": "PA"
+    },
+    "GFS04": {
+      "name": "Bambu PVA",
+      "material": "PVA"
+    },
+    "GFS05": {
+      "name": "Bambu Support For PLA/PETG",
+      "material": "PLA"
+    },
+    "GFS06": {
+      "name": "Bambu Support for ABS",
+      "material": "ABS"
+    },
+    "GFS97": {
+      "name": "Generic BVOH",
+      "material": "BVOH"
+    },
+    "GFS98": {
+      "name": "Generic HIPS",
+      "material": "HIPS"
+    },
+    "GFS99": {
+      "name": "Generic PVA",
+      "material": "PVA"
+    },
+    "GFT01": {
+      "name": "Bambu PET-CF",
+      "material": "PET-CF"
+    },
+    "GFT02": {
+      "name": "Bambu PPS-CF",
+      "material": "PPS-CF"
+    },
+    "GFT97": {
+      "name": "Generic PPS",
+      "material": "PPS"
+    },
+    "GFT98": {
+      "name": "Generic PPS-CF",
+      "material": "PPS-CF"
+    },
+    "GFU00": {
+      "name": "Bambu TPU 95A HF",
+      "material": "TPU"
+    },
+    "GFU01": {
+      "name": "Bambu TPU 95A",
+      "material": "TPU"
+    },
+    "GFU02": {
+      "name": "Bambu TPU for AMS",
+      "material": "TPU-AMS"
+    },
+    "GFU03": {
+      "name": "Bambu TPU 90A",
+      "material": "TPU"
+    },
+    "GFU04": {
+      "name": "Bambu TPU 85A",
+      "material": "TPU"
+    },
+    "GFU06": {
+      "name": "Bambu TPU 75A(2.85mm)",
+      "material": "TPU"
+    },
+    "GFU97": {
+      "name": "Generic TPU(2.85mm)",
+      "material": "TPU"
+    },
+    "GFU98": {
+      "name": "Generic TPU for AMS",
+      "material": "TPU-AMS"
+    },
+    "GFU99": {
+      "name": "Generic TPU",
+      "material": "TPU"
+    }
+  }
+}

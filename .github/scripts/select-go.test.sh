@@ -53,6 +53,8 @@ expect true  backend/tests/fixtures/device-assertion-vectors.json
 expect true  backend/tests/fixtures/cost-refusal-vectors.json
 expect true  backend/tests/fixtures/unstorable-vectors.json
 expect true  test-fixtures/filament/tag-uid-vectors.json
+expect true  backend/scadbuddy/bambuddy/filament_ids.json
+expect false backend/scadbuddy/bambuddy/filament_ids.py
 expect false test-fixtures/filament/tag-uid-vectors.jsonx
 expect true  test-fixtures/inventory/invoice-text-wire.json
 expect false test-fixtures/inventory/invoice-text-wire.jsonx
