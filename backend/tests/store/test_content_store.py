@@ -316,6 +316,25 @@ async def test_a_claim_after_the_sweeps_snapshot_survives_only_when_touched_firs
     assert (store.index.get("claimed") is not None) is touch
 
 
+async def test_the_sweep_takes_a_layout_no_worker_read_for_the_grace(
+    tmp_path: Path, pool: Pool
+) -> None:
+    """#10278: nothing holds a print worker's layout in ``blob_refs``. A read sets its
+    row's ``touched_at`` (core's `blobstore` `readLayout`), and one nothing read for the
+    grace goes, object and row."""
+    store = local_content(tmp_path / "remote", pool)
+    for key in ("print-layout-read", "print-layout-unread"):
+        await store.put("layout", key.encode(), name="laid.3mf", scope=SCOPE, key=key)
+    _age(pool, "print-layout-read", "print-layout-unread")
+    await store.touch("print-layout-read")
+
+    removed = await sweep_content(store, BlobRefs(pool), grace=3600, now=time.time())
+
+    assert removed == ["print-layout-unread"]
+    assert store.index.get("print-layout-read") is not None
+    assert not await store.backend.exists(object_id(store, "layout", b"print-layout-unread"))
+
+
 async def test_the_sweep_leaves_another_backends_rows_alone(
     tmp_path: Path, pool: Pool, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -30,6 +30,7 @@ from scadbuddy.bambuddy import send as send_module
 from scadbuddy.bambuddy.file_slots import LAYOUT_ACTIVITY_TIMEOUT
 from scadbuddy.bambuddy.layout_child import ChildLayouts
 from scadbuddy.bambuddy.print_run import RunRoute, run_route
+from scadbuddy.bambuddy.shared_layouts import ApiLayouts
 from scadbuddy.core.pg_listener import PgListener
 from scadbuddy.core.secrets import load_kek
 from scadbuddy.core.settings import Settings
@@ -337,6 +338,8 @@ async def test_the_print_worker_lays_out_in_child_processes_and_keeps_no_repaire
     )
 
     assert isinstance(serving["layouts"], ChildLayouts)
+    # #10278: its layouts are kept for the other print workers, through the API.
+    assert isinstance(serving["layouts"]._shared, ApiLayouts)
     assert serving["keeps"] is False
     after = (send_module._LAYOUTS, repair_module.repairer(), repair_module._KEEPS_REMOTE)
     assert after == before
