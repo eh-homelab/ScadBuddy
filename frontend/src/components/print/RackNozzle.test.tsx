@@ -31,8 +31,18 @@ describe('RackNozzleLine (#836)', () => {
   })
 
   it('says Bambuddy picks when the algorithm leaves it to Bambuddy', () => {
-    render(<RackNozzleLine rack={{ ...rack, position: null, reason: null }} algorithm="bambuddy" />)
+    render(<RackNozzleLine rack={{ ...rack, position: null, reason: null }} algorithm="bambuddy" route="bambuddy" />)
     expect(screen.getByTestId('rack-nozzle-line')).toHaveTextContent('Right nozzle from the rack: Bambuddy picks at dispatch')
+  })
+
+  // #10313 — Bambuddy is an optional integration: only a print on its route names it.
+  it.each([
+    ['native', 'Right nozzle from the rack: the printer picks'],
+    [null, 'Right nozzle from the rack: picked when the print is sent'],
+  ] as const)('names no Bambuddy for that algorithm on the route %s', (route, text) => {
+    render(<RackNozzleLine rack={{ ...rack, position: null, reason: null }} algorithm="bambuddy" route={route} />)
+    expect(screen.getByTestId('rack-nozzle-line')).toHaveTextContent(text)
+    expect(screen.getByTestId('rack-nozzle-line')).not.toHaveTextContent('Bambuddy')
   })
 
   it('says when Glow could not be checked', () => {

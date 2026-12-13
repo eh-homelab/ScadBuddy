@@ -1826,7 +1826,7 @@ export function PrintPicker({
     (check.verdict?.prime_tower != null || check.primeTowerPending) && holdsMove(processOverrides, towerMove)
   const verdict = (
     <>
-      <RackNozzleLine rack={check.verdict?.rack} algorithm={rackAlgorithm} />
+      <RackNozzleLine rack={check.verdict?.rack} algorithm={rackAlgorithm} route={route} />
       <PrintVerdict verdict={checkVerdict} error={check.error} onRetry={check.reload} />
       {!sliced && (
         <TowerConflictNotice
@@ -2810,8 +2810,8 @@ export function PrintPicker({
                     <ul className="grid gap-1 text-xs text-muted-foreground" data-testid="lan-blocked">
                       {lanBlocked.map(({ row, block }) => (
                         <li key={row.id}>
-                          {/* #10295 — Bambuddy is named only while it lists printers of its own. */}
-                          {row.name} {printers.length > 0 ? 'is not in Bambuddy and cannot' : 'cannot'} print over the LAN yet:{' '}
+                          {/* #10295, #10313 — Bambuddy is named only while it lists printers of its own and the print takes its route. */}
+                          {row.name} {route === 'bambuddy' && printers.length > 0 ? 'is not in Bambuddy and cannot' : 'cannot'} print over the LAN yet:{' '}
                           {block.reasons.map((reason, index) => {
                             const said = lanBlockReason(reason, block.seen_at)
                             return (
@@ -3243,6 +3243,7 @@ export function PrintPicker({
                   )}
                   {!handing && !picker.advanced && (
                     <PrintOptionsDisclosure
+                      route={route}
                       heldOnly
                       known={remembered}
                       subject={subject}
@@ -3283,6 +3284,7 @@ export function PrintPicker({
                               algorithm={rackAlgorithm}
                               position={rackPosition}
                               algorithmUnsaved={algorithmUnsaved}
+                              route={route}
                               onAlgorithm={changeRackAlgorithm}
                               onPosition={(position) => setPicked(position === null ? null : { printerId, size, position })}
                             />
@@ -3339,6 +3341,7 @@ export function PrintPicker({
                           summary={filingSummary}
                         >
                           <PrintOptionsDisclosure
+                            route={route}
                             subject={subject}
                             printerId={printerId}
                             registryPrinter={registryPrinter}
