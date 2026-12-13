@@ -627,6 +627,21 @@ def test_kept_layouts_stay_within_their_room_as_layouts_are_replaced_and_dropped
     assert kept.read("fourth") == (True, b"1234")
 
 
+def test_a_kept_layout_whose_file_is_gone_gives_its_bytes_back(tmp_path: Path) -> None:
+    """A read that finds a kept layout's file gone drops the layout, and its bytes no
+    longer count against the room: the next layouts fit beside the one that stays."""
+    kept = layout_child._Kept(10, tmp_path)
+    kept.keep("gone", b"123456")
+    kept.keep("stays", b"1234")
+    kept._path("gone").unlink()
+
+    assert kept.read("gone") == (False, None)
+    kept.keep("next", b"123456")
+
+    assert kept.read("stays") == (True, b"1234")
+    assert kept.read("next") == (True, b"123456")
+
+
 def test_layouts_with_boxes_take_no_shared_store() -> None:
     """A layout found among the workers' shared ones has no boxes, so its judgement
     would parse the meshes in this process: the two are refused together."""
