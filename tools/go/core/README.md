@@ -1097,7 +1097,8 @@ store (`blobstore.LayoutCallers` names the source), so these bytes pass
 through core and no URL of the store is given. `PUT /layouts/{name}` takes the bytes as its body, at
 most `layoutMax` of them, with their SHA-256 in `X-Layout-Sha256`; `name` is the worker's
 `layout_key`, 64 hex digits. Core spools the body to a file under `/tmp` (at most `layoutSlots`
-bodies at once; a slot not free in time is a 503 `store_busy`), checks it against the
+bodies at once; a slot not free in time is a 503 `store_busy`, a body it cannot spool a 503
+`spool_unavailable`), checks it against the
 SHA-256 (422 `upload_mismatch`), stores it through `put` (below) and indexes it as the row
 `print-layout-<name>`; it answers `{sha256, size}`, and the same again when it is sent again.
 `GET /layouts/{name}` answers the bytes, with `X-Layout-Sha256` and `Content-Length`; core checks

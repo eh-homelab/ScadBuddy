@@ -567,15 +567,17 @@ def _of_step(error: ApiError, item: BatchItem) -> str:
 
 NOT_STARTED = "ScadBuddy could not start this file's print. Queue all again to retry."
 # Refused, so the row can be acted on, but a print may be queued (#3932 review): an
-# edit gives the next Queue all a new request, which starts a second one.
+# edit gives the next Queue all a new request, which starts a second one. Neither text
+# names Bambuddy's queue (#10295): the row does not say which route its print took, and
+# a LAN print is on the printer and in ScadBuddy's own queue.
 NOT_A_RUN = (
     "ScadBuddy started this file's print but could not read which run it is. Check"
-    " Bambuddy's queue first: if the print is there, remove this file rather than edit"
-    " or queue it again, or a second print starts."
+    " the printer and its print queue first: if the print is there, remove this file"
+    " rather than edit or queue it again, or a second print starts."
 )
 NOT_STARTED_AGAIN = (
-    "ScadBuddy could not start this file's print, twice. Check Bambuddy's queue, then"
-    " edit, skip or remove the file."
+    "ScadBuddy could not start this file's print, twice. Check the printer and its print"
+    " queue, then edit, skip or remove the file."
 )
 
 

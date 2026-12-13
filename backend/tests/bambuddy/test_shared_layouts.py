@@ -188,6 +188,7 @@ async def test_a_keep_that_fails_once_is_sent_again() -> None:
         (problem(409, "store_object_mismatch"), 1),
         (problem(503, "not_configured"), 1),
         (problem(507, "store_full"), 1),
+        (problem(503, "spool_unavailable"), 1),
         (problem(503, "store_unavailable"), TRIES),
         (httpx.Response(404), 1),
         (httpx.ConnectError("refused"), TRIES),
@@ -476,6 +477,32 @@ async def test_a_caller_does_not_wait_for_its_layouts_keep(payload: bytes, tmp_p
     slow.go.set()
     await worker.shared()
     assert (slow.kept, worker.shared_kept) == ([layout_key(payload, H2C, None)], 1)
+
+
+async def test_a_layout_made_while_a_keep_is_under_way_is_not_kept_there(
+    payload: bytes, tmp_path: Path
+) -> None:
+    """A slow store holds one layout's bytes for its keep, not every layout's (#10237)."""
+    other = _three_mf(tmp_path / "other.3mf", size=12.0)
+    slow = _SlowKeep()
+    worker = _worker(tmp_path, "a", slow)
+
+    first = await worker.laid_out(payload, H2C, None)
+    second = await worker.laid_out(other, H2C, None)
+
+    assert len(worker._sharing) == 1
+    slow.go.set()
+    await worker.shared()
+    assert slow.kept == [layout_key(payload, H2C, None)]
+    assert (worker.started, worker.shared_kept) == (2, 1)
+    # The layout that was not kept there is still this worker's own.
+    assert await worker.laid_out(other, H2C, None) == second != first
+    assert worker.started == 2
+    # With no keep under way, the next layout is kept there again.
+    third = _three_mf(tmp_path / "third.3mf", size=14.0)
+    await worker.laid_out(third, H2C, None)
+    await worker.shared()
+    assert slow.kept[-1] == layout_key(third, H2C, None)
 
 
 async def test_a_worker_that_stops_leaves_its_keeps(payload: bytes, tmp_path: Path) -> None:

@@ -338,6 +338,21 @@ Top to bottom, the dialog is:
   printer set in Settings, else the first active printer — skipping a remembered or
   Settings printer that is no longer active. Presets are only resolved for the H2C, so
   printing on any other model is refused before anything is sliced.
+  When the chosen printer is not idle, a notice in the dialog says what it does
+  (the job, its progress and the time left) and what **Print** does meanwhile. The notice
+  follows the printer while the dialog is open.
+  - A print over the LAN, while the printer prints or is paused: the print waits in
+    ScadBuddy's queue. It starts when that print has ended and someone says the plate is
+    clear. With **Queue when the printer is busy** off in Settings, the printer refuses a
+    new print, so **Print** is held until the printer has finished.
+  - A print over the LAN, while the printer holds a finished or failed print: with
+    **Queue when the printer is busy** and **Wait for a cleared plate between prints
+    over the LAN** both on, the print waits in ScadBuddy's queue until someone says the
+    plate is clear. Otherwise the notice says to clear the plate first.
+  - A print over the LAN to a printer that is offline: the notice says that ScadBuddy
+    has no report from it. The print fails unless the printer answers when it starts.
+  - A print through Bambuddy: Bambuddy's queue holds the print until the printer is
+    free, or back.
 - **Filament** — a spool-inventory picker. Loaded spools are
   marked with printer and AMS slot and listed first; an unloaded spool is still allowed,
   with a warning to load it first. Each slot's panel has a preset dropdown, in both modes, listing the
@@ -375,6 +390,11 @@ Top to bottom, the dialog is:
   Filament, so a color only a later plate uses gets a spool too.
 - **Print options** — Bambuddy's own queue-item options (manual start, waiting for
   filament, and the rest), remembered per print, per printer or per model as before.
+  The **Options** line and each option's row name the defaults as Bambuddy's only on a
+  print that goes through Bambuddy. On a print over the LAN, and until ScadBuddy knows the
+  route, they say "the defaults". The same holds for the rack's ranking that leaves the
+  pick to whoever sends the print: "Let Bambuddy pick" through Bambuddy, "Let the printer
+  pick" over the LAN.
 - **Repair the mesh** — a switch under Filament, off by default and remembered per
   model or library file. On, ScadBuddy repairs a copy of the file before the slice: it closes
   each part, removes loose specks and small floating starts, and trims what dips below

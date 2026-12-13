@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -233,6 +234,22 @@ func TestAKeepWaitsForASpoolSlot(t *testing.T) {
 		t.Fatal(status, got)
 	}
 	release[1]()
+}
+
+func TestAKeepCoreCannotSpoolSaysSo(t *testing.T) {
+	h := newHarness(t)
+	// No such directory: the spool's file cannot be made.
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
+	name := sum([]byte("a layout core has no room for"))
+	status, got := h.keepLayout(name, printer, []byte("a laid-out 3MF"), "")
+	// Not store_busy, which a worker sends again at once: no try goes better until core's
+	// disk does.
+	if status != 503 || got["reason"] != "spool_unavailable" {
+		t.Fatal(status, got)
+	}
+	if h.s3.puts != 0 || h.blobRow(LayoutKey(name)) != nil {
+		t.Fatal("a keep that was not spooled stored something")
+	}
 }
 
 func TestALayoutPastTheLimitIsRefused(t *testing.T) {

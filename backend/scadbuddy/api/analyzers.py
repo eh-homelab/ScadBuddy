@@ -35,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from scadbuddy.analyzers import builtin
 from scadbuddy.analyzers.apply import STALE_PROBLEM, UNVERIFIED_PROBLEM
+from scadbuddy.analyzers.builtin import lay_out_for_plate_fit
 from scadbuddy.analyzers.component import DecisionsDep
 from scadbuddy.analyzers.context import AnalysisContext, AnalysisRequest
 from scadbuddy.analyzers.decisions import DecisionStore, new_decision_id, valid_scope
@@ -469,6 +470,8 @@ async def analysis_context(
                     geometry_wait=geometry_wait,
                     stack=stack,
                 )
+                # The repaired copy is another file: plate fit's layout is its own (#10249).
+                await lay_out_for_plate_fit(context, geometry_wait)
             return context
         async with AsyncExitStack() as held:
             try:

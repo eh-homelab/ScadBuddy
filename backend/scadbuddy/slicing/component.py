@@ -211,9 +211,8 @@ async def _run(slicing: Slicing) -> AsyncIterator[None]:
     in_children = not (
         settings.temporal_worker_inprocess or settings.temporal_print_worker_inprocess
     )
-    laid_out = (
-        use_layouts(ChildLayouts(concurrent=API_LAYOUTS, boxes=True)) if in_children else None
-    )
+    children = ChildLayouts(concurrent=API_LAYOUTS, boxes=True) if in_children else None
+    laid_out = use_layouts(children) if children is not None else None
     # And reads its large files' facts in worker processes (#10293).
     fact_workers = FactWorkers() if in_children else None
     facts = use_fact_workers(fact_workers) if in_children else None
@@ -223,8 +222,9 @@ async def _run(slicing: Slicing) -> AsyncIterator[None]:
         if fact_workers is not None:
             use_fact_workers(facts)
             fact_workers.close()
-        if in_children:
+        if children is not None:
             use_layouts(laid_out)
+            await children.aclose()
         use_analyser(analysed)
         use_repairer(replaced)
         adopting.cancel()

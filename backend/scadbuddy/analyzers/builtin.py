@@ -1061,6 +1061,13 @@ async def _fit(payload: bytes, key: tuple[str, PlateGeometry, bool, bool]) -> No
             raise _LayoutRefusedError(refused.detail) from None
         _keep_plate_problem(key, refused.detail)
         return
+    except Exception as error:
+        # The layout raised something else (a file `replate_3mf` cannot read), or its
+        # process gave no answer. Only plate fit is not judged: the other checks run.
+        logger.warning("plate fit's layout failed: %s", type(error).__name__)
+        raise _LayoutRefusedError(
+            f"The file could not be laid out for the printer: {error}"
+        ) from None
     _keep_plate_problem(key, None)
 
 
@@ -1110,7 +1117,10 @@ async def lay_out_for_plate_fit(context: AnalysisContext, wait: float | None = N
     if isinstance(failed, _LayoutRefusedError):
         context.unavailable["plate"] = str(failed)
     elif failed is not None:
-        raise failed
+        # The thread's replate raised (a file it cannot read): only plate fit is not
+        # judged, and the other checks run.
+        logger.warning("plate fit's layout failed: %s", type(failed).__name__)
+        context.unavailable["plate"] = f"The file could not be laid out for the printer: {failed}"
 
 
 def _tower_room(context: AnalysisContext, payload: bytes | None) -> tuple[bool, bool]:
