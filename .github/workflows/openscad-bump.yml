@@ -18,8 +18,12 @@ name: OpenSCAD Bump
 
 on:
   schedule:
-    # Mondays, after the Sunday nightlies and before Dependabot's 04:00 run.
-    - cron: "17 3 * * 1"
+    # Daily. The trixie `dev.<date>` images have no fixed day: from 2026-11-16
+    # to 2026-12-07 they were published on Mondays and Tuesdays, mostly around
+    # 07:50 UTC, once at 22:35 UTC. A Monday 03:17 UTC run came before
+    # Monday's image, and it never saw a Tuesday image until the next week.
+    # 09:17 UTC finds a morning image on the same day, an evening one the next day.
+    - cron: "17 9 * * *"
   workflow_dispatch:
 
 permissions:
@@ -64,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           branch="chore/openscad-$TAG"
-          # One PR per nightly: a rerun, or next week's run while this one is
+          # One PR per nightly: a rerun, or the next day's run while this one is
           # still open, finds the branch and leaves it alone.
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
             echo "$branch already exists; nothing to do."

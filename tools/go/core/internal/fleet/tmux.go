@@ -7,7 +7,9 @@ package fleet
 // over its own fleet-rotator routes. A send's text leaves core only in the claim's answer, which
 // clears it. Send is remote code execution on the machine by design: it is off by default, only
 // for the machine's owner unless a setting says any person, and its audit keeps the text's
-// length and SHA-256, never the text.
+// length and SHA-256, never the text. A capture (#9904) reads a session's pane for a read-only view:
+// it is gated as a send, fleetd reports the pane's text with its result, and the person's next read
+// takes the text and deletes the row. No audit names a capture.
 
 import (
 	"context"
@@ -57,6 +59,10 @@ const (
 	sendTextMax = 8000
 	// sendBodyMax bounds a send's body: the text as JSON escapes, and the machine id.
 	sendBodyMax = 64 << 10
+	// captureTextMax is the most characters of a pane's text a capture reports.
+	captureTextMax = 256 << 10
+	// resultBodyMax bounds a result: a capture's text as JSON escapes, and the other fields.
+	resultBodyMax = 2 << 20
 	// remoteControlMax is the most sessions one rotation's Remote Control result names.
 	remoteControlMax = 500
 )
@@ -119,7 +125,7 @@ func TmuxRoutes(pool *pgxpool.Pool) []crud.Route {
 	return []crud.Route{
 		{Method: "GET", Path: "/machines/{machine_id}/commands", Handle: s.pending},
 		{Method: "POST", Path: "/machines/{machine_id}/commands/{id}/claim", Handle: s.claim},
-		{Method: "POST", Path: "/machines/{machine_id}/commands/{id}/result", Handle: s.result, MaxBody: smallBodyMax},
+		{Method: "POST", Path: "/machines/{machine_id}/commands/{id}/result", Handle: s.result, MaxBody: resultBodyMax},
 		{Method: "PUT", Path: "/rotations/{id}/remote-control", Handle: s.remoteControl, MaxBody: rotationBodyMax},
 	}
 }
@@ -127,7 +133,7 @@ func TmuxRoutes(pool *pgxpool.Pool) []crud.Route {
 // rotationBodyMax bounds a Remote Control result: up to remoteControlMax small objects.
 const rotationBodyMax = 128 << 10
 
-// TmuxPublic are a person's routes (class person): spawn, send, and the Fleet page's read. They
+// TmuxPublic are a person's routes (class person): spawn, send, capture, and the Fleet page's read. They
 // set auth.Route.PersonAlso like the other fleet routes, so the callers the setting
 // auth.PersonAlsoSetting names (a delegated session, a write token, an anonymous caller) give
 // them too. Empty by default: then only a person signed in themselves does. A send is remote
@@ -141,6 +147,7 @@ func TmuxPublic(pool *pgxpool.Pool) []auth.Public {
 	return []auth.Public{
 		person("POST", "/api/v1/fleet/machines/{machine_id}/tmux-sessions", s.spawn, smallBodyMax*4+pathMax),
 		person("POST", "/api/v1/fleet/sessions/{session_id}/tmux-send", s.send, sendBodyMax),
+		person("POST", "/api/v1/fleet/sessions/{session_id}/tmux-capture", s.capture, smallBodyMax),
 		person("GET", "/api/v1/fleet/tmux", s.read, 0),
 	}
 }
@@ -191,8 +198,8 @@ func personMay(ctx context.Context, tx pgx.Tx, mine bool) (bool, error) {
 	return SettingOn(ctx, tx, TmuxAnyPersonSetting)
 }
 
-// clearExpiredTexts clears the text of every machine's send that expired unclaimed. Each enqueue
-// (a spawn or a send), each list of a machine's commands, each fleetd's rescan poll and each Fleet page read
+// clearExpiredTexts clears the text of every machine's send that expired unclaimed, and deletes
+// every expired capture with the pane text it may hold. Each enqueue (a spawn, a send or a capture), each list of a machine's commands, each fleetd's rescan poll and each Fleet page read
 // runs it, and so does the activity TextExpiryActivity every TextExpiryEvery (text_expiry.go).
 func clearExpiredTexts(ctx context.Context, q execer) error {
 	_, err := clearTexts(ctx, q)
@@ -207,6 +214,11 @@ type execer interface {
 func clearTexts(ctx context.Context, q execer) (int64, error) {
 	tag, err := q.Exec(ctx, `UPDATE fleet_machine_commands SET text = NULL
 		WHERE text IS NOT NULL AND requested_at < now() - $1::interval`, commandAge)
+	if err != nil {
+		return 0, err
+	}
+	_, err = q.Exec(ctx, `DELETE FROM fleet_machine_commands
+		WHERE kind = 'capture' AND requested_at < now() - $1::interval`, commandAge)
 	return tag.RowsAffected(), err
 }
 
@@ -382,18 +394,8 @@ func (s *tmuxCommands) send(r *http.Request) (any, error) {
 		if err := mayCommand(ctx, tx, machine, principal, TmuxSendSetting); err != nil {
 			return err
 		}
-		var live, pane bool
-		err := tx.QueryRow(ctx, `SELECT live, tmux_pane IS NOT NULL FROM fleet_session_hosts
-			WHERE session_id = $1 AND machine_id = $2`, session, machine).Scan(&live, &pane)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return httpx.WithReason(http.StatusNotFound, "that session has no row on that machine", "unknown-session")
-		}
-		if err != nil {
+		if err := inTmux(ctx, tx, session, machine); err != nil {
 			return err
-		}
-		if !live || !pane {
-			return httpx.WithReason(http.StatusUnprocessableEntity,
-				"that session is not a live session in a tmux pane on that machine", "not-in-tmux")
 		}
 		out, err = enqueue(ctx, tx, machine, `INSERT INTO fleet_machine_commands (id, machine_id, kind, session_id,
 			text, text_length, text_sha256, requested_by)
@@ -408,6 +410,96 @@ func (s *tmuxCommands) send(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// paneView is a capture read's answer: state waiting (no capture has answered since the last read),
+// done (pane is the pane's text) or failed (reason is fleetd's, such as pane-gone).
+type paneView struct {
+	State      string     `json:"state"`
+	Pane       *string    `json:"pane"`
+	Reason     *string    `json:"reason"`
+	CapturedAt *crud.Time `json:"captured_at"`
+}
+
+// capture is a read-only view of session's tmux pane on {machine_id}, gated exactly as a send
+// (mayCommand with TmuxSendSetting, and a live row with a pane). It takes the newest answered
+// capture this person asked for, deleting it and its text, and asks fleetd for the next one unless
+// one is in flight. The pane's text is never logged or audited.
+func (s *tmuxCommands) capture(r *http.Request) (any, error) {
+	principal, err := person(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	session, err := crud.Params{"session_id": r.PathValue("session_id")}.UUID("session_id")
+	if err != nil {
+		return nil, err
+	}
+	b, err := crud.ReadBody(r, "machine_id")
+	if err != nil {
+		return nil, err
+	}
+	machine := b.Match("machine_id", 64, 64, machinePattern)
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	out := paneView{State: "waiting"}
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := mayCommand(ctx, tx, machine, principal, TmuxSendSetting); err != nil {
+			return err
+		}
+		if err := inTmux(ctx, tx, session, machine); err != nil {
+			return err
+		}
+		mine := `kind = 'capture' AND session_id = $1 AND machine_id = $2 AND requested_by = $3`
+		var (
+			state  string
+			ended  *time.Time
+			answer = tx.QueryRow(ctx, `WITH gone AS (DELETE FROM fleet_machine_commands WHERE `+mine+`
+					AND state IN ('done', 'failed') RETURNING state, text, reason, done_at)
+				SELECT state, text, reason, done_at FROM gone ORDER BY done_at DESC LIMIT 1`, session, machine, principal)
+		)
+		err := answer.Scan(&state, &out.Pane, &out.Reason, &ended)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return err
+		default:
+			out.State, out.CapturedAt = state, crud.TimeOf(ended)
+		}
+		var inFlight bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_machine_commands WHERE `+mine+`
+			AND state IN ('pending', 'claimed') AND requested_at >= now() - $4::interval)`,
+			session, machine, principal, commandAge).Scan(&inFlight); err != nil || inFlight {
+			return err
+		}
+		_, err = enqueue(ctx, tx, machine, `INSERT INTO fleet_machine_commands (id, machine_id, kind, session_id,
+			requested_by) VALUES (gen_random_uuid(), $1, 'capture', $2, $3)`, machine, session, principal)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// inTmux is nil when session has a live row on machine that names a pane: 404 unknown-session with
+// no row, 422 not-in-tmux otherwise.
+func inTmux(ctx context.Context, tx pgx.Tx, session, machine string) error {
+	var live, pane bool
+	err := tx.QueryRow(ctx, `SELECT live, tmux_pane IS NOT NULL FROM fleet_session_hosts
+		WHERE session_id = $1 AND machine_id = $2`, session, machine).Scan(&live, &pane)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return httpx.WithReason(http.StatusNotFound, "that session has no row on that machine", "unknown-session")
+	}
+	if err != nil {
+		return err
+	}
+	if !live || !pane {
+		return httpx.WithReason(http.StatusUnprocessableEntity,
+			"that session is not a live session in a tmux pane on that machine", "not-in-tmux")
+	}
+	return nil
 }
 
 // paneOf is a live session's tmux pane on a machine, for the Fleet page.
@@ -484,7 +576,7 @@ func (s *tmuxCommands) read(r *http.Request) (any, error) {
 		return nil, err
 	}
 	commands, err := queryAll(ctx, s.Pool, collectCommand, `SELECT `+commandSelect+`
-		FROM fleet_machine_commands c ORDER BY c.requested_at DESC, c.id LIMIT $1`, commandsShown)
+		FROM fleet_machine_commands c WHERE c.kind <> 'capture' ORDER BY c.requested_at DESC, c.id LIMIT $1`, commandsShown)
 	if err != nil {
 		return nil, err
 	}
@@ -598,9 +690,9 @@ func (s *tmuxCommands) claim(r *http.Request, p crud.Params) (any, error) {
 		if state != "pending" || !fresh {
 			return httpx.WithReason(http.StatusConflict, "that command is not waiting: it ran, or it expired", "not-pending")
 		}
-		setting := TmuxSpawnSetting
-		if kind == "send" {
-			setting = TmuxSendSetting
+		setting := TmuxSendSetting
+		if kind == "spawn" {
+			setting = TmuxSpawnSetting
 		}
 		on, err := SettingOn(ctx, tx, setting)
 		if err != nil {
@@ -657,7 +749,8 @@ var (
 	errTmuxNotAllowed = errors.New("tmux-not-allowed")
 )
 
-// result records how a claimed command ended: {result: done|failed, reason, tmux_session}. It is
+// result records how a claimed command ended: {result: done|failed, reason, tmux_session, text}. text
+// is a capture's pane text, kept until the person's read (capture); any other kind's is 422. It is
 // idempotent: the same result again changes nothing, and a command that is not claimed is 409.
 func (s *tmuxCommands) result(r *http.Request, p crud.Params) (any, error) {
 	machine, err := p.Match("machine_id", machinePattern)
@@ -668,13 +761,14 @@ func (s *tmuxCommands) result(r *http.Request, p crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := crud.ReadBody(r, "result", "reason", "tmux_session")
+	b, err := crud.ReadBody(r, "result", "reason", "tmux_session", "text")
 	if err != nil {
 		return nil, err
 	}
 	result := b.Choice("result", "done", "failed")
 	reason := b.OptText("reason", 1, 64, reasonPattern)
 	name := b.OptText("tmux_session", 1, 64, tmuxNamePatten)
+	pane := b.OptText("text", 0, captureTextMax, nil)
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
@@ -684,19 +778,22 @@ func (s *tmuxCommands) result(r *http.Request, p crud.Params) (any, error) {
 		if err := OwnMachine(ctx, tx, r, machine); err != nil {
 			return err
 		}
-		var state string
-		err := tx.QueryRow(ctx, `SELECT state FROM fleet_machine_commands WHERE id = $1 AND machine_id = $2 FOR UPDATE`,
-			id, machine).Scan(&state)
+		var kind, state string
+		err := tx.QueryRow(ctx, `SELECT kind, state FROM fleet_machine_commands WHERE id = $1 AND machine_id = $2 FOR UPDATE`,
+			id, machine).Scan(&kind, &state)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.WithReason(http.StatusNotFound, "this machine has no command of that id", "unknown-command")
 		}
 		if err != nil {
 			return err
 		}
+		if pane != nil && kind != "capture" {
+			return httpx.Invalid(httpx.Issue{Loc: []string{"body", "text"}, Msg: "Value error, only a capture reports a text"})
+		}
 		switch {
 		case state == "claimed":
 			_, err = tx.Exec(ctx, `UPDATE fleet_machine_commands SET state = $2, reason = $3,
-				tmux_session = COALESCE($4, tmux_session), done_at = now() WHERE id = $1`, id, result, reason, name)
+				tmux_session = COALESCE($4, tmux_session), text = $5, done_at = now() WHERE id = $1`, id, result, reason, name, pane)
 			if err != nil {
 				return err
 			}

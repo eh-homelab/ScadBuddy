@@ -2,8 +2,8 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { resetRealtime } from '../lib/realtime'
-import { FLEET_SESSION_ID, addFleetSessionEdit, appendFleetSessionEvents, growFleetSessionFile, setPendingChunks } from '../mocks/features/fleetSession'
-import { notAPerson, putInTmux, refuseTmux, setFleetTmux, tmuxCommands } from '../mocks/features/fleetTmux'
+import { FLEET_SESSION_ID, addFleetSessionEdit, appendFleetSessionEvents, growFleetSessionFile, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
+import { notAPerson, paneCaptures, putInTmux, refuseTmux, setFleetTmux, setPaneCapture, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { FleetSessionPage, TOUCHES_RECOUNT_MS } from './FleetSessionPage'
@@ -304,3 +304,79 @@ it('keeps the Messages tab’s state while another tab is shown (#9451)', async 
   await user.click(screen.getByRole('tab', { name: 'Messages' }))
   expect(within(agent).getByRole('list', { name: 'Subagent messages' })).toBeVisible()
 })
+
+// #9904 — the Terminal tab: a read-only view of the session's tmux pane, gated as a send.
+const pane = () => screen.findByLabelText(`The tmux pane of session ${label} on newoldboy`)
+
+it('shows the session’s tmux pane with its colors, and reads it only while the tab is open', async () => {
+  setFleetTmux({ send: true })
+  putInTmux(FLEET_SESSION_ID)
+  const { user } = open()
+  await screen.findByRole('list', { name: 'Messages' })
+  expect(paneCaptures()).toBe(0)
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  const view = await pane()
+  expect(view).toHaveTextContent('> run the tests')
+  expect(view).toHaveTextContent('Bash(go test ./...)')
+  const prompt = within(view).getByText('>')
+  expect(prompt).toHaveStyle({ color: '#00cd00' })
+  expect(prompt.style.fontWeight).toBe('bold')
+  expect(view.innerHTML).not.toContain('\x1b')
+  // It is a view only: no control types from it.
+  expect(within(screen.getByRole('region', { name: 'Terminal on newoldboy' })).queryByRole('textbox')).not.toBeInTheDocument()
+
+  await waitFor(() => expect(paneCaptures()).toBeGreaterThanOrEqual(2), { timeout: 5_000 })
+  await user.click(screen.getByRole('tab', { name: 'Messages' }))
+  const reads = paneCaptures()
+  await new Promise((resolve) => setTimeout(resolve, 2_500))
+  expect(paneCaptures()).toBe(reads)
+}, 15_000)
+
+it('says “not in tmux” for a session that is not in a tmux pane, and reads nothing', async () => {
+  setFleetTmux({ send: true })
+  notInTmux()
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  expect(await screen.findByText(/^Not in tmux/)).toBeInTheDocument()
+  expect(paneCaptures()).toBe(0)
+})
+
+it('shows no terminal where the person may not send, and says why', async () => {
+  putInTmux(FLEET_SESSION_ID)
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  expect(await screen.findByText(/Viewing a terminal is off/)).toBeInTheDocument()
+  expect(paneCaptures()).toBe(0)
+})
+
+it('shows no terminal on another person’s machine', async () => {
+  setFleetTmux({ send: true })
+  putInTmux(FLEET_SESSION_ID)
+  refuseTmux()
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  expect(await screen.findByText(/Only the person whose token registered this machine may view its terminal/)).toBeInTheDocument()
+  expect(paneCaptures()).toBe(0)
+})
+
+it('says when the pane is gone', async () => {
+  setFleetTmux({ send: true })
+  putInTmux(FLEET_SESSION_ID)
+  setPaneCapture({ state: 'failed', pane: null, reason: 'pane-gone' })
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  expect(await screen.findByText('Could not read the terminal: the tmux pane is gone')).toBeInTheDocument()
+})
+
+it('says when fleetd has not answered for a while', async () => {
+  setFleetTmux({ send: true })
+  putInTmux(FLEET_SESSION_ID)
+  setPaneCapture({ state: 'waiting', pane: null, reason: null })
+  const now = vi.spyOn(Date, 'now')
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  expect(await screen.findByText('Waiting for fleetd to read the pane')).toBeInTheDocument()
+  now.mockReturnValue(Date.now() + 31_000)
+  expect(await screen.findByText(/has not answered for 31 seconds: fleetd may be offline/, undefined, { timeout: 5_000 })).toBeInTheDocument()
+  now.mockRestore()
+}, 15_000)

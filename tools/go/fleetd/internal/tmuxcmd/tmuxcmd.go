@@ -1,12 +1,14 @@
 // Package tmuxcmd runs a person's tmux commands on this machine (#9413, spec
 // 2026-12-01-fleet-tmux-sessions-design §3 and §5): spawn, Claude Code in a new detached tmux
-// session, and send, text typed into a live session's tmux pane. core's rescan read says how many
+// session, send, text typed into a live session's tmux pane, and capture (#9904), a live session's
+// pane read for a person's read-only view. core's rescan read says how many
 // wait; Run lists them, claims each once (a send's text comes only in the claim's answer), runs it
 // and reports the result. A report that fails is sent again at the next poll; a command is never
 // run twice.
 package tmuxcmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -16,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
@@ -32,11 +35,18 @@ type Command struct {
 	Text        *string `json:"text"`
 }
 
-// Result is how a command ended: Result done or failed, Reason a short code.
+// CaptureTextMax is the most a capture reports, in bytes: core's captureTextMax
+// (tools/go/core/internal/fleet/tmux.go), which counts characters, so a text of this many bytes
+// is never over it.
+const CaptureTextMax = 256 << 10
+
+// Result is how a command ended: Result done or failed, Reason a short code. Text is a capture's
+// pane text.
 type Result struct {
-	Result      string `json:"result"`
-	Reason      string `json:"reason,omitempty"`
-	TmuxSession string `json:"tmux_session,omitempty"`
+	Result      string  `json:"result"`
+	Reason      string  `json:"reason,omitempty"`
+	TmuxSession string  `json:"tmux_session,omitempty"`
+	Text        *string `json:"text,omitempty"`
 }
 
 // Core is core's command routes for this machine.
@@ -139,7 +149,9 @@ func (r *Runner) Run(ctx context.Context, waiting int64) {
 		res := r.run(ctx, claimed)
 		slog.Info("fleetd: ran a tmux command a person asked for", "command", c.ID, "kind", claimed.Kind,
 			"result", res.Result, "reason", res.Reason)
-		if err := r.o.Core.Report(ctx, c.ID, res); err != nil && transient(err) {
+		// A capture's report is not kept to send again: its pane text stays in memory no longer than
+		// one report, and the view asks for a new capture.
+		if err := r.o.Core.Report(ctx, c.ID, res); err != nil && transient(err) && claimed.Kind != "capture" {
 			r.unsent[c.ID] = res
 		}
 	}
@@ -147,7 +159,7 @@ func (r *Runner) Run(ctx context.Context, waiting int64) {
 
 func failed(reason string) Result { return Result{Result: "failed", Reason: reason} }
 
-// run runs one claimed command. It never logs a send's text.
+// run runs one claimed command. It never logs a send's text or a capture's.
 func (r *Runner) run(ctx context.Context, c Command) Result {
 	if r.o.Off {
 		return failed("tmux-off")
@@ -157,6 +169,8 @@ func (r *Runner) run(ctx context.Context, c Command) Result {
 		return r.send(ctx, c)
 	case "spawn":
 		return r.spawn(ctx, c)
+	case "capture":
+		return r.capture(ctx, c)
 	}
 	return failed("unknown-kind")
 }
@@ -175,28 +189,73 @@ func reasonOfTmux(err error) string {
 	return "tmux-failed"
 }
 
-// send types the text into the pane of the session's live process, found again from /proc now.
-func (r *Runner) send(ctx context.Context, c Command) Result {
-	if c.SessionID == nil || c.Text == nil || *c.Text == "" {
-		return failed("no-text")
-	}
+// paneOf is the pane of session's live process, found again from /proc now, or the failed result.
+func (r *Runner) paneOf(ctx context.Context, session string) (tmux.Pane, *Result) {
 	pid := 0
 	for _, row := range r.o.Rows() {
-		if row.Live && row.SessionID == strings.ToLower(*c.SessionID) && row.PID > 0 {
+		if row.Live && row.SessionID == strings.ToLower(session) && row.PID > 0 {
 			pid = row.PID
 		}
 	}
 	if pid == 0 {
-		return failed("session-not-live")
+		res := failed("session-not-live")
+		return tmux.Pane{}, &res
 	}
 	p, err := tmux.Find(ctx, r.o.Tmux, r.o.ProcRoot, pid)
 	if err != nil {
-		return failed(reasonOfTmux(err))
+		res := failed(reasonOfTmux(err))
+		return tmux.Pane{}, &res
+	}
+	return p, nil
+}
+
+// send types the text into the pane of the session's live process.
+func (r *Runner) send(ctx context.Context, c Command) Result {
+	if c.SessionID == nil || c.Text == nil || *c.Text == "" {
+		return failed("no-text")
+	}
+	p, res := r.paneOf(ctx, *c.SessionID)
+	if res != nil {
+		return *res
 	}
 	if err := tmux.Submit(ctx, r.o.Tmux, p, *c.Text); err != nil {
 		return failed("tmux-failed")
 	}
 	return Result{Result: "done"}
+}
+
+// capture reads the visible pane of the session's live process, with its colors, and types nothing.
+func (r *Runner) capture(ctx context.Context, c Command) Result {
+	if c.SessionID == nil {
+		return failed("no-session")
+	}
+	p, res := r.paneOf(ctx, *c.SessionID)
+	if res != nil {
+		return *res
+	}
+	out, err := tmux.Capture(ctx, r.o.Tmux, p)
+	if err != nil {
+		return failed(reasonOfTmux(err))
+	}
+	text := string(lastLines(out, CaptureTextMax))
+	return Result{Result: "done", Text: &text}
+}
+
+// lastLines is the end of out in at most most bytes: the whole lines after the first line break
+// in that tail, so the cut splits no escape sequence and no UTF-8 rune. A tail with no line break
+// starts at its first rune.
+func lastLines(out []byte, most int) []byte {
+	if len(out) <= most {
+		return out
+	}
+	tail := out[len(out)-most:]
+	if i := bytes.IndexByte(tail, '\n'); i >= 0 && i < len(tail)-1 {
+		return tail[i+1:]
+	}
+	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+		tail = tail[1:]
+	}
+	return tail
 }
 
 // inHome is dir resolved (every symbolic link followed) when it is a directory under home, else "".

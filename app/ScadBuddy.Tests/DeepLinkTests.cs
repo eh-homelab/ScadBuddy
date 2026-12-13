@@ -43,6 +43,23 @@ public class DeepLinkTests
 		Assert.NotEqual(DeepLink.OriginOf(new Uri("https://scadbuddy.example/")), DeepLink.OriginOf(new Uri("https://scädbuddy.example/")));
 	}
 
+	[Theory]
+	// #10359: a task text's link on the web view's own origin opens in the app.
+	[InlineData("https://sb.example/filament/labels?ids=a%2Cb")]
+	[InlineData("https://SB.example:443/x")]
+	public void ALinkOnTheOwnOriginOpensInTheApp(string link) =>
+		Assert.True(DeepLink.OpensInApp(new Uri(link), "https://sb.example"));
+
+	[Theory]
+	[InlineData("http://sb.example/x")]
+	[InlineData("https://sb.example:8443/x")]
+	[InlineData("https://other.example/x")]
+	[InlineData("https://sb.example.other.example/x")]
+	[InlineData("https://sb.example@other.example/x")]
+	[InlineData("ftp://sb.example/x")]
+	public void ALinkOnAnotherOriginOpensOutsideTheApp(string link) =>
+		Assert.False(DeepLink.OpensInApp(new Uri(link), "https://sb.example"));
+
 	[Fact]
 	public void TheOriginKeepsAPortThatIsNotTheDefault()
 	{

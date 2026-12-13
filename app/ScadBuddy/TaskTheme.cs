@@ -59,6 +59,13 @@ static class TaskTheme
 		return label;
 	}
 
+	/// <summary>A link in a task's text: amber and underlined, as the web's Markdown.tsx (<c>text-primary underline</c>).</summary>
+	public static void Link(Span span)
+	{
+		span.TextDecorations = TextDecorations.Underline;
+		span.SetAppThemeColor(Span.TextColorProperty, Amber, AmberDark);
+	}
+
 	/// <summary>The screen's one action: full width, amber.</summary>
 	public static Button Primary(string text)
 	{

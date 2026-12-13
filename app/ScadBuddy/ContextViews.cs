@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 namespace ScadBuddy;
 
 /// <summary>
@@ -8,12 +6,12 @@ namespace ScadBuddy;
 /// phone), an expected weight, and any other item as names and values. All of it is text and
 /// views, never markup.
 /// </summary>
-static partial class ContextViews
+static class ContextViews
 {
-	public static View For(ContextBlock block, string taskId) => block switch
+	public static View For(ContextBlock block, string taskId, Action<Uri> openLink) => block switch
 	{
 		EntityBlock entity => Entity(entity),
-		TextBlock text => Text(text.Text),
+		TextBlock text => Text(text.Text, openLink),
 		ImageBlock image => Image(image, taskId),
 		TableBlock table => Table(table),
 		ChecklistBlock list => Checklist(list),
@@ -34,44 +32,38 @@ static partial class ContextViews
 		return TaskTheme.Card(grid);
 	}
 
-	[GeneratedRegex(@"\*\*(.+?)\*\*|__(.+?)__|\*(.+?)\*|_(.+?)_|`(.+?)`")]
-	private static partial Regex Emphasis();
-
-	/// <summary>Markdown as plain paragraphs, lists and emphasis (spec §6.4): no links, no markup.</summary>
-	static View Text(string markdown)
+	/// <summary>
+	/// Markdown as paragraphs, lists, emphasis and links (spec §6.4, #10359; parsed by
+	/// <see cref="TaskText"/>), never markup. A link is underlined text in the primary colour that
+	/// keeps its emphasis; a tap hands its address to <paramref name="openLink"/>.
+	/// </summary>
+	static View Text(string markdown, Action<Uri> openLink)
 	{
 		var stack = new VerticalStackLayout { Spacing = 8 };
-		foreach (var paragraph in Regex.Split(markdown.Replace("\r", ""), "\n\\s*\n"))
+		foreach (var runs in TaskText.Paragraphs(markdown))
 		{
-			var lines = paragraph.Split('\n').Select(l => Regex.Replace(l.TrimEnd(), @"^\s*([-*+]|\d+\.)\s+", m => m.Value.Trim() is "-" or "*" or "+" ? "•  " : m.Value.TrimStart()));
-			var label = new Label { FontSize = 16, LineBreakMode = LineBreakMode.WordWrap, FormattedText = Spans(string.Join("\n", lines).TrimStart('#', ' ')) };
-			stack.Add(label);
+			var formatted = new FormattedString();
+			foreach (var run in runs) formatted.Spans.Add(SpanOf(run, openLink));
+			stack.Add(new Label { FontSize = 16, LineBreakMode = LineBreakMode.WordWrap, FormattedText = formatted });
 		}
 		return stack;
 	}
 
-	static FormattedString Spans(string text)
+	static Span SpanOf(TextRun run, Action<Uri> openLink)
 	{
-		var formatted = new FormattedString();
-		var at = 0;
-		foreach (Match m in Emphasis().Matches(text))
+		var span = new Span
 		{
-			if (m.Index > at) formatted.Spans.Add(Plain(text[at..m.Index]));
-			var span = Plain(m.Groups.Cast<Group>().Skip(1).First(g => g.Success).Value);
-			if (m.Value.StartsWith("**") || m.Value.StartsWith("__")) span.FontAttributes = FontAttributes.Bold;
-			else if (m.Value.StartsWith('`')) span.FontFamily = "monospace";
-			else span.FontAttributes = FontAttributes.Italic;
-			formatted.Spans.Add(span);
-			at = m.Index + m.Length;
+			Text = run.Text,
+			FontAttributes = (run.Bold ? FontAttributes.Bold : FontAttributes.None) | (run.Italic ? FontAttributes.Italic : FontAttributes.None),
+		};
+		if (run.Code) span.FontFamily = "monospace";
+		if (run.Link is not { } link)
+		{
+			span.SetAppThemeColor(Span.TextColorProperty, Color.FromArgb("#0A0A0A"), Color.FromArgb("#FAFAFA"));
+			return span;
 		}
-		if (at < text.Length) formatted.Spans.Add(Plain(text[at..]));
-		return formatted;
-	}
-
-	static Span Plain(string text)
-	{
-		var span = new Span { Text = text };
-		span.SetAppThemeColor(Span.TextColorProperty, Color.FromArgb("#0A0A0A"), Color.FromArgb("#FAFAFA"));
+		TaskTheme.Link(span);
+		span.GestureRecognizers.Add(new TapGestureRecognizer { Command = new Command(() => openLink(link)) });
 		return span;
 	}
 
