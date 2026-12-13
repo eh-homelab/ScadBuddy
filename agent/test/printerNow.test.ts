@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { components } from '../src/api/schema.js'
-import { printerNowNote } from '../src/tools/printerNow.js'
+import { readFileSync } from 'node:fs'
+import { printerNowHolds, printerNowKind, printerNowNote, type PrinterNowFacts, type PrinterNowKind } from '../src/tools/printerNow.js'
 
 type PrinterNow = components['schemas']['PrinterNow']
 
@@ -58,6 +59,13 @@ describe('printerNowNote', () => {
     if (native) expect(note?.note).not.toMatch(/Bambuddy/)
   })
 
+  it('says to check a plate that ScadBuddy could not read', () => {
+    const unread = { ...IDLE, activity: 'unknown', state: null, awaiting_plate_clear: null, lan_print: null } as PrinterNow
+    expect(printerNowNote(false, unread)?.note).toBe(
+      'ScadBuddy could not tell whether the plate of H2C is clear. Check it before the next print starts.',
+    )
+  })
+
   it('names no job, progress or time the printer does not report', () => {
     const bare = { ...PRINTING, job_name: null, progress: null, remaining_minutes: null } as PrinterNow
     expect(printerNowNote(true, bare)?.note).toMatch(/^H2C is printing a print\. This print waits/)
@@ -67,5 +75,20 @@ describe('printerNowNote', () => {
     const note = printerNowNote(true, { ...PRINTING, lan_print: null } as PrinterNow)
     expect(note).toMatchObject({ refused: false })
     expect(note?.note).toMatch(/ScadBuddy reads the printer again when the print starts\.$/)
+  })
+})
+
+// The rule the print dialog shares (`frontend/src/components/print/printerNow.ts`), held to one vector file.
+describe('printerNowKind and the shared vectors', () => {
+  const { cases } = JSON.parse(
+    readFileSync(`${import.meta.dirname}/../../test-fixtures/print/printer-now-vectors.json`, 'utf8'),
+  ) as { cases: { name: string; native: boolean; printer: PrinterNowFacts; kind: PrinterNowKind | null; holds: boolean }[] }
+
+  it.each(cases)('$name', ({ native, printer, kind, holds }) => {
+    expect(printerNowKind(native, printer)).toBe(kind)
+    expect(printerNowHolds(kind)).toBe(holds)
+    const note = printerNowNote(native, { ...IDLE, ...printer } as PrinterNow)
+    if (kind === null) expect(note).toBeNull()
+    else expect(note?.refused).toBe(holds)
   })
 })

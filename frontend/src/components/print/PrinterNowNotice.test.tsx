@@ -1,10 +1,11 @@
+import { readFileSync } from 'node:fs'
 import { render, renderHook, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { PrinterNow } from '../../api/types'
 import { PRINTERS_NOW, setPrintersNow } from '../../mocks/features/printersNow'
 import type { PrintRoute } from '../../lib/printRoute'
 import { PrinterNowNotice } from './PrinterNowNotice'
-import { printerNowView, usePrinterNow } from './printerNow'
+import { printerNowHolds, printerNowKind, printerNowView, usePrinterNow, type PrinterNowFacts, type PrinterNowKind } from './printerNow'
 
 const IDLE: PrinterNow = { ...PRINTERS_NOW[2]!, name: 'H2C', lan_print: 'starts' }
 const PRINTING: PrinterNow = {
@@ -75,6 +76,22 @@ describe('printerNowView (#10314): what the dialog says of the printer, by route
   it('says only the state when the server does not say what a LAN print does', () => {
     const view = printerNowView('native', { ...PRINTING, lan_print: null })
     expect(view).toMatchObject({ holds: false, says: 'ScadBuddy reads the printer again when the print starts.' })
+  })
+})
+
+// The rule the agent's print_output shares (`agent/src/tools/printerNow.ts`), held to one vector file.
+describe('printerNowKind and the shared vectors', () => {
+  const { cases } = JSON.parse(
+    readFileSync(`${import.meta.dirname}/../../../../test-fixtures/print/printer-now-vectors.json`, 'utf8'),
+  ) as { cases: { name: string; native: boolean; printer: PrinterNowFacts; kind: PrinterNowKind | null; holds: boolean }[] }
+
+  it.each(cases)('$name', ({ native, printer, kind, holds }) => {
+    expect(printerNowKind(native, printer)).toBe(kind)
+    expect(printerNowHolds(kind)).toBe(holds)
+    // What the dialog shows for it: a notice, the plate warning, or nothing.
+    const view = printerNowView(native ? 'native' : 'bambuddy', { ...IDLE, ...printer } as PrinterNow)
+    if (kind === null || kind === 'plate' || kind === 'plate_unknown') expect(view).toBeNull()
+    else expect(view?.holds).toBe(holds)
   })
 })
 

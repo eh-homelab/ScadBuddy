@@ -6549,6 +6549,31 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     ])
   })
 
+  it('names no Bambuddy for a blocked LAN-only row on a LAN print, though Bambuddy lists printers (#10313)', async () => {
+    setHotPath(true)
+    const blocked = { ...HOT_PRINTER, id: '00000000-0000-4000-8000-0000000000d4', name: 'Shed', bambuddy_printer_id: null, bambuddy_active: false }
+    server.use(
+      http.get('/api/v1/printers', () => HttpResponse.json([HOT_PRINTER, blocked])),
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...choicesView,
+          printer_id: HOT_PRINTER.bambuddy_printer_id,
+          filaments: hotFilaments(),
+          model_choices: { printer_id: null, filament_plan: [] },
+          lan_printers: [HOT_PRINTER.id],
+          lan_blocked: [{ printer: blocked.id, reasons: ['no_access_code'], seen_at: null }],
+        }),
+      ),
+    )
+    renderPicker()
+    await loaded()
+    // The print in view goes over the LAN, and Bambuddy lists printers of its own.
+    await waitFor(() => expect(screen.getByText(/sends it to the printer over the LAN\.$/)).toBeInTheDocument())
+    expect((choicesView.printers ?? []).length).toBeGreaterThan(0)
+    const said = await screen.findByTestId('lan-blocked')
+    expect(said).toHaveTextContent('Shed cannot print over the LAN yet: it has no access code (Settings).')
+    expect(said).not.toHaveTextContent('Bambuddy')
+  })
   it('names no Bambuddy for a LAN-only row while Bambuddy lists no printer (#10295)', async () => {
     setHotPath(true)
     const lanOnly = { ...HOT_PRINTER, bambuddy_printer_id: null, bambuddy_active: false }
