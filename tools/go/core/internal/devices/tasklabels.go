@@ -64,6 +64,14 @@ func (s *Store) taskLabels(r *http.Request, d Device) (any, error) {
 		return nil, httpx.WithReason(http.StatusServiceUnavailable, "Label printing is not available here.",
 			"label_printing_unavailable")
 	}
+	// A press again while the first still runs (the phone gave up waiting) would print the
+	// labels twice. Once the first has ended, a press is a reprint.
+	busy := d.ID + "/" + t.ID + "/" + q.Get("block")
+	if _, running := s.labelsBusy.LoadOrStore(busy, struct{}{}); running {
+		return nil, httpx.WithReason(http.StatusConflict,
+			"These labels are still printing. Wait for them before you print them again.", "labels_printing")
+	}
+	defer s.labelsBusy.Delete(busy)
 	spools, places, err := s.labelTargets(r.Context(), refs)
 	if err != nil {
 		return nil, err

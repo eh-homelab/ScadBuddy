@@ -301,6 +301,13 @@ describe('context blocks', () => {
       await waitFor(() => expect(seen.jobs).toEqual([]))
     })
 
+    it('names a kind it cannot print, as an unchecked block from before #10360 may hold', async () => {
+      await api.putSettings({ filament_label_queue: 'S-EDCDU03-2x1' })
+      const { user } = draw([{ print_labels: ['constructor:x'] }])
+      await user.click(screen.getByRole('button', { name: 'Print label' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('A label of constructor cannot print here.')
+    })
+
     it('draws a malformed block as a definition list', () => {
       const { container } = draw([{ print_labels: 'spool:S-1' }])
       expect(screen.queryByRole('button', { name: /Print/ })).not.toBeInTheDocument()

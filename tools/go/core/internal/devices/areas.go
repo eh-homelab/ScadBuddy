@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -100,6 +101,9 @@ type Store struct {
 	// Labels prints a task's labels on the saved label queue (#10360): labelprint.Service,
 	// which main.go gives. Nil, task-labels answers 503.
 	Labels LabelPrinter
+	// labelsBusy holds each device's task block whose labels are printing in this process, so
+	// a press again while the first still runs prints nothing (labelsPrinting).
+	labelsBusy sync.Map
 	// Decode is the code texts a photo holds, or why it could not be read: scan.Codes, which
 	// main.go gives (area scan imports this package). Nil, a task scan of a photo answers 503.
 	Decode func(ctx context.Context, body []byte) ([]string, string)

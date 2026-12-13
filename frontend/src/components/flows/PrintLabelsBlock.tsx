@@ -22,7 +22,7 @@ async function targets(entries: string[]) {
   const ids = { spool_ids: [] as string[], location_ids: [] as string[] }
   for (const entry of entries) {
     const { kind, ref } = entityParts(entry)
-    if (!(kind in KINDS)) throw new Error(`A label of ${kind} cannot print here.`)
+    if (!Object.hasOwn(KINDS, kind)) throw new Error(`A label of ${kind} cannot print here.`)
     const list = ids[KINDS[kind as keyof typeof KINDS]]
     if (UUID.test(ref)) {
       list.push(ref)

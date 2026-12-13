@@ -14,12 +14,24 @@ import (
 type fakeLabels struct {
 	check, print error
 	docs         []string
+	// started is told of each print, and a print waits for hold to close; both may be nil.
+	started chan struct{}
+	hold    chan struct{}
 }
 
 func (f *fakeLabels) CheckSaved(context.Context) error { return f.check }
 
 func (f *fakeLabels) PrintSaved(_ context.Context, doc []byte) (labelprint.Sent, error) {
 	f.docs = append(f.docs, string(doc))
+	if f.started != nil {
+		select {
+		case f.started <- struct{}{}:
+		default:
+		}
+	}
+	if f.hold != nil {
+		<-f.hold
+	}
 	if f.print != nil {
 		return labelprint.Sent{}, f.print
 	}
@@ -81,6 +93,48 @@ func TestTaskLabelsPrintsTheBlocksLabels(t *testing.T) {
 	key := h.store.Keys.Derive(AssertionKeyInfo)
 	expect(t, req.Header.Get(AssertionHeader), Assertion(key, RouteLabels, d.id, "t1", owner,
 		h.clock.now().Add(AssertionTTL)))
+}
+
+func TestTaskLabelsTakesAPlaceByItsCode(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	spool, place := h.labelsTask(func(s string, _ int, _ string, p int) string {
+		return fmt.Sprintf(`["spool:%s","location:L-%d"]`, s, p)
+	})
+	h.store.Labels = &fakeLabels{}
+	py := h.python(200, labelsPDF)
+	py.mediaType = "application/pdf"
+	expectStatus(t, h.send("POST", "/api/v1/devices/task-labels?id=t1&block=1", d.token, "", nil), 202)
+	var body map[string]any
+	if err := json.Unmarshal([]byte(py.bodies[0]), &body); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, fmt.Sprint(body["spool_ids"]), fmt.Sprint([]any{spool}))
+	expect(t, fmt.Sprint(body["location_ids"]), fmt.Sprint([]any{place}))
+}
+
+func TestTaskLabelsPrintsOnceWhileAPressRuns(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	h.labelsTask(func(s string, _ int, _ string, _ int) string { return `["spool:` + s + `"]` })
+	labels := &fakeLabels{started: make(chan struct{}, 1), hold: make(chan struct{})}
+	h.store.Labels = labels
+	py := h.python(200, labelsPDF)
+	py.mediaType = "application/pdf"
+	first := make(chan int)
+	go func() {
+		first <- h.send("POST", "/api/v1/devices/task-labels?id=t1&block=1", d.token, "", nil).status
+	}()
+	<-labels.started
+	again := h.send("POST", "/api/v1/devices/task-labels?id=t1&block=1", d.token, "", nil)
+	expectStatus(t, again, 409)
+	expect(t, again.body["reason"], any("labels_printing"))
+	close(labels.hold)
+	expect(t, <-first, 202)
+	expectStatus(t, h.send("POST", "/api/v1/devices/task-labels?id=t1&block=1", d.token, "", nil), 202)
+	if len(labels.docs) != 2 {
+		t.Fatalf("%d prints, want 2", len(labels.docs))
+	}
 }
 
 func TestTaskLabelsOnlyForAPrintLabelsBlock(t *testing.T) {
