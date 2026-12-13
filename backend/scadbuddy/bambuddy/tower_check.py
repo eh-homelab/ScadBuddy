@@ -529,9 +529,6 @@ async def tower_checked(
         if refused.type != PLATE_FIT_PROBLEM:
             logger.warning("a tower check's layout was refused: %s", refused.detail)
         return None  # the plate-fit check and the run say why
-    except (LayoutChildFailedError, OSError) as failed:
-        logger.warning("a tower check's layout child failed: %s", failed)
-        raise TowerLayoutBusyError(str(failed)) from failed
     return await traced_thread(
         "tower_check.judge",
         partial(
