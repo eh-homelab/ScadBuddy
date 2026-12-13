@@ -713,7 +713,8 @@ def _refusing(layout: Callable[..., bytes], *args: object) -> bytes:
     `MemoryError` is the caller's to say (`print_run.ReadOutOfMemoryError`). Each refusal
     is logged with its traceback: `LAYOUT_FAULTS` takes a ``ValueError`` or a ``KeyError``
     for the file's fault, and one that ScadBuddy's own code raised by mistake must still be
-    traceable. A fault of the file is a warning; ``layout_failed`` is an error."""
+    traceable. A fault of the file is a warning; ``layout_failed``, and an exception that
+    is a ``ValueError`` or a ``KeyError`` itself (no subclass), is an error."""
     try:
         return layout(*args)
     except (ApiError, MemoryError):
@@ -721,8 +722,11 @@ def _refusing(layout: Callable[..., bytes], *args: object) -> bytes:
     except Exception as error:
         refusal = refused_layout(error)
         reason = refusal.extensions["reason"]
+        # A bare ``ValueError`` or ``KeyError`` reads as the file's fault and may be a
+        # mistake of ScadBuddy's own code: an error, so it is seen.
+        own = reason == "layout_failed" or type(error) in (ValueError, KeyError)
         logger.log(
-            logging.ERROR if reason == "layout_failed" else logging.WARNING,
+            logging.ERROR if own else logging.WARNING,
             "a layout raised and is refused as %s",
             reason,
             exc_info=error,
