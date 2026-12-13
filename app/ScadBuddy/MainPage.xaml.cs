@@ -151,7 +151,10 @@ public partial class MainPage : ContentPage
 			_ = Launcher.OpenAsync(link);
 			return;
 		}
-		await Navigation.PopToRootAsync();
+		// An async void's exception would end the app; a link that cannot close the task screens
+		// stays where it is.
+		try { await Navigation.PopToRootAsync(); }
+		catch (Exception) { return; }
 		Web.Source = link.AbsoluteUri;
 	}
 #else

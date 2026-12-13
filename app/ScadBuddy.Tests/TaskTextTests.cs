@@ -40,7 +40,29 @@ public class TaskTextTests
 	}
 
 	[Theory]
+	[InlineData("_see [the labels](https://sb.example/a_b)_", "https://sb.example/a_b")]
+	[InlineData("*see [the labels](https://sb.example/a*b)*", "https://sb.example/a*b")]
+	[InlineData("**see [the labels](https://sb.example/a**b)**", "https://sb.example/a**b")]
+	public void AMarkInALinksAddressDoesNotEndTheEmphasisAroundIt(string text, string address)
+	{
+		var runs = TaskText.Runs(text);
+		Assert.Equal(["see ", "the labels"], runs.Select(r => r.Text));
+		Assert.All(runs, r => Assert.True(r.Italic || r.Bold));
+		Assert.Equal(new Uri(address).AbsoluteUri, runs[1].Link!.AbsoluteUri);
+	}
+
+	[Fact]
+	public void ALinksAddressMayHoldParentheses()
+	{
+		var runs = TaskText.Runs("[the part](https://sb.example/a_(b)).");
+		Assert.Equal(["the part", "."], runs.Select(r => r.Text));
+		Assert.Equal("https://sb.example/a_(b)", runs[0].Link!.AbsoluteUri);
+		Assert.Null(runs[1].Link);
+	}
+
+	[Theory]
 	[InlineData("javascript:alert%281%29")]
+	[InlineData("javascript:alert(1)")]
 	[InlineData("scadbuddy:spool:00000000-0000-0000-0000-000000000000")]
 	[InlineData("mailto:someone@sb.example")]
 	[InlineData("file:///etc/passwd")]
