@@ -1202,16 +1202,23 @@ async def test_an_empty_plate_fails_the_job_naming_it(paths: DataPaths) -> None:
         await _render_plated(paths, {0: [TRAY, LID], 1: [TRAY], 2: []}, plates=2)
 
 
-async def test_a_plate_openscad_refuses_as_empty_fails_naming_it(paths: DataPaths) -> None:
+@pytest.mark.parametrize(
+    "empty_line",
+    ["Current top level object is empty.", "ERROR: Current top level object is empty."],
+)
+async def test_a_plate_openscad_refuses_as_empty_fails_naming_it(
+    paths: DataPaths, empty_line: str
+) -> None:
     """#1328: OpenSCAD will not export an empty plate at all; it logs "Current top
-    level object is empty." and exits 1 before there is a 3MF to split."""
+    level object is empty." and exits 1 before there is a 3MF to split. OpenSCAD
+    2026.12.07 prefixes that line with `ERROR:`."""
     render, _ = _plated_render({0: [TRAY, LID], 1: [TRAY]}, plates=2)
 
     async def refuse_plate_two(*args: object, **kwargs: object) -> object:
         if _plate_of(kwargs.get("extra_defines")) == 2:
             raise OpenSCADError(
                 "openscad exited with 1",
-                ["ECHO: plates = 2", "Current top level object is empty."],
+                ["ECHO: plates = 2", empty_line],
                 1,
             )
         return await render(*args, **kwargs)  # type: ignore[operator]
@@ -1222,7 +1229,7 @@ async def test_a_plate_openscad_refuses_as_empty_fails_naming_it(paths: DataPath
     message = str(raised.value)
     assert message.startswith("plate 2 of 2 rendered no geometry")
     assert "echo(plates = 2)" in message
-    assert raised.value.log_tail == ["ECHO: plates = 2", "Current top level object is empty."]
+    assert raised.value.log_tail == ["ECHO: plates = 2", empty_line]
     assert raised.value.returncode == 1
 
 

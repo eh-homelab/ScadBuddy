@@ -417,8 +417,13 @@ def _part_sources(
     )
 
 
-#: What OpenSCAD logs when the render it is asked to export draws nothing.
+#: What OpenSCAD logs when the render it is asked to export draws nothing, with an
+#: `ERROR:` prefix from OpenSCAD 2026.12.07 on (`render/diagnostics.py` `_SUMMARY_RE`).
 EMPTY_TOP_LEVEL = "Current top level object is empty."
+
+
+def _is_empty_top_level(line: str) -> bool:
+    return line.strip().removeprefix("ERROR:").strip() == EMPTY_TOP_LEVEL
 
 
 def _empty_plate(index: int, count: int) -> str:
@@ -535,7 +540,7 @@ async def plate_layout(
             except OpenSCADError as error:
                 # OpenSCAD will not export an empty top-level object: it exits 1
                 # before there is a 3MF to find empty (#1328).
-                empty = EMPTY_TOP_LEVEL in (line.strip() for line in error.log_tail)
+                empty = any(_is_empty_top_level(line) for line in error.log_tail)
                 if empty and may_be_empty:
                     skipped = error
                     continue

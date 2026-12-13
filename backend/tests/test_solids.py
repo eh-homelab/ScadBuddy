@@ -89,11 +89,14 @@ async def test_a_colour_the_model_never_uses_is_reported_not_raised(tmp_path: Pa
 
 
 @pytest.mark.requires_openscad
-async def test_a_colour_openscad_cannot_export_falls_back_to_its_split_mesh(
+async def test_a_lone_rotate_extrude_colour_exports_as_its_own_solid(
     tmp_path: Path,
 ) -> None:
-    """#952: spinning-top's stem, alone in its colour, is a PolySet OpenSCAD cannot
-    write as a 3MF. It exits 0 with an empty file: a fallback, not a BadZipFile."""
+    """#952: spinning-top's stem, alone in its colour, is a rotate_extrude that touches
+    the axis. OpenSCAD 2026.11.23 could not write it as a 3MF (an `EXPORT-ERROR` and a
+    0-byte file, exit 0); 2026.12.07 writes it. A refused export is still an
+    `OpenSCADError` (`tests/test_runner.py`, with a stand-in binary), and an
+    `OpenSCADError` is still a colour's fallback (the stand-in tests in this file)."""
     model = tmp_path / "lone_lathe.scad"
     shutil.copy(FIXTURES / "lone_lathe.scad", model)
     work = tmp_path / "work"
@@ -103,11 +106,8 @@ async def test_a_colour_openscad_cannot_export_falls_back_to_its_split_mesh(
         model, CustomizerSchema(), {}, ["#E53935", "#1E88E5"], work, config=load_config()
     )
 
-    assert sorted(solids.meshes) == ["#1E88E5"]
-    assert solids.warnings == [
-        "#E53935: no closed solid (openscad could not export: Can't add triangle to 3MF"
-        f" model.); {SPLIT_FALLBACK}"
-    ]
+    assert sorted(solids.meshes) == ["#1E88E5", "#E53935"]
+    assert solids.warnings == []
 
 
 @pytest.mark.requires_openscad
