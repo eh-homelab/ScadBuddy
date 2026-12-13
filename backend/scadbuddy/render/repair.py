@@ -42,17 +42,21 @@ The steps, per object (one build item: the parts that print together):
    its own bottom, under the others' new one.
 5. **Floating starts.** :func:`~scadbuddy.render.geometry.floating_starts` finds the
    layer islands with nothing under them (SB1005), by the slicer's rule for its
-   "floating regions" warning (the module docstring of
+   "floating regions" warning on each layer's exact outline (the module docstring of
    :mod:`~scadbuddy.render.geometry`, "Floating starts"). Each one smaller than
-   :data:`FLOAT_REMOVE_MM2` is cut out, one layer high, from every part; the check
-   runs again, at most :data:`FLOAT_ROUNDS` times and within
-   :data:`FLOAT_BUDGET_TRIANGLES`, until none is left. A larger island is a feature
-   that needs supports: it is left and counted (``floating_left``), and the report
-   says so. A small one that the rounds or the budget left is counted apart
+   :data:`FLOAT_REMOVE_MM2` is taken out, one layer high and
+   :data:`FLOAT_CUT_GROW_MM` wider than its outline (:func:`_prism`): an island of the
+   parts together is cut out of every part, and an island of one part alone that
+   touches another part (a seam) becomes that other part's for the layer, so the
+   slicer cuts the two as one. The check runs again, at most :data:`FLOAT_ROUNDS`
+   times and within :data:`FLOAT_BUDGET_TRIANGLES`, until none is left. The step
+   changes at most :data:`FLOAT_CHANGE_MM3` of an object, cut out and moved together.
+   A larger island is a feature that needs supports: it is left and counted
+   (``floating_left``; a seam in ``seams_left`` too), and the report says so. A small
+   one that the rounds, the budget or the bound left is counted apart
    (``floating_uncut``), with its own words, and so is one the check counted and
-   did not list (``floating_unsized``). What the check cannot see, the repair
-   cannot cut: the slicer can still warn of floating regions where two parts meet
-   (that docstring says why).
+   did not list (``floating_unsized``). The report gives the volume cut out and the
+   volume moved.
 6. **Specks again**, for the pieces step 5 cut loose, and for a piece that the cuts
    or the writer's rounding left with less volume than a speck although it touches
    the part along an edge (:func:`_without_slivers`).
@@ -61,7 +65,9 @@ A part with painting, a part that prints nothing (a negative part), a part its o
 places by a transform, and an object file that two objects share are left as they are.
 A file ScadBuddy did not lay out (``bambu3mf.layout_of``) is returned unchanged.
 
-The repair of a file depends on the file alone: no step reads a clock, so the print
+The repair of a file depends on the file alone (but for the floating check's last
+bound, a clock that ends a check no work bound ended:
+:data:`~scadbuddy.render.geometry.FLOAT_MAX_SECONDS`), so the print
 check's report (``bambuddy/print_run.py`` ``check_repair``), the prime-tower check's
 layout and the send's copy (``send._laid_out_for``) agree in every process. In one
 process they share one run (:func:`repaired_3mf`).
@@ -85,17 +91,19 @@ The file can be an imported, untrusted model: the parse is capped at
 :data:`MAX_TRIANGLES` triangles for the whole file, and the floating check has its own
 bounds (see :mod:`~scadbuddy.render.geometry`).
 
-Measured 2026-12-10 on the 741,040-triangle, four-part sculpt of #10166 (WSL2, Xeon
-E5-2650 v4, a Python process that runs only the repair; ``time.perf_counter`` around
-:func:`repair_3mf`, ``ru_maxrss`` for the peak): 22.5 s and a peak of 760 MiB resident,
-of which the imports are 130 MiB. The first floating check is 6.7 s of it; each later
-round checks only the layers the round before cut and the layer over each (under 1 s
-each), on the first round's grid. One part of 623,038 triangles as a Manifold holds
-250 MiB. In the child process the render worker starts for it, the child's peak was
-760 MiB and the process that started it stayed at 59 MiB. It removed 640 loose pieces
-and 48 zero-area triangles, trimmed 0.010 mm at the bed and cut out 20 floating starts;
-the analysis of the repaired file found no bed gap, no floating start, no loose piece
-and no open edge, and a second repair of the file wrote the same bytes.
+Measured 2026-12-13 on the 741,040-triangle, four-part sculpt of #10166 (WSL2, Xeon
+E5-2650 v4 under other load, a Python process that runs only the repair;
+``time.perf_counter`` around :func:`repair_3mf`, ``ru_maxrss`` for the peak, two runs):
+35.0 s and 34.8 s, and peaks of 712 MiB and 685 MiB resident; with the floating check
+on a grid of 0.1 mm cells (#10239) it took 30.3 s and 669 MiB in the same hour. It
+removed 645 loose pieces and 48 zero-area triangles, trimmed 0.010 mm at the bed and
+cut out 3 floating starts (0.26 mm\u00b3). On the four-part model of #10239: 6.5 s and
+186 MiB, and 6 seams (0.19 mm\u00b3) given to the part beside them. A second repair of
+each file wrote the same bytes. For each file,
+the check of the repaired file found no floating start, and the v02.09.02.62 CLI
+(H2C 0.4 nozzle, "0.20mm Standard @BBL H2C", supports off), with the build item on
+the bed as the send places it, gave no floating-regions warning, where it gave one
+for the file as found.
 """
 
 from __future__ import annotations

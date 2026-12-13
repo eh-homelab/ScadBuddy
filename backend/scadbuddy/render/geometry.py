@@ -1,4 +1,4 @@
-"""Printability measurements of a rendered model, in pure numpy (#284).
+"""Printability measurements of a rendered model (#284).
 
 This is the groundwork the print analyzers stand on: the numbers a check such as
 "open or non-manifold mesh" or "tall and narrow on a small footprint" is decided
@@ -117,74 +117,106 @@ Methods and their limits
     build item known (:func:`analyze_3mf`, a plate of one build item), a part that
     reaches below z 0 once placed is reported too.
 
-    *Floating starts* (#10166, #10239). The parts together are cut level at the middle
-    of each :data:`LAYER_MM` layer up from the bed and each cut is drawn on a grid of
-    :data:`FLOAT_CELL_MM` cells (a row's cells flip at each boundary crossing, so a
-    part must be closed). The rule is Bambu Studio's for its "floating regions"
-    warning, as far as a grid can follow it (``TreeSupport::detect_overhangs`` in
+    *Floating starts* (#10166, #10239, #10250). Each part is cut level at the middle
+    of each :data:`LAYER_MM` layer up from the bed, and the cut's exact outline is
+    worked on as polygons (Clipper2, through ``manifold3d.CrossSection``): no grid. A
+    cut's rings come from the triangles the plane crosses, each ring followed from
+    triangle to triangle over the edges they share (:func:`_layer_loops`), so a part
+    must be closed. The rule is Bambu Studio's for its "floating regions" warning
+    (``TreeSupport::detect_overhangs`` in
     https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Support/TreeSupport.cpp,
     which ``PrintObject::is_support_necessary`` in
     https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/PrintObject.cpp
-    runs when supports are off):
+    runs when supports are off), on layers made as the slicer makes them:
 
-    - Only what a line can print counts, as an island and as support
-      (:func:`_extrudable`; the slicer's ``lslices_extrudable``): a layer less what is
-      narrower than :data:`LINE_WIDTH_MM`. A narrow rim beside a wide region stays, as
-      part of that region, and a region that hangs on the rest of its layer by a neck
-      narrower than a line is an island of its own. A line width is not a whole
-      number of cells (:func:`_line_cells`), so the grid takes the width that names
-      more starts each time: an island is what is 0.5 mm wide or more, apart at necks
-      under 0.5 mm, and support is what is 0.3 mm wide or more.
-    - An island starts in mid-air when it touches no cell of the layer below, grown
-      by :data:`FLOAT_REACH_CELLS` cells, and none of the layer under that one (the
-      slicer looks two layers down, and grows the island by a tenth of a line width).
-    - An island narrower than that is still a start when it is
-      :data:`FLOAT_MIN_MM2` or more and nothing at all is under it, printable or not.
-      So the check lists some islands that the slicer leaves out (a block 0.4 mm
-      wide, a region on a neck of 0.45 mm).
+    - Each part's cut is simplified (:data:`SLICE_RESOLUTION_MM`) and its narrow gaps
+      are closed (:func:`_shape`; the slicer's ``make_expolygons`` and
+      ``slice_closing_radius``), then the parts are joined (``Layer::make_slices``).
+      The closing here is by :data:`FLOAT_CLOSING_MM`, less than the slicer's: a
+      region that the slicer joins to its layer only just is listed.
+    - Only what a line can print counts, as an island and as support (the slicer's
+      ``lslices_extrudable``): the layer shrunk by half a :data:`LINE_WIDTH_MM`, grown
+      by a whole one, and cut to the layer. A narrow rim beside a wide region stays, a
+      region that hangs on the rest of its layer by a neck narrower than a line is an
+      island of its own, and so is a sliver apart from a wide region and within a line
+      width of it, although no line fits in the sliver itself.
+    - An island starts in mid-air when, grown by :data:`FLOAT_REACH` of a line width,
+      it overlaps nothing printable in the layer below and nothing in the layer under
+      that one, and it does not vanish when shrunk by as much.
     - The first layer rests on the bed.
 
-    Measured 2026-12-10 with the v02.09.02.62 CLI (H2C 0.4 nozzle, "0.20mm Standard
-    @BBL H2C", supports off) on a 20 mm cube with a block in mid-air beside it: a
-    block 0.2 mm, 0.3 mm or 0.4 mm wide gets no warning and one 0.5 mm or 0.6 mm wide
-    gets it; a 2 mm block that rests on a pin 0.2 mm or 0.3 mm wide and two layers
-    high gets it, and on such a pin one layer high does not; a block 0.1 mm clear of
-    the column under it gets it, and one that touches the column does not.
+    A start's place is the whole region it belongs to when nothing else of that region
+    is printable (:func:`_whole_piece`), so the mesh repair takes out the region and
+    not only the strip of it a line can reach.
 
-    What the slicer says that this check does not: it names an island of 100 mm² or
-    more a "floating cantilever", where this check lists it with the others; and it
-    cuts each part on its own before it joins them, so a sliver between two parts
-    that is narrower than a line can be an island of its own for the slicer and part
-    of its neighbour, or nothing, here (#10239: the slicer warned of floating regions
-    on a four-part model, and not on the same model with its parts united into one).
-    A region under 0.5 mm wide that hangs on its layer by a narrow neck is also an
-    island for the slicer and none here. #10250 tracks both.
+    *Seams.* The slicer cuts and simplifies each part on its own before it joins them,
+    so two parts that touch along an outline with detail finer than
+    :data:`SLICE_RESOLUTION_MM` can stay apart in its layer, and a part's own piece
+    with nothing under it is then an island for the slicer, although the parts
+    together have none there. Each part alone is judged by the same rule; a start
+    found that way, which touches another part and lies where the simplifying moves
+    one of the two outlines, is listed with kind ``seam`` and the two parts. Parts
+    that touch along flat faces or coarse facets stay joined in the slicer, and no
+    seam is listed there.
 
-    A mesh can be an imported, untrusted model, so every
-    allocation is bounded: the grid has at most :data:`FLOAT_MAX_CELLS` cells and
-    :data:`FLOAT_MAX_SIDE` cells along a side, and the layers times the cells stay
-    under :data:`FLOAT_MAX_GRID_WORK` (coarser cells on a larger model; with cells
-    wider than half a line width nothing is taken as too narrow to print); the check
-    stops after :data:`FLOAT_MAX_LAYERS` layers (``floating_truncated``). It is
-    skipped, with the reason in ``floating_skipped``, when a part is a split mesh or
-    has an open edge (``open_part``), when a coordinate is not finite or the model is
-    larger than :data:`FLOAT_MAX_EXTENT_MM` (``extent``), and when the triangles
-    cross more layers or grid rows than :data:`FLOAT_MAX_PAIRS`,
-    :data:`FLOAT_MAX_CUT_CROSSINGS` or :data:`FLOAT_MAX_CROSSINGS` allow (``work``).
-    The bed gaps read one number per part and the loose pieces one pass over a part's
-    triangles, so neither makes a grid. It knows nothing of supports, of the
+    Measured 2026-12-13 with the v02.09.02.62 CLI (the AppImage the Dockerfile's
+    ``slicer-dist`` stage pins, on WSL2; H2C 0.4 nozzle, "0.20mm Standard @BBL H2C",
+    supports off), one slice each, with the slicer's own layers read from
+    ``--export-slicedata`` and the rule applied to them:
+
+    - A 20 mm cube with a block in mid-air beside it: a block 0.2 mm, 0.3 mm or 0.4 mm
+      wide gets no warning, one 0.45 mm, 0.5 mm, 1.2 mm or 9 mm wide gets it, and one
+      11 mm wide gets "floating cantilever" instead (this check lists that one too).
+      A 2 mm block on a pin 0.2 mm or 0.3 mm wide and two layers high gets it, and on
+      such a pin one layer high does not; so does a 0.45 mm block on that pin. A block
+      0.1 mm clear of the column under it gets it; one 0.03 mm clear, or touching,
+      does not.
+    - A 0.6 mm block in mid-air 0.12 mm off the cube's wall gets it; 0.09 mm or
+      0.06 mm off, the slicer closes the gap and does not warn (this check lists the
+      block at 0.09 mm). A fin 0.3 mm thick gets it 0.12 mm off the wall and not
+      0.3 mm off it.
+    - Two parts: a round part of 96 facets that starts in mid-air against a round
+      ledge of 256 facets gets it; a box against a flat ledge, and the same shapes in
+      one part, do not.
+    - The check and the CLI agree on each of those cases but two: the 11 mm block
+      and the block 0.09 mm off the wall.
+    - The four-part model of #10239: the slicer's layers hold one or two islands, each
+      a sliver of the seam part 0.44 mm wide between two panels of the ball, in the
+      layer from 128.2 mm; this check lists them and four more starts of the seam
+      part as seams.
+    - The sculpt of #10166: the slicer's layers hold one island, 0.03 mm² of a
+      0.26 mm² lobe 0.09 mm from its layer's main island, in the layer from 15.6 mm;
+      this check lists the lobe. With the repaired file's build item on the bed, as
+      the send places it, the slicer joins the lobe and does not warn; 0.01 mm above
+      the bed it warns.
+
+    What the slicer can say that this check does not: its own cut of a part can differ
+    from this one near a width of one line or a gap of twice the closing radius, and
+    its warning is the authority then. The check knows nothing of supports, of the
     layer height actually printed, or of a bridge: an island that the layer above
     joins to the model is still reported, because its own layer prints on air.
+
+    A mesh can be an imported, untrusted model, so the work is bounded: the check
+    stops after :data:`FLOAT_MAX_LAYERS` layers and judges at most
+    :data:`FLOAT_MAX_LAYER_ISLANDS` small islands of a layer
+    (``floating_truncated``). It is skipped, with the reason in ``floating_skipped``,
+    when a part is a split mesh, has an open edge or has a cut that does not close
+    (``open_part``), when a coordinate is not finite or the model is larger than
+    :data:`FLOAT_MAX_EXTENT_MM` (``extent``), and when the triangles cross more
+    layers than :data:`FLOAT_MAX_PAIRS`, a cut or the cuts together have more points
+    than :data:`FLOAT_MAX_CUT_CROSSINGS` or :data:`FLOAT_MAX_CROSSINGS`, the polygon
+    operations read more points than :data:`FLOAT_MAX_POLYGON_WORK`, or the check
+    runs longer than :data:`FLOAT_MAX_SECONDS` (``work``). The bed gaps read one
+    number per part and the loose pieces one pass over a part's triangles.
 
     *Loose pieces* (#10166). A part's islands whose enclosed volume is under
     :data:`SPECK_MM3`, one line width square by one layer: less than the slicer can
     print as one dot. Only a part with more than one island is looked at.
 
-    Measured on 2026-12-09 with :func:`analyze_3mf` on a model of 741,040 triangles in
-    four parts, 96 mm tall (the defective print of #10166; one process on a WSL2
-    laptop): floating starts 7.5 s over 480 layers of a 0.1 mm grid, loose pieces
-    under 1 s, bed gaps no measurable time; the whole analysis 37.6 s, 32.8 s before
-    these three.
+    Measured on 2026-12-13 on a model of 741,040 triangles in four parts, 105 mm tall
+    (the sculpt of #10166; one process on a WSL2 laptop under other load,
+    ``time.perf_counter`` around :func:`floating_starts`): floating starts 18.8 s over
+    525 layers.
 
 Not covered yet (see #284): bridges, text height at the chosen detail, and any
 mapping of a location back to ``.scad`` source lines.
@@ -194,6 +226,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -231,8 +264,9 @@ from scadbuddy.render.split import ColourPart, normalise_colour
 #: an older version is computed again rather than served. 3: weak joints (#2146).
 #: 4: bed gaps, floating starts and loose pieces (#10166). 5: an edge where closed
 #: surfaces only touch is no non-manifold edge (#10238). 6: the floating starts follow
-#: the slicer's rule (#10239).
-ANALYSIS_VERSION = 6
+#: the slicer's rule (#10239). 7: the floating starts come from each layer's exact
+#: outline, and a start of one part alone beside another is a seam (#10250).
+ANALYSIS_VERSION = 7
 
 #: Overhang buckets, in degrees below horizontal.
 OVERHANG_ANGLES = (45, 60, 75)
@@ -308,8 +342,8 @@ FLOAT_JOIN_MM = 0.003
 #: "0.0025mm is safe enough to simplify the data").
 SLICE_RESOLUTION_MM = 0.0025
 #: How far an island may be from the layers under it and still rest on them, in line
-#: widths, and the side of the square, mm, at which the slicer stops calling an island
-#: a floating region (``detect_overhangs`` in
+#: widths, and the side of the square, mm, from which the slicer names an island with
+#: nothing under it a floating cantilever, not a floating region (``detect_overhangs`` in
 #: https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Support/TreeSupport.cpp;
 #: ``thresh_big_overhang`` in
 #: https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Support/SupportParameters.hpp).
@@ -330,7 +364,18 @@ FLOAT_MAX_PAIRS = 16_000_000
 #: its outline's points.
 FLOAT_MAX_CUT_CROSSINGS = 1_000_000
 FLOAT_MAX_CROSSINGS = 12_000_000
-#: The small islands of one layer that are judged; a layer with more is cut short
+#: The polygon work of the whole check: each offset, cut and join of outlines is
+#: charged the points of the outlines it reads (:class:`_Work`). Past it the check is
+#: skipped. Measured 2026-12-13 on the sculpt of #10166 (741,040 triangles, 525
+#: layers; `_Work.spent` read after `floating_starts`): 10.3 million.
+FLOAT_MAX_POLYGON_WORK = 60_000_000
+#: The longest the whole check may run, seconds; past it the check is skipped. The
+#: work bounds above depend on the mesh alone and end the check first on any mesh
+#: measured; the clock is the last bound, for a machine too busy to keep to them
+#: inside the time its caller has (`render/repair_child.py`).
+FLOAT_MAX_SECONDS = 150.0
+#: The small islands of one layer that are judged, of the parts together and then of
+#: every part alone; a layer with more is cut short
 #: (``floating_truncated``). The slicer stops looking for floating regions at a layer
 #: with more than 100 overhang polygons (``detect_overhangs``, as above).
 FLOAT_MAX_LAYER_ISLANDS = 2000
@@ -1269,6 +1314,25 @@ class FloatingCheck(NamedTuple):
     seams: int = 0
 
 
+class _Work:
+    """What the floating check's polygon operations have cost: each one is charged the
+    points of the shapes it reads before it runs (:meth:`charge`), so a mesh made to
+    need many operations on large outlines ends the check at
+    :data:`FLOAT_MAX_POLYGON_WORK`, or at :data:`FLOAT_MAX_SECONDS` on the clock,
+    where the bounds on triangles and outline points alone would let it run on."""
+
+    def __init__(self) -> None:
+        self.spent = 0
+        self.ends = time.monotonic() + FLOAT_MAX_SECONDS
+
+    def charge(self, *shapes: Any) -> None:
+        """Count one operation over ``shapes``. Raises :class:`_FloatingBudgetError`
+        past either bound."""
+        self.spent += 1 + sum(shape.num_vert() for shape in shapes)
+        if self.spent > FLOAT_MAX_POLYGON_WORK or time.monotonic() > self.ends:
+            raise _FloatingBudgetError
+
+
 def _layer_loops(vertices: FloatArray, faces: IntArray, z: float) -> list[FloatArray]:
     """The level cut of a closed mesh at ``z`` as closed rings (n, 2), material on the
     left of each. ``faces`` are the triangles that may cross the plane.
@@ -1323,25 +1387,30 @@ def _layer_loops(vertices: FloatArray, faces: IntArray, z: float) -> list[FloatA
     return loops
 
 
-def _shape(loops: Sequence[FloatArray]) -> Any:
+def _shape(loops: Sequence[FloatArray], work: _Work) -> Any:
     """One part's level cut as the slicer makes it of its rings (a
     ``manifold3d.CrossSection``): what the rings wind round, simplified, with its
     narrow gaps closed (:data:`FLOAT_CLOSING_MM`)."""
     if not loops:
         return manifold3d.CrossSection()
-    section = manifold3d.CrossSection(list(loops)).simplify(SLICE_RESOLUTION_MM)
+    section = manifold3d.CrossSection(list(loops))
+    work.charge(section, section)
+    section = section.simplify(SLICE_RESOLUTION_MM)
     if section.is_empty():
         return section
-    return section.offset(FLOAT_CLOSING_MM, _MITER, _MITER_LIMIT).offset(
-        FLOAT_JOIN_MM - FLOAT_CLOSING_MM, _MITER, _MITER_LIMIT
-    )
+    work.charge(section)
+    wide = section.offset(FLOAT_CLOSING_MM, _MITER, _MITER_LIMIT)
+    work.charge(wide)
+    return wide.offset(FLOAT_JOIN_MM - FLOAT_CLOSING_MM, _MITER, _MITER_LIMIT)
 
 
-def _simplified_away(loops: Sequence[FloatArray]) -> Any:
+def _simplified_away(loops: Sequence[FloatArray], work: _Work) -> Any:
     """Where the slicer's simplifying moves the outline of one part's cut: what the
     cut has and its simplified outline has not, and the other way round."""
     section = manifold3d.CrossSection(list(loops))
+    work.charge(section, section)
     simple = section.simplify(SLICE_RESOLUTION_MM)
+    work.charge(section, simple, section, simple)
     return (section - simple) + (simple - section)
 
 
@@ -1366,56 +1435,79 @@ def _centre(rings: Sequence[FloatArray]) -> tuple[float, float]:
     return x / (3.0 * area), y / (3.0 * area)
 
 
-def _tails(printable: Any, under: Sequence[Any]) -> tuple[list[Any], bool]:
-    """The pieces of ``printable`` that are sharp tails by the slicer's rule against
-    the printable layers ``under`` it (the nearer one last), and whether the layer had
-    more small pieces than :data:`FLOAT_MAX_LAYER_ISLANDS` (the rest were not judged).
-    """
+def _tails(printable: Any, under: Sequence[Any], work: _Work, limit: int) -> tuple[list[Any], bool]:
+    """The pieces of ``printable`` that rest on neither of the printable layers
+    ``under`` it (the nearer one last), by the slicer's rule for a sharp tail, and
+    whether there were more small pieces than ``limit`` (the rest were not judged).
+    A piece of :data:`FLOAT_BIG_MM` square or more is judged the same way, although
+    the slicer names it otherwise."""
     if printable.is_empty() or not under:
         return [], False
     reach = FLOAT_REACH * LINE_WIDTH_MM
     small: list[Any] = []
+    found: list[Any] = []
+    work.charge(printable)
     for piece in printable.decompose():
-        if piece.area() >= FLOAT_BIG_MM * FLOAT_BIG_MM:
+        if piece.area() < FLOAT_BIG_MM * FLOAT_BIG_MM:
+            small.append(piece)
             continue
-        x0, y0, x1, y1 = piece.bounds()
-        # A small area in a large box is a looped structure unless it is thin all over.
-        if (x1 - x0) * (y1 - y0) >= FLOAT_BIG_MM * FLOAT_BIG_MM and not piece.offset(
-            -2.5 * LINE_WIDTH_MM, _MITER, _MITER_LIMIT
-        ).is_empty():
+        # Most large pieces lie on the layer under them: that is seen without growing
+        # the piece first.
+        work.charge(piece, under[-1])
+        if not (piece ^ under[-1]).is_empty():
             continue
-        small.append(piece)
-    cut_short = len(small) > FLOAT_MAX_LAYER_ISLANDS
-    small = small[:FLOAT_MAX_LAYER_ISLANDS]
+        work.charge(piece)
+        wide = piece.offset(reach, _MITER, _MITER_LIMIT)
+        for layer in reversed(under):
+            work.charge(wide, layer)
+            if not (wide ^ layer).is_empty():
+                break
+        else:
+            found.append(piece)
+    cut_short = len(small) > limit
+    small = small[: max(limit, 0)]
     if not small:
-        return [], cut_short
+        return found, cut_short
+    work.charge(*small)
     grown = [piece.offset(reach, _MITER, _MITER_LIMIT) for piece in small]
+    work.charge(*grown)
     together = manifold3d.CrossSection.batch_boolean(grown, manifold3d.OpType.Add)
     # What of each layer under this one is near any small piece: each piece is then
     # compared with that, not with the whole layer.
-    near = [together ^ layer for layer in under]
-    found: list[Any] = []
+    near = []
+    for layer in under:
+        work.charge(together, layer)
+        near.append(together ^ layer)
     for piece, wide in zip(small, grown, strict=True):
+        work.charge(wide, near[-1])
         if not (wide ^ near[-1]).is_empty():
             continue
+        work.charge(piece)
         if piece.offset(-reach, _MITER, _MITER_LIMIT).is_empty():
             continue
-        if len(near) == 2 and not (wide ^ near[0]).is_empty():
-            continue
+        if len(near) == 2:
+            work.charge(wide, near[0])
+            if not (wide ^ near[0]).is_empty():
+                continue
         found.append(piece)
     return found, cut_short
 
 
-def _whole_piece(piece: Any, shape: Any, printable: Any) -> Any:
+def _whole_piece(piece: Any, shape: Any, printable: Any, work: _Work) -> Any:
     """``piece`` (a tail, cut from ``shape`` by what a line can print) with the rest of
     the piece of ``shape`` it lies in, when nothing else of that piece is printable:
     a region apart from the rest of its layer starts in mid-air as a whole, its narrow
     rim too. A tail that is a lobe of a larger region comes back as it is."""
     x0, y0, x1, y1 = piece.bounds()
+    work.charge(shape)
     for body in shape.decompose():
         a0, b0, a1, b1 = body.bounds()
-        if a1 < x0 or x1 < a0 or b1 < y0 or y1 < b0 or (body ^ piece).is_empty():
+        if a1 < x0 or x1 < a0 or b1 < y0 or y1 < b0:
             continue
+        work.charge(body, piece)
+        if (body ^ piece).is_empty():
+            continue
+        work.charge(body, printable, piece)
         rest = (body ^ printable) - piece.offset(1e-6, _MITER, _MITER_LIMIT)
         return body if rest.area() < 1e-9 else piece
     return piece
@@ -1506,6 +1598,7 @@ def _floating_layers(
     :data:`FLOAT_MAX_CROSSINGS` in all, and :class:`_FloatingOpenError` for a mesh
     whose cut does not close."""
     crossings = 0
+    work = _Work()
     empty = manifold3d.CrossSection()
 
     def cut(index: int) -> _Cut:
@@ -1522,21 +1615,21 @@ def _floating_layers(
             crossings += sum(len(loop) for loop in loops)
             if crossings > FLOAT_MAX_CROSSINGS:
                 raise _FloatingBudgetError
-            shape = _shape(loops)
+            shape = _shape(loops, work)
             if not shape.is_empty():
                 parts.append((number, shape, loops))
         if not parts:
             return _Cut(empty, empty, [], empty)
-        whole = (
-            parts[0][1]
-            if len(parts) == 1
-            else manifold3d.CrossSection.batch_boolean(
-                [shape for _, shape, _ in parts], manifold3d.OpType.Add
-            )
-        )
-        regrown = whole.offset(-LINE_WIDTH_MM / 2, _MITER, _MITER_LIMIT).offset(
-            LINE_WIDTH_MM, _MITER, _MITER_LIMIT
-        )
+        whole = parts[0][1]
+        if len(parts) > 1:
+            shapes = [shape for _, shape, _ in parts]
+            work.charge(*shapes)
+            whole = manifold3d.CrossSection.batch_boolean(shapes, manifold3d.OpType.Add)
+        work.charge(whole)
+        core = whole.offset(-LINE_WIDTH_MM / 2, _MITER, _MITER_LIMIT)
+        work.charge(core)
+        regrown = core.offset(LINE_WIDTH_MM, _MITER, _MITER_LIMIT)
+        work.charge(whole, regrown)
         return _Cut(whole ^ regrown, whole, parts, regrown)
 
     found: list[FloatingStart] = []
@@ -1586,11 +1679,17 @@ def _floating_layers(
         under = [printable(lower) for lower in (index - 2, index - 1) if lower >= 0]
         layer = cut(index)
         kept[index] = layer.printable
-        tails, cut_short = _tails(layer.printable, under)
+        tails, cut_short = _tails(layer.printable, under, work, FLOAT_MAX_LAYER_ISLANDS)
         truncated = truncated or cut_short
         total += len(tails)
         for tail in tails:
-            add("floating", index, _whole_piece(tail, layer.whole, layer.printable), None, None)
+            add(
+                "floating",
+                index,
+                _whole_piece(tail, layer.whole, layer.printable, work),
+                None,
+                None,
+            )
         if len(layer.parts) < 2:
             continue
         # Each part on its own. The slicer cuts each part by itself and simplifies its
@@ -1601,23 +1700,32 @@ def _floating_layers(
         floating = (
             manifold3d.CrossSection.batch_boolean(tails, manifold3d.OpType.Add) if tails else None
         )
+        if tails:
+            work.charge(*tails)
         moved: dict[int, Any] = {}
+        # The islands judged in this layer, every part's together.
+        room = FLOAT_MAX_LAYER_ISLANDS - len(tails)
         loops_of = {number: loops for number, _, loops in layer.parts}
 
         for number, shape, _ in layer.parts:
+            work.charge(shape, layer.regrown)
             own = shape ^ layer.regrown
-            more, cut_short = _tails(own, under)
+            more, cut_short = _tails(own, under, work, room)
             truncated = truncated or cut_short
+            room -= len(more)
             for tail in more:
-                if floating is not None and not (tail ^ floating).is_empty():
-                    continue
-                outline = _whole_piece(tail, shape, own)
+                if floating is not None:
+                    work.charge(tail, floating)
+                    if not (tail ^ floating).is_empty():
+                        continue
+                outline = _whole_piece(tail, shape, own, work)
+                work.charge(outline)
                 near = outline.offset(FLOAT_BESIDE_MM, _MITER, _MITER_LIMIT)
-                touched = [
-                    (float((near ^ other).area()), -other_number)
-                    for other_number, other, _ in layer.parts
-                    if other_number != number
-                ]
+                touched = []
+                for other_number, other, _ in layer.parts:
+                    if other_number != number:
+                        work.charge(near, other)
+                        touched.append((float((near ^ other).area()), -other_number))
                 most = max(touched, default=(0.0, 0))
                 if most[0] <= 0.0:
                     # It touches no other part: what the parts together did not call
@@ -1625,7 +1733,8 @@ def _floating_layers(
                     continue
                 for each in (number, -most[1]):
                     if each not in moved:
-                        moved[each] = _simplified_away(loops_of[each])
+                        moved[each] = _simplified_away(loops_of[each], work)
+                work.charge(near, moved[number], near, moved[-most[1]])
                 if (near ^ moved[number]).is_empty() and (near ^ moved[-most[1]]).is_empty():
                     continue
                 total += 1

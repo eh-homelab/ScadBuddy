@@ -45,6 +45,7 @@ from scadbuddy.render.geometry import (
     LAYER_MM,
     OVERHANG_ANGLES,
     SPECK_MM3,
+    FloatingStart,
     MeshEdge,
     PartGeometry,
 )
@@ -418,7 +419,8 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                 severity="info",
                 message=(
                     "The model was not checked for parts that start in mid-air: "
-                    f"{_NOT_CHECKED[geometry.floating_skipped]}."
+                    f"{_NOT_CHECKED[geometry.floating_skipped]}. Where the slicer warns "
+                    "of floating regions, its warning is the one to go by."
                 ),
                 location=DiagnosticLocation(kind="mesh"),
                 evidence=[
@@ -428,17 +430,92 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                 ],
             )
         ]
-    if not geometry.floating_total:
+    found: list[AnalyzerDiagnostic] = []
+    seams = [start for start in geometry.floating_starts if start.kind == "seam"]
+    starts = [start for start in geometry.floating_starts if start.kind != "seam"]
+    count = geometry.floating_total - geometry.floating_seams
+    cut_short = (
+        [Evidence(label="layers checked", value=FLOAT_MAX_LAYERS, origin="geometry")]
+        if geometry.floating_truncated
+        else []
+    )
+    if count:
+        evidence = [
+            Evidence(label="floating starts", value=count, origin="geometry"),
+            *_start_evidence(starts),
+            *cut_short,
+        ]
+        found.append(
+            analyzer.diagnose(
+                message=(
+                    f"{count} place{'s' if count != 1 else ''} in the model start"
+                    f"{'' if count != 1 else 's'} in mid-air: a layer island with nothing "
+                    "under it in the two layers below, and supports are off."
+                ),
+                why=(
+                    f"Each part is cut every {LAYER_MM} mm, as the slicer cuts it, and "
+                    "the parts are joined. Of each layer only what a line can print "
+                    "counts: what is at least a line wide, and what lies within a line "
+                    "width of that. Each island of a layer is looked for in the two "
+                    "layers below. An island with nothing under it prints on air, which "
+                    "Bambu Studio reports as floating regions when supports are off. The "
+                    "mesh repair cuts out only the small ones: a larger one needs "
+                    "supports or another orientation. This check does not know the layer "
+                    "height the print uses. " + _SLICER_DECIDES
+                ),
+                location=_places(starts, count),
+                evidence=evidence,
+                fixes=[_support_fix()],
+            )
+        )
+    if geometry.floating_seams:
+        total = geometry.floating_seams
+        found.append(
+            analyzer.diagnose(
+                key="seam",
+                message=(
+                    f"{total} place{'s' if total != 1 else ''} where one colour starts "
+                    "with nothing under it and holds only to the colour beside it, and "
+                    "supports are off."
+                ),
+                why=(
+                    "The parts together have no island there: the region is joined to "
+                    "another colour in its own layer. Bambu Studio cuts each colour on "
+                    "its own and simplifies its outline before it joins them, so two "
+                    "colours that touch along a finely detailed outline can stay apart "
+                    "in its layer, and it then reports the region as a floating region. "
+                    "The mesh repair gives each small one to the colour beside it for "
+                    "its first layer, so the slicer cuts the two as one. " + _SLICER_DECIDES
+                ),
+                location=_places(seams, total),
+                evidence=[
+                    Evidence(label="starts beside another colour", value=total, origin="geometry"),
+                    *_start_evidence(seams),
+                    *cut_short,
+                ],
+                fixes=[_support_fix()],
+            )
+        )
+    return found
+
+
+#: What both of SB1005's findings say about the slicer's own warning.
+_SLICER_DECIDES = (
+    "The slicer's own cut of a layer can differ from this one where a region is about "
+    "one line wide or a gap is about 0.1 mm: where the slicer warns of floating regions "
+    "and this check lists none, the slicer's warning is the one to go by."
+)
+
+
+def _start_evidence(starts: Sequence[FloatingStart]) -> list[Evidence]:
+    """The lowest start, the smallest, and the first few each with its place."""
+    if not starts:
         return []
-    starts = geometry.floating_starts
-    count = geometry.floating_total
-    smallest = min(start.area_mm2 for start in starts)
-    evidence = [
-        Evidence(label="floating starts", value=count, origin="geometry"),
+    return [
         Evidence(label="lowest", value=round(starts[0].height_mm, 2), unit="mm", origin="geometry"),
         Evidence(
             label="smallest of those located",
-            value=round(smallest, 3),
+            value=round(min(start.area_mm2 for start in starts), 3),
             unit="mm\u00b2",
             origin="geometry",
         ),
@@ -454,47 +531,24 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
             for index, start in enumerate(starts[:MAX_STARTS_LISTED], start=1)
         ),
     ]
-    if geometry.floating_truncated:
-        evidence.append(Evidence(label="layers checked", value=FLOAT_MAX_LAYERS, origin="geometry"))
-    return [
-        analyzer.diagnose(
-            message=(
-                f"{count} place{'s' if count != 1 else ''} in the model start"
-                f"{'' if count != 1 else 's'} in mid-air: a layer island with nothing "
-                "under it in the two layers below, and supports are off."
-            ),
-            why=(
-                f"The parts together are cut every {LAYER_MM} mm. What is narrower than "
-                "a line is left out, as the slicer leaves it out, unless it is at least "
-                "as large as a disc one line wide and has nothing at all under it, and "
-                "each island of a layer is looked for in the two layers below. An island "
-                "with nothing "
-                "under it prints on air, which Bambu Studio reports as floating regions "
-                "when supports are off. The mesh repair cuts out only the small ones: a "
-                "larger one needs supports or another orientation. This check does not "
-                "know the layer height the print uses. The slicer can also warn of "
-                "floating regions that this check does not find, where two parts of "
-                "different colours meet along a sliver finer than the check's grid."
-            ),
-            location=DiagnosticLocation(
-                kind="mesh",
-                bbox=_union([start.bbox for start in starts]),
-                # Each start with its own place (#10195); the box above is all of them.
-                places=[
-                    MeshPlace(
-                        bbox=start.bbox,
-                        centre=start.centre,
-                        height_mm=start.height_mm,
-                        area_mm2=start.area_mm2,
-                    )
-                    for start in starts
-                ],
-                places_total=count,
-            ),
-            evidence=evidence,
-            fixes=[_support_fix()],
-        )
-    ]
+
+
+def _places(starts: Sequence[FloatingStart], total: int) -> DiagnosticLocation:
+    """Each start with its own place (#10195), in the box around all of them."""
+    return DiagnosticLocation(
+        kind="mesh",
+        bbox=_union([start.bbox for start in starts]),
+        places=[
+            MeshPlace(
+                bbox=start.bbox,
+                centre=start.centre,
+                height_mm=start.height_mm,
+                area_mm2=start.area_mm2,
+            )
+            for start in starts
+        ],
+        places_total=total,
+    )
 
 
 FLOATING_STARTS = Analyzer(
@@ -504,15 +558,18 @@ FLOATING_STARTS = Analyzer(
     severity="warning",
     category="geometry",
     description=(
-        "Layer islands with nothing under them in the two layers below (a line's width "
-        "or more, or one line's disc in area with nothing at all under it), while "
-        "supports are off. Warning, as Bambu Studio reports floating regions."
+        "Layer islands with nothing under them in the two layers below (what a line "
+        "can print of the layer's exact outline), and starts of one colour that hold "
+        "only to the colour beside them, while supports are off. Warning, as Bambu "
+        "Studio reports floating regions."
     ),
     sources=(
         src.FLOATING_REGIONS,
         src.FLOATING_REGIONS_REASON,
         src.SHARP_TAIL_RULE,
         src.EXTRUDABLE_SLICES,
+        src.SLICE_CLOSING_RADIUS,
+        src.SLICE_RESOLUTION,
         src.LAYER_HEIGHT,
     ),
     check=_floating,
