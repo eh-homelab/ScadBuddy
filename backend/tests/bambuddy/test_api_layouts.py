@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 import trimesh
 from fastapi import status
@@ -26,7 +27,7 @@ from scadbuddy.analyzers import builtin
 from scadbuddy.analyzers.builtin import lay_out_for_plate_fit
 from scadbuddy.analyzers.context import AnalysisContext, AnalysisRequest
 from scadbuddy.analyzers.runner import build_report
-from scadbuddy.bambuddy import print_run, send
+from scadbuddy.bambuddy import layout_child, print_run, send
 from scadbuddy.bambuddy import tower_check as tower_check_module
 from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, PLATE_FIT_PROBLEM
 from scadbuddy.bambuddy.layout_child import (
@@ -584,6 +585,39 @@ async def test_a_kept_layout_that_left_the_file_as_found_has_its_boxes_again(
     again = objects3mf.kept_plate_boxes(as_found)
     assert again is not None and again.count == expected.count
     assert sorted(again.boxes) == sorted(expected.boxes)
+
+
+def test_a_dropped_layout_drops_its_boxes_and_markers_are_bounded_by_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A layout that left the file as found is a marker of no size, so the bytes' room
+    bounds no number of them: the count does, and a dropped layout's boxes go with it."""
+    monkeypatch.setattr(layout_child, "KEPT_LAYOUTS", 2)
+    kept = layout_child._Kept(1 << 20, tmp_path)
+    boxes = objects3mf.PlateBoxes({1: np.zeros((2, 3))}, 1)
+
+    for key in ("first", "second", "third"):
+        kept.keep(key, None, boxes)
+
+    assert kept.read("first") == (False, None)
+    assert kept.boxes("first") is None
+    assert kept.read("third") == (True, None)
+    assert kept.boxes("third") is boxes
+
+
+def test_layouts_with_boxes_take_no_shared_store() -> None:
+    """A layout found among the workers' shared ones has no boxes, so its judgement
+    would parse the meshes in this process: the two are refused together."""
+
+    class Shared:
+        async def find(self, key: str, into: Path) -> Path | bool:
+            return False
+
+        async def keep(self, key: str, laid: bytes | None) -> bool:
+            return False
+
+    with pytest.raises(ValueError, match="not shared"):
+        ChildLayouts(shared=Shared(), boxes=True)
 
 
 async def test_a_one_plate_file_and_a_small_file_start_no_child(

@@ -173,9 +173,9 @@ SAME = "same"
 REFUSED = "refused.json"
 RAISED = "raised.json"
 BOXES = "boxes.json"
-#: How many layouts' plate boxes a process keeps beside its kept layouts. More than the
-#: layouts `KEPT_BYTES` holds of any file worth a child, so a kept layout has its boxes.
-BOXES_BY_LAYOUT = 1024
+#: How many layouts a process keeps at most, whatever their size: a layout that left the
+#: file as found is an empty marker of no size, which `KEPT_BYTES` does not bound.
+KEPT_LAYOUTS = 1024
 #: The child's argument that asks for ``boxes.json``.
 WITH_BOXES = "boxes"
 
@@ -420,15 +420,17 @@ def out_of_clock(used: float | None, wall: float, *, blocked: bool = False) -> A
 
 class _Kept:
     """A process's last layouts, as files of a directory of its own, at most ``room``
-    bytes of them: the oldest go first. A layout that is the file as found is kept as
-    an empty marker."""
+    bytes and `KEPT_LAYOUTS` of them: the oldest go first. A layout that is the file as
+    found is kept as an empty marker. A layout's plate boxes are kept and dropped with
+    it."""
 
     def __init__(self, room: int, directory: Path | None = None) -> None:
         self._room = room
         self._directory = directory
         self._made: tempfile.TemporaryDirectory[str] | None = None
-        #: Key to (bytes on disk, whether the layout is the file as found), oldest first.
-        self._index: OrderedDict[str, tuple[int, bool]] = OrderedDict()
+        #: Key to (bytes on disk, whether the layout is the file as found, the boxes a
+        #: child read of the layout), oldest first.
+        self._index: OrderedDict[str, tuple[int, bool, PlateBoxes | None]] = OrderedDict()
         self._lock = threading.Lock()
 
     def _path(self, key: str) -> Path:
@@ -440,6 +442,12 @@ class _Kept:
                 logger.info("memory backs %s: no layout is kept", self._made.name)
                 self._room = 0
         return Path(self._made.name) / f"{key}.3mf"
+
+    def boxes(self, key: str) -> PlateBoxes | None:
+        """The boxes kept with ``key``'s layout."""
+        with self._lock:
+            entry = self._index.get(key)
+            return None if entry is None else entry[2]
 
     def read(self, key: str) -> tuple[bool, bytes | None]:
         """Whether ``key`` is kept, and its layout: ``None`` for the file as found."""
@@ -457,7 +465,7 @@ class _Kept:
                 del self._index[key]
                 return False, None
 
-    def keep(self, key: str, laid: bytes | None) -> None:
+    def keep(self, key: str, laid: bytes | None, boxes: PlateBoxes | None = None) -> None:
         size = 0 if laid is None else len(laid)
         with self._lock:
             try:
@@ -472,9 +480,12 @@ class _Kept:
                 # A full disk keeps nothing; the layout itself is the caller's already.
                 logger.warning("a layout was not kept: %s", error)
                 return
-            self._index[key] = (size, laid is None)
+            self._index[key] = (size, laid is None, boxes)
             self._index.move_to_end(key)
-            while sum(each for each, _ in self._index.values()) > self._room:
+            while (
+                sum(each[0] for each in self._index.values()) > self._room
+                or len(self._index) > KEPT_LAYOUTS
+            ):
                 oldest, _ = self._index.popitem(last=False)
                 with contextlib.suppress(OSError):
                     self._path(oldest).unlink()
@@ -560,10 +571,11 @@ class ChildLayouts:
         shared: SharedLayouts | None = None,
         boxes: bool = False,
     ) -> None:
+        if boxes and shared is not None:
+            # A layout the workers share carries no boxes: its judgement would read the
+            # meshes in this process.
+            raise ValueError("layouts with boxes are not shared between workers")
         self._boxes = boxes
-        #: The boxes the children read, by `layout_key`, newest last: a few numbers per
-        #: plate. Written and read on the event loop only.
-        self._kept_boxes: OrderedDict[str, PlateBoxes] = OrderedDict()
         self._cpu = cpu
         self._wall = wall
         self._directory = directory
@@ -619,18 +631,6 @@ class ChildLayouts:
         laid = task.result()
         return payload if laid is None else laid
 
-    def _note_boxes(self, key: str, laid: bytes) -> None:
-        """Keep the boxes a child read of ``laid`` (the bytes its caller gets: the file
-        as found for a layout that left it as it is) under the layout's key, so a layout
-        answered from the kept files has them again. Blocking (a hash)."""
-        boxes = kept_plate_boxes(laid)
-        if boxes is None:
-            return
-        self._kept_boxes[key] = boxes
-        self._kept_boxes.move_to_end(key)
-        while len(self._kept_boxes) > BOXES_BY_LAYOUT:
-            self._kept_boxes.popitem(last=False)
-
     def _landed(self, key: str, flight: _Flight) -> None:
         if self._flights.get(key) is flight:
             del self._flights[key]
@@ -642,12 +642,11 @@ class ChildLayouts:
         share, else a child's. ``None`` is the file as found."""
         kept, laid = await asyncio.to_thread(self._kept.read, key)
         if kept:
-            boxes = self._kept_boxes.get(key)
+            boxes = self._kept.boxes(key)
             if boxes is not None:
                 # The memo of boxes may have dropped this file since its child ran. The
                 # boxes are those of the bytes the caller gets: the file as found when
                 # the layout left it as it is.
-                self._kept_boxes.move_to_end(key)
                 answered = payload if laid is None else laid
                 await asyncio.to_thread(keep_plate_boxes, answered, boxes)
             return laid
@@ -668,9 +667,10 @@ class ChildLayouts:
             logger.info(
                 "a layout's child ended in %.1f s", asyncio.get_running_loop().time() - began
             )
-            await asyncio.to_thread(self._kept.keep, key, laid)
-            if self._boxes:
-                await asyncio.to_thread(self._note_boxes, key, found)
+            # The boxes the child read of the bytes its caller gets (a hash finds them),
+            # kept with the layout so an answer from the kept files has them again.
+            boxes = await asyncio.to_thread(kept_plate_boxes, found) if self._boxes else None
+            await asyncio.to_thread(self._kept.keep, key, laid, boxes)
         finally:
             gate.release()
         if self._shared is not None and self._sharing:
