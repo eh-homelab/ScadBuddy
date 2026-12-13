@@ -446,8 +446,9 @@ class PrintRunRequest(BaseModel):
     #: The source these choices were read and made for (#10312): ``output:<output id>``
     #: or ``library:<file id>``, as the print dialog keys its sources. A route that takes
     #: the request for another source refuses it (:func:`refuse_other_source`). Omitted is
-    #: not checked. A request a route took states its own source or none, so a stored
-    #: request's value says nothing new.
+    #: not checked. A route that keeps a request to run it later drops it (a batch step,
+    #: `batches/store.py` `BatchChoice`; an order item's print, `orders/printing.py`
+    #: `ItemPrintRequest`): the kept request runs for that route's own source.
     choices_for: ChoicesFor | None = None
     #: Accepted analyzer fixes this print applies (#284), by the decision id
     #: ``POST /analyzers/fixes/apply`` answered (``accepted_changes[].decision_id`` on a

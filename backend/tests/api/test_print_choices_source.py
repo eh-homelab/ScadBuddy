@@ -14,6 +14,8 @@ from scadbuddy.bambuddy.print_run import (
     CHOICES_SOURCE_PROBLEM,
     PrintRunRequest,
 )
+from scadbuddy.batches.store import BatchChoice
+from scadbuddy.orders.printing import ItemPrintRequest
 from tests.api.test_print_filaments import prepared
 from tests.api.test_print_library import flow_copy_routes, library_file
 from tests.api.test_print_run_choices import body, run_print, run_routes
@@ -129,3 +131,23 @@ def test_a_run_of_the_routes_own_source_prints(client: TestClient, model: str) -
 def test_a_stated_source_that_is_no_source_key_is_refused_by_the_model() -> None:
     with pytest.raises(ValueError, match="choices_for"):
         PrintRunRequest.model_validate({**body(), "choices_for": "model:keychain"})
+
+
+def test_a_request_kept_to_run_later_states_no_source() -> None:
+    """A batch step and an order item's print keep the request and run it later for
+    their own file, which the route that kept it did not check: the stated source is
+    dropped there, so the later run refuses nothing for it."""
+    step = BatchChoice.model_validate({"request": {**body(), "choices_for": "library:89"}})
+    item = ItemPrintRequest.model_validate({"choices_for": "output:" + "a" * 32})
+
+    assert step.request is not None
+    assert step.request.choices_for is None
+    assert item.choices_for is None
+    assert BatchChoice.model_validate({"skipped": True}).request is None
+    stated = {**body(), "choices_for": "library:89"}
+    assert step.request.model_dump(exclude_unset=True) == BatchChoice.model_validate(
+        {"request": body()}
+    ).request.model_dump(exclude_unset=True)  # type: ignore[union-attr]
+    assert "choices_for" not in BatchChoice.model_validate({"request": stated}).model_dump_json(
+        exclude_unset=True
+    )

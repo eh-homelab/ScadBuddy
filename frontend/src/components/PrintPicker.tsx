@@ -1530,6 +1530,13 @@ function PrintPickerFor({
   const effectiveCopies = copies ?? rememberedCopies ?? 1
 
   /**
+   * #10312 — the source these requests are built for, sent with each as `choices_for`:
+   * the server refuses a request that reaches another source's route
+   * (`backend/scadbuddy/bambuddy/print_run.py` `refuse_other_source`).
+   */
+  const sentFor = picker.sourceKey === undefined ? {} : { choices_for: picker.sourceKey }
+
+  /**
    * #284 — what the analyzers judge: this dialog's run request as `AnalysisRequest` takes
    * it (`backend/scadbuddy/analyzers/context.py:46`). It has no project. With
    * "All plates" the filament checks read every plate, and with several plates chosen
@@ -1538,12 +1545,6 @@ function PrintPickerFor({
    * plan is judged once and then again (#2361). Nor with no plate chosen, which nothing
    * prints (#3762 review).
    */
-  /**
-   * #10312 — the source these requests are built for, sent with each as `choices_for`:
-   * the server refuses a request that reaches another source's route
-   * (`backend/scadbuddy/bambuddy/print_run.py` `refuse_other_source`).
-   */
-  const sentFor = picker.sourceKey === undefined ? {} : { choices_for: picker.sourceKey }
   const printChoices = printChoicesOf(selection)
   // #6721: plate fit keeps room for a tower over a file that states it off only when the
   // print turns it on. So the analysis takes the tower that the run takes.

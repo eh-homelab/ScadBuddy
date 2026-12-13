@@ -17,7 +17,7 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from scadbuddy.bambuddy.print_run import PrintRunRequest
 from scadbuddy.library.settings_store import ModelPrintChoices
@@ -120,6 +120,19 @@ class BatchChoice(BaseModel):
     #: The step to show next, moved with the choice in one write (#2718 review): a
     #: choice saved with its step left behind would read as lost. Omitted, it stays.
     step: int | None = Field(default=None, ge=0)
+
+    @field_validator("request")
+    @classmethod
+    def _states_no_source(cls, request: PrintRunRequest | None) -> PrintRunRequest | None:
+        """A step's request is kept for its batch item's file, whatever it states
+        (#10312): ``choices_for`` is dropped, so `start_library_run` never refuses a
+        stored request for a source the step's save did not check."""
+        if request is None or request.choices_for is None:
+            return request
+        kept = request.model_copy(update={"choices_for": None})
+        # As a request that never stated one: its dump and `batch_request_id` are the same.
+        kept.model_fields_set.discard("choices_for")
+        return kept
 
 
 def _request_json(request: PrintRunRequest | None) -> Jsonb | None:
