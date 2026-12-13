@@ -302,6 +302,9 @@ def test_a_floating_check_that_gave_up_is_a_note_not_a_clean_result(reason: str)
     [found] = _run(FLOATING_STARTS, geometry=geometry)
     assert (found.key, found.severity) == ("SB1005:not-checked", "info")
     assert found.message.startswith("The model was not checked for parts that start in mid-air")
+    assert found.message.endswith(
+        "Where the slicer warns of floating regions, its warning is the one to go by."
+    )
     assert found.fixes == []
     assert found.evidence[0].value == reason
 
@@ -310,6 +313,61 @@ def test_an_open_part_gets_no_floating_note_beside_its_own_finding() -> None:
     geometry = geometry_of(open_box())
     assert geometry.floating_skipped == "open_part"
     assert _run(FLOATING_STARTS, geometry=geometry) == []
+
+
+def _round(radius: float, height: float, at: tuple[float, float, float], sections: int) -> Any:
+    mesh = trimesh.creation.cylinder(radius=radius, height=height, sections=sections)
+    mesh.apply_translation(np.array(at) + np.array([0, 0, height / 2]))
+    return mesh
+
+
+def _seam_geometry(*more: trimesh.Trimesh) -> GeometryAnalysis:
+    """A cube with a round ledge, and a round part of another colour that starts in
+    mid-air against the ledge (#10250)."""
+    ledge = cast(
+        trimesh.Trimesh,
+        trimesh.util.concatenate([cube(20.0), _round(4, 5, (20, 10, 5), 256), *more]),
+    )
+    return analyze_geometry(
+        [
+            part(ledge, colour="#CC0000", index=1),
+            part(_round(0.5, 1, (24.5, 10, 5), 96), colour="#000080", index=2),
+        ]
+    )
+
+
+def test_a_start_that_holds_only_to_the_colour_beside_it_is_a_finding_of_its_own() -> None:
+    """#10250: the slicer warned of floating regions and SB1005 listed nothing."""
+    [found] = _run(FLOATING_STARTS, geometry=_seam_geometry())
+    assert (found.key, found.severity) == ("SB1005:seam", "warning")
+    assert found.message.startswith(
+        "1 place where one colour starts with nothing under it and holds only to the "
+        "colour beside it"
+    )
+    assert found.why is not None and "simplifies its outline" in found.why
+    assert "the slicer's warning is the one to go by" in found.why
+    location = found.location
+    assert location is not None and location.places_total == 1
+    [place] = location.places
+    assert place.height_mm == pytest.approx(5.0)
+    assert place.centre[:2] == pytest.approx((24.5, 10), abs=0.1)
+    values = {row.label: row.value for row in found.evidence}
+    assert values["starts beside another colour"] == 1
+    assert [fix.id for fix in found.fixes] == ["enable-support"]
+
+
+def test_floating_starts_and_seams_are_counted_apart() -> None:
+    floats, seams = _run(FLOATING_STARTS, geometry=_seam_geometry(_slab((2, 2, 1), (30, 3, 5))))
+    assert (floats.key, seams.key) == ("SB1005", "SB1005:seam")
+    assert floats.message.startswith("1 place in the model starts in mid-air")
+    assert floats.location is not None and floats.location.places_total == 1
+    assert seams.location is not None and seams.location.places_total == 1
+
+
+def test_a_floating_finding_says_the_slicers_warning_decides_where_they_differ() -> None:
+    [found] = _run(FLOATING_STARTS, geometry=_floating_geometry())
+    assert found.why is not None
+    assert "the slicer's warning is the one to go by" in found.why
 
 
 def test_a_model_that_rests_on_itself_has_no_floating_finding() -> None:

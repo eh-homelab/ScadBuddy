@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import zipfile
 from pathlib import Path
 from typing import Any, cast
@@ -149,7 +150,8 @@ def test_a_check_of_some_layers_finds_what_the_whole_check_finds_there() -> None
     assert len(by_layer) >= 2  # the two hangers start in layers of their own
     for layer, starts in by_layer.items():
         only = floating_starts(meshes, low, high, only={layer})
-        assert (only.starts, only.total, only.cell) == (starts, len(starts), whole.cell)
+        assert (only.starts, only.total) == (starts, len(starts))
+        assert len(only.outlines) == len(starts)
     several = floating_starts(meshes, low, high, only=set(by_layer) | {-1, 10**6})
     assert several.starts == whole.starts
     none = floating_starts(meshes, low, high, only={0})
@@ -507,7 +509,8 @@ def test_a_small_floating_start_is_cut_out_a_layer_at_a_time(tmp_path: Path) -> 
     assert each.parts[0].volume_after_mm3 == pytest.approx(2 * 4 * 10 * 5 + 20 * 10 * 2, abs=0.2)
     _assert_closed_solids(repaired)
     assert report.summary == (
-        "3 pieces that overlapped or shared a face merged; 3 floating starts removed"
+        "3 pieces that overlapped or shared a face merged; "
+        "3 floating starts removed (0.22 mm\u00b3)"
     )
 
 
@@ -539,7 +542,7 @@ def test_the_report_says_that_what_floats_and_is_left_needs_supports(tmp_path: P
     [each] = report.objects
     assert (each.floating_removed, each.floating_left, each.floating_uncut) == (3, 2, 0)
     assert report.summary.endswith(
-        "3 floating starts removed; 2 floating regions remain; they need supports"
+        "3 floating starts removed (0.22 mm\u00b3); 2 floating regions remain; they need supports"
     )
     assert _analysis(repaired).floating_total == 2
 
@@ -587,13 +590,14 @@ def test_the_rounds_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert (each.floating_left, each.floating_uncut) == (1, 1)
     # Not "needs supports": the repair cuts a start this small, and stopped.
     assert report.summary.endswith(
-        f"{FLOAT_ROUNDS} floating starts removed; "
-        "1 small floating start left when the repair's rounds ran out"
+        f"{FLOAT_ROUNDS} floating starts removed (0.43 mm\u00b3); "
+        "1 small floating start left when the repair's rounds or its bound ran out"
     )
     _assert_closed_solids(repaired)
 
-    # The work is bounded by the triangles read, never by a clock, so the same file
-    # is repaired alike on a busy machine and an idle one.
+    # The repair's own work is bounded by the triangles read, not by a clock, so the
+    # same file is repaired alike on a busy machine and an idle one. (The floating
+    # check has a clock as its last bound: `geometry.FLOAT_MAX_SECONDS`.)
     monkeypatch.setattr(repair, "FLOAT_BUDGET_TRIANGLES", 0)
     _, spent = repair_3mf(payload)
     assert (spent.objects[0].floating_rounds, spent.objects[0].floating_left) == (0, 1)
@@ -618,7 +622,7 @@ def test_starts_the_check_counted_and_did_not_list_are_not_said_to_need_supports
     [each] = report.objects
     assert (each.floating_left, each.floating_uncut, each.floating_unsized) == (120, 100, 20)
     assert report.summary == (
-        "100 small floating starts left when the repair's rounds ran out; "
+        "100 small floating starts left when the repair's rounds or its bound ran out; "
         "20 more floating starts left and not sized"
     )
 
@@ -697,7 +701,9 @@ def test_a_later_round_that_gives_up_leaves_no_count_of_what_is_left(
         for row in range(10)
     ]
     payload = _file(tmp_path, _joined(_box((24, 20, 1)), *dots))
-    checks = iter([None, FloatingCheck([], 0, False, None, "work")])
+    checks = iter([None, FloatingCheck([], 0, False, "work")])
+    # The dots are more than the repair's bound on what it changes.
+    monkeypatch.setattr(repair, "FLOAT_CHANGE_MM3", 100.0)
 
     def first_real_then_given_up(*args: Any, **kwargs: Any) -> FloatingCheck:
         given_up = next(checks)
@@ -710,7 +716,9 @@ def test_a_later_round_that_gives_up_leaves_no_count_of_what_is_left(
     [each] = report.objects
     assert (each.floating_skipped, each.floating_removed) == ("work", 100)
     assert (each.floating_left, each.floating_uncut, each.floating_unsized) == (0, 0, 0)
-    assert report.summary.endswith("100 floating starts removed; floating starts not checked")
+    assert report.summary.endswith(
+        "100 floating starts removed (20.10 mm\u00b3); floating starts not checked"
+    )
 
 
 def test_every_defect_at_once_leaves_closed_solids(tmp_path: Path) -> None:
@@ -987,3 +995,68 @@ def test_a_report_the_model_refuses_is_logged_as_the_repairs_fault(
     assert report.skipped == "unreadable"
     assert [record.levelname for record in caplog.records] == ["ERROR"]
     assert "its own model refuses" in caplog.text
+
+
+# --- #10250: seams, and the bound on what the floating step changes -----------------
+
+
+def _round(radius: float, height: float, at: tuple[float, float, float], sections: int) -> Any:
+    mesh = trimesh.creation.cylinder(radius=radius, height=height, sections=sections)
+    mesh.apply_translation(np.array(at) + np.array([0, 0, height / 2]))
+    return mesh
+
+
+def _seam_file(tmp_path: Path) -> bytes:
+    """A cube with a round ledge, and a round part of another colour that starts in
+    mid-air against the ledge: the slicer leaves the two apart and warns (measured
+    2026-12-13 with the v02.09.02.62 CLI, #10250)."""
+    ledge = _joined(_box((20, 20, 20)), _round(4, 5, (20, 10, 5), 256))
+    return _file(tmp_path, ledge, _round(0.5, 1, (24.5, 10, 5), 96))
+
+
+def test_a_seam_is_given_to_the_part_beside_it(tmp_path: Path) -> None:
+    payload = _seam_file(tmp_path)
+    before = _analysis(payload)
+    assert (before.floating_total, before.floating_seams) == (1, 1)
+
+    repaired, report = repair_3mf(payload)
+
+    [each] = report.objects
+    assert (each.seams_moved, each.seams_left, each.floating_removed) == (1, 0, 0)
+    assert each.floating_left == 0
+    ledge, pin = each.parts
+    # One layer of the pin, 0.2 mm of a disc 1 mm across, changes colour.
+    moved = math.pi * 0.25 * LAYER_MM
+    assert pin.seam_moved_mm3 == pytest.approx(moved, rel=0.15)
+    assert ledge.seam_received_mm3 == pytest.approx(moved, rel=0.35)
+    assert (ledge.floating_removed_mm3, pin.floating_removed_mm3) == (0.0, 0.0)
+    assert report.summary == (
+        "1 piece that overlapped or shared a face merged; "
+        "1 start of one colour beside another given to the part beside it (0.16 mm\u00b3)"
+    )
+    after = _analysis(repaired)
+    assert (after.floating_checked, after.floating_total, after.floating_seams) == (True, 0, 0)
+    _assert_closed_solids(repaired)
+    # The same file again: the same bytes.
+    assert repair_3mf(payload)[0] == repaired
+
+
+def test_the_floating_step_changes_no_more_than_its_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Small blocks in mid-air, more than the bound allows: the lowest are cut out
+    while the bound lasts, and the rest are left and reported, never cut."""
+    dots = [_box((1, 1, 0.2), at=(2.0 * column, 0, 3 + 0.4 * column)) for column in range(8)]
+    payload = _file(tmp_path, _joined(_box((16, 4, 1)), *dots))
+    monkeypatch.setattr(repair, "FLOAT_CHANGE_MM3", 0.7)
+
+    repaired, report = repair_3mf(payload)
+
+    [each] = report.objects
+    assert (each.floating_removed, each.floating_left, each.floating_uncut) == (3, 5, 5)
+    assert each.parts[0].floating_removed_mm3 <= 0.7
+    assert report.summary == (
+        "3 floating starts removed (0.60 mm\u00b3); "
+        "5 small floating starts left when the repair's rounds or its bound ran out"
+    )
+    assert _analysis(repaired).floating_total == 5
