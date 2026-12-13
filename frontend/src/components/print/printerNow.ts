@@ -20,6 +20,8 @@ export interface PrinterNowView {
  * What there is to say of a printer before a print, by the route the print takes. The
  * agent's `print_output` holds the same rule (`agent/src/tools/printerNow.ts`
  * `printerNowKind`), and `test-fixtures/print/printer-now-vectors.json` holds both to it.
+ * `PrinterNowKind`, `printerNowKind` and `printerNowHolds` are copies of the agent's:
+ * change both files together, and add the case to the vectors.
  */
 export type PrinterNowKind =
   | 'lan_queues'
