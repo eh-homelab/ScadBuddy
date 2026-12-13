@@ -291,6 +291,9 @@ class AnalysisContext:
     #: The mesh is still measured (#10194, `analyzers/gather.py` `GEOMETRY_PENDING`):
     #: ``geometry`` is not there yet.
     geometry_pending: bool = False
+    #: A multi-plate file is still laid out for plate fit (#10293): plate fit is in
+    #: ``skipped``, the layout runs on, and a later run reads its answer.
+    plate_fit_pending: bool = False
     #: Why the repair did not run on the file, for a ``not_repaired`` mesh
     #: (`render/repair.py` `RepairReport.skipped`).
     mesh_skipped: FileSkip | None = None

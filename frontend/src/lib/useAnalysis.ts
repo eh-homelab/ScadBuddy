@@ -71,10 +71,12 @@ export function useAnalysis(
     live ? ['analyzers'] : [],
   )
 
-  // #10191, #10194: the answer on screen says the repair or the mesh's measurement still
-  // runs, so run the checks again.
+  // #10191, #10194, #10293: the answer on screen says the repair, the mesh's measurement
+  // or plate fit's layout still runs, so run the checks again.
   const answered = state.data
-  const pending = !state.error && (answered?.mesh === 'repair_pending' || answered?.geometry_pending === true)
+  const pending =
+    !state.error &&
+    (answered?.mesh === 'repair_pending' || answered?.geometry_pending === true || answered?.plate_fit_pending === true)
   const { reload } = state
   /** The pending reads of this subject and request so far. */
   const polls = useRef({ of: '', reads: 0 })

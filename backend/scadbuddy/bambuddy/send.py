@@ -30,7 +30,7 @@ from scadbuddy.bambuddy.commits import upload_into
 from scadbuddy.bambuddy.copy_leases import CopyLease
 from scadbuddy.bambuddy.errors import NOT_FOUND_PROBLEM, PLATE_FIT_PROBLEM, not_configured
 from scadbuddy.bambuddy.extruders import VOLUME_TYPE
-from scadbuddy.bambuddy.filaments3mf import UnreadableFilamentsError, read_filaments
+from scadbuddy.bambuddy.filaments3mf import UnreadableFilamentsError, filaments_of
 from scadbuddy.bambuddy.models import ExternalLink, LibraryFile, LibraryListRow
 from scadbuddy.bambuddy.options import PrintOptions, resolve
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore, LibraryCopy
@@ -939,7 +939,7 @@ def plate_filaments(payload: bytes) -> dict[int, int]:
     (#8237). A plate missing here (a painted part, layer ranges, a file this cannot read)
     is judged with every filament the file lists (:func:`file_tower`)."""
     try:
-        slots = read_filaments(io.BytesIO(payload)).plate_slots
+        slots = filaments_of(payload).plate_slots
     except UnreadableFilamentsError:
         return {}
     return {index: len(used) for index, used in (slots or {}).items() if used}

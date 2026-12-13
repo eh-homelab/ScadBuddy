@@ -12,7 +12,13 @@ import * as fixtures from '../../mocks/fixtures'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
 import { MESH_NOT_REPAIRED_FALLBACK, MESH_NOT_REPAIRED_TEXT } from '../../lib/analyzers'
-import { AnalyzerPanel, MESH_MEASURING_TEXT, MESH_REPAIRED_TEXT, MESH_REPAIR_PENDING_TEXT } from './AnalyzerPanel'
+import {
+  AnalyzerPanel,
+  MESH_MEASURING_TEXT,
+  MESH_REPAIRED_TEXT,
+  MESH_REPAIR_PENDING_TEXT,
+  PLATE_FIT_PENDING_TEXT,
+} from './AnalyzerPanel'
 
 const output = fixtures.outputs[0]!
 const request: AnalysisRequest = {
@@ -249,6 +255,33 @@ describe('AnalyzerPanel', () => {
     // The run is read again by itself, and the findings replace the line.
     expect(await screen.findByTestId('diagnostic-SB1003', undefined, { timeout: 5_000 })).toBeVisible()
     expect(screen.queryByTestId('checks-measuring')).toBeNull()
+  })
+
+  it('says plate fit is still checked, then shows the report without the line (#10293)', async () => {
+    let fitted = false
+    server.use(
+      http.post('/api/v1/analyzers/run', () =>
+        !fitted
+          ? HttpResponse.json({
+              ...analysisReport(output, request, []),
+              plate_fit_pending: true,
+              skipped: [
+                {
+                  id: 'SB4001',
+                  title: 'Does not fit the plate',
+                  missing: [{ name: 'plate', available: false, reason: 'the file is still laid out for the printer' }],
+                },
+              ],
+            })
+          : HttpResponse.json(analysisReport(output, request, [overhangDiagnostic])),
+      ),
+    )
+    renderPanel({ request })
+    expect(await screen.findByTestId('checks-fitting')).toHaveTextContent(PLATE_FIT_PENDING_TEXT)
+    fitted = true
+    // The run is read again by itself.
+    expect(await screen.findByTestId('diagnostic-SB1003', undefined, { timeout: 5_000 })).toBeVisible()
+    expect(screen.queryByTestId('checks-fitting')).toBeNull()
   })
 
   it('sets suppressed and hidden findings aside, with the reason and the scope', async () => {

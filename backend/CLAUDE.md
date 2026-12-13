@@ -316,7 +316,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   measured numbers are in `docs/features/print-dialog-and-slicing.md`, "The API lays
   large files out in a child process". Tests: `tests/bambuddy/test_api_layouts.py`
   (`test_an_api_process_that_checks_and_exports_file_after_file_stays_level` runs
-  `tests/bambuddy/api_layout_memory_probe.py`). `render/meshmatch.py`
+  `tests/bambuddy/api_layout_memory_probe.py`). What a check derives from a file's bytes is
+  kept by its sha256 (#10293, `render/file_facts.py`: `Kept`, the memos of
+  `bambu3mf.layout_of`, `stated_tower_off` and `filaments3mf.filaments_of`), and the API
+  reads a large file's in a fact worker process first (`FactWorkers`, `warm`); plate
+  fit's layout of a multi-plate file answers `plate_fit_pending` past the run's wait.
+  Tests: `tests/test_file_facts.py`. `render/meshmatch.py`
   matches points and triangles in numpy (trimesh's proximity needs rtree, not installed).
 - `backend/scadbuddy/workflows/arrange.py` — Arrange's packer (spec 2026-09-27 §7): goals,
   quarter turns, filament signatures, every plate checked with `plate.fit_problem`;

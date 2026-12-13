@@ -14,9 +14,11 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import hashlib
+import logging
 import threading
 from collections import OrderedDict
 from collections.abc import Sequence
+from functools import partial
 
 from scadbuddy.analyzers import sources as src
 from scadbuddy.analyzers.context import AnalysisContext, FilamentSlot
@@ -71,6 +73,8 @@ from scadbuddy.render.plate import (
 MAX_EDGES_PER_DIAGNOSTIC = 100
 
 # --- SB0001: the framework's own ----------------------------------------------------
+
+logger = logging.getLogger(__name__)
 
 
 def _never(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
@@ -937,12 +941,20 @@ def _keep_plate_problem(key: tuple[str, PlateGeometry, bool, bool], problem: str
             _PLATE_PROBLEMS.popitem(last=False)
 
 
+#: Why plate fit did not run while a multi-plate file is laid out for it (#10293).
+PLATE_FIT_PENDING = "the file is still laid out for the printer; plate fit comes after that"
+#: The layouts :func:`lay_out_for_plate_fit` started, by what decides them
+#: (:data:`_PLATE_PROBLEMS`' key): the ones that still run. A layout outlives the run
+#: of the checks that started it, and the next run reads its answer.
+_FITTING: dict[tuple[str, PlateGeometry, bool, bool], asyncio.Task[None]] = {}
+
+
 def _layout_to_run(
     context: AnalysisContext,
 ) -> tuple[bytes, tuple[str, PlateGeometry, bool, bool]] | None:
-    """The file and the key of the layout :func:`_multi_plate_problem` would run in its
-    thread for ``context``, when that layout belongs where the process's layouts run
-    (`send.checks_in_child`); ``None`` when there is none to run there. Blocking."""
+    """The file and the key of the layout :func:`_multi_plate_problem` would run for
+    ``context``; ``None`` when plate fit needs none: a file of one plate, an answer
+    already kept, or no file. Blocking."""
     path, plate = context.model_3mf, context.plate
     if path is None or plate is None or context.output is None or not path.is_file():
         return None
@@ -952,10 +964,6 @@ def _layout_to_run(
     except Exception:
         return None  # the check's own read of the file says what is wrong with it
     payload = path.read_bytes()
-    # Only ScadBuddy's own layout: for it the send's layout (`send._laid_out_for`) is
-    # the replate the check runs, with the same refusal. Another file's is not.
-    if not checks_in_child(payload) or layout_of(payload) != "scadbuddy":
-        return None
     _, tower_on = _tower_room(context, payload)
     no_sparse = slice_no_sparse(context.request, context.print_settings)
     key = (hashlib.sha256(payload).hexdigest(), plate, tower_on, no_sparse)
@@ -965,31 +973,87 @@ def _layout_to_run(
     return payload, key
 
 
-async def lay_out_for_plate_fit(context: AnalysisContext) -> None:
-    """Lay a multi-plate output out for plate fit where the process's layouts run
-    (#10249), and keep the answer (:data:`_PLATE_PROBLEMS`), so that
-    :func:`_multi_plate_problem` reads it and lays nothing out in the check's thread.
-    Nothing to do in a process that lays out in threads, for a one-plate or a small
-    file, and for an answer already kept.
+class _LayoutRefusedError(Exception):
+    """The server could not lay the file out; ``args[0]`` says why."""
 
-    A layout refused for a reason that is not the plate (the server could not lay the
-    file out: `bambuddy/layout_child.py` `LAYOUT_STOPPED_PROBLEM`, `LAYOUT_BUSY_PROBLEM`)
-    leaves plate fit unjudged: the ``plate`` input is then unavailable with that reason,
-    and the check is in the report's ``skipped``."""
-    found = await asyncio.to_thread(_layout_to_run, context)
-    if found is None:
+
+async def _fit(payload: bytes, key: tuple[str, PlateGeometry, bool, bool]) -> None:
+    """Lay ``payload`` out for plate fit and keep the answer (:data:`_PLATE_PROBLEMS`):
+    where the process's layouts run for ScadBuddy's own layout of a file that is not
+    small (`send.checks_in_child`; for it the send's layout is the replate the check
+    runs, with the same refusal), else the replate in a thread."""
+    _, plate, tower_on, no_sparse = key
+    in_child = await asyncio.to_thread(
+        lambda: checks_in_child(payload) and layout_of(payload) == "scadbuddy"
+    )
+    if not in_child:
+
+        def replated() -> str | None:
+            try:
+                replate_3mf(payload, plate, tower_on=tower_on, no_sparse_layers=no_sparse)
+            except PlateFitError as error:
+                return str(error)
+            return None
+
+        _keep_plate_problem(key, await asyncio.to_thread(replated))
         return
-    payload, key = found
-    plate, tower_on, no_sparse = key[1], key[2], key[3]
     try:
         await laid_out_for(payload, Target(plate, tower_on=tower_on, no_sparse_layers=no_sparse))
     except ApiError as refused:
         if refused.type != PLATE_FIT_PROBLEM:
-            context.unavailable["plate"] = refused.detail
-            return
+            raise _LayoutRefusedError(refused.detail) from None
         _keep_plate_problem(key, refused.detail)
         return
     _keep_plate_problem(key, None)
+
+
+def _fitted(key: tuple[str, PlateGeometry, bool, bool], ended: asyncio.Task[None]) -> None:
+    if _FITTING.get(key) is ended:
+        del _FITTING[key]
+    # The exception is read here, so asyncio does not report it as never retrieved.
+    failed = None if ended.cancelled() else ended.exception()
+    if failed is not None and not isinstance(failed, _LayoutRefusedError):
+        logger.error("plate fit's layout failed", exc_info=failed)
+
+
+async def lay_out_for_plate_fit(context: AnalysisContext, wait: float | None = None) -> None:
+    """Lay a multi-plate output out for plate fit before the checks run, and keep the
+    answer (:data:`_PLATE_PROBLEMS`), so that :func:`_multi_plate_problem` reads it and
+    lays nothing out in the check's thread (#10249). The layout is waited for at most
+    ``wait`` seconds (#10293; ``None``: until it ends): past that it runs on, the
+    context is `plate_fit_pending`, plate fit is in the report's ``skipped`` with
+    :data:`PLATE_FIT_PENDING`, and a later run reads the answer. Runs of the checks for
+    the same file, plate and tower room share one layout.
+
+    A layout refused for a reason that is not the plate (the server could not lay the
+    file out: `bambuddy/layout_child.py` `LAYOUT_STOPPED_PROBLEM`, `LAYOUT_BUSY_PROBLEM`)
+    leaves plate fit unjudged: the ``plate`` input is then unavailable with that reason."""
+    found = await asyncio.to_thread(_layout_to_run, context)
+    if found is None:
+        return
+    payload, key = found
+    running = _FITTING.get(key)
+    if running is not None and running.get_loop() is not asyncio.get_running_loop():
+        running = None  # another event loop's (a test's earlier app)
+    if running is None:
+        with _PLATE_PROBLEMS_LOCK:
+            if key in _PLATE_PROBLEMS:
+                # A layout ended while this run read the file: its answer is kept.
+                return
+        running = asyncio.create_task(_fit(payload, key))
+        _FITTING[key] = running
+        running.add_done_callback(partial(_fitted, key))
+    # `wait` never cancels the layout: it runs on for the next run of the checks.
+    done, _ = await asyncio.wait({running}, timeout=wait)
+    if not done:
+        context.plate_fit_pending = True
+        context.unavailable["plate"] = PLATE_FIT_PENDING
+        return
+    failed = running.exception()
+    if isinstance(failed, _LayoutRefusedError):
+        context.unavailable["plate"] = str(failed)
+    elif failed is not None:
+        raise failed
 
 
 def _tower_room(context: AnalysisContext, payload: bytes | None) -> tuple[bool, bool]:

@@ -21,6 +21,7 @@ from xml.sax.saxutils import escape, quoteattr
 import numpy as np
 import trimesh
 
+from scadbuddy.render.file_facts import Kept
 from scadbuddy.render.paint import MAX_CODE_DIGITS, DistinctCodes, states
 from scadbuddy.render.plate import (
     DEFAULT_PLATE,
@@ -2749,7 +2750,25 @@ def layout_of(payload: bytes) -> Layout:
     someone re-saved it there) laid out, whose placement and plates are the author's.
     ``as_is``: anything else (sliced, another slicer's, past the caps), which nothing
     can be stated into. The caps are checked first, so the plates are read back only
-    from a file already bounded."""
+    from a file already bounded. The answer is kept by the bytes' sha256
+    (:data:`_LAYOUTS`, #10293)."""
+    return _LAYOUTS.read(payload, _layout_of)
+
+
+#: :func:`layout_of`'s and :func:`stated_tower_off`'s answers, by the file's sha256
+#: (`render/file_facts.py`): a print check and a run of the analyzers ask them of one
+#: file several times each, and each ask read the archive again.
+_LAYOUTS: Kept[Layout] = Kept()
+_TOWERS_OFF: Kept[bool] = Kept()
+
+
+def forget_layouts() -> None:
+    """Drop every kept :func:`layout_of` and :func:`stated_tower_off` answer."""
+    _LAYOUTS.forget()
+    _TOWERS_OFF.forget()
+
+
+def _layout_of(payload: bytes) -> Layout:
     try:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             return _layout(archive)
@@ -2780,7 +2799,12 @@ def stated_tower_off(payload: bytes) -> bool:
     states the prime tower off (#3770): an Arrange that packed with no room for a tower.
     The slicer slices with a process preset that replaces the file's own
     ``enable_prime_tower``, so the print run sends the file's ``"0"`` as a process
-    override (``prime_tower.file_tower_overrides``). Any other file is false."""
+    override (``prime_tower.file_tower_overrides``). Any other file is false. The
+    answer is kept by the bytes' sha256 (:data:`_TOWERS_OFF`)."""
+    return _TOWERS_OFF.read(payload, _stated_tower_off)
+
+
+def _stated_tower_off(payload: bytes) -> bool:
     try:
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             if _layout(archive) != "scadbuddy":
@@ -2811,6 +2835,9 @@ def author_settings(payload: bytes) -> dict[str, Any] | None:
     ``send.towers_within_reach``, #6770); otherwise ``None``. A file that ScadBuddy laid
     out goes through :func:`replate_3mf`, which sizes the tower from each plate's own
     parts."""
+    if layout_of(payload) != "author":
+        # The kept answer: plate fit asks this of each file on each run (#10293).
+        return None
     read = _read_settings(payload)
     return read[1] if read is not None and read[0] == "author" else None
 

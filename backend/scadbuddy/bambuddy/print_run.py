@@ -170,6 +170,7 @@ from scadbuddy.bambuddy.resolver import (
 from scadbuddy.bambuddy.send import (
     PART_SETTINGS_AS_IS,
     PART_SETTINGS_UNWRITABLE,
+    checks_in_child,
     repair_reason,
     request_scope,
     resolve_print_options,
@@ -264,6 +265,7 @@ from scadbuddy.render.bambu3mf import (
     stated_tower_off,
     takes_part_defaults,
 )
+from scadbuddy.render.file_facts import warm as warm_facts
 from scadbuddy.render.plate import plate_for
 from scadbuddy.render.repair import (
     RepairReport,
@@ -2149,6 +2151,10 @@ async def check_print(
     if refusal is not None:
         return PrintCheck(errors=[refusal])
     if route is not None and route.native:
+        # A large file's facts, read in a fact worker before the readers ask (#10293).
+        # Only here: a native source's file is the store's, read with no Bambuddy call.
+        with span("print_check.file_facts"):
+            await warm_facts(await _own_file(source), checks_in_child)
         return await _native_check(
             source,
             settings,
@@ -2540,6 +2546,17 @@ async def _override_warnings(
     if said is not None:
         warnings.append(FilamentWarning(kind="process-override-unchecked", message=said))
     return warnings
+
+
+async def _own_file(source: PrintSource) -> bytes | None:
+    """``source``'s 3MF for :func:`warm_facts`, or ``None``: advisory, so a read that
+    fails here is left to the check's own read, which says why."""
+    if source.is_sliced:
+        return None
+    try:
+        return await source.fetched_3mf(None)
+    except (ApiError, OSError):
+        return None
 
 
 async def _native_check(

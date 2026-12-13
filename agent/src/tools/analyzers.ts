@@ -156,6 +156,8 @@ export const analyzerTools: Tool[] = [
       'to preview with preview_analyzer_fix. ' +
       "While a large file's mesh is still measured the report says `geometry_pending: true` and the mesh checks " +
       '(SB100x) are in `skipped`: run again after a few seconds, until it is false. ' +
+      'While a multi-plate file is laid out for the printer it says `plate_fit_pending: true` and plate fit ' +
+      '(SB4001) is in `skipped`: run again the same way. ' +
       SUBJECT +
       " `detail` 'advanced' also lists info-level findings.",
     input: z

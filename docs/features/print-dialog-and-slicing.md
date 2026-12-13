@@ -422,10 +422,49 @@ a processor of its own. On the development machine the event loop's longest gap 
 prod logged (`core.loop_watch`) are not reproduced here; prod after this change is
 not measured.
 
-Not moved by #10249, and still in threads of the API's process: the whole-file reads
-of a check and of the analyzers (#10293), a library file's mesh analysis, and an
+Still in threads of the API's process: a library file's mesh analysis, and an
 output's mesh analysis on a miss of `GET /outputs/{id}/geometry`, of an order's
 estimate, and where the process has no analyser (`render/analyser.py`).
+
+### What a check derives from the file is kept by its sha256
+
+A check and a run of the checks ask the same things of one file: who laid it out
+(`render/bambu3mf.py` `layout_of`), whether it states the tower off
+(`stated_tower_off`), its filament slots (`bambuddy/filaments3mf.py` `filaments_of`)
+and its plate boxes (`render/objects3mf.py` `plate_boxes`). Each answer is kept in the
+process by the bytes' sha256 (`render/file_facts.py` `Kept`, a bounded memo per
+reader), so a second ask parses nothing (#10293). For a file that is not small
+(`send.checks_in_child`) the API reads the first three in a fact worker, a worker
+process (`file_facts.FactWorkers`, set in `slicing/component.py` `_run` with the
+layouts), before its readers ask: a native check (`print_run.check_print`) and the
+analyzers' context (`analyzers/gather.py` `_warm_model`) call `file_facts.warm`. A
+worker that fails leaves the file to the readers' own threads. A check on Bambuddy's
+path reads its file through Bambuddy's client and is not warmed.
+
+Plate fit's layout of a multi-plate file is waited for within the run's one wait
+(`RUN_GEOMETRY_WAIT_S`, shared with the mesh's): past it the report says
+`plate_fit_pending` with plate fit in `skipped`, the layout runs on, and the dialog
+(`lib/useAnalysis.ts`) and the agent's `print_output` read again
+(`analyzers/builtin.py` `lay_out_for_plate_fit`).
+
+Measured on 2026-12-13 (WSL2; a scratch pytest, not committed, that sends a check and
+a run of the checks together through a test client, four rounds; the store moto's S3;
+the 741,040-triangle file; repair off; a stack sampler every 0.1 s over every thread
+and the requests' spans). The test's app serves the print queue itself, so its
+layouts ran in threads and it had no fact workers: the numbers show the memos alone.
+
+| | `/check`, rounds 1 to 4 | `/analyzers/run`, rounds 1 to 4 |
+|---|---|---|
+| LAN path, before (three rounds) | 4.0 s, 1.1 s, 2.5 s | 6.7 s, 4.2 s, 4.5 s |
+| LAN path, after | 3.7 s, 3.8 s, 0.6 s, 0.8 s | 5.5 s, 4.6 s, 4.0 s, 4.7 s |
+| Bambuddy's path (a mocked printer), after | 4.0 s, 3.1 s, 0.5 s, 1.6 s | 4.1 s, 3.5 s, 3.4 s, 3.7 s |
+
+Of each `/check` up to 3 s is the tower's bounded wait (rounds 1 and 2 above), and of
+each `/analyzers/run` 3 s is the mesh's while it is `geometry_pending`. Before, the
+sampler found `read_filaments` for 0.8 s to 1.2 s and `layout_of` with
+`stated_tower_off` for 0.5 s to 1.5 s in every round; after, each is read in round 1
+only (0.3 s to 0.4 s each; `read_filaments` 0.2 s to 0.3 s), and later rounds show the
+sha256 itself (0.1 s to 0.3 s a round). Prod after the change is not measured.
 
 ### The background mesh check
 

@@ -31,6 +31,7 @@ G-code for, which is what decides whether it can print as it is.
 
 from __future__ import annotations
 
+import io
 import json
 import xml.etree.ElementTree as ET
 import zipfile
@@ -49,6 +50,7 @@ from scadbuddy.render.bambu3mf import (
     ArchiveTooLargeError,
     _read_capped,
 )
+from scadbuddy.render.file_facts import Kept, digest_of
 from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.split import PAINT_ATTRIBUTE
 
@@ -455,6 +457,37 @@ def _plate_slots(
             used |= support
         plates[index] = sorted(used)
     return plates or None
+
+
+#: :func:`filaments_of`'s answers by the file's sha256 and ``sliced``
+#: (`render/file_facts.py`, #10293): the read `LocalFilaments`, or the
+#: `UnreadableFilamentsError` it raised. A print check, the tower's judgement and plate
+#: fit each read one file's slots, and the read parses each object's painting.
+_FILAMENTS: Kept[LocalFilaments | UnreadableFilamentsError] = Kept()
+
+
+def forget_filaments() -> None:
+    """Drop every kept :func:`filaments_of` answer."""
+    _FILAMENTS.forget()
+
+
+def filaments_of(payload: bytes, *, sliced: bool = False) -> LocalFilaments:
+    """:func:`read_filaments` of a file's bytes within the default budget, kept by the
+    bytes' sha256 (:data:`_FILAMENTS`): a second ask parses nothing. Each caller gets a
+    copy of its own. A file that cannot be read raises the same
+    `UnreadableFilamentsError` each time. Blocking."""
+    digest = digest_of(payload)
+    kept, answer = _FILAMENTS.get(digest, sliced)
+    if not kept:
+        try:
+            answer = read_filaments(io.BytesIO(payload), sliced=sliced)
+        except UnreadableFilamentsError as error:
+            answer = error
+        _FILAMENTS.keep(digest, answer, sliced)
+    if isinstance(answer, UnreadableFilamentsError):
+        raise UnreadableFilamentsError(str(answer))
+    assert answer is not None
+    return answer.model_copy(deep=True)
 
 
 def read_filaments(

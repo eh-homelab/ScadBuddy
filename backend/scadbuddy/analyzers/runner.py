@@ -105,6 +105,9 @@ class AnalysisReport(BaseModel):
     #: The mesh is still measured (#10194): the geometry checks are in ``skipped`` and
     #: the measurement runs on, so run again. The rest of the report is whole.
     geometry_pending: bool = False
+    #: A multi-plate file is still laid out for the printer (#10293): plate fit is in
+    #: ``skipped`` and the layout runs on, so run again. The rest of the report is whole.
+    plate_fit_pending: bool = False
     #: Why the repair did not run, for a ``not_repaired`` mesh (#10218): the print's
     #: `mesh_repair.skipped`. ``unavailable`` is a repair that could not be run or that
     #: failed; a print with the repair on fails while it cannot run.
@@ -303,5 +306,6 @@ def build_report(
         base=context.base,
         mesh=context.mesh,
         geometry_pending=context.geometry_pending,
+        plate_fit_pending=context.plate_fit_pending,
         mesh_skipped=context.mesh_skipped,
     )

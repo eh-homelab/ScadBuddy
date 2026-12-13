@@ -84,7 +84,7 @@ def slots_from_bambuddy(monkeypatch: pytest.MonkeyPatch) -> None:
     def unreadable(*args: object, **kwargs: object) -> None:
         raise UnreadableFilamentsError("read from Bambuddy in this test")
 
-    monkeypatch.setattr(print_source, "read_filaments", unreadable)
+    monkeypatch.setattr(print_source, "filaments_of", unreadable)
 
 
 @pytest.fixture(autouse=True)

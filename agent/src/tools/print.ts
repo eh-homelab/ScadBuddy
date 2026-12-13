@@ -333,6 +333,10 @@ type AnalysedRun = Pick<
  * the mesh checks in `skipped`). It is read again the same way, and a measurement
  * that outlasts the reads refuses the print.
  *
+ * #10293: the run answers before a multi-plate file is laid out for plate fit
+ * (`plate_fit_pending`, plate fit in `skipped`). It is read again the same way, and a
+ * layout that outlasts the reads refuses the print.
+ *
  * #10219: a repair that could not run (`mesh: not_repaired`, `mesh_skipped:
  * unavailable`) refuses the print too: its slice would end with the backend's
  * `mesh_repair_failed` problem.
@@ -350,8 +354,8 @@ async function analysePrint(ctx: ToolContext, source: Source, name: string, requ
       }),
       `run the analyzers before printing ${name}`,
     )
-  const waiting = (r: { mesh?: string; geometry_pending?: boolean }) =>
-    r.mesh === 'repair_pending' || r.geometry_pending === true
+  const waiting = (r: { mesh?: string; geometry_pending?: boolean; plate_fit_pending?: boolean }) =>
+    r.mesh === 'repair_pending' || r.geometry_pending === true || r.plate_fit_pending === true
   let report = await read()
   for (let reads = 1; waiting(report) && reads < REPAIR_CHECKS; reads += 1) report = await read()
   if (report.mesh === 'repair_pending') {
@@ -364,6 +368,13 @@ async function analysePrint(ctx: ToolContext, source: Source, name: string, requ
     throw new ToolError(
       `print ${name} was not started: the mesh of this file is still being measured, so the mesh checks did not ` +
         'run. Call print_output again in a minute. Nothing was sliced or sent.',
+    )
+  }
+  if (report.plate_fit_pending === true) {
+    // #10293: plate fit is an error-level check, so a print it did not judge does not start.
+    throw new ToolError(
+      `print ${name} was not started: the file is still laid out for the printer, so plate fit did not run. ` +
+        'Call print_output again in a minute. Nothing was sliced or sent.',
     )
   }
   if (report.mesh === 'not_repaired' && report.mesh_skipped === 'unavailable') {

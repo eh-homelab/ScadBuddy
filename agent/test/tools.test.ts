@@ -869,6 +869,30 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
       expect(run.body).toBeUndefined()
     })
 
+    it('waits for plate fit before it judges the print, and starts none while it is pending (#10293)', async () => {
+      const run: { body?: unknown } = {}
+      let reads = 0
+      let ends = 3
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, () => {
+          reads += 1
+          return HttpResponse.json({ ...CLEAN_ANALYSIS, plate_fit_pending: reads < ends })
+        }),
+        ...capturedRun(run),
+      )
+      const result = await tool('print_output').execute(given, ctx())
+      expect(result.isError).toBeFalsy()
+      expect(reads).toBe(3)
+      expect(run.body).toBeDefined()
+
+      run.body = undefined
+      reads = 0
+      ends = Infinity
+      await expect(tool('print_output').execute(given, ctx())).rejects.toThrow(/plate fit did not run/)
+      expect(reads).toBe(REPAIR_CHECKS)
+      expect(run.body).toBeUndefined()
+    })
+
     it('judges the print as the run will make it and answers what it found', async () => {
       const analysis: { body?: unknown } = {}
       const run: { body?: unknown } = {}

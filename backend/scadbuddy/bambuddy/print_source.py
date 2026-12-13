@@ -39,7 +39,7 @@ from scadbuddy.bambuddy.filaments3mf import (
     LocalFilaments,
     SlicedProfile,
     UnreadableFilamentsError,
-    read_filaments,
+    filaments_of,
 )
 from scadbuddy.bambuddy.models import FilamentRequirements, LibraryFile, ProcessValue
 from scadbuddy.bambuddy.nozzle_plan import NozzlePlan
@@ -931,7 +931,7 @@ class OutputSource(PrintPipeline):
         if self.local is None and self._unreadable is None:
             payload = await self._own_3mf()
             try:
-                self.local = await asyncio.to_thread(read_filaments, io.BytesIO(payload))
+                self.local = await asyncio.to_thread(filaments_of, payload)
             except UnreadableFilamentsError as error:
                 logger.info(
                     "could not read the output's filament slots",
@@ -1187,9 +1187,7 @@ class LibrarySource(PrintPipeline):
         if payload is None:
             return None
         try:
-            return await asyncio.to_thread(
-                partial(read_filaments, sliced=self.is_sliced), io.BytesIO(payload)
-            )
+            return await asyncio.to_thread(partial(filaments_of, sliced=self.is_sliced), payload)
         except UnreadableFilamentsError as error:
             logger.info(
                 "could not read the library file's filament slots; Bambuddy is asked instead",

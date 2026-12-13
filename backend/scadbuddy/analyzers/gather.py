@@ -45,12 +45,14 @@ from scadbuddy.bambuddy.library_view import NotViewableError, library_geometry
 from scadbuddy.bambuddy.models import Printer, ProcessValue
 from scadbuddy.bambuddy.print_run import RunRoute
 from scadbuddy.bambuddy.resolver import DEFAULT_BED, PRINTER_MODEL, PrintChoices
+from scadbuddy.bambuddy.send import checks_in_child
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament.presets import preset_for
 from scadbuddy.library.outputs import OutputMeta, OutputStore
 from scadbuddy.library.settings_store import ModelPrintChoices, StoredSettings
 from scadbuddy.print_library.reads import LibraryReads, served_reads
 from scadbuddy.render.bambu3mf import plates_of
+from scadbuddy.render.file_facts import warm as warm_facts
 from scadbuddy.render.geometry import NoSuchPlateError
 from scadbuddy.render.plate import plate_for
 from scadbuddy.render.read_budget import ReadBudget
@@ -64,6 +66,9 @@ logger = logging.getLogger(__name__)
 #: :data:`GEOMETRY_PENDING`, the measurement runs on, and the caller asks again. A 3MF of
 #: 741,040 triangles was measured in about 40 s on a laptop and 150 s on prod (#10194).
 GEOMETRY_WAIT_END_S = 300.0
+#: The least a run of the checks waits for plate fit's layout, when the mesh's wait
+#: used the run's wait up: long enough to read a layout that has ended.
+PLATE_FIT_WAIT_LEAST_S = 0.2
 NO_BAMBUDDY = "Bambuddy is not configured"
 #: Why the mesh checks did not run while the file's mesh is measured (#10194).
 GEOMETRY_PENDING = "the mesh is still being measured; the mesh checks come after that"
@@ -121,6 +126,8 @@ async def gather_context(
     before. On Bambuddy's path the spools are ScadBuddy's own, read from ``reads``
     (#6262 Task 7), and a plan that names Bambuddy spools is read as SB numbers.
     ``print_settings`` are the template's, as the print run reads them."""
+    loop = asyncio.get_running_loop()
+    began = loop.time()
     context = AnalysisContext(
         slug=slug,
         params=params,
@@ -137,7 +144,10 @@ async def gather_context(
         context.unavailable["geometry"] = "this configuration has not been rendered yet"
     else:
         context.model_3mf = await _model_path(outputs, meta, stack)
+        # A large file's facts, read in a fact worker before the readers ask (#10293).
+        warming = asyncio.ensure_future(_warm_model(context.model_3mf))
         await _read_geometry(context, outputs, meta, geometry_wait)
+        await warming
 
     if route is not None:
         context.printer = route.printer
@@ -186,9 +196,25 @@ async def gather_context(
     )
     if context.choices is not None:
         context.base.choices_origin = context.choices_origin
-    # Plate fit's layout of a multi-plate file, where this process lays out (#10249).
-    await lay_out_for_plate_fit(context)
+    # Plate fit's layout of a multi-plate file (#10249), waited for within what is left
+    # of the run's one wait (#10293): a run that waited for the mesh answers pending.
+    await lay_out_for_plate_fit(
+        context,
+        None
+        if geometry_wait is None
+        else max(PLATE_FIT_WAIT_LEAST_S, began + geometry_wait - loop.time()),
+    )
     return context
+
+
+async def _warm_model(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        payload = await asyncio.to_thread(path.read_bytes)
+    except OSError:
+        return
+    await warm_facts(payload, checks_in_child)
 
 
 async def _model_path(outputs: OutputStore, meta: OutputMeta, stack: AsyncExitStack) -> Path | None:

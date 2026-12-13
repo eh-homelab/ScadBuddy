@@ -23,6 +23,7 @@ from scadbuddy.filament.preset_history import PresetHistory, backfill_at_start
 from scadbuddy.filament.sb_presets import FilamentPresetStore, adopt_at_start
 from scadbuddy.library.settings_store import settings_kek
 from scadbuddy.render.analyser import Analyser, use_analyser
+from scadbuddy.render.file_facts import FactWorkers, use_fact_workers
 from scadbuddy.render.repair import Repairer, use_repairer
 from scadbuddy.slicing.catalogue import slices_native, warm_catalogue
 from scadbuddy.slicing.mesh_analysis import MeshAnalyses
@@ -213,9 +214,15 @@ async def _run(slicing: Slicing) -> AsyncIterator[None]:
     laid_out = (
         use_layouts(ChildLayouts(concurrent=API_LAYOUTS, boxes=True)) if in_children else None
     )
+    # And reads its large files' facts in worker processes (#10293).
+    fact_workers = FactWorkers() if in_children else None
+    facts = use_fact_workers(fact_workers) if in_children else None
     try:
         yield
     finally:
+        if fact_workers is not None:
+            use_fact_workers(facts)
+            fact_workers.close()
         if in_children:
             use_layouts(laid_out)
         use_analyser(analysed)
