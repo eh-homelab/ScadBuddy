@@ -19,7 +19,13 @@ from scadbuddy.bambuddy.client import client_for
 from scadbuddy.bambuddy.models import PrinterStatus
 from scadbuddy.bambuddy.print_links import PrintLink, PrintSend
 from scadbuddy.bambuddy.print_run import PrintRunResult
-from scadbuddy.bambuddy.printers_now import PrintersNow, has_archive_page, printers_now
+from scadbuddy.bambuddy.printers_now import (
+    PrinterNow,
+    PrintersNow,
+    has_archive_page,
+    printers_now,
+    with_lan_print,
+)
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.printers.component import PRINTERS, Printers
 from scadbuddy.printers.lan_models import LanStarted
@@ -1230,3 +1236,83 @@ def test_two_printing_items_on_one_printer_take_none(client: TestClient) -> None
     (card,) = client.get(NOW).json()["printers"]
 
     assert card["scadbuddy"] is None
+
+
+def _card_in(state: str | None, activity: str, *, error: str | None = None) -> PrintersNow:
+    card = PrinterNow(
+        id="p1",
+        path="native" if state else "none",
+        printer_id=None,
+        name="Garage",
+        activity=activity,  # type: ignore[arg-type]
+        state=state,
+        error=error,
+    )
+    return PrintersNow(printers=[card])
+
+
+@pytest.mark.parametrize(
+    ("state", "activity", "queue", "plate_clear", "does"),
+    [
+        # It runs a print: the run waits in ScadBuddy's queue, or the printer refuses it.
+        ("RUNNING", "printing", True, False, "queues"),
+        ("PREPARE", "printing", True, False, "queues"),
+        ("SLICING", "printing", True, True, "queues"),
+        ("PAUSE", "paused", True, False, "queues"),
+        ("RUNNING", "printing", False, False, "refused"),
+        ("PREPARE", "printing", False, True, "refused"),
+        ("SLICING", "printing", False, False, "refused"),
+        ("PAUSE", "paused", False, True, "refused"),
+        # It holds an ended print: busy only when a cleared plate is asked for.
+        ("FINISH", "finished", True, True, "queues_for_plate"),
+        ("FAILED", "failed", True, True, "queues_for_plate"),
+        ("FINISH", "finished", True, False, "starts"),
+        ("FAILED", "failed", False, True, "starts"),
+        ("FINISH", "finished", False, False, "starts"),
+        # It has no print.
+        ("IDLE", "idle", True, True, "starts"),
+        ("IDLE", "idle", False, False, "starts"),
+        # No report of it: the start cannot reach it, whatever the settings.
+        (None, "offline", True, True, "unreachable"),
+        (None, "offline", False, False, "unreachable"),
+        # A state ScadBuddy does not know says nothing.
+        ("WAT", "unknown", True, True, None),
+        (None, "unknown", True, False, None),
+    ],
+)
+def test_what_a_print_over_the_lan_does_now(
+    state: str | None, activity: str, queue: bool, plate_clear: bool, does: str | None
+) -> None:
+    """#10314: the card says what a print sent over the LAN does now, by the rule the
+    run's own check applies (`printers/lan_models.py` `busy_with`) and the two stored
+    settings a new run takes."""
+    now = with_lan_print(_card_in(state, activity), queue_when_busy=queue, plate_clear=plate_clear)
+
+    assert now.printers[0].lan_print == does
+
+
+def test_a_card_whose_status_read_failed_says_nothing_of_a_lan_print() -> None:
+    now = with_lan_print(
+        _card_in("RUNNING", "unknown", error="Bambuddy did not answer"),
+        queue_when_busy=True,
+        plate_clear=False,
+    )
+
+    assert now.printers[0].lan_print is None
+
+
+def test_the_strip_says_what_a_lan_print_does_by_the_stored_settings(client: TestClient) -> None:
+    """A LAN-only printer that prints: a new print waits in ScadBuddy's queue while
+    "Queue when the printer is busy" is on, and the printer refuses it once it is off."""
+    pid = _lan_printer(client)
+    _registry(client).reports.put(
+        pid, {"gcode_state": "RUNNING", "subtask_name": "Bracket"}, datetime.now(UTC)
+    )
+
+    (queued,) = client.get(NOW).json()["printers"]
+    saved = client.put("/api/v1/settings", json={"lan_queue_when_busy": False})
+    (refused,) = client.get(NOW).json()["printers"]
+
+    assert saved.status_code == 200, saved.text
+    assert (queued["activity"], queued["lan_print"]) == ("printing", "queues")
+    assert refused["lan_print"] == "refused"

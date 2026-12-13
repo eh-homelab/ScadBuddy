@@ -27,7 +27,7 @@ import re
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from packaging.version import InvalidVersion, Version
@@ -39,7 +39,7 @@ from scadbuddy.bambuddy.pictures import bambuddy_item_picture, printer_cover, sc
 from scadbuddy.bambuddy.print_links import JobMatches, PrintLinkStore, ScadBuddyJob
 from scadbuddy.bambuddy.progress import LanRunControl
 from scadbuddy.core.problems import ApiError
-from scadbuddy.printers.lan_models import LanReport
+from scadbuddy.printers.lan_models import BUSY_STATES, LanReport, busy_with
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.reports import PrinterReportStore
 from scadbuddy.printers.status import is_fresh, status_from_report
@@ -85,6 +85,9 @@ class HmsNote(BaseModel):
     description: str | None = None
     severity: int | None = None
 
+
+#: What a print sent over the LAN does on a printer now (#10314, `with_lan_print`).
+LanPrintNow = Literal["starts", "queues", "queues_for_plate", "refused", "unreachable"]
 
 #: Which link answered for a card: Bambuddy's status, the printer's own LAN report, or
 #: neither (a LAN printer never yet heard from).
@@ -152,10 +155,56 @@ class PrinterNow(BaseModel):
     #: The Printers page shows the live view (#7330): the printer is recorded and the
     #: live edge is set up (`api/camera.py` `PrinterCamera.live`).
     camera_live: bool = False
+    #: What a print sent to this printer over the LAN does now (#10314,
+    #: :func:`with_lan_print`), which the print dialog and the agent's ``print_output``
+    #: say before a print. ``None`` when the card's state says nothing (its status
+    #: could not be read, or ScadBuddy does not know the state). A print that goes
+    #: through Bambuddy waits in Bambuddy's queue whatever this says.
+    lan_print: LanPrintNow | None = None
 
 
 class PrintersNow(BaseModel):
     printers: list[PrinterNow] = Field(default_factory=list)
+
+
+def with_lan_print(now: PrintersNow, *, queue_when_busy: bool, plate_clear: bool) -> PrintersNow:
+    """``now`` with each card's ``lan_print``: what a run planned now with the stored
+    settings ``lan_queue_when_busy`` and ``lan_require_plate_clear`` does on that
+    printer, by the card's ``state``. It is the rule of the run's own check before its
+    first upload (`printers/lan_models.py` `busy_with`, read by
+    `printers/print_activities.py` `lan_check`) and of the printer itself:
+
+    - ``queues``: the printer runs a print (`BUSY_STATES`) and the run waits in
+      ScadBuddy's queue (#6871) until that print has ended and someone says the plate
+      is clear.
+    - ``refused``: it runs a print and ``lan_queue_when_busy`` is off, so the print is
+      sent at once and the printer refuses it (``ERROR STATE``).
+    - ``queues_for_plate``: it holds an ended print (`ENDED_STATES`) and both settings
+      are on, so the run waits in ScadBuddy's queue until someone says the plate is clear.
+    - ``unreachable``: ScadBuddy has no fresh report of it (the card is ``offline``), so
+      a start cannot reach it.
+    - ``starts``: anything else of a known state.
+
+    The run reads the printer again when it starts, so this is what the card's state
+    says, not a promise."""
+
+    def does(card: PrinterNow) -> LanPrintNow | None:
+        if card.error is not None:
+            return None
+        if card.activity == "offline":
+            return "unreachable"
+        if card.state is None or card.state not in _ACTIVITY:
+            return None
+        if not queue_when_busy:
+            return "refused" if card.state in BUSY_STATES else "starts"
+        queued = busy_with({"gcode_state": card.state}, datetime.now(UTC), plate_clear=plate_clear)
+        if queued is None:
+            return "starts"
+        return "queues" if queued.job is not None else "queues_for_plate"
+
+    return PrintersNow(
+        printers=[card.model_copy(update={"lan_print": does(card)}) for card in now.printers]
+    )
 
 
 def _working(printer: PrinterNow) -> bool:

@@ -30,6 +30,17 @@ another source refuses it with the 422 problem `choices-for-another-source`
 (`backend/scadbuddy/bambuddy/print_run.py` `refuse_other_source`, #10312; tests
 `backend/tests/api/test_print_choices_source.py`).
 
+The dialog says what the chosen printer does now (#10314, `frontend/src/components/print/PrinterNowNotice.tsx`,
+`printerNow.ts` `printerNowView` and `usePrinterNow`): it reads `GET /print/printers/now` as the
+Printers page does (`usePrintersNow`, on the realtime `printers` topic and a timer) while it is open.
+Each card carries `lan_print`, what a print sent over the LAN does there now
+(`backend/scadbuddy/bambuddy/printers_now.py` `with_lan_print`: the rule of the run's own check,
+`printers/lan_models.py` `busy_with`, with the stored settings `lan_queue_when_busy` and
+`lan_require_plate_clear`): `starts`, `queues`, `queues_for_plate`, `refused` or `unreachable`. On a
+LAN print `refused` holds Print; on Bambuddy's route the notice says that Bambuddy queues the print.
+The agent's `print_output` reads the same route and answers `printer_now`
+(`agent/src/tools/printerNow.ts` `printerNowNote`), and starts no print that the printer would refuse.
+
 Any Bambu Studio filament key goes per slot through `filament_settings` (#9179,
 `{slot_id: {key: value}}`): the plan writes it into that slot's filament file over a
 filament profile's settings (`print_run.plan_run`, `slicing/presets.py` `build_presets`).

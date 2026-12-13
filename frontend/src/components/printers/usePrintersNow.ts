@@ -24,22 +24,29 @@ export interface PrintersNowState {
  * `NOW_POLL_MS` while the page is visible, and at once when it becomes visible again,
  * and (#3823) on a printer's report or change on the `printers` topic, no sooner than
  * `NOW_SIGNAL_MS` after the last read of any kind. #3745 — one read for the whole
- * History page: the list shows the printers' jobs.
+ * History page: the list shows the printers' jobs. With `enabled` false it reads nothing
+ * and has no cards (#10314: the print dialog reads only while it is open).
  */
-export function usePrintersNow(): PrintersNowState {
+export function usePrintersNow(enabled = true): PrintersNowState {
   const [cards, setCards] = useState<NowCard[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const signalled = useRef<() => void>(() => undefined)
   // A `resync` (the subscription confirmed, or the socket back) is no news here: the
   // poll and the visibility read cover what a dropped socket missed.
   // Only a printer's own events are news here (#4340 review M5).
-  useSubscription('printers', (signal) => {
+  useSubscription(enabled ? 'printers' : undefined, (signal) => {
     if (signal !== 'resync' && (signal.kind === 'printer.report' || signal.kind === 'printer.changed')) {
       signalled.current()
     }
   })
 
   useEffect(() => {
+    if (!enabled) {
+      // Nothing is read, and what was read is not shown as current when it is enabled again.
+      setCards(null)
+      setError(null)
+      return
+    }
     let live = true
     // A timer read and a visibility read can overlap; only the newest one may land.
     let sent = 0
@@ -82,7 +89,7 @@ export function usePrintersNow(): PrintersNowState {
       signalled.current = () => undefined
       document.removeEventListener('visibilitychange', read)
     }
-  }, [])
+  }, [enabled])
 
   return { cards, error }
 }
