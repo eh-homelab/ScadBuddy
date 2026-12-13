@@ -302,7 +302,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   when stopped, which is `layout-stopped` too,
   `out_of_clock`), never its wait for the slot; layouts with one `layout_key` share one
   child and the last ones are kept as files, except in a directory that memory backs
-  (`on_memory`). A print's plan and a preview slice's run, which
+  (`on_memory`). An exception of a layout, in a child or in a thread, is one typed refusal
+  that no activity tries again (#10311, `send.py` `LayoutRefusedError`, `LAYOUT_FAULTS`;
+  `tests/test_layout_refusal.py`). A print's plan and a preview slice's run, which
   read the whole 3MF, take one of the process's file slots first
   (`bambuddy/file_slots.py` `holding_a_file`, `FILE_SLOTS`). Tests:
   `tests/bambuddy/test_layout_child.py` (`test_a_process_that_lays_out_file_after_file_stays_level` runs

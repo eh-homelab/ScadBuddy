@@ -39,8 +39,10 @@ from scadbuddy.bambuddy.prime_tower import (
     tower_asked,
 )
 from scadbuddy.bambuddy.send import (
+    LayoutRefusedError,
     Target,
     _laid_out_for,
+    _refusing,
     _source_bed,
     _tower_on,
     _tower_value,
@@ -413,7 +415,8 @@ def tower_check(
 
     ``None`` when there is no tower to judge: no printer chosen, the print turns the
     tower off (or leaves off a file that states it off), or the file is printed as it is
-    or does not fit the plate (the plate-fit check says that)."""
+    or does not fit the plate (the plate-fit check says that). A file whose layout raises
+    is `send.LayoutRefusedError` (#10311), which the print check says as an error."""
     if plate.model is None or layout_of(payload) == "as_is":
         return None
     asked = tower_asked(choice, overrides)
@@ -423,12 +426,15 @@ def tower_check(
     if asked is False or (asked is None and stated_off):
         return None
     try:
-        laid = _laid_out(
+        laid = _refusing(
+            _laid_out,
             payload,
             plate,
             stated_off and asked is True,
             no_sparse_asked(choice, overrides, template),
         )
+    except LayoutRefusedError:
+        raise  # the file cannot be laid out: the run would end the same way
     except ApiError:
         return None  # it does not fit: the plate-fit check and the run say why
     try:
