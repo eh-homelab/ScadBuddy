@@ -11,6 +11,7 @@ IDs follow #284: ``SB0xxx`` the framework, ``SB1xxx`` geometry, ``SB2xxx`` mater
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import hashlib
 import threading
@@ -28,13 +29,22 @@ from scadbuddy.analyzers.model import (
     MeshPlace,
     change,
 )
+from scadbuddy.bambuddy.errors import PLATE_FIT_PROBLEM
 from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan
 from scadbuddy.bambuddy.filaments import check as check_filaments
 from scadbuddy.bambuddy.prime_tower import slice_no_sparse, tower_asked, tower_overrides
-from scadbuddy.bambuddy.send import file_tower, plate_filaments
+from scadbuddy.bambuddy.send import (
+    Target,
+    checks_in_child,
+    file_tower,
+    laid_out_for,
+    plate_filaments,
+)
 from scadbuddy.bambuddy.tower_check import chosen_tower
+from scadbuddy.core.problems import ApiError
 from scadbuddy.render.bambu3mf import (
     author_settings,
+    layout_of,
     plates_of,
     replate_3mf,
     stated_tower_off,
@@ -895,7 +905,8 @@ def _multi_plate_problem(
 
     A file of one plate is not laid out: :func:`_plate_fit` judges it by its box, and
     reads no ``problem`` of it. A multi-plate file is laid out once per file, plate and
-    tower choice (:data:`_PLATE_PROBLEMS`).
+    tower choice (:data:`_PLATE_PROBLEMS`), here only when
+    :func:`lay_out_for_plate_fit` did not lay it out first.
     """
     path = context.model_3mf
     plate = context.plate
@@ -914,12 +925,71 @@ def _multi_plate_problem(
         replate_3mf(payload, plate, tower_on=tower_on, no_sparse_layers=no_sparse)
     except PlateFitError as error:
         problem = str(error)
+    _keep_plate_problem(key, problem)
+    return count, problem
+
+
+def _keep_plate_problem(key: tuple[str, PlateGeometry, bool, bool], problem: str | None) -> None:
     with _PLATE_PROBLEMS_LOCK:
         _PLATE_PROBLEMS[key] = problem
         _PLATE_PROBLEMS.move_to_end(key)
         while len(_PLATE_PROBLEMS) > PLATE_PROBLEMS_KEPT:
             _PLATE_PROBLEMS.popitem(last=False)
-    return count, problem
+
+
+def _layout_to_run(
+    context: AnalysisContext,
+) -> tuple[bytes, tuple[str, PlateGeometry, bool, bool]] | None:
+    """The file and the key of the layout :func:`_multi_plate_problem` would run in its
+    thread for ``context``, when that layout belongs where the process's layouts run
+    (`send.checks_in_child`); ``None`` when there is none to run there. Blocking."""
+    path, plate = context.model_3mf, context.plate
+    if path is None or plate is None or context.output is None or not path.is_file():
+        return None
+    try:
+        if len(plates_of(path)) < 2:
+            return None
+    except Exception:
+        return None  # the check's own read of the file says what is wrong with it
+    payload = path.read_bytes()
+    # Only ScadBuddy's own layout: for it the send's layout (`send._laid_out_for`) is
+    # the replate the check runs, with the same refusal. Another file's is not.
+    if not checks_in_child(payload) or layout_of(payload) != "scadbuddy":
+        return None
+    _, tower_on = _tower_room(context, payload)
+    no_sparse = slice_no_sparse(context.request, context.print_settings)
+    key = (hashlib.sha256(payload).hexdigest(), plate, tower_on, no_sparse)
+    with _PLATE_PROBLEMS_LOCK:
+        if key in _PLATE_PROBLEMS:
+            return None
+    return payload, key
+
+
+async def lay_out_for_plate_fit(context: AnalysisContext) -> None:
+    """Lay a multi-plate output out for plate fit where the process's layouts run
+    (#10249), and keep the answer (:data:`_PLATE_PROBLEMS`), so that
+    :func:`_multi_plate_problem` reads it and lays nothing out in the check's thread.
+    Nothing to do in a process that lays out in threads, for a one-plate or a small
+    file, and for an answer already kept.
+
+    A layout refused for a reason that is not the plate (the server could not lay the
+    file out: `bambuddy/layout_child.py` `LAYOUT_STOPPED_PROBLEM`, `LAYOUT_BUSY_PROBLEM`)
+    leaves plate fit unjudged: the ``plate`` input is then unavailable with that reason,
+    and the check is in the report's ``skipped``."""
+    found = await asyncio.to_thread(_layout_to_run, context)
+    if found is None:
+        return
+    payload, key = found
+    plate, tower_on, no_sparse = key[1], key[2], key[3]
+    try:
+        await laid_out_for(payload, Target(plate, tower_on=tower_on, no_sparse_layers=no_sparse))
+    except ApiError as refused:
+        if refused.type != PLATE_FIT_PROBLEM:
+            context.unavailable["plate"] = refused.detail
+            return
+        _keep_plate_problem(key, refused.detail)
+        return
+    _keep_plate_problem(key, None)
 
 
 def _tower_room(context: AnalysisContext, payload: bytes | None) -> tuple[bool, bool]:

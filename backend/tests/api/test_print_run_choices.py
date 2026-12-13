@@ -2166,14 +2166,14 @@ def test_a_check_does_not_wait_for_a_long_mesh_repair(
         return repair.repaired_3mf(payload)
 
     towers: list[bytes] = []
-    real_tower = tower_check.tower_check
+    real_tower = tower_check.tower_checked
 
-    def tower(payload: bytes, *args: Any, **named: Any) -> Any:
+    async def tower(payload: bytes, *args: Any, **named: Any) -> Any:
         towers.append(payload)
-        return real_tower(payload, *args, **named)
+        return await real_tower(payload, *args, **named)
 
     monkeypatch.setattr(print_run, "repaired_3mf", slow)
-    monkeypatch.setattr(print_run, "tower_check", tower)
+    monkeypatch.setattr(print_run, "tower_checked", tower)
     monkeypatch.setattr(print_run, "CHECK_REPAIR_WAIT_S", 0.05)
 
     first = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
@@ -2340,14 +2340,15 @@ def test_a_check_does_not_wait_for_a_long_tower_judgement(
     asked = {**body(tier="standard", nozzles=[{"size": "0.4"}]), "filament_plan": ONE_ON_LEFT}
     release = threading.Event()
     towers: list[int] = []
-    real_tower = tower_check.tower_check
+    real_tower = tower_check.tower_checked
 
-    def slow(payload: bytes, *args: Any, **named: Any) -> Any:
+    async def slow(payload: bytes, *args: Any, **named: Any) -> Any:
         towers.append(len(payload))
-        assert release.wait(timeout=60)
-        return real_tower(payload, *args, **named)
+        # In a thread, as the judgement's own work is: the loop stays free.
+        assert await asyncio.to_thread(release.wait, 60)
+        return await real_tower(payload, *args, **named)
 
-    monkeypatch.setattr(print_run, "tower_check", slow)
+    monkeypatch.setattr(print_run, "tower_checked", slow)
     monkeypatch.setattr(print_run, "CHECK_TOWER_WAIT_S", 0.05)
 
     first = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)
@@ -2399,13 +2400,13 @@ def test_a_check_does_not_wait_for_a_long_tower_judgement(
 
     # A judgement that fails after its check stopped waiting is kept: the next check
     # answers the failure and judges nothing again.
-    def failing(payload: bytes, *args: Any, **named: Any) -> Any:
+    async def failing(payload: bytes, *args: Any, **named: Any) -> Any:
         towers.append(len(payload))
-        assert release.wait(timeout=60)
+        assert await asyncio.to_thread(release.wait, 60)
         raise RuntimeError("the layout failed")
 
     release.clear()
-    monkeypatch.setattr(print_run, "tower_check", failing)
+    monkeypatch.setattr(print_run, "tower_checked", failing)
     monkeypatch.setattr(print_run, "CHECK_TOWER_WAIT_S", 0.05)
     third = {**asked, "prime_tower": {"enabled": True, "width": 40}}
     early = client.post(f"/api/v1/print/outputs/{output_id}/check", json=third)
@@ -2451,14 +2452,14 @@ def test_a_check_judges_the_tower_on_a_repair_dropped_before_it_reads_it(
         return repaired, report
 
     towers: list[bytes] = []
-    real_tower = tower_check.tower_check
+    real_tower = tower_check.tower_checked
 
-    def tower(payload: bytes, *args: Any, **named: Any) -> Any:
+    async def tower(payload: bytes, *args: Any, **named: Any) -> Any:
         towers.append(payload)
-        return real_tower(payload, *args, **named)
+        return await real_tower(payload, *args, **named)
 
     monkeypatch.setattr(print_run, "repaired_3mf", dropped)
-    monkeypatch.setattr(print_run, "tower_check", tower)
+    monkeypatch.setattr(print_run, "tower_checked", tower)
     monkeypatch.setattr(print_run, "CHECK_REPAIR_WAIT_S", 60.0)
 
     check = client.post(f"/api/v1/print/outputs/{output_id}/check", json=asked)

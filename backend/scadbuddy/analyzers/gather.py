@@ -21,6 +21,7 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from scadbuddy.analyzers.builtin import lay_out_for_plate_fit
 from scadbuddy.analyzers.context import (
     AnalysisContext,
     AnalysisRequest,
@@ -185,6 +186,8 @@ async def gather_context(
     )
     if context.choices is not None:
         context.base.choices_origin = context.choices_origin
+    # Plate fit's layout of a multi-plate file, where this process lays out (#10249).
+    await lay_out_for_plate_fit(context)
     return context
 
 

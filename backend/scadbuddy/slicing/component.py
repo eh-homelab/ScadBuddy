@@ -14,6 +14,8 @@ from typing import Annotated
 from temporalio.client import Client
 
 from scadbuddy.api.components import component_dep
+from scadbuddy.bambuddy.layout_child import ChildLayouts
+from scadbuddy.bambuddy.send import use_layouts
 from scadbuddy.core.components import Component, Components, Core, Key
 from scadbuddy.filament.bb_sync_nudge import instance_for
 from scadbuddy.filament.component import FILAMENT
@@ -32,6 +34,14 @@ from scadbuddy.slicing.transfer import TransferPuts, Transfers
 from scadbuddy.slicing.transfer_token import transfer_key
 from scadbuddy.store.refs import BlobRefs
 from scadbuddy.store.s3 import S3ContentBackend
+
+#: How many layouts' children the API's process runs at a time
+#: (`bambuddy/layout_child.py` `ChildLayouts`). A child peaks at about 400 MiB on the
+#: measured file (that module's docstring), and prod's API container has 4Gi
+#: (`kubectl -n bambuddy get deploy scadbuddy -o json`, 2026-12-13), of which the
+#: process used 0.8 to 1.0 GiB that day: two children fit with room to spare, and a
+#: tower check does not wait behind a printer export.
+API_LAYOUTS = 2
 
 #: Why `transfers` fails on the local store (Ruling: native slicing needs a ContentStore).
 NO_CONTENT_STORE = (
@@ -193,9 +203,21 @@ async def _run(slicing: Slicing) -> AsyncIterator[None]:
     replaced = use_repairer(slicing.repairer)
     # And its mesh analyses (#10194).
     analysed = use_analyser(slicing.analyser)
+    # And its layouts in child processes (#10249), where the print queue has a worker
+    # of its own. A process that serves that queue itself (one process: dev and the
+    # tests) lays out in threads, as its print activities do.
+    settings = slicing.core.settings
+    in_children = not (
+        settings.temporal_worker_inprocess or settings.temporal_print_worker_inprocess
+    )
+    laid_out = (
+        use_layouts(ChildLayouts(concurrent=API_LAYOUTS, boxes=True)) if in_children else None
+    )
     try:
         yield
     finally:
+        if in_children:
+            use_layouts(laid_out)
         use_analyser(analysed)
         use_repairer(replaced)
         adopting.cancel()

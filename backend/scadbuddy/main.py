@@ -109,6 +109,7 @@ from scadbuddy.core.authorship import AgentAuthorship
 from scadbuddy.core.gitrepo import GitTimeoutError
 from scadbuddy.core.logging import configure_logging
 from scadbuddy.core.loop_watch import LoopWatch
+from scadbuddy.core.memory import share_one_arena
 from scadbuddy.core.metrics import HttpMetrics
 from scadbuddy.core.paths import BUILTIN_DIR, MODEL_META_NAME
 from scadbuddy.core.pg_events import PgNotifyEventBus
@@ -3125,6 +3126,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app(settings_override: Settings | None = None) -> FastAPI:
+    # Before the process starts its threads (#10249): they share one malloc arena.
+    share_one_arena()
     app_settings = settings_override or Settings()
     configure_logging(app_settings.log_level)
     configure_tracing(

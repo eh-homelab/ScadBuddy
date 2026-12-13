@@ -865,6 +865,21 @@ _BOXES_LOCK = threading.Lock()
 BOXES_KEPT = 64
 
 
+def keep_plate_boxes(payload: bytes, read: PlateBoxes) -> None:
+    """Keep ``read`` as :func:`plate_boxes`' answer for ``payload``: boxes that another
+    process read from the same bytes within the default budget (the layout's child,
+    `bambuddy/layout_child.py`, #10249), so this process does not parse the meshes
+    again. Blocking (a hash)."""
+    for box in read.boxes.values():
+        box.setflags(write=False)
+    key = hashlib.sha256(payload).digest()
+    with _BOXES_LOCK:
+        _BOXES[key] = read
+        _BOXES.move_to_end(key)
+        while len(_BOXES) > BOXES_KEPT:
+            _BOXES.popitem(last=False)
+
+
 def forget_plate_boxes() -> None:
     """Drop every kept :func:`plate_boxes` answer."""
     with _BOXES_LOCK:

@@ -182,7 +182,7 @@ from scadbuddy.bambuddy.supports import (
     wanted_settings,
     without_overridden,
 )
-from scadbuddy.bambuddy.tower_check import TowerCheck, tower_check
+from scadbuddy.bambuddy.tower_check import TowerCheck, TowerLayoutBusyError, tower_checked
 from scadbuddy.bambuddy.trays import (
     colour_word,
     held_tray_plan,
@@ -1902,18 +1902,15 @@ async def check_tower(
     payload = repaired if repaired is not None else await source.fetched_3mf(client)
     if payload is None:
         return None
-    return await traced_thread(
-        "print_check.tower_check",
-        partial(
-            tower_check,
+    with span("print_check.tower_check"):
+        return await tower_checked(
             payload,
             plate_for(printer_model),
             choice=request.prime_tower,
             overrides=tower_overrides(request),
             template=source.print_settings,
             plates=request.asked_plates(),
-        ),
-    )
+        )
 
 
 #: How long a print check waits for the tower's judgement (#10194), seconds. The
@@ -1927,14 +1924,15 @@ CHECK_TOWER_WAIT_S = 3.0
 _TowerKey = tuple[str, str, str]
 _CHECK_TOWERS: OrderedDict[_TowerKey, asyncio.Task[TowerCheck | None]] = OrderedDict()
 TOWERS_KEPT = 32
-#: How many judgements may run at one time. A judgement lays out the whole file in a
-#: thread and outlives its request, and each tower choice the dialog sends is a new one.
+#: How many judgements may run at one time. A judgement lays out the whole file (in a
+#: child process or a thread, `tower_check.tower_checked`) and outlives its request,
+#: and each tower choice the dialog sends is a new one.
 #: Past this, a check answers pending and starts nothing; a later check starts it.
 TOWERS_RUNNING = 2
 #: The judgements whose work still runs, whatever :data:`_CHECK_TOWERS` holds: the cap
 #: counts these. A judgement is never cancelled, because a cancel would end the task
-#: and leave its layout thread running uncounted. So a judgement leaves this set only
-#: when its thread has returned.
+#: and leave a layout's thread running uncounted. So a judgement leaves this set only
+#: when its work has ended.
 _TOWER_WORK: set[asyncio.Task[TowerCheck | None]] = set()
 #: The checks that wait for each judgement now.
 _TOWER_WAITERS: Counter[_TowerKey] = Counter()
@@ -1972,7 +1970,12 @@ def _tower_key(
 
 
 def _tower_ended(key: _TowerKey, ended: asyncio.Task[TowerCheck | None]) -> None:
-    if not ended.cancelled() and ended.exception() is not None:
+    if not ended.cancelled() and isinstance(ended.exception(), TowerLayoutBusyError):
+        # Nothing was judged and nothing is wrong with the file: not kept, so the next
+        # check of the key starts the layout again.
+        if _CHECK_TOWERS.get(key) is ended and not _TOWER_WAITERS[key]:
+            del _CHECK_TOWERS[key]
+    elif not ended.cancelled() and ended.exception() is not None:
         # The exception is read here, so asyncio does not report it as never retrieved.
         # A check that waits raises it to its own request, which logs it, so the
         # judgement is dropped. With no check waiting it is logged here and kept: the
@@ -2011,7 +2014,10 @@ async def check_tower_soon(
     judgement, waits :data:`CHECK_TOWER_WAIT_S`, and answers pending when the file's
     layout takes longer. That judgement runs on, and the next check of the same file,
     printer and tower choices reads it (a judgement is read once, then judged again from
-    the kept layout, `bambuddy/tower_check.py` `_LAID_OUT`)."""
+    the kept layout: `bambuddy/tower_check.py` `_LAID_OUT`, or the process's layouts'
+    own kept file). A layout that a busy server did not end
+    (`tower_check.TowerLayoutBusyError`) is pending too, and the next check starts it
+    again."""
     if source.is_sliced or printer_model is None:
         return TowerChecked()
     payload = repaired if repaired is not None else await source.fetched_3mf(client)
@@ -2041,7 +2047,11 @@ async def check_tower_soon(
         return TowerChecked(pending=True)
     if _CHECK_TOWERS.get(key) is running:
         del _CHECK_TOWERS[key]
-    return TowerChecked(running.result())
+    try:
+        return TowerChecked(running.result())
+    except TowerLayoutBusyError:
+        # The server did not end the layout in its time: a later check starts it again.
+        return TowerChecked(pending=True)
 
 
 def _refused_check(error: RunRefusalError) -> PrintCheck:

@@ -585,14 +585,20 @@ async def test_a_cancelled_layout_stops_its_child(payload: bytes, layouts: Child
 GROWTH_CEILING = 48 * 1024 * 1024
 
 
-def _sphere_file(path: Path) -> Path:
+def _sphere_file(path: Path, subdivisions: int = 5) -> Path:
     """Two spheres of 40,960 triangles together: large enough that a layout in the
-    process itself leaves it several times `GROWTH_CEILING` larger."""
-    small = trimesh.creation.icosphere(subdivisions=5, radius=10)
+    process itself leaves it several times `GROWTH_CEILING` larger. Each further
+    subdivision has four times the triangles."""
+    small = trimesh.creation.icosphere(subdivisions=subdivisions, radius=10)
     small.apply_translation((0, 0, 28))
     _three_mf(
         path,
-        ColourPart(1, "Color 1", "#FF6AC1", trimesh.creation.icosphere(subdivisions=5, radius=20)),
+        ColourPart(
+            1,
+            "Color 1",
+            "#FF6AC1",
+            trimesh.creation.icosphere(subdivisions=subdivisions, radius=20),
+        ),
         ColourPart(2, "Color 2", "#1F6FEB", small),
     )
     return path

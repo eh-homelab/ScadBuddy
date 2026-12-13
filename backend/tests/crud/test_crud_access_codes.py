@@ -14,7 +14,7 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -44,11 +44,15 @@ from scadbuddy.bambuddy.virtual_printers import (
 )
 from scadbuddy.core.problems import ApiError, install_problem_handlers
 from scadbuddy.core.secrets import Kek, SealError, kek_from_base64
-from scadbuddy.crud.client import CrudRefusedError, CrudSyncClient, CrudUnavailableError
+from scadbuddy.crud.client import (
+    READ_BUDGET,
+    UNAVAILABLE_BUDGET,
+    CrudRefusedError,
+    CrudSyncClient,
+    CrudUnavailableError,
+)
 from scadbuddy.crud.print import (
     API_NEEDS_KEK,
-    WATCH_CALL_BUDGET,
-    WATCH_CALL_TIMEOUT,
     RemotePrinterStore,
 )
 from scadbuddy.crud.wire import CRUD_HEADERS
@@ -57,7 +61,7 @@ from scadbuddy.printers.component import PRINTERS
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.store import KekMissingError, PrinterStore
 from scadbuddy.worker import PRINT_CRUD_AREAS
-from tests.crud.crud_support import warm_crud_routes
+from tests.crud.crud_support import FakeClock, warm_crud_routes
 from tests.printers.conftest import KEK
 
 INTERNAL = "http://api"
@@ -357,26 +361,73 @@ async def test_with_a_kek_on_the_api_the_lan_path_is_open() -> None:
     assert path == "native"
 
 
+def _advance(clock: FakeClock) -> Callable[[float], None]:
+    """A sync client's sleep that only moves ``clock``."""
+
+    def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    return sleep
+
+
 @pytest.mark.parametrize("preferred", ["auto", "native"])
 async def test_an_api_out_of_reach_is_retried_never_read_as_no_key(preferred: str) -> None:
     """The gate's read failing is the client's retryable error, as the report's read
     beside it is: neither a fallback to Bambuddy nor `LAN_NEEDS_KEK`. It gives up within
-    the watch's short bound, not the client's own budget."""
+    the client's own budget."""
     asked: list[httpx.Request] = []
+    clock = FakeClock()
 
     def down(request: httpx.Request) -> httpx.Response:
         asked.append(request)
         return httpx.Response(502, headers=CRUD_HEADERS)
 
     client = CrudSyncClient(
-        INTERNAL, "print", ServiceAuth(_Token("sbsvc_print")), transport=httpx.MockTransport(down)
+        INTERNAL,
+        "print",
+        ServiceAuth(_Token("sbsvc_print")),
+        transport=httpx.MockTransport(down),
+        clock=clock,
+        sleep=_advance(clock),
     )
     try:
-        started = time.monotonic()
         with pytest.raises(CrudUnavailableError):
             await _registry_path(_row(preferred), RemotePrinterStore(client), _Reports())  # type: ignore[arg-type]
-        assert time.monotonic() - started < WATCH_CALL_BUDGET + WATCH_CALL_TIMEOUT + 2
+        assert len(asked) > 1
+        assert all(request.url.path.endswith("/print/access-codes") for request in asked)
+        assert clock.now <= UNAVAILABLE_BUDGET + 10.0
     finally:
         client.close()
-    assert asked
-    assert all(request.url.path.endswith("/print/access-codes") for request in asked)
+
+
+async def test_the_gates_read_waits_out_an_api_that_is_slow_to_answer() -> None:
+    """#10293, prod 2026-12-13: while the API worked on two large files, the run's read
+    of whether the API opens access codes timed out once at 2 s and ended a preview
+    slice's attempt. It is a safe read: a try the API took and was slow to answer is
+    tried again within the worker client's read budget, and the route goes on."""
+    clock = FakeClock()
+    tries: list[float] = []
+
+    def slow_then_answers(request: httpx.Request) -> httpx.Response:
+        tries.append(clock.now)
+        if len(tries) <= 4:
+            clock.now += 10.0
+            raise httpx.ReadTimeout("slow")
+        return httpx.Response(200, json={"opens": True}, headers=CRUD_HEADERS)
+
+    client = CrudSyncClient(
+        INTERNAL,
+        "print",
+        ServiceAuth(_Token("sbsvc_print")),
+        transport=httpx.MockTransport(slow_then_answers),
+        read_budget=READ_BUDGET,
+        clock=clock,
+        sleep=_advance(clock),
+    )
+    try:
+        assert await asyncio.to_thread(RemotePrinterStore(client).opens_access_codes) is True
+    finally:
+        client.close()
+    assert len(tries) == 5
+    # Past the budget every other failure has, inside the read budget.
+    assert UNAVAILABLE_BUDGET < clock.now < READ_BUDGET

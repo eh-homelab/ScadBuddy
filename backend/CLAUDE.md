@@ -307,7 +307,16 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`bambuddy/file_slots.py` `holding_a_file`, `FILE_SLOTS`). Tests:
   `tests/bambuddy/test_layout_child.py` (`test_a_process_that_lays_out_file_after_file_stays_level` runs
   `tests/bambuddy/layout_memory_probe.py` and fails when a process grows with its
-  layouts). `render/meshmatch.py`
+  layouts). The API's process uses the same `ChildLayouts` (#10249, set in
+  `slicing/component.py` `_run` unless the process serves the print queue itself) for
+  the tower judgement (`tower_check.tower_checked`), plate fit of a multi-plate output
+  (`analyzers/builtin.py` `lay_out_for_plate_fit`) and the printer export, except a
+  check's layout of a small file (`send.checks_in_child`), and its threads share one
+  malloc arena (`core/memory.py` `share_one_arena`, called by `main.create_app`). The
+  measured numbers are in `docs/features/print-dialog-and-slicing.md`, "The API lays
+  large files out in a child process". Tests: `tests/bambuddy/test_api_layouts.py`
+  (`test_an_api_process_that_checks_and_exports_file_after_file_stays_level` runs
+  `tests/bambuddy/api_layout_memory_probe.py`). `render/meshmatch.py`
   matches points and triangles in numpy (trimesh's proximity needs rtree, not installed).
 - `backend/scadbuddy/workflows/arrange.py` — Arrange's packer (spec 2026-09-27 §7): goals,
   quarter turns, filament signatures, every plate checked with `plate.fit_problem`;

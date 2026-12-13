@@ -63,7 +63,7 @@ The switch "Repair the mesh" (#10166, `PrintRunRequest.repair_mesh`) is off when
 and is a remembered choice (`ModelPrintChoices.repair_mesh`; nothing remembered reads as
 off). On, the copy the print slices is repaired before it is laid out
 (`bambuddy/send.py` `_laid_out_for`, `render/repair.py` `repaired_3mf`; on the print
-worker each layout runs in a child process, `bambuddy/layout_child.py`, #10237): each part is
+worker and the API each layout runs in a child process, `bambuddy/layout_child.py`, #10237, #10249): each part is
 rebuilt as a closed solid with Manifold, its loose specks and zero-area triangles are
 dropped, its pieces that overlap or share a face are united (pieces that meet only
 along an edge stay separate solids; the report counts the pieces the union merged and the
@@ -277,8 +277,9 @@ large file, and each one runs on and gives its answer to a later check:
   replica starts that replica's own judgement. The wait bounds the judgement only: the
   check reads the file and hashes it for that key first. At most `TOWERS_RUNNING`
   judgements run at a time (`_room_for_tower`, over `_TOWER_WORK`). A judgement counts
-  until its layout thread returns, also when no check waits for it any more, and none is
-  cancelled. Past the cap a check answers pending and starts none. A
+  until its work ends, also when no check waits for it any more, and none is
+  cancelled. Its layout runs in a child process for any file but a small one ("The API
+  lays large files out in a child process"). Past the cap a check answers pending and starts none. A
   judgement that failed with no check waiting is kept, and the next check of its key
   answers that failure.
 
@@ -351,6 +352,80 @@ A worker's read of a CRUD route that the API took and did not answer in time
 presets (`crud/print.py` `documents`) timed out three times while the API worked on a
 large file, and the slice's attempt failed. A write, and a call that names its own
 budget, keep theirs.
+
+The run's read of whether the API opens access codes (`crud/print.py`
+`RemotePrinterStore.opens_access_codes`) named a 2 s budget of its own, so the read
+budget did not cover it: on prod on 2026-12-13 one such read timed out while the API
+worked on two large files, and ended a preview slice's attempt (#10293). It takes the
+client's budgets now, as the report's read beside it does.
+
+### The API lays large files out in a child process
+
+The API's process lays a file out for a printer in three places: the print check's
+tower judgement (`bambuddy/tower_check.py` `tower_checked`), plate fit of a multi-plate
+output (`analyzers/builtin.py` `lay_out_for_plate_fit`) and the printer export
+(`bambuddy/printer_export.py`). Each runs where the process's layouts run
+(`send.use_layouts`): the API sets `bambuddy/layout_child.py` `ChildLayouts`, the print
+worker's mechanism, with `slicing/component.py` `API_LAYOUTS` children at a time
+(#10249). Callers of the same file and target share one child, the last layouts are
+kept as files, and the refusals are the worker's (`layout-stopped`, `layout-busy`). A
+tower check whose layout a busy server did not end answers `prime_tower_pending`, and
+the next check starts the layout again; plate fit of a file the server could not lay
+out is in the report's `skipped`, with the reason. The child also reads the laid-out
+file's plate boxes (`ChildLayouts` `boxes`), so the judgement parses no mesh in the
+API's process. A process that serves the print queue itself (one process: development
+and the tests) lays out in threads.
+
+A check's layout of a small file stays in a thread (`send.checks_in_child`,
+`THREAD_LAYOUT_INFLATED`, `THREAD_LAYOUT_BYTES`): a child starts in about 3 s, which
+each first check of a file would wait. The export's layout always goes to a child: it
+draws the plate covers.
+
+The API's threads also share one malloc arena (`core/memory.py` `share_one_arena`).
+
+Measured on 2026-12-13 (WSL2, Python 3.12, glibc 2.39; a scratch script, not
+committed; the four-part sculpt of 741,040 triangles, a 10 MiB file that inflates to
+59 MiB, not committed). A process with the API's imports, each thread of its default
+executor started, small jobs beside the large ones; per round one tower judgement and
+one export's layout of a file it had not seen. `VmRSS` after each round, the garbage
+collector run first; tracemalloc's count stayed at 21 MiB in every row.
+
+| | start | round 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| Before: layouts in threads, an arena per thread | 170 MiB | 485 | 727 | 975 | 1178 (1809 after six) |
+| Layouts in threads, one arena | 170 | 393 | 405 | 415 | 415 |
+| Layouts in children, an arena per thread | 170 | 254 | 339 | 369 | 426 |
+| After: layouts in children, one arena | 171 | 216 | 216 | 216 | 216 |
+
+A child peaked at 404 MiB (`ru_maxrss`). The first row is what prod's API pods did
+(about 430 MiB to 1.0 to 1.6 GiB, #10249). The same paths one at a time, with caches
+forgotten before each round and two at once, each levelled in a thread too (mesh
+analysis 604 to 608 MiB, a library file's analysis 491 to 533 MiB, the whole-file reads
+287 to 293 MiB): the growth without end comes from large jobs going round the
+executor's threads, each of which keeps an arena as large as its largest job.
+
+A thread's check layout of a small file, with one arena, on the same day and machine:
+two spheres of 10,240 triangles (0.8 MiB inflated) took 0.1 s and left the process
+7 MiB larger; 40,960 triangles (3.1 MiB inflated) 0.4 s and 19 MiB, level over four
+rounds; 163,840 triangles (12.7 MiB inflated) took 1.7 s, and goes to a child.
+
+Why the requests were held on prod (the cluster's Prometheus, 2026-12-13 10:01 to
+10:10 UTC, `rate(container_cpu_usage_seconds_total[1m])` of the `scadbuddy` container
+at 60 s steps, while two dialogs on large files held `/check` and `/analyzers/run` for
+34 s to 58 s, #10293): each API pod used 0.1 to 1.2 processors of its limit of 8, with
+no throttled period (`container_cpu_cfs_throttled_periods_total`) and 0.01 to 0.04 s
+per second of processor pressure. So the pod was not short of processors: its Python
+threads share one interpreter lock, and one process's whole-file work, the event loop
+and every other request together got about one processor. Work in a child process has
+a processor of its own. On the development machine the event loop's longest gap was
+55 ms with the layouts in threads and 66 ms with them in children, so the 5 s gaps
+prod logged (`core.loop_watch`) are not reproduced here; prod after this change is
+not measured.
+
+Not moved by #10249, and still in threads of the API's process: the whole-file reads
+of a check and of the analyzers (#10293), a library file's mesh analysis, and an
+output's mesh analysis on a miss of `GET /outputs/{id}/geometry`, of an order's
+estimate, and where the process has no analyser (`render/analyser.py`).
 
 ### The background mesh check
 

@@ -619,11 +619,47 @@ _LAYOUTS: Layouts | None = None
 def use_layouts(layouts: Layouts | None) -> Layouts | None:
     """Run this process's layouts (:func:`laid_out_for`) where ``layouts`` says; ``None``
     runs them in a thread of this process again. What it replaces comes back, for the
-    caller to restore. The print worker sets `bambuddy/layout_child.py` `ChildLayouts`
-    (#10237), so its own process never holds a layout's working memory."""
+    caller to restore. The print worker (#10237) and the API (#10249,
+    `slicing/component.py`) set `bambuddy/layout_child.py` `ChildLayouts`, so their own
+    processes never hold a layout's working memory."""
     global _LAYOUTS
     previous, _LAYOUTS = _LAYOUTS, layouts
     return previous
+
+
+def layouts() -> Layouts | None:
+    """Where this process runs its layouts (:func:`use_layouts`); ``None`` in a thread."""
+    return _LAYOUTS
+
+
+#: The most a 3MF may inflate to, by its own directory, and the most it may weigh, for
+#: a check's layout of it to run in a thread of a process whose layouts are set
+#: (:func:`checks_in_child`). A child process starts in about 3 s (its imports), which
+#: every first check of a file would wait; a thread's layout of a small file takes
+#: milliseconds, and the memory its arena keeps is in proportion to the file. Measured
+#: in `docs/features/print-dialog-and-slicing.md`, "The API lays large files out in a
+#: child process".
+THREAD_LAYOUT_INFLATED = 4 * 1024 * 1024
+THREAD_LAYOUT_BYTES = 1024 * 1024
+
+
+def checks_in_child(payload: bytes) -> bool:
+    """Whether a check's layout of ``payload`` (the tower check's, plate fit's: a
+    :class:`Target` with no colours, so no cover is drawn) runs where the process's
+    layouts run (:func:`use_layouts`): with layouts set, any file but a small one
+    (:data:`THREAD_LAYOUT_INFLATED`, :data:`THREAD_LAYOUT_BYTES`). The inflated size
+    is what the archive's directory states, which reads no entry; a file that cannot
+    be read as an archive is not small. Blocking only for the directory's read."""
+    if _LAYOUTS is None:
+        return False
+    if len(payload) > THREAD_LAYOUT_BYTES:
+        return True
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            inflated = sum(entry.file_size for entry in archive.infolist())
+    except (zipfile.BadZipFile, ValueError):
+        return True
+    return inflated > THREAD_LAYOUT_INFLATED
 
 
 async def laid_out_for(

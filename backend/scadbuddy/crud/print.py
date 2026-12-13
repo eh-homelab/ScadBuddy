@@ -980,12 +980,14 @@ class RemotePrinterStore(PrinterStore):
 
     def opens_access_codes(self) -> bool:
         """Whether the API can open an access code (it holds the KEK), asked on each call:
-        an API pod may roll with or without its key. A short read, bounded as the watch's
-        calls are (`WATCH_CALL_TIMEOUT`, `WATCH_CALL_BUDGET`): an API out of reach is the
-        client's `CrudUnavailableError`, which the run's retry tries again."""
-        response = self._client.request(
-            "GET", f"{BASE}/access-codes", timeout=WATCH_CALL_TIMEOUT, budget=WATCH_CALL_BUDGET
-        )
+        an API pod may roll with or without its key. A run's route asks it (a plan, a
+        preview slice), never the watch between its heartbeats, so it takes the client's
+        own budgets, as the report's read beside it does (`RemoteReports.get`): a try a
+        busy API took and did not answer in time is tried again within the client's
+        ``read_budget`` (#10293: on prod one such try ended a preview slice's attempt).
+        An API out of reach is the client's `CrudUnavailableError`, which the run's retry
+        tries again."""
+        response = self._client.request("GET", f"{BASE}/access-codes")
         return bool(response.json()["opens"])
 
     def open_virtual_access_code(self, sealed: str, context: str) -> str:
