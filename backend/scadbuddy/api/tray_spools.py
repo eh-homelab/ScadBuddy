@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict
 
 from scadbuddy.api.filament import actor, nudge_after_write, tray_on_span
 from scadbuddy.auth.component import CallerDep
-from scadbuddy.bambuddy.trays import occupied_trays, seen_trays, tray_label
+from scadbuddy.bambuddy.trays import occupied_trays, seen_trays, tray_label, unit_type
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.idempotency import (
     MaybeIdempotencyKey,
@@ -97,7 +97,8 @@ async def _tray(
     if tray is None:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            f"{row.name}'s last report does not show {tray_label(ams_id, tray_id)} filled",
+            f"{row.name}'s last report does not show"
+            f" {tray_label(ams_id, tray_id, unit_type(status_now, ams_id))} filled",
         )
     return tray
 

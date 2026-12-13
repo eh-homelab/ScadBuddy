@@ -951,7 +951,7 @@ class FilamentInventory:
             printer_id,
             tray.ams_id,
             tray.tray_id,
-            label=place_label(name, tray.ams_id, tray.tray_id, tray.ams_type),
+            label=place_label(name, tray.ams_id, tray.tray_id),
         )
         with self._pool.connection() as conn, conn.transaction():
             _tray_lock(conn, printer_id, tray.ams_id, tray.tray_id)
@@ -990,7 +990,7 @@ class FilamentInventory:
             printer_id,
             tray.ams_id,
             tray.tray_id,
-            label=place_label(name, tray.ams_id, tray.tray_id, tray.ams_type),
+            label=place_label(name, tray.ams_id, tray.tray_id),
         )
         with self._pool.connection() as conn, conn.transaction():
             _tray_lock(conn, printer_id, tray.ams_id, tray.tray_id)

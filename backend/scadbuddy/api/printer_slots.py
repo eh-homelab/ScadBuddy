@@ -322,7 +322,8 @@ async def get_printer_ams(
 
     def label(ams_id: int) -> str | None:
         place = places.get(ams_id)
-        default = f"{row.name} {unit_label(ams_id, unit_type(status, ams_id))}"
+        # The place's own default, which names the unit by its id alone (`place_label`).
+        default = f"{row.name} {unit_label(ams_id)}"
         return None if place is None or place.name == default else place.name
 
     return sc.AmsView(
@@ -657,7 +658,7 @@ async def _temps(printers: PrintersDep, row: PrinterRow) -> tuple[int, int]:
     summary="Load filament from an AMS slot",
     description=(
         "The printer feeds the slot's filament to its hotend. AMS 0-3, an AMS-HT or an"
-        " external holder (422 for an AMS past 3 or an AMS 3H slot). Also 409 `tray_empty`"
+        " external holder (422 for an AMS past 3 or a rack AMS slot). Also 409 `tray_empty`"
         " (no spool in it),"
         " `already_loaded` (an extruder feeds from it now) and `extruder_unknown` (with the"
         " Filament Track Switch, the report does not say which hotend it feeds)."
@@ -715,7 +716,7 @@ async def load_printer_slot(
     description=(
         "The printer pulls back the filament its hotend takes from the slot. 409 `not_loaded`"
         " when no extruder is loaded from it (Ext-R's loaded state cannot be told, so it"
-        " is always refused); 422 for an AMS past 3 or an AMS 3H slot." + STATE_FIRST + PRINTER
+        " is always refused); 422 for an AMS past 3 or a rack AMS slot." + STATE_FIRST + PRINTER
     ),
 )
 async def unload_printer_slot(

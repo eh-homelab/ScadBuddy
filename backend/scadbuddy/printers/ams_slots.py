@@ -527,8 +527,8 @@ def nozzle_of(status: PrinterStatus, ams_id: int, tray_id: int) -> str | None:
     return status.nozzles[extruder].nozzle_diameter or None
 
 
-def _slot_text(slot: tuple[int, int] | None) -> str | None:
-    return None if slot is None else tray_label(*slot)
+def _slot_text(status: PrinterStatus, slot: tuple[int, int] | None) -> str | None:
+    return None if slot is None else tray_label(*slot, unit_type(status, slot[0]))
 
 
 def nozzle_views(status: PrinterStatus) -> list[NozzleView]:
@@ -549,9 +549,9 @@ def nozzle_views(status: PrinterStatus) -> list[NozzleView]:
                 active=len(extruders) > 1 and status.active_extruder == extruder,
                 temp=reading.heater.temp if reading else None,
                 target_temp=reading.heater.target if reading else None,
-                slot_now=_slot_text(reading.slot_now) if reading else None,
-                slot_previous=_slot_text(reading.slot_previous) if reading else None,
-                slot_target=_slot_text(reading.slot_target) if reading else None,
+                slot_now=_slot_text(status, reading.slot_now) if reading else None,
+                slot_previous=_slot_text(status, reading.slot_previous) if reading else None,
+                slot_target=_slot_text(status, reading.slot_target) if reading else None,
                 state_code=reading.stat if reading else None,
             )
         )

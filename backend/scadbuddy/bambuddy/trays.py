@@ -147,7 +147,8 @@ def colour_word(colour: str | None) -> str | None:
 def unit_label(ams_id: int, ams_type: int | None = None) -> str:
     """An AMS unit as Bambuddy names it (#2163): AMS-A, AMS-D, HT-A, External; a rack AMS
     by its reported type as Bambu Studio names it (`ams_types.rack_name`: AMS-3H, #10306).
-    A unit with neither has its id: "Unit 40"."""
+    A unit with neither has its id: "Unit 40". A place's name never takes the type
+    (`place_label`)."""
     if (name := rack_name(ams_type)) is not None:
         return name
     if ams_id == EXTERNAL:
@@ -166,10 +167,13 @@ def tray_label(ams_id: int, tray_id: int, ams_type: int | None = None) -> str:
     return f"{unit_label(ams_id, ams_type)} slot {tray_id + 1}"
 
 
-def place_label(printer_name: str, ams_id: int, tray_id: int, ams_type: int | None = None) -> str:
-    """The name of a tray's place in the SB inventory: the printer and :func:`tray_label`.
-    `FilamentInventory.link` and `filament/capture.py` both make places, so one names them."""
-    return f"{printer_name} {tray_label(ams_id, tray_id, ams_type)}"
+def place_label(printer_name: str, ams_id: int, tray_id: int) -> str:
+    """The name of a tray's place in the SB inventory: the printer and :func:`tray_label`
+    by the ids alone. Several paths make places, some with no report at hand, and the
+    first names the place for good, so none passes a unit's type (#10306). Go's copy is
+    `tools/go/core/internal/unknowntrays/labels.go`, held to it by
+    `tests/fixtures/unknown-tray-vectors.json`."""
+    return f"{printer_name} {tray_label(ams_id, tray_id)}"
 
 
 def unit_type(status: PrinterStatus, ams_id: int) -> int | None:

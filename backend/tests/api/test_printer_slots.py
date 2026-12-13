@@ -1638,3 +1638,27 @@ def test_the_view_names_a_rack_ams_as_bambu_studio_does(client: TestClient) -> N
         ).status_code
         == 200
     )
+
+
+def test_a_rack_ams_units_label_is_set_and_cleared(client: TestClient) -> None:
+    """The review of #10337: the unit's place is named by its id (`trays.place_label`), and
+    the view counts that name as no label, so a cleared label stays cleared."""
+    pid = lan_printer(client, with_rack(idle()))
+
+    def unit() -> dict[str, Any]:
+        units = client.get(f"/api/v1/printers/{pid}/ams").json()["units"]
+        return next(u for u in units if u["ams_id"] == 32)
+
+    filament(client).locations.name_ams_unit(UUID(pid), 32, None)
+    assert (unit()["unit"], unit()["label"], unit()["place_name"]) == (
+        "AMS-3H",
+        None,
+        "H2C Unit 32",
+    )
+    assert (
+        client.put(f"/api/v1/printers/{pid}/ams/32/label", json={"label": "Rack"}).status_code
+        == 200
+    )
+    assert unit()["label"] == "Rack"
+    assert client.delete(f"/api/v1/printers/{pid}/ams/32/label").status_code == 200
+    assert unit()["label"] is None

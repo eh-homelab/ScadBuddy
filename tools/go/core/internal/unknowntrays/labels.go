@@ -5,21 +5,28 @@ import "fmt"
 // external is the ams_id of the external spool holder.
 const external = 255
 
-// unitLabel is bambuddy/trays.py unit_label: AMS-A, AMS-D, HT-A, External.
+// unitLabel is bambuddy/trays.py unit_label with no unit type: AMS-A, AMS-D, HT-A,
+// External, and "Unit 32" for a unit whose id has no letter (a rack AMS, #10306).
 func unitLabel(amsID int) string {
 	switch {
 	case amsID == external:
 		return "External"
-	case amsID >= 128:
+	case isHT(amsID):
 		return fmt.Sprintf("HT-%c", rune(65+amsID-128))
-	default:
+	case amsID >= 0 && amsID <= 15:
 		return fmt.Sprintf("AMS-%c", rune(65+amsID))
+	default:
+		return fmt.Sprintf("Unit %d", amsID)
 	}
 }
 
-// TrayLabel is bambuddy/trays.py tray_label: "AMS-D slot 4", the slot counted from 1.
+// isHT is whether amsID is an AMS-HT unit, 128-135.
+func isHT(amsID int) bool { return amsID >= 128 && amsID <= 135 }
+
+// TrayLabel is bambuddy/trays.py tray_label with no unit type: "AMS-D slot 4", the slot
+// counted from 1.
 func TrayLabel(amsID, trayID int) string {
-	if amsID >= 128 && amsID != external {
+	if isHT(amsID) {
 		return unitLabel(amsID)
 	}
 	return fmt.Sprintf("%s slot %d", unitLabel(amsID), trayID+1)

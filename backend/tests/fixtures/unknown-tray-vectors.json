@@ -231,6 +231,18 @@
       "tray_label": "HT-B"
     },
     {
+      "ams_id": 136,
+      "place_label_for_printer_H2C": "H2C Unit 136 slot 1",
+      "tray_id": 0,
+      "tray_label": "Unit 136 slot 1"
+    },
+    {
+      "ams_id": 32,
+      "place_label_for_printer_H2C": "H2C Unit 32 slot 2",
+      "tray_id": 1,
+      "tray_label": "Unit 32 slot 2"
+    },
+    {
       "ams_id": 255,
       "place_label_for_printer_H2C": "H2C External slot 1",
       "tray_id": 0,

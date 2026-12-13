@@ -88,8 +88,8 @@ class SeenTray(BaseModel):
     #: The AMS's remaining percent for a tray with RFID keys that sent it (`seen_trays`);
     #: ``None`` for any other tray.
     remain: int | None = None
-    #: The type the report gives the tray's unit (`AmsUnit.ams_type`), which names a rack
-    #: AMS's places (`trays.place_label`); ``None`` when it gives none.
+    #: The type the report gives the tray's unit (`AmsUnit.ams_type`), with which a rack
+    #: AMS's tray is shown (`trays.tray_label`); ``None`` when it gives none.
     ams_type: int | None = None
 
     @property
