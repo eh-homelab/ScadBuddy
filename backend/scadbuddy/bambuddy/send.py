@@ -610,32 +610,40 @@ LAYOUT_REFUSED_PROBLEM = "https://scadbuddy.dev/problems/layout-refused"
 LayoutFault = Literal[
     "layout_unreadable", "layout_unsupported", "layout_too_large", "layout_failed"
 ]
-#: The exception classes a layout raises for a fault of the file, by ``__qualname__``:
-#: the name is what crosses from a layout's child process (`bambuddy/layout_child.py`
-#: `main`). An exception is the fault of the first of its classes, in its own
-#: resolution order, that is listed here; one with no listed class is ``layout_failed``.
-#: ``ValueError`` and ``KeyError`` are what the 3MF readers raise for content they
-#: refuse and for an entry the archive lacks. `tests/test_layout_refusal.py` holds each
-#: class to its fault.
+#: The exception classes a layout raises for a fault of the file, each by its module and
+#: ``__qualname__`` (:func:`class_name`): the name is what crosses from a layout's child
+#: process (`bambuddy/layout_child.py` `main`), and the module keeps a class of the same
+#: name elsewhere (``re.error``, ``struct.error``) out. An exception is the fault of the
+#: first of its classes, in its own resolution order, that is listed here; one with no
+#: listed class is ``layout_failed``. ``ValueError`` and ``KeyError`` are what the 3MF
+#: readers raise for content they refuse and for an entry the archive lacks.
+#: `tests/test_layout_refusal.py` holds each class to its fault.
 LAYOUT_FAULTS: dict[str, LayoutFault] = {
-    "ArchiveTooLargeError": "layout_too_large",
-    "TooManyTrianglesError": "layout_too_large",
-    "PaintCodeTooLongError": "layout_too_large",
-    "LargeZipFile": "layout_too_large",
-    "NoSuchPlateError": "layout_unsupported",
-    "PartSettingsUnwritableError": "layout_unsupported",
-    "NotImplementedError": "layout_unsupported",
-    "Unreadable3MFError": "layout_unreadable",
-    "ParseError": "layout_unreadable",
-    "BadZipFile": "layout_unreadable",
-    # zlib's: a damaged compressed entry.
-    "error": "layout_unreadable",
-    "UnicodeDecodeError": "layout_unreadable",
-    "JSONDecodeError": "layout_unreadable",
-    "EOFError": "layout_unreadable",
-    "KeyError": "layout_unreadable",
-    "ValueError": "layout_unreadable",
+    "scadbuddy.render.bambu3mf.ArchiveTooLargeError": "layout_too_large",
+    "scadbuddy.render.bambu3mf.TooManyTrianglesError": "layout_too_large",
+    "scadbuddy.render.bambu3mf.PaintCodeTooLongError": "layout_too_large",
+    "zipfile.LargeZipFile": "layout_too_large",
+    "scadbuddy.render.geometry.NoSuchPlateError": "layout_unsupported",
+    "scadbuddy.render.bambu3mf.PartSettingsUnwritableError": "layout_unsupported",
+    "builtins.NotImplementedError": "layout_unsupported",
+    "scadbuddy.render.geometry.Unreadable3MFError": "layout_unreadable",
+    "xml.etree.ElementTree.ParseError": "layout_unreadable",
+    "zipfile.BadZipFile": "layout_unreadable",
+    # A damaged compressed entry.
+    "zlib.error": "layout_unreadable",
+    "builtins.UnicodeDecodeError": "layout_unreadable",
+    "json.decoder.JSONDecodeError": "layout_unreadable",
+    "builtins.EOFError": "layout_unreadable",
+    "builtins.KeyError": "layout_unreadable",
+    "builtins.ValueError": "layout_unreadable",
 }
+
+
+def class_name(kind: type) -> str:
+    """``kind`` as :data:`LAYOUT_FAULTS` names a class: its module, then its ``__qualname__``."""
+    return f"{kind.__module__}.{kind.__qualname__}"
+
+
 #: The longest ``layout_detail``: the exception's class and text come from a file that is
 #: not trusted.
 LAYOUT_DETAIL_MAX = 300
@@ -683,32 +691,42 @@ class LayoutRefusedError(ApiError):
 
 
 def layout_refusal(kinds: Sequence[str], text: str) -> LayoutRefusedError:
-    """The refusal for an exception of the layout whose classes are named ``kinds``, its
-    own first (:data:`LAYOUT_FAULTS`), and whose text is ``text``."""
+    """The refusal for an exception of the layout whose classes are named ``kinds``
+    (:func:`class_name`), its own first, and whose text is ``text``. What it says names
+    the class without its module."""
     fault: LayoutFault = next(
         (LAYOUT_FAULTS[kind] for kind in kinds if kind in LAYOUT_FAULTS), "layout_failed"
     )
-    said = " ".join(f"{kinds[0] if kinds else 'Exception'}: {text}".split())
+    named = kinds[0].rpartition(".")[2] if kinds else "Exception"
+    said = " ".join(f"{named}: {text}".split())
     return LayoutRefusedError(fault, said[:LAYOUT_DETAIL_MAX].rstrip(" :"))
 
 
 def refused_layout(error: Exception) -> LayoutRefusedError:
     """:func:`layout_refusal` for ``error``, an exception the layout raised here."""
-    return layout_refusal([each.__qualname__ for each in type(error).__mro__], str(error))
+    return layout_refusal([class_name(each) for each in type(error).__mro__], str(error))
 
 
 def _refusing(layout: Callable[..., bytes], *args: object) -> bytes:
     """``layout(*args)``, its exception made the layout's refusal
     (:func:`refused_layout`). An `ApiError` is the layout's own refusal already, and a
-    `MemoryError` is the caller's to say (`print_run.ReadOutOfMemoryError`)."""
+    `MemoryError` is the caller's to say (`print_run.ReadOutOfMemoryError`). Each refusal
+    is logged with its traceback: `LAYOUT_FAULTS` takes a ``ValueError`` or a ``KeyError``
+    for the file's fault, and one that ScadBuddy's own code raised by mistake must still be
+    traceable. A fault of the file is a warning; ``layout_failed`` is an error."""
     try:
         return layout(*args)
     except (ApiError, MemoryError):
         raise
     except Exception as error:
         refusal = refused_layout(error)
-        if refusal.extensions["reason"] == "layout_failed":
-            logger.exception("a layout failed")
+        reason = refusal.extensions["reason"]
+        logger.log(
+            logging.ERROR if reason == "layout_failed" else logging.WARNING,
+            "a layout raised and is refused as %s",
+            reason,
+            exc_info=error,
+        )
         raise refusal from error
 
 

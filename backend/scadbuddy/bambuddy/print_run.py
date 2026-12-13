@@ -1941,11 +1941,43 @@ _TOWER_WORK: set[asyncio.Task[TowerCheck | None]] = set()
 _TOWER_WAITERS: Counter[_TowerKey] = Counter()
 
 
+#: How long a judgement that the file's layout refused (`send.LayoutRefusedError`) answers
+#: the next checks of the same file, printer and tower choices, seconds (#10311). The
+#: dialog reads the check again with each settled choice, and the file is as damaged each
+#: time: within this time no layout runs for it again.
+TOWER_REFUSAL_KEPT_S = 60.0
+#: Those refusals, with when each was made (:data:`tower_clock`); at most
+#: :data:`TOWERS_KEPT`, the oldest first out.
+_TOWER_REFUSALS: OrderedDict[_TowerKey, tuple[float, str]] = OrderedDict()
+tower_clock: Callable[[], float] = time.monotonic
+"""The clock a kept refusal ages by; a test puts its own in its place."""
+
+
+def _kept_refusal(key: _TowerKey) -> str | None:
+    """The refusal kept for ``key`` while it is younger than
+    :data:`TOWER_REFUSAL_KEPT_S`; an older one is dropped."""
+    kept = _TOWER_REFUSALS.get(key)
+    if kept is None:
+        return None
+    if tower_clock() - kept[0] >= TOWER_REFUSAL_KEPT_S:
+        del _TOWER_REFUSALS[key]
+        return None
+    return kept[1]
+
+
+def _keep_refusal(key: _TowerKey, refusal: str) -> None:
+    _TOWER_REFUSALS[key] = (tower_clock(), refusal)
+    _TOWER_REFUSALS.move_to_end(key)
+    while len(_TOWER_REFUSALS) > TOWERS_KEPT:
+        _TOWER_REFUSALS.popitem(last=False)
+
+
 def forget_tower_checks() -> None:
-    """Drop every tower judgement a check started or kept. A judgement that still runs
-    stays counted until it ends."""
+    """Drop every tower judgement a check started or kept, and every kept refusal. A
+    judgement that still runs stays counted until it ends."""
     _CHECK_TOWERS.clear()
     _TOWER_WAITERS.clear()
+    _TOWER_REFUSALS.clear()
 
 
 class TowerChecked(NamedTuple):
@@ -2030,13 +2062,18 @@ async def check_tower_soon(
     judgement, waits :data:`CHECK_TOWER_WAIT_S`, and answers pending when the file's
     layout takes longer. That judgement runs on, and the next check of the same file,
     printer and tower choices reads it (a judgement is read once, then judged again from
-    the kept layout, `bambuddy/tower_check.py` `_LAID_OUT`)."""
+    the kept layout, `bambuddy/tower_check.py` `_LAID_OUT`). A file whose layout raised is
+    `TowerChecked.refused` (#10311), kept for :data:`TOWER_REFUSAL_KEPT_S` so the checks
+    that follow start no layout of it."""
     if source.is_sliced or printer_model is None:
         return TowerChecked()
     payload = repaired if repaired is not None else await source.fetched_3mf(client)
     if payload is None:
         return TowerChecked()
     key = await asyncio.to_thread(_tower_key, payload, request, source, printer_model)
+    refusal = _kept_refusal(key)
+    if refusal is not None:
+        return TowerChecked(refused=refusal)
     running = _CHECK_TOWERS.get(key)
     if running is not None and running.get_loop() is not asyncio.get_running_loop():
         running = None  # another event loop's (a test's earlier app): not awaitable here
@@ -2063,6 +2100,7 @@ async def check_tower_soon(
     try:
         return TowerChecked(running.result())
     except LayoutRefusedError as refused:
+        _keep_refusal(key, refused.detail)
         return TowerChecked(refused=refused.detail)
 
 

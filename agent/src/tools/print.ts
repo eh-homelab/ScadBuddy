@@ -9,6 +9,7 @@ import { ok } from './call.js'
 import { outputId, slug } from './common.js'
 import { type ApprovalNeeds, defineTool, idempotencyKey, json, type Tool, type ToolContext, ToolError, toolErrorText } from './registry.js'
 import { backendPage, page, PAGED, pageInput, totalCount } from './pagination.js'
+import { printerNowNote, type PrinterNowNote } from './printerNow.js'
 import { uploadInit, uploadName, withSent, workspaceFile, workspacePathInput, workspaceShaInput } from './workspaceUploads.js'
 import { errorName } from '../telemetry/scrub.js'
 
@@ -424,8 +425,10 @@ function runOutcome(
   tower?: TowerAnswer,
   processNote?: string,
   analysis?: PrintAnalysis,
+  printerNow?: PrinterNowNote,
 ) {
   const extra = {
+    ...(printerNow === undefined ? {} : { printer_now: printerNow }),
     ...(tower === undefined ? {} : { prime_tower: tower }),
     ...(processNote === undefined ? {} : { process_note: processNote }),
     ...(analysis === undefined ? {} : { analysis }),
@@ -448,6 +451,34 @@ function runOutcome(
   }
   if (run.status === 'running') return json({ ...run, ...extra, note: 'still slicing; poll get_print_run with this id' })
   return json({ ...followed(run), ...extra })
+}
+
+/**
+ * #10314 — what the printer a print goes to does now (`printerNowNote`), read from the
+ * route behind get_printers_now. A printer that would refuse the print now is a
+ * `ToolError`, so no print is started, as the dialog holds Print. A read that fails says
+ * nothing: the run reads the printer itself. A printer the route does not list (one of
+ * Bambuddy's virtual printers) has no note.
+ */
+async function printerState(
+  ctx: ToolContext,
+  who: { printer: string | undefined; printerId: number | null | undefined },
+  native: boolean,
+): Promise<PrinterNowNote | undefined> {
+  if (who.printer === undefined && who.printerId == null) return undefined
+  let printers
+  try {
+    const now = await ok(ctx.backend.GET('/api/v1/print/printers/now', { signal: ctx.signal }), 'read what the printer is doing')
+    printers = now.printers ?? []
+  } catch (cause) {
+    if (ctx.signal?.aborted) throw cause
+    return undefined
+  }
+  const card = printers.find((entry) => (who.printer !== undefined ? entry.id === who.printer : entry.printer_id === who.printerId))
+  const note = card ? printerNowNote(native, card) : null
+  if (note === null) return undefined
+  if (note.refused) throw new ToolError(note.note)
+  return note
 }
 
 /** Whether a failed run's error carries the slicer's `object-conflict` warning (#6734). */
@@ -2114,6 +2145,11 @@ export const printTools: Tool[] = [
       "A `printer` that links a Bambuddy printer is checked against the print's choices (as get_print_choices " +
       'reads them) before the approval and again before the run, to learn whether it prints over the LAN: ' +
       'if that read fails, the call fails with it and nothing is approved or sent. ' +
+      'Before the print is sent the printer is read as get_printers_now reads it, and `printer_now` in the answer ' +
+      'says what it does when it is not idle (its job, progress and minutes left) and what this print does ' +
+      "meanwhile: over the LAN it waits in ScadBuddy's queue until that print has ended and someone says the plate " +
+      'is clear (confirm_plate_clear), or, with the setting `lan_queue_when_busy` off, the printer would refuse it ' +
+      "and no print is started; through Bambuddy it waits in Bambuddy's queue. " +
       FOLLOW_NAMES,
     input: PRINT_OUTPUT_INPUT,
     risk: 'outward',
@@ -2126,6 +2162,7 @@ export const printTools: Tool[] = [
       'POST /api/v1/analyzers/run',
       'GET /api/v1/print/runs/{run_id}',
       'GET /api/v1/printers/{printer_id}',
+      'GET /api/v1/print/printers/now',
     ],
     title: (args) => `Print ${sourceName(args)}${args.copies && args.copies > 1 ? ` × ${args.copies}` : ''}`,
     summarize: (args) => printSummary(args),
@@ -2259,6 +2296,9 @@ export const printTools: Tool[] = [
       }
       // A linked row the choices say prints natively refuses a project as a LAN-only row does.
       if (native && !lanOnly) refuseProject(printerName ?? `printer ${args.printer ?? printerId}`, args)
+      // #10314: what the printer does now, as the print dialog says it before Print. A
+      // printer that would refuse the print now gets none.
+      const printerNow = await printerState(ctx, { printer: args.printer, printerId }, native)
       // One per call (#470): a call is a deliberate print, so the same choices again are
       // a new one rather than the last call's run. Every re-send below reuses it, so a
       // POST whose answer was lost re-attaches to its run instead of printing twice. A call
@@ -2368,7 +2408,7 @@ export const printTools: Tool[] = [
           "shows the print once it starts; check it and Bambuddy's queue before printing again, as calling " +
           'print_output again would be a second print.',
       )
-      return runOutcome(await waitForRun(ctx, started), ctx, tower, processNote, analysis)
+      return runOutcome(await waitForRun(ctx, started), ctx, tower, processNote, analysis, printerNow)
     },
   }),
 

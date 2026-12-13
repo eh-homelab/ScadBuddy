@@ -37,7 +37,12 @@ const CLEAN_ANALYSIS = {
   skipped: [],
   scopes: [],
 }
-const server = setupServer(http.post(`${BACKEND}/api/v1/analyzers/run`, () => HttpResponse.json(CLEAN_ANALYSIS)))
+const server = setupServer(
+  http.post(`${BACKEND}/api/v1/analyzers/run`, () => HttpResponse.json(CLEAN_ANALYSIS)),
+  // #10314: print_output reads what the printer does before it prints; no printer is busy
+  // unless a test gives its own.
+  http.get(`${BACKEND}/api/v1/print/printers/now`, () => HttpResponse.json({ printers: [] })),
+)
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => server.resetHandlers())
 afterAll(() => server.close())
@@ -1104,6 +1109,58 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
         expect(answer.result).not.toHaveProperty('bambuddy_url')
       })
 
+      // #10314 — print_output says what the printer does now, as the dialog does before Print.
+      const card = (state: Record<string, unknown>) =>
+        http.get(`${BACKEND}/api/v1/print/printers/now`, () =>
+          HttpResponse.json({
+            printers: [
+              { id: PRINTER, path: 'native', printer_id: null, name: 'Garage', activity: 'idle', state: 'IDLE', lan_print: 'starts', ...state },
+            ],
+          }),
+        )
+      const BUSY = { activity: 'printing', state: 'RUNNING', job_name: 'Bracket', progress: 19, remaining_minutes: 783 }
+
+      it('starts no print while the LAN printer prints and would refuse another (#10314)', async () => {
+        const run: { body?: Record<string, unknown> } = {}
+        server.use(lanRow(), nativeChoices([]), card({ ...BUSY, lan_print: 'refused' }), ...capturedRun(run))
+        await expect(tool('print_output').execute({ output_id: OUT, printer: PRINTER }, ctx())).rejects.toThrow(
+          /Garage is printing "Bracket" \(19 % done, 783 min left\)\. The printer refuses a new print.*`lan_queue_when_busy`.*no print was started/s,
+        )
+        expect(run.body).toBeUndefined()
+      })
+
+      it.each([
+        ['printing, queue on', { ...BUSY, lan_print: 'queues' }, /Garage is printing "Bracket".*waits in ScadBuddy's queue.*confirm_plate_clear/s],
+        ['paused, queue on', { ...BUSY, activity: 'paused', state: 'PAUSE', lan_print: 'queues' }, /Garage is paused on "Bracket".*waits in ScadBuddy's queue/s],
+        [
+          'holding a finished print, with a cleared plate asked for',
+          { activity: 'finished', state: 'FINISH', awaiting_plate_clear: true, lan_print: 'queues_for_plate' },
+          /Garage holds a finished print.*starts when someone says the plate is clear/s,
+        ],
+        ['offline', { activity: 'offline', state: null, lan_print: 'unreachable' }, /Garage is offline: ScadBuddy has no report from it/],
+      ])('prints and says that the LAN printer is %s (#10314)', async (_name, state, note) => {
+        const run: { body?: Record<string, unknown> } = {}
+        server.use(lanRow(), nativeChoices([]), card(state), ...capturedRun(run, { status: 'succeeded', result: NATIVE_RESULT }))
+        const result = await tool('print_output').execute({ output_id: OUT, printer: PRINTER }, ctx())
+        expect(result.isError).toBeFalsy()
+        expect(run.body).toMatchObject({ printer: PRINTER, printer_id: null })
+        const answer = firstText(result) as { printer_now: { note: string; refused: boolean; activity: string } }
+        expect(answer.printer_now).toMatchObject({ activity: state.activity, refused: false })
+        expect(answer.printer_now.note).toMatch(note)
+        expect(answer.printer_now.note).not.toMatch(/Bambuddy/)
+      })
+
+      it('says nothing of an idle LAN printer, and prints when the printers cannot be read (#10314)', async () => {
+        const run: { body?: Record<string, unknown> } = {}
+        server.use(lanRow(), nativeChoices([]), card({}), ...capturedRun(run, { status: 'succeeded', result: NATIVE_RESULT }))
+        const idle = firstText(await tool('print_output').execute({ output_id: OUT, printer: PRINTER }, ctx()))
+        expect(idle).not.toHaveProperty('printer_now')
+
+        server.use(http.get(`${BACKEND}/api/v1/print/printers/now`, () => HttpResponse.json({ detail: 'down' }, { status: 503 })))
+        const unread = await tool('print_output').execute({ output_id: OUT, printer: PRINTER }, ctx())
+        expect(unread.isError).toBeFalsy()
+        expect(firstText(unread)).not.toHaveProperty('printer_now')
+      })
       it('takes trays the caller chose, by the ids the filaments read gives them, without reading the dialog', async () => {
         const run: { body?: Record<string, unknown> } = {}
         // No choices handler: reading it would be an unhandled request.

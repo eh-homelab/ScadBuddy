@@ -27,6 +27,10 @@ type ObjectRepair struct {
 	object_id *string
 	// The parts property
 	parts []PartRepairable
+	// The seams_left property
+	seams_left *int32
+	// The seams_moved property
+	seams_moved *int32
 	// The trim_mm property
 	trim_mm *float64
 }
@@ -139,6 +143,10 @@ func NewObjectRepair() *ObjectRepair {
 	m.SetFloatingUncut(&floating_uncutValue)
 	floating_unsizedValue := int32(0)
 	m.SetFloatingUnsized(&floating_unsizedValue)
+	seams_leftValue := int32(0)
+	m.SetSeamsLeft(&seams_leftValue)
+	seams_movedValue := int32(0)
+	m.SetSeamsMoved(&seams_movedValue)
 	trim_mmValue := float64(0.0)
 	m.SetTrimMm(&trim_mmValue)
 	return m
@@ -246,6 +254,26 @@ func (m *ObjectRepair) GetFieldDeserializers() map[string]func(i878a80d2330e89d2
 		}
 		return nil
 	}
+	res["seams_left"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetInt32Value()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSeamsLeft(val)
+		}
+		return nil
+	}
+	res["seams_moved"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetInt32Value()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSeamsMoved(val)
+		}
+		return nil
+	}
 	res["trim_mm"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetFloat64Value()
 		if err != nil {
@@ -305,6 +333,18 @@ func (m *ObjectRepair) GetObjectId() *string {
 // returns a []PartRepairable when successful
 func (m *ObjectRepair) GetParts() []PartRepairable {
 	return m.parts
+}
+
+// GetSeamsLeft gets the seams_left property value. The seams_left property
+// returns a *int32 when successful
+func (m *ObjectRepair) GetSeamsLeft() *int32 {
+	return m.seams_left
+}
+
+// GetSeamsMoved gets the seams_moved property value. The seams_moved property
+// returns a *int32 when successful
+func (m *ObjectRepair) GetSeamsMoved() *int32 {
+	return m.seams_moved
 }
 
 // GetTrimMm gets the trim_mm property value. The trim_mm property
@@ -370,6 +410,18 @@ func (m *ObjectRepair) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e
 		}
 	}
 	{
+		err := writer.WriteInt32Value("seams_left", m.GetSeamsLeft())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteInt32Value("seams_moved", m.GetSeamsMoved())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteFloat64Value("trim_mm", m.GetTrimMm())
 		if err != nil {
 			return err
@@ -429,6 +481,16 @@ func (m *ObjectRepair) SetParts(value []PartRepairable) {
 	m.parts = value
 }
 
+// SetSeamsLeft sets the seams_left property value. The seams_left property
+func (m *ObjectRepair) SetSeamsLeft(value *int32) {
+	m.seams_left = value
+}
+
+// SetSeamsMoved sets the seams_moved property value. The seams_moved property
+func (m *ObjectRepair) SetSeamsMoved(value *int32) {
+	m.seams_moved = value
+}
+
 // SetTrimMm sets the trim_mm property value. The trim_mm property
 func (m *ObjectRepair) SetTrimMm(value *float64) {
 	m.trim_mm = value
@@ -445,6 +507,8 @@ type ObjectRepairable interface {
 	GetFloatingUnsized() *int32
 	GetObjectId() *string
 	GetParts() []PartRepairable
+	GetSeamsLeft() *int32
+	GetSeamsMoved() *int32
 	GetTrimMm() *float64
 	SetFloatingLeft(value *int32)
 	SetFloatingRemoved(value *int32)
@@ -454,5 +518,7 @@ type ObjectRepairable interface {
 	SetFloatingUnsized(value *int32)
 	SetObjectId(value *string)
 	SetParts(value []PartRepairable)
+	SetSeamsLeft(value *int32)
+	SetSeamsMoved(value *int32)
 	SetTrimMm(value *float64)
 }

@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import io
 import json
+import logging
+import re
+import struct
 import zipfile
 import zlib
 from collections.abc import Iterator
@@ -18,9 +21,11 @@ from scadbuddy.bambuddy.errors import tried_again
 from scadbuddy.bambuddy.layout_child import ChildLayouts
 from scadbuddy.bambuddy.operations import PREVIEW_SLICE_WHERE
 from scadbuddy.bambuddy.send import (
+    LAYOUT_FAULTS,
     LAYOUT_REFUSED_PROBLEM,
     LayoutRefusedError,
     Target,
+    class_name,
     laid_out_for,
     layout_refusal,
     refused_layout,
@@ -231,7 +236,7 @@ def test_a_childs_exception_is_the_same_refusal(
 ) -> None:
     """The child sends its exception's class names and text (`layout_child.main`), and
     the worker makes the refusal the thread makes."""
-    names = [each.__qualname__ for each in type(error).__mro__]
+    names = [class_name(each) for each in type(error).__mro__]
 
     from_child = layout_refusal(names, str(error))
     in_thread = refused_layout(error)
@@ -327,6 +332,54 @@ async def test_a_refusal_of_the_layouts_own_passes_unchanged() -> None:
     assert raised.value is own
     with pytest.raises(MemoryError):
         await laid_out_for(b"a file", Target(DEFAULT_PLATE), out_of_memory)
+
+
+def test_every_listed_class_is_in_the_table_of_cases() -> None:
+    """`LAYOUT_FAULTS` names each class by its module and name: every entry is a class a
+    case of `RAISED` raises, so a class that moves or is renamed fails here."""
+    raised = {class_name(type(row[1])) for row in RAISED}
+
+    assert set(LAYOUT_FAULTS) == raised - {class_name(RuntimeError)}
+
+
+@pytest.mark.parametrize("error", [re.error("bad escape"), struct.error("unpack requires 4 bytes")])
+def test_a_class_of_a_listed_name_in_another_module_is_no_fault_of_the_file(
+    error: Exception,
+) -> None:
+    """Only zlib's ``error`` is a damaged entry: another module's class of that name is a
+    failure of the layout, with its traceback in the log."""
+    refused = refused_layout(error)
+
+    assert refused.extensions["reason"] == "layout_failed"
+    assert refused.status == 500
+
+
+async def test_each_refusal_of_a_thread_is_logged_with_its_traceback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A ``ValueError`` reads as the file's fault, and may be ScadBuddy's own: the log
+    keeps where it was raised. A fault of the file is a warning, a failure an error."""
+
+    def reads_badly(_payload: bytes, _target: Target) -> bytes:
+        raise ValueError("the build item has no transform")
+
+    def fails(_payload: bytes, _target: Target) -> bytes:
+        raise RuntimeError("the solver gave no answer")
+
+    with caplog.at_level(logging.WARNING, logger="scadbuddy.bambuddy.send"):
+        with pytest.raises(LayoutRefusedError):
+            await laid_out_for(b"a file", Target(DEFAULT_PLATE), reads_badly)
+        with pytest.raises(LayoutRefusedError):
+            await laid_out_for(b"a file", Target(DEFAULT_PLATE), fails)
+
+    logged = [(record.levelno, record.getMessage(), record.exc_info) for record in caplog.records]
+    assert [(level, said) for level, said, _ in logged] == [
+        (logging.WARNING, "a layout raised and is refused as layout_unreadable"),
+        (logging.ERROR, "a layout raised and is refused as layout_failed"),
+    ]
+    for _, _, raised in logged:
+        assert raised is not None and raised[2] is not None
+    assert isinstance(logged[0][2][1], ValueError)  # type: ignore[index]
 
 
 def test_a_long_or_many_lined_reason_is_cut_to_one_short_line() -> None:

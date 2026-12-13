@@ -4,6 +4,7 @@ and the print would end with, so the dialog holds Print before it slices."""
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 import respx
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from scadbuddy.bambuddy import print_run
 from scadbuddy.bambuddy.operations import PREVIEW_SLICE_WHERE
-from scadbuddy.bambuddy.tower_check import forget_laid_out
+from scadbuddy.bambuddy.tower_check import forget_laid_out, tower_check
 from scadbuddy.operations.component import OPERATIONS
 from tests.api.test_filament_profiles import preset_values
 from tests.api.test_print_library import flow_copy_routes, library_file
@@ -27,10 +28,22 @@ PLAN = {"slots": [{"slot_id": 1, "spool_id": 9}, {"slot_id": 2, "spool_id": 5}]}
 
 
 @respx.mock
-def test_the_check_says_that_a_file_cannot_be_read(client: TestClient, tmp_path: Path) -> None:
+def test_the_check_says_that_a_file_cannot_be_read(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A two-colour file whose model entries are cut off: the tower's judgement lays the
     file out, the layout cannot read it, and the check answers that as an error (200),
-    never as a failed check. A second check answers the same."""
+    never as a failed check. A second check answers the same from the kept refusal, with
+    no second layout; once the refusal is too old, the file is laid out again."""
+    judged: list[int] = []
+
+    def counted(payload: bytes, *args: Any, **kwargs: Any) -> Any:
+        judged.append(len(payload))
+        return tower_check(payload, *args, **kwargs)
+
+    now = [1000.0]
+    monkeypatch.setattr(print_run, "tower_check", counted)
+    monkeypatch.setattr(print_run, "tower_clock", lambda: now[0])
     configure(client)
     upload = flow_copy_routes()
     library_file(89, content=_cut(two_colours(tmp_path)))
@@ -53,6 +66,13 @@ def test_the_check_says_that_a_file_cannot_be_read(client: TestClient, tmp_path:
         assert check.json()["prime_tower"] is None
         assert check.json()["prime_tower_pending"] is False
     assert not upload.called
+    assert len(judged) == 1
+
+    now[0] += print_run.TOWER_REFUSAL_KEPT_S
+    later = client.post("/api/v1/print/library/89/check", json=request)
+
+    assert later.json()["errors"] == first.json()["errors"]
+    assert len(judged) == 2
 
 
 @respx.mock

@@ -20,6 +20,17 @@ native Rust slicer (`slicer_backend=native`) or by Bambuddy. See
 key goes through the one generic `process_overrides`, never a per-key field (root
 [`CLAUDE.md` "PR conventions"](../../CLAUDE.md#pr-conventions)).
 
+The dialog says what the chosen printer does now (#10314, `frontend/src/components/print/PrinterNowNotice.tsx`,
+`printerNow.ts` `printerNowView` and `usePrinterNow`): it reads `GET /print/printers/now` as the
+Printers page does (`usePrintersNow`, on the realtime `printers` topic and a timer) while it is open.
+Each card carries `lan_print`, what a print sent over the LAN does there now
+(`backend/scadbuddy/bambuddy/printers_now.py` `with_lan_print`: the rule of the run's own check,
+`printers/lan_models.py` `busy_with`, with the stored settings `lan_queue_when_busy` and
+`lan_require_plate_clear`): `starts`, `queues`, `queues_for_plate`, `refused` or `unreachable`. On a
+LAN print `refused` holds Print; on Bambuddy's route the notice says that Bambuddy queues the print.
+The agent's `print_output` reads the same route and answers `printer_now`
+(`agent/src/tools/printerNow.ts` `printerNowNote`), and starts no print that the printer would refuse.
+
 Any Bambu Studio filament key goes per slot through `filament_settings` (#9179,
 `{slot_id: {key: value}}`): the plan writes it into that slot's filament file over a
 filament profile's settings (`print_run.plan_run`, `slicing/presets.py` `build_presets`).
@@ -30,7 +41,9 @@ the remembered ones, or an order item's print its quote's, and names those of th
 output prints. On Bambuddy's slicer Simple leaves them out and says so (#9230). The
 storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes none.
 
-The mesh checks' text and the slice summary (#10195). SB1005 is one finding, and its
+The mesh checks' text and the slice summary (#10195). SB1005 is one finding for the
+islands of the parts together, and one more (key `SB1005:seam`, #10250) for the starts of
+one colour that hold only to the colour beside them; each finding's
 location lists each floating start as a place (`analyzers/model.py` `MeshPlace` in
 `DiagnosticLocation.places`: its box, its centre, its height over the bed and its area,
 nearest the bed first, for each start the analysis located; `places_total` is the
@@ -68,7 +81,8 @@ rebuilt as a closed solid with Manifold, its loose specks and zero-area triangle
 dropped, its pieces that overlap or share a face are united (pieces that meet only
 along an edge stay separate solids; the report counts the pieces the union merged and the
 pieces it separated apart, `PartRepair.pieces_merged`, `pieces_separated`), what dips below the bed is trimmed, and small
-floating starts are cut out a layer at a time; a larger one is left and the report says
+floating starts are cut out a layer at a time (a seam's start is given to the part
+beside it instead, #10250); a larger one is left and the report says
 that it needs supports. The stored file is never changed, and a
 repaired copy has its own key (`send.Target.key`). A sliced file, a file ScadBuddy did
 not lay out, and a painted, negative or open part are left as they are. The check
@@ -99,7 +113,7 @@ way on (try again, or turn off "Repair the mesh"). An activity records it as the
 or the operation's error and does not try again; `laid_out_for` itself asks the repairer
 again only after a failure worth another ask (`RepairUnavailableError.again`: a failed
 transfer; not an API that did not answer, which the CRUD client already asked again). The print worker sends a file the API lacks to an upload URL the API gives (the internal blob route, `api/internal_blobs.py`, which streams it to the store) and reads the repaired file through a read URL, so no JSON route carries a file. The render worker reads the file to repair from a URL of the store and keeps the repaired file through core's area `blobs` on the CRUD port, as a `repaired` blob (`workflows/mesh_repair.py` `UploadedRepairs`, #10217): its pod reaches no route under `SCADBUDDY_API_INTERNAL_URL`. Each attempt asks core whether it takes the file before it reads or repairs anything, and the API records a repaired file only when the run's output names a `repaired` blob of that SHA-256 and size written after the run was scheduled (`MeshRepairs._kept`). A repair whose child process is stopped (it ran past its time, or a signal ended it) fails its activity with no retry and records nothing. For a time after a run ends without a result (`slicing/mesh_repair.py`: `FAILED_HOLD` after a stopped child, the shorter `TRANSIENT_HOLD` after any other failure) the API answers that failure to each caller of the file and starts no run, so the print worker's poll does not repeat it: the send fails as for any repair that cannot be run, and the dialog's check answers `mesh_repair.skipped: unavailable` with the reason as `mesh_repair.detail`, judges the tower on the file as found, and lists the refusal in its `errors` (`bambuddy/print_run.py` `repair_errors`), so the dialog holds Print and starts no preview slice. The repair switch says the reason and offers "Check again" (`components/print/MeshRepairSwitch.tsx`). A slice that ended on the problem is named at the switch too and holds Print until a slice of the choices succeeds or the switch is off (`lib/usePreviewSlice.ts` `repairFailure`). The agent's `print_output` starts no print while the analyzers answer `mesh_skipped: unavailable`. Only a file the repair itself refuses for its size (`MAX_TRIANGLES`, or the blob route's 413) is reported `skipped: too_large` and prints as found. A check never runs the repair in
-its own time. A kept repair dropped for newer ones is started again, as a pending check; a repaired file too large to keep (`render/repair.py` `REPAIRED_LARGEST`) keeps its report, which a later check answers; each check of such a file judges the tower on the file as found. A file whose layout raises ends the slice, the send, the quote, the print's plan or the printer export with one typed problem too (#10311, `bambuddy/send.py` `LayoutRefusedError`: type `https://scadbuddy.dev/problems/layout-refused`; `reason` `layout_unreadable`, `layout_too_large` or `layout_unsupported`, each a 422 for a fault of the file, or `layout_failed`, a 500; what the layout said as `layout_detail`). `LAYOUT_FAULTS` names the fault of each exception class, and `tests/test_layout_refusal.py` holds each class to it. The print worker's layout child sends its exception's class names (`bambuddy/layout_child.py` `main`), so the worker raises the same refusal, and no activity tries it again. Its text names no service. The check's tower judgement lays the file out, so a check that judges a tower lists the refusal in its `errors` (`print_run.py` `tower_errors`); a check that judges no tower does not lay the file out, and the preview slice finds the fault. The dialog holds Print on a slice that ended on the problem and shows its text in the footer (`lib/usePreviewSlice.ts` `layoutFailure`): for `layout_unreadable` until a slice of the source completes, for the others until the next slice starts. A failed background slice's unexpected failure names the dialog's slice summary, not a service (`bambuddy/operations.py` `PREVIEW_SLICE_WHERE`). A quote records the switch with its print
+its own time. A kept repair dropped for newer ones is started again, as a pending check; a repaired file too large to keep (`render/repair.py` `REPAIRED_LARGEST`) keeps its report, which a later check answers; each check of such a file judges the tower on the file as found. A file whose layout raises ends the slice, the send, the quote, the print's plan or the printer export with one typed problem too (#10311, `bambuddy/send.py` `LayoutRefusedError`: type `https://scadbuddy.dev/problems/layout-refused`; `reason` `layout_unreadable`, `layout_too_large` or `layout_unsupported`, each a 422 for a fault of the file, or `layout_failed`, a 500; what the layout said as `layout_detail`). `LAYOUT_FAULTS` names the fault of each exception class, and `tests/test_layout_refusal.py` holds each class to it. The print worker's layout child sends its exception's class names (`bambuddy/layout_child.py` `main`), so the worker raises the same refusal, and no activity tries it again. Its text names no service. The check's tower judgement lays the file out, so a check that judges a tower lists the refusal in its `errors` (`print_run.py` `tower_errors`), and keeps it for `TOWER_REFUSAL_KEPT_S` so the checks that follow lay the file out no more; a check that judges no tower does not lay the file out, and the preview slice finds the fault. The dialog holds Print on a slice that ended on the problem and shows its text in the footer (`lib/usePreviewSlice.ts` `layoutFailure`): for `layout_unreadable` until a slice of the source completes, for the others until the next slice starts. A failed background slice's unexpected failure names the dialog's slice summary, not a service (`bambuddy/operations.py` `PREVIEW_SLICE_WHERE`). A quote records the switch with its print
 setup and its print takes it from the quote; the agent's `print_output`,
 `order_item_quote` and `remember_model_print_choices` take `repair_mesh`. The module's
 docstring has the steps, the limits and the measured time.

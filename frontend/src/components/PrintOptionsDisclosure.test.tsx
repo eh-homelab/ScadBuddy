@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { PrintOptions } from '../api/types'
 import { printOptions as printOptionsFixture } from '../mocks/fixtures'
 import { server } from '../mocks/server'
+import type { PrintRoute } from '../lib/printRoute'
 import type { OptionsSubject } from '../lib/printSource'
 import { choose, optionDisabled, optionsOf } from '../test/select'
 import { PrintOptionsDisclosure } from './PrintOptionsDisclosure'
@@ -32,7 +33,10 @@ function Harness({
   printerId,
   registryPrinter,
   subject = MODEL,
+  route = 'bambuddy',
 }: {
+  /** The route the print takes: Bambuddy's unless a test says otherwise (#10313). */
+  route?: PrintRoute | null
   printerId?: number | null
   registryPrinter?: string | null
   subject?: OptionsSubject
@@ -41,6 +45,7 @@ function Harness({
   return (
     <>
       <PrintOptionsDisclosure
+        route={route}
         subject={subject}
         printerId={printerId}
         registryPrinter={registryPrinter}
@@ -68,6 +73,23 @@ describe('PrintOptionsDisclosure', () => {
     expect(screen.queryByLabelText('Timelapse')).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByText("Bambuddy's defaults")).toBeInTheDocument())
   })
+
+  // #10313 — Bambuddy is an optional integration: only a print on its route names it.
+  it.each([['over the LAN', 'native'], ['before the route is known', null]] as const)(
+    'names no Bambuddy in the line, the rows, the lists or the reset, %s',
+    async (_name, route) => {
+      const user = userEvent.setup()
+      render(<Harness route={route} />)
+      await waitFor(() => expect(screen.getByTestId('print-options-summary')).toHaveTextContent('The defaults'))
+      await open(user)
+      expect(screen.getAllByText(/the default/).length).toBeGreaterThan(0)
+      await pick(user, 'Timelapse', 'true')
+      expect(screen.getByRole('button', { name: 'Use the defaults for this print' })).toBeInTheDocument()
+      await user.click(screen.getByRole('combobox', { name: 'Timelapse' }))
+      expect(screen.getByRole('option', { name: /^Default/ })).toBeInTheDocument()
+      expect(document.body).not.toHaveTextContent('Bambuddy')
+    },
+  )
 
   it('shows every option with the value Bambuddy would use and where it came from', async () => {
     const user = userEvent.setup()

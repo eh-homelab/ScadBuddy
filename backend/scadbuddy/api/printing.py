@@ -124,6 +124,7 @@ from scadbuddy.bambuddy.printers_now import (
     printing_items,
     with_archive_pages,
     with_camera_live,
+    with_lan_print,
     with_lan_runs,
     with_scadbuddy_jobs,
 )
@@ -868,6 +869,13 @@ async def get_printers_now(
                 cards = with_archive_pages(cards, client, await cache.version(client))
     cards = with_scadbuddy_jobs(cards, await _scadbuddy_jobs(links, cards, printing), printing)
     cards = with_lan_runs(cards, await _lan_controls(runs, printers, cards))
+    # #10314: what a print over the LAN does on each printer now, by the settings a new
+    # run takes (`workflows/print_activities.py` `plate_clear_of`).
+    cards = with_lan_print(
+        cards,
+        queue_when_busy=await asyncio.to_thread(store.queue_when_busy),
+        plate_clear=await asyncio.to_thread(store.plate_clear_required),
+    )
     if not state.settings.camera_edge_ready():
         return cards
     return with_camera_live(cards, await _recorded_cameras(printers))
