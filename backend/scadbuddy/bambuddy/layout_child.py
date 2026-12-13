@@ -102,7 +102,12 @@ from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM
 from scadbuddy.bambuddy.file_slots import LoopGate
 from scadbuddy.bambuddy.send import Target, _laid_out_for, class_name, layout_refusal
 from scadbuddy.core.problems import ApiError
-from scadbuddy.render.objects3mf import PlateBoxes, keep_plate_boxes, plate_boxes
+from scadbuddy.render.objects3mf import (
+    PlateBoxes,
+    keep_plate_boxes,
+    kept_plate_boxes,
+    plate_boxes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +173,9 @@ SAME = "same"
 REFUSED = "refused.json"
 RAISED = "raised.json"
 BOXES = "boxes.json"
+#: How many layouts' plate boxes a process keeps beside its kept layouts. More than the
+#: layouts `KEPT_BYTES` holds of any file worth a child, so a kept layout has its boxes.
+BOXES_BY_LAYOUT = 1024
 #: The child's argument that asks for ``boxes.json``.
 WITH_BOXES = "boxes"
 
@@ -553,6 +561,9 @@ class ChildLayouts:
         boxes: bool = False,
     ) -> None:
         self._boxes = boxes
+        #: The boxes the children read, by `layout_key`, newest last: a few numbers per
+        #: plate. Written and read on the event loop only.
+        self._kept_boxes: OrderedDict[str, PlateBoxes] = OrderedDict()
         self._cpu = cpu
         self._wall = wall
         self._directory = directory
@@ -608,6 +619,17 @@ class ChildLayouts:
         laid = task.result()
         return payload if laid is None else laid
 
+    def _note_boxes(self, key: str, laid: bytes) -> None:
+        """Keep the boxes a child read of ``laid`` under the layout's key, so a layout
+        answered from the kept files has them again. Blocking (a hash)."""
+        boxes = kept_plate_boxes(laid)
+        if boxes is None:
+            return
+        self._kept_boxes[key] = boxes
+        self._kept_boxes.move_to_end(key)
+        while len(self._kept_boxes) > BOXES_BY_LAYOUT:
+            self._kept_boxes.popitem(last=False)
+
     def _landed(self, key: str, flight: _Flight) -> None:
         if self._flights.get(key) is flight:
             del self._flights[key]
@@ -619,6 +641,11 @@ class ChildLayouts:
         share, else a child's. ``None`` is the file as found."""
         kept, laid = await asyncio.to_thread(self._kept.read, key)
         if kept:
+            boxes = self._kept_boxes.get(key)
+            if boxes is not None and laid is not None:
+                # The memo of boxes may have dropped this file since its child ran.
+                self._kept_boxes.move_to_end(key)
+                await asyncio.to_thread(keep_plate_boxes, laid, boxes)
             return laid
         if self._shared is not None:
             flight.state = "the layout is looked for among the workers' kept layouts"
@@ -638,6 +665,8 @@ class ChildLayouts:
                 "a layout's child ended in %.1f s", asyncio.get_running_loop().time() - began
             )
             await asyncio.to_thread(self._kept.keep, key, laid)
+            if self._boxes and laid is not None:
+                await asyncio.to_thread(self._note_boxes, key, laid)
         finally:
             gate.release()
         if self._shared is not None and self._sharing:

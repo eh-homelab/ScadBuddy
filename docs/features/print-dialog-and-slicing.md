@@ -396,8 +396,8 @@ kept as files, and the refusals are the worker's (`layout-stopped`, `layout-busy
 tower check whose layout a busy server did not end answers `prime_tower_pending`, and
 the next check starts the layout again; plate fit of a file the server could not lay
 out is in the report's `skipped`, with the reason. The child also reads the laid-out
-file's plate boxes (`ChildLayouts` `boxes`), so the judgement parses no mesh in the
-API's process. A process that serves the print queue itself (one process: development
+file's plate boxes (`ChildLayouts` `boxes`), and the process keeps them by the layout's
+key beside its kept layouts, so the judgement parses no mesh in the API's process. A process that serves the print queue itself (one process: development
 and the tests) lays out in threads.
 
 A check's layout of a small file stays in a thread (`send.checks_in_child`,

@@ -41,6 +41,7 @@ from scadbuddy.bambuddy.send import (
     file_tower,
     laid_out_for,
     plate_filaments,
+    refused_layout,
 )
 from scadbuddy.bambuddy.tower_check import chosen_tower
 from scadbuddy.core.problems import ApiError
@@ -1052,7 +1053,14 @@ async def _fit(payload: bytes, key: tuple[str, PlateGeometry, bool, bool]) -> No
                 return str(error)
             return None
 
-        _keep_plate_problem(key, await asyncio.to_thread(replated))
+        try:
+            problem = await asyncio.to_thread(replated)
+        except Exception as error:
+            # A file the replate cannot read is refused in the layout's own words, as
+            # the process's layouts refuse it (`send.LayoutRefusedError`, #10311).
+            logger.warning("plate fit's layout raised: %s", type(error).__name__)
+            raise _LayoutRefusedError(refused_layout(error).detail) from None
+        _keep_plate_problem(key, problem)
         return
     try:
         await laid_out_for(payload, Target(plate, tower_on=tower_on, no_sparse_layers=no_sparse))

@@ -51,6 +51,7 @@ from scadbuddy.render.split import ColourPart
 from tests.analyzers.conftest import output as output_meta
 from tests.bambuddy.test_layout_child import _sphere_file
 from tests.crud.test_crud_access_codes import _app, _remote
+from tests.test_layout_refusal import _cut
 
 H2C = plate_for("H2C")
 BACKEND = Path(__file__).resolve().parents[2]
@@ -453,6 +454,94 @@ async def test_a_layout_that_raises_skips_plate_fit_and_the_other_checks_run(
     assert missing.name == "plate"
     assert missing.reason == reason
     builtin.forget_plate_problems()
+
+
+@pytest.mark.parametrize("in_children", [False, True])
+async def test_a_damaged_multi_plate_file_skips_plate_fit_alike_in_a_thread_and_a_child(
+    tmp_path: Path,
+    children: ChildLayouts,
+    every_file_is_large: None,
+    in_children: bool,
+) -> None:
+    """A multi-plate file whose model entries are cut off (#10351): the layout cannot
+    read it. In a thread and in a child alike, plate fit is in `skipped` with the
+    layout's own refusal, and the report comes back."""
+    builtin.forget_plate_problems()
+    model = tmp_path / "plates.3mf"
+    _two_plates(model)
+    model.write_bytes(_cut(model.read_bytes()))
+    if not in_children:
+        use_layouts(None)
+    context = _context(model)
+
+    await lay_out_for_plate_fit(context)
+
+    report = build_report(context, [], detail="advanced")
+    skipped = {row.id: row for row in report.skipped}
+    [missing] = skipped["SB4001"].missing
+    assert missing.name == "plate"
+    assert missing.reason is not None
+    assert missing.reason.startswith("This file cannot be read, so it was not sliced or sent (")
+    assert children.started == (1 if in_children else 0)
+    builtin.forget_plate_problems()
+
+
+async def test_a_file_the_server_cannot_lay_out_judges_no_tower_and_plate_fit_says_why(
+    tmp_path: Path, every_file_is_large: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`layout-stopped` (#10351): the tower check judges nothing and says nothing of its
+    own; the reason reaches the person through plate fit, which is skipped with the
+    layout's refusal for the same file."""
+    builtin.forget_plate_problems()
+    model = tmp_path / "plates.3mf"
+    _two_plates(model)
+    payload = model.read_bytes()
+    context = _context(model)
+    _replate_forbidden(monkeypatch)
+    refusing = _Refusing(LAYOUT_STOPPED_PROBLEM)
+    replaced = use_layouts(refusing)
+    try:
+        tower = await tower_checked(
+            payload,
+            H2C,
+            choice=PrimeTowerChoice(enabled=True),
+            overrides={},
+            template={},
+            plates=None,
+        )
+        await lay_out_for_plate_fit(context)
+    finally:
+        use_layouts(replaced)
+
+    assert tower is None
+    report = build_report(context, [], detail="advanced")
+    skipped = {row.id: row for row in report.skipped}
+    [missing] = skipped["SB4001"].missing
+    assert missing.reason == f"refused: {LAYOUT_STOPPED_PROBLEM}"
+    builtin.forget_plate_problems()
+
+
+async def test_a_kept_layout_has_its_boxes_again_after_the_memo_dropped_them(
+    payload: bytes,
+    children: ChildLayouts,
+    every_file_is_large: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10351: a layout answered from the process's kept files gets the boxes its child
+    read, so the judgement parses no mesh here even after `objects3mf._BOXES` dropped
+    the file."""
+    first = await tower_checked(payload, H2C, plates=None, **ASKED)
+    objects3mf.forget_plate_boxes()
+
+    def no_parse(*args: Any, **named: Any) -> Any:
+        raise AssertionError("this process parsed the laid-out file's meshes")
+
+    monkeypatch.setattr(objects3mf, "_plate_boxes", no_parse)
+
+    again = await tower_checked(payload, H2C, plates=None, **ASKED)
+
+    assert again == first and first is not None
+    assert children.started == 1
 
 
 async def test_a_one_plate_file_and_a_small_file_start_no_child(

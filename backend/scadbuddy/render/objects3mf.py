@@ -880,6 +880,14 @@ def keep_plate_boxes(payload: bytes, read: PlateBoxes) -> None:
             _BOXES.popitem(last=False)
 
 
+def kept_plate_boxes(payload: bytes) -> PlateBoxes | None:
+    """:func:`plate_boxes`' kept answer for ``payload``, or ``None``: nothing is read.
+    Blocking (a hash)."""
+    key = hashlib.sha256(payload).digest()
+    with _BOXES_LOCK:
+        return _BOXES.get(key)
+
+
 def forget_plate_boxes() -> None:
     """Drop every kept :func:`plate_boxes` answer."""
     with _BOXES_LOCK:
