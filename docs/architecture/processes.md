@@ -180,6 +180,14 @@ flowchart LR
   preview slice's run take one of the process's file slots before they read the file
   (`scadbuddy/bambuddy/file_slots.py` `holding_a_file`). The measured numbers are in
   `layout_child.py`'s docstring.
+- **Layouts across workers (#10278).** A worker keeps each layout its child made in the
+  blob store, under the layout's key, and looks there before it starts a child
+  (`scadbuddy/bambuddy/shared_layouts.py` `ApiLayouts`). It holds no store key and its
+  pod reaches the API, not the store (`tools/go/core/internal/blobstore/layouts.go`
+  `LayoutCallers` names the source), so the bytes pass through core's area `blobs`
+  (`PUT` and `GET …/internal/crud/blobs/layouts/{key}`, `tools/go/core/README.md`), and
+  the worker checks what it reads against the SHA-256 the answer names. A store or an API
+  that does not answer costs nothing but the read: the worker lays the file out itself.
 - **A layout's time (#10276).** A layout's limits are its child's own: its processor
   time (past it the file is refused as too large, `layout-stopped`) and the clock time
   from the child's start (past it the server was busy, `layout-busy`, which the activity
