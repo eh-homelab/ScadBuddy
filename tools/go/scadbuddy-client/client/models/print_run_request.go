@@ -17,6 +17,8 @@ type PrintRunRequest struct {
 	all_plates *bool
 	// The choices property
 	choices PrintChoicesable
+	// The choices_for property
+	choices_for PrintRunRequest_PrintRunRequest_choices_forable
 	// The copies property
 	copies PrintRunRequest_PrintRunRequest_copiesable
 	// What the dialog submits: one spool per slot, and how hard to insist on it. “force_colour_match“ becomes “force_color_match“ on every override, which is the flag Bambuddy's scheduler reads to require an exact type+colour match rather than merely preferring one. It is on by default (#6218): with it off, the scheduler can print a part in the wrong colour when the right one is not loaded; with it on, Bambuddy holds the queue item until a tray of the right colour is loaded. A caller may still send “False“. “ids“ says what a positive “spool_id“ names (#6262 F14): “"sb"“ an SB spool's number, what every picker offers since Task 7 and every client sends; “"bb"“ (the default, so a plan from before it reads as it was meant: an in-flight run's input, an older client) a Bambuddy spool id, mapped to its linked SB spool's number where it is read (:func:`sb_plan`). A negative id is a tray chosen for itself either way.
@@ -61,6 +63,92 @@ type PrintRunRequest struct {
 	request_id PrintRunRequest_PrintRunRequest_request_idable
 	// The supports property
 	supports SupportsChoiceable
+}
+
+// PrintRunRequest_PrintRunRequest_choices_for composed type wrapper for classes PrintRunRequest_choices_forMember1able, string
+type PrintRunRequest_PrintRunRequest_choices_for struct {
+	// Composed type representation for type PrintRunRequest_choices_forMember1able
+	printRunRequest_choices_forMember1 PrintRunRequest_choices_forMember1able
+	// Composed type representation for type string
+	string *string
+}
+
+// NewPrintRunRequest_PrintRunRequest_choices_for instantiates a new PrintRunRequest_PrintRunRequest_choices_for and sets the default values.
+func NewPrintRunRequest_PrintRunRequest_choices_for() *PrintRunRequest_PrintRunRequest_choices_for {
+	m := &PrintRunRequest_PrintRunRequest_choices_for{}
+	return m
+}
+
+// CreatePrintRunRequest_PrintRunRequest_choices_forFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreatePrintRunRequest_PrintRunRequest_choices_forFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewPrintRunRequest_PrintRunRequest_choices_for()
+	if parseNode != nil {
+		if val, err := parseNode.GetStringValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetString(val)
+		} else if val, err := parseNode.GetObjectValue(CreatePrintRunRequest_choices_forMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(PrintRunRequest_choices_forMember1able); ok {
+				result.SetPrintRunRequestChoicesForMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *PrintRunRequest_PrintRunRequest_choices_for) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *PrintRunRequest_PrintRunRequest_choices_for) GetIsComposedType() bool {
+	return true
+}
+
+// GetPrintRunRequestChoicesForMember1 gets the PrintRunRequest_choices_forMember1 property value. Composed type representation for type PrintRunRequest_choices_forMember1able
+// returns a PrintRunRequest_choices_forMember1able when successful
+func (m *PrintRunRequest_PrintRunRequest_choices_for) GetPrintRunRequestChoicesForMember1() PrintRunRequest_choices_forMember1able {
+	return m.printRunRequest_choices_forMember1
+}
+
+// GetString gets the string property value. Composed type representation for type string
+// returns a *string when successful
+func (m *PrintRunRequest_PrintRunRequest_choices_for) GetString() *string {
+	return m.string
+}
+
+// Serialize serializes information the current object
+func (m *PrintRunRequest_PrintRunRequest_choices_for) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetString() != nil {
+		err := writer.WriteStringValue("", m.GetString())
+		if err != nil {
+			return err
+		}
+	} else if m.GetPrintRunRequestChoicesForMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetPrintRunRequestChoicesForMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetPrintRunRequestChoicesForMember1 sets the PrintRunRequest_choices_forMember1 property value. Composed type representation for type PrintRunRequest_choices_forMember1able
+func (m *PrintRunRequest_PrintRunRequest_choices_for) SetPrintRunRequestChoicesForMember1(value PrintRunRequest_choices_forMember1able) {
+	m.printRunRequest_choices_forMember1 = value
+}
+
+// SetString sets the string property value. Composed type representation for type string
+func (m *PrintRunRequest_PrintRunRequest_choices_for) SetString(value *string) {
+	m.string = value
 }
 
 // PrintRunRequest_PrintRunRequest_copies composed type wrapper for classes int32, PrintRunRequest_copiesMember1able
@@ -1187,6 +1275,14 @@ func (m *PrintRunRequest_PrintRunRequest_request_id) SetString(value *string) {
 	m.string = value
 }
 
+type PrintRunRequest_PrintRunRequest_choices_forable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetPrintRunRequestChoicesForMember1() PrintRunRequest_choices_forMember1able
+	GetString() *string
+	SetPrintRunRequestChoicesForMember1(value PrintRunRequest_choices_forMember1able)
+	SetString(value *string)
+}
+
 type PrintRunRequest_PrintRunRequest_copiesable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetInteger() *int32
@@ -1332,6 +1428,12 @@ func (m *PrintRunRequest) GetChoices() PrintChoicesable {
 	return m.choices
 }
 
+// GetChoicesFor gets the choices_for property value. The choices_for property
+// returns a PrintRunRequest_PrintRunRequest_choices_forable when successful
+func (m *PrintRunRequest) GetChoicesFor() PrintRunRequest_PrintRunRequest_choices_forable {
+	return m.choices_for
+}
+
 // GetCopies gets the copies property value. The copies property
 // returns a PrintRunRequest_PrintRunRequest_copiesable when successful
 func (m *PrintRunRequest) GetCopies() PrintRunRequest_PrintRunRequest_copiesable {
@@ -1375,6 +1477,16 @@ func (m *PrintRunRequest) GetFieldDeserializers() map[string]func(i878a80d2330e8
 		}
 		if val != nil {
 			m.SetChoices(val.(PrintChoicesable))
+		}
+		return nil
+	}
+	res["choices_for"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreatePrintRunRequest_PrintRunRequest_choices_forFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetChoicesFor(val.(PrintRunRequest_PrintRunRequest_choices_forable))
 		}
 		return nil
 	}
@@ -1754,6 +1866,12 @@ func (m *PrintRunRequest) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0
 		}
 	}
 	{
+		err := writer.WriteObjectValue("choices_for", m.GetChoicesFor())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteObjectValue("copies", m.GetCopies())
 		if err != nil {
 			return err
@@ -1914,6 +2032,11 @@ func (m *PrintRunRequest) SetChoices(value PrintChoicesable) {
 	m.choices = value
 }
 
+// SetChoicesFor sets the choices_for property value. The choices_for property
+func (m *PrintRunRequest) SetChoicesFor(value PrintRunRequest_PrintRunRequest_choices_forable) {
+	m.choices_for = value
+}
+
 // SetCopies sets the copies property value. The copies property
 func (m *PrintRunRequest) SetCopies(value PrintRunRequest_PrintRunRequest_copiesable) {
 	m.copies = value
@@ -2030,6 +2153,7 @@ type PrintRunRequestable interface {
 	GetAcceptedFixes() []string
 	GetAllPlates() *bool
 	GetChoices() PrintChoicesable
+	GetChoicesFor() PrintRunRequest_PrintRunRequest_choices_forable
 	GetCopies() PrintRunRequest_PrintRunRequest_copiesable
 	GetFilamentPlan() FilamentPlanable
 	GetFilamentProcessValues() PrintRunRequest_PrintRunRequest_filament_process_valuesable
@@ -2055,6 +2179,7 @@ type PrintRunRequestable interface {
 	SetAcceptedFixes(value []string)
 	SetAllPlates(value *bool)
 	SetChoices(value PrintChoicesable)
+	SetChoicesFor(value PrintRunRequest_PrintRunRequest_choices_forable)
 	SetCopies(value PrintRunRequest_PrintRunRequest_copiesable)
 	SetFilamentPlan(value FilamentPlanable)
 	SetFilamentProcessValues(value PrintRunRequest_PrintRunRequest_filament_process_valuesable)

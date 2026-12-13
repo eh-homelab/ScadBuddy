@@ -29,6 +29,71 @@ async function advance(ms: number) {
   })
 }
 
+describe('usePreviewSlice and another source (#10312)', () => {
+  const other = { kind: 'library', file: { id: 89, filename: 'two-colour.3mf' } } as PrintSource
+  const first = { ...request, repair_mesh: true, filament_plan: { slots: [{ slot_id: 1, spool_id: -1 }] } } as unknown as PrintRunRequest
+  const second = {
+    ...request,
+    filament_plan: { slots: [{ slot_id: 1, spool_id: -35 }, { slot_id: 2, spool_id: -33 }] },
+  } as unknown as PrintRunRequest
+  type Props = { from: PrintSource; wanted: PrintRunRequest | null }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    fakeRealtime({ confirm: false })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('never slices a new source with the request that settled for the source before it', async () => {
+    const output = vi.spyOn(api, 'previewSlice').mockResolvedValue(started('native'))
+    const library = vi.spyOn(api, 'previewLibrarySlice').mockResolvedValue(started('native'))
+    vi.spyOn(api, 'getPreviewSlice').mockResolvedValue(completed('native'))
+    vi.spyOn(api, 'getLibraryPreviewSlice').mockResolvedValue(completed('native'))
+    const { result, rerender } = renderHook(({ from, wanted }: Props) => usePreviewSlice(from, wanted), {
+      initialProps: { from: source, wanted: first } as Props,
+    })
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(output).toHaveBeenCalledTimes(1)
+    expect(result.current.result).not.toBeNull()
+
+    // The next dialog: another file, whose choices are not read yet.
+    rerender({ from: other, wanted: null })
+    await advance(0)
+    expect(library).not.toHaveBeenCalled()
+    expect(result.current.result).toBeNull()
+    expect(result.current.slicing).toBe(false)
+    await advance(RESLICE_DEBOUNCE_MS * 2)
+    expect(library).not.toHaveBeenCalled()
+
+    // Its own choices: sliced once they settle, and only those.
+    rerender({ from: other, wanted: second })
+    await advance(RESLICE_DEBOUNCE_MS - 1)
+    expect(library).not.toHaveBeenCalled()
+    await advance(1)
+    expect(library).toHaveBeenCalledTimes(1)
+    expect(library.mock.calls[0]![0]).toBe(89)
+    expect(library.mock.calls[0]![1]).toEqual(second)
+    expect(output).toHaveBeenCalledTimes(1)
+  })
+
+  it('never slices a new source with the request before it, when both change in one render', async () => {
+    const library = vi.spyOn(api, 'previewLibrarySlice').mockResolvedValue(started('native'))
+    vi.spyOn(api, 'previewSlice').mockResolvedValue(started('native'))
+    vi.spyOn(api, 'getPreviewSlice').mockResolvedValue(completed('native'))
+    vi.spyOn(api, 'getLibraryPreviewSlice').mockResolvedValue(completed('native'))
+    const { rerender } = renderHook(({ from, wanted }: Props) => usePreviewSlice(from, wanted), {
+      initialProps: { from: source, wanted: first } as Props,
+    })
+    await advance(RESLICE_DEBOUNCE_MS)
+    rerender({ from: other, wanted: second })
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(library.mock.calls.map((call) => call[1])).toEqual([second])
+  })
+})
+
 describe('usePreviewSlice on the native slicer', () => {
   let realtime: ReturnType<typeof fakeRealtime>
   beforeEach(() => {

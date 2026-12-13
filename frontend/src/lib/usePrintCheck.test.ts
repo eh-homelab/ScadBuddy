@@ -33,6 +33,54 @@ async function settle(ms = 0) {
   })
 }
 
+describe('usePrintCheck and another source (#10312)', () => {
+  type Props = { from: PrintSource; wanted: PrintRunRequest | null }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('never checks a new source with the request that settled for the source before it', async () => {
+    const output = vi.spyOn(api, 'checkPrint').mockResolvedValue(verdict('first'))
+    const library = vi.spyOn(api, 'checkLibraryPrint').mockResolvedValue(verdict('second'))
+    const { result, rerender } = renderHook(({ from, wanted }: Props) => usePrintCheck(from, wanted), {
+      initialProps: { from: SOURCE, wanted: request('0.4') } as Props,
+    })
+    await settle()
+    expect(output).toHaveBeenCalledTimes(1)
+
+    // The next dialog: another file, whose choices are not read yet.
+    rerender({ from: OTHER, wanted: null })
+    await settle()
+    await settle(ANALYSIS_DEBOUNCE_MS * 2)
+    expect(library).not.toHaveBeenCalled()
+    expect(result.current.verdict).toBeNull()
+
+    rerender({ from: OTHER, wanted: request('0.2') })
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(library.mock.calls.map((call) => call[1])).toEqual([request('0.2')])
+    expect(result.current.verdict).toEqual(verdict('second'))
+    expect(result.current.current).toBe(true)
+    expect(output).toHaveBeenCalledTimes(1)
+  })
+
+  it('never checks a new source with the request before it, when both change in one render', async () => {
+    vi.spyOn(api, 'checkPrint').mockResolvedValue(verdict('first'))
+    const library = vi.spyOn(api, 'checkLibraryPrint').mockResolvedValue(verdict('second'))
+    const { rerender } = renderHook(({ from, wanted }: Props) => usePrintCheck(from, wanted), {
+      initialProps: { from: SOURCE, wanted: request('0.4') } as Props,
+    })
+    await settle()
+    rerender({ from: OTHER, wanted: request('0.2') })
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(library.mock.calls.map((call) => call[1])).toEqual([request('0.2')])
+  })
+})
+
 describe('usePrintCheck', () => {
   let check: MockInstance<typeof api.checkPrint>
 
@@ -163,7 +211,10 @@ describe('usePrintCheck', () => {
     rerender({ source: OTHER })
     expect(result.current.verdict).toBeNull()
     expect(result.current.current).toBe(false)
+    // #10312: a request settles for its own source before it is sent.
     await settle()
+    expect(library).not.toHaveBeenCalled()
+    await settle(ANALYSIS_DEBOUNCE_MS)
     expect(library).toHaveBeenCalledWith(89, request('0.4'), false)
   })
 

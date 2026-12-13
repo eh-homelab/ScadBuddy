@@ -318,6 +318,11 @@ preset itself, then slices and queues through Bambuddy. There is no slicer pipel
 pick or maintain. Pipelines still exist in Bambuddy, but ScadBuddy doesn't use them, and
 **Print** is the only way it prints.
 
+Each file has its own dialog. When you open the dialog for another file, it starts from
+that file's remembered choices: no spool, switch or setting of the file before it carries
+over. ScadBuddy checks and slices the new file only after it has read that file's
+choices.
+
 Top to bottom, the dialog is:
 
 - **Advanced switch.** Off (Simple) by default. Advanced groups its steps into sections

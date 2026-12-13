@@ -956,6 +956,8 @@ def test_the_request_id_is_part_of_the_key_and_its_absence_keeps_the_old_key() -
                 "filament_process_values": True,
                 # #10166: nor this one.
                 "repair_mesh": True,
+                # #10312: nor this one.
+                "choices_for": True,
                 # #6262 Task 7 review I1: nor the plan's ``ids``, here its default "bb".
                 "filament_plan": {"ids"},
             },

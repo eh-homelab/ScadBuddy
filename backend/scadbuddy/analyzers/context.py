@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field, model_validator
 from scadbuddy.analyzers.model import ScopeRef
 from scadbuddy.bambuddy.filaments import (
     MAX_PLATES,
+    ChoicesFor,
     FilamentOptions,
     FilamentPlan,
     fold_plates,
@@ -139,6 +140,10 @@ class AnalysisRequest(BaseModel):
     #: mesh checks judge the repaired copy the print slices (#10191,
     #: `analyzers/repaired.py`); omitted is off.
     repair_mesh: bool | None = None
+    #: The source these choices were made for (#10312, `PrintRunRequest.choices_for`).
+    #: `POST /analyzers/run` refuses a request made for another output or library file
+    #: than its target. Omitted is not checked.
+    choices_for: ChoicesFor | None = None
     #: What reading a library file's 3MF for the mesh checks may spend (#2087), each
     #: omitted budget the setting's; none past its ceiling.
     read_budget: ReadBudgetOverride | None = None

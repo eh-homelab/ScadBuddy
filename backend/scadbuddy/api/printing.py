@@ -85,7 +85,12 @@ from scadbuddy.bambuddy.component import ArchiveCacheDep
 from scadbuddy.bambuddy.destinations import DefaultDestination, default_destination
 from scadbuddy.bambuddy.download import THREE_MF_MEDIA_TYPE
 from scadbuddy.bambuddy.filament_ids import filament_material, filament_name
-from scadbuddy.bambuddy.filaments import MAX_PLATES, FilamentOptions, name_held_presets
+from scadbuddy.bambuddy.filaments import (
+    MAX_PLATES,
+    FilamentOptions,
+    name_held_presets,
+    output_choices_key,
+)
 from scadbuddy.bambuddy.follow import MAX_AGE
 from scadbuddy.bambuddy.models import DEFAULT_ALGORITHM, RackAlgorithm
 from scadbuddy.bambuddy.output_reader import LocalOutputs, OutputNaming, invalid_meta
@@ -111,6 +116,7 @@ from scadbuddy.bambuddy.print_run import (
     first_native_route,
     lan_printers,
     read_status,
+    refuse_other_source,
 )
 from scadbuddy.bambuddy.print_source import OutputSource, PrintSource
 from scadbuddy.bambuddy.printer_export import ExportSource, opening_request, printer_export
@@ -1131,6 +1137,7 @@ async def post_run(
     ``analyzer-fix-unverified``. The rest are laid over the request's options and choices.
     """
     meta = require_output(outputs, output_id)
+    refuse_other_source(body.choices_for, output_choices_key(output_id))
     return await accept_run(
         runs,
         response,
@@ -1681,6 +1688,7 @@ async def post_check(
     The presets are the dialog's kept catalogue, as ``/choices`` reads them (#4196).
     """
     meta = require_output(outputs, output_id)
+    refuse_other_source(body.choices_for, output_choices_key(output_id))
     settings = store.load()
     # The template's defaults, by-object printing among them (#2976), and the run's
     # 409 for a model.json that refuses them, from the reads the run's naming makes
@@ -1764,6 +1772,7 @@ async def post_preview_slice(
     On a native route it resolves with the SB spool in each tray and its presets, as
     `/check` and the run do (#6262), read where the slice runs."""
     require_output(outputs, output_id)
+    refuse_other_source(body.choices_for, output_choices_key(output_id))
     result = await run_operation(
         ops,
         response,

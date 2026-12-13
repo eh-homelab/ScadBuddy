@@ -20,6 +20,16 @@ native Rust slicer (`slicer_backend=native`) or by Bambuddy. See
 key goes through the one generic `process_overrides`, never a per-key field (root
 [`CLAUDE.md` "PR conventions"](../../CLAUDE.md#pr-conventions)).
 
+The dialog holds one source at a time (`frontend/src/components/PrintPicker.tsx`
+`PrintPicker` mounts `PrintPickerFor` by the source's key), and a request settles for its
+own source before it is sent (`frontend/src/lib/useDebounced.ts` `useDebouncedFor`, used by
+`usePrintCheck`, `usePreviewSlice` and `useAnalysis`). The check, the background slice,
+the analysis and the run each state the source their choices were made for
+(`choices_for`: `output:<id>` or `library:<id>`), and a route that gets a request made for
+another source refuses it with the 422 problem `choices-for-another-source`
+(`backend/scadbuddy/bambuddy/print_run.py` `refuse_other_source`, #10312; tests
+`backend/tests/api/test_print_choices_source.py`).
+
 The dialog says what the chosen printer does now (#10314, `frontend/src/components/print/PrinterNowNotice.tsx`,
 `printerNow.ts` `printerNowView` and `usePrinterNow`): it reads `GET /print/printers/now` as the
 Printers page does (`usePrintersNow`, on the realtime `printers` topic and a timer) while it is open.
