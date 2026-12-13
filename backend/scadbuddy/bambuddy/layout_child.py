@@ -63,8 +63,9 @@ The job directory is the worker's own, made for one layout and removed after it:
 - ``laid.3mf``: the answer, written by the child; absent when the layout is the file as
   found (``same``).
 - ``refused.json``: the layout's `ApiError` (a plate that does not fit, part settings
-  the file cannot take); ``raised.json``: the type and text of any other exception it
-  raised, which the worker raises as `LayoutRaisedError`.
+  the file cannot take); ``raised.json``: the class names and text of any other exception
+  it raised, which the worker raises as the refusal a layout in a thread raises
+  (`send.layout_refusal`, #10311): a file that cannot be read is refused once.
 """
 
 from __future__ import annotations
@@ -94,7 +95,7 @@ from temporalio import activity
 
 from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM
 from scadbuddy.bambuddy.file_slots import LoopGate
-from scadbuddy.bambuddy.send import Target, _laid_out_for
+from scadbuddy.bambuddy.send import Target, _laid_out_for, class_name, layout_refusal
 from scadbuddy.core.problems import ApiError
 
 logger = logging.getLogger(__name__)
@@ -162,15 +163,6 @@ REFUSED = "refused.json"
 RAISED = "raised.json"
 
 _TARGET: TypeAdapter[Target] = TypeAdapter(Target)
-
-
-class LayoutRaisedError(RuntimeError):
-    """The layout raised an exception that is not an `ApiError` (a file it cannot
-    read). ``kind`` is that exception's type name."""
-
-    def __init__(self, kind: str, text: str) -> None:
-        super().__init__(f"{kind}: {text}")
-        self.kind = kind
 
 
 class LayoutChildFailedError(RuntimeError):
@@ -251,7 +243,14 @@ def main(argv: list[str], layout: Callable[..., bytes] = _laid_out_for) -> int:
         return 0
     except Exception as raised:
         (directory / RAISED).write_text(
-            json.dumps({"type": type(raised).__qualname__, "text": str(raised)})
+            json.dumps(
+                {
+                    "type": type(raised).__qualname__,
+                    # Its own class first: what `send.layout_refusal` reads the fault from.
+                    "types": [class_name(each) for each in type(raised).__mro__],
+                    "text": str(raised),
+                }
+            )
         )
         # Its traceback goes to stderr, which the worker logs.
         raise
@@ -455,7 +454,9 @@ def _read_answer(directory: Path, payload: bytes) -> bytes:
         if sent.get("type") == MemoryError.__qualname__:
             # The next attempt would run out the same way, as a child the kernel stops.
             raise _stopped("its process ran out of memory")
-        raise LayoutRaisedError(str(sent.get("type")), str(sent.get("text")))
+        names = sent.get("types")
+        kinds = [str(name) for name in names] if isinstance(names, list) else []
+        raise layout_refusal(kinds or [str(sent.get("type"))], str(sent.get("text")))
     if (directory / SAME).exists():
         return payload
     try:

@@ -374,6 +374,80 @@ describe('usePreviewSlice: Reslice (#4433)', () => {
     expect(result.current.repairFailure).toBeNull()
   })
 
+  function layoutProblem(reason: string, detail: string, status = 422): ApiError {
+    return new ApiError({
+      type: 'https://scadbuddy.dev/problems/layout-refused',
+      title: 'Unprocessable Content',
+      status,
+      detail,
+      reason,
+      layout_detail: 'ParseError: unclosed token: line 14, column 5',
+    })
+  }
+
+  it('names a file that cannot be read until a slice of it completes (#10311)', async () => {
+    const unreadable = layoutProblem(
+      'layout_unreadable',
+      'This file cannot be read, so it was not sliced or sent (ParseError: unclosed token: line 14, column 5). It is damaged, or it is not a 3MF that ScadBuddy can read. Generate or export it again.',
+    )
+    const start = vi
+      .spyOn(api, 'previewSlice')
+      .mockRejectedValueOnce(unreadable)
+      .mockRejectedValueOnce(new ApiError(502, 'slice job not found or expired'))
+      .mockResolvedValue(started('native'))
+    vi.spyOn(api, 'getPreviewSlice').mockResolvedValue(completed('native'))
+    const { result, rerender } = renderHook(({ wanted }) => usePreviewSlice(source, wanted), {
+      initialProps: { wanted: request },
+    })
+    expect(result.current.layoutFailure).toBeNull()
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(result.current.error).toBe(unreadable.detail)
+    expect(result.current.layoutFailure).toEqual({ reason: 'layout_unreadable', text: unreadable.detail })
+
+    // Other choices do not make the file readable: it stays named while they slice, and
+    // after a failure that is not the layout's.
+    rerender({ wanted: { ...request, copies: 2 } as PrintRunRequest })
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(result.current.error).toBe('slice job not found or expired')
+    expect(result.current.layoutFailure?.reason).toBe('layout_unreadable')
+
+    // A slice that completes read the file.
+    act(() => result.current.reslice())
+    await advance(0)
+    expect(result.current.result).not.toBeNull()
+    expect(result.current.layoutFailure).toBeNull()
+  })
+
+  it.each(['layout_unsupported', 'layout_too_large', 'layout_failed'])(
+    'names a slice stopped as %s until the next slice starts (#10311)',
+    async (reason) => {
+      const stopped = layoutProblem(reason, 'This file cannot be laid out for the printer, so it was not sliced or sent (NoSuchPlateError: there is no plate 3; the 3MF has 2).')
+      vi.spyOn(api, 'previewSlice')
+        .mockRejectedValueOnce(stopped)
+        .mockReturnValue(new Promise(() => {}))
+      const { result, rerender } = renderHook(({ wanted }) => usePreviewSlice(source, wanted), {
+        initialProps: { wanted: request },
+      })
+      await advance(RESLICE_DEBOUNCE_MS)
+      expect(result.current.layoutFailure).toEqual({ reason, text: stopped.detail })
+
+      // Another plate or setting may lay out: the next slice says.
+      rerender({ wanted: { ...request, copies: 2 } as PrintRunRequest })
+      await advance(RESLICE_DEBOUNCE_MS)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.layoutFailure).toBeNull()
+    },
+  )
+
+  it('names no layout failure for a failure of another kind (#10311)', async () => {
+    vi.spyOn(api, 'previewSlice').mockRejectedValue(new ApiError(500, 'ScadBuddy failed unexpectedly while doing this'))
+    const { result } = renderHook(() => usePreviewSlice(source, request))
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(result.current.error).toBe('ScadBuddy failed unexpectedly while doing this')
+    expect(result.current.layoutFailure).toBeNull()
+  })
+
   it('keeps the shown slice stale after a failed native Reslice of the same job, until a slice completes', async () => {
     // #4433 review: the fresh start answers the same job_id the shown slice has, and that
     // job then fails. The old figures stay, marked stale, with the error under them.

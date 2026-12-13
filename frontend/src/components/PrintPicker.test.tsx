@@ -2274,6 +2274,50 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
   })
 
+  it.each([
+    ['over the LAN', nativeChoicesView],
+    ['through Bambuddy', choicesView],
+  ])('holds Print and names the fault when the slice ended on a file that cannot be read, %s (#10311)', async (_route, view) => {
+    const detail =
+      'This file cannot be read, so it was not sliced or sent (ParseError: unclosed token: line 11662, column 5). ' +
+      'It is damaged, or it is not a 3MF that ScadBuddy can read. Generate or export it again.'
+    const slices = watch('POST', '/preview-slice')
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(view)),
+      http.post('/api/v1/print/outputs/:id/preview-slice', () =>
+        HttpResponse.json(
+          {
+            type: 'https://scadbuddy.dev/problems/layout-refused',
+            title: 'Unprocessable Content',
+            status: 422,
+            detail,
+            reason: 'layout_unreadable',
+            layout_detail: 'ParseError: unclosed token: line 11662, column 5',
+          },
+          { status: 422, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    const runs = watch('POST', '/run')
+    const { user } = renderPicker()
+    await loaded()
+
+    expect(await screen.findByTestId('slice-error', undefined, { timeout: 5_000 })).toHaveTextContent(detail)
+    expect(screen.getByTestId('slice-error')).not.toHaveTextContent('Bambuddy')
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+    expect(screen.getByTestId('footer-blocking')).toHaveTextContent(detail)
+    expect(screen.getByTestId('footer-blocking')).not.toHaveTextContent('Bambuddy')
+
+    // Another choice does not make the file readable: Print stays held while it slices again.
+    const before = slices.bodies.length
+    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    await user.click(screen.getByRole('radio', { name: /0\.2 mm/ }))
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+    await waitFor(() => expect(slices.bodies.length).toBeGreaterThan(before), { timeout: 5_000 })
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+    expect(runs.bodies).toHaveLength(0)
+  }, 20_000)
+
   it('slices again on "Check again" after a slice ended on a failed repair, and frees Print when it succeeds (#10219)', async () => {
     let failing = true
     server.use(

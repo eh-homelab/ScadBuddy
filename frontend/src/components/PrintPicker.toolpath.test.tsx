@@ -22,6 +22,7 @@ const slice = vi.hoisted(() => ({
     toolpathUrl: null,
     error: null,
     repairFailure: null,
+    layoutFailure: null,
     warnings: [],
     reslice: () => undefined,
     canReslice: false,

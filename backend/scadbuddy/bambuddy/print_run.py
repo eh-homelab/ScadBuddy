@@ -170,6 +170,7 @@ from scadbuddy.bambuddy.resolver import (
 from scadbuddy.bambuddy.send import (
     PART_SETTINGS_AS_IS,
     PART_SETTINGS_UNWRITABLE,
+    LayoutRefusedError,
     repair_reason,
     request_scope,
     resolve_print_options,
@@ -1940,11 +1941,43 @@ _TOWER_WORK: set[asyncio.Task[TowerCheck | None]] = set()
 _TOWER_WAITERS: Counter[_TowerKey] = Counter()
 
 
+#: How long a judgement that the file's layout refused (`send.LayoutRefusedError`) answers
+#: the next checks of the same file, printer and tower choices, seconds (#10311). The
+#: dialog reads the check again with each settled choice, and the file is as damaged each
+#: time: within this time no layout runs for it again.
+TOWER_REFUSAL_KEPT_S = 60.0
+#: Those refusals, with when each was made (:data:`tower_clock`); at most
+#: :data:`TOWERS_KEPT`, the oldest first out.
+_TOWER_REFUSALS: OrderedDict[_TowerKey, tuple[float, str]] = OrderedDict()
+tower_clock: Callable[[], float] = time.monotonic
+"""The clock a kept refusal ages by; a test puts its own in its place."""
+
+
+def _kept_refusal(key: _TowerKey) -> str | None:
+    """The refusal kept for ``key`` while it is younger than
+    :data:`TOWER_REFUSAL_KEPT_S`; an older one is dropped."""
+    kept = _TOWER_REFUSALS.get(key)
+    if kept is None:
+        return None
+    if tower_clock() - kept[0] >= TOWER_REFUSAL_KEPT_S:
+        del _TOWER_REFUSALS[key]
+        return None
+    return kept[1]
+
+
+def _keep_refusal(key: _TowerKey, refusal: str) -> None:
+    _TOWER_REFUSALS[key] = (tower_clock(), refusal)
+    _TOWER_REFUSALS.move_to_end(key)
+    while len(_TOWER_REFUSALS) > TOWERS_KEPT:
+        _TOWER_REFUSALS.popitem(last=False)
+
+
 def forget_tower_checks() -> None:
-    """Drop every tower judgement a check started or kept. A judgement that still runs
-    stays counted until it ends."""
+    """Drop every tower judgement a check started or kept, and every kept refusal. A
+    judgement that still runs stays counted until it ends."""
     _CHECK_TOWERS.clear()
     _TOWER_WAITERS.clear()
+    _TOWER_REFUSALS.clear()
 
 
 class TowerChecked(NamedTuple):
@@ -1954,6 +1987,17 @@ class TowerChecked(NamedTuple):
     check: TowerCheck | None = None
     #: The judgement still runs.
     pending: bool = False
+    #: Why the file could not be laid out for the judgement (`send.LayoutRefusedError`,
+    #: #10311), in the refusal's words; ``None`` when it was.
+    refused: str | None = None
+
+
+def tower_errors(tower: TowerChecked) -> list[str]:
+    """What a check refuses the print for when the file's layout raised (#10311): the
+    print would end with the same `send.LayoutRefusedError` at its plan, so the dialog
+    holds Print and starts no preview slice. Empty for every other end of
+    :func:`check_tower_soon`."""
+    return [] if tower.refused is None else [tower.refused]
 
 
 def _tower_key(
@@ -1972,7 +2016,14 @@ def _tower_key(
 
 
 def _tower_ended(key: _TowerKey, ended: asyncio.Task[TowerCheck | None]) -> None:
-    if not ended.cancelled() and ended.exception() is not None:
+    if ended.cancelled():
+        failure = None
+    else:
+        # A file that cannot be laid out is an answer (`TowerChecked.refused`), kept as
+        # one until a check reads it.
+        failure = ended.exception()
+        failure = None if isinstance(failure, LayoutRefusedError) else failure
+    if failure is not None:
         # The exception is read here, so asyncio does not report it as never retrieved.
         # A check that waits raises it to its own request, which logs it, so the
         # judgement is dropped. With no check waiting it is logged here and kept: the
@@ -1982,7 +2033,7 @@ def _tower_ended(key: _TowerKey, ended: asyncio.Task[TowerCheck | None]) -> None
             if _CHECK_TOWERS.get(key) is ended:
                 del _CHECK_TOWERS[key]
         else:
-            logger.error("a print check's tower judgement failed", exc_info=ended.exception())
+            logger.error("a print check's tower judgement failed", exc_info=failure)
     kept = [each for each, task in _CHECK_TOWERS.items() if task.done()]
     for each in kept[: max(0, len(_CHECK_TOWERS) - TOWERS_KEPT)]:
         del _CHECK_TOWERS[each]
@@ -2011,13 +2062,18 @@ async def check_tower_soon(
     judgement, waits :data:`CHECK_TOWER_WAIT_S`, and answers pending when the file's
     layout takes longer. That judgement runs on, and the next check of the same file,
     printer and tower choices reads it (a judgement is read once, then judged again from
-    the kept layout, `bambuddy/tower_check.py` `_LAID_OUT`)."""
+    the kept layout, `bambuddy/tower_check.py` `_LAID_OUT`). A file whose layout raised is
+    `TowerChecked.refused` (#10311), kept for :data:`TOWER_REFUSAL_KEPT_S` so the checks
+    that follow start no layout of it."""
     if source.is_sliced or printer_model is None:
         return TowerChecked()
     payload = repaired if repaired is not None else await source.fetched_3mf(client)
     if payload is None:
         return TowerChecked()
     key = await asyncio.to_thread(_tower_key, payload, request, source, printer_model)
+    refusal = _kept_refusal(key)
+    if refusal is not None:
+        return TowerChecked(refused=refusal)
     running = _CHECK_TOWERS.get(key)
     if running is not None and running.get_loop() is not asyncio.get_running_loop():
         running = None  # another event loop's (a test's earlier app): not awaitable here
@@ -2041,7 +2097,11 @@ async def check_tower_soon(
         return TowerChecked(pending=True)
     if _CHECK_TOWERS.get(key) is running:
         del _CHECK_TOWERS[key]
-    return TowerChecked(running.result())
+    try:
+        return TowerChecked(running.result())
+    except LayoutRefusedError as refused:
+        _keep_refusal(key, refused.detail)
+        return TowerChecked(refused=refused.detail)
 
 
 def _refused_check(error: RunRefusalError) -> PrintCheck:
@@ -2363,7 +2423,7 @@ async def check_print(
         else {}
     )
     return PrintCheck(
-        errors=[*errors, *repair_errors(repair)],
+        errors=[*errors, *repair_errors(repair), *tower_errors(tower)],
         objects=objects,
         warnings=[
             *clearance,
@@ -2684,7 +2744,7 @@ async def _native_check(
         else {}
     )
     return PrintCheck(
-        errors=[*errors, *repair_errors(repair)],
+        errors=[*errors, *repair_errors(repair), *tower_errors(tower)],
         objects=objects,
         warnings=[
             *clearance,

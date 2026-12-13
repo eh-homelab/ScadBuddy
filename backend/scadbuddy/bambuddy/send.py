@@ -603,13 +603,141 @@ async def _mended(payload: bytes) -> bytes:
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+#: The problem ``type`` of a slice, a send, a quote or an export of a file whose layout
+#: raised (#10311): the file's fault (`LayoutFault`), or a failure of the layout itself.
+LAYOUT_REFUSED_PROBLEM = "https://scadbuddy.dev/problems/layout-refused"
+#: What stopped the layout; the problem's ``reason``.
+LayoutFault = Literal[
+    "layout_unreadable", "layout_unsupported", "layout_too_large", "layout_failed"
+]
+#: The exception classes a layout raises for a fault of the file, each by its module and
+#: ``__qualname__`` (:func:`class_name`): the name is what crosses from a layout's child
+#: process (`bambuddy/layout_child.py` `main`), and the module keeps a class of the same
+#: name elsewhere (``re.error``, ``struct.error``) out. An exception is the fault of the
+#: first of its classes, in its own resolution order, that is listed here; one with no
+#: listed class is ``layout_failed``. ``ValueError`` and ``KeyError`` are what the 3MF
+#: readers raise for content they refuse and for an entry the archive lacks.
+#: `tests/test_layout_refusal.py` holds each class to its fault.
+LAYOUT_FAULTS: dict[str, LayoutFault] = {
+    "scadbuddy.render.bambu3mf.ArchiveTooLargeError": "layout_too_large",
+    "scadbuddy.render.bambu3mf.TooManyTrianglesError": "layout_too_large",
+    "scadbuddy.render.bambu3mf.PaintCodeTooLongError": "layout_too_large",
+    "zipfile.LargeZipFile": "layout_too_large",
+    "scadbuddy.render.geometry.NoSuchPlateError": "layout_unsupported",
+    "scadbuddy.render.bambu3mf.PartSettingsUnwritableError": "layout_unsupported",
+    "builtins.NotImplementedError": "layout_unsupported",
+    "scadbuddy.render.geometry.Unreadable3MFError": "layout_unreadable",
+    "xml.etree.ElementTree.ParseError": "layout_unreadable",
+    "zipfile.BadZipFile": "layout_unreadable",
+    # A damaged compressed entry.
+    "zlib.error": "layout_unreadable",
+    "builtins.UnicodeDecodeError": "layout_unreadable",
+    "json.decoder.JSONDecodeError": "layout_unreadable",
+    "builtins.EOFError": "layout_unreadable",
+    "builtins.KeyError": "layout_unreadable",
+    "builtins.ValueError": "layout_unreadable",
+}
+
+
+def class_name(kind: type) -> str:
+    """``kind`` as :data:`LAYOUT_FAULTS` names a class: its module, then its ``__qualname__``."""
+    return f"{kind.__module__}.{kind.__qualname__}"
+
+
+#: The longest ``layout_detail``: the exception's class and text come from a file that is
+#: not trusted.
+LAYOUT_DETAIL_MAX = 300
+
+
+class LayoutRefusedError(ApiError):
+    """The layout of a file raised, so nothing was sliced or sent (#10311). One problem
+    for every caller of :func:`laid_out_for` (the send, the native copy of a preview
+    slice, a print's plan and an order's quote, the printer export), and for the print
+    check's tower judgement: it names the fault (``reason``) and what the layout said
+    (``layout_detail``), and no service. An activity that maps an `ApiError` records it
+    and does not try again (`bambuddy/errors.py` `tried_again` is false for it): the
+    next attempt would read the same file. A fault of the file is a 422;
+    ``layout_failed`` is a 500, and ScadBuddy's logs hold its traceback."""
+
+    def __init__(self, reason: LayoutFault, said: str) -> None:
+        if reason == "layout_unreadable":
+            code = status.HTTP_422_UNPROCESSABLE_CONTENT
+            detail = (
+                f"This file cannot be read, so it was not sliced or sent ({said}). It is"
+                " damaged, or it is not a 3MF that ScadBuddy can read. Generate or export"
+                " it again."
+            )
+        elif reason == "layout_too_large":
+            code = status.HTTP_422_UNPROCESSABLE_CONTENT
+            detail = (
+                "This file is too large to lay out for the printer, so it was not sliced"
+                f" or sent ({said})."
+            )
+        elif reason == "layout_unsupported":
+            code = status.HTTP_422_UNPROCESSABLE_CONTENT
+            detail = (
+                "This file cannot be laid out for the printer, so it was not sliced or"
+                f" sent ({said})."
+            )
+        else:
+            code = status.HTTP_500_INTERNAL_SERVER_ERROR
+            detail = (
+                "ScadBuddy could not lay this file out for the printer, so it was not"
+                f" sliced or sent ({said}). ScadBuddy's logs say what failed."
+            )
+        super().__init__(
+            code, detail, type_=LAYOUT_REFUSED_PROBLEM, reason=reason, layout_detail=said
+        )
+
+
+def layout_refusal(kinds: Sequence[str], text: str) -> LayoutRefusedError:
+    """The refusal for an exception of the layout whose classes are named ``kinds``
+    (:func:`class_name`), its own first, and whose text is ``text``. What it says names
+    the class without its module."""
+    fault: LayoutFault = next(
+        (LAYOUT_FAULTS[kind] for kind in kinds if kind in LAYOUT_FAULTS), "layout_failed"
+    )
+    named = kinds[0].rpartition(".")[2] if kinds else "Exception"
+    said = " ".join(f"{named}: {text}".split())
+    return LayoutRefusedError(fault, said[:LAYOUT_DETAIL_MAX].rstrip(" :"))
+
+
+def refused_layout(error: Exception) -> LayoutRefusedError:
+    """:func:`layout_refusal` for ``error``, an exception the layout raised here."""
+    return layout_refusal([class_name(each) for each in type(error).__mro__], str(error))
+
+
+def _refusing(layout: Callable[..., bytes], *args: object) -> bytes:
+    """``layout(*args)``, its exception made the layout's refusal
+    (:func:`refused_layout`). An `ApiError` is the layout's own refusal already, and a
+    `MemoryError` is the caller's to say (`print_run.ReadOutOfMemoryError`). Each refusal
+    is logged with its traceback: `LAYOUT_FAULTS` takes a ``ValueError`` or a ``KeyError``
+    for the file's fault, and one that ScadBuddy's own code raised by mistake must still be
+    traceable. A fault of the file is a warning; ``layout_failed`` is an error."""
+    try:
+        return layout(*args)
+    except (ApiError, MemoryError):
+        raise
+    except Exception as error:
+        refusal = refused_layout(error)
+        reason = refusal.extensions["reason"]
+        logger.log(
+            logging.ERROR if reason == "layout_failed" else logging.WARNING,
+            "a layout raised and is refused as %s",
+            reason,
+            exc_info=error,
+        )
+        raise refusal from error
+
+
 class Layouts(Protocol):
     """Where a process runs its layouts when not in a thread of its own
     (:func:`use_layouts`)."""
 
     async def laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
         """:func:`_laid_out_for`, run outside the caller's process. It raises what
-        :func:`_laid_out_for` raises."""
+        :func:`laid_out_for` raises for a layout in a thread: an `ApiError` for the
+        layout's own refusal and for its exception (`LayoutRefusedError`)."""
         ...
 
 
@@ -634,7 +762,8 @@ async def laid_out_for(
     where the process's repairs run (`render/repair.py` `repairer`, #10190: the render
     worker, on a deployment), and its file goes to the layout; with no such place the
     layout's thread runs it. A repair that cannot be run is `MeshRepairNotRunError`
-    (#10219), for the send, the native copy and the printer export alike. With the
+    (#10219), for the send, the native copy and the printer export alike, and an
+    exception of the layout is `LayoutRefusedError` (#10311). With the
     process's layouts set (:func:`use_layouts`, #10237) the layout runs there, always as
     :func:`_laid_out_for`: another ``layout`` is a `TypeError` there."""
     mended = await _repaired_first(payload, target)
@@ -646,8 +775,8 @@ async def laid_out_for(
         return await layouts.laid_out(payload, target, mended)
     layout = layout or _laid_out_for
     if mended is None:
-        return await asyncio.to_thread(layout, payload, target)
-    return await asyncio.to_thread(layout, payload, target, mended)
+        return await asyncio.to_thread(_refusing, layout, payload, target)
+    return await asyncio.to_thread(_refusing, layout, payload, target, mended)
 
 
 async def _repaired_first(payload: bytes, target: Target) -> bytes | None:

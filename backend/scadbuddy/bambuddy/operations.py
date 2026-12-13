@@ -74,6 +74,13 @@ def _json(model: Any) -> dict[str, Any]:
     return dumped
 
 
+#: What a failed background slice says to check (`workflows/problems.py`
+#: `operation_unexpected_running_detail`, #10311). A background slice queues nothing and
+#: starts no print, on either route, so it names no service: Bambuddy, the default of
+#: the kind's queue (`operations/kinds.py` `WHERE`), has no part in a LAN print.
+PREVIEW_SLICE_WHERE = "the slice summary of the print dialog"
+
+
 def bambuddy_kinds(core: Core, components: Components) -> list[OperationKind]:
     """The Bambuddy kinds, bound to this process's stores, its volume and its own native
     library when that serves (#3827)."""
@@ -414,6 +421,7 @@ def bambuddy_kinds_over(
             run_timeout=LAYOUT_ACTIVITY_TIMEOUT,
             answers_running=True,
             unkeyed=frozenset({"sb"}),
+            where=PREVIEW_SLICE_WHERE,
         ),
         # Only ever a prelude (`output_delete`); a copy already gone counts as deleted,
         # so a retry deletes nothing twice.

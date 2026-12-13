@@ -26,9 +26,10 @@ from scadbuddy.bambuddy.layout_child import (
     LAYOUT_STOPPED_PROBLEM,
     ChildLayouts,
     LayoutChildFailedError,
-    LayoutRaisedError,
 )
 from scadbuddy.bambuddy.send import (
+    LAYOUT_REFUSED_PROBLEM,
+    LayoutRefusedError,
     MeshRepairNotRunError,
     Target,
     _laid_out_for,
@@ -144,18 +145,24 @@ async def test_a_plate_that_does_not_fit_is_the_layouts_own_refusal(
     assert refused.value.title == in_thread.value.title
 
 
-async def test_an_exception_of_the_layout_names_its_type(
+async def test_an_exception_of_the_layout_is_its_typed_refusal(
     payload: bytes, layouts: ChildLayouts, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Any exception but an `ApiError` crosses as its type's name and its text."""
+    """Any exception but an `ApiError` crosses as its class names and its text, and is
+    the refusal a layout in a thread raises for it (#10311): an activity does not try
+    it again."""
     monkeypatch.setenv("SCADBUDDY_TEST_LAYOUT_RAISES", "the build item has no transform")
     monkeypatch.setattr(layout_child, "CHILD_MODULE", "tests.bambuddy.layout_child_raises")
 
-    with pytest.raises(LayoutRaisedError) as raised:
+    with pytest.raises(LayoutRefusedError) as raised:
         await laid_out_for(payload, H2C)
 
-    assert raised.value.kind == "ValueError"
-    assert str(raised.value) == "ValueError: the build item has no transform"
+    assert (raised.value.status, raised.value.type) == (422, LAYOUT_REFUSED_PROBLEM)
+    assert raised.value.extensions == {
+        "reason": "layout_unreadable",
+        "layout_detail": "ValueError: the build item has no transform",
+    }
+    assert not tried_again(raised.value)
     assert _jobs(layouts) == []
 
 
