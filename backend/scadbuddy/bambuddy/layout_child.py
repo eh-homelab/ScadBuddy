@@ -431,6 +431,8 @@ class _Kept:
         #: Key to (bytes on disk, whether the layout is the file as found, the boxes a
         #: child read of the layout), oldest first.
         self._index: OrderedDict[str, tuple[int, bool, PlateBoxes | None]] = OrderedDict()
+        #: The bytes on disk of every entry of `_index`.
+        self._held = 0
         self._lock = threading.Lock()
 
     def _path(self, key: str) -> Path:
@@ -463,6 +465,7 @@ class _Kept:
             except OSError:
                 # Its file is gone (a cleaned temporary directory): laid out again.
                 del self._index[key]
+                self._held -= entry[0]
                 return False, None
 
     def keep(self, key: str, laid: bytes | None, boxes: PlateBoxes | None = None) -> None:
@@ -480,13 +483,13 @@ class _Kept:
                 # A full disk keeps nothing; the layout itself is the caller's already.
                 logger.warning("a layout was not kept: %s", error)
                 return
+            before = self._index.get(key)
+            self._held += size - (0 if before is None else before[0])
             self._index[key] = (size, laid is None, boxes)
             self._index.move_to_end(key)
-            while (
-                sum(each[0] for each in self._index.values()) > self._room
-                or len(self._index) > KEPT_LAYOUTS
-            ):
-                oldest, _ = self._index.popitem(last=False)
+            while self._held > self._room or len(self._index) > KEPT_LAYOUTS:
+                oldest, dropped = self._index.popitem(last=False)
+                self._held -= dropped[0]
                 with contextlib.suppress(OSError):
                     self._path(oldest).unlink()
 

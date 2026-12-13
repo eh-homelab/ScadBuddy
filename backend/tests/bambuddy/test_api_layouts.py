@@ -605,6 +605,28 @@ def test_a_dropped_layout_drops_its_boxes_and_markers_are_bounded_by_count(
     assert kept.boxes("third") is boxes
 
 
+def test_kept_layouts_stay_within_their_room_as_layouts_are_replaced_and_dropped(
+    tmp_path: Path,
+) -> None:
+    """The room counts each kept layout's bytes once: a layout kept again under its key
+    replaces its bytes, and a dropped one gives its bytes back."""
+    kept = layout_child._Kept(10, tmp_path)
+
+    kept.keep("first", b"1234")
+    kept.keep("first", b"123456")
+    kept.keep("second", b"1234")
+    assert kept.read("first") == (True, b"123456")
+    assert kept.read("second") == (True, b"1234")
+
+    # Past the room: the oldest read goes, and its bytes are free for the next.
+    kept.keep("third", b"12")
+    assert kept.read("first") == (False, None)
+    kept.keep("fourth", b"1234")
+    assert kept.read("second") == (True, b"1234")
+    assert kept.read("third") == (True, b"12")
+    assert kept.read("fourth") == (True, b"1234")
+
+
 def test_layouts_with_boxes_take_no_shared_store() -> None:
     """A layout found among the workers' shared ones has no boxes, so its judgement
     would parse the meshes in this process: the two are refused together."""
