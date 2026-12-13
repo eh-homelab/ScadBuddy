@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { inspect } from 'node:util'
 import { describe, expect, it } from 'vitest'
-import { FilePayloadStore, OFFLOAD_BYTES, openPayload, type PayloadStore, referenceOf, referencePayload, payloadKeyContext, type PayloadKeys, sealPayload, SUBJECT_ENCODING, SubjectForgotten, SubjectPayloadCodec, subjectOf } from '../src/temporal/payloadCodec.js'
+import { FilePayloadStore, OFFLOAD_BYTES, openPayload, type PayloadStore, referenceOf, referencePayload, payloadKeyContext, type PayloadKeys, sealedSubject, sealPayload, SUBJECT_ENCODING, SubjectForgotten, SubjectPayloadCodec, subjectOf } from '../src/temporal/payloadCodec.js'
 import { PgPayloadKeys } from './support/sql/payloadKeys.js'
 import { kekFromBase64, openBytes, type RandomSource, sealBytes } from '../src/secrets.js'
 
@@ -124,6 +124,30 @@ describe('SubjectPayloadCodec', () => {
     keys.keys.clear()
     await expect(codec.decode([sealed!])).rejects.toBeInstanceOf(SubjectForgotten)
     expect(keys.asked.at(-1)).toEqual([SUBJECT, false])
+  })
+
+  it("encodes a forgotten subject's payloads as sealed and empty for a worker, and still refuses them for a client (#10344)", async () => {
+    // A worker must not throw here: the SDK fails the whole worker on an activity completion it
+    // cannot encode. The empty payload holds nothing and decodes as forgotten, as the rest do.
+    const forgotten: PayloadKeys = {
+      keyFor: async (subject) => {
+        throw new SubjectForgotten(`the payloads of ${subject} cannot be decoded: its key was deleted`)
+      },
+    }
+    const flow = 'flow-0b6c1e4e-7d3a-4f5e-9a51-3f1c2d4e5f61'
+    const context = { type: 'activity', namespace: 'default', workflowId: flow, isLocal: false } as const
+    const [empty] = await new SubjectPayloadCodec(forgotten, undefined, { forgotten: 'empty' }).encode([plain], context)
+    expect(sealedSubject(empty!)).toBe(flow)
+    expect(empty!.data).toHaveLength(0)
+    await expect(new SubjectPayloadCodec(forgotten).decode([empty!])).rejects.toBeInstanceOf(SubjectForgotten)
+    await expect(new SubjectPayloadCodec(forgotten).encode([plain], context)).rejects.toBeInstanceOf(SubjectForgotten)
+    // Only a forgotten subject: another failure to get the key still throws.
+    const down: PayloadKeys = {
+      keyFor: async () => {
+        throw new Error('the API did not answer')
+      },
+    }
+    await expect(new SubjectPayloadCodec(down, undefined, { forgotten: 'empty' }).encode([plain], context)).rejects.toThrow('the API did not answer')
   })
 
   it('refuses a payload altered, or moved to another subject', async () => {

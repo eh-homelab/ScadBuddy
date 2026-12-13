@@ -508,7 +508,12 @@ opens every one and seals it again byte for byte).
     skip unless `SCADBUDDY_TEST_TEMPORAL_DEV_SERVER` names a Temporal CLI (or
     `temporal` is on `PATH`); the `agent` CI job installs the Dockerfile's pinned one.
     The `@temporalio/*` packages take a `^` range on the newest release and lock to one
-    version; Dependabot's `temporal` group moves them together.
+    version; Dependabot's `temporal` group moves them together. `AgentWorker` retries a
+    connection that cannot be made, but a worker that fails while it runs is not started again
+    in the process: `onFailed` stops the service as SIGTERM does (`main.ts` `workerFailed`), so
+    the container restarts. The SDK may not release a failed worker ("Worker still in use"), and
+    a second worker beside it lost activity tasks on prod (#10344; test
+    `test/temporal.worker.test.ts`).
   - The tool-call gate (#1056 phase 5b, spec 2026-10-01 §6.6, plan
     `docs/superpowers/plans/2026-10-08-durable-phase-5b-tool-call-gate.md`) is
     `src/gate/`: request ids (`ids.ts`: `approval:`, `question:`, `durable:<session>:<run>:<tool_use_id>`),
@@ -529,7 +534,11 @@ opens every one and seals it again byte for byte).
     data key (`ai_payload_keys`, sealed under the API's KEK, which re-wraps them at its start
     on rotation). The agent-tools worker and the service's Temporal client carry it; the API
     releases each key (`CrudPayloadKeys`, area `payload-keys`, #5299 step 4, #5342); a call
-    whose key the API does not release is `PayloadKeyUnavailable`. `src/sessions/forget.ts`
+    whose key the API does not release is `PayloadKeyUnavailable`. A client's codec refuses to
+    encode a forgotten subject's payload (`SubjectForgotten`); the workers' codec
+    (`forgotten: 'empty'`) encodes it as a sealed payload with no data, which decodes as
+    `SubjectForgotten`, because the SDK fails the whole worker on an activity completion it
+    cannot encode (#10344). `src/sessions/forget.ts`
     `forgetSubject` (key row, then the workflow, then the rows, all through the API, above) is
     the one way a durable subject is deleted; operators run
     `node dist/forget-subject.js session-<uuid>`. A fork reads its parent's transcript

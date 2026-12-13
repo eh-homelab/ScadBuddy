@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // #2170 — the Printers page's Hotend usage: each rack hotend's serial, wear and loaded filament, and
-// every spool that ran through it. msw-backed (`src/mocks/features/rack.ts`): printer 1
-// has a rack, printer 2 has none.
+// every spool that ran through it. msw-backed (`src/mocks/features/rack.ts`): each printer is
+// read by its registry id (#10307); the row that links Bambuddy printer 1 has a rack, the
+// others none.
 test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack is covered by real-backend.spec.ts')
 
 async function openHotendUsage(page: Page) {

@@ -97,6 +97,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `customer-merge` | Public, class `api` (`internal/customers`, #8701): `GET /api/v1/customers/{id}/duplicates`, the customers not archived that share an email contact with it, and `POST /api/v1/customers/{id}/merge` `{from_customer_id}`, which moves that customer's orders, contacts, addresses and storefront accounts to `{id}` in one transaction, writes each moved order's `order.customer_set` row, archives it with `merged_into`, and after the commit publishes `order.changed` per moved order. The package comment has the locks. A merge sent again after it ran answers `already_merged`. Python has no handler for either path, so the customer page's merge offer is shown only where core serves the area |
 | `print-groups` | Public, class `api` (`internal/printgroups`, #9561): `GET /api/v1/print-groups?by=file\|family`, the print history grouped into stacks with each group's counts, and `GET /api/v1/print-groups/{key}/copies`, one stack's copies, both from ScadBuddy's own print records with no call to Bambuddy ("Print groups"). Python has no handler for either path |
 | `prints-list` | Public, class `api` (`internal/printgroups/prints.go`, #10002): `GET /api/v1/prints`, the flat History list as Python's `PrintPage`, from the same read as `print-groups`, with no call to Bambuddy ("Print groups"). Python's handler for the path stays; without the area the path goes on to it |
+| `printer-rack-usage` | Public, class `api` (`internal/rackusage`, #10307): `GET /api/v1/printers/{printer_id}/rack-usage`, what each hotend on a registry printer's rack has printed, from ScadBuddy's own stored LAN report, with no call to Bambuddy ("Printer rack usage"). Python has no handler for the path |
 | `relay-lease` | Caller `camera-relay` (`callerPackages`): `POST /api/v1/internal/crud/camera-relay/lease` `{holder, address, action}` (`internal/camerarelay`, #8717): the camera relays' one lease, table `camera_relay_leases`, 20 s from the database's clock. `acquire` takes it when it is free, expired or the holder's (so it also renews); `release` deletes the holder's. The answer is `{held, holder, address, expires_at}`. Python has no handler for it |
 | `invoice-files` † | Caller `intake`: `POST /api/v1/internal/crud/intake/invoice-files/{invoice_id}/read` `{sha256}` (`internal/invoicefiles`, #8774): a presigned GET of the invoice's file for 5 minutes, `{url, size, sha256, media_type}` (`test-fixtures/inventory/invoice-text-wire.json` `file_read`), over the blob store in process. The size and SHA-256 are the blob row's (`blobstore.Blobs.Ref`). Refusals, each code in the problem's `reason`: 404 `invoice_not_found`, 404 `invoice_file_not_found` (no file, or no blob row), 409 `file_changed` (the file is not that SHA-256), 409 `store_not_s3` (a store or a row that is not S3, or S3 settings not fully set; the detail says which). The URL is in the answer's body only; the route logs nothing. The intake worker's other routes are Python's (`api/crud_intake.py`); Python has no handler for this one |
 | `invoice-proposals` † | Public, class `api`: `POST /api/v1/inventory/invoices/{invoice_id}/proposal` `{colours?: {"<code>": {name, rgba}}}` (`internal/invoiceproposal`, #8774): what an invoice's PDF says, as lines a draft takes, with nothing written. It reads the file's blob row (`blobstore.Blobs.Ref`) and runs the intake worker's activity `invoice_text_read` through the library run's workflow, one attempt with a 90 s timeout, on `SCADBUDDY_TEMPORAL_TASK_QUEUE_CUSTOMER_FILES`, run id `invoice-text:<sha256>`, so two proposals of one file share a run. It parses the text (`internal/invoiceparse`) and looks up each Bambu colour code once through Python's `GET /api/v1/filament/bambu-colour-codes?code=`; a colour the body gives for a code is used instead, its colours written `#RRGGBBAA` in upper case. A filament line with a colour proposes a spool type (`spooltype.go`), with `properties` `{colour_code}`, which the confirm writes on the type's item. The answer is 200 `{outcome, reason, detail, parser, supplier_name, header, lines}`: `outcome` `read`, or `unread` with a `reason` of the text read's failure (`test-fixtures/inventory/invoice-text-wire.json` `reasons`, any other type `unreadable`), `invoice_file_not_found`, `not_a_pdf`, or the parser's `no_parser`, `does_not_add_up` or `unsupported`. Each line carries `variant_id`, `refill`, `colour` and `line`, an `InvoiceLineInput` for `PUT …/lines`. Refusals, each with its `code`: 404 `invoice_not_found`, 409 `invoice_confirmed`, 422 `bad_input`, 503 `proposal_pending` (the read did not answer in time and may still run; a repeat joins it), 503 `proposal_not_configured` (no `SCADBUDDY_TEMPORAL_ADDRESS`), 503 `colour_table_missing`. Python has no handler for it |
@@ -1641,6 +1642,30 @@ Spans: the server span carries `scadbuddy.print_groups.copies`, `…groups` (the
 `…capped`, `…unknown` and `…family_unreadable` (by family); its children are
 `print_groups.read`, `print_groups.enrich` (with an enricher) and `print_groups.group` (the
 list).
+
+## Printer rack usage (#10307)
+
+Area `printer-rack-usage` (`internal/rackusage`) answers `GET
+/api/v1/printers/{printer_id}/rack-usage`, keyed by the registry printer's UUID: Python's
+`PrinterRackUsage` (`api/printing.py`) with `printer_id` the registry id. Python's `GET
+/api/v1/print/printers/{id}/rack-usage` reads the same counts for a Bambuddy printer from
+Bambuddy's status, and stays.
+
+- The rack is the printer's `printer_reports.report` `device.nozzle` block, read as
+  `printers/status.py` `_scan_nozzles` reads it (`rack.go` `Rack`). Its size is what the
+  report lists. A hotend with an `addr_id` is at position `addr_id + 1`; else a rack id
+  `0x10 + n` is position `n + 1`; the carriage hotend with no `addr_id` takes `src_id`'s
+  position, else the one position missing below the highest listed. The rules and their
+  Bambu Studio sources are in `Rack`'s comment.
+- The counts and the spool history are `rack/usage.py` `RackUsageStore._usage` and
+  `_spool_history`'s statements word for word (`store.go`), over `rack_nozzle_seen`,
+  `rack_nozzle_picks`, `rack_nozzle_prints` and `rack_nozzle_pick_spools`.
+- A hotend's `filament_name` and `filament_material` come from `internal/filamentids`, a
+  byte copy of `backend/scadbuddy/bambuddy/filament_ids.json`, which
+  `backend/scripts/generate_filament_ids.py` writes from the pinned Bambu Studio's system
+  filament profiles.
+- A printer with no stored report, or whose report has no rack id, lists no hotends. An id
+  that is no UUID is a 422; one the registry does not hold is 404 `printer_not_found`.
 
 ## Devices (#8244)
 

@@ -8,6 +8,7 @@ import type {
   RackOption,
   RackSentPick,
 } from '../../api/types'
+import type { RegistryRackUsage } from '../../api/rackUsage'
 import { printersState } from './printers'
 
 /** #836 — the rack algorithm remembered per printer. */
@@ -111,6 +112,18 @@ export const handlers = [
       hotends: Number(params['id']) === 1 ? OPTIONS.map(mockHotend) : [],
     } satisfies PrinterRackUsage),
   ),
+  // #10307 — Go core's read by registry id, from the printer's stored LAN report: the
+  // row that links Bambuddy printer 1 (the mock H2C) has its rack, every other row none,
+  // and an id the registry does not hold is core's 404.
+  http.get(`${base}/printers/:id/rack-usage`, ({ params }) => {
+    const id = String(params['id'])
+    const row = printersState().find((printer) => printer.id === id)
+    if (!row) return HttpResponse.json({ detail: 'no printer has this id', reason: 'printer_not_found' }, { status: 404 })
+    return HttpResponse.json({
+      printer_id: id,
+      hotends: row.bambuddy_printer_id === 1 ? OPTIONS.map(mockHotend) : [],
+    } satisfies RegistryRackUsage)
+  }),
   http.put(`${base}/print/printers/:id/rack-algorithm`, async ({ params, request }) => {
     const asked = String(params['id'])
     const body = (await request.json()) as { algorithm: RackAlgorithm | null }

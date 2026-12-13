@@ -12,6 +12,9 @@ import { pickerSearch, takesSpools } from '../../../lib/scanAutoSend'
 import { misfit } from '../../../lib/scanMisfit'
 import { checkRead, parseRead } from '../../../lib/scanRead'
 import { HandWay } from '../../filament/IdentifySpool'
+import { reasonOf, withDetail } from '../../filament/identify/reason'
+import { postTap } from '../../filament/identify/tapRead'
+import type { Reading } from '../../../lib/webNfc'
 import { RgbaSwatch } from '../../filament/RgbaSwatch'
 import { ScanButton } from './ScanButton'
 
@@ -50,6 +53,9 @@ const unknownText =(caught: unknown) =>
  * answer by itself. A scan with no match, in a field that takes spools, opens the spool picker
  * (`IdentifySpool`'s "Pick by hand") with the read in its search. A pick fills the field and
  * calls `onMatch`; "Back to the scan" closes the picker and sends nothing.
+ *
+ * A tag that holds no code (a bare UID, or a Bambu tag) is looked up through `postTap`
+ * (`POST /filament/tags/reads`), and the code of the spool or place it names goes the way of a scan.
  */
 export function ScanField({
   id,
@@ -177,6 +183,26 @@ export function ScanField({
     }
   }
 
+  /** A tag with no code: the server names the spool it is on, or the thing its records name. */
+  async function tagRead({ uid, records }: Reading) {
+    const mine = ++latest.current
+    setPicking(null)
+    setLooked({ kind: 'busy' })
+    let code: string | undefined
+    try {
+      const { result } = await postTap(uid, records)
+      code = result.next === 'open_spool' && result.spool ? spoolCode(result.spool) : result.next === 'open_code' ? result.resolved?.code : undefined
+    } catch (cause) {
+      if (mine === latest.current) refuse(withDetail('ScadBuddy could not look up the tag', reasonOf(cause, 'try the tag again')))
+      return
+    }
+    if (mine !== latest.current) return
+    if (code === undefined) return refuse('This tag is on no spool and names no place. Scan the label, or type the code.')
+    setText(code)
+    input.current?.focus()
+    void look(code, true)
+  }
+
   /** A spool picked in the picker fills the field as a matching scan does. */
   function picked(spool: Spool | null) {
     if (!spool) return
@@ -216,6 +242,7 @@ export function ScanField({
           input.current?.focus()
           void look(raw, true)
         }}
+        onTag={(reading) => void tagRead(reading)}
       >
         <Input
           {...common}

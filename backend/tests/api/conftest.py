@@ -21,6 +21,8 @@ from scadbuddy import main as main_module
 from scadbuddy.activity.component import ACTIVITY
 from scadbuddy.activity.index import ActivityIndex, Attribution
 from scadbuddy.activity.models import ActivityRow, ActivityStatus
+from scadbuddy.analyzers.gather import GEOMETRY_WAIT_END_S
+from scadbuddy.api import analyzers as analyzers_api
 from scadbuddy.api import printing as printing_api
 from scadbuddy.api.deps import STATE_ATTR, AppState
 from scadbuddy.bambuddy import print_source
@@ -114,6 +116,16 @@ def workflow_reaper(temporal_address: str) -> Iterator[WorkflowReaper]:
 @pytest.fixture(autouse=True)
 def _temporal(temporal_address: str) -> None:
     """The API tests skip without a Temporal: the app renders nowhere else (#546)."""
+
+
+@pytest.fixture(autouse=True)
+def _run_geometry_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#10341: `POST /analyzers/run` waits for the mesh as long as the fix routes do
+    (`GEOMETRY_WAIT_END_S`), not `RUN_GEOMETRY_WAIT_S`. The tests' analysis runs on the
+    test's own runner, which took longer than that bound under load, and the geometry
+    input then read as still measured. A test of the pending answer sets its own bound
+    (`tests/api/test_mesh_analysis.py`)."""
+    monkeypatch.setattr(analyzers_api, "RUN_GEOMETRY_WAIT_S", GEOMETRY_WAIT_END_S)
 
 
 @pytest.fixture(autouse=True)

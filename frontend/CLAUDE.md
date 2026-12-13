@@ -475,7 +475,7 @@ same way, `vite.config.ts`).
 - `frontend/src/pages/PrintersPage.tsx` and `components/printers/` — the Printers page (#8948):
   a list of the printers (`PrinterList`) and the selected printer's card (`/printers/<id>`): its live state (`PrinterLiveState`: camera, job, plate, HMS errors, run controls), its nozzles and a swatch per AMS slot. `usePrinterAms` reads a
   printer's slots, `SlotDialog` sets a slot, `SlotActions` holds its commands and
-  `presetMemory` stores a spool's own preset. `HotendUsagePanel` (below the list and the card, `#hotend-usage`) is each rack hotend's use, read from Bambuddy's printers. `PrinterSensors` (#9252) has each unit's humidity,
+  `presetMemory` stores a spool's own preset. `HotendUsagePanel` (below the list and the card, `#hotend-usage`) is each rack hotend's use, read for each listed printer by its registry id from Go core's `GET /api/v1/printers/{id}/rack-usage` (`api/rackUsage.ts`, area `printer-rack-usage`, #10307); a printer linked to Bambuddy is read from Python's Bambuddy route when its card is read through Bambuddy and its report has no rack, or when core answers the route 404 (the area not served). `PrinterSensors` (#9252) has each unit's humidity,
   temperature and drying, and the folded "Sensors" panel (nozzles, bed, chamber, track switch,
   fans, lights); a report value whose meaning is not verified shows as a code. Mocks:
   `mocks/features/printerAmsSlots.ts` (`setMockAms`, with `sensors`; `dryingHt`;

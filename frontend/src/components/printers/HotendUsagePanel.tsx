@@ -1,25 +1,50 @@
 import { useEffect } from 'react'
 import { api, ApiError } from '../../api/client'
-import type { BambuddyTargets, PrinterRackUsage, RackHotendUsage, RackSpoolUse } from '../../api/types'
+import { getRegistryRackUsage } from '../../api/rackUsage'
+import type { RackHotendUsage, RackSpoolUse } from '../../api/types'
 import { flowLabel } from '../print/rackLabels'
 import { Badge } from '@/components/ui/badge'
 import { LoadingLines, Tip } from '../settings/form'
 import { formatDuration, normalizeHex, timeAgo } from '../../lib/format'
 import { useAsync } from '../../lib/useAsync'
 
-type Read = { printerId: number; name: string; usage: PrinterRackUsage | null; error: string | null }
+/** A registry printer as the page lists it. */
+export interface RackPrinter {
+  id: string
+  name: string
+  /** The Bambuddy printer the row links, or null. */
+  bambuddyId: number | null
+  /** The card's path (`PrinterNow.path`): `bambuddy` when ScadBuddy reads the printer through Bambuddy. */
+  path: string
+}
 
-async function readAll(targets: BambuddyTargets): Promise<Read[]> {
-  return Promise.all(
-    (targets.printers ?? []).map(async (printer) => {
-      try {
-        return { printerId: printer.id, name: printer.name, usage: await api.getPrinterRackUsage(printer.id), error: null }
-      } catch (cause) {
-        const error = cause instanceof ApiError ? cause.detail : 'Could not read its hotend usage.'
-        return { printerId: printer.id, name: printer.name, usage: null, error }
-      }
-    }),
-  )
+type Read = { id: string; name: string; hotends: RackHotendUsage[]; error: string | null }
+
+/**
+ * #10307 — the rack from the printer's stored LAN report (Go core's route, by registry id).
+ * A printer that ScadBuddy reads through Bambuddy, and has no rack report for, is read from
+ * Bambuddy's status (Python's route, by Bambuddy id). A 404 from the registry route is a
+ * core that does not serve the area: a printer linked to Bambuddy is then read from
+ * Bambuddy whatever its path, and any other lists no rack.
+ */
+async function readOne(printer: RackPrinter): Promise<Read> {
+  const read = (hotends: RackHotendUsage[]): Read => ({ id: printer.id, name: printer.name, hotends, error: null })
+  try {
+    let hotends: RackHotendUsage[] = []
+    let served = true
+    try {
+      hotends = (await getRegistryRackUsage(printer.id)).hotends
+    } catch (cause) {
+      if (!(cause instanceof ApiError && cause.status === 404)) throw cause
+      served = false
+    }
+    const throughBambuddy = printer.path === 'bambuddy' || !served
+    if (hotends.length > 0 || !throughBambuddy || printer.bambuddyId === null) return read(hotends)
+    return read((await api.getPrinterRackUsage(printer.bambuddyId)).hotends)
+  } catch (cause) {
+    const error = cause instanceof ApiError ? cause.detail : 'Could not read its hotend usage.'
+    return { id: printer.id, name: printer.name, hotends: [], error }
+  }
 }
 
 function Swatch({ colour, label }: { colour: string | null | undefined; label: string }) {
@@ -129,28 +154,31 @@ function HotendRow({ hotend }: { hotend: RackHotendUsage }) {
 /**
  * #1298, #2170 — each hotend on a printer's rack: its serial, wear and what it has loaded,
  * the counts behind the Least used rack algorithm, and every spool that ran through it.
- * The usage follows the serial, so a hotend moved to another position keeps it. Printers
- * with no rack are left out, and one whose read failed is named in one quiet note (#2102):
- * an offline printer with no rack is no rack problem.
+ * The usage follows the serial, so a hotend moved to another position keeps it. Every
+ * registry printer is read (`readOne`), linked to Bambuddy or not. Printers with no rack
+ * are left out, and one whose read failed is named in one quiet note (#2102): an offline
+ * printer with no rack is no rack problem.
  */
 export function HotendUsagePanel({
-  targets,
+  printers,
   onDrawn,
 }: {
-  targets: BambuddyTargets | null | undefined
+  printers: RackPrinter[] | null | undefined
   /** Called once the panel shows a rack or the failed note, so a page can scroll to it. */
   onDrawn?: () => void
 }) {
-  const state = useAsync(() => (targets ? readAll(targets) : Promise.resolve([])), [targets])
+  // The list is read again only when its printers change, not on each refresh of the cards.
+  const key = printers ? printers.map((p) => [p.id, p.name, p.bambuddyId, p.path]) : null
+  const state = useAsync(() => (printers ? Promise.all(printers.map(readOne)) : Promise.resolve([])), [key])
   const reads = state.data ?? []
-  const racks = reads.filter((read) => (read.usage?.hotends.length ?? 0) > 0)
+  const racks = reads.filter((read) => read.hotends.length > 0)
   const failed = reads.filter((read) => read.error !== null)
-  const drawn = !!targets && !state.loading && (racks.length > 0 || failed.length > 0)
+  const drawn = !!printers && !state.loading && (racks.length > 0 || failed.length > 0)
   useEffect(() => {
     if (drawn) onDrawn?.()
   }, [drawn, onDrawn])
 
-  if (!targets) return null
+  if (!printers) return null
   if (state.loading) {
     return <LoadingLines label="Loading hotend usage" lines={['w-1/3', 'w-full', 'w-5/6']} />
   }
@@ -159,10 +187,10 @@ export function HotendUsagePanel({
   return (
     <div className="space-y-3">
       {racks.map((read) => (
-        <section key={read.printerId} aria-label={`Hotend usage for ${read.name}`} className="min-w-0">
+        <section key={read.id} aria-label={`Hotend usage for ${read.name}`} className="min-w-0">
           <h3 className="text-sm font-medium">{read.name}</h3>
           <ul className="text-sm">
-            {read.usage?.hotends.map((hotend) => (
+            {read.hotends.map((hotend) => (
               <HotendRow key={hotend.serial ?? `position-${hotend.position}`} hotend={hotend} />
             ))}
           </ul>

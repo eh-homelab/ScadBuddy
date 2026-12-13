@@ -52,6 +52,14 @@ def test_a_filament_id_names_its_profile_and_material() -> None:
     assert filament_name(None) is None
 
 
+def test_the_table_is_bambu_studios_own_profiles() -> None:
+    """#10307: the ids come from the pinned Bambu Studio's system profiles, so one a hand
+    table never listed (the H3C's ``GFA20``) is named, with the profile's own type."""
+    assert filament_name("GFA20") == "Bambu PLA Palette"
+    assert filament_material("GFA20") == "PLA"
+    assert filament_material("GFU02") == "TPU-AMS"
+
+
 def test_an_empty_mount_has_no_serial() -> None:
     """The firmware says ``N/A``; every empty mount would otherwise share one history."""
     empty = NozzleRackSlot.model_validate(

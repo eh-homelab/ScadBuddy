@@ -107,6 +107,10 @@ export function sealPayload(dek: Buffer, subject: string, payload: Payload, rand
   }
 }
 
+function emptySealed(subject: string): Payload {
+  return { metadata: { encoding: encoder.encode(SUBJECT_ENCODING), [SUBJECT_METADATA]: encoder.encode(subject) }, data: new Uint8Array() }
+}
+
 /** The subject an encoded payload belongs to; undefined for any other payload. */
 export function sealedSubject(payload: Payload): string | undefined {
   const encoding = payload.metadata?.encoding
@@ -309,20 +313,36 @@ function workflowIdOf(context: SerializationContext | undefined): string | undef
   return context.workflowId ?? undefined
 }
 
+/**
+ * What a codec encodes for a subject whose key was deleted. `throw` refuses the payload. `empty`
+ * gives each payload as sealed with no data, which decodes as `SubjectForgotten` and holds
+ * nothing: a worker needs it, because the SDK fails the whole worker on an activity completion
+ * it cannot encode (#10344).
+ */
+export type ForgottenEncoding = 'throw' | 'empty'
+
 export class SubjectPayloadCodec implements PayloadCodec {
   readonly #keys: PayloadKeys
   readonly #store: PayloadStore | undefined
+  readonly #forgotten: ForgottenEncoding
 
   /** With a `store`, a session's large payloads are kept there, by reference. */
-  constructor(keys: PayloadKeys, store?: PayloadStore) {
+  constructor(keys: PayloadKeys, store?: PayloadStore, options: { forgotten?: ForgottenEncoding } = {}) {
     this.#keys = keys
     this.#store = store
+    this.#forgotten = options.forgotten ?? 'throw'
   }
 
   async encode(payloads: Payload[], context?: SerializationContext): Promise<Payload[]> {
     const subject = subjectOf(workflowIdOf(context))
     if (subject === undefined) return payloads
-    const key = await this.#keys.keyFor(subject, true)
+    let key: Buffer
+    try {
+      key = await this.#keys.keyFor(subject, true)
+    } catch (err) {
+      if (!(err instanceof SubjectForgotten) || this.#forgotten === 'throw') throw err
+      return payloads.map((p) => (sealedSubject(p) !== undefined || referenceOf(p) !== undefined ? p : emptySealed(subject)))
+    }
     const store = SESSION.test(subject) ? this.#store : undefined
     const out: Payload[] = []
     for (const p of payloads) {
@@ -372,8 +392,9 @@ export class SubjectPayloadCodec implements PayloadCodec {
 export function subjectDataConverter(
   keys: PayloadKeys,
   store?: PayloadStore,
+  options: { forgotten?: ForgottenEncoding } = {},
 ): { payloadCodecs: PayloadCodec[]; externalStorage?: ExternalStorage } {
-  const payloadCodecs = [new SubjectPayloadCodec(keys, store)]
+  const payloadCodecs = [new SubjectPayloadCodec(keys, store, options)]
   // The SDK walks every inbound payload for references before any codec runs, and
   // refuses one (TMPRL1105) unless a driver is configured: a fork's query pages over
   // OFFLOAD_BYTES came back refused (#3739). Outbound stays the codec's (selector null).
