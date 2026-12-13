@@ -259,7 +259,8 @@ class ObjectRepair(BaseModel):
     #: :data:`FLOAT_CHANGE_MM3` left.
     floating_uncut: Count = 0
     #: Of those, the ones the check counted and did not list
-    #: (:data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS`): their size is not known.
+    #: (:data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS`,
+    #: :data:`~scadbuddy.render.geometry.MAX_FLOATING_SEAMS`): their size is not known.
     floating_unsized: Count = 0
     #: Starts of one part alone beside another part (seams): the ones given to the
     #: part beside them, and, of ``floating_left``, the ones too large for that.
@@ -647,7 +648,8 @@ def _defloat(
     only, and a layer rests on the two under it, so a later round checks the cut
     layers and the two layers over each (``floating_starts``'s ``only``), and keeps
     the other layers' starts; a round whose list was cut short at
-    :data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS` is followed by a whole
+    :data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS` or
+    :data:`~scadbuddy.render.geometry.MAX_FLOATING_SEAMS` is followed by a whole
     check. No round changes more than :data:`FLOAT_CHANGE_MM3` of the object in all:
     the starts past it are left and counted (``floating_uncut``)."""
     low: FloatArray | None = None

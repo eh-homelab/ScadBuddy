@@ -266,7 +266,8 @@ from scadbuddy.render.split import ColourPart, normalise_colour
 #: surfaces only touch is no non-manifold edge (#10238). 6: the floating starts follow
 #: the slicer's rule (#10239). 7: the floating starts come from each layer's exact
 #: outline, and a start of one part alone beside another is a seam (#10250).
-ANALYSIS_VERSION = 7
+#: 8: seams are listed within a cap of their own, MAX_FLOATING_SEAMS (#10250).
+ANALYSIS_VERSION = 8
 
 #: Overhang buckets, in degrees below horizontal.
 OVERHANG_ANGLES = (45, 60, 75)
