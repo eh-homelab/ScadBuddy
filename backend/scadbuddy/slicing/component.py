@@ -210,14 +210,14 @@ async def _run(slicing: Slicing) -> AsyncIterator[None]:
     in_children = not (
         settings.temporal_worker_inprocess or settings.temporal_print_worker_inprocess
     )
-    laid_out = (
-        use_layouts(ChildLayouts(concurrent=API_LAYOUTS, boxes=True)) if in_children else None
-    )
+    children = ChildLayouts(concurrent=API_LAYOUTS, boxes=True) if in_children else None
+    laid_out = use_layouts(children) if children is not None else None
     try:
         yield
     finally:
-        if in_children:
+        if children is not None:
             use_layouts(laid_out)
+            await children.aclose()
         use_analyser(analysed)
         use_repairer(replaced)
         adopting.cancel()

@@ -1993,10 +1993,10 @@ def _tower_ended(key: _TowerKey, ended: asyncio.Task[TowerCheck | None]) -> None
 
 def _room_for_tower() -> bool:
     """Whether one more judgement may start: fewer than :data:`TOWERS_RUNNING` still
-    run. A judgement of a tower choice the dialog has left counts until its thread
-    returns, so a caller cannot start threads past the cap by asking for many files or
-    choices. A task of a closed event loop (a test's earlier app) never ends and is
-    not counted."""
+    run. A judgement of a tower choice the dialog has left counts until its work has
+    ended (a layout in a child process or a thread, `tower_check.tower_checked`), so a
+    caller cannot start layouts past the cap by asking for many files or choices. A task
+    of a closed event loop (a test's earlier app) never ends and is not counted."""
     loop = asyncio.get_running_loop()
     for task in [task for task in _TOWER_WORK if task.done() or task.get_loop() is not loop]:
         _TOWER_WORK.discard(task)

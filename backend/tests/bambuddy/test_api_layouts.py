@@ -23,10 +23,16 @@ from fastapi import status
 from scadbuddy.analyzers import builtin
 from scadbuddy.analyzers.builtin import lay_out_for_plate_fit
 from scadbuddy.analyzers.context import AnalysisContext, AnalysisRequest
+from scadbuddy.analyzers.runner import build_report
 from scadbuddy.bambuddy import print_run, send
 from scadbuddy.bambuddy import tower_check as tower_check_module
 from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, PLATE_FIT_PROBLEM
-from scadbuddy.bambuddy.layout_child import LAYOUT_STOPPED_PROBLEM, ChildLayouts
+from scadbuddy.bambuddy.layout_child import (
+    LAYOUT_STOPPED_PROBLEM,
+    ChildLayouts,
+    LayoutChildFailedError,
+    LayoutRaisedError,
+)
 from scadbuddy.bambuddy.prime_tower import PrimeTowerChoice
 from scadbuddy.bambuddy.send import Target, checks_in_child, use_layouts
 from scadbuddy.bambuddy.tower_check import (
@@ -357,6 +363,50 @@ async def test_plate_fit_is_not_judged_when_the_server_could_not_lay_the_file_ou
 
     assert context.unavailable["plate"] == f"refused: {LAYOUT_STOPPED_PROBLEM}"
     assert not context.has("plate")
+    builtin.forget_plate_problems()
+
+
+class _Raising:
+    """A process's layouts whose every layout raises ``error``."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        LayoutRaisedError("ValueError", "a plate cannot be read"),
+        LayoutChildFailedError("the layout's process wrote no answer"),
+    ],
+)
+async def test_a_layout_that_raises_skips_plate_fit_and_the_other_checks_run(
+    tmp_path: Path,
+    every_file_is_large: None,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    """The layout's own exception, or a child with no answer, is not the request's
+    failure: the report comes back with plate fit in `skipped` and its reason."""
+    builtin.forget_plate_problems()
+    model = tmp_path / "plates.3mf"
+    _two_plates(model)
+    context = _context(model)
+    _replate_forbidden(monkeypatch)
+    replaced = use_layouts(_Raising(error))
+    try:
+        await lay_out_for_plate_fit(context)
+    finally:
+        use_layouts(replaced)
+
+    report = build_report(context, [], detail="advanced")
+    skipped = {row.id: row for row in report.skipped}
+    [missing] = skipped["SB4001"].missing
+    assert missing.name == "plate"
+    assert missing.reason == f"The file could not be laid out for the printer: {error}"
     builtin.forget_plate_problems()
 
 

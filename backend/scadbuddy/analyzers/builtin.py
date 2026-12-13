@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import hashlib
+import logging
 import threading
 from collections import OrderedDict
 from collections.abc import Sequence
@@ -72,6 +73,8 @@ from scadbuddy.render.plate import (
 MAX_EDGES_PER_DIAGNOSTIC = 100
 
 # --- SB0001: the framework's own ----------------------------------------------------
+
+logger = logging.getLogger(__name__)
 
 
 def _never(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
@@ -1045,6 +1048,12 @@ async def lay_out_for_plate_fit(context: AnalysisContext) -> None:
             context.unavailable["plate"] = refused.detail
             return
         _keep_plate_problem(key, refused.detail)
+        return
+    except Exception as error:
+        # The layout raised something else (a file `replate_3mf` cannot read), or its
+        # process gave no answer. Only plate fit is not judged: the other checks run.
+        logger.warning("plate fit's layout failed: %s", type(error).__name__)
+        context.unavailable["plate"] = f"The file could not be laid out for the printer: {error}"
         return
     _keep_plate_problem(key, None)
 
