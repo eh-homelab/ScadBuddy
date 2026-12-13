@@ -21,10 +21,10 @@ public static class TaskText
 	const string LinkBody = @"\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\)";
 	const string Inner = @"((?:" + LinkBody + @"|(?!" + LinkBody + @").)+?)";
 
-	// Leftmost match wins; at one place, a link, then bold before italic. The match timeout is far
-	// above a parse of a task's text: a paragraph that reaches it is shown as plain text (Runs),
-	// never a task screen that hangs.
-	static readonly Regex Inline = new(Link + @"|\*\*" + Inner + @"\*\*|__" + Inner + @"__|\*" + Inner + @"\*|_" + Inner + @"_|`(.+?)`", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+	// Leftmost match wins; at one place, a link, then bold before italic. The match timeout bounds
+	// each match, not the whole parse, and is far above a match in a task's text: a paragraph
+	// whose parse reaches it is shown as plain text (Runs).
+	static readonly Regex Inline = new(Link + @"|\*\*" + Inner + @"\*\*|__" + Inner + @"__|\*" + Inner + @"\*|_" + Inner + @"_|`(.+?)`", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
 	static readonly Regex Paragraph = new("\n\\s*\n", RegexOptions.CultureInvariant);
 	static readonly Regex ListMark = new(@"^\s*([-*+]|\d+\.)\s+", RegexOptions.CultureInvariant);
 
