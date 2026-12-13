@@ -55,9 +55,9 @@ public class TaskTextTests
 	public void AnEmphasisMarkThatNeverClosesBeforeManyLinksParsesAtOnce()
 	{
 		var text = "_x " + string.Concat(Enumerable.Repeat("[a](https://sb.example/b) ", 40));
-		var clock = System.Diagnostics.Stopwatch.StartNew();
+		// A parse that backtracks through the links passes Inline's match timeout, and Runs then
+		// gives one plain run, with no link.
 		var runs = TaskText.Runs(text);
-		Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"took {clock.Elapsed}");
 		Assert.Equal(40, runs.Count(r => r.Link is not null));
 		Assert.All(runs, r => Assert.False(r.Italic));
 		Assert.Equal(text, string.Concat(runs.Select(r => r.Link is null ? r.Text : $"[{r.Text}](https://sb.example/b)")));

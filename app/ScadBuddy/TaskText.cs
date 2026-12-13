@@ -21,8 +21,10 @@ public static class TaskText
 	const string LinkBody = @"\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\)";
 	const string Inner = @"((?:" + LinkBody + @"|(?!" + LinkBody + @").)+?)";
 
-	// Leftmost match wins; at one place, a link, then bold before italic.
-	static readonly Regex Inline = new(Link + @"|\*\*" + Inner + @"\*\*|__" + Inner + @"__|\*" + Inner + @"\*|_" + Inner + @"_|`(.+?)`", RegexOptions.CultureInvariant);
+	// Leftmost match wins; at one place, a link, then bold before italic. The match timeout is far
+	// above a parse of a task's text: a paragraph that reaches it is shown as plain text (Runs),
+	// never a task screen that hangs.
+	static readonly Regex Inline = new(Link + @"|\*\*" + Inner + @"\*\*|__" + Inner + @"__|\*" + Inner + @"\*|_" + Inner + @"_|`(.+?)`", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 	static readonly Regex Paragraph = new("\n\\s*\n", RegexOptions.CultureInvariant);
 	static readonly Regex ListMark = new(@"^\s*([-*+]|\d+\.)\s+", RegexOptions.CultureInvariant);
 
@@ -38,11 +40,15 @@ public static class TaskText
 		return paragraphs;
 	}
 
-	/// <summary>One paragraph's runs. Emphasis inside a link, and a link inside emphasis, keep both.</summary>
+	/// <summary>
+	/// One paragraph's runs. Emphasis inside a link, and a link inside emphasis, keep both. A
+	/// paragraph whose parse passes the match timeout is one plain run of its text.
+	/// </summary>
 	public static List<TextRun> Runs(string text)
 	{
 		var runs = new List<TextRun>();
-		Add(runs, text, new TextRun(""));
+		try { Add(runs, text, new TextRun("")); }
+		catch (RegexMatchTimeoutException) { return [new TextRun(text)]; }
 		return runs;
 	}
 
