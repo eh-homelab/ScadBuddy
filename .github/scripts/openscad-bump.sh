@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Moves the Dockerfile's pinned OpenSCAD base to the newest dated nightly
-# (#508 item 9), for the weekly `openscad-bump` workflow to open as one PR.
+# (#508 item 9), for the daily `openscad-bump` workflow to open as one PR.
 #
 # The base is pinned by tag and index digest (#507), so a new nightly no longer
 # breaks every PR at once; it waits here instead. This script only proposes the

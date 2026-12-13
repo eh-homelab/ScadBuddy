@@ -20,7 +20,7 @@ name: Bambu Studio Bump
 
 on:
   schedule:
-    # Mondays, beside the OpenSCAD bump and before Dependabot's 04:00 run.
+    # Mondays, before Dependabot's 04:00 run.
     - cron: "37 3 * * 1"
   workflow_dispatch:
 

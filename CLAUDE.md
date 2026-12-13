@@ -163,7 +163,7 @@ The backend's migration files and its settings tables: `backend/CLAUDE.md`.
   (tag plus index digest; the only stable release, 2021.01, has no Manifold). The
   Dockerfile also asserts `OPENSCAD_VERSION` (currently 2026.12.07). Bump
   deliberately: re-verify spec §3 against the new build, then change the tag,
-  digest and `OPENSCAD_VERSION` in the same commit. The weekly `OpenSCAD Bump`
+  digest and `OPENSCAD_VERSION` in the same commit. The daily `OpenSCAD Bump`
   workflow (`openscad-bump.yml`) opens that PR when a newer nightly exists; its CI
   is the re-verification, and it is never auto-merged.
 - **No Python in the base image.** The Dockerfile `apt install`s `python3` and uv
