@@ -153,6 +153,13 @@ logger = logging.getLogger(__name__)
 #: A floating island smaller than three line widths square is cut out; a larger one is
 #: a feature.
 FLOAT_REMOVE_MM2 = (3 * LINE_WIDTH_MM) ** 2
+#: How much wider than its outline a floating start is taken out, mm: the outline is
+#: of the layer's cut after the check closed and simplified it, and a seam's start must
+#: overlap the part it is given to.
+FLOAT_CUT_GROW_MM = 0.03
+#: The most volume the floating step may cut out of an object or move between its
+#: parts, every round together, mm³. The starts past it are left and reported.
+FLOAT_CHANGE_MM3 = 20.0
 #: The most rounds of "find the floating starts, cut them out" per object.
 FLOAT_ROUNDS = 6
 #: The triangles the floating check may read, every object and round of a file
@@ -166,7 +173,7 @@ MAX_TRIANGLES = 4_000_000
 DECIMALS = 6
 #: Part of a repaired copy's key (`send.Target.key`): raise it when a change to the
 #: repair makes a copy an older one wrote wrong.
-REPAIR_VERSION = 5
+REPAIR_VERSION = 6
 
 PartSkip = Literal["painted", "negative", "placed", "shared", "not_closed", "empty"]
 FileSkip = Literal["layout", "too_large", "unreadable", "unavailable"]
@@ -208,6 +215,10 @@ class PartRepair(BaseModel):
     trimmed_mm3: Amount = 0.0
     #: The volume cut out under floating starts.
     floating_removed_mm3: Amount = 0.0
+    #: The volume that became another part's, and that came from another part, where
+    #: a start of one part alone touched the other (a seam).
+    seam_moved_mm3: Amount = 0.0
+    seam_received_mm3: Amount = 0.0
     volume_before_mm3: Amount | None = None
     volume_after_mm3: Amount | None = None
     #: The part's file was rewritten.
@@ -239,6 +250,10 @@ class ObjectRepair(BaseModel):
     #: Of those, the ones the check counted and did not list
     #: (:data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS`): their size is not known.
     floating_unsized: Count = 0
+    #: Starts of one part alone beside another part (seams): the ones given to the
+    #: part beside them, and, of ``floating_left``, the ones too large for that.
+    seams_moved: Count = 0
+    seams_left: Count = 0
     #: The floating check did not run (``GeometryAnalysis.floating_skipped``'s reason).
     floating_skipped: str | None = None
     parts: list[PartRepair] = Field(default_factory=list)
@@ -265,7 +280,10 @@ class RepairReport(BaseModel):
         trim = max((each.trim_mm for each in self.objects), default=0.0)
         uncut = sum(each.floating_uncut for each in self.objects)
         unsized = sum(each.floating_unsized for each in self.objects)
-        left = sum(each.floating_left for each in self.objects) - uncut - unsized
+        seams = sum(each.seams_left for each in self.objects)
+        moved = sum(each.seams_moved for each in self.objects)
+        removed = sum(each.floating_removed for each in self.objects)
+        left = sum(each.floating_left for each in self.objects) - uncut - unsized - seams
         unclosed = sum(1 for part in parts if part.skipped == "not_closed")
         unchecked = any(each.floating_skipped is not None for each in self.objects)
         said = [
@@ -284,8 +302,11 @@ class RepairReport(BaseModel):
                 "separated where a join had no thickness",
             ),
             f"{trim:.3f} mm trimmed at the bed" if trim else "",
-            _counted(
-                sum(each.floating_removed for each in self.objects), "floating start", "removed"
+            (
+                _counted(removed, "floating start", "removed")
+                + f" ({sum(part.floating_removed_mm3 for part in parts):.2f} mm\u00b3)"
+                if removed
+                else ""
             ),
             (
                 f"{left} floating region{'' if left == 1 else 's'} remain"
@@ -293,7 +314,22 @@ class RepairReport(BaseModel):
                 if left
                 else ""
             ),
-            _counted(uncut, "small floating start", "left when the repair's rounds ran out"),
+            (
+                f"{moved} start{'' if moved == 1 else 's'} of one colour beside another "
+                f"given to the part beside {'it' if moved == 1 else 'them'} "
+                f"({sum(part.seam_moved_mm3 for part in parts):.2f} mm\u00b3)"
+                if moved
+                else ""
+            ),
+            (
+                f"{seams} start{'' if seams == 1 else 's'} of one colour beside another "
+                f"remain{'s' if seams == 1 else ''}"
+                if seams
+                else ""
+            ),
+            _counted(
+                uncut, "small floating start", "left when the repair's rounds or its bound ran out"
+            ),
             _counted(unsized, "more floating start", "left and not sized"),
             _counted(
                 sum(1 for part in parts if part.reindexed and part.changed),
@@ -576,21 +612,35 @@ class _FloatBudget:
     triangles: int = 0
 
 
+def _prism(rings: Sequence[FloatArray], bottom: float) -> manifold3d.Manifold:
+    """A start's outline, :data:`FLOAT_CUT_GROW_MM` wider, as a solid one layer high
+    from ``bottom`` (and a little more each way, so no skin is left of the layer)."""
+    over = LAYER_MM * 0.005
+    section = manifold3d.CrossSection(list(rings)).offset(
+        FLOAT_CUT_GROW_MM, manifold3d.JoinType.Miter, 3.0
+    )
+    return section.extrude(LAYER_MM + 2 * over).translate((0.0, 0.0, bottom - over))
+
+
 def _defloat(
     parts: Sequence[_Part], bed: float, report: ObjectRepair, budget: _FloatBudget
 ) -> None:
-    """Cut out the small floating starts, a layer at a time.
+    """Take out the small floating starts, a layer at a time: one of the parts together
+    is cut out of every part, and one of a part alone that touches another part (a
+    seam) becomes that other part's, for its one layer.
 
     The first round checks every layer. A cut changes the parts in its own layer
     only, and a layer rests on the two under it, so a later round checks the cut
-    layers and the two layers over each (``floating_starts``'s ``only``), on the first
-    round's grid, and keeps the other layers' starts; a round whose list was cut short at
+    layers and the two layers over each (``floating_starts``'s ``only``), and keeps
+    the other layers' starts; a round whose list was cut short at
     :data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS` is followed by a whole
-    check."""
+    check. No round changes more than :data:`FLOAT_CHANGE_MM3` of the object in all:
+    the starts past it are left and counted (``floating_uncut``)."""
     low: FloatArray | None = None
     high: FloatArray | None = None
     only: frozenset[int] | None = None
-    known: list[FloatingStart] = []
+    known: list[tuple[FloatingStart, list[FloatArray]]] = []
+    changed = 0.0
     for round_index in range(FLOAT_ROUNDS + 1):
         meshes = [_arrays(part.solid) for part in parts]
         if low is None or high is None:
@@ -605,48 +655,91 @@ def _defloat(
             report.floating_skipped = check.skipped
             # No count of what is left: an earlier round's counts are of another mesh.
             report.floating_left = report.floating_uncut = report.floating_unsized = 0
+            report.seams_left = 0
             return
-        assert check.cell is not None
+        listed = list(zip(check.starts, check.outlines, strict=True))
         if only is None:
-            known, total = list(check.starts), check.total
+            known, total = listed, check.total
         else:
-            kept = [start for start in known if floating_layer(start.z, bed) not in only]
+            kept = [each for each in known if floating_layer(each[0].z, bed) not in only]
             # Lowest first, as a whole check lists them; a layer's starts are all from
             # one check, and the sort keeps their order.
-            known = sorted(kept + check.starts, key=lambda start: floating_layer(start.z, bed))
+            known = sorted(kept + listed, key=lambda each: floating_layer(each[0].z, bed))
             # A check cut short counts starts it does not list: the total then differs
             # from the list, and the next round checks every layer.
             total = len(known) + check.total - len(check.starts)
-        small = [start for start in known if start.area_mm2 < FLOAT_REMOVE_MM2]
+        small = [each for each in known if each[0].area_mm2 < FLOAT_REMOVE_MM2]
         report.floating_left = total
         report.floating_unsized = total - len(known)
+        report.seams_left = sum(
+            1 for start, _ in known if start.kind == "seam" and start.area_mm2 >= FLOAT_REMOVE_MM2
+        )
         if not small:
             return
         if round_index == FLOAT_ROUNDS or budget.triangles > FLOAT_BUDGET_TRIANGLES:
             report.floating_uncut = len(small)
             return
-        # A start's box is its cells' outer edges, and a cell is filled when its centre
-        # is. Half a cell more reaches the centre of each empty cell beside the island:
-        # the island's own material ends before it, and so does a neighbour's.
-        grow = np.array([0.5 * check.cell, 0.5 * check.cell, LAYER_MM * 0.005])
-        boxes = []
-        for start in small:
-            lower = np.array(start.bbox.min) - grow
-            upper = np.array(start.bbox.max) + grow
-            boxes.append(manifold3d.Manifold.cube(tuple(upper - lower)).translate(tuple(lower)))
-        cutter = manifold3d.Manifold.batch_boolean(boxes, manifold3d.OpType.Add)
-        for part in parts:
-            before = _volume(part.solid)
-            cut = part.solid - cutter
-            removed = before - _volume(cut)
-            if removed <= 0 or cut.is_empty():
+        # The starts this round takes out: lowest first, while the object's bound lasts.
+        taken: list[tuple[FloatingStart, list[FloatArray]]] = []
+        for start, rings in small:
+            volume = start.area_mm2 * LAYER_MM
+            if changed + volume > FLOAT_CHANGE_MM3:
+                break
+            changed += volume
+            taken.append((start, rings))
+        if not taken:
+            report.floating_uncut = len(small)
+            return
+        cutters: list[manifold3d.Manifold] = []
+        received: dict[int, list[manifold3d.Manifold]] = {}
+        for start, rings in taken:
+            prism = _prism(rings, start.z)
+            if start.kind == "seam" and start.beside is not None:
+                received.setdefault(start.beside, []).append(prism)
+            else:
+                cutters.append(prism)
+        cutter = (
+            manifold3d.Manifold.batch_boolean(cutters, manifold3d.OpType.Add) if cutters else None
+        )
+        for index, part in enumerate(parts):
+            # A part loses every start but the ones it is given.
+            lost = [
+                prism for other, prisms in received.items() if other != index for prism in prisms
+            ]
+            solid, volume = part.solid, _volume(part.solid)
+            if cutter is not None:
+                cut = solid - cutter
+                left = _volume(cut)
+                if left < volume and not cut.is_empty():
+                    part.report.floating_removed_mm3 += volume - left
+                    solid, volume = cut, left
+            if lost:
+                cut = solid - manifold3d.Manifold.batch_boolean(lost, manifold3d.OpType.Add)
+                left = _volume(cut)
+                if left < volume and not cut.is_empty():
+                    part.report.seam_moved_mm3 += volume - left
+                    solid, volume = cut, left
+            if index in received:
+                joined = solid + manifold3d.Manifold.batch_boolean(
+                    received[index], manifold3d.OpType.Add
+                )
+                more = _volume(joined)
+                if more > volume:
+                    part.report.seam_received_mm3 += more - volume
+                    solid, volume = joined, more
+            if solid is part.solid:
                 continue
-            part.report.floating_removed_mm3 += removed
-            part.solid = cut
+            part.solid = solid
             part.touched = part.cut = True
-        report.floating_removed += len(small)
+        moved = sum(len(prisms) for prisms in received.values())
+        report.floating_removed += len(taken) - moved
+        report.seams_moved += moved
         report.floating_rounds += 1
-        cut_layers = {floating_layer(start.z, bed) for start in small}
+        if len(taken) < len(small):
+            # The bound is spent: what is left is counted by a last check of the cut
+            # layers, and no start more is taken out.
+            changed = FLOAT_CHANGE_MM3
+        cut_layers = {floating_layer(start.z, bed) for start, _ in taken}
         only = (
             frozenset(layer + over for layer in cut_layers for over in (0, 1, 2))
             if total == len(known)
@@ -685,6 +778,7 @@ def _left_as_found(report: ObjectRepair, unwritten: set[str]) -> None:
     report.trim_mm = 0.0
     report.floating_removed = report.floating_rounds = report.floating_left = 0
     report.floating_uncut = report.floating_unsized = 0
+    report.seams_moved = report.seams_left = 0
     report.floating_skipped = None
     report.parts = [
         PartRepair(
