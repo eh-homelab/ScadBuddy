@@ -14,9 +14,9 @@ public sealed record TextRun(string Text, bool Bold = false, bool Italic = false
 /// </summary>
 public static class TaskText
 {
-	// A link's target may hold one level of parentheses (https://host/a_(b)). Emphasis tries a
-	// link inside it whole first, so it ends at its own closing mark when it has one, not at a
-	// '_' or '*' in the link's address.
+	// A link's target may hold one level of parentheses (https://host/a_(b)). Emphasis takes a
+	// link inside it only whole, so a '_' or '*' in the link's address does not end it, and each
+	// link has one parse: an opening mark that never closes does not backtrack through the links.
 	const string Link = @"\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)";
 	const string LinkBody = @"\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\)";
 	const string Inner = @"((?:" + LinkBody + @"|(?!" + LinkBody + @").)+?)";
