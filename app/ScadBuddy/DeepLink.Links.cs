@@ -2,8 +2,8 @@ using System.Text.RegularExpressions;
 
 namespace ScadBuddy;
 
-// The pure part of DeepLink: which links are pairing links, the origin a pairing goes to, and
-// the question the app asks. It uses no MAUI type, so ScadBuddy.Tests compiles this file on its
+// The pure part of DeepLink: which links are pairing links, the origin a pairing goes to, the
+// question the app asks, and which links open in the app's web view. It uses no MAUI type, so ScadBuddy.Tests compiles this file on its
 // own (net10.0).
 public static partial class DeepLink
 {
@@ -52,6 +52,14 @@ public static partial class DeepLink
 
 	/// <summary>The origin with its host in ASCII (punycode), so a look-alike host never reads as another.</summary>
 	public static string OriginOf(Uri address) => $"{address.Scheme}://{address.IdnHost}{(address.IsDefaultPort ? "" : $":{address.Port}")}";
+
+	/// <summary>
+	/// Whether an http or https link opens in the app's web view: only on the web view's own
+	/// origin, both sides compared in punycode. Any other opens outside the app, so the NFC bridge
+	/// is never offered to another site.
+	/// </summary>
+	public static bool OpensInApp(Uri link, string ownOrigin) =>
+		link.Scheme is "http" or "https" && string.Equals(OriginOf(link), ownOrigin, StringComparison.OrdinalIgnoreCase);
 
 	/// <summary>
 	/// The question the app asks before it pairs: the claim's origin in punycode, and the app's

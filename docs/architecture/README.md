@@ -153,6 +153,9 @@ document's claim and the code. These specs and docs were not changed in this PR.
 - `:139` the service needs the `dataSync` type's permission / `TaskService` is a
   `connectedDevice` service with `FOREGROUND_SERVICE_CONNECTED_DEVICE` (#9551,
   `app/ScadBuddy/Platforms/Android/TaskService.cs`, `app/ScadBuddy/ServiceLife.cs` `ForegroundType`).
+- `:171-172` a `text` block rendered as plain paragraphs, lists and emphasis / its http(s)
+  links are tappable link text too, opened in the web view on its own origin and outside the app
+  otherwise (#10359, `app/ScadBuddy/TaskText.cs`, `app/ScadBuddy/DeepLink.Links.cs` `OpensInApp`).
 
 **Durable printing, agents and flows spec** (`…/2026-10-01-durable-printing-agents-flows-design.md`)
 

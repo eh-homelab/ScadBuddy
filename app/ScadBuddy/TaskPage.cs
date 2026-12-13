@@ -22,7 +22,7 @@ sealed class TaskPage : ContentPage
 	string key = Guid.NewGuid().ToString();
 	bool sending, closed;
 
-	TaskPage(DeviceTask task, IReadOnlyList<FieldSpec> fields)
+	TaskPage(DeviceTask task, IReadOnlyList<FieldSpec> fields, Action<Uri> openLink)
 	{
 		this.task = task;
 		this.fields = fields;
@@ -32,7 +32,7 @@ sealed class TaskPage : ContentPage
 		var stack = new VerticalStackLayout { Padding = new Thickness(16, 20, 16, 24), Spacing = 18 };
 		stack.Add(TaskTheme.Title(task.Title));
 		if (task.Place is { Length: > 0 } place) stack.Add(TaskTheme.Small("At " + place));
-		foreach (var block in TaskForm.Blocks(task)) stack.Add(ContextViews.For(block, task.Id));
+		foreach (var block in TaskForm.Blocks(task)) stack.Add(ContextViews.For(block, task.Id, openLink));
 		foreach (var field in fields)
 		{
 			var control = TaskControl.For(field, task.Id, this);
@@ -63,7 +63,7 @@ sealed class TaskPage : ContentPage
 	/// Opens a task: its native screen, or the web task screen when the app cannot draw it
 	/// (<c>native</c> false, a <c>ui</c> module, or a field the app does not know: never a half form).
 	/// </summary>
-	public static async Task Open(INavigation navigation, DeviceTask listed, Action<DeviceTask> openWeb, Page host)
+	public static async Task Open(INavigation navigation, DeviceTask listed, Action<DeviceTask> openWeb, Action<Uri> openLink, Page host)
 	{
 		DeviceTask? task;
 		try { task = await TaskInbox.Instance.Get(listed.Id); }
@@ -87,7 +87,7 @@ sealed class TaskPage : ContentPage
 			openWeb(task);
 			return;
 		}
-		await navigation.PushAsync(new TaskPage(task, fields));
+		await navigation.PushAsync(new TaskPage(task, fields, openLink));
 	}
 
 	// The page follows its task from its first appearing until it leaves the navigation stack,

@@ -122,7 +122,7 @@ public partial class MainPage : ContentPage
 	async void OnTasksClicked(object? sender, EventArgs e)
 	{
 		if (Navigation.NavigationStack.LastOrDefault() is TaskListPage) return;
-		await Navigation.PushAsync(new TaskListPage(OpenWeb));
+		await Navigation.PushAsync(new TaskListPage(OpenWeb, OpenLink));
 	}
 
 	/// <summary>A notification's tap: the task's own screen, over whatever is in front.</summary>
@@ -133,7 +133,7 @@ public partial class MainPage : ContentPage
 		var listed = TaskInbox.Instance.Open.FirstOrDefault(t => t.Id == id);
 		// A task not in the list yet (the list is read as the app opens): its id is enough to read it.
 		listed ??= new DeviceTask(id, "", "", [], [], null, null, "open", false, "/station", null);
-		await TaskPage.Open(Navigation, listed, OpenWeb, this);
+		await TaskPage.Open(Navigation, listed, OpenWeb, OpenLink, this);
 	}
 
 	/// <summary>A task the app cannot draw: the web task screen, in this page's web view, on its own origin.</summary>
@@ -141,6 +141,18 @@ public partial class MainPage : ContentPage
 	{
 		await Navigation.PopToRootAsync();
 		Web.Source = TaskForm.FallbackOf(OriginOf(url), task.FallbackUrl);
+	}
+
+	/// <summary>A link in a task's text (#10359): one on this page's origin opens in its web view, any other outside the app.</summary>
+	async void OpenLink(Uri link)
+	{
+		if (!DeepLink.OpensInApp(link, OriginOf(url)))
+		{
+			_ = Launcher.OpenAsync(link);
+			return;
+		}
+		await Navigation.PopToRootAsync();
+		Web.Source = link.AbsoluteUri;
 	}
 #else
 	void OnTasksClicked(object? sender, EventArgs e) { }
@@ -159,7 +171,7 @@ public partial class MainPage : ContentPage
 		}
 		if (target.Scheme is not ("http" or "https")) return;
 		// Both sides in punycode, so an international ScadBuddy host keeps its own links in the app.
-		if (string.Equals(DeepLink.OriginOf(target), OriginOf(url), StringComparison.OrdinalIgnoreCase)) return;
+		if (DeepLink.OpensInApp(target, OriginOf(url))) return;
 		e.Cancel = true;
 		_ = Launcher.OpenAsync(target);
 	}

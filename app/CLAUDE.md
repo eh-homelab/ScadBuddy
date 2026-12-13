@@ -159,7 +159,8 @@ That stays until a release key signs every build (the #8376 follow-up).
   `DeviceLink.Pair` claims the code.
 - `DeepLink.cs`: `scadbuddy://pair?url=<claim address>` (#8244; it replaced #8157's
   `scadbuddy://scan`). Its pure part (which links are accepted, `OriginOf`, the pairing
-  question) is `DeepLink.Links.cs`, which uses no MAUI type.
+  question, and `OpensInApp`: whether an http(s) link opens in the web view) is
+  `DeepLink.Links.cs`, which uses no MAUI type.
 - `DeviceProtocol.cs`: the pure part of the device link: the claim body, the stored pairing,
   the realtime socket's frames, a call's events (`tag_found`, `tag_progress`, `tag_lost`) and
   result, the tag dump, and the `nfc.write` record check. It uses no MAUI or Android type.
@@ -229,6 +230,13 @@ That stays until a release key signs every build (the #8376 follow-up).
     list. A task with `native` false, a `ui`, or a field `Fields` refuses opens
     `fallback_url` on the web view's own origin (`TaskForm.FallbackOf`). An answer keeps its
     `Idempotency-Key` across retries and takes a new one after a 422.
+  - #10359: a context `text` block's Markdown is parsed by `TaskText.cs` (pure, tested):
+    paragraphs, lists, emphasis and links. As the web's `Markdown.tsx`, a link is a link only for
+    an absolute http or https address; any other keeps its text as plain text. `ContextViews`
+    draws a link as underlined amber text that keeps its emphasis. A tap opens it in the web view
+    when it is on the web view's own origin (`DeepLink.OpensInApp`, the rule the web view's own
+    navigation uses too; `MainPage.OpenLink` closes the task screens first), else outside the app
+    (`Launcher`).
   - #8787: a tag or code-photo read that matches (`TaskForm.OutcomeOf`), and an uploaded photo,
     raise `TaskControl.Matched`; `TaskPage` then sends the answer by itself when
     `TaskForm.AutoSends` says so (every required field filled, no confirm, no

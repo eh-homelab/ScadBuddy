@@ -8,10 +8,12 @@ sealed class TaskListPage : ContentPage
 {
 	readonly VerticalStackLayout rows = new() { Spacing = 10 };
 	readonly Action<DeviceTask> openWeb;
+	readonly Action<Uri> openLink;
 
-	public TaskListPage(Action<DeviceTask> openWeb)
+	public TaskListPage(Action<DeviceTask> openWeb, Action<Uri> openLink)
 	{
 		this.openWeb = openWeb;
+		this.openLink = openLink;
 		Title = "Tasks";
 		TaskTheme.Page(this);
 		Content = new RefreshView
@@ -66,7 +68,7 @@ sealed class TaskListPage : ContentPage
 			if (!task.Native) text.Add(TaskTheme.Small("Opens in the web view"));
 			var card = TaskTheme.Card(text);
 			card.MinimumHeightRequest = TaskTheme.Touch + 12;
-			card.GestureRecognizers.Add(new TapGestureRecognizer { Command = new Command(async () => await TaskPage.Open(Navigation, task, openWeb, this)) });
+			card.GestureRecognizers.Add(new TapGestureRecognizer { Command = new Command(async () => await TaskPage.Open(Navigation, task, openWeb, openLink, this)) });
 			SemanticProperties.SetDescription(card, task.Title);
 			rows.Add(card);
 		}
