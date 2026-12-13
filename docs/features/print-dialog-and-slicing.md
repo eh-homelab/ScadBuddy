@@ -463,7 +463,9 @@ process (`file_facts.FactWorkers`, set in `slicing/component.py` `_run` with the
 layouts), before its readers ask: a native check (`print_run.check_print`) and the
 analyzers' context (`analyzers/gather.py` `_warm_model`) call `file_facts.warm`. A
 worker that fails leaves the file to the readers' own threads. A check on Bambuddy's
-path reads its file through Bambuddy's client and is not warmed.
+path reads its file through Bambuddy's client and is not warmed, and neither is a
+sliced file (`filaments_of` with `sliced`): the first read of its slots is in a
+thread.
 
 Plate fit's layout of a multi-plate file is waited for within the run's one wait
 (`RUN_GEOMETRY_WAIT_S`, shared with the mesh's): past it the report says
