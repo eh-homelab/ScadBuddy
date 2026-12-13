@@ -313,6 +313,27 @@ describe('the Scan button (#8550)', () => {
     expect(await screen.findByText(/Gold/)).toBeInTheDocument()
   })
 
+  it('fills a scan field from a tag that holds no code, by the spool the tag is on', async () => {
+    nfc = installNdefStub()
+    const { user, onSubmit } = draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { kinds: ['spool'] } } })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    await waitFor(() => expect(screen.getByLabelText(/Spool/)).toHaveValue('S-3'))
+    expect(screen.queryByText(/This tag holds no code/)).not.toBeInTheDocument()
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ spool: 'S-3' })
+  })
+
+  it('says a tag that holds no code is on no spool', async () => {
+    nfc = installNdefStub()
+    const { user } = draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { kinds: ['spool'] } } })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:99:88:77:66:55:44', records: [] })
+    expect(await screen.findByText('This tag is on no spool and names no place. Scan the label, or type the code.')).toBeInTheDocument()
+  })
+
   it('hands a tag with no code to onTag, and says it holds no code without onTag (#9030)', async () => {
     nfc = installNdefStub()
     const onRead = vi.fn()
