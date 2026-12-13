@@ -1665,13 +1665,15 @@ def _floating_layers(
             kept[index] = cut(index).printable
         return kept[index]
 
+    listed: dict[FloatingKind, int] = {"floating": 0, "seam": 0}
+
     def add(
         kind: FloatingKind, index: int, outline: Any, part: int | None, beside: int | None
     ) -> None:
         # Each kind has its own room, so neither finding is left with no place.
-        listed = sum(1 for start in found if (start.kind == "seam") == (kind == "seam"))
-        if listed >= (MAX_FLOATING_SEAMS if kind == "seam" else MAX_FLOATING_STARTS):
+        if listed[kind] >= (MAX_FLOATING_SEAMS if kind == "seam" else MAX_FLOATING_STARTS):
             return
+        listed[kind] += 1
         rings = _rings(outline)
         x0, y0, x1, y1 = outline.bounds()
         x, y = _centre(rings)
