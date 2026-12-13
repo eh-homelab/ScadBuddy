@@ -1141,8 +1141,8 @@ def test_the_work_bound_counts_every_part_and_the_seam_pass(
     spent: list[geometry._Work] = []
     init = geometry._Work.__init__
 
-    def watched(self: geometry._Work) -> None:
-        init(self)
+    def watched(self: geometry._Work, ends: float | None = None) -> None:
+        init(self, ends)
         spent.append(self)
 
     monkeypatch.setattr(geometry._Work, "__init__", watched)
@@ -1178,6 +1178,36 @@ def test_the_island_cap_of_a_layer_counts_every_part_alone_too(
     monkeypatch.setattr(geometry, "FLOAT_MAX_LAYER_ISLANDS", 16)
     assert floating_starts(one, low, high).truncated is False
     assert floating_starts(two, low, high).truncated is True
+
+
+def test_a_check_given_an_end_that_has_passed_is_skipped() -> None:
+    vertices, faces = _arrays(_dots())
+    low, high = vertices.min(axis=0), vertices.max(axis=0)
+    check = floating_starts([(vertices, faces)], low, high, ends=time.monotonic() - 1.0)
+    assert (check.starts, check.total, check.skipped) == ([], 0, "work")
+    assert floating_starts([(vertices, faces)], low, high, ends=geometry.float_deadline()).total
+
+
+def test_seams_and_starts_of_the_parts_together_are_listed_within_caps_of_their_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A block in mid-air and a seam over it: a full list of one kind leaves the
+    other its place."""
+    ledge = _joined(
+        _box((20, 20, 20)), _round(4, 5, (20, 10, 5), 256), _box((2, 2, 1), at=(30, 3, 3))
+    )
+    parts = [_part(ledge, "#FF0000", 1), _part(_round(0.5, 1, (24.5, 10, 5), 96), "#0000FF", 2)]
+    both = analyze_geometry(parts)
+    assert [start.kind for start in both.floating_starts] == ["floating", "seam"]
+    monkeypatch.setattr(geometry, "MAX_FLOATING_STARTS", 0)
+    seams = analyze_geometry(parts)
+    assert [start.kind for start in seams.floating_starts] == ["seam"]
+    assert (seams.floating_total, seams.floating_seams) == (2, 1)
+    monkeypatch.setattr(geometry, "MAX_FLOATING_STARTS", 100)
+    monkeypatch.setattr(geometry, "MAX_FLOATING_SEAMS", 0)
+    floats = analyze_geometry(parts)
+    assert [start.kind for start in floats.floating_starts] == ["floating"]
+    assert (floats.floating_total, floats.floating_seams) == (2, 1)
 
 
 def test_a_cut_that_does_not_close_skips_the_check() -> None:
