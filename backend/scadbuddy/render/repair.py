@@ -183,7 +183,7 @@ MAX_TRIANGLES = 4_000_000
 DECIMALS = 6
 #: Part of a repaired copy's key (`send.Target.key`): raise it when a change to the
 #: repair makes a copy an older one wrote wrong.
-REPAIR_VERSION = 7
+REPAIR_VERSION = 8
 
 PartSkip = Literal["painted", "negative", "placed", "shared", "not_closed", "empty"]
 FileSkip = Literal["layout", "too_large", "unreadable", "unavailable"]
@@ -621,7 +621,10 @@ def _trim(parts: Sequence[_Part], report: ObjectRepair) -> float:
 class _FloatBudget:
     """The triangles the floating check has read for one file, and when its checks
     must all have ended (:func:`~scadbuddy.render.geometry.float_deadline`, set at the
-    file's first check): one time for the file, however many objects and rounds."""
+    file's first check): one time for the file, however many objects and rounds. The
+    time between the checks counts too (the cuts, a later object's trim and merge),
+    so a late object's check can be skipped (``floating_skipped: work``) because the
+    earlier objects used the time."""
 
     triangles: int = 0
     ends: float | None = None
@@ -715,6 +718,7 @@ def _defloat(
         # What each part is given: the material its neighbour has inside the start's
         # cutter, and nothing of the air round it.
         given: dict[int, list[manifold3d.Manifold]] = {}
+        seams: list[tuple[int, int, manifold3d.Manifold]] = []
         for start, prism in taken:
             # A seam's two parts are of `parts`: the check saw no other.
             if (
@@ -724,12 +728,16 @@ def _defloat(
                 and max(start.part, start.beside) < len(parts)
             ):
                 received.setdefault(start.beside, []).append(prism)
-                given.setdefault(start.beside, []).append(prism ^ parts[start.part].solid)
+                seams.append((start.part, start.beside, prism))
             else:
                 cutters.append(prism)
         cutter = (
             manifold3d.Manifold.batch_boolean(cutters, manifold3d.OpType.Add) if cutters else None
         )
+        for source, beside, prism in seams:
+            # Less what this round cuts out of every part: none of it comes back.
+            material = parts[source].solid if cutter is None else parts[source].solid - cutter
+            given.setdefault(beside, []).append(prism ^ material)
         for index, part in enumerate(parts):
             # A part loses every start but the ones it is given.
             lost = [
