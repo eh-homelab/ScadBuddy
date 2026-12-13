@@ -40,7 +40,7 @@ public class TaskTextTests
 	}
 
 	[Theory]
-	[InlineData("javascript:alert(1)")]
+	[InlineData("javascript:alert%281%29")]
 	[InlineData("scadbuddy:spool:00000000-0000-0000-0000-000000000000")]
 	[InlineData("mailto:someone@sb.example")]
 	[InlineData("file:///etc/passwd")]
