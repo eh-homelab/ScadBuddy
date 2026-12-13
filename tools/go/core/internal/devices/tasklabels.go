@@ -56,7 +56,7 @@ func (s *Store) taskLabels(r *http.Request, d Device) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	refs, ok := labelsBlockAt(t, q.Get("block"))
+	refs, index, ok := labelsBlockAt(t, q.Get("block"))
 	if !ok {
 		return nil, notFound("block")
 	}
@@ -67,7 +67,6 @@ func (s *Store) taskLabels(r *http.Request, d Device) (any, error) {
 	// A press again while the first still runs (the phone gave up waiting) would print the
 	// labels twice. Once the first has ended, a press is a reprint.
 	// The key is the parsed index, so block=1 and block=01 are one block.
-	index, _ := strconv.Atoi(q.Get("block"))
 	busy := d.ID + "/" + t.ID + "/" + strconv.Itoa(index)
 	if _, running := s.labelsBusy.LoadOrStore(busy, struct{}{}); running {
 		return nil, httpx.WithReason(http.StatusConflict,
@@ -103,26 +102,27 @@ func (s *Store) taskLabels(r *http.Request, d Device) (any, error) {
 	return &crud.Reply{Status: http.StatusAccepted, Value: labelsSent{Sent: sent, Labels: len(refs)}}, nil
 }
 
-// labelsBlockAt is the entries of the print_labels block at index of t's context.
-func labelsBlockAt(t DeviceTask, index string) ([]string, bool) {
+// labelsBlockAt is the entries of the print_labels block at index of t's context, and the
+// index as a number.
+func labelsBlockAt(t DeviceTask, index string) ([]string, int, bool) {
 	i, err := strconv.Atoi(index)
 	if err != nil || i < 0 || i >= len(t.Context) {
-		return nil, false
+		return nil, 0, false
 	}
 	m, _ := t.Context[i].(map[string]any)
 	list, _ := m[labelsBlock].([]any)
 	if len(m) != 1 || len(list) == 0 {
-		return nil, false
+		return nil, 0, false
 	}
 	refs := make([]string, 0, len(list))
 	for _, raw := range list {
 		ref, ok := raw.(string)
 		if !ok {
-			return nil, false
+			return nil, 0, false
 		}
 		refs = append(refs, ref)
 	}
-	return refs, true
+	return refs, i, true
 }
 
 // labelTargets are the spools' and places' ids the entries name, in their order. An id goes
