@@ -29,7 +29,7 @@ A field that is not the type it should be reads as absent, never as a failed sta
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -48,6 +48,7 @@ from scadbuddy.bambuddy.models import (
     PrinterStatus,
     Reading,
 )
+from scadbuddy.printers.ams_types import is_rack, rack_tray, type_of_info
 from scadbuddy.printers.lan_models import LanReport
 from scadbuddy.printers.models import PrinterRow
 
@@ -123,10 +124,13 @@ def _presence_bits(block: dict[str, Any]) -> int | None:
     return bits
 
 
-def _presence_bit(ams_id: int, tray_id: int) -> int | None:
+def _presence_bit(ams_id: int, tray_id: int, ams_type: int | None = None) -> int | None:
     """Where a tray's presence is in ``tray_exist_bits``: ``ams_id * 4 + tray`` for an
-    AMS (0-15, the A2L folded to 6), ``16 + (ams_id - 128)`` for an AMS-HT (128-135);
-    ``None`` for any other unit, whose layout is unknown (Bambuddy
+    AMS (0-15, the A2L folded to 6), ``16 + (ams_id - 128)`` for an AMS-HT (128-135), for
+    any other id a rack AMS's slot by its type (`ams_types.rack_tray`, Bambu Studio's
+    ``DevAmsTray::get_tray_flag_bit``; prod's H3C on 2026-12-13 reported ``15f0000000``
+    with its AMS-3H's slots 0-4, 6 and 8 holding a spool, #10306); ``None`` for any other
+    unit, whose layout is unknown (Bambuddy
     ``apply_tray_exist_bits``, ``bambu_mqtt.py:216-330`` at ``0d427510``, which checked the
     HT's against OrcaSlicer ``DevFilaSystem.cpp`` and a live H2D capture). Not yet
     measured on our H2C: the LAN fixture is synthetic (plan 2026-10-16 Task 7).
@@ -138,7 +142,7 @@ def _presence_bit(ams_id: int, tray_id: int) -> int | None:
         return 16 + (unit - 128)
     if 0 <= unit <= 15:
         return unit * 4 + tray_id
-    return None
+    return rack_tray(ams_type, tray_id)
 
 
 def ams_units(report: dict[str, Any]) -> list[AmsUnit]:
@@ -162,6 +166,7 @@ def ams_units(report: dict[str, Any]) -> list[AmsUnit]:
                 **entry,
                 "humidity": entry.get("humidity_raw"),
                 "humidity_level": entry.get("humidity"),
+                "ams_type": type_of_info(entry.get("info")),
                 "tray": _trays(entry.get("tray")),
             },
         )
@@ -173,13 +178,13 @@ def ams_units(report: dict[str, Any]) -> list[AmsUnit]:
         bit
         for unit in found
         for tray in unit.tray
-        if (bit := _presence_bit(unit.id, tray.id)) is not None
+        if (bit := _presence_bit(unit.id, tray.id, unit.ams_type)) is not None
     )
     for unit in found:
         # Bambuddy annotates the same ``exists`` (``annotate_exists=True``), which
         # `trays._filled` reads as a veto; a shared bit leaves both trays unknown.
         for index, tray in enumerate(unit.tray):
-            bit = _presence_bit(unit.id, tray.id)
+            bit = _presence_bit(unit.id, tray.id, unit.ams_type)
             if bit is not None and claims[bit] == 1:
                 unit.tray[index] = tray.model_copy(update={"exists": bool(bits >> bit & 1)})
     return found
@@ -317,10 +322,24 @@ def _active_extruder(report: dict[str, Any]) -> int:
 SNOW_NONE = 0xFFFF
 
 
-def decode_snow(value: Any) -> tuple[int, int] | None:
+def rack_units(report: Mapping[str, Any]) -> frozenset[int]:
+    """The ids of the units whose ``info`` gives a rack AMS type (`ams_types.is_rack`)."""
+    block = report.get("ams")
+    units = block.get("ams") if isinstance(block, dict) else None
+    return frozenset(
+        unit_id
+        for entry in _list(units)
+        if isinstance(entry, dict)
+        and is_rack(type_of_info(entry.get("info")))
+        and (unit_id := _int(entry.get("id"))) is not None
+    )
+
+
+def decode_snow(value: Any, racks: Collection[int] = ()) -> tuple[int, int] | None:
     """The ``(ams_id, slot)`` an extruder's ``snow`` names: ``ams_id << 8 | slot``, an AMS
-    0-3 by its slot's low two bits and an AMS-HT 128-135 as slot 0, as Bambuddy's
-    ``decode_wire_slot`` reads it:
+    0-3 by its slot's low two bits, an AMS-HT 128-135 as slot 0 and a slot of a rack AMS
+    (``racks``, `rack_units`) as it is (v1.4.0, ``tray_ids.py`` L451-L453 at ``a3b38bce``),
+    as Bambuddy's ``decode_wire_slot`` reads it:
     https://github.com/maziggy/bambuddy/blob/d3be761f3bd0b6bac78045dc53599331d64c3672/backend/app/utils/tray_ids.py#L349-L374
     ``None`` for ``SNOW_NONE`` and for what it cannot decode. An external holder (high
     byte 254 or 255) is ``None`` too: ``decode_wire_slot`` reads 0xFEFF as Ext-R, but the
@@ -338,6 +357,8 @@ def decode_snow(value: Any) -> tuple[int, int] | None:
         return ams_id, slot & 0x03
     if 128 <= ams_id <= 135:
         return ams_id, 0
+    if ams_id in racks:
+        return ams_id, slot
     return None
 
 
@@ -371,8 +392,9 @@ def extruder_loaded(report: dict[str, Any]) -> list[tuple[int, int] | None]:
     reads ``snow`` only from two extruders' entries (``bambu_mqtt.py`` L3551-L3575 and
     the unload's dual-nozzle gate at L8473-L8493, d3be761f): nobody has read a
     single-nozzle printer's ``snow``, so one with one entry keeps ``tray_now``."""
+    racks = rack_units(report)
     by_id = {
-        key: decode_snow(entry["snow"])
+        key: decode_snow(entry["snow"], racks)
         for key, entry in extruder_entries(report).items()
         if "snow" in entry
     }
@@ -418,13 +440,14 @@ def printer_sensors(report: dict[str, Any]) -> PrinterSensors:
     from an H2C ``pushall`` (firmware 01.03.00.00, read 2026-12-01 with
     `.claude/skills/h2c-print-from-scadbuddy/scripts/printer_report.py`); a field that is
     absent or not the type it should be reads as ``None`` or empty."""
+    racks = rack_units(report)
     extruders = [
         ExtruderReading(
             id=key,
             heater=split_temp(entry.get("temp")) or Heater(),
-            slot_now=decode_snow(entry.get("snow")),
-            slot_previous=decode_snow(entry.get("spre")),
-            slot_target=decode_snow(entry.get("star")),
+            slot_now=decode_snow(entry.get("snow"), racks),
+            slot_previous=decode_snow(entry.get("spre"), racks),
+            slot_target=decode_snow(entry.get("star"), racks),
             stat=_code(entry.get("stat")),
         )
         for key, entry in sorted(extruder_entries(report).items())

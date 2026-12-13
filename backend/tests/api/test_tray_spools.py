@@ -375,12 +375,15 @@ def test_a_printer_deleted_during_the_link_is_404_not_500(
     assert answer.status_code == 404, answer.text
 
 
-@pytest.mark.parametrize(("ams_id", "tray_id"), [(60, 0), (0, 4), (128, 1), (255, 2), (200, 0)])
+@pytest.mark.parametrize(
+    ("ams_id", "tray_id"), [(60, 0), (0, 4), (128, 1), (255, 2), (200, 0), (32, 9)]
+)
 def test_a_unit_no_printer_has_is_422(
     client: TestClient, lan_printer: str, ams_id: int, tray_id: int
 ) -> None:
     """#4336 review M1: AMS 0-15 with trays 0-3, an AMS-HT 128-135 with tray 0, the
-    external holders 255 with trays 0-1 (`trays.unit_label`'s spaces)."""
+    external holders 255 with trays 0-1, and a rack AMS with the trays its printer reports
+    (#10306): the fixture's printer reports none."""
     assert client.put(_path(lan_printer, ams_id, tray_id), json=_ANY).status_code == 422
     assert client.delete(_path(lan_printer, ams_id, tray_id)).status_code == 422
 

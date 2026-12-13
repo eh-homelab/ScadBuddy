@@ -143,6 +143,9 @@ def test_a_tray_goes_by_a_negative_id_that_names_it() -> None:
 def test_trays_are_named_as_bambuddy_names_them() -> None:
     assert tray_label(3, 3) == "AMS-D slot 4"
     assert tray_label(128, 0) == "HT-A"
+    # #10306: a rack AMS by its reported type, as Bambu Studio names it; with no type, its id.
+    assert tray_label(32, 1, ams_type=6) == "AMS-3H slot 2"
+    assert tray_label(32, 1) == "Unit 32 slot 2"
     assert tray_label(255, 0) == "External slot 1"
 
 

@@ -31,7 +31,7 @@ from fastapi import status as http
 from scadbuddy.api.filament import nudge_after_write, tray_on_span
 from scadbuddy.api.operations import IdempotencyKey
 from scadbuddy.bambuddy.catalogue import Catalogue
-from scadbuddy.bambuddy.models import AmsTray, PrinterStatus
+from scadbuddy.bambuddy.models import AmsTray, AmsUnit, PrinterStatus
 from scadbuddy.bambuddy.trays import (
     EXTERNAL,
     every_tray,
@@ -39,6 +39,7 @@ from scadbuddy.bambuddy.trays import (
     tray_label,
     tray_rgba,
     unit_label,
+    unit_type,
 )
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import models as m
@@ -69,6 +70,7 @@ from scadbuddy.printers.lan_commands import (
 from scadbuddy.printers.lan_models import BUSY_STATES
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.native import LanCommands, command_response, lan_row, live_status
+from scadbuddy.printers.reports import report_status
 from scadbuddy.printers.store import printer_uuid
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.component import SlicingDep
@@ -122,6 +124,18 @@ async def _owner(printers: PrintersDep, printer_id: str) -> UUID:
     if row is None:
         raise ApiError(http.HTTP_404_NOT_FOUND, f"no printer {printer_id}")
     return UUID(row.id)
+
+
+async def _reported_units(printers: PrintersDep, printer_id: str, ams_id: int) -> list[AmsUnit]:
+    """The units of the printer's last stored report, read only for a unit whose id does
+    not tell its slots (`ams_slots.fixed_unit`); none without a report."""
+    if sc.fixed_unit(ams_id) or printer_uuid(printer_id) is None:
+        return []
+    row = await asyncio.to_thread(printers.store.get, printer_id)
+    report = None if row is None else await asyncio.to_thread(printers.reports.get, row.id)
+    if row is None or report is None:
+        return []
+    return report_status(row, report, now=datetime.now(UTC)).ams
 
 
 def _wired[T](make: Callable[[], T]) -> T:
@@ -279,7 +293,7 @@ async def get_printer_ams(
         units.setdefault(ams_id, []).append(
             sc.SlotView(
                 tray_id=tray.id,
-                label=tray_label(ams_id, tray.id),
+                label=tray_label(ams_id, tray.id, unit_type(status, ams_id)),
                 filled=(ams_id, tray.id) in held,
                 loaded=sc.is_loaded(status, ams_id, tray.id),
                 material=(tray.tray_type or "").strip() or None,
@@ -307,8 +321,10 @@ async def get_printer_ams(
 
     def label(ams_id: int) -> str | None:
         place = places.get(ams_id)
-        default = f"{row.name} {unit_label(ams_id)}"
-        return None if place is None or place.name == default else place.name
+        # The place's own default, which names the unit by its id alone (`place_label`), or
+        # the name a unit outside the known ranges was given before #10306 (`_old_default`).
+        defaults = {f"{row.name} {unit_label(ams_id)}", f"{row.name} {_old_default(ams_id)}"}
+        return None if place is None or place.name in defaults else place.name
 
     return sc.AmsView(
         printer_id=row.id,
@@ -323,7 +339,7 @@ async def get_printer_ams(
         units=[
             sc.AmsUnitView(
                 ams_id=ams_id,
-                unit=unit_label(ams_id),
+                unit=unit_label(ams_id, unit_type(status, ams_id)),
                 label=label(ams_id),
                 place_id=None if ams_id not in places else places[ams_id].id,
                 place_name=None if ams_id not in places else places[ams_id].name,
@@ -374,6 +390,7 @@ async def get_printer_slot_preset_choices(
 ) -> sc.SlotPresetChoices:
     sc.known_slot(ams_id, tray_id)
     row, status = await _reach(printers, printer_id)
+    sc.known_slot(ams_id, tray_id, status.ams)
     model = sc.preset_model(row)
     nozzle = sc.nozzle_of(status, ams_id, tray_id)
     extruder = sc.slot_extruder(status, ams_id, tray_id)
@@ -471,6 +488,7 @@ async def configure_printer_slot(
 ) -> Response:
     sc.known_slot(ams_id, tray_id)
     row, status = await _reach(printers, printer_id)
+    sc.known_slot(ams_id, tray_id, status.ams)
     if (resent := await _resent(commands, row, "configure", idempotency_key)) is not None:
         return resent
     spool: m.Spool | None = None
@@ -506,6 +524,7 @@ async def configure_printer_slot(
                 tray_id,
                 external_count=len(status.vt_tray),
                 printer_id=row.id,
+                rack=sc.rack_unit(status, ams_id),
             )
         )
         return LanCommandRun(commands=configure, answer=sent.model_dump(mode="json"))
@@ -551,12 +570,20 @@ async def reset_printer_slot(
 ) -> Response:
     sc.known_slot(ams_id, tray_id)
     row, status = await _reach(printers, printer_id)
+    sc.known_slot(ams_id, tray_id, status.ams)
     # A resend clears no preset again: one saved since stands (P43).
     if (resent := await _resent(commands, row, "reset", idempotency_key)) is not None:
         return resent
 
     def build(_tray: AmsTray) -> LanCommandRun:
-        slot = _wired(lambda: wire_slot(ams_id, tray_id, external_count=len(status.vt_tray)))
+        slot = _wired(
+            lambda: wire_slot(
+                ams_id,
+                tray_id,
+                external_count=len(status.vt_tray),
+                rack=sc.rack_unit(status, ams_id),
+            )
+        )
         payload = _wired(lambda: ams_reset(slot, sc.SEQ))
         return _one(row, "ams_filament_setting", payload, _sent(ams_id, tray_id, "reset"))
 
@@ -596,17 +623,22 @@ async def refresh_printer_slot(
     if ams_id == EXTERNAL:
         raise sc.invalid("an external holder has no RFID reader to refresh")
     row, status = await _reach(printers, printer_id)
+    sc.known_slot(ams_id, tray_id, status.ams)
     if (resent := await _resent(commands, row, "refresh", idempotency_key)) is not None:
         return resent
 
     def build(_tray: AmsTray) -> LanCommandRun:
-        payload = _wired(lambda: ams_get_rfid(ams_id, tray_id, sc.SEQ))
+        payload = _wired(
+            lambda: ams_get_rfid(ams_id, tray_id, sc.SEQ, rack=sc.rack_unit(status, ams_id))
+        )
         return _one(row, "ams_get_rfid", payload, _sent(ams_id, tray_id, "refresh"))
 
     return await _send(commands, row, status, "refresh", ams_id, tray_id, idempotency_key, build)
 
 
 def _global(ams_id: int, tray_id: int) -> int:
+    if not sc.fixed_unit(ams_id):
+        raise sc.invalid(f"ScadBuddy cannot load or unload unit {ams_id} yet (#10333)")
     tray = sc.global_tray(ams_id, tray_id)
     if tray is None:
         raise sc.invalid(f"AMS {ams_id} cannot be loaded or unloaded: only AMS 0-3 have a tray id")
@@ -626,7 +658,8 @@ async def _temps(printers: PrintersDep, row: PrinterRow) -> tuple[int, int]:
     summary="Load filament from an AMS slot",
     description=(
         "The printer feeds the slot's filament to its hotend. AMS 0-3, an AMS-HT or an"
-        " external holder (422 for an AMS past 3). Also 409 `tray_empty` (no spool in it),"
+        " external holder (422 for an AMS past 3 or a rack AMS slot). Also 409 `tray_empty`"
+        " (no spool in it),"
         " `already_loaded` (an extruder feeds from it now) and `extruder_unknown` (with the"
         " Filament Track Switch, the report does not say which hotend it feeds)."
         + STATE_FIRST
@@ -644,6 +677,7 @@ async def load_printer_slot(
     sc.known_slot(ams_id, tray_id)
     target = _global(ams_id, tray_id)
     row, status = await _reach(printers, printer_id)
+    sc.known_slot(ams_id, tray_id, status.ams)
     if (resent := await _resent(commands, row, "load", idempotency_key)) is not None:
         return resent
     _, right = await _temps(printers, row)
@@ -682,7 +716,7 @@ async def load_printer_slot(
     description=(
         "The printer pulls back the filament its hotend takes from the slot. 409 `not_loaded`"
         " when no extruder is loaded from it (Ext-R's loaded state cannot be told, so it"
-        " is always refused); 422 for an AMS past 3." + STATE_FIRST + PRINTER
+        " is always refused); 422 for an AMS past 3 or a rack AMS slot." + STATE_FIRST + PRINTER
     ),
 )
 async def unload_printer_slot(
@@ -696,6 +730,7 @@ async def unload_printer_slot(
     sc.known_slot(ams_id, tray_id)
     source = _global(ams_id, tray_id)
     row, status = await _reach(printers, printer_id)
+    sc.known_slot(ams_id, tray_id, status.ams)
     if (resent := await _resent(commands, row, "unload", idempotency_key)) is not None:
         return resent
     nozzle, _ = await _temps(printers, row)
@@ -730,6 +765,8 @@ async def set_printer_slot_preset(
 ) -> sc.SavedSlotPreset:
     sc.known_slot(ams_id, tray_id)
     owner = await _owner(printers, printer_id)
+    if not sc.fixed_unit(ams_id):
+        sc.known_slot(ams_id, tray_id, await _reported_units(printers, printer_id, ams_id))
     return await asyncio.to_thread(
         printers.command_data.set_slot_preset, owner, ams_id, tray_id, body
     )
@@ -753,12 +790,28 @@ async def clear_printer_slot_preset(
 ) -> None:
     sc.known_slot(ams_id, tray_id)
     owner = await _owner(printers, printer_id)
+    if not sc.fixed_unit(ams_id):
+        sc.known_slot(ams_id, tray_id, await _reported_units(printers, printer_id, ams_id))
     await asyncio.to_thread(printers.command_data.clear_slot_preset, owner, ams_id, tray_id)
 
 
-def _unit(ams_id: int) -> None:
-    if not (0 <= ams_id <= 15 or 128 <= ams_id <= 135):
-        raise sc.invalid(f"no printer has AMS {ams_id}: an AMS is 0-15, an AMS-HT 128-135")
+def _old_default(ams_id: int) -> str:
+    """The unit name places were given before #10306, which read every id under 128 as an
+    AMS letter and every other one but 255 as an AMS-HT: prod's H3C's AMS-3H, unit 32, has
+    the place "<printer> AMS-a" (measured 2026-12-13)."""
+    if ams_id >= 128 and ams_id != EXTERNAL:
+        return f"HT-{chr(65 + ams_id - 128)}"
+    return f"AMS-{chr(65 + ams_id)}"
+
+
+def _unit(ams_id: int, units: list[AmsUnit]) -> None:
+    """422 for a unit no printer has: an AMS 0-15, an AMS-HT 128-135, or a unit the
+    printer's report (``units``) gives a rack AMS type (`ams_slots.rack_in`)."""
+    if not (0 <= ams_id <= 15 or 128 <= ams_id <= 135 or sc.rack_in(units, ams_id)):
+        raise sc.invalid(
+            f"no printer has AMS {ams_id}: an AMS is 0-15, an AMS-HT 128-135, a rack AMS a"
+            " unit its printer reports"
+        )
 
 
 def _name_place(
@@ -793,8 +846,8 @@ async def set_printer_ams_label(
     ams_id: AmsId,
     body: sc.AmsLabelBody,
 ) -> sc.AmsLabelSaved:
-    _unit(ams_id)
     owner = await _owner(printers, printer_id)
+    _unit(ams_id, await _reported_units(printers, printer_id, ams_id))
     place, problem = await asyncio.to_thread(_name_place, filament, owner, ams_id, body.label)
     return sc.AmsLabelSaved(ams_id=ams_id, label=body.label, place=place, place_problem=problem)
 
@@ -811,7 +864,7 @@ async def clear_printer_ams_label(
     printer_id: str,
     ams_id: AmsId,
 ) -> sc.AmsLabelSaved:
-    _unit(ams_id)
     owner = await _owner(printers, printer_id)
+    _unit(ams_id, await _reported_units(printers, printer_id, ams_id))
     place, problem = await asyncio.to_thread(_name_place, filament, owner, ams_id, None)
     return sc.AmsLabelSaved(ams_id=ams_id, label=None, place=place, place_problem=problem)

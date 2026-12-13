@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict
 
 from scadbuddy.api.filament import actor, nudge_after_write, tray_on_span
 from scadbuddy.auth.component import CallerDep
-from scadbuddy.bambuddy.trays import EXTERNAL, occupied_trays, seen_trays, tray_label
+from scadbuddy.bambuddy.trays import occupied_trays, seen_trays, tray_label, unit_type
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.idempotency import (
     MaybeIdempotencyKey,
@@ -36,6 +36,7 @@ from scadbuddy.filament import models as m
 from scadbuddy.filament.catalog import CatalogKeyEmptyError, CatalogRefError
 from scadbuddy.filament.component import FilamentDep
 from scadbuddy.filament.inventory import TrayColourError
+from scadbuddy.printers import ams_slots as sc
 from scadbuddy.printers.component import PrintersDep
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.reports import report_status
@@ -61,24 +62,6 @@ class TraySpoolLink(BaseModel):
 
 def _no_printer(printer_id: str) -> ApiError:
     return ApiError(status.HTTP_404_NOT_FOUND, f"no printer {printer_id}")
-
-
-def _known_slot(ams_id: int, tray_id: int) -> None:
-    """422 for a unit or slot no printer has (#4336 review M1): an AMS 0-15 with slots
-    0-3, an AMS-HT 128-135 with slot 0, the external holders 255 with 0-1, the spaces
-    `trays.unit_label` names."""
-    if 0 <= ams_id <= 15:
-        known = tray_id <= 3
-    elif 128 <= ams_id <= 135:
-        known = tray_id == 0
-    else:
-        known = ams_id == EXTERNAL and tray_id <= 1
-    if not known:
-        raise ApiError(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            f"no printer has unit {ams_id} slot {tray_id}: an AMS is 0-15 with slots 0-3, an"
-            " AMS-HT 128-135 with slot 0, and the external holders 255 with slots 0-1",
-        )
 
 
 async def _row(printers: PrintersDep, printer_id: str) -> PrinterRow:
@@ -108,12 +91,14 @@ async def _tray(
             f"{row.name} has not reported its trays over the LAN yet",
         )
     status_now = report_status(row, report, now=datetime.now(UTC))
+    sc.known_slot(ams_id, tray_id, status_now.ams)
     found = seen_trays(status_now) if typed else occupied_trays(status_now)
     tray = next((t for t in found if (t.ams_id, t.tray_id) == (ams_id, tray_id)), None)
     if tray is None:
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            f"{row.name}'s last report does not show {tray_label(ams_id, tray_id)} filled",
+            f"{row.name}'s last report does not show"
+            f" {tray_label(ams_id, tray_id, unit_type(status_now, ams_id))} filled",
         )
     return tray
 
@@ -161,7 +146,7 @@ async def put_tray_spool(
     tray_id: TrayId,
     body: TraySpoolLink,
 ) -> m.Spool:
-    _known_slot(ams_id, tray_id)
+    sc.known_slot(ams_id, tray_id)
     row = await _row(printers, printer_id)
     tray = await _tray(printers, row, ams_id, tray_id, typed=False)
     who = actor(caller)
@@ -193,8 +178,12 @@ async def delete_tray_spool(
     ams_id: AmsId,
     tray_id: TrayId,
 ) -> Response:
-    _known_slot(ams_id, tray_id)
+    sc.known_slot(ams_id, tray_id)
     row = await _row(printers, printer_id)
+    if not sc.fixed_unit(ams_id):
+        report = await asyncio.to_thread(printers.reports.get, row.id)
+        units = [] if report is None else report_status(row, report, now=datetime.now(UTC)).ams
+        sc.known_slot(ams_id, tray_id, units)
     await asyncio.to_thread(
         filament.inventory.unlink, UUID(row.id), ams_id, tray_id, actor=actor(caller)
     )
@@ -233,7 +222,7 @@ async def new_tray_spool(
 ) -> JSONResponse:
     who = actor(caller)
     key = f"{who}\x1f{required_key(idempotency_key)}"
-    _known_slot(ams_id, tray_id)
+    sc.known_slot(ams_id, tray_id)
     asked = {"printer_id": printer_id, "ams_id": ams_id, "tray_id": tray_id}
 
     def first() -> Replay | None:

@@ -200,7 +200,7 @@ def _reason(tray: SeenTray, holder: m.Spool, assigned: m.Spool) -> str:
     """A reconcile move's ``data.reason``: what the tray reports, what the placed spool
     is, and what Bambuddy assigns."""
     return (
-        f"{tray_label(tray.ams_id, tray.tray_id)} reports {tray.material}"
+        f"{tray_label(tray.ams_id, tray.tray_id, tray.ams_type)} reports {tray.material}"
         f" {tray.rgba or tray.colour or 'with no colour'}; #{holder.number} is"
         f" {holder.names.material or 'no material'}"
         f" {holder.effective.rgba or 'with no colour'}, and Bambuddy assigns"
@@ -673,7 +673,7 @@ class FilamentInventory:
                     m.InventoryTray(
                         ams_id=tray.ams_id,
                         tray_id=tray.tray_id,
-                        label=tray_label(tray.ams_id, tray.tray_id),
+                        label=tray_label(tray.ams_id, tray.tray_id, tray.ams_type),
                         material=tray.material or None,
                         rgba=tray.rgba,
                         spool_id=spool_id,

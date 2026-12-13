@@ -714,6 +714,9 @@ class AmsUnit(BambuddyModel):
     temp: float | None = None
     is_ams_ht: bool = False
     module_type: str = ""
+    #: The unit's type, Bambu Studio's ``DevAmsType`` (`printers/ams_types.py`), from bits
+    #: 0-3 of its report's ``info``; ``None`` when the report gives none.
+    ams_type: int | None = None
     #: Minutes of drying left; 0 or absent when the unit is not drying. An AMS-HT that
     #: dries refuses ``ams_filament_setting`` (#9245, `ams_slots.guard`).
     dry_time: int | None = None

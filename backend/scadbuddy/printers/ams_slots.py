@@ -34,10 +34,18 @@ from scadbuddy.bambuddy.models import (
     PrinterStatus,
     Reading,
 )
-from scadbuddy.bambuddy.trays import EXTERNAL, seen_trays, tray_at, tray_label, unit_label
+from scadbuddy.bambuddy.trays import (
+    EXTERNAL,
+    seen_trays,
+    tray_at,
+    tray_label,
+    unit_label,
+    unit_type,
+)
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import models as m
 from scadbuddy.filament.presets import preset_for
+from scadbuddy.printers.ams_types import is_rack
 from scadbuddy.printers.lan_command_models import (
     LanCommandInput,
     LanCommandOutcome,
@@ -359,25 +367,55 @@ def invalid(detail: str) -> ApiError:
     return ApiError(http.HTTP_422_UNPROCESSABLE_CONTENT, detail)
 
 
-def known_slot(ams_id: int, tray_id: int) -> None:
+def fixed_unit(ams_id: int) -> bool:
+    """Whether the id alone tells a unit's slots: an AMS 0-15, an AMS-HT 128-135, the
+    external holders 255. Any other unit is told by the printer's report (`known_slot`)."""
+    return 0 <= ams_id <= 15 or 128 <= ams_id <= 135 or ams_id == EXTERNAL
+
+
+def known_slot(ams_id: int, tray_id: int, units: Sequence[AmsUnit] | None = None) -> None:
     """422 for a unit or slot no printer has: an AMS 0-15 with slots 0-3, an AMS-HT
-    128-135 with slot 0, the external holders 255 with slots 0-1."""
+    128-135 with slot 0, the external holders 255 with slots 0-1. Any other unit must be
+    one the printer reports (``units``) as a rack AMS (its ``info`` type,
+    `ams_types.is_rack`), with that slot among its trays (#10306). Without ``units`` such a
+    unit passes, and the caller checks it again once it has read the report."""
     if 0 <= ams_id <= 15:
         known = 0 <= tray_id <= 3
     elif 128 <= ams_id <= 135:
         known = tray_id == 0
+    elif ams_id == EXTERNAL:
+        known = tray_id in (0, 1)
+    elif units is None:
+        return
     else:
-        known = ams_id == EXTERNAL and tray_id in (0, 1)
+        unit = next((u for u in units if u.id == ams_id), None)
+        known = (
+            unit is not None
+            and is_rack(unit.ams_type)
+            and any(tray.id == tray_id for tray in unit.tray)
+        )
     if not known:
         raise invalid(
             f"no printer has unit {ams_id} slot {tray_id}: an AMS is 0-15 with slots 0-3, an"
-            " AMS-HT 128-135 with slot 0, and the external holders 255 with slots 0-1"
+            " AMS-HT 128-135 with slot 0, a rack AMS the slots its printer reports, and the"
+            " external holders 255 with slots 0-1"
         )
+
+
+def rack_unit(status: PrinterStatus, ams_id: int) -> bool:
+    """Whether the printer reports unit ``ams_id`` as a rack AMS (`rack_in`)."""
+    return rack_in(status.ams, ams_id)
+
+
+def rack_in(units: Sequence[AmsUnit], ams_id: int) -> bool:
+    """Whether ``units`` hold unit ``ams_id`` with a rack AMS type (`ams_types.is_rack`)."""
+    return any(unit.id == ams_id and is_rack(unit.ams_type) for unit in units)
 
 
 def global_tray(ams_id: int, tray_id: int) -> int | None:
     """The global tray id of load, unload and ``tray_now`` (Bambuddy ``routes/printers.py``
-    line 4767, v1.3.1), or ``None`` for a unit with none known (an AMS past 3)."""
+    line 4767, v1.3.1), or ``None`` for a unit with none known: an AMS past 3, and a rack
+    AMS, whose printer reports ``tray_now`` as the raw slot (#10333)."""
     if ams_id == EXTERNAL:
         return EXTERNAL_TRAY + tray_id
     if 128 <= ams_id <= 135:
@@ -433,7 +471,7 @@ def guard(status: PrinterStatus, action: Action, ams_id: int, tray_id: int) -> A
     """The slot, once the stored report says ``action`` is safe now (R-7276-12); else a
     409 with a ``code``."""
     name = status.name or "the printer"
-    slot = tray_label(ams_id, tray_id)
+    slot = tray_label(ams_id, tray_id, unit_type(status, ams_id))
     if not status.connected:
         raise refused("printer_offline", f"ScadBuddy has no fresh report from {name}")
     if status.state in BUSY_STATES:
@@ -452,8 +490,8 @@ def guard(status: PrinterStatus, action: Action, ams_id: int, tray_id: int) -> A
     if action in ("configure", "reset") and (left := drying(status, ams_id)):
         raise refused(
             "unit_drying",
-            f"{unit_label(ams_id)} is drying ({left} min left). Set the slot when drying"
-            " ends, or stop the drying first.",
+            f"{unit_label(ams_id, unit_type(status, ams_id))} is drying ({left} min left)."
+            " Set the slot when drying ends, or stop the drying first.",
         )
     here = is_loaded(status, ams_id, tray_id)
     if action == "load":
@@ -494,8 +532,8 @@ def nozzle_of(status: PrinterStatus, ams_id: int, tray_id: int) -> str | None:
     return status.nozzles[extruder].nozzle_diameter or None
 
 
-def _slot_text(slot: tuple[int, int] | None) -> str | None:
-    return None if slot is None else tray_label(*slot)
+def _slot_text(status: PrinterStatus, slot: tuple[int, int] | None) -> str | None:
+    return None if slot is None else tray_label(*slot, unit_type(status, slot[0]))
 
 
 def nozzle_views(status: PrinterStatus) -> list[NozzleView]:
@@ -516,9 +554,9 @@ def nozzle_views(status: PrinterStatus) -> list[NozzleView]:
                 active=len(extruders) > 1 and status.active_extruder == extruder,
                 temp=reading.heater.temp if reading else None,
                 target_temp=reading.heater.target if reading else None,
-                slot_now=_slot_text(reading.slot_now) if reading else None,
-                slot_previous=_slot_text(reading.slot_previous) if reading else None,
-                slot_target=_slot_text(reading.slot_target) if reading else None,
+                slot_now=_slot_text(status, reading.slot_now) if reading else None,
+                slot_previous=_slot_text(status, reading.slot_previous) if reading else None,
+                slot_target=_slot_text(status, reading.slot_target) if reading else None,
                 state_code=reading.stat if reading else None,
             )
         )
@@ -827,7 +865,8 @@ def configure_values(
     if nozzle is None:
         raise refused(
             "no_nozzle",
-            f"the report does not say which nozzle {tray_label(ams_id, tray_id)} feeds;"
+            f"the report does not say which nozzle"
+            f" {tray_label(ams_id, tray_id, unit_type(status, ams_id))} feeds;"
             " send nozzle_diameter",
         )
     extruder = slot_extruder(status, ams_id, tray_id)
@@ -952,21 +991,28 @@ def write(printer_id: str, name: str, payload: dict[str, Any]) -> LanCommandInpu
 
 
 def configure_commands(
-    params: SlotParams, ams_id: int, tray_id: int, *, external_count: int, printer_id: str
+    params: SlotParams,
+    ams_id: int,
+    tray_id: int,
+    *,
+    external_count: int,
+    printer_id: str,
+    rack: bool = False,
 ) -> list[LanCommandInput]:
     """A configure's commands in Bambuddy's order (``routes/printers.py`` L3239-L3291):
     ``ams_filament_setting`` with the preset's setting id, then ``extrusion_cali_sel``
     (``cali_idx`` or -1), then ``extrusion_cali_set`` of the slot only with a K value above
     0 and no profile selected; all writes. ``external_count`` is ``len(status.vt_tray)``
-    (P1, P26). ``UnsupportedUnitError`` for a unit no builder addresses, and for a K set
-    on an AMS 4-15 (P22)."""
+    (P1, P26), and ``rack`` whether the printer reports the unit as a rack AMS
+    (`rack_unit`). ``UnsupportedUnitError`` for a unit no builder addresses, and for a K
+    set on an AMS 4-15 (P22)."""
     cali_idx = -1 if params.cali_idx is None else params.cali_idx
     commands = [
         write(
             printer_id,
             "ams_filament_setting",
             ams_filament_setting(
-                wire_slot(ams_id, tray_id, external_count=external_count),
+                wire_slot(ams_id, tray_id, external_count=external_count, rack=rack),
                 tray_info_idx=params.tray_info_idx,
                 tray_type=params.tray_type,
                 tray_sub_brands=params.tray_sub_brands,
@@ -988,6 +1034,7 @@ def configure_commands(
                 filament_id=params.tray_info_idx,
                 nozzle_diameter=params.nozzle_diameter,
                 seq=SEQ,
+                rack=rack,
             ),
         ),
     ]
@@ -1005,6 +1052,7 @@ def configure_commands(
                     setting_id=params.k_setting_id or "",
                     name=params.tray_sub_brands,
                     seq=SEQ,
+                    rack=rack,
                 ),
             )
         )

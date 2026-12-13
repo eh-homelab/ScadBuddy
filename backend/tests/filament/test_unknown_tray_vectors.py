@@ -49,6 +49,8 @@ TRAYS: list[tuple[int, int]] = [
     *[(ams, tray) for ams in range(4) for tray in range(4)],
     (128, 0),
     (129, 0),
+    (136, 0),  # past the AMS-HT ids
+    (32, 1),  # a rack AMS's unit, named by its id (#10306)
     (255, 0),
 ]
 

@@ -161,7 +161,7 @@ from scadbuddy.bambuddy.runs import (
     run_key,
 )
 from scadbuddy.bambuddy.subject import PrintSubject
-from scadbuddy.bambuddy.trays import seen_trays, tray_label
+from scadbuddy.bambuddy.trays import seen_trays, tray_label, unit_type
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
 from scadbuddy.camera.store import CameraStore
 from scadbuddy.core.paths import DataPaths
@@ -788,9 +788,10 @@ async def post_tray_spool(
         None,
     )
     if seen is None:
+        kind = None if printer_status is None else unit_type(printer_status, ams_id)
         raise ApiError(
             status.HTTP_409_CONFLICT,
-            f"{row.name}'s status does not show {tray_label(ams_id, tray_id)} filled",
+            f"{row.name}'s status does not show {tray_label(ams_id, tray_id, kind)} filled",
         )
     who = filament_actor(caller)
     try:

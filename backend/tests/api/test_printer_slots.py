@@ -1560,3 +1560,125 @@ def test_preset_choices_refuse_an_unknown_spool(
     pid = lan_printer(client)
     unknown = client.get(f"{slot(pid, 0, 0)}/preset-choices", params={"spool_id": str(uuid4())})
     assert unknown.status_code == 404
+
+
+# -- a rack AMS (#10306) --------------------------------------------------------------------
+
+
+def with_rack(report: dict[str, Any], *, info: str | None = "240002006") -> dict[str, Any]:
+    """``report`` with unit 32 as prod's H3C reports its AMS-3H (``info`` ``240002006``:
+    type 6) and nine trays, slot 1 holding PLA; ``info`` ``None`` leaves the type out."""
+    unit = copy.deepcopy(report["ams"]["ams"][0])
+    tray = unit["tray"][1]
+    unit.update({"id": "32", "tray": [{**tray, "id": str(k)} for k in range(9)]})
+    if info is None:
+        unit.pop("info", None)
+    else:
+        unit["info"] = info
+    report["ams"]["ams"].append(unit)
+    return report
+
+
+def test_a_rack_ams_slot_is_configured_at_its_own_slot(
+    client: TestClient, scripted: Scripted
+) -> None:
+    pid = lan_printer(client, with_rack(idle()))
+    body = {**BODY, "nozzle_diameter": "0.4"}
+    response = client.post(f"{slot(pid, 32, 1)}/configure", json=body)
+    assert response.status_code == 200, response.text
+    setting, sel = scripted.published
+    assert (setting["ams_id"], setting["tray_id"], setting["slot_id"]) == (32, 1, 1)
+    assert (sel["ams_id"], sel["tray_id"], sel["slot_id"]) == (32, 1, 1)
+
+
+def test_a_rack_ams_slot_reads_its_tag_again(client: TestClient, scripted: Scripted) -> None:
+    pid = lan_printer(client, with_rack(idle()))
+    response = client.post(f"{slot(pid, 32, 8)}/refresh")
+    assert response.status_code == 200, response.text
+    assert [(p["ams_id"], p["slot_id"]) for p in scripted.published] == [(32, 8)]
+
+
+def test_a_unit_the_report_gives_no_rack_type_is_422(
+    client: TestClient, scripted: Scripted
+) -> None:
+    pid = lan_printer(client, with_rack(idle(), info=None))
+    body = {**BODY, "nozzle_diameter": "0.4"}
+    assert client.post(f"{slot(pid, 32, 1)}/configure", json=body).status_code == 422
+    assert (
+        client.put(
+            f"{slot(pid, 32, 1)}/preset", json={"preset_id": "GFA00", "preset_name": "x"}
+        ).status_code
+        == 422
+    )
+    assert scripted.published == []
+
+
+def test_a_slot_the_rack_does_not_report_is_422(client: TestClient, scripted: Scripted) -> None:
+    pid = lan_printer(client, with_rack(idle()))
+    assert client.post(f"{slot(pid, 32, 9)}/refresh").status_code == 422
+    assert scripted.published == []
+
+
+def test_a_rack_ams_slot_is_not_loaded_yet(client: TestClient, scripted: Scripted) -> None:
+    pid = lan_printer(client, with_rack(idle()))
+    response = client.post(f"{slot(pid, 32, 1)}/load")
+    assert response.status_code == 422, response.text
+    assert "#10333" in response.json()["detail"]
+    assert scripted.published == []
+
+
+def test_the_view_names_a_rack_ams_as_bambu_studio_does(client: TestClient) -> None:
+    pid = lan_printer(client, with_rack(idle()))
+    units = {u["ams_id"]: u for u in client.get(f"/api/v1/printers/{pid}/ams").json()["units"]}
+    assert units[32]["unit"] == "AMS-3H"
+    assert [s["label"] for s in units[32]["slots"]][:2] == ["AMS-3H slot 1", "AMS-3H slot 2"]
+    assert (
+        client.put(
+            f"{slot(pid, 32, 1)}/preset", json={"preset_id": "GFA00", "preset_name": "x"}
+        ).status_code
+        == 200
+    )
+
+
+def test_a_rack_ams_units_label_is_set_and_cleared(client: TestClient) -> None:
+    """The review of #10337: the unit's place is named by its id (`trays.place_label`), and
+    the view counts that name as no label, so a cleared label stays cleared."""
+    pid = lan_printer(client, with_rack(idle()))
+
+    def unit() -> dict[str, Any]:
+        units = client.get(f"/api/v1/printers/{pid}/ams").json()["units"]
+        return next(u for u in units if u["ams_id"] == 32)
+
+    filament(client).locations.name_ams_unit(UUID(pid), 32, None)
+    assert (unit()["unit"], unit()["label"], unit()["place_name"]) == (
+        "AMS-3H",
+        None,
+        "H2C Unit 32",
+    )
+    assert (
+        client.put(f"/api/v1/printers/{pid}/ams/32/label", json={"label": "Rack"}).status_code
+        == 200
+    )
+    assert unit()["label"] == "Rack"
+    assert client.delete(f"/api/v1/printers/{pid}/ams/32/label").status_code == 200
+    assert unit()["label"] is None
+
+
+def test_a_rack_ams_units_old_automatic_name_is_no_label(client: TestClient) -> None:
+    """The review of #10337: a place made before #10306 named unit 32 "<printer> AMS-a", as
+    prod's H3C's is (measured 2026-12-13). The view counts that name as no label too."""
+    pid = lan_printer(client, with_rack(idle()))
+    filament(client).locations.name_ams_unit(UUID(pid), 32, "H2C AMS-a")
+    units = client.get(f"/api/v1/printers/{pid}/ams").json()["units"]
+    unit = next(u for u in units if u["ams_id"] == 32)
+    assert (unit["unit"], unit["label"], unit["place_name"]) == ("AMS-3H", None, "H2C AMS-a")
+
+
+def test_a_hotend_fed_from_a_rack_slot_is_named_by_the_rack(client: TestClient) -> None:
+    """The review of #10337: ``snow`` 0x2003 is the AMS-3H's own slot 3, not a slot of an AMS
+    with a letter."""
+    report = feeding(with_rack(idle()), right=32 << 8 | 3)
+    report["device"]["extruder"]["info"][0].update(star=32 << 8 | 8)
+    pid = lan_printer(client, report)
+    nozzle = client.get(f"/api/v1/printers/{pid}/ams").json()["nozzles"][0]
+    assert (nozzle["slot_now"], nozzle["slot_target"]) == ("AMS-3H slot 4", "AMS-3H slot 9")

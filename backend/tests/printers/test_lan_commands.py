@@ -68,7 +68,7 @@ def test_wire_ids(
     local: tuple[int, int, int],
     cali_sel_ids: tuple[int, int, int],
 ) -> None:
-    assert astuple(wire_slot(ams_id, tray_id, external_count=external_count)) == local
+    assert astuple(wire_slot(ams_id, tray_id, external_count=external_count))[:3] == local
     setting = ams_filament_setting(
         wire_slot(ams_id, tray_id, external_count=external_count),
         tray_info_idx="GFL05",
@@ -185,7 +185,9 @@ UNIT_BUILDERS: list[Callable[[int, int, int], object]] = [
 
 
 @pytest.mark.parametrize("build", UNIT_BUILDERS)
-@pytest.mark.parametrize("ams_id", [16, 32, 200, -1])  # A2L, AMS 3H, past HT, negative
+# The A2L, a unit the report gives no rack type (the AMS-3H's 32 without it), past HT,
+# negative.
+@pytest.mark.parametrize("ams_id", [16, 32, 200, -1])
 def test_an_unknown_unit_is_refused(build: Callable[[int, int, int], object], ams_id: int) -> None:
     with pytest.raises(UnsupportedUnitError):
         build(ams_id, 0, 2)
@@ -225,7 +227,8 @@ def test_a_holder_the_printer_lacks_is_refused(
         build(255, tray_id, external_count)
 
 
-@pytest.mark.parametrize("global_tray", [16, 24, 32, 63, 127, 136, 200, 253, 256, -1])
+# 28 and 36 are the AMS 3H's first and last slot, not loaded or unloaded yet (#10333).
+@pytest.mark.parametrize("global_tray", [16, 24, 28, 32, 36, 63, 127, 136, 200, 253, 256, -1])
 def test_load_and_unload_refuse_an_unknown_tray(global_tray: int) -> None:
     with pytest.raises(UnsupportedUnitError):
         ams_change_filament_load(
@@ -524,7 +527,8 @@ def _setting(slot: WireSlot) -> object:
     "slot",
     [
         WireSlot(16, 2, 0),  # the A2L AMS-Lite
-        WireSlot(32, 0, 0),  # the AMS 3H
+        WireSlot(32, 2, 0, rack=True),  # a rack AMS sends its slot twice
+        WireSlot(32, 1, 1),  # a unit the report gives no rack type
         WireSlot(0, 2, 0),  # an AMS 0-3 sends its slot twice
         WireSlot(0, 4, 4),
         WireSlot(4, 1, 0),  # an AMS 4-15 is one slot
@@ -547,6 +551,7 @@ def test_a_wire_slot_no_unit_has_is_refused(slot: WireSlot) -> None:
         WireSlot(0, 2, 2),
         WireSlot(4, 0, 0),
         WireSlot(128, 0, 0),
+        WireSlot(32, 8, 8, rack=True),
         WireSlot(255, 254, 0),  # the single holder
         WireSlot(254, 0, 0),  # Ext-L of two
         WireSlot(255, 0, 0),  # Ext-R of two
@@ -583,3 +588,34 @@ def test_load_and_unload_take_the_single_holder() -> None:
     assert load["print"]["slot_id"] == 254
     unload = ams_change_filament_unload(254, external_count=1, nozzle_temp=220, seq="1")
     assert unload["print"]["ams_id"] == 255
+
+
+@pytest.mark.parametrize(("ams_id", "tray_id"), [(32, 0), (32, 1), (32, 8), (40, 3)])
+def test_a_rack_ams_slot_is_addressed_by_its_unit_and_its_own_slot(
+    ams_id: int, tray_id: int
+) -> None:
+    """#10306: a unit the report gives a rack AMS type goes out as Bambuddy v1.4.0 sends
+    the H3C's AMS-3H, whatever its id: its own slot in both ids of ``ams_filament_setting``
+    and ``extrusion_cali_sel`` ("{32, 8, 8} verified"), as ``extrusion_cali_set``'s tray and
+    as ``ams_get_rfid``'s slot."""
+    assert wire_slot(ams_id, tray_id, external_count=9, rack=True) == WireSlot(
+        ams_id, tray_id, tray_id, rack=True
+    )
+    sel = extrusion_cali_sel(
+        ams_id,
+        tray_id,
+        external_count=9,
+        cali_idx=3,
+        filament_id="GFL05",
+        nozzle_diameter="0.4",
+        seq="1",
+        rack=True,
+    )["print"]
+    assert (sel["ams_id"], sel["tray_id"], sel["slot_id"]) == (ams_id, tray_id, tray_id)
+    assert cali_set_tray(ams_id, tray_id, rack=True) == tray_id
+    assert ams_get_rfid(ams_id, tray_id, "1", rack=True)["print"] == {
+        "command": "ams_get_rfid",
+        "ams_id": ams_id,
+        "slot_id": tray_id,
+        "sequence_id": "1",
+    }

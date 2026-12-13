@@ -454,6 +454,7 @@ async def reconcile_slots(
                         tray_id,
                         external_count=len(status.vt_tray),
                         printer_id=row.id,
+                        rack=sc.rack_unit(status, ams_id),
                     ),
                     answer=sent.model_dump(mode="json"),
                 )

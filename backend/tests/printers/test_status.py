@@ -25,6 +25,7 @@ from scadbuddy.printers.status import (
     extruder_loaded,
     hms_errors,
     printer_sensors,
+    rack_units,
     split_temp,
     status_from_report,
 )
@@ -420,6 +421,7 @@ def test_the_idle_h2c_has_nothing_loaded() -> None:
         (0x0302, (3, 2)),
         (0x8000, (128, 0)),
         (0x8700, (135, 0)),
+        (0x2003, None),  # a unit the report gives no rack type
         ("257", (1, 1)),
         (0xFFFF, None),
         (0xFEFF, None),
@@ -604,3 +606,50 @@ def test_mistyped_sensors_read_as_absent() -> None:
     assert [(fan.key, fan.value) for fan in sensors.fans] == [("big_fan1_speed", "7")]
     assert sensors.lights == []
     assert (sensors.tray_tar, sensors.ams_exist_bits) == (None, None)
+
+
+def test_the_ams_3h_presence_bits_are_its_global_trays() -> None:
+    """#10306: a rack AMS keeps slot ``k``'s presence at its type's global tray, the AMS-3H's
+    ``28 + k``. Prod's H3C on 2026-12-13: its unit 32's ``info`` ``240002006`` (type 6) and
+    ``15f0000000``, slots 0-4, 6 and 8 holding a spool. Slot 1 had no type and state 27,
+    and read as empty before."""
+    trays = [{"id": str(k), "tray_type": "", "state": 27 if k in (1, 3) else 0} for k in range(9)]
+    unit = {"id": "32", "info": "240002006", "tray": trays}
+    report = _lan({"ams": {"tray_exist_bits": "15f0000000", "ams": [unit]}})
+    status = status_from_report(row(), report, now=report.received_at)
+    exists = {tray.id: tray.exists for unit in status.ams for tray in unit.tray}
+    assert exists == {k: k in (0, 1, 2, 3, 4, 6, 8) for k in range(9)}
+    assert [unit.ams_type for unit in status.ams] == [6]
+
+
+def test_a_unit_without_a_rack_type_takes_no_rack_bits() -> None:
+    """The bits follow the reported type, not the id: unit 32 with no ``info`` is no rack."""
+    trays = [{"id": "1", "tray_type": "", "state": 27}]
+    report = _lan({"ams": {"tray_exist_bits": "15f0000000", "ams": [{"id": "32", "tray": trays}]}})
+    status = status_from_report(row(), report, now=report.received_at)
+    assert [(unit.ams_type, unit.tray[0].exists) for unit in status.ams] == [(None, None)]
+
+
+def test_a_fixed_unit_keeps_its_own_bits_whatever_its_type() -> None:
+    """The review of #10337: an id 0-15 or 128-135 tells its bits by the id alone, so a rack
+    type on it does not move them to the rack's global trays."""
+    trays = [{"id": str(k), "tray_type": "", "state": 27} for k in range(4)]
+    unit = {"id": "1", "info": "240002006", "tray": trays}
+    report = _lan({"ams": {"tray_exist_bits": "30", "ams": [unit]}})
+    status = status_from_report(row(), report, now=report.received_at)
+    assert [tray.exists for tray in status.ams[0].tray] == [True, True, False, False]
+
+
+@pytest.mark.parametrize(("snow", "slot"), [(0x2003, (32, 3)), (0x2008, (32, 8)), (0x2803, None)])
+def test_snow_decodes_a_slot_of_a_reported_rack_as_it_is(snow: int, slot: object) -> None:
+    assert decode_snow(snow, racks={32}) == slot
+
+
+def test_the_rack_units_are_the_units_whose_info_gives_a_rack_type() -> None:
+    units = [
+        {"id": "32", "info": "240002006"},
+        {"id": "0", "info": "10001"},
+        {"id": "33", "info": "7"},
+        {"id": "34"},
+    ]
+    assert rack_units({"ams": {"ams": units}}) == {32, 33}
