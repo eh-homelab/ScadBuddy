@@ -251,9 +251,10 @@ class ObjectRepair(BaseModel):
     floating_removed: Count = 0
     floating_rounds: Count = 0
     #: Floating starts left: each larger than :data:`FLOAT_REMOVE_MM2`, or found when
-    #: the rounds or :data:`FLOAT_BUDGET_TRIANGLES` ran out.
+    #: the rounds, :data:`FLOAT_BUDGET_TRIANGLES` or :data:`FLOAT_CHANGE_MM3` ran out.
     floating_left: Count = 0
-    #: Of those, the ones small enough to cut that the rounds or the budget left.
+    #: Of those, the ones small enough to cut that the rounds, the budget or
+    #: :data:`FLOAT_CHANGE_MM3` left.
     floating_uncut: Count = 0
     #: Of those, the ones the check counted and did not list
     #: (:data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS`): their size is not known.

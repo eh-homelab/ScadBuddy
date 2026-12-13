@@ -1435,14 +1435,18 @@ def _centre(rings: Sequence[FloatArray]) -> tuple[float, float]:
     return x / (3.0 * area), y / (3.0 * area)
 
 
-def _tails(printable: Any, under: Sequence[Any], work: _Work, limit: int) -> tuple[list[Any], bool]:
+def _tails(
+    printable: Any, under: Sequence[Any], work: _Work, limit: int
+) -> tuple[list[Any], bool, int]:
     """The pieces of ``printable`` that rest on neither of the printable layers
-    ``under`` it (the nearer one last), by the slicer's rule for a sharp tail, and
-    whether there were more small pieces than ``limit`` (the rest were not judged).
+    ``under`` it (the nearer one last), by the slicer's rule for a sharp tail,
+    whether there were more small pieces than ``limit`` (the rest were not judged),
+    and how many small pieces were judged.
     A piece of :data:`FLOAT_BIG_MM` square or more is judged the same way, although
     the slicer names it otherwise."""
+    limit = max(limit, 0)
     if printable.is_empty() or not under:
-        return [], False
+        return [], False, 0
     reach = FLOAT_REACH * LINE_WIDTH_MM
     small: list[Any] = []
     found: list[Any] = []
@@ -1465,9 +1469,9 @@ def _tails(printable: Any, under: Sequence[Any], work: _Work, limit: int) -> tup
         else:
             found.append(piece)
     cut_short = len(small) > limit
-    small = small[: max(limit, 0)]
+    small = small[:limit]
     if not small:
-        return found, cut_short
+        return found, cut_short, 0
     work.charge(*small)
     grown = [piece.offset(reach, _MITER, _MITER_LIMIT) for piece in small]
     work.charge(*grown)
@@ -1490,7 +1494,7 @@ def _tails(printable: Any, under: Sequence[Any], work: _Work, limit: int) -> tup
             if not (wide ^ near[0]).is_empty():
                 continue
         found.append(piece)
-    return found, cut_short
+    return found, cut_short, len(small)
 
 
 def _whole_piece(piece: Any, shape: Any, printable: Any, work: _Work) -> Any:
@@ -1679,7 +1683,9 @@ def _floating_layers(
         under = [printable(lower) for lower in (index - 2, index - 1) if lower >= 0]
         layer = cut(index)
         kept[index] = layer.printable
-        tails, cut_short = _tails(layer.printable, under, work, FLOAT_MAX_LAYER_ISLANDS)
+        tails, cut_short, judged_here = _tails(
+            layer.printable, under, work, FLOAT_MAX_LAYER_ISLANDS
+        )
         truncated = truncated or cut_short
         total += len(tails)
         for tail in tails:
@@ -1704,15 +1710,15 @@ def _floating_layers(
             work.charge(*tails)
         moved: dict[int, Any] = {}
         # The islands judged in this layer, every part's together.
-        room = FLOAT_MAX_LAYER_ISLANDS - len(tails)
+        room = FLOAT_MAX_LAYER_ISLANDS - judged_here
         loops_of = {number: loops for number, _, loops in layer.parts}
 
         for number, shape, _ in layer.parts:
             work.charge(shape, layer.regrown)
             own = shape ^ layer.regrown
-            more, cut_short = _tails(own, under, work, room)
+            more, cut_short, judged_own = _tails(own, under, work, room)
             truncated = truncated or cut_short
-            room -= len(more)
+            room -= judged_own
             for tail in more:
                 if floating is not None:
                     work.charge(tail, floating)
