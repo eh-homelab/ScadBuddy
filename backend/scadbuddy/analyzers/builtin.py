@@ -1092,6 +1092,11 @@ async def lay_out_for_plate_fit(context: AnalysisContext, wait: float | None = N
     A layout refused for a reason that is not the plate (the server could not lay the
     file out: `bambuddy/layout_child.py` `LAYOUT_STOPPED_PROBLEM`, `LAYOUT_BUSY_PROBLEM`)
     leaves plate fit unjudged: the ``plate`` input is then unavailable with that reason."""
+    # What an earlier call for another file of this context left (the file as found,
+    # before the repaired copy took its place): this call's file is the one judged.
+    context.plate_fit_pending = False
+    if context.unavailable.get("plate") == PLATE_FIT_PENDING:
+        del context.unavailable["plate"]
     found = await asyncio.to_thread(_layout_to_run, context)
     if found is None:
         return
