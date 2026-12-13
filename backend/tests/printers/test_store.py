@@ -26,6 +26,7 @@ from scadbuddy.printers.models import (
     LanLink,
     PrinterCreate,
     PrinterPatch,
+    model_from_serial,
 )
 from scadbuddy.printers.reports import PrinterReportStore
 from scadbuddy.printers.store import (
@@ -1124,3 +1125,65 @@ def test_an_unlink_racing_an_ensure_stays_unlinked(printers: PrinterStore) -> No
                 done.result(timeout=10)
         printers.ensure_bambuddy(100 + attempt, serial=serial, name="P", model=None, by=MERGED_BY)
         assert printers.require(row.id).bambuddy_printer_id is None
+
+
+H3C_SERIAL = "32X00A000000000001"
+
+
+@pytest.mark.parametrize(
+    ("serial", "model"),
+    [
+        (H3C_SERIAL, "H3C"),
+        ("31B00A000000001", "H2C"),
+        ("00M00A000000001", "X1 Carbon"),
+        ("ZZZ00A000000001", None),
+        ("bambuddy-7", None),
+    ],
+)
+def test_a_serial_names_its_model_by_bambu_studios_prefix(serial: str, model: str | None) -> None:
+    """#10308: `resources/printers/N10.json` at v02.09.02.62 gives the H3C `sn_prefix`
+    32X; a synthetic serial or an unknown prefix names none."""
+    assert model_from_serial(serial) == model
+
+
+def test_a_printer_made_without_a_model_takes_its_serials(printers: PrinterStore) -> None:
+    """#10308: a printer added over the LAN only had no model, so no plate."""
+    assert printers.create(PrinterCreate(serial=H3C_SERIAL, name="H3C")).model == "H3C"
+    kept = printers.create(PrinterCreate(serial="31B00A000000001", name="B", model="Mine"))
+    assert kept.model == "Mine"
+
+
+def _clear_model(pg_pool: PgPool, printer_id: str) -> None:
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE printers SET model = NULL WHERE id = %s", (printer_id,))
+
+
+def test_the_fill_gives_each_printer_with_no_model_its_serials(
+    printers: PrinterStore, pg_pool: PgPool, bus: RecordingBus
+) -> None:
+    """#10308: the rows made before the serial named the model get it at the API's start;
+    a model already set and a serial no prefix names are left alone."""
+    h3c = printers.create(PrinterCreate(serial=H3C_SERIAL, name="H3C")).id
+    unknown = printers.create(PrinterCreate(serial="ZZZ00A000000001", name="Z")).id
+    set_ = printers.create(PrinterCreate(serial="31B00A000000001", name="B", model="H2C")).id
+    _clear_model(pg_pool, h3c)
+    bus.events.clear()
+    assert printers.fill_models() == (h3c,)
+    assert printers.require(h3c).model == "H3C"
+    assert printers.require(unknown).model is None
+    assert printers.require(set_).model == "H2C"
+    assert bus.changed() == [h3c]
+    assert printers.fill_models() == ()
+
+
+def test_a_lan_link_fills_a_missing_model(printers_with_kek: PrinterStore, pg_pool: PgPool) -> None:
+    """#10308: linking a printer over the LAN gives it its serial's model, and keeps one set."""
+    pid = printers_with_kek.create(PrinterCreate(serial=H3C_SERIAL, name="H3C")).id
+    _clear_model(pg_pool, pid)
+    link = LanLink(host="10.0.0.9", access_code=CODE)
+    assert printers_with_kek.link_lan(pid, link, cert_sha256=CERT).model == "H3C"
+    other = printers_with_kek.create(
+        PrinterCreate(serial="31B00A000000001", name="B", model="Mine")
+    ).id
+    link = LanLink(host="10.0.0.10", access_code=CODE)
+    assert printers_with_kek.link_lan(other, link, cert_sha256=CERT).model == "Mine"

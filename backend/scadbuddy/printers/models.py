@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, computed_field
 
 from scadbuddy.printers.address import valid_host
+from scadbuddy.render.plate_profiles import SERIAL_PREFIXES
 
 #: How a run reaches the printer: through Bambuddy, over the LAN, or ``auto`` (the LAN
 #: when the printer is reachable there, else Bambuddy).
@@ -51,6 +52,18 @@ def synthetic_vp_serial(vp_id: int) -> str:
 
 def is_synthetic_serial(serial: str) -> bool:
     return serial.startswith(SYNTHETIC_SERIAL_PREFIX)
+
+
+def model_from_serial(serial: str) -> str | None:
+    """The model a printer's own serial names (#10308), as the registry keeps it ("H3C"):
+    Bambu Studio's ``sn_prefix`` of each printer (`render/plate_profiles.py`
+    `SERIAL_PREFIXES`). ``None`` for a synthetic serial or a prefix the table lacks."""
+    if is_synthetic_serial(serial):
+        return None
+    for prefix, model in SERIAL_PREFIXES.items():
+        if serial.startswith(prefix):
+            return model.removeprefix("Bambu Lab ")
+    return None
 
 
 class BambuddyView(BaseModel):

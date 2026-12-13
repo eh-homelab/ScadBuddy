@@ -101,6 +101,20 @@ class TestPlateLookup:
         assert (plate.usable.min_y, plate.usable.max_y) == (0.0, 320.0)
         assert plate.usable.centre == (175.0, 160.0)
 
+    def test_the_h3c_has_its_own_plate(self) -> None:
+        """#10308: the H3C's 330x320 bed has one extruder, so all of it is usable."""
+        plate = plate_for("H3C")
+        assert plate.model == "Bambu Lab H3C"
+        assert plate.size == (330.0, 320.0)
+        assert plate.extruders == 1
+        assert (plate.usable.min_x, plate.usable.max_x) == (0.0, 330.0)
+        assert plate.height == 325.0
+        assert bed_types_for("H3C") == (
+            "Engineering Plate",
+            "Textured PEI Plate",
+            "Supertack Plate",
+        )
+
     def test_single_extruder_usable_area_is_the_whole_bed(self) -> None:
         plate = plate_for("X1C")
         assert plate.extruders == 1

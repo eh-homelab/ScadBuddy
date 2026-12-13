@@ -121,8 +121,10 @@ def starter(monkeypatch: pytest.MonkeyPatch) -> FakeTemporal:
 
 
 def _printer(client: TestClient, model: str | None = "H2C") -> None:
+    # A printer with no model has a serial that names none, or the store takes the serial's.
+    serial = "31B598000000" if model else "ZZZ598000000"
     _state(client).components.get(PRINTERS).store.create_linked(
-        serial="31B598000000", name="H2C", model=model, bambuddy_printer_id=1
+        serial=serial, name="H2C", model=model, bambuddy_printer_id=1
     )
 
 

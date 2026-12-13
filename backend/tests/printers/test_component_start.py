@@ -22,6 +22,7 @@ def _printers(flows: object, *, plate_clear_flow: bool) -> Printers:
         Printers,
         SimpleNamespace(
             _store=SimpleNamespace(merges=None),
+            store=SimpleNamespace(fill_models=tuple),
             flows=flows,
             core=SimpleNamespace(settings=settings),
         ),
