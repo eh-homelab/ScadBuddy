@@ -6207,7 +6207,8 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
         return HttpResponse.json(fixtures.settings)
       }),
     )
-    const { user } = renderPicker()
+    const onClose = vi.fn()
+    const { user } = renderPicker({ onClose })
     await loaded()
     await waitFor(() => expect(screen.getByText(/sends it to the printer over the LAN\.$/)).toBeInTheDocument())
     const before = settingsReads
@@ -6223,6 +6224,9 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     // A LAN run reads no Bambuddy setting for a queue link.
     expect(settingsReads).toBe(before)
     expect(screen.queryByRole('button', { name: /^Print$/ })).toBeNull()
+    // The link is a way out of the dialog: it closes with the click.
+    await user.click(screen.getByRole('link', { name: 'Open the queue' }))
+    expect(onClose).toHaveBeenCalled()
   })
 
   it('names no route until it knows the route, then the LAN route (#10288)', async () => {

@@ -288,6 +288,14 @@ PrinterQuery = Annotated[
     str | None, Query(description="The registry printer (its id) the dialog is for")
 ]
 
+#: A repeated press whose run's record has expired. The route cannot tell which route
+#: that run took, so the text names no queue of Bambuddy's (#10295): on a LAN run the
+#: print is the printer's and ScadBuddy's own queue's.
+RUN_RECORD_EXPIRED = (
+    "This print ran before, and its record has expired, so ScadBuddy cannot tell whether"
+    " it was sent. Check the printer and its print queue before printing again."
+)
+
 router = APIRouter(prefix="/print", tags=["print"])
 
 
@@ -1275,8 +1283,7 @@ async def accept_run(
         if closed is None:
             raise ApiError(
                 status.HTTP_409_CONFLICT,
-                "This print ran before, and its record has expired, so ScadBuddy cannot"
-                " tell whether it was queued. Check Bambuddy's queue before printing again.",
+                RUN_RECORD_EXPIRED,
             ) from None
         response.status_code = status.HTTP_200_OK
         return await _shown(runs, closed.model_copy(update={"repeated": True}))

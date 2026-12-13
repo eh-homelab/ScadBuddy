@@ -2678,7 +2678,10 @@ export function PrintPicker({
               route === 'native' &&
               virtualChosen === null && (
                 <Button asChild data-testid="run-unanswered-queue">
-                  <Link to={HISTORY_PATH}>Open the queue</Link>
+                  {/* The dialog closes with the click, as with its other ways out. */}
+                  <Link to={HISTORY_PATH} onClick={close}>
+                    Open the queue
+                  </Link>
                 </Button>
               )
             )}
