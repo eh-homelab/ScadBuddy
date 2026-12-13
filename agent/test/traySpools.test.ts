@@ -60,6 +60,20 @@ describe('tray spool tools', () => {
     expect(firstText(result)).toMatchObject({ id: SPOOL, number: 7 })
   })
 
+  it("links a rack AMS's slot by the unit and slot its printer reports", async () => {
+    // An H3C's AMS-3H was unit 32 with slots 0-8 (prod, measured 2026-12-13).
+    const bodies: unknown[] = []
+    server.use(
+      http.put(`${BACKEND}/api/v1/printers/${PRINTER}/trays/32/8/spool`, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({ id: SPOOL, number: 7 })
+      }),
+    )
+    const result = await runTool(tool('link_tray_spool'), { printer_id: PRINTER, ams_id: 32, tray_id: 8, spool_id: SPOOL }, ctx())
+    expect(result.isError).toBeFalsy()
+    expect(bodies).toEqual([{ spool_id: SPOOL }])
+  })
+
   it('refuses a spool id that is not a uuid, or a provider record, before calling the backend', async () => {
     for (const input of [
       { printer_id: PRINTER, ams_id: 0, tray_id: 1, spool_id: '16' },

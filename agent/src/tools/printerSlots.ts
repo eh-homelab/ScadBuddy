@@ -18,8 +18,16 @@ const amsId = z
   .int()
   .min(0)
   .max(255)
-  .describe('The unit: an AMS 0-15, an AMS-HT 128-135, or 255 for the external holders')
-const trayId = z.number().int().min(0).max(3).describe('The slot in the unit, from 0; an AMS-HT has only 0')
+  .describe(
+    'The unit, as printer_ams_get lists it (`ams_id`): an AMS 0-15, an AMS-HT 128-135, a rack AMS (AMS-3H, ' +
+      'AMS-3P) by the id its printer reports, or 255 for the external holders',
+  )
+const trayId = z
+  .number()
+  .int()
+  .min(0)
+  .max(15)
+  .describe('The slot in the unit, from 0, as printer_ams_get lists it (`tray_id`); an AMS-HT has only 0')
 const slotInput = z.object({ printer_id: printerId, ams_id: amsId, tray_id: trayId })
 
 const SOURCE = LAN_SOURCE
@@ -247,7 +255,7 @@ export const printerSlotTools: Tool[] = [
     name: 'printer_ams_label_set',
     label: 'Label an AMS unit',
     description:
-      "Label an AMS unit (0-15, or an AMS-HT 128-135): the label is the name of ScadBuddy's place of the unit, " +
+      "Label an AMS unit (an AMS 0-15, an AMS-HT 128-135, or a rack AMS its printer reports): the label is the name of ScadBuddy's place of the unit, " +
       'made if missing. `place_problem` `no_ams_kind` says the place was not named (no location kind is marked ' +
       'AMS), `no_printer` that the printer was deleted meanwhile. 1-100 printable characters. Nothing is sent to ' +
       'the printer. Only what the user asks. Writes ScadBuddy only.',

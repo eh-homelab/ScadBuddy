@@ -16,8 +16,16 @@ const amsId = z
   .int()
   .min(0)
   .max(255)
-  .describe('The unit: an AMS 0-15, an AMS-HT 128-135, or 255 for the external holders')
-const trayId = z.number().int().min(0).max(3).describe('The slot in the unit, from 0; an AMS-HT has only 0')
+  .describe(
+    'The unit, as printer_ams_get lists it (`ams_id`): an AMS 0-15, an AMS-HT 128-135, a rack AMS (AMS-3H, ' +
+      'AMS-3P) by the id its printer reports, or 255 for the external holders',
+  )
+const trayId = z
+  .number()
+  .int()
+  .min(0)
+  .max(15)
+  .describe('The slot in the unit, from 0, as printer_ams_get lists it (`tray_id`); an AMS-HT has only 0')
 
 const SOURCE = "ScadBuddy's own spool inventory (SB spools and their places)"
 
