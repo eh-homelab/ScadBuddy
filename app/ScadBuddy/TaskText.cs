@@ -18,7 +18,8 @@ public static class TaskText
 	// link inside it whole first, so it ends at its own closing mark when it has one, not at a
 	// '_' or '*' in the link's address.
 	const string Link = @"\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)";
-	const string Inner = @"((?:\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\)|.)+?)";
+	const string LinkBody = @"\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\)";
+	const string Inner = @"((?:" + LinkBody + @"|(?!" + LinkBody + @").)+?)";
 
 	// Leftmost match wins; at one place, a link, then bold before italic.
 	static readonly Regex Inline = new(Link + @"|\*\*" + Inner + @"\*\*|__" + Inner + @"__|\*" + Inner + @"\*|_" + Inner + @"_|`(.+?)`", RegexOptions.CultureInvariant);
