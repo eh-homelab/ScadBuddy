@@ -1176,7 +1176,8 @@ class PrinterStore:
                 printer_id,
                 "lan_host = %s, lan_cert_sha256 = %s, access_code_sealed = %s,"
                 " access_code_dek_sealed = %s, access_code_kek_id = %s, lan_sync_error = NULL,"
-                " lan_move_pending = false, model = COALESCE(nullif(btrim(model), ''), %s)",
+                " lan_move_pending = false, model = CASE WHEN kind = 'physical'"
+                " THEN COALESCE(nullif(btrim(model), ''), %s) ELSE model END",
                 (
                     body.host,
                     cert_sha256,
