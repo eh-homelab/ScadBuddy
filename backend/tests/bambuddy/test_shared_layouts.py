@@ -282,6 +282,19 @@ async def test_an_api_that_does_not_answer_in_time_is_left_and_nothing_is_asked_
     assert await layouts.keep(KEY, LAID) is True
 
 
+async def test_a_keep_core_has_no_slot_for_holds_nothing_off(tmp_path: Path) -> None:
+    """Core's slots were busy with the other workers' keeps: the API answers."""
+    core, clock = LayoutCore(), Clock()
+    core.answers["keep"] = [problem(503, "store_busy")] * TRIES
+    layouts = api_layouts(core, clock)
+
+    assert await layouts.keep(KEY, LAID) is False
+
+    assert core.calls == ["keep"] * TRIES
+    assert await layouts.keep(KEY, LAID) is True
+    assert isinstance(await layouts.find(KEY, tmp_path), Path)
+
+
 async def test_a_layout_that_is_not_kept_is_a_plain_miss(tmp_path: Path) -> None:
     """A miss holds nothing off: the keep that follows it is sent."""
     core = LayoutCore()
@@ -352,6 +365,7 @@ async def test_a_plan_on_another_worker_than_its_previews_starts_no_child(
     plan = _worker(tmp_path, "b", api_layouts(core))
 
     first = await preview.laid_out(payload, H2C, None)
+    await preview.shared()
     again = await plan.laid_out(payload, H2C, None)
 
     assert again == first == _laid_out_for(payload, H2C)
@@ -372,6 +386,7 @@ async def test_a_file_the_layout_leaves_alone_is_shared_too(tmp_path: Path) -> N
     plan = _worker(tmp_path, "b", api_layouts(core))
 
     assert await preview.laid_out(as_found, H2C, None) is as_found
+    await preview.shared()
     assert await plan.laid_out(as_found, H2C, None) is as_found
 
     assert (preview.started, plan.started, plan.shared_found) == (1, 0, 1)
@@ -385,6 +400,7 @@ async def test_a_kept_layout_of_other_bytes_is_laid_out_again(
     preview = _worker(tmp_path, "a", api_layouts(core))
     plan = _worker(tmp_path, "b", api_layouts(core))
     first = await preview.laid_out(payload, H2C, None)
+    await preview.shared()
     sha256 = hashlib.sha256(first).hexdigest()
     core.blobs[sha256] = first[:-1] + b"?"
 
@@ -425,11 +441,52 @@ async def test_a_layout_is_made_whatever_the_shared_layouts_do(
     worker = _worker(tmp_path, "a", away)
 
     laid = await worker.laid_out(payload, H2C, None)
+    await worker.shared()
 
     assert laid == _laid_out_for(payload, H2C)
     assert away.asked == ["find", "keep"]
     assert (worker.started, worker.shared_found, worker.shared_kept) == (1, 0, 0)
     assert list((tmp_path / "a" / "jobs").iterdir()) == []
+
+
+class _SlowKeep:
+    """Shared layouts whose keep waits for ``go``."""
+
+    def __init__(self) -> None:
+        self.go = asyncio.Event()
+        self.kept: list[str] = []
+
+    async def find(self, key: str, into: Path) -> Path | bool:
+        return False
+
+    async def keep(self, key: str, laid: bytes | None) -> bool:
+        await self.go.wait()
+        self.kept.append(key)
+        return True
+
+
+async def test_a_caller_does_not_wait_for_its_layouts_keep(payload: bytes, tmp_path: Path) -> None:
+    slow = _SlowKeep()
+    worker = _worker(tmp_path, "a", slow)
+
+    laid = await asyncio.wait_for(worker.laid_out(payload, H2C, None), 120)
+
+    assert laid == _laid_out_for(payload, H2C)
+    assert (slow.kept, worker.shared_kept) == ([], 0)
+    slow.go.set()
+    await worker.shared()
+    assert (slow.kept, worker.shared_kept) == ([layout_key(payload, H2C, None)], 1)
+
+
+async def test_a_worker_that_stops_leaves_its_keeps(payload: bytes, tmp_path: Path) -> None:
+    slow = _SlowKeep()
+    worker = _worker(tmp_path, "a", slow)
+    await worker.laid_out(payload, H2C, None)
+
+    await asyncio.wait_for(worker.aclose(), 10)
+
+    assert (slow.kept, worker.shared_kept) == ([], 0)
+    await worker.shared()
 
 
 async def test_a_refused_layout_is_not_kept_for_the_other_workers(tmp_path: Path) -> None:

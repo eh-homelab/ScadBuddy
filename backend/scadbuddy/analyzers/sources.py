@@ -116,6 +116,28 @@ EXTRUDABLE_SLICES = Source(
     supports=["SB1005"],
 )
 
+SLICE_CLOSING_RADIUS = Source(
+    url=f"{_STUDIO_TAG}/src/libslic3r/PrintConfig.cpp#L6511-L6516",
+    title="Bambu Studio PrintConfig.cpp: slice_closing_radius",
+    quote=(
+        "Cracks smaller than 2x gap closing radius are being filled during the triangle "
+        "mesh slicing."
+    ),
+    accessed=ACCESSED_TAG,
+    supports=["SB1005"],
+)
+
+SLICE_RESOLUTION = Source(
+    url=f"{_STUDIO_TAG}/src/libslic3r/PrintObjectSlice.cpp#L204-L206",
+    title="Bambu Studio PrintObjectSlice.cpp: slice_volumes_inner, each part's outline simplified",
+    quote=(
+        "//BBS: 0.0025mm is safe enough to simplify the data to speed slicing up for "
+        "high-resolution model."
+    ),
+    accessed=ACCESSED_TAG,
+    supports=["SB1005"],
+)
+
 # --- overhangs --------------------------------------------------------------------
 
 SUPPORT_THRESHOLD_ANGLE = Source(

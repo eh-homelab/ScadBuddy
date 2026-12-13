@@ -144,7 +144,7 @@ func (b *Blobs) keepLayout(r *http.Request, p crud.Params) (any, error) {
 		return nil, refused(http.StatusRequestEntityTooLarge, "upload_too_large",
 			fmt.Sprintf("a layout is at most %d bytes", int64(layoutMax)))
 	case spooled.err != nil:
-		slog.WarnContext(ctx, "could not spool a layout", "err", err)
+		slog.WarnContext(ctx, "could not spool a layout", "err", spooled.err)
 		return nil, busy("core had no room to spool the layout; send it again")
 	case err != nil:
 		return nil, refused(http.StatusBadRequest, "upload_cut_short", "the layout's body ended before its length")

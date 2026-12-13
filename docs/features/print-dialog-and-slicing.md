@@ -30,7 +30,9 @@ the remembered ones, or an order item's print its quote's, and names those of th
 output prints. On Bambuddy's slicer Simple leaves them out and says so (#9230). The
 storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes none.
 
-The mesh checks' text and the slice summary (#10195). SB1005 is one finding, and its
+The mesh checks' text and the slice summary (#10195). SB1005 is one finding for the
+islands of the parts together, and one more (key `SB1005:seam`, #10250) for the starts of
+one colour that hold only to the colour beside them; each finding's
 location lists each floating start as a place (`analyzers/model.py` `MeshPlace` in
 `DiagnosticLocation.places`: its box, its centre, its height over the bed and its area,
 nearest the bed first, for each start the analysis located; `places_total` is the
@@ -68,7 +70,8 @@ rebuilt as a closed solid with Manifold, its loose specks and zero-area triangle
 dropped, its pieces that overlap or share a face are united (pieces that meet only
 along an edge stay separate solids; the report counts the pieces the union merged and the
 pieces it separated apart, `PartRepair.pieces_merged`, `pieces_separated`), what dips below the bed is trimmed, and small
-floating starts are cut out a layer at a time; a larger one is left and the report says
+floating starts are cut out a layer at a time (a seam's start is given to the part
+beside it instead, #10250); a larger one is left and the report says
 that it needs supports. The stored file is never changed, and a
 repaired copy has its own key (`send.Target.key`). A sliced file, a file ScadBuddy did
 not lay out, and a painted, negative or open part are left as they are. The check
