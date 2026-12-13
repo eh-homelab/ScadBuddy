@@ -53,6 +53,7 @@ from scadbuddy.bambuddy.progress import (
 )
 from scadbuddy.bambuddy.runs import newest_failed_from
 from scadbuddy.bambuddy.send import Layouts, use_layouts
+from scadbuddy.bambuddy.shared_layouts import ApiLayouts
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.core.config import ACTIVITY_TIMEOUT_MARGIN, INSTALL_CONCURRENCY, Config
 from scadbuddy.core.logging import configure_logging
@@ -1621,8 +1622,9 @@ async def run_print_worker(
         mesh_repairs = RemoteMeshRepairs(deps.crud)
         repairs_replaced = use_repairer(lambda: mesh_repairs.repaired, keep=False)
         repairs_set = True
-        # Each layout runs in a child process, one at a time (#10237).
-        layouts_replaced = use_layouts(ChildLayouts())
+        # Each layout runs in a child process, one at a time (#10237), and is kept in
+        # the blob store, through the API, for the other print workers (#10278).
+        layouts_replaced = use_layouts(ChildLayouts(shared=ApiLayouts(deps.crud)))
         layouts_set = True
         client = await _own_client(settings, client, SERVICE_NAMES["bambuddy"])
         queue = settings.temporal_task_queue_bambuddy

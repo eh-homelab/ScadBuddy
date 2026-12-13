@@ -1049,16 +1049,17 @@ principal), and the fleet's audit rows name the caller in `principal_label`: the
 as <principal>`.
 
 Area `blobs` † (`internal/blobstore`, #7958) is a shared area: any service credential whose scopes
-hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`. Only the render worker holds that
+hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`. The render worker holds that
 scope (#8584, `auth/service_credentials.py` `SCOPES`): it stores its pieces and outputs here
-(`backend/scadbuddy/store/api_uploads.py`, `SCADBUDDY_RENDER_BLOB_UPLOADS`). Python has no such routes. `POST /uploads` with `{kind, size, sha256, media_type}` answers
+(`backend/scadbuddy/store/api_uploads.py`, `SCADBUDDY_RENDER_BLOB_UPLOADS`). The print worker holds
+it for its layouts (#10278, "A print worker's layouts" below). Python has no such routes. `POST /uploads` with `{kind, size, sha256, media_type}` answers
 `{upload_id, url, headers, expires_at}`: the caller PUTs exactly the bytes to `url` with `headers`,
 then `POST /uploads/{upload_id}/commit` answers `{key, sha256, size}`, the blob indexed in
 `store_blobs` under its kind (again, the same answer). The kinds are an allowlist with a size each
 (`blobstore.UploadKinds`): `tag_dump`, 64 KiB, and a render's `piece` and `output` and a mesh repair's `repaired` file (#10217), 256 MiB each
 (`uploadMax`: the commit spools a blob to a file under `/tmp`, at most `stageSlots` commits at once, inside
 core's 2 GiB `core-tmp`). Which of them a caller may begin is `blobstore.CallerUploadKinds`: the render
-worker `piece`, `output` and `repaired` only, any other caller `tag_dump` only; the rest are a 422 `kind_not_allowed`.
+worker `piece`, `output` and `repaired` only, the print worker none, any other caller `tag_dump` only; the rest are a 422 `kind_not_allowed`.
 Core's own `Put` also stores `scan_image`, 12 MiB
 (a code scan's photo, #8155: a 12 MP phone JPEG is 3 to 6 MiB and a phone's PNG screenshot under
 10 MiB, and `Put` holds the whole blob in memory), and a presigned upload refuses it
@@ -1089,6 +1090,22 @@ stands for an upload: its URL lasts 15 minutes and its commit an hour more, and 
 commit of it is a 404. Refusals carry a `reason`: 422 `kind_not_allowed`, 413 `upload_too_large`,
 507 `store_full`, 404 `upload_not_found`, 410 `upload_expired`, 409 `upload_not_received`, 422
 `upload_mismatch`, 409 `store_object_mismatch`, 503 `store_unavailable` or `store_busy`.
+A print worker's layouts (#10278, `layouts.go`): the print workers keep each file they lay out for a
+printer as a blob of kind `layout`, so a worker reads the layout another worker made
+(`backend/scadbuddy/bambuddy/shared_layouts.py`). The print worker's pod reaches the API and not the
+store (`blobstore.LayoutCallers` names the source), so these bytes pass
+through core and no URL of the store is given. `PUT /layouts/{name}` takes the bytes as its body, at
+most `layoutMax` of them, with their SHA-256 in `X-Layout-Sha256`; `name` is the worker's
+`layout_key`, 64 hex digits. Core spools the body to a file under `/tmp` (at most `layoutSlots`
+bodies at once; a slot not free in time is a 503 `store_busy`), checks it against the
+SHA-256 (422 `upload_mismatch`), stores it through `put` (below) and indexes it as the row
+`print-layout-<name>`; it answers `{sha256, size}`, and the same again when it is sent again.
+`GET /layouts/{name}` answers the bytes, with `X-Layout-Sha256` and `Content-Length`; core checks
+them as they stream (`OpenKey`) and ends an answer whose object is other bytes short. No layout, or
+one whose object is gone, is a 404 `layout_not_found`. Both routes take only a caller in
+`blobstore.LayoutCallers` (the print worker), else 422 `kind_not_allowed` (test `TestARefusedLayout`). Nothing holds a layout in
+`blob_refs`: a read sets the row's `touched_at`, and Python's content sweep (`store/content.py`
+`sweep_content`, `SWEPT_KINDS`) removes a layout that nothing read for its grace.
 A Go handler in core reads a blob in-process with `Blobs.OpenKey(ctx, key)` (a `store_blobs` key, the form Python's `blob_key` and `blob_refs` hold) or `Blobs.Open(ctx, kind, sha256)`. It adds no route. The read looks up the row, sends a presigned GET to the row's S3 object, waits at most a minute for its headers, and streams the bytes with their `Ref` for as long as the caller's context allows. The stream checks size and SHA-256 and ends with `ErrBlobMismatch` on a wrong object. A missing row or object is `ErrBlobNotFound`. A store that is not S3, or a row on another backend, is `ErrNotConfigured`.
 A Go handler in core that took the bytes itself stores them with `Blobs.Put(ctx, kind, mediaType, body)`:
 the kind's limit checked, then the bytes spooled to a temporary file and stored through `put` (below)

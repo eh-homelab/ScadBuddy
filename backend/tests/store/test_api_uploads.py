@@ -446,9 +446,14 @@ async def test_another_kind_or_a_larger_blob_never_reaches_core(
     await backend.aclose()
 
 
-def test_the_render_worker_holds_crud_blobs_and_no_other_caller_does() -> None:
-    assert "crud.blobs" in SCOPES["render"]
-    assert [caller for caller, scopes in SCOPES.items() if "crud.blobs" in scopes] == ["render"]
+def test_the_render_and_print_workers_hold_crud_blobs_and_no_other_caller_does() -> None:
+    """The render worker for its pieces, outputs and repaired files; the print worker for
+    its layouts (#10278). Core says what each may do with it (`blobstore` `CallerUploadKinds`,
+    `LayoutCallers`)."""
+    assert sorted(caller for caller, scopes in SCOPES.items() if "crud.blobs" in scopes) == [
+        "print",
+        "render",
+    ]
 
 
 def test_direct_turns_the_new_path_off(tmp_path: Path) -> None:
