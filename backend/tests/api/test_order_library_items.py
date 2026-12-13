@@ -148,7 +148,12 @@ def test_an_accepted_order_takes_a_library_file_item_unpriced(bambuddy: TestClie
     assert refused.status_code == 422, refused.text
 
 
-def test_a_library_file_item_prints_its_file(bambuddy: TestClient) -> None:
+@pytest.mark.parametrize("stated", [None, "library:91"], ids=["unstated", "another-file"])
+def test_a_library_file_item_prints_its_file(bambuddy: TestClient, stated: str | None) -> None:
+    """With ``stated``, the dialog's request names another file than the item's
+    (#10312): the item keeps no stated source, so its own file prints and the run's
+    start refuses nothing."""
+    sent = body() if stated is None else {**body(), "choices_for": stated}
     # The copy is filed in the item's project's folder (§8.1), empty so far.
     respx.get(f"{API}/library/files", params={"folder_id": 801}).mock(
         return_value=httpx.Response(200, json=[])
@@ -161,7 +166,7 @@ def test_a_library_file_item_prints_its_file(bambuddy: TestClient) -> None:
     assert bambuddy.post(f"/api/v1/orders/{order['id']}/accept").status_code == 200
     path = f"/api/v1/orders/{order['id']}/items/{item['id']}"
     attempt = answered(
-        bambuddy, bambuddy.post(f"{path}/print", json=body(), headers={"Idempotency-Key": "lf-1"})
+        bambuddy, bambuddy.post(f"{path}/print", json=sent, headers={"Idempotency-Key": "lf-1"})
     )
     assert (attempt["copies"], attempt["sliced_sha256"]) == (2, None)
     run = follow_run(bambuddy, attempt["print_run_id"])

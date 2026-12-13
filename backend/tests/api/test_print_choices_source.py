@@ -101,6 +101,30 @@ def test_the_analyzers_refuse_choices_made_for_another_target(
 
 
 @respx.mock
+@pytest.mark.parametrize("route", ["fixes/preview", "fixes/apply"])
+def test_a_fix_route_refuses_choices_made_for_another_target(
+    client: TestClient, model: str, route: str
+) -> None:
+    """A fix's preview and its apply read the same request as the run: one made for
+    another file is refused before the fix is looked up."""
+    output_id = prepared(client, model)
+    routes()
+    sent: dict[str, Any] = {
+        "target": {"output_id": output_id},
+        "request": {"choices_for": "library:89"},
+        "diagnostic_key": "SB2001",
+        "fix_id": "silk-gloss",
+    }
+    if route == "fixes/apply":
+        sent["fingerprint"] = "0" * 64
+
+    refused = client.post(f"/api/v1/analyzers/{route}", json=sent)
+
+    assert refused.status_code == 422, refused.text
+    _refused_for_another_source(refused.json(), f"output:{output_id}", "library:89")
+
+
+@respx.mock
 def test_choices_made_for_the_routes_own_source_are_taken(client: TestClient, model: str) -> None:
     output_id = prepared(client, model)
     routes()

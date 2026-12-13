@@ -608,6 +608,39 @@ describe('PrintPicker', () => {
     }
   }, 30_000)
 
+  it('starts over with the new file’s own choices when its caller swaps the source of an open dialog (#10312)', async () => {
+    // A caller that names its newest output (the Customize page) can swap the source while
+    // the dialog is open: the choices made for the first file are not kept for the second.
+    const first = fixtures.outputs[0] as Output
+    const second = fixtures.outputs[1] as Output
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const slices = watch('POST', '/preview-slice')
+    function Page() {
+      const [shown, setShown] = useState<Output>(first)
+      return (
+        <>
+          <button onClick={() => setShown(second)}>A new output</button>
+          <PrintPicker open source={{ kind: 'output', output: shown }} onClose={vi.fn()} onRan={vi.fn()} />
+        </>
+      )
+    }
+    const { user } = renderPage(<Page />)
+    await loaded()
+    await user.click(screen.getByTestId('mesh-repair'))
+    expect(screen.getByTestId('mesh-repair')).toHaveAttribute('aria-checked', 'true')
+
+    await user.click(screen.getByRole('button', { name: 'A new output', hidden: true }))
+
+    await loaded()
+    expect(screen.getByTestId('mesh-repair')).toHaveAttribute('aria-checked', 'false')
+    await waitFor(() => expect(slices.urls.some((url) => url.includes(second.id))).toBe(true), { timeout: 5000 })
+    for (const [at, body] of slices.bodies.entries()) {
+      if (!slices.urls[at]!.includes(second.id)) continue
+      expect(body).not.toHaveProperty('repair_mesh')
+      expect(body.choices_for).toBe(`output:${second.id}`)
+    }
+  }, 30_000)
+
   it('says that the printer is busy and that Bambuddy queues the print, on Bambuddy’s route (#10314)', async () => {
     // The mocks' printer 1 is paused on "Bracket" (`mocks/features/printersNow.ts`).
     const { user } = renderPicker()
