@@ -15,13 +15,17 @@ The bed types each model takes (#83) come from the same directory's
 ``machine_model`` files: every ``curr_bed_type`` value less the model's
 ``not_support_bed_type``.
 
+The serial prefixes (#10308) come from ``resources/printers/*.json``: each
+printer file's ``sn_prefix`` with its ``display_name``, the machine profile's
+``printer_model``.
+
 Usage::
 
     uv run python scripts/generate_plate_profiles.py          # downloads master
     uv run python scripts/generate_plate_profiles.py <path>   # a local checkout
 
 ``<path>`` may be a BambuStudio checkout or the ``resources/profiles/BBL``
-directory inside one.
+directory inside one; either way the checkout's ``resources/printers`` is read too.
 """
 
 from __future__ import annotations
@@ -147,6 +151,10 @@ TOWER_KEEP_OUTS: dict[str, tuple[float, float, float]] = {keep_outs}
 #: must not overlap (``compacted_wipe_tower_clearance`` in ``Print.cpp``). An object
 #: taller than ``extruder_clearance_height_to_lid`` is refused anywhere.
 ROD_DISTANCES: dict[str, float] = {rod_distances}
+
+#: A serial's first characters (Bambu Studio's ``sn_prefix``) -> the ``printer_model``
+#: of the printer it names (#10308), from ``resources/printers/*.json``.
+SERIAL_PREFIXES: dict[str, str] = {serial_prefixes}
 """
 
 
@@ -198,9 +206,36 @@ def _download() -> Path:
             member
             for member in archive.getmembers()
             if "/resources/profiles/BBL/machine/" in member.name
+            or "/resources/printers/" in member.name
         ]
         archive.extractall(destination, members=members, filter="data")
-    return next(destination.glob("*/resources/profiles/BBL/machine"))
+    return next(destination.glob("*/resources")).parent
+
+
+def _printers_dir(root: Path) -> Path:
+    """The checkout's ``resources/printers``, from the checkout, its BBL or machine folder."""
+    for base in (root, *root.parents[:4]):
+        candidate = base / "resources" / "printers"
+        if candidate.is_dir():
+            return candidate
+    raise SystemExit(f"no resources/printers directory at or above {root}")
+
+
+def collect_serial_prefixes(root: Path) -> dict[str, str]:
+    """Each printer file's ``sn_prefix`` with its ``display_name`` (#10308)."""
+    table: dict[str, str] = {}
+    for path in sorted(_printers_dir(root).glob("*.json")):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        info = raw.get("00.00.00.00") if isinstance(raw, dict) else None
+        if not isinstance(info, dict):
+            continue
+        prefix, name = info.get("sn_prefix"), info.get("display_name")
+        if not prefix or not name:
+            continue
+        previous = table.setdefault(prefix, name)
+        if previous != name:
+            raise SystemExit(f"sn_prefix {prefix} names both {previous} and {name}")
+    return table
 
 
 def collect(root: Path) -> dict[str, tuple[Any, ...]]:
@@ -359,6 +394,7 @@ def main() -> None:
         clearances=_mapping(dict(sorted(collect_clearances(root).items()))),
         keep_outs=_mapping(dict(sorted(collect_keep_outs(root).items()))),
         rod_distances=_mapping(dict(sorted(collect_rod_distances(root).items()))),
+        serial_prefixes=_mapping(dict(sorted(collect_serial_prefixes(root).items()))),
     )
     OUTPUT.write_text(HEADER + body + footer, encoding="utf-8")
     # The rows are far past the 100-column limit as one line each; ruff owns the

@@ -175,6 +175,9 @@ async def _run(printers: Printers) -> AsyncIterator[None]:
     if merges is not None:
         # The merges start on this loop, from the routes' threads.
         merges.bind(asyncio.get_running_loop())
+    # #10308: the rows made before a printer's model came from its serial. Beside the
+    # start, so a slow database delays nothing.
+    filling = asyncio.create_task(_fill_models(printers), name="fill printer models")
     # Beside the start, so a slow flows repository delays nothing.
     registering: asyncio.Task[bool] | None = None
     if printers.flows is not None and printers.core.settings.plate_clear_flow:
@@ -185,10 +188,35 @@ async def _run(printers: Printers) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        filling.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await filling
         if registering is not None:
             registering.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await registering
+
+
+#: How many times the start's model fill is tried, and the wait between tries, seconds.
+FILL_MODEL_TRIES = 5
+FILL_MODEL_RETRY_S = 10.0
+
+
+async def _fill_models(printers: Printers) -> None:
+    for attempt in range(1, FILL_MODEL_TRIES + 1):
+        try:
+            filled = await asyncio.to_thread(printers.store.fill_models)
+        except Exception:
+            logger.warning(
+                "could not fill the printers' models from their serials",
+                extra={"attempt": attempt},
+                exc_info=True,
+            )
+            await asyncio.sleep(FILL_MODEL_RETRY_S)
+            continue
+        if filled:
+            logger.info("filled printer models from their serials", extra={"printers": filled})
+        return
 
 
 COMPONENT = Component(PRINTERS, build=_build, run=_run)

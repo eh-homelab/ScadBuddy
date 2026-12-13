@@ -327,3 +327,25 @@ ROD_DISTANCES: dict[str, float] = {
     "Bambu Lab X1E": 33.0,
     "Bambu Lab X2D": 33.0,
 }
+
+#: A serial's first characters (Bambu Studio's ``sn_prefix``) -> the ``printer_model``
+#: of the printer it names (#10308), from ``resources/printers/*.json``.
+SERIAL_PREFIXES: dict[str, str] = {
+    "00M": "Bambu Lab X1 Carbon",
+    "00W": "Bambu Lab X1",
+    "01P": "Bambu Lab P1S",
+    "01S": "Bambu Lab P1P",
+    "030": "Bambu Lab A1 mini",
+    "039": "Bambu Lab A1",
+    "03W": "Bambu Lab X1E",
+    "093": "Bambu Lab H2S",
+    "094": "Bambu Lab H2D",
+    "20P": "Bambu Lab X2D",
+    "22E": "Bambu Lab P2S",
+    "239": "Bambu Lab H2D Pro",
+    "26A": "Bambu Lab A2L",
+    "31B": "Bambu Lab H2C",
+    "32X": "Bambu Lab H3C",
+    "331": "Bambu Lab P3C",
+    "35F": "Bambu Lab N8",
+}
