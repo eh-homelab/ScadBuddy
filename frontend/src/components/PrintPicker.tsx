@@ -452,7 +452,16 @@ function templateSequence(settings: Record<string, string | string[]> | undefine
   return value === 'by layer' || value === 'by object' ? value : null
 }
 
-export function PrintPicker({
+/**
+ * The print dialog. #10312 — each source gets a dialog of its own: a new source from the
+ * caller mounts `PrintPickerFor` afresh (as `BatchPrintDialog` keys each step), so no
+ * choice, request or answer of one file's dialog is there when the next file's opens.
+ */
+export function PrintPicker(props: Props) {
+  return <PrintPickerFor key={sourceKey(props.source) ?? ''} {...props} />
+}
+
+function PrintPickerFor({
   open,
   source: given,
   onClose,
@@ -1529,6 +1538,12 @@ export function PrintPicker({
    * plan is judged once and then again (#2361). Nor with no plate chosen, which nothing
    * prints (#3762 review).
    */
+  /**
+   * #10312 — the source these requests are built for, sent with each as `choices_for`:
+   * the server refuses a request that reaches another source's route
+   * (`backend/scadbuddy/bambuddy/print_run.py` `refuse_other_source`).
+   */
+  const sentFor = picker.sourceKey === undefined ? {} : { choices_for: picker.sourceKey }
   const printChoices = printChoicesOf(selection)
   // #6721: plate fit keeps room for a tower over a file that states it off only when the
   // print turns it on. So the analysis takes the tower that the run takes.
@@ -1539,6 +1554,7 @@ export function PrintPicker({
           // The registry printer, so a native dialog's analysis asks Bambuddy nothing (#4629).
           ...(registryPrinter ? { printer: registryPrinter } : {}),
           printer_id: sentPrinterId,
+          ...sentFor,
           filament_plan: { slots: plan, force_colour_match: forceColourMatch, ids: 'sb' },
           choices: printChoices,
           ...plateFields(plate),
@@ -1566,6 +1582,7 @@ export function PrintPicker({
       ? {
           ...(registryPrinter ? { printer: registryPrinter } : {}),
           printer_id: sentPrinterId,
+          ...sentFor,
           filament_plan: { slots: plan, force_colour_match: forceColourMatch, ids: 'sb' },
           choices: printChoices,
           ...plateFields(plate),

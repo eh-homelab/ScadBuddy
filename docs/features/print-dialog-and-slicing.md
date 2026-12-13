@@ -20,6 +20,16 @@ native Rust slicer (`slicer_backend=native`) or by Bambuddy. See
 key goes through the one generic `process_overrides`, never a per-key field (root
 [`CLAUDE.md` "PR conventions"](../../CLAUDE.md#pr-conventions)).
 
+The dialog holds one source at a time (`frontend/src/components/PrintPicker.tsx`
+`PrintPicker` mounts `PrintPickerFor` by the source's key), and a request settles for its
+own source before it is sent (`frontend/src/lib/useDebounced.ts` `useDebouncedFor`, used by
+`usePrintCheck`, `usePreviewSlice` and `useAnalysis`). The check, the background slice,
+the analysis and the run each state the source their choices were made for
+(`choices_for`: `output:<id>` or `library:<id>`), and a route that gets a request made for
+another source refuses it with the 422 problem `choices-for-another-source`
+(`backend/scadbuddy/bambuddy/print_run.py` `refuse_other_source`, #10312; tests
+`backend/tests/api/test_print_choices_source.py`).
+
 Any Bambu Studio filament key goes per slot through `filament_settings` (#9179,
 `{slot_id: {key: value}}`): the plan writes it into that slot's filament file over a
 filament profile's settings (`print_run.plan_run`, `slicing/presets.py` `build_presets`).

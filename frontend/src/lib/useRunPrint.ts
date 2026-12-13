@@ -23,7 +23,7 @@ import { type PlateChoice, plateFields, plateKey } from './plateChoice'
 import { apiParts, samePartSettings } from './partSettings'
 import { rememberedOverrides, sameFilamentSettings, sameOverrides } from './processOverrides'
 import { printChoicesOf, sliceOverrides } from './printChoices'
-import { sourceApi, type PrintSource } from './printSource'
+import { sourceApi, sourceKey, type PrintSource } from './printSource'
 import { traceAction } from './traceAction'
 import type { PrintSelection } from './usePrintChoices'
 
@@ -415,6 +415,8 @@ export function useRunPrint({
           rackPosition,
           rackAlgorithm,
         }),
+        // #10312: the source the choices were made for; the route refuses another's.
+        choices_for: sourceKey(source),
         // Not in `printRunBody`: the run and a batch step add them (#284, #9479).
         ...(acceptedFixes.length > 0 ? { accepted_fixes: [...acceptedFixes] } : {}),
         // One per press: the same choices printed again are a new print, while
