@@ -92,7 +92,10 @@ export const farmTools: Tool[] = [
       "URL on ScadBuddy of its image: for ScadBuddy's own job, the sliced file it prints, in the spools it " +
       "prints (#8618: Bambuddy's image of its queue item's file, else the file its LAN start sliced, else the " +
       "output's thumbnail); else Bambuddy's cover of the job through ScadBuddy on a card Bambuddy answered; null " +
-      'when there is none.',
+      'when there is none. `lan_print` (#10314) says what a print sent to the printer over the LAN does now: ' +
+      "`starts`, `queues` (it waits in ScadBuddy's queue behind the print that runs), `queues_for_plate` (it waits " +
+      'until someone says the plate is clear), `refused` (the printer runs a print and the setting ' +
+      '`lan_queue_when_busy` is off) or `unreachable` (no report of it); null when the state is not known.',
     input: z.object({}),
     risk: 'read',
     source: SOURCE,

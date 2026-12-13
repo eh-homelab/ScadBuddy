@@ -29,7 +29,10 @@ The store is a second copy, not a need: `ApiLayouts` raises nothing but a cancel
 (`tests/bambuddy/test_shared_layouts.py`, the tests of a layout that cannot be kept or
 read). A layout it cannot find, read or keep is one the worker lays out itself, as with no
 store. After an API that did not answer or refused, it asks nothing for `HOLD_S`, so an API
-or a store that is away costs a print one short wait and not one for each layout.
+or a store that is away costs a print one short wait and not one for each layout. A keep
+that core answered 503 ``store_busy`` on every try (no slot came free for it) holds nothing
+off. One that core could not spool (503 ``spool_unavailable``) is not sent again, and
+holds off as an API that did not answer does.
 """
 
 from __future__ import annotations
@@ -83,12 +86,21 @@ TRANSFER: Final = httpx.Timeout(40.0, connect=5.0)
 #: How long nothing is asked after an API that did not answer or refused.
 HOLD_S: Final = 300.0
 CHUNK: Final = 1 << 20
-#: The reasons of a keep's 5xx that no other try changes.
-_FINAL: Final = frozenset({"store_full"})
+#: The reason of core's 503 for a keep that got no slot (`blobstore` `layoutSlot`, and
+#: `hold` for the slot of the object's write).
+BUSY: Final = "store_busy"
+#: The reasons of a keep's 5xx that no other try changes: a full store, and a core that
+#: cannot spool the body (`blobstore` `noSpool`).
+_FINAL: Final = frozenset({"store_full", "spool_unavailable"})
 
 
 class _AwayError(Exception):
     """The API or the store did not do its part."""
+
+
+class _BusyError(_AwayError):
+    """Core answered 503 ``store_busy`` to a keep on every try: other keeps and commits
+    held its slots. The API answers, so nothing is held off."""
 
 
 def _refusal(step: str, error: CrudRefusedError) -> _AwayError:
@@ -236,6 +248,7 @@ class ApiLayouts:
         """PUT ``body`` as the layout of ``key``, again after a failure that may pass. The
         body is sent as it is read, so each try is a request of its own."""
         last = "no try"
+        reason: object = None
         for attempt in range(TRIES):
             if attempt:
                 await self._sleep(BACKOFF_S * 2 ** (attempt - 1))
@@ -258,6 +271,8 @@ class ApiLayouts:
                     break
                 continue
             return
+        if reason == BUSY:
+            raise _BusyError(f"keep: {last}")
         raise _AwayError(f"keep: {last}")
 
     async def keep(self, key: str, laid: bytes | None) -> bool:
@@ -269,6 +284,9 @@ class ApiLayouts:
         try:
             async with asyncio.timeout(KEEP_S):
                 await self._send(key, body, await asyncio.to_thread(_digest, body))
+        except _BusyError as busy:
+            logger.info("a layout was not kept in the blob store (%s)", busy)
+            return False
         except _AwayError as away:
             self._away("kept in", away)
             return False
