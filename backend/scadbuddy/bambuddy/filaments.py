@@ -42,7 +42,7 @@ import logging
 import math
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Literal, Protocol
+from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
 from fastapi import status
@@ -290,6 +290,22 @@ def slicer_warnings(texts: Sequence[str], plate_id: int) -> list[FilamentWarning
         for text in dict.fromkeys(text.strip() for text in texts)
         if text
     ]
+
+
+#: The source a request's choices were read and made for (#10312), as the print dialog
+#: keys its sources (`frontend/src/lib/printSource.ts` `sourceKey`): ``output:<output id>``
+#: or ``library:<file id>``.
+ChoicesFor = Annotated[str, Field(pattern=r"^(output|library):[A-Za-z0-9_-]{1,64}$")]
+
+
+def output_choices_key(output_id: str) -> str:
+    """An output's :data:`ChoicesFor`."""
+    return f"output:{output_id}"
+
+
+def library_choices_key(file_id: int) -> str:
+    """A library file's :data:`ChoicesFor`."""
+    return f"library:{file_id}"
 
 
 class FilamentPlan(BaseModel):

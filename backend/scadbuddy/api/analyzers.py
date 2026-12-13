@@ -76,10 +76,14 @@ from scadbuddy.api.models import require_model_exists
 from scadbuddy.api.params import require_valid_params, schema_of
 from scadbuddy.api.printing import native_filaments
 from scadbuddy.bambuddy.client import client_for
-from scadbuddy.bambuddy.filaments import FilamentOptions
+from scadbuddy.bambuddy.filaments import (
+    FilamentOptions,
+    library_choices_key,
+    output_choices_key,
+)
 from scadbuddy.bambuddy.options import library_options_scope
 from scadbuddy.bambuddy.output_reader import LocalOutputs
-from scadbuddy.bambuddy.print_run import RunRoute, run_route
+from scadbuddy.bambuddy.print_run import RunRoute, refuse_other_source, run_route
 from scadbuddy.bambuddy.print_source import LibrarySource, OutputSource, PrintSource
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
 from scadbuddy.core.events import AnalyzerDecisionEvent, EventBus, emit
@@ -156,6 +160,16 @@ class AnalysisRun(BaseModel):
     target: AnalysisTarget
     request: AnalysisRequest = Field(default_factory=AnalysisRequest)
     detail: Detail = "simple"
+
+
+def _refuse_other_target(target: AnalysisTarget, choices_for: str | None) -> None:
+    """Refuse a request whose choices were made for another output or library file than
+    ``target`` (#10312, `print_run.refuse_other_source`). A configuration target is not
+    checked: the dialog has no key for one."""
+    if target.output_id is not None:
+        refuse_other_source(choices_for, output_choices_key(target.output_id))
+    elif target.library_file_id is not None:
+        refuse_other_source(choices_for, library_choices_key(target.library_file_id))
 
 
 class FixRequest(BaseModel):
@@ -698,6 +712,7 @@ async def post_run(
     With a database that cannot be reached, the analyzers still run;
     ``decisions_available`` is false and ``decisions_reason`` says why.
     """
+    _refuse_other_target(body.target, body.request.choices_for)
     schema = await check(body.target)
     budget = budget_of(state.settings, body.request.read_budget)
     context = await analysis_context(
@@ -754,6 +769,7 @@ async def post_preview(
     """The fix's whole diff, where each line would land, whether it can be applied yet,
     and the fingerprint an apply confirms against (diff, scope, subject and base).
     Changes nothing."""
+    _refuse_other_target(body.target, body.request.choices_for)
     schema = await check(body.target)
     budget = budget_of(state.settings, body.request.read_budget)
     context = await analysis_context(
@@ -821,6 +837,7 @@ async def post_apply(
     whose target is still unverified (409, ``analyzer-fix-unverified``, naming the §3.2
     items in ``to_verify``); no ``confirm: true`` (428, ``confirmation-required``).
     """
+    _refuse_other_target(body.target, body.request.choices_for)
     schema = await check(body.target)
     budget = budget_of(state.settings, body.request.read_budget)
     context = await analysis_context(

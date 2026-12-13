@@ -425,6 +425,8 @@ describe('PrintPicker', () => {
       rack_position: null,
       // Not chosen in this dialog, so the backend applies the printer's remembered one.
       rack_algorithm: null,
+      // #10312: the source the choices were made for.
+      choices_for: `output:${output.id}`,
       // Slot 1's spool is Bambu PLA Silk, so the Silk profile is suggested and on (#717).
       filament_profiles: ['silk-pla'],
       request_id: expect.stringMatching(/^[0-9a-f]{32}$/),
@@ -531,6 +533,81 @@ describe('PrintPicker', () => {
     await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
   })
 
+  it('sends the next source nothing of the last dialog’s choices: no check, slice, analysis or print (#10312)', async () => {
+    const first = fixtures.outputs[0] as Output
+    const second = fixtures.outputs[1] as Output
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', async ({ params }) => {
+        if (params.id === second.id) await held
+        return HttpResponse.json(nativeChoicesView)
+      }),
+    )
+    const checks = watch('POST', '/check')
+    const slices = watch('POST', '/preview-slice')
+    const runs = watch('POST', '/run')
+    const analyses = watch('POST', '/run', '/api/v1/analyzers/')
+    const forSecond = (seen: { urls: string[]; bodies: Record<string, unknown>[] }) =>
+      seen.bodies.filter((_, at) => seen.urls[at]!.includes(second.id))
+    // As the Library and History pages hold it: the last source while closed, the next once Print is pressed.
+    function Page() {
+      const [shown, setShown] = useState<Output>(first)
+      const [open, setOpen] = useState(true)
+      return (
+        <>
+          <button
+            onClick={() => {
+              setShown(second)
+              setOpen(true)
+            }}
+          >
+            Print the second
+          </button>
+          <PrintPicker open={open} source={{ kind: 'output', output: shown }} onClose={() => setOpen(false)} onRan={vi.fn()} />
+        </>
+      )
+    }
+    const { user } = renderPage(<Page />)
+    await loaded()
+    // The first dialog's choices: the repair on, Advanced with a preset for slot 1, two copies.
+    await user.click(screen.getByTestId('mesh-repair'))
+    await waitFor(() => expect(slices.bodies.at(-1)).toMatchObject({ repair_mesh: true }), { timeout: 5000 })
+    const firstSlices = slices.bodies.length
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'Print the second' }))
+    expect(await screen.findByText('Reading the printer and the inventory')).toBeInTheDocument()
+    expect(screen.getByTestId('run-print')).toBeDisabled()
+    // Longer than each debounce: nothing of the last dialog is sent for the new source.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2200))
+    })
+    expect(forSecond(checks)).toEqual([])
+    expect(forSecond(slices)).toEqual([])
+    expect(analyses.bodies.filter((body) => (body.target as { output_id?: string }).output_id === second.id)).toEqual([])
+    expect(slices.bodies).toHaveLength(firstSlices)
+
+    release()
+    await loaded()
+    expect(screen.getByTestId('mesh-repair')).toHaveAttribute('aria-checked', 'false')
+    await waitFor(() => expect(forSecond(slices).length).toBeGreaterThan(0), { timeout: 5000 })
+    await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
+    await user.click(screen.getByTestId('run-print'))
+    await waitFor(() => expect(forSecond(runs)).toHaveLength(1))
+    const sent = [...forSecond(checks), ...forSecond(slices), ...forSecond(runs)]
+    for (const body of sent) {
+      expect(body).not.toHaveProperty('repair_mesh')
+      expect(body.choices_for).toBe(`output:${second.id}`)
+    }
+    for (const body of analyses.bodies) {
+      const target = (body.target as { output_id: string }).output_id
+      const request = body.request as Record<string, unknown>
+      if (target === second.id) expect(request).not.toHaveProperty('repair_mesh')
+      expect(request.choices_for).toBe(`output:${target}`)
+    }
+  }, 30_000)
+
   it('says that the printer is busy and that Bambuddy queues the print, on Bambuddy’s route (#10314)', async () => {
     // The mocks' printer 1 is paused on "Bracket" (`mocks/features/printersNow.ts`).
     const { user } = renderPicker()
@@ -547,6 +624,7 @@ describe('PrintPicker', () => {
     await pick(user, screen.getByLabelText('Printer'), '2')
     await waitFor(() => expect(screen.getByTestId('printer-now')).toHaveTextContent('3DP-77A-114 is printing “Nova”.'))
   })
+
   it('shows the run’s warnings once the print is queued', async () => {
     vi.spyOn(api, 'runPrint').mockResolvedValue({
       ...queuedResult,

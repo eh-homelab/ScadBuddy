@@ -68,6 +68,7 @@ from scadbuddy.bambuddy.filament_profiles import (
 )
 from scadbuddy.bambuddy.filaments import (
     MAX_PLATES,
+    ChoicesFor,
     FilamentOptions,
     FilamentPlan,
     FilamentWarning,
@@ -443,6 +444,13 @@ class PrintRunRequest(BaseModel):
     #: Repair the file's meshes before the slice (#10166): the "Repair the mesh" switch
     #: (`render/repair.py`). Omitted is off. Only a file ScadBuddy laid out is repaired.
     repair_mesh: bool | None = None
+    #: The source these choices were read and made for (#10312): ``output:<output id>``
+    #: or ``library:<file id>``, as the print dialog keys its sources. A route that takes
+    #: the request for another source refuses it (:func:`refuse_other_source`). Omitted is
+    #: not checked. A route that keeps a request to run it later drops it (a batch step,
+    #: `batches/store.py` `BatchChoice`; an order item's print, `orders/printing.py`
+    #: `ItemPrintRequest`): the kept request runs for that route's own source.
+    choices_for: ChoicesFor | None = None
     #: Accepted analyzer fixes this print applies (#284), by the decision id
     #: ``POST /analyzers/fixes/apply`` answered (``accepted_changes[].decision_id`` on a
     #: run). Before the run starts each is checked again against this request: one no
@@ -1080,6 +1088,27 @@ class RunRefusalError(ApiError):
 
     def __init__(self, detail: str, *, type_: str = "about:blank", **extensions: Any) -> None:
         super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, detail, type_=type_, **extensions)
+
+
+#: A request whose choices were made for another source than the route's (#10312).
+CHOICES_SOURCE_PROBLEM = "https://scadbuddy.dev/problems/choices-for-another-source"
+
+
+def refuse_other_source(choices_for: str | None, source: str) -> None:
+    """Refuse a request whose ``choices_for`` names another source than ``source``, the
+    route's own (`filaments.output_choices_key`, `library_choices_key`): a client that
+    sends one file's choices to another file would print it with the wrong spools and
+    settings (#10312). A request that states none is not checked."""
+    if choices_for is None or choices_for == source:
+        return
+    raise RunRefusalError(
+        "These print choices were made for another file, so nothing was done with them."
+        " Open the print dialog again and choose for this file.",
+        type_=CHOICES_SOURCE_PROBLEM,
+        reason="choices_for_another_source",
+        choices_for=choices_for,
+        source=source,
+    )
 
 
 class UnknownSpoolLoadedError(RunRefusalError):

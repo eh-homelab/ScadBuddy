@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import type { AnalysisReport, AnalysisRequest, AnalysisTarget } from '../api/types'
 import { useAsync } from './useAsync'
-import { useDebounced } from './useDebounced'
+import { useDebouncedFor } from './useDebounced'
 
 /** How long the dialog's choices settle before the print is judged again. */
 export const ANALYSIS_DEBOUNCE_MS = 300
@@ -55,8 +55,9 @@ export function useAnalysis(
   target: AnalysisTarget | undefined,
   request: AnalysisRequest | null,
 ): Analysis {
-  const key = useDebounced(request === null ? null : JSON.stringify(request), ANALYSIS_DEBOUNCE_MS)
   const subject = target === undefined ? undefined : JSON.stringify(target)
+  // Only a request that settled for this target (#10312): the last target's is never judged.
+  const key = useDebouncedFor(subject, request === null ? null : JSON.stringify(request), ANALYSIS_DEBOUNCE_MS)
   const live = subject !== undefined && key !== null
   const state = useAsync<AnalysisReport | null>(
     () =>

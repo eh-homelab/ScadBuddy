@@ -70,6 +70,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 
 from fastapi import status
+from pydantic import field_validator
 
 from scadbuddy.bambuddy.filaments import FilamentPlan
 from scadbuddy.bambuddy.models import LibraryFile
@@ -463,6 +464,14 @@ class ItemPrintRequest(PrintRunRequest):
 
     filament_plan: FilamentPlan | None = None  # type: ignore[assignment]
     choices: PrintChoices | None = None  # type: ignore[assignment]
+
+    @field_validator("choices_for", mode="before")
+    @classmethod
+    def _states_no_source(cls, _stated: object) -> None:
+        """An item's print is kept and run for the item's own source, which can move to
+        another file (#10312): ``choices_for`` is dropped, so the run never refuses a
+        stored request for a source this route did not check."""
+        return None
 
 
 #: The parts of an item print's body that an explicit null leaves out, as if not sent
