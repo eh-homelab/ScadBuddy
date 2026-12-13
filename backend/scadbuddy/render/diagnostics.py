@@ -25,12 +25,19 @@ MAX_DIAGNOSTICS = 200
 #   ERROR: Parser error: syntax error in file model.scad, line 3
 #   WARNING: Can't find include file 'lib.scad'. in file model.scad, line 1
 #   TRACE: called by 'assert' in file model.scad, line 2
-# Lines without a prefix ("Can't parse file 'model.scad'!") carry no location and
-# stay in the log tail rather than becoming a diagnostic.
+# Lines without a prefix carry no location and stay in the log tail rather than
+# becoming a diagnostic.
 _DIAGNOSTIC_RE = re.compile(
     r"^(?P<severity>ERROR|WARNING|TRACE):\s+(?P<message>.+?)"
     r"(?:\s+in file (?P<file>.+?), line (?P<line>\d+))?\s*$"
 )
+
+# Summary lines with no location, which stay in the log tail too. OpenSCAD 2026.11.23
+# prints them bare; 2026.12.07 prints them with an `ERROR:` prefix (measured
+# 2026-12-13 with `openscad -o m.param` on a syntax error and `openscad -o e.stl`
+# on an empty intersection, in both `openscad/openscad` images). "Can't parse file"
+# repeats the parser error printed before it.
+_SUMMARY_RE = re.compile(r"^(?:Can't parse file '.+'!|Current top level object is empty\.)$")
 
 
 class PinLibraryFix(BaseModel):
@@ -79,7 +86,7 @@ def _relative(raw: str, roots: Sequence[Path]) -> str:
 
 def parse_line(line: str, roots: Sequence[Path] = ()) -> Diagnostic | None:
     match = _DIAGNOSTIC_RE.match(line.strip())
-    if match is None:
+    if match is None or (match["line"] is None and _SUMMARY_RE.match(match["message"])):
         return None
     raw_line, file = match["line"], match["file"]
     return Diagnostic(

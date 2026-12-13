@@ -43,12 +43,24 @@ logger = logging.getLogger(__name__)
 M_ARENA_MAX = -8
 
 
+#: Whether this process has asked already: it is a setting of the process, asked once.
+_asked: bool | None = None
+
+
 def share_one_arena() -> bool:
     """Have every thread this process starts from now on allocate from the main arena
     (glibc's ``mallopt(M_ARENA_MAX, 1)``). An arena a thread already has stays, so call
     it before the process starts its threads. ``False``, and nothing changed, where the
     C library has no ``mallopt`` or refuses the parameter (not glibc): the process then
-    runs as before."""
+    runs as before. Asked of the C library once per process; a later call answers what
+    the first one did."""
+    global _asked
+    if _asked is None:
+        _asked = _share_one_arena()
+    return _asked
+
+
+def _share_one_arena() -> bool:
     try:
         done = ctypes.CDLL(None).mallopt(M_ARENA_MAX, 1)
     except (AttributeError, OSError):

@@ -358,7 +358,7 @@ async def test_each_refusal_of_a_thread_is_logged_with_its_traceback(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A ``ValueError`` reads as the file's fault, and may be ScadBuddy's own: the log
-    keeps where it was raised. A fault of the file is a warning, a failure an error."""
+    keeps where it was raised."""
 
     def reads_badly(_payload: bytes, _target: Target) -> bytes:
         raise ValueError("the build item has no transform")
@@ -366,14 +366,19 @@ async def test_each_refusal_of_a_thread_is_logged_with_its_traceback(
     def fails(_payload: bytes, _target: Target) -> bytes:
         raise RuntimeError("the solver gave no answer")
 
+    def damaged(_payload: bytes, _target: Target) -> bytes:
+        raise Unreadable3MFError("ParseError: unclosed token")
+
     with caplog.at_level(logging.WARNING, logger="scadbuddy.bambuddy.send"):
-        with pytest.raises(LayoutRefusedError):
-            await laid_out_for(b"a file", Target(DEFAULT_PLATE), reads_badly)
-        with pytest.raises(LayoutRefusedError):
-            await laid_out_for(b"a file", Target(DEFAULT_PLATE), fails)
+        for layout in (reads_badly, damaged, fails):
+            with pytest.raises(LayoutRefusedError):
+                await laid_out_for(b"a file", Target(DEFAULT_PLATE), layout)
 
     logged = [(record.levelno, record.getMessage(), record.exc_info) for record in caplog.records]
+    # A bare ValueError may be a mistake of the code, so it is an error; a class a
+    # reader raises for a damaged file is a warning.
     assert [(level, said) for level, said, _ in logged] == [
+        (logging.ERROR, "a layout raised and is refused as layout_unreadable"),
         (logging.WARNING, "a layout raised and is refused as layout_unreadable"),
         (logging.ERROR, "a layout raised and is refused as layout_failed"),
     ]

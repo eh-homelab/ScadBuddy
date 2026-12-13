@@ -225,6 +225,44 @@ async def test_a_layout_a_busy_server_did_not_end_is_not_a_judgement(
         use_layouts(replaced)
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        LayoutChildFailedError("the layout's process wrote no answer"),
+        OSError(12, "Cannot allocate memory"),
+    ],
+)
+async def test_a_layout_child_that_fails_is_not_a_judgement_and_the_check_answers_pending(
+    payload: bytes, every_file_is_large: None, failure: Exception
+) -> None:
+    """A child with no answer, and one that could not be started: nothing was laid out
+    and a retry may succeed. The judgement says so (`TowerLayoutBusyError`), the check
+    answers pending, never a failed request, and the next check starts the layout
+    again."""
+    raising = _Raising(failure)
+    replaced = use_layouts(raising)
+    print_run.forget_tower_checks()
+    request = print_run.PrintRunRequest.model_validate(
+        {
+            "printer_id": 1,
+            "filament_plan": {"slots": []},
+            "choices": {"nozzles": [{"size": "0.4"}], "tier": "standard"},
+        }
+    )
+    source: Any = _Source(payload)
+    try:
+        with pytest.raises(TowerLayoutBusyError):
+            await tower_checked(payload, H2C, plates=None, **ASKED)
+        first = await print_run.check_tower_soon(None, source, request, "H2C")
+        second = await print_run.check_tower_soon(None, source, request, "H2C")
+    finally:
+        use_layouts(replaced)
+        print_run.forget_tower_checks()
+
+    assert first == print_run.TowerChecked(pending=True) == second
+    assert raising.asked == 3
+
+
 class _Source:
     """What `print_run.check_tower_soon` reads of a print's source."""
 
@@ -370,8 +408,10 @@ class _Raising:
 
     def __init__(self, error: Exception) -> None:
         self.error = error
+        self.asked = 0
 
     async def laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
+        self.asked += 1
         raise self.error
 
 

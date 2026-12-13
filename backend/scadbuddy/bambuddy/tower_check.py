@@ -35,6 +35,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, PLATE_FIT_PROBLEM
+from scadbuddy.bambuddy.layout_child import LayoutChildFailedError
 from scadbuddy.bambuddy.prime_tower import (
     PrimeTowerChoice,
     first_value,
@@ -469,9 +470,10 @@ def tower_check(
 
 
 class TowerLayoutBusyError(Exception):
-    """The server was too busy to end the layout a tower check reads
-    (`bambuddy/layout_child.py` `LAYOUT_BUSY_PROBLEM`): nothing was judged, and a later
-    check may judge it."""
+    """The server did not end the layout a tower check reads: it was too busy
+    (`bambuddy/layout_child.py` `LAYOUT_BUSY_PROBLEM`), or the layout's process gave no
+    answer or could not be started. Nothing was judged, and a later check may judge
+    it."""
 
 
 async def tower_checked(
@@ -495,7 +497,8 @@ async def tower_checked(
     for it to lay out), judge nothing, as in :func:`tower_check`: the plate-fit check
     and the run say why. A file whose layout raises is `send.LayoutRefusedError`
     (#10311), as in :func:`tower_check`. `TowerLayoutBusyError` when the server was too
-    busy to end the layout."""
+    busy to end the layout, or the layout's process gave no answer or could not be
+    started."""
     target = await traced_thread(
         "tower_check.target",
         partial(
@@ -515,6 +518,11 @@ async def tower_checked(
             )
     except LayoutRefusedError:
         raise  # the file cannot be laid out: the run would end the same way
+    except (LayoutChildFailedError, OSError) as failed:
+        # The child gave no answer, or could not be started (no memory or process for
+        # it): nothing was laid out and a retry may succeed, as for a busy server.
+        logger.warning("a tower check's layout child failed: %s", type(failed).__name__)
+        raise TowerLayoutBusyError(str(failed)) from None
     except ApiError as refused:
         if refused.type == LAYOUT_BUSY_PROBLEM:
             raise TowerLayoutBusyError(refused.detail) from None

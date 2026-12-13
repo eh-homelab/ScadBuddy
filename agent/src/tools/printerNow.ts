@@ -19,6 +19,8 @@ export interface PrinterNowNote {
  * What there is to say of a printer before a print, by the route the print takes. The
  * print dialog holds the same rule (`frontend/src/components/print/printerNow.ts`
  * `printerNowKind`), and `test-fixtures/print/printer-now-vectors.json` holds both to it.
+ * `PrinterNowKind`, `printerNowKind` and `printerNowHolds` are copies of the dialog's:
+ * change both files together, and add the case to the vectors.
  */
 export type PrinterNowKind =
   | 'lan_queues'
@@ -84,24 +86,25 @@ export function printerNowNote(native: boolean, printer: PrinterNow): PrinterNow
   const kind = printerNowKind(native, printer)
   if (kind === null) return null
   const { name, activity } = printer
-  const doing = `${name} is ${activity === 'paused' ? 'paused on' : 'printing'} ${job(printer)}${left(printer)}.`
-  const notes: Record<PrinterNowKind, string> = {
-    bambuddy_queues: `${doing} This print goes into Bambuddy's queue and starts after the print that runs now.`,
-    lan_refused:
-      `${doing} The printer refuses a new print while this one runs, and "Queue when the printer is busy" ` +
+  /** What a printer that prints or is paused does: only the kinds of such a printer say it. */
+  const doing = () => `${name} is ${activity === 'paused' ? 'paused on' : 'printing'} ${job(printer)}${left(printer)}.`
+  const notes: Record<PrinterNowKind, () => string> = {
+    bambuddy_queues: () => `${doing()} This print goes into Bambuddy's queue and starts after the print that runs now.`,
+    lan_refused: () =>
+      `${doing()} The printer refuses a new print while this one runs, and "Queue when the printer is busy" ` +
       '(`lan_queue_when_busy`) is off in Settings, so no print was started. Call print_output again when the ' +
       'printer has finished (get_printers_now), or turn the setting on to queue it.',
-    lan_queues:
-      `${doing} This print waits in ScadBuddy's queue. It starts when that print has ended and someone says ` +
+    lan_queues: () =>
+      `${doing()} This print waits in ScadBuddy's queue. It starts when that print has ended and someone says ` +
       'the plate is clear (confirm_plate_clear).',
-    lan_state_only: `${doing} ScadBuddy reads the printer again when the print starts.`,
-    lan_offline: `${name} is offline: ScadBuddy has no report from it. The print fails unless the printer answers when the print starts.`,
-    bambuddy_offline: `${name} is offline. This print goes into Bambuddy's queue and starts when the printer is back.`,
-    lan_queues_for_plate:
+    lan_state_only: () => `${doing()} ScadBuddy reads the printer again when the print starts.`,
+    lan_offline: () => `${name} is offline: ScadBuddy has no report from it. The print fails unless the printer answers when the print starts.`,
+    bambuddy_offline: () => `${name} is offline. This print goes into Bambuddy's queue and starts when the printer is back.`,
+    lan_queues_for_plate: () =>
       `${name} holds a ${activity} print. This print waits in ScadBuddy's queue. It starts when someone says the ` +
       'plate is clear (confirm_plate_clear).',
-    plate: `Clear the plate of ${name} before the next print starts.`,
-    plate_unknown: `ScadBuddy could not tell whether the plate of ${name} is clear. Check it before the next print starts.`,
+    plate: () => `Clear the plate of ${name} before the next print starts.`,
+    plate_unknown: () => `ScadBuddy could not tell whether the plate of ${name} is clear. Check it before the next print starts.`,
   }
   return {
     activity,
@@ -109,6 +112,6 @@ export function printerNowNote(native: boolean, printer: PrinterNow): PrinterNow
     progress: printer.progress ?? null,
     remaining_minutes: printer.remaining_minutes ?? null,
     refused: printerNowHolds(kind),
-    note: notes[kind],
+    note: notes[kind](),
   }
 }

@@ -57,7 +57,7 @@ export interface PreviewSliceState {
   repairFailure: string | null
   /**
    * #10311 — what stopped the failed slice's layout, when that is what ended it (the
-   * problem's `reason` starts with `layout_`). A file that cannot be read
+   * problem's `type` is `LAYOUT_REFUSED_PROBLEM`). A file that cannot be read
    * (`LAYOUT_UNREADABLE`) keeps it until a slice of this source completes; any other is
    * `null` once the next slice starts.
    */
@@ -116,11 +116,14 @@ export interface LayoutFailure {
   text: string
 }
 
+/** The problem `type` of a layout that the file stopped (`send.py` `LAYOUT_REFUSED_PROBLEM`). */
+export const LAYOUT_REFUSED_PROBLEM = 'https://scadbuddy.dev/problems/layout-refused'
+
 /** What stopped the layout, when `cause` is that problem (`send.py` `LayoutRefusedError`); else `null`. */
 export function layoutFailureOf(cause: unknown): LayoutFailure | null {
-  if (!(cause instanceof ApiError)) return null
+  if (!(cause instanceof ApiError) || cause.problem.type !== LAYOUT_REFUSED_PROBLEM) return null
   const reason = cause.problem.reason
-  return typeof reason === 'string' && reason.startsWith('layout_') ? { reason, text: cause.detail } : null
+  return typeof reason === 'string' ? { reason, text: cause.detail } : null
 }
 
 /**

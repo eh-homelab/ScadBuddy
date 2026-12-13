@@ -505,6 +505,21 @@ describe('usePreviewSlice: Reslice (#4433)', () => {
     },
   )
 
+  it('names no layout failure for a problem of another type whose reason starts alike (#10311)', async () => {
+    const other = new ApiError({
+      type: 'https://scadbuddy.dev/problems/blob-not-found',
+      title: 'Not Found',
+      status: 404,
+      detail: 'The kept layout is gone.',
+      reason: 'layout_not_found',
+    })
+    vi.spyOn(api, 'previewSlice').mockRejectedValue(other)
+    const { result } = renderHook(() => usePreviewSlice(source, request))
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(result.current.error).toBe('The kept layout is gone.')
+    expect(result.current.layoutFailure).toBeNull()
+  })
+
   it('names no layout failure for a failure of another kind (#10311)', async () => {
     vi.spyOn(api, 'previewSlice').mockRejectedValue(new ApiError(500, 'ScadBuddy failed unexpectedly while doing this'))
     const { result } = renderHook(() => usePreviewSlice(source, request))
