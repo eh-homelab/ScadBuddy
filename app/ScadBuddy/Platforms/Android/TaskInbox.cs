@@ -26,6 +26,7 @@ public sealed class TaskInbox
 	const string ScanPath = "/api/v1/devices/task-scan";
 	const string ImagePath = "/api/v1/devices/task-image";
 	const string PhotosPath = "/api/v1/devices/task-photos";
+	const string LabelsPath = "/api/v1/devices/task-labels";
 
 	// A photo on a slow link takes longer than the shared client's 30 s.
 	static readonly HttpClient Uploads = DeviceLink.NewClient(TimeSpan.FromMinutes(2));
@@ -370,6 +371,27 @@ public sealed class TaskInbox
 		if (reply.StatusCode == HttpStatusCode.Unauthorized) DeviceLink.Instance.Ended(p, null);
 		if (!reply.IsSuccessStatusCode) throw new InvalidOperationException($"The read was not looked up: ScadBuddy answered {(int)reply.StatusCode}.");
 		return TaskForm.ScanOf(await reply.Content.ReadAsStringAsync()) ?? throw new InvalidOperationException("ScadBuddy's answer was not a lookup.");
+	}
+
+	/// <summary>
+	/// #10360 — prints the labels of the task's print_labels block at <paramref name="block"/> on
+	/// the saved label queue, and says what happened (<see cref="TaskForm.LabelsReply"/>).
+	/// </summary>
+	public async Task<(bool Sent, string Text)> PrintLabels(string id, int block)
+	{
+		var p = await DeviceLink.Instance.PairingNow();
+		if (p is null) return (false, "This phone is not paired.");
+		try
+		{
+			using var request = DeviceLink.Request(p, HttpMethod.Post, $"{LabelsPath}?id={Uri.EscapeDataString(id)}&block={block}");
+			using var reply = await Uploads.SendAsync(request);
+			if (reply.StatusCode == HttpStatusCode.Unauthorized) DeviceLink.Instance.Ended(p, null);
+			return TaskForm.LabelsReply((int)reply.StatusCode, await reply.Content.ReadAsStringAsync());
+		}
+		catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
+		{
+			return (false, "The labels were not printed: ScadBuddy did not answer.");
+		}
 	}
 
 	/// <summary>An image block's bytes, or null.</summary>

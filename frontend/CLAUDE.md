@@ -746,7 +746,8 @@ same way, `vite.config.ts`).
   e2e `e2e/workflows.spec.ts`.
   Task screens (#8062): `components/flows/TaskPanel.tsx` is a task's context and answer form,
   shared by `TaskCard`, the station and the code page. `ContextBlocks.tsx` draws the checked
-  context blocks. `components/flows/widgets/` holds the controls of `x-sb-widget`
+  context blocks; a `print_labels` block is `PrintLabelsBlock.tsx` (#10360), which prints on the
+  saved label queue through `api/labelPrinting.ts` `sendLabels`, the Labels page's own send. `components/flows/widgets/` holds the controls of `x-sb-widget`
   (`ScanField`, `UploadField`, `LibraryField`, `Stepper`, `Segmented`; `ScanButton`, the camera
   and NFC reader of a scan field, an entity field of a spool or place, and the station's box, #8550);
   `lib/flowInputs.ts` reads `widget`, `expects` and `kind`, `lib/scanRead.ts` parses a read and

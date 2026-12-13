@@ -7,7 +7,13 @@ import pytest
 from pydantic import ValidationError
 
 from scadbuddy.core.input_schema import schema_problems
-from scadbuddy.tasks.models import BEFORE_ATTACH, BEFORE_WIDGETS, UNCHECKED_DEFAULTS, TaskOpen
+from scadbuddy.tasks.models import (
+    BEFORE_ATTACH,
+    BEFORE_LABELS,
+    BEFORE_WIDGETS,
+    UNCHECKED_DEFAULTS,
+    TaskOpen,
+)
 from scadbuddy.tasks.schema import prompt_schema_problems
 from scadbuddy.tasks.widgets import (
     WIDGETS,
@@ -160,6 +166,36 @@ def test_a_camera_block_needs_a_printer_and_a_known_start() -> None:
             {"camera": {}},
         ]
     ) == ["p1"]
+
+
+SPOOL_ID = "0b6f2d4e-1c3a-4e5f-8a9b-1c2d3e4f5a6b"
+
+
+def test_a_print_labels_block_names_spools_and_places() -> None:
+    """#10360."""
+    ok = [f"spool:{SPOOL_ID}", "spool:S-36", "spool:s36", "location:L-29", f"location:{SPOOL_ID}"]
+    assert context_problems([{"print_labels": ok}]) == []
+    assert context_problems([{"print_labels": [f"spool:S-{n}" for n in range(1, 31)]}]) == []
+    assert context_problems([{"print_labels": [f"spool:S-{n}" for n in range(1, 32)]}])
+    assert context_problems([{"print_labels": []}])
+    assert context_problems([{"print_labels": "spool:S-36"}])
+    assert context_problems([{"print_labels": ["spool:L-29"]}])
+    assert context_problems([{"print_labels": ["location:S-36"]}])
+    assert context_problems([{"print_labels": ["order:S-36"]}])
+    assert context_problems([{"print_labels": ["spool:"]}])
+    assert context_problems([{"print_labels": ["spool:not-an-id"]}])
+    assert context_problems([{"print_labels": [36]}])
+
+
+def test_before_labels_keeps_a_print_labels_item_as_it_is() -> None:
+    """A call from before #10360 (`flow_tools.PROMPT_LABELS_PATCH`) stored any shape."""
+    context = [{"print_labels": "not a list"}]
+    assert context_problems(context, labels=False) == []
+    with pytest.raises(ValidationError, match="print_labels"):
+        _opened(UNCHECKED_DEFAULTS, schema=_asks({"type": "string"}), context=context)
+    for rules in (UNCHECKED_DEFAULTS, BEFORE_ATTACH):
+        opened = _opened(rules | BEFORE_LABELS, schema=_asks({"type": "string"}), context=context)
+        assert opened.context == context
 
 
 def test_other_context_shapes_are_stored() -> None:

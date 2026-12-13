@@ -159,3 +159,32 @@ async def test_a_prompt_from_before_9003_refuses_attach_to(flows: Flows) -> None
     done = await flows.finished(run_id)
     assert done.status == "succeeded" and "'attach_to' is not supported" in (done.result or "")
     assert await run_tasks(flows, run_id) == []
+
+
+@temporal
+@postgres
+async def test_a_bad_print_labels_block_raises_before_any_activity(flows: Flows) -> None:
+    """#10360."""
+    bad = "[{'print_labels': ['order:S-1']}]"
+    run_id = await flows.start(
+        script(
+            "try:",
+            f"    await prompt('q', {SCAN!r}, context={bad})",
+            "except ValueError as e:",
+            "    return str(e)",
+        )
+    )
+    done = await flows.finished(run_id)
+    assert done.status == "succeeded" and "context[0] print_labels" in (done.result or "")
+    assert "flow_task_open" not in await activities(flows, run_id)
+
+
+def test_a_prompt_from_before_10360_takes_any_print_labels_item() -> None:
+    """A call replayed without `PROMPT_LABELS_PATCH` is checked as it was: the item is stored."""
+    from scadbuddy.workflows.flow_tools import _prompt_task
+
+    old = [{"print_labels": "anything"}]
+    fields: dict[str, Any] = {"title": "q", "schema": SCAN, "context": old}
+    assert _prompt_task("c1", "r1", widgets=True, labels=False, **fields)["context"] == old
+    with pytest.raises(ValueError, match="print_labels"):
+        _prompt_task("c1", "r1", widgets=True, **fields)

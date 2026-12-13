@@ -1064,6 +1064,9 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			store := devices.New(pool, keys, blobs, env)
 			store.Upstream = next
 			store.Decode = scanCodes
+			// A task's Print label (#10360): the saved queue, whether or not the area
+			// label-printing is named.
+			store.Labels = labelprint.New(pool, tel)
 			if keys != nil {
 				// A receive scan's reads (#8778, plan Ruling 19): the consumer records each through
 				// the blob store, whose secret is sealed, and owns a call only once a scan names it.

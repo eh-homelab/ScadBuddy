@@ -1,9 +1,9 @@
 import { RefreshCwIcon, TagIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../../api/client'
-import { labelsFile, type LabelsRequest } from '../../api/filament'
+import type { LabelsRequest } from '../../api/filament'
 import type { SettingsUpdate } from '../../api/types'
-import { DEFAULT_JOB_OPTIONS, fits, labelProblem, type LabelJobOptions, type LabelQueue, labelQueues, printLabels, ZEBRA_ZPL } from '../../api/labelPrinting'
+import { DEFAULT_JOB_OPTIONS, fits, labelProblem, type LabelJobOptions, type LabelQueue, labelQueues, queueName, sendLabels, ZEBRA_ZPL } from '../../api/labelPrinting'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useSettingSaver } from '../../lib/useSettingSaver'
@@ -24,7 +24,7 @@ const RATES = ['Default', ...Array.from({ length: 12 }, (_, at) => String(at + 1
 const STATE_TEXT: Record<LabelQueue['state'], string> = { idle: 'Idle', processing: 'Busy', stopped: 'Stopped', '': 'Unknown' }
 const STATE_DOT: Record<LabelQueue['state'], string> = { idle: 'bg-ok', processing: 'bg-warn', stopped: 'bg-destructive', '': 'bg-muted-foreground' }
 
-const nameOf = (queue: LabelQueue) => queue.info || queue.name
+const nameOf = queueName
 const shorten = (text: string) => (text.length > 60 ? `${text.slice(0, 57)}…` : text)
 const mm = (n: number) => String(Math.round(n * 10) / 10)
 
@@ -129,8 +129,7 @@ export function LabelQueuePrint({
     setSent(null)
     setProblem(null)
     try {
-      const pdf = await labelsFile({ ...body, format: 'pdf' })
-      const job = await printLabels(queue.name, pdf, zebra ? options : DEFAULT_JOB_OPTIONS)
+      const job = await sendLabels(queue, body, options)
       const now = (await readQueues(true))?.find((one) => one.name === queue.name) ?? queue
       setSent({ text: `Sent to ${nameOf(queue)} (job ${job.job_id}).`, message: now.state !== 'idle' && now.state_message ? now.state_message : null })
     } catch (cause) {

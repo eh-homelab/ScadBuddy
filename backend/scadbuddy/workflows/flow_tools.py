@@ -29,6 +29,7 @@ with workflow.unsafe.imports_passed_through():
     from scadbuddy.flows.inputs import InputsError, filled, inputs_model
     from scadbuddy.tasks.models import (
         BEFORE_ATTACH,
+        BEFORE_LABELS,
         BEFORE_WIDGETS,
         BLOCK_ENDED_ERROR,
         HUMAN_ANSWER_SCHEMA,
@@ -102,6 +103,10 @@ PROMPT_ATTACH_PATCH = "flow-prompt-attach-9003"
 #: `prompt()` and `wait_for_human` take `block` and `notify` (#9889). One id per call, as
 #: `PROMPT_ATTACH_PATCH`: a call from before opens its task with the input it had.
 PROMPT_BLOCK_PATCH = "flow-prompt-block-9889"
+#: `prompt()` checks a `print_labels` context block (#10360). One id per call, as
+#: `PROMPT_ATTACH_PATCH`: a call from before replays with the rules it was checked by
+#: (`tasks/models.BEFORE_LABELS`).
+PROMPT_LABELS_PATCH = "flow-prompt-labels-10360"
 #: `agent()` refuses a `result_schema` that holds a pattern (#9049). One id per run: a run
 #: from before replays every call by the old rule.
 RESULT_PATTERNS_PATCH = "flow-result-patterns-9049"
@@ -260,21 +265,27 @@ _BLOCK_FIELDS = {"block_id", "notify"}
 
 
 def _prompt_task(
-    call_id: str, run_id: str, *, widgets: bool, attach: bool = True, **fields: Any
+    call_id: str,
+    run_id: str,
+    *,
+    widgets: bool,
+    attach: bool = True,
+    labels: bool = True,
+    **fields: Any,
 ) -> dict[str, Any]:
     """The prompt's task as the open activity takes it. ValueError names what is wrong.
     Without ``widgets``, it checks by the rules from before #8062 (`PROMPT_WIDGETS_PATCH`);
-    without ``attach``, by those from before #9003 (`PROMPT_ATTACH_PATCH`).
+    without ``attach``, by those from before #9003 (`PROMPT_ATTACH_PATCH`); without
+    ``labels``, by those from before #10360 (`PROMPT_LABELS_PATCH`).
 
     A refusal here schedules nothing, so a run replays only if its calls are refused and
     taken as they were. A change of what this takes needs a patch, in either direction: a
     rule added, a rule loosened, or a dependency bump that moves one."""
+    rules = BEFORE_WIDGETS if not widgets else UNCHECKED_DEFAULTS if attach else BEFORE_ATTACH
     try:
         task = TaskOpen.model_validate(
             {"id": call_id, "run_id": run_id, **fields},
-            context=(
-                BEFORE_WIDGETS if not widgets else UNCHECKED_DEFAULTS if attach else BEFORE_ATTACH
-            ),
+            context=rules if labels else rules | BEFORE_LABELS,
         )
         # A call from before #9889 names no block: its activity's input is as it was.
         dumped = task.model_dump(
@@ -357,9 +368,11 @@ async def prompt(
     `label`), and the field also offers the entity's photos to pick. The answer is still the
     attachment's id; show it later with an `image` block of that entity. A `context` item
     with one key may be a block: `entity` (`"<kind>:<ref>"`), `text`, `image`
-    (`{entity, attachment_id}`), `table` (`{columns, rows}`), `checklist` (a list of texts)
-    or `expect` (`{weight_g, tolerance_g}`). A widget on a type it does not fit, or a
-    malformed block, raises ValueError."""
+    (`{entity, attachment_id}`), `table` (`{columns, rows}`), `checklist` (a list of texts),
+    `expect` (`{weight_g, tolerance_g}`), `camera` (`{printer, start}`) or `print_labels`
+    (#10360: a list of `"spool:<id or S-code>"` and `"location:<id or L-code>"`, which draws
+    a Print label button that prints their labels on the saved label queue). A widget on a
+    type it does not fit, or a malformed block, raises ValueError."""
     people_only = _people_only(people_only)
     timeout_s = _wait_s(timeout_s)
     owner: StepOwner = workflow.instance()
@@ -368,6 +381,7 @@ async def prompt(
     # so its replay is refused by the same rules. A call from before has none.
     widgets = workflow.patched(f"{PROMPT_WIDGETS_PATCH}:{call_id}")
     attach = workflow.patched(f"{PROMPT_ATTACH_PATCH}:{call_id}")
+    labels = workflow.patched(f"{PROMPT_LABELS_PATCH}:{call_id}")
     tied = _tied(call_id, block, notify)
     answer = await _task_wait(
         owner,
@@ -379,6 +393,7 @@ async def prompt(
         people_only,
         widgets=widgets,
         attach=attach,
+        labels=labels,
         context=[] if context is None else context,
         place=place,
         ui=ui,
@@ -403,17 +418,19 @@ async def _task_wait(
     *,
     widgets: bool,
     attach: bool = True,
+    labels: bool = True,
     **fields: Any,
 ) -> dict[str, Any]:
     """Open the task `call_id` and wait for its answer, in the step `fn`. Returns the
-    answer as its answerer sent it. `widgets` as `_prompt_task`; `fields` are the task's
-    other fields."""
+    answer as its answerer sent it. `widgets`, `attach` and `labels` as `_prompt_task`;
+    `fields` are the task's other fields."""
     expires = None if timeout_s is None else workflow.now() + timedelta(seconds=timeout_s)
     task = _prompt_task(
         call_id,
         owner.run_id,
         widgets=widgets,
         attach=attach,
+        labels=labels,
         title=title,
         schema=schema,
         expires_at=expires,

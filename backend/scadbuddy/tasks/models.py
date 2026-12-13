@@ -45,6 +45,9 @@ BEFORE_WIDGETS = {"defaults": False, "widgets": False}
 #: As `UNCHECKED_DEFAULTS`, with the widget rules from before #9003: no `attach_to` or `role`
 #: (`flow_tools.PROMPT_ATTACH_PATCH`).
 BEFORE_ATTACH = {"defaults": False, "attach": False}
+#: Added to one of the contexts above for a call from before `flow_tools.PROMPT_LABELS_PATCH`
+#: (#10360): a `print_labels` context item is not checked as a block.
+BEFORE_LABELS = {"labels": False}
 #: The task of a `wait_for_human` under `flow_tools.HUMAN_PROMPT_PATCH` (#8062).
 #: `validate.validate_answer` also refuses an answer with no character but spaces, as the
 #: text answer's route does (#2379): a schema's `pattern` would need a `maxLength` of at
@@ -67,6 +70,10 @@ def folded_place(place: str) -> str:
 
 def _widgets(info: ValidationInfo) -> bool:
     return bool((info.context or {}).get("widgets", True))
+
+
+def _labels(info: ValidationInfo) -> bool:
+    return bool((info.context or {}).get("labels", True))
 
 
 def json_fits(value: Any) -> bool:
@@ -136,7 +143,7 @@ class TaskOpen(TaskFields):
     ) -> list[dict[str, Any]]:
         if not json_fits(value):
             raise ValueError(f"the context is more than {MAX_JSON_BYTES} bytes of JSON")
-        if _widgets(info) and (problems := context_problems(value)):
+        if _widgets(info) and (problems := context_problems(value, labels=_labels(info))):
             raise ValueError("; ".join(problems))
         return value
 

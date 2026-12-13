@@ -1,0 +1,31 @@
+{
+  "id": "8181a2a2-0000-4000-8000-000010360001",
+  "run_id": "run-fixture",
+  "title": "Fixture block-print-labels",
+  "schema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+  },
+  "context": [
+    {
+      "text": "Put the spool on the shelf."
+    },
+    {
+      "print_labels": ["spool:S-36", "location:L-29"]
+    }
+  ],
+  "place": null,
+  "ui": null,
+  "assignee": null,
+  "expires_at": null,
+  "state": "open",
+  "created_at": "2026-12-13T09:00:00Z",
+  "updated_at": "2026-12-13T09:00:00Z",
+  "native": true,
+  "fallback_url": "/station",
+  "context_view": [
+    null,
+    null
+  ]
+}

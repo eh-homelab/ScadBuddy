@@ -204,6 +204,42 @@ public class TaskFormTests
 		Assert.Null(card.Code);
 	}
 
+	// #10360: a print_labels block keeps its place in the context, which core's task-labels takes as `block`.
+	[Fact]
+	public void APrintLabelsBlockKeepsItsEntriesAndIndex()
+	{
+		var blocks = TaskForm.Blocks(Fixture("block-print-labels"));
+		Assert.IsType<TextBlock>(blocks[0]);
+		var labels = Assert.IsType<LabelsBlock>(blocks[1]);
+		Assert.Equal(1, labels.Index);
+		Assert.Equal(["spool:S-36", "location:L-29"], labels.Refs);
+		Assert.Equal("Print 2 labels", TaskForm.LabelsButton(labels));
+		Assert.Equal("Print label", TaskForm.LabelsButton(labels with { Refs = ["spool:S-36"] }));
+	}
+
+	[Theory]
+	[InlineData("""{"print_labels":"spool:S-36"}""")]
+	[InlineData("""{"print_labels":[]}""")]
+	[InlineData("""{"print_labels":["spool:S-36",4]}""")]
+	public void AMalformedPrintLabelsBlockIsNamesAndValues(string item)
+	{
+		var task = Fixture("block-print-labels") with { Context = new JsonArray(JsonNode.Parse(item)), ContextView = null };
+		Assert.IsType<PairsBlock>(Assert.Single(TaskForm.Blocks(task)));
+	}
+
+	[Fact]
+	public void ASentLabelsReplyNamesTheQueueAndJob() =>
+		Assert.Equal((true, "Sent 2 labels to Zebra GK420t, 2 x 1 in labels (job 101)."), TaskForm.LabelsReply(202,
+			"""{"queue":"S-EDCDU03-2x1","job_id":101,"job_state":3,"job_state_reasons":["none"],"queue_name":"Zebra GK420t, 2 x 1 in labels","labels":2}"""));
+
+	[Fact]
+	public void ARefusedLabelsReplyIsCoresDetail()
+	{
+		Assert.Equal((false, "No label queue is saved. Choose one on the Labels page."), TaskForm.LabelsReply(409,
+			"""{"type":"about:blank","title":"Conflict","status":409,"detail":"No label queue is saved. Choose one on the Labels page.","reason":"label_queue_unset"}"""));
+		Assert.Equal((false, "The labels were not printed: ScadBuddy answered 502."), TaskForm.LabelsReply(502, "<html>"));
+	}
+
 	[Fact]
 	public void AnExpectReadsAsTheWebSaysIt() =>
 		Assert.Equal("Expect 640 g ± 20 g", Assert.IsType<ExpectBlock>(Assert.Single(TaskForm.Blocks(Fixture("block-expect")))).Text);

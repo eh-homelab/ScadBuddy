@@ -188,10 +188,11 @@ That stays until a release key signs every build (the #8376 follow-up).
     JSON plus `native`, `fallback_url`, `context_view`), the control each field takes (spec
     §6.4; `Fields` is null for a field the app does not draw, the second guard after
     `native`), the answer and the local check, the context blocks, and the replies of the
-    answer, photo and scan routes.
+    answer, photo, scan and labels routes.
   - `Platforms/Android/TaskInbox.cs`: the live list over `GET /api/v1/devices/tasks` and
-    `GET /api/v1/devices/task?id=`, and `task-answer`, `task-photo`, `task-scan` and
-    `task-image`. A task notifies once per id in a process (`Arrived`). A 404 from the list
+    `GET /api/v1/devices/task?id=`, and `task-answer`, `task-photo`, `task-scan`,
+    `task-image` and `task-labels` (#10360: a `print_labels` context block's button,
+    `ContextViews` `Labels`; `TaskForm.LabelsReply` says what core answered). A task notifies once per id in a process (`Arrived`). A 404 from the list
     (a core without the routes) is no tasks; a 403 `device_tasks_off` empties the list.
     Its reloads, `task.changed` reads and an answer's removal run one at a time through
     `TaskReadGate` (in `TaskForm.cs`, tested), each turn bounded to 60 s with `WaitAsync`; a

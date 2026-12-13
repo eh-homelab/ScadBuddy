@@ -97,6 +97,9 @@ type Store struct {
 	// Upstream is the Python API, which a device's task answer and photo go to (#8574); nil,
 	// they answer 503.
 	Upstream http.Handler
+	// Labels prints a task's labels on the saved label queue (#10360): labelprint.Service,
+	// which main.go gives. Nil, task-labels answers 503.
+	Labels LabelPrinter
 	// Decode is the code texts a photo holds, or why it could not be read: scan.Codes, which
 	// main.go gives (area scan imports this package). Nil, a task scan of a photo answers 503.
 	Decode func(ctx context.Context, body []byte) ([]string, string)
@@ -233,6 +236,7 @@ func (s *Store) Public() []auth.Public {
 		device("POST", "/api/v1/devices/task-scan", s.taskScan, photoMax),
 		device("GET", "/api/v1/devices/task-image", s.taskImage, 0),
 		device("GET", "/api/v1/devices/task-photos", s.taskPhotos, 0),
+		device("POST", "/api/v1/devices/task-labels", s.taskLabels, 1<<10),
 		// A stream call's reads and answers (#8778): Exact paths, the call's id in the query.
 		device("POST", "/api/v1/devices/call-read", s.callRead, bodyMax),
 		device("POST", "/api/v1/devices/call-answer", s.callAnswer, bodyMax),

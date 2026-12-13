@@ -1,6 +1,8 @@
-import { act, screen, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { api } from '../../api/client'
+import { removeMockLabelQueue } from '../../mocks/features/labelPrinting'
 import { Route, Routes } from 'react-router'
 import { L, spoolId } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
@@ -232,6 +234,77 @@ describe('context blocks', () => {
     it('draws a camera block of a wrong shape as a definition list', () => {
       const { container } = draw([{ camera: { printer: 'p-1', start: 'video' } }])
       expect([...container.querySelectorAll('dt')].map((term) => term.textContent)).toEqual(['camera'])
+    })
+  })
+
+  describe('print_labels (#10360)', () => {
+    const stops: (() => void)[] = []
+    afterEach(() => {
+      for (const stop of stops.splice(0)) stop()
+    })
+
+    /** Every labels file the block asked for, and every job it sent. */
+    function watch() {
+      const files: unknown[] = []
+      const jobs: string[] = []
+      const listen = ({ request }: { request: Request }) => {
+        const url = new URL(request.url)
+        if (request.method === 'POST' && url.pathname.endsWith('/filament/labels')) void request.clone().json().then((body) => files.push(body))
+        if (request.method === 'POST' && url.pathname.includes('/label-printing/')) jobs.push(`${url.pathname}${url.search}`)
+      }
+      server.events.on('request:start', listen)
+      stops.push(() => server.events.removeListener('request:start', listen))
+      return { files, jobs }
+    }
+
+    it('prints the labels on the saved queue with the saved options', async () => {
+      await api.putSettings({
+        filament_label_queue: 'S-EDCDU03-2x1',
+        filament_label_job_options: { media_type: 'Direct', darkness: 12, print_rate: '4' },
+      })
+      const seen = watch()
+      const { user } = draw([{ print_labels: [`spool:${spoolId(1)}`, 'location:L-2'] }])
+      await user.click(screen.getByRole('button', { name: 'Print 2 labels' }))
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/^Sent 2 labels to Zebra GK420t, 2 x 1 in labels \(job \d+\)\.$/))
+      expect(seen.files).toEqual([expect.objectContaining({ spool_ids: [spoolId(1)], location_ids: [L.SHELF_A], format: 'pdf' })])
+      expect(seen.jobs).toEqual(['/api/v1/label-printing/queues/S-EDCDU03-2x1/jobs?media_type=Direct&darkness=12&print_rate=4'])
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    it('says to choose a queue when none is saved, and sends nothing', async () => {
+      const seen = watch()
+      const { user } = draw([{ print_labels: [`spool:${spoolId(1)}`] }])
+      await user.click(screen.getByRole('button', { name: 'Print label' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('No label queue is saved. Choose one on the Labels page.')
+      expect(within(alert).getByRole('link', { name: 'Open Labels' })).toHaveAttribute('href', '/filament/labels')
+      expect(seen.files).toEqual([])
+      expect(seen.jobs).toEqual([])
+    })
+
+    it('says when the print server no longer has the saved queue', async () => {
+      await api.putSettings({ filament_label_queue: 'S-EDCDU03-2x1' })
+      removeMockLabelQueue('S-EDCDU03-2x1')
+      const seen = watch()
+      const { user } = draw([{ print_labels: [`spool:${spoolId(1)}`] }])
+      await user.click(screen.getByRole('button', { name: 'Print label' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('The print server no longer has the queue S-EDCDU03-2x1.')
+      expect(seen.jobs).toEqual([])
+    })
+
+    it('names a code that names nothing', async () => {
+      await api.putSettings({ filament_label_queue: 'S-EDCDU03-2x1' })
+      const seen = watch()
+      const { user } = draw([{ print_labels: ['spool:S-99999'] }])
+      await user.click(screen.getByRole('button', { name: 'Print label' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('No spool has the code S-99999.')
+      await waitFor(() => expect(seen.jobs).toEqual([]))
+    })
+
+    it('draws a malformed block as a definition list', () => {
+      const { container } = draw([{ print_labels: 'spool:S-1' }])
+      expect(screen.queryByRole('button', { name: /Print/ })).not.toBeInTheDocument()
+      expect([...container.querySelectorAll('dt')].map((term) => term.textContent)).toEqual(['print_labels'])
     })
   })
 })

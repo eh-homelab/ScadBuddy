@@ -9,10 +9,11 @@ the KEK can make one. It names one task and one route, and lives 60 seconds. The
 ``<device id>.<task id>.<base64url(owner)>.<unix expiry>.<hex HMAC-SHA256>``, the MAC over
 ``route + "\\n" + device + "\\n" + task + "\\n" + owner + "\\n" + expiry``, where ``route`` is
 the label of the route core sends it to (:data:`ROUTE_ANSWER`, :data:`ROUTE_PHOTO`,
-:data:`ROUTE_IMAGE`): the header carries no label, so each route that checks one verifies
-with its own, and an answer's assertion is no photo's. The answer route checks
-:data:`ROUTE_ANSWER` and the attachment route :data:`ROUTE_PHOTO`; core mints
-:data:`ROUTE_IMAGE` for the image read, which this API serves without reading the header. An
+:data:`ROUTE_IMAGE`, :data:`ROUTE_LABELS`): the header carries no label, so each route that
+checks one verifies with its own, and an answer's assertion is no photo's. The answer route
+checks :data:`ROUTE_ANSWER` and the attachment route :data:`ROUTE_PHOTO`; core mints
+:data:`ROUTE_IMAGE` for the image read and :data:`ROUTE_LABELS` for a task's labels file
+(#10360), which this API serves without reading the header. An
 assertion is not single-use: within its 60 seconds it can be sent again to the same task and
 route, which only core does (a retry). A task id holds no ``.``, which core refuses. Go's copy
 is `tools/go/core/internal/devices/assert.go`; both are held to
@@ -36,10 +37,12 @@ from scadbuddy.core.secrets import Kek
 DEVICE_ASSERTION_HEADER = "x-scadbuddy-device-assertion"
 #: The HKDF label of :func:`device_assertion_key`.
 DEVICE_ASSERTION_KEY_INFO = b"scadbuddy:devices:task-answer:v1"
-#: The routes' labels in the MAC (Go's `RouteAnswer`, `RoutePhoto`, `RouteImage`).
+#: The routes' labels in the MAC (Go's `RouteAnswer`, `RoutePhoto`, `RouteImage`,
+#: `RouteLabels`).
 ROUTE_ANSWER = "device-answer"
 ROUTE_PHOTO = "device-photo"
 ROUTE_IMAGE = "device-image"
+ROUTE_LABELS = "device-labels"
 #: The longest an assertion may live from now: core mints one for 60 seconds.
 MAX_LIFETIME_S = 120
 _MAX_OWNER = 200

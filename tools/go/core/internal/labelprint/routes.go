@@ -172,35 +172,41 @@ func (s *Service) servePrint(w http.ResponseWriter, r *http.Request) {
 			"label_option_invalid")
 		return
 	}
-	queue := r.PathValue("queue")
-	if !ValidQueue(queue) {
-		fail(w, r, ErrQueueUnknown)
-		return
-	}
-	c, err := s.client(r.Context())
+	_, job, err := s.send(r.Context(), r.PathValue("queue"), doc, func(Queue) Options { return opts })
 	if err != nil {
 		fail(w, r, err)
 		return
 	}
-	qs, err := c.Queues(r.Context())
-	if err != nil {
-		fail(w, r, err)
-		return
-	}
-	if !slices.ContainsFunc(qs, func(q Queue) bool { return q.Name == queue }) {
-		fail(w, r, ErrQueueUnknown)
-		return
-	}
-	job, err := c.Print(r.Context(), queue, doc, opts)
-	if err != nil {
-		fail(w, r, err)
-		return
-	}
-	slog.InfoContext(r.Context(), "label job", "queue", queue, "job_id", job.ID, "bytes", len(doc),
-		"caller", auth.CallerOf(r.Context()).Kind)
 	if err := httpx.WriteJSONStatus(w, http.StatusAccepted, job); err != nil {
 		fail(w, r, err)
 	}
+}
+
+// send prints doc on queue with the options opts gives for it, once the server lists the
+// queue (ErrQueueUnknown otherwise). It answers the queue as listed and the job.
+func (s *Service) send(ctx context.Context, queue string, doc []byte, opts func(Queue) Options) (Queue, Job, error) {
+	if !ValidQueue(queue) {
+		return Queue{}, Job{}, ErrQueueUnknown
+	}
+	c, err := s.client(ctx)
+	if err != nil {
+		return Queue{}, Job{}, err
+	}
+	qs, err := c.Queues(ctx)
+	if err != nil {
+		return Queue{}, Job{}, err
+	}
+	at := slices.IndexFunc(qs, func(q Queue) bool { return q.Name == queue })
+	if at < 0 {
+		return Queue{}, Job{}, ErrQueueUnknown
+	}
+	job, err := c.Print(ctx, queue, doc, opts(qs[at]))
+	if err != nil {
+		return Queue{}, Job{}, err
+	}
+	slog.InfoContext(ctx, "label job", "queue", queue, "job_id", job.ID, "bytes", len(doc),
+		"caller", auth.CallerOf(ctx).Kind)
+	return qs[at], job, nil
 }
 
 var (
@@ -239,20 +245,34 @@ func problem(w http.ResponseWriter, r *http.Request, status int, detail, reason 
 	httpx.WriteProblem(w, r, httpx.WithReason(status, detail, reason))
 }
 
-// fail answers an error as design R8 maps it.
-func fail(w http.ResponseWriter, r *http.Request, err error) {
+// ProblemOf is the problem an error of the area answers as (design R8): an unknown queue
+// 422 label_queue_unknown, no saved queue 409 label_queue_unset, saved job options that
+// break the print route's rule 409 label_options_invalid, a refusal 502
+// label_print_refused, a server out of reach 502 label_server_unreachable. Any other error
+// is answered as it is.
+func ProblemOf(r *http.Request, err error) error {
 	var refused *RefusedError
 	switch {
 	case errors.Is(err, ErrQueueUnknown):
-		problem(w, r, http.StatusUnprocessableEntity, "The label print server has no such queue.", "label_queue_unknown")
+		return httpx.WithReason(http.StatusUnprocessableEntity, "The label print server has no such queue.", "label_queue_unknown")
+	case errors.Is(err, ErrNoQueue):
+		return httpx.WithReason(http.StatusConflict,
+			"No label queue is saved. Choose one on the Labels page.", "label_queue_unset")
+	case errors.Is(err, errBadOptions):
+		return httpx.WithReason(http.StatusConflict,
+			"The saved label job options are not valid. Save them again on the Labels page.", "label_options_invalid")
 	case errors.As(err, &refused):
 		p := httpx.WithReason(http.StatusBadGateway, refused.Message, "label_print_refused")
 		p.Extensions = append(p.Extensions, httpx.Field{Key: "ipp_status", Value: refused.Status})
-		httpx.WriteProblem(w, r, p)
+		return p
 	case errors.Is(err, errBadServer), errors.Is(err, ErrUnreachable):
 		slog.WarnContext(r.Context(), "the label print server is out of reach", "path", r.URL.Path, "error", err.Error())
-		problem(w, r, http.StatusBadGateway, "The label print server did not answer.", "label_server_unreachable")
-	default:
-		httpx.WriteProblem(w, r, crud.ProblemOf(r, err))
+		return httpx.WithReason(http.StatusBadGateway, "The label print server did not answer.", "label_server_unreachable")
 	}
+	return err
+}
+
+// fail answers an error as ProblemOf maps it.
+func fail(w http.ResponseWriter, r *http.Request, err error) {
+	httpx.WriteProblem(w, r, crud.ProblemOf(r, ProblemOf(r, err)))
 }

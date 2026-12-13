@@ -1,6 +1,6 @@
 import { PAGE_MM } from '../components/filament/labelSheet'
 import { ApiError, request } from './client'
-import type { LabelTemplateChoice, LabelTemplates } from './filament'
+import { labelsFile, type LabelsRequest, type LabelTemplateChoice, type LabelTemplates } from './filament'
 
 /**
  * #7170 — the label-printing routes. Go serves them (`tools/go/core/internal/labelprint`), so
@@ -63,6 +63,19 @@ export function printLabels(queue: string, pdf: Blob, options: LabelJobOptions):
     headers: { 'Content-Type': 'application/pdf' },
     body: pdf,
   })
+}
+
+/** A queue's name as people read it: its printer-info, else its CUPS name. */
+export const queueName = (queue: LabelQueue) => queue.info || queue.name
+
+/**
+ * The labels of `body` as a PDF, sent to `queue`: with `options` when it is a Zebra ZPL queue,
+ * else with none. The Labels page's "Print to label printer" and a task's Print label (#10360)
+ * both send this way.
+ */
+export async function sendLabels(queue: LabelQueue, body: LabelsRequest, options: LabelJobOptions): Promise<LabelJob> {
+  const pdf = await labelsFile({ ...body, format: 'pdf' })
+  return printLabels(queue.name, pdf, queue.make_and_model === ZEBRA_ZPL ? options : DEFAULT_JOB_OPTIONS)
 }
 
 /** The route's `reason` for a refusal (`label_queue_unknown`, `label_server_unreachable` …), or null. */

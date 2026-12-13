@@ -45,9 +45,15 @@ _CODE_KINDS = tuple(lookup.kind for lookup in PREFIXES.values())
 MAX_TEXT = 4000
 MAX_ROWS = 50
 MAX_ITEMS = 30
-_BLOCKS = ("entity", "text", "image", "table", "checklist", "expect", "camera")
+#: #10360 — the block of labels to print. A call from before `flow_tools.PROMPT_LABELS_PATCH`
+#: does not check it.
+LABELS_BLOCK = "print_labels"
+_BLOCKS = ("entity", "text", "image", "table", "checklist", "expect", "camera", LABELS_BLOCK)
 #: How a `camera` block starts: a still, or the live feed.
 CAMERA_STARTS = ("still", "live")
+#: What a `print_labels` block may name, with the prefix of that kind's code.
+LABEL_KINDS = {"spool": "S", "location": "L"}
+_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
 class Expects(TypedDict):
@@ -278,6 +284,8 @@ def _block_problems(name: str, value: Any) -> str | None:
         return None if ok else f"a checklist is at most {MAX_ITEMS} texts"
     if name == "camera":
         return _camera_problem(value)
+    if name == LABELS_BLOCK:
+        return _labels_problem(value)
     ok = (
         isinstance(value, dict)
         and set(value) == {"weight_g", "tolerance_g"}
@@ -300,6 +308,32 @@ def _camera_problem(value: Any) -> str | None:
         and value.get("start", "still") in CAMERA_STARTS
     )
     return None if ok else "a camera is {printer: a printer id, start: still or live}"
+
+
+def _label_ref_ok(value: Any) -> bool:
+    """A `print_labels` entry: `spool:` or `location:`, then the row's id or its code."""
+    if not isinstance(value, str):
+        return False
+    kind, _, ref = value.partition(":")
+    prefix = LABEL_KINDS.get(kind)
+    if prefix is None:
+        return False
+    code = parse_code(ref)
+    return bool(_UUID.match(ref)) or (code is not None and code.prefix == prefix)
+
+
+def _labels_problem(value: Any) -> str | None:
+    """The shape of a `print_labels` block. Whether the rows exist is checked at the print."""
+    ok = (
+        isinstance(value, list)
+        and 1 <= len(value) <= MAX_ITEMS
+        and all(_label_ref_ok(one) for one in value)
+    )
+    if ok:
+        return None
+    return (
+        f"print_labels is 1 to {MAX_ITEMS} of 'spool:<id or S-code>' and 'location:<id or L-code>'"
+    )
 
 
 def camera_printers(context: list[dict[str, Any]]) -> list[str]:
@@ -331,15 +365,16 @@ def _table_problem(value: Any) -> str | None:
     return None
 
 
-def context_problems(context: list[dict[str, Any]]) -> list[str]:
+def context_problems(context: list[dict[str, Any]], *, labels: bool = True) -> list[str]:
     """What is wrong with the blocks of a task's context. An item that is not a block
-    (one key of `_BLOCKS`) is stored as it is, so A1 flows keep working."""
+    (one key of `_BLOCKS`) is stored as it is, so A1 flows keep working. Without
+    ``labels``, a `print_labels` item is not a block (the rules from before #10360)."""
     problems: list[str] = []
     for index, item in enumerate(context):
         if len(item) != 1:
             continue
         ((name, value),) = item.items()
-        if name not in _BLOCKS:
+        if name not in _BLOCKS or (name == LABELS_BLOCK and not labels):
             continue
         if (found := _block_problems(name, value)) is not None:
             problems.append(f"context[{index}] {name}: {found}")

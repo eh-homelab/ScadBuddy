@@ -259,7 +259,23 @@ and Back to still (`frontend/src/components/flows/CameraBlock.tsx`); a printer w
 Bambuddy link has no still. The live feed ends when the tab is
 hidden and when the block leaves the screen. A printer with no camera says so. Opening a
 task whose `camera` block names a printer that is not in the registry is refused with 422
-(`TaskStore.open`, `UnknownPrinterError`). Any other item is stored and drawn as before.
+(`TaskStore.open`, `UnknownPrinterError`).
+
+A `print_labels` block (#10360) is a list of 1 to 30 entries, each `spool:<id or S-code>` or
+`location:<id or L-code>`, for example `{"print_labels": ["spool:S-36", "location:L-29"]}`. It
+draws a **Print label** button (`Print 2 labels` for two). One press renders the labels as a
+PDF and sends it to the label queue saved on the Labels page, with the saved job options (the
+options go only to a Zebra ZPL queue, as the Labels page sends them). The block then says
+"Sent 2 labels to … (job N)", or why not: no queue saved (with a link to the Labels page on
+the web), a queue the print server no longer has, a code that names nothing, or the print
+server's or printer's refusal. No page opens. The web does it in the browser
+(`frontend/src/components/flows/PrintLabelsBlock.tsx`, with the Labels page's
+`api/labelPrinting.ts` `sendLabels`); the phone app posts core's
+`POST /api/v1/devices/task-labels?id=<task>&block=<index>` (`tools/go/core/README.md`). Neither
+checks that the label size fits the queue's media, as the Labels page does. A flow from before
+#10360 keeps its rules for an item with this key (`flow_tools.PROMPT_LABELS_PATCH`).
+
+Any other item is stored and drawn as before.
 
 **Codes and ids** (#8530). The API's spool and location routes, and the entities routes
 (`/api/v1/entities/spool:<id>/…`), take ids only. A client that holds a code (`S-36`, `L-29`,

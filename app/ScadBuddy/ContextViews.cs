@@ -5,7 +5,7 @@ namespace ScadBuddy;
 /// <summary>
 /// A task's context blocks as native views (#8574, spec §6.4; the web's ContextBlocks.tsx): an
 /// entity card with the thing's colour, text, an image, a table, a checklist (ticks stay on the
-/// phone), an expected weight, and any other item as names and values. All of it is text and
+/// phone), an expected weight, a Print label button (#10360), and any other item as names and values. All of it is text and
 /// views, never markup.
 /// </summary>
 static partial class ContextViews
@@ -19,6 +19,7 @@ static partial class ContextViews
 		ChecklistBlock list => Checklist(list),
 		ExpectBlock expect => TaskTheme.Card(TaskTheme.Body(expect.Text, 22).Also(l => l.FontFamily = "OpenSansSemibold")),
 		PairsBlock pairs => Pairs(pairs),
+		LabelsBlock labels => Labels(labels, taskId),
 		_ => new ContentView(),
 	};
 
@@ -140,5 +141,33 @@ static partial class ContextViews
 			grid.Add(TaskTheme.Body(pairs.Pairs[i].Value, 15), 1, i);
 		}
 		return TaskTheme.Card(grid);
+	}
+
+	/// <summary>
+	/// #10360 — a print_labels block: one button that prints its labels on the saved label queue
+	/// (core's <c>task-labels</c>), then the line that says what happened. No page opens.
+	/// </summary>
+	static View Labels(LabelsBlock block, string taskId)
+	{
+		var button = TaskTheme.Quiet(TaskForm.LabelsButton(block));
+		var sent = TaskTheme.Small("");
+		var refused = TaskTheme.Problem();
+		sent.IsVisible = false;
+		button.Clicked += async (_, _) =>
+		{
+			button.IsEnabled = false;
+			button.Text = "Sending…";
+			sent.IsVisible = refused.IsVisible = false;
+			var (ok, text) = await TaskInbox.Instance.PrintLabels(taskId, block.Index);
+			await MainThread.InvokeOnMainThreadAsync(() =>
+			{
+				button.Text = TaskForm.LabelsButton(block);
+				button.IsEnabled = true;
+				var line = ok ? sent : refused;
+				line.Text = text;
+				line.IsVisible = true;
+			});
+		};
+		return TaskTheme.Card(new VerticalStackLayout { Spacing = 8, Children = { button, sent, refused } });
 	}
 }
