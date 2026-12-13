@@ -478,7 +478,8 @@ class ChildLayouts:
     directory is made; the system's temporary directory when left out. With ``shared``
     (`SharedLayouts`) a layout this process does not keep is looked for there before a
     child starts, and a child's layout is kept there for the other workers, behind
-    its callers' answer (`shared` waits for those keeps, `aclose` stops them).
+    its callers' answer (`shared` waits for that keep, `aclose` stops it). One keep
+    runs at a time: a layout made while one is under way is not kept there.
     The wait for a slot has no limit of its own. A layout that every caller left stops
     its child."""
 
@@ -509,7 +510,8 @@ class ChildLayouts:
         #: were kept there.
         self.shared_found = 0
         self.shared_kept = 0
-        #: The keeps of made layouts that are under way (`_share`).
+        #: The keep of a made layout that is under way (`_share`); `_fly` starts no
+        #: second one.
         self._sharing: set[asyncio.Task[None]] = set()
 
     async def laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
@@ -579,7 +581,12 @@ class ChildLayouts:
             await asyncio.to_thread(self._kept.keep, key, laid)
         finally:
             gate.release()
-        if self._shared is not None:
+        if self._shared is not None and self._sharing:
+            # One keep at a time: each holds its layout's bytes until it ends, so with a
+            # slow store a keep per layout would hold every layout made meanwhile
+            # (#10237). This one stays this worker's own.
+            logger.info("a layout was not kept for the other workers: a keep is under way")
+        elif self._shared is not None:
             # Behind the callers' answer and after the slot is free: neither a print nor
             # the next layout's child waits for the keep.
             sharing = asyncio.ensure_future(self._share(self._shared, key, laid))
