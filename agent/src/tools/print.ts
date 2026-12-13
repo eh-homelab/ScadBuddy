@@ -409,6 +409,14 @@ async function analysePrint(ctx: ToolContext, source: Source, name: string, requ
   }
 }
 
+/**
+ * #10295 — what a run that failed after it had tried to send says. Bambuddy is an optional
+ * integration: its queue is named only for a print that went through it.
+ */
+export const MAY_HAVE_SENT_NOTE =
+  'The print may still have been sent: before printing again, check the printer and get_print_progress, and ' +
+  "Bambuddy's queue when the print went through Bambuddy."
+
 /** A failed run is the tool's error, in the backend's own words; a running one says how to follow it. */
 function runOutcome(
   run: PrintRun,
@@ -430,10 +438,11 @@ function runOutcome(
       `print ${run.output_id} failed${error ? ` (HTTP ${error.status}): ${error.detail}` : ''}` +
       (conflict ? '. Call print_output again with move_prime_tower: true to move the prime tower to a free spot first.' : '')
     if (!run.may_have_queued) throw new ToolError(failed)
-    // Failed after it had tried to queue: the print may be on Bambuddy's queue anyway, and
-    // another print_output call is a new print (its own request_id), so check first. The
-    // answer is the run itself, so the session records it (#1017, sessions/touched.ts).
-    const note = "The print may still have been queued: check Bambuddy's queue before printing again."
+    // Failed after it had tried to send: the print may have gone out anyway, and another
+    // print_output call is a new print (its own request_id), so check first. A failed run
+    // does not say which route it took, so the note names both places to look (#10295).
+    // The answer is the run itself, so the session records it (#1017, sessions/touched.ts).
+    const note = MAY_HAVE_SENT_NOTE
     ctx.report?.({ detail: `${failed}. ${note}` })
     return { ...json({ ...run, ...extra, note }), isError: true }
   }
