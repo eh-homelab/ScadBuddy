@@ -35,6 +35,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, PLATE_FIT_PROBLEM
+from scadbuddy.bambuddy.layout_child import LayoutChildFailedError
 from scadbuddy.bambuddy.prime_tower import (
     PrimeTowerChoice,
     first_value,
@@ -521,6 +522,9 @@ async def tower_checked(
         if refused.type != PLATE_FIT_PROBLEM:
             logger.warning("a tower check's layout was refused: %s", refused.detail)
         return None  # the plate-fit check and the run say why
+    except (LayoutChildFailedError, OSError) as failed:
+        logger.warning("a tower check's layout child failed: %s", failed)
+        raise TowerLayoutBusyError(str(failed)) from failed
     return await traced_thread(
         "tower_check.judge",
         partial(
