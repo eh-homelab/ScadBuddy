@@ -66,7 +66,9 @@ func (s *Store) taskLabels(r *http.Request, d Device) (any, error) {
 	}
 	// A press again while the first still runs (the phone gave up waiting) would print the
 	// labels twice. Once the first has ended, a press is a reprint.
-	busy := d.ID + "/" + t.ID + "/" + q.Get("block")
+	// The key is the parsed index, so block=1 and block=01 are one block.
+	index, _ := strconv.Atoi(q.Get("block"))
+	busy := d.ID + "/" + t.ID + "/" + strconv.Itoa(index)
 	if _, running := s.labelsBusy.LoadOrStore(busy, struct{}{}); running {
 		return nil, httpx.WithReason(http.StatusConflict,
 			"These labels are still printing. Wait for them before you print them again.", "labels_printing")

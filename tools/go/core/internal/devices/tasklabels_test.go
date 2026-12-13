@@ -129,6 +129,7 @@ func TestTaskLabelsPrintsOnceWhileAPressRuns(t *testing.T) {
 	again := h.send("POST", "/api/v1/devices/task-labels?id=t1&block=1", d.token, "", nil)
 	expectStatus(t, again, 409)
 	expect(t, again.body["reason"], any("labels_printing"))
+	expectStatus(t, h.send("POST", "/api/v1/devices/task-labels?id=t1&block=01", d.token, "", nil), 409)
 	close(labels.hold)
 	expect(t, <-first, 202)
 	expectStatus(t, h.send("POST", "/api/v1/devices/task-labels?id=t1&block=1", d.token, "", nil), 202)
