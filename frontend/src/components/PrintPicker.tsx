@@ -81,7 +81,7 @@ import { useAsync } from '../lib/useAsync'
 import { CarryBox, useFilamentPlan } from '../lib/useFilamentPlan'
 import { usePrintCheck } from '../lib/usePrintCheck'
 import { usePreviewSlice } from '../lib/usePreviewSlice'
-import { type PrintRoute, routeDescription } from '../lib/printRoute'
+import { type PrintRoute, routeDescription, unansweredAdvice } from '../lib/printRoute'
 import { sliceWaitsForRepair } from '../lib/sliceRepairWait'
 import { asSliced } from '../lib/slicedSides'
 import { usePrintChoices } from '../lib/usePrintChoices'
@@ -152,6 +152,7 @@ import { Spinner } from './ui/spinner'
 import { bambuddyBase, bambuddyLink, webUrls } from '../lib/bambuddyLinks'
 import { lanBlockReason } from '../lib/lanBlock'
 import { Link } from 'react-router'
+import { HISTORY_PATH } from './prints/prints'
 
 /**
  * The print dialog, spool-first (docs/superpowers/specs/2026-09-27-spool-first-print-design.md).
@@ -1346,12 +1347,11 @@ export function PrintPicker({
     return out
   }, [priced, slotPricing])
   const unpriced = quoting && (filaments?.slots ?? []).some((slot) => !sentPriced[String(slot.slot_id - 1)])
-  // Only for the queue link while a run is unanswered (a result carries its own), so it
-  // is read then, not on every open; a failed read offers to try again.
-  const settings = useAsync(
-    async () => (open && runUnanswered !== null ? await api.getSettings() : null),
-    [open, runUnanswered !== null],
-  )
+  // Only for Bambuddy's queue link while a run on its route is unanswered (a result
+  // carries its own), so it is read then, not on every open; a failed read offers to try
+  // again. A run over the LAN reads no Bambuddy setting (#10295).
+  const queueLinkWanted = open && runUnanswered !== null && route === 'bambuddy'
+  const settings = useAsync(async () => (queueLinkWanted ? await api.getSettings() : null), [queueLinkWanted])
   const bambuddyUrl = bambuddyBase(webUrls(settings.data))
 
   /**
@@ -2661,14 +2661,24 @@ export function PrintPicker({
             <Button type="button" variant="outline" onClick={close}>
               Close
             </Button>
-            {bambuddyUrl ? (
-              <Button type="button" onClick={() => openExternal(`${bambuddyUrl}/queue`)}>
-                {"Open Bambuddy's queue"}
-              </Button>
+            {route === 'bambuddy' ? (
+              bambuddyUrl ? (
+                <Button type="button" onClick={() => openExternal(`${bambuddyUrl}/queue`)}>
+                  {"Open Bambuddy's queue"}
+                </Button>
+              ) : (
+                settings.error && (
+                  <Button type="button" variant="outline" onClick={settings.reload}>
+                    {"Find Bambuddy's queue"}
+                  </Button>
+                )
+              )
             ) : (
-              settings.error && (
-                <Button type="button" variant="outline" onClick={settings.reload}>
-                  {"Find Bambuddy's queue"}
+              // #10295 — a run over the LAN is in ScadBuddy's own queue, never Bambuddy's.
+              route === 'native' &&
+              virtualChosen === null && (
+                <Button asChild data-testid="run-unanswered-queue">
+                  <Link to={HISTORY_PATH}>Open the queue</Link>
                 </Button>
               )
             )}
@@ -2738,7 +2748,7 @@ export function PrintPicker({
           {unanswered}{' '}
           {handingUnanswered !== null
             ? "The print may still have started. Check the item's attempts on the order before printing again, or it may print twice."
-            : "The print may still have been queued. Check Bambuddy's queue before printing again, or it may print twice."}
+            : unansweredAdvice(route, virtualChosen !== null)}
         </p>
       ) : (
         <>
@@ -2800,7 +2810,8 @@ export function PrintPicker({
                     <ul className="grid gap-1 text-xs text-muted-foreground" data-testid="lan-blocked">
                       {lanBlocked.map(({ row, block }) => (
                         <li key={row.id}>
-                          {row.name} is not in Bambuddy and cannot print over the LAN yet:{' '}
+                          {/* #10295 — Bambuddy is named only while it lists printers of its own. */}
+                          {row.name} {printers.length > 0 ? 'is not in Bambuddy and cannot' : 'cannot'} print over the LAN yet:{' '}
                           {block.reasons.map((reason, index) => {
                             const said = lanBlockReason(reason, block.seen_at)
                             return (

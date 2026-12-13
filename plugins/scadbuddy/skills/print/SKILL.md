@@ -168,10 +168,12 @@ it tries again. A new `request_id` with
 the same choices is a new print (`backend/openapi.json`; #470). `print_output`
 makes a new one per call, and re-sends that call's POST with the same id when no
 answer from ScadBuddy arrived. If it still reports no answer, or names a run it
-started but could not read, follow that run or check Bambuddy's queue rather
+started but could not read, follow that run, or check the printer (and
+Bambuddy's queue when the print went through Bambuddy) rather
 than calling `print_output` again. A `failed` run with `may_have_queued: true` had already
 tried to queue (a queue call that timed out, or a later plate failing after an
-earlier one was queued): tell the user to check Bambuddy's queue, and do not
+earlier one was queued): tell the user to check the printer, and
+Bambuddy's queue when the print went through Bambuddy, and do not
 print again until they have, since another print would be a second one.
 
 - **Errors** are a 422 before anything is sliced, and name the slot or setting:
