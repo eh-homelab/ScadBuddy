@@ -779,6 +779,32 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
       expect(run.body).toMatchObject({ repair_mesh: true })
     })
 
+    it("prints through Bambuddy while the printer is busy, and says Bambuddy's queue holds it (#10314)", async () => {
+      const run: { body?: unknown } = {}
+      server.use(
+        // A print over the LAN would be refused there; this one goes through Bambuddy.
+        http.get(`${BACKEND}/api/v1/print/printers/now`, () =>
+          HttpResponse.json({
+            printers: [
+              { id: 'row-2', path: 'bambuddy', printer_id: 2, name: 'P2', activity: 'printing', state: 'RUNNING', job_name: 'Nova', progress: 66, remaining_minutes: 54, awaiting_plate_clear: false, lan_print: 'refused' },
+            ],
+          }),
+        ),
+        ...capturedRun(run),
+      )
+      const result = await tool('print_output').execute(given, ctx())
+      expect(result.isError).toBeFalsy()
+      expect(run.body).toMatchObject({ printer_id: 2 })
+      expect(firstText(result)).toMatchObject({
+        printer_now: {
+          activity: 'printing',
+          job_name: 'Nova',
+          refused: false,
+          note: 'P2 is printing "Nova" (66 % done, 54 min left). This print goes into Bambuddy\'s queue and starts after the print that runs now.',
+        },
+      })
+    })
+
     it('starts no print when the mesh repair could not run (#10219)', async () => {
       const run: { body?: unknown } = {}
       server.use(

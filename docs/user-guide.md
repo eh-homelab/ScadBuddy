@@ -439,6 +439,12 @@ Top to bottom, the dialog is:
   a slice, the slicer's own warnings for the plate show here, for example "floating
   regions". They are advisory, in the same color as a Warning in Checks, and they do not
   stop **Print**.
+  When a file cannot be laid out for the printer, the slice ends at once and says why:
+  the file cannot be read (it is damaged, or it is not a 3MF that ScadBuddy reads), it is
+  too large, or its layout is one ScadBuddy cannot lay out. The footer shows the same
+  reason and **Print** is held, because a print would stop the same way. For a file that
+  cannot be read, **Print** stays held until a slice of the file succeeds: generate or
+  export the file again.
 - **Project** — file the print under a Bambuddy project. Opened from the Customize page
   it is the page's own picker. In Simple mode the step is hidden, but a "Filed under:
   *project* (change)" line names where the print goes; **change** switches to Advanced

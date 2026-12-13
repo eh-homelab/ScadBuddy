@@ -879,11 +879,10 @@ async def get_printers_now(
     cards = with_lan_runs(cards, await _lan_controls(runs, printers, cards))
     # #10314: what a print over the LAN does on each printer now, by the settings a new
     # run takes (`workflows/print_activities.py` `plate_clear_of`).
-    cards = with_lan_print(
-        cards,
-        queue_when_busy=await asyncio.to_thread(store.queue_when_busy),
-        plate_clear=await asyncio.to_thread(store.plate_clear_required),
+    queue_when_busy, plate_clear = await asyncio.to_thread(
+        lambda: (store.queue_when_busy(), store.plate_clear_required())
     )
+    cards = with_lan_print(cards, queue_when_busy=queue_when_busy, plate_clear=plate_clear)
     if not state.settings.camera_edge_ready():
         return cards
     return with_camera_live(cards, await _recorded_cameras(printers))
