@@ -111,6 +111,12 @@ export type AgentWorkerOptions = {
    */
   connectTimeoutMs?: number
   log?: (message: string) => void
+  /**
+   * Called once when a worker that was running fails. The loop then ends: the SDK may not
+   * release a failed worker ("Worker still in use"), and a second worker beside it lost
+   * activity tasks (#10344), so the process must restart. Connection failures are retried.
+   */
+  onFailed?: (error: unknown) => void
 }
 
 export class AgentWorker {
@@ -222,6 +228,8 @@ export class AgentWorker {
     if (options.before && (await Promise.race([options.before().then(() => 'go' as const), this.#stopped])) === 'stopped') return
     while (!this.#stopping) {
       let connection: NativeConnection | undefined
+      let ran = false
+      let failure: { error: unknown } | undefined
       try {
         const connecting = NativeConnection.connect({ address: options.address })
         const slow = setTimeout(() => {
@@ -263,6 +271,7 @@ export class AgentWorker {
         this.#connection = connection
         if (this.#stopping) break
         const run = worker.run()
+        ran = true
         this.#state = 'ok'
         if (!options.deployment) this.#current = true
         else this.#makingCurrent ??= this.#makeCurrent(options, options.deployment, log)
@@ -276,11 +285,18 @@ export class AgentWorker {
           break
         }
         this.#state = 'unavailable'
-        log(`agent-tools worker: ${(err as Error).message}; retrying`)
+        if (ran) {
+          log(`${options.taskQueue ?? TASK_QUEUE} worker: failed while it ran (${(err as Error).message}); not started again in this process`)
+          failure = { error: err }
+        } else log(`agent-tools worker: ${(err as Error).message}; retrying`)
       } finally {
         this.#worker = undefined
         this.#connection = undefined
         await connection?.close().catch(() => undefined)
+      }
+      if (failure) {
+        options.onFailed?.(failure.error)
+        return
       }
       if (this.#stopping) break
       this.#state = this.#state === 'ok' ? 'unavailable' : this.#state

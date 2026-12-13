@@ -253,6 +253,62 @@ describe.skipIf(!TEMPORAL_CLI)(`the agent-tools worker${TEMPORAL_SKIP}`, () => {
     }
   }, 120_000)
 
+  it('reports a worker that failed while it ran, and never starts a second one in the process (#10344)', async () => {
+    // An activity's completion that its codec cannot encode fails the whole SDK worker, which
+    // then cannot always be released ("Worker still in use"). A second worker beside it lost
+    // tasks on prod, so the loop ends and says so.
+    class RefusingCodec implements PayloadCodec {
+      async encode(payloads: Payload[], context?: SerializationContext): Promise<Payload[]> {
+        if (context?.type === 'activity') throw new Error('this codec refuses every activity payload')
+        return payloads
+      }
+      async decode(payloads: Payload[]): Promise<Payload[]> {
+        return payloads
+      }
+    }
+    const taskQueue = `failing-${randomUUID()}`
+    const failures: unknown[] = []
+    const agent = AgentWorker.start({
+      address: env.address,
+      namespace: 'default',
+      taskQueue,
+      activities: { answer: async () => 'done' },
+      // As main.ts gives it: a failure's message is a payload, so the codec refuses it too.
+      dataConverter: {
+        payloadCodecs: [new RefusingCodec()],
+        failureConverterPath: fileURLToPath(new URL('../src/temporal/failureConverter.ts', import.meta.url)),
+      },
+      retryMs: 20,
+      log: () => {},
+      onFailed: (error) => failures.push(error),
+    })
+    const caller = await Worker.create({
+      connection: env.nativeConnection,
+      taskQueue: 'failing-standin',
+      workflowsPath: fileURLToPath(new URL('./support/toolWorkflows.ts', import.meta.url)),
+    })
+    const handle = await env.client.workflow.start('callBeating', {
+      workflowId: `failing-${randomUUID()}`,
+      taskQueue: 'failing-standin',
+      args: ['answer', 2_000, taskQueue],
+    })
+    try {
+      await agent.running()
+      await caller.runUntil(async () => {
+        await expect.poll(() => failures.length, { timeout: 30_000 }).toBe(1)
+      })
+      expect(String(failures[0])).toContain('this codec refuses every activity payload')
+      expect(agent.state()).toBe('unavailable')
+      // Many retry waits later the loop has still not started a worker again.
+      await sleep(500)
+      expect(agent.state()).toBe('unavailable')
+      expect(failures).toHaveLength(1)
+    } finally {
+      await handle.terminate().catch(() => undefined)
+      await agent.stop()
+    }
+  }, 120_000)
+
   it('polls nothing until `before` settles (the input-hash key, #5299), and stops cleanly while it waits', async () => {
     let connects = 0
     const agent = AgentWorker.start({

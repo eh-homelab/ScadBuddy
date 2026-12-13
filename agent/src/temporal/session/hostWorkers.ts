@@ -61,6 +61,8 @@ export type HostWorkersOptions = {
   shutdownGraceMs?: number
   /** Awaited before either worker polls (AgentWorkerOptions.before). */
   before?: () => Promise<void>
+  /** Called when either worker fails while it runs (AgentWorkerOptions.onFailed). */
+  onFailed?: (error: unknown) => void
 }
 
 export type HostWorkers = { pinned: AgentWorker; sessions: AgentWorker | undefined; stop(): Promise<void> }
@@ -87,6 +89,7 @@ export function startHostWorkers(options: HostWorkersOptions): HostWorkers {
     ...(options.dataConverter ? { dataConverter: options.dataConverter } : {}),
     ...(options.shutdownGraceMs !== undefined ? { shutdownGraceMs: options.shutdownGraceMs } : {}),
     ...(options.before ? { before: options.before } : {}),
+    ...(options.onFailed ? { onFailed: options.onFailed } : {}),
   }
   const pinned = AgentWorker.start({
     ...common,
