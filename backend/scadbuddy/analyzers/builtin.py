@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import hashlib
+import logging
 import threading
 from collections import OrderedDict
 from collections.abc import Sequence
@@ -67,6 +68,8 @@ from scadbuddy.render.plate import (
     fit_problem,
     overshoots,
 )
+
+log = logging.getLogger(__name__)
 
 #: Located edges a mesh diagnostic carries per part; the counts are always complete.
 MAX_EDGES_PER_DIAGNOSTIC = 100
@@ -1045,6 +1048,12 @@ async def lay_out_for_plate_fit(context: AnalysisContext) -> None:
             context.unavailable["plate"] = refused.detail
             return
         _keep_plate_problem(key, refused.detail)
+        return
+    except Exception as error:
+        log.warning("plate fit's layout failed: %s", type(error).__name__)
+        context.unavailable["plate"] = (
+            "The file could not be laid out for the printer: " + str(error)
+        )
         return
     _keep_plate_problem(key, None)
 

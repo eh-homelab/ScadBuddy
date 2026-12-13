@@ -359,8 +359,8 @@ budget, keep theirs.
 The run's read of whether the API opens access codes (`crud/print.py`
 `RemotePrinterStore.opens_access_codes`) named a 2 s budget of its own, so the read
 budget did not cover it: on prod on 2026-12-13 one such read timed out while the API
-worked on two large files, and ended a preview slice's attempt (#10293). It takes the
-client's budgets now, as the report's read beside it does.
+worked on two large files, and ended a preview slice's attempt (#10293). Since #10249 it
+takes the client's budgets, as the report's read beside it does.
 
 ### The API lays large files out in a child process
 
