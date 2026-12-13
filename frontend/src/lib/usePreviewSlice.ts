@@ -3,7 +3,7 @@ import { ApiError, type Slicer } from '../api/client'
 import type { FilamentWarning, NozzlePlan, PrintRunRequest, SlicePreview } from '../api/types'
 import { sourceApi, sourceKey, type PrintSource } from './printSource'
 import { getRealtime } from './realtime'
-import { useDebounced } from './useDebounced'
+import { useDebouncedFor } from './useDebounced'
 import { useLatest } from './useLatest'
 
 /** How long the choices settle before they are resliced. */
@@ -138,7 +138,8 @@ export function usePreviewSlice(source: PrintSource | undefined, request: PrintR
   const latest = useLatest(source)
   const own = sourceKey(source)
   const wanted = request === null ? null : JSON.stringify(request)
-  const key = useDebounced(wanted, RESLICE_DEBOUNCE_MS)
+  // Only a request that settled for this source (#10312): the last source's is never sliced.
+  const key = useDebouncedFor(own, wanted, RESLICE_DEBOUNCE_MS)
   const [shown, setShown] = useState<Shown | null>(null)
   const [slicing, setSlicing] = useState(false)
   const [progress, setProgress] = useState<number | null>(null)

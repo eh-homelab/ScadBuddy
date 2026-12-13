@@ -83,6 +83,47 @@ describe('useAnalysis', () => {
     })
   })
 
+  it('never judges a new target with the request that settled for the target before it (#10312)', async () => {
+    run.mockResolvedValue(report('first'))
+    type Props = { target: { output_id: string } | { library_file_id: number }; wanted: AnalysisRequest | null }
+    const other = { library_file_id: 89 }
+    const { result, rerender } = renderHook(({ target, wanted }: Props) => useAnalysis(target, wanted), {
+      initialProps: { target: TARGET, wanted: request('0.4') } as Props,
+    })
+    await settle()
+    expect(run).toHaveBeenCalledTimes(1)
+
+    // The next dialog: another file, whose choices are not read yet.
+    rerender({ target: other, wanted: null })
+    await settle()
+    await settle(ANALYSIS_DEBOUNCE_MS * 2)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(result.current.report).toBeNull()
+
+    run.mockResolvedValue(report('second'))
+    rerender({ target: other, wanted: request('0.2') })
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(run.mock.calls.slice(1).map(([body]) => body)).toEqual([
+      { target: other, request: request('0.2'), detail: 'advanced' },
+    ])
+    expect(result.current.report?.summary.headline).toBe('second')
+  })
+
+  it('never judges a new target with the request before it, when both change in one render (#10312)', async () => {
+    run.mockResolvedValue(report('first'))
+    type Props = { target: { output_id: string } | { library_file_id: number }; wanted: AnalysisRequest }
+    const other = { library_file_id: 89 }
+    const { rerender } = renderHook(({ target, wanted }: Props) => useAnalysis(target, wanted), {
+      initialProps: { target: TARGET, wanted: request('0.4') } as Props,
+    })
+    await settle()
+    rerender({ target: other, wanted: request('0.2') })
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(run.mock.calls.slice(1).map(([body]) => body)).toEqual([
+      { target: other, request: request('0.2'), detail: 'advanced' },
+    ])
+  })
+
   it('runs nothing until the dialog has a request', async () => {
     const { result } = renderHook(() => useAnalysis(TARGET, null))
     await settle(ANALYSIS_DEBOUNCE_MS)

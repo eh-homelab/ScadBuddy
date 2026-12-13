@@ -266,7 +266,8 @@ from scadbuddy.render.split import ColourPart, normalise_colour
 #: surfaces only touch is no non-manifold edge (#10238). 6: the floating starts follow
 #: the slicer's rule (#10239). 7: the floating starts come from each layer's exact
 #: outline, and a start of one part alone beside another is a seam (#10250).
-ANALYSIS_VERSION = 7
+#: 8: seams are listed within a cap of their own, MAX_FLOATING_SEAMS (#10250).
+ANALYSIS_VERSION = 8
 
 #: Overhang buckets, in degrees below horizontal.
 OVERHANG_ANGLES = (45, 60, 75)
@@ -369,7 +370,8 @@ FLOAT_MAX_CROSSINGS = 12_000_000
 #: skipped. Measured 2026-12-13 on the sculpt of #10166 (741,040 triangles, 525
 #: layers; `_Work.spent` read after `floating_starts`): 10.3 million.
 FLOAT_MAX_POLYGON_WORK = 60_000_000
-#: The longest the whole check may run, seconds; past it the check is skipped. The
+#: The longest a check may run, seconds, or the checks of one file's repair together
+#: (:func:`float_deadline`); past it the check is skipped. The
 #: work bounds above depend on the mesh alone and end the check first on any mesh
 #: measured; the clock is the last bound, for a machine too busy to keep to them
 #: inside the time its caller has (`render/repair_child.py`).
@@ -380,6 +382,8 @@ FLOAT_MAX_SECONDS = 150.0
 #: with more than 100 overhang polygons (``detect_overhangs``, as above).
 FLOAT_MAX_LAYER_ISLANDS = 2000
 MAX_FLOATING_STARTS = 100
+#: The most seams listed, beside the starts of the parts together.
+MAX_FLOATING_SEAMS = 50
 #: Bambu Studio's polygon offsets: mitred corners, cut off at three times the offset
 #: (``DefaultJoinType``, ``DefaultMiterLimit`` in
 #: https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/ClipperUtils.hpp).
@@ -579,7 +583,8 @@ class GeometryAnalysis(BaseModel):
     #: Parts that start just above the bed or reach below it (#10166), by part.
     bed_gaps: list[BedGap] = Field(default_factory=list)
     #: Where a layer starts in mid-air (#10166), lowest first, at most
-    #: :data:`MAX_FLOATING_STARTS`; ``floating_total`` counts every one found.
+    #: :data:`MAX_FLOATING_STARTS` and :data:`MAX_FLOATING_SEAMS` seams;
+    #: ``floating_total`` counts every one found.
     floating_starts: list[FloatingStart] = Field(default_factory=list)
     floating_total: int = 0
     #: How many of ``floating_total`` are of kind ``seam``.
@@ -1298,7 +1303,8 @@ class _FloatingOpenError(Exception):
 class FloatingCheck(NamedTuple):
     """What :func:`floating_starts` found."""
 
-    #: At most :data:`MAX_FLOATING_STARTS`, lowest first.
+    #: At most :data:`MAX_FLOATING_STARTS` of the parts together and
+    #: :data:`MAX_FLOATING_SEAMS` seams, lowest first.
     starts: list[FloatingStart]
     #: Every start found, the ones past the cap included.
     total: int
@@ -1314,6 +1320,13 @@ class FloatingCheck(NamedTuple):
     seams: int = 0
 
 
+def float_deadline() -> float:
+    """When a floating check that starts now must have ended (``time.monotonic``). A
+    caller that runs several checks for one file passes one deadline to each
+    (:func:`floating_starts` ``ends``), so they share :data:`FLOAT_MAX_SECONDS`."""
+    return time.monotonic() + FLOAT_MAX_SECONDS
+
+
 class _Work:
     """What the floating check's polygon operations have cost: each one is charged the
     points of the shapes it reads before it runs (:meth:`charge`), so a mesh made to
@@ -1321,9 +1334,9 @@ class _Work:
     :data:`FLOAT_MAX_POLYGON_WORK`, or at :data:`FLOAT_MAX_SECONDS` on the clock,
     where the bounds on triangles and outline points alone would let it run on."""
 
-    def __init__(self) -> None:
+    def __init__(self, ends: float | None = None) -> None:
         self.spent = 0
-        self.ends = time.monotonic() + FLOAT_MAX_SECONDS
+        self.ends = float_deadline() if ends is None else ends
 
     def charge(self, *shapes: Any) -> None:
         """Count one operation over ``shapes``. Raises :class:`_FloatingBudgetError`
@@ -1523,6 +1536,7 @@ def floating_starts(
     high: FloatArray,
     *,
     only: Collection[int] | None = None,
+    ends: float | None = None,
 ) -> FloatingCheck:
     """Where a layer of the closed ``meshes`` (vertices and faces each, one per part)
     starts in mid-air, between the model's ``low`` and ``high`` corners. See the module
@@ -1533,7 +1547,8 @@ def floating_starts(
     start's ``z``), each against the two layers below it: the same starts a whole
     check finds in those layers, for a caller that changed the meshes in a few layers
     and kept the corners (`render/repair.py` `_defloat`). ``total`` then counts those
-    layers' starts."""
+    layers' starts. ``ends`` is when the check must have ended
+    (:func:`float_deadline`), for a caller whose checks share one time."""
     extent = high - low
     if not (
         np.isfinite(low).all() and np.isfinite(high).all() and extent.max() <= FLOAT_MAX_EXTENT_MM
@@ -1568,7 +1583,7 @@ def floating_starts(
         starts = np.searchsorted(of_layer[order], np.arange(layers + 1))
         solids.append((vertices, faces, triangle[order], starts))
     try:
-        return _floating_layers(solids, bed_z, layers, truncated, only)
+        return _floating_layers(solids, bed_z, layers, truncated, only, ends)
     except _FloatingBudgetError:
         return FloatingCheck([], 0, False, "work")
     except _FloatingOpenError:
@@ -1595,6 +1610,7 @@ def _floating_layers(
     layers: int,
     truncated: bool,
     only: Collection[int] | None = None,
+    ends: float | None = None,
 ) -> FloatingCheck:
     """:func:`floating_starts` over its listed triangles, layer by layer (the layers of
     ``only`` when given, each with the two layers below it cut first). Raises
@@ -1602,7 +1618,7 @@ def _floating_layers(
     :data:`FLOAT_MAX_CROSSINGS` in all, and :class:`_FloatingOpenError` for a mesh
     whose cut does not close."""
     crossings = 0
-    work = _Work()
+    work = _Work(ends)
     empty = manifold3d.CrossSection()
 
     def cut(index: int) -> _Cut:
@@ -1649,11 +1665,15 @@ def _floating_layers(
             kept[index] = cut(index).printable
         return kept[index]
 
+    listed: dict[FloatingKind, int] = {"floating": 0, "seam": 0}
+
     def add(
         kind: FloatingKind, index: int, outline: Any, part: int | None, beside: int | None
     ) -> None:
-        if len(found) >= MAX_FLOATING_STARTS:
+        # Each kind has its own room, so neither finding is left with no place.
+        if listed[kind] >= (MAX_FLOATING_SEAMS if kind == "seam" else MAX_FLOATING_STARTS):
             return
+        listed[kind] += 1
         rings = _rings(outline)
         x0, y0, x1, y1 = outline.bounds()
         x, y = _centre(rings)

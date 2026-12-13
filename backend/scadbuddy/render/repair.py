@@ -47,8 +47,9 @@ The steps, per object (one build item: the parts that print together):
    :data:`FLOAT_REMOVE_MM2` is taken out, one layer high and
    :data:`FLOAT_CUT_GROW_MM` wider than its outline (:func:`_prism`): an island of the
    parts together is cut out of every part, and an island of one part alone that
-   touches another part (a seam) becomes that other part's for the layer, so the
-   slicer cuts the two as one. The check runs again, at most :data:`FLOAT_ROUNDS`
+   touches another part (a seam) becomes that other part's for the layer (the
+   material inside the cutter, none of the air round it), so the slicer cuts the two
+   as one. The check runs again, at most :data:`FLOAT_ROUNDS`
    times and within :data:`FLOAT_BUDGET_TRIANGLES`, until none is left. The step
    changes at most :data:`FLOAT_CHANGE_MM3` of an object, cut out and moved together.
    A larger island is a feature that needs supports: it is left and counted
@@ -150,6 +151,7 @@ from scadbuddy.render.geometry import (
     FloatingStart,
     _edge_uses,
     _islands,
+    float_deadline,
     floating_layer,
     floating_starts,
     island_volumes,
@@ -181,7 +183,7 @@ MAX_TRIANGLES = 4_000_000
 DECIMALS = 6
 #: Part of a repaired copy's key (`send.Target.key`): raise it when a change to the
 #: repair makes a copy an older one wrote wrong.
-REPAIR_VERSION = 6
+REPAIR_VERSION = 7
 
 PartSkip = Literal["painted", "negative", "placed", "shared", "not_closed", "empty"]
 FileSkip = Literal["layout", "too_large", "unreadable", "unavailable"]
@@ -257,7 +259,8 @@ class ObjectRepair(BaseModel):
     #: :data:`FLOAT_CHANGE_MM3` left.
     floating_uncut: Count = 0
     #: Of those, the ones the check counted and did not list
-    #: (:data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS`): their size is not known.
+    #: (:data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS`,
+    #: :data:`~scadbuddy.render.geometry.MAX_FLOATING_SEAMS`): their size is not known.
     floating_unsized: Count = 0
     #: Starts of one part alone beside another part (seams): the ones given to the
     #: part beside them, and, of ``floating_left``, the ones too large for that.
@@ -616,9 +619,12 @@ def _trim(parts: Sequence[_Part], report: ObjectRepair) -> float:
 
 @dataclass
 class _FloatBudget:
-    """The triangles the floating check has read for one file."""
+    """The triangles the floating check has read for one file, and when its checks
+    must all have ended (:func:`~scadbuddy.render.geometry.float_deadline`, set at the
+    file's first check): one time for the file, however many objects and rounds."""
 
     triangles: int = 0
+    ends: float | None = None
 
 
 def _prism(rings: Sequence[FloatArray], bottom: float) -> manifold3d.Manifold:
@@ -642,7 +648,8 @@ def _defloat(
     only, and a layer rests on the two under it, so a later round checks the cut
     layers and the two layers over each (``floating_starts``'s ``only``), and keeps
     the other layers' starts; a round whose list was cut short at
-    :data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS` is followed by a whole
+    :data:`~scadbuddy.render.geometry.MAX_FLOATING_STARTS` or
+    :data:`~scadbuddy.render.geometry.MAX_FLOATING_SEAMS` is followed by a whole
     check. No round changes more than :data:`FLOAT_CHANGE_MM3` of the object in all:
     the starts past it are left and counted (``floating_uncut``)."""
     low: FloatArray | None = None
@@ -657,7 +664,9 @@ def _defloat(
             high = np.max(np.array([vertices.max(axis=0) for vertices, _ in meshes]), axis=0)
             low[2] = bed
         budget.triangles += sum(len(faces) for _, faces in meshes)
-        check = floating_starts(meshes, low, high, only=only)
+        if budget.ends is None:
+            budget.ends = float_deadline()
+        check = floating_starts(meshes, low, high, only=only, ends=budget.ends)
         # The arrays are as large as the parts: gone before the cut builds new solids.
         del meshes
         if check.skipped is not None:
@@ -703,10 +712,19 @@ def _defloat(
             return
         cutters: list[manifold3d.Manifold] = []
         received: dict[int, list[manifold3d.Manifold]] = {}
+        # What each part is given: the material its neighbour has inside the start's
+        # cutter, and nothing of the air round it.
+        given: dict[int, list[manifold3d.Manifold]] = {}
         for start, prism in taken:
-            # A seam's other part is one of `parts`: the check saw no other.
-            if start.kind == "seam" and start.beside is not None and start.beside < len(parts):
+            # A seam's two parts are of `parts`: the check saw no other.
+            if (
+                start.kind == "seam"
+                and start.part is not None
+                and start.beside is not None
+                and max(start.part, start.beside) < len(parts)
+            ):
                 received.setdefault(start.beside, []).append(prism)
+                given.setdefault(start.beside, []).append(prism ^ parts[start.part].solid)
             else:
                 cutters.append(prism)
         cutter = (
@@ -732,7 +750,7 @@ def _defloat(
                     solid, volume = cut, left
             if index in received:
                 joined = solid + manifold3d.Manifold.batch_boolean(
-                    received[index], manifold3d.OpType.Add
+                    given[index], manifold3d.OpType.Add
                 )
                 more = _volume(joined)
                 if more > volume:

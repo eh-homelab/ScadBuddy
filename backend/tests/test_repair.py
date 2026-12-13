@@ -165,9 +165,9 @@ def test_the_floating_rounds_after_the_first_check_only_the_cut_layers(
     asked: list[set[int] | None] = []
     real = floating_starts
 
-    def spied(*args: object, only: set[int] | None = None) -> object:
+    def spied(*args: object, only: set[int] | None = None, **more: Any) -> object:
         asked.append(None if only is None else set(only))
-        return real(*args, only=only)  # type: ignore[arg-type]
+        return real(*args, only=only, **more)  # type: ignore[arg-type]
 
     monkeypatch.setattr(repair, "floating_starts", spied)
     _, report = repair_3mf(payload)
@@ -1028,7 +1028,8 @@ def test_a_seam_is_given_to_the_part_beside_it(tmp_path: Path) -> None:
     # One layer of the pin, 0.2 mm of a disc 1 mm across, changes colour.
     moved = math.pi * 0.25 * LAYER_MM
     assert pin.seam_moved_mm3 == pytest.approx(moved, rel=0.15)
-    assert ledge.seam_received_mm3 == pytest.approx(moved, rel=0.35)
+    # The ledge gets the pin's material and nothing of the air round it.
+    assert ledge.seam_received_mm3 == pytest.approx(pin.seam_moved_mm3, rel=0.01)
     assert (ledge.floating_removed_mm3, pin.floating_removed_mm3) == (0.0, 0.0)
     assert report.summary == (
         "1 piece that overlapped or shared a face merged; "
@@ -1060,3 +1061,22 @@ def test_the_floating_step_changes_no_more_than_its_bound(
         "5 small floating starts left when the repair's rounds or its bound ran out"
     )
     assert _analysis(repaired).floating_total == 5
+
+
+def test_every_floating_check_of_a_file_shares_one_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The clock bounds the checks of a file together, every round of them: a rod cut
+    a layer at a time is checked once per round, each time with the first one's end."""
+    rod = _box((0.6, 0.6, 3 * LAYER_MM), at=(15, 0, 3))
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), rod))
+    ends: list[float | None] = []
+
+    def watched(*args: Any, **kwargs: Any) -> FloatingCheck:
+        ends.append(kwargs.get("ends"))
+        return floating_starts(*args, **kwargs)
+
+    monkeypatch.setattr(repair, "floating_starts", watched)
+    repair_3mf(payload)
+    assert len(ends) > 2 and ends[0] is not None
+    assert set(ends) == {ends[0]}

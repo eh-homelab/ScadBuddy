@@ -393,4 +393,67 @@ test.describe('print dialog', () => {
       }
     }
   })
+
+  // #10312 — a dialog opened after another sent the new file a preview slice with the
+  // choices of the file before it, 0.2 s after the click.
+  test('sends a file opened after another only its own choices, in every request', async ({ page }) => {
+    interface Sent {
+      file: number
+      kind: string
+      body: { choices_for?: string; copies?: number; choices?: { nozzles?: { size: string }[] } }
+    }
+    const sent: Sent[] = []
+    page.on('request', (request) => {
+      if (request.method() !== 'POST') return
+      const path = new URL(request.url()).pathname
+      const print = /^\/api\/v1\/print\/library\/(\d+)\/(check|preview-slice|run)$/.exec(path)
+      if (print) {
+        sent.push({ file: Number(print[1]), kind: print[2]!, body: request.postDataJSON() as Sent['body'] })
+      } else if (path === '/api/v1/analyzers/run') {
+        const body = request.postDataJSON() as { target: { library_file_id?: number }; request: Sent['body'] }
+        if (body.target.library_file_id !== undefined) {
+          sent.push({ file: body.target.library_file_id, kind: 'analysis', body: body.request })
+        }
+      }
+    })
+    const of = (file: number, kind?: string) =>
+      sent.filter((entry) => entry.file === file && (kind === undefined || entry.kind === kind))
+
+    await page.goto('/library')
+    await expect(page.getByTestId('library-file-91')).toBeVisible()
+
+    // The first file: Advanced, a 0.2 mm nozzle and three copies, sliced in the background.
+    await page.getByTestId('library-print-89').click()
+    let dialog = page.getByRole('dialog', { name: 'Print' })
+    await dialog.getByRole('switch', { name: 'Advanced' }).click()
+    await dialog.getByRole('radio', { name: /0\.2 mm/ }).check()
+    await dialog.getByRole('spinbutton', { name: 'Copies' }).fill('3')
+    await expect
+      .poll(() => of(89, 'preview-slice').at(-1)?.body.choices?.nozzles?.[0]?.size, { timeout: 15_000 })
+      .toBe('0.2')
+    await expect(dialog.getByTestId('footer-time')).toBeVisible({ timeout: 15_000 })
+
+    // The second file, at once, with no page load between.
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await page.getByTestId('library-print-91').click()
+    dialog = page.getByRole('dialog', { name: 'Print' })
+    await expect(dialog.getByTestId('filament-slot-1')).toBeVisible()
+    await expect(dialog.getByRole('switch', { name: 'Advanced' })).not.toBeChecked()
+    await expect(dialog.getByTestId('print-summary-nozzle')).not.toContainText('0.2 mm')
+    await expect.poll(() => of(91, 'preview-slice').length, { timeout: 15_000 }).toBeGreaterThan(0)
+    await expect(dialog.getByTestId('footer-time')).toBeVisible({ timeout: 15_000 })
+    await dialog.getByRole('button', { name: 'Print', exact: true }).click()
+    await expect(dialog.getByTestId('queued-items')).toContainText('Queue #')
+
+    expect(of(91, 'run')).toHaveLength(1)
+    expect(of(91, 'check').length).toBeGreaterThan(0)
+    for (const entry of of(91)) {
+      const where = `${entry.kind} of file 91`
+      expect(entry.body.choices_for, where).toBe('library:91')
+      expect(entry.body.choices?.nozzles?.[0]?.size, where).not.toBe('0.2')
+      expect(entry.body.copies ?? 1, where).not.toBe(3)
+    }
+    for (const entry of of(89)) expect(entry.body.choices_for, `${entry.kind} of file 89`).toBe('library:89')
+    expect(of(89, 'run')).toHaveLength(0)
+  })
 })

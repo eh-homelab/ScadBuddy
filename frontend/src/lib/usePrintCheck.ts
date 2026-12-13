@@ -3,7 +3,7 @@ import type { PartSettings, PartSettingsMap, PrintCheck, PrintRunRequest, SlotPr
 import { sourceApi, sourceKey, type PrintSource } from './printSource'
 import { ANALYSIS_DEBOUNCE_MS } from './useAnalysis'
 import { useAsync } from './useAsync'
-import { useDebounced } from './useDebounced'
+import { useDebouncedFor } from './useDebounced'
 import { useLatest } from './useLatest'
 
 interface Answer {
@@ -122,7 +122,8 @@ export function usePrintCheck(
   const latest = useLatest(source)
   const own = sourceKey(source)
   const wanted = request === null ? null : JSON.stringify(request)
-  const key = useDebounced(wanted, ANALYSIS_DEBOUNCE_MS)
+  // Only a request that settled for this source (#10312): the last source's is never checked.
+  const key = useDebouncedFor(own, wanted, ANALYSIS_DEBOUNCE_MS)
   // The newest answer to a check that asked for the process's values (#5686). Read
   // through a ref, so its arrival does not start another check.
   const [read, setRead] = useState<Answer | null>(null)
