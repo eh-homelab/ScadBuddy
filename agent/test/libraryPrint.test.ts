@@ -24,7 +24,12 @@ const CLEAN_ANALYSIS = {
   skipped: [],
   scopes: [],
 }
-const server = setupServer(http.post(`${BACKEND}/api/v1/analyzers/run`, () => HttpResponse.json(CLEAN_ANALYSIS)))
+const server = setupServer(
+  http.post(`${BACKEND}/api/v1/analyzers/run`, () => HttpResponse.json(CLEAN_ANALYSIS)),
+  // #10314: print_output reads what the printer does before it prints; no printer is busy
+  // unless a test gives its own.
+  http.get(`${BACKEND}/api/v1/print/printers/now`, () => HttpResponse.json({ printers: [] })),
+)
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => server.resetHandlers())
 afterAll(() => server.close())

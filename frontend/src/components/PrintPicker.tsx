@@ -124,7 +124,8 @@ import { slicedEstimate } from '../lib/slicedEstimate'
 import { QualityStep } from './print/QualityStep'
 import { processLabel } from './print/processLabel'
 import { QueuedPanel } from './print/QueuedPanel'
-import { PlateClearNotice } from './print/PlateClearNotice'
+import { PrinterNowNotice } from './print/PrinterNowNotice'
+import { printerNowView, usePrinterNow } from './print/printerNow'
 import { RackNozzleLine, RackNozzleStep } from './print/RackNozzle'
 import { PrintOptionsDisclosure } from './PrintOptionsDisclosure'
 import { DesignInputs, type ItemDesign } from './orders/DesignInputs'
@@ -1769,6 +1770,15 @@ export function PrintPicker({
   }, [pickOffered])
   const runRefuses = check.current && (check.verdict?.errors ?? []).length > 0
   /**
+   * #10314 — what the chosen printer does now, read while the dialog is open, as the
+   * Printers page reads it. Not for a quote, which prints nothing, nor for one of
+   * Bambuddy's virtual printers, whose file Bambuddy takes. A print that the printer
+   * would refuse now (`printerNowView` `holds`) holds Print, as a refusal of the check does.
+   */
+  const printerNow = usePrinterNow(open && !quoting && virtualChosen === null, registryPrinter, printerId)
+  const printerSays = printerNowView(route, printerNow)
+  const printerHold = printerSays?.holds === true ? printerSays : null
+  /**
    * #10219 — the slice of these choices ended on a mesh repair that could not run. A
    * print would end the same way, so Print is held until a slice of them succeeds or
    * the switch is turned off; the check is read again, to say whether the repair can
@@ -2534,6 +2544,8 @@ export function PrintPicker({
                 "Loading the accepted quote's setup…"
               : runRefuses
                 ? (check.verdict?.errors?.[0] ?? null)
+                : printerHold !== null
+                  ? `${printerHold.title} Print is held until the printer has finished.`
                 : repairFailure !== null
                   ? `The mesh repair failed: ${repairFailure}. Select "Check again" at the switch, or turn off "Repair the mesh".`
                 : quoting && unpriced
@@ -2544,7 +2556,7 @@ export function PrintPicker({
    * inventory unread, a refusal the check found, a 422 for these choices.
    */
   const handingHolds =
-    handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || Boolean(sliced) || noPlate || Boolean(filamentError) || runRefuses || repairFailure !== null
+    handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || Boolean(sliced) || noPlate || Boolean(filamentError) || runRefuses || repairFailure !== null || printerHold !== null
 
   const description =
     result || unanswered !== null
@@ -2701,6 +2713,7 @@ export function PrintPicker({
                 !planReady ||
                 refused ||
                 runRefuses ||
+                printerHold !== null ||
                 repairFailure !== null ||
                 ownProjects.loading ||
                 ownDefaultPending ||
@@ -2831,9 +2844,7 @@ export function PrintPicker({
                     </ul>
                   )}
                   {/* #9476: not in a quote, which prints nothing; a LAN-only printer by its row. */}
-                  {!quoting && (registryPrinter !== null || printerId !== null) && (
-                    <PlateClearNotice registryPrinter={registryPrinter} printerId={printerId} />
-                  )}
+                  {!quoting && <PrinterNowNotice route={route} printer={printerNow} />}
 
                   {filamentError && (
                     <div className="flex items-center gap-3" data-testid="filaments-unavailable">
