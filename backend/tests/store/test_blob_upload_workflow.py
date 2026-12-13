@@ -19,12 +19,15 @@ from temporalio.client import Client
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.worker import Replayer, Worker
 
+from scadbuddy.slicing.models import TransferUrl
 from scadbuddy.store.api_uploads import ApiUploadDeclinedError, ApiUploadError, ApiUploads
 from scadbuddy.store.content_models import StoreFullError
 from scadbuddy.workflows.blob_upload import MAX_BEGINS, BlobUpload, upload_workflow_id
 from scadbuddy.workflows.client import sandboxed_runner
+from scadbuddy.workflows.mesh_repair import MeshRepairActivities, MeshRepairInput, UploadedRepairs
 from tests.support.blob_core import Core, digest, problem
 from tests.support.temporal import temporal_available, temporal_client
+from tests.test_repair import _box, _file, _joined, _meshes
 
 #: One dev server for the module's tests, on one loop.
 pytestmark = [pytest.mark.requires_temporal, pytest.mark.asyncio(loop_scope="module")]
@@ -88,6 +91,41 @@ async def test_a_piece_is_begun_put_and_committed_in_one_run(
         data_converter=pydantic_data_converter,
     ).replay_workflow(history)
     assert "Signature" not in str(history.to_json())
+
+
+async def test_a_mesh_repairs_file_goes_up_through_core(running: Running, tmp_path: Path) -> None:
+    """#10217: the render worker keeps a repaired file through core's area blobs, the one
+    way its pod has to the API. The attempt asks core first (an upload of no bytes, never
+    used), then reads the file from the store, repairs it, and sends it in one upload run."""
+    core = running.core
+    payload = _file(tmp_path, _joined(_box((10, 10, 10)), _box((0.1, 0.1, 0.1), at=(15, 0, 0))))
+    source = "https://store.example/source.3mf?X-Amz-Signature=source-signature"
+    order: list[str] = []
+
+    def store(request: httpx.Request) -> httpx.Response:
+        order.append(f"read after {len(core.begins)} begin")
+        assert (request.method, str(request.url)) == ("GET", source)
+        return httpx.Response(200, content=payload)
+
+    activities = MeshRepairActivities(
+        UploadedRepairs(running.uploads),
+        http=lambda: httpx.AsyncClient(transport=httpx.MockTransport(store)),
+    )
+    output = await activities.run(
+        MeshRepairInput(
+            source=TransferUrl.model_validate({"url": source, "expires_at": "2099-01-01T00:00:00Z"})
+        )
+    )
+    assert order == ["read after 1 begin"]
+    assert [(begin["kind"], begin["size"]) for begin in core.begins] == [
+        ("repaired", 0),
+        ("repaired", output.size),
+    ]
+    assert core.begins[1]["sha256"] == output.sha256
+    assert core.commits == 1 and core.staged is not None
+    assert digest(core.staged) == (output.sha256, output.size)
+    assert [len(mesh.faces) for mesh in _meshes(core.staged)] == [12]
+    assert list(running.spool.iterdir()) == []
 
 
 async def test_a_file_is_spooled_from_where_it_is(running: Running) -> None:

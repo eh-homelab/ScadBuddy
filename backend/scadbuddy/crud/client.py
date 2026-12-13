@@ -30,6 +30,9 @@ module imports no database code (`crud/wire.py`, `auth/service_auth.py`).
 - `CrudClient.stream` answers a response whose body is not read yet (`CrudStream`): the
   storefront relays a render's preview without holding it whole. A refusal and a retry
   are judged as `request` judges them, from the status and the headers.
+- A client made with a ``read_budget`` retries a safe read (`SAFE_METHODS`) whose try
+  timed out reading the answer within that budget, not ``unavailable_budget``, unless
+  the call names a ``budget``. The workers' clients take `READ_BUDGET`.
 - ``timeout`` on a request replaces the client's per-request timeout for a route that
   answers later by design (a flow Reset waits on Temporal under the run's lock).
   ``budget`` replaces ``unavailable_budget`` for a call that must end inside a bound of
@@ -68,6 +71,14 @@ logger = logging.getLogger(__name__)
 
 #: How long a missing route, a 5xx or a transport failure is retried (D4).
 UNAVAILABLE_BUDGET = 30.0
+#: How long a worker's safe read (`SAFE_METHODS`) is retried after a try the API took
+#: and did not answer in time (`httpx.ReadTimeout`), when the call names no budget: the
+#: API is busy, not gone (#10289: on prod, 2026-12-11, a print worker's preset read timed out
+#: until `UNAVAILABLE_BUDGET` ran out while the API worked on a large file, and its next attempt
+#: read the same route a few seconds later). Every other failure keeps
+#: ``unavailable_budget``.
+READ_BUDGET = 120.0
+SAFE_METHODS = frozenset({"GET", "HEAD"})
 #: Seconds between two reads of the areas while a worker waits for them.
 AREAS_POLL = 2.0
 BACKOFF_FIRST = 0.25
@@ -180,10 +191,20 @@ def _problem(response: httpx.Response) -> dict[str, Any]:
 class _Call:
     """One request's retry state, shared by the async and the sync client."""
 
-    def __init__(self, owner: _Base, path: str, budget: float | None) -> None:
+    def __init__(self, owner: _Base, method: str, path: str, budget: float | None) -> None:
         self._owner = owner
         self._area = _area(path)
-        self._deadline = owner._clock() + (owner._budget if budget is None else budget)
+        now = owner._clock()
+        self._deadline = now + (owner._budget if budget is None else budget)
+        #: Where a safe read whose last try timed out reading its answer stops.
+        safe = method.upper() in SAFE_METHODS
+        self._read_deadline = (
+            now + owner._read_budget
+            if budget is None and owner._read_budget is not None and safe
+            else self._deadline
+        )
+        #: Whether the last try was taken by the API and timed out reading its answer.
+        self.read_timed_out = False
         self._attempt = 0
         self.refresh = False
         self.fresh_connection = False
@@ -204,6 +225,7 @@ class _Call:
         """``done``: return it; ``retry``: send again after a backoff. A refusal raises."""
         status = response.status_code
         self.problem = {}
+        self.read_timed_out = False
         if CRUD_HEADER not in response.headers:
             self.last = f"{status} without {CRUD_HEADER}: the route is missing"
             self.failure = "route_missing"
@@ -242,11 +264,15 @@ class _Call:
         unreached = isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
         self.failure = "unreached" if unreached else "transport"
         self.maybe_sent = self.maybe_sent or not unreached
+        self.read_timed_out = isinstance(error, httpx.ReadTimeout)
         self.observe("transport", started)
 
     def delay(self) -> float:
         """The wait before the next try; raises once the budget is spent."""
-        remaining = self._deadline - self._owner._clock()
+        deadline = self._deadline
+        if self.read_timed_out:
+            deadline = max(deadline, self._read_deadline)
+        remaining = deadline - self._owner._clock()
         if remaining <= 0:
             raise CrudUnavailableError(
                 f"CRUD route unavailable: {self.last}",
@@ -269,6 +295,7 @@ class _Base:
         timeout: float = 10.0,
         metrics: Metrics | None = None,
         unavailable_budget: float = UNAVAILABLE_BUDGET,
+        read_budget: float | None = None,
         backoff: float = BACKOFF_FIRST,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -278,6 +305,7 @@ class _Base:
         self._timeout = timeout
         self._metrics = metrics
         self._budget = unavailable_budget
+        self._read_budget = read_budget
         self._backoff = backoff
         self._clock = clock
 
@@ -384,6 +412,7 @@ class CrudClient(_Base):
             timeout=self._timeout,
             metrics=self._metrics,
             unavailable_budget=self._budget,
+            read_budget=self._read_budget,
             backoff=self._backoff,
             clock=self._clock,
         )
@@ -404,7 +433,7 @@ class CrudClient(_Base):
         """One call, retried as the module says. ``upload`` sends a body that cannot be
         sent twice: the call is never retried (any failure raises at once), so pass it
         with a ``timeout`` long enough for the route."""
-        call = _Call(self, path, 0.0 if upload is not None else budget)
+        call = _Call(self, method, path, 0.0 if upload is not None else budget)
         while True:
             started = time.perf_counter()
             fresh = self._build() if call.take_fresh_connection() else None
@@ -442,7 +471,7 @@ class CrudClient(_Base):
         """``request``'s retries and refusals, with the body of a success still unread.
         ``content`` is a JSON body, sent again on each retry. ``timeout`` replaces the
         client's per-request timeout, whose read part also bounds each wait for the body."""
-        call = _Call(self, path, budget)
+        call = _Call(self, method, path, budget)
         while True:
             started = time.perf_counter()
             fresh = self._build() if call.take_fresh_connection() else None
@@ -518,7 +547,7 @@ class CrudSyncClient(_Base):
         budget: float | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> httpx.Response:
-        call = _Call(self, path, budget)
+        call = _Call(self, method, path, budget)
         while True:
             started = time.perf_counter()
             fresh = self._build() if call.take_fresh_connection() else None

@@ -293,6 +293,8 @@ export type FlowStandingGrant = Schemas['StandingGrantView']
 export type FlowRunTrigger = Schemas['RunTrigger']
 /** A route's 202: the operation to follow, `repeated` when an earlier press started it. */
 export type OperationAccepted = Schemas['OperationAccepted']
+/** #10194: a finished export for a printer: where its file is read and what it is saved as. */
+export type PrinterExport = Schemas['PrinterExport']
 /** #6949 K1 — a stock change still running after the route's wait (its 202): it ends by itself. */
 export type WorkflowAccepted = Schemas['WorkflowAccepted']
 
@@ -746,12 +748,18 @@ export type PlateFit = Schemas['PlateFit']
  */
 export type AnalysisRun = Schemas['AnalysisRun']
 export type AnalysisTarget = Schemas['AnalysisTarget']
+/** #10216 — the background mesh check of one saved output's model file. */
+export type RenderCheck = Schemas['RenderCheck']
+export type RenderCheckView = Schemas['RenderCheckView']
+export type RenderCheckDismissal = Schemas['RenderCheckDismissal']
 export type AnalysisRequest = Schemas['AnalysisRequest']
 export type AnalysisReport = Schemas['AnalysisReport']
 export type AnalyzerDiagnostic = Schemas['AnalyzerDiagnostic']
 export type AnalyzerSeverity = AnalyzerDiagnostic['severity']
 export type AnalyzerSource = Schemas['Source']
 export type DiagnosticLocation = Schemas['DiagnosticLocation']
+/** #10195 — one place of a finding that has several (`DiagnosticLocation.places`). */
+export type AnalyzerPlace = Schemas['MeshPlace']
 export type ScopeRef = Schemas['ScopeRef']
 /** A decision about a finding at a scope; `DecisionCreate` records an ignore or a suppression. */
 export type AnalyzerDecision = Schemas['Decision']

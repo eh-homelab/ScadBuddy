@@ -11,7 +11,7 @@ import { ALL_TOOLS } from '../src/tools/index.js'
 import { PendingActionStore } from '../src/tools/pending.js'
 import { RENDER_LIMITS, RenderLimiter } from '../src/tools/renderLimits.js'
 import { ACCEPTING_MS, COMMAND_FOLLOW_MS } from '../src/tools/command.js'
-import { REPAIR_CHECKS, RUN_REATTEMPTS } from '../src/tools/print.js'
+import { MESH_NOT_REPAIRED_NOTES, REPAIR_CHECKS, RUN_REATTEMPTS } from '../src/tools/print.js'
 import { defineTool, idempotencyKey, runTool, TOOL_DEADLINE_MS, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { z } from 'zod'
 import { CALL_TIMEOUT_MS } from '../src/bridge/hub.js'
@@ -37,7 +37,12 @@ const CLEAN_ANALYSIS = {
   skipped: [],
   scopes: [],
 }
-const server = setupServer(http.post(`${BACKEND}/api/v1/analyzers/run`, () => HttpResponse.json(CLEAN_ANALYSIS)))
+const server = setupServer(
+  http.post(`${BACKEND}/api/v1/analyzers/run`, () => HttpResponse.json(CLEAN_ANALYSIS)),
+  // #10314: print_output reads what the printer does before it prints; no printer is busy
+  // unless a test gives its own.
+  http.get(`${BACKEND}/api/v1/print/printers/now`, () => HttpResponse.json({ printers: [] })),
+)
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }))
 afterEach(() => server.resetHandlers())
 afterAll(() => server.close())
@@ -774,6 +779,77 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
       expect(run.body).toMatchObject({ repair_mesh: true })
     })
 
+    it("prints through Bambuddy while the printer is busy, and says Bambuddy's queue holds it (#10314)", async () => {
+      const run: { body?: unknown } = {}
+      server.use(
+        // A print over the LAN would be refused there; this one goes through Bambuddy.
+        http.get(`${BACKEND}/api/v1/print/printers/now`, () =>
+          HttpResponse.json({
+            printers: [
+              { id: 'row-2', path: 'bambuddy', printer_id: 2, name: 'P2', activity: 'printing', state: 'RUNNING', job_name: 'Nova', progress: 66, remaining_minutes: 54, awaiting_plate_clear: false, lan_print: 'refused' },
+            ],
+          }),
+        ),
+        ...capturedRun(run),
+      )
+      const result = await tool('print_output').execute(given, ctx())
+      expect(result.isError).toBeFalsy()
+      expect(run.body).toMatchObject({ printer_id: 2 })
+      expect(firstText(result)).toMatchObject({
+        printer_now: {
+          activity: 'printing',
+          job_name: 'Nova',
+          refused: false,
+          note: 'P2 is printing "Nova" (66 % done, 54 min left). This print goes into Bambuddy\'s queue and starts after the print that runs now.',
+        },
+      })
+    })
+
+    it('starts no print when the mesh repair could not run (#10219)', async () => {
+      const run: { body?: unknown } = {}
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, () =>
+          HttpResponse.json({ ...CLEAN_ANALYSIS, mesh: 'not_repaired', mesh_skipped: 'unavailable' }),
+        ),
+        ...capturedRun(run),
+      )
+      await expect(tool('print_output').execute({ ...given, repair_mesh: true }, ctx())).rejects.toThrow(
+        /mesh repair could not run.*`repair_mesh` false/s,
+      )
+      expect(run.body).toBeUndefined()
+    })
+
+    it.each(['layout', 'too_large', 'unreadable'])(
+      'says the findings are of the mesh as found when the repair did not run: %s (#10218)',
+      async (skipped) => {
+        const run: { body?: unknown } = {}
+        server.use(
+          http.post(`${BACKEND}/api/v1/analyzers/run`, () =>
+            HttpResponse.json({ ...CLEAN_ANALYSIS, mesh: 'not_repaired', mesh_skipped: skipped }),
+          ),
+          ...capturedRun(run),
+        )
+        const result = await tool('print_output').execute({ ...given, repair_mesh: true }, ctx())
+        expect(firstText(result)).toMatchObject({
+          analysis: { mesh: 'not_repaired', mesh_skipped: skipped, mesh_note: MESH_NOT_REPAIRED_NOTES[skipped] },
+        })
+        expect(MESH_NOT_REPAIRED_NOTES[skipped]).toMatch(/judged the mesh as found/)
+      },
+    )
+
+    it('names no skip for a mesh the checks judged repaired (#10218)', async () => {
+      const run: { body?: unknown } = {}
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, () => HttpResponse.json({ ...CLEAN_ANALYSIS, mesh: 'repaired' })),
+        ...capturedRun(run),
+      )
+      const result = await tool('print_output').execute({ ...given, repair_mesh: true }, ctx())
+      const analysis = (firstText(result) as { analysis: Record<string, unknown> }).analysis
+      expect(analysis).toMatchObject({ mesh: 'repaired' })
+      expect(analysis).not.toHaveProperty('mesh_skipped')
+      expect(analysis).not.toHaveProperty('mesh_note')
+    })
+
     it('starts no print while the repair outlasts the analyzers (#10191)', async () => {
       const run: { body?: unknown } = {}
       let reads = 0
@@ -786,6 +862,39 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
       )
       await expect(tool('print_output').execute({ ...given, repair_mesh: true }, ctx())).rejects.toThrow(
         /mesh repair of this file is still running/,
+      )
+      expect(reads).toBe(REPAIR_CHECKS)
+      expect(run.body).toBeUndefined()
+    })
+
+    it('waits for the mesh to be measured before it judges the print (#10194)', async () => {
+      const run: { body?: unknown } = {}
+      let reads = 0
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, () => {
+          reads += 1
+          return HttpResponse.json({ ...CLEAN_ANALYSIS, geometry_pending: reads < 3 })
+        }),
+        ...capturedRun(run),
+      )
+      const result = await tool('print_output').execute(given, ctx())
+      expect(result.isError).toBeFalsy()
+      expect(reads).toBe(3)
+      expect(run.body).toBeDefined()
+    })
+
+    it('starts no print while the mesh measurement outlasts the analyzers (#10194)', async () => {
+      const run: { body?: unknown } = {}
+      let reads = 0
+      server.use(
+        http.post(`${BACKEND}/api/v1/analyzers/run`, () => {
+          reads += 1
+          return HttpResponse.json({ ...CLEAN_ANALYSIS, geometry_pending: true })
+        }),
+        ...capturedRun(run),
+      )
+      await expect(tool('print_output').execute(given, ctx())).rejects.toThrow(
+        /mesh of this file is still being measured/,
       )
       expect(reads).toBe(REPAIR_CHECKS)
       expect(run.body).toBeUndefined()
@@ -1026,6 +1135,58 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
         expect(answer.result).not.toHaveProperty('bambuddy_url')
       })
 
+      // #10314 — print_output says what the printer does now, as the dialog does before Print.
+      const card = (state: Record<string, unknown>) =>
+        http.get(`${BACKEND}/api/v1/print/printers/now`, () =>
+          HttpResponse.json({
+            printers: [
+              { id: PRINTER, path: 'native', printer_id: null, name: 'Garage', activity: 'idle', state: 'IDLE', lan_print: 'starts', ...state },
+            ],
+          }),
+        )
+      const BUSY = { activity: 'printing', state: 'RUNNING', job_name: 'Bracket', progress: 19, remaining_minutes: 783 }
+
+      it('starts no print while the LAN printer prints and would refuse another (#10314)', async () => {
+        const run: { body?: Record<string, unknown> } = {}
+        server.use(lanRow(), nativeChoices([]), card({ ...BUSY, lan_print: 'refused' }), ...capturedRun(run))
+        await expect(tool('print_output').execute({ output_id: OUT, printer: PRINTER }, ctx())).rejects.toThrow(
+          /Garage is printing "Bracket" \(19 % done, 783 min left\)\. The printer refuses a new print.*`lan_queue_when_busy`.*no print was started/s,
+        )
+        expect(run.body).toBeUndefined()
+      })
+
+      it.each([
+        ['printing, queue on', { ...BUSY, lan_print: 'queues' }, /Garage is printing "Bracket".*waits in ScadBuddy's queue.*confirm_plate_clear/s],
+        ['paused, queue on', { ...BUSY, activity: 'paused', state: 'PAUSE', lan_print: 'queues' }, /Garage is paused on "Bracket".*waits in ScadBuddy's queue/s],
+        [
+          'holding a finished print, with a cleared plate asked for',
+          { activity: 'finished', state: 'FINISH', awaiting_plate_clear: true, lan_print: 'queues_for_plate' },
+          /Garage holds a finished print.*starts when someone says the plate is clear/s,
+        ],
+        ['offline', { activity: 'offline', state: null, lan_print: 'unreachable' }, /Garage is offline: ScadBuddy has no report from it/],
+      ])('prints and says that the LAN printer is %s (#10314)', async (_name, state, note) => {
+        const run: { body?: Record<string, unknown> } = {}
+        server.use(lanRow(), nativeChoices([]), card(state), ...capturedRun(run, { status: 'succeeded', result: NATIVE_RESULT }))
+        const result = await tool('print_output').execute({ output_id: OUT, printer: PRINTER }, ctx())
+        expect(result.isError).toBeFalsy()
+        expect(run.body).toMatchObject({ printer: PRINTER, printer_id: null })
+        const answer = firstText(result) as { printer_now: { note: string; refused: boolean; activity: string } }
+        expect(answer.printer_now).toMatchObject({ activity: state.activity, refused: false })
+        expect(answer.printer_now.note).toMatch(note)
+        expect(answer.printer_now.note).not.toMatch(/Bambuddy/)
+      })
+
+      it('says nothing of an idle LAN printer, and prints when the printers cannot be read (#10314)', async () => {
+        const run: { body?: Record<string, unknown> } = {}
+        server.use(lanRow(), nativeChoices([]), card({}), ...capturedRun(run, { status: 'succeeded', result: NATIVE_RESULT }))
+        const idle = firstText(await tool('print_output').execute({ output_id: OUT, printer: PRINTER }, ctx()))
+        expect(idle).not.toHaveProperty('printer_now')
+
+        server.use(http.get(`${BACKEND}/api/v1/print/printers/now`, () => HttpResponse.json({ detail: 'down' }, { status: 503 })))
+        const unread = await tool('print_output').execute({ output_id: OUT, printer: PRINTER }, ctx())
+        expect(unread.isError).toBeFalsy()
+        expect(firstText(unread)).not.toHaveProperty('printer_now')
+      })
       it('takes trays the caller chose, by the ids the filaments read gives them, without reading the dialog', async () => {
         const run: { body?: Record<string, unknown> } = {}
         // No choices handler: reading it would be an unhandled request.
@@ -2012,7 +2173,8 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
       status: 'failed',
       may_have_queued: true,
       error: failed,
-      note: expect.stringContaining("may still have been queued: check Bambuddy's queue"),
+      // #10295: the printer first; Bambuddy's queue only for a print that went through it.
+      note: expect.stringMatching(/may still have been sent: .*check the printer .*Bambuddy's queue when the print went through Bambuddy/),
     })
   })
 
@@ -2635,14 +2797,37 @@ describe('binary results: inline under the cap, a link over it', () => {
     ])
   })
 
+  /** A finished export for a printer, as its start or its operation answers it (#10194). */
+  const PRINTER_EXPORT = {
+    name: 'keychain-printer.3mf',
+    url: `/api/v1/print/outputs/${OUT}/printer-exports/${'e'.repeat(64)}/printer.3mf`,
+    size: 2,
+    sha256: 'e'.repeat(64),
+  }
+  const EXPORT_OPERATION = {
+    id: 'op-export',
+    kind: 'printer_export',
+    subject: `printer_export:${OUT}`,
+    status: 'running',
+    result: null,
+    error: null,
+    created_at: '2026-12-10T12:00:00Z',
+    finished_at: null,
+  }
+
   it('downloads the project for a printer from the print route, with the printer asked for (#10164)', async () => {
     const PRINTER = '11111111-2222-4333-8444-555555555555'
-    const asked: string[] = []
+    const asked: unknown[] = []
+    const keys: (string | null)[] = []
     server.use(
-      http.get(`${BACKEND}/api/v1/print/outputs/${OUT}/printer.3mf`, ({ request }) => {
-        asked.push(new URL(request.url).search)
-        return new HttpResponse(new Uint8Array([5, 6]), { headers: { 'content-type': 'model/3mf' } })
+      http.post(`${BACKEND}/api/v1/print/outputs/${OUT}/printer-export`, async ({ request }) => {
+        asked.push(await request.json())
+        keys.push(request.headers.get('idempotency-key'))
+        return HttpResponse.json(PRINTER_EXPORT)
       }),
+      http.get(`${BACKEND}${PRINTER_EXPORT.url}`, () =>
+        new HttpResponse(new Uint8Array([5, 6]), { headers: { 'content-type': 'model/3mf' } }),
+      ),
     )
     const result = await runTool(
       tool('download_3mf'),
@@ -2650,11 +2835,88 @@ describe('binary results: inline under the cap, a link over it', () => {
       ctx({ maxInlineBytes: 16 }),
     )
     expect(result.isError).toBeFalsy()
-    expect(asked).toEqual([`?printer=${PRINTER}`])
+    expect(asked).toEqual([{ printer: PRINTER }])
+    expect(keys[0]).toMatch(/^[0-9a-f]{32}$/)
     expect(result.content[1]).toEqual({
       type: 'resource',
       resource: { uri: `scadbuddy://print/outputs/${OUT}/printer.3mf`, mimeType: 'model/3mf', blob: 'BQY=' },
     })
+  })
+
+  it('follows a printer project that is still made, then reads the file its operation names (#10194)', async () => {
+    let reads = 0
+    server.use(
+      http.post(`${BACKEND}/api/v1/print/outputs/${OUT}/printer-export`, () =>
+        HttpResponse.json(EXPORT_OPERATION, { status: 202 }),
+      ),
+      http.get(`${BACKEND}/api/v1/operations/op-export`, () => {
+        reads += 1
+        return HttpResponse.json(
+          reads < 2 ? EXPORT_OPERATION : { ...EXPORT_OPERATION, status: 'succeeded', result: PRINTER_EXPORT },
+        )
+      }),
+      http.get(`${BACKEND}${PRINTER_EXPORT.url}`, () =>
+        new HttpResponse(new Uint8Array([5, 6]), { headers: { 'content-type': 'model/3mf' } }),
+      ),
+    )
+    const result = await runTool(tool('download_3mf'), { output_id: OUT, for_printer: true }, ctx({ maxInlineBytes: 16 }))
+    expect(result.isError).toBeFalsy()
+    expect(reads).toBe(2)
+    expect(result.content[1]).toMatchObject({ type: 'resource', resource: { blob: 'BQY=' } })
+  })
+
+  it('hands back a printer project that outlasts the follow, and reads it later by its sha256 (#10194)', async () => {
+    let starts = 0
+    server.use(
+      http.post(`${BACKEND}/api/v1/print/outputs/${OUT}/printer-export`, () => {
+        starts += 1
+        return HttpResponse.json(EXPORT_OPERATION, { status: 202 })
+      }),
+      http.get(`${BACKEND}/api/v1/operations/op-export`, () => HttpResponse.json(EXPORT_OPERATION)),
+      http.get(`${BACKEND}${PRINTER_EXPORT.url}`, () =>
+        new HttpResponse(new Uint8Array([5, 6]), { headers: { 'content-type': 'model/3mf' } }),
+      ),
+    )
+    const running = await runTool(tool('download_3mf'), { output_id: OUT, for_printer: true }, ctx({ commandFollowMs: 0 }))
+    expect(running.isError).toBeFalsy()
+    const said = JSON.stringify(running.content)
+    expect(said).toContain('op-export')
+    expect(said).toContain('export_sha256')
+    expect(said).toContain('Do not start it again')
+
+    const later = await runTool(
+      tool('download_3mf'),
+      { output_id: OUT, for_printer: true, export_sha256: PRINTER_EXPORT.sha256 },
+      ctx({ maxInlineBytes: 16 }),
+    )
+    expect(later.isError).toBeFalsy()
+    expect(later.content[1]).toMatchObject({ type: 'resource', resource: { blob: 'BQY=' } })
+    expect(starts).toBe(1)
+
+    // A printer named with a made project would be ignored: it is refused.
+    const both = await runTool(
+      tool('download_3mf'),
+      { output_id: OUT, for_printer: true, export_sha256: PRINTER_EXPORT.sha256, printer_id: 2 },
+      ctx(),
+    )
+    expect(both.isError).toBe(true)
+    expect(JSON.stringify(both.content)).toContain('leave out `printer` and `printer_id`')
+    expect(starts).toBe(1)
+  })
+
+  it("says the reason of a printer project that failed after it started (#10194)", async () => {
+    const error = { type: 'about:blank', title: 'Unprocessable', status: 422, detail: 'Slot 2 has no spool.' }
+    server.use(
+      http.post(`${BACKEND}/api/v1/print/outputs/${OUT}/printer-export`, () =>
+        HttpResponse.json(EXPORT_OPERATION, { status: 202 }),
+      ),
+      http.get(`${BACKEND}/api/v1/operations/op-export`, () =>
+        HttpResponse.json({ ...EXPORT_OPERATION, status: 'failed', error }),
+      ),
+    )
+    const result = await runTool(tool('download_3mf'), { output_id: OUT, for_printer: true }, ctx())
+    expect(result.isError).toBe(true)
+    expect(JSON.stringify(result.content)).toContain('Slot 2 has no spool.')
   })
 
   it('refuses a printer without for_printer, and a library file with it', async () => {
@@ -2675,7 +2937,7 @@ describe('binary results: inline under the cap, a link over it', () => {
     const detail =
       'There is no printer 00000000-0000-4000-8000-000000000000. Send the `id` of a printer the printers list gives.'
     server.use(
-      http.get(`${BACKEND}/api/v1/print/outputs/${OUT}/printer.3mf`, () =>
+      http.post(`${BACKEND}/api/v1/print/outputs/${OUT}/printer-export`, () =>
         HttpResponse.json(
           { type: 'about:blank', title: 'Refused', status, detail },
           { status, headers: { 'content-type': 'application/problem+json' } },
@@ -2696,7 +2958,7 @@ describe('binary results: inline under the cap, a link over it', () => {
   it('refuses a printer that is not a UUID without asking the print route (#10193)', async () => {
     let asked = 0
     server.use(
-      http.get(`${BACKEND}/api/v1/print/outputs/${OUT}/printer.3mf`, () => {
+      http.post(`${BACKEND}/api/v1/print/outputs/${OUT}/printer-export`, () => {
         asked += 1
         return new HttpResponse(null, { status: 500 })
       }),

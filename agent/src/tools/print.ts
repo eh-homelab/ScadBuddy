@@ -9,6 +9,7 @@ import { ok } from './call.js'
 import { outputId, slug } from './common.js'
 import { type ApprovalNeeds, defineTool, idempotencyKey, json, type Tool, type ToolContext, ToolError, toolErrorText } from './registry.js'
 import { backendPage, page, PAGED, pageInput, totalCount } from './pagination.js'
+import { printerNowNote, type PrinterNowNote } from './printerNow.js'
 import { uploadInit, uploadName, withSent, workspaceFile, workspacePathInput, workspaceShaInput } from './workspaceUploads.js'
 import { errorName } from '../telemetry/scrub.js'
 
@@ -281,7 +282,23 @@ type PrintAnalysis = {
   skipped: { id: string; title: string; missing: string[] }[]
   /** #10191: which mesh the mesh checks judged; `repaired` for a print that repairs it. */
   mesh: string
+  /** #10218: why the repair the print asks for did not run on the file; set with `mesh: not_repaired`. */
+  mesh_skipped?: string
+  /** #10218: what `mesh: not_repaired` means for the findings, in words. */
+  mesh_note?: string
 }
+
+/**
+ * #10218: said with `mesh: not_repaired`, by the report's `mesh_skipped` (backend
+ * `render/repair.py` `FileSkip`). The findings are then the file's as found. A repair
+ * that could not run (`unavailable`) has no note: it starts no print (#10219).
+ */
+export const MESH_NOT_REPAIRED_NOTES: Record<string, string> = {
+  layout: 'The mesh was not repaired, because ScadBuddy did not lay out this file. The mesh checks judged the mesh as found.',
+  too_large: 'The mesh was not repaired, because the file is too large. The mesh checks judged the mesh as found.',
+  unreadable: 'The mesh was not repaired, because the repair cannot read the file. The mesh checks judged the mesh as found.',
+}
+export const MESH_NOT_REPAIRED_NOTE = 'The mesh was not repaired. The mesh checks judged the mesh as found.'
 
 /** The request fields the analyzers judge a print by (backend `api/accepted_fixes.py` `analysis_request`). */
 type AnalysedRun = Pick<
@@ -312,6 +329,14 @@ type AnalysedRun = Pick<
  * dialog judges it. While the repair runs the report holds no mesh finding
  * (`mesh: repair_pending`), so it is read again, at most `REPAIR_CHECKS` times; a
  * repair that outlasts them refuses the print, which the mesh checks did not judge.
+ *
+ * #10194: the run answers before a large file's mesh is measured (`geometry_pending`,
+ * the mesh checks in `skipped`). It is read again the same way, and a measurement
+ * that outlasts the reads refuses the print.
+ *
+ * #10219: a repair that could not run (`mesh: not_repaired`, `mesh_skipped:
+ * unavailable`) refuses the print too: its slice would end with the backend's
+ * `mesh_repair_failed` problem.
  */
 async function analysePrint(ctx: ToolContext, source: Source, name: string, request: AnalysedRun): Promise<PrintAnalysis> {
   const read = () =>
@@ -326,12 +351,28 @@ async function analysePrint(ctx: ToolContext, source: Source, name: string, requ
       }),
       `run the analyzers before printing ${name}`,
     )
+  const waiting = (r: { mesh?: string; geometry_pending?: boolean }) =>
+    r.mesh === 'repair_pending' || r.geometry_pending === true
   let report = await read()
-  for (let reads = 1; report.mesh === 'repair_pending' && reads < REPAIR_CHECKS; reads += 1) report = await read()
+  for (let reads = 1; waiting(report) && reads < REPAIR_CHECKS; reads += 1) report = await read()
   if (report.mesh === 'repair_pending') {
     throw new ToolError(
       `print ${name} was not started: the mesh repair of this file is still running, so the mesh checks did not ` +
         'judge the repaired mesh. Call print_output again in a minute. Nothing was sliced or sent.',
+    )
+  }
+  if (report.geometry_pending === true) {
+    throw new ToolError(
+      `print ${name} was not started: the mesh of this file is still being measured, so the mesh checks did not ` +
+        'run. Call print_output again in a minute. Nothing was sliced or sent.',
+    )
+  }
+  if (report.mesh === 'not_repaired' && report.mesh_skipped === 'unavailable') {
+    // #10219: the print would end on the same repair at its slice, after a longer wait.
+    throw new ToolError(
+      `print ${name} was not started: the mesh repair could not run, and a print with \`repair_mesh\` on cannot start ` +
+        'without it. Call print_output again in a minute, or with `repair_mesh` false to print the file as it is ' +
+        '(the mesh checks then judge the mesh as found). Nothing was sliced or sent.',
     )
   }
   const findings = report.diagnostics.map((row) => ({
@@ -360,8 +401,22 @@ async function analysePrint(ctx: ToolContext, source: Source, name: string, requ
     findings,
     skipped: (report.skipped ?? []).map((row) => ({ id: row.id, title: row.title, missing: row.missing.map((input) => input.name) })),
     mesh: report.mesh ?? 'as_found',
+    ...(report.mesh === 'not_repaired'
+      ? {
+          ...(report.mesh_skipped ? { mesh_skipped: report.mesh_skipped } : {}),
+          mesh_note: MESH_NOT_REPAIRED_NOTES[report.mesh_skipped ?? ''] ?? MESH_NOT_REPAIRED_NOTE,
+        }
+      : {}),
   }
 }
+
+/**
+ * #10295 — what a run that failed after it had tried to send says. Bambuddy is an optional
+ * integration: its queue is named only for a print that went through it.
+ */
+export const MAY_HAVE_SENT_NOTE =
+  'The print may still have been sent: before printing again, check the printer and get_print_progress, and ' +
+  "Bambuddy's queue when the print went through Bambuddy."
 
 /** A failed run is the tool's error, in the backend's own words; a running one says how to follow it. */
 function runOutcome(
@@ -370,8 +425,10 @@ function runOutcome(
   tower?: TowerAnswer,
   processNote?: string,
   analysis?: PrintAnalysis,
+  printerNow?: PrinterNowNote,
 ) {
   const extra = {
+    ...(printerNow === undefined ? {} : { printer_now: printerNow }),
     ...(tower === undefined ? {} : { prime_tower: tower }),
     ...(processNote === undefined ? {} : { process_note: processNote }),
     ...(analysis === undefined ? {} : { analysis }),
@@ -384,15 +441,44 @@ function runOutcome(
       `print ${run.output_id} failed${error ? ` (HTTP ${error.status}): ${error.detail}` : ''}` +
       (conflict ? '. Call print_output again with move_prime_tower: true to move the prime tower to a free spot first.' : '')
     if (!run.may_have_queued) throw new ToolError(failed)
-    // Failed after it had tried to queue: the print may be on Bambuddy's queue anyway, and
-    // another print_output call is a new print (its own request_id), so check first. The
-    // answer is the run itself, so the session records it (#1017, sessions/touched.ts).
-    const note = "The print may still have been queued: check Bambuddy's queue before printing again."
+    // Failed after it had tried to send: the print may have gone out anyway, and another
+    // print_output call is a new print (its own request_id), so check first. A failed run
+    // does not say which route it took, so the note names both places to look (#10295).
+    // The answer is the run itself, so the session records it (#1017, sessions/touched.ts).
+    const note = MAY_HAVE_SENT_NOTE
     ctx.report?.({ detail: `${failed}. ${note}` })
     return { ...json({ ...run, ...extra, note }), isError: true }
   }
   if (run.status === 'running') return json({ ...run, ...extra, note: 'still slicing; poll get_print_run with this id' })
   return json({ ...followed(run), ...extra })
+}
+
+/**
+ * #10314 — what the printer a print goes to does now (`printerNowNote`), read from the
+ * route behind get_printers_now. A printer that would refuse the print now is a
+ * `ToolError`, so no print is started, as the dialog holds Print. A read that fails says
+ * nothing: the run reads the printer itself. A printer the route does not list (one of
+ * Bambuddy's virtual printers) has no note.
+ */
+async function printerState(
+  ctx: ToolContext,
+  who: { printer: string | undefined; printerId: number | null | undefined },
+  native: boolean,
+): Promise<PrinterNowNote | undefined> {
+  if (who.printer === undefined && who.printerId == null) return undefined
+  let printers
+  try {
+    const now = await ok(ctx.backend.GET('/api/v1/print/printers/now', { signal: ctx.signal }), 'read what the printer is doing')
+    printers = now.printers ?? []
+  } catch (cause) {
+    if (ctx.signal?.aborted) throw cause
+    return undefined
+  }
+  const card = printers.find((entry) => (who.printer !== undefined ? entry.id === who.printer : entry.printer_id === who.printerId))
+  const note = card ? printerNowNote(native, card) : null
+  if (note === null) return undefined
+  if (note.refused) throw new ToolError(note.note)
+  return note
 }
 
 /** Whether a failed run's error carries the slicer's `object-conflict` warning (#6734). */
@@ -416,8 +502,9 @@ const NO_FREE_SPOT_NOTE =
   'prime_tower), turn off "No sparse layers", or move the objects, then print again.'
 
 /**
- * #10166: how many times `moveTower` reads the check while it answers `mesh_repair_pending`.
- * Each read waits in the backend for the repair (`print_run.py` `CHECK_REPAIR_WAIT_S`), so no
+ * #10166, #10194: how many times `moveTower` reads the check while it answers
+ * `mesh_repair_pending` or `prime_tower_pending`. Each read waits in the backend for the repair
+ * (`print_run.py` `CHECK_REPAIR_WAIT_S`) or the tower's judgement (`CHECK_TOWER_WAIT_S`), so no
  * pause is added here.
  */
 export const REPAIR_CHECKS = 60
@@ -427,12 +514,18 @@ const REPAIR_PENDING_NOTE =
   'The mesh repair of this file is still running, so the prime tower was not checked or moved. ' +
   'The print repairs the file itself. To have the tower checked first, call print_output again in a minute.'
 
+/** #10194: the answer's note when the tower's judgement outlasted every check. */
+const TOWER_PENDING_NOTE =
+  'ScadBuddy is still checking where the prime tower stands in this file, so the tower was not moved. ' +
+  'The print goes on. To have the tower checked first, call print_output again in a minute.'
+
 /**
  * #6758: the print dialog's check before the slice (`POST …/check`) for `body`, and, when a
  * prime tower conflicts and the check finds a free spot, its fix written into
  * `body.process_overrides` (`wipe_tower_x`/`_y`, over the caller's), as the dialog's "Move the
  * prime tower" writes it. The run then takes it. A check that says the file's mesh repair
- * still runs (#10166) judged no tower, so it is read again, at most `REPAIR_CHECKS` times.
+ * still runs (#10166), or that the tower is still judged (#10194), has no verdict of the
+ * tower, so it is read again, at most `REPAIR_CHECKS` times.
  */
 async function moveTower(
   ctx: ToolContext,
@@ -455,8 +548,10 @@ async function moveTower(
       'check the prime tower',
     )
   let verdict = await read()
-  for (let reads = 1; verdict.mesh_repair_pending && reads < REPAIR_CHECKS; reads += 1) verdict = await read()
+  const pending = () => verdict.mesh_repair_pending === true || verdict.prime_tower_pending === true
+  for (let reads = 1; pending() && reads < REPAIR_CHECKS; reads += 1) verdict = await read()
   if (verdict.mesh_repair_pending) return { conflicts: [], moved: false, note: REPAIR_PENDING_NOTE }
+  if (verdict.prime_tower_pending) return { conflicts: [], moved: false, note: TOWER_PENDING_NOTE }
   const check = verdict.prime_tower
   const fix = check?.fix ?? null
   if (fix !== null) body.process_overrides = { ...(body.process_overrides ?? {}), ...fix }
@@ -823,7 +918,11 @@ export const PRINT_OUTPUT_INPUT = withSource({
         'starts removed, what dips below the bed trimmed. Omitted, it is what the model or file remembers ' +
         '(get_print_choices `model_choices.repair_mesh`) when the call leaves another choice to the dialog, else off. ' +
         'Sent only when on. A sliced file takes none. On, the analyzers before the print judge the repaired mesh ' +
-        '(#10191; `analysis.mesh` is `repaired`).',
+        '(#10191; `analysis.mesh` is `repaired`). When the repair did not run on the file, `analysis.mesh` is ' +
+        '`not_repaired`, `analysis.mesh_skipped` is the reason and the findings are of the mesh as found (#10218). ' +
+        'A repair that could not run (`unavailable`) starts no print (#10219): call again in a minute, or with ' +
+        '`repair_mesh` false. A run or an operation that ends on a failed repair says so in its error ' +
+        '(`reason: mesh_repair_failed`), with the repair\'s own reason.',
     ),
   move_prime_tower: z
     .boolean()
@@ -2046,6 +2145,11 @@ export const printTools: Tool[] = [
       "A `printer` that links a Bambuddy printer is checked against the print's choices (as get_print_choices " +
       'reads them) before the approval and again before the run, to learn whether it prints over the LAN: ' +
       'if that read fails, the call fails with it and nothing is approved or sent. ' +
+      'Before the print is sent the printer is read as get_printers_now reads it, and `printer_now` in the answer ' +
+      'says what it does when it is not idle (its job, progress and minutes left) and what this print does ' +
+      "meanwhile: over the LAN it waits in ScadBuddy's queue until that print has ended and someone says the plate " +
+      'is clear (confirm_plate_clear), or, with the setting `lan_queue_when_busy` off, the printer would refuse it ' +
+      "and no print is started; through Bambuddy it waits in Bambuddy's queue. " +
       FOLLOW_NAMES,
     input: PRINT_OUTPUT_INPUT,
     risk: 'outward',
@@ -2058,6 +2162,7 @@ export const printTools: Tool[] = [
       'POST /api/v1/analyzers/run',
       'GET /api/v1/print/runs/{run_id}',
       'GET /api/v1/printers/{printer_id}',
+      'GET /api/v1/print/printers/now',
     ],
     title: (args) => `Print ${sourceName(args)}${args.copies && args.copies > 1 ? ` × ${args.copies}` : ''}`,
     summarize: (args) => printSummary(args),
@@ -2191,6 +2296,9 @@ export const printTools: Tool[] = [
       }
       // A linked row the choices say prints natively refuses a project as a LAN-only row does.
       if (native && !lanOnly) refuseProject(printerName ?? `printer ${args.printer ?? printerId}`, args)
+      // #10314: what the printer does now, as the print dialog says it before Print. A
+      // printer that would refuse the print now gets none.
+      const printerNow = await printerState(ctx, { printer: args.printer, printerId }, native)
       // One per call (#470): a call is a deliberate print, so the same choices again are
       // a new one rather than the last call's run. Every re-send below reuses it, so a
       // POST whose answer was lost re-attaches to its run instead of printing twice. A call
@@ -2300,7 +2408,7 @@ export const printTools: Tool[] = [
           "shows the print once it starts; check it and Bambuddy's queue before printing again, as calling " +
           'print_output again would be a second print.',
       )
-      return runOutcome(await waitForRun(ctx, started), ctx, tower, processNote, analysis)
+      return runOutcome(await waitForRun(ctx, started), ctx, tower, processNote, analysis, printerNow)
     },
   }),
 

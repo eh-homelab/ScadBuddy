@@ -1,10 +1,12 @@
 import { z } from 'zod'
 import { ok } from './call.js'
-import { command } from './command.js'
+import type { components } from '../api/schema.js'
+import { command, isRunning, type OperationRunning } from './command.js'
 import { binary, binaryImage } from './binary.js'
 import { CAMERA, cameraQuery, outputId, slug, VIEW, VIEW_SIZE, withQuery } from './common.js'
 import { blob, defineTool, json, type Tool, ToolError } from './registry.js'
 import { backendPage, compositeKey, page, PAGED, pageInput, totalCount } from './pagination.js'
+import { meshCheckOf } from './meshChecks.js'
 import { getPlates, sourceOf, withSource } from './print.js'
 import { FROM_WORKSPACE_ONLY, uploadInit, withSent, workspaceFile, workspacePathInput, workspaceShaInput } from './workspaceUploads.js'
 
@@ -108,12 +110,16 @@ export const outputTools: Tool[] = [
     label: "Read an output's details",
     description: "One output's detail: parameters, model version, parts, colours, plates, and where it was sent or printed. " +
       '`layout_plates` lists each plate of an arranged or multi-plate output (index, bounding box, colours) ' +
-      'without reading the 3MF; `plates` is what the last print queued.',
+      'without reading the 3MF; `plates` is what the last print queued. `mesh_check` is the background check of the ' +
+      "output's mesh (#10216): `state` `pending` while it runs, then `clean`, `open` or `dismissed` with its `findings` " +
+      '(holes, loose pieces, a part off the bed, a place that starts in mid-air, pieces too small to print), or `failed`.',
     input: z.object({ output_id: outputId }),
     risk: 'read',
-    routes: ['GET /api/v1/outputs/{output_id}'],
-    handler: async ({ output_id }, { backend }) =>
-      json(await ok(backend.GET('/api/v1/outputs/{output_id}', { params: { path: { output_id } } }), `get output ${output_id}`)),
+    routes: ['GET /api/v1/outputs/{output_id}', 'GET /api/v1/render-checks/{output_id}'],
+    handler: async ({ output_id }, ctx) => {
+      const output = await ok(ctx.backend.GET('/api/v1/outputs/{output_id}', { params: { path: { output_id } } }), `get output ${output_id}`)
+      return json({ ...output, mesh_check: await meshCheckOf(ctx, output_id) })
+    },
   }),
 
   defineTool({
@@ -181,7 +187,11 @@ export const outputTools: Tool[] = [
       "colour match), and the whole printer, process and filament presets with the model's remembered process " +
       'overrides in the file, so Bambu Studio opens it ready to slice with no preset installed. The printer is ' +
       '`printer` or `printer_id`, else the default printer in Settings. It fails as a print of those choices ' +
-      'would (a colour with no spool, a layout that does not fit); nothing is sent, sliced or printed.',
+      'would (a colour with no spool, a layout that does not fit); nothing is sent, sliced or printed. The ' +
+      'project is made as an operation, which takes minutes for a large model: when the answer is a running ' +
+      'operation, follow it with get_operation until its `status` is `succeeded`, then call this tool again ' +
+      "with `for_printer` and `export_sha256` (the `sha256` of the operation's `result`) to read the file. " +
+      'Do not start it again meanwhile.',
     input: withSource({
       for_printer: z
         .boolean()
@@ -193,6 +203,14 @@ export const outputTools: Tool[] = [
         .uuid()
         .optional()
         .describe("With `for_printer`: a registry printer's `id` (list_printers)"),
+      export_sha256: z
+        .string()
+        .regex(/^[0-9a-f]{64}$/)
+        .optional()
+        .describe(
+          "With `for_printer`: read the project a finished export made, by the `sha256` of its operation's " +
+            '`result`. Nothing is made again.',
+        ),
     }),
     risk: 'read',
     // A library file is read from Bambuddy; an output's saved file never is. The project
@@ -200,31 +218,60 @@ export const outputTools: Tool[] = [
     bambuddyScope: ['Read Status', 'Manage Library'],
     routes: [
       'GET /api/v1/outputs/{output_id}/model.3mf',
-      'GET /api/v1/print/outputs/{output_id}/printer.3mf',
+      'POST /api/v1/print/outputs/{output_id}/printer-export',
+      'GET /api/v1/print/outputs/{output_id}/printer-exports/{sha256}/printer.3mf',
       'GET /api/v1/print/library/{file_id}/file',
     ],
     handler: async (args, ctx) => {
       const source = sourceOf(args)
-      const { for_printer, printer, printer_id } = args
-      if (!for_printer && (printer !== undefined || printer_id !== undefined)) {
-        throw new ToolError('`printer` and `printer_id` need `for_printer`.')
+      const { for_printer, printer, printer_id, export_sha256 } = args
+      if (!for_printer && (printer !== undefined || printer_id !== undefined || export_sha256 !== undefined)) {
+        throw new ToolError('`printer`, `printer_id` and `export_sha256` need `for_printer`.')
       }
       if (for_printer) {
         if (source.kind === 'library') throw new ToolError('`for_printer` takes an output, not a library file.')
+        if (export_sha256 !== undefined && (printer !== undefined || printer_id !== undefined)) {
+            throw new ToolError(
+              '`export_sha256` reads a project that is made already, for the printer its export named: ' +
+                'leave out `printer` and `printer_id`, or leave out `export_sha256` to make one for that printer.',
+            )
+        }
         const output_id = source.id
-        const query = { ...(printer === undefined ? {} : { printer }), ...(printer_id === undefined ? {} : { printer_id }) }
+        // #10194: the project is made as an operation, so no request stays open while a
+        // large file is laid out. A finished one is read by its sha256.
+        let sha256 = export_sha256
+        let name = `${output_id}-printer.3mf`
+        if (sha256 === undefined) {
+          const what = `make the printer project of ${output_id}`
+          const made = (await command(ctx, what, (headers) =>
+            ctx.backend.POST('/api/v1/print/outputs/{output_id}/printer-export', {
+              params: { path: { output_id } },
+              body: { ...(printer === undefined ? {} : { printer }), ...(printer_id === undefined ? {} : { printer_id }) },
+              headers,
+              signal: ctx.signal,
+            }),
+          )) as components['schemas']['PrinterExport'] | OperationRunning
+          if (isRunning(made)) {
+            return json({
+              ...made,
+              next:
+                `${what} is still running. Follow it with get_operation until its status is succeeded, then ` +
+                "call download_3mf again with for_printer and export_sha256 set to the sha256 of the operation's " +
+                'result. Do not start it again.',
+            })
+          }
+          sha256 = made.sha256
+          name = made.name
+        }
+        const path = `/api/v1/print/outputs/${output_id}/printer-exports/${sha256}/printer.3mf`
         return binary(
-          ctx.backend.GET('/api/v1/print/outputs/{output_id}/printer.3mf', {
-            params: { path: { output_id }, query },
+          ctx.backend.GET('/api/v1/print/outputs/{output_id}/printer-exports/{sha256}/printer.3mf', {
+            params: { path: { output_id, sha256 } },
             parseAs: 'stream',
           }),
           `download the printer project of ${output_id}`,
           ctx,
-          {
-            path: withQuery(`/api/v1/print/outputs/${output_id}/printer.3mf`, query),
-            name: `${output_id}-printer.3mf`,
-            fallbackType: 'model/3mf',
-          },
+          { path, name, fallbackType: 'model/3mf' },
           (bytes, mimeType) => blob(`scadbuddy://print/outputs/${output_id}/printer.3mf`, bytes, mimeType),
         )
       }
@@ -413,7 +460,7 @@ export const outputTools: Tool[] = [
       'their locations, bounding box, bed contact, height-to-base ratio, overhang area by angle, and ' +
       'estimates of the thinnest wall and smallest feature (mm, Z up, model coordinates). bed_gaps lists each ' +
       'part that starts above the bed by less than a layer or reaches below it; floating_starts the layer ' +
-      'islands with nothing under them (place, height, area; `floating_skipped` says why when the check did not run); ' +
+      "islands with nothing under them (place, height, area; `kind` `seam` is one colour's start that holds only to the colour beside it, with `part` and `beside`; `floating_skipped` says why when the check did not run); " +
       'loose_pieces the specks in each part too small to print (#10166). weak_joints lists ' +
       'level sections under a quarter of the wider of the sections 2 mm below and above, with at least 1 cm³ above, where ' +
       "layer lines snap (a carrot's neck); each carries `suggestion`, an edit_scene split_at_plane edit that " +

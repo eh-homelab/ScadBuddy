@@ -175,6 +175,7 @@ import type {
   FlowVersion,
   Operation,
   OperationAccepted,
+  PrinterExport,
   WorkflowAccepted,
   PrintRunRequest,
   PrintRunResult,
@@ -321,6 +322,9 @@ import type {
   KProfileWriteResult,
   LanCommandPending,
   ProfileOptions,
+  RenderCheck,
+  RenderCheckDismissal,
+  RenderCheckView,
 } from './types'
 import type {
   McpAuthSetting,
@@ -2147,8 +2151,20 @@ export const api = {
 
   downloadUrl: (id: string) => `${API_BASE}/outputs/${seg(id)}/model.3mf`,
 
-  /** #10164: the output as a Bambu Studio project for the default printer, presets packaged. */
-  printerDownloadUrl: (id: string) => `${API_BASE}/print/outputs/${seg(id)}/printer.3mf`,
+  /**
+   * #10164: the output as a Bambu Studio project for the default printer, presets packaged.
+   * #10194: made as an operation, so no request stays open while a large file is laid out.
+   * `onMaking` is told once the server has accepted the export and is making the file. The
+   * answer names the finished file: `url` to read it from, `name` to save it under.
+   */
+  startPrinterExport: (id: string, onMaking?: () => void) =>
+    command<PrinterExport>(
+      `/print/outputs/${seg(id)}/printer-export`,
+      { method: 'POST', body: JSON.stringify({}) },
+      '/operations',
+      newRequestId(),
+      onMaking && (() => onMaking()),
+    ),
 
   /**
    * #311 — one print. `printerMedia` also lists what the printer still holds, which
@@ -2491,6 +2507,17 @@ export const api = {
    */
   runAnalyzers: (body: AnalysisRun) =>
     request<AnalysisReport>('/analyzers/run', { method: 'POST', body: JSON.stringify(body) }),
+
+  /** #10216 — the saved outputs whose background mesh check has a notice that waits. */
+  listRenderChecks: () => request<{ checks: RenderCheck[] }>('/render-checks').then((body) => body.checks),
+
+  /** #10216 — an output's background mesh check, with the findings of one plate in full. */
+  getRenderCheck: (outputId: string, plate?: number) =>
+    request<RenderCheckView>(`/render-checks/${seg(outputId)}?detail=advanced${plate === undefined ? '' : `&plate=${plate}`}`),
+
+  /** #10216 — closes the notice; the findings stay in the print dialog. */
+  dismissRenderCheck: (outputId: string) =>
+    request<RenderCheckDismissal>(`/render-checks/${seg(outputId)}/dismiss`, { method: 'POST' }),
 
   /**
    * #284 — ignore or suppress a finding at a scope; a suppression needs a reason. It

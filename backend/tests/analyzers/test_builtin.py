@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -39,13 +39,15 @@ from scadbuddy.render.bambu3mf import (
     write_plates_3mf,
 )
 from scadbuddy.render.geometry import GeometryAnalysis, analyze_geometry
-from scadbuddy.render.plate import PlateFitError, plate_for
+from scadbuddy.render.plate import PlateFitError, PlateGeometry, plate_for
 from scadbuddy.render.split import ColourPart
 from tests.analyzers.conftest import (
     basic_slot,
     choices,
     context,
     cube,
+    cubes_sharing_an_edge_by_index,
+    finned_cube,
     geometry_of,
     open_box,
     output,
@@ -73,8 +75,23 @@ def test_a_closed_cube_has_no_mesh_diagnostics() -> None:
     assert _run(OPEN_EDGES, geometry=geometry) == []
 
 
-def test_edges_shared_by_four_faces_are_a_non_manifold_error_located_on_the_part() -> None:
-    [found] = _run(NON_MANIFOLD, geometry=geometry_of(touching_cubes()))
+def test_solids_that_only_touch_along_an_edge_are_no_non_manifold_error() -> None:
+    """#10238: SB1001 listed the edges where a repaired part's closed solids touch."""
+    geometry = geometry_of(touching_cubes())
+    assert geometry.parts[0].touching_edges == 1
+    assert _run(NON_MANIFOLD, geometry=geometry) == []
+    assert _run(OPEN_EDGES, geometry=geometry) == []
+
+
+def test_solids_that_share_an_edges_vertex_indices_are_a_non_manifold_error() -> None:
+    """#10238: Bambu Studio counts by index and reports this edge."""
+    [found] = _run(NON_MANIFOLD, geometry=geometry_of(cubes_sharing_an_edge_by_index()))
+    assert found.id == "SB1001"
+    assert "1 non-manifold edge." in found.message
+
+
+def test_a_wall_with_no_thickness_is_a_non_manifold_error_located_on_the_part() -> None:
+    [found] = _run(NON_MANIFOLD, geometry=geometry_of(finned_cube()))
     assert found.id == "SB1001"
     assert found.key == "SB1001:part-1"
     assert found.severity == "error"
@@ -192,6 +209,41 @@ def test_a_part_a_hair_above_the_bed_is_a_warning_on_that_part() -> None:
     assert _run(BED_GAPS, geometry=geometry_of(cube(), cube(at=(10, 0, 0)))) == []
 
 
+def test_a_part_above_the_bed_names_the_part_that_reaches_the_bed() -> None:
+    """#10195: the navy part ends 0.01 mm lower, so the red part starts above the bed.
+    The finding is on the red part and says which part is the lower one."""
+    geometry = analyze_geometry(
+        [
+            part(cube(at=(0, 0, -0.01)), colour="#000080", index=1),
+            part(cube(at=(10, 0, 0)), colour="#CC0000", index=2),
+        ]
+    )
+    assert geometry.bed_z == pytest.approx(-0.01)
+    [found] = _run(BED_GAPS, geometry=geometry)
+    assert found.key == "SB1004:part-2-gap"
+    assert found.message == (
+        "The #CC0000 part starts 0.010 mm above the bed, less than one 0.2 mm layer, "
+        "because the #000080 part ends 0.010 mm lower and the model is placed by its "
+        "lowest point. The first layer of the #CC0000 part prints over a gap, or over a "
+        "skin of the #000080 part."
+    )
+    values = {row.label: row.value for row in found.evidence}
+    assert values["parts that reach the bed"] == "part 1 (#000080)"
+
+
+def test_a_part_above_the_bed_names_every_part_that_reaches_the_bed() -> None:
+    geometry = analyze_geometry(
+        [
+            part(cube(at=(0, 0, -0.01)), colour="#000080", index=1),
+            part(cube(at=(10, 0, 0)), colour="#CC0000", index=2),
+            part(cube(at=(20, 0, -0.01)), colour="#FFFFFF", index=3),
+        ]
+    )
+    [found] = _run(BED_GAPS, geometry=geometry)
+    assert "because the #000080 and #FFFFFF parts end 0.010 mm lower" in found.message
+    assert found.message.endswith("over a skin of the #000080 and #FFFFFF parts.")
+
+
 def test_a_part_placed_below_the_bed_is_a_warning_with_its_depth() -> None:
     geometry = analyze_geometry([part(cube())], placed_z=-0.5)
     [found] = _run(BED_GAPS, geometry=geometry)
@@ -217,6 +269,26 @@ def test_a_floating_start_is_a_warning_with_the_supports_fix() -> None:
     assert "floating regions" in found.sources[1].quote
 
 
+def test_each_floating_start_has_its_own_place() -> None:
+    """#10195: one finding, and each start with its box, height and area, lowest first."""
+    geometry = geometry_of(cube(), _slab((2, 2, 1), (15, 3, 5)), _slab((3, 1, 1), (30, 8, 2)))
+    [found] = _run(FLOATING_STARTS, geometry=geometry)
+    assert found.message.startswith("2 places in the model start in mid-air")
+    location = found.location
+    assert location is not None and location.bbox is not None
+    assert [place.height_mm for place in location.places] == pytest.approx([2.0, 5.0])
+    assert location.places_total == 2
+    low, high = location.places
+    assert low.bbox.min == pytest.approx((30, 8, 2), abs=0.5)
+    assert low.bbox.size[:2] == pytest.approx((3, 1), abs=0.5)
+    assert low.area_mm2 == pytest.approx(3.0, abs=0.5)
+    assert high.bbox.min == pytest.approx((15, 3, 5), abs=0.5)
+    assert high.centre[:2] == pytest.approx((16, 4), abs=0.5)
+    # The finding's own box is the box around every start.
+    assert location.bbox.min[0] == pytest.approx(15, abs=0.5)
+    assert location.bbox.max[0] == pytest.approx(33, abs=0.5)
+
+
 def test_supports_the_print_turns_on_end_the_floating_finding() -> None:
     request = AnalysisRequest(supports=SupportsChoice(enabled=True))
     assert _run(FLOATING_STARTS, geometry=_floating_geometry(), request=request) == []
@@ -230,6 +302,9 @@ def test_a_floating_check_that_gave_up_is_a_note_not_a_clean_result(reason: str)
     [found] = _run(FLOATING_STARTS, geometry=geometry)
     assert (found.key, found.severity) == ("SB1005:not-checked", "info")
     assert found.message.startswith("The model was not checked for parts that start in mid-air")
+    assert found.message.endswith(
+        "Where the slicer warns of floating regions, its warning is the one to go by."
+    )
     assert found.fixes == []
     assert found.evidence[0].value == reason
 
@@ -238,6 +313,61 @@ def test_an_open_part_gets_no_floating_note_beside_its_own_finding() -> None:
     geometry = geometry_of(open_box())
     assert geometry.floating_skipped == "open_part"
     assert _run(FLOATING_STARTS, geometry=geometry) == []
+
+
+def _round(radius: float, height: float, at: tuple[float, float, float], sections: int) -> Any:
+    mesh = trimesh.creation.cylinder(radius=radius, height=height, sections=sections)
+    mesh.apply_translation(np.array(at) + np.array([0, 0, height / 2]))
+    return mesh
+
+
+def _seam_geometry(*more: trimesh.Trimesh) -> GeometryAnalysis:
+    """A cube with a round ledge, and a round part of another colour that starts in
+    mid-air against the ledge (#10250)."""
+    ledge = cast(
+        trimesh.Trimesh,
+        trimesh.util.concatenate([cube(20.0), _round(4, 5, (20, 10, 5), 256), *more]),
+    )
+    return analyze_geometry(
+        [
+            part(ledge, colour="#CC0000", index=1),
+            part(_round(0.5, 1, (24.5, 10, 5), 96), colour="#000080", index=2),
+        ]
+    )
+
+
+def test_a_start_that_holds_only_to_the_colour_beside_it_is_a_finding_of_its_own() -> None:
+    """#10250: the slicer warned of floating regions and SB1005 listed nothing."""
+    [found] = _run(FLOATING_STARTS, geometry=_seam_geometry())
+    assert (found.key, found.severity) == ("SB1005:seam", "warning")
+    assert found.message.startswith(
+        "1 place where one colour starts with nothing under it and holds only to the "
+        "colour beside it"
+    )
+    assert found.why is not None and "simplifies its outline" in found.why
+    assert "the slicer's warning is the one to go by" in found.why
+    location = found.location
+    assert location is not None and location.places_total == 1
+    [place] = location.places
+    assert place.height_mm == pytest.approx(5.0)
+    assert place.centre[:2] == pytest.approx((24.5, 10), abs=0.1)
+    values = {row.label: row.value for row in found.evidence}
+    assert values["starts beside another colour"] == 1
+    assert [fix.id for fix in found.fixes] == ["enable-support"]
+
+
+def test_floating_starts_and_seams_are_counted_apart() -> None:
+    floats, seams = _run(FLOATING_STARTS, geometry=_seam_geometry(_slab((2, 2, 1), (30, 3, 5))))
+    assert (floats.key, seams.key) == ("SB1005", "SB1005:seam")
+    assert floats.message.startswith("1 place in the model starts in mid-air")
+    assert floats.location is not None and floats.location.places_total == 1
+    assert seams.location is not None and seams.location.places_total == 1
+
+
+def test_a_floating_finding_says_the_slicers_warning_decides_where_they_differ() -> None:
+    [found] = _run(FLOATING_STARTS, geometry=_floating_geometry())
+    assert found.why is not None
+    assert "the slicer's warning is the one to go by" in found.why
 
 
 def test_a_model_that_rests_on_itself_has_no_floating_finding() -> None:
@@ -419,6 +549,41 @@ def test_a_multi_plate_output_is_checked_plate_by_plate(tmp_path: Path) -> None:
     [found] = _run(PLATE_FIT, output=wide, model_3mf=too_big, plate=mini)
     assert {e.label: e.value for e in found.evidence}["plates"] == 2
     assert any(e.label == "placement" for e in found.evidence)
+
+
+def test_plate_fit_lays_out_only_a_multi_plate_file_and_once_per_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10289: each read of the dialog's checks laid the whole file out again (2.2 s to
+    2.5 s of a 741,040-triangle file's answer, measured 2026-12-11), also for a file of
+    one plate, whose layout answers nothing the check uses. A multi-plate file is laid
+    out once per file, plate and tower choice."""
+    laid: list[str | None] = []
+    real = builtin.replate_3mf  # type: ignore[attr-defined]
+
+    def counted(payload: bytes, plate: PlateGeometry, **named: Any) -> bytes:
+        laid.append(plate.model)
+        return real(payload, plate, **named)
+
+    monkeypatch.setattr(builtin, "replate_3mf", counted)
+    builtin.forget_plate_problems()
+    one = tmp_path / "one.3mf"
+    write_plates_3mf([single_plate([part(cube())])], ["#FF0000"], one, thumbnails=None)
+    assert _run(PLATE_FIT, output=output(), model_3mf=one) == []
+    assert laid == []
+
+    wide = output(size=(400, 150, 150))
+    mini = plate_for("A1 mini")
+    too_big = _two_plates(tmp_path / "big.3mf", lid=200)
+    for _ in range(3):
+        [found] = _run(PLATE_FIT, output=wide, model_3mf=too_big, plate=mini)
+        assert any(e.label == "placement" for e in found.evidence)
+    assert laid == [mini.model]
+    # Another plate, or another file, is laid out again.
+    _run(PLATE_FIT, output=wide, model_3mf=too_big, plate=plate_for("H2C"))
+    _run(PLATE_FIT, output=wide, model_3mf=_two_plates(tmp_path / "fits.3mf", lid=150), plate=mini)
+    assert laid == [mini.model, plate_for("H2C").model, mini.model]
+    builtin.forget_plate_problems()
 
 
 def _crowded() -> list[ColourPart]:

@@ -439,11 +439,14 @@ it('shows no hotend usage heading at any point when no printer has a rack', asyn
   const held = new Promise<void>((resolve) => (release = resolve))
   let answered = false
   server.use(
-    http.get('/api/v1/print/printers/:id/rack-usage', async ({ params }) => {
+    http.get('/api/v1/printers/:id/rack-usage', async ({ params }) => {
       await held
       answered = true
-      return HttpResponse.json({ printer_id: Number(params['id']), hotends: [] })
+      return HttpResponse.json({ printer_id: String(params['id']), hotends: [] })
     }),
+    http.get('/api/v1/print/printers/:id/rack-usage', ({ params }) =>
+      HttpResponse.json({ printer_id: Number(params['id']), hotends: [] }),
+    ),
   )
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
@@ -462,13 +465,35 @@ it('shows no hotend usage heading at any point when no printer has a rack', asyn
   expect(screen.queryByRole('heading', { name: 'Hotend usage' })).toBeNull()
 })
 
-it('asks Bambuddy for its targets once a shown printer is linked to Bambuddy (#10060)', async () => {
+it("shows a LAN-only printer's hotend usage, read by its registry id (#10307)", async () => {
+  const targets = vi.spyOn(api, 'getBambuddyTargets')
+  server.use(
+    http.get(`/api/v1/printers/${GARAGE}/rack-usage`, () =>
+      HttpResponse.json({
+        printer_id: GARAGE,
+        hotends: [{
+          position: 9, serial: 'H3C-SN-9', nozzle_diameter: '0.4', nozzle_type: 'HS01', high_flow: false, wear: 0,
+          filament_id: 'GFA20', filament_name: 'Bambu PLA Palette', filament_material: 'PLA', filament_colour: '#FFFFFF',
+          spools: [], prints: 0, print_seconds: 0, grams: 0, pending: 0, first_seen_at: null, last_used_at: null,
+        }],
+      }),
+    ),
+  )
+  setPrintersNow([])
+  setLanLinked(GARAGE)
+  renderPage(<Pages />, { route: '/printers' })
+  const region = await screen.findByRole('region', { name: 'Hotend usage for Garage' })
+  expect(within(region).getByRole('listitem', { name: 'Position 9' })).toHaveTextContent('Bambu PLA Palette')
+  expect(targets).not.toHaveBeenCalled()
+})
+
+it('reads a Bambuddy-linked printer by its registry id and asks Bambuddy for no targets (#10307)', async () => {
   const targets = vi.spyOn(api, 'getBambuddyTargets')
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
   renderPage(<Pages />, { route: '/printers' })
-  await swatches(await card(H2C_NAME))
-  await waitFor(() => expect(targets).toHaveBeenCalledTimes(1))
+  await screen.findByRole('region', { name: 'Hotend usage for 3DP-31B-598' })
+  expect(targets).not.toHaveBeenCalled()
 })
 
 it('asks Bambuddy for nothing when every shown printer is LAN-only (#10060)', async () => {
@@ -483,13 +508,17 @@ it('asks Bambuddy for nothing when every shown printer is LAN-only (#10060)', as
   expect(targets).not.toHaveBeenCalled()
 })
 
-it('still shows the hotend usage when the printers read fails and Bambuddy answers (#10063)', async () => {
+// #10307: the usage is read per registry printer, so with no printers read there is none
+// to read, and Bambuddy is no stand-in for ScadBuddy's own list.
+it('reads no hotend usage and asks Bambuddy nothing when the printers read fails', async () => {
   const targets = vi.spyOn(api, 'getBambuddyTargets')
   setLanLinked(H2C)
   strip.now = { cards: null, error: 'The printers could not be read.' }
   renderPage(<Pages />, { route: '/printers' })
-  await screen.findByRole('region', { name: 'Hotend usage for 3DP-31B-598' })
-  expect(targets).toHaveBeenCalledTimes(1)
+  await screen.findByText('The printers could not be read.')
+  await act(async () => {})
+  expect(screen.queryByRole('heading', { name: 'Hotend usage' })).toBeNull()
+  expect(targets).not.toHaveBeenCalled()
 })
 
 it('keeps asking Bambuddy for nothing when a read fails after a good LAN-only read (#10085)', async () => {

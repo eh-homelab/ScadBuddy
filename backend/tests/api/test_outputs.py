@@ -851,6 +851,11 @@ def test_the_geometry_of_an_output_without_a_3mf_is_404(
     row = rows.get(created["id"])
     blobs = dataclasses.replace(row.blobs, model=None)
     name_blobs(rows, created["id"], blobs)
+    # The background mesh check (#10216) keeps the plate's analysis when the output is
+    # saved, and a kept analysis is answered without the file. This test is of the read
+    # that has none.
+    with rows._pool.connection() as conn:
+        conn.execute("DELETE FROM output_derived WHERE output_id = %s", (created["id"],))
 
     response = client.get(f"/api/v1/outputs/{created['id']}/geometry")
     assert response.status_code == 404
@@ -1108,7 +1113,15 @@ def test_an_output_from_before_inputs_reads_as_params_v0(
 def test_an_output_from_before_inputs_reads_its_params_once_per_request(
     client: TestClient, model: str, paths: DataPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The background mesh check of a saved output reads its params too
+    # (`render_checks/checks.py` `_report`), at a time of its own. It is off here, so
+    # the reads counted are the requests' (a CI shard of PR #10248 counted one of its).
+    assert client.put("/api/v1/settings", json={"render_mesh_check": False}).status_code == 200
     job_id = _rendered(client, model, {"params": {"width": 12}})
+    # The background mesh check reads a saved output's params too (`RenderChecks`).
+    # It is off, so the requests' reads are counted.
+    off = client.put("/api/v1/settings", json={"render_mesh_check": False})
+    assert off.status_code == 200, off.text
     output = client.post(
         f"/api/v1/models/{model}/outputs", json={"job_id": job_id}, headers=press()
     ).json()

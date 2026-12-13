@@ -29,6 +29,71 @@ async function advance(ms: number) {
   })
 }
 
+describe('usePreviewSlice and another source (#10312)', () => {
+  const other = { kind: 'library', file: { id: 89, filename: 'two-colour.3mf' } } as PrintSource
+  const first = { ...request, repair_mesh: true, filament_plan: { slots: [{ slot_id: 1, spool_id: -1 }] } } as unknown as PrintRunRequest
+  const second = {
+    ...request,
+    filament_plan: { slots: [{ slot_id: 1, spool_id: -35 }, { slot_id: 2, spool_id: -33 }] },
+  } as unknown as PrintRunRequest
+  type Props = { from: PrintSource; wanted: PrintRunRequest | null }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    fakeRealtime({ confirm: false })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('never slices a new source with the request that settled for the source before it', async () => {
+    const output = vi.spyOn(api, 'previewSlice').mockResolvedValue(started('native'))
+    const library = vi.spyOn(api, 'previewLibrarySlice').mockResolvedValue(started('native'))
+    vi.spyOn(api, 'getPreviewSlice').mockResolvedValue(completed('native'))
+    vi.spyOn(api, 'getLibraryPreviewSlice').mockResolvedValue(completed('native'))
+    const { result, rerender } = renderHook(({ from, wanted }: Props) => usePreviewSlice(from, wanted), {
+      initialProps: { from: source, wanted: first } as Props,
+    })
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(output).toHaveBeenCalledTimes(1)
+    expect(result.current.result).not.toBeNull()
+
+    // The next dialog: another file, whose choices are not read yet.
+    rerender({ from: other, wanted: null })
+    await advance(0)
+    expect(library).not.toHaveBeenCalled()
+    expect(result.current.result).toBeNull()
+    expect(result.current.slicing).toBe(false)
+    await advance(RESLICE_DEBOUNCE_MS * 2)
+    expect(library).not.toHaveBeenCalled()
+
+    // Its own choices: sliced once they settle, and only those.
+    rerender({ from: other, wanted: second })
+    await advance(RESLICE_DEBOUNCE_MS - 1)
+    expect(library).not.toHaveBeenCalled()
+    await advance(1)
+    expect(library).toHaveBeenCalledTimes(1)
+    expect(library.mock.calls[0]![0]).toBe(89)
+    expect(library.mock.calls[0]![1]).toEqual(second)
+    expect(output).toHaveBeenCalledTimes(1)
+  })
+
+  it('never slices a new source with the request before it, when both change in one render', async () => {
+    const library = vi.spyOn(api, 'previewLibrarySlice').mockResolvedValue(started('native'))
+    vi.spyOn(api, 'previewSlice').mockResolvedValue(started('native'))
+    vi.spyOn(api, 'getPreviewSlice').mockResolvedValue(completed('native'))
+    vi.spyOn(api, 'getLibraryPreviewSlice').mockResolvedValue(completed('native'))
+    const { rerender } = renderHook(({ from, wanted }: Props) => usePreviewSlice(from, wanted), {
+      initialProps: { from: source, wanted: first } as Props,
+    })
+    await advance(RESLICE_DEBOUNCE_MS)
+    rerender({ from: other, wanted: second })
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(library.mock.calls.map((call) => call[1])).toEqual([second])
+  })
+})
+
 describe('usePreviewSlice on the native slicer', () => {
   let realtime: ReturnType<typeof fakeRealtime>
   beforeEach(() => {
@@ -38,6 +103,84 @@ describe('usePreviewSlice on the native slicer', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it.each(['native', 'bambuddy'] as const)(
+    'says the slice starts until the request that starts it answers, on the %s slicer (#10287)',
+    async (slicer) => {
+      let answer: (value: PreviewStarted) => void = () => undefined
+      vi.spyOn(api, 'previewSlice').mockReturnValue(
+        new Promise<PreviewStarted>((resolve) => {
+          answer = resolve
+        }),
+      )
+      // A read of the running slice that says its slicer prepares: not the start.
+      vi.spyOn(api, 'getPreviewSlice').mockResolvedValue({ ...running(null, slicer), preparing: true })
+      const { result, unmount } = renderHook(() => usePreviewSlice(source, request))
+
+      await advance(RESLICE_DEBOUNCE_MS)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.starting).toBe(true)
+
+      await act(async () => {
+        answer(started(slicer))
+        await Promise.resolve()
+      })
+      await advance(0)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.starting).toBe(false)
+      unmount()
+    },
+  )
+
+  it.each(['answers', 'fails'] as const)(
+    'keeps saying the slice starts when an older start %s after new choices started another (#10298)',
+    async (outcome) => {
+      const starts: { resolve: (value: PreviewStarted) => void; reject: (cause: unknown) => void }[] = []
+      vi.spyOn(api, 'previewSlice').mockImplementation(
+        () =>
+          new Promise<PreviewStarted>((resolve, reject) => {
+            starts.push({ resolve, reject })
+          }),
+      )
+      vi.spyOn(api, 'getPreviewSlice').mockResolvedValue(running(null, 'native'))
+      const { result, rerender } = renderHook(({ wanted }) => usePreviewSlice(source, wanted), {
+        initialProps: { wanted: request },
+      })
+      await advance(RESLICE_DEBOUNCE_MS)
+      expect(starts).toHaveLength(1)
+
+      rerender({ wanted: { ...request, copies: 2 } as PrintRunRequest })
+      await advance(RESLICE_DEBOUNCE_MS)
+      expect(starts).toHaveLength(2)
+      expect(result.current.starting).toBe(true)
+
+      await act(async () => {
+        if (outcome === 'answers') starts[0]?.resolve(started('native'))
+        else starts[0]?.reject(new Error('down'))
+        await Promise.resolve()
+      })
+      await advance(0)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.starting).toBe(true)
+      expect(result.current.error).toBeNull()
+
+      await act(async () => {
+        starts[1]?.resolve(started('native'))
+        await Promise.resolve()
+      })
+      await advance(0)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.starting).toBe(false)
+    },
+  )
+
+  it('stops saying the slice starts when the start fails (#10287)', async () => {
+    vi.spyOn(api, 'previewSlice').mockRejectedValue(new Error('down'))
+    const { result } = renderHook(() => usePreviewSlice(source, request))
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(result.current.slicing).toBe(false)
+    expect(result.current.starting).toBe(false)
   })
 
   it('follows the progress of each read while the slice runs, one read per event (#265)', async () => {
@@ -265,6 +408,124 @@ describe('usePreviewSlice: Reslice (#4433)', () => {
     expect(start).toHaveBeenCalledTimes(3)
     expect(start).toHaveBeenLastCalledWith('out-1', request, true)
     expect(result.current.error).toBeNull()
+  })
+
+  it('names the failed mesh repair of a slice, until the next slice starts (#10219)', async () => {
+    const failed = new ApiError({
+      type: 'https://scadbuddy.dev/problems/mesh-repair-failed',
+      title: 'Service Unavailable',
+      status: 503,
+      detail: 'The mesh repair failed, so the file was not sliced or sent: the mesh repair failed: ConnectTimeout. Try again, or turn off "Repair the mesh" to use the file as it is.',
+      reason: 'mesh_repair_failed',
+      repair_detail: 'the mesh repair failed: ConnectTimeout',
+    })
+    const start = vi
+      .spyOn(api, 'previewSlice')
+      .mockRejectedValueOnce(failed)
+      .mockRejectedValueOnce(new ApiError(502, 'slice job not found or expired'))
+    const { result } = renderHook(() => usePreviewSlice(source, request))
+    expect(result.current.repairFailure).toBeNull()
+    await advance(RESLICE_DEBOUNCE_MS)
+
+    expect(result.current.error).toBe(failed.detail)
+    expect(result.current.repairFailure).toBe('the mesh repair failed: ConnectTimeout')
+    expect(result.current.canReslice).toBe(true)
+
+    // Another failure is not the repair's.
+    act(() => result.current.reslice())
+    await advance(0)
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(result.current.error).toBe('slice job not found or expired')
+    expect(result.current.repairFailure).toBeNull()
+  })
+
+  function layoutProblem(reason: string, detail: string, status = 422): ApiError {
+    return new ApiError({
+      type: 'https://scadbuddy.dev/problems/layout-refused',
+      title: 'Unprocessable Content',
+      status,
+      detail,
+      reason,
+      layout_detail: 'ParseError: unclosed token: line 14, column 5',
+    })
+  }
+
+  it('names a file that cannot be read until a slice of it completes (#10311)', async () => {
+    const unreadable = layoutProblem(
+      'layout_unreadable',
+      'This file cannot be read, so it was not sliced or sent (ParseError: unclosed token: line 14, column 5). It is damaged, or it is not a 3MF that ScadBuddy can read. Generate or export it again.',
+    )
+    const start = vi
+      .spyOn(api, 'previewSlice')
+      .mockRejectedValueOnce(unreadable)
+      .mockRejectedValueOnce(new ApiError(502, 'slice job not found or expired'))
+      .mockResolvedValue(started('native'))
+    vi.spyOn(api, 'getPreviewSlice').mockResolvedValue(completed('native'))
+    const { result, rerender } = renderHook(({ wanted }) => usePreviewSlice(source, wanted), {
+      initialProps: { wanted: request },
+    })
+    expect(result.current.layoutFailure).toBeNull()
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(result.current.error).toBe(unreadable.detail)
+    expect(result.current.layoutFailure).toEqual({ reason: 'layout_unreadable', text: unreadable.detail })
+
+    // Other choices do not make the file readable: it stays named while they slice, and
+    // after a failure that is not the layout's.
+    rerender({ wanted: { ...request, copies: 2 } as PrintRunRequest })
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(result.current.error).toBe('slice job not found or expired')
+    expect(result.current.layoutFailure?.reason).toBe('layout_unreadable')
+
+    // A slice that completes read the file.
+    act(() => result.current.reslice())
+    await advance(0)
+    expect(result.current.result).not.toBeNull()
+    expect(result.current.layoutFailure).toBeNull()
+  })
+
+  it.each(['layout_unsupported', 'layout_too_large', 'layout_failed'])(
+    'names a slice stopped as %s until the next slice starts (#10311)',
+    async (reason) => {
+      const stopped = layoutProblem(reason, 'This file cannot be laid out for the printer, so it was not sliced or sent (NoSuchPlateError: there is no plate 3; the 3MF has 2).')
+      vi.spyOn(api, 'previewSlice')
+        .mockRejectedValueOnce(stopped)
+        .mockReturnValue(new Promise(() => {}))
+      const { result, rerender } = renderHook(({ wanted }) => usePreviewSlice(source, wanted), {
+        initialProps: { wanted: request },
+      })
+      await advance(RESLICE_DEBOUNCE_MS)
+      expect(result.current.layoutFailure).toEqual({ reason, text: stopped.detail })
+
+      // Another plate or setting may lay out: the next slice says.
+      rerender({ wanted: { ...request, copies: 2 } as PrintRunRequest })
+      await advance(RESLICE_DEBOUNCE_MS)
+      expect(result.current.slicing).toBe(true)
+      expect(result.current.layoutFailure).toBeNull()
+    },
+  )
+
+  it('names no layout failure for a problem of another type whose reason starts alike (#10311)', async () => {
+    const other = new ApiError({
+      type: 'https://scadbuddy.dev/problems/blob-not-found',
+      title: 'Not Found',
+      status: 404,
+      detail: 'The kept layout is gone.',
+      reason: 'layout_not_found',
+    })
+    vi.spyOn(api, 'previewSlice').mockRejectedValue(other)
+    const { result } = renderHook(() => usePreviewSlice(source, request))
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(result.current.error).toBe('The kept layout is gone.')
+    expect(result.current.layoutFailure).toBeNull()
+  })
+
+  it('names no layout failure for a failure of another kind (#10311)', async () => {
+    vi.spyOn(api, 'previewSlice').mockRejectedValue(new ApiError(500, 'ScadBuddy failed unexpectedly while doing this'))
+    const { result } = renderHook(() => usePreviewSlice(source, request))
+    await advance(RESLICE_DEBOUNCE_MS)
+    expect(result.current.error).toBe('ScadBuddy failed unexpectedly while doing this')
+    expect(result.current.layoutFailure).toBeNull()
   })
 
   it('keeps the shown slice stale after a failed native Reslice of the same job, until a slice completes', async () => {

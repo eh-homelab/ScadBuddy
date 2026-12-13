@@ -73,6 +73,7 @@ from scadbuddy.store.fonts import FontMirror, model_dir, wanted_families
 from scadbuddy.store.geometry import GeometryIndex
 from scadbuddy.store.refs import HoldsBlobs
 from scadbuddy.store.snapshots import SnapshotStore, SnapshotUnavailableError
+from scadbuddy.workflows.mesh_repair import RepairedFiles
 from scadbuddy.workflows.models import (
     ACCEPT_ACTIVITY,
     ACCEPT_ATTEMPTS,
@@ -126,6 +127,9 @@ class WorkerDeps:
     #: `solid_concurrency` as it is now (the store settings, re-read on their source's
     #: TTL), asked by every solids stage; None keeps `config`'s, read at start.
     stored_solid_concurrency: Callable[[], Awaitable[int]] | None = None
+    #: Where this worker's mesh repairs keep a repaired file (`workflows/mesh_repair.py`);
+    #: None on a worker with no way to keep one, whose repairs fail at once.
+    repaired: RepairedFiles | None = None
 
 
 def _retried(error: Exception) -> bool:

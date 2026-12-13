@@ -311,6 +311,8 @@ class SettingsView(BaseModel):
     filament_auto_add_unknown_rfid: bool = True
     #: #6905: days a Bambuddy sync pass's history row is kept; ``None``: 30.
     filament_sync_pass_ttl_days: int | None = None
+    render_mesh_check: bool = True
+    render_mesh_check_severity: Literal["error", "warning", "info"] = "warning"
     #: #7157: the label template the Labels page and `POST /filament/labels` use.
     filament_label_template: LabelTemplateChoice = Field(default_factory=LabelTemplateChoice)
     #: #7216: the format, PNG dpi and fields of `POST /filament/labels`.
@@ -634,6 +636,8 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         filament_preset_mirror=stored.filament_preset_mirror,
         filament_auto_add_unknown_rfid=stored.filament_auto_add_unknown_rfid,
         filament_sync_pass_ttl_days=stored.filament_sync_pass_ttl_days,
+        render_mesh_check=stored.render_mesh_check,
+        render_mesh_check_severity=stored.render_mesh_check_severity,
         filament_label_template=stored.filament_label_template or LabelTemplateChoice(),
         filament_label_output=stored.filament_label_output or LabelOutput(),
         spool_picker=stored.spool_picker,

@@ -53,8 +53,9 @@ from scadbuddy.slicing.models import SliceProgress
 from scadbuddy.slicing.presets import build_presets, native_preset_key
 from scadbuddy.slicing.profiles import ProfileError
 from scadbuddy.slicing.start import (
+    SliceState,
     native_slice_key,
-    slice_progress,
+    slice_state,
     start_native_slice,
     stop_lost_native_slices,
     sweep_native_slices,
@@ -431,7 +432,7 @@ def test_progress_reads_the_slice_plate_heartbeat(
     seen: list[SliceProgress | None] = []
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        progress = _call(slice_client, partial(slice_progress, temporal, row.workflow_id))
+        progress = _call(slice_client, partial(slice_state, temporal, row.workflow_id)).progress
         seen.append(progress)
         if progress is not None and progress.total_percent == 40:
             break
@@ -440,10 +441,69 @@ def test_progress_reads_the_slice_plate_heartbeat(
         plate_index=0, plate_count=1, plate_percent=40, total_percent=40, message="Slicing"
     )
     assert all(p is None or p.total_percent in (0, 40) for p in seen)
+    # The slicer runs, so the slice no longer prepares its file.
+    state = _call(slice_client, partial(slice_state, temporal, row.workflow_id))
+    assert state == SliceState(progress=seen[-1], preparing=False)
 
     _set(slice_client, slicer)
     assert _finished(slice_client, row).status == "completed"
-    assert _call(slice_client, partial(slice_progress, temporal, row.workflow_id)) is None
+    assert _call(slice_client, partial(slice_state, temporal, row.workflow_id)) == SliceState(
+        progress=None, preparing=None
+    )
+
+
+def test_a_slice_whose_prepare_runs_reads_as_preparing(
+    slice_client: TestClient, slicer: FakeSlicer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10209: the prepare activity is pending, so the state says the slice prepares."""
+    store = _slicing(slice_client).store
+    running = store.running
+    preparing = threading.Event()
+    release = threading.Event()
+
+    async def held_running(slice_id: int) -> Any:
+        preparing.set()
+        await asyncio.to_thread(release.wait, 30)
+        return await running(slice_id)
+
+    monkeypatch.setattr(store, "running", held_running)
+    row = _start(slice_client)
+    assert preparing.wait(60), "the prepare never ran"
+    temporal: Client = _slicing(slice_client).temporal()
+    try:
+        state = _call(slice_client, partial(slice_state, temporal, row.workflow_id))
+    finally:
+        release.set()
+    assert state == SliceState(progress=None, preparing=True)
+    assert _finished(slice_client, row).status == "completed"
+
+
+def test_a_slice_whose_record_runs_reads_as_not_preparing(
+    slice_client: TestClient, slicer: FakeSlicer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10209: the slicer has finished and the record activity is pending. The read has
+    no progress, as a prepare's has none, and says that the slice does not prepare."""
+    store = _slicing(slice_client).store
+    finish = store.finish
+    recording = threading.Event()
+    release = threading.Event()
+
+    async def held_finish(slice_id: int, **fields: Any) -> float | None:
+        if fields["status"] == "completed":
+            recording.set()
+            await asyncio.to_thread(release.wait, 30)
+        return await finish(slice_id, **fields)
+
+    monkeypatch.setattr(store, "finish", held_finish)
+    row = _start(slice_client)
+    assert recording.wait(60), "the record never ran"
+    temporal: Client = _slicing(slice_client).temporal()
+    try:
+        state = _call(slice_client, partial(slice_state, temporal, row.workflow_id))
+    finally:
+        release.set()
+    assert state == SliceState(progress=None, preparing=False)
+    assert _finished(slice_client, row).status == "completed"
 
 
 def _payloads(history_json: str) -> list[bytes]:
@@ -513,7 +573,7 @@ def _wait_for_slicing(client: TestClient, row: NativeSlice) -> None:
     temporal = _slicing(client).temporal()
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        if _call(client, partial(slice_progress, temporal, row.workflow_id)) is not None:
+        if _call(client, partial(slice_state, temporal, row.workflow_id)).progress is not None:
             return
         time.sleep(0.2)
     pytest.fail("the slice never reached slice_plate")
@@ -678,15 +738,26 @@ def test_no_slicer_worker_fails_the_slice_saying_so(slice_client: TestClient) ->
                 # What the start keys PLAN by, or the drift check refuses it first.
                 preset_key=native_preset_key(PLAN, 1, starter.profiles.version),
                 slicer_queue=f"{starter.slicer_queue}-nobody",
-                slicer_wait=timedelta(seconds=2),
+                slicer_wait=timedelta(seconds=5),
             ),
             id=row.workflow_id,
             task_queue=starter.library_queue,
         )
         return row
 
-    row = _finished(slice_client, _call(slice_client, start))
+    started = _call(slice_client, start)
+    # #10209: a slice that waits for a slicer worker has left its prepare.
+    temporal: Client = slicing.temporal()
+    states: list[SliceState] = []
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        states.append(_call(slice_client, partial(slice_state, temporal, started.workflow_id)))
+        if states[-1].preparing is False or _row(slice_client, started).status != "running":
+            break
+        time.sleep(0.05)
+    row = _finished(slice_client, started)
 
+    assert SliceState(progress=None, preparing=False) in states
     assert row.status == "failed"
     assert row.failure is not None and row.failure.startswith("No slicer worker took the slice")
     assert _holds(slice_client, row) == set()

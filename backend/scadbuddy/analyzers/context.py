@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field, model_validator
 from scadbuddy.analyzers.model import ScopeRef
 from scadbuddy.bambuddy.filaments import (
     MAX_PLATES,
+    ChoicesFor,
     FilamentOptions,
     FilamentPlan,
     fold_plates,
@@ -42,6 +43,7 @@ from scadbuddy.library.outputs import OutputMeta
 from scadbuddy.render.geometry import GeometryAnalysis
 from scadbuddy.render.plate import PlateGeometry
 from scadbuddy.render.read_budget import ReadBudgetOverride
+from scadbuddy.render.repair import FileSkip
 from scadbuddy.render.schema import ParamValue
 
 #: The inputs an analyzer can declare it needs.
@@ -58,10 +60,12 @@ INPUT_NAMES: tuple[InputName, ...] = (
 
 #: Which mesh the geometry checks judged (#10191, `analyzers/repaired.py`): the file
 #: ``as_found``; the copy the print's "Repair the mesh" slices (``repaired``, also for
-#: a file the repair left as found); no mesh, while that repair runs
+#: a file in which the repair found nothing to change); the file as found, because the
+#: repair the request asks for did not run on it (``not_repaired``, #10218; the
+#: report's ``mesh_skipped`` says why); no mesh, while that repair runs
 #: (``repair_pending``); or no mesh, for a repaired file too large to keep
 #: (``repair_unread``).
-MeshJudged = Literal["as_found", "repaired", "repair_pending", "repair_unread"]
+MeshJudged = Literal["as_found", "repaired", "not_repaired", "repair_pending", "repair_unread"]
 
 #: What ``boost::trim`` takes off in the C locale (``std::isspace``).
 _C_SPACE = " \t\n\v\f\r"
@@ -136,6 +140,10 @@ class AnalysisRequest(BaseModel):
     #: mesh checks judge the repaired copy the print slices (#10191,
     #: `analyzers/repaired.py`); omitted is off.
     repair_mesh: bool | None = None
+    #: The source these choices were made for (#10312, `PrintRunRequest.choices_for`).
+    #: `POST /analyzers/run` refuses a request made for another output or library file
+    #: than its target. Omitted is not checked.
+    choices_for: ChoicesFor | None = None
     #: What reading a library file's 3MF for the mesh checks may spend (#2087), each
     #: omitted budget the setting's; none past its ceiling.
     read_budget: ReadBudgetOverride | None = None
@@ -285,6 +293,12 @@ class AnalysisContext:
     geometry: GeometryAnalysis | None = None
     #: Which mesh ``geometry`` and ``model_3mf`` are (`analyzers/repaired.py`).
     mesh: MeshJudged = "as_found"
+    #: The mesh is still measured (#10194, `analyzers/gather.py` `GEOMETRY_PENDING`):
+    #: ``geometry`` is not there yet.
+    geometry_pending: bool = False
+    #: Why the repair did not run on the file, for a ``not_repaired`` mesh
+    #: (`render/repair.py` `RepairReport.skipped`).
+    mesh_skipped: FileSkip | None = None
     plate: PlateGeometry | None = None
     printer: Printer | None = None
     filaments: list[FilamentSlot] = field(default_factory=list)

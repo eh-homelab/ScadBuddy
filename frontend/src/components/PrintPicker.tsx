@@ -81,6 +81,8 @@ import { useAsync } from '../lib/useAsync'
 import { CarryBox, useFilamentPlan } from '../lib/useFilamentPlan'
 import { usePrintCheck } from '../lib/usePrintCheck'
 import { usePreviewSlice } from '../lib/usePreviewSlice'
+import { type PrintRoute, routeDescription, unansweredAdvice } from '../lib/printRoute'
+import { sliceWaitsForRepair } from '../lib/sliceRepairWait'
 import { asSliced } from '../lib/slicedSides'
 import { usePrintChoices } from '../lib/usePrintChoices'
 import { usePrintProgress } from '../lib/usePrintProgress'
@@ -122,7 +124,8 @@ import { slicedEstimate } from '../lib/slicedEstimate'
 import { QualityStep } from './print/QualityStep'
 import { processLabel } from './print/processLabel'
 import { QueuedPanel } from './print/QueuedPanel'
-import { PlateClearNotice } from './print/PlateClearNotice'
+import { PrinterNowNotice } from './print/PrinterNowNotice'
+import { printerNowView, usePrinterNow } from './print/printerNow'
 import { RackNozzleLine, RackNozzleStep } from './print/RackNozzle'
 import { PrintOptionsDisclosure } from './PrintOptionsDisclosure'
 import { DesignInputs, type ItemDesign } from './orders/DesignInputs'
@@ -150,6 +153,7 @@ import { Spinner } from './ui/spinner'
 import { bambuddyBase, bambuddyLink, webUrls } from '../lib/bambuddyLinks'
 import { lanBlockReason } from '../lib/lanBlock'
 import { Link } from 'react-router'
+import { HISTORY_PATH } from './prints/prints'
 
 /**
  * The print dialog, spool-first (docs/superpowers/specs/2026-09-27-spool-first-print-design.md).
@@ -449,7 +453,16 @@ function templateSequence(settings: Record<string, string | string[]> | undefine
   return value === 'by layer' || value === 'by object' ? value : null
 }
 
-export function PrintPicker({
+/**
+ * The print dialog. #10312 — each source gets a dialog of its own: a new source from the
+ * caller mounts `PrintPickerFor` afresh (as `BatchPrintDialog` keys each step), so no
+ * choice, request or answer of one file's dialog is there when the next file's opens.
+ */
+export function PrintPicker(props: Props) {
+  return <PrintPickerFor key={sourceKey(props.source) ?? ''} {...props} />
+}
+
+function PrintPickerFor({
   open,
   source: given,
   onClose,
@@ -666,6 +679,14 @@ export function PrintPicker({
     // Known once the choices are read, or once that read failed (as ActionBar counts a
     // failed Settings read settled); opening on a LAN row is still to come until it lands.
     (!lanLinked || ((choices !== null || loadError !== null) && nativeFirst === null))
+  /**
+   * #10288 — the route the print takes, once the dialog knows it: the path is known
+   * (`pathKnown`) and the choices are read, which say which printers a run reaches over
+   * the LAN. `null` until then, and when the choices could not be read: Bambuddy is an
+   * optional integration, so no text names its route before the dialog knows that the
+   * print takes it.
+   */
+  const route: PrintRoute | null = !pathKnown || choices === null ? null : native ? 'native' : 'bambuddy'
   /** #3818 (D6) — projects are Bambuddy's: a native print is filed in a native folder. */
   const project = native ? undefined : pageProjectGiven
   const { nozzles, tier, processName, bedType, overrides } = selection
@@ -1336,12 +1357,11 @@ export function PrintPicker({
     return out
   }, [priced, slotPricing])
   const unpriced = quoting && (filaments?.slots ?? []).some((slot) => !sentPriced[String(slot.slot_id - 1)])
-  // Only for the queue link while a run is unanswered (a result carries its own), so it
-  // is read then, not on every open; a failed read offers to try again.
-  const settings = useAsync(
-    async () => (open && runUnanswered !== null ? await api.getSettings() : null),
-    [open, runUnanswered !== null],
-  )
+  // Only for Bambuddy's queue link while a run on its route is unanswered (a result
+  // carries its own), so it is read then, not on every open; a failed read offers to try
+  // again. A run over the LAN reads no Bambuddy setting (#10295).
+  const queueLinkWanted = open && runUnanswered !== null && route === 'bambuddy'
+  const settings = useAsync(async () => (queueLinkWanted ? await api.getSettings() : null), [queueLinkWanted])
   const bambuddyUrl = bambuddyBase(webUrls(settings.data))
 
   /**
@@ -1511,6 +1531,13 @@ export function PrintPicker({
   const effectiveCopies = copies ?? rememberedCopies ?? 1
 
   /**
+   * #10312 — the source these requests are built for, sent with each as `choices_for`:
+   * the server refuses a request that reaches another source's route
+   * (`backend/scadbuddy/bambuddy/print_run.py` `refuse_other_source`).
+   */
+  const sentFor = picker.sourceKey === undefined ? {} : { choices_for: picker.sourceKey }
+
+  /**
    * #284 — what the analyzers judge: this dialog's run request as `AnalysisRequest` takes
    * it (`backend/scadbuddy/analyzers/context.py:46`). It has no project. With
    * "All plates" the filament checks read every plate, and with several plates chosen
@@ -1529,6 +1556,7 @@ export function PrintPicker({
           // The registry printer, so a native dialog's analysis asks Bambuddy nothing (#4629).
           ...(registryPrinter ? { printer: registryPrinter } : {}),
           printer_id: sentPrinterId,
+          ...sentFor,
           filament_plan: { slots: plan, force_colour_match: forceColourMatch, ids: 'sb' },
           choices: printChoices,
           ...plateFields(plate),
@@ -1556,6 +1584,7 @@ export function PrintPicker({
       ? {
           ...(registryPrinter ? { printer: registryPrinter } : {}),
           printer_id: sentPrinterId,
+          ...sentFor,
           filament_plan: { slots: plan, force_colour_match: forceColourMatch, ids: 'sb' },
           choices: printChoices,
           ...plateFields(plate),
@@ -1759,6 +1788,38 @@ export function PrintPicker({
   }, [pickOffered])
   const runRefuses = check.current && (check.verdict?.errors ?? []).length > 0
   /**
+   * #10314 — what the chosen printer does now, read while the dialog is open, as the
+   * Printers page reads it. Not for a quote, which prints nothing, nor for one of
+   * Bambuddy's virtual printers, whose file Bambuddy takes. A print that the printer
+   * would refuse now (`printerNowView` `holds`) holds Print, as a refusal of the check does.
+   */
+  const printerNow = usePrinterNow(open && !quoting && virtualChosen === null, registryPrinter, printerId)
+  const printerSays = printerNowView(route, printerNow)
+  const printerHold = printerSays?.holds === true ? printerSays : null
+  /**
+   * #10219 — the slice of these choices ended on a mesh repair that could not run. A
+   * print would end the same way, so Print is held until a slice of them succeeds or
+   * the switch is turned off; the check is read again, to say whether the repair can
+   * run now.
+   */
+  const repairFailure = repairMesh && !sliced ? previewSlice.repairFailure : null
+  /**
+   * #10311 — the file's layout stopped the background slice (it cannot be read, is too
+   * large, or has a layout ScadBuddy does not lay out): a print would end the same way at
+   * its plan, so Print and the handing-over buttons are held and the footer says why.
+   */
+  const layoutFailure = sliced ? null : previewSlice.layoutFailure
+  const reloadCheck = check.reload
+  useEffect(() => {
+    if (repairFailure !== null) reloadCheck()
+  }, [repairFailure, reloadCheck])
+  const resliceNow = previewSlice.reslice
+  const canResliceNow = previewSlice.canReslice
+  const retryRepair = useCallback(() => {
+    reloadCheck()
+    if (repairFailure !== null && canResliceNow) resliceNow()
+  }, [reloadCheck, repairFailure, canResliceNow, resliceNow])
+  /**
    * Every warning, in both modes: since #6885 Simple has the nozzle step too, so the
    * rack's `not-installed` note (once Advanced only, #772) shows there as well. The
    * mounted High Flow warning (#723, #797) never holds Print.
@@ -1794,14 +1855,17 @@ export function PrintPicker({
     warnings: [...shown(check.verdict.warnings), ...slicedShort],
   }
   /** #6758 — the slicer settings still hold the tower place this dialog wrote, and a tower is printed. */
-  const towerMoved = check.verdict?.prime_tower != null && holdsMove(processOverrides, towerMove)
+  // A check that still judges the tower has no `prime_tower` (#10194); the move stands meanwhile.
+  const towerMoved =
+    (check.verdict?.prime_tower != null || check.primeTowerPending) && holdsMove(processOverrides, towerMove)
   const verdict = (
     <>
-      <RackNozzleLine rack={check.verdict?.rack} algorithm={rackAlgorithm} />
+      <RackNozzleLine rack={check.verdict?.rack} algorithm={rackAlgorithm} route={route} />
       <PrintVerdict verdict={checkVerdict} error={check.error} onRetry={check.reload} />
       {!sliced && (
         <TowerConflictNotice
           check={check.verdict?.prime_tower}
+          pending={check.primeTowerPending}
           moved={towerMoved}
           onMove={(fix) => {
             // A second move undoes to the place before the first, not to the first move.
@@ -2504,6 +2568,12 @@ export function PrintPicker({
                 "Loading the accepted quote's setup…"
               : runRefuses
                 ? (check.verdict?.errors?.[0] ?? null)
+                : printerHold !== null
+                  ? `${printerHold.title} Print is held until the printer has finished.`
+                : repairFailure !== null
+                  ? `The mesh repair failed: ${repairFailure}. Select "Check again" at the switch, or turn off "Repair the mesh".`
+                : layoutFailure !== null
+                  ? layoutFailure.text
                 : quoting && unpriced
                   ? 'Choose a price-book filament for each slot.'
                   : null
@@ -2512,7 +2582,7 @@ export function PrintPicker({
    * inventory unread, a refusal the check found, a 422 for these choices.
    */
   const handingHolds =
-    handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || Boolean(sliced) || noPlate || Boolean(filamentError) || runRefuses
+    handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || Boolean(sliced) || noPlate || Boolean(filamentError) || runRefuses || repairFailure !== null || layoutFailure !== null || printerHold !== null
 
   const description =
     result || unanswered !== null
@@ -2528,16 +2598,7 @@ export function PrintPicker({
               sliced
               ? "It opens on this print's own sliced file, with the printer, plate and spools it printed with. Change any of them, then print it as it was sliced."
               : 'It opens on what this print chose: its printer, plate, spools and settings. Change any of them, then print.'
-            : sliced
-        ? 'This file is sliced already. Choose the spools, and Bambuddy queues it as it is.'
-        : native
-          ? // #3818 — the hot path: ScadBuddy's own slicer, and the printer over the LAN.
-            picker.advanced
-            ? 'Choose the trays, nozzles, quality and plate. ScadBuddy slices it and sends it to the printer over the LAN.'
-            : 'Choose the trays, and the nozzle, bed plate and quality in the summary row. ScadBuddy slices it and sends it to the printer over the LAN.'
-          : picker.advanced
-            ? 'Choose the spools, nozzles, quality and plate. ScadBuddy picks the Bambu presets, then Bambuddy slices and queues it.'
-            : 'Choose the spools, and the nozzle, bed plate and quality in the summary row. ScadBuddy picks the Bambu presets, then Bambuddy slices and queues it.'
+            : routeDescription(route, Boolean(sliced), picker.advanced)
   const split = (choices || source) && !result && unanswered === null
   const footer = handingUnanswered !== null ? (
           <Button type="button" variant="outline" onClick={close}>
@@ -2638,14 +2699,27 @@ export function PrintPicker({
             <Button type="button" variant="outline" onClick={close}>
               Close
             </Button>
-            {bambuddyUrl ? (
-              <Button type="button" onClick={() => openExternal(`${bambuddyUrl}/queue`)}>
-                {"Open Bambuddy's queue"}
-              </Button>
+            {route === 'bambuddy' ? (
+              bambuddyUrl ? (
+                <Button type="button" onClick={() => openExternal(`${bambuddyUrl}/queue`)}>
+                  {"Open Bambuddy's queue"}
+                </Button>
+              ) : (
+                settings.error && (
+                  <Button type="button" variant="outline" onClick={settings.reload}>
+                    {"Find Bambuddy's queue"}
+                  </Button>
+                )
+              )
             ) : (
-              settings.error && (
-                <Button type="button" variant="outline" onClick={settings.reload}>
-                  {"Find Bambuddy's queue"}
+              // #10295 — a run over the LAN is in ScadBuddy's own queue, never Bambuddy's.
+              route === 'native' &&
+              virtualChosen === null && (
+                <Button asChild data-testid="run-unanswered-queue">
+                  {/* The dialog closes with the click, as with its other ways out. */}
+                  <Link to={HISTORY_PATH} onClick={close}>
+                    Open the queue
+                  </Link>
                 </Button>
               )
             )}
@@ -2668,6 +2742,9 @@ export function PrintPicker({
                 !planReady ||
                 refused ||
                 runRefuses ||
+                printerHold !== null ||
+                repairFailure !== null ||
+                layoutFailure !== null ||
                 ownProjects.loading ||
                 ownDefaultPending ||
                 projectCreating
@@ -2714,7 +2791,7 @@ export function PrintPicker({
           {unanswered}{' '}
           {handingUnanswered !== null
             ? "The print may still have started. Check the item's attempts on the order before printing again, or it may print twice."
-            : "The print may still have been queued. Check Bambuddy's queue before printing again, or it may print twice."}
+            : unansweredAdvice(route, virtualChosen !== null)}
         </p>
       ) : (
         <>
@@ -2776,7 +2853,8 @@ export function PrintPicker({
                     <ul className="grid gap-1 text-xs text-muted-foreground" data-testid="lan-blocked">
                       {lanBlocked.map(({ row, block }) => (
                         <li key={row.id}>
-                          {row.name} is not in Bambuddy and cannot print over the LAN yet:{' '}
+                          {/* #10295, #10313 — Bambuddy is named only while it lists printers of its own and the print takes its route. */}
+                          {row.name} {route === 'bambuddy' && printers.length > 0 ? 'is not in Bambuddy and cannot' : 'cannot'} print over the LAN yet:{' '}
                           {block.reasons.map((reason, index) => {
                             const said = lanBlockReason(reason, block.seen_at)
                             return (
@@ -2796,9 +2874,7 @@ export function PrintPicker({
                     </ul>
                   )}
                   {/* #9476: not in a quote, which prints nothing; a LAN-only printer by its row. */}
-                  {!quoting && (registryPrinter !== null || printerId !== null) && (
-                    <PlateClearNotice registryPrinter={registryPrinter} printerId={printerId} />
-                  )}
+                  {!quoting && <PrinterNowNotice route={route} printer={printerNow} />}
 
                   {filamentError && (
                     <div className="flex items-center gap-3" data-testid="filaments-unavailable">
@@ -2811,7 +2887,7 @@ export function PrintPicker({
                       </Button>
                     </div>
                   )}
-                  {sliced && <SlicedSettings profile={sliced} />}
+                  {sliced && <SlicedSettings profile={sliced} route={route} />}
                   {trayTarget &&
                     trays.open
                       // A native run's tray is a choice already: asked until it is answered. With
@@ -2857,7 +2933,7 @@ export function PrintPicker({
                         const showPreset = slot !== undefined && choices !== null && !sliced && (presets.length > 0 || chosenPreset !== undefined)
                         if (!showPreset && !pricing && !takesParts) return null
                         return (
-                          <div className="grid gap-2.5 border-t pt-2.5" data-testid={`slot-settings-${slotId}`}>
+                          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 border-t pt-2.5" data-testid={`slot-settings-${slotId}`}>
                             {showPreset && (
                               <SlotPreset
                                 slot={slot}
@@ -2910,7 +2986,7 @@ export function PrintPicker({
                   )}
                   {/* #6218, #8683: on both paths; a native run waits in its own queue. */}
                   {filaments && (
-                    <ColourMatchSwitch value={forceColourMatch} onChange={setForceColourMatch} native={native} />
+                    <ColourMatchSwitch value={forceColourMatch} onChange={setForceColourMatch} route={route} />
                   )}
                   {/* #9992: a sliced file prints as it was sliced, so it takes no filament values. */}
                   {filaments && !sliced && (
@@ -2935,6 +3011,9 @@ export function PrintPicker({
                       onChange={setRepairMesh}
                       report={check.meshRepair}
                       pending={check.meshRepairPending}
+                      runningSeconds={check.meshRepairRunningSeconds}
+                      failure={repairFailure}
+                      onRetry={retryRepair}
                     />
                   )}
                   {partsUnquoted && (
@@ -3205,6 +3284,7 @@ export function PrintPicker({
                   )}
                   {!handing && !picker.advanced && (
                     <PrintOptionsDisclosure
+                      route={route}
                       heldOnly
                       known={remembered}
                       subject={subject}
@@ -3245,6 +3325,7 @@ export function PrintPicker({
                               algorithm={rackAlgorithm}
                               position={rackPosition}
                               algorithmUnsaved={algorithmUnsaved}
+                              route={route}
                               onAlgorithm={changeRackAlgorithm}
                               onPosition={(position) => setPicked(position === null ? null : { printerId, size, position })}
                             />
@@ -3301,6 +3382,7 @@ export function PrintPicker({
                           summary={filingSummary}
                         >
                           <PrintOptionsDisclosure
+                            route={route}
                             subject={subject}
                             printerId={printerId}
                             registryPrinter={registryPrinter}
@@ -3423,6 +3505,12 @@ export function PrintPicker({
                 onReslice={sliced ? null : previewSlice.reslice}
                 canReslice={previewSlice.canReslice}
                 reslicing={previewSlice.reslicing}
+                repairs={sliceWaitsForRepair({
+                  repairs: repairChoice === true,
+                  starting: previewSlice.starting,
+                  checkCurrent: check.current,
+                  repairPending: check.meshRepairPending,
+                })}
               />
             </div>
             </div>

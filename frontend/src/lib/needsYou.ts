@@ -1,6 +1,6 @@
 import { createContext, useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
-import type { FlowGrantRequests, FlowRunGrantRequest, FlowTrigger, TaskQuestion } from '../api/types'
+import type { FlowGrantRequests, FlowRunGrantRequest, FlowTrigger, RenderCheck, TaskQuestion } from '../api/types'
 import { type AttentionNotice, type WaitingEntry } from '../agent/attention'
 import type { PairingEntry } from '../agent/linkProtocol'
 import type { AwaitedTray, Spool } from '../api/filament'
@@ -9,6 +9,7 @@ import { noticeTitle } from '../agent/attentionNotifications'
 import { flowRunPath } from './flows'
 import { awaitedSpoolTitle, awaitedTrayTitle } from './awaitedSpools'
 import { homeReturnTitle } from './homeReturns'
+import { meshCheckTitle } from './meshChecks'
 import { needsYouTopic, useFollowedRead } from './followedRead'
 import { dismissToast, toast } from './toast'
 import { unknownSpoolTitle } from './unknownSpools'
@@ -30,7 +31,9 @@ import { unknownSpoolTitle } from './unknownSpools'
  *   `GET /api/v1/filament/spools?awaited=true`), and the tray colours one waits for, where the
  *   tray it chose lost its planned material and colour (#8841, `GET /api/v1/filament/awaited-trays`);
  * - the open tasks a flow opened with `notify` (#9889, `GET /api/v1/tasks?notify=true&state=open`),
- *   read again on each `tasks` signal: a task that is answered, cancelled or ended leaves the list.
+ *   read again on each `tasks` signal: a task that is answered, cancelled or ended leaves the list;
+ * - the saved outputs whose background mesh check found something (#10216,
+ *   `GET /api/v1/render-checks`), until the notice is dismissed.
  *
  * Who sees what is the routes' own rule: the agent lists to the browser user what it lists, and
  * the grant requests are read as any flow read is. Only a person decides each one.
@@ -45,6 +48,7 @@ export type NeedsYouItem =
   | { kind: 'spool-wait'; key: string; since?: string; spool: Spool; tray?: undefined }
   | { kind: 'spool-wait'; key: string; since?: string; tray: AwaitedTray; spool?: undefined }
   | { kind: 'task'; key: string; since: string; task: TaskQuestion }
+  | { kind: 'mesh-check'; key: string; since: string; check: RenderCheck }
 
 /** The Activity page's section, which the bell's "See all" and a notification open. */
 export const NEEDS_YOU_ID = 'needs-you'
@@ -66,6 +70,7 @@ export function needsYouItems(
   awaited: readonly Spool[] = [],
   trays: readonly AwaitedTray[] = [],
   tasks: readonly TaskQuestion[] = [],
+  meshChecks: readonly RenderCheck[] = [],
 ): NeedsYouItem[] {
   const items: NeedsYouItem[] = [
     ...waiting.map((entry, i): NeedsYouItem => ({
@@ -106,6 +111,9 @@ export function needsYouItems(
     ...tasks
       .filter((task) => task.notify && task.state === 'open')
       .map((task): NeedsYouItem => ({ kind: 'task', key: `task:${task.id}`, since: task.created_at, task })),
+    ...meshChecks.map(
+      (check): NeedsYouItem => ({ kind: 'mesh-check', key: `mesh-check:${check.sha256}`, since: check.checked_at ?? check.created_at, check }),
+    ),
   ]
   const at = (item: NeedsYouItem) => (item.since ? Date.parse(item.since) : Number.POSITIVE_INFINITY)
   return items.sort((a, b) => at(a) - at(b))
@@ -134,6 +142,8 @@ export function needsYouNotices(items: readonly NeedsYouItem[]): AttentionNotice
       out.push({ id: item.key, sessionId: null, reason: 'spool_wait', message: spoolWaitTitle(item), href: NEEDS_YOU_PATH })
     } else if (item.kind === 'task') {
       out.push({ id: item.key, sessionId: null, reason: 'task', message: item.task.title, href: taskPath(item.task) })
+    } else if (item.kind === 'mesh-check') {
+      out.push({ id: item.key, sessionId: null, reason: 'mesh_check', message: meshCheckTitle(item.check), href: NEEDS_YOU_PATH })
     }
   }
   return out
@@ -165,6 +175,8 @@ export interface NeedsYou {
   answerSpool?: (tray: UnknownSpoolTray, onResolved?: () => void) => void
   /** Opens the dialog that asks which spool goes into a spool's home dry box (`useHomeReturnDialog`, #7167); absent where there is none. */
   answerHome?: (spool: Spool, onDone?: () => void) => void
+  /** Opens the dialog of an output's mesh check findings (`useMeshCheckDialog`, #10216); absent where there is none. */
+  showMeshCheck?: (check: RenderCheck) => void
 }
 
 export const NeedsYouContext = createContext<NeedsYou | null>(null)
@@ -177,6 +189,7 @@ function toastTitle(item: NeedsYouItem): string {
   if (item.kind === 'home-return') return noticeTitle('home_return')
   if (item.kind === 'spool-wait') return noticeTitle('spool_wait')
   if (item.kind === 'task') return noticeTitle('task')
+  if (item.kind === 'mesh-check') return noticeTitle('mesh_check')
   const { entry } = item
   return noticeTitle(entry.kind === 'approval' ? 'approval' : (entry.reason ?? 'question'))
 }
@@ -197,6 +210,8 @@ function toastDetail(item: NeedsYouItem): string {
       return spoolWaitTitle(item)
     case 'task':
       return item.task.title
+    case 'mesh-check':
+      return meshCheckTitle(item.check)
     case 'agent':
       return item.entry.run ? `Flow run ${item.entry.run.name}` : item.entry.tool
   }
@@ -206,13 +221,15 @@ function toastDetail(item: NeedsYouItem): string {
 export const NEEDS_YOU_TOAST_MS = 30_000
 
 /** Where an item is read from; each answers on its own, so the list is built from those that have. */
-export type NeedsYouSource = 'agent' | 'grants' | 'pairings' | 'filament' | 'homes' | 'awaited' | 'awaited-trays' | 'tasks'
+export type NeedsYouSource = 'agent' | 'grants' | 'pairings' | 'filament' | 'homes' | 'awaited' | 'awaited-trays' | 'tasks' | 'mesh-checks'
 
 export const sourceOf = (item: NeedsYouItem): NeedsYouSource =>
   item.kind === 'agent'
     ? 'agent'
     : item.kind === 'task'
       ? 'tasks'
+      : item.kind === 'mesh-check'
+        ? 'mesh-checks'
       : item.kind === 'pairing'
         ? 'pairings'
         : item.kind === 'unknown_spool'

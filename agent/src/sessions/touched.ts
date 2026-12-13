@@ -417,6 +417,8 @@ export const EXTRACTORS: Readonly<Record<string, Extractor>> = {
   apply_analyzer_fix: () => [],
   record_analyzer_decision: () => [],
   remove_analyzer_decision: () => [],
+  // A mesh check's notice (#10216) is the Needs-you list's, not a resource.
+  dismiss_mesh_check: () => [],
   // Models.
   create_model: (_input, result) => modelCreated(result),
   import_model: (_input, result) => modelCreated(result),

@@ -662,7 +662,9 @@ def test_a_request_id_retry_after_retention_pruned_its_run_does_not_invite_a_rep
 
     assert retry.status_code == 409, retry.text
     detail = retry.json()["detail"]
-    assert "expired" in detail and "Bambuddy's queue" in detail
+    assert detail == printing_api.RUN_RECORD_EXPIRED
+    # #10295: the route is not known here, so the text names no queue of Bambuddy's.
+    assert "expired" in detail and "Bambuddy" not in detail
     assert "Print again" not in detail
     assert queued.call_count == 1
 
@@ -954,6 +956,8 @@ def test_the_request_id_is_part_of_the_key_and_its_absence_keeps_the_old_key() -
                 "filament_process_values": True,
                 # #10166: nor this one.
                 "repair_mesh": True,
+                # #10312: nor this one.
+                "choices_for": True,
                 # #6262 Task 7 review I1: nor the plan's ``ids``, here its default "bb".
                 "filament_plan": {"ids"},
             },

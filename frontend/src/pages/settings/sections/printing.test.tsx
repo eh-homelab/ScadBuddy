@@ -123,6 +123,31 @@ describe('Printing defaults', () => {
     expect(mockSettings().sources?.['lan_require_plate_clear']).toBe('stored')
   })
 
+  it('notifies from warnings by default, and saves another level (#10216)', async () => {
+    const { user } = renderSettingsSection(<Printing />)
+    await seeded()
+    const section = within(region('Printing defaults'))
+    const from = section.getByRole('combobox', { name: 'Notify me from' })
+    expect(from).toHaveTextContent('Warnings and errors')
+    await user.click(from)
+    await user.click(await screen.findByRole('option', { name: 'Errors only' }))
+    await user.click(save())
+    await waitFor(() => expect(mockSettings().render_mesh_check_severity).toBe('error'))
+    expect(mockSettings().render_mesh_check).toBe(true)
+  })
+
+  it('checks each saved output by default, and turns the check off (#10216)', async () => {
+    const { user } = renderSettingsSection(<Printing />)
+    await seeded()
+    const section = within(region('Printing defaults'))
+    const toggle = section.getByRole('switch', { name: /Check each saved output/ })
+    expect(toggle).toBeChecked()
+    await user.click(toggle)
+    await user.click(save())
+    await waitFor(() => expect(mockSettings().render_mesh_check).toBe(false))
+    expect(section.getByRole('combobox', { name: 'Notify me from' })).toBeDisabled()
+  })
+
   it('queues a LAN print when the printer is busy by default, and turns it off (#6871)', async () => {
     const { user } = renderSettingsSection(<Printing />)
     await seeded()

@@ -3,7 +3,7 @@ import { HttpResponse, delay, http } from 'msw'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError, printRunPoll, rackAlgorithmSave } from '../api/client'
-import type { AnalysisRequest, OrderItemPrintRequest, Output, PrinterRow, PrintRunRequest, PrintRunResult } from '../api/types'
+import type { AnalysisRequest, OrderItemPrintRequest, Output, PrinterNow, PrinterRow, PrintRunRequest, PrintRunResult } from '../api/types'
 import { analysisReport, openEdgesDiagnostic } from '../mocks/analyzers'
 import { choicesView, nativeChoicesView, queuedResult } from '../mocks/choices'
 import * as fixtures from '../mocks/fixtures'
@@ -11,6 +11,7 @@ import { setSilkPreview, silkPreview } from '../mocks/features/filamentProfiles'
 import { printersState } from '../mocks/features/printers'
 import { HOT_PRINTER, NO_BAMBUDDY, SHELF_NUMBER, hotFilaments, setHotPath } from '../mocks/features/hotPath'
 import { MULTI_PLATE_FILE } from '../mocks/features/library'
+import { mockRackCheck } from '../mocks/features/rack'
 import { startedFresh } from '../mocks/features/printPreview'
 import { spoolId } from '../mocks/features/filament/seed'
 import { H2C_FILE, H2C_FILENAME } from '../mocks/h2c'
@@ -424,6 +425,8 @@ describe('PrintPicker', () => {
       rack_position: null,
       // Not chosen in this dialog, so the backend applies the printer's remembered one.
       rack_algorithm: null,
+      // #10312: the source the choices were made for.
+      choices_for: `output:${output.id}`,
       // Slot 1's spool is Bambu PLA Silk, so the Silk profile is suggested and on (#717).
       filament_profiles: ['silk-pla'],
       request_id: expect.stringMatching(/^[0-9a-f]{32}$/),
@@ -528,6 +531,131 @@ describe('PrintPicker', () => {
     release()
     await loaded()
     await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
+  })
+
+  it('sends the next source nothing of the last dialog’s choices: no check, slice, analysis or print (#10312)', async () => {
+    const first = fixtures.outputs[0] as Output
+    const second = fixtures.outputs[1] as Output
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', async ({ params }) => {
+        if (params.id === second.id) await held
+        return HttpResponse.json(nativeChoicesView)
+      }),
+    )
+    const checks = watch('POST', '/check')
+    const slices = watch('POST', '/preview-slice')
+    const runs = watch('POST', '/run')
+    const analyses = watch('POST', '/run', '/api/v1/analyzers/')
+    const forSecond = (seen: { urls: string[]; bodies: Record<string, unknown>[] }) =>
+      seen.bodies.filter((_, at) => seen.urls[at]!.includes(second.id))
+    // As the Library and History pages hold it: the last source while closed, the next once Print is pressed.
+    function Page() {
+      const [shown, setShown] = useState<Output>(first)
+      const [open, setOpen] = useState(true)
+      return (
+        <>
+          <button
+            onClick={() => {
+              setShown(second)
+              setOpen(true)
+            }}
+          >
+            Print the second
+          </button>
+          <PrintPicker open={open} source={{ kind: 'output', output: shown }} onClose={() => setOpen(false)} onRan={vi.fn()} />
+        </>
+      )
+    }
+    const { user } = renderPage(<Page />)
+    await loaded()
+    // The first dialog's choices: the repair on, Advanced with a preset for slot 1, two copies.
+    await user.click(screen.getByTestId('mesh-repair'))
+    await waitFor(() => expect(slices.bodies.at(-1)).toMatchObject({ repair_mesh: true }), { timeout: 5000 })
+    const firstSlices = slices.bodies.length
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'Print the second' }))
+    expect(await screen.findByText('Reading the printer and the inventory')).toBeInTheDocument()
+    expect(screen.getByTestId('run-print')).toBeDisabled()
+    // Longer than each debounce: nothing of the last dialog is sent for the new source.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2200))
+    })
+    expect(forSecond(checks)).toEqual([])
+    expect(forSecond(slices)).toEqual([])
+    expect(analyses.bodies.filter((body) => (body.target as { output_id?: string }).output_id === second.id)).toEqual([])
+    expect(slices.bodies).toHaveLength(firstSlices)
+
+    release()
+    await loaded()
+    expect(screen.getByTestId('mesh-repair')).toHaveAttribute('aria-checked', 'false')
+    await waitFor(() => expect(forSecond(slices).length).toBeGreaterThan(0), { timeout: 5000 })
+    await waitFor(() => expect(screen.getByTestId('run-print')).toBeEnabled())
+    await user.click(screen.getByTestId('run-print'))
+    await waitFor(() => expect(forSecond(runs)).toHaveLength(1))
+    const sent = [...forSecond(checks), ...forSecond(slices), ...forSecond(runs)]
+    for (const body of sent) {
+      expect(body).not.toHaveProperty('repair_mesh')
+      expect(body.choices_for).toBe(`output:${second.id}`)
+    }
+    for (const body of analyses.bodies) {
+      const target = (body.target as { output_id: string }).output_id
+      const request = body.request as Record<string, unknown>
+      if (target === second.id) expect(request).not.toHaveProperty('repair_mesh')
+      expect(request.choices_for).toBe(`output:${target}`)
+    }
+  }, 30_000)
+
+  it('starts over with the new file’s own choices when its caller swaps the source of an open dialog (#10312)', async () => {
+    // A caller that names its newest output (the Customize page) can swap the source while
+    // the dialog is open: the choices made for the first file are not kept for the second.
+    const first = fixtures.outputs[0] as Output
+    const second = fixtures.outputs[1] as Output
+    server.use(http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)))
+    const slices = watch('POST', '/preview-slice')
+    function Page() {
+      const [shown, setShown] = useState<Output>(first)
+      return (
+        <>
+          <button onClick={() => setShown(second)}>A new output</button>
+          <PrintPicker open source={{ kind: 'output', output: shown }} onClose={vi.fn()} onRan={vi.fn()} />
+        </>
+      )
+    }
+    const { user } = renderPage(<Page />)
+    await loaded()
+    await user.click(screen.getByTestId('mesh-repair'))
+    expect(screen.getByTestId('mesh-repair')).toHaveAttribute('aria-checked', 'true')
+
+    await user.click(screen.getByRole('button', { name: 'A new output', hidden: true }))
+
+    await loaded()
+    expect(screen.getByTestId('mesh-repair')).toHaveAttribute('aria-checked', 'false')
+    await waitFor(() => expect(slices.urls.some((url) => url.includes(second.id))).toBe(true), { timeout: 5000 })
+    for (const [at, body] of slices.bodies.entries()) {
+      if (!slices.urls[at]!.includes(second.id)) continue
+      expect(body).not.toHaveProperty('repair_mesh')
+      expect(body.choices_for).toBe(`output:${second.id}`)
+    }
+  }, 30_000)
+
+  it('says that the printer is busy and that Bambuddy queues the print, on Bambuddy’s route (#10314)', async () => {
+    // The mocks' printer 1 is paused on "Bracket" (`mocks/features/printersNow.ts`).
+    const { user } = renderPicker()
+    await loaded()
+
+    const notice = await screen.findByTestId('printer-now')
+    expect(notice).toHaveAttribute('data-activity', 'paused')
+    expect(notice).toHaveTextContent('3DP-31B-598 is paused on “Bracket”.')
+    expect(notice).toHaveTextContent('1h 21m left')
+    expect(notice).toHaveTextContent("Print adds this print to Bambuddy's queue. It starts after the print that runs now.")
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+
+    // Another printer's state is its own: printer 2 prints "Nova".
+    await pick(user, screen.getByLabelText('Printer'), '2')
+    await waitFor(() => expect(screen.getByTestId('printer-now')).toHaveTextContent('3DP-77A-114 is printing “Nova”.'))
   })
 
   it('shows the run’s warnings once the print is queued', async () => {
@@ -1463,6 +1591,14 @@ describe('PrintPicker · Advanced and refusals (fix round 1)', () => {
   })
 })
 
+/** #10295 — a run that failed after it may have been sent: the dialog offers no Print again. */
+const LOST_RUN = new ApiError({
+  title: 'Gateway Timeout',
+  status: 504,
+  detail: 'The server took too long to answer (HTTP 504).',
+  may_have_queued: true,
+})
+
 describe('PrintPicker · A run that got no answer (#470)', () => {
   // runPrint re-sends an unanswered press (same request_id) before it gives up.
   beforeEach(() => {
@@ -2153,6 +2289,254 @@ describe('PrintPicker · "Apply filament process values" (#9992)', () => {
     await user.click(screen.getByTestId('mesh-repair'))
     await waitFor(() => expect(analyses.bodies.at(-1)).toMatchObject({ request: { repair_mesh: true } }))
     expect(await screen.findByTestId('checks-mesh')).toHaveTextContent('Mesh checks: after repair')
+  })
+
+  it('holds Print and starts no slice while the check says the repair could not run (#10219)', async () => {
+    const refusal =
+      'The mesh repair could not run, so this print cannot start with "Repair the mesh" on: the mesh repair failed: ConnectTimeout. ' +
+      'Check again in a minute, or turn off "Repair the mesh" to print the file as it is.'
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/check', async ({ request }) => {
+        const body = (await request.json()) as { repair_mesh?: boolean }
+        return HttpResponse.json({
+          errors: body.repair_mesh === true ? [refusal] : [],
+          warnings: [],
+          filament_values_unknown: false,
+          mesh_repair_pending: false,
+          ...(body.repair_mesh === true
+            ? {
+                mesh_repair: {
+                  changed: false,
+                  skipped: 'unavailable',
+                  detail: 'the mesh repair failed: ConnectTimeout',
+                  summary: 'not checked: the repair could not run; a print with the repair on fails until it can',
+                  objects: [],
+                },
+              }
+            : {}),
+        })
+      }),
+    )
+    const checks = watch('POST', '/check')
+    const slices = watch('POST', '/preview-slice')
+    const { user } = renderPicker()
+    await loaded()
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+
+    await user.click(screen.getByTestId('mesh-repair'))
+    const failed = await screen.findByTestId('mesh-repair-failed')
+    expect(failed).toHaveTextContent('The mesh repair could not run: the mesh repair failed: ConnectTimeout.')
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+    expect(screen.getByTestId('print-verdict-error')).toHaveTextContent(refusal)
+    // No slice of the choices that repair the mesh was started.
+    for (const body of slices.bodies) expect(body).not.toHaveProperty('repair_mesh')
+
+    // "Check again" reads the check once more.
+    const before = checks.bodies.length
+    await user.click(within(failed).getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(checks.bodies.length).toBeGreaterThan(before))
+
+    // Off, the file prints as it is.
+    await user.click(screen.getByTestId('mesh-repair'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    expect(screen.queryByTestId('mesh-repair-failed')).not.toBeInTheDocument()
+  })
+
+  it('holds Print when the slice ended on a failed repair, and says so at the switch and in the slice summary (#10219)', async () => {
+    const detail =
+      'The mesh repair failed, so the file was not sliced or sent: the read of the repaired file failed: ReadError. ' +
+      'Try again, or turn off "Repair the mesh" to use the file as it is.'
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/preview-slice', async ({ request }) => {
+        const body = (await request.clone().json()) as { repair_mesh?: boolean }
+        if (body.repair_mesh !== true) return undefined
+        return HttpResponse.json(
+          {
+            type: 'https://scadbuddy.dev/problems/mesh-repair-failed',
+            title: 'Service Unavailable',
+            status: 503,
+            detail,
+            reason: 'mesh_repair_failed',
+            repair_detail: 'the read of the repaired file failed: ReadError',
+          },
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        )
+      }),
+    )
+    const checks = watch('POST', '/check')
+    const { user } = renderPicker()
+    await loaded()
+    await user.click(screen.getByTestId('mesh-repair'))
+
+    expect(await screen.findByTestId('slice-error', undefined, { timeout: 5_000 })).toHaveTextContent(detail)
+    expect(screen.getByTestId('slice-error')).not.toHaveTextContent('Bambuddy')
+    expect(await screen.findByTestId('mesh-repair-failed')).toHaveTextContent(
+      'The mesh repair could not run: the read of the repaired file failed: ReadError.',
+    )
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+    expect(screen.getByTestId('footer-blocking')).toHaveTextContent('The mesh repair failed')
+    // The check is read again, so it can say that the repair cannot run.
+    const before = checks.bodies.length
+    await waitFor(() => expect(checks.bodies.length).toBeGreaterThanOrEqual(before))
+
+    await user.click(screen.getByTestId('mesh-repair'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+  })
+
+  it.each([
+    ['over the LAN', nativeChoicesView],
+    ['through Bambuddy', choicesView],
+  ])('holds Print and names the fault when the slice ended on a file that cannot be read, %s (#10311)', async (_route, view) => {
+    const detail =
+      'This file cannot be read, so it was not sliced or sent (ParseError: unclosed token: line 11662, column 5). ' +
+      'It is damaged, or it is not a 3MF that ScadBuddy can read. Generate or export it again.'
+    const slices = watch('POST', '/preview-slice')
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(view)),
+      http.post('/api/v1/print/outputs/:id/preview-slice', () =>
+        HttpResponse.json(
+          {
+            type: 'https://scadbuddy.dev/problems/layout-refused',
+            title: 'Unprocessable Content',
+            status: 422,
+            detail,
+            reason: 'layout_unreadable',
+            layout_detail: 'ParseError: unclosed token: line 11662, column 5',
+          },
+          { status: 422, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    const runs = watch('POST', '/run')
+    const { user } = renderPicker()
+    await loaded()
+
+    expect(await screen.findByTestId('slice-error', undefined, { timeout: 5_000 })).toHaveTextContent(detail)
+    expect(screen.getByTestId('slice-error')).not.toHaveTextContent('Bambuddy')
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+    expect(screen.getByTestId('footer-blocking')).toHaveTextContent(detail)
+    expect(screen.getByTestId('footer-blocking')).not.toHaveTextContent('Bambuddy')
+
+    // Another choice does not make the file readable: Print stays held while it slices again.
+    const before = slices.bodies.length
+    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    await user.click(screen.getByRole('radio', { name: /0\.2 mm/ }))
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+    await waitFor(() => expect(slices.bodies.length).toBeGreaterThan(before), { timeout: 5_000 })
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+    expect(runs.bodies).toHaveLength(0)
+  }, 20_000)
+
+  it('slices again on "Check again" after a slice ended on a failed repair, and frees Print when it succeeds (#10219)', async () => {
+    let failing = true
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/preview-slice', async ({ request }) => {
+        const body = (await request.clone().json()) as { repair_mesh?: boolean }
+        if (body.repair_mesh !== true || !failing) return undefined
+        return HttpResponse.json(
+          {
+            type: 'https://scadbuddy.dev/problems/mesh-repair-failed',
+            title: 'Service Unavailable',
+            status: 503,
+            detail: 'The mesh repair failed, so the file was not sliced or sent: a transfer failed.',
+            reason: 'mesh_repair_failed',
+            repair_detail: 'a transfer failed',
+          },
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        )
+      }),
+    )
+    const slices = watch('POST', '/preview-slice')
+    const { user } = renderPicker()
+    await loaded()
+    await user.click(screen.getByTestId('mesh-repair'))
+    const failed = await screen.findByTestId('mesh-repair-failed', undefined, { timeout: 5_000 })
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+
+    failing = false
+    const before = slices.bodies.length
+    await user.click(within(failed).getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(slices.bodies.length).toBeGreaterThan(before))
+    expect(slices.bodies.at(-1)).toMatchObject({ repair_mesh: true })
+    await waitFor(() => expect(screen.queryByTestId('mesh-repair-failed')).not.toBeInTheDocument(), { timeout: 5_000 })
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled(), { timeout: 5_000 })
+  })
+
+  it('says the slice waits for the repair only while the check says the repair runs (#10287)', async () => {
+    let pending = true
+    let start: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      start = resolve
+    })
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      http.post('/api/v1/print/outputs/:id/check', async ({ request }) => {
+        const body = (await request.json()) as { repair_mesh?: boolean }
+        const repairs = body.repair_mesh === true
+        return HttpResponse.json({
+          errors: [],
+          warnings: [],
+          filament_values_unknown: false,
+          prime_tower_pending: false,
+          mesh_repair_pending: repairs && pending,
+          ...(repairs && pending ? { mesh_repair_running_s: 1 } : {}),
+          ...(repairs && !pending
+            ? { mesh_repair: { changed: false, skipped: null, summary: 'nothing to repair', objects: [] } }
+            : {}),
+        })
+      }),
+      // The start of a slice that repairs the mesh does not answer until the test lets it.
+      http.post('/api/v1/print/outputs/:id/preview-slice', async ({ request }) => {
+        const body = (await request.clone().json()) as { repair_mesh?: boolean }
+        if (body.repair_mesh === true) await held
+        return undefined
+      }),
+    )
+    const { user } = renderPicker()
+    await loaded()
+    expect(screen.queryByTestId('slice-repair-wait')).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId('mesh-repair'))
+    expect(await screen.findByTestId('slice-repair-wait', undefined, { timeout: 5_000 })).toHaveTextContent(
+      'The slice waits for the mesh repair, then the slicing starts.',
+    )
+
+    // The repair ends: the check has its report, and the slice still makes its file.
+    pending = false
+    await screen.findByTestId('mesh-repair-report', undefined, { timeout: 5_000 })
+    await waitFor(() => expect(screen.queryByTestId('slice-repair-wait')).not.toBeInTheDocument())
+    expect(screen.getByTestId('slice-summary')).toHaveTextContent(/Slicing|Reslicing/)
+    start()
+  })
+
+  it('says nothing of a repair wait for a file whose repair is there, while the slicer prepares (#10287)', async () => {
+    let reads = 0
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () => HttpResponse.json(nativeChoicesView)),
+      // Each read of the running slice says that the slicer prepares its file.
+      http.get('/api/v1/print/:kind/:id/preview-slices/:job', ({ params }) => {
+        reads += 1
+        return HttpResponse.json({
+          job_id: Number(params['job']),
+          status: 'running',
+          slots: [],
+          progress: null,
+          preparing: true,
+          slicer: 'native',
+          warnings: [],
+        })
+      }),
+    )
+    const { user } = renderPicker()
+    await loaded()
+    await user.click(screen.getByTestId('mesh-repair'))
+    await screen.findByTestId('mesh-repair-report')
+    const before = reads
+    await waitFor(() => expect(reads).toBeGreaterThan(before), { timeout: 5_000 })
+    expect(screen.queryByTestId('slice-repair-wait')).not.toBeInTheDocument()
   })
 
   it('opens on a remembered "Repair the mesh" (#10166)', async () => {
@@ -5985,6 +6369,312 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     expect(runs.bodies[0]).not.toHaveProperty('project_id')
   })
 
+  /** #10314 — the H2C's card as `GET /print/printers/now` answers it, in a state of the test's. */
+  function hotCard(card: Partial<PrinterNow>): PrinterNow {
+    return {
+            id: HOT_PRINTER.id,
+            path: 'native',
+            printer_id: HOT_PRINTER.bambuddy_printer_id ?? null,
+            name: HOT_PRINTER.name,
+            activity: 'idle',
+            state: 'IDLE',
+            job_name: null,
+            progress: null,
+            layer: null,
+            total_layers: null,
+            remaining_minutes: null,
+            hms: [],
+            awaiting_plate_clear: false,
+            archive_id: null,
+            linked: false,
+            bambuddy_url: null,
+            bambuddy_archive_page: false,
+            error: null,
+            camera_live: false,
+            lan_print: 'starts',
+            ...card,
+    }
+  }
+  function hotPrinterNow(card: Partial<PrinterNow>) {
+    return http.get('/api/v1/print/printers/now', () => HttpResponse.json({ printers: [hotCard(card)] }))
+  }
+  const RUNNING: Partial<PrinterNow> = {
+    activity: 'printing',
+    state: 'RUNNING',
+    job_name: 'Bracket',
+    progress: 19,
+    layer: 112,
+    total_layers: 525,
+    remaining_minutes: 783,
+  }
+
+  it('says that the LAN printer prints, and that Print puts the print in ScadBuddy’s queue (#10314)', async () => {
+    setHotPath(true)
+    server.use(hotPrinterNow({ ...RUNNING, lan_print: 'queues' }))
+    const runs = watch('POST', '/run')
+    const { user } = renderPicker()
+    await loaded()
+
+    const notice = await screen.findByTestId('printer-now')
+    expect(notice).toHaveTextContent('H2C is printing “Bracket”.')
+    expect(notice).toHaveTextContent('19%')
+    expect(notice).toHaveTextContent('13h 3m left')
+    expect(notice).toHaveTextContent("Print puts this print in ScadBuddy's queue. It starts when that print has ended and someone says the plate is clear.")
+    expect(notice).not.toHaveTextContent('Bambuddy')
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await waitFor(() => expect(runs.bodies).toHaveLength(1))
+  })
+
+  it('holds Print while the LAN printer prints and would refuse another print (#10314)', async () => {
+    setHotPath(true)
+    server.use(hotPrinterNow({ ...RUNNING, lan_print: 'refused' }))
+    const runs = watch('POST', '/run')
+    renderPicker()
+    await loaded()
+
+    const notice = await screen.findByTestId('printer-now')
+    expect(notice).toHaveAttribute('data-holds', 'true')
+    expect(notice).toHaveTextContent('The printer refuses a new print while this one runs, and “Queue when the printer is busy” is off in Settings.')
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+    expect(await screen.findByTestId('footer-blocking')).toHaveTextContent(
+      'H2C is printing “Bracket”. Print is held until the printer has finished.',
+    )
+    expect(runs.bodies).toHaveLength(0)
+  })
+
+  it('frees Print when the LAN printer has finished, on the printers’ next news (#10314)', async () => {
+    setHotPath(true)
+    let card: Partial<PrinterNow> = { ...RUNNING, lan_print: 'refused' }
+    server.use(http.get('/api/v1/print/printers/now', () => HttpResponse.json({ printers: [hotCard(card)] })))
+    renderPicker()
+    await loaded()
+    await screen.findByTestId('printer-now')
+    expect(screen.getByRole('button', { name: /^Print$/ })).toBeDisabled()
+
+    card = { activity: 'idle', state: 'IDLE', lan_print: 'starts' }
+    emitRealtime('printer.report', ['printers'], { printer_id: HOT_PRINTER.id })
+    await waitFor(() => expect(screen.queryByTestId('printer-now')).not.toBeInTheDocument(), { timeout: 5_000 })
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+  })
+
+  it.each([
+    ['paused', { ...RUNNING, activity: 'paused', state: 'PAUSE', lan_print: 'queues' }, 'H2C is paused on “Bracket”.', "Print puts this print in ScadBuddy's queue."],
+    [
+      'holding a finished print, with a cleared plate asked for',
+      { activity: 'finished', state: 'FINISH', job_name: 'Bracket', awaiting_plate_clear: true, lan_print: 'queues_for_plate' },
+      'H2C holds a finished print.',
+      'It starts when someone says the plate is clear.',
+    ],
+    ['offline', { activity: 'offline', state: null, lan_print: 'unreachable' }, 'H2C is offline.', 'ScadBuddy has no report from it.'],
+  ] as [string, Partial<PrinterNow>, string, string][])('says that the LAN printer is %s, and leaves Print free (#10314)', async (_state, card, title, says) => {
+    setHotPath(true)
+    server.use(hotPrinterNow(card))
+    renderPicker()
+    await loaded()
+
+    const notice = await screen.findByTestId('printer-now')
+    expect(notice).toHaveTextContent(title)
+    expect(notice).toHaveTextContent(says)
+    expect(notice).not.toHaveTextContent('Bambuddy')
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+  })
+
+  it('says nothing of an idle LAN printer (#10314)', async () => {
+    setHotPath(true)
+    server.use(hotPrinterNow({}))
+    const reads = watch('GET', '/printers/now')
+    renderPicker()
+    await loaded()
+    await waitFor(() => expect(reads.urls.length).toBeGreaterThan(0))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    expect(screen.queryByTestId('printer-now')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('print-plate-warning')).not.toBeInTheDocument()
+  })
+  it("sends a LAN run with no answer to the printer and ScadBuddy's queue, never Bambuddy's (#10295)", async () => {
+    setHotPath(true)
+    let settingsReads = 0
+    vi.spyOn(api, 'runPrint').mockRejectedValueOnce(LOST_RUN)
+    server.use(
+      http.get('/api/v1/settings', () => {
+        settingsReads += 1
+        return HttpResponse.json(fixtures.settings)
+      }),
+    )
+    const onClose = vi.fn()
+    const { user } = renderPicker({ onClose })
+    await loaded()
+    await waitFor(() => expect(screen.getByText(/sends it to the printer over the LAN\.$/)).toBeInTheDocument())
+    const before = settingsReads
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+
+    const alert = await screen.findByTestId('run-unanswered')
+    expect(alert).toHaveTextContent(
+      "The print may still have started. Check the printer and ScadBuddy's queue before printing again, or it may print twice.",
+    )
+    expect(alert).not.toHaveTextContent('Bambuddy')
+    expect(screen.getByRole('link', { name: 'Open the queue' })).toHaveAttribute('href', '/history')
+    expect(screen.queryByRole('button', { name: /Bambuddy's queue/ })).toBeNull()
+    // A LAN run reads no Bambuddy setting for a queue link.
+    expect(settingsReads).toBe(before)
+    expect(screen.queryByRole('button', { name: /^Print$/ })).toBeNull()
+    // The link is a way out of the dialog: it closes with the click.
+    await user.click(screen.getByRole('link', { name: 'Open the queue' }))
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  /**
+   * #10313 — every text the page shows from now on, sampled at each change of the
+   * document. A text that names Bambuddy for a moment (while a read is on its way) is
+   * caught as one that stays.
+   */
+  function sampleTexts() {
+    const seen: string[] = []
+    const sample = () => seen.push(document.body.textContent ?? '')
+    const observer = new MutationObserver(sample)
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true })
+    return {
+      /** Each place a sampled text names Bambuddy, with the words around it. */
+      named() {
+        sample()
+        observer.disconnect()
+        const hits = new Set<string>()
+        for (const text of seen) {
+          for (const match of text.matchAll(/Bambuddy/g)) hits.add(text.slice(Math.max(0, match.index - 60), match.index + 60))
+        }
+        return [...hits]
+      },
+    }
+  }
+
+  it.each([
+    ['in Simple, with nothing remembered', {}, false],
+    ['in Advanced, as a remembered print sequence opens it', { print_sequence: 'by object' as const }, true],
+  ])('names Bambuddy at no point of loading on a LAN print, %s (#10313)', async (_name, remembered, advanced) => {
+    setHotPath(true)
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let releaseOptions: () => void = () => undefined
+    const optionsHeld = new Promise<void>((resolve) => {
+      releaseOptions = resolve
+    })
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', async () => {
+        await held
+        return HttpResponse.json({
+          ...choicesView,
+          printer_id: HOT_PRINTER.bambuddy_printer_id,
+          filaments: hotFilaments(),
+          model_choices: { printer_id: null, filament_plan: [], ...remembered },
+          lan_printers: [HOT_PRINTER.id],
+          // The printer's remembered ranking leaves the rack's pick to whoever sends the print.
+          rack_algorithm: 'bambuddy',
+        })
+      }),
+      // The H2C's rack, so the rack's line and step show.
+      http.post('/api/v1/print/outputs/:id/check', () =>
+        HttpResponse.json({ ...mockRackCheck(null), rack: { ...mockRackCheck(null).rack!, position: null, reason: null } }),
+      ),
+      // The options read answers last, as on prod: the Options line shows before it.
+      http.get('/api/v1/settings/print-options', async () => {
+        await optionsHeld
+        return undefined
+      }),
+    )
+    const texts = sampleTexts()
+    const { user } = renderPicker()
+    await screen.findByTestId('print-loading')
+    release()
+    await loaded()
+    await waitFor(() => expect(screen.getByText(/sends it to the printer over the LAN\.$/)).toBeInTheDocument())
+    if (advanced) {
+      expect(screen.getByRole('switch', { name: 'Advanced' })).toBeChecked()
+      // The Options line, before the remembered options are read and after.
+      expect(await screen.findByTestId('print-options-summary')).toHaveTextContent('The defaults')
+    }
+    releaseOptions()
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    if (!advanced) await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    // Every section's text, and every option's row.
+    const options = await screen.findByTestId('print-options')
+    await user.click(within(options).getByRole('button', { name: /Options/ }))
+    // Each option's row names where its value comes from, and its list names the default.
+    expect((await within(options).findAllByText(/the default/)).length).toBeGreaterThan(0)
+    expect(within(options).getByTestId('print-options-summary')).toHaveTextContent('The defaults')
+    await user.click(within(options).getByLabelText('Bed levelling'))
+    expect((await screen.findAllByRole('option', { name: /^Default/ })).length).toBeGreaterThan(0)
+    await user.keyboard('{Escape}')
+    // The rack: its line, and each way to rank it.
+    expect(await screen.findByTestId('rack-nozzle-line')).toHaveTextContent('Right nozzle from the rack: the printer picks')
+    await user.click(within(await screen.findByTestId('rack-step')).getByRole('combobox', { name: 'Rack algorithm' }))
+    expect(await screen.findByRole('option', { name: 'Let the printer pick' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    expect(texts.named()).toEqual([])
+  })
+
+  it('names Bambuddy in the Options line only on Bambuddy’s route (#10313)', async () => {
+    const { user } = renderPicker()
+    await loaded()
+    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    const options = await screen.findByTestId('print-options')
+    expect(within(options).getByTestId('print-options-summary')).toHaveTextContent("Bambuddy's defaults")
+  })
+  it('names no route until it knows the route, then the LAN route (#10288)', async () => {
+    setHotPath(true)
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    // The choices say which printers a run reaches over the LAN: held, the route is not known.
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', async () => {
+        await held
+        return undefined
+      }),
+    )
+    renderPicker()
+    await screen.findByTestId('print-loading')
+    const neutral = 'Choose the spools, and the nozzle, bed plate and quality in the summary row.'
+    expect(screen.getByText(neutral)).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(/Bambuddy slices|Bambu presets|over the LAN/)
+
+    release()
+    await loaded()
+    await waitFor(() => expect(screen.getByText(/ScadBuddy slices it and sends it to the printer over the LAN\.$/)).toBeInTheDocument())
+    expect(screen.queryByText(neutral)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Bambuddy slices and queues it/)).not.toBeInTheDocument()
+  })
+
+  it('names Bambuddy only once it knows the print takes Bambuddy\u2019s route (#10288)', async () => {
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', async () => {
+        await held
+        return undefined
+      }),
+    )
+    renderPicker()
+    await screen.findByTestId('print-loading')
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(/Bambuddy slices|Bambu presets/)
+
+    release()
+    await loaded()
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          'Choose the spools, and the nozzle, bed plate and quality in the summary row. ScadBuddy picks the Bambu presets, then Bambuddy slices and queues it.',
+        ),
+      ).toBeInTheDocument(),
+    )
+    expect(screen.getByText("Bambuddy's queue holds the print until each colour is loaded.")).toBeInTheDocument()
+  })
+
   it('offers "Wait for the right colour" on a LAN run too, on by default (#8683)', async () => {
     setHotPath(true)
     renderPicker()
@@ -6116,6 +6806,52 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
       '/settings/library/projects#projects',
       '/settings/printers/printers#printers',
     ])
+  })
+
+  it('names no Bambuddy for a blocked LAN-only row on a LAN print, though Bambuddy lists printers (#10313)', async () => {
+    setHotPath(true)
+    const blocked = { ...HOT_PRINTER, id: '00000000-0000-4000-8000-0000000000d4', name: 'Shed', bambuddy_printer_id: null, bambuddy_active: false }
+    server.use(
+      http.get('/api/v1/printers', () => HttpResponse.json([HOT_PRINTER, blocked])),
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...choicesView,
+          printer_id: HOT_PRINTER.bambuddy_printer_id,
+          filaments: hotFilaments(),
+          model_choices: { printer_id: null, filament_plan: [] },
+          lan_printers: [HOT_PRINTER.id],
+          lan_blocked: [{ printer: blocked.id, reasons: ['no_access_code'], seen_at: null }],
+        }),
+      ),
+    )
+    renderPicker()
+    await loaded()
+    // The print in view goes over the LAN, and Bambuddy lists printers of its own.
+    await waitFor(() => expect(screen.getByText(/sends it to the printer over the LAN\.$/)).toBeInTheDocument())
+    expect((choicesView.printers ?? []).length).toBeGreaterThan(0)
+    const said = await screen.findByTestId('lan-blocked')
+    expect(said).toHaveTextContent('Shed cannot print over the LAN yet: it has no access code (Settings).')
+    expect(said).not.toHaveTextContent('Bambuddy')
+  })
+  it('names no Bambuddy for a LAN-only row while Bambuddy lists no printer (#10295)', async () => {
+    setHotPath(true)
+    const lanOnly = { ...HOT_PRINTER, bambuddy_printer_id: null, bambuddy_active: false }
+    server.use(
+      http.get('/api/v1/printers', () => HttpResponse.json([lanOnly])),
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...choicesView,
+          printers: [],
+          printer_id: null,
+          lan_printers: [],
+          lan_blocked: [{ printer: lanOnly.id, reasons: ['no_access_code'], seen_at: null }],
+        }),
+      ),
+    )
+    renderPicker()
+    const said = await screen.findByTestId('lan-blocked')
+    expect(said).toHaveTextContent(`${lanOnly.name} cannot print over the LAN yet: it has no access code (Settings).`)
+    expect(said).not.toHaveTextContent('Bambuddy')
   })
 
   it('keeps another printer chosen after it opened on the native one, while its read is out', async () => {
@@ -6493,6 +7229,23 @@ describe("PrintPicker · Bambuddy's virtual printers", () => {
     await waitFor(() => expect(checks.bodies.at(-1)).toMatchObject({ printer: VIRTUAL.id }))
     expect(checks.bodies.at(-1)?.printer_id ?? null).toBeNull()
     expect(screen.getByRole('combobox', { name: 'Printer' })).toHaveTextContent('Bambuddy')
+  })
+
+  it('sends a hand-over with no answer to Bambuddy, with no queue of either kind (#10295)', async () => {
+    setHotPath(true)
+    withVirtual()
+    vi.spyOn(api, 'runPrint').mockRejectedValueOnce(LOST_RUN)
+    const { user } = renderPicker()
+    await loaded()
+    await choose(user, await screen.findByRole('combobox', { name: 'Printer' }), /^Bambuddy \(H2C\)/)
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+
+    expect(await screen.findByTestId('run-unanswered')).toHaveTextContent(
+      'The file may still have reached Bambuddy. Look for it there before printing again, or it may print twice.',
+    )
+    expect(screen.queryByRole('link', { name: 'Open the queue' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Bambuddy's queue/ })).toBeNull()
   })
 
   it('offers it in Advanced too', async () => {

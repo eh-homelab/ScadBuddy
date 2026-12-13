@@ -15,13 +15,17 @@ The bed types each model takes (#83) come from the same directory's
 ``machine_model`` files: every ``curr_bed_type`` value less the model's
 ``not_support_bed_type``.
 
+The serial prefixes (#10308) come from ``resources/printers/*.json``: each
+printer file's ``sn_prefix`` with its ``display_name``, the machine profile's
+``printer_model``.
+
 Usage::
 
     uv run python scripts/generate_plate_profiles.py          # downloads master
     uv run python scripts/generate_plate_profiles.py <path>   # a local checkout
 
 ``<path>`` may be a BambuStudio checkout or the ``resources/profiles/BBL``
-directory inside one.
+directory inside one; either way the checkout's ``resources/printers`` is read too.
 """
 
 from __future__ import annotations
@@ -57,6 +61,7 @@ BED_TYPE_LABELS = {
     "High Temp Plate": "Smooth PEI Plate / High Temp Plate",
     "Textured PEI Plate": "Textured PEI Plate",
     "Supertack Plate": "Bambu Cool Plate SuperTack",
+    "3D Effect Plate": "3D Effect Plate",
 }
 
 HEADER = '''"""Plate geometry per Bambu printer model.
@@ -137,6 +142,19 @@ CLEARANCES: dict[str, tuple[float, float, float]] = {clearances}
 #: (``compacted_wipe_tower_clearance`` in ``Print.cpp``); the tower is grown by the
 #: spiral lift ``z_hop`` sets first (``compacted_wipe_tower_zone``).
 TOWER_KEEP_OUTS: dict[str, tuple[float, float, float]] = {keep_outs}
+
+#: ``printer_model`` -> ``extruder_clearance_dist_to_rod``, mm, from each model's
+#: "0.4 nozzle" machine preset and the presets it inherits. With
+#: ``wipe_tower_no_sparse_layers`` an object taller than
+#: ``extruder_clearance_height_to_rod`` (:data:`CLEARANCES`) must not share the prime
+#: tower's Y band: the tower's box and the object's box, each grown by half this on Y,
+#: must not overlap (``compacted_wipe_tower_clearance`` in ``Print.cpp``). An object
+#: taller than ``extruder_clearance_height_to_lid`` is refused anywhere.
+ROD_DISTANCES: dict[str, float] = {rod_distances}
+
+#: A serial's first characters (Bambu Studio's ``sn_prefix``) -> the ``printer_model``
+#: of the printer it names (#10308), from ``resources/printers/*.json``.
+SERIAL_PREFIXES: dict[str, str] = {serial_prefixes}
 """
 
 
@@ -188,9 +206,36 @@ def _download() -> Path:
             member
             for member in archive.getmembers()
             if "/resources/profiles/BBL/machine/" in member.name
+            or "/resources/printers/" in member.name
         ]
         archive.extractall(destination, members=members, filter="data")
-    return next(destination.glob("*/resources/profiles/BBL/machine"))
+    return next(destination.glob("*/resources")).parent
+
+
+def _printers_dir(root: Path) -> Path:
+    """The checkout's ``resources/printers``, from the checkout, its BBL or machine folder."""
+    for base in (root, *root.parents[:4]):
+        candidate = base / "resources" / "printers"
+        if candidate.is_dir():
+            return candidate
+    raise SystemExit(f"no resources/printers directory at or above {root}")
+
+
+def collect_serial_prefixes(root: Path) -> dict[str, str]:
+    """Each printer file's ``sn_prefix`` with its ``display_name`` (#10308)."""
+    table: dict[str, str] = {}
+    for path in sorted(_printers_dir(root).glob("*.json")):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        info = raw.get("00.00.00.00") if isinstance(raw, dict) else None
+        if not isinstance(info, dict):
+            continue
+        prefix, name = info.get("sn_prefix"), info.get("display_name")
+        if not prefix or not name:
+            continue
+        previous = table.setdefault(prefix, name)
+        if previous != name:
+            raise SystemExit(f"sn_prefix {prefix} names both {previous} and {name}")
+    return table
 
 
 def collect(root: Path) -> dict[str, tuple[Any, ...]]:
@@ -278,6 +323,21 @@ def collect_keep_outs(root: Path) -> dict[str, tuple[float, ...]]:
     return _collect_numbers(root, keys, "tower keep-outs")
 
 
+def collect_rod_distances(root: Path) -> dict[str, float]:
+    """Each model's ``extruder_clearance_dist_to_rod``, from its "0.4 nozzle" preset (#9463)."""
+    files = _load_profiles(root)
+    table: dict[str, float] = {}
+    for stem in sorted(files):
+        if not stem.endswith(" 0.4 nozzle"):
+            continue
+        resolved = _resolve(stem, files)
+        model = resolved.get("printer_model")
+        value = resolved.get("extruder_clearance_dist_to_rod")
+        if model and value not in (None, "", []):
+            table[model] = _number(value)
+    return table
+
+
 def collect_bed_types(root: Path) -> dict[str, tuple[str, ...]]:
     by_label = {label: value for value, label in BED_TYPE_LABELS.items()}
     table: dict[str, tuple[str, ...]] = {}
@@ -322,12 +382,19 @@ def main() -> None:
     missing = sorted(set(table) - set(bed_types))
     if missing:
         raise SystemExit(f"no machine_model profile for {missing}, so no bed types for them")
+    # A plate no model takes (the 3D Effect Plate in v02.09.02.62) is left out, so an
+    # unknown printer (`plate.bed_types_for`) is not offered it either.
+    taken = {value for model in table for value in bed_types[model]}
     footer = FOOTER.format(
         aliases=_mapping(dict(sorted(EXTRA_ALIASES.items()))),
-        labels=_mapping(BED_TYPE_LABELS),
+        labels=_mapping(
+            {value: label for value, label in BED_TYPE_LABELS.items() if value in taken}
+        ),
         bed_types=_mapping({model: bed_types[model] for model in sorted(table)}),
         clearances=_mapping(dict(sorted(collect_clearances(root).items()))),
         keep_outs=_mapping(dict(sorted(collect_keep_outs(root).items()))),
+        rod_distances=_mapping(dict(sorted(collect_rod_distances(root).items()))),
+        serial_prefixes=_mapping(dict(sorted(collect_serial_prefixes(root).items()))),
     )
     OUTPUT.write_text(HEADER + body + footer, encoding="utf-8")
     # The rows are far past the 100-column limit as one line each; ruff owns the

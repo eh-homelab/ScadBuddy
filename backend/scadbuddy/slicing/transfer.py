@@ -135,7 +135,12 @@ class Transfers:
         self.secret = secret
         self.now = now
 
-    def _internal(self, method: Method, key: str, ttl: timedelta = TRANSFER_TTL) -> TransferUrl:
+    def require_internal(self) -> tuple[str, bytes]:
+        """The internal routes' base URL and signing key; `TransferUnavailableError`
+        without either. Mints nothing."""
+        return self._require_internal()
+
+    def _require_internal(self) -> tuple[str, bytes]:
         if self.internal_base_url is None:
             raise TransferUnavailableError(
                 "the native slicer needs SCADBUDDY_API_INTERNAL_URL: the worker reaches the"
@@ -146,13 +151,17 @@ class Transfers:
                 "the native slicer needs SCADBUDDY_SECRET_KEY_FILE: its transfer URLs are"
                 " signed with a key derived from it"
             )
+        return self.internal_base_url, self.secret
+
+    def _internal(self, method: Method, key: str, ttl: timedelta = TRANSFER_TTL) -> TransferUrl:
+        base, secret = self._require_internal()
         # Whole seconds, as the token carries: the URL then says the instant the route
         # stops taking it, not up to a second after.
         expires_at = (self.now() + ttl).replace(microsecond=0)
         token = TransferToken(method=method, blob_key=key, expires_at=expires_at)
         return TransferUrl(
-            url=f"{self.internal_base_url}{INTERNAL_BLOBS}/{key}",
-            headers={TRANSFER_HEADER: sign(self.secret, token)},
+            url=f"{base}{INTERNAL_BLOBS}/{key}",
+            headers={TRANSFER_HEADER: sign(secret, token)},
             expires_at=expires_at,
         )
 

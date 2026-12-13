@@ -254,15 +254,78 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `render/repair.py` `repair_3mf` (#10166) is the print's "Repair the mesh"
   (`PrintRunRequest.repair_mesh`, a remembered choice, off when omitted): with Manifold
   (`manifold3d`) it rebuilds each part of a ScadBuddy-layout 3MF as a closed solid, drops
-  specks and zero-area triangles, unites touching pieces, trims below the bed and cuts out
+  specks and zero-area triangles, unites pieces that overlap or share a face, trims below the bed and cuts out
   small floating starts, and reports what it changed (`RepairReport`, which the check
-  answers as `PrintCheck.mesh_repair`, or `mesh_repair_pending` while a long repair
+  answers as `PrintCheck.mesh_repair`, or `mesh_repair_pending`, with the run's start, while a long repair
   runs; `repaired_3mf` keeps a file's repair by its hash for the check, the tower check
-  and the send). With `AnalysisRequest.repair_mesh` on, the analyzers judge that repaired
+  and the send). On a deployment with a blob store, an internal URL and a
+  transfer key no caller runs it in its own process (#10190): `repaired` sends it to the process's repairer (`use_repairer`), the API's
+  `slicing/mesh_repair.py` `MeshRepairs` (the Standalone Activity `mesh_repair` on the
+  render worker's queue `<render queue>-mesh-repair`, `workflows/mesh_repair.py`, in a
+  child process `render/repair_child.py`; the repaired file kept in the blob store by
+  the file's sha256 and `REPAIR_VERSION`; the render worker sends it through core's area
+  `blobs` as a `repaired` blob, #10217) or the print worker's `crud/print.py`
+  `RemoteMeshRepairs` (area `mesh-repairs`). Tests: `tests/test_mesh_repair_activity.py`,
+  `tests/api/test_mesh_repair.py`. The background mesh check of a saved output (#10216,
+  `render_checks/`, `docs/features/print-dialog-and-slicing.md` "The background mesh
+  check"): the API hears `output.created` (`main._flow_triggers`,
+  `render_checks/checks.py` `listen_for_outputs`) and `RenderChecks.check` measures the
+  model on the same queue (the Standalone Activity `mesh_check`,
+  `workflows/mesh_check.py`, in a child process `render/geometry_child.py`; with no blob
+  store the API measures it), keeps each plate's analysis where `OutputStore.geometry`
+  reads it (`keep_geometry`), judges `MESH_RULES` with the decisions applied, and records
+  one `render_checks` row per file (`render_checks/store.py`). An `open` row is a
+  `needs_you.changed` of source `mesh_checks`. Routes `api/render_checks.py`; settings
+  `render_mesh_check` and `render_mesh_check_severity`. Tests:
+  `tests/test_mesh_check_activity.py`, `tests/api/test_render_checks.py`. With `AnalysisRequest.repair_mesh` on, the analyzers judge that repaired
   copy (#10191, `analyzers/repaired.py` `judge_repaired`, called by `api/analyzers.py`
-  `analysis_context`), and `AnalysisReport.mesh` says which mesh they judged. `bambuddy/send.py` `_laid_out_for` runs it on the
+  `analysis_context`), and `AnalysisReport.mesh` says which mesh they judged. On an S3
+  store where the mesh repair runs on the render worker (`slicing/component.py`
+  `Slicing.analyser`), `POST /analyzers/run` measures an output's mesh off the API
+  process (#10194): it joins
+  or starts the file's `mesh_check` run (`workflows/mesh_check.py`, #10216; API side
+  `slicing/mesh_analysis.py` `MeshAnalyses`, hook `render/analyser.py` `use_analyser`),
+  and the report says `geometry_pending` until it ends
+  (`docs/features/print-dialog-and-slicing.md` "The check answers before the slow parts";
+  test `tests/api/test_mesh_analysis.py`). `bambuddy/send.py` `_laid_out_for` runs it on the
   copy the print slices when `Target.repair` is set; a change that makes an older repaired
-  copy wrong raises `REPAIR_VERSION`, which is part of the copy's key. `render/meshmatch.py`
+  copy wrong raises `REPAIR_VERSION`, which is part of the copy's key. The print worker
+  runs each layout (`send.laid_out_for`) in a child process, one at a time
+  (`bambuddy/layout_child.py` `ChildLayouts`, set with `send.use_layouts` by
+  `worker.run_print_worker`, #10237), and keeps no repaired file in its process
+  (`use_repairer` `keep`): a layout's memory stays in the arena of the thread that ran
+  it, which took the worker to its memory limit after a few preview slices (the measured
+  numbers are in `layout_child.py`). A layout's limits are its child's own run (#10276:
+  processor time, `layout-stopped`; clock time, `layout-busy`, which `errors.tried_again`
+  and `print_activities.plan_failed` have an activity try again, unless the child used
+  under `HUNG_SHARE` of it in processor time and was not in an uninterruptible wait (`D`)
+  when stopped, which is `layout-stopped` too,
+  `out_of_clock`), never its wait for the slot; layouts with one `layout_key` share one
+  child and the last ones are kept as files, except in a directory that memory backs
+  (`on_memory`). A layout is also kept in the blob store for the other print workers
+  (#10278: `layout_child.SharedLayouts`, `bambuddy/shared_layouts.py` `ApiLayouts`, the
+  blob kind `layout` through core's area `blobs`, `tools/go/core/internal/blobstore`
+  `layouts.go`): a worker looks there, checks the bytes' SHA-256, and only then starts a
+  child; any failure there leaves the layout to the worker. A change that makes
+  `send._laid_out_for` give other bytes raises `layout_child.LAYOUT_VERSION`, which is
+  part of `layout_key`. Tests: `tests/bambuddy/test_shared_layouts.py`. An exception of a
+  layout, in a child or in a thread, is one typed refusal that no activity tries again
+  (#10311, `send.py` `LayoutRefusedError`, `LAYOUT_FAULTS`; `tests/test_layout_refusal.py`).
+  A print's plan and a preview slice's run, which
+  read the whole 3MF, take one of the process's file slots first
+  (`bambuddy/file_slots.py` `holding_a_file`, `FILE_SLOTS`). Tests:
+  `tests/bambuddy/test_layout_child.py` (`test_a_process_that_lays_out_file_after_file_stays_level` runs
+  `tests/bambuddy/layout_memory_probe.py` and fails when a process grows with its
+  layouts). The API's process uses the same `ChildLayouts` (#10249, set in
+  `slicing/component.py` `_run` unless the process serves the print queue itself) for
+  the tower judgement (`tower_check.tower_checked`), plate fit of a multi-plate output
+  (`analyzers/builtin.py` `lay_out_for_plate_fit`) and the printer export, except a
+  check's layout of a small file (`send.checks_in_child`), and its threads share one
+  malloc arena (`core/memory.py` `share_one_arena`, called by `main.create_app`). The
+  measured numbers are in `docs/features/print-dialog-and-slicing.md`, "The API lays
+  large files out in a child process". Tests: `tests/bambuddy/test_api_layouts.py`
+  (`test_an_api_process_that_checks_and_exports_file_after_file_stays_level` runs
+  `tests/bambuddy/api_layout_memory_probe.py`). `render/meshmatch.py`
   matches points and triangles in numpy (trimesh's proximity needs rtree, not installed).
 - `backend/scadbuddy/workflows/arrange.py` — Arrange's packer (spec 2026-09-27 §7): goals,
   quarter turns, filament signatures, every plate checked with `plate.fit_problem`;
@@ -811,6 +874,18 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `project.py` (#10164) joins a plan's preset files into one Bambu Studio project config
   (`project_config`), for "Download for printer": `bambuddy/printer_export.py` and the
   route `GET /print/outputs/{output_id}/printer.3mf` (`docs/features/preview-and-3mf.md`).
+  The page and the agent make that file as the operation `printer_export` (#10194,
+  `printer_export/operations.py`, route `POST /print/outputs/{output_id}/printer-export`),
+  and read the finished file from `printer_export/files.py` `ExportFiles`.
+  The export plans every plate and joins the plates' plans (`printer_export.project_plan`,
+  #10171); `project_config` refuses presets that are not one per filament of the file
+  (`ProjectFilamentsError`), and writes each value as Bambu Studio writes its option's type
+  (`studio_value`, #10229; the types are the generated `option_types.py`,
+  `scripts/generate_option_types.py <version>`, which a Bambu Studio bump runs again).
+  The export also states the printer's own nozzles and AMS units
+  (`bambuddy/machine_state.py`); a print's file does not (`tests/api/test_printer_export.py` `test_the_file_a_print_slices_keeps_its_own_nozzle_stats`). With `SCADBUDDY_TEST_BAMBU_STUDIO` naming a Bambu Studio CLI
+  (a program that takes its arguments), `tests/api/test_printer_export.py`
+  `test_bambu_studio_slices_every_plate_of_an_export` slices real exports with it.
   `process_values.py` `applied_to_copy` applies the filament presets' process
   values to a copy; the slice's prepare and that export both call it.
   What a native slice keeps of a file: `--load-settings` (ScadBuddy's process preset)

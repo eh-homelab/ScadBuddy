@@ -1,0 +1,27 @@
+{
+  "about": "What the print dialog and the agent's print_output say of the printer a print goes to (#10314). Each case: a card of GET /print/printers/now (only the fields the rule reads), whether the print goes over the LAN (`native`), and the `kind` both must give; null is nothing to say. `holds` is whether the print is held (the dialog's Print, the agent's start). frontend/src/components/print/printerNow.ts `printerNowKind` and agent/src/tools/printerNow.ts `printerNowKind` are both held to it.",
+  "cases": [
+    { "name": "printing, over the LAN, the run queues", "native": true, "printer": { "activity": "printing", "state": "RUNNING", "lan_print": "queues" }, "kind": "lan_queues", "holds": false },
+    { "name": "preparing, over the LAN, the run queues", "native": true, "printer": { "activity": "printing", "state": "PREPARE", "lan_print": "queues" }, "kind": "lan_queues", "holds": false },
+    { "name": "paused, over the LAN, the run queues", "native": true, "printer": { "activity": "paused", "state": "PAUSE", "lan_print": "queues" }, "kind": "lan_queues", "holds": false },
+    { "name": "printing, over the LAN, the printer refuses", "native": true, "printer": { "activity": "printing", "state": "RUNNING", "lan_print": "refused" }, "kind": "lan_refused", "holds": true },
+    { "name": "paused, over the LAN, the printer refuses", "native": true, "printer": { "activity": "paused", "state": "PAUSE", "lan_print": "refused" }, "kind": "lan_refused", "holds": true },
+    { "name": "printing, over the LAN, the server says nothing of a LAN print", "native": true, "printer": { "activity": "printing", "state": "RUNNING", "lan_print": null }, "kind": "lan_state_only", "holds": false },
+    { "name": "printing, over the LAN, a card from a server before the field", "native": true, "printer": { "activity": "printing", "state": "RUNNING" }, "kind": "lan_state_only", "holds": false },
+    { "name": "printing, through Bambuddy", "native": false, "printer": { "activity": "printing", "state": "RUNNING", "lan_print": "queues" }, "kind": "bambuddy_queues", "holds": false },
+    { "name": "printing, through Bambuddy, whatever a LAN print does", "native": false, "printer": { "activity": "printing", "state": "RUNNING", "lan_print": "refused" }, "kind": "bambuddy_queues", "holds": false },
+    { "name": "paused, through Bambuddy", "native": false, "printer": { "activity": "paused", "state": "PAUSE", "lan_print": "refused" }, "kind": "bambuddy_queues", "holds": false },
+    { "name": "offline, over the LAN", "native": true, "printer": { "activity": "offline", "state": null, "lan_print": "unreachable" }, "kind": "lan_offline", "holds": false },
+    { "name": "offline, through Bambuddy", "native": false, "printer": { "activity": "offline", "state": null, "lan_print": "unreachable" }, "kind": "bambuddy_offline", "holds": false },
+    { "name": "a finished print on the plate, over the LAN, the run waits for a cleared plate", "native": true, "printer": { "activity": "finished", "state": "FINISH", "awaiting_plate_clear": true, "lan_print": "queues_for_plate" }, "kind": "lan_queues_for_plate", "holds": false },
+    { "name": "a failed print on the plate, over the LAN, the run waits for a cleared plate", "native": true, "printer": { "activity": "failed", "state": "FAILED", "awaiting_plate_clear": false, "lan_print": "queues_for_plate" }, "kind": "lan_queues_for_plate", "holds": false },
+    { "name": "a plate to clear, over the LAN, a print starts at once", "native": true, "printer": { "activity": "finished", "state": "FINISH", "awaiting_plate_clear": true, "lan_print": "starts" }, "kind": "plate", "holds": false },
+    { "name": "a plate to clear, through Bambuddy", "native": false, "printer": { "activity": "finished", "state": "FINISH", "awaiting_plate_clear": true, "lan_print": "queues_for_plate" }, "kind": "plate", "holds": false },
+    { "name": "a plate ScadBuddy could not read, through Bambuddy", "native": false, "printer": { "activity": "unknown", "state": null, "awaiting_plate_clear": null, "lan_print": null }, "kind": "plate_unknown", "holds": false },
+    { "name": "a plate ScadBuddy could not read, on an idle LAN printer", "native": true, "printer": { "activity": "idle", "state": "IDLE", "awaiting_plate_clear": null, "lan_print": "starts" }, "kind": "plate_unknown", "holds": false },
+    { "name": "a finished print with a clear plate, over the LAN", "native": true, "printer": { "activity": "finished", "state": "FINISH", "awaiting_plate_clear": false, "lan_print": "starts" }, "kind": null, "holds": false },
+    { "name": "idle, over the LAN", "native": true, "printer": { "activity": "idle", "state": "IDLE", "awaiting_plate_clear": false, "lan_print": "starts" }, "kind": null, "holds": false },
+    { "name": "idle, through Bambuddy", "native": false, "printer": { "activity": "idle", "state": "IDLE", "awaiting_plate_clear": false, "lan_print": "starts" }, "kind": null, "holds": false },
+    { "name": "a state ScadBuddy does not know, over the LAN", "native": true, "printer": { "activity": "unknown", "state": "WAT", "awaiting_plate_clear": false, "lan_print": null }, "kind": null, "holds": false }
+  ]
+}

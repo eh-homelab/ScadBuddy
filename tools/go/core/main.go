@@ -77,6 +77,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/printgroups"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/publish"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/questions"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/rackusage"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/realtime"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/receiving"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/scan"
@@ -664,7 +665,7 @@ type publicAreas func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Pub
 // publicPackages are the packages with public areas.
 // Area unknown-trays is not among them: its resolve needs the router's Temporal, so newRouter
 // adds its routes itself. Nor is area devices: its task answers go to Python (next).
-var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas}
+var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas}
 
 // mirrorBlobs is the blob store as area package-mirrors calls it (packages.Blobs): a
 // publish to a key that names a blob is packages.ErrStale.

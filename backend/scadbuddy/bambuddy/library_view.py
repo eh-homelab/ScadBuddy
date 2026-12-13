@@ -377,7 +377,7 @@ def plate_glb(payload: bytes, plate: int, budget: ReadBudget | None = None) -> b
         raise ReadOutOfMemoryError from None
 
 
-def _analysis(read: PlateRead, plate: int) -> GeometryAnalysis:
+def plate_analysis(read: PlateRead, plate: int) -> GeometryAnalysis:
     # The parts are read where the file places them, so z 0 is the bed.
     analysis = analyze_geometry(
         read.parts, extruders=[part.material_index for part in read.parts], placed_z=0.0
@@ -438,7 +438,7 @@ async def library_geometry(
             await asyncio.to_thread(_hit, path)
             return cached
     read = await _read(client, cache, file, plate, budget, downloads, files)
-    analysis = await _off_thread(partial(_analysis, read, plate), file)
+    analysis = await _off_thread(partial(plate_analysis, read, plate), file)
     if path is not None:
         data = (analysis.model_dump_json(indent=2) + "\n").encode("utf-8")
         await asyncio.to_thread(_store, path, data, MAX_CACHED)

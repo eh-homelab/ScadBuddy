@@ -13,8 +13,10 @@ from scadbuddy.bambuddy.print_run import PrintRunRequest
 from scadbuddy.bambuddy.send import Target, _laid_out_for
 from scadbuddy.render.bambu3mf import (
     MODEL_SETTINGS_NAME,
+    plate_maps_entry,
     plate_overrides,
     set_plate_settings,
+    state_plate_maps,
     with_plate_settings,
 )
 from scadbuddy.render.plate import plate_for
@@ -146,3 +148,60 @@ def test_the_copy_key_differs_with_the_overrides() -> None:
     assert plain.key.startswith(plain.uncoloured_key)
     assert by_layer.uncoloured_key != plain.uncoloured_key
     assert by_layer.key.startswith(by_layer.uncoloured_key)
+
+
+#: A project's own filament map, as ``project_settings.config`` states it.
+AUTO = {
+    "filament_map_mode": "Auto For Match",
+    "filament_map": ["1", "2"],
+    "filament_volume_map": ["1", "0"],
+}
+
+
+def test_a_plate_with_no_filament_map_states_the_projects() -> None:
+    """#10229: as a project that Bambu Studio saved states it on each plate."""
+    written = state_plate_maps(TWO_PLATES, AUTO)
+
+    first, second = _plates(written)
+    # The plate that states a mode keeps its own.
+    assert (first["filament_map_mode"], first["filament_maps"]) == ("Auto For Flush", "1 1")
+    assert "filament_volume_maps" not in first
+    assert second["filament_map_mode"] == "Auto For Match"
+    assert second["filament_maps"] == "1 2"
+    assert second["filament_volume_maps"] == "1 0"
+    # Its other keys stay, and nothing else of the file changes.
+    assert second["bed_type"] == "Cool Plate"
+    assert written.split("<plate>")[1] == TWO_PLATES.split("<plate>")[1]
+
+
+def test_a_project_with_no_mode_or_no_map_writes_none() -> None:
+    for missing in ("filament_map_mode", "filament_map"):
+        partial = {key: value for key, value in AUTO.items() if key != missing}
+        assert state_plate_maps(TWO_PLATES, partial) == TWO_PLATES
+    assert state_plate_maps(TWO_PLATES, {**AUTO, "filament_map": ["1", "two"]}) == TWO_PLATES
+
+
+def test_a_project_with_no_volume_map_writes_the_mode_and_the_map() -> None:
+    partial = {key: value for key, value in AUTO.items() if key != "filament_volume_map"}
+
+    second = _plates(state_plate_maps(TWO_PLATES, partial))[1]
+
+    assert (second["filament_map_mode"], second["filament_maps"]) == ("Auto For Match", "1 2")
+    assert "filament_volume_maps" not in second
+
+
+def test_a_manual_project_leaves_its_plates_alone() -> None:
+    """Bambu Studio's CLI ends with a segmentation fault on a plate that states a manual
+    mode and is sliced by its number (`state_plate_maps` has the measurement)."""
+    for mode in ("Manual", "Nozzle Manual"):
+        assert state_plate_maps(TWO_PLATES, {**AUTO, "filament_map_mode": mode}) == TWO_PLATES
+
+
+def test_the_plate_maps_are_one_entry_to_rezip(tmp_path: Path) -> None:
+    payload = author_two_colours(tmp_path, TWO_PLATES)
+
+    entry = plate_maps_entry(payload, AUTO)
+
+    assert list(entry) == [MODEL_SETTINGS_NAME]
+    assert _plates(entry[MODEL_SETTINGS_NAME].decode())[1]["filament_map_mode"] == "Auto For Match"
+    assert plate_maps_entry(payload, {}) == {}

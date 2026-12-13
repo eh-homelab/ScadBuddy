@@ -95,7 +95,7 @@ export function useFollowedRead(read: () => void, topics: readonly string[]): vo
 }
 
 /** A "Needs you" list that publishes its own changes (backend `core/events.py` `NeedsYouSource`). */
-export type NeedsYouSource = 'flow_grants' | 'home_returns' | 'unknown_trays'
+export type NeedsYouSource = 'flow_grants' | 'home_returns' | 'unknown_trays' | 'mesh_checks'
 
 /** The topic of a "Needs you" list's `needs_you.changed` (backend `core/events.py` `NeedsYouChanged`). */
 export const needsYouTopic = (source: NeedsYouSource) => `needs-you:${source}`

@@ -283,8 +283,8 @@ so it shows exactly what the 3MF will contain, with the bounding box in mm. Then
   are inside the file with the process settings you changed for this model. Bambu Studio
   opens it ready to slice on a PC that has none of those presets installed. Nothing is
   sent or printed. When a print of the output would be refused (for example, a colour
-  has no spool), the download is refused with the same reason. For an output with more
-  than one plate, the spools are chosen for plate 1.
+  has no spool), the download is refused with the same reason. An output with more than
+  one plate keeps every plate, and each colour that any plate prints needs a spool.
 
   Both downloads work on a saved output. After **Generate** they are on. They are also
   on when you open the page again (a reload, a link, **Edit** in History) and an output
@@ -318,6 +318,11 @@ preset itself, then slices and queues through Bambuddy. There is no slicer pipel
 pick or maintain. Pipelines still exist in Bambuddy, but ScadBuddy doesn't use them, and
 **Print** is the only way it prints.
 
+Each file has its own dialog. When you open the dialog for another file, it starts from
+that file's remembered choices: no spool, switch or setting of the file before it carries
+over. ScadBuddy checks and slices the new file only after it has read that file's
+choices.
+
 Top to bottom, the dialog is:
 
 - **Advanced switch.** Off (Simple) by default. Advanced groups its steps into sections
@@ -338,6 +343,21 @@ Top to bottom, the dialog is:
   printer set in Settings, else the first active printer — skipping a remembered or
   Settings printer that is no longer active. Presets are only resolved for the H2C, so
   printing on any other model is refused before anything is sliced.
+  When the chosen printer is not idle, a notice in the dialog says what it does
+  (the job, its progress and the time left) and what **Print** does meanwhile. The notice
+  follows the printer while the dialog is open.
+  - A print over the LAN, while the printer prints or is paused: the print waits in
+    ScadBuddy's queue. It starts when that print has ended and someone says the plate is
+    clear. With **Queue when the printer is busy** off in Settings, the printer refuses a
+    new print, so **Print** is held until the printer has finished.
+  - A print over the LAN, while the printer holds a finished or failed print: with
+    **Queue when the printer is busy** and **Wait for a cleared plate between prints
+    over the LAN** both on, the print waits in ScadBuddy's queue until someone says the
+    plate is clear. Otherwise the notice says to clear the plate first.
+  - A print over the LAN to a printer that is offline: the notice says that ScadBuddy
+    has no report from it. The print fails unless the printer answers when it starts.
+  - A print through Bambuddy: Bambuddy's queue holds the print until the printer is
+    free, or back.
 - **Filament** — a spool-inventory picker. Loaded spools are
   marked with printer and AMS slot and listed first; an unloaded spool is still allowed,
   with a warning to load it first. Each slot's panel has a preset dropdown, in both modes, listing the
@@ -375,6 +395,61 @@ Top to bottom, the dialog is:
   Filament, so a color only a later plate uses gets a spool too.
 - **Print options** — Bambuddy's own queue-item options (manual start, waiting for
   filament, and the rest), remembered per print, per printer or per model as before.
+  The **Options** line and each option's row name the defaults as Bambuddy's only on a
+  print that goes through Bambuddy. On a print over the LAN, and until ScadBuddy knows the
+  route, they say "the defaults". The same holds for the rack's ranking that leaves the
+  pick to whoever sends the print: "Let Bambuddy pick" through Bambuddy, "Let the printer
+  pick" over the LAN.
+- **Repair the mesh** — a switch under Filament, off by default and remembered per
+  model or library file. On, ScadBuddy repairs a copy of the file before the slice: it closes
+  each part, removes loose specks and small floating starts, and trims what dips below
+  the bed. Your file does not change. Under the switch, "In this file" lists what the
+  repair changes. While the repair of a large file runs, the dialog says that it runs
+  and for how long, and the slice summary says that the slice waits for it. A file that is already sliced takes no repair. When the repair
+  cannot run, the switch says why, **Print** is held, and no slice starts. Select
+  **Check again** after a minute, or turn the switch off to print the file as it is. A
+  slice that stops because the repair failed says the same in the slice summary.
+- **Checks** — what ScadBuddy found in the print before the slice. Every finding is
+  advisory: none stops **Print**. (A mesh repair that cannot run is not a finding; it
+  holds **Print** at the switch.) Each has a code, a "Where" line and its sources, and
+  some offer a fix you can preview. With **Repair the mesh** on, the mesh checks read
+  the repaired mesh, and the panel says "Mesh checks: after repair". When the repair did
+  not run on the file, the panel says so with the reason (the repair could not run, the
+  file is too large, the file cannot be read, or ScadBuddy did not lay out the file), and
+  the findings are then of the mesh as found. The mesh checks include:
+  - **SB1004, a part does not start at the bed.** The model is placed by its lowest
+    point. When one part ends a little lower than another, the other part starts above
+    the bed by less than a layer, and its first layer prints over a gap or over a thin
+    skin of the lower part. The finding names both parts. Make the parts end at the same
+    height in the model, or turn on **Repair the mesh**.
+  - **SB1005, parts of the model start in mid-air.** A layer has an island with nothing
+    under it, and supports are off. The finding lists each place: its x and y in the
+    model's own coordinates, its height above the bed and its size, lowest first. Turn on supports (the
+    finding offers that fix), change the model, or turn on **Repair the mesh**, which
+    removes the small ones.
+  - **SB1006, loose pieces too small to print.** A part has specks smaller than one
+    line of filament. They slice as stray dots or not at all. **Repair the mesh**
+    removes them.
+
+  ScadBuddy also runs the mesh checks in the background each time you save an output,
+  so the dialog opens with the result and does not measure the file again. Settings ›
+  Printing › Printing defaults has the switch (**Check each saved output's mesh**, on
+  by default) and the level that counts as a finding (**Notify me from**: warnings and
+  errors by default). A finding you dismissed for the model is not counted. A check
+  that finds something shows under **Needs you** (the bell, and Activity) as **Mesh
+  check**. **Show findings…** opens the findings, where you can open the print dialog
+  for the output, turn on **Repair the mesh** for the model, suppress a finding, or
+  dismiss the notice. No print is held.
+- **Slice summary** — the time and filament of the last slice, under the preview. After
+  a slice, the slicer's own warnings for the plate show here, for example "floating
+  regions". They are advisory, in the same color as a Warning in Checks, and they do not
+  stop **Print**.
+  When a file cannot be laid out for the printer, the slice ends at once and says why:
+  the file cannot be read (it is damaged, or it is not a 3MF that ScadBuddy reads), it is
+  too large, or its layout is one ScadBuddy cannot lay out. The footer shows the same
+  reason and **Print** is held, because a print would stop the same way. For a file that
+  cannot be read, **Print** stays held until a slice of the file succeeds: generate or
+  export the file again.
 - **Project** — file the print under a Bambuddy project. Opened from the Customize page
   it is the page's own picker. In Simple mode the step is hidden, but a "Filed under:
   *project* (change)" line names where the print goes; **change** switches to Advanced

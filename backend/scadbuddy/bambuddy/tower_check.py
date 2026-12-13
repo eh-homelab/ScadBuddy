@@ -19,18 +19,23 @@ so those two keys replace the file's tower places.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import hashlib
 import io
+import logging
 import math
 import threading
 import zipfile
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
+from functools import partial
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, PLATE_FIT_PROBLEM
+from scadbuddy.bambuddy.layout_child import LayoutChildFailedError
 from scadbuddy.bambuddy.prime_tower import (
     PrimeTowerChoice,
     first_value,
@@ -39,17 +44,21 @@ from scadbuddy.bambuddy.prime_tower import (
     tower_asked,
 )
 from scadbuddy.bambuddy.send import (
+    LayoutRefusedError,
     Target,
     _laid_out_for,
+    _refusing,
     _source_bed,
     _tower_on,
     _tower_value,
+    checks_in_child,
     file_tower,
+    laid_out_for,
     plate_filaments,
     written_spot,
 )
 from scadbuddy.core.problems import ApiError
-from scadbuddy.core.tracing import span
+from scadbuddy.core.tracing import span, traced_thread
 from scadbuddy.render.bambu3mf import (
     layout_of,
     plate_origin,
@@ -67,6 +76,8 @@ from scadbuddy.render.plate import (
     tower_footprint,
     tower_reaches,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Why a tower conflicts: it overlaps the objects (with its brim), it stands inside the
 #: "No sparse layers" keep-out of them, or not every extruder reaches it.
@@ -397,6 +408,34 @@ def judge_towers(
     return TowerCheck(conflicts=conflicts, fix=fix)
 
 
+def tower_target(
+    payload: bytes,
+    plate: PlateGeometry,
+    *,
+    choice: PrimeTowerChoice | None,
+    overrides: Mapping[str, object],
+    template: Mapping[str, object],
+) -> Target | None:
+    """What the tower check lays ``payload`` out for: ``plate``, with room for the
+    tower when the print turns on a tower the file states off, and the print's "No
+    sparse layers". ``None`` when there is no tower to judge: no printer chosen, the
+    print turns the tower off (or leaves off a file that states it off), or the file is
+    printed as it is."""
+    if plate.model is None or layout_of(payload) == "as_is":
+        return None
+    asked = tower_asked(choice, overrides)
+    if asked is None and setting_flag(template.get("enable_prime_tower")) is False:
+        asked = False
+    stated_off = stated_tower_off(payload)
+    if asked is False or (asked is None and stated_off):
+        return None
+    return Target(
+        plate,
+        tower_on=stated_off and asked is True,
+        no_sparse_layers=no_sparse_asked(choice, overrides, template),
+    )
+
+
 def tower_check(
     payload: bytes,
     plate: PlateGeometry,
@@ -411,26 +450,109 @@ def tower_check(
     ``print_settings``), judged before the slice. The file is laid out as the send lays
     it out (``send._laid_out_for``), so a tower the send moves is judged where it goes.
 
-    ``None`` when there is no tower to judge: no printer chosen, the print turns the
-    tower off (or leaves off a file that states it off), or the file is printed as it is
-    or does not fit the plate (the plate-fit check says that)."""
-    if plate.model is None or layout_of(payload) == "as_is":
-        return None
-    asked = tower_asked(choice, overrides)
-    if asked is None and setting_flag(template.get("enable_prime_tower")) is False:
-        asked = False
-    stated_off = stated_tower_off(payload)
-    if asked is False or (asked is None and stated_off):
+    ``None`` when there is no tower to judge (:func:`tower_target`), or the file does
+    not fit the plate (the plate-fit check says that). A file whose layout raises is
+    `send.LayoutRefusedError` (#10311), which the print check says as an error.
+    Blocking, with the layout in the caller's thread; :func:`tower_checked` runs the
+    layout where the process's layouts run."""
+    target = tower_target(payload, plate, choice=choice, overrides=overrides, template=template)
+    if target is None:
         return None
     try:
-        laid = _laid_out(
-            payload,
-            plate,
-            stated_off and asked is True,
-            no_sparse_asked(choice, overrides, template),
-        )
+        laid = _refusing(_laid_out, payload, plate, target.tower_on, target.no_sparse_layers)
+    except LayoutRefusedError:
+        raise  # the file cannot be laid out: the run would end the same way
     except ApiError:
         return None  # it does not fit: the plate-fit check and the run say why
+    return _judged(
+        laid, plate, choice=choice, overrides=overrides, template=template, plates=plates
+    )
+
+
+class TowerLayoutBusyError(Exception):
+    """The server did not end the layout a tower check reads: it was too busy
+    (`bambuddy/layout_child.py` `LAYOUT_BUSY_PROBLEM`), or the layout's process gave no
+    answer or could not be started. Nothing was judged, and a later check may judge
+    it."""
+
+
+async def tower_checked(
+    payload: bytes,
+    plate: PlateGeometry,
+    *,
+    choice: PrimeTowerChoice | None,
+    overrides: Mapping[str, object],
+    template: Mapping[str, object],
+    plates: Sequence[int] | None,
+) -> TowerCheck | None:
+    """:func:`tower_check` off the event loop, with the layout where the process's
+    layouts run (#10249): in a process whose layouts are set (`send.use_layouts`, the
+    API's `bambuddy/layout_child.py` `ChildLayouts`) a file that is not small
+    (`send.checks_in_child`) is laid out in a child process, which callers of the same
+    file, plate and tower room share and which the process keeps as a file; the
+    judgement then reads that file in a thread. Any other layout runs in a thread, kept
+    by :data:`_LAID_OUT`.
+
+    A layout that does not fit the plate, and one the server stopped (a file too large
+    for it to lay out), judge nothing, as in :func:`tower_check`: the plate-fit check
+    and the run say why. A file whose layout raises is `send.LayoutRefusedError`
+    (#10311), as in :func:`tower_check`. `TowerLayoutBusyError` when the server was too
+    busy to end the layout, or the layout's process gave no answer or could not be
+    started."""
+    target = await traced_thread(
+        "tower_check.target",
+        partial(
+            tower_target, payload, plate, choice=choice, overrides=overrides, template=template
+        ),
+    )
+    if target is None:
+        return None
+    try:
+        if await asyncio.to_thread(checks_in_child, payload):
+            with span("tower_check.layout") as current:
+                current.set_attribute("scadbuddy.layout.child", True)
+                laid = await laid_out_for(payload, target)
+        else:
+            laid = await asyncio.to_thread(
+                _refusing, _laid_out, payload, plate, target.tower_on, target.no_sparse_layers
+            )
+    except LayoutRefusedError:
+        raise  # the file cannot be laid out: the run would end the same way
+    except (LayoutChildFailedError, OSError) as failed:
+        # The child gave no answer, or could not be started (no memory or process for
+        # it): nothing was laid out and a retry may succeed, as for a busy server.
+        logger.warning("a tower check's layout child failed: %s", type(failed).__name__)
+        raise TowerLayoutBusyError(str(failed)) from None
+    except ApiError as refused:
+        if refused.type == LAYOUT_BUSY_PROBLEM:
+            raise TowerLayoutBusyError(refused.detail) from None
+        if refused.type != PLATE_FIT_PROBLEM:
+            logger.warning("a tower check's layout was refused: %s", refused.detail)
+        return None  # the plate-fit check and the run say why
+    return await traced_thread(
+        "tower_check.judge",
+        partial(
+            _judged,
+            laid,
+            plate,
+            choice=choice,
+            overrides=overrides,
+            template=template,
+            plates=plates,
+        ),
+    )
+
+
+def _judged(
+    laid: bytes,
+    plate: PlateGeometry,
+    *,
+    choice: PrimeTowerChoice | None,
+    overrides: Mapping[str, object],
+    template: Mapping[str, object],
+    plates: Sequence[int] | None,
+) -> TowerCheck | None:
+    """The towers of the laid-out file ``laid``, judged for the chosen tower."""
     try:
         with zipfile.ZipFile(io.BytesIO(laid)) as archive:
             settings = read_project_settings(archive)

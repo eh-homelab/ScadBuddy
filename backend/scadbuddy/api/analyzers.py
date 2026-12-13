@@ -35,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from scadbuddy.analyzers import builtin
 from scadbuddy.analyzers.apply import STALE_PROBLEM, UNVERIFIED_PROBLEM
+from scadbuddy.analyzers.builtin import lay_out_for_plate_fit
 from scadbuddy.analyzers.component import DecisionsDep
 from scadbuddy.analyzers.context import AnalysisContext, AnalysisRequest
 from scadbuddy.analyzers.decisions import DecisionStore, new_decision_id, valid_scope
@@ -49,7 +50,7 @@ from scadbuddy.analyzers.model import (
     diff_digest,
     fingerprint,
 )
-from scadbuddy.analyzers.repaired import judge_repaired
+from scadbuddy.analyzers.repaired import LibraryRead, judge_repaired
 from scadbuddy.analyzers.runner import (
     AnalysisReport,
     AnalyzerInfo,
@@ -76,10 +77,14 @@ from scadbuddy.api.models import require_model_exists
 from scadbuddy.api.params import require_valid_params, schema_of
 from scadbuddy.api.printing import native_filaments
 from scadbuddy.bambuddy.client import client_for
-from scadbuddy.bambuddy.filaments import FilamentOptions
+from scadbuddy.bambuddy.filaments import (
+    FilamentOptions,
+    library_choices_key,
+    output_choices_key,
+)
 from scadbuddy.bambuddy.options import library_options_scope
 from scadbuddy.bambuddy.output_reader import LocalOutputs
-from scadbuddy.bambuddy.print_run import RunRoute, run_route
+from scadbuddy.bambuddy.print_run import RunRoute, refuse_other_source, run_route
 from scadbuddy.bambuddy.print_source import LibrarySource, OutputSource, PrintSource
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
 from scadbuddy.core.events import AnalyzerDecisionEvent, EventBus, emit
@@ -156,6 +161,16 @@ class AnalysisRun(BaseModel):
     target: AnalysisTarget
     request: AnalysisRequest = Field(default_factory=AnalysisRequest)
     detail: Detail = "simple"
+
+
+def _refuse_other_target(target: AnalysisTarget, choices_for: str | None) -> None:
+    """Refuse a request whose choices were made for another output or library file than
+    ``target`` (#10312, `print_run.refuse_other_source`). A configuration target is not
+    checked: the dialog has no key for one."""
+    if target.output_id is not None:
+        refuse_other_source(choices_for, output_choices_key(target.output_id))
+    elif target.library_file_id is not None:
+        refuse_other_source(choices_for, library_choices_key(target.library_file_id))
 
 
 class FixRequest(BaseModel):
@@ -401,6 +416,7 @@ async def analysis_context(
     *,
     stack: AsyncExitStack,
     repair_wait: bool = False,
+    geometry_wait: float | None = None,
 ) -> AnalysisContext:
     """``inventory`` reads the SB spool in a native route's trays; ``reads`` the SB
     spools Bambuddy's path offers (#6262 Task 7). ``stack`` holds the output's 3MF
@@ -411,7 +427,10 @@ async def analysis_context(
     (#10191, `analyzers/repaired.py` `judge_repaired`), by every caller alike: the
     run route, the fix routes and a print's accepted fixes. ``repair_wait`` waits for a
     repair that still runs (a print's accepted fixes, which must be judged); without
-    it the context says the repair is pending."""
+    it the context says the repair is pending. ``geometry_wait`` is how long the mesh's
+    analysis is waited for, in seconds (#10194): past it the context is
+    `geometry_pending`. ``None`` (the fix routes, a print's accepted fixes) waits at
+    most `analyzers/gather.py` `GEOMETRY_WAIT_END_S`."""
     slug, params, meta = await asyncio.to_thread(_subject, target, outputs, catalogue)
     if meta is None and target.output_id is None and slug is not None:
         meta = await _newest_render(slug, params, outputs, schema)
@@ -446,6 +465,7 @@ async def analysis_context(
         native=native,
         reads=reads,
         print_settings=print_settings,
+        geometry_wait=geometry_wait,
         stack=stack,
     )
 
@@ -461,8 +481,11 @@ async def analysis_context(
                     OutputSource(store=outputs, meta=meta, uploads=uploads, settings=settings),
                     warnings=meta.warnings,
                     wait=repair_wait,
+                    geometry_wait=geometry_wait,
                     stack=stack,
                 )
+                # The repaired copy is another file: plate fit's layout is its own (#10249).
+                await lay_out_for_plate_fit(context)
             return context
         async with AsyncExitStack() as held:
             try:
@@ -479,7 +502,14 @@ async def analysis_context(
                     settings=settings,
                     files=served_reads(target.library_file_id, client, native),
                 )
-                await judge_repaired(context, client, source, wait=repair_wait, stack=stack)
+                await judge_repaired(
+                    context,
+                    client,
+                    source,
+                    library=LibraryRead(budget),
+                    wait=repair_wait,
+                    stack=stack,
+                )
             except ApiError as error:
                 # The file's own read says why in `inputs`; the repair adds nothing.
                 logger.info("no mesh repair was read for the analyzers: %s", error.detail)
@@ -556,6 +586,14 @@ def _find_fix(context: AnalysisContext, body: FixRequest) -> tuple[AnalyzerDiagn
     diagnostics, _ = run_checks(context)
     diagnostic = next((row for row in diagnostics if row.key == body.diagnostic_key), None)
     if diagnostic is None:
+        if context.geometry_pending:
+            # #10194: the mesh checks did not run, so a mesh finding is not "not reported
+            # any more". The measurement runs on; the same request sent again reads it.
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "the mesh of this file is still being measured, so this fix cannot be "
+                "checked yet. Try again in a minute.",
+            )
         raise ApiError(
             status.HTTP_404_NOT_FOUND,
             f"{body.diagnostic_key} is not reported for this print (any more)",
@@ -636,6 +674,13 @@ def list_analyzers() -> list[AnalyzerInfo]:
     return describe()
 
 
+#: How long `POST /analyzers/run` waits for the mesh's analysis (#10194), seconds. A
+#: large file's takes longer (measured in `docs/features/print-dialog-and-slicing.md`,
+#: "The check answers before the slow parts"): the report then says
+#: ``geometry_pending``, and the analysis runs on for the next run to read.
+RUN_GEOMETRY_WAIT_S = 3.0
+
+
 @router.post("/run", response_model=AnalysisReport, summary="Run the analyzers")
 async def post_run(
     body: AnalysisRun,
@@ -664,9 +709,13 @@ async def post_run(
     fixes; ``advanced`` adds evidence, locations, explanations, and the suppressed,
     ignored and ``hidden`` findings with the decision behind each.
 
+    While a large file's mesh is still measured, ``geometry_pending`` is true and the
+    mesh checks are in ``skipped``: run again.
+
     With a database that cannot be reached, the analyzers still run;
     ``decisions_available`` is false and ``decisions_reason`` says why.
     """
+    _refuse_other_target(body.target, body.request.choices_for)
     schema = await check(body.target)
     budget = budget_of(state.settings, body.request.read_budget)
     context = await analysis_context(
@@ -685,6 +734,7 @@ async def post_run(
         schema=schema,
         reads=filament.reads,
         stack=stack,
+        geometry_wait=RUN_GEOMETRY_WAIT_S,
     )
     try:
         stored = await asyncio.to_thread(decisions.list, scopes=context.scopes())
@@ -722,6 +772,7 @@ async def post_preview(
     """The fix's whole diff, where each line would land, whether it can be applied yet,
     and the fingerprint an apply confirms against (diff, scope, subject and base).
     Changes nothing."""
+    _refuse_other_target(body.target, body.request.choices_for)
     schema = await check(body.target)
     budget = budget_of(state.settings, body.request.read_budget)
     context = await analysis_context(
@@ -789,6 +840,7 @@ async def post_apply(
     whose target is still unverified (409, ``analyzer-fix-unverified``, naming the §3.2
     items in ``to_verify``); no ``confirm: true`` (428, ``confirmation-required``).
     """
+    _refuse_other_target(body.target, body.request.choices_for)
     schema = await check(body.target)
     budget = budget_of(state.settings, body.request.read_budget)
     context = await analysis_context(

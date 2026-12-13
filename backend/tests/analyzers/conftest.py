@@ -65,8 +65,30 @@ def open_box() -> trimesh.Trimesh:
 
 
 def touching_cubes() -> trimesh.Trimesh:
-    """Two cubes sharing one edge in a single part: that edge is used by four faces."""
+    """Two cubes sharing one edge in a single part: that edge is used by four faces,
+    two of each cube, and each cube is closed."""
     return cast(trimesh.Trimesh, trimesh.util.concatenate([cube(), cube(at=(10, 10, 0))]))
+
+
+def cubes_sharing_an_edge_by_index() -> trimesh.Trimesh:
+    """:func:`touching_cubes` with one vertex per coordinate: the shared edge's four
+    faces name the same two vertex indices."""
+    shared = touching_cubes()
+    shared.merge_vertices()
+    return shared
+
+
+def finned_cube() -> trimesh.Trimesh:
+    """A cube with one more triangle that stands on one of its edges: a wall with no
+    thickness, whose foot is used by three faces."""
+    box = cube()
+    first, second = box.faces[0][:2]
+    tip = box.vertices[first] + (box.vertices[first] - box.centroid)
+    return trimesh.Trimesh(
+        vertices=np.vstack([box.vertices, [tip]]),
+        faces=np.vstack([box.faces, [[first, second, len(box.vertices)]]]),
+        process=False,
+    )
 
 
 def geometry_of(*meshes: trimesh.Trimesh) -> GeometryAnalysis:

@@ -1335,6 +1335,9 @@ export const settings: Settings = {
   // #6868: an empty spool adds its type to the shopping list; stored only, on by default.
   filament_shopping_auto_add_empty: true,
   filament_preset_mirror: true,
+  // #10216: each saved output's mesh is checked in the background; stored only.
+  render_mesh_check: true,
+  render_mesh_check_severity: 'warning',
   // #7156: off holds Bambuddy's auto-add of unknown RFID spools off; stored only, on by default.
   filament_auto_add_unknown_rfid: true,
   // #8574: a paired phone answers its owner's flow questions; stored only, on by default.

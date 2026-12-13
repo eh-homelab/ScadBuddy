@@ -421,6 +421,13 @@ opens every one and seals it again byte for byte).
     dismiss tool (D10). The resolve tool's errors name the Go route's code (`resolveOk`: only a code
     of `RESOLVE_CODES`, #8489), and a 404 with no code says the area `unknown-trays` is off.
     Tests: `test/filament.test.ts`.
+  - Mesh checks (#10216): `src/tools/meshChecks.ts`. `meshCheckOf` reads
+    `GET /api/v1/render-checks/{output_id}` and `get_output` and `render_model` (with
+    `save_output`) add its summary as `mesh_check`: the state (`pending` while the check runs)
+    and the findings of the stored report. A read that fails is said in the answer (`unread`)
+    and does not fail the tool. `get_render_job` says a finished job is checked once it is
+    saved. `list_mesh_checks` (`read`) lists the notices that wait and `dismiss_mesh_check`
+    (`write`) closes one. Tests: `test/meshChecks.test.ts`.
   - Devices (#8244): `device_list` (read), `device_call` (read for `nfc.read`, `code.scan` and
     `camera.capture`; `nfc.write` needs the caller's `outward` tier) and `device_call_confirm`
     (`outward`, `approval: 'none'`) are in `src/tools/devices.ts`, over Go core's device routes
@@ -501,7 +508,12 @@ opens every one and seals it again byte for byte).
     skip unless `SCADBUDDY_TEST_TEMPORAL_DEV_SERVER` names a Temporal CLI (or
     `temporal` is on `PATH`); the `agent` CI job installs the Dockerfile's pinned one.
     The `@temporalio/*` packages take a `^` range on the newest release and lock to one
-    version; Dependabot's `temporal` group moves them together.
+    version; Dependabot's `temporal` group moves them together. `AgentWorker` retries a
+    connection that cannot be made, but a worker that fails while it runs is not started again
+    in the process: `onFailed` stops the service as SIGTERM does (`main.ts` `workerFailed`), so
+    the container restarts. The SDK may not release a failed worker ("Worker still in use"), and
+    a second worker beside it lost activity tasks on prod (#10344; test
+    `test/temporal.worker.test.ts`).
   - The tool-call gate (#1056 phase 5b, spec 2026-10-01 §6.6, plan
     `docs/superpowers/plans/2026-10-08-durable-phase-5b-tool-call-gate.md`) is
     `src/gate/`: request ids (`ids.ts`: `approval:`, `question:`, `durable:<session>:<run>:<tool_use_id>`),
@@ -522,7 +534,11 @@ opens every one and seals it again byte for byte).
     data key (`ai_payload_keys`, sealed under the API's KEK, which re-wraps them at its start
     on rotation). The agent-tools worker and the service's Temporal client carry it; the API
     releases each key (`CrudPayloadKeys`, area `payload-keys`, #5299 step 4, #5342); a call
-    whose key the API does not release is `PayloadKeyUnavailable`. `src/sessions/forget.ts`
+    whose key the API does not release is `PayloadKeyUnavailable`. A client's codec refuses to
+    encode a forgotten subject's payload (`SubjectForgotten`); the workers' codec
+    (`forgotten: 'empty'`) encodes it as a sealed payload with no data, which decodes as
+    `SubjectForgotten`, because the SDK fails the whole worker on an activity completion it
+    cannot encode (#10344). `src/sessions/forget.ts`
     `forgetSubject` (key row, then the workflow, then the rows, all through the API, above) is
     the one way a durable subject is deleted; operators run
     `node dist/forget-subject.js session-<uuid>`. A fork reads its parent's transcript

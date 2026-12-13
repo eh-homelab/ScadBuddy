@@ -97,6 +97,47 @@ FLOATING_REGIONS_REASON = Source(
     supports=["SB1005"],
 )
 
+SHARP_TAIL_RULE = Source(
+    url=f"{_STUDIO_TAG}/src/libslic3r/Support/TreeSupport.cpp#L1304-L1312",
+    title="Bambu Studio TreeSupport.cpp: detect_overhangs, a sharp tail (a floating region)",
+    quote="if (!overlaps(offset_ex(expoly, 0.1 * extrusion_width_scaled), lower_polys) &&",
+    accessed=ACCESSED_TAG,
+    supports=["SB1005"],
+)
+
+EXTRUDABLE_SLICES = Source(
+    url=f"{_STUDIO_TAG}/src/libslic3r/Support/TreeSupport.cpp#L1118-L1119",
+    title="Bambu Studio TreeSupport.cpp: detect_overhangs, what a line can print of a layer",
+    quote=(
+        "// Filter out areas whose diameter that is smaller than extrusion_width, "
+        "but we don't want to lose any details."
+    ),
+    accessed=ACCESSED_TAG,
+    supports=["SB1005"],
+)
+
+SLICE_CLOSING_RADIUS = Source(
+    url=f"{_STUDIO_TAG}/src/libslic3r/PrintConfig.cpp#L6511-L6516",
+    title="Bambu Studio PrintConfig.cpp: slice_closing_radius",
+    quote=(
+        "Cracks smaller than 2x gap closing radius are being filled during the triangle "
+        "mesh slicing."
+    ),
+    accessed=ACCESSED_TAG,
+    supports=["SB1005"],
+)
+
+SLICE_RESOLUTION = Source(
+    url=f"{_STUDIO_TAG}/src/libslic3r/PrintObjectSlice.cpp#L204-L206",
+    title="Bambu Studio PrintObjectSlice.cpp: slice_volumes_inner, each part's outline simplified",
+    quote=(
+        "//BBS: 0.0025mm is safe enough to simplify the data to speed slicing up for "
+        "high-resolution model."
+    ),
+    accessed=ACCESSED_TAG,
+    supports=["SB1005"],
+)
+
 # --- overhangs --------------------------------------------------------------------
 
 SUPPORT_THRESHOLD_ANGLE = Source(

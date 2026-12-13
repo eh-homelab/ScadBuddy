@@ -616,7 +616,7 @@ func TestAPieceIsCommittedThroughASpooledFile(t *testing.T) {
 	spool := t.TempDir()
 	t.Setenv("TMPDIR", spool)
 	h := newHarness(t)
-	for _, kind := range []string{"piece", "output"} {
+	for _, kind := range []string{"piece", "output", "repaired"} {
 		body := bytes.Repeat([]byte(kind+" bytes "), 300_000) // about 3 MiB
 		ticket := ask(body)
 		ticket["kind"] = kind
@@ -972,14 +972,16 @@ func TestARefusedUpload(t *testing.T) {
 		status     int
 		reason     string
 	}{
-		"no credential":                   {"", ask(body), 401, "no_credential"},
-		"another scope":                   {"fleet:crud.fleet", ask(body), 403, "out_of_scope"},
-		"a kind not listed":               {core, map[string]any{"kind": "font", "size": 4, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 422, "kind_not_allowed"},
-		"a piece too large":               {render, map[string]any{"kind": "piece", "size": uploadMax + 1, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 413, "upload_too_large"},
-		"a piece of another caller":       {core, map[string]any{"kind": "piece", "size": 4, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 422, "kind_not_allowed"},
-		"a tag dump of the render worker": {render, ask(body), 422, "kind_not_allowed"},
-		"a photo, which only Put stores":  {core, map[string]any{"kind": "scan_image", "size": 4, "sha256": ask(body)["sha256"], "media_type": "image/jpeg"}, 422, "kind_not_allowed"},
-		"too large":                       {core, map[string]any{"kind": "tag_dump", "size": 64<<10 + 1, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 413, "upload_too_large"},
+		"no credential":                        {"", ask(body), 401, "no_credential"},
+		"another scope":                        {"fleet:crud.fleet", ask(body), 403, "out_of_scope"},
+		"a kind not listed":                    {core, map[string]any{"kind": "font", "size": 4, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 422, "kind_not_allowed"},
+		"a piece too large":                    {render, map[string]any{"kind": "piece", "size": uploadMax + 1, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 413, "upload_too_large"},
+		"a piece of another caller":            {core, map[string]any{"kind": "piece", "size": 4, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 422, "kind_not_allowed"},
+		"a tag dump of the render worker":      {render, ask(body), 422, "kind_not_allowed"},
+		"a slicer's file of the render worker": {render, map[string]any{"kind": "slice", "size": 4, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 422, "kind_not_allowed"},
+		"a repaired file of another caller":    {core, map[string]any{"kind": "repaired", "size": 4, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 422, "kind_not_allowed"},
+		"a photo, which only Put stores":       {core, map[string]any{"kind": "scan_image", "size": 4, "sha256": ask(body)["sha256"], "media_type": "image/jpeg"}, 422, "kind_not_allowed"},
+		"too large":                            {core, map[string]any{"kind": "tag_dump", "size": 64<<10 + 1, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 413, "upload_too_large"},
 	} {
 		status, got := h.post("/uploads", c.credential, c.body)
 		if status != c.status || got["reason"] != c.reason {

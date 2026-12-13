@@ -2,7 +2,7 @@ import { trace } from '@opentelemetry/api'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { useState, type ComponentProps } from 'react'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { api } from '../api/client'
+import { api, printRunPoll } from '../api/client'
 import type { Job, Output, Settings } from '../api/types'
 import { bridge } from '../agent/bridge'
 import { NO_EXTRA, type InputsExtra } from '../lib/inputs'
@@ -393,20 +393,49 @@ describe('keyboard focus and announcements (#967)', () => {
     await waitFor(() => expect(screen.getByTestId('action-status')).toHaveTextContent('Downloaded'))
   })
 
-  it('downloads the project for the printer from its own route (#10164)', async () => {
-    const fetched = vi
-      .spyOn(globalThis, 'fetch')
-      .mockImplementation(() => Promise.resolve(new Response(new Blob(['3mf']))))
+  it('makes the project for the printer as an operation, says so while it runs, then downloads it (#10164, #10194)', async () => {
+    const id = outputs[0]!.id
+    const file = `/api/v1/print/outputs/${id}/printer-exports/${'e'.repeat(64)}/printer.3mf`
+    const operation = {
+      id: 'op1',
+      kind: 'printer_export',
+      subject: `printer_export:${id}`,
+      status: 'running',
+      result: null,
+      error: null,
+      created_at: '2026-12-10T12:00:00Z',
+      finished_at: null,
+    }
+    const made = { name: `name-keychain-${id}-printer.3mf`, url: file, size: 3, sha256: 'e'.repeat(64) }
+    // The operation's read is held, so the wait can be seen.
+    let finish!: (response: Response) => void
+    const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input)
+      if (url.endsWith('/printer-export')) return Promise.resolve(Response.json(operation, { status: 202 }))
+      if (url.endsWith('/operations/op1')) return new Promise((resolve) => (finish = resolve))
+      return Promise.resolve(new Response(new Blob(['3mf'])))
+    })
+    const interval = printRunPoll.intervalMs
+    printRunPoll.intervalMs = 1
+    onTestFinished(() => {
+      printRunPoll.intervalMs = interval
+    })
     const { user } = setup(false, job, outputs[0])
 
     await user.click(screen.getByRole('button', { name: 'Download for printer' }))
 
+    const making = await screen.findByTestId('download-making')
+    expect(making).toHaveAttribute('role', 'status')
+    expect(making).toHaveTextContent(/^Making the file for the printer: \d+:\d\d$/)
+    expect(screen.getByRole('button', { name: 'Download for printer' })).toHaveAttribute('aria-busy', 'true')
+    await waitFor(() => expect(finish).toBeDefined())
+    finish(Response.json({ ...operation, status: 'succeeded', result: made }))
+
     await waitFor(() =>
-      expect(screen.getByTestId('action-status')).toHaveTextContent(
-        `Downloaded name-keychain-${outputs[0]!.id}-printer.3mf.`,
-      ),
+      expect(screen.getByTestId('action-status')).toHaveTextContent(`Downloaded name-keychain-${id}-printer.3mf.`),
     )
-    expect(fetched).toHaveBeenCalledWith(`/api/v1/print/outputs/${outputs[0]!.id}/printer.3mf`)
+    expect(screen.queryByTestId('download-making')).not.toBeInTheDocument()
+    expect(fetched).toHaveBeenCalledWith(file)
   })
 
   it("says why the printer's project was refused", async () => {
@@ -455,7 +484,8 @@ describe('keyboard focus and announcements (#967)', () => {
     }))
     try {
       const held = deferred<Response>()
-      vi.spyOn(globalThis, 'fetch').mockImplementation(() => held.promise)
+      // A copy for each request: a body can be read only once.
+      vi.spyOn(globalThis, 'fetch').mockImplementation(() => held.promise.then((response) => response.clone()))
       const { user } = setup(false, job, outputs[0])
       await user.click(screen.getByTestId('more-actions'))
       await user.click(screen.getByRole('button', { name: 'Download for printer' }))

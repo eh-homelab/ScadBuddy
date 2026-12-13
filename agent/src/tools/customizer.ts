@@ -9,6 +9,7 @@ import { blob, defineTool, idempotencyKey, json, type Tool, type ToolContext, To
 import { DEFAULT_RENDER_LIMITER, renderPrincipal } from './renderLimits.js'
 import { validateParams } from './validate.js'
 import { FETCH_GRANT_HEADER } from './fetchGrant.js'
+import { meshCheckOf } from './meshChecks.js'
 import { page, PAGED, pageInput } from './pagination.js'
 
 // Customizer (issue #251): the schema (with the `// color` and `// font`
@@ -165,6 +166,20 @@ function jobSummary(job: JobStatus) {
   }
 }
 
+/** A finished job has no mesh check of its own: the check is of a saved output (#10216). */
+const UNSAVED_MESH_CHECK = {
+  state: 'not_saved',
+  note: 'the mesh is checked once the job is saved as an output: save it with save_output, then read get_output',
+}
+
+/** The mesh check of the output a render just saved; a save still running has no output yet. */
+async function savedMeshCheck(ctx: ToolContext, output: unknown) {
+  const id = typeof output === 'object' && output !== null ? (output as { id?: unknown }).id : undefined
+  return typeof id === 'string' && OUTPUT_ID.test(id) ? meshCheckOf(ctx, id) : UNSAVED_MESH_CHECK
+}
+
+const OUTPUT_ID = /^[0-9a-f]{32}$/
+
 export const customizerTools: Tool[] = [
   defineTool({
     name: 'get_schema',
@@ -203,6 +218,8 @@ export const customizerTools: Tool[] = [
       "job's outcome (bounding box, colours, parts, warnings, errors). Parameters are validated first; " +
       'set `save_output` to keep the result as an output (needed before plates, 3MF download or printing). ' +
       'If the render outlasts the wait, the still-running job id is returned: poll it with get_render_job. ' +
+      "A saved output's mesh is checked in the background: `mesh_check` says `pending` while that runs, or returns the findings; " +
+      'get_output reads it again. ' +
       'For a template with its own UI (`ui` in get_model), pass `inputs` to keep its state; the output records them.',
     input: z.object({
       slug,
@@ -307,20 +324,26 @@ export const customizerTools: Tool[] = [
         ctx.report?.({ detail: err.message })
         return { ...json({ ...summary, output: null, output_error: toolErrorText(err, 'render_model') }), isError: true }
       }
-      return json({ ...summary, output })
+      return json({ ...summary, output, mesh_check: await savedMeshCheck(ctx, output) })
     },
   }),
 
   defineTool({
     name: 'get_render_job',
     label: 'Check a render job',
-    description: "A render job's current state: status, error, warnings, bounding box, colours, parts and log tail.",
+    description:
+      "A render job's current state: status, error, warnings, bounding box, colours, parts and log tail. A finished job's " +
+      '`mesh_check` says how to get the mesh findings: the mesh is checked once the job is saved as an output ' +
+      '(save_output), and get_output then says `pending` or returns the findings.',
     input: z.object({ job_id: jobId }),
     risk: 'read',
     source:
       "OpenSCAD's output for a model, including echo() text and other messages the model's source controls",
     routes: [],
-    handler: async ({ job_id }, ctx) => json(jobSummary(await getJob(ctx, job_id))),
+    handler: async ({ job_id }, ctx) => {
+      const job = await getJob(ctx, job_id)
+      return json(job.status === 'done' ? { ...jobSummary(job), mesh_check: UNSAVED_MESH_CHECK } : jobSummary(job))
+    },
   }),
 
   defineTool({

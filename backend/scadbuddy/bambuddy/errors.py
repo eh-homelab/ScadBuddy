@@ -33,6 +33,9 @@ NOT_CONFIGURED_PROBLEM = "https://scadbuddy.dev/problems/bambuddy-not-configured
 #: (a proxy's error page, say; R-T7-10). Its own type, so a stored `error_label` says so.
 BAD_BODY_PROBLEM = "https://scadbuddy.dev/problems/bambuddy-bad-body"
 PLATE_FIT_PROBLEM = "https://scadbuddy.dev/problems/plate-does-not-fit"
+#: A layout that ran out of clock time on a busy server (`bambuddy/layout_child.py`,
+#: #10276): nothing was laid out, and the file is not at fault.
+LAYOUT_BUSY_PROBLEM = "https://scadbuddy.dev/problems/layout-busy"
 #: Several library files asked by id and Bambuddy has none: a misrouted base URL more
 #: likely than every file deleted (the names route, #2349). Its own type, so a client can
 #: tell it from a 502 for a Bambuddy that failed (UNAVAILABLE_PROBLEM).
@@ -318,6 +321,13 @@ def is_transient(error: ApiError) -> bool:
         return False
     upstream = error.extensions.get("bambuddy_status")
     return upstream is None or upstream in TRANSIENT_STATUSES
+
+
+def tried_again(error: ApiError) -> bool:
+    """Whether an activity whose effect may run again tries ``error`` again: Bambuddy
+    not answering (:func:`is_transient`), or a layout that a busy server did not end
+    (:data:`LAYOUT_BUSY_PROBLEM`)."""
+    return is_transient(error) or error.type == LAYOUT_BUSY_PROBLEM
 
 
 def map_transport(error: httpx.HTTPError, *, what: str) -> ApiError:

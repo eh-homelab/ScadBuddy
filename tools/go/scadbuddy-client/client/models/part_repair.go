@@ -23,6 +23,14 @@ type PartRepair struct {
 	name *string
 	// The pieces_merged property
 	pieces_merged *int32
+	// The pieces_separated property
+	pieces_separated *int32
+	// The reindexed property
+	reindexed *bool
+	// The seam_moved_mm3 property
+	seam_moved_mm3 *float64
+	// The seam_received_mm3 property
+	seam_received_mm3 *float64
 	// The skipped property
 	skipped PartRepair_PartRepair_skippedable
 	// The specks_mm3 property
@@ -335,6 +343,14 @@ func NewPartRepair() *PartRepair {
 	m.SetFloatingRemovedMm3(&floating_removed_mm3Value)
 	pieces_mergedValue := int32(0)
 	m.SetPiecesMerged(&pieces_mergedValue)
+	pieces_separatedValue := int32(0)
+	m.SetPiecesSeparated(&pieces_separatedValue)
+	reindexedValue := false
+	m.SetReindexed(&reindexedValue)
+	seam_moved_mm3Value := float64(0.0)
+	m.SetSeamMovedMm3(&seam_moved_mm3Value)
+	seam_received_mm3Value := float64(0.0)
+	m.SetSeamReceivedMm3(&seam_received_mm3Value)
 	specks_mm3Value := float64(0.0)
 	m.SetSpecksMm3(&specks_mm3Value)
 	specks_removedValue := int32(0)
@@ -433,6 +449,46 @@ func (m *PartRepair) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		if val != nil {
 			m.SetPiecesMerged(val)
+		}
+		return nil
+	}
+	res["pieces_separated"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetInt32Value()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetPiecesSeparated(val)
+		}
+		return nil
+	}
+	res["reindexed"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetReindexed(val)
+		}
+		return nil
+	}
+	res["seam_moved_mm3"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetFloat64Value()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSeamMovedMm3(val)
+		}
+		return nil
+	}
+	res["seam_received_mm3"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetFloat64Value()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSeamReceivedMm3(val)
 		}
 		return nil
 	}
@@ -543,6 +599,30 @@ func (m *PartRepair) GetPiecesMerged() *int32 {
 	return m.pieces_merged
 }
 
+// GetPiecesSeparated gets the pieces_separated property value. The pieces_separated property
+// returns a *int32 when successful
+func (m *PartRepair) GetPiecesSeparated() *int32 {
+	return m.pieces_separated
+}
+
+// GetReindexed gets the reindexed property value. The reindexed property
+// returns a *bool when successful
+func (m *PartRepair) GetReindexed() *bool {
+	return m.reindexed
+}
+
+// GetSeamMovedMm3 gets the seam_moved_mm3 property value. The seam_moved_mm3 property
+// returns a *float64 when successful
+func (m *PartRepair) GetSeamMovedMm3() *float64 {
+	return m.seam_moved_mm3
+}
+
+// GetSeamReceivedMm3 gets the seam_received_mm3 property value. The seam_received_mm3 property
+// returns a *float64 when successful
+func (m *PartRepair) GetSeamReceivedMm3() *float64 {
+	return m.seam_received_mm3
+}
+
 // GetSkipped gets the skipped property value. The skipped property
 // returns a PartRepair_PartRepair_skippedable when successful
 func (m *PartRepair) GetSkipped() PartRepair_PartRepair_skippedable {
@@ -625,6 +705,30 @@ func (m *PartRepair) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c
 	}
 	{
 		err := writer.WriteInt32Value("pieces_merged", m.GetPiecesMerged())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteInt32Value("pieces_separated", m.GetPiecesSeparated())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteBoolValue("reindexed", m.GetReindexed())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteFloat64Value("seam_moved_mm3", m.GetSeamMovedMm3())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteFloat64Value("seam_received_mm3", m.GetSeamReceivedMm3())
 		if err != nil {
 			return err
 		}
@@ -721,6 +825,26 @@ func (m *PartRepair) SetPiecesMerged(value *int32) {
 	m.pieces_merged = value
 }
 
+// SetPiecesSeparated sets the pieces_separated property value. The pieces_separated property
+func (m *PartRepair) SetPiecesSeparated(value *int32) {
+	m.pieces_separated = value
+}
+
+// SetReindexed sets the reindexed property value. The reindexed property
+func (m *PartRepair) SetReindexed(value *bool) {
+	m.reindexed = value
+}
+
+// SetSeamMovedMm3 sets the seam_moved_mm3 property value. The seam_moved_mm3 property
+func (m *PartRepair) SetSeamMovedMm3(value *float64) {
+	m.seam_moved_mm3 = value
+}
+
+// SetSeamReceivedMm3 sets the seam_received_mm3 property value. The seam_received_mm3 property
+func (m *PartRepair) SetSeamReceivedMm3(value *float64) {
+	m.seam_received_mm3 = value
+}
+
 // SetSkipped sets the skipped property value. The skipped property
 func (m *PartRepair) SetSkipped(value PartRepair_PartRepair_skippedable) {
 	m.skipped = value
@@ -770,6 +894,10 @@ type PartRepairable interface {
 	GetFloatingRemovedMm3() *float64
 	GetName() *string
 	GetPiecesMerged() *int32
+	GetPiecesSeparated() *int32
+	GetReindexed() *bool
+	GetSeamMovedMm3() *float64
+	GetSeamReceivedMm3() *float64
 	GetSkipped() PartRepair_PartRepair_skippedable
 	GetSpecksMm3() *float64
 	GetSpecksRemoved() *int32
@@ -784,6 +912,10 @@ type PartRepairable interface {
 	SetFloatingRemovedMm3(value *float64)
 	SetName(value *string)
 	SetPiecesMerged(value *int32)
+	SetPiecesSeparated(value *int32)
+	SetReindexed(value *bool)
+	SetSeamMovedMm3(value *float64)
+	SetSeamReceivedMm3(value *float64)
 	SetSkipped(value PartRepair_PartRepair_skippedable)
 	SetSpecksMm3(value *float64)
 	SetSpecksRemoved(value *int32)

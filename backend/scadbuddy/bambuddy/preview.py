@@ -34,7 +34,7 @@ from scadbuddy.bambuddy.catalogue import Catalogue
 from scadbuddy.bambuddy.client import BambuddyClient
 from scadbuddy.bambuddy.dispatch import ReuseSlice, SlicePlan, slice_request
 from scadbuddy.bambuddy.filaments import FilamentWarning
-from scadbuddy.bambuddy.models import SliceJob
+from scadbuddy.bambuddy.models import PrinterStatus, SliceJob
 from scadbuddy.bambuddy.nozzle_plan import NozzlePlan
 from scadbuddy.bambuddy.prime_tower import object_conflict_warning
 from scadbuddy.bambuddy.print_run import (
@@ -102,6 +102,11 @@ class SlicePreview(BaseModel):
     filament_changes: int | None = None
     #: A native slice's total percent while it runs; ``None`` before its first beat.
     progress: int | None = None
+    #: A running native slice: True while its prepare activity is pending (the slicer's
+    #: own step; the file's mesh repair is over before the slice is started,
+    #: `send._laid_out_for`), False while it slices or records. None when the read
+    #: cannot say (`slicing.start.SliceState`), and for Bambuddy's slicer.
+    preparing: bool | None = None
     warnings: list[str] = Field(default_factory=list)
     #: ScadBuddy's structured reading of the slice's ``failure`` (#6732): one
     #: ``object-conflict`` for the plate when the slicer refused it with "Object
@@ -138,6 +143,37 @@ async def planned_slice(
     slot_presets: Mapping[int, Sequence[EffectivePreset]] | None = None,
     slot_colours: Mapping[int, str] | None = None,
 ) -> PlannedRun:
+    """:func:`planned_for_printer`'s plan."""
+    planned, _ = await planned_for_printer(
+        client,
+        source,
+        settings,
+        request,
+        native,
+        route=route,
+        title=title,
+        sb=sb,
+        reads=reads,
+        slot_presets=slot_presets,
+        slot_colours=slot_colours,
+    )
+    return planned
+
+
+async def planned_for_printer(
+    client: BambuddyClient | None,
+    source: PrintSource,
+    settings: StoredSettings,
+    request: PrintRunRequest,
+    native: NativeSliceStarter | None,
+    *,
+    route: RunRoute | None = None,
+    title: str | None = None,
+    sb: SbSpools | None = None,
+    reads: SbSpoolReads | None = None,
+    slot_presets: Mapping[int, Sequence[EffectivePreset]] | None = None,
+    slot_colours: Mapping[int, str] | None = None,
+) -> tuple[PlannedRun, PrinterStatus | None]:
     """The run's own layout, upload and presets for ``request``, never into a project.
     ``slot_presets`` and ``slot_colours`` are
     :func:`~scadbuddy.bambuddy.print_run.plan_run`'s.
@@ -150,7 +186,10 @@ async def planned_slice(
     `read_sb_spools`), so it resolves as `/check` judges and as the run will. With no
     ``sb`` (a read that failed, or a quote's preview until #6262 Task 9) it plans on the
     trays alone. On Bambuddy's path the choices are the SB spools ``reads`` reads, as the
-    run's (#6262 Task 7)."""
+    run's (#6262 Task 7).
+
+    With the plan comes the printer's status as the plan read it (``None`` when it could
+    not be read), which is not part of the plan a run records."""
     if source.is_sliced:
         raise ApiError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -200,7 +239,7 @@ async def planned_slice(
     )
     if not planned.plates:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "There is no plate to slice.")
-    return planned
+    return planned, prepared.printer_status
 
 
 async def _start_plate(

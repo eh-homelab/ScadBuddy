@@ -110,6 +110,7 @@ jobs:
           - [ ] Read the release notes for CLI, preset, 3MF and H2C profile changes. Check spec §3's five \`project_settings\` options and the mixed-nozzle-size refusal in \`backend/scadbuddy/bambuddy/resolver.py\`.
           - [ ] Re-measure what \`backend/scadbuddy/slicing/profiles.py\` says of the tree (\`_PER_FILAMENT\`, the include counts) and fix anything that moved here.
           - [ ] Regenerate \`slicing/part_keys.py\`: \`uv run --frozen python scripts/generate_part_keys.py $VERSION\` (in \`backend/\`).
+          - [ ] Regenerate \`slicing/option_types.py\`: \`uv run --frozen python scripts/generate_option_types.py $VERSION\` (in \`backend/\`).
           EOF
           url="$(gh pr create --base main --head "$branch" \
             --title "chore(slicer): bump Bambu Studio to $VERSION" \

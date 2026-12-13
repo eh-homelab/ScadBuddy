@@ -1,5 +1,6 @@
 import { HttpResponse, http } from 'msw'
 import type {
+  AnalysisReport,
   AnalysisRun,
   AnalyzerDecision,
   AnalyzerDiagnostic,
@@ -8,6 +9,7 @@ import type {
   FixApply,
   FixPreview,
   FixRequest,
+  Output,
 } from '../../api/types'
 import {
   analysisReport,
@@ -104,6 +106,15 @@ function record(decision: AnalyzerDecision): void {
   state.decisions = [...state.decisions.filter((row) => !replaced.includes(row)), decision]
   for (const row of replaced) announceDecision(row, 'removed')
   announceDecision(decision, 'recorded')
+}
+
+/**
+ * #10216 — the mesh rules' report of an output with the stored decisions applied, as
+ * `GET /render-checks/{output_id}` answers it (`features/renderChecks.ts`).
+ */
+export function meshReport(output: Output): AnalysisReport {
+  const mesh = state.diagnostics.filter((row) => row.id === openEdgesDiagnostic.id)
+  return analysisReport(output, { plate_id: 1, all_plates: false }, mesh, state.decisions)
 }
 
 /** The decisions stored so far, for a test that answers `/run` with its own findings. */

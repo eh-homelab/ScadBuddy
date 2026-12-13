@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useLocation, useParams } from 'react-router'
-import { api } from '../api/client'
-import { HotendUsagePanel } from '../components/printers/HotendUsagePanel'
+import { HotendUsagePanel, type RackPrinter } from '../components/printers/HotendUsagePanel'
 import { PrinterCard, type SlotTarget } from '../components/printers/PrinterCard'
 import { PrinterList, needsAttention } from '../components/printers/PrinterList'
 import type { WrittenView } from '../components/printers/usePrinterAms'
@@ -9,9 +8,8 @@ import { printerCardId, printerCardPath } from '../components/printers/printerCa
 import { SlotDialog } from '../components/printers/SlotDialog'
 import { usePrintersNow } from '../components/printers/usePrintersNow'
 import { filamentLinks } from '../lib/filamentLinks'
-import { useAsync } from '../lib/useAsync'
 import { NARROW_QUERY, useMediaQuery } from '../lib/useMediaQuery'
-import type { AmsView, BambuddyTargets } from '../api/types'
+import type { AmsView } from '../api/types'
 import { Skeleton } from '@/components/ui/skeleton'
 
 /** The element id the address's hash names; `null` with no hash or one that does not decode. */
@@ -49,22 +47,19 @@ function legacyTarget(hash: string): string | null {
  * later reads do not move it), and a narrow one shows the list alone. Only the selected card is drawn, so only its camera plays. A `#printer-<id>`
  * address goes to `/printers/<id>`. A swatch opens the slot's dialog (`SlotDialog`).
  *
- * Below, each rack hotend's use (`HotendUsagePanel`), read from Bambuddy's printers; with no
- * printer linked to Bambuddy (the page then asks Bambuddy nothing), or no rack, the section
- * does not show. `#hotend-usage` scrolls to it once it
+ * Below, each rack hotend's use (`HotendUsagePanel`), read for each listed printer by its
+ * registry id; with no rack, the section does not show. `#hotend-usage` scrolls to it once it
  * draws, and again once the selected card's slots are read, as the card above it grows then.
  * Once the person scrolls, clicks or presses a key, the page scrolls no more until the next
  * navigation, one to the same address included.
  */
 export function PrintersPage() {
   const { cards, error } = usePrintersNow()
-  // Bambuddy's targets are read only for a shown printer it knows: a LAN-only page makes no Bambuddy call.
-  // A failed printers read lists none, so it asks as well: Bambuddy may still answer.
-  const bambuddyLinked = cards === null ? error !== null : cards.some((card) => card.printer.printer_id !== null)
-  const targets = useAsync(
-    () => (bambuddyLinked ? api.getBambuddyTargets().catch(() => null) : Promise.resolve(null)),
-    [bambuddyLinked],
-  )
+  // #10307: the hotend usage reads each registry printer, by its registry id.
+  const rackPrinters: RackPrinter[] | null =
+    cards === null
+      ? null
+      : cards.map(({ printer }) => ({ id: printer.id, name: printer.name, bambuddyId: printer.printer_id, path: printer.path }))
   const { hash, key } = useLocation()
   const { printerId: addressed } = useParams()
   const narrow = useMediaQuery(NARROW_QUERY)
@@ -176,7 +171,7 @@ export function PrintersPage() {
             </div>
           </div>
         )}
-        <HotendUsageSection targets={targets.data} onDrawn={hotendShown} />
+        <HotendUsageSection printers={rackPrinters} onDrawn={hotendShown} />
       </div>
       <SlotDialog target={slot} onClose={closeSlot} onWrote={wroteSlot} />
     </div>
@@ -185,10 +180,10 @@ export function PrintersPage() {
 
 /** The hotend usage under its own heading, hidden until the panel draws a rack or its failed note. */
 function HotendUsageSection({
-  targets,
+  printers,
   onDrawn,
 }: {
-  targets: BambuddyTargets | null | undefined
+  printers: RackPrinter[] | null
   onDrawn: () => void
 }) {
   const [drawn, setDrawn] = useState(false)
@@ -202,7 +197,7 @@ function HotendUsageSection({
       <h2 id="hotend-usage-title" className="mb-3 text-base font-semibold tracking-tight">
         Hotend usage
       </h2>
-      <HotendUsagePanel targets={targets} onDrawn={panelDrawn} />
+      <HotendUsagePanel printers={printers} onDrawn={panelDrawn} />
     </section>
   )
 }

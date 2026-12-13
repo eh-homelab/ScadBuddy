@@ -11,7 +11,13 @@ IDs follow #284: ``SB0xxx`` the framework, ``SB1xxx`` geometry, ``SB2xxx`` mater
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+import hashlib
+import logging
+import threading
+from collections import OrderedDict
+from collections.abc import Sequence
 
 from scadbuddy.analyzers import sources as src
 from scadbuddy.analyzers.context import AnalysisContext, FilamentSlot
@@ -21,33 +27,54 @@ from scadbuddy.analyzers.model import (
     DiagnosticLocation,
     Evidence,
     Fix,
+    MeshPlace,
     change,
 )
+from scadbuddy.bambuddy.errors import PLATE_FIT_PROBLEM
 from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan
 from scadbuddy.bambuddy.filaments import check as check_filaments
 from scadbuddy.bambuddy.prime_tower import slice_no_sparse, tower_asked, tower_overrides
-from scadbuddy.bambuddy.send import file_tower, plate_filaments
+from scadbuddy.bambuddy.send import (
+    Target,
+    checks_in_child,
+    file_tower,
+    laid_out_for,
+    plate_filaments,
+)
 from scadbuddy.bambuddy.tower_check import chosen_tower
+from scadbuddy.core.problems import ApiError
 from scadbuddy.render.bambu3mf import (
     author_settings,
+    layout_of,
     plates_of,
     replate_3mf,
     stated_tower_off,
 )
 from scadbuddy.render.geometry import (
+    BED_GAP_MIN_MM,
     FLOAT_MAX_LAYERS,
     LAYER_MM,
     OVERHANG_ANGLES,
     SPECK_MM3,
+    FloatingStart,
     MeshEdge,
+    PartGeometry,
 )
 from scadbuddy.render.glb import BoundingBox
-from scadbuddy.render.plate import PlateFitError, TowerSettings, fit_problem, overshoots
+from scadbuddy.render.plate import (
+    PlateFitError,
+    PlateGeometry,
+    TowerSettings,
+    fit_problem,
+    overshoots,
+)
 
 #: Located edges a mesh diagnostic carries per part; the counts are always complete.
 MAX_EDGES_PER_DIAGNOSTIC = 100
 
 # --- SB0001: the framework's own ----------------------------------------------------
+
+logger = logging.getLogger(__name__)
 
 
 def _never(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
@@ -95,7 +122,8 @@ def _mesh(
                     "colour, never on the preview split, whose seams are open by design. "
                     "Common causes in OpenSCAD are coincident faces, zero-thickness walls "
                     "and minkowski()/hull() edge cases. Bambu Studio reports these as "
-                    "named in the sources, and can repair some of them."
+                    "named in the sources, and can repair some of them. An edge where "
+                    "closed solids only touch, each with its own vertices, is not counted."
                 ),
                 location=DiagnosticLocation(
                     kind="mesh",
@@ -130,7 +158,8 @@ NON_MANIFOLD = Analyzer(
     severity="error",
     category="geometry",
     description=(
-        "Edges shared by three or more triangles in a part's closed solid. Error, as "
+        "Edges shared by three or more triangles in a part's closed solid, other than "
+        "edges where closed solids only touch, each with its own vertices. Error, as "
         "Bambu Studio reports them."
     ),
     sources=(src.MESH_DEFECT_SEVERITY, src.FIX_MODEL),
@@ -257,13 +286,24 @@ def _bed_gaps(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
     geometry = context.geometry
     assert geometry is not None
     boxes = {part.part: part.bbox for part in geometry.parts}
+    # The parts that reach the bed: the lowest point of the model is theirs.
+    lowest = [
+        part
+        for part in geometry.parts
+        if part.bbox is not None and part.bbox.min[2] - geometry.bed_z <= BED_GAP_MIN_MM
+    ]
     found: list[AnalyzerDiagnostic] = []
     for gap in geometry.bed_gaps:
         if gap.kind == "gap":
+            below = [part for part in lowest if part.part != gap.part]
+            # One distance for every part in `below`: each ends within `BED_GAP_MIN_MM`
+            # of the lowest point, less than the three decimals the message shows.
             message = (
                 f"The {gap.colour} part starts {gap.distance_mm:.3f} mm above the bed, less "
-                f"than one {LAYER_MM} mm layer: its first layer prints over a gap, or over "
-                "a skin of the part that reaches the bed."
+                f"than one {LAYER_MM} mm layer, because {_named(below)} "
+                f"{gap.distance_mm:.3f} mm lower and the model is placed by its lowest "
+                f"point. The first layer of the {gap.colour} part prints over a gap, or "
+                f"over a skin of {_those(below)}."
             )
             label = "start above the bed"
         else:
@@ -290,6 +330,19 @@ def _bed_gaps(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                     Evidence(
                         label=label, value=round(gap.distance_mm, 4), unit="mm", origin="geometry"
                     ),
+                    *(
+                        [
+                            Evidence(
+                                label="parts that reach the bed",
+                                value=", ".join(
+                                    f"part {part.part} ({part.colour})" for part in below
+                                ),
+                                origin="geometry",
+                            )
+                        ]
+                        if gap.kind == "gap" and below
+                        else []
+                    ),
                     Evidence(
                         label="lowest point of the part",
                         value=round(gap.low_z, 4),
@@ -303,6 +356,28 @@ def _bed_gaps(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
             )
         )
     return found
+
+
+def _named(parts: Sequence[PartGeometry]) -> str:
+    """The parts that reach the bed, as the subject of "ends … lower"."""
+    if not parts:
+        return "another part of the model ends"
+    if len(parts) == 1:
+        return f"the {parts[0].colour} part ends"
+    return f"the {_listed(parts)} parts end"
+
+
+def _those(parts: Sequence[PartGeometry]) -> str:
+    if not parts:
+        return "the part that reaches the bed"
+    if len(parts) == 1:
+        return f"the {parts[0].colour} part"
+    return f"the {_listed(parts)} parts"
+
+
+def _listed(parts: Sequence[PartGeometry]) -> str:
+    colours = [part.colour for part in parts]
+    return f"{', '.join(colours[:-1])} and {colours[-1]}"
 
 
 BED_GAPS = Analyzer(
@@ -357,7 +432,8 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                 severity="info",
                 message=(
                     "The model was not checked for parts that start in mid-air: "
-                    f"{_NOT_CHECKED[geometry.floating_skipped]}."
+                    f"{_NOT_CHECKED[geometry.floating_skipped]}. Where the slicer warns "
+                    "of floating regions, its warning is the one to go by."
                 ),
                 location=DiagnosticLocation(kind="mesh"),
                 evidence=[
@@ -367,17 +443,92 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                 ],
             )
         ]
-    if not geometry.floating_total:
+    found: list[AnalyzerDiagnostic] = []
+    seams = [start for start in geometry.floating_starts if start.kind == "seam"]
+    starts = [start for start in geometry.floating_starts if start.kind != "seam"]
+    count = geometry.floating_total - geometry.floating_seams
+    cut_short = (
+        [Evidence(label="layers checked", value=FLOAT_MAX_LAYERS, origin="geometry")]
+        if geometry.floating_truncated
+        else []
+    )
+    if count:
+        evidence = [
+            Evidence(label="floating starts", value=count, origin="geometry"),
+            *_start_evidence(starts),
+            *cut_short,
+        ]
+        found.append(
+            analyzer.diagnose(
+                message=(
+                    f"{count} place{'s' if count != 1 else ''} in the model start"
+                    f"{'' if count != 1 else 's'} in mid-air: a layer island with nothing "
+                    "under it in the two layers below, and supports are off."
+                ),
+                why=(
+                    f"Each part is cut every {LAYER_MM} mm, as the slicer cuts it, and "
+                    "the parts are joined. Of each layer only what a line can print "
+                    "counts: what is at least a line wide, and what lies within a line "
+                    "width of that. Each island of a layer is looked for in the two "
+                    "layers below. An island with nothing under it prints on air, which "
+                    "Bambu Studio reports as floating regions when supports are off. The "
+                    "mesh repair cuts out only the small ones: a larger one needs "
+                    "supports or another orientation. This check does not know the layer "
+                    "height the print uses. " + _SLICER_DECIDES
+                ),
+                location=_places(starts, count),
+                evidence=evidence,
+                fixes=[_support_fix()],
+            )
+        )
+    if geometry.floating_seams:
+        total = geometry.floating_seams
+        found.append(
+            analyzer.diagnose(
+                key="seam",
+                message=(
+                    f"{total} place{'s' if total != 1 else ''} where one colour starts "
+                    "with nothing under it and holds only to the colour beside it, and "
+                    "supports are off."
+                ),
+                why=(
+                    "The parts together have no island there: the region is joined to "
+                    "another colour in its own layer. Bambu Studio cuts each colour on "
+                    "its own and simplifies its outline before it joins them, so two "
+                    "colours that touch along a finely detailed outline can stay apart "
+                    "in its layer, and it then reports the region as a floating region. "
+                    "The mesh repair gives each small one to the colour beside it for "
+                    "its first layer, so the slicer cuts the two as one. " + _SLICER_DECIDES
+                ),
+                location=_places(seams, total),
+                evidence=[
+                    Evidence(label="starts beside another colour", value=total, origin="geometry"),
+                    *_start_evidence(seams),
+                    *cut_short,
+                ],
+                fixes=[_support_fix()],
+            )
+        )
+    return found
+
+
+#: What both of SB1005's findings say about the slicer's own warning.
+_SLICER_DECIDES = (
+    "The slicer's own cut of a layer can differ from this one where a region is about "
+    "one line wide or a gap is about 0.1 mm: where the slicer warns of floating regions "
+    "and this check lists none, the slicer's warning is the one to go by."
+)
+
+
+def _start_evidence(starts: Sequence[FloatingStart]) -> list[Evidence]:
+    """The lowest start, the smallest, and the first few each with its place."""
+    if not starts:
         return []
-    starts = geometry.floating_starts
-    count = geometry.floating_total
-    smallest = min(start.area_mm2 for start in starts)
-    evidence = [
-        Evidence(label="floating starts", value=count, origin="geometry"),
+    return [
         Evidence(label="lowest", value=round(starts[0].height_mm, 2), unit="mm", origin="geometry"),
         Evidence(
             label="smallest of those located",
-            value=round(smallest, 3),
+            value=round(min(start.area_mm2 for start in starts), 3),
             unit="mm\u00b2",
             origin="geometry",
         ),
@@ -393,27 +544,24 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
             for index, start in enumerate(starts[:MAX_STARTS_LISTED], start=1)
         ),
     ]
-    if geometry.floating_truncated:
-        evidence.append(Evidence(label="layers checked", value=FLOAT_MAX_LAYERS, origin="geometry"))
-    return [
-        analyzer.diagnose(
-            message=(
-                f"{count} place{'s' if count != 1 else ''} in the model start"
-                f"{'' if count != 1 else 's'} in mid-air: a layer island with nothing "
-                "under it in the layer below, and supports are off."
-            ),
-            why=(
-                f"The parts together are cut every {LAYER_MM} mm and each island of a "
-                "layer is looked for in the layer below. An island with nothing under it "
-                "prints on air, which Bambu Studio reports as floating regions when "
-                "supports are off. This check does not know the layer height the print "
-                "uses, and a start smaller than a line width may not be sliced at all."
-            ),
-            location=DiagnosticLocation(kind="mesh", bbox=_union([start.bbox for start in starts])),
-            evidence=evidence,
-            fixes=[_support_fix()],
-        )
-    ]
+
+
+def _places(starts: Sequence[FloatingStart], total: int) -> DiagnosticLocation:
+    """Each start with its own place (#10195), in the box around all of them."""
+    return DiagnosticLocation(
+        kind="mesh",
+        bbox=_union([start.bbox for start in starts]),
+        places=[
+            MeshPlace(
+                bbox=start.bbox,
+                centre=start.centre,
+                height_mm=start.height_mm,
+                area_mm2=start.area_mm2,
+            )
+            for start in starts
+        ],
+        places_total=total,
+    )
 
 
 FLOATING_STARTS = Analyzer(
@@ -423,10 +571,20 @@ FLOATING_STARTS = Analyzer(
     severity="warning",
     category="geometry",
     description=(
-        "Layer islands with nothing under them in the layer below, while supports are "
-        "off. Warning, as Bambu Studio reports floating regions."
+        "Layer islands with nothing under them in the two layers below (what a line "
+        "can print of the layer's exact outline), and starts of one colour that hold "
+        "only to the colour beside them, while supports are off. Warning, as Bambu "
+        "Studio reports floating regions."
     ),
-    sources=(src.FLOATING_REGIONS, src.FLOATING_REGIONS_REASON, src.LAYER_HEIGHT),
+    sources=(
+        src.FLOATING_REGIONS,
+        src.FLOATING_REGIONS_REASON,
+        src.SHARP_TAIL_RULE,
+        src.EXTRUDABLE_SLICES,
+        src.SLICE_CLOSING_RADIUS,
+        src.SLICE_RESOLUTION,
+        src.LAYER_HEIGHT,
+    ),
     check=_floating,
     needs=frozenset({"geometry"}),
     fix_ids=(ENABLE_SUPPORT_FIX,),
@@ -779,6 +937,21 @@ LOW_FILAMENT = Analyzer(
 # --- SB4001: plate fit --------------------------------------------------------------
 
 
+#: The answers of :func:`_multi_plate_problem`'s layouts, by the file's sha256, the
+#: plate, ``tower_on`` and ``no_sparse``, newest last: the dialog reads the checks again
+#: while a measurement is pending, and each read laid the whole file out again (#10289).
+#: An answer is a short text or ``None``, so the bound is a count.
+_PLATE_PROBLEMS: OrderedDict[tuple[str, PlateGeometry, bool, bool], str | None] = OrderedDict()
+PLATE_PROBLEMS_KEPT = 256
+_PLATE_PROBLEMS_LOCK = threading.Lock()
+
+
+def forget_plate_problems() -> None:
+    """Drop the kept layout answers (tests)."""
+    with _PLATE_PROBLEMS_LOCK:
+        _PLATE_PROBLEMS.clear()
+
+
 def _multi_plate_problem(
     context: AnalysisContext, payload: bytes | None, tower_on: bool, no_sparse: bool
 ) -> tuple[int, str | None] | None:
@@ -789,17 +962,100 @@ def _multi_plate_problem(
     and colours; the output's ``bbox_mm`` spans every plate and would misjudge them.
     ``tower_on`` is the send's own (:func:`_tower_room`), and ``no_sparse`` the print's
     "No sparse layers" (``send.Target.no_sparse_layers``).
+
+    A file of one plate is not laid out: :func:`_plate_fit` judges it by its box, and
+    reads no ``problem`` of it. A multi-plate file is laid out once per file, plate and
+    tower choice (:data:`_PLATE_PROBLEMS`), here only when
+    :func:`lay_out_for_plate_fit` did not lay it out first.
     """
     path = context.model_3mf
     plate = context.plate
     if path is None or plate is None or payload is None:
         return None
     count = len(plates_of(path))
+    if count < 2:
+        return count, None
+    key = (hashlib.sha256(payload).hexdigest(), plate, tower_on, no_sparse)
+    with _PLATE_PROBLEMS_LOCK:
+        if key in _PLATE_PROBLEMS:
+            _PLATE_PROBLEMS.move_to_end(key)
+            return count, _PLATE_PROBLEMS[key]
+    problem: str | None = None
     try:
         replate_3mf(payload, plate, tower_on=tower_on, no_sparse_layers=no_sparse)
     except PlateFitError as error:
-        return count, str(error)
-    return count, None
+        problem = str(error)
+    _keep_plate_problem(key, problem)
+    return count, problem
+
+
+def _keep_plate_problem(key: tuple[str, PlateGeometry, bool, bool], problem: str | None) -> None:
+    with _PLATE_PROBLEMS_LOCK:
+        _PLATE_PROBLEMS[key] = problem
+        _PLATE_PROBLEMS.move_to_end(key)
+        while len(_PLATE_PROBLEMS) > PLATE_PROBLEMS_KEPT:
+            _PLATE_PROBLEMS.popitem(last=False)
+
+
+def _layout_to_run(
+    context: AnalysisContext,
+) -> tuple[bytes, tuple[str, PlateGeometry, bool, bool]] | None:
+    """The file and the key of the layout :func:`_multi_plate_problem` would run in its
+    thread for ``context``, when that layout belongs where the process's layouts run
+    (`send.checks_in_child`); ``None`` when there is none to run there. Blocking."""
+    path, plate = context.model_3mf, context.plate
+    if path is None or plate is None or context.output is None or not path.is_file():
+        return None
+    try:
+        if len(plates_of(path)) < 2:
+            return None
+    except Exception:
+        return None  # the check's own read of the file says what is wrong with it
+    payload = path.read_bytes()
+    # Only ScadBuddy's own layout: for it the send's layout (`send._laid_out_for`) is
+    # the replate the check runs, with the same refusal. Another file's is not.
+    if not checks_in_child(payload) or layout_of(payload) != "scadbuddy":
+        return None
+    _, tower_on = _tower_room(context, payload)
+    no_sparse = slice_no_sparse(context.request, context.print_settings)
+    key = (hashlib.sha256(payload).hexdigest(), plate, tower_on, no_sparse)
+    with _PLATE_PROBLEMS_LOCK:
+        if key in _PLATE_PROBLEMS:
+            return None
+    return payload, key
+
+
+async def lay_out_for_plate_fit(context: AnalysisContext) -> None:
+    """Lay a multi-plate output out for plate fit where the process's layouts run
+    (#10249), and keep the answer (:data:`_PLATE_PROBLEMS`), so that
+    :func:`_multi_plate_problem` reads it and lays nothing out in the check's thread.
+    Nothing to do in a process that lays out in threads, for a one-plate or a small
+    file, and for an answer already kept.
+
+    A layout refused for a reason that is not the plate (the server could not lay the
+    file out: `bambuddy/layout_child.py` `LAYOUT_STOPPED_PROBLEM`, `LAYOUT_BUSY_PROBLEM`)
+    leaves plate fit unjudged: the ``plate`` input is then unavailable with that reason,
+    and the check is in the report's ``skipped``."""
+    found = await asyncio.to_thread(_layout_to_run, context)
+    if found is None:
+        return
+    payload, key = found
+    plate, tower_on, no_sparse = key[1], key[2], key[3]
+    try:
+        await laid_out_for(payload, Target(plate, tower_on=tower_on, no_sparse_layers=no_sparse))
+    except ApiError as refused:
+        if refused.type != PLATE_FIT_PROBLEM:
+            context.unavailable["plate"] = refused.detail
+            return
+        _keep_plate_problem(key, refused.detail)
+        return
+    except Exception as error:
+        # The layout raised something else (a file `replate_3mf` cannot read), or its
+        # process gave no answer. Only plate fit is not judged: the other checks run.
+        logger.warning("plate fit's layout failed: %s", type(error).__name__)
+        context.unavailable["plate"] = f"The file could not be laid out for the printer: {error}"
+        return
+    _keep_plate_problem(key, None)
 
 
 def _tower_room(context: AnalysisContext, payload: bytes | None) -> tuple[bool, bool]:

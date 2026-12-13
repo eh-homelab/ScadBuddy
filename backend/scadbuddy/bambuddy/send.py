@@ -82,7 +82,13 @@ from scadbuddy.render.plate import (
 from scadbuddy.render.provenance import content_key
 from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.recolour import recolour_3mf
-from scadbuddy.render.repair import REPAIR_VERSION, repaired_3mf
+from scadbuddy.render.repair import (
+    REPAIR_VERSION,
+    RepairUnavailableError,
+    repaired_3mf,
+    repairer,
+)
+from scadbuddy.render.repair import repaired as mesh_repaired
 from scadbuddy.render.split import ColourPart, normalise_colour
 
 logger = logging.getLogger(__name__)
@@ -539,7 +545,294 @@ def _with_plates(payload: bytes, settings: PlateOverrides | None) -> bytes:
         return payload
 
 
-def _laid_out_for(payload: bytes, target: Target) -> bytes:
+#: The problem ``type`` of a slice, a send, a quote or an export whose mesh repair could
+#: not be run (#10219).
+MESH_REPAIR_FAILED_PROBLEM = "https://scadbuddy.dev/problems/mesh-repair-failed"
+#: Its ``reason``: the one `slicing/mesh_repair.py` `MESH_REPAIR_FAILED` names.
+MESH_REPAIR_FAILED = "mesh_repair_failed"
+#: How often :func:`laid_out_for` asks the repairer for one file when the failure is
+#: worth another ask (`RepairUnavailableError.again`), and the pause between asks.
+REPAIR_TRIES = 3
+REPAIR_RETRY_PAUSE_S = 2.0
+
+
+class MeshRepairNotRunError(ApiError):
+    """The print asks for the mesh repair and the repair could not be run, so nothing
+    was laid out, sliced or sent (#10219). One problem for every caller of
+    :func:`laid_out_for`: it names the repair, the repairer's reason
+    (``repair_detail``) and the way on. An activity that maps an `ApiError` records it
+    as the run's or the operation's error and does not try again (`bambuddy/errors.py`
+    `is_transient` is false for it): the next ask is the user's."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            f"The mesh repair failed, so the file was not sliced or sent: {reason}. "
+            'Try again, or turn off "Repair the mesh" to use the file as it is.',
+            type_=MESH_REPAIR_FAILED_PROBLEM,
+            reason=MESH_REPAIR_FAILED,
+            repair_detail=reason,
+        )
+
+
+def repair_reason(error: RepairUnavailableError) -> str:
+    """Why the repair could not be run, in the repairer's words, as part of a sentence."""
+    said = error.detail if isinstance(error, ApiError) else str(error)
+    return said.strip().rstrip(".") or "the repair could not be run"
+
+
+repair_pause: Callable[[float], Awaitable[None]] = asyncio.sleep
+"""The wait between two asks of the repairer; a test puts its own in its place."""
+
+
+async def _mended(payload: bytes) -> bytes:
+    """``payload`` repaired where the process's repairs run. A failure worth another
+    ask is asked again, at most :data:`REPAIR_TRIES` times; then, and for any other
+    failure at once, `MeshRepairNotRunError`."""
+    for tried in range(1, REPAIR_TRIES + 1):
+        try:
+            mended, report = await mesh_repaired(payload)
+        except RepairUnavailableError as unavailable:
+            if unavailable.again and tried < REPAIR_TRIES:
+                logger.warning("the mesh repair is asked again: %s", repair_reason(unavailable))
+                await repair_pause(REPAIR_RETRY_PAUSE_S)
+                continue
+            raise MeshRepairNotRunError(repair_reason(unavailable)) from None
+        logger.info("mesh repair: %s", report.summary)
+        return mended
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+#: The problem ``type`` of a slice, a send, a quote or an export of a file whose layout
+#: raised (#10311): the file's fault (`LayoutFault`), or a failure of the layout itself.
+LAYOUT_REFUSED_PROBLEM = "https://scadbuddy.dev/problems/layout-refused"
+#: What stopped the layout; the problem's ``reason``.
+LayoutFault = Literal[
+    "layout_unreadable", "layout_unsupported", "layout_too_large", "layout_failed"
+]
+#: The exception classes a layout raises for a fault of the file, each by its module and
+#: ``__qualname__`` (:func:`class_name`): the name is what crosses from a layout's child
+#: process (`bambuddy/layout_child.py` `main`), and the module keeps a class of the same
+#: name elsewhere (``re.error``, ``struct.error``) out. An exception is the fault of the
+#: first of its classes, in its own resolution order, that is listed here; one with no
+#: listed class is ``layout_failed``. ``ValueError`` and ``KeyError`` are what the 3MF
+#: readers raise for content they refuse and for an entry the archive lacks.
+#: `tests/test_layout_refusal.py` holds each class to its fault.
+LAYOUT_FAULTS: dict[str, LayoutFault] = {
+    "scadbuddy.render.bambu3mf.ArchiveTooLargeError": "layout_too_large",
+    "scadbuddy.render.bambu3mf.TooManyTrianglesError": "layout_too_large",
+    "scadbuddy.render.bambu3mf.PaintCodeTooLongError": "layout_too_large",
+    "zipfile.LargeZipFile": "layout_too_large",
+    "scadbuddy.render.geometry.NoSuchPlateError": "layout_unsupported",
+    "scadbuddy.render.bambu3mf.PartSettingsUnwritableError": "layout_unsupported",
+    "builtins.NotImplementedError": "layout_unsupported",
+    "scadbuddy.render.geometry.Unreadable3MFError": "layout_unreadable",
+    "xml.etree.ElementTree.ParseError": "layout_unreadable",
+    "zipfile.BadZipFile": "layout_unreadable",
+    # A damaged compressed entry.
+    "zlib.error": "layout_unreadable",
+    "builtins.UnicodeDecodeError": "layout_unreadable",
+    "json.decoder.JSONDecodeError": "layout_unreadable",
+    "builtins.EOFError": "layout_unreadable",
+    "builtins.KeyError": "layout_unreadable",
+    "builtins.ValueError": "layout_unreadable",
+}
+
+
+def class_name(kind: type) -> str:
+    """``kind`` as :data:`LAYOUT_FAULTS` names a class: its module, then its ``__qualname__``."""
+    return f"{kind.__module__}.{kind.__qualname__}"
+
+
+#: The longest ``layout_detail``: the exception's class and text come from a file that is
+#: not trusted.
+LAYOUT_DETAIL_MAX = 300
+
+
+class LayoutRefusedError(ApiError):
+    """The layout of a file raised, so nothing was sliced or sent (#10311). One problem
+    for every caller of :func:`laid_out_for` (the send, the native copy of a preview
+    slice, a print's plan and an order's quote, the printer export), and for the print
+    check's tower judgement: it names the fault (``reason``) and what the layout said
+    (``layout_detail``), and no service. An activity that maps an `ApiError` records it
+    and does not try again (`bambuddy/errors.py` `tried_again` is false for it): the
+    next attempt would read the same file. A fault of the file is a 422;
+    ``layout_failed`` is a 500, and ScadBuddy's logs hold its traceback."""
+
+    def __init__(self, reason: LayoutFault, said: str) -> None:
+        if reason == "layout_unreadable":
+            code = status.HTTP_422_UNPROCESSABLE_CONTENT
+            detail = (
+                f"This file cannot be read, so it was not sliced or sent ({said}). It is"
+                " damaged, or it is not a 3MF that ScadBuddy can read. Generate or export"
+                " it again."
+            )
+        elif reason == "layout_too_large":
+            code = status.HTTP_422_UNPROCESSABLE_CONTENT
+            detail = (
+                "This file is too large to lay out for the printer, so it was not sliced"
+                f" or sent ({said})."
+            )
+        elif reason == "layout_unsupported":
+            code = status.HTTP_422_UNPROCESSABLE_CONTENT
+            detail = (
+                "This file cannot be laid out for the printer, so it was not sliced or"
+                f" sent ({said})."
+            )
+        else:
+            code = status.HTTP_500_INTERNAL_SERVER_ERROR
+            detail = (
+                "ScadBuddy could not lay this file out for the printer, so it was not"
+                f" sliced or sent ({said}). ScadBuddy's logs say what failed."
+            )
+        super().__init__(
+            code, detail, type_=LAYOUT_REFUSED_PROBLEM, reason=reason, layout_detail=said
+        )
+
+
+def layout_refusal(kinds: Sequence[str], text: str) -> LayoutRefusedError:
+    """The refusal for an exception of the layout whose classes are named ``kinds``
+    (:func:`class_name`), its own first, and whose text is ``text``. What it says names
+    the class without its module."""
+    fault: LayoutFault = next(
+        (LAYOUT_FAULTS[kind] for kind in kinds if kind in LAYOUT_FAULTS), "layout_failed"
+    )
+    named = kinds[0].rpartition(".")[2] if kinds else "Exception"
+    said = " ".join(f"{named}: {text}".split())
+    return LayoutRefusedError(fault, said[:LAYOUT_DETAIL_MAX].rstrip(" :"))
+
+
+def refused_layout(error: Exception) -> LayoutRefusedError:
+    """:func:`layout_refusal` for ``error``, an exception the layout raised here."""
+    return layout_refusal([class_name(each) for each in type(error).__mro__], str(error))
+
+
+def _refusing(layout: Callable[..., bytes], *args: object) -> bytes:
+    """``layout(*args)``, its exception made the layout's refusal
+    (:func:`refused_layout`). An `ApiError` is the layout's own refusal already, and a
+    `MemoryError` is the caller's to say (`print_run.ReadOutOfMemoryError`). Each refusal
+    is logged with its traceback: `LAYOUT_FAULTS` takes a ``ValueError`` or a ``KeyError``
+    for the file's fault, and one that ScadBuddy's own code raised by mistake must still be
+    traceable. A fault of the file is a warning; ``layout_failed``, and an exception that
+    is a ``ValueError`` or a ``KeyError`` itself (no subclass), is an error."""
+    try:
+        return layout(*args)
+    except (ApiError, MemoryError):
+        raise
+    except Exception as error:
+        refusal = refused_layout(error)
+        reason = refusal.extensions["reason"]
+        # A bare ``ValueError`` or ``KeyError`` reads as the file's fault and may be a
+        # mistake of ScadBuddy's own code: an error, so it is seen.
+        own = reason == "layout_failed" or type(error) in (ValueError, KeyError)
+        logger.log(
+            logging.ERROR if own else logging.WARNING,
+            "a layout raised and is refused as %s",
+            reason,
+            exc_info=error,
+        )
+        raise refusal from error
+
+
+class Layouts(Protocol):
+    """Where a process runs its layouts when not in a thread of its own
+    (:func:`use_layouts`)."""
+
+    async def laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
+        """:func:`_laid_out_for`, run outside the caller's process. It raises what
+        :func:`laid_out_for` raises for a layout in a thread: an `ApiError` for the
+        layout's own refusal and for its exception (`LayoutRefusedError`)."""
+        ...
+
+
+_LAYOUTS: Layouts | None = None
+
+
+def use_layouts(layouts: Layouts | None) -> Layouts | None:
+    """Run this process's layouts (:func:`laid_out_for`) where ``layouts`` says; ``None``
+    runs them in a thread of this process again. What it replaces comes back, for the
+    caller to restore. The print worker (#10237) and the API (#10249,
+    `slicing/component.py`) set `bambuddy/layout_child.py` `ChildLayouts`, so their own
+    processes never hold a layout's working memory."""
+    global _LAYOUTS
+    previous, _LAYOUTS = _LAYOUTS, layouts
+    return previous
+
+
+def layouts() -> Layouts | None:
+    """Where this process runs its layouts (:func:`use_layouts`); ``None`` in a thread."""
+    return _LAYOUTS
+
+
+#: The most a 3MF may inflate to, by its own directory, and the most it may weigh, for
+#: a check's layout of it to run in a thread of a process whose layouts are set
+#: (:func:`checks_in_child`). A child process starts in about 3 s (its imports), which
+#: every first check of a file would wait; a thread's layout of a small file takes
+#: milliseconds, and the memory its arena keeps is in proportion to the file. Measured
+#: in `docs/features/print-dialog-and-slicing.md`, "The API lays large files out in a
+#: child process".
+THREAD_LAYOUT_INFLATED = 4 * 1024 * 1024
+THREAD_LAYOUT_BYTES = 1024 * 1024
+
+
+def checks_in_child(payload: bytes) -> bool:
+    """Whether a check's layout of ``payload`` (the tower check's, plate fit's: a
+    :class:`Target` with no colours, so no cover is drawn) runs where the process's
+    layouts run (:func:`use_layouts`): with layouts set, any file but a small one
+    (:data:`THREAD_LAYOUT_INFLATED`, :data:`THREAD_LAYOUT_BYTES`). The inflated size
+    is what the archive's directory states, which reads no entry; a file that cannot
+    be read as an archive is not small. Blocking only for the directory's read."""
+    if _LAYOUTS is None:
+        return False
+    if len(payload) > THREAD_LAYOUT_BYTES:
+        return True
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            inflated = sum(entry.file_size for entry in archive.infolist())
+    except (zipfile.BadZipFile, ValueError):
+        return True
+    return inflated > THREAD_LAYOUT_INFLATED
+
+
+async def laid_out_for(
+    payload: bytes, target: Target, layout: Callable[..., bytes] | None = None
+) -> bytes:
+    """:func:`_laid_out_for` (or the caller's own name for it, ``layout``) off the event
+    loop. A repair the target asks for runs first
+    where the process's repairs run (`render/repair.py` `repairer`, #10190: the render
+    worker, on a deployment), and its file goes to the layout; with no such place the
+    layout's thread runs it. A repair that cannot be run is `MeshRepairNotRunError`
+    (#10219), for the send, the native copy and the printer export alike, and an
+    exception of the layout is `LayoutRefusedError` (#10311). With the
+    process's layouts set (:func:`use_layouts`, #10237) the layout runs there, always as
+    :func:`_laid_out_for`: another ``layout`` is a `TypeError` there."""
+    mended = await _repaired_first(payload, target)
+    layouts = _LAYOUTS
+    if layouts is not None:
+        if layout is not None and layout is not _laid_out_for:
+            # Said rather than dropped: the process's layouts run `_laid_out_for` only.
+            raise TypeError("a process with its layouts set runs no layout of the caller's own")
+        return await layouts.laid_out(payload, target, mended)
+    layout = layout or _laid_out_for
+    if mended is None:
+        return await asyncio.to_thread(_refusing, layout, payload, target)
+    return await asyncio.to_thread(_refusing, layout, payload, target, mended)
+
+
+async def _repaired_first(payload: bytes, target: Target) -> bytes | None:
+    """The repaired file of ``payload`` from the process's repairer (:func:`_mended`),
+    when ``target`` asks for the repair and the file is one the repair takes; else
+    ``None``."""
+    if (
+        target.repair
+        and repairer() is not None
+        and await asyncio.to_thread(layout_of, payload) == "scadbuddy"
+    ):
+        return await _mended(payload)
+    return None
+
+
+def _laid_out_for(payload: bytes, target: Target, mended: bytes | None = None) -> bytes:
     """Lay the 3MF out for ``target`` as whoever laid it out allows (:func:`layout_of`),
     the same for a render and a library file (#1752).
 
@@ -556,7 +849,8 @@ def _laid_out_for(payload: bytes, target: Target) -> bytes:
     stated (:func:`state_nozzles`), and its covers redrawn in those colours
     (:func:`_recoloured_covers`, #6170). ScadBuddy's own file has its parts repaired
     first when the print asks (:attr:`Target.repair`, #10166); an author's file never
-    has. Either way each painted filament is named on a part
+    has; ``mended`` is that repair's file when the caller ran it already
+    (:func:`laid_out_for`). Either way each painted filament is named on a part
     that prints nothing (:func:`hint_painted_slots`, #4013). Anything else comes back
     unchanged, and so takes no settings per part: a ``target`` with some is refused
     (422, :data:`PART_SETTINGS_AS_IS`), as the run refuses it first
@@ -602,8 +896,11 @@ def _laid_out_for(payload: bytes, target: Target) -> bytes:
     if target.repair:
         # Before the replate, which places each object by its new lowest point. The
         # print check's run of the same file is used again (`repaired_3mf`).
-        payload, repaired = repaired_3mf(payload)
-        logger.info("mesh repair: %s", repaired.summary)
+        if mended is not None:
+            payload = mended
+        else:
+            payload, repaired = repaired_3mf(payload)
+            logger.info("mesh repair: %s", repaired.summary)
     try:
         payload = replate_3mf(
             payload,
@@ -1133,7 +1430,7 @@ async def upload_copy(
     # Re-plating is mesh work that took ~23 s on a big output, on the event loop every
     # other request shares (#2354).
     with span("upload.layout", attributes={"scadbuddy.subject": printable.key}):
-        payload = await asyncio.to_thread(_laid_out_for, fetched, target)
+        payload = await laid_out_for(fetched, target)
     folder = folder_id if folder_id is not None else settings.library_folder_id
     project_stem = (
         stem if stem is not None and folder is not None and not is_inbox(folder, settings) else None

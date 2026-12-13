@@ -19,7 +19,7 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
-from scadbuddy.bambuddy.errors import SCOPE_PROBLEM, UNAVAILABLE_PROBLEM
+from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, SCOPE_PROBLEM, UNAVAILABLE_PROBLEM
 from scadbuddy.bambuddy.runs import PrintRunError
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.client import CrudRefusedError
@@ -282,6 +282,8 @@ BAMBUDDY_500 = ApiError(
     502, "Bambuddy answered 500", type_=UNAVAILABLE_PROBLEM, bambuddy_status=500
 )
 SCOPE = ApiError(409, "Bambuddy refused the API key", type_=SCOPE_PROBLEM, bambuddy_status=403)
+#: #10276: a layout that a busy server did not end (`bambuddy/layout_child.py`).
+LAYOUT_BUSY = ApiError(503, "this server was too busy", type_=LAYOUT_BUSY_PROBLEM)
 
 
 async def test_a_crud_refusal_fails_the_run_for_good() -> None:
@@ -309,6 +311,8 @@ async def test_a_crud_refusal_fails_the_run_for_good() -> None:
     [
         (3, GATEWAY_503, True),
         (3, NO_ANSWER, True),
+        (3, LAYOUT_BUSY, True),
+        (1, LAYOUT_BUSY, False),
         (3, REFUSED_CONNECT, True),
         (3, BAMBUDDY_500, False),
         (3, SCOPE, False),

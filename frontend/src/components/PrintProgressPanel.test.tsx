@@ -250,6 +250,15 @@ describe('PrintProgressPanel', () => {
       bambuddy_url: '',
     }
 
+    it('names no Bambuddy for a copy whose printer has no name (#10295)', () => {
+      render(
+        <PrintProgressPanel progress={{ ...lan, copies_detail: [{ printer_name: null, stage: 'running' }] }} polling />,
+      )
+      const copy = screen.getByTestId('print-progress-copy-0')
+      expect(copy).toHaveTextContent('on the printer')
+      expect(copy).not.toHaveTextContent('Bambuddy')
+    })
+
     it.each([
       ['running', 'Printing'],
       ['queued', 'Queued'],

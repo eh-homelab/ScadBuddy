@@ -59,6 +59,9 @@ export function noticeTitle(reason: string): string {
     // #9889 — a flow opened a task with `notify`.
     case 'task':
       return 'A flow asks you'
+    // #10216 — a saved output's background mesh check found something.
+    case 'mesh_check':
+      return 'A mesh check found something'
     default:
       return 'The assistant needs you'
   }

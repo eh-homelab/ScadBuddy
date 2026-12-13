@@ -323,6 +323,7 @@ async def choices_for(
     native: Profiles | None = None,
     refresh_claim: RefreshClaim | None = None,
     reads: SbSpoolReads | None = None,
+    all_plates: bool = False,
 ) -> ChoicesView:
     """The dialog's choices, read in two waves (#2504): ``source`` and the printers
     together, then everything that needs the chosen printer together, its status read
@@ -335,7 +336,9 @@ async def choices_for(
     rack's state is recorded by the second wave, so a failed catalogue read raises after
     it is written, not before (#2907). With ``native`` (the image's profiles) the
     catalogue is theirs (``slicing/catalogue.py``), and no preset is read from Bambuddy.
-    The filament step offers ScadBuddy's own spools, read from ``reads`` (#6262 Task 7)."""
+    The filament step offers ScadBuddy's own spools, read from ``reads`` (#6262 Task 7),
+    for plate 1's slots, or with ``all_plates`` for every slot any plate prints
+    (:func:`~scadbuddy.bambuddy.print_run.filament_options`)."""
     presets = asyncio.ensure_future(
         # A native run's presets are the image's own: nothing read from Bambuddy, and
         # nothing kept under `cache` (#3818 tier A).
@@ -354,6 +357,7 @@ async def choices_for(
             rack=rack,
             reads=reads,
             own_applied=native is not None,
+            all_plates=all_plates,
         )
     finally:
         # A failed source or printer list answers without the catalogue; a catalogue
@@ -374,6 +378,7 @@ async def _choices(
     rack: RackUsage | None,
     reads: SbSpoolReads | None,
     own_applied: bool,
+    all_plates: bool = False,
 ) -> ChoicesView:
     loaded, listed = await asyncio.gather(source, client.printers(), return_exceptions=True)
     ready = settled(loaded)
@@ -396,7 +401,7 @@ async def _choices(
     if printer_id is None:
         read_presets, read = await asyncio.gather(
             presets,
-            filament_options(client, ready, printer_id=None, reads=reads),
+            filament_options(client, ready, printer_id=None, reads=reads, all_plates=all_plates),
             return_exceptions=True,
         )
         catalogue = settled(read_presets)
@@ -407,7 +412,14 @@ async def _choices(
             presets,
             _record_seen(rack, settings.registry_printer(printer_id), reading),
             _last_bed_type(client, printer_id),
-            filament_options(client, ready, printer_id=printer_id, status=reading, reads=reads),
+            filament_options(
+                client,
+                ready,
+                printer_id=printer_id,
+                status=reading,
+                reads=reads,
+                all_plates=all_plates,
+            ),
             return_exceptions=True,
         )
         catalogue = settled(read_presets)
@@ -512,13 +524,14 @@ async def native_choices_for(
     rows: list[PrinterRow],
     held: TrayView | None,
     rack: RackUsage | None = None,
+    all_plates: bool = False,
 ) -> ChoicesView:
     """:func:`choices_for` on a native run (#3818 tier A, plan 2026-10-18 D2-D5), with no
     Bambuddy call: the printers are the registry's ``rows`` that link one, the status is
     ``route``'s from the printer's LAN report (D4), the presets the image's (D5) and the
     filaments the loaded trays with the SB spool ``held`` names in each (D1, #6262). No
     plate is preselected from Bambuddy's archives: the remembered one is, as when those
-    are unreadable."""
+    are unreadable. ``all_plates`` is :func:`choices_for`'s."""
     if profiles is None:
         raise ApiError(http.HTTP_503_SERVICE_UNAVAILABLE, NATIVE_SLICER_UNAVAILABLE)
     assert route.row is not None and route.status is not None, "a native route is a report's"
@@ -530,6 +543,7 @@ async def native_choices_for(
         printer_id=route.printer_id,
         trays_from=status,
         held=held,
+        all_plates=all_plates,
     )
     await record_seen(rack, route.row.id, status)
     printers = [
@@ -568,6 +582,7 @@ async def choices_for_output(
     rack: RackUsage | None = None,
     refresh_claim: RefreshClaim | None = None,
     reads: SbSpoolReads | None = None,
+    all_plates: bool = False,
 ) -> ChoicesView:
     return await choices_for(
         client,
@@ -580,6 +595,7 @@ async def choices_for_output(
         rack=rack,
         refresh_claim=refresh_claim,
         reads=reads,
+        all_plates=all_plates,
     )
 
 

@@ -1524,6 +1524,74 @@ def _pin_plates(model_settings: str, filament_map: FilamentMap) -> str:
     )
 
 
+_WHOLE_NUMBER = re.compile(r"\d+")
+#: The modes in which a person, not the slicer, places each filament
+#: (``s_keys_map_FilamentMapMode``, ``src/libslic3r/PrintConfig.cpp``, v02.09.02.62).
+_MANUAL_MAP_MODES = frozenset({"Manual", "Nozzle Manual"})
+
+
+def _numbers_text(value: Any) -> str | None:
+    """A project's list of whole numbers as a plate writes it; ``None`` for anything else."""
+    if not isinstance(value, list) or not value:
+        return None
+    if not all(isinstance(item, str) and _WHOLE_NUMBER.fullmatch(item) for item in value):
+        return None
+    return " ".join(value)
+
+
+def state_plate_maps(model_settings: str, settings: Mapping[str, Any]) -> str:
+    """``model_settings`` with each ``<plate>`` that states no filament map stating the
+    project's (``settings``): its ``filament_map_mode`` and ``filament_map``, and its
+    ``filament_volume_map`` when it states one, as Bambu Studio writes them when it saves
+    a project (#10229). A plate that states a mode keeps its own, and so does every
+    plate of a project that states no mode or no map, or a manual mode.
+
+    Bambu Studio v02.09.02.62 reads the three into the plate's config
+    (``src/libslic3r/Format/bbs_3mf.cpp``, the ``FILAMENT_MAP_MODE_ATTR``,
+    ``FILAMENT_MAP_ATTR`` and ``FILAMENT_VOL_MAP_ATTR`` branches of the plate metadata
+    reader) and writes them back for each plate whose config has a mode
+    (``_add_model_config_file_to_archive``). A plate that states none takes the
+    project's, each of the three by itself (``PartPlate::get_real_filament_map_mode``,
+    ``get_real_filament_maps``, ``get_real_filament_volume_maps``,
+    ``src/slic3r/GUI/PartPlate.cpp``), so this changes no slice of the file.
+
+    A plate never states a manual mode here. For a plate in "Manual" or "Nozzle Manual"
+    that is sliced by its number, Bambu Studio's CLI takes the maps from its own
+    arguments (``src/BambuStudio.cpp``, the ``fmmManual || fmmNozzleManual`` branch under
+    ``plate_to_slice != 0``) and reads ``filament_map`` there with no check. Measured
+    2026-12-10 with the CLI of 02.09.02.62 on a ten-plate H2C export: ``--slice 1`` ended
+    with return code 0 while only the project stated "Manual", and with a segmentation
+    fault (139) once each plate stated it too."""
+    mode = settings.get("filament_map_mode")
+    extruders = _numbers_text(settings.get("filament_map"))
+    volumes = _numbers_text(settings.get("filament_volume_map"))
+    if not isinstance(mode, str) or not mode or extruders is None:
+        return model_settings
+    if mode in _MANUAL_MAP_MODES:
+        return model_settings
+    lines = (
+        f'  <metadata key="filament_map_mode" value={quoteattr(mode)}/>\n'
+        f'  <metadata key="filament_maps" value="{extruders}"/>\n'
+    )
+    if volumes is not None:
+        lines += f'  <metadata key="filament_volume_maps" value="{volumes}"/>\n'
+
+    def plate(block: re.Match[str]) -> str:
+        head, body, tail = block.groups()
+        own = body.partition("<model_instance")[0]
+        stated = {
+            key.group(1)
+            for tag in _METADATA_TAG.findall(own)
+            if (key := _KEY_ATTRIBUTE.search(tag)) is not None
+        }
+        if "filament_map_mode" in stated:
+            return block.group(0)
+        kept = _PLATE_MAP_METADATA.sub("", body)
+        return head + "\n" + lines + kept.removeprefix("\r\n").removeprefix("\n") + tail
+
+    return _PLATE_BLOCK.sub(plate, model_settings)
+
+
 #: Settings a print writes over its plates' own (#6820): each ``(key, value)`` as a
 #: ``<plate>`` of ``model_settings.config`` states it, sorted by key.
 PlateOverrides = tuple[tuple[str, str], ...]
@@ -1636,6 +1704,24 @@ def with_plate_settings(payload: bytes, settings: PlateOverrides | None) -> byte
     if written == text:
         return payload
     return rezipped(payload, {MODEL_SETTINGS_NAME: written.encode("utf-8")})
+
+
+def plate_maps_entry(payload: bytes, settings: Mapping[str, Any]) -> dict[str, bytes]:
+    """What :func:`rezipped` changes in ``payload`` to apply :func:`state_plate_maps`:
+    its ``model_settings.config``, or nothing when no plate changes, the file has none,
+    or it cannot be read or written (:class:`PartSettingsUnwritableError`'s cases)."""
+    try:
+        text = _model_settings_text(payload)
+        if text is None:
+            return {}
+        _parsed_model_settings(text)
+        written = state_plate_maps(text, settings)
+        if written == text:
+            return {}
+        _parsed_model_settings(written)
+    except PartSettingsUnwritableError:
+        return {}
+    return {MODEL_SETTINGS_NAME: written.encode("utf-8")}
 
 
 #: Process settings for the parts of one filament slot (#5571), by slot from 1: each

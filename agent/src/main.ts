@@ -693,8 +693,12 @@ const flowBlobs = payloadKeys ? new CrudFlowBlobs(config.backendUrl, payloadKeys
 const payloadStore = config.payloadDir ? new FilePayloadStore(config.payloadDir) : undefined
 const dataConverter = payloadKeys ? subjectDataConverter(payloadKeys, payloadStore) : undefined
 // The worker also moves failures' messages into payloads, so the codec seals them (5c Ruling 11).
-const workerDataConverter = dataConverter
-  ? { ...dataConverter, failureConverterPath: fileURLToPath(new URL('./temporal/failureConverter.js', import.meta.url)) }
+// A worker encodes a forgotten subject's payloads as empty sealed ones; a client refuses them (#10344).
+const workerDataConverter = payloadKeys
+  ? {
+      ...subjectDataConverter(payloadKeys, payloadStore, { forgotten: 'empty' }),
+      failureConverterPath: fileURLToPath(new URL('./temporal/failureConverter.js', import.meta.url)),
+    }
   : undefined
 // Package copies no turn has used for a week (#2395): the shared ones on the payload
 // volume, and this pod's own copies without their http servers. Every hour.
@@ -966,6 +970,7 @@ const temporalWorker =
   role.sharedWorkers && temporal && operationStore && turnToolDeps && durableToolDeps
     ? AgentWorker.start({
         before: untilReady,
+        onFailed: workerFailed,
         address: temporal.address,
         namespace: config.temporalNamespace,
         // Polled as this replica: a poller listing names it (affinity.ts `liveHostQueues`, pluginSessions.ts).
@@ -1025,6 +1030,7 @@ const sessionWorker =
   role.sharedWorkers && temporal
     ? AgentWorker.start({
         before: untilReady,
+        onFailed: workerFailed,
         address: temporal.address,
         namespace: config.temporalNamespace,
         taskQueue: SESSION_QUEUE,
@@ -1048,6 +1054,7 @@ const hostWorkers =
   temporal && operationStore && turnToolDeps
     ? startHostWorkers({
         before: untilReady,
+        onFailed: workerFailed,
         address: temporal.address,
         namespace: config.temporalNamespace,
         identity: replicaIdentity(),
@@ -1356,8 +1363,24 @@ const server = serve({ fetch: (app ?? health!).fetch, hostname: '0.0.0.0', port:
 
 // Drain the listener first (bounded, see shutdown.ts), then the last publishes,
 // then exit: non-zero when the drain timed out and requests were cut.
+let stopping: Promise<void> | undefined
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-  process.once(signal, () => void stop())
+  process.once(signal, () => void stopOnce())
+}
+
+/** One stop for a signal and a failed worker alike. */
+function stopOnce(): Promise<void> {
+  stopping ??= stop()
+  return stopping
+}
+
+/**
+ * A Temporal worker that failed while it ran is not started again in this process (AgentWorker
+ * `onFailed`, #10344): the service stops as on SIGTERM, and Kubernetes starts the container again.
+ */
+function workerFailed(): void {
+  console.error('agent: a Temporal worker failed; stopping so the container restarts')
+  void stopOnce()
 }
 
 async function stop(): Promise<void> {

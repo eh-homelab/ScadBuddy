@@ -9,11 +9,13 @@ choose from here. The send bar only uploads (#312); this is the only path that p
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -66,6 +68,7 @@ from scadbuddy.bambuddy.filament_profiles import (
 )
 from scadbuddy.bambuddy.filaments import (
     MAX_PLATES,
+    ChoicesFor,
     FilamentOptions,
     FilamentPlan,
     FilamentWarning,
@@ -168,6 +171,8 @@ from scadbuddy.bambuddy.resolver import (
 from scadbuddy.bambuddy.send import (
     PART_SETTINGS_AS_IS,
     PART_SETTINGS_UNWRITABLE,
+    LayoutRefusedError,
+    repair_reason,
     request_scope,
     resolve_print_options,
 )
@@ -179,7 +184,7 @@ from scadbuddy.bambuddy.supports import (
     wanted_settings,
     without_overridden,
 )
-from scadbuddy.bambuddy.tower_check import TowerCheck, tower_check
+from scadbuddy.bambuddy.tower_check import TowerCheck, TowerLayoutBusyError, tower_checked
 from scadbuddy.bambuddy.trays import (
     colour_word,
     held_tray_plan,
@@ -264,11 +269,19 @@ from scadbuddy.render.bambu3mf import (
 from scadbuddy.render.plate import plate_for
 from scadbuddy.render.repair import (
     RepairReport,
+    RepairUnavailableError,
     kept_repair,
     kept_report,
     repair_key,
     repaired_3mf,
+    repairer,
     too_large_to_keep,
+)
+from scadbuddy.render.repair import (
+    repaired as mesh_repaired,
+)
+from scadbuddy.render.repair import (
+    started_at as repair_started_at,
 )
 from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.own_presets import sb_ref
@@ -431,6 +444,13 @@ class PrintRunRequest(BaseModel):
     #: Repair the file's meshes before the slice (#10166): the "Repair the mesh" switch
     #: (`render/repair.py`). Omitted is off. Only a file ScadBuddy laid out is repaired.
     repair_mesh: bool | None = None
+    #: The source these choices were read and made for (#10312): ``output:<output id>``
+    #: or ``library:<file id>``, as the print dialog keys its sources. A route that takes
+    #: the request for another source refuses it (:func:`refuse_other_source`). Omitted is
+    #: not checked. A route that keeps a request to run it later drops it (a batch step,
+    #: `batches/store.py` `BatchChoice`; an order item's print, `orders/printing.py`
+    #: `ItemPrintRequest`): the kept request runs for that route's own source.
+    choices_for: ChoicesFor | None = None
     #: Accepted analyzer fixes this print applies (#284), by the decision id
     #: ``POST /analyzers/fixes/apply`` answered (``accepted_changes[].decision_id`` on a
     #: run). Before the run starts each is checked again against this request: one no
@@ -1070,6 +1090,27 @@ class RunRefusalError(ApiError):
         super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, detail, type_=type_, **extensions)
 
 
+#: A request whose choices were made for another source than the route's (#10312).
+CHOICES_SOURCE_PROBLEM = "https://scadbuddy.dev/problems/choices-for-another-source"
+
+
+def refuse_other_source(choices_for: str | None, source: str) -> None:
+    """Refuse a request whose ``choices_for`` names another source than ``source``, the
+    route's own (`filaments.output_choices_key`, `library_choices_key`): a client that
+    sends one file's choices to another file would print it with the wrong spools and
+    settings (#10312). A request that states none is not checked."""
+    if choices_for is None or choices_for == source:
+        return
+    raise RunRefusalError(
+        "These print choices were made for another file, so nothing was done with them."
+        " Open the print dialog again and choose for this file.",
+        type_=CHOICES_SOURCE_PROBLEM,
+        reason="choices_for_another_source",
+        choices_for=choices_for,
+        source=source,
+    )
+
+
 class UnknownSpoolLoadedError(RunRefusalError):
     """A printer holds a tray that reports a spool no SB spool holds (#7143). The run
     refuses before it uploads anything. ``refs`` name the trays, for the dialog."""
@@ -1273,8 +1314,13 @@ class PrintCheck(BaseModel):
     slot_inexact: dict[SlotId, list[str]] = Field(default_factory=dict)
     #: The prime tower on each plate printed, judged before the slice by the tower this
     #: request chooses (#6758, :func:`check_tower`), with a fix the dialog and the agent
-    #: send as process overrides. ``None`` when there is no tower to judge.
+    #: send as process overrides. ``None`` when there is no tower to judge, and while
+    #: it is still judged (``prime_tower_pending``).
     prime_tower: TowerCheck | None = None
+    #: The tower is still judged (the file's layout outlasted
+    #: :data:`CHECK_TOWER_WAIT_S`, #10194), so this check has no ``prime_tower``: check
+    #: again. The rest of the check is whole.
+    prime_tower_pending: bool = False
     #: What "Repair the mesh" changes in the file (#10166, :func:`check_repair`); ``None``
     #: when the request does not ask for it, there is no file to repair, or the repair
     #: is still running (``mesh_repair_pending``).
@@ -1282,6 +1328,13 @@ class PrintCheck(BaseModel):
     #: The file's repair is still running (it outlasted :data:`CHECK_REPAIR_WAIT_S`), so
     #: this check has no ``mesh_repair`` and judged no ``prime_tower``: check again.
     mesh_repair_pending: bool = False
+    #: When the run of that repair started (#10194), only with ``mesh_repair_pending``:
+    #: the run every check and every API replica waits for, not this check's own wait.
+    mesh_repair_started_at: datetime | None = None
+    #: How long that run had run when this check answered, in seconds, only with
+    #: ``mesh_repair_pending``. A client counts on from it, so its clock need not agree
+    #: with the server's.
+    mesh_repair_running_s: float | None = None
     #: The process values of each slot's ScadBuddy filament preset that the slice applies
     #: (#9992), for the plate the check covers; only a slot that has some is listed. On a
     #: copy with a painted part on the plate, the slice writes no per-part value
@@ -1729,11 +1782,15 @@ CHECK_REPAIR_WAIT_S = 5.0
 #: The repairs the checks started and that still run, by the file's
 #: `render/repair.py` `repair_key`.
 _CHECK_REPAIRS: dict[str, asyncio.Task[tuple[bytes, RepairReport]]] = {}
+#: When each of those was started here. The repairer's own time of the run
+#: (`render/repair.py` `started_at`) is used before this one.
+_CHECK_REPAIR_STARTS: dict[str, datetime] = {}
 
 
 def _repair_ended(key: str, ended: asyncio.Task[tuple[bytes, RepairReport]]) -> None:
     if _CHECK_REPAIRS.get(key) is ended:
         del _CHECK_REPAIRS[key]
+        _CHECK_REPAIR_STARTS.pop(key, None)
     if not ended.cancelled() and ended.exception() is not None:
         # Read here, so a failure no check waited for is logged once, with its cause.
         logger.error("the mesh repair for a print check failed", exc_info=ended.exception())
@@ -1749,6 +1806,14 @@ class RepairChecked(NamedTuple):
     #: The repaired file, for the tower check to lay out; ``None`` with no report, and
     #: for a repaired file too large to keep (`render/repair.py` `REPAIRED_LARGEST`).
     repaired: bytes | None = None
+    #: When the run that is ``pending`` started; ``None`` when nothing is pending.
+    started_at: datetime | None = None
+
+    def running_s(self) -> float | None:
+        """How long the pending run has run, in seconds."""
+        if self.started_at is None:
+            return None
+        return max(0.0, (datetime.now(UTC) - self.started_at).total_seconds())
 
 
 class RepairAsked(Protocol):
@@ -1767,6 +1832,9 @@ async def check_repair(
     still runs, and the repaired file. There is no report when the request does not ask
     for the repair, for a sliced file, for one with no bytes, and while the repair runs.
 
+    The repair runs where the process's repairs run (`render/repair.py` `repairer`,
+    #10190: on a deployment the render worker, which every API replica and the print
+    worker share one run and one kept file of), else in a thread here.
     The check never runs the repair in its own time: it starts it, waits
     :data:`CHECK_REPAIR_WAIT_S`, and answers pending when the repair takes longer. That
     repair runs on, and each later check waits for the same one. The repaired file goes
@@ -1775,7 +1843,11 @@ async def check_repair(
     run; a file whose kept repair was dropped for newer ones is repaired again, as a
     pending check. A repaired file too large to keep (`REPAIRED_LARGEST`) keeps its
     report only: a later check answers that report and starts no repair, each check's
-    tower check lays out the file as found, and the send repairs it again."""
+    tower check lays out the file as found, and the send repairs it again. A repair the
+    process's repairer could not run (`RepairUnavailableError`) is the report
+    ``skipped: unavailable`` with the repairer's reason as its ``detail`` and no
+    repaired file, kept nowhere: the next check asks again. :func:`repair_errors`
+    makes it one of the check's ``errors`` (#10219)."""
     if request.repair_mesh is not True or source.is_sliced:
         return RepairChecked()
     payload = await source.fetched_3mf(client)
@@ -1794,17 +1866,49 @@ async def check_repair(
             return RepairChecked(report_only, False, None)
         running = asyncio.create_task(
             traced_thread("print_check.mesh_repair", repaired_3mf, payload)
+            if repairer() is None
+            else mesh_repaired(payload)
         )
         _CHECK_REPAIRS[key] = running
+        _CHECK_REPAIR_STARTS[key] = datetime.now(UTC)
         running.add_done_callback(partial(_repair_ended, key))
     done, _ = await asyncio.wait({running}, timeout=CHECK_REPAIR_WAIT_S)
     if not done:
-        return RepairChecked(pending=True)
-    repaired, report = running.result()
+        # The run's own start where the repairer read it (one run for every replica),
+        # else when this process started the repair.
+        started = repair_started_at(key) or _CHECK_REPAIR_STARTS.get(key)
+        return RepairChecked(pending=True, started_at=started)
+    try:
+        repaired, report = running.result()
+    except RepairUnavailableError as unavailable:
+        # The check goes on with the file as found, says the repair was not run and
+        # holds Print (`repair_errors`); a print runs the repair itself, and fails
+        # while it cannot.
+        logger.warning("a print check's mesh repair could not be run: %s", unavailable)
+        return RepairChecked(
+            RepairReport(skipped="unavailable", detail=repair_reason(unavailable)), False, None
+        )
     if too_large_to_keep(repaired):
         # Every check of such a file judges the tower on the file as found.
         return RepairChecked(report, False, None)
     return RepairChecked(report, False, repaired)
+
+
+def repair_errors(repair: RepairChecked) -> list[str]:
+    """What a check refuses the print for when the repair it asks for could not be run
+    (#10219): the print would end with `send.MeshRepairNotRunError` at its slice, so
+    the dialog holds Print and starts no preview slice, as for any other of the
+    check's ``errors``. Empty for every other end of :func:`check_repair`: a file the
+    repair left as it is for its size, its layout or a failed read prints as found."""
+    report = repair.report
+    if report is None or report.skipped != "unavailable":
+        return []
+    reason = report.detail or "the repair could not be run"
+    return [
+        "The mesh repair could not run, so this print cannot start with "
+        f'"Repair the mesh" on: {reason}. '
+        'Check again in a minute, or turn off "Repair the mesh" to print the file as it is.'
+    ]
 
 
 async def check_tower(
@@ -1828,18 +1932,213 @@ async def check_tower(
     payload = repaired if repaired is not None else await source.fetched_3mf(client)
     if payload is None:
         return None
-    return await traced_thread(
-        "print_check.tower_check",
-        partial(
-            tower_check,
+    with span("print_check.tower_check"):
+        return await tower_checked(
             payload,
             plate_for(printer_model),
             choice=request.prime_tower,
             overrides=tower_overrides(request),
             template=source.print_settings,
             plates=request.asked_plates(),
-        ),
-    )
+        )
+
+
+#: How long a print check waits for the tower's judgement (#10194), seconds. The
+#: layout of a large file takes longer (measured in `docs/features/print-dialog-and-slicing.md`,
+#: "The check answers before the slow parts"): the check then answers
+#: ``prime_tower_pending``, and the judgement goes on for the next check to read.
+CHECK_TOWER_WAIT_S = 3.0
+#: The tower judgements the checks started, by what decides them (:func:`_tower_key`):
+#: the ones that still run, and the ones that ended after their check stopped waiting,
+#: kept until a check reads them. At most :data:`TOWERS_KEPT`, the oldest ended first out.
+_TowerKey = tuple[str, str, str]
+_CHECK_TOWERS: OrderedDict[_TowerKey, asyncio.Task[TowerCheck | None]] = OrderedDict()
+TOWERS_KEPT = 32
+#: How many judgements may run at one time. A judgement lays out the whole file (in a
+#: child process or a thread, `tower_check.tower_checked`) and outlives its request,
+#: and each tower choice the dialog sends is a new one.
+#: Past this, a check answers pending and starts nothing; a later check starts it.
+TOWERS_RUNNING = 2
+#: The judgements whose work still runs, whatever :data:`_CHECK_TOWERS` holds: the cap
+#: counts these. A judgement is never cancelled, because a cancel would end the task
+#: and leave a layout's thread running uncounted. So a judgement leaves this set only
+#: when its work has ended.
+_TOWER_WORK: set[asyncio.Task[TowerCheck | None]] = set()
+#: The checks that wait for each judgement now.
+_TOWER_WAITERS: Counter[_TowerKey] = Counter()
+
+
+#: How long a judgement that the file's layout refused (`send.LayoutRefusedError`) answers
+#: the next checks of the same file, printer and tower choices, seconds (#10311). The
+#: dialog reads the check again with each settled choice, and the file is as damaged each
+#: time: within this time no layout runs for it again.
+TOWER_REFUSAL_KEPT_S = 60.0
+#: Those refusals, with when each was made (:data:`tower_clock`); at most
+#: :data:`TOWERS_KEPT`, the oldest first out.
+_TOWER_REFUSALS: OrderedDict[_TowerKey, tuple[float, str]] = OrderedDict()
+tower_clock: Callable[[], float] = time.monotonic
+"""The clock a kept refusal ages by; a test puts its own in its place."""
+
+
+def _kept_refusal(key: _TowerKey) -> str | None:
+    """The refusal kept for ``key`` while it is younger than
+    :data:`TOWER_REFUSAL_KEPT_S`; an older one is dropped."""
+    kept = _TOWER_REFUSALS.get(key)
+    if kept is None:
+        return None
+    if tower_clock() - kept[0] >= TOWER_REFUSAL_KEPT_S:
+        del _TOWER_REFUSALS[key]
+        return None
+    return kept[1]
+
+
+def _keep_refusal(key: _TowerKey, refusal: str) -> None:
+    _TOWER_REFUSALS[key] = (tower_clock(), refusal)
+    _TOWER_REFUSALS.move_to_end(key)
+    while len(_TOWER_REFUSALS) > TOWERS_KEPT:
+        _TOWER_REFUSALS.popitem(last=False)
+
+
+def forget_tower_checks() -> None:
+    """Drop every tower judgement a check started or kept, and every kept refusal. A
+    judgement that still runs stays counted until it ends."""
+    _CHECK_TOWERS.clear()
+    _TOWER_WAITERS.clear()
+    _TOWER_REFUSALS.clear()
+
+
+class TowerChecked(NamedTuple):
+    """What :func:`check_tower_soon` found."""
+
+    #: The judgement; ``None`` with no tower to judge, and while ``pending``.
+    check: TowerCheck | None = None
+    #: The judgement still runs.
+    pending: bool = False
+    #: Why the file could not be laid out for the judgement (`send.LayoutRefusedError`,
+    #: #10311), in the refusal's words; ``None`` when it was.
+    refused: str | None = None
+
+
+def tower_errors(tower: TowerChecked) -> list[str]:
+    """What a check refuses the print for when the file's layout raised (#10311): the
+    print would end with the same `send.LayoutRefusedError` at its plan, so the dialog
+    holds Print and starts no preview slice. Empty for every other end of
+    :func:`check_tower_soon`."""
+    return [] if tower.refused is None else [tower.refused]
+
+
+def _tower_key(
+    payload: bytes, request: PrintRunRequest, source: PrintSource, model: str
+) -> _TowerKey:
+    """What decides :func:`check_tower`'s answer for ``payload``. Blocking (a hash)."""
+    asked = {
+        "choice": None
+        if request.prime_tower is None
+        else request.prime_tower.model_dump(mode="json"),
+        "overrides": tower_overrides(request),
+        "template": source.print_settings,
+        "plates": request.asked_plates(),
+    }
+    return repair_key(payload), model, json.dumps(asked, sort_keys=True, default=str)
+
+
+def _tower_ended(key: _TowerKey, ended: asyncio.Task[TowerCheck | None]) -> None:
+    if ended.cancelled():
+        failure = None
+    else:
+        # A file that cannot be laid out is an answer (`TowerChecked.refused`), kept as
+        # one until a check reads it.
+        failure = ended.exception()
+        failure = None if isinstance(failure, LayoutRefusedError) else failure
+    if isinstance(failure, TowerLayoutBusyError):
+        # Nothing was judged and nothing is wrong with the file: not kept, so the next
+        # check of the key starts the layout again.
+        if _CHECK_TOWERS.get(key) is ended and not _TOWER_WAITERS[key]:
+            del _CHECK_TOWERS[key]
+    elif failure is not None:
+        # The exception is read here, so asyncio does not report it as never retrieved.
+        # A check that waits raises it to its own request, which logs it, so the
+        # judgement is dropped. With no check waiting it is logged here and kept: the
+        # next check of the key raises it, and does not start a judgement that fails
+        # the same way at each poll.
+        if _TOWER_WAITERS[key]:
+            if _CHECK_TOWERS.get(key) is ended:
+                del _CHECK_TOWERS[key]
+        else:
+            logger.error("a print check's tower judgement failed", exc_info=failure)
+    kept = [each for each, task in _CHECK_TOWERS.items() if task.done()]
+    for each in kept[: max(0, len(_CHECK_TOWERS) - TOWERS_KEPT)]:
+        del _CHECK_TOWERS[each]
+
+
+def _room_for_tower() -> bool:
+    """Whether one more judgement may start: fewer than :data:`TOWERS_RUNNING` still
+    run. A judgement of a tower choice the dialog has left counts until its work has
+    ended (a layout in a child process or a thread, `tower_check.tower_checked`), so a
+    caller cannot start layouts past the cap by asking for many files or choices. A task
+    of a closed event loop (a test's earlier app) never ends and is not counted."""
+    loop = asyncio.get_running_loop()
+    for task in [task for task in _TOWER_WORK if task.done() or task.get_loop() is not loop]:
+        _TOWER_WORK.discard(task)
+    return len(_TOWER_WORK) < TOWERS_RUNNING
+
+
+async def check_tower_soon(
+    client: BambuddyClient | None,
+    source: PrintSource,
+    request: PrintRunRequest,
+    printer_model: str | None,
+    repaired: bytes | None = None,
+) -> TowerChecked:
+    """:func:`check_tower`, never in the check's own time (#10194): the check starts the
+    judgement, waits :data:`CHECK_TOWER_WAIT_S`, and answers pending when the file's
+    layout takes longer. That judgement runs on, and the next check of the same file,
+    printer and tower choices reads it (a judgement is read once, then judged again from
+    the kept layout: `bambuddy/tower_check.py` `_LAID_OUT`, or the process's layouts'
+    own kept file). A layout that a busy server did not end
+    (`tower_check.TowerLayoutBusyError`) is pending too, and the next check starts it
+    again. A file whose layout raised is `TowerChecked.refused` (#10311), kept for
+    :data:`TOWER_REFUSAL_KEPT_S` so the checks that follow start no layout of it."""
+    if source.is_sliced or printer_model is None:
+        return TowerChecked()
+    payload = repaired if repaired is not None else await source.fetched_3mf(client)
+    if payload is None:
+        return TowerChecked()
+    key = await asyncio.to_thread(_tower_key, payload, request, source, printer_model)
+    refusal = _kept_refusal(key)
+    if refusal is not None:
+        return TowerChecked(refused=refusal)
+    running = _CHECK_TOWERS.get(key)
+    if running is not None and running.get_loop() is not asyncio.get_running_loop():
+        running = None  # another event loop's (a test's earlier app): not awaitable here
+    if running is None:
+        if not _room_for_tower():
+            return TowerChecked(pending=True)
+        # The bytes go with the task: the request's client is closed by the time it ends.
+        running = asyncio.create_task(check_tower(None, source, request, printer_model, payload))
+        _CHECK_TOWERS[key] = running
+        _TOWER_WORK.add(running)
+        running.add_done_callback(_TOWER_WORK.discard)
+        running.add_done_callback(partial(_tower_ended, key))
+    _TOWER_WAITERS[key] += 1
+    try:
+        done, _ = await asyncio.wait({running}, timeout=CHECK_TOWER_WAIT_S)
+    finally:
+        _TOWER_WAITERS[key] -= 1
+        if not _TOWER_WAITERS[key]:
+            del _TOWER_WAITERS[key]
+    if not done:
+        return TowerChecked(pending=True)
+    if _CHECK_TOWERS.get(key) is running:
+        del _CHECK_TOWERS[key]
+    try:
+        return TowerChecked(running.result())
+    except TowerLayoutBusyError:
+        # The server did not end the layout in its time: a later check starts it again.
+        return TowerChecked(pending=True)
+    except LayoutRefusedError as refused:
+        _keep_refusal(key, refused.detail)
+        return TowerChecked(refused=refused.detail)
 
 
 def _refused_check(error: RunRefusalError) -> PrintCheck:
@@ -2132,10 +2431,12 @@ async def check_print(
     # #6758: the tower the request chooses, judged before the slice, on the repaired
     # file when the request repairs it: so not while that repair still runs.
     with span("print_check.tower"):
-        prime_tower = (
-            None
+        tower = (
+            TowerChecked()
             if repair.pending
-            else await check_tower(client, source, request, prepared.printer_model, repair.repaired)
+            else await check_tower_soon(
+                client, source, request, prepared.printer_model, repair.repaired
+            )
         )
     # Last, so the reads above (`read` keeps each preset's answer) are not made again.
     baselines = (
@@ -2159,7 +2460,7 @@ async def check_print(
         else {}
     )
     return PrintCheck(
-        errors=errors,
+        errors=[*errors, *repair_errors(repair), *tower_errors(tower)],
         objects=objects,
         warnings=[
             *clearance,
@@ -2183,9 +2484,12 @@ async def check_print(
         ],
         rack=rack_view,
         nozzle_plan=nozzle_plan,
-        prime_tower=prime_tower,
+        prime_tower=tower.check,
+        prime_tower_pending=tower.pending,
         mesh_repair=repair.report,
         mesh_repair_pending=repair.pending,
+        mesh_repair_started_at=repair.started_at,
+        mesh_repair_running_s=repair.running_s(),
         **baselines,
     )
 
@@ -2448,10 +2752,12 @@ async def _native_check(
     # #6758: the tower the request chooses, judged before the slice, on the repaired
     # file when the request repairs it: so not while that repair still runs.
     with span("print_check.tower"):
-        prime_tower = (
-            None
+        tower = (
+            TowerChecked()
             if repair.pending
-            else await check_tower(None, source, request, prepared.printer_model, repair.repaired)
+            else await check_tower_soon(
+                None, source, request, prepared.printer_model, repair.repaired
+            )
         )
     # Last, so the reads above (`read` keeps each preset's answer) are not made again.
     baselines = (
@@ -2475,7 +2781,7 @@ async def _native_check(
         else {}
     )
     return PrintCheck(
-        errors=errors,
+        errors=[*errors, *repair_errors(repair), *tower_errors(tower)],
         objects=objects,
         warnings=[
             *clearance,
@@ -2498,9 +2804,12 @@ async def _native_check(
         ],
         rack=rack_view,
         nozzle_plan=nozzle_plan,
-        prime_tower=prime_tower,
+        prime_tower=tower.check,
+        prime_tower_pending=tower.pending,
         mesh_repair=repair.report,
         mesh_repair_pending=repair.pending,
+        mesh_repair_started_at=repair.started_at,
+        mesh_repair_running_s=repair.running_s(),
         **baselines,
     )
 

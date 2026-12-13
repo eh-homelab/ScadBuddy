@@ -46,6 +46,7 @@ from scadbuddy.print_library.native import NativeLibrary
 from scadbuddy.print_library.remote import RemoteLibrary
 from scadbuddy.print_library.store import NativeFile, Unset
 from scadbuddy.print_library.sweep import sweep_library
+from scadbuddy.render import repair
 from scadbuddy.render.bambu3mf import write_bambu_3mf
 from scadbuddy.render.split import ColourPart
 from scadbuddy.render.thumbnail import render_plate_thumbnails
@@ -53,6 +54,7 @@ from scadbuddy.store.content import BlobScope, ContentStore
 from scadbuddy.store.content_models import ReuseLostError, StoreFullError
 from tests.api.conftest import wait_for_job
 from tests.api.test_analyzers import SILK_REQUEST
+from tests.api.test_analyzers import _speck_beside_a_cube as speck_beside_a_cube
 from tests.api.test_analyzers import bambuddy_routes as analysis_routes
 from tests.api.test_analyzers import library_routes as analysis_library_routes
 from tests.api.test_arrange_api import Arranger
@@ -1166,6 +1168,40 @@ def test_a_native_files_geometry_is_judged_with_no_bambuddy(
     inputs = {row["name"]: row for row in response.json()["inputs"]}
     assert inputs["geometry"]["available"], inputs["geometry"]
     assert not inputs["printer"]["available"]
+
+
+@respx.mock
+def test_a_native_file_is_judged_on_its_repaired_mesh(
+    native_client: TestClient, tmp_path: Path
+) -> None:
+    """#10191 on the native library: with "Repair the mesh" on, the checks read the
+    repaired copy of the native file, and no Bambuddy is asked for it."""
+    repair.forget_repairs()
+    path = tmp_path / "speck.3mf"
+    speck_beside_a_cube(path)
+    uploaded = _upload(native_client, path)
+
+    def run(**request: Any) -> Any:
+        response = native_client.post(
+            "/api/v1/analyzers/run",
+            json={
+                "target": {"library_file_id": uploaded.id},
+                "request": request,
+                "detail": "advanced",
+            },
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    as_found, on = run(), run(repair_mesh=True)
+
+    assert as_found["mesh"] == "as_found"
+    assert "SB1006" in {row["id"] for row in as_found["diagnostics"]}
+    assert on["mesh"] == "repaired"
+    assert "SB1006" not in {row["id"] for row in on["diagnostics"]}
+    inputs = {row["name"]: row for row in on["inputs"]}
+    assert inputs["geometry"]["available"], inputs["geometry"]
+    assert _asked_bambuddy_for(uploaded.id) == []
 
 
 @respx.mock

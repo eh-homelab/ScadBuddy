@@ -104,6 +104,25 @@ Measured 2026-09-22 against `docker.io/openscad/openscad:dev`
 > digest in the Dockerfile). Everything below still holds with no change: all 35
 > `models/*/verify.sh` pass, and the backend suite in the `test` image passes
 > (1942 passed; the 65 skips are the Postgres-only tests).
+>
+> **Re-verified 2026-12-13 against OpenSCAD 2026.12.07**
+> (`openscad/openscad:dev.2026-12-07@sha256:5d75b75f…`). Two facts moved, both
+> measured by running `openscad` in the `dev.2026-11-23` and `dev.2026-12-07`
+> images side by side:
+>
+> - Two location-less summary lines gained an `ERROR:` prefix: `Can't parse file
+>   '<file>'!` after a parser error, and `Current top level object is empty.` on an
+>   empty export. `render/diagnostics.py` `_SUMMARY_RE` keeps both out of the
+>   diagnostics, and `render/jobs.py` `_is_empty_top_level` reads an empty plate
+>   with or without the prefix. `models/train-track/verify.sh` accepts the
+>   prefixed empty line where an empty result is the expected answer.
+> - A colour drawn by one `rotate_extrude` that touches the axis (#952) now exports
+>   as a 3MF. On 2026.11.23 the export logged `EXPORT-ERROR: Can't add triangle to
+>   3MF model.` and wrote a 0-byte file; on 2026.12.07 it writes a 2532-byte 3MF.
+>   `tests/test_solids.py` asserts the solid.
+>
+> Every other fact below holds: every `requires_openscad` test passes in the `test`
+> image (112 passed, 13 skipped), and `models/train-track/verify.sh` passes.
 
 - `openscad -o model.param model.scad` writes the **customizer schema as JSON**:
   `{"parameters":[{name, type, initial, caption, group, min, max, step,

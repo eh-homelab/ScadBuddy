@@ -31,8 +31,18 @@ describe('RackNozzleLine (#836)', () => {
   })
 
   it('says Bambuddy picks when the algorithm leaves it to Bambuddy', () => {
-    render(<RackNozzleLine rack={{ ...rack, position: null, reason: null }} algorithm="bambuddy" />)
+    render(<RackNozzleLine rack={{ ...rack, position: null, reason: null }} algorithm="bambuddy" route="bambuddy" />)
     expect(screen.getByTestId('rack-nozzle-line')).toHaveTextContent('Right nozzle from the rack: Bambuddy picks at dispatch')
+  })
+
+  // #10313 — Bambuddy is an optional integration: only a print on its route names it.
+  it.each([
+    ['native', 'Right nozzle from the rack: the printer picks'],
+    [null, 'Right nozzle from the rack: picked when the print is sent'],
+  ] as const)('names no Bambuddy for that algorithm on the route %s', (route, text) => {
+    render(<RackNozzleLine rack={{ ...rack, position: null, reason: null }} algorithm="bambuddy" route={route} />)
+    expect(screen.getByTestId('rack-nozzle-line')).toHaveTextContent(text)
+    expect(screen.getByTestId('rack-nozzle-line')).not.toHaveTextContent('Bambuddy')
   })
 
   it('says when Glow could not be checked', () => {
@@ -97,6 +107,26 @@ describe('RackNozzleStep (#836, #2166)', () => {
     expect(onAlgorithm).toHaveBeenCalledWith('oldest_first')
     fireEvent.click(screen.getByRole('radio', { name: /Position 2/ }))
     expect(onPosition).toHaveBeenLastCalledWith(2)
+  })
+
+  // #10313 — the ranking that leaves the pick to whoever sends the print, by route.
+  it.each([
+    ['bambuddy', 'Let Bambuddy pick'],
+    ['native', 'Let the printer pick'],
+    [null, 'Decide when the print is sent'],
+  ] as const)('names that ranking on the route %s, in the list and when it is chosen', async (route, label) => {
+    const user = userEvent.setup()
+    const onAlgorithm = vi.fn()
+    const { rerender } = render(
+      <RackNozzleStep rack={rack} algorithm="least_used" position={null} onAlgorithm={onAlgorithm} onPosition={vi.fn()} route={route} />,
+    )
+    await choose(user, screen.getByRole('combobox', { name: 'Rack algorithm' }), label)
+    expect(onAlgorithm).toHaveBeenCalledWith('bambuddy')
+
+    rerender(<RackNozzleStep rack={rack} algorithm="bambuddy" position={null} onAlgorithm={onAlgorithm} onPosition={vi.fn()} route={route} />)
+    const trigger = screen.getByRole('combobox', { name: 'Rack algorithm' })
+    expect(trigger).toHaveTextContent(label)
+    if (route !== 'bambuddy') expect(trigger).not.toHaveTextContent('Bambuddy')
   })
 
   it('says a LAN print leaves Let Bambuddy pick to the printer', () => {

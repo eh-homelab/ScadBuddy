@@ -5,7 +5,13 @@ import type { AnalysisReport, AnalysisRequest } from '../api/types'
 import { analysisReport } from '../mocks/analyzers'
 import * as fixtures from '../mocks/fixtures'
 import { fakeRealtime } from './realtime.fake'
-import { ANALYSIS_DEBOUNCE_MS, useAnalysis } from './useAnalysis'
+import {
+  ANALYSIS_DEBOUNCE_MS,
+  ANALYSIS_POLL_MAX_MS,
+  ANALYSIS_REPAIR_POLL_MS,
+  analysisPollMs,
+  useAnalysis,
+} from './useAnalysis'
 
 const OUTPUT = fixtures.outputs[0]!
 const TARGET = { output_id: OUTPUT.id }
@@ -77,6 +83,47 @@ describe('useAnalysis', () => {
     })
   })
 
+  it('never judges a new target with the request that settled for the target before it (#10312)', async () => {
+    run.mockResolvedValue(report('first'))
+    type Props = { target: { output_id: string } | { library_file_id: number }; wanted: AnalysisRequest | null }
+    const other = { library_file_id: 89 }
+    const { result, rerender } = renderHook(({ target, wanted }: Props) => useAnalysis(target, wanted), {
+      initialProps: { target: TARGET, wanted: request('0.4') } as Props,
+    })
+    await settle()
+    expect(run).toHaveBeenCalledTimes(1)
+
+    // The next dialog: another file, whose choices are not read yet.
+    rerender({ target: other, wanted: null })
+    await settle()
+    await settle(ANALYSIS_DEBOUNCE_MS * 2)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(result.current.report).toBeNull()
+
+    run.mockResolvedValue(report('second'))
+    rerender({ target: other, wanted: request('0.2') })
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(run.mock.calls.slice(1).map(([body]) => body)).toEqual([
+      { target: other, request: request('0.2'), detail: 'advanced' },
+    ])
+    expect(result.current.report?.summary.headline).toBe('second')
+  })
+
+  it('never judges a new target with the request before it, when both change in one render (#10312)', async () => {
+    run.mockResolvedValue(report('first'))
+    type Props = { target: { output_id: string } | { library_file_id: number }; wanted: AnalysisRequest }
+    const other = { library_file_id: 89 }
+    const { rerender } = renderHook(({ target, wanted }: Props) => useAnalysis(target, wanted), {
+      initialProps: { target: TARGET, wanted: request('0.4') } as Props,
+    })
+    await settle()
+    rerender({ target: other, wanted: request('0.2') })
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(run.mock.calls.slice(1).map(([body]) => body)).toEqual([
+      { target: other, request: request('0.2'), detail: 'advanced' },
+    ])
+  })
+
   it('runs nothing until the dialog has a request', async () => {
     const { result } = renderHook(() => useAnalysis(TARGET, null))
     await settle(ANALYSIS_DEBOUNCE_MS)
@@ -129,5 +176,23 @@ describe('useAnalysis', () => {
     await settle()
     expect(result.current.error?.message).toBe('down')
     expect(result.current.report).toBeNull()
+  })
+
+  it('reads a pending report again, each time after a longer wait, up to a longest (#10194)', async () => {
+    run.mockImplementation(() => Promise.resolve({ ...report('still measured'), geometry_pending: true }))
+    renderHook(() => useAnalysis(TARGET, request('0.4')))
+    await settle(ANALYSIS_DEBOUNCE_MS)
+    expect(run).toHaveBeenCalledTimes(1)
+
+    // Just before each wait ends nothing is read; at its end one more read goes out.
+    for (let reads = 0; reads < 4; reads += 1) {
+      await settle(analysisPollMs(reads) - 1)
+      expect(run).toHaveBeenCalledTimes(reads + 1)
+      await settle(1)
+      expect(run).toHaveBeenCalledTimes(reads + 2)
+    }
+    expect(analysisPollMs(0)).toBe(ANALYSIS_REPAIR_POLL_MS)
+    expect(analysisPollMs(1)).toBeGreaterThan(analysisPollMs(0))
+    expect(analysisPollMs(50)).toBe(ANALYSIS_POLL_MAX_MS)
   })
 })

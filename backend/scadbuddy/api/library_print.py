@@ -81,7 +81,7 @@ from scadbuddy.bambuddy.choices import (
 )
 from scadbuddy.bambuddy.client import BambuddyClient, BambuddyConfig, client_for, maybe_client
 from scadbuddy.bambuddy.errors import LIBRARY_FILES_MISSING_PROBLEM
-from scadbuddy.bambuddy.filaments import MAX_PLATES, FilamentOptions
+from scadbuddy.bambuddy.filaments import MAX_PLATES, FilamentOptions, library_choices_key
 from scadbuddy.bambuddy.filaments3mf import LocalFilaments
 from scadbuddy.bambuddy.library_listing import (
     LibraryEntry,
@@ -114,6 +114,7 @@ from scadbuddy.bambuddy.print_run import (
     check_for_library,
     dialog_route,
     filament_options_for_library,
+    refuse_other_source,
 )
 from scadbuddy.bambuddy.print_source import LibrarySource
 from scadbuddy.bambuddy.progress import PrintProgress, from_failed_run, library_progress, queue_url
@@ -1508,6 +1509,7 @@ async def start_library_run(
     calls it, the answer is always the run. ``native`` is the native library that serves,
     if one does (#3827), and a file of the library that does not serve is its 404, before
     anything is accepted."""
+    refuse_other_source(body.choices_for, library_choices_key(file_id))
     check_served(file_id, native)
 
     async def prepare(source: SourceSpec) -> SourceSpec:
@@ -1643,6 +1645,7 @@ async def post_library_preview_slice(
 ) -> PreviewStarted | JSONResponse:
     """As ``/print/outputs/{id}/preview-slice``, for a file in Bambuddy's library (#2169),
     ``fresh`` included (#4433), and the SB spool in each tray on a native route (#6262)."""
+    refuse_other_source(body.choices_for, library_choices_key(file_id))
     result = await run_operation(
         ops,
         response,
@@ -1741,6 +1744,7 @@ async def post_library_check(
     its slots read from the file itself, as ``/choices`` reads them (#2550), and its
     presets from the dialog's kept catalogue (#4196). A native run's check (D2) builds
     no client (D3)."""
+    refuse_other_source(body.choices_for, library_choices_key(file_id))
     settings = store.load()
     native = await library.serving_native()
     route = await dialog_route(

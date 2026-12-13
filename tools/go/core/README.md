@@ -97,6 +97,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `customer-merge` | Public, class `api` (`internal/customers`, #8701): `GET /api/v1/customers/{id}/duplicates`, the customers not archived that share an email contact with it, and `POST /api/v1/customers/{id}/merge` `{from_customer_id}`, which moves that customer's orders, contacts, addresses and storefront accounts to `{id}` in one transaction, writes each moved order's `order.customer_set` row, archives it with `merged_into`, and after the commit publishes `order.changed` per moved order. The package comment has the locks. A merge sent again after it ran answers `already_merged`. Python has no handler for either path, so the customer page's merge offer is shown only where core serves the area |
 | `print-groups` | Public, class `api` (`internal/printgroups`, #9561): `GET /api/v1/print-groups?by=file\|family`, the print history grouped into stacks with each group's counts, and `GET /api/v1/print-groups/{key}/copies`, one stack's copies, both from ScadBuddy's own print records with no call to Bambuddy ("Print groups"). Python has no handler for either path |
 | `prints-list` | Public, class `api` (`internal/printgroups/prints.go`, #10002): `GET /api/v1/prints`, the flat History list as Python's `PrintPage`, from the same read as `print-groups`, with no call to Bambuddy ("Print groups"). Python's handler for the path stays; without the area the path goes on to it |
+| `printer-rack-usage` | Public, class `api` (`internal/rackusage`, #10307): `GET /api/v1/printers/{printer_id}/rack-usage`, what each hotend on a registry printer's rack has printed, from ScadBuddy's own stored LAN report, with no call to Bambuddy ("Printer rack usage"). Python has no handler for the path |
 | `relay-lease` | Caller `camera-relay` (`callerPackages`): `POST /api/v1/internal/crud/camera-relay/lease` `{holder, address, action}` (`internal/camerarelay`, #8717): the camera relays' one lease, table `camera_relay_leases`, 20 s from the database's clock. `acquire` takes it when it is free, expired or the holder's (so it also renews); `release` deletes the holder's. The answer is `{held, holder, address, expires_at}`. Python has no handler for it |
 | `invoice-files` † | Caller `intake`: `POST /api/v1/internal/crud/intake/invoice-files/{invoice_id}/read` `{sha256}` (`internal/invoicefiles`, #8774): a presigned GET of the invoice's file for 5 minutes, `{url, size, sha256, media_type}` (`test-fixtures/inventory/invoice-text-wire.json` `file_read`), over the blob store in process. The size and SHA-256 are the blob row's (`blobstore.Blobs.Ref`). Refusals, each code in the problem's `reason`: 404 `invoice_not_found`, 404 `invoice_file_not_found` (no file, or no blob row), 409 `file_changed` (the file is not that SHA-256), 409 `store_not_s3` (a store or a row that is not S3, or S3 settings not fully set; the detail says which). The URL is in the answer's body only; the route logs nothing. The intake worker's other routes are Python's (`api/crud_intake.py`); Python has no handler for this one |
 | `invoice-proposals` † | Public, class `api`: `POST /api/v1/inventory/invoices/{invoice_id}/proposal` `{colours?: {"<code>": {name, rgba}}}` (`internal/invoiceproposal`, #8774): what an invoice's PDF says, as lines a draft takes, with nothing written. It reads the file's blob row (`blobstore.Blobs.Ref`) and runs the intake worker's activity `invoice_text_read` through the library run's workflow, one attempt with a 90 s timeout, on `SCADBUDDY_TEMPORAL_TASK_QUEUE_CUSTOMER_FILES`, run id `invoice-text:<sha256>`, so two proposals of one file share a run. It parses the text (`internal/invoiceparse`) and looks up each Bambu colour code once through Python's `GET /api/v1/filament/bambu-colour-codes?code=`; a colour the body gives for a code is used instead, its colours written `#RRGGBBAA` in upper case. A filament line with a colour proposes a spool type (`spooltype.go`), with `properties` `{colour_code}`, which the confirm writes on the type's item. The answer is 200 `{outcome, reason, detail, parser, supplier_name, header, lines}`: `outcome` `read`, or `unread` with a `reason` of the text read's failure (`test-fixtures/inventory/invoice-text-wire.json` `reasons`, any other type `unreadable`), `invoice_file_not_found`, `not_a_pdf`, or the parser's `no_parser`, `does_not_add_up` or `unsupported`. Each line carries `variant_id`, `refill`, `colour` and `line`, an `InvoiceLineInput` for `PUT …/lines`. Refusals, each with its `code`: 404 `invoice_not_found`, 409 `invoice_confirmed`, 422 `bad_input`, 503 `proposal_pending` (the read did not answer in time and may still run; a repeat joins it), 503 `proposal_not_configured` (no `SCADBUDDY_TEMPORAL_ADDRESS`), 503 `colour_table_missing`. Python has no handler for it |
@@ -1057,16 +1058,17 @@ principal), and the fleet's audit rows name the caller in `principal_label`: the
 as <principal>`.
 
 Area `blobs` † (`internal/blobstore`, #7958) is a shared area: any service credential whose scopes
-hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`. Only the render worker holds that
+hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`. The render worker holds that
 scope (#8584, `auth/service_credentials.py` `SCOPES`): it stores its pieces and outputs here
-(`backend/scadbuddy/store/api_uploads.py`, `SCADBUDDY_RENDER_BLOB_UPLOADS`). Python has no such routes. `POST /uploads` with `{kind, size, sha256, media_type}` answers
+(`backend/scadbuddy/store/api_uploads.py`, `SCADBUDDY_RENDER_BLOB_UPLOADS`). The print worker holds
+it for its layouts (#10278, "A print worker's layouts" below). Python has no such routes. `POST /uploads` with `{kind, size, sha256, media_type}` answers
 `{upload_id, url, headers, expires_at}`: the caller PUTs exactly the bytes to `url` with `headers`,
 then `POST /uploads/{upload_id}/commit` answers `{key, sha256, size}`, the blob indexed in
 `store_blobs` under its kind (again, the same answer). The kinds are an allowlist with a size each
-(`blobstore.UploadKinds`): `tag_dump`, 64 KiB, and a render's `piece` and `output`, 256 MiB each
+(`blobstore.UploadKinds`): `tag_dump`, 64 KiB, and a render's `piece` and `output` and a mesh repair's `repaired` file (#10217), 256 MiB each
 (`uploadMax`: the commit spools a blob to a file under `/tmp`, at most `stageSlots` commits at once, inside
 core's 2 GiB `core-tmp`). Which of them a caller may begin is `blobstore.CallerUploadKinds`: the render
-worker `piece` and `output` only, any other caller `tag_dump` only; the rest are a 422 `kind_not_allowed`.
+worker `piece`, `output` and `repaired` only, the print worker none, any other caller `tag_dump` only; the rest are a 422 `kind_not_allowed`.
 Core's own `Put` also stores `scan_image`, 12 MiB
 (a code scan's photo, #8155: a 12 MP phone JPEG is 3 to 6 MiB and a phone's PNG screenshot under
 10 MiB, and `Put` holds the whole blob in memory), and a presigned upload refuses it
@@ -1097,6 +1099,23 @@ stands for an upload: its URL lasts 15 minutes and its commit an hour more, and 
 commit of it is a 404. Refusals carry a `reason`: 422 `kind_not_allowed`, 413 `upload_too_large`,
 507 `store_full`, 404 `upload_not_found`, 410 `upload_expired`, 409 `upload_not_received`, 422
 `upload_mismatch`, 409 `store_object_mismatch`, 503 `store_unavailable` or `store_busy`.
+A print worker's layouts (#10278, `layouts.go`): the print workers keep each file they lay out for a
+printer as a blob of kind `layout`, so a worker reads the layout another worker made
+(`backend/scadbuddy/bambuddy/shared_layouts.py`). The print worker's pod reaches the API and not the
+store (`blobstore.LayoutCallers` names the source), so these bytes pass
+through core and no URL of the store is given. `PUT /layouts/{name}` takes the bytes as its body, at
+most `layoutMax` of them, with their SHA-256 in `X-Layout-Sha256`; `name` is the worker's
+`layout_key`, 64 hex digits. Core spools the body to a file under `/tmp` (at most `layoutSlots`
+bodies at once; a slot not free in time is a 503 `store_busy`, a body it cannot spool a 503
+`spool_unavailable`), checks it against the
+SHA-256 (422 `upload_mismatch`), stores it through `put` (below) and indexes it as the row
+`print-layout-<name>`; it answers `{sha256, size}`, and the same again when it is sent again.
+`GET /layouts/{name}` answers the bytes, with `X-Layout-Sha256` and `Content-Length`; core checks
+them as they stream (`OpenKey`) and ends an answer whose object is other bytes short. No layout, or
+one whose object is gone, is a 404 `layout_not_found`. Both routes take only a caller in
+`blobstore.LayoutCallers` (the print worker), else 422 `kind_not_allowed` (test `TestARefusedLayout`). Nothing holds a layout in
+`blob_refs`: a read sets the row's `touched_at`, and Python's content sweep (`store/content.py`
+`sweep_content`, `SWEPT_KINDS`) removes a layout that nothing read for its grace.
 A Go handler in core reads a blob in-process with `Blobs.OpenKey(ctx, key)` (a `store_blobs` key, the form Python's `blob_key` and `blob_refs` hold) or `Blobs.Open(ctx, kind, sha256)`. It adds no route. The read looks up the row, sends a presigned GET to the row's S3 object, waits at most a minute for its headers, and streams the bytes with their `Ref` for as long as the caller's context allows. The stream checks size and SHA-256 and ends with `ErrBlobMismatch` on a wrong object. A missing row or object is `ErrBlobNotFound`. A store that is not S3, or a row on another backend, is `ErrNotConfigured`.
 A Go handler in core that took the bytes itself stores them with `Blobs.Put(ctx, kind, mediaType, body)`:
 the kind's limit checked, then the bytes spooled to a temporary file and stored through `put` (below)
@@ -1631,6 +1650,30 @@ Spans: the server span carries `scadbuddy.print_groups.copies`, `…groups` (the
 `…capped`, `…unknown` and `…family_unreadable` (by family); its children are
 `print_groups.read`, `print_groups.enrich` (with an enricher) and `print_groups.group` (the
 list).
+
+## Printer rack usage (#10307)
+
+Area `printer-rack-usage` (`internal/rackusage`) answers `GET
+/api/v1/printers/{printer_id}/rack-usage`, keyed by the registry printer's UUID: Python's
+`PrinterRackUsage` (`api/printing.py`) with `printer_id` the registry id. Python's `GET
+/api/v1/print/printers/{id}/rack-usage` reads the same counts for a Bambuddy printer from
+Bambuddy's status, and stays.
+
+- The rack is the printer's `printer_reports.report` `device.nozzle` block, read as
+  `printers/status.py` `_scan_nozzles` reads it (`rack.go` `Rack`). Its size is what the
+  report lists. A hotend with an `addr_id` is at position `addr_id + 1`; else a rack id
+  `0x10 + n` is position `n + 1`; the carriage hotend with no `addr_id` takes `src_id`'s
+  position, else the one position missing below the highest listed. The rules and their
+  Bambu Studio sources are in `Rack`'s comment.
+- The counts and the spool history are `rack/usage.py` `RackUsageStore._usage` and
+  `_spool_history`'s statements word for word (`store.go`), over `rack_nozzle_seen`,
+  `rack_nozzle_picks`, `rack_nozzle_prints` and `rack_nozzle_pick_spools`.
+- A hotend's `filament_name` and `filament_material` come from `internal/filamentids`, a
+  byte copy of `backend/scadbuddy/bambuddy/filament_ids.json`, which
+  `backend/scripts/generate_filament_ids.py` writes from the pinned Bambu Studio's system
+  filament profiles.
+- A printer with no stored report, or whose report has no rack id, lists no hotends. An id
+  that is no UUID is a 422; one the registry does not hold is 404 `printer_not_found`.
 
 ## Devices (#8244)
 

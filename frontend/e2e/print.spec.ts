@@ -311,6 +311,65 @@ test.describe('print dialog', () => {
     expect(a.width, 'the select stays wide enough to read').toBeGreaterThanOrEqual(200)
   })
 
+  // #10220 — a long filament preset name made its select wider than the slot card, so
+  // the card clipped the end of the name and the select's arrow.
+  test('cuts a long filament preset name inside the slot card at phone width (#10220)', async ({ page }) => {
+    const long = 'Cookiecad PETG Magic Dark Magic (3DFP 7JdoWkaDB) @H2C 0.2n'
+    const dialog = await openDialog(page)
+    await dialog.getByRole('switch', { name: 'Advanced' }).click()
+    await dialog.getByRole('radio', { name: /0\.2 mm/ }).check()
+    const select = dialog.getByLabel('Filament preset for slot 1')
+    await choose(page, select, long)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await select.scrollIntoViewIfNeeded()
+
+    const card = (await dialog.getByTestId('filament-slot-1').boundingBox())!
+    const right = Math.min(390, card.x + card.width)
+    for (const trigger of await dialog.getByTestId('filament-slot-1').getByRole('combobox').all()) {
+      const box = (await trigger.boundingBox())!
+      expect(box.x, 'the select starts inside the card').toBeGreaterThanOrEqual(card.x)
+      expect(box.x + box.width, 'the select ends inside the card').toBeLessThanOrEqual(right)
+      const arrow = (await trigger.locator('svg').last().boundingBox())!
+      expect(arrow.x + arrow.width, 'the arrow is inside the select').toBeLessThanOrEqual(box.x + box.width)
+    }
+    const settings = (await dialog.getByTestId('slot-settings-1').boundingBox())!
+    expect(settings.x + settings.width, 'the rows under the spool fit the card').toBeLessThanOrEqual(right)
+    // The name is cut with an ellipsis, and the whole name stays readable.
+    const value = select.locator('[data-slot="select-value"]')
+    const cut = await value.evaluate((node) => ({
+      clipped: node.scrollWidth > node.clientWidth,
+      ellipsis: node.ownerDocument.defaultView!.getComputedStyle(node).textOverflow,
+    }))
+    expect(cut).toEqual({ clipped: true, ellipsis: 'ellipsis' })
+    await expect(select).toHaveAttribute('title', long)
+  })
+
+  test('cuts a long value of a spool filter inside the dialog at phone width (#10220)', async ({ page }) => {
+    const dialog = await openDialog(page)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await dialog.getByTestId('change-slot-1').click()
+    const frame = (await dialog.boundingBox())!
+    const right = Math.min(390, frame.x + frame.width)
+    for (const filter of ['filter-material', 'filter-subtype', 'filter-brand']) {
+      const trigger = dialog.getByTestId(filter)
+      await trigger.scrollIntoViewIfNeeded()
+      const value = trigger.locator('[data-slot="select-value"]')
+      // The mock inventory has no long name, so the value's text is made long in place:
+      // the select's own styles then have to cut it.
+      const cut = await value.evaluate((node) => {
+        node.textContent = 'A filament maker with a very long name, and a longer product line (2026 edition)'
+        return {
+          clipped: node.scrollWidth > node.clientWidth,
+          ellipsis: node.ownerDocument.defaultView!.getComputedStyle(node).textOverflow,
+        }
+      })
+      expect(cut, filter).toEqual({ clipped: true, ellipsis: 'ellipsis' })
+      const box = (await trigger.boundingBox())!
+      expect(box.x, `${filter} starts inside the dialog`).toBeGreaterThanOrEqual(frame.x)
+      expect(box.x + box.width, `${filter} ends inside the dialog`).toBeLessThanOrEqual(right)
+    }
+  })
+
   // #944 — at phone width every slot's fieldset and spool rows ran past the screen's
   // right edge, cutting off the grams, the "rests on" badge and the "prints in" colour.
   test('keeps the slots and spool rows inside the screen at phone width', async ({ page }) => {
@@ -333,5 +392,68 @@ test.describe('print dialog', () => {
         expect(box.x + box.width, `${await part.textContent()} fits`).toBeLessThanOrEqual(right)
       }
     }
+  })
+
+  // #10312 — a dialog opened after another sent the new file a preview slice with the
+  // choices of the file before it, 0.2 s after the click.
+  test('sends a file opened after another only its own choices, in every request', async ({ page }) => {
+    interface Sent {
+      file: number
+      kind: string
+      body: { choices_for?: string; copies?: number; choices?: { nozzles?: { size: string }[] } }
+    }
+    const sent: Sent[] = []
+    page.on('request', (request) => {
+      if (request.method() !== 'POST') return
+      const path = new URL(request.url()).pathname
+      const print = /^\/api\/v1\/print\/library\/(\d+)\/(check|preview-slice|run)$/.exec(path)
+      if (print) {
+        sent.push({ file: Number(print[1]), kind: print[2]!, body: request.postDataJSON() as Sent['body'] })
+      } else if (path === '/api/v1/analyzers/run') {
+        const body = request.postDataJSON() as { target: { library_file_id?: number }; request: Sent['body'] }
+        if (body.target.library_file_id !== undefined) {
+          sent.push({ file: body.target.library_file_id, kind: 'analysis', body: body.request })
+        }
+      }
+    })
+    const of = (file: number, kind?: string) =>
+      sent.filter((entry) => entry.file === file && (kind === undefined || entry.kind === kind))
+
+    await page.goto('/library')
+    await expect(page.getByTestId('library-file-91')).toBeVisible()
+
+    // The first file: Advanced, a 0.2 mm nozzle and three copies, sliced in the background.
+    await page.getByTestId('library-print-89').click()
+    let dialog = page.getByRole('dialog', { name: 'Print' })
+    await dialog.getByRole('switch', { name: 'Advanced' }).click()
+    await dialog.getByRole('radio', { name: /0\.2 mm/ }).check()
+    await dialog.getByRole('spinbutton', { name: 'Copies' }).fill('3')
+    await expect
+      .poll(() => of(89, 'preview-slice').at(-1)?.body.choices?.nozzles?.[0]?.size, { timeout: 15_000 })
+      .toBe('0.2')
+    await expect(dialog.getByTestId('footer-time')).toBeVisible({ timeout: 15_000 })
+
+    // The second file, at once, with no page load between.
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await page.getByTestId('library-print-91').click()
+    dialog = page.getByRole('dialog', { name: 'Print' })
+    await expect(dialog.getByTestId('filament-slot-1')).toBeVisible()
+    await expect(dialog.getByRole('switch', { name: 'Advanced' })).not.toBeChecked()
+    await expect(dialog.getByTestId('print-summary-nozzle')).not.toContainText('0.2 mm')
+    await expect.poll(() => of(91, 'preview-slice').length, { timeout: 15_000 }).toBeGreaterThan(0)
+    await expect(dialog.getByTestId('footer-time')).toBeVisible({ timeout: 15_000 })
+    await dialog.getByRole('button', { name: 'Print', exact: true }).click()
+    await expect(dialog.getByTestId('queued-items')).toContainText('Queue #')
+
+    expect(of(91, 'run')).toHaveLength(1)
+    expect(of(91, 'check').length).toBeGreaterThan(0)
+    for (const entry of of(91)) {
+      const where = `${entry.kind} of file 91`
+      expect(entry.body.choices_for, where).toBe('library:91')
+      expect(entry.body.choices?.nozzles?.[0]?.size, where).not.toBe('0.2')
+      expect(entry.body.copies ?? 1, where).not.toBe(3)
+    }
+    for (const entry of of(89)) expect(entry.body.choices_for, `${entry.kind} of file 89`).toBe('library:89')
+    expect(of(89, 'run')).toHaveLength(0)
   })
 })

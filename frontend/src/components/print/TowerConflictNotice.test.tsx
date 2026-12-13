@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { TowerCheck } from '../../api/types'
-import { TowerConflictNotice } from './TowerConflictNotice'
+import { TOWER_PENDING_TEXT, TowerConflictNotice } from './TowerConflictNotice'
 
 const conflict = {
   plate_id: 2,
@@ -38,6 +38,24 @@ describe('TowerConflictNotice (#6758)', () => {
     expect(screen.queryByRole('button', { name: /Re-arrange/ })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Move the prime tower' }))
     expect(move).toHaveBeenCalledWith(fix)
+  })
+
+  it('says the tower is still checked while the check has no verdict of it (#10194)', () => {
+    const { rerender } = render(
+      <TowerConflictNotice check={null} pending moved={false} onMove={vi.fn()} onUndo={vi.fn()} />,
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(TOWER_PENDING_TEXT)
+    expect(TOWER_PENDING_TEXT).not.toMatch(/minute|second/)
+    rerender(<TowerConflictNotice check={{ conflicts: [], fix: null }} moved={false} onMove={vi.fn()} onUndo={vi.fn()} />)
+    expect(screen.queryByTestId('tower-pending')).not.toBeInTheDocument()
+  })
+
+  it('keeps Undo for a moved tower while the tower is still checked (#10194)', () => {
+    const undo = vi.fn()
+    render(<TowerConflictNotice check={null} pending moved onMove={vi.fn()} onUndo={undo} />)
+    expect(screen.getByRole('status')).toHaveTextContent(TOWER_PENDING_TEXT)
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(undo).toHaveBeenCalledTimes(1)
   })
 
   it('shows nothing with no conflict and no move', () => {

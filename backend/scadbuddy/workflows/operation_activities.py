@@ -3,8 +3,9 @@ run under its own name, ``op.<kind>.check`` and ``op.<kind>.run``.
 
 A kind's ``ApiError`` leaves as a non-retryable ``ApplicationError`` carrying the
 problem the route answers with, ``REFUSED`` from the check and ``FAILED`` from the run.
-The one exception is a transient Bambuddy failure in the run of a kind that may run
-again (``run_attempts`` above 1): it is retryable, so Temporal tries it again (#1144).
+The one exception is a transient Bambuddy failure, or a layout that a busy server did
+not end (#10276), in the run of a kind that may run again (``run_attempts`` above 1,
+`bambuddy/errors.py` `tried_again`): it is retryable, so Temporal tries it again (#1144).
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import status
 from temporalio import activity
 
-from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM, is_transient
+from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM, tried_again
 from scadbuddy.core.authorship import AgentAuthor, authored_as
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.client import CrudRefusedError
@@ -197,7 +198,7 @@ def _kind_activities(kind: OperationKind) -> list[Callable[..., Any]]:
                     kind.run(input.request, input.checked), where=str(kind.where)
                 )
         except ApiError as error:
-            again = kind.run_attempts > 1 and is_transient(error)
+            again = kind.run_attempts > 1 and tried_again(error)
             raise raised_as(error, FAILED, non_retryable=not again) from None
         except CrudRefusedError as refused:
             # The API's 4xx through a CRUD route (#5298): the same answer every time.

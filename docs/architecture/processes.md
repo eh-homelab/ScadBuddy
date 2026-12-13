@@ -172,6 +172,32 @@ flowchart LR
   CRUD route (`scadbuddy/api/crud_print.py:2242`).
 - **Talks to.** The API, Temporal, Bambuddy, printers over MQTT and FTPS
   (`scadbuddy/printers/lan.py:65-67`).
+- **Memory.** A print's plan and a preview slice lay the 3MF out for the printer. Each
+  layout runs in a child process, one at a time (`scadbuddy/bambuddy/layout_child.py`
+  `ChildLayouts`, #10237), so the worker's own process holds the file as found, the
+  repaired file and the laid-out file only, and no mesh. The worker runs no mesh repair
+  (the render worker does, #10190) and keeps no repaired file. A print's plan and a
+  preview slice's run take one of the process's file slots before they read the file
+  (`scadbuddy/bambuddy/file_slots.py` `holding_a_file`). The measured numbers are in
+  `layout_child.py`'s docstring.
+- **Layouts across workers (#10278).** A worker keeps each layout its child made in the
+  blob store, under the layout's key, and looks there before it starts a child
+  (`scadbuddy/bambuddy/shared_layouts.py` `ApiLayouts`). It holds no store key and its
+  pod reaches the API, not the store (`tools/go/core/internal/blobstore/layouts.go`
+  `LayoutCallers` names the source), so the bytes pass through core's area `blobs`
+  (`PUT` and `GET …/internal/crud/blobs/layouts/{key}`, `tools/go/core/README.md`), and
+  the worker checks what it reads against the SHA-256 the answer names. A store or an API
+  that does not answer costs nothing but the read: the worker lays the file out itself.
+- **A layout's time (#10276).** A layout's limits are its child's own: its processor
+  time (past it the file is refused as too large, `layout-stopped`) and the clock time
+  from the child's start (past it the server was busy, `layout-busy`, which the activity
+  tries again, unless the child used under `HUNG_SHARE` of that time in processor time
+  and was not in an uninterruptible wait (`D`) when stopped: it hung, `layout-stopped`, refused once; `out_of_clock`). The wait for the one child slot has no
+  limit of its own: the waiting activity heartbeats with what its layout does. Layouts of
+  one file for one target share one child, and the worker keeps its last layouts as
+  files on disk (none where memory backs its temporary directory, `on_memory`), so the
+  same layout asked again starts no child. `layout_child.py`'s docstring
+  has what was measured on prod.
 
 ## Projects worker
 

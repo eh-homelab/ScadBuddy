@@ -66,7 +66,7 @@ SLICE_TIMEOUT = timedelta(minutes=30)
 #: a core bump that changes it fails there.
 SLICE_RETRY = RetryPolicy(initial_interval=timedelta(seconds=1), maximum_attempts=4)
 #: The prepare downloads a whole copy from Bambuddy: its upload timeout (180 s,
-#: ``DEFAULT_UPLOAD_TIMEOUT``) and a margin, as ``printing.py`` ``PLAN_TIMEOUT``.
+#: ``DEFAULT_UPLOAD_TIMEOUT``) and a margin.
 PREPARE_TIMEOUT = timedelta(minutes=5)
 SHORT = timedelta(seconds=60)
 READ_RETRY = RetryPolicy(
