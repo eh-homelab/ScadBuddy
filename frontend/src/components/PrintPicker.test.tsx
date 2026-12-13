@@ -11,6 +11,7 @@ import { setSilkPreview, silkPreview } from '../mocks/features/filamentProfiles'
 import { printersState } from '../mocks/features/printers'
 import { HOT_PRINTER, NO_BAMBUDDY, SHELF_NUMBER, hotFilaments, setHotPath } from '../mocks/features/hotPath'
 import { MULTI_PLATE_FILE } from '../mocks/features/library'
+import { mockRackCheck } from '../mocks/features/rack'
 import { startedFresh } from '../mocks/features/printPreview'
 import { spoolId } from '../mocks/features/filament/seed'
 import { H2C_FILE, H2C_FILENAME } from '../mocks/h2c'
@@ -6363,6 +6364,105 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     expect(screen.queryByRole('button', { name: /^Print$/ })).toBeNull()
   })
 
+  /**
+   * #10313 — every text the page shows from now on, sampled at each change of the
+   * document. A text that names Bambuddy for a moment (while a read is on its way) is
+   * caught as one that stays.
+   */
+  function sampleTexts() {
+    const seen: string[] = []
+    const sample = () => seen.push(document.body.textContent ?? '')
+    const observer = new MutationObserver(sample)
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true })
+    return {
+      /** Each place a sampled text names Bambuddy, with the words around it. */
+      named() {
+        sample()
+        observer.disconnect()
+        const hits = new Set<string>()
+        for (const text of seen) {
+          for (const match of text.matchAll(/Bambuddy/g)) hits.add(text.slice(Math.max(0, match.index - 60), match.index + 60))
+        }
+        return [...hits]
+      },
+    }
+  }
+
+  it.each([
+    ['in Simple, with nothing remembered', {}, false],
+    ['in Advanced, as a remembered print sequence opens it', { print_sequence: 'by object' as const }, true],
+  ])('names Bambuddy at no point of loading on a LAN print, %s (#10313)', async (_name, remembered, advanced) => {
+    setHotPath(true)
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let releaseOptions: () => void = () => undefined
+    const optionsHeld = new Promise<void>((resolve) => {
+      releaseOptions = resolve
+    })
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', async () => {
+        await held
+        return HttpResponse.json({
+          ...choicesView,
+          printer_id: HOT_PRINTER.bambuddy_printer_id,
+          filaments: hotFilaments(),
+          model_choices: { printer_id: null, filament_plan: [], ...remembered },
+          lan_printers: [HOT_PRINTER.id],
+          // The printer's remembered ranking leaves the rack's pick to whoever sends the print.
+          rack_algorithm: 'bambuddy',
+        })
+      }),
+      // The H2C's rack, so the rack's line and step show.
+      http.post('/api/v1/print/outputs/:id/check', () =>
+        HttpResponse.json({ ...mockRackCheck(null), rack: { ...mockRackCheck(null).rack!, position: null, reason: null } }),
+      ),
+      // The options read answers last, as on prod: the Options line shows before it.
+      http.get('/api/v1/settings/print-options', async () => {
+        await optionsHeld
+        return undefined
+      }),
+    )
+    const texts = sampleTexts()
+    const { user } = renderPicker()
+    await screen.findByTestId('print-loading')
+    release()
+    await loaded()
+    await waitFor(() => expect(screen.getByText(/sends it to the printer over the LAN\.$/)).toBeInTheDocument())
+    if (advanced) {
+      expect(screen.getByRole('switch', { name: 'Advanced' })).toBeChecked()
+      // The Options line, before the remembered options are read and after.
+      expect(await screen.findByTestId('print-options-summary')).toHaveTextContent('The defaults')
+    }
+    releaseOptions()
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Print$/ })).toBeEnabled())
+    if (!advanced) await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    // Every section's text, and every option's row.
+    const options = await screen.findByTestId('print-options')
+    await user.click(within(options).getByRole('button', { name: /Options/ }))
+    // Each option's row names where its value comes from, and its list names the default.
+    expect((await within(options).findAllByText(/the default/)).length).toBeGreaterThan(0)
+    expect(within(options).getByTestId('print-options-summary')).toHaveTextContent('The defaults')
+    await user.click(within(options).getByLabelText('Bed levelling'))
+    expect((await screen.findAllByRole('option', { name: /^Default/ })).length).toBeGreaterThan(0)
+    await user.keyboard('{Escape}')
+    // The rack: its line, and each way to rank it.
+    expect(await screen.findByTestId('rack-nozzle-line')).toHaveTextContent('Right nozzle from the rack: the printer picks')
+    await user.click(within(await screen.findByTestId('rack-step')).getByRole('combobox', { name: 'Rack algorithm' }))
+    expect(await screen.findByRole('option', { name: 'Let the printer pick' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    expect(texts.named()).toEqual([])
+  })
+
+  it('names Bambuddy in the Options line only on Bambuddy’s route (#10313)', async () => {
+    const { user } = renderPicker()
+    await loaded()
+    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    const options = await screen.findByTestId('print-options')
+    expect(within(options).getByTestId('print-options-summary')).toHaveTextContent("Bambuddy's defaults")
+  })
   it('names no route until it knows the route, then the LAN route (#10288)', async () => {
     setHotPath(true)
     let release: () => void = () => undefined

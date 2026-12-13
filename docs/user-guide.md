@@ -390,6 +390,11 @@ Top to bottom, the dialog is:
   Filament, so a color only a later plate uses gets a spool too.
 - **Print options** — Bambuddy's own queue-item options (manual start, waiting for
   filament, and the rest), remembered per print, per printer or per model as before.
+  The **Options** line and each option's row name the defaults as Bambuddy's only on a
+  print that goes through Bambuddy. On a print over the LAN, and until ScadBuddy knows the
+  route, they say "the defaults". The same holds for the rack's ranking that leaves the
+  pick to whoever sends the print: "Let Bambuddy pick" through Bambuddy, "Let the printer
+  pick" over the LAN.
 - **Repair the mesh** — a switch under Filament, off by default and remembered per
   model or library file. On, ScadBuddy repairs a copy of the file before the slice: it closes
   each part, removes loose specks and small floating starts, and trims what dips below
