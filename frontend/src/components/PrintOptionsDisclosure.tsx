@@ -19,6 +19,7 @@ import {
   type OptionSpec,
   type OptionValue,
 } from '../lib/printOptions'
+import type { PrintRoute } from '../lib/printRoute'
 import type { OptionsSubject } from '../lib/printSource'
 import { ChevronDownIcon } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -70,6 +71,23 @@ interface Props {
    * so a save never remembers the seed for every later print.
    */
   toRemember?: PrintOptions
+  /**
+   * #10313 — the route the print takes, once the dialog knows it (`PrintPicker` `route`).
+   * Only a print known to take Bambuddy's route names the defaults Bambuddy's: Bambuddy is
+   * an optional integration, and a print over the LAN is not its print.
+   */
+  route?: PrintRoute | null
+}
+
+/** #10313 — the defaults' owner in each text that names them, by the print's route. */
+function defaultTexts(route: PrintRoute | null) {
+  const bambuddy = route === 'bambuddy'
+  return {
+    summary: bambuddy ? "Bambuddy's defaults" : 'The defaults',
+    reset: bambuddy ? "Use Bambuddy's defaults for this print" : 'Use the defaults for this print',
+    source: bambuddy ? "Bambuddy's default" : 'the default',
+    choice: bambuddy ? 'Bambuddy default' : 'Default',
+  }
 }
 
 const UNSET = ''
@@ -111,7 +129,9 @@ export function PrintOptionsDisclosure({
   heldOnly = false,
   known,
   toRemember = value,
+  route = null,
 }: Props) {
+  const texts = defaultTexts(route)
   const slug = subject?.key
   const noun = subject?.noun ?? 'model'
   // Typed as the narrower view, because that is what the PUT answers with. The printer
@@ -334,7 +354,7 @@ export function PrintOptionsDisclosure({
         <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
           <span className="font-medium">Options</span>
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" data-testid="print-options-summary">
-            {changedSpecs.length === 0 ? "Bambuddy's defaults" : summary}
+            {changedSpecs.length === 0 ? texts.summary : summary}
           </span>
           <ChevronDownIcon
             aria-hidden="true"
@@ -361,6 +381,7 @@ export function PrintOptionsDisclosure({
                     source={effectiveScope(layers, spec.name)}
                     noun={noun}
                     nonDefault={isNonDefault(spec.name, effective, defaults)}
+                    texts={texts}
                     onChange={(next) => set(spec.name, next)}
                   />
                 ))}
@@ -412,7 +433,7 @@ export function PrintOptionsDisclosure({
                     onChange(draft as PrintOptions)
                   }}
                 >
-                  Use Bambuddy's defaults for this print
+                  {texts.reset}
                 </Button>
               )}
               {!remembered && (
@@ -448,8 +469,10 @@ function OptionRow({
   source,
   noun,
   nonDefault,
+  texts,
   onChange,
 }: {
+  texts: ReturnType<typeof defaultTexts>
   spec: OptionSpec
   effective: OptionValue
   fallback: OptionValue
@@ -465,7 +488,7 @@ function OptionRow({
     // The effective value, which for an option nobody set is Bambuddy's own default —
     // that is what the print will use, so that is what the row has to say.
     formatOption(spec.kind, isSet(effective) ? effective : fallback),
-    source ? `from ${scopeLabel(source, noun)}` : "Bambuddy's default",
+    source ? `from ${scopeLabel(source, noun)}` : texts.source,
     spec.hint,
   ]
     .filter(Boolean)
@@ -487,7 +510,7 @@ function OptionRow({
         </div>
         <span className="text-[11px] text-muted-foreground">{readout}</span>
       </div>
-      <OptionControl id={id} spec={spec} value={effective} fallback={fallback} onChange={onChange} />
+      <OptionControl id={id} spec={spec} value={effective} fallback={fallback} choice={texts.choice} onChange={onChange} />
     </li>
   )
 }
@@ -497,8 +520,11 @@ function OptionControl({
   spec,
   value,
   fallback,
+  choice,
   onChange,
 }: {
+  /** The default's name in the list: `defaultTexts` `choice`. */
+  choice: string
   id: string
   spec: OptionSpec
   value: OptionValue
@@ -506,7 +532,7 @@ function OptionControl({
   onChange: (next: OptionValue) => void
 }) {
   const defaultLabel =
-    isSet(fallback) ? `Bambuddy default (${formatOption(spec.kind, fallback)})` : 'Bambuddy default'
+    isSet(fallback) ? `${choice} (${formatOption(spec.kind, fallback)})` : choice
 
   if (spec.kind === 'number') {
     return (

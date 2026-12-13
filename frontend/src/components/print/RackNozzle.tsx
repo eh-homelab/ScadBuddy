@@ -5,7 +5,8 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Link } from 'react-router'
 import type { RackAlgorithm, RackOption, RackPickView, RackUncheckedSlot } from '../../api/types'
-import { ALGORITHM_LABELS, flowLabel } from './rackLabels'
+import type { PrintRoute } from '../../lib/printRoute'
+import { ALGORITHM_LABELS, algorithmLabel, flowLabel } from './rackLabels'
 import { Swatch } from './Swatch'
 
 /**
@@ -14,14 +15,30 @@ import { Swatch } from './Swatch'
  * sliced group, and its result says what was sent. Warnings (an unsafe material) come
  * through the check's verdict and never hold Print.
  */
-export function RackNozzleLine({ rack, algorithm }: { rack: RackPickView | null | undefined; algorithm: RackAlgorithm }) {
+export function RackNozzleLine({
+  rack,
+  algorithm,
+  route = null,
+}: {
+  rack: RackPickView | null | undefined
+  algorithm: RackAlgorithm
+  /** #10313 — the route the print takes; only Bambuddy's names Bambuddy. */
+  route?: PrintRoute | null
+}) {
   if (!rack) return null
   const picked = rack.options?.find((option) => option.position === rack.position)
   let text: string | null = null
   if (picked) {
     text = `Right nozzle from the rack: position ${picked.position} (${picked.nozzle_diameter} ${flowLabel(picked.flow)})`
     if (rack.reason) text += ` — ${rack.reason}`
-  } else if (algorithm === 'bambuddy') text = 'Right nozzle from the rack: Bambuddy picks at dispatch'
+  } else if (algorithm === 'bambuddy') {
+    text =
+      route === 'bambuddy'
+        ? 'Right nozzle from the rack: Bambuddy picks at dispatch'
+        : route === 'native'
+          ? 'Right nozzle from the rack: the printer picks'
+          : 'Right nozzle from the rack: picked when the print is sent'
+  }
   if (text === null) return null
   return (
     <div className="text-[13px]">
@@ -86,6 +103,8 @@ interface StepProps {
   /** The algorithm's save for this printer failed; this print still uses it. */
   algorithmUnsaved?: boolean
   onPosition: (next: number | null) => void
+  /** #10313 — the route the print takes; only Bambuddy's names Bambuddy. */
+  route?: PrintRoute | null
 }
 
 /**
@@ -95,7 +114,7 @@ interface StepProps {
  * them is remembered per printer. The left nozzle has no rack: it prints with the hotend
  * mounted on it.
  */
-export function RackNozzleStep({ rack, algorithm, position, onAlgorithm, onPosition, algorithmUnsaved }: StepProps) {
+export function RackNozzleStep({ rack, algorithm, position, onAlgorithm, onPosition, algorithmUnsaved, route = null }: StepProps) {
   return (
     <Card size="sm" role="group" aria-labelledby="rack-step" data-testid="rack-step">
       <CardHeader>
@@ -143,7 +162,7 @@ export function RackNozzleStep({ rack, algorithm, position, onAlgorithm, onPosit
             <SelectContent>
               {(Object.keys(ALGORITHM_LABELS) as RackAlgorithm[]).map((value) => (
                 <SelectItem key={value} value={value}>
-                  {ALGORITHM_LABELS[value]}
+                  {algorithmLabel(value, route)}
                 </SelectItem>
               ))}
             </SelectContent>

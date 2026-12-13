@@ -60,6 +60,15 @@ func noLayout() error {
 	return refused(http.StatusNotFound, "layout_not_found", "no layout is kept under this name")
 }
 
+// noSpool is the refusal of a keep whose body core could not spool (a full or broken
+// os.TempDir). Its reason is its own, not store_busy: a slot comes free within a try or
+// two, a disk does not, so the worker holds its keeps off instead of sending the bytes
+// again (backend/scadbuddy/bambuddy/shared_layouts.py `_FINAL`).
+func noSpool() error {
+	return refused(http.StatusServiceUnavailable, "spool_unavailable",
+		"core had no room to spool the layout; send it later")
+}
+
 // layoutOf is the name a layout's route was asked for, or the refusal of a caller that is
 // not one of LayoutCallers.
 func layoutOf(r *http.Request, p crud.Params) (string, error) {
@@ -127,9 +136,9 @@ func (b *Blobs) keepLayout(r *http.Request, p crud.Params) (any, error) {
 	defer release()
 	file, err := os.CreateTemp("", "blob-layout-*")
 	if err != nil {
-		// A full or broken /tmp passes: a 503 the caller sends again, never a bare 500.
+		// A full or broken /tmp passes: a 503, never a bare 500.
 		slog.WarnContext(ctx, "could not spool a layout", "err", err)
-		return nil, busy("core had no room to spool the layout; send it again")
+		return nil, noSpool()
 	}
 	defer func() {
 		_ = file.Close()
@@ -145,7 +154,7 @@ func (b *Blobs) keepLayout(r *http.Request, p crud.Params) (any, error) {
 			fmt.Sprintf("a layout is at most %d bytes", int64(layoutMax)))
 	case spooled.err != nil:
 		slog.WarnContext(ctx, "could not spool a layout", "err", spooled.err)
-		return nil, busy("core had no room to spool the layout; send it again")
+		return nil, noSpool()
 	case err != nil:
 		return nil, refused(http.StatusBadRequest, "upload_cut_short", "the layout's body ended before its length")
 	}
