@@ -5,12 +5,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SessionDirectory } from '../src/workspace/directory.js'
 import { DEFAULT_WORKSPACE_MAX_BYTES, type WorkspaceLimits } from '../src/workspace/store.js'
 
-// A session directory's check reads the workspace cap from the API: a read the API refuses
+// A session directory's check reads the workspace cap from the API: a read the API refuses or answers late
 // (a 401 while the credential renews, a refused connection while it restarts) is no reason
 // to stop the turn, so the last cap read is used.
 function directory(limits: () => Promise<WorkspaceLimits>): SessionDirectory {
   const files = { limits, maxFiles: 5000 } as unknown as ConstructorParameters<typeof SessionDirectory>[0]
-  return new SessionDirectory(files, os.tmpdir())
+  return new SessionDirectory(files, os.tmpdir(), { capReadTimeoutMs: 50 })
 }
 
 async function placement() {
@@ -33,6 +33,24 @@ describe('SessionDirectory.usage', () => {
     answer = () => Promise.reject(new Error('the backend refused settings (HTTP 401: This route needs a service credential.)'))
     expect(await dirs.usage(at)).toMatchObject({ bytes: 300, cap: 1000 })
     expect(warn.mock.calls.flat().join('\n')).toContain('the workspace cap could not be read')
+    // Logged once per outage, not at every check.
+    await dirs.usage(at)
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the last cap read when the read hangs, and takes a late answer as the next cap', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let answer: () => Promise<WorkspaceLimits> = async () => ({ fileMaxBytes: 100, workspaceMaxBytes: 1000 })
+    const dirs = directory(() => answer())
+    const at = await placement()
+    await dirs.usage(at)
+    let late: (limits: WorkspaceLimits) => void = () => {}
+    answer = () => new Promise((resolve) => (late = resolve))
+    expect(await dirs.usage(at)).toMatchObject({ bytes: 300, cap: 1000 })
+    expect(warn.mock.calls.flat().join('\n')).toContain('no answer within 50 ms')
+    late({ fileMaxBytes: 100, workspaceMaxBytes: 2000 })
+    answer = () => new Promise(() => {})
+    expect(await dirs.usage(at)).toMatchObject({ cap: 2000 })
   })
 
   it('uses the default cap when no read has been answered yet', async () => {

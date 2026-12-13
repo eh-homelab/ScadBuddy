@@ -97,6 +97,12 @@ export const DIR_CHECK_MS = 15_000
  * worker's emptyDir, so one this slow is a hung disk or a tree built to stall it.
  */
 export const DIR_WALK_TIMEOUT_MS = 10_000
+/**
+ * How long a check waits for the API's answer to the workspace cap's setting before it uses the
+ * last cap read (`SessionDirectory.usage`): well under DIR_WALK_TIMEOUT_MS, so a slow read never
+ * makes the check time out.
+ */
+export const CAP_READ_TIMEOUT_MS = 2_000
 
 /**
  * Checks `placement`'s directory against the workspace caps every `checkMs` (DIR_CHECK_MS, never
@@ -460,8 +466,11 @@ export class SessionDirectory {
   readonly #exists: (sessionId: string) => Promise<boolean>
   readonly #maxEntries: number
   readonly #warm: (sessionId: string) => boolean
-  /** The last workspace cap the API answered (`usage`); the default until one is read. */
+  /** This process's last workspace cap the API answered (`usage`); the default until one is read. */
   #lastCap = DEFAULT_WORKSPACE_MAX_BYTES
+  /** Whether the last read of the cap failed or was late: logged once per outage. */
+  #capUnread = false
+  readonly #capReadTimeoutMs: number
 
   constructor(
     files: Pick<WorkspaceFiles, 'list' | 'read' | 'write' | 'delete' | 'limits' | 'fileCount' | 'maxFiles'>,
@@ -472,9 +481,12 @@ export class SessionDirectory {
       maxEntries?: number | undefined
       /** Whether the session has a warm process here now (warm.ts `has`): its cwd is never removed. */
       warm?: ((sessionId: string) => boolean) | undefined
+      /** Tests only: CAP_READ_TIMEOUT_MS. */
+      capReadTimeoutMs?: number | undefined
     } = {},
   ) {
     this.#files = files
+    this.#capReadTimeoutMs = options.capReadTimeoutMs ?? CAP_READ_TIMEOUT_MS
     this.#root = root
     this.#warm = options.warm ?? (() => false)
     // Four entries a file (MAX_SEGMENTS: the file and at most three parent directories), so a
@@ -724,23 +736,52 @@ export class SessionDirectory {
     return out
   }
 
+  /** The workspace cap: the API's answer, else this process's last one (`usage`). */
+  async #cap(): Promise<number> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<'late'>((resolve) => {
+      timer = setTimeout(() => resolve('late'), this.#capReadTimeoutMs)
+      timer.unref()
+    })
+    // A late answer still becomes the last cap read.
+    const read = this.#files.limits().then(({ workspaceMaxBytes }) => {
+      this.#lastCap = workspaceMaxBytes
+      return workspaceMaxBytes
+    })
+    try {
+      const got = await Promise.race([read, late])
+      if (got === 'late') {
+        read.catch(() => {})
+        this.#capNotRead(`no answer within ${this.#capReadTimeoutMs} ms`)
+        return this.#lastCap
+      }
+      this.#capUnread = false
+      return got
+    } catch (err) {
+      this.#capNotRead(err instanceof Error ? err.message : String(err))
+      return this.#lastCap
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  #capNotRead(why: string): void {
+    if (this.#capUnread) return
+    this.#capUnread = true
+    console.warn(`session directory cap: the workspace cap could not be read (${why}); the last cap read (${this.#lastCap} bytes) is used until it is`)
+  }
+
   /**
    * The bytes the directory holds now, every entry counted (a link as itself), and the workspace
    * cap (`workspace_max_bytes`); `overEntries` past MAX_ENTRIES entries. lstat only, and the count
    * stops once past either, so a turn's check every 15 s stays cheap however large the tree grows:
    * `bytes` is exact only up to the cap, never a measure of the directory past it. When the API
-   * does not answer the cap's setting (a refused credential, a restart), the last cap it answered
-   * is used, else the default: no process in the directory can cause that failure, so it does
-   * not count as past the cap.
+   * does not answer the cap's setting within CAP_READ_TIMEOUT_MS (a refused credential, a
+   * restart, a slow read), this process's last cap read is used, else the default: no process in
+   * the directory can cause that, so it does not count as past the cap.
    */
   async usage(placement: Placement): Promise<{ bytes: number; cap: number; maxEntries: number; overEntries?: boolean }> {
-    const workspaceMaxBytes = await this.#files.limits().then(
-      ({ workspaceMaxBytes: cap }) => (this.#lastCap = cap),
-      (err: unknown) => {
-        console.warn(`session directory cap: the workspace cap could not be read (${err instanceof Error ? err.message : String(err)}); the last cap read (${this.#lastCap} bytes) is used`)
-        return this.#lastCap
-      },
-    )
+    const workspaceMaxBytes = await this.#cap()
     const { bytes, entries } = await measure(placement.dir, workspaceMaxBytes, this.#maxEntries)
     const out = { bytes, cap: workspaceMaxBytes, maxEntries: this.#maxEntries }
     return entries > this.#maxEntries ? { ...out, overEntries: true } : out

@@ -2031,8 +2031,9 @@ files ([`agent/src/workspace/store.ts`](../../agent/src/workspace/store.ts), too
     (`DIR_CHECK_MS`) and is never skipped. A tick is skipped only while the previous walk still
     runs. A walk that takes longer than 10 s (`DIR_WALK_TIMEOUT_MS`) counts as past the cap and
     stops the turn (fail closed), as does a walk that fails. A check whose read of
-    `workspace_max_bytes` the API refuses or does not answer uses the last cap it read, else the
-    default (`directory.ts` `usage`), and does not stop the turn. A Monitor command's directory is
+    `workspace_max_bytes` the API refuses, or does not answer within 2 s (`CAP_READ_TIMEOUT_MS`),
+    uses the process's last cap read, else the default (`directory.ts` `usage`), and does not stop
+    the turn. A Monitor command's directory is
     checked the same way (`watchCaps`), between turns too: past a cap, the command is killed and
     the monitor ends failed. A directory or file that a process made unreadable to its owner
     (`chmod 000`) gets its owner's permissions back before it is walked, read or removed. The
