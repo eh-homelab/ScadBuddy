@@ -1785,6 +1785,12 @@ export function PrintPicker({
    * run now.
    */
   const repairFailure = repairMesh && !sliced ? previewSlice.repairFailure : null
+  /**
+   * #10311 — the file's layout stopped the background slice (it cannot be read, is too
+   * large, or has a layout ScadBuddy does not lay out): a print would end the same way at
+   * its plan, so Print and the handing-over buttons are held and the footer says why.
+   */
+  const layoutFailure = sliced ? null : previewSlice.layoutFailure
   const reloadCheck = check.reload
   useEffect(() => {
     if (repairFailure !== null) reloadCheck()
@@ -2548,6 +2554,8 @@ export function PrintPicker({
                   ? `${printerHold.title} Print is held until the printer has finished.`
                 : repairFailure !== null
                   ? `The mesh repair failed: ${repairFailure}. Select "Check again" at the switch, or turn off "Repair the mesh".`
+                : layoutFailure !== null
+                  ? layoutFailure.text
                 : quoting && unpriced
                   ? 'Choose a price-book filament for each slot.'
                   : null
@@ -2556,7 +2564,7 @@ export function PrintPicker({
    * inventory unread, a refusal the check found, a 422 for these choices.
    */
   const handingHolds =
-    handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || Boolean(sliced) || noPlate || Boolean(filamentError) || runRefuses || repairFailure !== null || printerHold !== null
+    handingBusy || handingHeld || loading || !choices || !planReady || !printChoices || Boolean(sliced) || noPlate || Boolean(filamentError) || runRefuses || repairFailure !== null || layoutFailure !== null || printerHold !== null
 
   const description =
     result || unanswered !== null
@@ -2718,6 +2726,7 @@ export function PrintPicker({
                 runRefuses ||
                 printerHold !== null ||
                 repairFailure !== null ||
+                layoutFailure !== null ||
                 ownProjects.loading ||
                 ownDefaultPending ||
                 projectCreating

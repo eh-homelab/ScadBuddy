@@ -308,7 +308,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `layouts.go`): a worker looks there, checks the bytes' SHA-256, and only then starts a
   child; any failure there leaves the layout to the worker. A change that makes
   `send._laid_out_for` give other bytes raises `layout_child.LAYOUT_VERSION`, which is
-  part of `layout_key`. Tests: `tests/bambuddy/test_shared_layouts.py`. A print's plan and a preview slice's run, which
+  part of `layout_key`. Tests: `tests/bambuddy/test_shared_layouts.py`. An exception of a
+  layout, in a child or in a thread, is one typed refusal that no activity tries again
+  (#10311, `send.py` `LayoutRefusedError`, `LAYOUT_FAULTS`; `tests/test_layout_refusal.py`).
+  A print's plan and a preview slice's run, which
   read the whole 3MF, take one of the process's file slots first
   (`bambuddy/file_slots.py` `holding_a_file`, `FILE_SLOTS`). Tests:
   `tests/bambuddy/test_layout_child.py` (`test_a_process_that_lays_out_file_after_file_stays_level` runs

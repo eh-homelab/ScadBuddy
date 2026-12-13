@@ -109,6 +109,26 @@ describe('RackNozzleStep (#836, #2166)', () => {
     expect(onPosition).toHaveBeenLastCalledWith(2)
   })
 
+  // #10313 — the ranking that leaves the pick to whoever sends the print, by route.
+  it.each([
+    ['bambuddy', 'Let Bambuddy pick'],
+    ['native', 'Let the printer pick'],
+    [null, 'Decide when the print is sent'],
+  ] as const)('names that ranking on the route %s, in the list and when it is chosen', async (route, label) => {
+    const user = userEvent.setup()
+    const onAlgorithm = vi.fn()
+    const { rerender } = render(
+      <RackNozzleStep rack={rack} algorithm="least_used" position={null} onAlgorithm={onAlgorithm} onPosition={vi.fn()} route={route} />,
+    )
+    await choose(user, screen.getByRole('combobox', { name: 'Rack algorithm' }), label)
+    expect(onAlgorithm).toHaveBeenCalledWith('bambuddy')
+
+    rerender(<RackNozzleStep rack={rack} algorithm="bambuddy" position={null} onAlgorithm={onAlgorithm} onPosition={vi.fn()} route={route} />)
+    const trigger = screen.getByRole('combobox', { name: 'Rack algorithm' })
+    expect(trigger).toHaveTextContent(label)
+    if (route !== 'bambuddy') expect(trigger).not.toHaveTextContent('Bambuddy')
+  })
+
   it('says a LAN print leaves Let Bambuddy pick to the printer', () => {
     const { rerender } = render(
       <RackNozzleStep rack={rack} algorithm="bambuddy" position={null} onAlgorithm={vi.fn()} onPosition={vi.fn()} />,

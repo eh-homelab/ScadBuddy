@@ -215,4 +215,27 @@ test.describe('library', () => {
     await expect(page.getByRole('tree', { name: 'Library folders' })).toBeVisible()
     await expect(page.getByRole('button', { name: /^Folder: / })).toBeHidden()
   })
+
+  // #10314 — the mocks' printer 1 is paused on "Bracket" (`mocks/features/printersNow.ts`).
+  test('says in the print dialog that the printer is busy, and what Print does meanwhile', async ({ page }) => {
+    await page.goto('/library')
+    await page.getByTestId('library-print-89').click()
+    const dialog = page.getByRole('dialog', { name: 'Print' })
+    await expect(dialog.getByTestId('filament-slot-1')).toBeVisible()
+
+    const notice = dialog.getByTestId('printer-now')
+    await expect(notice).toContainText('3DP-31B-598 is paused on “Bracket”.')
+    await expect(notice.getByRole('progressbar', { name: '3DP-31B-598 progress' })).toHaveAttribute('aria-valuenow', '32')
+    await expect(notice).toContainText('Layer 9 of 90')
+    await expect(notice).toContainText('1h 21m left')
+    await expect(notice).toContainText("Print adds this print to Bambuddy's queue. It starts after the print that runs now.")
+    // Bambuddy queues it, so Print is free.
+    await expect(dialog.getByRole('button', { name: 'Print', exact: true })).toBeEnabled()
+
+    // The notice stays inside the dialog at phone width.
+    await page.setViewportSize({ width: 390, height: 844 })
+    const box = (await notice.boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(390)
+  })
 })

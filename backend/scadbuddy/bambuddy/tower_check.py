@@ -43,8 +43,10 @@ from scadbuddy.bambuddy.prime_tower import (
     tower_asked,
 )
 from scadbuddy.bambuddy.send import (
+    LayoutRefusedError,
     Target,
     _laid_out_for,
+    _refusing,
     _source_bed,
     _tower_on,
     _tower_value,
@@ -448,14 +450,17 @@ def tower_check(
     it out (``send._laid_out_for``), so a tower the send moves is judged where it goes.
 
     ``None`` when there is no tower to judge (:func:`tower_target`), or the file does
-    not fit the plate (the plate-fit check says that). Blocking, with the layout in the
-    caller's thread; :func:`tower_checked` runs the layout where the process's layouts
-    run."""
+    not fit the plate (the plate-fit check says that). A file whose layout raises is
+    `send.LayoutRefusedError` (#10311), which the print check says as an error.
+    Blocking, with the layout in the caller's thread; :func:`tower_checked` runs the
+    layout where the process's layouts run."""
     target = tower_target(payload, plate, choice=choice, overrides=overrides, template=template)
     if target is None:
         return None
     try:
-        laid = _laid_out(payload, plate, target.tower_on, target.no_sparse_layers)
+        laid = _refusing(_laid_out, payload, plate, target.tower_on, target.no_sparse_layers)
+    except LayoutRefusedError:
+        raise  # the file cannot be laid out: the run would end the same way
     except ApiError:
         return None  # it does not fit: the plate-fit check and the run say why
     return _judged(
@@ -486,10 +491,11 @@ async def tower_checked(
     judgement then reads that file in a thread. Any other layout runs in a thread, kept
     by :data:`_LAID_OUT`.
 
-    A layout that does not fit the plate, and one the server refused (a file too large
+    A layout that does not fit the plate, and one the server stopped (a file too large
     for it to lay out), judge nothing, as in :func:`tower_check`: the plate-fit check
-    and the run say why. `TowerLayoutBusyError` when the server was too busy to end the
-    layout."""
+    and the run say why. A file whose layout raises is `send.LayoutRefusedError`
+    (#10311), as in :func:`tower_check`. `TowerLayoutBusyError` when the server was too
+    busy to end the layout."""
     target = await traced_thread(
         "tower_check.target",
         partial(
@@ -505,8 +511,10 @@ async def tower_checked(
                 laid = await laid_out_for(payload, target)
         else:
             laid = await asyncio.to_thread(
-                _laid_out, payload, plate, target.tower_on, target.no_sparse_layers
+                _refusing, _laid_out, payload, plate, target.tower_on, target.no_sparse_layers
             )
+    except LayoutRefusedError:
+        raise  # the file cannot be laid out: the run would end the same way
     except ApiError as refused:
         if refused.type == LAYOUT_BUSY_PROBLEM:
             raise TowerLayoutBusyError(refused.detail) from None

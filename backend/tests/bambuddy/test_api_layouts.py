@@ -31,10 +31,9 @@ from scadbuddy.bambuddy.layout_child import (
     LAYOUT_STOPPED_PROBLEM,
     ChildLayouts,
     LayoutChildFailedError,
-    LayoutRaisedError,
 )
 from scadbuddy.bambuddy.prime_tower import PrimeTowerChoice
-from scadbuddy.bambuddy.send import Target, checks_in_child, use_layouts
+from scadbuddy.bambuddy.send import LayoutRefusedError, Target, checks_in_child, use_layouts
 from scadbuddy.bambuddy.tower_check import (
     TowerLayoutBusyError,
     tower_check,
@@ -376,11 +375,16 @@ class _Raising:
         raise self.error
 
 
+_UNREADABLE = LayoutRefusedError("layout_unreadable", "ValueError: a plate cannot be read")
+_NO_ANSWER = LayoutChildFailedError("the layout's process wrote no answer")
+
+
 @pytest.mark.parametrize(
-    "error",
+    ("error", "reason"),
     [
-        LayoutRaisedError("ValueError", "a plate cannot be read"),
-        LayoutChildFailedError("the layout's process wrote no answer"),
+        # The layout's own exception, as the process's layouts raise it (#10311).
+        (_UNREADABLE, _UNREADABLE.detail),
+        (_NO_ANSWER, f"The file could not be laid out for the printer: {_NO_ANSWER}"),
     ],
 )
 async def test_a_layout_that_raises_skips_plate_fit_and_the_other_checks_run(
@@ -388,6 +392,7 @@ async def test_a_layout_that_raises_skips_plate_fit_and_the_other_checks_run(
     every_file_is_large: None,
     monkeypatch: pytest.MonkeyPatch,
     error: Exception,
+    reason: str,
 ) -> None:
     """The layout's own exception, or a child with no answer, is not the request's
     failure: the report comes back with plate fit in `skipped` and its reason."""
@@ -406,7 +411,7 @@ async def test_a_layout_that_raises_skips_plate_fit_and_the_other_checks_run(
     skipped = {row.id: row for row in report.skipped}
     [missing] = skipped["SB4001"].missing
     assert missing.name == "plate"
-    assert missing.reason == f"The file could not be laid out for the printer: {error}"
+    assert missing.reason == reason
     builtin.forget_plate_problems()
 
 

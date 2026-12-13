@@ -56,6 +56,13 @@ export interface PreviewSliceState {
    */
   repairFailure: string | null
   /**
+   * #10311 — what stopped the failed slice's layout, when that is what ended it (the
+   * problem's `reason` starts with `layout_`). A file that cannot be read
+   * (`LAYOUT_UNREADABLE`) keeps it until a slice of this source completes; any other is
+   * `null` once the next slice starts.
+   */
+  layoutFailure: LayoutFailure | null
+  /**
    * #6737 — the warnings that came with a failed slice, such as the plate-named
    * `object-conflict`. Empty when the slice did not fail or said nothing more.
    */
@@ -98,6 +105,24 @@ export function repairFailureOf(cause: unknown): string | null {
   return typeof said === 'string' && said ? said : 'the repair could not be run'
 }
 
+/** The problem `reason` of a file that cannot be read (#10311, `backend/scadbuddy/bambuddy/send.py` `LAYOUT_FAULTS`). */
+export const LAYOUT_UNREADABLE = 'layout_unreadable'
+
+/** A slice, a send or an export that the file's layout stopped (#10311). */
+export interface LayoutFailure {
+  /** The problem's `reason`: `layout_unreadable`, `layout_unsupported`, `layout_too_large` or `layout_failed`. */
+  reason: string
+  /** The problem's own text, which names the fault and no service. */
+  text: string
+}
+
+/** What stopped the layout, when `cause` is that problem (`send.py` `LayoutRefusedError`); else `null`. */
+export function layoutFailureOf(cause: unknown): LayoutFailure | null {
+  if (!(cause instanceof ApiError)) return null
+  const reason = cause.problem.reason
+  return typeof reason === 'string' && reason.startsWith('layout_') ? { reason, text: cause.detail } : null
+}
+
 /**
  * #2169 — the print dialog's automatic reslice. After the choices settle the run's own
  * path slices them in the background (`POST …/preview-slice`, nothing queued), and the
@@ -120,6 +145,7 @@ export function usePreviewSlice(source: PrintSource | undefined, request: PrintR
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [repairFailure, setRepairFailure] = useState<string | null>(null)
+  const [layoutFailure, setLayoutFailure] = useState<(LayoutFailure & { source: string | undefined }) | null>(null)
   const [warnings, setWarnings] = useState<FilamentWarning[]>(NO_WARNINGS)
   const [reslicing, setReslicing] = useState(false)
   // #4433 — each Reslice bumps `forced`; the run that sees a new value asks for a fresh slice.
@@ -145,6 +171,8 @@ export function usePreviewSlice(source: PrintSource | undefined, request: PrintR
     setStarting(true)
     setError(null)
     setRepairFailure(null)
+    // A file that cannot be read stays so whatever the choices: kept until a slice of it completes.
+    setLayoutFailure((old) => (old !== null && old.source === own && old.reason === LAYOUT_UNREADABLE ? old : null))
     setWarnings(NO_WARNINGS)
     const follow = (jobId: number, plan: NozzlePlan | null, slicer: Slicer) => {
       const realtime = getRealtime()
@@ -180,8 +208,11 @@ export function usePreviewSlice(source: PrintSource | undefined, request: PrintR
           setSlicing(false)
           setReslicing(false)
           setProgress(null)
-          if (answer.status === 'completed') setShown({ source: own, request: key, result: answer, plan, slicer })
-          else {
+          if (answer.status === 'completed') {
+            setShown({ source: own, request: key, result: answer, plan, slicer })
+            // The file was laid out and sliced: it can be read.
+            setLayoutFailure(null)
+          } else {
             supersede()
             setError(answer.failure ?? 'The slice failed.')
             setWarnings(answer.slice_warnings ?? NO_WARNINGS)
@@ -219,6 +250,9 @@ export function usePreviewSlice(source: PrintSource | undefined, request: PrintR
       supersede()
       setError(cause instanceof ApiError ? cause.detail : 'The background slice could not run.')
       setRepairFailure(repairFailureOf(cause))
+      const stopped = layoutFailureOf(cause)
+      // Another failure leaves what the slice's start kept: a file that cannot be read.
+      if (stopped !== null) setLayoutFailure({ ...stopped, source: own })
     }
     sourceApi(current)
       .preview(JSON.parse(key) as PrintRunRequest, fresh)
@@ -251,6 +285,7 @@ export function usePreviewSlice(source: PrintSource | undefined, request: PrintR
     toolpathUrl,
     error,
     repairFailure,
+    layoutFailure: layoutFailure !== null && layoutFailure.source === own ? { reason: layoutFailure.reason, text: layoutFailure.text } : null,
     warnings,
     reslice,
     canReslice: wanted !== null && wanted === key && !slicing && source !== undefined,
