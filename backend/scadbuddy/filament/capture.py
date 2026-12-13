@@ -375,7 +375,7 @@ def _book_load(
 ) -> CaptureResult:
     """Book ``holder`` as loaded in the tray ``seen`` shows: the tray's place, the
     ``loaded`` event, the move, and an ``ams_reading`` when the tray sent a ``remain``."""
-    label = place_label(name, seen.ams_id, seen.tray_id)
+    label = place_label(name, seen.ams_id, seen.tray_id, seen.ams_type)
     target = LocationStore.ensure_ams_on(conn, printer, seen.ams_id, seen.tray_id, label=label)
     ledger.record(
         conn,
@@ -662,7 +662,7 @@ def note_unknown(
             continue
         try:
             with conn.transaction():
-                label = place_label(row.name, ams_id, tray_id)
+                label = place_label(row.name, ams_id, tray_id, seen.ams_type)
                 LocationStore.ensure_ams_on(conn, printer, ams_id, tray_id, label=label)
         except NoAmsKindError:
             pass
