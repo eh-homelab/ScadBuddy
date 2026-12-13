@@ -50,7 +50,10 @@ times the measured layout.
 
 Layouts of the same file for the same target share one child (`layout_key`), and a
 process keeps its last layouts as files (`KEPT_BYTES`), so the checks, the preview and
-the plan of one print that reach one worker lay the file out once (across workers: #10278).
+the plan of one print that reach one worker lay the file out once. Across workers
+(#10278) a layout is also kept where every worker reads it (`SharedLayouts`; the print
+worker's is `bambuddy/shared_layouts.py` `ApiLayouts`, the blob store through the API):
+a worker looks there before it starts a child, and keeps there what its child made.
 
 The job directory is the worker's own, made for one layout and removed after it:
 
@@ -83,7 +86,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import status
 from pydantic import TypeAdapter
@@ -130,6 +133,17 @@ MEMORY_FILE_SYSTEMS = frozenset({"tmpfs", "ramfs"})
 #: a child that got this little of a processor did not wait for one. The measured
 #: starved children had 0.63 of a processor and more (the module docstring).
 HUNG_SHARE = 0.02
+#: The version of the layout code's output, part of `layout_key`. Raise it with every
+#: change that makes `send._laid_out_for` give other bytes for the same file and target
+#: (the plate's placement, the tower, the covers, the settings written, the 3MF writer):
+#: a layout kept under the old version, in this process or where the workers share
+#: theirs (`SharedLayouts`), is then asked for by no worker and is laid out again.
+LAYOUT_VERSION = 1
+#: How long a layout's read from where the workers share theirs may take, and its
+#: keeping there, in seconds each. Past it the layout is this worker's own: the read is
+#: left and a child lays the file out, or the layout made is given to its callers unkept.
+SHARED_FIND_S = 60.0
+SHARED_KEEP_S = 60.0
 #: The problem type of a layout whose process was stopped.
 LAYOUT_STOPPED_PROBLEM = "https://scadbuddy.dev/problems/layout-stopped"
 
@@ -165,12 +179,31 @@ class LayoutChildFailedError(RuntimeError):
     lost). Nothing was laid out; a retry may succeed."""
 
 
+class SharedLayouts(Protocol):
+    """Where the workers of one deployment keep their layouts for each other (#10278),
+    by `layout_key`. Neither method raises but for a cancel: a layout that cannot be
+    found or kept there is the worker's own, as with none."""
+
+    async def find(self, key: str, into: Path) -> Path | bool:
+        """The layout kept under ``key``, as a file in ``into`` whose bytes were
+        checked against what was kept; ``True`` for a layout that is the file as found;
+        ``False`` for none."""
+        ...
+
+    async def keep(self, key: str, laid: bytes | None) -> bool:
+        """Keep ``laid`` under ``key``; ``None`` is the file as found. Whether it was
+        kept. Two workers that keep one key at once both succeed."""
+        ...
+
+
 def layout_key(payload: bytes, target: Target, mended: bytes | None) -> str:
-    """What names one layout: the file, its repaired file and the target. Two layouts
-    with one key give the same bytes in one process (`send._laid_out_for` reads nothing
-    else)."""
+    """What names one layout: the file, its repaired file, the target and the layout
+    code's version (`LAYOUT_VERSION`). Two layouts with one key give the same bytes in
+    every process of one build (`send._laid_out_for` reads nothing else), and the key
+    is the same in each of them: it is made of SHA-256 digests and the target's JSON."""
     key = hashlib.sha256()
-    for part in (payload, mended or b"", _TARGET.dump_json(target)):
+    version = f"layout-v{LAYOUT_VERSION}".encode()
+    for part in (version, payload, mended or b"", _TARGET.dump_json(target)):
         key.update(len(part).to_bytes(8, "big"))
         key.update(hashlib.sha256(part).digest())
     return key.hexdigest()
@@ -442,7 +475,9 @@ class ChildLayouts:
     be stopped the same way. A child that runs for ``wall`` seconds is judged by
     `out_of_clock`: busy (503, `LAYOUT_BUSY_PROBLEM`, which an activity tries again),
     or hung, which is refused once too. ``kept`` is where the kept files'
-    directory is made; the system's temporary directory when left out.
+    directory is made; the system's temporary directory when left out. With ``shared``
+    (`SharedLayouts`) a layout this process does not keep is looked for there before a
+    child starts, and a child's layout is kept there for the other workers.
     The wait for a slot has no limit of its own. A layout that every caller left stops
     its child."""
 
@@ -455,18 +490,24 @@ class ChildLayouts:
         keep: int = KEPT_BYTES,
         directory: Path | None = None,
         kept: Path | None = None,
+        shared: SharedLayouts | None = None,
     ) -> None:
         self._cpu = cpu
         self._wall = wall
         self._directory = directory
         self._slots = LoopGate(concurrent)
         self._kept = _Kept(keep, kept)
+        self._shared = shared
         self._flights: dict[str, _Flight] = {}
         #: How many children run now, the most that ran at once, and how many were
         #: started: for the tests.
         self.running = 0
         self.most_running = 0
         self.started = 0
+        #: How many layouts came from where the workers share theirs, and how many
+        #: were kept there.
+        self.shared_found = 0
+        self.shared_kept = 0
 
     async def laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
         """`send._laid_out_for` in a child, once one of the process's slots is free, or
@@ -510,11 +551,18 @@ class ChildLayouts:
     async def _fly(
         self, key: str, flight: _Flight, payload: bytes, target: Target, mended: bytes | None
     ) -> bytes | None:
-        """The layout of ``key``: the kept one, else a child's. ``None`` is the file as
-        found."""
+        """The layout of ``key``: the one this process keeps, else the one the workers
+        share, else a child's. ``None`` is the file as found."""
         kept, laid = await asyncio.to_thread(self._kept.read, key)
         if kept:
             return laid
+        if self._shared is not None:
+            flight.state = "the layout is looked for among the workers' kept layouts"
+            kept, laid = await self._from_shared(self._shared, key)
+            if kept:
+                self.shared_found += 1
+                return laid
+            flight.state = "the layout waits for a slot"
         gate = self._slots.semaphore()
         await gate.acquire()
         try:
@@ -526,9 +574,45 @@ class ChildLayouts:
                 "a layout's child ended in %.1f s", asyncio.get_running_loop().time() - began
             )
             await asyncio.to_thread(self._kept.keep, key, laid)
-            return laid
         finally:
             gate.release()
+        if self._shared is not None:
+            # After the slot is free: the next layout's child does not wait for it.
+            flight.state = "the layout is kept for the other workers"
+            await self._share(self._shared, key, laid)
+        return laid
+
+    async def _from_shared(self, shared: SharedLayouts, key: str) -> tuple[bool, bytes | None]:
+        """Whether ``key`` is kept where the workers share their layouts, and its
+        layout, which this process then keeps too. The bytes arrive as a file of a
+        directory made for the one read and removed after it. A read that fails or runs
+        past `SHARED_FIND_S` is no layout: a child lays the file out."""
+        directory = Path(tempfile.mkdtemp(prefix="scadbuddy-layout-shared-", dir=self._directory))
+        try:
+            found = await asyncio.wait_for(shared.find(key, directory), SHARED_FIND_S)
+            if found is False:
+                return False, None
+            laid = None if found is True else await asyncio.to_thread(found.read_bytes)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.warning("a kept layout was not read: %s", type(error).__name__)
+            return False, None
+        finally:
+            await asyncio.shield(asyncio.to_thread(shutil.rmtree, directory, True))
+        await asyncio.to_thread(self._kept.keep, key, laid)
+        return True, laid
+
+    async def _share(self, shared: SharedLayouts, key: str, laid: bytes | None) -> None:
+        """Keep a child's layout where the workers share theirs. One that is not kept
+        within `SHARED_KEEP_S`, or at all, is still its callers' layout."""
+        try:
+            if await asyncio.wait_for(shared.keep(key, laid), SHARED_KEEP_S):
+                self.shared_kept += 1
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.warning("a layout was not kept for the other workers: %s", type(error).__name__)
 
     async def _laid_out(self, payload: bytes, target: Target, mended: bytes | None) -> bytes:
         # Made on the loop: a cancel cannot arrive between its making and the `try`.

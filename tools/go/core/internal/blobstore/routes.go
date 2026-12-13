@@ -17,6 +17,9 @@
 // store_object_mismatch, with nothing indexed and the staging object kept. Any other
 // backend is a 503 not_configured.
 //
+// A print worker's layouts (layouts.go, #10278) pass through the area itself, in both
+// directions: that worker's pod reaches the API and not the store (LayoutCallers).
+//
 // A committed blob of a swept kind (store/content_models.py SWEPT_KINDS) is collected unless
 // its caller holds it in blob_refs within the sweep's grace. The commit deletes the staging
 // object; one left behind goes with the storefront's staging backstop (StagingKey).
@@ -84,8 +87,13 @@ var UploadKinds = map[string]int64{
 // repairs' repaired files (#10217), and nothing else. "repaired" is a kind no other caller
 // writes, so a blob of it is bytes this caller sent and CommitUpload checked: the API
 // records a repair from no other kind (backend/scadbuddy/slicing/mesh_repair.py
-// `MeshRepairs._kept`). It never gets "slice", the kind of the slicer's files.
-var CallerUploadKinds = map[string][]string{"render": {"piece", "output", "repaired"}}
+// `MeshRepairs._kept`). It never gets "slice", the kind of the slicer's files. The print
+// worker holds crud.blobs for its layouts (LayoutCallers, #10278) and begins no upload: its
+// pod reaches no presigned URL of the store.
+var CallerUploadKinds = map[string][]string{
+	"render": {"piece", "output", "repaired"},
+	"print":  {},
+}
 
 // defaultUploadKinds are the kinds a caller CallerUploadKinds does not name may begin.
 var defaultUploadKinds = []string{"tag_dump"}
@@ -183,6 +191,9 @@ type Blobs struct {
 
 	slotsOnce sync.Once
 	slots     chan struct{}
+	// layoutSpools are the slots of keepLayout's spooled bodies (layoutSlots).
+	layoutOnce   sync.Once
+	layoutSpools chan struct{}
 }
 
 // storePeer is the server.address of the store's spans: the endpoint is a setting read at
@@ -210,6 +221,8 @@ func (b *Blobs) Routes() []crud.Route {
 	return []crud.Route{
 		{Method: "POST", Path: "/uploads", Handle: b.begin, MaxBody: bodyMax},
 		{Method: "POST", Path: "/uploads/{upload_id}/commit", Handle: b.commit},
+		{Method: "PUT", Path: "/layouts/{name}", Handle: b.keepLayout, MaxBody: layoutMax},
+		{Method: "GET", Path: "/layouts/{name}", Handle: b.readLayout},
 	}
 }
 
