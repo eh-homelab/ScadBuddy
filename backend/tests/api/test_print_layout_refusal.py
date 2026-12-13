@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from scadbuddy.bambuddy import print_run
 from scadbuddy.bambuddy.operations import PREVIEW_SLICE_WHERE
-from scadbuddy.bambuddy.tower_check import forget_laid_out, tower_check
+from scadbuddy.bambuddy.tower_check import forget_laid_out, tower_checked
 from scadbuddy.operations.component import OPERATIONS
 from tests.api.test_filament_profiles import preset_values
 from tests.api.test_print_library import flow_copy_routes, library_file
@@ -37,12 +37,12 @@ def test_the_check_says_that_a_file_cannot_be_read(
     no second layout; once the refusal is too old, the file is laid out again."""
     judged: list[int] = []
 
-    def counted(payload: bytes, *args: Any, **kwargs: Any) -> Any:
+    async def counted(payload: bytes, *args: Any, **kwargs: Any) -> Any:
         judged.append(len(payload))
-        return tower_check(payload, *args, **kwargs)
+        return await tower_checked(payload, *args, **kwargs)
 
     now = [1000.0]
-    monkeypatch.setattr(print_run, "tower_check", counted)
+    monkeypatch.setattr(print_run, "tower_checked", counted)
     monkeypatch.setattr(print_run, "tower_clock", lambda: now[0])
     configure(client)
     upload = flow_copy_routes()

@@ -94,6 +94,7 @@ PLATE_PROFILES: dict[str, tuple[Polygon, tuple[Polygon, ...], Polygon, Polygon, 
         ((172.3, 302.0), (232.5, 302.0), (232.5, 322.0), (172.3, 322.0)),
         340.0,
     ),
+    "Bambu Lab H3C": (((0.0, 0.0), (330.0, 0.0), (330.0, 320.0), (0.0, 320.0)), (), (), (), 325.0),
     "Bambu Lab P1P": (
         ((0.0, 0.0), (256.0, 0.0), (256.0, 256.0), (0.0, 256.0)),
         (),
@@ -115,6 +116,7 @@ PLATE_PROFILES: dict[str, tuple[Polygon, tuple[Polygon, ...], Polygon, Polygon, 
         ((153.0, 256.0), (216.0, 256.0), (216.0, 235.0), (153.0, 235.0)),
         256.0,
     ),
+    "Bambu Lab P3C": (((0.0, 0.0), (256.0, 0.0), (256.0, 256.0), (0.0, 256.0)), (), (), (), 260.0),
     "Bambu Lab X1": (
         ((0.0, 0.0), (256.0, 0.0), (256.0, 256.0), (0.0, 256.0)),
         (),
@@ -200,6 +202,7 @@ BED_TYPES: dict[str, tuple[str, ...]] = {
         "Textured PEI Plate",
         "Supertack Plate",
     ),
+    "Bambu Lab H3C": ("Engineering Plate", "Textured PEI Plate", "Supertack Plate"),
     "Bambu Lab P1P": (
         "Cool Plate",
         "Engineering Plate",
@@ -220,6 +223,7 @@ BED_TYPES: dict[str, tuple[str, ...]] = {
         "Textured PEI Plate",
         "Supertack Plate",
     ),
+    "Bambu Lab P3C": ("Engineering Plate", "Textured PEI Plate", "Supertack Plate"),
     "Bambu Lab X1": (
         "Cool Plate",
         "Engineering Plate",
@@ -262,9 +266,11 @@ CLEARANCES: dict[str, tuple[float, float, float]] = {
     "Bambu Lab H2D": (49.0, 47.4, 201.0),
     "Bambu Lab H2D Pro": (49.0, 47.4, 201.0),
     "Bambu Lab H2S": (30.0, 33.0, 187.0),
+    "Bambu Lab H3C": (30.0, 26.0, 172.0),
     "Bambu Lab P1P": (57.0, 34.0, 90.0),
     "Bambu Lab P1S": (57.0, 34.0, 90.0),
     "Bambu Lab P2S": (72.0, 32.5, 141.5),
+    "Bambu Lab P3C": (30.0, 26.0, 187.0),
     "Bambu Lab X1": (57.0, 34.0, 90.0),
     "Bambu Lab X1 Carbon": (57.0, 34.0, 90.0),
     "Bambu Lab X1E": (57.0, 34.0, 90.0),
@@ -285,9 +291,11 @@ TOWER_KEEP_OUTS: dict[str, tuple[float, float, float]] = {
     "Bambu Lab H2D": (96.0, 4.0, 0.4),
     "Bambu Lab H2D Pro": (96.0, 4.0, 0.4),
     "Bambu Lab H2S": (81.0, 4.0, 0.4),
+    "Bambu Lab H3C": (95.0, 4.0, 0.4),
     "Bambu Lab P1P": (68.0, 4.2, 0.4),
     "Bambu Lab P1S": (68.0, 4.2, 0.4),
     "Bambu Lab P2S": (72.0, 4.2, 0.4),
+    "Bambu Lab P3C": (92.0, 4.0, 0.4),
     "Bambu Lab X1": (68.0, 4.2, 0.4),
     "Bambu Lab X1 Carbon": (68.0, 4.2, 0.4),
     "Bambu Lab X1E": (68.0, 4.2, 0.4),
@@ -295,8 +303,8 @@ TOWER_KEEP_OUTS: dict[str, tuple[float, float, float]] = {
 }
 
 #: ``printer_model`` -> ``extruder_clearance_dist_to_rod``, mm, from each model's
-#: "0.4 nozzle" machine preset and the presets it inherits (Bambu Studio v02.08.02.61,
-#: read 2026-12-02). With ``wipe_tower_no_sparse_layers`` an object taller than
+#: "0.4 nozzle" machine preset and the presets it inherits. With
+#: ``wipe_tower_no_sparse_layers`` an object taller than
 #: ``extruder_clearance_height_to_rod`` (:data:`CLEARANCES`) must not share the prime
 #: tower's Y band: the tower's box and the object's box, each grown by half this on Y,
 #: must not overlap (``compacted_wipe_tower_clearance`` in ``Print.cpp``). An object
@@ -309,11 +317,35 @@ ROD_DISTANCES: dict[str, float] = {
     "Bambu Lab H2D": 50.0,
     "Bambu Lab H2D Pro": 50.0,
     "Bambu Lab H2S": 56.0,
+    "Bambu Lab H3C": 56.0,
     "Bambu Lab P1P": 33.0,
     "Bambu Lab P1S": 33.0,
     "Bambu Lab P2S": 36.5,
+    "Bambu Lab P3C": 56.0,
     "Bambu Lab X1": 33.0,
     "Bambu Lab X1 Carbon": 33.0,
     "Bambu Lab X1E": 33.0,
     "Bambu Lab X2D": 33.0,
+}
+
+#: A serial's first characters (Bambu Studio's ``sn_prefix``) -> the ``printer_model``
+#: of the printer it names (#10308), from ``resources/printers/*.json``.
+SERIAL_PREFIXES: dict[str, str] = {
+    "00M": "Bambu Lab X1 Carbon",
+    "00W": "Bambu Lab X1",
+    "01P": "Bambu Lab P1S",
+    "01S": "Bambu Lab P1P",
+    "030": "Bambu Lab A1 mini",
+    "039": "Bambu Lab A1",
+    "03W": "Bambu Lab X1E",
+    "093": "Bambu Lab H2S",
+    "094": "Bambu Lab H2D",
+    "20P": "Bambu Lab X2D",
+    "22E": "Bambu Lab P2S",
+    "239": "Bambu Lab H2D Pro",
+    "26A": "Bambu Lab A2L",
+    "31B": "Bambu Lab H2C",
+    "32X": "Bambu Lab H3C",
+    "331": "Bambu Lab P3C",
+    "35F": "Bambu Lab N8",
 }

@@ -70,6 +70,7 @@ from scadbuddy.printers.models import (
     PrinterPatch,
     PrinterRow,
     is_synthetic_serial,
+    model_from_serial,
     synthetic_serial,
     synthetic_vp_serial,
 )
@@ -845,6 +846,7 @@ class PrinterStore:
         existing = self._one(conn, "serial", serial)
         if existing is not None:
             raise SerialTakenError(existing.id)
+        model = model or model_from_serial(serial)
         data = conn.execute(
             f"INSERT INTO printers (id, serial, name, model, preferred_path, bambuddy_printer_id)"
             f" VALUES (%s, %s, %s, %s, %s, %s) RETURNING {_COLUMNS}",
@@ -1174,15 +1176,39 @@ class PrinterStore:
                 printer_id,
                 "lan_host = %s, lan_cert_sha256 = %s, access_code_sealed = %s,"
                 " access_code_dek_sealed = %s, access_code_kek_id = %s, lan_sync_error = NULL,"
-                " lan_move_pending = false",
+                " lan_move_pending = false, model = CASE WHEN kind = 'physical'"
+                " THEN COALESCE(nullif(btrim(model), ''), %s) ELSE model END",
                 (
                     body.host,
                     cert_sha256,
                     sealed.secret_sealed,
                     sealed.dek_sealed,
                     sealed.kek_id,
+                    model_from_serial(row.serial),
                 ),
             )
+
+    def fill_models(self) -> tuple[str, ...]:
+        """Give each physical printer with no model the one its serial names
+        (`model_from_serial`, #10308), and announce it; a model already set is kept.
+        Returns the ids it filled."""
+        filled: list[str] = []
+        with self.pool.connection() as conn, conn.transaction():
+            rows = conn.execute(
+                "SELECT id, serial FROM printers"
+                " WHERE kind = 'physical' AND nullif(btrim(model), '') IS NULL FOR UPDATE"
+            ).fetchall()
+            for data in rows:
+                model = model_from_serial(data["serial"])
+                if model is None:
+                    continue
+                conn.execute(
+                    "UPDATE printers SET model = %s, updated_at = now() WHERE id = %s",
+                    (model, data["id"]),
+                )
+                filled.append(str(data["id"]))
+        self._announce(*filled)
+        return tuple(filled)
 
     def unlink_lan(self, printer_id: str) -> PrinterRow:
         with self.pool.connection() as conn, conn.transaction():
