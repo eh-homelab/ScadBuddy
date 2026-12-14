@@ -8,6 +8,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import traceback
 import zipfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -1130,7 +1131,11 @@ def test_an_output_from_before_inputs_reads_its_params_once_per_request(
     params = OutputStore.params
 
     def counting(self: OutputStore, output_id: str) -> dict[str, ParamValue]:
-        reads.append(output_id)
+        # Only a read on the routes' own path counts: a task of the app may read the
+        # params at a time of its own (a CI shard counted one more read during the GET,
+        # #10260).
+        if any(frame.filename == outputs_api.__file__ for frame in traceback.extract_stack()):
+            reads.append(output_id)
         return params(self, output_id)
 
     monkeypatch.setattr(OutputStore, "params", counting)
