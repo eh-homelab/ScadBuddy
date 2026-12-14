@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
+	"github.com/jackc/pgx/v5"
 )
 
 // A read-only view of a session's tmux pane (#9904): a capture command on the tmux queue, gated
@@ -268,14 +269,34 @@ func TestReadsAtOnceKeepTheCapturesInFlightCap(t *testing.T) {
 	}
 	// The reads queue up behind this lock, which their first write of the commands waits on, and
 	// go on together once it is let go: with nothing that orders them, each would count the same
-	// three captures in flight and queue one.
-	held, err := l.pool.Begin(t.Context())
+	// three captures in flight and queue one. The lock and the wait below each take a connection
+	// of their own: from the server's pool, at its default size of four on a four-CPU runner, they
+	// left the reads too few to finish. The wait reads pg_stat_activity outside the lock's
+	// transaction, which would keep its first snapshot of it.
+	connect := func() *pgx.Conn {
+		conn, err := pgx.Connect(t.Context(), l.pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close(context.Background()) })
+		return conn
+	}
+	own, watch := connect(), connect()
+	held, err := own.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer held.Rollback(context.Background())
 	if _, err := held.Exec(t.Context(), `LOCK TABLE fleet_machine_commands IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 		t.Fatal(err)
+	}
+	waiting := func() int {
+		var n int
+		if err := watch.QueryRow(t.Context(), `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
 	statuses := make([]int, len(views))
 	var wg sync.WaitGroup
@@ -286,8 +307,7 @@ func TestReadsAtOnceKeepTheCapturesInFlightCap(t *testing.T) {
 			statuses[i] = l.paneCaptureFrom(l.cookie, s, view).status
 		}()
 	}
-	for deadline := time.Now().Add(10 * time.Second); l.count(`SELECT count(*) FROM pg_stat_activity
-		WHERE datname = current_database() AND wait_event_type = 'Lock'`) < len(views); {
+	for deadline := time.Now().Add(10 * time.Second); waiting() < len(views); {
 		if time.Now().After(deadline) {
 			t.Fatal("the reads never all waited")
 		}
