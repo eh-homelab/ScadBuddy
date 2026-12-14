@@ -6,12 +6,18 @@
 // action "acquire" takes the one row of camera_relay_leases when it is free, expired or
 // already the holder's, for LeaseSeconds from the database's clock, and so also renews it;
 // "release" deletes it when the holder holds it. Either answers {held, holder, address,
-// expires_at}: whether the holder holds the lease now, and the row as it stands after the
-// call (nulls for none). One statement takes the lease, so two relays that ask at once
-// cannot both get it, as the recorders' lease (backend/scadbuddy/camera/store.py _lease).
-// An acquire that finds another holder's live lease answers from a read and writes nothing
-// (#9087): an INSERT ... ON CONFLICT whose WHERE is false still locks the row, and so
-// costs a commit on every standby's call.
+// expires_at, expires_in}: whether the holder holds the lease now, and the row as it stands
+// after the call (nulls for none). expires_in is the seconds the lease has left by the
+// database's clock at the call's transaction, which starts after the relay sent the call, so
+// the relay can count its lead from its send (backend/scadbuddy/camera/relay.py Leadership).
+// One statement takes the lease, so two relays that ask at once cannot both get it, as the
+// recorders' lease (backend/scadbuddy/camera/store.py _lease).
+//
+// An acquire writes only when it must, since each write is a commit and prod's commits take
+// seconds (#9087, #10482). One that finds another holder's live lease answers from a read: an
+// INSERT ... ON CONFLICT whose WHERE is false still locks the row, and so costs a commit. The
+// holder's own acquire answers held from a read too while its lease has RenewBelow or more
+// left at the address it sends, and renews it otherwise.
 //
 // The leader is the only relay that reads access codes and opens a session to a printer;
 // the others read the leader's streams from address (its pod IP) on 8554
@@ -19,6 +25,7 @@
 package camerarelay
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -38,10 +45,16 @@ const (
 	Caller = "camera-relay"
 	// Area is the lease's area.
 	Area = "relay-lease"
-	// LeaseSeconds is how long a lease holds without a new acquire. The relay renews it every
-	// relay.py LEASE_TICK and stops pulling LEAD_FOR after its last answered call was sent.
-	LeaseSeconds = 20
-	bodyMax      = 4 << 10
+	// LeaseSeconds is how long a lease holds without a new acquire. A leader asks every
+	// relay.py LEASE_TICK and stops pulling LEAD_MARGIN before the end that its last held
+	// answer gives, so it keeps pulling through an API that answers nothing for most of a
+	// lease (#10482). A leader that dies keeps the lease this long.
+	LeaseSeconds = 60
+	// RenewBelow is the lease left under which the holder's acquire writes a full lease again.
+	// Above it, the holder's acquire is a read: one commit every LeaseSeconds - RenewBelow
+	// seconds, not one per LEASE_TICK.
+	RenewBelow = 45
+	bodyMax    = 4 << 10
 )
 
 // holderPattern is a pod's name (a DNS-1123 subdomain, at most 128 characters here).
@@ -67,10 +80,29 @@ type Answer struct {
 	Holder    *string    `json:"holder"`
 	Address   *string    `json:"address"`
 	ExpiresAt *wire.Time `json:"expires_at"`
+	ExpiresIn *float64   `json:"expires_in"`
 }
 
-// othersLive is whether another holder's lease has not expired: such an acquire cannot win.
-const othersLive = `SELECT holder <> $1 AND expires_at > now() FROM camera_relay_leases`
+// read sets the answer's row from current; no row leaves the nulls.
+func (a *Answer) read(ctx context.Context, tx pgx.Tx) error {
+	var at wire.Time
+	var who, where string
+	var left float64
+	err := tx.QueryRow(ctx, current).Scan(&who, &where, &at, &left)
+	if errors.Is(err, pgx.ErrNoRows) {
+		*a = Answer{Held: a.Held}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	a.Holder, a.Address, a.ExpiresAt, a.ExpiresIn = &who, &where, &at, &left
+	return nil
+}
+
+// current is the lease's row, with the seconds it has left by the database's clock.
+const current = `SELECT holder, host(address), expires_at,
+	greatest(extract(epoch FROM expires_at - now()), 0)::float8 FROM camera_relay_leases`
 
 const take = `INSERT INTO camera_relay_leases AS l (holder, address, expires_at)
 	VALUES ($1, $2::inet, now() + make_interval(secs => $3))
@@ -101,33 +133,26 @@ func (l *Lease) lease(r *http.Request, _ crud.Params) (any, error) {
 			if _, err := tx.Exec(ctx, `DELETE FROM camera_relay_leases WHERE holder = $1`, holder); err != nil {
 				return err
 			}
-		} else {
-			var others bool
-			err := tx.QueryRow(ctx, othersLive, holder).Scan(&others)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			if !others {
-				var won string
-				err := tx.QueryRow(ctx, take, holder, ip.String(), LeaseSeconds).Scan(&won)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-				answer.Held = err == nil
-			}
+			return answer.read(ctx, tx)
 		}
-		var at wire.Time
-		var who, where string
-		err := tx.QueryRow(ctx, `SELECT holder, host(address), expires_at FROM camera_relay_leases`).
-			Scan(&who, &where, &at)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		if err := answer.read(ctx, tx); err != nil {
 			return err
 		}
-		answer.Holder, answer.Address, answer.ExpiresAt = &who, &where, &at
-		return nil
+		live := answer.Holder != nil && *answer.ExpiresIn > 0
+		switch {
+		case live && *answer.Holder != holder:
+			return nil
+		case live && *answer.Address == ip.String() && *answer.ExpiresIn >= RenewBelow:
+			answer.Held = true
+			return nil
+		}
+		var won string
+		err := tx.QueryRow(ctx, take, holder, ip.String(), LeaseSeconds).Scan(&won)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		answer.Held = err == nil
+		return answer.read(ctx, tx)
 	})
 	if err != nil {
 		return nil, err

@@ -56,14 +56,20 @@ flowchart LR
 - **Three relays, one leader (#8717).** Three relay pods run, and each printer still has one
   camera client. Every `LEASE_TICK` (`backend/scadbuddy/camera/relay.py`) each relay asks core's `POST
   /api/v1/internal/crud/camera-relay/lease` (`tools/go/core/internal/camerarelay`, table
-  `camera_relay_leases`, 20 s from the database's clock) with its pod name and pod IP
-  (`Leadership`). Only the relay that holds it does everything above. Each other relay is a
-  standby: it reads no printer and no code, reports nothing and exports no per-printer series.
+  `camera_relay_leases`, `LeaseSeconds` from the database's clock) with its pod name and pod IP
+  (`Leadership`). Each answer says how long the lease has left (`expires_in`). A standby's
+  call is a read, and so is the leader's while its lease has `RenewBelow` or more left, so the
+  lease costs one commit every `LeaseSeconds - RenewBelow` seconds (#10482). Only the relay
+  that holds it does everything above. Each other relay is a standby: it reads no printer and no code, reports nothing and exports no per-printer series.
   It puts one MediaMTX path, the regex `STANDBY_PATH` (every printer id), whose source is
   `rtsp://<read user>@<leader IP>:8554/$G1`, on demand. So a reader that the relay Service
-  sends to a standby gets the leader's stream. A leader whose last answered lease call was
-  sent 15 s ago (`LEAD_FOR`), or that the answer says lost the lease, deletes its printer
-  paths before it does anything else. The same deadline cuts its start as leader
+  sends to a standby gets the leader's stream. A leader past its lead's deadline, or that the
+  answer says lost the lease, deletes its printer paths before it does anything else. The
+  deadline is `LEAD_MARGIN` before the lease's end that its last held answer gives: that
+  call's send plus its `expires_in`. Core counts `expires_in` from its transaction, which
+  starts after the send, so the leader stops before another relay can take the lease. An
+  answer that comes late still counts from its send; a failed renew is asked again after
+  `RENEW_RETRY`. The same deadline cuts its start as leader
   (`Relay.lead`), so a reconcile that holds the relay's lock while it waits on the API cannot
   keep a pull past the lease. On SIGTERM it deletes them, then releases the lease; when the
   delete fails, it keeps the lease until the lease runs out.
@@ -350,12 +356,20 @@ The hooks need `curl`, so the camera images take the release binary on
 - No retention: nothing is deleted until phase 5.
 - A restart of the relay that leads moves the lease (#8717): a short gap in every printer's
   recording, the standby's next lease call (within `relay.py` `LEASE_TICK`) plus the printer's RTSPS reconnect, not
-  measured on prod. A leader that crashes keeps the lease for its 20 s. Readers on the
+  measured on prod. A leader that crashes keeps the lease until it runs out, up to
+  `camerarelay.LeaseSeconds`, and no relay pulls meanwhile. Readers on the
   stopped pod reconnect through the Service. The relay's image is still not rolled with
   ScadBuddy's releases: its pin
   moves by hand, in a reviewed clusters PR, only when the relay's code or MediaMTX changes
   (spec §6.1). `deploy.reusable.yml` moves the recorders' and the edge's pins with each build
-  (#7997), and never the relay's.
+  (#7997), and never the relay's. So a merged relay fix is not on prod until someone moves
+  that pin: on 2026-12-14 prod still ran the relay of 2026-11-28 (`sha-0a34f64`, read with
+  `kubectl -n bambuddy get deploy scadbuddy-camera-relay`), without #9088 and #9145, and its
+  leader dropped every pull when two lease calls ran into its 5 s cut (#10482).
+- A leader keeps pulling while core's lease calls fail or answer late, until `LEAD_MARGIN`
+  before the end of the lease of its last held answer (`camerarelay.LeaseSeconds` less
+  `LEAD_MARGIN` after a renew that wrote). An API that answers no lease call for longer than
+  that still moves the lease and drops every pull.
 - Deployment lives in eh-homelab/clusters; the issue that asks for it is drafted with the
   phase 1 PR. The edge's manifests (the Deployment, two secrets, NetworkPolicies, the UDP
   port) are not made yet.

@@ -2804,12 +2804,13 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   `camera-relay`, `auth/exchange.py` `SERVICE_ACCOUNTS`). A Service on port 8554 (RTSP)
   for the recorders, the edge and Bambuddy. Each printer still has one camera client: one
   relay holds the relay lease (core's `POST …/crud/camera-relay/lease`, area `relay-lease`,
-  `tools/go/core/internal/camerarelay`, table `camera_relay_leases`, 20 s) and is the only one
+  `tools/go/core/internal/camerarelay`, table `camera_relay_leases`, `LeaseSeconds`) and is the only one
   that reads the access codes and pulls the printers, reports feed states and exports
   `scadbuddy_camera_relay_pulling`. Each other relay puts one regex path that reads the
   leader's pod (its IP from the lease) on 8554 on demand with the relay read user, so any
-  relay the Service picks serves every printer. A leader whose last answered lease call was
-  sent 15 s ago, or that lost the lease, deletes its pulls first, even while a reconcile holds
+  relay the Service picks serves every printer. A leader past its lead's deadline
+  (`camera/relay.py` `LEAD_MARGIN` before the lease's end that its last held answer gives), or
+  that lost the lease, deletes its pulls first, even while a reconcile holds
   the relay's lock; on SIGTERM it deletes them, then releases the lease (`camera/relay.py`
   `Leadership`). So the relays may roll
   (`RollingUpdate`) and need relay-to-relay 8554 in their NetworkPolicy, and core needs

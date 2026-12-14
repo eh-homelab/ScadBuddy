@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"testing"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/camerarelay"
 )
 
 // The camera relay's lease (#8717), area relay-lease, through newRouter.
@@ -88,6 +90,56 @@ func TestTheHoldersRenewWrites(t *testing.T) {
 	expect(t, stored, "10.0.0.2")
 }
 
+func leaseLeft(t *testing.T, a *api) float64 {
+	t.Helper()
+	var left float64
+	if err := a.pool.QueryRow(context.Background(),
+		`SELECT extract(epoch FROM expires_at - now())::float8 FROM camera_relay_leases`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	return left
+}
+
+// Each answer says how long the lease has left by the database's clock (expires_in), so a
+// relay counts its lead from the send of its call and never from its own guess of the
+// lease's length.
+func TestEachAnswerSaysHowLongTheLeaseHasLeft(t *testing.T) {
+	a := newAPI(t, "relay-lease")
+	relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
+	for _, holder := range []string{"relay-a", "relay-b"} {
+		got := a.do("POST", relayLeasePath, leaseBody(holder, "10.0.0.1", "acquire"), relay)
+		left, ok := got.body["expires_in"].(float64)
+		if !ok || left <= camerarelay.LeaseSeconds-2 || left > camerarelay.LeaseSeconds {
+			t.Fatalf("%s: expires_in %v, want just under %d: %s", holder, got.body["expires_in"], camerarelay.LeaseSeconds, got.raw)
+		}
+	}
+}
+
+// A holder's acquire writes only once its lease has less than RenewBelow left: the others
+// answer held from a read, which costs no commit.
+func TestAHoldersAcquireWritesOnlyWhenItsLeaseRunsLow(t *testing.T) {
+	a := newAPI(t, "relay-lease")
+	relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
+	expect(t, a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"), relay).body["held"], true)
+	var before, after string
+	a.sql(`UPDATE camera_relay_leases SET expires_at = now() + make_interval(secs => $1)`, float64(camerarelay.RenewBelow)+1)
+	relayXmax(t, a, &before)
+	got := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"), relay)
+	expect(t, got.body["held"], true)
+	relayXmax(t, a, &after)
+	expect(t, after, before)
+	if left := got.body["expires_in"].(float64); left > camerarelay.RenewBelow+1 {
+		t.Errorf("a read answered expires_in %.1f, more than the row holds", left)
+	}
+	// Below RenewBelow, the acquire renews the lease to its full length.
+	a.sql(`UPDATE camera_relay_leases SET expires_at = now() + make_interval(secs => $1)`, float64(camerarelay.RenewBelow)-1)
+	got = a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"), relay)
+	expect(t, got.body["held"], true)
+	if left := leaseLeft(t, a); left < camerarelay.LeaseSeconds-2 {
+		t.Errorf("the renewed lease ends in %.1f s, not a full lease", left)
+	}
+}
+
 func TestAnExpiredLeaseGoesToTheNextRelay(t *testing.T) {
 	a := newAPI(t, "relay-lease")
 	relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
@@ -111,7 +163,7 @@ func TestAReleaseFreesTheLeaseOnlyForItsHolder(t *testing.T) {
 	expect(t, other.status, 200)
 	expect(t, other.body["holder"], "relay-a")
 	gone := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "release"), relay)
-	expect(t, gone.raw, `{"held":false,"holder":null,"address":null,"expires_at":null}`)
+	expect(t, gone.raw, `{"held":false,"holder":null,"address":null,"expires_at":null,"expires_in":null}`)
 	expect(t, a.do("POST", relayLeasePath, leaseBody("relay-b", "10.0.0.2", "acquire"), relay).body["held"], true)
 }
 
