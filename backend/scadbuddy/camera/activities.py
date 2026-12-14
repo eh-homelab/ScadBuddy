@@ -22,13 +22,12 @@ signature reaches a log."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import re
-import tempfile
 import time
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -36,6 +35,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from scadbuddy.camera.export import (
+    PART_BYTES,
     TIMELAPSE_DIR,
     ExportFailedError,
     build_export,
@@ -61,6 +61,7 @@ from scadbuddy.camera.uploads import Uploader
 
 if TYPE_CHECKING:
     from types_aiobotocore_s3 import S3Client
+    from types_aiobotocore_s3.type_defs import CompletedPartTypeDef
 
 logger = logging.getLogger(__name__)
 
@@ -346,8 +347,15 @@ class CameraActivities:
                 strict=True,
             )
         )
-        with tempfile.TemporaryDirectory(prefix="camera-timelapse-out-") as scratch:
-            out = Path(scratch) / "timelapse.mp4"
+        # The file is uploaded under a working key, then copied to ``target`` with its
+        # metadata, so ``target`` exists only whole and with what `_made` reads.
+        working = target.removesuffix(".mp4") + ".part"
+        upload = await client.create_multipart_upload(
+            Bucket=bucket, Key=working, ContentType="video/mp4"
+        )
+        upload_id = upload["UploadId"]
+        parts = _Parts(client, bucket, working, upload_id)
+        try:
             try:
                 picks = await build_timelapse(
                     ask.layers,
@@ -355,31 +363,34 @@ class CameraActivities:
                     lambda segment: urls[segment.name],
                     ffmpeg=self._ffmpeg,
                     fps=ask.fps,
-                    out=out,
+                    sink=parts.add,
                     beat=activity.heartbeat,
                 )
+                await parts.complete()
             except ExportFailedError as failure:
                 raise ApplicationError(str(failure), type="timelapse_failed") from None
-            body = out.read_bytes()
-        if len(body) > MAX_TIMELAPSE_BYTES:
-            raise ApplicationError(
-                f"the timelapse is {len(body)} bytes, more than {MAX_TIMELAPSE_BYTES}",
-                type="timelapse_failed",
-                non_retryable=True,
-            )
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await client.abort_multipart_upload(Bucket=bucket, Key=working, UploadId=upload_id)
+            raise
         made = {
-            "sha256": hashlib.sha256(body).hexdigest(),
-            "bytes": len(body),
+            "sha256": parts.sha256.hexdigest(),
+            "bytes": parts.total,
             "frames": len(picks),
             "parked": sum(1 for pick in picks if pick.parked),
         }
-        await client.put_object(
-            Bucket=bucket,
-            Key=target,
-            Body=body,
-            ContentType="video/mp4",
-            Metadata={name: str(value) for name, value in made.items()},
-        )
+        try:
+            await client.copy_object(
+                Bucket=bucket,
+                Key=target,
+                CopySource={"Bucket": bucket, "Key": working},
+                ContentType="video/mp4",
+                Metadata={name: str(value) for name, value in made.items()},
+                MetadataDirective="REPLACE",
+            )
+        finally:
+            with contextlib.suppress(Exception):
+                await client.delete_object(Bucket=bucket, Key=working)
         return made
 
     async def _build(self, client: S3Client, target: str, ask: ExportInput) -> tuple[int, bool]:
@@ -401,6 +412,63 @@ class CameraActivities:
         except ExportFailedError as failure:
             raise ApplicationError(str(failure), type="export_failed") from None
         return size, True
+
+
+class _Parts:
+    """A multipart upload fed piece by piece, hashed as it goes; at most
+    `MAX_TIMELAPSE_BYTES`."""
+
+    def __init__(self, client: S3Client, bucket: str, key: str, upload_id: str) -> None:
+        self._client, self._bucket, self._key, self._upload_id = client, bucket, key, upload_id
+        self._parts: list[CompletedPartTypeDef] = []
+        self._buffer = bytearray()
+        self.sha256 = hashlib.sha256()
+        self.total = 0
+
+    async def add(self, chunk: bytes) -> None:
+        self.total += len(chunk)
+        if self.total > MAX_TIMELAPSE_BYTES:
+            raise ApplicationError(
+                f"the timelapse is more than {MAX_TIMELAPSE_BYTES} bytes",
+                type="timelapse_failed",
+                non_retryable=True,
+            )
+        self.sha256.update(chunk)
+        self._buffer += chunk
+        if len(self._buffer) >= PART_BYTES:
+            await self._send(bytes(self._buffer[:PART_BYTES]))
+            del self._buffer[:PART_BYTES]
+
+    async def complete(self) -> None:
+        await self._send(bytes(self._buffer))
+        self._buffer.clear()
+        try:
+            await self._client.complete_multipart_upload(
+                Bucket=self._bucket,
+                Key=self._key,
+                UploadId=self._upload_id,
+                MultipartUpload={"Parts": self._parts},
+            )
+        except Exception as error:
+            raise ExportFailedError(
+                f"the bucket did not complete the upload: {type(error).__name__}"
+            ) from None
+
+    async def _send(self, body: bytes) -> None:
+        number = len(self._parts) + 1
+        try:
+            sent = await self._client.upload_part(
+                Bucket=self._bucket,
+                Key=self._key,
+                UploadId=self._upload_id,
+                PartNumber=number,
+                Body=body,
+            )
+        except Exception as error:
+            raise ExportFailedError(
+                f"the bucket did not take part {number}: {type(error).__name__}"
+            ) from None
+        self._parts.append({"PartNumber": number, "ETag": sent["ETag"]})
 
 
 async def _made(client: S3Client, bucket: str, key: str) -> dict[str, Any] | None:

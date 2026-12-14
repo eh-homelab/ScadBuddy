@@ -980,10 +980,11 @@ COPY deploy/camera/mediamtx-recorder.yml /etc/mediamtx/mediamtx.yml
 # refuses any other TZ (`RecorderSettings.check_environment`). Both containers of the pod
 # run this image, so both get it.
 ENV TZ=UTC
-# ffmpeg for the activity `camera_export` (#10490, `camera/export.py`): a print video's
-# segments remuxed with `-c copy` into one MP4. It runs here, not in a worker image of its
-# own, because only the recorders hold the camera bucket's keys (spec D10) and already
-# serve the `camera` queue; the relay and the edge images do not get it.
+# ffmpeg for the activities `camera_export` (#10490, `camera/export.py`): a print video's
+# segments remuxed with `-c copy` into one MP4, and `camera_timelapse` (#7331,
+# `camera/timelapse.py`): frames decoded and encoded with libx264. It runs here, not in a
+# worker image of its own, because only the recorders hold the camera bucket's keys (spec
+# D10) and already serve the `camera` queue; the relay and the edge images do not get it.
 USER root
 # hadolint ignore=DL3008
 RUN apt-get update \

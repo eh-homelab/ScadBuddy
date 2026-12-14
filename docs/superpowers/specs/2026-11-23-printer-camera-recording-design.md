@@ -104,11 +104,18 @@ Read 2026-12-14 from prod, with no new print:
   06:04:52, in runs of 0.1 to 0.5 s, and those frames show the toolhead at the back. So the
   toolhead stays at the park position for half a second or less, and the activity should pick
   the frame inside that run, not at a fixed time after the report's layer change.
-- **Not measured: the delay between the layer change in the LAN report and the park.** Prod
-  keeps no history of reports: a `printer.report` event carries only the printer id, and
-  `printer_reports` holds the last report. A print measures it: a short multi-layer print
-  on the H2C with `timelapse` on, a log of each MQTT report's `layer_num` with its receive
-  time, and the method above on the recording of that print.
+- **The park comes 11.0 to 13.4 s after the report's layer change** (measured 2026-12-14,
+  #7331). Method: the H2C's print "(Profile)Santas-butter" (recording
+  `261c5698-4323-45dd-ad74-a076585200f4`, 12:55 to 13:41 UTC), whose layer changes
+  `print_recording_layers` holds with the time of the first report that showed each. For
+  the 12 layer changes from 13:06:01 to 13:10:27 UTC (layers 357 to 368, about 24 s apart),
+  the 61 segments from 13:05:59 to 13:11:00 were read from the camera bucket in a recorder
+  pod, and `backend/scadbuddy/camera/timelapse.py` `choose` picked a parked frame in each
+  window: 11.8, 11.1, 11.5, 11.6, 11.9, 11.0, 11.0, 11.6, 11.3, 12.0, 12.1 and 13.4 s after the
+  change (with a 15 s window; with 25 s, the same within 0.2 s). Each pick was checked by
+  eye at full size: the toolhead is at the back of the chamber, as in the printer's own
+  frames, and a frame 0.5 s after the change shows it over the print. So the activity looks
+  up to `PARK_WINDOW_MS` (25 s) after each change, cut at the next change.
 - **Not measured: parking with the printer's own recording off.** Every print above had
   `timelapse` on. Whether the H2C parks when the print asks for parking but the printer
   records nothing needs a print with that setting.
@@ -512,10 +519,22 @@ H2C:
 
 Phase 0's results are in §2 "Timelapse parking". The printer parks with `timelapse` on,
 and its own video costs about 10 MB for a 15 h print. In ScadBuddy's recording the park
-lasts half a second or less. The first point and the delay after the report's layer change
-are not measured yet; §2 names the print that measures them.
+lasts half a second or less, and comes 11.0 to 13.4 s after the report's layer change (#7331).
+The first point is not measured yet; §2 names the print that measures it.
 
 Without parking, the timelapse still works, but the toolhead is in each frame.
+
+As built (#7331, 2026-12-14): the frame is found in the footage, not at a fixed delay. For
+each layer change the recorders' activity `camera_timelapse` samples the window after it
+at 10 fps as small grey frames, keeps its stillest frames, finds the park's look as the
+still frame nearest the other layer changes' still frames, and takes the still frame
+nearest that look when it is clearly nearer than the window's usual frames; else the frame
+nearest the change (`backend/scadbuddy/camera/timelapse.py`). It encodes with libx264 at
+`camera_timelapse_fps` in the recorder pod, which holds the bucket keys. Core's workflow
+`PrintTimelapse` runs the steps, keeps the file as a blob and attaches it with role
+`timelapse`; an order attempt with a print recording copies that and pulls no printer
+timelapse. Every step takes only the recording's id and the run's id and reads the rest
+from rows core wrote. `docs/features/printer-cameras.md` "Timelapses".
 
 If parking needs the print's `timelapse` flag (designer's call, owner to check): ScadBuddy
 starts its own prints with `timelapse` on, as a remembered print option with a toggle
@@ -707,8 +726,8 @@ By the owner, 2026-11-23 (later):
 0. **Measure.** `ffprobe` the H2C stream: codec, profile, resolution, frame rate, bitrate,
    keyframe interval, audio. Count the RTSP clients it accepts. Measure the timelapse
    parking (§6.5). Write the results into §2 with the date and method. Done 2026-12-14
-   (#7327), except the park's delay after the layer change and parking with the printer's
-   own recording off, which need a print (§2 "Timelapse parking").
+   (#7327), except parking with the printer's own recording off, which needs a print (§2
+   "Timelapse parking"). The park's delay after the layer change was measured with #7331.
 1. **Record.** The relay (MediaMTX plus its controller) and the recorders (leader and
    standby with leases, the handover from the buffer), the `crud.camera` and
    `crud.camera-relay` credentials and their routes, the change stream

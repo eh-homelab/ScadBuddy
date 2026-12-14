@@ -3,9 +3,10 @@ the recording's segments, encoded as an H.264 MP4.
 
 The frame. A printer with `timelapse` on parks its toolhead at the back of the chamber after
 each layer change, for half a second or less in ScadBuddy's recording (spec §2 "Timelapse
-parking"). The delay from the report's layer change to the park is not measured, so the
-frame is found in the footage. For each layer change the activity samples the window after
-it (`PARK_WINDOW_MS`, cut at the next change) at `SAMPLE_FPS` as small grey frames, and keeps
+parking"). The delay from the report's layer change to the park varies (11.0 to 13.4 s on
+the H2C, measured 2026-12-14, `PARK_WINDOW_MS`), so the frame is found in the footage. For
+each layer change the activity samples the window after it (`PARK_WINDOW_MS`, cut at the
+next change) at `SAMPLE_FPS` as small grey frames, and keeps
 the `STILL_KEPT` stillest of them (each against the frame beside it: the toolhead stops at
 the park) and a few frames spread over the window. The park looks the same at every layer
 change, so the look is the still frame that is nearest the still frames of the most other
@@ -16,32 +17,34 @@ and its frame is the one nearest the layer change.
 
 The work. Only the segments a window covers are decoded (`ffmpeg` reads each over a
 presigned GET), and each at most once while it is in `Thumbs`' cache. Each chosen frame is
-then read again at full size from its segment, and the frames are encoded with libx264. No
+then read again at full size from its segment and piped into one libx264 encode, whose
+fragmented MP4 goes from its stdout to the caller: nothing lands on the recorder's disk. No
 URL reaches a log or an error: ffmpeg's own output is dropped.
 """
 
 from __future__ import annotations
 
 import asyncio
-import tempfile
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Final
 
 import numpy as np
 import numpy.typing as npt
 
-from scadbuddy.camera.export import ExportFailedError
+from scadbuddy.camera.export import READ_BYTES, ExportFailedError
 
 #: How often a window is sampled; the park lasts 0.1 to 0.5 s (spec §2).
 SAMPLE_FPS: Final = 10
 #: The sampled frames' size: enough to tell where the toolhead is.
 THUMB_W: Final = 64
 THUMB_H: Final = 40
-#: How long after a layer change the park is looked for, at most.
-PARK_WINDOW_MS: Final = 15_000
+#: How long after a layer change the park is looked for, at most. On the H2C the park came
+#: 11.0 to 13.4 s after the report's layer change (12 layers of one print, 2026-12-14:
+#: `choose` run on its recording, each pick checked by eye; spec 2026-11-23 §2 "Timelapse
+#: parking").
+PARK_WINDOW_MS: Final = 25_000
 #: A frame is the park when its distance from the park's look is at most this share of the
 #: median distance of its window's frames.
 PARK_CLEAR: Final = 0.5
@@ -224,6 +227,9 @@ def decode_argv(ffmpeg: str, url: str) -> list[str]:
     return [
         ffmpeg,
         *_QUIET,
+        *_FROM_BUCKET,
+        "-threads",
+        "1",
         "-i",
         url,
         "-an",
@@ -235,11 +241,14 @@ def decode_argv(ffmpeg: str, url: str) -> list[str]:
     ]
 
 
-def frame_argv(ffmpeg: str, url: str, frame: int, out: Path) -> list[str]:
-    """Frame ``frame`` of the segment at `SAMPLE_FPS`, full size, as a JPEG."""
+def frame_argv(ffmpeg: str, url: str, frame: int) -> list[str]:
+    """Frame ``frame`` of the segment at `SAMPLE_FPS`, full size, as a JPEG on stdout."""
     return [
         ffmpeg,
         *_QUIET,
+        *_FROM_BUCKET,
+        "-threads",
+        "1",
         "-i",
         url,
         "-an",
@@ -247,50 +256,57 @@ def frame_argv(ffmpeg: str, url: str, frame: int, out: Path) -> list[str]:
         f"fps={SAMPLE_FPS},select=eq(n\\,{frame})",
         "-frames:v",
         "1",
+        "-c:v",
+        "mjpeg",
         "-q:v",
         "2",
-        "-y",
-        str(out),
+        "-f",
+        "image2pipe",
+        "pipe:1",
     ]
 
 
-def encode_argv(ffmpeg: str, folder: Path, fps: int, out: Path) -> list[str]:
-    """The frames ``folder/%06d.jpg`` as an H.264 MP4 at ``fps``."""
+def encode_argv(ffmpeg: str, fps: int) -> list[str]:
+    """The JPEGs on stdin as an H.264 MP4 at ``fps`` on stdout, fragmented (``empty_moov``)
+    so that it needs no seekable file."""
     return [
         ffmpeg,
         *_QUIET,
+        "-protocol_whitelist",
+        "pipe",
+        "-f",
+        "image2pipe",
         "-framerate",
         str(fps),
+        "-c:v",
+        "mjpeg",
         "-i",
-        str(folder / "%06d.jpg"),
+        "pipe:0",
         "-vf",
         "scale=trunc(iw/2)*2:trunc(ih/2)*2",
         "-c:v",
         "libx264",
+        "-threads",
+        "1",
         "-preset",
         "veryfast",
         "-crf",
         "23",
         "-pix_fmt",
         "yuv420p",
-        "-movflags",
-        "+faststart",
         "-f",
         "mp4",
-        "-y",
-        str(out),
+        "-movflags",
+        "frag_keyframe+empty_moov+default_base_moof",
+        "pipe:1",
     ]
 
 
-_QUIET: Final = (
-    "-hide_banner",
-    "-nostdin",
-    "-nostats",
-    "-loglevel",
-    "error",
-    "-protocol_whitelist",
-    "file,http,https,tcp,tls",
-)
+# Each ffmpeg runs on one thread: at its default it starts one per core, and the encode of
+# 60 full-size frames then took 850 MB on a 22-core machine, 200 MB on one thread (measured
+# 2026-12-14). The recorder's controller has 512 MiB.
+_QUIET: Final = ("-hide_banner", "-nostdin", "-nostats", "-loglevel", "error")
+_FROM_BUCKET: Final = ("-protocol_whitelist", "file,http,https,tcp,tls")
 
 
 async def run_ffmpeg(argv: list[str], what: str) -> bytes:
@@ -322,11 +338,12 @@ async def build_timelapse(
     *,
     ffmpeg: str,
     fps: int,
-    out: Path,
+    sink: Callable[[bytes], Awaitable[None]],
     beat: Callable[[], None],
 ) -> list[Pick]:
-    """Write the timelapse to ``out``; its picks. `ExportFailedError` when no layer change has
-    footage or ffmpeg fails."""
+    """Encode the timelapse, handing each piece of the file to ``sink`` in order; its picks.
+    `ExportFailedError` when no layer change has footage or ffmpeg fails. Nothing is written
+    to the disk: each frame goes from its read's stdout to the encoder's stdin."""
 
     async def decode(segment: Segment) -> Frames:
         raw = await run_ffmpeg(decode_argv(ffmpeg, url_of(segment)), "a segment's decode")
@@ -337,15 +354,50 @@ async def build_timelapse(
     picks = await choose(layers, segments, Thumbs(decode), beat)
     if not picks:
         raise ExportFailedError("no layer change has footage after it")
-    with tempfile.TemporaryDirectory(prefix="camera-timelapse-") as folder:
-        frames = Path(folder)
-        for number, pick in enumerate(picks, start=1):
-            target = frames / f"{number:06d}.jpg"
-            await run_ffmpeg(
-                frame_argv(ffmpeg, url_of(pick.segment), pick.frame, target), "a frame's read"
-            )
-            if not target.exists():
-                raise ExportFailedError("ffmpeg wrote no frame")
-            beat()
-        await run_ffmpeg(encode_argv(ffmpeg, frames, fps, out), "the encode")
+    try:
+        encoder = await asyncio.create_subprocess_exec(
+            *encode_argv(ffmpeg, fps),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except OSError as error:
+        raise ExportFailedError(f"ffmpeg did not start: {type(error).__name__}") from None
+    assert encoder.stdin is not None and encoder.stdout is not None
+    stdin, stdout = encoder.stdin, encoder.stdout
+
+    async def feed() -> None:
+        try:
+            for pick in picks:
+                jpeg = await run_ffmpeg(
+                    frame_argv(ffmpeg, url_of(pick.segment), pick.frame), "a frame's read"
+                )
+                if not jpeg:
+                    raise ExportFailedError("ffmpeg read no frame")
+                stdin.write(jpeg)
+                await stdin.drain()
+                beat()
+        except (BrokenPipeError, ConnectionResetError):
+            raise ExportFailedError("the encode stopped early") from None
+        finally:
+            stdin.close()
+
+    async def drain() -> int:
+        total = 0
+        while chunk := await stdout.read(READ_BYTES):
+            total += len(chunk)
+            await sink(chunk)
+        return total
+
+    try:
+        _, total = await asyncio.gather(feed(), drain())
+        code = await encoder.wait()
+    finally:
+        if encoder.returncode is None:
+            encoder.kill()
+            await encoder.wait()
+    if code != 0:
+        raise ExportFailedError(f"ffmpeg exited with {code} on the encode")
+    if total == 0:
+        raise ExportFailedError("ffmpeg wrote no timelapse")
     return picks

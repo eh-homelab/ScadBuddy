@@ -2581,6 +2581,9 @@ jobs:
           test "$(docker run --rm scadbuddy-camera-recorder:ci printenv TZ)" = UTC
           # camera_export (#10490) reads the segments over presigned https URLs.
           docker run --rm scadbuddy-camera-recorder:ci ffmpeg -hide_banner -protocols | grep -x '  https' > /dev/null
+          # camera_timelapse (#7331) encodes with libx264 and reads its frames as JPEGs on a pipe.
+          docker run --rm scadbuddy-camera-recorder:ci ffmpeg -hide_banner -encoders | grep -q ' libx264 '
+          docker run --rm scadbuddy-camera-recorder:ci ffmpeg -hide_banner -demuxers | grep -q ' image2pipe '
           if docker run --rm scadbuddy-camera-relay:ci sh -c 'command -v ffmpeg'; then exit 1; fi
           status=0
           docker run --rm --network none scadbuddy-camera-relay:ci > "$RUNNER_TEMP/relay.log" 2>&1 || status=$?

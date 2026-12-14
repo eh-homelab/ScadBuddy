@@ -1502,6 +1502,15 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `print.recording.ended` and `print.video.produced` trigger kinds, and
   `camera/builtin_flows.py` is the built-in flow `print-video` (#10489), registered by
   `printers/component.py` while `camera_builtin_flows` is on.
+  Timelapses (#7331, `docs/features/printer-cameras.md` "Timelapses"): the same worker serves
+  `camera_timelapse` (`timelapse.py`: the park frame of each layer change, found in the
+  footage, encoded with libx264; sealed with `presign_seal.py` `TIMELAPSE`), which core's
+  workflow `PrintTimelapse` (`tools/go/core/internal/printrecordings/timelapse.go`) starts;
+  its attach step is the `library` activity `print_timelapse_attach`
+  (`camera/timelapse_attach.py`), and `builtin_flows.py` adds the flow `print-timelapse` on
+  `print.video.produced`. Each step takes only the recording's and the run's ids and reads
+  the rest from rows core wrote (`docs/security/trust-boundaries.md`, "Activity inputs are
+  untrusted"); a new step must do the same.
   Tests: `tests/camera/` (the real-MediaMTX e2e `test_e2e_mediamtx.py` needs MediaMTX and
   ffmpeg, which the `test` stage has; locally it fetches the pinned MediaMTX itself).
 - Agent fleet chat (spec `docs/superpowers/specs/2026-11-25-agent-fleet-messaging-design.md`):

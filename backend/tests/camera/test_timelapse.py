@@ -7,9 +7,11 @@ the time except for 0.4 s at its park, 1.5 s after each layer change but the las
 from __future__ import annotations
 
 import hashlib
+import itertools
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -23,6 +25,7 @@ from pydantic import SecretStr
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
+from scadbuddy.camera import timelapse
 from scadbuddy.camera.activities import CameraActivities
 from scadbuddy.camera.presign_seal import (
     PRESIGN,
@@ -282,3 +285,66 @@ async def test_another_activitys_request_is_no_timelapse_request() -> None:
     with pytest.raises(ApplicationError) as refused:
         await ActivityEnvironment().run(CameraActivities(settings).timelapse, ask)
     assert refused.value.type == "invalid_input"
+
+
+async def test_a_park_that_comes_late_after_the_layer_change_is_found() -> None:
+    """On the H2C the park came 11.0 to 13.4 s after the report's layer change (spec
+    2026-11-23 §2); a park 18 s after it, inside the window, is still the frame."""
+    seg_ms, park_after_ms, layers_ms = 5000, 18_000, [0, 30_000, 60_000, 90_000]
+    segments = [timelapse.Segment(f"s{i:03d}", i * seg_ms, seg_ms) for i in range(24)]
+    rng = np.random.default_rng(7331)
+    per_segment = seg_ms * timelapse.SAMPLE_FPS // 1000
+
+    def frame(at_ms: int) -> np.ndarray:
+        img = np.full((timelapse.THUMB_H, timelapse.THUMB_W), 40, dtype=np.uint8)
+        if any(at + park_after_ms <= at_ms < at + park_after_ms + 300 for at in layers_ms):
+            img[2:8, 2:8] = 250
+        else:
+            x, y = rng.integers(16, timelapse.THUMB_W - 8), rng.integers(10, timelapse.THUMB_H - 8)
+            img[y : y + 6, x : x + 6] = 250
+        return img
+
+    async def decode(segment: timelapse.Segment) -> np.ndarray:
+        step = 1000 // timelapse.SAMPLE_FPS
+        return np.stack([frame(segment.start_ms + k * step) for k in range(per_segment)])
+
+    picks = await timelapse.choose(layers_ms, segments, timelapse.Thumbs(decode, kept=64))
+    assert [p.parked for p in picks] == [True] * len(layers_ms)
+    assert all(park_after_ms <= p.at_ms - p.layer_ms < park_after_ms + 300 for p in picks)
+
+
+@needs_ffmpeg
+async def test_the_timelapse_writes_nothing_to_the_recorders_disk(
+    moto: RecorderSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recorder's /tmp is small (64 MiB on prod) and full-size frames are about 340 kB
+    each, so the frames and the file go through pipes, never a file (#7331)."""
+    (tmp_path / "made").mkdir()
+    segments = await _upload(moto, _make_segments(tmp_path / "made"))
+    shut = tmp_path / "shut"
+    shut.mkdir()
+    shut.chmod(0o500)
+    monkeypatch.setattr(tempfile, "tempdir", str(shut))
+    activities = CameraActivities(moto)
+    try:
+        ask = _ask(segments)
+        got = _answer(ask, await ActivityEnvironment().run(activities.timelapse, ask))
+    finally:
+        await activities.aclose()
+        shut.chmod(0o700)
+    assert (got["frames"], got["parked"]) == (len(LAYERS_S), len(LAYERS_S) - 1)
+    assert list(shut.iterdir()) == []
+
+
+def test_each_ffmpeg_of_the_timelapse_runs_on_one_thread() -> None:
+    """At its default, ffmpeg starts a thread per core: the encode of 60 full-size frames took
+    850 MB on a 22-core machine, and 200 MB on one thread (2026-12-14). The recorder's
+    controller has 512 MiB."""
+    argvs = [
+        timelapse.decode_argv("ffmpeg", "https://bucket/seg.mp4"),
+        timelapse.frame_argv("ffmpeg", "https://bucket/seg.mp4", 3),
+        timelapse.encode_argv("ffmpeg", 30),
+    ]
+    for argv in argvs:
+        pairs = list(itertools.pairwise(argv))
+        assert ("-threads", "1") in pairs, argv

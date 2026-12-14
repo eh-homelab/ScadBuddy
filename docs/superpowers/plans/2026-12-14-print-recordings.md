@@ -193,3 +193,15 @@ rewind control and recordings list. Load `frontend-design` first.
   input's. The workflow's id is `print-timelapse-<recording>-<run>`, so a new run never
   joins an old one that is still closing. The rule is in
   `docs/security/trust-boundaries.md`, "Activity inputs are untrusted".
+- Measured (2026-12-14): on the H2C the park came 11.0 to 13.4 s after the report's layer
+  change (12 layers of one print; spec §2 "Timelapse parking" has the method), so the frame
+  is found in the footage and `PARK_WINDOW_MS` is 25 s, not 15 s.
+- ffmpeg runs in the recorder pods only (the `camera-recorder` image), which already hold the
+  bucket keys: the decode for the frame choice, the full-size frames and the libx264
+  encode. The frames go through pipes and the file streams into a multipart upload, since
+  the controller's `/tmp` is a 64 MiB emptyDir and a full-size frame is about 340 kB; each
+  ffmpeg runs on one thread (the encode took 850 MB at its default on 22 cores, 200 MB on
+  one, measured 2026-12-14). Core reads the file over a presigned GET inside its make step
+  and keeps it as a blob through `blobstore.PublishFile`.
+- UI: `frontend/src/components/recordings/RecordingTimelapse.tsx`, on the recording's page
+  and under the History page's "Camera video", which also gains "Download video".
