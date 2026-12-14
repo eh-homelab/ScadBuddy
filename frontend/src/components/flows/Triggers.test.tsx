@@ -493,6 +493,16 @@ describe('FlowTriggers', () => {
       ])
     })
 
+    // #10533: the row names the spool type as the dialog lists it, never by its id.
+    it("names a spool type's trigger by the type's code and colour", async () => {
+      const type = (await listTypes()).find((t) => t.colour_name?.trim())!
+      changeFlowTrigger('trig-render', { event: { kind: 'spool_type.changed', subject: { kind: 'spool_type', id: type.id } } })
+      render()
+      const escaped = `(${type.code} (${type.colour_name!.trim()}))`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const shown = await row(new RegExp(escaped))
+      expect(shown).not.toHaveTextContent(type.id)
+    })
+
     it('words a trigger of a kind the catalog does not know by its kind', async () => {
       changeFlowTrigger('trig-render', { event: { kind: 'gone.changed', match: { thing: ['a', 'b'] } } })
       render()
