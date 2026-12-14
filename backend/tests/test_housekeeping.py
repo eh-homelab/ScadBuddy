@@ -7,6 +7,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from temporalio import activity
@@ -777,6 +778,49 @@ async def test_a_schedule_whose_workflow_does_not_answer_is_left_then_set_up(
     assert described_paused.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK / 2)
     assert described_paused.schedule.state.paused
     assert described_paused.schedule.state.note == "incident"
+
+
+async def test_the_sdks_own_describe_failing_leaves_the_schedule(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10575: the describe that ``ScheduleHandle.update`` runs inside the SDK, the one
+    #10452's logs show, fails at the service with ``FAILED_PRECONDITION``. The update runs
+    for real up to that describe; the set-up raises `ScheduleStuckError`, sends no
+    update and runs nothing."""
+    schedule_id = f"housekeeping-test-{uuid.uuid4().hex[:8]}"
+    queue = f"library-{uuid.uuid4().hex[:8]}"
+    handle = client.get_schedule_handle(schedule_id)
+    service = client.workflow_service
+    updates: list[object] = []
+    update_schedule = service.update_schedule
+
+    async def refuse(*args: object, **kwargs: object) -> object:
+        raise RPCError(FAILED_TASK, RPCStatusCode.FAILED_PRECONDITION, b"")
+
+    async def count(*args: Any, **kwargs: Any) -> Any:
+        updates.append(args[0])
+        return await update_schedule(*args, **kwargs)
+
+    try:
+        await ensure_schedule(client, queue, NO_TICK, schedule_id=schedule_id, sweeps=PRUNE_SWEEPS)
+        assert await _actions(client, schedule_id, 1) == 1
+        with monkeypatch.context() as patched:
+            patched.setattr(service, "describe_schedule", refuse)
+            patched.setattr(service, "update_schedule", count)
+            with pytest.raises(ScheduleStuckError) as raised:
+                await ensure_schedule(
+                    client, queue, NO_TICK / 2, schedule_id=schedule_id, sweeps=PRUNE_SWEEPS
+                )
+        ran = await _actions(client, schedule_id, 2)
+        left = await handle.describe()
+    finally:
+        await handle.delete()
+        await terminate_open_workflows(client, queue)
+    assert updates == []
+    assert ran == 1
+    assert left.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK)
+    assert raised.value.workflow_id == f"temporal-sys-scheduler:{schedule_id}"
+    assert FAILED_TASK in str(raised.value)
 
 
 async def test_a_describe_that_fails_for_another_reason_fails_the_set_up(client: Client) -> None:
