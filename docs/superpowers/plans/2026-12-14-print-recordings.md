@@ -165,3 +165,51 @@ rewind control and recordings list. Load `frontend-design` first.
     added: only core can ask, and core asks only for indexed keys.
 - Not done, filed: `camera_builtin_flows` and the `print-video` flow (Task 8's last part)
   are #10489; the MP4 download (Task 9) is #10490.
+
+## Phase 5: footage retention and the sweep (#7333)
+
+Spec §6.6, §8 D3 and D10, §9 phase 5. After PR B (#10515), on its settings and its seal.
+
+- **Settings.** `camera_footage_retention_seconds` (7 days; empty keeps all footage) and
+  `camera_print_video_retention_seconds` (empty: a print's video stays while its recording
+  does). Env-seeded fields of `core/settings.py`, as PR B's lead and tail are: no row is the
+  default, a JSON `null` row is "empty", each at least a day.
+- **Where the sweep runs: Go core, not Python's `Housekeeping`.** The SQL is the CRUD
+  service's, core already keeps periodic Temporal Schedules of its own (`devices.Retention`,
+  `fleet.Retention`), and the owner's rule (#7667) puts new backend work in Go. So the spec's
+  "a step in `Housekeeping`" is replaced: package `tools/go/core/internal/camerafootage`, two
+  Schedules on core's queue `camera-footage`, the sweep every hour and the orphan pass every
+  day, run when core serves the area `print-recordings` with Temporal and
+  `SCADBUDDY_CAMERA_PRESIGN_KEY`.
+- **Who deletes: the recorders.** Only they hold the camera bucket's keys (D10). Two new
+  activities on the `camera` queue, `camera_delete` (at most 1000 keys, S3 DeleteObjects) and
+  `camera_list` (one ListObjectsV2 page under `<prefix>/camera/`). Core runs each as a
+  Standalone Activity, as it runs `camera_presign`.
+- **How a delete is authorised.** Every Temporal client of the namespace, the render worker
+  among them, can start, poll or read an activity on `camera`. So both activities take only a
+  request sealed with AES-256-GCM under a key derived from `SCADBUDDY_CAMERA_PRESIGN_KEY` with
+  a label of their own (`camera_footage`, not `camera_presign`), the activity's name in the
+  request's associated data, and the answer sealed and bound to the request's nonce. So a
+  presign request, or a list request, never opens as a delete, and no other client can read a
+  listing or forge a "deleted" answer. On top of the seal the recorder deletes only segment
+  keys under its own prefix whose start is at least a day before its clock (`MIN_AGE_S`), so
+  even a holder of the key cannot delete the last day's footage through it. A replayed
+  request (within the 5 minutes `issued_at` allows) deletes again what core chose to delete.
+- **The sweep pass.** First it releases the recordings that are no longer kept (deleted, or
+  ended longer ago than the print-video retention): their `timelapse` attachments and holds go;
+  an order attempt's copy is its own attachment and stays. Then, with a footage retention,
+  per printer, oldest first, batches of 1000 segments that started before `now - retention`
+  and are not in use (the contract above): the recorder deletes the objects, then core
+  deletes the rows of the keys the recorder answered as deleted. A missing object is deleted
+  in S3's sense, not an error. A crash between the two leaves rows whose objects are gone,
+  which the next pass sends again and then deletes.
+- **The orphan pass.** Pages of `camera_list`; a segment key that started and was last
+  written more than a day ago and has no row is deleted.
+- **Metrics** (OTel, core's meter): `scadbuddy.camera.footage.deleted.objects`,
+  `….deleted.bytes`, `….released.recordings`, `….orphans.found`, `….orphans.deleted`.
+- **Tests.** Go (core's test database, an injected clock and recorder): the in-use ranges
+  (frozen, open, deleted, expired), objects before rows, a crash between them, a missing
+  object, the orphan pass, the release of a timelapse. Python: the seal's refusals (another
+  key, a presign request, the other activity, an old request, a key outside the prefix or
+  younger than a day), and both activities against moto, a missing key among them. The
+  seal's vectors are `backend/tests/fixtures/camera-footage-seal-vectors.json`, read by Go.

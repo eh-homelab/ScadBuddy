@@ -117,6 +117,20 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " finished part is in it. Footage this close to a kept recording is kept with it."
             " 0 to 3600.",
         ),
+        "camera_footage_retention_seconds": SettingDoc(
+            "Keep camera footage that no print uses for, seconds",
+            "Each recorded camera adds about 21.5 GB a day to the camera bucket (a Bambu"
+            " H2C, measured 2026-12-14), so about 150 GB at 7 days. Footage older than this"
+            " that no kept print recording uses is deleted every hour. Empty keeps all"
+            " footage. At least 86400 (a day).",
+        ),
+        "camera_print_video_retention_seconds": SettingDoc(
+            "Keep print videos for, seconds",
+            "Empty keeps a print's video for as long as its print recording exists. A number"
+            " releases a print's footage that long after the print ended: it is then unused"
+            " footage, deleted by the setting above, and the recording's timelapse goes with"
+            " it (an order attempt's copy stays). At least 86400 (a day).",
+        ),
         # -- Print watcher -------------------------------------------------------------
         "print_auto_import": SettingDoc(
             "Watcher",

@@ -1250,6 +1250,13 @@ class SettingsPatch(BaseModel):
     lan_queue_when_busy: bool | None = None
     camera_print_lead_seconds: int | None = Field(default=None, ge=0, le=3600)
     camera_print_tail_seconds: int | None = Field(default=None, ge=0, le=3600)
+    #: #7333: ``null`` keeps all footage (or every print's video) until a reset.
+    camera_footage_retention_seconds: int | None = Field(
+        default=None, ge=86400, le=int(RETENTION_MAX_SECONDS)
+    )
+    camera_print_video_retention_seconds: int | None = Field(
+        default=None, ge=86400, le=int(RETENTION_MAX_SECONDS)
+    )
     #: The S3 store (spec 2026-10-16 §4.2); the secret is write-only, ``""`` clears it.
     store_s3_endpoint: str | None = None
     store_s3_region: str | None = None

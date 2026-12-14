@@ -78,6 +78,7 @@ from scadbuddy.auth.service_auth import ServiceAuth, exchange_source
 from scadbuddy.camera.activities import CameraActivities
 from scadbuddy.camera.feed import RETRY_MAX, RETRY_MIN, FeedSender
 from scadbuddy.camera.follow import ChangeFollower
+from scadbuddy.camera.footage import FootageActivities
 from scadbuddy.camera.mediamtx import MediaMtx, MediaMtxError, relay_source, why
 from scadbuddy.camera.models import CameraSource, LeaseAnswer, SegmentIn
 from scadbuddy.camera.mp4 import init_span, segment_start
@@ -1302,10 +1303,11 @@ async def camera_worker(settings: RecorderSettings) -> Worker:
         interceptors=[TracingInterceptor()],
         runtime=worker_runtime("scadbuddy-camera-recorder"),
     )
+    footage = FootageActivities(settings)
     return Worker(
         client,
         task_queue=settings.temporal_task_queue_camera,
-        activities=[CameraActivities(settings).presign],
+        activities=[CameraActivities(settings).presign, footage.delete, footage.list],
     )
 
 
