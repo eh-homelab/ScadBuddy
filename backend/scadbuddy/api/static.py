@@ -85,6 +85,17 @@ PAGE_CSP = (
 )
 
 
+def page_csp(camera_footage_url: str | None) -> str:
+    """`PAGE_CSP`, and with ``camera_footage_url`` (#10609, checked by
+    `core/urls.py` `https_prefix`) that folder in ``connect-src``, for hls.js, which
+    fetches each segment, and in ``media-src``, for a browser that plays HLS itself. The
+    source keeps its path: any account can write to its own bucket on the same host."""
+    if not camera_footage_url:
+        return PAGE_CSP
+    csp = PAGE_CSP.replace("connect-src 'self'", f"connect-src 'self' {camera_footage_url}", 1)
+    return csp.replace("media-src 'self'", f"media-src 'self' {camera_footage_url}", 1)
+
+
 def _missing_asset() -> Response:
     """Returned, not raised: the app's problem handler would answer it without
     get_response's Cache-Control. Plain text and no CSP, never a 404.html: not a document,
@@ -153,10 +164,13 @@ class SPAStaticFiles(StaticFiles):
     every build's chunks.
     """
 
-    def __init__(self, directory: Path, *, shared: SharedAssets | None = None) -> None:
+    def __init__(
+        self, directory: Path, *, shared: SharedAssets | None = None, csp: str = PAGE_CSP
+    ) -> None:
         super().__init__(directory=directory, html=True)
         self.index = directory / INDEX_NAME
         self.shared = shared
+        self.csp = csp
 
     async def _shared_asset(self, path: str, scope: Scope) -> Response | None:
         """Another build's ``assets/`` file, or None; a revalidation of it is a 304."""
@@ -196,5 +210,5 @@ class SPAStaticFiles(StaticFiles):
                 return await self._shared_asset(path, scope) or _missing_asset()
             if fallback:
                 response = FileResponse(self.index)
-        response.headers["Content-Security-Policy"] = PAGE_CSP
+        response.headers["Content-Security-Policy"] = self.csp
         return response

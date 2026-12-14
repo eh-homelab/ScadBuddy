@@ -21,6 +21,7 @@ const BOOTSTRAP = [
   'camera_edge_read_pass',
   'camera_edge_read_user',
   'camera_edge_whep_url',
+  'camera_footage_url',
   'core_crud_url',
   'crud_port',
   'data_dir',

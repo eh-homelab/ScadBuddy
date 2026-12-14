@@ -396,7 +396,11 @@ Its video is the camera footage of its time range; no bytes are copied.
   core URLs of its own. A recorder with no key does not serve the queue; core with no key
   answers the playlists 503. The browser
   fetches the segments from the bucket by range, so the bucket needs a CORS rule that allows
-  `GET` with `Range` from ScadBuddy's origin.
+  `GET` with `Range` from ScadBuddy's origin. The page's CSP must allow the bucket too:
+  `SCADBUDDY_CAMERA_FOOTAGE_URL` names the bucket's folder (such as
+  `https://atl1.digitaloceanspaces.com/eh-scadbuddy-camera/`), which `api/static.py`
+  `page_csp` adds to `connect-src` and `media-src` with its path (#10609). Unset, the browser
+  refuses every segment.
 - **Produce and delete.** `POST /api/v1/prints/recordings/{id}/video` (body `{}` or
   `{from, to}`) freezes the video's bounds (`frozen_at`, `video_from`, `video_to`) and
   publishes `print.video.produced` (the ids, the bounds, the segment count, the duration and

@@ -1200,6 +1200,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " cluster: a comma list, one URL per edge pod. Each printer is watched through"
             " one of them. Unset, the Printers page offers no live view.",
         ),
+        "camera_footage_url": SettingDoc(
+            "Camera footage URL",
+            "The camera bucket's URL prefix, which every signed footage URL starts with. The"
+            " page lets the recording player load that folder only. Unset, recordings do"
+            " not play.",
+        ),
         "camera_edge_hls_url": SettingDoc(
             "Camera edge HLS URL",
             "Where the API reaches the live camera edge's LL-HLS port inside the cluster: a"

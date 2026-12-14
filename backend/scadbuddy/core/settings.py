@@ -67,7 +67,7 @@ from scadbuddy.core.config import (
     StoreBackend,
 )
 from scadbuddy.core.proxies import Network, parse_cidr_list
-from scadbuddy.core.urls import https_origin
+from scadbuddy.core.urls import https_origin, https_prefix
 from scadbuddy.orders.currency import NO_MINOR_UNIT
 
 #: SCADBUDDY_AUTH_MODE's values (spec 2026-11-01 §9.1).
@@ -768,6 +768,11 @@ class Settings(BaseSettings):
     camera_edge_hls_url: str | None = None
     camera_edge_read_user: str | None = None
     camera_edge_read_pass: SecretStr | None = None
+    # SCADBUDDY_CAMERA_FOOTAGE_URL (#10609): the camera bucket's URL prefix, which every
+    # presigned segment URL in a recording's playlist starts with, such as
+    # `https://atl1.digitaloceanspaces.com/eh-scadbuddy-camera/`. The page's CSP lets the
+    # player reach that folder (`api/static.py` `page_csp`). Unset, recordings do not play.
+    camera_footage_url: str | None = None
     # SCADBUDDY_SLICER_PROFILES_DIR: Bambu Studio's BBL vendor profiles and the image's
     # BAMBU_STUDIO_VERSION, which the native slicer's preset files are built from (#3822).
     slicer_profiles_dir: Path = Path("/opt/slicer-profiles")
@@ -787,6 +792,13 @@ class Settings(BaseSettings):
         if parts.scheme not in {"http", "https"} or not parts.netloc:
             raise ValueError(f"SCADBUDDY_API_INTERNAL_URL must be an http(s) URL, not {value!r}")
         return value
+
+    @field_validator("camera_footage_url")
+    @classmethod
+    def _camera_footage_url_is_a_prefix(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return https_prefix(value, "SCADBUDDY_CAMERA_FOOTAGE_URL")
 
     @field_validator("core_crud_url")
     @classmethod
@@ -1292,6 +1304,10 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
             "Where the API reaches the live camera edge's WHEP port inside the cluster: one"
             " URL per edge pod, which the deployment names. Unset, the Printers page offers"
             " no live view."
+        ),
+        "camera_footage_url": (
+            "Where the camera bucket's footage is read from: the deployment names it, and"
+            " the page's security policy lets the player reach that folder only."
         ),
         "camera_edge_hls_url": (
             "The live camera edge's LL-HLS port inside the cluster, beside its WHEP URL: one"

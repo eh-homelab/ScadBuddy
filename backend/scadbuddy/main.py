@@ -85,7 +85,7 @@ from scadbuddy.api.print_batch_activities import print_batch_activities
 from scadbuddy.api.printing import end_gone_sequences
 from scadbuddy.api.realtime import EventCursor
 from scadbuddy.api.runtime import apply_runtime, follow_changes
-from scadbuddy.api.static import SPAStaticFiles
+from scadbuddy.api.static import SPAStaticFiles, page_csp
 from scadbuddy.attachments.component import PRINT_ATTACHMENTS
 from scadbuddy.auth.authorship_rule import AuthorshipRule
 from scadbuddy.auth.check import auth_check
@@ -3328,7 +3328,15 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         # #8684: the other deployed builds' chunks, from the blob store; the lifespan
         # keeps this build's there before the pod serves (`store/frontend_assets.py`).
         state.frontend_assets = SharedAssets(frontend, state.paths.cache / FRONTEND_CACHE_DIRNAME)
-        app.mount("/", SPAStaticFiles(frontend, shared=state.frontend_assets), name="frontend")
+        app.mount(
+            "/",
+            SPAStaticFiles(
+                frontend,
+                shared=state.frontend_assets,
+                csp=page_csp(app_settings.camera_footage_url),
+            ),
+            name="frontend",
+        )
     else:
         logger.info("no frontend bundle found; serving the API only")
     # Outermost, so the server span covers every middleware, the body gate included.
