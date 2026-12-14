@@ -408,12 +408,18 @@ def test_a_rack_slots_spool_unlinks_once_the_report_drops_the_rack(
     spool = _sb_spool(client)
     linked = client.put(_path(lan_printer, 32, 4), json={"spool_id": str(spool)})
     assert linked.status_code == 200, linked.text
+    held = _filament(client).spools.get(spool)
+    assert held is not None and held.location_id is not None
 
     printers.reports.put(lan_printer, _report(), datetime.now(UTC))
     gone = client.delete(_path(lan_printer, 32, 4))
     assert gone.status_code == 204, gone.text
     after = _filament(client).spools.get(spool)
     assert after is not None and after.location_id is None
+    newest = _filament(client).spools.events(spool)[-1]
+    assert newest.kind == "moved"
+    assert newest.data["from"] == str(held.location_id)
+    assert newest.data["to"] is None
     # A slot of that unit with no link is still one no printer has.
     assert client.delete(_path(lan_printer, 32, 5)).status_code == 422
 
