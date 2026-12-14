@@ -54,6 +54,20 @@ describe('RecordingPage (#7329)', () => {
     open.mockRestore()
   })
 
+  it('stops asking for the video file when the page goes', async () => {
+    exportFollow.intervalMs = 60_000
+    const popup = { closed: false, opener: window, location: { href: '' }, close: vi.fn() }
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window)
+    const { user, unmount } = open_(RECORDING.ARCHIVED)
+    await user.click(await screen.findByRole('button', { name: 'Download video' }))
+    await waitFor(() => expect(exportCalls(RECORDING.ARCHIVED)).toBe(1))
+    unmount()
+    // The wait ends at once: the window closes and no second ask is sent.
+    await waitFor(() => expect(popup.close).toHaveBeenCalled())
+    expect(exportCalls(RECORDING.ARCHIVED)).toBe(1)
+    open.mockRestore()
+  })
+
   it('cannot download the video of a print that still runs', async () => {
     open_(RECORDING.RUNNING)
     expect(await screen.findByRole('button', { name: 'Download video' })).toBeDisabled()

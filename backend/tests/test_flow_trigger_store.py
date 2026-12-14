@@ -338,3 +338,46 @@ async def test_admission_and_seeding_need_the_hash_the_fire_decided_on(
     assert await triggers.admit(trigger.id, "k", None, state_hash(trigger, None), False) == (
         "not an event trigger"
     )
+
+
+def _builtin(name: str) -> Trigger:
+    return Trigger.model_validate(
+        {
+            "id": str(uuid.uuid4()),
+            "name": name,
+            "definition_id": str(uuid.uuid4()),
+            "kind": "event",
+            "event": {"kind": "print.recording.ended"},
+            "overlap": "allow_all",
+            "paused": False,
+            "created_by": {"kind": "builtin", "name": name},
+            "created_at": datetime.now(UTC),
+        }
+    )
+
+
+async def test_a_builtin_trigger_is_made_once(triggers: TriggerStore) -> None:
+    """#10489: the first call makes it; once the shop deletes it, no later call does."""
+    made = await triggers.make_builtin(_builtin("print-video"))
+    assert made is not None
+    assert await triggers.make_builtin(_builtin("print-video")) is None
+    assert await triggers.delete(made.id, "test")
+    assert await triggers.make_builtin(_builtin("print-video")) is None
+    assert await triggers.list_triggers(name="print-video") == []
+
+
+async def test_a_builtin_trigger_already_there_only_gets_its_mark(
+    triggers: TriggerStore,
+) -> None:
+    """A trigger the build made before the mark existed is kept, and no second is made."""
+    there = await triggers.insert(_builtin("print-video"))
+    assert await triggers.make_builtin(_builtin("print-video")) is None
+    assert [t.id for t in await triggers.list_triggers(name="print-video")] == [there.id]
+    assert await triggers.delete(there.id, "test")
+    assert await triggers.make_builtin(_builtin("print-video")) is None
+
+
+async def test_concurrent_starts_make_one_builtin_trigger(triggers: TriggerStore) -> None:
+    made = await asyncio.gather(*(triggers.make_builtin(_builtin("print-video")) for _ in range(5)))
+    assert len([m for m in made if m is not None]) == 1
+    assert len(await triggers.list_triggers(name="print-video")) == 1

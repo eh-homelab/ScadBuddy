@@ -182,8 +182,10 @@ def _why(error: Exception) -> str:
     return type(error).__name__
 
 
-async def exists(client: S3Client, bucket: str, key: str) -> int | None:
-    """The object's size, or None when there is none."""
+async def exists(client: S3Client, bucket: str, key: str, now: datetime) -> int | None:
+    """The export's size, or None when there is none or it is older than `EXPORT_KEEP`: an
+    old one is built again, so a URL is signed only for an export the sweep keeps for
+    `URL_LIFE` more."""
     try:
         head = await client.head_object(Bucket=bucket, Key=key)
     except Exception as error:
@@ -195,13 +197,15 @@ async def exists(client: S3Client, bucket: str, key: str) -> int | None:
         ):
             return None
         raise
+    if head["LastModified"] < now - EXPORT_KEEP:
+        return None
     return int(head["ContentLength"])
 
 
 async def sweep_exports(client: S3Client, bucket: str, prefix: str, now: datetime) -> int:
     """Delete the exports older than `EXPORT_KEEP` plus `URL_LIFE`, and abort the uploads of
-    exports begun more than `EXPORT_KEEP` ago (a recorder stopped while it uploaded); how many it removed. At most
-    `SWEEP_MAX` a call."""
+    exports begun more than `EXPORT_KEEP` ago (a recorder stopped while it uploaded); how
+    many it removed. At most `SWEEP_MAX` a call."""
     head = prefix.strip("/")
     folder = f"{head}/{EXPORT_DIR}/" if head else f"{EXPORT_DIR}/"
     before = now - EXPORT_KEEP

@@ -33,8 +33,8 @@ const (
 	downloadLife = time.Hour
 	// exportWait is how long the route waits for the export before it answers 202.
 	exportWait = 20 * time.Second
-	// exportTimeout bounds one export, from its schedule to its close: a 72-hour video is
-	// about 65 GB at the stream's 2 Mbit/s, copied once.
+	// exportTimeout bounds one export, from its schedule to its close: the longest export,
+	// maxExportSegments' 27 hours, is about 24 GB at the stream's 2 Mbit/s, copied once.
 	exportTimeout = 3 * time.Hour
 	// exportBeat is the recorder's longest gap between heartbeats.
 	exportBeat = 2 * time.Minute
@@ -140,12 +140,14 @@ func (e *CameraExporter) Export(ctx context.Context, ask ExportAsk) (ExportURL, 
 
 func (e *CameraExporter) runActivity(ctx context.Context, id string, input map[string]any, out any) error {
 	handle, err := e.Client.ExecuteActivity(ctx, client.StartActivityOptions{
-		ID:                       id,
-		TaskQueue:                e.Queue,
-		ScheduleToCloseTimeout:   exportTimeout,
-		StartToCloseTimeout:      exportTimeout,
-		HeartbeatTimeout:         exportBeat,
-		RetryPolicy:              &temporal.RetryPolicy{MaximumAttempts: 3},
+		ID:                     id,
+		TaskQueue:              e.Queue,
+		ScheduleToCloseTimeout: exportTimeout,
+		StartToCloseTimeout:    exportTimeout,
+		HeartbeatTimeout:       exportBeat,
+		// One attempt: a retry would send the same sealed request again, which may be past its
+		// skew; the browser's next POST starts a fresh, freshly sealed run.
+		RetryPolicy:              &temporal.RetryPolicy{MaximumAttempts: 1},
 		ActivityIDConflictPolicy: enumspb.ACTIVITY_ID_CONFLICT_POLICY_USE_EXISTING,
 		ActivityIDReusePolicy:    enumspb.ACTIVITY_ID_REUSE_POLICY_ALLOW_DUPLICATE,
 	}, ExportActivity, input)

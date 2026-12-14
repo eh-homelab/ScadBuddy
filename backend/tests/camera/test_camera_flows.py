@@ -1,6 +1,6 @@
 """The built-in camera flows (#10489, spec 2026-11-23 §6.4a): `print-video` waits the
-recording's tail and produces its video; the start registers it with its event trigger,
-and a later build moves the build's own trigger to its newer version."""
+recording's tail and produces its video; the start registers it and makes its event
+trigger once, and a later build moves the build's own trigger to its newer version."""
 
 from __future__ import annotations
 
@@ -97,12 +97,19 @@ class _History:
 
 
 class _Triggers:
-    def __init__(self, existing: list[Trigger] | None = None) -> None:
+    """`TriggerStore`'s calls here; `marked` is the flows `builtin_flow_triggers` holds
+    (`test_flow_trigger_store.py` checks the store's own rule against Postgres)."""
+
+    def __init__(self, existing: list[Trigger] | None = None, marked: bool = False) -> None:
         self.existing = existing or []
+        self.marked = {PRINT_VIDEO} if marked else set()
         self.inserted: list[Trigger] = []
         self.updated: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
 
-    async def insert(self, trigger: Trigger) -> Trigger:
+    async def make_builtin(self, trigger: Trigger) -> Trigger | None:
+        if trigger.name in self.marked:
+            return None
+        self.marked.add(trigger.name)
         self.inserted.append(trigger)
         return trigger
 
@@ -160,15 +167,37 @@ async def test_the_first_registration_makes_the_flows_event_trigger(
     assert made.overlap == "allow_all"
 
 
-async def test_a_start_that_finds_versions_makes_no_trigger(
+async def test_a_deleted_trigger_stays_deleted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The build made its trigger once and the shop deleted it: a later start makes none."""
+    history = _History([_Version("v1", PRINT_VIDEO)])
+    _patch_ensure(monkeypatch, history, None)
+    triggers = _Triggers(marked=True)
+    await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
+    assert triggers.inserted == []
+
+
+async def test_a_start_that_failed_after_the_version_is_made_good(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A shop that deleted the build's trigger keeps it deleted."""
+    """The first start wrote version 1 and failed before the trigger: the next makes it."""
     history = _History([_Version("v1", PRINT_VIDEO)])
     _patch_ensure(monkeypatch, history, None)
     triggers = _Triggers()
     await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
-    assert triggers.inserted == []
+    (made,) = triggers.inserted
+    assert made.definition_id == "v1"
+    assert triggers.marked == {PRINT_VIDEO}
+
+
+async def test_a_trigger_made_after_a_persons_edit_runs_the_builds_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    history = _History([_Version("v2", None), _Version("v1", PRINT_VIDEO)])
+    _patch_ensure(monkeypatch, history, None)
+    triggers = _Triggers()
+    await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
+    (made,) = triggers.inserted
+    assert made.definition_id == "v1"
 
 
 def _trigger(trigger_id: str, definition_id: str, created_by: dict[str, Any]) -> Trigger:
@@ -194,22 +223,24 @@ async def test_an_upgrade_moves_only_the_builds_own_trigger(
     _patch_ensure(monkeypatch, history, [_Version("v2", PRINT_VIDEO)])
     builds = {"kind": "builtin", "name": PRINT_VIDEO}
     triggers = _Triggers(
-        [
+        marked=True,
+        existing=[
             _trigger("t-build", "v1", builds),
             _trigger("t-person", "v1", {"kind": "browser"}),
             _trigger("t-current", "v2", builds),
-        ]
+        ],
     )
     await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
     assert triggers.updated == [("t-build", {"definition_id": "v2"}, builds)]
-    assert triggers.inserted == []
 
 
 async def test_an_edited_flow_moves_no_trigger(monkeypatch: pytest.MonkeyPatch) -> None:
     """A person's version is newest: the build's trigger stays on the version it runs."""
     history = _History([_Version("v2", None), _Version("v1", PRINT_VIDEO)])
     _patch_ensure(monkeypatch, history, None)
-    triggers = _Triggers([_trigger("t-build", "v1", {"kind": "builtin", "name": PRINT_VIDEO})])
+    triggers = _Triggers(
+        [_trigger("t-build", "v1", {"kind": "builtin", "name": PRINT_VIDEO})], marked=True
+    )
     await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
     assert triggers.updated == []
 
