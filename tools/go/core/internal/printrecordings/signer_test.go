@@ -115,3 +115,45 @@ func TestACallerThatGoesAwayFailsOnlyItself(t *testing.T) {
 		t.Fatalf("the caller that stayed: %v", err)
 	}
 }
+
+func TestAFailedSigningReachesEveryWaiterAndLeavesNothing(t *testing.T) {
+	for name, answer := range map[string]func(context.Context, []string) (signed, error){
+		"an error": func(context.Context, []string) (signed, error) {
+			return signed{}, errors.New("camera_presign: timeout")
+		},
+		"another number of signatures": func(context.Context, []string) (signed, error) {
+			return signed{Base: "https://b/", Signatures: []string{"only one"}, ExpiresAt: time.Now().Add(urlLife)}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			release := make(chan struct{})
+			var calls atomic.Int32
+			s := &CameraSigner{signBatch: func(ctx context.Context, keys []string) (signed, error) {
+				calls.Add(1)
+				<-release
+				return answer(ctx, keys)
+			}}
+			errs := make(chan error, 2)
+			for range 2 {
+				go func() {
+					_, err := s.Sign(t.Context(), []string{"a", "b"})
+					errs <- err
+				}()
+			}
+			for deadline := time.Now().Add(5 * time.Second); calls.Load() == 0 && time.Now().Before(deadline); {
+				time.Sleep(time.Millisecond)
+			}
+			close(release)
+			for range 2 {
+				if err := <-errs; err == nil {
+					t.Fatal("a waiter got no error")
+				}
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if len(s.inflight) != 0 || len(s.cache) != 0 {
+				t.Fatalf("inflight %d, cache %d", len(s.inflight), len(s.cache))
+			}
+		})
+	}
+}
