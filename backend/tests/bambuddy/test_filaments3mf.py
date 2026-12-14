@@ -189,6 +189,27 @@ def test_a_sliced_project_answers_slice_info_s_used_filaments() -> None:
     assert [f.slot_id for f in every] == [1, 2]
 
 
+def test_each_slot_names_the_preset_the_project_gives_it() -> None:
+    """#9876: a slot's preset is its ``filament_settings_id`` entry, sliced or not; a slot
+    past the list, or with an empty entry, names none."""
+    settings = {**SETTINGS, "filament_settings_id": ["Bambu PLA Basic @BBL H2C", ""]}
+    entries = project(**{"Metadata/project_settings.config": settings})
+
+    unsliced = read_filaments(archive(entries)).for_plate(None).filaments
+    sliced = (
+        read_filaments(archive({**entries, "Metadata/slice_info.config": SLICE_INFO}))
+        .for_plate(None)
+        .filaments
+    )
+
+    assert [(f.slot_id, f.preset) for f in unsliced] == [
+        (1, "Bambu PLA Basic @BBL H2C"),
+        (2, None),
+        (3, None),
+    ]
+    assert [(f.slot_id, f.preset) for f in sliced] == [(1, "Bambu PLA Basic @BBL H2C"), (2, None)]
+
+
 @pytest.mark.parametrize(
     "payload",
     [

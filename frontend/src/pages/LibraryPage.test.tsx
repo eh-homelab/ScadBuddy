@@ -7,6 +7,7 @@ import { Route, Routes, useLocation, useNavigate } from 'react-router'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { api } from '../api/client'
 import { libraryFiles, libraryFolders } from '../mocks/features/library'
+import { spoolId } from '../mocks/features/filament/seed'
 import type { LibraryEntry, PrintSummary } from '../api/types'
 import { resetMockState } from '../mocks/handlers'
 import { server } from '../mocks/server'
@@ -1303,6 +1304,21 @@ describe('LibraryPage file details (#1031)', () => {
     const slots = await within(drawer).findByTestId('library-details-slots')
     expect(slots).toHaveTextContent('Slot 1')
     expect(slots).toHaveTextContent('PLA')
+    // #9876: each slot's colour by name and hex, the preset the file names (linked with its
+    // version when it is ScadBuddy's) and the matching spools on hand, in the picker's order.
+    const first = within(slots).getByTestId('library-slot-1')
+    expect(first).toHaveTextContent('blue, #0047BB')
+    expect(await within(first).findByRole('link', { name: 'My PLA, slower' })).toHaveAttribute('href', '/filament/presets/3')
+    expect(first).toHaveTextContent('version 2')
+    expect(within(first).getByRole('link', { name: '#21 Bambu Lab PLA Silk — Blue' })).toHaveAttribute(
+      'href',
+      `/filament/spools/${spoolId(21)}`,
+    )
+    expect(first).toHaveTextContent('812 g left')
+    const second = within(slots).getByTestId('library-slot-2')
+    expect(second).toHaveTextContent('Generic PLA @BBL H2C')
+    expect(within(second).queryByRole('link', { name: 'Generic PLA @BBL H2C' })).toBeNull()
+    expect(second).toHaveTextContent('Deep Pink')
 
     // Its prints, each linking to its detail, and the whole history.
     const history = await within(drawer).findByTestId('library-details-prints')

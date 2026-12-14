@@ -30,12 +30,15 @@ import type {
   PrintRunRequest,
   PrintRunResult,
   SlicedProfile,
+  SlotNeed,
+  SpoolOption,
   BatchChoice,
   BatchOutcome,
   NewBatchFile,
   PrintBatch,
 } from '../../api/types'
 import { choicesView } from '../choices'
+import { spoolId } from './filament/seed'
 import * as fixtures from '../fixtures'
 import { keychainGlb } from '../glb'
 import { H2C_FILE, H2C_FILENAME, H2C_NOZZLES, h2cFilaments, h2cPlan } from '../h2c'
@@ -208,6 +211,20 @@ function searchFiles(query: string, all: boolean, types: readonly string[] = [])
 
 /** #4703 — the files uploaded through `POST /print/library/files`, newest last; they join the listings. */
 const uploads: LibraryEntry[] = []
+
+/**
+ * #9876 — what the choices read adds to each slot: its colour as a word (`colour_word`) and
+ * the preset the file names. Slot 1's is the mock's ScadBuddy preset 3, slot 2's no preset.
+ */
+const SLOT_FACTS: Record<number, Partial<SlotNeed>> = {
+  1: { colour_word: 'blue', preset: 'My PLA, slower' },
+  2: { colour_word: 'pink', preset: 'Generic PLA @BBL H2C' },
+}
+
+/** #9876 — the SB spool a picker row is, so the sidebar links it to its page. */
+const SB_SPOOLS: Record<number, Partial<SpoolOption>> = {
+  21: { sb_spool_id: spoolId(21), sb_number: 21 },
+}
 
 export const handlers = [
   http.post(`${base}/print/library/files`, async ({ request }) => {
@@ -483,6 +500,8 @@ export const handlers = [
         library_file_id: fileId,
         printer_id: printerId,
         printer_name: printerName,
+        slots: (choicesView.filaments.slots ?? []).map((slot) => ({ ...slot, ...SLOT_FACTS[slot.slot_id] })),
+        spools: (choicesView.filaments.spools ?? []).map((spool) => ({ ...spool, ...SB_SPOOLS[spool.spool_id] })),
       },
       model_choices: remembered,
       sliced: SLICED_PROFILES[fileId] ?? null,

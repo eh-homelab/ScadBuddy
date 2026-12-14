@@ -268,20 +268,31 @@ def _project(archive: zipfile.ZipFile) -> tuple[list[FilamentRequirement], dict[
         return [], {}
     types = settings.get("filament_type")
     colours = settings.get("filament_colour")
+    presets = settings.get("filament_settings_id")
     types = types if isinstance(types, list) else []
     colours = colours if isinstance(colours, list) else []
+    presets = presets if isinstance(presets, list) else []
 
     def text(values: list[Any], index: int) -> str:
         value = values[index] if index < len(values) else ""
         return value if isinstance(value, str) else ""
 
     return [
-        FilamentRequirement(slot_id=index + 1, type=text(types, index), color=text(colours, index))
+        FilamentRequirement(
+            slot_id=index + 1,
+            type=text(types, index),
+            color=text(colours, index),
+            preset=text(presets, index) or None,
+        )
         for index in range(max(len(types), len(colours)))
     ], settings
 
 
-def _sliced(root: ET.Element | None) -> dict[int, list[FilamentRequirement]]:
+def _sliced(
+    root: ET.Element | None, presets: dict[int, str | None]
+) -> dict[int, list[FilamentRequirement]]:
+    """Each plate's filaments in ``slice_info.config``, each with the preset the project
+    names for its slot (``presets``, by slot id)."""
     plates: dict[int, list[FilamentRequirement]] = {}
     for plate in root.findall("plate") if root is not None else []:
         index = _number(_metadata(plate).get("index"))
@@ -307,6 +318,7 @@ def _sliced(root: ET.Element | None) -> dict[int, list[FilamentRequirement]]:
                     color=node.get("color", ""),
                     used_grams=round(grams, 1),
                     used_meters=round(metres, 2) if metres > 0 else 0.0,
+                    preset=presets.get(slot),
                 )
             )
     return {index: sorted(found, key=lambda f: f.slot_id) for index, found in plates.items()}
@@ -507,7 +519,7 @@ def read_filaments(
                 )
             project, settings = _project(archive)
             info = _xml(archive, SLICE_INFO_NAME)
-            used = _sliced(info)
+            used = _sliced(info, {filament.slot_id: filament.preset for filament in project})
             profile = _profile(archive, info, settings) if sliced else None
             plate_slots = (
                 None

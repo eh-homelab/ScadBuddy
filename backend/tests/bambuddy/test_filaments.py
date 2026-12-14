@@ -46,6 +46,7 @@ from scadbuddy.bambuddy.filaments import (
     seed_plan,
 )
 from scadbuddy.bambuddy.models import (
+    FilamentRequirement,
     FilamentRequirements,
     Printer,
     PrinterStatus,
@@ -1348,3 +1349,25 @@ def test_queue_filaments_still_sends_type_and_colour() -> None:
         }
     ]
     assert queued.required_filament_types == ["PETG"]
+
+
+def test_each_slot_says_its_colour_as_a_word() -> None:
+    """#9876: the Library's sidebar names a slot's colour, as a tray's is named."""
+    built = build_options(
+        library_file_id=62,
+        rows=[],
+        requirements=[SlotNeed(slot_id=1, colour="#000080"), SlotNeed(slot_id=2)],
+    )
+    assert [(slot.slot_id, slot.colour_word) for slot in built.slots] == [(1, "navy"), (2, None)]
+
+
+async def test_a_slot_carries_the_preset_its_file_names() -> None:
+    """#9876: the preset the file names for a slot reaches the dialog's slot."""
+    answer = FilamentRequirements(
+        filaments=[
+            FilamentRequirement(slot_id=1, type="PLA", color="#000080", preset="Navy PLA"),
+            FilamentRequirement(slot_id=2, type="PLA", color="#FFFFFF"),
+        ]
+    )
+    slots = await filaments._requirements(None, None, None, None, known=lambda _plate: answer)
+    assert [(slot.slot_id, slot.preset) for slot in slots] == [(1, "Navy PLA"), (2, None)]
