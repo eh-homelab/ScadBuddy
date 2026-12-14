@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from scadbuddy.bambuddy import print_run
 from scadbuddy.bambuddy.operations import PREVIEW_SLICE_WHERE
+from scadbuddy.bambuddy.send import LayoutRefusedError
 from scadbuddy.bambuddy.tower_check import forget_laid_out, tower_checked
 from scadbuddy.operations.component import OPERATIONS
 from tests.api.test_filament_profiles import preset_values
@@ -72,6 +73,40 @@ def test_the_check_says_that_a_file_cannot_be_read(
     later = client.post("/api/v1/print/library/89/check", json=request)
 
     assert later.json()["errors"] == first.json()["errors"]
+    assert len(judged) == 2
+
+
+@respx.mock
+def test_a_layout_that_failed_on_scadbuddys_side_is_laid_out_again(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10331: a ``layout_failed`` refusal is ScadBuddy's own fault, which may pass, so
+    the next check within `TOWER_REFUSAL_KEPT_S` lays the file out again."""
+    judged: list[int] = []
+
+    async def failing(payload: bytes, *args: Any, **kwargs: Any) -> Any:
+        judged.append(len(payload))
+        raise LayoutRefusedError("layout_failed", "RuntimeError: a passing fault")
+
+    monkeypatch.setattr(print_run, "tower_checked", failing)
+    monkeypatch.setattr(print_run, "tower_clock", lambda: 1000.0)
+    configure(client)
+    flow_copy_routes()
+    library_file(89, content=two_colours(tmp_path))
+    run_routes()
+    preset_values({"enable_prime_tower": "1", "wipe_tower_no_sparse_layers": "0"})
+    forget_laid_out()
+    print_run.forget_tower_checks()
+    request = {**body(), "filament_plan": PLAN, "prime_tower": {"enabled": True}}
+
+    first = client.post("/api/v1/print/library/89/check", json=request)
+    again = client.post("/api/v1/print/library/89/check", json=request)
+
+    for check in (first, again):
+        assert check.status_code == 200, check.text
+        errors = check.json()["errors"]
+        assert len(errors) == 1, errors
+        assert errors[0].startswith("ScadBuddy could not lay this file out for the printer")
     assert len(judged) == 2
 
 

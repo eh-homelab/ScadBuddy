@@ -1973,8 +1973,9 @@ _TOWER_WAITERS: Counter[_TowerKey] = Counter()
 
 #: How long a judgement that the file's layout refused (`send.LayoutRefusedError`) answers
 #: the next checks of the same file, printer and tower choices, seconds (#10311). The
-#: dialog reads the check again with each settled choice, and the file is as damaged each
-#: time: within this time no layout runs for it again.
+#: dialog reads the check again with each settled choice, and a file's own fault (a 422) is
+#: the same each time: within this time no layout runs for it again. A ``layout_failed``
+#: refusal is ScadBuddy's own fault, which may pass, so it is not kept (#10331).
 TOWER_REFUSAL_KEPT_S = 60.0
 #: Those refusals, with when each was made (:data:`tower_clock`); at most
 #: :data:`TOWERS_KEPT`, the oldest first out.
@@ -2100,8 +2101,9 @@ async def check_tower_soon(
     the kept layout: `bambuddy/tower_check.py` `_LAID_OUT`, or the process's layouts'
     own kept file). A layout that a busy server did not end
     (`tower_check.TowerLayoutBusyError`) is pending too, and the next check starts it
-    again. A file whose layout raised is `TowerChecked.refused` (#10311), kept for
-    :data:`TOWER_REFUSAL_KEPT_S` so the checks that follow start no layout of it."""
+    again. A file whose layout raised is `TowerChecked.refused` (#10311); a fault of the
+    file is kept for :data:`TOWER_REFUSAL_KEPT_S` so the checks that follow start no layout
+    of it, and a ``layout_failed`` one is not (#10331)."""
     if source.is_sliced or printer_model is None:
         return TowerChecked()
     payload = repaired if repaired is not None else await source.fetched_3mf(client)
@@ -2140,7 +2142,8 @@ async def check_tower_soon(
         # The server did not end the layout in its time: a later check starts it again.
         return TowerChecked(pending=True)
     except LayoutRefusedError as refused:
-        _keep_refusal(key, refused.detail)
+        if refused.extensions["reason"] != "layout_failed":
+            _keep_refusal(key, refused.detail)
         return TowerChecked(refused=refused.detail)
 
 
