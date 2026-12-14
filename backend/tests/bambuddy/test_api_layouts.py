@@ -707,6 +707,8 @@ READ_BOUND_S = 2.0
 #: The most a typical read (the median) may take: far under the bound, so a process that
 #: holds every read up fails although each read ends within it.
 TYPICAL_READ_S = READ_BOUND_S / 10
+#: The reads that measure what one read costs this process before the layout (#10552).
+CALIBRATION_READS = 20
 
 
 async def test_a_workers_read_is_answered_while_a_large_file_is_laid_out(
@@ -729,6 +731,13 @@ async def test_a_workers_read_is_answered_while_a_large_file_is_laid_out(
             await asyncio.sleep(0.05)
 
     with _remote(_app(None)) as remote:
+        # What one read costs this process, the server thread's share included, measured
+        # with nothing else running: the reads during the layout are this process's work
+        # too, and a loaded runner makes more of them (#10552).
+        began = time.process_time()
+        for _ in range(CALIBRATION_READS):
+            assert await asyncio.to_thread(remote.opens_access_codes) is False
+        per_read = (time.process_time() - began) / CALIBRATION_READS
         done = asyncio.Event()
         reading = asyncio.ensure_future(reads(remote, done))
         own, theirs = time.process_time(), _children_cpu()
@@ -748,8 +757,10 @@ async def test_a_workers_read_is_answered_while_a_large_file_is_laid_out(
     assert len(ordered) > 1, ordered
     assert ordered[-2] < READ_BOUND_S, ordered
     assert statistics.median(ordered) < TYPICAL_READ_S, ordered
-    # The work was the child's. In threads of this process all of it is this process's.
-    assert own < theirs / 2, (own, theirs)
+    # The work was the child's. In threads of this process all of it is this process's,
+    # and the child's time is about 0.
+    layout_own = own - per_read * len(took)
+    assert layout_own < theirs / 2, (own, per_read, len(took), theirs)
 
 
 def _children_cpu() -> float:
