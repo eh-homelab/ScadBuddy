@@ -3,6 +3,14 @@
 ScadBuddy's API in Go (#7667). It answers the areas it has and gives every other request,
 unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod it is the API pod's front on 8080 and 8082 (eh-homelab/clusters#4334, #4366).
 
+Its settings are the variables below. `scadbuddy-core areas` prints the names
+`SCADBUDDY_CORE_AREAS` accepts in this build, one per line, sorted, and exits 0. It reads
+no variable, opens no connection and starts no telemetry (#10434). eh-homelab/clusters#5493
+runs it on the pinned image and compares its output with the manifests' areas, so it
+writes nothing else to stdout. `main.go` `areaNames` makes the list, and
+`TestEveryAreaNameStarts` holds it to the names the start accepts. Any other argument
+prints one line that points here and exits 0.
+
 | Variable | Default | What |
 |---|---|---|
 | `SCADBUDDY_DATABASE_URL` | required | The API's database. At most 4 connections |

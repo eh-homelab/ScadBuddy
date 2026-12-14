@@ -113,6 +113,14 @@ var (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "areas" {
+		// The names SCADBUDDY_CORE_AREAS accepts, one per line, for a check of a pinned image
+		// (#10434): nothing else goes to stdout.
+		for _, name := range areaNames() {
+			fmt.Println(name)
+		}
+		return
+	}
 	if len(os.Args) > 1 {
 		fmt.Println("scadbuddy-core takes no arguments; its settings are in tools/go/core/README.md")
 		return
@@ -667,6 +675,31 @@ type publicAreas func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Pub
 // adds its routes itself. Nor is area devices: its task answers go to Python (next).
 var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas}
 
+// namedAreas are the areas that newRouter's switch names in a case of their own.
+var namedAreas = []string{
+	"session-events:read", "session-events", "session-turns:read", "session-turns", "fleet",
+	secrets.FleetLoginsArea, fleet.FilesArea, blobstore.Area, invoicefiles.Area, invoiceproposal.Area,
+	tagreads.Area, filamentpresets.Area, labelprint.Area, packages.MirrorArea, "workspace", "changes", "ws",
+	devices.Area, receiving.Area, unknowntrays.Area, unknowntrays.Read,
+}
+
+// areaNames are the names SCADBUDDY_CORE_AREAS accepts, sorted: namedAreas and the areas of
+// the packages newRouter mounts with callerPackages. It builds the packages' routes over no
+// pool and empty KEKs, so it opens no connection (TestEveryAreaNameStarts).
+func areaNames() []string {
+	names := slices.Clone(namedAreas)
+	keys := &seal.Keys{}
+	for _, p := range append(slices.Collect(maps.Values(callerPackages)), areaPackages...) {
+		names = slices.AppendSeq(names, maps.Keys(p(nil, keys)))
+	}
+	for _, p := range publicPackages {
+		names = slices.AppendSeq(names, maps.Keys(p(nil, keys)))
+	}
+	names = slices.AppendSeq(names, maps.Keys(unknowntrays.Public(nil, keys, nil)))
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // mirrorBlobs is the blob store as area package-mirrors calls it (packages.Blobs): a
 // publish to a key that names a blob is packages.ErrStale.
 type mirrorBlobs struct{ *blobstore.Blobs }
@@ -872,8 +905,15 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	receiveScansMounted := false
 	// Naming fleet-files twice mounts it once.
 	transcriptsMounted := false
+	known := areaNames()
 	for name := range strings.SplitSeq(areas, ",") {
-		switch name = strings.TrimSpace(name); name {
+		name = strings.TrimSpace(name)
+		if name != "" && !slices.Contains(known, name) {
+			// A case below whose name namedAreas lacks is refused here too, so the switch
+			// answers no name that areaNames does not list.
+			return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which this build does not have", name)
+		}
+		switch name {
 		case "":
 		case "session-events:read":
 			router.Add("agent", log.Reads()...)

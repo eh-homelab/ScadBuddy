@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -554,6 +555,41 @@ func TestASealedAreaNeedsTheKEKAndTheOthersDoNot(t *testing.T) {
 	}
 	if _, err := newRouter(pool, nil, keys, "devices, receive-scans", "", callerPackages, nil, nil, nil); err != nil {
 		t.Errorf("devices before receive-scans: %v", err)
+	}
+}
+
+// TestEveryAreaNameStarts holds `scadbuddy-core areas` (areaNames) to the names newRouter
+// accepts: each listed name starts, with the KEK, and newRouter refuses every name the list
+// lacks before its switch, so a case of the switch that namedAreas lacks never starts.
+func TestEveryAreaNameStarts(t *testing.T) {
+	pool := testdb.New(t)
+	key := filepath.Join(t.TempDir(), "kek")
+	if err := os.WriteFile(key, []byte(base64.StdEncoding.EncodeToString(make([]byte, 32))+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := seal.LoadKeys(func(name string) string {
+		return map[string]string{seal.Variable: key}[name]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := areaNames()
+	if !slices.IsSorted(names) || len(slices.Compact(slices.Clone(names))) != len(names) {
+		t.Fatalf("not sorted, or a name twice: %v", names)
+	}
+	for _, name := range names {
+		areas := name
+		if name == "receive-scans" {
+			// Plan Ruling T3-13: the area starts only with the area devices.
+			areas = "devices, " + name
+		}
+		if _, err := newRouter(pool, nil, keys, areas, "", callerPackages, nil, nil, nil); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	_, err = newRouter(pool, nil, keys, "no-such-area", "", callerPackages, nil, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "which this build does not have") {
+		t.Errorf("no-such-area: %v", err)
 	}
 }
 
