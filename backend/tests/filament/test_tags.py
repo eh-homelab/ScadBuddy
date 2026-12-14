@@ -412,6 +412,26 @@ def test_a_read_with_no_uid_still_answers_what_the_records_say(pg_pool: PgPool) 
     assert result.decoded is not None and result.decoded.material == "PLA"
 
 
+def test_a_read_of_records_in_no_spool_format_makes_the_tag_other(pg_pool: PgPool) -> None:
+    """#10365: an OpenSpool tag written over with a place's url record is no OpenSpool tag."""
+    store = FilamentSpoolStore(pg_pool)
+    tags.read(store, _openspool_read(), actor="ann", defaults=DEFAULTS)
+    place = NdefRecord(record_type="url", data_hex=b"https://sb.example/x/L-91".hex())
+    result = tags.read(
+        store, TagRead(source="phone", uid="04AA", records=(place,)), actor="ann", defaults=DEFAULTS
+    )
+    assert result.tag is not None and result.tag.kind == "other"
+
+
+def test_a_read_of_no_records_keeps_the_tags_kind(pg_pool: PgPool) -> None:
+    store = FilamentSpoolStore(pg_pool)
+    tags.read(store, _openspool_read(), actor="ann", defaults=DEFAULTS)
+    result = tags.read(
+        store, TagRead(source="phone", uid="04AA", records=()), actor="ann", defaults=DEFAULTS
+    )
+    assert result.tag is not None and result.tag.kind == "ntag_openspool"
+
+
 def test_a_bambu_tag_keeps_its_kind_whatever_its_records_say(pg_pool: PgPool) -> None:
     store = FilamentSpoolStore(pg_pool)
     spool = _spool(store, pg_pool)

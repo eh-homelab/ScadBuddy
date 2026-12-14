@@ -137,14 +137,18 @@ def kind_of(read: TagRead) -> m.TagKind:
 
 
 def _set_kind(conn: Conn, tag_id: UUID, read: TagRead) -> None:
-    """Give the tag the kind its records' format names (R13). A Bambu tag keeps its kind."""
+    """Give the tag the kind its records' format names (R13), or ``other`` when it holds
+    records in no spool format, such as a place's url (#10365). A read of no records
+    keeps the kind. A Bambu tag keeps its kind."""
+    if not read.records:
+        return
     fmt = format_of(read.records)
-    if fmt is not None:
-        conn.execute(
-            "UPDATE filament_tags SET kind = %s"
-            " WHERE id = %s AND kind <> 'bambu_mifare' AND kind <> %s",
-            (KIND_OF[fmt], tag_id, KIND_OF[fmt]),
-        )
+    kind: m.TagKind = "other" if fmt is None else KIND_OF[fmt]
+    conn.execute(
+        "UPDATE filament_tags SET kind = %s"
+        " WHERE id = %s AND kind <> 'bambu_mifare' AND kind <> %s",
+        (kind, tag_id, kind),
+    )
 
 
 #: The decoded values a draft copies as they are.
