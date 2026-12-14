@@ -26,6 +26,7 @@ import type { SlotTarget } from './PrinterCard'
 import { rememberSpoolPreset, type PresetKey } from './presetMemory'
 import { savedPresetStale } from './savedPresetStale'
 import { SlotActions } from './SlotActions'
+import { LinkedSpoolCard } from './LinkedSpoolCard'
 import { dryingReason, lockReason } from './slotLock'
 import type { WrittenView } from './usePrinterAms'
 import { Badge } from '@/components/ui/badge'
@@ -55,11 +56,15 @@ import { cn } from '@/lib/utils'
  * After an answer, the slot's saved preset follows what was sent, and `onWrote` builds the card's newest view with the slot's sent values: the newest view `usePrinterAms` holds, which a read can have replaced while the configure ran.
  *
  * A slot with an RFID tag (`rfid`) shows the tag's values and offers no way to set it. A slot
- * whose preset is not its linked spool's (`preset_mismatch`) says so and offers "Use the spool's
- * preset", which sends the configure with the spool alone. A saved preset that names another
+ * whose preset is not its linked spool's (`preset_mismatch`) says so in `LinkedSpoolCard`, which
+ * offers "Use the spool's preset": it sends the configure with the spool alone. A saved preset that names another
  * filament than the slot (`saved_preset_stale`, #9921) is called out as an earlier
  * spool's, with "Clear saved preset" below. `SlotActions` holds the slot's
  * commands (Load, Unload, Read the tag again, Reset) below the ways.
+ *
+ * `LinkedSpoolCard` (#9920) leads the body: the slot's linked spool, or a note that none is
+ * linked. Its "Change spool" and "Link a spool" open the spool way and focus its search; its
+ * "Unlink" sends `api.unlinkTraySpool` (the spool stays, in no place) and reads the slots again.
  */
 
 type PresetSource = NonNullable<SlotPresetBody['preset_source']>
@@ -378,6 +383,29 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
     })
   }
 
+  /** The spool way's picker: "Change spool" focuses its search. */
+  const picker = useRef<HTMLDivElement | null>(null)
+  function changeSpool() {
+    setWay('spool')
+    requestAnimationFrame(() => picker.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus())
+  }
+
+  /** Takes the linked spool out of the slot: it moves to no place and stays a spool. */
+  async function unlinkSpool() {
+    const code = slot.spool_number != null ? spoolCode({ number: slot.spool_number }) : 'The spool'
+    setBusy(true)
+    setMessage(null)
+    try {
+      await api.unlinkTraySpool(printerId, unit.ams_id, slot.tray_id)
+      refresh()
+      toast({ title: `${code} is no longer linked to ${slot.label}.` })
+    } catch (cause) {
+      setMessage({ text: problem(cause, `Could not unlink ${code} from ${slot.label}.`), warn: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   /** Sets the slot from its linked spool, so it takes the spool's preset (the one-click fix). */
   function takeSpoolPreset() {
     if (slot.spool_id) void configure({ spool_id: slot.spool_id })
@@ -431,24 +459,16 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
           {locked}
         </p>
 
-        {tagged && <TagValues slot={slot} />}
+        <LinkedSpoolCard
+          slot={slot}
+          presetName={spoolPreset ?? null}
+          writable={writable}
+          onChange={changeSpool}
+          onUnlink={() => void unlinkSpool()}
+          onUseSpoolPreset={takeSpoolPreset}
+        />
 
-        {!tagged && slot.preset_mismatch && slot.spool_id && (
-          <div className="flex flex-col gap-2 rounded-lg border border-warn/40 bg-warn/5 px-3 py-2.5 sm:flex-row sm:items-center">
-            <p className="flex min-w-0 flex-1 gap-2 text-[13px]">
-              <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warn" />
-              <span>
-                The spool{slot.spool_number != null ? ` ${spoolCode({ number: slot.spool_number })}` : ''} has the preset{' '}
-                <span className="font-medium">{spoolPreset}</span>. The slot has{' '}
-                <span className="font-medium">{slot.preset_name ?? slot.preset_id ?? 'no preset'}</span>
-                {slot.preset_name && slot.preset_id ? ` (${slot.preset_id})` : ''}.
-              </span>
-            </p>
-            <Button type="button" size="sm" variant="outline" className="shrink-0 self-start sm:self-auto" disabled={!writable} onClick={takeSpoolPreset}>
-              Use the spool’s preset
-            </Button>
-          </div>
-        )}
+        {tagged && <TagValues slot={slot} />}
 
         {slot.saved_preset_stale && slot.saved_preset && (
           <p className="flex gap-2 rounded-lg border border-warn/40 bg-warn/5 px-3 py-2.5 text-[13px]">
@@ -489,7 +509,7 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
         )}
 
         {!tagged && way === 'spool' && (
-          <div className="flex flex-col gap-4">
+          <div ref={picker} className="flex flex-col gap-4">
             <IdentifySpool
               initialSearch={material}
               openOnHand

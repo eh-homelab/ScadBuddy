@@ -567,7 +567,15 @@ The meanings of the report's `humidity` level, `dry_sf_reason`, each nozzle's `s
 `in`, `out` and `stat`, `hw_switch_state`, the fan speeds and the air duct mode are not verified,
 so the card shows them as codes under their report names.
 
-A swatch opens the slot dialog (`frontend/src/components/printers/SlotDialog.tsx`). It sets the
+A swatch opens the slot dialog (`frontend/src/components/printers/SlotDialog.tsx`). Its top is
+the linked spool (`frontend/src/components/printers/LinkedSpoolCard.tsx`, #9920): the spool's
+number, linked to its page, its colour, brand, material and subtype, its grams left and what
+they rest on (`SpoolDetail.basis`: a weighing, the AMS's remaining percent or the starting
+amount), whether the slot found it by its RFID tag or by hand, and its preset for the printer and
+nozzle. "Open spool" and "Log a weighing" open the spool's page; "Change spool" opens the
+dialog's spool picker, and "Unlink" takes the spool out of the slot
+(`DELETE …/trays/{ams_id}/{tray_id}/spool`; the spool stays, in no place). A tagged slot offers
+neither. With no spool linked the dialog says so and offers "Link a spool". The dialog sets the
 slot from a spool (the server takes the spool's material, colour, temperatures and preset) or
 from a preset that fits the printer's model and the slot's nozzle. Advanced, closed at first,
 holds the values the configure sends (`ConfigureForm`, #9250). They start from the chosen spool
@@ -581,8 +589,8 @@ takes no version, only the values. A configure the printer confirmed, with no wa
 the dialog and says what it set in a toast (#9249); one with a warning keeps the dialog open
 with its message. A named spool's own preset for the model and nozzle comes first,
 marked "Suggested". A slot whose preset is not its linked spool's (`preset_mismatch`, from
-`GET /printers/{id}/ams`) shows a warning on the swatch and in the dialog, with the one-click
-fix "Use the spool's preset". A tagged slot (`rfid`) never shows that warning: the tag sets its
+`GET /printers/{id}/ams`) shows a warning on the swatch and in the linked spool's card, with the
+one-click fix "Use the spool's preset". A tagged slot (`rfid`) never shows that warning: the tag sets its
 preset. A slot whose spool has an override tag is not `rfid`: ScadBuddy sets that slot from the
 spool's own preset (see the override tag below), so it can show the warning. ScadBuddy's saved
 preset is written when the slot dialog configures the slot or through `PUT …/trays/{ams_id}/{tray_id}/preset`,

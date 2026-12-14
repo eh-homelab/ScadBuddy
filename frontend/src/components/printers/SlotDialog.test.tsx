@@ -1017,3 +1017,38 @@ it('drops the earlier spool’s saved preset once a configure sets the slot (#99
   expect(within(again).queryByText(/saved the preset/)).toBeNull()
   releaseReads()
 })
+
+it('shows the linked spool at the top of the dialog', async () => {
+  const { dialog } = await open('AMS-A slot 2')
+  const linked = within(dialog).getByRole('region', { name: 'Linked spool' })
+  expect(within(linked).getByRole('link', { name: 'S-3' })).toHaveAttribute('href', `/filament/spools/${H2C_SPOOL_ID}`)
+  expect(await within(linked).findByText('Hot Pink')).toBeInTheDocument()
+  expect(within(linked).getByText('930 g')).toBeInTheDocument()
+  expect(within(linked).getByText('Grams from')).toBeInTheDocument()
+  expect(within(linked).getByText('By hand')).toBeInTheDocument()
+  expect(within(linked).getByText('Not the slot’s preset')).toBeInTheDocument()
+  expect(within(linked).getByRole('link', { name: 'Log a weighing' })).toHaveAttribute('href', `/filament/spools/${H2C_SPOOL_ID}#weight`)
+})
+
+it('says when no spool is linked and opens the spool picker', async () => {
+  const { user, dialog } = await open('AMS-A slot 3')
+  const linked = within(dialog).getByRole('region', { name: 'Linked spool' })
+  expect(within(linked).getByText('No spool is linked to this slot.')).toBeInTheDocument()
+  await user.click(within(dialog).getByRole('radio', { name: 'Choose a preset' }))
+  await user.click(within(linked).getByRole('button', { name: 'Link a spool' }))
+  await waitFor(() => expect(within(dialog).getByRole('searchbox', { name: 'Find a spool' })).toHaveFocus())
+})
+
+it('unlinks the linked spool', async () => {
+  const { user, dialog } = await open('AMS-A slot 2')
+  const linked = within(dialog).getByRole('region', { name: 'Linked spool' })
+  await user.click(within(linked).getByRole('button', { name: 'Unlink' }))
+  await waitFor(() => expect(sent.some((one) => one.method === 'DELETE' && one.path.endsWith('/trays/0/1/spool'))).toBe(true))
+  await waitFor(() => expect(getToasts().map((one) => one.title)).toContain('S-3 is no longer linked to AMS-A slot 2.'))
+})
+
+it('offers no spool change on a tagged slot', async () => {
+  const { dialog } = await open('AMS-A slot 1')
+  const linked = within(dialog).getByRole('region', { name: 'Linked spool' })
+  expect(within(linked).queryByRole('button', { name: 'Link a spool' })).toBeNull()
+})

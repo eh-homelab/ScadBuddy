@@ -15,6 +15,7 @@ import type {
 } from '../../api/types'
 import { answersAtOnce, commandAnswer, joined, lanRefusal } from './printerCommands'
 import { printersState } from './printers'
+import { spoolId } from './filament/seed'
 
 /**
  * #7153, #7276 — a printer's AMS slots over ScadBuddy's LAN link
@@ -42,7 +43,8 @@ import { printersState } from './printers'
 
 export const H2C = '00000000-0000-4000-8000-000000000001'
 const FEATURE = 'AMS'
-export const H2C_SPOOL_ID = '00000000-0000-4000-8000-0000000000e3'
+/** S-3 of the filament seed, so the slot dialog reads the spool it shows (#9920). */
+export const H2C_SPOOL_ID = spoolId(3)
 const SENT = 'sent'
 const UNCONFIRMED = 'sent; the printer did not acknowledge it in time'
 
