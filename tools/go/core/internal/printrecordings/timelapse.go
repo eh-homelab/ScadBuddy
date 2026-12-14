@@ -52,8 +52,9 @@ import (
 // and reads the rest from the rows core wrote: a step never seals, attaches or publishes a
 // value from its input (docs/security/trust-boundaries.md). The run's id is the one the
 // route stored on the row (timelapse_run_id) when it set the status pending; only the route
-// sets pending, the plan moves only a kept recording's pending run to running, and every
-// later step refuses a recording whose timelapse is not running under the input's run id.
+// sets pending, the plan moves only a kept recording's pending run to running, and the
+// make, attach and done steps refuse a recording whose timelapse is not running under the
+// input's run id; print_timelapse_failed marks that run's pending or running timelapse failed.
 // The id binds a step to its run; it is no secret from a client that can read the
 // workflow's history. A run that fails marks the status failed (print_timelapse_failed).
 

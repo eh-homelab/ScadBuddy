@@ -189,8 +189,8 @@ rewind control and recordings list. Load `frontend-design` first.
   of any recording it was given, so a rogue client could wipe a finished timelapse. Only the
   route sets `pending`, with a new `timelapse_run_id` ("Make the timelapse again" included);
   the plan moves only a kept recording's `pending` run to `running`, else `not_pending`; and
-  the make, attach, done and failed steps act only on a kept recording whose run id is the
-  input's. The workflow's id is `print-timelapse-<recording>-<run>`, so a new run never
+  the make, attach and done steps act only on a kept recording whose run id is the input's,
+  and the failed step only on the input run's `pending` or `running` timelapse. The workflow's id is `print-timelapse-<recording>-<run>`, so a new run never
   joins an old one that is still closing. The rule is in
   `docs/security/trust-boundaries.md`, "Activity inputs are untrusted".
 - Measured (2026-12-14): on the H2C the park came 11.0 to 13.4 s after the report's layer
