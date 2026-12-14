@@ -111,14 +111,16 @@ async def _ensure(definitions: FlowDefinitions, triggers: TriggerStore, flow: Bu
 
     await ensure_builtin(definitions, flow, move)
     versions = await asyncio.to_thread(definitions.history.versions, flow.name)
-    if not versions:
-        return
+    # The build's trigger runs as the browser, so it pins only a version the build wrote,
+    # never a version another author wrote under the name.
     own = [v for v in versions if v.builtin == flow.name]
+    if not own:
+        return
     made = await triggers.make_builtin(
         Trigger(
             id=str(uuid.uuid4()),
             name=flow.name,
-            definition_id=(own or versions)[0].version_id,
+            definition_id=own[0].version_id,
             kind="event",
             event=EventTiming(kind=TRIGGER_KINDS[flow.name]),
             overlap="allow_all",

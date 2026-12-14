@@ -200,6 +200,18 @@ async def test_a_trigger_made_after_a_persons_edit_runs_the_builds_version(
     assert made.definition_id == "v1"
 
 
+async def test_no_trigger_for_a_flow_the_build_never_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The build's trigger runs as the browser: it never pins another author's version."""
+    history = _History([_Version("v1", None)])
+    _patch_ensure(monkeypatch, history, None)
+    triggers = _Triggers()
+    await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
+    assert triggers.inserted == []
+    assert triggers.marked == set()
+
+
 def _trigger(trigger_id: str, definition_id: str, created_by: dict[str, Any]) -> Trigger:
     return Trigger.model_validate(
         {
