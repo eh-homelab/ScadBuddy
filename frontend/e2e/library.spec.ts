@@ -30,6 +30,22 @@ test.describe('library', () => {
     await expect(dialog.getByRole('radio', { name: /0\.2 mm/ })).toBeChecked()
   })
 
+  test("keeps the details' Delete off Print's line and smaller than Print (#9875)", async ({ page }) => {
+    for (const width of [1705, 900, 420]) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.goto('/library/MakerWorld?details=67')
+      const drawer = page.getByRole('dialog', { name: "Clara's Wand.3mf" })
+      const print = await drawer.getByRole('button', { name: 'Print', exact: true }).boundingBox()
+      const del = await drawer.getByRole('button', { name: 'Delete', exact: true }).boundingBox()
+      expect(print && del).toBeTruthy()
+      if (!print || !del) return
+      // On Print's line, at its right, and the smaller target.
+      expect(Math.abs(del.y - print.y), `width ${width}`).toBeLessThan(4)
+      expect(del.x, `width ${width}`).toBeGreaterThan(print.x + print.width)
+      expect(del.width * del.height, `width ${width}`).toBeLessThan(print.width * print.height)
+    }
+  })
+
   test("opens a file's details, and prints and renames from them (#1031)", async ({ page }) => {
     await page.goto('/library/MakerWorld')
     await page.getByTestId('library-open-67').click()
