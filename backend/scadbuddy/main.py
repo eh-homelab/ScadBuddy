@@ -299,6 +299,7 @@ from scadbuddy.workflows.housekeeping import (
     TEMPLATE_COPY_SWEEP,
     TRANSFER_PUTS_SWEEP,
     WARM_LISTINGS_SWEEP,
+    ScheduleStuckError,
     ensure_schedules,
     library_worker,
 )
@@ -2719,26 +2720,52 @@ async def _set_up_housekeeping(
     notifications' pass on ``print_queue`` (the ``bambuddy`` queue, every minute, #6646)
     and the
     preview backfill's (``previews``: the scheduler's render bound; None, previews off:
-    none), retried until Temporal takes them (a frontend can answer the connect before
-    it can create one), except a Schedule whose own workflow does not answer its
-    describe, which is left as it is (``housekeeping._update``). Each boot's set-up triggers its Schedule, so the preview one comes
-    last: a retry after the housekeeping ones failed does not run the backfill twice (a
-    refresh or a notification pass run twice is only a pass). With ``live`` (a saved
-    change, #9668) a Schedule runs only when this set-up made it
+    none), each retried until Temporal takes it: a frontend can answer the connect before
+    it can create one. A step that is done is not run again, so a retry triggers no run
+    twice. A Schedule whose own workflow does not answer its describe
+    (`ScheduleStuckError`, #10452) is left as it is while the other steps go on, and is
+    tried again until it answers, so a saved change or a rollout's new action still
+    reaches it. Each boot's set-up triggers its Schedule, and the preview one comes last.
+    With ``live`` (a saved change, #9668) a Schedule runs only when this set-up made it
     (`ensure_workflow_schedule`). True when the sweeps' one is paused."""
+    steps: list[tuple[str, Callable[[], Awaitable[object]]]] = [
+        ("sweeps", lambda: ensure_schedules(client, queue, interval, live=live)),
+        ("spool", lambda: ensure_spool_schedule(client, queue, spool_refresh, live=live)),
+    ]
+    if print_queue is not None:
+        steps.append(
+            ("sensor", lambda: ensure_sensor_notify_schedule(client, print_queue, live=live))
+        )
+    steps.append(("preview", lambda: ensure_preview_schedule(client, queue, previews, live=live)))
+    paused = False
     while not stop.is_set():
+        stuck: list[ScheduleStuckError] = []
         try:
-            paused = await ensure_schedules(client, queue, interval, live=live)
-            await ensure_spool_schedule(client, queue, spool_refresh, live=live)
-            if print_queue is not None:
-                await ensure_sensor_notify_schedule(client, print_queue, live=live)
-            await ensure_preview_schedule(client, queue, previews, live=live)
-            return paused
+            for step in list(steps):
+                name, run = step
+                try:
+                    result = await run()
+                except ScheduleStuckError as error:
+                    stuck.append(error)
+                    continue
+                if name == "sweeps":
+                    paused = bool(result)
+                steps.remove(step)
+            if not steps:
+                return paused
+            logger.warning(
+                "a library Schedule's own workflow did not answer; it is left as it is "
+                "and tried again",
+                extra={
+                    "schedule_ids": [error.schedule_id for error in stuck],
+                    "workflow_ids": [error.workflow_id for error in stuck],
+                },
+            )
         except Exception:
             logger.warning("could not set up the library Schedules; retrying", exc_info=True)
-            with suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), PRINT_WORKER_RECONNECT)
-    return False
+        with suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), PRINT_WORKER_RECONNECT)
+    return paused
 
 
 async def _serve_until(

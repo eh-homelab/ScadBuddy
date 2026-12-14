@@ -799,10 +799,6 @@ async def _ensure_workflow_schedule(
         await client.create_schedule(schedule_id, schedule, trigger_immediately=live)
     except ScheduleAlreadyRunningError:
         described = await _update(handle, schedule)
-        if described is None:
-            # Left as it is: no update and no run. The pause is not known, so say
-            # none rather than one this boot did not read.
-            return False
         changed = await _action_changed(client, described.schedule.action, action)
         ran_lately = _ran_lately(described.info, min(window, interval))
     if live:
@@ -848,15 +844,26 @@ async def _action_changed(
 STUCK_DESCRIBE = frozenset({RPCStatusCode.FAILED_PRECONDITION, RPCStatusCode.DEADLINE_EXCEEDED})
 
 
-async def _update(handle: ScheduleHandle, schedule: Schedule) -> ScheduleDescription | None:
+class ScheduleStuckError(Exception):
+    """The Schedule ``schedule_id`` was left as it is: its describe failed with a
+    `STUCK_DESCRIBE` code, so nothing was updated or run. The caller sets up its other
+    Schedules and tries this one again (`main._set_up_housekeeping`)."""
+
+    def __init__(self, schedule_id: str, error: RPCError) -> None:
+        super().__init__(f"the describe of Schedule {schedule_id} did not answer: {error}")
+        self.schedule_id = schedule_id
+        self.workflow_id = scheduler_workflow_id(schedule_id)
+
+
+async def _update(handle: ScheduleHandle, schedule: Schedule) -> ScheduleDescription:
     """Put ``schedule`` in place of the Schedule ``handle`` names, with the Schedule's
     own state (paused, its note): the operator's, not the deploy's. The description the
-    update read, or None when the Schedule's workflow is stuck (`STUCK_DESCRIBE`).
+    update read.
 
-    Then the Schedule is left as it is, with a warning that names it. Its state can be
-    read only from that workflow, so an update without the describe could undo an
-    operator's pause the workflow has not processed yet. A later boot whose describe
-    answers sets it up. Any other failure is raised."""
+    When the describe fails with a `STUCK_DESCRIBE` code, nothing is sent and
+    `ScheduleStuckError` is raised. The Schedule's state can be read only from its own
+    workflow, so an update without the describe could undo an operator's pause that
+    workflow has not processed yet. Any other failure is raised as it is."""
     described: list[ScheduleDescription] = []
 
     def replace(input: ScheduleUpdateInput) -> ScheduleUpdate:
@@ -869,15 +876,7 @@ async def _update(handle: ScheduleHandle, schedule: Schedule) -> ScheduleDescrip
     except RPCError as error:
         if described or error.status not in STUCK_DESCRIBE:
             raise
-        logger.warning(
-            "the Schedule's workflow did not answer; the Schedule is left as it is",
-            extra={
-                "schedule_id": handle.id,
-                "workflow_id": scheduler_workflow_id(handle.id),
-                "error": str(error),
-            },
-        )
-        return None
+        raise ScheduleStuckError(handle.id, error) from error
     return described[-1]
 
 

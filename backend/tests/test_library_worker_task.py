@@ -30,6 +30,7 @@ from scadbuddy.workflows.housekeeping import (
     PRINTER_WATCHES_SWEEP,
     PRUNE_SWEEPS,
     SWEEPS,
+    ScheduleStuckError,
 )
 from tests.test_library_versioning import _library_state, _Nudges
 from tests.test_print_worker_task import StubWorker
@@ -195,6 +196,65 @@ async def test_the_schedules_are_set_up_once_temporal_answers(
     # are: each set-up triggers a run, so a retry must not set it up again (final
     # review M3).
     assert previews == [360.0]
+
+
+async def test_a_stuck_schedule_is_tried_again_while_the_others_are_set_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10452, review of 2bb3586b0: a Schedule whose own workflow does not answer its
+    describe does not hold the others back, and is tried again until it answers, so a
+    saved change still reaches it. The other Schedules are set up once, while it is
+    still stuck."""
+    order: list[str] = []
+    calls: list[bool] = []
+    spools: list[float] = []
+    previews: list[float | None] = []
+
+    async def stuck_twice(
+        client: object, queue: str, interval: float, *, live: bool = False
+    ) -> bool:
+        calls.append(live)
+        order.append(f"sweeps {len(calls)}")
+        if len(calls) <= 2:
+            raise ScheduleStuckError(
+                "scadbuddy-prune-library",
+                RPCError("Workflow Task in failed state", RPCStatusCode.FAILED_PRECONDITION, b""),
+            )
+        return True
+
+    async def spool_schedule(
+        client: object, queue: str, interval: float, *, live: bool = False
+    ) -> None:
+        spools.append(interval)
+        order.append("spool")
+
+    async def preview_schedule(
+        client: object, queue: str, render_bound: float | None, *, live: bool = False
+    ) -> None:
+        previews.append(render_bound)
+        order.append("preview")
+
+    monkeypatch.setattr(main, "ensure_schedules", stuck_twice)
+    monkeypatch.setattr(main, "ensure_spool_schedule", spool_schedule)
+    monkeypatch.setattr(main, "ensure_preview_schedule", preview_schedule)
+    monkeypatch.setattr(main, "PRINT_WORKER_RECONNECT", 0.01)
+    paused = await asyncio.wait_for(
+        main._set_up_housekeeping(
+            object(),  # type: ignore[arg-type]
+            "library",
+            600.0,
+            360.0,
+            asyncio.Event(),
+            spool_refresh=300,
+            live=True,
+        ),
+        5,
+    )
+    assert calls == [True, True, True]
+    assert (spools, previews) == ([300], [360.0])
+    # Set up in the first pass, while the sweeps' Schedule was stuck.
+    assert order == ["sweeps 1", "spool", "preview", "sweeps 2", "sweeps 3"]
+    assert paused
 
 
 @pytest.mark.parametrize("paused", [True, False])

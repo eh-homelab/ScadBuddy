@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import suppress
@@ -94,6 +93,7 @@ from scadbuddy.workflows.housekeeping import (
     WARM_LISTINGS_SWEEP,
     WARM_LISTINGS_TIMEOUT,
     Housekeeping,
+    ScheduleStuckError,
     ensure_schedule,
     ensure_schedules,
     housekeeping_timeout,
@@ -711,14 +711,16 @@ def _refusing_describes(
     return Client(**config)
 
 
-async def test_a_boot_leaves_a_schedule_whose_workflow_does_not_answer(
-    client: Client, caplog: pytest.LogCaptureFixture
+async def test_a_schedule_whose_workflow_does_not_answer_is_left_then_set_up(
+    client: Client,
 ) -> None:
     """#10452: prod's API retried its set-up for hours because each describe of the
-    prune Schedule failed while the Schedule's own workflow task timed out. The boot
-    goes on: it leaves that Schedule as it is (no update, no run) and says which
-    workflow did not answer. It sends no state of its own, so an operator's pause the
-    stuck workflow has not processed yet cannot be undone (review of 61669683e)."""
+    prune Schedule failed while the Schedule's own workflow task timed out. While it is
+    stuck, the set-up leaves that Schedule as it is (no update, no run) and raises
+    `ScheduleStuckError` naming it. It sends no state of its own, so an operator's pause
+    the stuck workflow has not processed yet cannot be undone (review of 61669683e).
+    Once the describe answers, a saved change (``live``) is applied, pause and note kept
+    (review of 2bb3586b0)."""
     schedule_id = f"housekeeping-test-{uuid.uuid4().hex[:8]}"
     paused_id = f"housekeeping-test-{uuid.uuid4().hex[:8]}"
     queue = f"library-{uuid.uuid4().hex[:8]}"
@@ -737,32 +739,44 @@ async def test_a_boot_leaves_a_schedule_whose_workflow_does_not_answer(
                 started.workflow_id, run_id=started.first_execution_run_id
             ).terminate("ended by the test")
         await paused.pause(note="incident")
-        with caplog.at_level(logging.WARNING, logger="scadbuddy.workflows.housekeeping"):
-            for each in (schedule_id, paused_id):
-                # False: the boot cannot read the pause, and says nothing it did not read.
-                assert not await ensure_schedule(
+        stuck: list[ScheduleStuckError] = []
+        for each in (schedule_id, paused_id):
+            with pytest.raises(ScheduleStuckError) as raised:
+                await ensure_schedule(
                     refusing, queue, NO_TICK / 2, schedule_id=each, sweeps=PRUNE_SWEEPS
                 )
+            stuck.append(raised.value)
         ran = await _actions(client, schedule_id, 2)
         held = await _actions(client, paused_id, 2)
+        left = await handle.describe()
+        left_paused = await paused.describe()
+        # The describe answers again: a saved change takes, and runs nothing.
+        for each in (schedule_id, paused_id):
+            await ensure_schedule(
+                client, queue, NO_TICK / 2, schedule_id=each, sweeps=PRUNE_SWEEPS, live=True
+            )
         described = await handle.describe()
         described_paused = await paused.describe()
     finally:
         await handle.delete()
         await paused.delete()
         await terminate_open_workflows(client, queue)
-    # Left as they were: no run, the old interval, the operator's pause and note.
+    # While stuck: no run, the old interval, the operator's pause and note.
     assert (ran, held) == (1, 1)
-    assert described.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK)
-    assert described_paused.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK)
-    assert described_paused.schedule.state.paused
-    assert described_paused.schedule.state.note == "incident"
-    said = [r for r in caplog.records if getattr(r, "workflow_id", None)]
-    assert {r.workflow_id for r in said} == {  # type: ignore[attr-defined]
+    assert left.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK)
+    assert left_paused.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK)
+    assert left_paused.schedule.state.paused
+    assert left_paused.schedule.state.note == "incident"
+    assert [e.workflow_id for e in stuck] == [
         f"temporal-sys-scheduler:{schedule_id}",
         f"temporal-sys-scheduler:{paused_id}",
-    }
-    assert all(FAILED_TASK in r.error for r in said)  # type: ignore[attr-defined]
+    ]
+    assert all(FAILED_TASK in str(e) for e in stuck)
+    # Once it answers: the new interval, the pause and note kept.
+    assert described.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK / 2)
+    assert described_paused.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK / 2)
+    assert described_paused.schedule.state.paused
+    assert described_paused.schedule.state.note == "incident"
 
 
 async def test_a_describe_that_fails_for_another_reason_fails_the_set_up(client: Client) -> None:
