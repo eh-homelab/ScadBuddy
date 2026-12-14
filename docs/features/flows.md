@@ -41,6 +41,13 @@ A built-in flow ships in the image and is registered at the API's start as an or
 (`backend/scadbuddy/flows/builtin.py` `ensure_builtin`). Its versions carry the build as
 `created_by` (`BuiltinFlow.author`). While the newest version is the built-in's own, a build
 with another script adds a new version. After a person edits the flow, no build rewrites it.
+A failed registration is tried again after a wait, a bounded number of times
+(`REGISTER_TRIES`, #9928); after the last try the API starts without it, and the next start
+tries again. A trigger pins its version, so after a new version the start moves each trigger of
+an older built-in version to the newest when the trigger's approved grant admits every call the
+new script adds (`move_builtin_triggers`, #4673). It moves again when a person approves such a
+trigger's grant. Any other trigger keeps its version and shows a notice that a newer built-in
+exists. `order-fulfilment` and `plate-clear` move their triggers this way.
 
 - `order-fulfilment` (`backend/scadbuddy/orders/builtin_flow.py`), switched by the setting
   `orders_builtin_flow`.

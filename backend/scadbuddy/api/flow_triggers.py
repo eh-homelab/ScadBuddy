@@ -49,11 +49,13 @@ from scadbuddy.flow_triggers.store import (
     StandingGrantStateError,
     TriggerChangedError,
 )
+from scadbuddy.flows.builtin import move_after_approval
 from scadbuddy.flows.definitions import ScriptMissingError
 from scadbuddy.flows.grants import GrantSpec, GrantStatus, validate_rules
 from scadbuddy.flows.inputs import InputsError, resolve_inputs
 from scadbuddy.flows.models import Definition, RunStatus
-from scadbuddy.orders.builtin_flow import move_after_approval
+from scadbuddy.orders.builtin_flow import order_flow
+from scadbuddy.printers.plate_clear_flow import plate_clear_flow
 from scadbuddy.workflows.flow_triggers import (
     delete_trigger_schedule,
     ensure_trigger_schedule,
@@ -570,7 +572,9 @@ async def attach_flow_trigger_grant(
         raise ApiError(status.HTTP_404_NOT_FOUND, "No such trigger.")
     if browser:
         # #4673: a built-in trigger left behind for want of a grant moves now.
-        await move_after_approval(triggers.flows.definitions, triggers.store, trigger)
+        await move_after_approval(
+            triggers.flows.definitions, triggers.store, trigger, (order_flow(), plate_clear_flow())
+        )
     return view
 
 
@@ -637,7 +641,9 @@ async def approve_flow_trigger_grant(
         raise _no_grant()
     if approved is not None and approved.status == "approved":
         trigger = await _load(triggers, trigger_id)
-        await move_after_approval(triggers.flows.definitions, triggers.store, trigger)
+        await move_after_approval(
+            triggers.flows.definitions, triggers.store, trigger, (order_flow(), plate_clear_flow())
+        )
     return view
 
 

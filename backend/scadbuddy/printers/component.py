@@ -26,7 +26,7 @@ from scadbuddy.core.components import Component, Components, Core, Key
 from scadbuddy.core.events import PrinterEvent, emit
 from scadbuddy.core.secrets import Kek
 from scadbuddy.flow_triggers.store import TriggerStore
-from scadbuddy.flows.builtin import ensure_builtin
+from scadbuddy.flows.builtin import ensure_builtin, move_builtin_triggers
 from scadbuddy.flows.component import FLOWS
 from scadbuddy.flows.definitions import FlowDefinitions
 from scadbuddy.library.settings_store import settings_kek
@@ -183,8 +183,17 @@ async def _run(printers: Printers) -> AsyncIterator[None]:
     # Beside the start, so a slow flows repository delays nothing.
     registering: asyncio.Task[bool] | None = None
     if printers.flows is not None and printers.core.settings.plate_clear_flow:
+        definitions = printers.flows
+        flow = plate_clear_flow()
+        # A trigger pins its version, so the shop's triggers follow an upgrade, on the pool
+        # `FLOW_TRIGGERS` uses (#9928).
+        triggers = TriggerStore(printers.core.projection.pool)
+
+        async def move() -> int:
+            return await move_builtin_triggers(definitions, triggers, flow)
+
         registering = asyncio.create_task(
-            ensure_builtin(printers.flows, plate_clear_flow()),
+            ensure_builtin(definitions, flow, move),
             name="register built-in plate-clear flow",
         )
     # #10489: the camera flows and the trigger of each, on the pool `FLOW_TRIGGERS` uses.

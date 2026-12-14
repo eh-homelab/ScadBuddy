@@ -443,7 +443,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
 - `backend/scadbuddy/flows/` — flow versions and runs (`store.py`: `workflow_definitions`,
   `workflow_runs`, the latter written only by the run's workflow, with `result_value`, the
   run's JSON end capped at `workflows/flow_models.py` `RESULT_VALUE_MAX`, #8774), `builtin.py` (`ensure_builtin`,
-  the registration of each built-in flow; the invoice import's script is
+  the registration of each built-in flow, tried again on a failure, `REGISTER_TRIES`, #9928;
+  `move_builtin_triggers` and `move_after_approval`, the trigger moves of each built-in;
+  `stored_script`; the invoice import's script is
   `inventory/invoice_import_flow.py`; with its input `receive` the same flow
   receives a delivery by RFID, #8778: `SOURCE` is the script, `SCRIPT = stored_script(SOURCE)` is
   what the flow registers (the same lines less docstrings and comment-only lines, to stay under
@@ -744,8 +746,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   everything from the trigger's row (the Schedule carries the trigger id only) and runs
   as its creator, with a run grant only from a standing grant a person approved; never
   take an author or a grant status from a body. A trigger pins a version; any edit
-  returns its standing grant to requested (the one exception: the built-in flow's move,
-  `orders/builtin_flow.py` `move_triggers`, #4673), and an approval names the state it saw
+  returns its standing grant to requested (the one exception: a built-in flow's move,
+  `flows/builtin.py` `move_builtin_triggers`, #4673, #9928), and an approval names the state it saw
   (`seen`); a fire is admitted, and a standing grant spent, under row locks.
   The `orders` bound (#4252, orders spec §7.2): `GrantRule.orders` (ids, or `"any"`)
   bounds `queue_print` and `tool` by the order the call names (`CallFacts.order_id`: an
@@ -2311,7 +2313,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   every call the new script makes that its version did not (`script_calls`; `agent(`
   never); any other trigger gets `NEWER_NOTICE` in `flow_triggers.notice`, which an edit of
   its version clears, and only while it still runs the version read; it runs again after a
-  person approves a built-in trigger's grant (`move_after_approval`);
+  person approves a built-in trigger's grant (`flows/builtin.py` `move_after_approval`);
   `SCADBUDDY_ORDERS_BUILTIN_FLOW` (a bootstrap field, on by default, off in the tests'
   settings) switches it. It prints each approved or failed item through `queue_print`
   with an `order_item_id` source; a refusal (`order_on_hold`, `requote_needed`, any

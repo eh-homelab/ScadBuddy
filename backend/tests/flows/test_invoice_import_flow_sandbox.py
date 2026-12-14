@@ -14,8 +14,9 @@ from typing import Any
 
 import pydantic_monty
 
+from scadbuddy.flows.builtin import stored_script
 from scadbuddy.flows.typecheck import MAX_SCRIPT_BYTES, check_script
-from scadbuddy.inventory.invoice_import_flow import INPUTS_SCHEMA, SCRIPT, SOURCE, stored_script
+from scadbuddy.inventory.invoice_import_flow import INPUTS_SCHEMA, SCRIPT, SOURCE
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "invoice_import"
 

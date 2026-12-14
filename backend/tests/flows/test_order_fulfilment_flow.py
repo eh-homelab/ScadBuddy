@@ -18,6 +18,7 @@ from scadbuddy.core.events import OrderChanged, OrderItemChanged
 from scadbuddy.flow_triggers.events import fire_event, trigger_event
 from scadbuddy.flow_triggers.models import EventTiming, ScheduleTiming, Trigger
 from scadbuddy.flow_triggers.store import TriggerStore
+from scadbuddy.flows.builtin import move_after_approval
 from scadbuddy.flows.definitions import FlowDefinitions
 from scadbuddy.flows.grants import GrantRule, GrantSpec
 from scadbuddy.flows.reconcile import created_by
@@ -32,7 +33,6 @@ from scadbuddy.orders.builtin_flow import (
     NEWER_NOTICE,
     SCRIPT,
     ensure_builtin_flow,
-    move_after_approval,
     move_triggers,
     script_calls,
     unread_tool_calls,
@@ -372,7 +372,7 @@ async def test_a_grant_approved_later_moves_the_trigger_then(
     spec = GrantSpec(expires_at=datetime.now(UTC) + timedelta(days=6), rules=BUILTIN_RULES)
     seen = await asyncio.to_thread(triggers.live_hash, left)
     assert await triggers.attach_grant(trigger.id, spec, "approved", {"kind": "browser"}, seen)
-    await move_after_approval(definitions, triggers, left)
+    await move_after_approval(definitions, triggers, left, (builtin_flow.order_flow(),))
     moved = await triggers.get(trigger.id)
     assert moved is not None
     assert moved.definition_id == definitions.history.versions(NAME)[0].version_id
