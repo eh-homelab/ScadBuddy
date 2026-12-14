@@ -543,6 +543,12 @@ class CrudClient(_Base):
                 await self._sleep(call.delay())
                 continue
             if response.status_code < 400 and CRUD_HEADER in response.headers:
+                # `try_timeout` cuts only the tries this loop may retry. The body is read
+                # after `stream` returns, and httpcore reads its read timeout from this
+                # dict at the first body read, so the body waits as long as the caller's.
+                response.request.extensions["timeout"] = httpx.Timeout(
+                    self._timeout if timeout is None else timeout
+                ).as_dict()
                 # Judged once its body is relayed (`CrudStream.aclose`), not before.
                 return CrudStream(response, fresh, functools.partial(call.observe, started=started))
             opened = CrudStream(response, fresh)
