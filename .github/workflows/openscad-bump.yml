@@ -76,9 +76,12 @@ jobs:
           # auto-merge for the branch's open PR when that is off, so a run whose
           # `gh pr merge --auto` failed after `gh pr create` is fixed by a rerun.
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-            pr="$(gh pr list --head "$branch" --state open --json number,autoMergeRequest --jq '.[0] // empty')"
-            if [ -n "$pr" ] && [ "$(jq -r '.autoMergeRequest' <<<"$pr")" = null ]; then
-              gh pr merge "$branch" --auto --squash || {
+            # Only a PR from this repo's own branch: a fork's PR may use the same
+            # head branch name, and it is chosen and merged by number.
+            pr="$(gh pr list --head "$branch" --state open --json number,isCrossRepository,autoMergeRequest \
+              --jq '[.[] | select(.isCrossRepository == false and .autoMergeRequest == null)][0].number // empty')"
+            if [ -n "$pr" ]; then
+              gh pr merge "$pr" --auto --squash || {
                 echo "::error::could not turn on auto-merge for the open PR on $branch; turn it on or merge it by hand"
                 exit 1
               }
@@ -107,10 +110,10 @@ jobs:
 
           If a check fails, the PR stays open. Find which §3 fact moved, fix it here, and add a "Re-verified <date> against OpenSCAD $VERSION" note to §3 with the evidence.
           EOF
-          gh pr create --base main --head "$branch" \
+          url="$(gh pr create --base main --head "$branch" \
             --title "fix(docker): bump the OpenSCAD base to $TAG" \
-            --body-file "$body"
-          gh pr merge "$branch" --auto --squash || {
+            --body-file "$body")"
+          gh pr merge "$url" --auto --squash || {
             echo "::error::could not turn on auto-merge for the PR on $branch; re-run this workflow, or merge it by hand"
             exit 1
           }
