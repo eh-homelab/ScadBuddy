@@ -3,12 +3,15 @@ analysis, and contexts built the way ``gather_context`` builds them."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any, cast
 
 import numpy as np
+import pytest
 import trimesh
 
+from scadbuddy.analyzers import builtin
 from scadbuddy.analyzers.context import (
     AnalysisContext,
     AnalysisRequest,
@@ -21,6 +24,17 @@ from scadbuddy.render.geometry import GeometryAnalysis, analyze_geometry
 from scadbuddy.render.glb import BoundingBox
 from scadbuddy.render.plate import plate_for
 from scadbuddy.render.split import ColourPart
+
+
+@pytest.fixture(autouse=True)
+def _no_kept_plate_fit() -> Iterator[None]:
+    """Each test lays its files out itself: plate fit's kept answers
+    (`builtin.forget_plate_problems`) are module state, and a test that changes the
+    layout (a monkeypatched `replate_3mf`) would read an earlier test's answer (#10297)."""
+    builtin.forget_plate_problems()
+    yield
+    builtin.forget_plate_problems()
+
 
 OUTPUT_ID = "0123456789abcdef0123456789abcdef"
 

@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import http.server
 import threading
 import time
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,11 +21,13 @@ import pytest
 from opentelemetry import baggage, context, propagate, trace
 from prometheus_client import CollectorRegistry
 from temporalio import activity
+from temporalio.testing import ActivityEnvironment
 
 from scadbuddy.auth.service_credentials import ExchangeReader, ServiceAuth
 from scadbuddy.core.metrics import Metrics
 from scadbuddy.core.tracing import configure_tracing
 from scadbuddy.crud.client import (
+    ACTIVITY_MARGIN,
     READ_BUDGET,
     CrudClient,
     CrudRefusedError,
@@ -518,6 +522,55 @@ async def test_only_a_safe_read_with_no_bound_of_its_own_takes_the_read_budget(
     finally:
         await client.aclose()
     assert failed.value.failure == "transport"
+    assert len(api.methods) == 3
+
+
+async def _read_in_activity(
+    start_to_close: float, slow: int
+) -> tuple[_SlowApi, BaseException | None]:
+    """A safe read of a worker's client in an activity started now with ``start_to_close``
+    seconds, against an API that answers its first ``slow`` tries late."""
+    api = _SlowApi(FakeClock(), slow=slow, last=ok())
+    client = _read_budget_client(api, READ_BUDGET)
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(
+        env.info,
+        started_time=datetime.now(UTC),
+        start_to_close_timeout=timedelta(seconds=start_to_close),
+    )
+
+    async def reads() -> BaseException | None:
+        try:
+            await client.request("GET", PATH)
+        except CrudUnavailableError as failed:
+            return failed
+        return None
+
+    try:
+        return api, await env.run(reads)
+    finally:
+        await client.aclose()
+
+
+async def test_a_safe_read_in_an_activity_ends_before_the_activity_does() -> None:
+    """#10297: a read still trying when its activity's start-to-close runs out is timed
+    out by Temporal; it ends as `CrudUnavailableError` `ACTIVITY_MARGIN` before."""
+    api, failed = await _read_in_activity(40.0, slow=5)
+    assert failed is not None
+    assert len(api.methods) == 4
+    assert api.clock.now <= 40.0 - ACTIVITY_MARGIN + 10.0
+
+
+async def test_a_long_activity_keeps_the_whole_read_budget() -> None:
+    api, failed = await _read_in_activity(600.0, slow=5)
+    assert failed is None
+    assert len(api.methods) == 6
+
+
+async def test_a_short_activity_keeps_the_one_budget_every_failure_has() -> None:
+    """The cap never shortens a read below ``unavailable_budget``, its bound before #10289."""
+    api, failed = await _read_in_activity(10.0, slow=5)
+    assert failed is not None
     assert len(api.methods) == 3
 
 

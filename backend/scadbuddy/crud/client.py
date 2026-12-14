@@ -32,7 +32,10 @@ module imports no database code (`crud/wire.py`, `auth/service_auth.py`).
   are judged as `request` judges them, from the status and the headers.
 - A client made with a ``read_budget`` retries a safe read (`SAFE_METHODS`) whose try
   timed out reading the answer within that budget, not ``unavailable_budget``, unless
-  the call names a ``budget``. The workers' clients take `READ_BUDGET`.
+  the call names a ``budget``. The workers' clients take `READ_BUDGET`. Inside a Temporal
+  activity that budget ends `ACTIVITY_MARGIN` before the activity's start-to-close
+  timeout, never before ``unavailable_budget``: the read's end is then the activity's
+  `CrudUnavailableError`, not Temporal's timeout (#10297).
 - ``timeout`` on a request replaces the client's per-request timeout for a route that
   answers later by design (a flow Reset waits on Temporal under the run's lock).
   ``budget`` replaces ``unavailable_budget`` for a call that must end inside a bound of
@@ -51,6 +54,7 @@ import logging
 import time
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 import httpx
@@ -79,6 +83,8 @@ UNAVAILABLE_BUDGET = 30.0
 #: ``unavailable_budget``.
 READ_BUDGET = 120.0
 SAFE_METHODS = frozenset({"GET", "HEAD"})
+#: What a safe read leaves of its activity's start-to-close time (#10297).
+ACTIVITY_MARGIN = 5.0
 #: Seconds between two reads of the areas while a worker waits for them.
 AREAS_POLL = 2.0
 BACKOFF_FIRST = 0.25
@@ -174,6 +180,18 @@ def activity_key(ordinal: int, namespace: str | None = None) -> str:
     return hashlib.sha256(material.encode()).hexdigest()
 
 
+def _activity_left() -> float | None:
+    """Seconds left of the running activity's start-to-close time: None outside an
+    activity, or for one with no such bound."""
+    if not activity.in_activity():
+        return None
+    info = activity.info()
+    if info.start_to_close_timeout is None:
+        return None
+    ends = info.started_time + info.start_to_close_timeout
+    return (ends - datetime.now(UTC)).total_seconds()
+
+
 def _area(path: str) -> str:
     _, found, rest = path.partition(f"{PREFIX}/")
     parts = rest.split("/")
@@ -203,6 +221,11 @@ class _Call:
             if budget is None and owner._read_budget is not None and safe
             else self._deadline
         )
+        left = _activity_left()
+        if left is not None and self._read_deadline > self._deadline:
+            self._read_deadline = max(
+                self._deadline, min(self._read_deadline, now + left - ACTIVITY_MARGIN)
+            )
         #: Whether the last try was taken by the API and timed out reading its answer.
         self.read_timed_out = False
         self._attempt = 0

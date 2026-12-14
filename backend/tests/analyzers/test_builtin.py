@@ -566,7 +566,6 @@ def test_plate_fit_lays_out_only_a_multi_plate_file_and_once_per_choice(
         return real(payload, plate, **named)
 
     monkeypatch.setattr(builtin, "replate_3mf", counted)
-    builtin.forget_plate_problems()
     one = tmp_path / "one.3mf"
     write_plates_3mf([single_plate([part(cube())])], ["#FF0000"], one, thumbnails=None)
     assert _run(PLATE_FIT, output=output(), model_3mf=one) == []
@@ -583,7 +582,6 @@ def test_plate_fit_lays_out_only_a_multi_plate_file_and_once_per_choice(
     _run(PLATE_FIT, output=wide, model_3mf=too_big, plate=plate_for("H2C"))
     _run(PLATE_FIT, output=wide, model_3mf=_two_plates(tmp_path / "fits.3mf", lid=150), plate=mini)
     assert laid == [mini.model, plate_for("H2C").model, mini.model]
-    builtin.forget_plate_problems()
 
 
 def _crowded() -> list[ColourPart]:
