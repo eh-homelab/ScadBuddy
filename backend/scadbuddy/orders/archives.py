@@ -43,7 +43,7 @@ from pydantic import BaseModel, Field
 
 from scadbuddy.bambuddy.lan_files import lan_subtask, starts_by_files
 from scadbuddy.core.problems import ApiError
-from scadbuddy.operations.claims import ClaimStore
+from scadbuddy.operations.claims import ClaimGoneError, ClaimStore
 from scadbuddy.orders import attachments
 from scadbuddy.orders.attempt_media import MediaStarter, start_media
 from scadbuddy.orders.integrations import (
@@ -754,11 +754,11 @@ async def copy_in(
         kind, media_type = attachments.sniff(head, copied.filename)
         try:
             key = await attachments.keep(blobs, claims, copied.sha256, copied.sha256)
-        except LookupError:
+        except ClaimGoneError as error:
             raise ApiError(
                 status.HTTP_409_CONFLICT,
                 "the copied file was swept before it was kept; copy it again",
-            ) from None
+            ) from error
         filename = attachments.clean_filename(copied.filename)
         try:
             return await asyncio.to_thread(

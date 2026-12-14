@@ -181,7 +181,7 @@ def _copied(source: BinaryIO) -> Callable[[Path], None]:
 
 async def keep(blobs: BlobStore, claims: ClaimStore, claim: str, sha256: str) -> str:
     """The claim kept and published as the blob ``attachment-<sha256>`` (`_keep`); its
-    key. ``LookupError`` when the claim is gone."""
+    key. `ClaimGoneError` when the claim is gone."""
     return await _keep(blobs, sha256, _claimed(claims, claim))
 
 

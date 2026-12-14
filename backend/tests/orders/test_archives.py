@@ -1476,6 +1476,40 @@ async def test_two_copies_of_one_photo_at_once_give_one_row(
     ]
 
 
+async def test_a_store_error_while_keeping_a_copy_is_no_swept_claim(
+    shop: Shop,
+    pool: PgPool,
+    tmp_path: Path,
+    blobs: CachedBlobStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9445: only a gone claim is the 409 "swept before it was kept"; another
+    ``LookupError`` while the copy is kept keeps its own type and traceback."""
+    order, item, attempt, _ = printed(shop, pool)
+
+    async def broken(key: str) -> bool:
+        raise KeyError(key)
+
+    monkeypatch.setattr(blobs, "claim", broken)
+    with pytest.raises(KeyError):
+        await copy_in(
+            store=shop.rows,
+            lifecycle=shop.lifecycle,
+            integrations=Archives(facts(81)),
+            blobs=blobs,
+            claims=ClaimStore(tmp_path / "claims"),
+            order_id=order.id,
+            item_id=item.id,
+            fulfilment_id=attempt.id,
+            archive_id=81,
+            what="finished_photo",
+            name=None,
+            by=BY,
+            limit=1 << 20,
+        )
+    assert shop.rows.attachments(order.id) == []
+
+
 class RacedArchives(Archives):
     """While the copy downloads, another copy of the same file is recorded first."""
 
