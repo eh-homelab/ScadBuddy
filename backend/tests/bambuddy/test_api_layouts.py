@@ -758,9 +758,11 @@ async def test_a_workers_read_is_answered_while_a_large_file_is_laid_out(
     assert ordered[-2] < READ_BOUND_S, ordered
     assert statistics.median(ordered) < TYPICAL_READ_S, ordered
     # The work was the child's. In threads of this process all of it is this process's,
-    # and the child's time is about 0.
+    # and the child's time is about 0. `per_read` is measured with nothing else running,
+    # so on a loaded runner it takes out less than the reads cost; the bound leaves that
+    # extra cost room and still fails when the child does nothing (#10603).
     layout_own = own - per_read * len(took)
-    assert layout_own < theirs / 2, (own, per_read, len(took), theirs)
+    assert layout_own < theirs, (own, per_read, len(took), theirs)
 
 
 def _children_cpu() -> float:
