@@ -627,6 +627,32 @@ def test_starts_the_check_counted_and_did_not_list_are_not_said_to_need_supports
     )
 
 
+def test_a_large_listed_start_beside_unlisted_ones_is_said_to_need_supports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10274: of the starts the check lists, only the large ones remain and need
+    supports; the small listed ones and the unlisted ones are counted apart. The large
+    start is the lowest, so the check lists it first."""
+    dots = [
+        _box((1, 1, 1), at=(2.0 * column, 2.0 * row, 3))
+        for column in range(12)
+        for row in range(10)
+    ]
+    large = _box((5, 5, 1), at=(30, 0, 2))
+    payload = _file(tmp_path, _joined(_box((24, 20, 1)), large, *dots))
+    monkeypatch.setattr(repair, "FLOAT_ROUNDS", 0)
+
+    _, report = repair_3mf(payload)
+
+    [each] = report.objects
+    assert (each.floating_left, each.floating_uncut, each.floating_unsized) == (121, 99, 21)
+    assert report.summary == (
+        "1 floating region remains; it needs supports; "
+        "99 small floating starts left when the repair's rounds or its bound ran out; "
+        "21 more floating starts left and not sized"
+    )
+
+
 def test_the_volume_after_is_the_volume_of_the_mesh_in_the_file(tmp_path: Path) -> None:
     """#10267: `volume_after_mm3` is read from the mesh as written."""
     payload = _file(tmp_path, _joined(_table(), _stalactite()))
