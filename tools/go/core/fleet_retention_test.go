@@ -321,4 +321,10 @@ func TestTheSweepEndsALiveRowItsMachineStoppedSending(t *testing.T) {
 	if blobs, _, _ := f.left(fresh); blobs == 0 {
 		t.Fatal("the sweep deleted a live session's uploads")
 	}
+
+	// fleetd's next send of a session still running makes its row live again (#10605).
+	f.sql(`UPDATE fleet_session_hosts SET last_seen = now() - interval '2 hours' WHERE session_id = $1`, stale)
+	expect(t, f.rotator("PUT", onMachine+stale, sessionBody()).status, 200)
+	expect(t, f.count(`SELECT count(*) FROM fleet_session_hosts WHERE session_id = $1 AND live
+		AND last_seen > now() - interval '1 minute'`, stale), 1)
 }

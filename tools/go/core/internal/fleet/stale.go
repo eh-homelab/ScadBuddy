@@ -11,7 +11,10 @@ import (
 // sends every live row again each --refresh (5 minutes by default), so a row past LiveFor is
 // one whose machine stopped reporting it: a session that ended with no transcript to report
 // as ended (an SDK session), one that ended while fleetd was down, or a machine that went
-// away. fleetd's next send of a session still running makes its row live again.
+// away. fleetd's next send of a session still running makes its row live again. One running
+// session is ended too: one whose latest send core refused with 422. fleetd sends such a row
+// again only once it changes (internal/report), and a refused send moves no last_seen, so the
+// row stays ended until the session's row changes and core takes it.
 const LiveFor = 30 * time.Minute
 
 // EndStaleLive ends each live row not sent within LiveFor, as a send of an ended session does:
