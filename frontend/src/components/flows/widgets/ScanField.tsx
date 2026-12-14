@@ -65,6 +65,8 @@ export function ScanField({
   onChange,
   onMatch,
   onPending,
+  onRefused,
+  onId,
   autoFocus,
   common,
   offer,
@@ -77,6 +79,10 @@ export function ScanField({
   onMatch?: (code: string) => void
   /** #8787 — whether the field holds typed text that is not its answer yet and not refused, so another field's read must not send the form without it. */
   onPending?: (pending: boolean) => void
+  /** Whether the field holds text it looked up and refused; its answer is then empty. */
+  onRefused?: (refused: boolean) => void
+  /** The id of the row the answer names, once a lookup has read it; null while there is none. */
+  onId?: (id: string | null) => void
   autoFocus?: boolean
   common?: Record<string, unknown>
   offer?: ScanOffer
@@ -97,13 +103,21 @@ export function ScanField({
     // Only the flag's change matters; the callback is new on every draw.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending])
+  const refused = looked?.kind === 'no'
+  useEffect(() => {
+    onRefused?.(refused)
+    // Only the flag's change matters; the callback is new on every draw.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refused])
 
   const refuse = (why: string) => {
     onChange('')
+    onId?.(null)
     setLooked({ kind: 'no', text: why })
   }
-  const take = (code: string, named: Omit<Extract<Looked, { kind: 'ok' }>, 'kind' | 'code'> = {}) => {
+  const take = (code: string, named: Omit<Extract<Looked, { kind: 'ok' }>, 'kind' | 'code'> = {}, id?: string) => {
     onChange(code)
+    onId?.(id ?? null)
     setText(code)
     setLooked({ kind: 'ok', code, ...named })
   }
@@ -111,8 +125,8 @@ export function ScanField({
   /** What a read ends in: the field takes its code (a scan may then send it), or refuses it (a scan may then open the picker). */
   function ends(typed: string, scanned: boolean) {
     return {
-      took: (code: string, named?: Omit<Extract<Looked, { kind: 'ok' }>, 'kind' | 'code'>) => {
-        take(code, named)
+      took: (code: string, named: Omit<Extract<Looked, { kind: 'ok' }>, 'kind' | 'code'>, id: string) => {
+        take(code, named, id)
         if (scanned) onMatch?.(code)
       },
       missed: (why: string) => {
@@ -125,13 +139,13 @@ export function ScanField({
   /** The row's name (a spool's from its own page, with its colour), once the code is taken. */
   async function name(found: Resolved, mine: number, end: ReturnType<typeof ends>) {
     if (found.archived) return end.missed(`${found.code} is archived`)
-    if (found.kind !== 'spool') return end.took(found.code, found.name ? { name: found.name } : {})
+    if (found.kind !== 'spool') return end.took(found.code, found.name ? { name: found.name } : {}, found.id)
     try {
       const spool = await getSpool(found.id)
       if (mine !== latest.current) return
-      end.took(found.code, { name: spoolName({ spool }), ...colourOf(spool) })
+      end.took(found.code, { name: spoolName({ spool }), ...colourOf(spool) }, found.id)
     } catch {
-      if (mine === latest.current) end.took(found.code, found.name ? { name: found.name } : {})
+      if (mine === latest.current) end.took(found.code, found.name ? { name: found.name } : {}, found.id)
     }
   }
 
@@ -167,7 +181,7 @@ export function ScanField({
         const why = misfit({ kind: 'spool', code }, expects)
         if (why) return end.missed(why)
         if (spool.archived_at) return end.missed(`${code} is archived`)
-        end.took(code, { name: spoolName({ spool }), ...colourOf(spool) })
+        end.took(code, { name: spoolName({ spool }), ...colourOf(spool) }, spool.id)
       } catch (caught) {
         if (mine === latest.current) end.missed(caught instanceof ApiError && caught.status === 404 ? 'No spool has this label' : unknownText(caught))
       }
@@ -220,7 +234,7 @@ export function ScanField({
       return refuse(why)
     }
     setPicking(null)
-    take(code, { name: spoolName({ spool }), ...colourOf(spool) })
+    take(code, { name: spoolName({ spool }), ...colourOf(spool) }, spool.id)
     onMatch?.(code)
   }
 
@@ -269,6 +283,7 @@ export function ScanField({
             setPicking(null)
             setText(event.target.value)
             onChange('')
+            onId?.(null)
           }}
           onKeyDown={(event) => {
             // Enter ends a scan; it never submits the form.

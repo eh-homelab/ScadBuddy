@@ -1,8 +1,7 @@
-import { useId, useRef, useState, type FormEvent } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { USER_ONLY } from '../../agent/dom'
 import { api, ApiError } from '../../api/client'
-import { resolveCode } from '../../api/filament'
 import eventKindsJson from '../../api/eventKinds.json' with { type: 'json' }
 import type { FlowGrantSpec, FlowTrigger, FlowTriggerCreate, FlowTriggerFire, Order, OrderItem } from '../../api/types'
 
@@ -54,7 +53,22 @@ interface EventKindEntry {
   requires_match: string[]
 }
 
-const EVENT_KINDS = eventKindsJson as unknown as readonly EventKindEntry[]
+/** The kinds the form offered before the catalog, in that order; the catalog's other kinds follow by label. */
+const OLDER_KINDS: readonly string[] = [
+  'render.finished',
+  'model.changed',
+  'print.finished',
+  'print.failed',
+  'order.changed',
+  'order_item.changed',
+  'print.blocked',
+  'print.unblocked',
+]
+const olderRank = (kind: string) => (OLDER_KINDS.includes(kind) ? OLDER_KINDS.indexOf(kind) : OLDER_KINDS.length)
+// Unchecked: `Triggers.test.tsx` checks the catalog's shape.
+const EVENT_KINDS = (eventKindsJson as unknown as readonly EventKindEntry[])
+  .slice()
+  .sort((x, y) => olderRank(x.kind) - olderRank(y.kind) || x.label.localeCompare(y.label))
 const entryOf = (kind: string) => EVENT_KINDS.find((e) => e.kind === kind)
 /** The kind select's wording: the catalog's "When a print fails" as "A print fails". */
 const choiceText = (label: string) => {
@@ -101,8 +115,8 @@ const VALUE_ORDER: Record<string, readonly string[]> = {
   reason: BLOCK_REASONS.map((r) => r.reason),
 }
 function ranked(fact: string, kind: string, values: readonly string[]): string[] {
-  const order = fact === 'status' && kind === 'order_item.changed' ? ITEM_STATUSES : (VALUE_ORDER[fact] ?? [])
-  const rank = (v: string) => (order.includes(v as never) ? order.indexOf(v as never) : order.length)
+  const order: readonly string[] = fact === 'status' && kind === 'order_item.changed' ? ITEM_STATUSES : (VALUE_ORDER[fact] ?? [])
+  const rank = (v: string) => (order.includes(v) ? order.indexOf(v) : order.length)
   return [...values].sort((x, y) => rank(x) - rank(y))
 }
 /** A fact's value as the editor and a row say it. */
@@ -488,9 +502,11 @@ function NewTrigger({
   const [event, setEvent] = useState('render.finished')
   // The id a subject is narrowed to (a model's slug, an order's or item's id, a spool's or place's id).
   const [slug, setSlug] = useState('')
-  // A spool's or place's code, as the entity picker took it, while its id is looked up.
+  // A spool's or place's code, as the entity picker took it; its row's id goes in `slug` once read.
   const [code, setCode] = useState('')
-  const looking = useRef(0)
+  // The entity picker holds typed text it has not looked up yet, or text it refused.
+  const [scanPending, setScanPending] = useState(false)
+  const [scanRefused, setScanRefused] = useState(false)
   const entry = entryOf(event)
   // The subject kind last chosen; a kind with no such subject narrows by its first.
   const [subjectPref, setSubjectPref] = useState('')
@@ -515,9 +531,10 @@ function NewTrigger({
   }
 
   function forgetSubject() {
-    looking.current++
     setSlug('')
     setCode('')
+    setScanPending(false)
+    setScanRefused(false)
   }
 
   function chooseEvent(next: string) {
@@ -532,20 +549,6 @@ function NewTrigger({
     setSubjectPref(next)
   }
 
-  /** The entity picker's code names a row; the trigger holds that row's id. */
-  function pick(next: string) {
-    const mine = ++looking.current
-    setCode(next)
-    setSlug('')
-    if (!next) return
-    resolveCode(next).then(
-      (found) => {
-        if (mine === looking.current) setSlug(found.id)
-      },
-      () => undefined,
-    )
-  }
-
   async function submit(e: FormEvent) {
     e.preventDefault()
     const inputs = fields.length > 0 ? parse() : undefined
@@ -556,9 +559,17 @@ function NewTrigger({
         setError(`Choose at least one value for ${missing.map(statusText).join(', ')}.`)
         return
       }
-      if (PICKED.includes(subjectKind) && code && !slug) {
-        setError('The code in the subject names no spool or place yet. Fix it, or clear it.')
-        return
+      if (PICKED.includes(subjectKind)) {
+        // An empty answer with text still in the field would save a trigger for every spool or place.
+        const thing = subjectKind === 'spool' ? 'spool' : 'place'
+        if (scanRefused) {
+          setError(`The ${thing} code was not taken; the reason is under the field. Fix it, or clear it.`)
+          return
+        }
+        if (scanPending || (code && !slug)) {
+          setError(`The ${thing} code is still being looked up. Wait for it, then create the trigger.`)
+          return
+        }
       }
     }
     // A Schedule's catch-up window: the backend's default, five minutes.
@@ -721,7 +732,16 @@ function NewTrigger({
               ) : PICKED.includes(subjectKind) ? (
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor={id('slug')}>{`Only for ${subjectKind === 'spool' ? 'spool' : 'place'} (optional)`}</Label>
-                  <ScanField id={id('slug')} expects={{ kinds: [subjectKind as 'spool' | 'location'] }} value={code} onChange={pick} />
+                  <ScanField
+                    key={subjectKind}
+                    id={id('slug')}
+                    expects={{ kinds: [subjectKind as 'spool' | 'location'] }}
+                    value={code}
+                    onChange={setCode}
+                    onId={(rowId) => setSlug(rowId ?? '')}
+                    onPending={setScanPending}
+                    onRefused={setScanRefused}
+                  />
                 </div>
               ) : subjectKind ? (
                 <div className="flex flex-col gap-1.5">

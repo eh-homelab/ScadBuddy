@@ -1,9 +1,10 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { HttpResponse, http } from 'msw'
+import { HttpResponse, delay, http } from 'msw'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { bridge } from '../../agent/bridge'
 import { isUserOnly } from '../../agent/dom'
+import eventKinds from '../../api/eventKinds.json' with { type: 'json' }
 import { useGlobalAgentTools } from '../../agent/global'
 import {
   changeFlowTrigger,
@@ -326,10 +327,12 @@ describe('FlowTriggers', () => {
     })
 
     it('saves a spool trigger narrowed by the entity picker, and words it with its fact', async () => {
+      let lookups = 0
       server.use(
-        http.get('/api/v1/codes/:code', ({ params }) =>
-          HttpResponse.json({ kind: 'spool', id: 'a0000000-0000-4000-8000-000000000001', code: String(params['code']), name: 'Spool', archived: false }),
-        ),
+        http.get('/api/v1/codes/:code', ({ params }) => {
+          lookups++
+          return HttpResponse.json({ kind: 'spool', id: 'a0000000-0000-4000-8000-000000000001', code: String(params['code']), name: 'Spool', archived: false })
+        }),
       )
       const { user, dialog, events } = await openEvent()
       await choose(user, events, "A spool's record changes")
@@ -352,6 +355,78 @@ describe('FlowTriggers', () => {
         },
       ])
       expect(await row(/When a spool's record changes \(spool a0000000.*\): event_kind: loaded/)).toBeInTheDocument()
+      // The form keeps the id the field's own lookup read: one request per code.
+      expect(lookups).toBe(1)
+    })
+
+    it('sends nothing while a typed code is still being looked up', async () => {
+      server.use(http.get('/api/v1/codes/:code', async () => delay('infinite')))
+      const { user, dialog, events } = await openEvent()
+      await choose(user, events, "A spool's record changes")
+      // Typed, no Enter: Create's click leaves the field, which starts the lookup.
+      await user.type(within(dialog).getByLabelText('Only for spool (optional)'), 'blue spool')
+      await user.click(within(dialog).getByLabelText('loaded'))
+      await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+      expect(await within(dialog).findByText(/still being looked up/)).toBeInTheDocument()
+      expect(flowTriggerRequests()).toEqual([])
+    })
+
+    it('sends nothing when the lookup fails, and says why under the field', async () => {
+      server.use(http.get('/api/v1/codes/:code', () => HttpResponse.json({ detail: 'store down' }, { status: 503 })))
+      const { user, dialog, events } = await openEvent()
+      await choose(user, events, "A spool's record changes")
+      await user.type(within(dialog).getByLabelText('Only for spool (optional)'), 'S-3{Enter}')
+      expect(await within(dialog).findByText(/store down/)).toBeInTheDocument()
+      await user.click(within(dialog).getByLabelText('loaded'))
+      await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+      expect(await within(dialog).findByText(/was not taken/)).toBeInTheDocument()
+      expect(flowTriggerRequests()).toEqual([])
+    })
+
+    it('sends nothing while the field holds a code it refused', async () => {
+      server.use(http.get('/api/v1/codes/:code', () => HttpResponse.json({ detail: 'not found' }, { status: 404 })))
+      const { user, dialog, events } = await openEvent()
+      await choose(user, events, "A spool's record changes")
+      await user.type(within(dialog).getByLabelText('Only for spool (optional)'), 'S-9{Enter}')
+      expect(await within(dialog).findByText('No thing has this code')).toBeInTheDocument()
+      await user.click(within(dialog).getByLabelText('loaded'))
+      await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+      expect(await within(dialog).findByText(/was not taken/)).toBeInTheDocument()
+      expect(flowTriggerRequests()).toEqual([])
+    })
+
+    it('lists the older kinds first, in their order, then the others by label', async () => {
+      const { user, events } = await openEvent()
+      const names = await optionsOf(user, events)
+      expect(names.slice(0, 8)).toEqual([
+        'A render finishes',
+        'A model changes',
+        'A print finishes',
+        'A print fails',
+        "An order's status changes",
+        "A line item's status changes",
+        'A print is blocked',
+        'A print is unblocked',
+      ])
+      const rest = names.slice(8)
+      expect(rest).toContain("A spool's record changes")
+      expect(rest).toEqual([...rest].sort((a, b) => a.localeCompare(b)))
+    })
+
+    // Triggers.tsx reads the catalog through an unchecked cast; this checks its shape.
+    it("reads a catalog whose entries have the form's shape", () => {
+      const strings = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === 'string')
+      expect(eventKinds.length).toBeGreaterThan(0)
+      for (const entry of eventKinds as unknown[]) {
+        const e = entry as Record<string, unknown>
+        expect(typeof e['kind'], JSON.stringify(entry)).toBe('string')
+        expect(typeof e['label'], JSON.stringify(entry)).toBe('string')
+        expect(strings(e['subjects']), JSON.stringify(entry)).toBe(true)
+        expect(strings(e['requires_match']), JSON.stringify(entry)).toBe(true)
+        const matchable = e['matchable']
+        expect(typeof matchable === 'object' && matchable !== null && !Array.isArray(matchable), JSON.stringify(entry)).toBe(true)
+        for (const values of Object.values(matchable as object)) expect(strings(values), JSON.stringify(entry)).toBe(true)
+      }
     })
 
     it('offers Any only for a spool type', async () => {
