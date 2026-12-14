@@ -9,13 +9,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import uuid
 from datetime import datetime, timedelta
 from typing import Any, Literal, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from scadbuddy.core.event_kinds import ID, SLUG, SUBJECT_KINDS
 from scadbuddy.core.settings import check_approval_timeout
 from scadbuddy.flows.grants import GrantSpec, GrantStatus, RuleUse, own_expiry_passed
 from scadbuddy.orders.models import ItemStatus, OrderStatus
@@ -31,7 +31,9 @@ EventKind = Literal[
     "print.blocked",
     "print.unblocked",
 ]
-SubjectKind = Literal["template", "order", "order_item", "printer"]
+SubjectKind = Literal[
+    "template", "order", "order_item", "printer", "spool", "spool_type", "location"
+]
 Overlap = Literal["skip", "allow_all"]
 TriggerKind = Literal["schedule", "event"]
 #: `admitted`: past the overlap and the rate cap, its run not yet started.
@@ -51,9 +53,8 @@ MAX_CRON = 4
 #: A cron field: digits, names and Temporal's cron punctuation. Five to seven fields
 #: (`ScheduleSpec.cron_expressions`); Temporal checks the rest when it takes the Schedule.
 _CRON_FIELD = re.compile(r"^[0-9A-Za-z*?/,#\-]+$")
-_SLUG = r"^[a-z0-9][a-z0-9-]{0,62}$"
-#: A template slug, or an order's or a line item's id (text uuids).
-_ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+_SLUG = SLUG
+_ID = ID
 
 
 def timeout_seconds(value: ApprovalTimeout | None) -> int | None:
@@ -118,15 +119,9 @@ class Subject(BaseModel):
     id: str | None = Field(default=None, pattern=_ID)
 
     @model_validator(mode="after")
-    def _slug(self) -> Subject:
-        if self.kind == "template" and self.id is not None and not re.match(_SLUG, self.id):
-            raise ValueError(f"not a template slug: {self.id!r}")
-        if self.kind == "printer" and self.id is not None:
-            try:
-                # The registry's ids are lower-case uuids (`printers.id`).
-                self.id = str(uuid.UUID(self.id))
-            except ValueError:
-                raise ValueError(f"not a printer id: {self.id!r}") from None
+    def _id_fits(self) -> Subject:
+        if self.id is not None:
+            self.id = SUBJECT_KINDS[self.kind](self.id)
         return self
 
 
