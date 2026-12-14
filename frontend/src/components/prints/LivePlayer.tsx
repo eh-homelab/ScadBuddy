@@ -14,9 +14,9 @@ export const WEBRTC_WAIT_MS = 6_000
 /**
  * How long LL-HLS has to show a first frame before the player gives up (#9674). A cold edge
  * muxer (MediaMTX v1.21.4) answers its first playlist only after a whole segment, which starts
- * at a key frame: up to two key-frame intervals. The H2C camera's interval is about 5 s (prod's
- * recorded segments, cut at the first key frame after 4 s, were 4991 ms on 2026-12-03), and a
- * cold start took 5 to 10.6 s to a first frame on a local MediaMTX with that interval. The
+ * at a key frame: up to two key-frame intervals. The H2C camera's interval is 0.998 s (spec §2,
+ * measured 2026-12-14; prod's 4991 ms segments are five intervals). A cold start took 5 to
+ * 10.6 s to a first frame on a local MediaMTX with a 5 s interval, the worst case. The
  * edge's on-demand pull from the relay may add its 10 s (`sourceOnDemandStartTimeout`).
  */
 export const HLS_WAIT_MS = 30_000
