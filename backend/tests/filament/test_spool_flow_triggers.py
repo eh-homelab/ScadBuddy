@@ -151,3 +151,44 @@ async def test_a_spool_trigger_made_after_the_answer_was_kept_fires_on_the_next_
     second = _book(pg_pool, spool, "loaded", source="person")
     assert len(await fire_event(client, "library", triggers, second)) == 1  # type: ignore[arg-type]
     assert [args[0] for _, args in client.started] == [trigger_id]
+
+
+@pg
+async def test_a_spool_trigger_resumed_after_the_answer_was_kept_fires_on_the_next_row(
+    pg_pool: PgPool,
+) -> None:
+    # #10543: a pause and a resume go through the store's write too, so each drops the kept
+    # answer of which kinds have a live trigger.
+    triggers = TriggerStore(pg_pool)
+    trigger_id = await _on(triggers, {"kind": "spool.changed", "match": {"event_kind": ["loaded"]}})
+    assert await triggers.set_paused(trigger_id, True, {"kind": "browser"}, "test") is not None
+    spool = _spool(pg_pool)
+    client = _Client()
+    first = _book(pg_pool, spool, "loaded", source="person")
+    assert await fire_event(client, "library", triggers, first) == []  # type: ignore[arg-type]
+    resumed = await TriggerStore(pg_pool).set_paused(trigger_id, False, {"kind": "browser"}, None)
+    assert resumed is not None
+    second = _book(pg_pool, spool, "loaded", source="person")
+    assert len(await fire_event(client, "library", triggers, second)) == 1  # type: ignore[arg-type]
+    assert [args[0] for _, args in client.started] == [trigger_id]
+
+
+@pg
+async def test_a_flow_paused_after_the_answer_was_kept_reads_no_trigger_rows(
+    pg_pool: PgPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #10543: `pause_flow` drops the kept answer, so the next row asks again which kinds
+    # are live and, finding none, reads no trigger rows.
+    triggers = TriggerStore(pg_pool)
+    await _on(triggers, {"kind": "spool.changed", "match": {"event_kind": ["loaded"]}})
+    reads = _count_reads(triggers, monkeypatch)
+    spool = _spool(pg_pool)
+    client = _Client()
+    first = _book(pg_pool, spool, "loaded", source="person")
+    assert len(await fire_event(client, "library", triggers, first)) == 1  # type: ignore[arg-type]
+    assert reads == {"live_kinds": 1, "event_triggers": 1}
+    paused = await TriggerStore(pg_pool).pause_flow("spool", "test", {"kind": "browser"})
+    assert len(paused) == 1
+    second = _book(pg_pool, spool, "loaded", source="person")
+    assert await fire_event(client, "library", triggers, second) == []  # type: ignore[arg-type]
+    assert reads == {"live_kinds": 2, "event_triggers": 1}

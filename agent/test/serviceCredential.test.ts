@@ -663,6 +663,44 @@ describe('watchCredential', () => {
     }
   })
 
+  // #10510: a wait as long as the interval runs into the next tick, which the running check drops,
+  // so onLost would come one interval late.
+  it('waits at most half the interval, so the first check past lostAfterMs calls onLost', async () => {
+    vi.useFakeTimers()
+    try {
+      let lost = 0
+      const onLost = vi.fn()
+      const current = () => new Promise<undefined>(() => {})
+      const stop = watchCredential({ current, lostFor: () => lost }, { onLost, lostAfterMs: 300_000, everyMs: 30_000, exchangeWaitMs: 60_000 })
+      await vi.advanceTimersByTimeAsync(61_000)
+      expect(onLost).not.toHaveBeenCalled()
+      lost = 300_000
+      await vi.advanceTimersByTimeAsync(13_999)
+      expect(onLost).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(onLost).toHaveBeenCalledExactlyOnceWith(300_000)
+      stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not call onLost when stopped while a check waits for its exchange', async () => {
+    vi.useFakeTimers()
+    try {
+      const onLost = vi.fn()
+      const current = vi.fn(() => new Promise<undefined>(() => {}))
+      const stop = watchCredential({ current, lostFor: () => 300_000 }, { onLost, lostAfterMs: 300_000, everyMs: 30_000 })
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(current).toHaveBeenCalledTimes(1)
+      stop()
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(onLost).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('checks nothing more once stopped', async () => {
     vi.useFakeTimers()
     try {

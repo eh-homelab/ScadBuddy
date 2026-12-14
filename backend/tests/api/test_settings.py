@@ -83,6 +83,8 @@ DEFAULTS: dict[str, object] = {
     "lan_queue_when_busy": True,
     "camera_print_lead_seconds": 30,
     "camera_print_tail_seconds": 60,
+    "camera_footage_retention_seconds": 604800,
+    "camera_print_video_retention_seconds": None,
     "git_remote_url": None,
     "git_remote_username": None,
     "has_git_remote_token": False,
@@ -222,6 +224,25 @@ def test_a_retention_is_stored_and_a_clear_keeps_every_row(
     assert read_stored(settings.database_url)[field] == 604800
     cleared = client.put("/api/v1/settings", json={field: None})
     assert cleared.json()[field] is None
+
+
+@pytest.mark.parametrize(
+    ("field", "default"),
+    [("camera_footage_retention_seconds", 604800), ("camera_print_video_retention_seconds", None)],
+)
+def test_a_camera_retention_cleared_keeps_all_until_a_reset(
+    client: TestClient, settings: Settings, field: str, default: int | None
+) -> None:
+    """#7333, spec §6.6: empty keeps all footage, and outlasts the default; a reset puts the
+    default back. Core's sweep reads the row: a JSON null is "keep all"."""
+    assert client.put("/api/v1/settings", json={field: 172800}).json()[field] == 172800
+    cleared = client.put("/api/v1/settings", json={field: None})
+    assert cleared.json()[field] is None
+    assert field in read_stored(settings.database_url)
+    assert read_stored(settings.database_url)[field] is None
+    reset = client.put("/api/v1/settings", json={"reset": [field]})
+    assert reset.json()[field] == default
+    assert client.put("/api/v1/settings", json={field: 86399}).status_code == 422
 
 
 def test_event_log_retention_kinds_round_trip(client: TestClient, settings: Settings) -> None:

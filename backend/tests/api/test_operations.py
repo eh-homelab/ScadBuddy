@@ -581,9 +581,14 @@ def test_without_the_preference_an_operation_under_the_deadline_answers_its_body
     assert response.status_code == 200, response.text
 
 
-def test_with_the_preference_a_fast_operation_is_its_body_at_once(client: TestClient) -> None:
+def test_with_the_preference_a_fast_operation_is_its_body_at_once(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Review #2836: the preference alone never turns an answer inside `FAST_ACCEPT` into
     a 202: the route's own 200, and no `Preference-Applied`."""
+    # The operation's workflow must answer inside the window. On a loaded CI runner it
+    # took more than the 3 s `FAST_ACCEPT` and the route answered 202 (#9945).
+    monkeypatch.setattr(operations_api, "FAST_ACCEPT", timedelta(seconds=60))
     response = client.post(
         "/api/v1/test-op",
         json={},

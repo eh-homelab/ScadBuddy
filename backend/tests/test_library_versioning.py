@@ -34,6 +34,11 @@ from tests.support.temporal import temporal_client, terminate_open_workflows
 from tests.test_print_worker_task import StubWorker
 
 
+async def no_prune_schedule(client: object, queue: str, *, live: bool = False) -> bool:
+    """The prune's Schedule, left alone by a test that stubs the set-up."""
+    return False
+
+
 class _Nudges:
     """The filament sync's nudger (#6265): what the worker asked of it."""
 
@@ -85,7 +90,8 @@ async def _run_once(
 
     monkeypatch.setattr(main, "library_worker", build)
     monkeypatch.setattr(main, "_make_library_current", current)
-    monkeypatch.setattr(main, "ensure_schedules", no_schedules)
+    monkeypatch.setattr(main, "ensure_prune_schedule", no_prune_schedule)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", no_schedules)
     monkeypatch.setattr(main, "_housekeeping_activities", lambda state: [])
     monkeypatch.setattr(main, "_flow_triggers", lambda *args: ([], no_triggers))
     stop = asyncio.Event()
@@ -146,7 +152,8 @@ async def test_the_schedules_wait_for_this_build_to_route_the_queue(
 
     monkeypatch.setattr(main, "library_worker", lambda *a, **k: StubWorker(False, asyncio.Event()))
     monkeypatch.setattr(main, "_make_library_current", current)
-    monkeypatch.setattr(main, "ensure_schedules", schedules)
+    monkeypatch.setattr(main, "ensure_prune_schedule", no_prune_schedule)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", schedules)
     monkeypatch.setattr(main, "ensure_preview_schedule", no_preview_schedule)
     monkeypatch.setattr(main, "ensure_spool_schedule", no_preview_schedule)
     monkeypatch.setattr(main, "ensure_sensor_notify_schedule", notify_schedule)
@@ -191,7 +198,8 @@ async def test_a_restarted_worker_does_not_make_its_build_current_again(
     monkeypatch.setattr(main, "library_worker", build)
     monkeypatch.setattr(main, "_make_library_current", current)
     monkeypatch.setattr(main, "PRINT_WORKER_RECONNECT", 0.01)
-    monkeypatch.setattr(main, "ensure_schedules", no_schedules)
+    monkeypatch.setattr(main, "ensure_prune_schedule", no_prune_schedule)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", no_schedules)
     monkeypatch.setattr(main, "_housekeeping_activities", lambda state: [])
     monkeypatch.setattr(main, "_flow_triggers", lambda *args: ([], no_triggers))
     stop = asyncio.Event()

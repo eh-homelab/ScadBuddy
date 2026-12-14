@@ -35,7 +35,7 @@ from scadbuddy.template import Part as Part
 #: `piece_writer`). Keep each entry as it is: a run recorded at that writer replays
 #: only while its patch id is here, and `PieceRequest` takes only these writers'
 #: keys and writer 0's (a run recorded before the writer was in the key, #9663).
-PLATE_WRITER_PATCHES: dict[int, str] = {1: "plate-writer-9663"}
+PLATE_WRITER_PATCHES: dict[int, str] = {1: "plate-writer-9663", 2: "plate-writer-10176"}
 
 
 def piece_key(

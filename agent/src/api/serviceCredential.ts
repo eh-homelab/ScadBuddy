@@ -241,7 +241,10 @@ export type CredentialWatch = {
   onLost: (lostForMs: number) => void
   lostAfterMs?: number
   everyMs?: number
-  /** How long a check waits for its exchange before it reads `lostFor`; at most `everyMs`. */
+  /**
+   * How long a check waits for its exchange before it reads `lostFor`; at most half of `everyMs`, so
+   * a check has ended when the next one is due and no tick is dropped.
+   */
   exchangeWaitMs?: number
 }
 
@@ -258,7 +261,7 @@ export const CREDENTIAL_WATCH_EXCHANGE_MS = 10_000
 export function watchCredential(credential: Pick<ExchangeCredential, 'current' | 'lostFor'>, watch: CredentialWatch): () => void {
   const lostAfterMs = watch.lostAfterMs ?? CREDENTIAL_LOST_EXIT_MS
   const everyMs = watch.everyMs ?? CREDENTIAL_WATCH_MS
-  const waitMs = Math.min(watch.exchangeWaitMs ?? CREDENTIAL_WATCH_EXCHANGE_MS, everyMs)
+  const waitMs = Math.min(watch.exchangeWaitMs ?? CREDENTIAL_WATCH_EXCHANGE_MS, everyMs / 2)
   let exchange: Promise<void> | undefined
   let checking = false
   let stopped = false

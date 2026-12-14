@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import httpx
@@ -258,6 +258,57 @@ def test_the_view_names_each_linked_spool(
     assert {s["tray_id"]: (s["spool_id"], s["spool_number"]) for s in slots[:2]} == named
     assert [s["spool_preset_id"] for s in slots[:2]] == ["GFA00", "GFA00"]
     assert all(s["spool_id"] is None for s in slots[2:])
+
+
+def test_a_saved_preset_from_an_earlier_spool_is_marked_stale(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    """#9921: the slot and its new spool say GFA00, and the preset saved for the earlier
+    spool says GFA17."""
+    report = tagged(idle(), 0, tray_color="112233FF", tray_type="PLA", tray_info_idx="GFA00")
+    pid = lan_printer(client, report)
+    spool = preset_spool(client, BASIC)
+    linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+
+    def first() -> dict[str, Any]:
+        view = client.get(f"/api/v1/printers/{pid}/ams").json()
+        return cast(dict[str, Any], view["units"][0]["slots"][0])
+
+    assert first()["saved_preset_stale"] is False
+    earlier = {
+        "preset_id": "GFA17",
+        "preset_name": "Bambu PLA Translucent",
+        "tray_info_idx": "GFA17",
+    }
+    assert client.put(f"{slot(pid, 0, 0)}/preset", json=earlier).status_code == 200
+    assert (first()["preset_mismatch"], first()["saved_preset_stale"]) == (False, True)
+    current = {"preset_id": "GFA00", "preset_name": "Bambu PLA Basic", "tray_info_idx": "GFA00"}
+    assert client.put(f"{slot(pid, 0, 0)}/preset", json=current).status_code == 200
+    assert first()["saved_preset_stale"] is False
+
+
+def test_a_saved_preset_the_slot_holds_is_not_stale(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    """#9921 review: the person set the slot to GFA17 on purpose, and the slot reports it.
+    The linked spool's preset is GFA00, which `preset_mismatch` says; the saved preset is
+    the slot's own, so it is not called an earlier spool's."""
+    report = tagged(idle(), 0, tray_color="112233FF", tray_type="PLA", tray_info_idx="GFA17")
+    pid = lan_printer(client, report)
+    spool = preset_spool(client, BASIC)
+    linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+    chosen = {
+        "preset_id": "GFA17",
+        "preset_name": "Bambu PLA Translucent",
+        "tray_info_idx": "GFA17",
+    }
+    assert client.put(f"{slot(pid, 0, 0)}/preset", json=chosen).status_code == 200
+
+    view = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][0]
+
+    assert (view["preset_mismatch"], view["saved_preset_stale"]) == (True, False)
 
 
 def test_a_tagged_slot_shows_no_mismatch(client: TestClient, catalogue: list[PresetChoice]) -> None:

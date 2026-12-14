@@ -77,6 +77,10 @@ class PricingError(ValueError):
         self.plate = plate
 
 
+#: The places a machine-time label shows its hours to.
+HOURS_SHOWN = Decimal("0.01")
+
+
 def _text(number: Decimal) -> str:
     """The shortest decimal string of ``number``: ``1.50`` stays as typed elsewhere, but
     a computed ``1.5000`` reads ``1.5``."""
@@ -141,7 +145,12 @@ def price(
     machine_rate = Decimal(policy.machine_rate_per_hour)
     if machine_rate and not estimated:
         hours = Decimal(sum(plate.print_seconds for plate in plates)) / SECONDS_PER_HOUR
-        label = f"Machine time, {_text(hours)} h at {policy.machine_rate_per_hour} per hour"
+        # The label shows the hours to `HOURS_SHOWN`; the amount takes them whole (#8573).
+        # A run that rounds to zero is labelled as under `HOURS_SHOWN`, since its amount
+        # need not be zero (#10563).
+        rounded = hours.quantize(HOURS_SHOWN, rounding=ROUND_HALF_UP)
+        shown = _text(rounded) if rounded or not hours else f"< {_text(HOURS_SHOWN)}"
+        label = f"Machine time, {shown} h at {policy.machine_rate_per_hour} per hour"
         lines.append(_line("machine_time", label, to_minor(hours * machine_rate, currency)))
     unit_cost = sum(line.amount_minor for line in lines)
 

@@ -98,14 +98,33 @@ def approve(client: TestClient, trigger_id: str, spec: dict[str, Any] | None = N
     return client.post(f"/api/v1/flow-triggers/{trigger_id}/grant/approve", json=body)
 
 
+#: When each Schedule was last triggered, by trigger id (#10108).
+_TRIGGERED: dict[str, float] = {}
+
+
+@pytest.fixture(autouse=True)
+def _forget_triggers() -> Iterator[None]:
+    """Each test's trigger times stay in that test."""
+    yield
+    _TRIGGERED.clear()
+
+
 def fire(reaper: WorkflowReaper, client: TestClient, trigger_id: str) -> dict[str, Any]:
     """Trigger the Schedule now, and the fire it made once it is decided."""
     before = len(view(client, trigger_id)["fires"])
     temporal = reaper.client
     assert isinstance(temporal, Client)
     handle = temporal.get_schedule_handle(schedule_id(trigger_id))
+    # A Schedule names its workflow by its id and the trigger's time to the second, so a
+    # second trigger in the same second starts nothing (#10108): wait for the second after
+    # the last fire was decided, when its action has run whichever part stamped its time.
+    last = _TRIGGERED.get(trigger_id)
+    if last is not None and time.time() < int(last) + 1:
+        time.sleep(int(last) + 1 - time.time())
     reaper.run(handle.trigger(overlap=ScheduleOverlapPolicy.ALLOW_ALL))
-    return decided(client, trigger_id, before + 1)
+    result = decided(client, trigger_id, before + 1)
+    _TRIGGERED[trigger_id] = time.time()
+    return result
 
 
 def decided(client: TestClient, trigger_id: str, count: int, timeout: float = 30) -> dict[str, Any]:

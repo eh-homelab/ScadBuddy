@@ -220,7 +220,8 @@ export function TriggerList({
   const namesPrinter = narrowsTo('printer')
   const namesType = narrowsTo('spool_type')
   const printers = useAsync(async () => (namesPrinter ? await api.listPrinters() : []), [namesPrinter])
-  const types = useAsync(async () => (namesType ? await listTypes() : []), [namesType])
+  // Archived types too: a trigger may name a type archived after it was made (#10545).
+  const types = useAsync(async () => (namesType ? await listTypes({ includeArchived: true }) : []), [namesType])
   const names: SubjectNames = {
     printers: new Map((printers.data ?? []).map((p) => [p.id, p.name])),
     spoolTypes: new Map((types.data ?? []).map((t) => [t.id, spoolTypeLabel(t)])),

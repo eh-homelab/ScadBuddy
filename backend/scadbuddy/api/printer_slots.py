@@ -232,9 +232,11 @@ def _sent(ams_id: int, tray_id: int, action: sc.Action) -> sc.SlotCommandSent:
         " percent left for a tagged tray); the linked ScadBuddy spool (`spool_id`,"
         " `spool_number`, `spool_grams_left`); `spool_preset_id` (the tray id of that spool's"
         " preset for the printer's model and the slot's nozzle, empty with no slicer profiles"
-        " or when the catalogue cannot be read); and `preset_mismatch` (that preset is not the"
-        " slot's `preset_id`). `printer_model` is the model key presets are read by, and `nozzles`"
-        " lists each extruder's nozzle. No command is sent."
+        " or when the catalogue cannot be read); `preset_mismatch` (that preset is not the"
+        " slot's `preset_id`); and `saved_preset_stale` (the saved preset names another filament"
+        " than the slot reports: it was saved for an earlier spool). `printer_model` is the"
+        " model key presets are read by, and `nozzles` lists each extruder's nozzle. No"
+        " command is sent."
         " 404 for an unknown printer; 409 `not_lan_linked` for a printer not linked over the"
         " LAN."
     ),
@@ -303,6 +305,7 @@ async def get_printer_ams(
                 nozzle_temp_min=tray.nozzle_temp_min or None,
                 nozzle_temp_max=tray.nozzle_temp_max or None,
                 saved_preset=saved.get((ams_id, tray.id)),
+                saved_preset_stale=sc.saved_preset_stale(saved.get((ams_id, tray.id)), slot_preset),
                 loadable=global_id is not None,
                 refreshable=ams_id != EXTERNAL,
                 extruder=sc.slot_extruder(status, ams_id, tray.id),

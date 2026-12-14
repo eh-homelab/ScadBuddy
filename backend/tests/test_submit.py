@@ -230,6 +230,21 @@ async def _settled(projection: JobProjection, job_id: str, timeout: float = WAIT
             await asyncio.sleep(0.05)
 
 
+async def _pruned_until_settled(
+    service: RenderService, projection: JobProjection, job_id: str
+) -> Job:
+    """Runs the prune until it settles the row (#8813): one pass skips a run that
+    Visibility still lists as open after its terminate, and no later pass comes by
+    itself. `WAIT_HANG_BOUND` is the hang guard."""
+    async with asyncio.timeout(WAIT_HANG_BOUND):
+        while True:
+            await service.prune()
+            job = await asyncio.to_thread(projection.read, job_id)
+            if job.state in ("done", "failed", "cancelled"):
+                return job
+            await asyncio.sleep(0.2)
+
+
 async def _until(acts: FakeActivities, call: str) -> None:
     await until(lambda: call in acts.calls, WAIT_HANG_BOUND, interval=0.05)
 
@@ -2137,8 +2152,7 @@ async def test_rows_nothing_will_settle_are_failed_without_a_restart(
                 ).terminate()
                 # Past the grace a run's listing in Visibility may trail its start by.
                 _aged(projection, job.id)
-                await service.prune()
-                closed = await _settled(projection, job.id, timeout=10)
+                closed = await _pruned_until_settled(service, projection, job.id)
                 held.set()
         finally:
             await service.aclose()

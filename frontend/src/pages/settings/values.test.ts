@@ -13,6 +13,17 @@ describe('settings values', () => {
       problem: 'Enter 1 to 3650 days, or leave it empty to keep every one.',
     })
   })
+  it('saves an empty camera retention as null, which keeps all footage (#7333)', () => {
+    for (const name of ['camera_footage_retention_seconds', 'camera_print_video_retention_seconds'] as const) {
+      expect(toPatchValue(name, '', settings)).toBeNull()
+      expect(toPatchValue(name, '172800', settings)).toBe(172800)
+      expect(toPatchValue(name, '3600', settings)).toEqual({
+        problem: 'Enter at least 86400 seconds (a day), or leave it empty to keep all footage.',
+      })
+      expect(fieldsOf('printing', settings)).toContain(name)
+    }
+    expect(baseline({ ...settings, camera_footage_retention_seconds: null }, 'camera_footage_retention_seconds')).toBe('')
+  })
   it('reads an empty follow list as "none" and a missing one as empty', () => {
     expect(baseline({ ...settings, activity_follow: [] }, 'activity_follow')).toBe('none')
     expect(baseline({ ...settings, activity_follow: null }, 'activity_follow')).toBe('')

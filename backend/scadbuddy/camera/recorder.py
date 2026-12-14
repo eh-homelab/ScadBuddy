@@ -79,6 +79,7 @@ from scadbuddy.auth.service_auth import ServiceAuth, exchange_source
 from scadbuddy.camera.activities import CameraActivities
 from scadbuddy.camera.feed import RETRY_MAX, RETRY_MIN, FeedSender
 from scadbuddy.camera.follow import ChangeFollower
+from scadbuddy.camera.footage import FootageActivities
 from scadbuddy.camera.mediamtx import MediaMtx, MediaMtxError, relay_source, why
 from scadbuddy.camera.models import CameraSource, LeaseAnswer, SegmentIn
 from scadbuddy.camera.mp4 import init_span, segment_start
@@ -1224,6 +1225,8 @@ async def run(settings: RecorderSettings, stop: asyncio.Event | None = None) -> 
         await stop.wait()
     finally:
         if camera_queue is not None:
+            # A cancelled run has not set ``stop``; the queue ends only on it.
+            stop.set()
             await asyncio.gather(camera_queue, return_exceptions=True)
         if follower is not None:
             follower.cancel()
@@ -1321,10 +1324,11 @@ async def camera_worker(
         interceptors=[TracingInterceptor()],
         runtime=worker_runtime("scadbuddy-camera-recorder"),
     )
+    footage = FootageActivities(settings)
     return Worker(
         client,
         task_queue=settings.temporal_task_queue_camera,
-        activities=[activities.presign, activities.export],
+        activities=[activities.presign, activities.export, footage.delete, footage.list],
     )
 
 

@@ -14,7 +14,8 @@ route. A token is never
 logged and never stored: the ledger keeps its sha256 inside the request's digest only.
 
 `view` builds the `CustomerOrderView`: the status in the customer's words (`ORDER_WORDS`,
-`ITEM_WORDS`: a mapping, not new states), each item's sent revisions with their pictures
+`ITEM_WORDS` and `ACCEPTED_DESIGN_WORDS`: a mapping, not new states), each item's sent
+revisions with their pictures
 as presigned GETs, its price, the payment requests (an open one with its pay link; "paid"
 only once the provider's payment settled it, spec §7), the shop's payment instructions
 (`CustomerOrderView.payment_instructions`: only while an open request has no provider, so
@@ -139,6 +140,8 @@ ITEM_WORDS: Final[dict[ItemStatus, str]] = {
     "failed": "We are making it",
     "cancelled": "Cancelled",
 }
+#: A draft item whose newest design the customer accepted: the shop prices it next (#8700).
+ACCEPTED_DESIGN_WORDS: Final = "Design accepted: we are pricing it"
 #: The largest picture the first view copies for the customer: a design's render or a
 #: test print's photo or short video is well below it. A larger file is shown without a
 #: link rather than held up in the view's request.
@@ -581,7 +584,11 @@ async def _item(
         id=item.id,
         title=item.title,
         quantity=item.quantity,
-        status=ITEM_WORDS[item.status],
+        status=(
+            ACCEPTED_DESIGN_WORDS
+            if item.status == "draft" and newest is not None and newest.answer == "accepted"
+            else ITEM_WORDS[item.status]
+        ),
         revisions=shown,
         quote=_quote(item, rows, revisions),
         sources=rows.sources.get(item.id, []),

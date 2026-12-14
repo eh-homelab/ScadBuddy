@@ -314,6 +314,13 @@ document's claim and the code. These specs and docs were not changed in this PR.
 - `.github/workflows/build-image.yml:317-320` agent-durable as a third container in the
   pod / its own Deployment (`Dockerfile:373`).
 
+**Printer camera recording spec** (`docs/superpowers/specs/2026-11-23-printer-camera-recording-design.md`)
+
+- §6.4a step 2 "writes the recording's frozen manifest (object keys, durations,
+  discontinuities, init hashes)" / core's produce (`tools/go/core/internal/printrecordings`
+  `produce`) freezes only the bounds, `video_from` and `video_to`, and each playlist request
+  reads `camera_segments` in them again (#7329).
+
 **Fleet tmux spec** (`docs/superpowers/specs/2026-12-01-fleet-tmux-sessions-design.md`)
 
 - §3 step 1 and §7 "Only a person signed in themselves (class `person`) asks, never a token" /
