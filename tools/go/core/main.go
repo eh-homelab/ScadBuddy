@@ -685,7 +685,8 @@ var namedAreas = []string{
 
 // areaNames are the names SCADBUDDY_CORE_AREAS accepts, sorted: namedAreas and the areas of
 // the packages newRouter mounts with callerPackages. It builds the packages' routes over no
-// pool and empty KEKs, so it opens no connection (TestEveryAreaNameStarts).
+// pool and empty KEKs, so it opens no connection (TestAreaNamesNeedNoPool,
+// TestEveryAreaNameStarts).
 func areaNames() []string {
 	names := slices.Clone(namedAreas)
 	keys := &seal.Keys{}
@@ -905,12 +906,14 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	receiveScansMounted := false
 	// Naming fleet-files twice mounts it once.
 	transcriptsMounted := false
-	known := areaNames()
 	for name := range strings.SplitSeq(areas, ",") {
 		name = strings.TrimSpace(name)
-		if name != "" && !slices.Contains(known, name) {
+		_, routes := more[name]
+		_, open := publics[name]
+		if name != "" && !slices.Contains(namedAreas, name) && !routes && !open && !sealed[strings.TrimSuffix(name, ":read")] {
 			// A case below whose name namedAreas lacks is refused here too, so the switch
-			// answers no name that areaNames does not list.
+			// answers no name that areaNames does not list. A sealed area without the KEK goes
+			// on to the default case, which names the KEK.
 			return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which this build does not have", name)
 		}
 		switch name {

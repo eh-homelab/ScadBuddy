@@ -558,6 +558,21 @@ func TestASealedAreaNeedsTheKEKAndTheOthersDoNot(t *testing.T) {
 	}
 }
 
+// TestAreaNamesNeedNoPool runs without Postgres: `scadbuddy-core areas` builds each area
+// package's routes over a nil pool, so a package that uses the pool while it builds them
+// panics here.
+func TestAreaNamesNeedNoPool(t *testing.T) {
+	names := areaNames()
+	if !slices.IsSorted(names) || len(slices.Compact(slices.Clone(names))) != len(names) {
+		t.Fatalf("not sorted, or a name twice: %v", names)
+	}
+	for _, name := range append(slices.Clone(namedAreas), "transcripts", "settings:read", "printer-rack-usage") {
+		if !slices.Contains(names, name) {
+			t.Errorf("%s is not listed", name)
+		}
+	}
+}
+
 // TestEveryAreaNameStarts holds `scadbuddy-core areas` (areaNames) to the names newRouter
 // accepts: each listed name starts, with the KEK, and newRouter refuses every name the list
 // lacks before its switch, so a case of the switch that namedAreas lacks never starts.
@@ -573,11 +588,7 @@ func TestEveryAreaNameStarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := areaNames()
-	if !slices.IsSorted(names) || len(slices.Compact(slices.Clone(names))) != len(names) {
-		t.Fatalf("not sorted, or a name twice: %v", names)
-	}
-	for _, name := range names {
+	for _, name := range areaNames() {
 		areas := name
 		if name == "receive-scans" {
 			// Plan Ruling T3-13: the area starts only with the area devices.
