@@ -21,6 +21,7 @@ from scadbuddy.camera.process import serve_local
 from scadbuddy.camera.recorder import (
     ADOPT_AGE,
     BATCH,
+    LEAD_MARGIN,
     LEADER,
     STALL_SECONDS,
     STALLED_LEAD_TICKS,
@@ -70,6 +71,9 @@ class FakeCamera:
         #: Keys named by an index call before the bucket held them.
         self.unput: list[str] = []
         self.down = False
+        #: The lease a call writes, and whether the answer says how long it has left.
+        self.lease_for = LEASE
+        self.says_expires_in = True
         self.index_down = False
         self.feed_down = False
         #: Printers deleted from the API: their lease and feed calls answer 404.
@@ -150,20 +154,19 @@ class FakeCamera:
             if current is not None and current[0] == recorder:
                 del self.leases[printer_id]
         elif current is None or current[0] == recorder or current[1] < self.now:
-            self.leases[printer_id] = (recorder, self.now + LEASE)
+            self.leases[printer_id] = (recorder, self.now + self.lease_for)
             held = True
         current = self.leases.get(printer_id)
         until_ = self.indexed_until(printer_id)
-        return httpx.Response(
-            200,
-            headers=CRUD,
-            json={
-                "held": held,
-                "holder": current[0] if current else None,
-                "expires_at": current[1].isoformat() if current else None,
-                "indexed_until": until_.isoformat() if until_ else None,
-            },
-        )
+        answer: dict[str, Any] = {
+            "held": held,
+            "holder": current[0] if current else None,
+            "expires_at": current[1].isoformat() if current else None,
+            "indexed_until": until_.isoformat() if until_ else None,
+        }
+        if self.says_expires_in:
+            answer["expires_in"] = (current[1] - self.now).total_seconds() if current else None
+        return httpx.Response(200, headers=CRUD, json=answer)
 
     def segments(self, printer_id: str, body: dict[str, Any]) -> httpx.Response:
         current = self.leases.get(printer_id)
@@ -680,7 +683,7 @@ async def test_renew_failure_past_the_lease_drops_leadership(
     await rig.recorder.tick(P1)
     assert LEADER.labels(P1, "rec-a")._value.get() == 1
     api.down = True
-    rig.clock.now += LEASE.total_seconds() - 1
+    rig.clock.now += LEASE.total_seconds() - LEAD_MARGIN - 1
     await rig.recorder.renew(P1)
     assert LEADER.labels(P1, "rec-a")._value.get() == 1
     rig.clock.now += 1
@@ -692,6 +695,33 @@ async def test_renew_failure_past_the_lease_drops_leadership(
     await rig.segment(0)
     await rig.recorder.upload(P1)
     assert api.bucket.objects == {}
+
+
+@pytest.mark.parametrize(
+    ("lease_for", "says", "leads_for"),
+    [
+        # #10488: the lease the answer says is left, less the margin.
+        (timedelta(seconds=60), True, 60 - LEAD_MARGIN),
+        # An older API says nothing: its 20 s lease, less the margin.
+        (timedelta(seconds=60), False, LEASE.total_seconds() - LEAD_MARGIN),
+    ],
+)
+async def test_a_leader_leads_through_a_down_api_until_its_lease_runs_low(
+    tmp_path: Path, api: FakeCamera, lease_for: timedelta, says: bool, leads_for: float
+) -> None:
+    api.lease_for = lease_for
+    api.says_expires_in = says
+    rig = Rig(tmp_path, api)
+    await rig.recorder.reconcile_all()
+    await rig.recorder.tick(P1)
+    assert LEADER.labels(P1, "rec-a")._value.get() == 1
+    api.down = True
+    rig.clock.now += leads_for - 1
+    await rig.recorder.renew(P1)
+    assert LEADER.labels(P1, "rec-a")._value.get() == 1
+    rig.clock.now += 1
+    await rig.recorder.renew(P1)
+    assert LEADER.labels(P1, "rec-a")._value.get() == 0
 
 
 async def test_renewal_cadence_holds_while_a_put_is_slow(

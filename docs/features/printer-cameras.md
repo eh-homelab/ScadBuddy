@@ -97,7 +97,13 @@ flowchart LR
   pods (eh-homelab/clusters `applications/scadbuddy-camera/camera-recorder.yaml`). Each MediaMTX reads every recorded printer from the relay with the read user and
   writes fMP4 segments under `/segments`. MediaMTX's `runOnRecordSegmentComplete` hook calls
   the controller. For each printer, the recorder that holds the lease (`camera_leases`,
-  20 s, renewed every 5 s) is the leader. The leader puts each segment in the bucket, oldest
+  `camera/store.py` `LEASE_SECONDS`, asked every 5 s) is the leader. A standby's call, and the
+  holder's while `RENEW_BELOW` or more of its lease is left, answer from a read and write
+  nothing, so a printer's lease costs one commit every `LEASE_SECONDS - RENEW_BELOW` seconds
+  (#10488). Each answer says how long the lease has left (`expires_in`), and a recorder leads
+  until its held call's send plus that, less `LEAD_MARGIN`, so a slow API does not move the
+  lease. A recorder that dies keeps the lease until it runs out; a graceful stop releases it.
+  The leader puts each segment in the bucket, oldest
   first, then indexes it (`POST …/crud/camera/printers/{id}/segments`). The standby keeps the
   segments that the index has not reached yet, so a handover leaves no gap. The object key is
   `<prefix>/camera/<printer_id>/<yyyy>/<mm>/<dd>/<HHMMSS.ffffff>.mp4`, by the segment's UTC
@@ -116,8 +122,9 @@ flowchart LR
   and forth every 25 to 30 s (a leader releases at its sixth stalled tick, and another
   recorder takes the lease at its next tick), and that counter shows it in the "Stall
   releases" panel of the dashboard's "Cameras" row (#7998, #8187). If the API
-  does not answer at all, no lease moves: the leader stops leading after `LEASE_SECONDS`,
-  no recorder takes over, and the counter stays flat.
+  does not answer at all, no lease moves: the leader stops leading once its last held
+  answer's lease, less `LEAD_MARGIN`, has run out, no recorder takes over, and the counter
+  stays flat.
 - **The edge** (`python -m scadbuddy.camera.edge`, `camera/edge.py`) is the live view's
   server. Its controller puts one on-demand path per recorded printer in its MediaMTX
   (`source` is the relay's RTSP URL with the relay read user, `sourceOnDemand: true`,
