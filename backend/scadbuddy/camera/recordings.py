@@ -6,7 +6,7 @@ transaction, under the printer's report lock, with what `advance_print` decided:
 running after the report, and the job it ended. So a recording starts and ends
 once per job, also across a reconnect's ``pushall``, a new attempt of the watch, a handover
 between print workers and an owed report sent again (the CRUD route's ledger answers that one
-from its row). Its only reads outside the report write's own rows are `link_on`'s, at a
+from its row). Outside the report write's own rows, it reads what `link_on` reads, at a
 recording's end.
 
 - A report that ends the job closes the printer's open recording at the report's time, with
