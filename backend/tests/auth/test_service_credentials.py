@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
+import psycopg
 import pytest
 
 from scadbuddy.auth.gate import AuthGate, caller_of
@@ -154,6 +156,29 @@ def test_a_revoke_and_the_rotation_replace_once(store: ServiceCredentialStore) -
 def test_last_used_is_recorded(store: ServiceCredentialStore, pg_conninfo: str) -> None:
     store.rotate_due(KEK)
     store.resolve(_token(pg_conninfo, "agent"))
+    (agent,) = [c for c in store.list() if c.caller == "agent"]
+    assert agent.last_used_at is not None
+
+
+def test_a_credential_being_touched_resolves_at_once(
+    store: ServiceCredentialStore, pg_conninfo: str
+) -> None:
+    """#10433: the last-use write never waits for the row: a lookup that queued behind other
+    requests' writes ran out of time and its route answered 401."""
+    store.rotate_due(KEK)
+    token = _token(pg_conninfo, "agent")
+    (agent,) = [c for c in store.list() if c.caller == "agent"]
+    with psycopg.connect(pg_conninfo) as other:
+        other.execute("SELECT 1 FROM service_credentials WHERE id = %s FOR UPDATE", (agent.id,))
+        started = time.monotonic()
+        service = store.resolve(token)
+        took = time.monotonic() - started
+        assert service is not None and service.caller == "agent"
+        assert took < 1.0, took
+        other.rollback()
+    (agent,) = [c for c in store.list() if c.caller == "agent"]
+    assert agent.last_used_at is None
+    store.resolve(token)
     (agent,) = [c for c in store.list() if c.caller == "agent"]
     assert agent.last_used_at is not None
 

@@ -141,6 +141,26 @@ RATE_PER_CALLER = 30
 TOUCH_INTERVAL = timedelta(minutes=1)
 
 
+def _touch(conn: psycopg.Connection[Any], credential_id: str, at: datetime) -> None:
+    """Writes the credential's last use. It never refuses the credential and never waits for
+    a lock: concurrent requests on one credential all saw the old value, and each UPDATE
+    queued behind the last one's commit until the lookups ran out of time and the routes
+    answered 401 (#10433). A row another request is writing is skipped, the commit does not
+    wait for the WAL flush (a last use lost in a crash costs nothing), and a failure is
+    logged. Go's copy is `tools/go/core/internal/auth/auth.go` `touch`."""
+    try:
+        with conn.transaction():
+            conn.execute("SET LOCAL synchronous_commit = off")
+            conn.execute(
+                "UPDATE service_credentials SET last_used_at = %s"
+                " WHERE id = (SELECT id FROM service_credentials WHERE id = %s"
+                " AND (last_used_at IS NULL OR last_used_at <= %s) FOR UPDATE SKIP LOCKED)",
+                (at, credential_id, at - TOUCH_INTERVAL),
+            )
+    except psycopg.Error as error:
+        logger.warning("a service credential's last use was not written (%s)", type(error).__name__)
+
+
 def aad(credential_id: str, caller: str, scopes: frozenset[str] | list[str]) -> str:
     """Binds a sealed token to its row, so it cannot be moved to a wider one."""
     return f"service_credentials|{credential_id}|{caller}|{','.join(sorted(scopes))}"
@@ -425,10 +445,7 @@ class ServiceCredentialStore:
                 return None
             last = row["last_used_at"]
             if last is None or at - last >= TOUCH_INTERVAL:
-                conn.execute(
-                    "UPDATE service_credentials SET last_used_at = %s WHERE id = %s",
-                    (at, row["id"]),
-                )
+                _touch(conn, str(row["id"]), at)
         return Service(row["caller"], frozenset(row["scopes"]), credential_id=str(row["id"]))
 
     def list(self) -> list[CredentialInfo]:

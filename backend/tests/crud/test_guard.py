@@ -33,6 +33,8 @@ CREDENTIALS = {
 
 class Credentials:
     def resolve(self, token: str) -> Service | None:
+        if token == "sbsvc_unchecked":
+            raise psycopg.OperationalError("pool timeout")
         return CREDENTIALS.get(token)
 
 
@@ -134,6 +136,16 @@ def test_the_guard_refuses_in_every_mode(mode: str) -> None:
     for response in (none, dead, ok, _get(client, "sbsvc_print"), _get(client, "sbsvc_render")):
         assert response.headers["X-ScadBuddy-Crud"] == "1"
         assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_a_credential_the_database_could_not_check_is_a_503() -> None:
+    """#10433: a lookup that fails says nothing of the credential, so the caller is told to
+    try again, not to drop it and exchange another."""
+    unchecked = _get(_client(), "sbsvc_unchecked")
+    assert unchecked.status_code == 503
+    assert unchecked.json()["reason"] == "database-unavailable"
+    assert unchecked.headers["Retry-After"] == "1"
+    assert unchecked.headers["X-ScadBuddy-Crud"] == "1"
 
 
 def test_enforce_answers_an_internal_route_as_a_crud_one() -> None:
