@@ -86,7 +86,7 @@ print.
   Secret), and PAM checks it (`pam_pwdfile`, against a crypt in
   `/var/lib/cups/etc/admin.passwd` that `start.sh` rewrites at every start; cupsd runs
   without root, so not against `/etc/shadow`). With no password file, every admin login
-  fails. A remote `lpadmin` without the login gets `Forbidden`, and the web page answers
+  fails. A remote `lpadmin` without the login gets `lpadmin: Unauthorized`, and the web page answers
   401 without it and 200 with it (the CI smoke checks both, and a pause through the web
   page). This holds inside the pod too: `kubectl exec … cupsdisable` is refused, because
   it cannot log in.
