@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
+import numpy as np
 import trimesh
 
 from scadbuddy.core.config import Config
@@ -85,8 +86,75 @@ def solid_mesh(path: Path) -> trimesh.Trimesh | None:
     if not meshes:
         return None
     if len(meshes) == 1:
-        return meshes[0]
-    return cast(trimesh.Trimesh, trimesh.util.concatenate(meshes))
+        return apart_where_touching(meshes[0])
+    return apart_where_touching(cast(trimesh.Trimesh, trimesh.util.concatenate(meshes)))
+
+
+def _root(group: dict[int, int], face: int) -> int:
+    """The face that stands for ``face``'s group (union-find, with path halving)."""
+    while group[face] != face:
+        group[face] = group[group[face]]
+        face = group[face]
+    return face
+
+
+def apart_where_touching(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """``mesh`` with each vertex that closed surfaces only touch at given one copy per
+    surface, so every edge is two triangles' by the mesh's own vertex indices (#10176).
+
+    Manifold keeps solids that touch along an edge apart, but OpenSCAD's 3MF export
+    gives them one set of vertices: two cubes of one colour that share an edge came
+    out of the wrapper render with that edge on four triangles (measured 2026-12-14,
+    the Dockerfile's base image, ``--backend=Manifold``). A slicer counts edges by
+    index and reports it non-manifold, as the analysis does
+    (`render/geometry.py` `edge_kinds`). With a copy per surface the edge is two
+    edges of two triangles each, one per solid, which the analysis counts as
+    touching: no defect, and no change to any coordinate.
+
+    The triangles round a vertex are split into the groups that edges of exactly two
+    triangles join; each group after the first gets a copy of the vertex."""
+    faces = np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3)
+    if len(faces) == 0:
+        return mesh
+    sides = np.sort(np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1)
+    # One integer per edge: a 1-D unique is several times faster than a row unique.
+    base = int(faces.max()) + 1
+    keys, uses = np.unique(sides[:, 0] * base + sides[:, 1], return_counts=True)
+    pinched = np.unique(np.stack(np.divmod(keys[uses > 2], base)))
+    if len(pinched) == 0:
+        return mesh
+    vertices = np.asarray(mesh.vertices, dtype=np.float64).reshape(-1, 3)
+    added: list[int] = []
+    split = faces.copy()
+    corners = faces.reshape(-1)
+    order = np.argsort(corners, kind="stable")
+    starts = np.searchsorted(corners[order], pinched, side="left")
+    ends = np.searchsorted(corners[order], pinched, side="right")
+    for vertex, start, end in zip(pinched.tolist(), starts, ends, strict=True):
+        around = sorted({int(corner) // 3 for corner in order[start:end]})
+        group = {face: face for face in around}
+        # An edge from the vertex, by its other end as the faces name it now (an end
+        # split earlier already parts its triangles).
+        by_end: dict[int, list[int]] = {}
+        for face in around:
+            for other in split[face].tolist():
+                if other != vertex:
+                    by_end.setdefault(other, []).append(face)
+        for joined in by_end.values():
+            if len(joined) == 2:
+                group[_root(group, joined[0])] = _root(group, joined[1])
+        roots = list(dict.fromkeys(_root(group, face) for face in around))
+        for extra in roots[1:]:
+            copy = len(vertices) + len(added)
+            added.append(vertex)
+            for face in around:
+                if _root(group, face) == extra:
+                    split[face][split[face] == vertex] = copy
+    if not added:
+        return mesh
+    return trimesh.Trimesh(
+        vertices=np.concatenate([vertices, vertices[added]]), faces=split, process=False
+    )
 
 
 async def render_solids(

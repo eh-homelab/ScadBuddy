@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
+import numpy as np
 import pytest
 import trimesh
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -18,12 +19,15 @@ from opentelemetry.trace import StatusCode
 from scadbuddy.core.config import Config, load_config
 from scadbuddy.render import solids as solids_module
 from scadbuddy.render.colours import CSS_COLOURS
+from scadbuddy.render.geometry import edge_defects, edge_kinds
 from scadbuddy.render.runner import OpenSCADError, ProcessOutput
 from scadbuddy.render.schema import CustomizerSchema, ParamValue
 from scadbuddy.render.solids import (
     SPLIT_FALLBACK,
     WRAPPER_PREFIX,
+    apart_where_touching,
     render_solids,
+    solid_mesh,
     targets_for,
     wrapper_source,
 )
@@ -509,3 +513,65 @@ async def test_a_sixteen_colour_model_renders_the_same_solids_at_any_concurrency
     volumes = [round(float(mesh.volume), 3) for mesh in four.meshes.values()]
     assert volumes == [round(float(mesh.volume), 3) for mesh in one.meshes.values()]
     assert volumes == [4.0 * (index + 1) for index in range(16)]
+
+
+def _welded_boxes(*corners: tuple[float, float, float]) -> trimesh.Trimesh:
+    """Unit boxes at ``corners``, their vertices shared by coordinate, as OpenSCAD's
+    3MF export writes solids that touch."""
+    boxes = [trimesh.creation.box(bounds=np.array([c, np.add(c, 1)])) for c in corners]
+    joined = cast(trimesh.Trimesh, trimesh.util.concatenate(boxes))
+    unique, inverse = np.unique(joined.vertices, axis=0, return_inverse=True)
+    return trimesh.Trimesh(unique, inverse.reshape(-1)[joined.faces], process=False)
+
+
+def _touching(mesh: trimesh.Trimesh) -> int:
+    _, inverse = np.unique(mesh.vertices, axis=0, return_inverse=True)
+    welded = inverse.reshape(-1)[np.asarray(mesh.faces)]
+    return int(edge_kinds(welded, np.asarray(mesh.faces)).touching.sum())
+
+
+def test_solids_that_touch_along_an_edge_get_their_own_vertices() -> None:
+    """#10176: two cubes of one colour that share an edge came out of the wrapper
+    render with that edge on four triangles by index; each cube gets its own copy of
+    the edge, and nothing moves."""
+    shared = _welded_boxes((0, 0, 0), (1, 1, 0))
+    assert edge_defects(shared) == (0, 1)
+
+    apart = apart_where_touching(shared)
+
+    assert edge_defects(apart) == (0, 0)
+    assert _touching(apart) == 1
+    assert len(apart.vertices) == len(shared.vertices) + 2
+    assert np.array_equal(np.unique(apart.vertices, axis=0), np.unique(shared.vertices, axis=0))
+    assert float(apart.volume) == pytest.approx(2.0)
+
+
+def test_a_column_of_edges_where_solids_touch_is_parted_along_its_length() -> None:
+    """Slabs of one colour whose corners meet along a line, as the owl's layers did:
+    the edge runs through vertices that both solids name."""
+    shared = _welded_boxes((0, 0, 0), (0, 0, 1), (1, 1, 0), (1, 1, 1))
+    assert edge_defects(shared)[1] > 0
+
+    apart = apart_where_touching(shared)
+
+    assert edge_defects(apart) == (0, 0)
+    assert float(apart.volume) == pytest.approx(4.0)
+
+
+def test_a_mesh_with_no_touching_edge_is_kept_as_it_is() -> None:
+    box = trimesh.creation.box(extents=(1, 1, 1))
+    assert apart_where_touching(box) is box
+
+
+def test_the_solid_mesh_parts_where_solids_touch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    shared = _welded_boxes((0, 0, 0), (1, 1, 0))
+    monkeypatch.setattr(
+        solids_module, "split_by_material", lambda path: [ColourPart(1, "p", "#000000", shared)]
+    )
+
+    mesh = solid_mesh(tmp_path / "solid_1.3mf")
+
+    assert mesh is not None
+    assert edge_defects(mesh) == (0, 0)
