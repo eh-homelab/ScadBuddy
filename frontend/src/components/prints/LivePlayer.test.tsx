@@ -3,7 +3,7 @@ import { HttpResponse, http } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../mocks/server'
 import { hlsLoader } from './hlsLoader'
-import { HLS_RETRY_MS, HLS_WAIT_MS, LivePlayer, type LiveState, WEBRTC_WAIT_MS } from './LivePlayer'
+import { HLS_RETRY_MS, HLS_WAIT_MS, LivePlayer, type LiveState, WEBRTC_FRAME_WAIT_MS, WEBRTC_WAIT_MS } from './LivePlayer'
 
 /** A fake hls.js: what the player asked of each instance. */
 const hlsFake = vi.hoisted(() => ({
@@ -172,6 +172,45 @@ describe('LivePlayer (#7330)', () => {
     expect(hlsFake.instances[0]!.media).toBeInstanceOf(HTMLVideoElement)
     expect(states.at(-1)).toBe('hls')
     expect(screen.getByText('HLS')).toBeInTheDocument()
+  })
+
+  it('falls back to HLS when ICE connects but no frame comes, then shows Camera unavailable (#9796)', async () => {
+    const seen = edge()
+    const { states } = renderPlayer()
+    await waitFor(() => expect(FakePeer.all[0]?.remote).not.toBeNull())
+    act(() => FakePeer.all[0]!.connect())
+    expect(states.at(-1)).toBe('webrtc')
+
+    await act(() => vi.advanceTimersByTimeAsync(WEBRTC_FRAME_WAIT_MS - 1))
+    expect(hlsFake.instances).toHaveLength(0)
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
+    expect(FakePeer.all[0]!.closed).toBe(true)
+    await waitFor(() => expect(seen.deleted).toEqual([`${BASE}/whep/session-1`]))
+    expect(states.at(-1)).toBe('hls')
+
+    await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS))
+    expect(states.at(-1)).toBe('failed')
+    expect(screen.getByText('Camera unavailable')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  })
+
+  it('keeps the first-frame wait from the first connect when ICE drops and comes back (#9796)', async () => {
+    edge()
+    renderPlayer()
+    await waitFor(() => expect(FakePeer.all[0]?.remote).not.toBeNull())
+    const peer = FakePeer.all[0]!
+    act(() => peer.connect())
+    await act(() => vi.advanceTimersByTimeAsync(WEBRTC_FRAME_WAIT_MS - 2_000))
+    act(() => {
+      peer.iceConnectionState = 'disconnected'
+      peer.oniceconnectionstatechange?.()
+    })
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
+    act(() => peer.connect())
+    // A reconnect does not start the wait again: it ends at the first connect's deadline.
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
+    await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
   })
 
   it('ends the session of an answer that comes after the fallback', async () => {

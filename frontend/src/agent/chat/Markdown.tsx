@@ -98,11 +98,11 @@ function blocks(text: string, base: ImageBase | undefined): ReactNode[] {
 }
 
 // A link's address may hold one level of parentheses (https://host/a_(b)), as the app's
-// `app/ScadBuddy/TaskText.cs`. Emphasis takes a link inside it only whole, so a `_` or `*`
-// in the link's address does not end it, and an emphasis mark that never closes cannot
-// end inside a link.
+// `app/ScadBuddy/TaskText.cs`. Emphasis takes a link or an image inside it only whole, an
+// image with an empty alt too (`LINK` allows empty brackets), so a `_` or `*` in the address
+// does not end it, and an emphasis mark that never closes cannot end inside a link.
 const ADDRESS = String.raw`(?:[^()\s]|\([^()\s]*\))+`
-const LINK = String.raw`\[[^\]]+\]\(${ADDRESS}\)`
+const LINK = String.raw`\[[^\]]*\]\(${ADDRESS}\)`
 const emphasised = (not: string) => String.raw`(?:${LINK}|(?!${LINK})[^${not}])`
 
 // One alternation, leftmost match wins: code first so `**` inside backticks stays literal,

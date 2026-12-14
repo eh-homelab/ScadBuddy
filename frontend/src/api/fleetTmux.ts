@@ -7,7 +7,7 @@
  * themselves may call them. Each write is a command that the machine's fleetd runs at its next
  * read; core never answers a send's text back.
  */
-import { request } from './client'
+import { ApiError, request } from './client'
 
 /** A command's state. `expired`: fleetd did not take it in time. `lost`: fleetd took it and sent no result. */
 export type TmuxCommandState = 'pending' | 'claimed' | 'done' | 'failed' | 'expired' | 'lost'
@@ -81,14 +81,24 @@ export interface PaneView {
 }
 
 /**
- * Takes the newest capture of the session's tmux pane that fleetd answered (core deletes it as it
- * answers) and asks fleetd for the next one. Gated as a send: `fleet_tmux_send`, and the machine's
- * person unless `fleet_tmux_any_person` is on.
+ * Takes the newest capture of the session's tmux pane that fleetd answered for this view (`viewId`,
+ * a UUID the view keeps; core deletes the capture as it answers) and asks fleetd for the next one.
+ * Gated as a send: `fleet_tmux_send`, and the machine's person unless `fleet_tmux_any_person` is on.
  */
-export function captureFleetPane(sessionId: string, machineId: string, signal?: AbortSignal): Promise<PaneView> {
+export function captureFleetPane(sessionId: string, machineId: string, viewId: string, signal?: AbortSignal): Promise<PaneView> {
   return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/tmux-capture`, {
     method: 'POST',
-    body: JSON.stringify({ machine_id: machineId }),
+    body: JSON.stringify({ machine_id: machineId, view_id: viewId }),
     signal,
   })
+}
+
+/**
+ * Whether core refused the read for a reason that the next read cannot change: the setting is off,
+ * the person may not, or the session is gone or out of tmux. A full queue (409 `too-many-commands`)
+ * and a limit (429) pass.
+ */
+export function refusedForGood(cause: unknown): boolean {
+  if (!(cause instanceof ApiError) || cause.status < 400 || cause.status >= 500 || cause.status === 429) return false
+  return (cause.problem as { reason?: string }).reason !== 'too-many-commands'
 }

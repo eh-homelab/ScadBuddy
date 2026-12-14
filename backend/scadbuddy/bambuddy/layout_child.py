@@ -100,7 +100,13 @@ from temporalio import activity
 
 from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM
 from scadbuddy.bambuddy.file_slots import LoopGate
-from scadbuddy.bambuddy.send import Target, _laid_out_for, class_name, layout_refusal
+from scadbuddy.bambuddy.send import (
+    Target,
+    _laid_out_for,
+    class_name,
+    layout_refusal,
+    refusal_level,
+)
 from scadbuddy.core.problems import ApiError
 from scadbuddy.render.objects3mf import (
     PlateBoxes,
@@ -519,6 +525,26 @@ def _read_answer(directory: Path, payload: bytes) -> bytes:
     return laid
 
 
+def _raised_kinds(sent: dict[str, Any]) -> list[str]:
+    """The classes of a layout's exception as its child wrote them (`main`), its own
+    first."""
+    names = sent.get("types")
+    kinds = [str(name) for name in names] if isinstance(names, list) else []
+    return kinds or [str(sent.get("type"))]
+
+
+def _raised_level(directory: Path) -> int:
+    """The log level of the exception the child wrote to ``directory``: the thread's
+    (`send.refusal_level`), so a mistake of ScadBuddy's own code is an error here too. A
+    child out of memory is a warning: it is stopped, not refused (`_read_laid`)."""
+    sent = json.loads((directory / RAISED).read_text())
+    if sent.get("type") == MemoryError.__qualname__:
+        return logging.WARNING
+    kinds = _raised_kinds(sent)
+    reason = layout_refusal(kinds, str(sent.get("text"))).extensions["reason"]
+    return refusal_level(reason, kinds[0])
+
+
 def _read_laid(directory: Path, payload: bytes) -> bytes:
     refused = directory / REFUSED
     if refused.exists():
@@ -529,9 +555,7 @@ def _read_laid(directory: Path, payload: bytes) -> bytes:
         if sent.get("type") == MemoryError.__qualname__:
             # The next attempt would run out the same way, as a child the kernel stops.
             raise _stopped("its process ran out of memory")
-        names = sent.get("types")
-        kinds = [str(name) for name in names] if isinstance(names, list) else []
-        raise layout_refusal(kinds or [str(sent.get("type"))], str(sent.get("text")))
+        raise layout_refusal(_raised_kinds(sent), str(sent.get("text")))
     if (directory / SAME).exists():
         return payload
     try:
@@ -796,7 +820,7 @@ class ChildLayouts:
         if child.returncode != 0:
             if (directory / RAISED).exists():
                 # The layout's own exception: `_read_answer` raises it.
-                logger.warning("a layout raised: %s", said)
+                logger.log(_raised_level(directory), "a layout raised: %s", said)
                 return
             raise LayoutChildFailedError(f"the layout exited {child.returncode}: {said}")
         if said:

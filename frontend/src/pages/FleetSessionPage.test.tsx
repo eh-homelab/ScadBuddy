@@ -1,9 +1,11 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
+import { ApiError } from '../api/client'
+import { refusedForGood } from '../api/fleetTmux'
 import { resetRealtime } from '../lib/realtime'
 import { FLEET_SESSION_ID, addFleetSessionEdit, appendFleetSessionEvents, growFleetSessionFile, notInTmux, setPendingChunks } from '../mocks/features/fleetSession'
-import { notAPerson, paneCaptures, putInTmux, refuseTmux, setFleetTmux, setPaneCapture, tmuxCommands } from '../mocks/features/fleetTmux'
+import { notAPerson, paneCaptureViews, paneCaptures, putInTmux, refuseTmux, setFleetTmux, setPaneCapture, tmuxCommands } from '../mocks/features/fleetTmux'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { FleetSessionPage, TOUCHES_RECOUNT_MS } from './FleetSessionPage'
@@ -331,6 +333,35 @@ it('shows the session’s tmux pane with its colors, and reads it only while the
   await new Promise((resolve) => setTimeout(resolve, 2_500))
   expect(paneCaptures()).toBe(reads)
 }, 15_000)
+
+// #10356 — each view reads as itself, and stops reading once core refuses it for good.
+it('reads as one view, and stops reading once the setting is turned off', async () => {
+  setFleetTmux({ send: true })
+  putInTmux(FLEET_SESSION_ID)
+  const { user } = open()
+  await user.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  await pane()
+  await waitFor(() => expect(paneCaptures()).toBeGreaterThanOrEqual(2), { timeout: 5_000 })
+  const views = paneCaptureViews()
+  expect(views).toHaveLength(1)
+  expect(views[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+
+  setFleetTmux({ send: false })
+  expect(await screen.findByText(/Could not read the terminal: the setting fleet_tmux_send is off/, undefined, { timeout: 5_000 })).toBeInTheDocument()
+  const reads = paneCaptures()
+  await new Promise((resolve) => setTimeout(resolve, 2_500))
+  expect(paneCaptures()).toBe(reads)
+}, 15_000)
+
+it('keeps reading through a full queue or a limit, and stops on any other refusal', () => {
+  const refusal = (status: number, reason?: string) => new ApiError({ title: 'refused', status, detail: 'refused', reason } as never)
+  expect(refusedForGood(refusal(409, 'too-many-commands'))).toBe(false)
+  expect(refusedForGood(refusal(429))).toBe(false)
+  expect(refusedForGood(refusal(503))).toBe(false)
+  expect(refusedForGood(new Error('network'))).toBe(false)
+  for (const [status, reason] of [[409, 'tmux-off'], [403, 'tmux-not-allowed'], [404, 'unknown-session'], [422, 'not-in-tmux']] as const)
+    expect(refusedForGood(refusal(status, reason))).toBe(true)
+})
 
 it('says “not in tmux” for a session that is not in a tmux pane, and reads nothing', async () => {
   setFleetTmux({ send: true })

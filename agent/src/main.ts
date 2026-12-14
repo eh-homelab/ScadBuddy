@@ -93,7 +93,7 @@ import { CrudSessionPresence } from './sessions/presence.js'
 import { resolveTabWaits, SessionManager, type SessionManagerDeps, SETTING_MODEL } from './sessions/manager.js'
 import { readStartSettings, wireRuntimeSync } from './sessions/runtimeSync.js'
 import { drainRetains, type MemoryOptions } from './memory/hindsight.js'
-import { shutdown } from './shutdown.js'
+import { shutdown, stopOnce as stopOnceWith, type ShutdownResult } from './shutdown.js'
 import { shutdownTelemetry, traceListener } from './telemetry/runtime.js'
 import { temporalRuntimeOptions } from './telemetry/signals.js'
 import { harnessTools } from './tools/harness.js'
@@ -128,7 +128,7 @@ import { DURABLE_TURNS_DIR, sweepTurnDirs, turnServers } from './temporal/turnSe
 import { SessionClients } from './temporal/sessionClients.js'
 import { type ListedTools, listTurnTools, turnToolActivities, turnToolActivity } from './temporal/turnTools.js'
 import { AgentWorker, workerIdentity } from './temporal/worker.js'
-import { FilePayloadStore, CrudPayloadKeys, subjectDataConverter } from './temporal/payloadCodec.js'
+import { agentDataConverters, FilePayloadStore, CrudPayloadKeys } from './temporal/payloadCodec.js'
 import { DurableGate } from './gate/durable.js'
 import { CrudHttpBodies, CrudSessionBlobs } from './sessions/crudBlobs.js'
 import type { HttpBodiesFor } from './sessions/httpBodies.js'
@@ -691,15 +691,12 @@ const payloadKeys = temporal ? dataKeys : undefined
 const flowBlobs = payloadKeys ? new CrudFlowBlobs(config.backendUrl, payloadKeys, { fetch: crudFetch }) : undefined
 // A session's large payloads are files on the data share, by reference (#2243).
 const payloadStore = config.payloadDir ? new FilePayloadStore(config.payloadDir) : undefined
-const dataConverter = payloadKeys ? subjectDataConverter(payloadKeys, payloadStore) : undefined
-// The worker also moves failures' messages into payloads, so the codec seals them (5c Ruling 11).
-// A worker encodes a forgotten subject's payloads as empty sealed ones; a client refuses them (#10344).
-const workerDataConverter = payloadKeys
-  ? {
-      ...subjectDataConverter(payloadKeys, payloadStore, { forgotten: 'empty' }),
-      failureConverterPath: fileURLToPath(new URL('./temporal/failureConverter.js', import.meta.url)),
-    }
+// The client's converter and the workers' (agentDataConverters says how they differ).
+const converters = payloadKeys
+  ? agentDataConverters(payloadKeys, payloadStore, fileURLToPath(new URL('./temporal/failureConverter.js', import.meta.url)))
   : undefined
+const dataConverter = converters?.client
+const workerDataConverter = converters?.worker
 // Package copies no turn has used for a week (#2395): the shared ones on the payload
 // volume, and this pod's own copies without their http servers. Every hour.
 {
@@ -1362,8 +1359,9 @@ const server = serve({ fetch: (app ?? health!).fetch, hostname: '0.0.0.0', port:
 })
 
 // Drain the listener first (bounded, see shutdown.ts), then the last publishes,
-// then exit: non-zero when the drain timed out and requests were cut.
-let stopping: Promise<void> | undefined
+// then exit: non-zero when the drain timed out and requests were cut, or when a failed worker
+// stopped the service (shutdown.ts exitCode).
+const stopOnce = stopOnceWith(stop, (code) => process.exit(code))
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => void stopOnce())
 }
@@ -1379,22 +1377,16 @@ const stopCredentialWatch = watchCredential(serviceCredential, {
   },
 })
 
-/** One stop for a signal and a failed worker alike. */
-function stopOnce(): Promise<void> {
-  stopping ??= stop()
-  return stopping
-}
-
 /**
  * A Temporal worker that failed while it ran is not started again in this process (AgentWorker
  * `onFailed`, #10344): the service stops as on SIGTERM, and Kubernetes starts the container again.
  */
 function workerFailed(): void {
   console.error('agent: a Temporal worker failed; stopping so the container restarts')
-  void stopOnce()
+  void stopOnce('worker failed')
 }
 
-async function stop(): Promise<void> {
+async function stop(): Promise<ShutdownResult> {
   stopCredentialWatch()
   stopTabHosting()
   stopSweeper?.()
@@ -1486,5 +1478,5 @@ async function stop(): Promise<void> {
   // The last spans (this shutdown's turns among them), within 2 s of the
   // pod's grace period. Without --import no SDK started and this is a no-op.
   await shutdownTelemetry()
-  process.exit(result === 'clean' ? 0 : 1)
+  return result
 }

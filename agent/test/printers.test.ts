@@ -180,6 +180,19 @@ describe('printer registry tools (#3823)', () => {
     expect(firstText(updated)).toMatchObject({ preferred_path: 'native' })
   })
 
+  it("turns a printer's camera recording off (#8231)", async () => {
+    const bodies: unknown[] = []
+    server.use(
+      http.patch(`${BACKEND}/api/v1/printers/${ID}`, async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({ ...ROW, camera_recording: false })
+      }),
+    )
+    const updated = await runTool(tool('update_printer'), { printer: ID, camera_recording: false }, ctx())
+    expect(bodies).toEqual([{ camera_recording: false }])
+    expect(firstText(updated)).toMatchObject({ camera_recording: false })
+  })
+
   it('links and unlinks a Bambuddy printer', async () => {
     let linked: unknown
     server.use(

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   CREDENTIAL_LOST_EXIT_MS,
   CREDENTIAL_WAIT_MS,
+  CREDENTIAL_WATCH_EXCHANGE_MS,
   type CredentialSource,
   ExchangeCredential,
   serviceCredentialMiddleware,
@@ -587,6 +588,75 @@ describe('watchCredential', () => {
       await vi.advanceTimersByTimeAsync(120_000)
       expect(checks).toBe(seen)
       expect(onLost).toHaveBeenCalledTimes(1)
+      stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // #10473: the exchange's proof read has no bound, so a current() that never settles, or one
+  // that rejects, must not keep the watch from firing.
+  it.each([
+    ['never settles', () => new Promise<undefined>(() => {})],
+    ['rejects', () => Promise.reject(new Error('proof unreadable'))],
+  ])('calls onLost when current() %s', async (_, current) => {
+    vi.useFakeTimers()
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      let lost = 0
+      const calls = vi.fn(current)
+      const onLost = vi.fn()
+      const stop = watchCredential({ current: calls, lostFor: () => lost }, { onLost, lostAfterMs: 300_000, everyMs: 30_000 })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(onLost).not.toHaveBeenCalled()
+      lost = 300_000
+      await vi.advanceTimersByTimeAsync(30_000 + CREDENTIAL_WATCH_EXCHANGE_MS)
+      expect(onLost).toHaveBeenCalledExactlyOnceWith(300_000)
+      stop()
+      vi.useRealTimers()
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+      vi.useRealTimers()
+    }
+  })
+
+  // #10498: the check that would pass lostAfterMs runs its exchange first, so one that succeeds
+  // in time keeps the process.
+  it('does not call onLost when the exchange of the crossing check succeeds', async () => {
+    vi.useFakeTimers()
+    try {
+      let lost = 0
+      let rescue = false
+      const current = vi.fn(async () => {
+        if (rescue) lost = 0
+        else throw new Error('backend down')
+        return undefined
+      })
+      const onLost = vi.fn()
+      const stop = watchCredential({ current, lostFor: () => lost }, { onLost, lostAfterMs: 300_000, everyMs: 30_000 })
+      lost = 299_999
+      await vi.advanceTimersByTimeAsync(30_000)
+      lost = 300_000
+      rescue = true
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(current).toHaveBeenCalledTimes(2)
+      expect(onLost).not.toHaveBeenCalled()
+      stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('starts no second exchange while one is still running', async () => {
+    vi.useFakeTimers()
+    try {
+      const current = vi.fn(() => new Promise<undefined>(() => {}))
+      const stop = watchCredential({ current, lostFor: () => 0 }, { onLost: () => undefined, everyMs: 30_000 })
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(current).toHaveBeenCalledTimes(1)
       stop()
     } finally {
       vi.useRealTimers()

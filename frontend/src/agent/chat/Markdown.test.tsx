@@ -212,6 +212,28 @@ describe('Markdown', () => {
     expect(container.textContent).toBe('the part.')
   })
 
+  it('keeps an image with an empty alt whole inside emphasis', () => {
+    const { container } = render(<Markdown text="_see ![](/api/v1/jobs/j1/views/a_b.png)_" />)
+    const img = container.querySelector('img')
+    expect(img).toHaveAttribute('src', '/api/v1/jobs/j1/views/a_b.png')
+    expect(img?.closest('em')).not.toBeNull()
+    expect(container.textContent).toBe('see ')
+  })
+
+  it('keeps a bare [](…) inside emphasis whole, as plain text (#10496)', () => {
+    const { container } = render(<Markdown text="_x [](https://h/a_b)_" />)
+    expect(screen.queryByRole('link')).toBeNull()
+    const em = container.querySelector('em')
+    expect(em?.textContent).toBe('x [](https://h/a_b)')
+    expect(container.textContent).toBe('x [](https://h/a_b)')
+  })
+
+  it('leaves a link whose address has an unclosed parenthesis as text', () => {
+    const { container } = render(<Markdown text="[a](https://sb.example/a(b)" />)
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(container.textContent).toBe('[a](https://sb.example/a(b)')
+  })
+
   it('treats an unclosed fence mid-stream as code to the end', () => {
     expect(parseBlocks('text\n```\ncube(')).toEqual([
       { kind: 'para', text: 'text' },

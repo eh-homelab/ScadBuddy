@@ -411,7 +411,7 @@ export const handlers = [
   http.patch('/api/v1/printers/:id', async ({ params, request }) => {
     const id = String(params.id)
     if (!found(id)) return notFound(id)
-    const body = (await request.json()) as Partial<Pick<PrinterRow, 'name' | 'preferred_path'>>
+    const body = (await request.json()) as Partial<Pick<PrinterRow, 'name' | 'preferred_path' | 'camera_recording'>>
     return HttpResponse.json(update(id, body))
   }),
   http.delete('/api/v1/printers/:id', ({ params }) => {

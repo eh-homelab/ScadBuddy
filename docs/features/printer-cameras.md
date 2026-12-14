@@ -17,8 +17,11 @@ A printer qualifies when all four are true (`camera/store.py` `CameraStore.sourc
 - its LAN link has a sealed access code;
 - its last LAN report's `ipcam.rtsp_url` starts with `rtsps://`;
 - its toggle `printers.camera_recording` is on. The default is on. The API's
-  `PATCH /api/v1/printers/{id}` sets it (`printers/models.py` `PrinterPatch`). Phase 1
-  has no UI for it.
+  `PATCH /api/v1/printers/{id}` sets it (`printers/models.py` `PrinterPatch`), from the
+  "Record the camera" switch on a physical printer in Settings › Printers
+  (`frontend/src/components/settings/Printers.tsx`, #8231) or from the agent's
+  `update_printer` (`agent/src/tools/printers.ts`). Off, the printer is not recorded, so
+  its page has no live view either (see "Live view").
 
 ## How it works
 
@@ -232,8 +235,9 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   the proxy does not pass), `camera-live-session-ended` (404: MediaMTX dropped the HLS session;
   the player starts again), `camera-not-recorded` (409 on reconnect; 404 on the live routes).
 - **The player** (`LivePlayer.tsx`). It tries WebRTC first. It falls back to LL-HLS (hls.js,
-  loaded on demand) after 6 s without a connected ICE state, after 6 s of ICE `disconnected`, or
-  at once when the offer is refused or ICE fails. After `HLS_WAIT_MS` of HLS with no frame it
+  loaded on demand) after 6 s without a connected ICE state, after 6 s of ICE `disconnected`,
+  `WEBRTC_FRAME_WAIT_MS` after the first connected ICE state with no frame (#9796; a
+  reconnect keeps that deadline), or at once when the offer is refused or ICE fails. After `HLS_WAIT_MS` of HLS with no frame it
   shows "Camera unavailable" with "Try again". The wait covers a cold edge muxer, which
   answers its first playlist only after a whole segment: up to two key-frame intervals of the
   camera (#9674; the measurements are at `HLS_WAIT_MS`). A fatal HLS error before the first frame is retried
@@ -264,6 +268,28 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   edge path: one per WebRTC session, one for the whole HLS muxer. It is not a count of people.
   Each edge pod reports its own readers (a `pod` label per series), so a printer's total is
   the sum over the pods. The "Live viewers" panel in the "Cameras" row shows it.
+- **Measured on prod** (2026-12-14 UTC, #8210). Method: the Playwright browser on the dev
+  host (on the LAN) opened the H2C's printer page, with an init script that logged each
+  `RTCPeerConnection`'s states and the `<video>` element's `playing` events, and
+  `page.on('response')` for the camera routes; the API pods' `uvicorn.access` logs and the
+  edge's MediaMTX logs for the same times.
+  - **WebRTC media reaches the browser over UDP 8189.** The edge's answer offered host
+    candidates on 127.0.0.1, the pod's IP and 192.168.10.10, the address of that pod's
+    LoadBalancer Service (eh-homelab/clusters
+    `applications/scadbuddy-camera/camera-edge.yaml`), each on UDP 8189. The selected pair
+    was the browser's UDP host candidate to 192.168.10.10:8189: round trip 4 ms, 1680×1080
+    at 30 fps, no packet lost. The WHEP `POST` took 0.65 s, 3.5 s and 6.0 s in three timed
+    tries. With 0.65 s, ICE connected 0.8 s after the `POST` started and the video played
+    after 1.3 s. The 6.0 s answer came after `WEBRTC_WAIT_MS`, so the player went to LL-HLS.
+  - **A live session ends when the relay's pull is cut.** WebRTC played from 09:37:46 to
+    09:39:28 UTC and stopped when the leading relay lost its lease (09:39:25, #10482). The
+    edge had already ended the WHEP session (the player's `DELETE` got 404), and the player
+    went on with LL-HLS.
+  - **An HLS session works across the API pods** (#8024). Session `5d12c110` played from
+    09:39:41 to 09:43:49 UTC. Its requests went through all three API pods (418, 139 and
+    364 answers of 200), and none got 401. It ended with 404
+    `camera-live-session-ended` 4 s after the edge's muxer stopped with
+    `unable to extract DTS: too many reordered frames` (#10492).
 
 ### MediaMTX facts (v1.21.4)
 
@@ -289,7 +315,8 @@ The hooks need `curl`, so the camera images take the release binary on
   `api/streaming.py` (`ClosingStreamingResponse`).
 - Frontend: `frontend/src/components/prints/LivePlayer.tsx`, `hlsLoader.ts`, `JobMedia.tsx`,
   `printers/PrinterCamera.tsx` (`CameraLive`, `CameraFeeds`, `CameraStream`), `src/mocks/features/camera.ts`.
-- Agent: `agent/src/tools/print.ts` `get_printer_camera_state` (`read`) and
+- Agent: `agent/src/tools/printers.ts` `update_printer` (`write`: its `camera_recording` is the
+  toggle), `agent/src/tools/print.ts` `get_printer_camera_state` (`read`) and
   `reconnect_printer_camera` (`write`: it restarts ScadBuddy's own pull and sends nothing to the
   printer, so it needs no approval). The live routes are `NOT_A_TOOL` entries in
   `agent/src/tools/coverage.ts`; an agent reads a frame with `get_printer_camera`.
@@ -342,15 +369,29 @@ The hooks need `curl`, so the camera images take the release binary on
   blocking reload), `test_camera_routes.py`.
 - Player: `frontend/src/components/prints/LivePlayer.test.tsx` (a fake `RTCPeerConnection` and hls.js),
   `printers/PrinterCamera.test.tsx`, and Playwright `frontend/e2e/camera-live.spec.ts` (the fallback to HLS
-  through msw, the 302, the feed list, Reconnect, and no reads after leaving the printer's page).
+  through msw, the 302, the feed list, Reconnect, no reads after leaving the printer's page, and
+  no live view once Settings turns the recording off).
+- The toggle: `frontend/src/components/settings/Printers.test.tsx`, `agent/test/printers.test.ts`,
+  `backend/tests/api/test_printers.py`, `backend/tests/printers/test_store.py`.
 - Images: `ci.yml` job `camera-image` (MediaMTX's version, `curl`, `TZ=UTC`, the refusals,
   MediaMTX on each config, the relay's read user from `MTX_AUTHINTERNALUSERS_0_*`, and the
   edge's: HLS and WHEP answer 401 without or with a wrong password, and 404 with the right one).
 
 ## Limits and known issues
 
-- Phase 0's stream measurements (codec, frame rate, bitrate, keyframe interval, audio, how
-  many RTSP clients the H2C accepts) are not made yet (spec §2).
+- The stream (spec
+  [§2](../superpowers/specs/2026-11-23-printer-camera-recording-design.md#the-stream-phase-0-7327),
+  measured 2026-12-14 on the H2C and the H3C): H.264 High, 1680×1080, 30 fps, a keyframe
+  every 0.998 s, no audio, about 2 Mbit/s, so about 21 GB a day per printer. The H2C
+  accepted nine RTSPS sessions at once with no refusal.
+- When another RTSPS client of the H2C disconnects (Bambu Studio, Handy, an `ffprobe`), the
+  relay's pull can go silent. The relay restarts it after `SILENT_SECONDS` (30 s), so each
+  such event left a gap of about 40 s in the recording (spec §2, #10491).
+- The live edge's LL-HLS muxer stops when the stream's timestamps step back, and every HLS
+  viewer of the printer starts over (#10492).
+- Timelapse parking (spec §2 "Timelapse parking"): the delay from the report's layer change
+  to the park is not measured, nor whether the H2C parks with its own recording off. Both
+  need a print.
 - Liveness does not see a dead task inside a healthy controller: a printer's renewal or
   upload task, a relay feed sender, or the hook server. Each loop logs and goes on after an
   error, so only a bug ends one.
@@ -373,11 +414,13 @@ The hooks need `curl`, so the camera images take the release binary on
   before the end of the lease of its last held answer (`camerarelay.LeaseSeconds` less
   `LEAD_MARGIN` after a renew that wrote). An API that answers no lease call for longer than
   that still moves the lease and drops every pull.
-- Deployment lives in eh-homelab/clusters; the issue that asks for it is drafted with the
-  phase 1 PR. The edge's manifests (the Deployment, two secrets, NetworkPolicies, the UDP
-  port) are not made yet.
-- WebRTC media (UDP 8189) from browsers to the edge is not measured. The player falls back
-  to LL-HLS after 6 s, which needs no UDP.
+- Deployment lives in eh-homelab/clusters (`applications/scadbuddy-camera/`). Each edge
+  pod has its own LoadBalancer Service for UDP 8189 on a LAN address (`camera-edge.yaml`),
+  so WebRTC media reaches only browsers on the LAN (measured from the dev host, "Measured
+  on prod" in "Live view"). A browser off the LAN falls back to LL-HLS after 6 s, which
+  needs no UDP; that path from off the LAN is not measured.
+- The WHEP answer can take longer than `WEBRTC_WAIT_MS`, and the player then plays LL-HLS:
+  6.0 s once on 2026-12-14, 4 s after the relay's lease moved (#10482).
 - hls.js through the real proxy's 302 is proven only against mocks (msw in Playwright). The
   proxy and a real MediaMTX are tested together with an HTTP client (TestClient, which follows
   the 302), not with a browser.

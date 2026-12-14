@@ -352,8 +352,16 @@ export const printerTools: Tool[] = [
   defineTool({
     name: 'update_printer',
     label: 'Edit a printer',
-    description: "Renames a printer or sets its `preferred_path`, how a print reaches it.",
-    input: z.object({ printer, name: z.string().min(1).max(80).optional(), preferred_path: path.optional() }),
+    description:
+      "Renames a printer, sets its `preferred_path` (how a print reaches it), or turns its `camera_recording` " +
+      "on or off. Off, ScadBuddy stops recording that printer's camera and stops its own live view of it. Only " +
+      'a physical printer has a camera to record.',
+    input: z.object({
+      printer,
+      name: z.string().min(1).max(80).optional(),
+      preferred_path: path.optional(),
+      camera_recording: z.boolean().optional().describe("Record the printer's camera (on by default)"),
+    }),
     risk: 'write',
     source: SOURCE,
     routes: ['PATCH /api/v1/printers/{printer_id}'],

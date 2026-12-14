@@ -43,14 +43,14 @@ type TextExpiry struct {
 // Activity is the clearing as the Temporal activity TextExpiryActivity. It also closes the
 // continue records their runs left running (CloseStaleContinues), after the clearing; a failed
 // close is logged and does not fail the activity, so it never holds a text back. It answers
-// how many texts it cleared.
+// how many rows it changed: the sends whose text it cleared and the captures it deleted.
 func (e *TextExpiry) Activity(ctx context.Context) (int64, error) {
 	n, err := clearTexts(ctx, e.Pool)
 	if err != nil {
 		return 0, err
 	}
 	if n > 0 {
-		slog.InfoContext(ctx, "the texts of expired tmux sends cleared", "texts", n)
+		slog.InfoContext(ctx, "expired tmux sends' texts cleared and captures deleted", "rows", n)
 	}
 	if err := CloseStaleContinues(ctx, e.Pool); err != nil {
 		slog.WarnContext(ctx, "the stuck continue records could not be closed", "error", err)

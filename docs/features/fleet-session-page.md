@@ -37,7 +37,10 @@ these tabs:
   (`session/ansi.ts` turns the SGR sequences into styled text and drops every other escape
   sequence; nothing renders as HTML). It is read-only: typing stays "Type" on the Context tab.
   While the tab is open it reads core's `tmux-capture` again 2 seconds after each answer
-  (`PANE_POLL_MS`), and fleetd answers at its next `--interval` poll. It has the send's rules,
+  (`PANE_POLL_MS`), and fleetd answers at its next `--interval` poll. Each open tab reads as a
+  view of its own (`view_id`), so two tabs of one pane each get every frame (#10356). A refusal
+  the next read cannot change (`api/fleetTmux.ts` `refusedForGood`: a 4xx but a full queue or a
+  limit) stops the reads until the tab opens again. It has the send's rules,
   and says why it shows no pane in the same way: not in tmux (ended, or in no pane), the
   setting `fleet_tmux_send` off, or another person's machine. A failed capture says fleetd's
   reason (pane gone), and 30 seconds with no answer (`PANE_OFFLINE_MS`) says the machine may be

@@ -88,6 +88,30 @@ describe('PrintersPanel (#3823)', () => {
     await waitFor(() => expect(printersState()[1]!.preferred_path).toBe('native'))
   })
 
+  it("turns a printer's camera recording off and on (#8231)", async () => {
+    const { user } = renderPage(<PrintersPanel />)
+    const garage = await screen.findByRole('listitem', { name: GARAGE })
+    const toggle = within(garage).getByRole('switch', { name: 'Record the camera of Garage' })
+    expect(toggle).toBeChecked()
+    // Not user-only: the agent's `update_printer` sets it too.
+    expect(isUserOnly(toggle)).toBe(false)
+
+    await user.click(toggle)
+    await waitFor(() => expect(printersState()[1]!.camera_recording).toBe(false))
+    await waitFor(() => expect(toggle).not.toBeChecked())
+
+    await user.click(toggle)
+    await waitFor(() => expect(printersState()[1]!.camera_recording).toBe(true))
+  })
+
+  it('offers no camera recording toggle on a virtual printer (#8231)', async () => {
+    const { user } = renderPage(<PrintersPanel bambuddyConfigured />)
+    await screen.findByRole('listitem', { name: GARAGE })
+    await user.click(screen.getByRole('button', { name: 'Import from Bambuddy' }))
+    const virtual = await screen.findByRole('listitem', { name: 'Printer H2C Virtual' })
+    expect(within(virtual).queryByRole('switch')).toBeNull()
+  })
+
   it('links a discovered Bambuddy printer and disables one without a serial', async () => {
     const { user } = renderPage(<PrintersPanel />)
     const garage = await screen.findByRole('listitem', { name: GARAGE })
