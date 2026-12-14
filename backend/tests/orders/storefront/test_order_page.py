@@ -32,7 +32,12 @@ from scadbuddy.orders.storefront import order_page
 from scadbuddy.orders.storefront.accounts import SignedIn, account_owns_order, attach_order
 from scadbuddy.orders.storefront.links import revoke_order_links
 from scadbuddy.orders.storefront.mail import issue_link
-from scadbuddy.orders.storefront.order_page import ITEM_WORDS, ORDER_WORDS, customer_file_key
+from scadbuddy.orders.storefront.order_page import (
+    ACCEPTED_DESIGN_WORDS,
+    ITEM_WORDS,
+    ORDER_WORDS,
+    customer_file_key,
+)
 from scadbuddy.orders.storefront.visitors import VisitorStore, visitor_actor
 from scadbuddy.orders.storefront.wire import CustomerOrderView
 from scadbuddy.payments import store as payments
@@ -583,6 +588,22 @@ def test_two_answers_to_one_revision(api: TestClient, crud: CrudCaller) -> None:
     other = made.reader.answer(rev.id, "changes_requested", "bigger", key="tab-2")
     assert other.status_code == 409 and slug(other) == "revision_answered"
     assert newest(api, a).answer == "accepted"
+
+
+def test_an_accepted_design_says_the_shop_prices_it_next(api: TestClient, crud: CrudCaller) -> None:
+    """#8700: an item whose design the customer accepted no longer says the shop works on
+    the design."""
+    made = make_order(api, crud, count=2, approval="design_first")
+    a, _b = items_of(api, made)
+    assert made.reader.answer(newest(api, a).id, "accepted", key="k1").status_code == 200
+    # As on ORD-2026-27: the shop has not priced the accepted design yet.
+    with _orders(api).store.transaction() as conn:
+        conn.execute("UPDATE order_items SET status = 'draft' WHERE id = %s", (a.id,))
+
+    shown = {item["id"]: item["status"] for item in made.reader.view().json()["items"]}
+
+    assert shown[str(a.id)] == ACCEPTED_DESIGN_WORDS
+    assert shown[str(_b.id)] == ITEM_WORDS["quoted"]
 
 
 def test_asking_for_changes_needs_a_note(api: TestClient, crud: CrudCaller) -> None:

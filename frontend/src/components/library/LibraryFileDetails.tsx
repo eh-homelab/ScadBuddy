@@ -114,29 +114,40 @@ export function LibraryFileDetails({
       title={file ? <span className="break-all">{file.filename}</span> : `File #${fileId}`}
       actions={
         file && (
-        <div className="flex flex-wrap items-center gap-2">
-          {file.printable && (
-            <Button size="sm" onClick={() => onPrint(file)}>
-              <PrinterIcon /> Print
+          // #9875 — Delete stands apart at the row's far end, outside the buttons that wrap,
+          // so it stays on Print's line, away from the action a person opens the drawer for (e2e/library.spec.ts "keeps the details' Delete off Print's line…").
+          <div className="flex items-start gap-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              {file.printable && (
+                <Button size="sm" onClick={() => onPrint(file)}>
+                  <PrinterIcon /> Print
+                </Button>
+              )}
+              <BlobDownload
+                url={api.libraryFileUrl(file.id)}
+                filename={file.filename}
+                className="h-7 gap-1 rounded-md border px-2.5 text-[0.8rem] text-foreground no-underline hover:bg-muted hover:no-underline"
+              >
+                <DownloadIcon /> Download
+              </BlobDownload>
+              <Button size="sm" variant="outline" disabled={actionsDisabled} onClick={() => onRename(file)}>
+                <PencilIcon /> Rename
+              </Button>
+              <Button size="sm" variant="outline" disabled={actionsDisabled} onClick={() => onTransfer(file, 'move')}>
+                <FolderInputIcon /> Move to…
+              </Button>
+            </div>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="Delete"
+              title="Delete"
+              onClick={() => onDelete(file)}
+              className="text-muted-foreground hover:text-destructive"
+            >
+              <Trash2Icon />
             </Button>
-          )}
-          <BlobDownload
-            url={api.libraryFileUrl(file.id)}
-            filename={file.filename}
-            className="h-7 gap-1 rounded-md border px-2.5 text-[0.8rem] text-foreground no-underline hover:bg-muted hover:no-underline"
-          >
-            <DownloadIcon /> Download
-          </BlobDownload>
-          <Button size="sm" variant="outline" disabled={actionsDisabled} onClick={() => onRename(file)}>
-            <PencilIcon /> Rename
-          </Button>
-          <Button size="sm" variant="outline" disabled={actionsDisabled} onClick={() => onTransfer(file, 'move')}>
-            <FolderInputIcon /> Move to…
-          </Button>
-          <Button size="sm" variant="destructive" onClick={() => onDelete(file)}>
-            <Trash2Icon /> Delete
-          </Button>
-        </div>
+          </div>
         )
       }
     >

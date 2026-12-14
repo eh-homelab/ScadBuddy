@@ -342,7 +342,9 @@ export function pricePlates(
   }
   if (Number(rules.machine_rate_per_hour)) {
     const seconds = plates.reduce((sum, plate) => sum + plate.print_seconds, 0)
-    const hours = Math.round((seconds / 3600) * 100) / 100
+    const rounded = Math.round((seconds / 3600) * 100) / 100
+    // As the backend's `orders/pricing.py` `price`: a run that rounds to zero is under 0.01 h.
+    const hours = rounded || !seconds ? String(rounded) : '< 0.01'
     const amount = toMinor((seconds / 3600) * Number(rules.machine_rate_per_hour), exponent)
     lines.push({ kind: 'machine_time', label: `Machine time, ${hours} h at ${rules.machine_rate_per_hour} per hour`, quantity: 1, unit_minor: amount, amount_minor: amount })
   }

@@ -65,6 +65,7 @@ function slot(tray_id: number, values: Partial<SlotView>): SlotView {
     nozzle_diameter: '0.4',
     rfid: false,
     preset_mismatch: false,
+    saved_preset_stale: false,
     ...values,
   }
 }

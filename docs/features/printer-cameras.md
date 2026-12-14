@@ -10,7 +10,9 @@ records and indexes only. Phase 3
 view" below). Phase 2 ([#7329](https://github.com/eh-homelab/ScadBuddy/issues/7329)) keeps a
 print recording for each print (see "Print recordings" below); its playback comes in a second
 part. Phase 4 ([#7331](https://github.com/eh-homelab/ScadBuddy/issues/7331)) makes each
-print's timelapse from that footage (see "Timelapses" below). Retention is phase 5 (spec
+print's timelapse from that footage (see "Timelapses" below), and phase 5
+([#7333](https://github.com/eh-homelab/ScadBuddy/issues/7333)) deletes the footage no print
+needs (see "Footage retention" below) (spec
 [§9](../superpowers/specs/2026-11-23-printer-camera-recording-design.md#9-phases-each-one-issue-under-one-new-epic)).
 
 A printer qualifies when all four are true (`camera/store.py` `CameraStore.sources`):
@@ -343,7 +345,7 @@ Its video is the camera footage of its time range; no bytes are copied.
   each API start, while the setting `camera_builtin_flows` is on (the default;
   `SCADBUDDY_CAMERA_BUILTIN_FLOWS`), the printers component registers it as the order flow
   is registered (`flows/builtin.py` `ensure_builtin`), with an event trigger on
-  `print.recording.ended` that it makes once, at the first registration. A new build's
+  `print.recording.ended` that it makes once: the first start that finds a version the build wrote and no `builtin_flow_triggers` row for the flow makes it (`TriggerStore.make_builtin`). A new build's
   version moves only the triggers the build made; a person's edit of the flow stops that.
   A run waits for the tail (`camera_print_tail_seconds`) plus 30 s for the last segments'
   index, then calls the agent tool `print_video_produce` (core's
@@ -362,7 +364,7 @@ Its video is the camera footage of its time range; no bytes are copied.
   `GET /api/v1/prints/recordings?printer_id=&link=&limit=&cursor=` (newest first; `link` is
   `<kind>:<ref>`, a print run, an order attempt or a Bambuddy archive) and
   `GET /api/v1/prints/recordings/{id}`. A deleted recording is not served.
-- **Footage in use** (the rule the retention sweep, phase 5, keeps to). A segment is in use
+- **Footage in use** (the rule "Footage retention" keeps to). A segment is in use
   when a kept recording (`deleted_at` null) covers it: once its video is produced,
   `[video_from, video_to]`; before, `[started_at - lead, coalesce(ended_at, infinity) +
   tail]`, with the lead and tail of the settings below.
@@ -428,8 +430,8 @@ Its video is the camera footage of its time range; no bytes are copied.
   again), reading each over a presigned GET and writing ffmpeg's output into a multipart
   upload, so no copy lands on its disk. The file is
   `<prefix>/camera-exports/<recording id>/<export id>.mp4`, where the export id is the
-  SHA-256 of the segment keys: a second download of the same video signs the file that
-  exists, and each build first deletes the exports older than a day. The answer is a
+  SHA-256 of the segment keys: a second download of the same video within a day signs the file that
+  exists (an older one is built again), and each build first deletes the exports older than a day plus the longest URL life (`export.py` `EXPORT_KEEP` plus `URL_LIFE`, 6 hours). The answer is a
   presigned GET for 1 hour with `Content-Disposition: attachment`. All asks for one file join
   one activity (its id is the export id); a request that joined another request's run
   cannot open that run's sealed answer, so it starts the activity again, which finds the file.
@@ -512,6 +514,35 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   "Download video".
 - **Agent.** `print_timelapse_make` (write; `again`) and `get_print_recording` (read),
   `agent/src/tools/printRecordings.ts`.
+## Footage retention
+
+- **Settings** (Settings, Printing): `camera_footage_retention_seconds` (default 7 days) keeps
+  footage that no print uses that long; `camera_print_video_retention_seconds` (default empty)
+  keeps a print recording's footage that long after the print ended. Empty keeps all, and an
+  empty value beats the deployment's until it is reset. Both are at least a day. The help names
+  the cost: about 21.5 GB a day per H2C (spec §2).
+- **The sweep** (Go, `tools/go/core/internal/camerafootage`, README "Camera footage retention
+  (#7333)"). Core runs it on Temporal Schedules while it serves the area `print-recordings` with
+  Temporal and `SCADBUDDY_CAMERA_PRESIGN_KEY`: every hour, the recordings no longer kept
+  (deleted, or past the video retention) lose their `timelapse` attachments, and each printer's
+  segments that overlap no kept recording's range and that started before the footage retention
+  are deleted, oldest first, a batch at a time. The objects go first, then the rows of the keys the
+  recorder answered as deleted. A key that is already gone counts as deleted; a crash between
+  the two leaves rows that the next pass deletes. A key the bucket does not delete waits for the
+  next pass, and the pass goes on to the printer's later segments; a batch the recorder refuses
+  for good skips that printer until the next pass. Every day, the orphan pass lists the camera
+  folder and deletes each segment object more than a day old that has no row.
+- **The deletes** run on the recorders, which hold the camera bucket's keys: the activities
+  `camera_delete` and `camera_list` (`backend/scadbuddy/camera/footage.py`) on the queue
+  `camera`. Their requests and answers are sealed under a key derived from the presign secret
+  with a label of their own, and the activity's name in the associated data
+  (`camera/footage_seal.py`, Go `camerafootage/seal.go`), so a Temporal client without the
+  secret can neither ask for a delete or a listing nor read an answer. The recorder refuses any
+  key outside its camera folder, any key that is not a segment's, and any segment that started
+  less than a day ago (`footage.py` `MIN_AGE_S`).
+- **Space**: the camera bucket keeps versions, and a deleted object's noncurrent version expires
+  after 30 days (eh-homelab/clusters `infra/digitalocean/scadbuddy/buckets.tf`), so the space
+  comes back about 30 days after the delete.
 
 ## Code
 
@@ -530,6 +561,9 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   flows `camera/builtin_flows.py`, registered by `printers/component.py`; the timelapse's
   attach step `camera/timelapse_attach.py`; the agent tools `print_video_produce`,
   `print_timelapse_make` and `get_print_recording` (`agent/src/tools/printRecordings.ts`).
+- Footage retention: `tools/go/core/internal/camerafootage` (`sweep.go`, `orphans.go`,
+  `recorder.go`, `seal.go`, `schedule.go`); the recorders' activities
+  `backend/scadbuddy/camera/footage.py` and `footage_seal.py`.
 - API side: `backend/scadbuddy/camera/store.py` (`CameraStore`), `models.py`,
   `backend/scadbuddy/api/crud_camera.py`, `api/crud_camera_relay.py`; the callers in
   `auth/exchange.py` `SERVICE_ACCOUNTS` (`scadbuddy-camera`, `scadbuddy-camera-relay`,
@@ -576,7 +610,9 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   `scadbuddy_camera_stall_releases_total`. All are per printer. The edge (`camera/edge.py`
   `ViewersCollector`) sets `scadbuddy_camera_viewers`, read from MediaMTX's path list at
   each scrape. The "Cameras" row of `deploy/grafana/scadbuddy-printing.json` shows them
-  all but the stall releases.
+  all but the stall releases. Core's sweep counts `scadbuddy.camera.footage.deleted.objects`,
+  `….deleted.bytes`, `….released.timelapses`, `….orphans.found`, `….orphans.deleted` and
+  `….orphans.deleted.bytes`.
 
 ## Tests
 
@@ -601,6 +637,11 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   recorded attempt), `tools/go/core/internal/printrecordings/timelapse_test.go` (the route,
   the workflow and each step's refusals), `agent/test/printRecordings.test.ts`, and the
   pages `RecordingPage.test.tsx` and `PrintDetailPage.test.tsx`.
+- Footage retention: `backend/tests/camera/test_footage.py` (the recorders' activities: the
+  deletes, the listing, each refusal, the seal's vectors), `tools/go/core/internal/camerafootage`
+  (the in-use ranges, the order and batches, a crash between bucket and index, a missing object,
+  the orphan pass, the timelapse release, the seal, a rogue start that names keys),
+  `backend/tests/api/test_settings.py`.
 - API proxy: `backend/tests/api/test_camera_live.py` (a mock edge, and one walk through the proxy
   to a real MediaMTX edge: `index.m3u8`, its redirect, the variant, the init and a segment, and one
   blocking reload), `test_camera_routes.py`.
@@ -635,7 +676,10 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   error, so only a bug ends one.
 - After MediaMTX's container restarts alone, recording stops until the controller's probe
   fails enough times to restart it (3 failures, 10 s apart, in the README's probe numbers).
-- No retention: nothing is deleted until phase 5.
+- A recording past `camera_print_video_retention_seconds` stays in the list and on its print's
+  page; once the sweep has deleted its footage, its playlist has no segments.
+- Footage retention needs core's area `print-recordings` with Temporal and the presign
+  secret; without them nothing is deleted, and core logs a warning at start.
 - A restart of the relay that leads moves the lease (#8717): a short gap in every printer's
   recording, the standby's next lease call (within `relay.py` `LEASE_TICK`) plus the printer's RTSPS reconnect, not
   measured on prod. A leader that crashes keeps the lease until it runs out, up to

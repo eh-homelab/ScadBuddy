@@ -340,16 +340,18 @@ class RenderChecks:
         except WorkerVersionError as mismatch:
             # Begun again later (`RETRY_FAILED_AFTER`), when the rollout has ended, at most
             # `MISMATCH_ATTEMPTS` times. Each one is logged: a worker that stays on another
-            # version shows as this line repeating, and then as the error below.
+            # version shows as this line repeating, and then as the error below, which only
+            # the check that ended the row at the ceiling logs: a later check of the same
+            # file (a second output of it) ends nothing.
             logger.warning(
                 "a mesh check waits for a render worker at analysis version %s: %s",
                 ANALYSIS_VERSION,
                 mismatch,
                 extra={"output": output_id},
             )
-            await self._end(sha256, Verdict(state="failed", detail=VERSION_MISMATCH))
+            ended = await self._end(sha256, Verdict(state="failed", detail=VERSION_MISMATCH))
             tried = await asyncio.to_thread(self.store.mismatch_attempts, sha256, VERSION)
-            if tried >= MISMATCH_ATTEMPTS:
+            if ended and tried >= MISMATCH_ATTEMPTS:
                 logger.error(
                     "a mesh check is not begun again: no render worker answered at "
                     "analysis version %s in %d tries",
@@ -380,11 +382,12 @@ class RenderChecks:
         least = await asyncio.to_thread(self._settings.get, RENDER_MESH_CHECK_SEVERITY)
         await self._end(sha256, _verdict(reports, least))
 
-    async def _end(self, sha256: str, verdict: Verdict) -> None:
+    async def _end(self, sha256: str, verdict: Verdict) -> bool:
         ended = await asyncio.to_thread(self.store.finish, sha256, VERSION, verdict)
         # Only the write that ended the check announces it: one notice per file.
         if ended and verdict.state == "open":
             emit(self._events, NeedsYouChanged(source="mesh_checks"))
+        return ended
 
     async def adopt(self) -> None:
         """Give each check whose output was deleted another output of the same file

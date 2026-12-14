@@ -6,7 +6,6 @@ from __future__ import annotations
 import dataclasses
 import logging
 import threading
-import time
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -420,11 +419,12 @@ def test_repinning_and_removing_checkouts_publish_their_events(
 
 @pytest.fixture
 def short_pins(app: FastAPI) -> None:
-    """``library_pin`` with a 2 s run timeout; before the app starts, so its worker
-    serves the kind as replaced."""
+    """``library_pin`` with a short run timeout; before the app starts, so its worker
+    serves the kind as replaced. #10558: the timeout stays under the route's
+    ``COMMAND_ANSWER_DEADLINE``, so the route answers the run's failure, not a 202."""
     state: AppState = getattr(app.state, STATE_ATTR)
     ops = state.components.get(OPERATIONS)
-    pin = dataclasses.replace(ops.kinds["library_pin"], run_timeout=timedelta(seconds=2))
+    pin = dataclasses.replace(ops.kinds["library_pin"], run_timeout=timedelta(seconds=6))
     state.components.override(
         OPERATIONS, dataclasses.replace(ops, kinds={**ops.kinds, "library_pin": pin})
     )
@@ -455,15 +455,27 @@ def test_a_pin_that_lands_after_its_run_was_cancelled_still_publishes(
     )
     app.dependency_overrides[get_libraries] = lambda: store
     state.libraries = store
+    # #10567: cloned here, before the run, which takes this pin at once. A cancel
+    # during the run's clone would stop it before `pin_library`, so the run's
+    # timeout must count only the held pin below, however slow a clone is.
+    cloned = store.resolve("BOSL2", url=url, ref="v1")
+    monkeypatch.setattr(store, "resolve", lambda *args, **kwargs: cloned)
     pin_library = state.catalogue.pin_library
 
+    released = threading.Event()
+
     def slow_pin(*args: Any, **kwargs: Any) -> Any:
-        time.sleep(12)  # past the 2 s timeout and the heartbeat that delivers it
+        # #10558: held until the route has answered the run's failure, so the pin lands
+        # after the run's timeout.
+        released.wait(timeout=120)
         return pin_library(*args, **kwargs)
 
     monkeypatch.setattr(state.catalogue, "pin_library", slow_pin)
 
-    response = client.put(f"/api/v1/models/{mine}/libraries/BOSL2", json={}, headers=press())
+    try:
+        response = client.put(f"/api/v1/models/{mine}/libraries/BOSL2", json={}, headers=press())
+    finally:
+        released.set()
     assert response.status_code == 500, response.text
     assert "may have been done" in response.json()["detail"]
     events.wait_for_kind("model.updated", timeout=40)

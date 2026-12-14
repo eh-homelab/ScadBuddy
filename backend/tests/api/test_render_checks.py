@@ -513,7 +513,9 @@ def test_a_check_of_another_analysis_version_stops_at_its_own_ceiling(
     monkeypatch.setattr(mesh_check, "ANALYSIS_VERSION", ANALYSIS_VERSION + 1)
     monkeypatch.setattr(checks_module, "RETRY_FAILED_AFTER", timedelta(0))
     monkeypatch.setattr(checks_module, "MISMATCH_ATTEMPTS", 1)
-    for _ in range(2):
+    # The third check begins nothing (#10528): it measures the file again, as a second
+    # output of it would, and logs no second error.
+    for _ in range(3):
         _check_now(remote_client, output_id)
         check = _ok(remote_client.get(f"{CHECKS}/{output_id}"))["check"]
         assert (check["state"], check["detail"]) == ("failed", "version_mismatch")
@@ -531,3 +533,49 @@ def test_a_check_of_another_analysis_version_stops_at_its_own_ceiling(
     _check_now(remote_client, output_id)
     check = _ok(remote_client.get(f"{CHECKS}/{output_id}"))["check"]
     assert (check["state"], check["detail"]) == ("failed", "version_mismatch")
+
+
+def test_the_ceiling_retry_run_again_on_its_pending_row_logs_the_error(
+    remote_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#10534 review: the retry that reaches `MISMATCH_ATTEMPTS` raises before it is
+    measured, and `check` runs it again on the row it left pending, which `begin` does
+    not begin again. The write that ends the row at the ceiling logs the error, once."""
+    from scadbuddy.workflows import mesh_check
+
+    def unique(path: Path) -> None:
+        box = trimesh.creation.box(extents=(10, 10, 5 + int.from_bytes(os.urandom(2)) / 1000))
+        write_bambu_3mf([ColourPart(1, "Color 1", "#FF0000", box)], path, thumbnails=None)
+
+    created = remote_client.post(
+        "/api/v1/models", json={"name": "Widget", "source": "width = 10;\n"}, headers=press()
+    )
+    output_id = _unchecked_output(remote_client, _ok(created, 201)["slug"], unique)
+    monkeypatch.setattr(mesh_check, "ANALYSIS_VERSION", ANALYSIS_VERSION + 1)
+    monkeypatch.setattr(checks_module, "RETRY_FAILED_AFTER", timedelta(0))
+    monkeypatch.setattr(checks_module, "MISMATCH_ATTEMPTS", 1)
+    monkeypatch.setattr(checks_module, "RETRY_DELAYS", (0.0,))
+    _check_now(remote_client, output_id)
+
+    measured = RenderChecks._measured
+    raised: list[str] = []
+
+    async def unanswered_once(self: RenderChecks, meta: Any, sha256: str) -> Any:
+        if not raised:
+            raised.append(sha256)
+            raise RuntimeError("the render worker did not answer")
+        return await measured(self, meta, sha256)
+
+    monkeypatch.setattr(RenderChecks, "_measured", unanswered_once)
+    _check_now(remote_client, output_id)
+    assert raised
+    check = _ok(remote_client.get(f"{CHECKS}/{output_id}"))["check"]
+    assert (check["state"], check["detail"]) == ("failed", "version_mismatch")
+    stopped = [
+        row
+        for row in caplog.records
+        if "is not begun again" in row.getMessage() and getattr(row, "output", None) == output_id
+    ]
+    assert [row.levelname for row in stopped] == ["ERROR"]

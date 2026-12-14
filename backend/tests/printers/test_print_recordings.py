@@ -219,6 +219,36 @@ def test_a_run_started_long_before_is_not_linked(
     assert event["run_id"] is None
 
 
+def test_a_long_job_name_is_one_recording_and_keeps_its_links(
+    printers_with_kek: PrinterStore, pg_pool: PgPool
+) -> None:
+    """#10513: a name past `SUBTASK_MAX` is stored cut; each report and each link compares
+    the cut name, so the job stays one recording and links its run and archive."""
+    pid = _linked(printers_with_kek)
+    job = "x" * (recordings.SUBTASK_MAX + 100)
+    run_id = "c" * 32
+    lan = [{"subtask_name": job, "started_at": (_at(5)).isoformat()}]
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO print_runs (id, output_id, idempotency_key, status, result, printer)"
+            " VALUES (%s, 'out', 'key', 'succeeded', %s, %s)",
+            (run_id, json.dumps({"lan": lan}), pid),
+        )
+        conn.execute(
+            "INSERT INTO lan_print_archives (archive_id, run_id, subtask_name) VALUES (79, %s, %s)",
+            (run_id, job),
+        )
+    reports = PrinterReportStore(pg_pool)
+    reports.put(pid, _report("RUNNING", job=job, layer_num=1), _at(10))
+    reports.put(pid, _report("RUNNING", job=job, layer_num=2), _at(20))
+    reports.put(pid, _report("FINISH", job=job, layer_num=2), _at(50))
+    [done] = _recordings(pg_pool, pid)
+    assert done["subtask_name"] == job[: recordings.SUBTASK_MAX]
+    assert (done["started_at"], done["ended_at"], done["end_state"]) == (_at(10), _at(50), "FINISH")
+    [event] = _ended_events(pg_pool)
+    assert (event["run_id"], event["archive_id"]) == (run_id, "79")
+
+
 def test_a_failed_recording_step_never_fails_the_report(
     printers_with_kek: PrinterStore, pg_pool: PgPool, monkeypatch: pytest.MonkeyPatch
 ) -> None:

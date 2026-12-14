@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -125,7 +126,9 @@ func playlistOf(ctx context.Context, pool *pgxpool.Pool, signer Signer, w window
 	if signer == nil {
 		return nil, unsigned()
 	}
-	segs, err := segmentsIn(ctx, pool, w.printer, w.from, w.to)
+	read, cancel := context.WithTimeout(ctx, readTimeout)
+	segs, err := segmentsIn(read, pool, w.printer, w.from, w.to)
+	cancel()
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +151,9 @@ func recordingPlaylist(r *http.Request, pool *pgxpool.Pool, signer Signer) (any,
 	if !crud.IsUUID(id) {
 		return nil, notFound()
 	}
-	w, err := recordingWindow(r.Context(), pool, id, time.Now())
+	read, cancel := context.WithTimeout(r.Context(), readTimeout)
+	w, err := recordingWindow(read, pool, id, time.Now())
+	cancel()
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +271,8 @@ func produce(r *http.Request, pool *pgxpool.Pool) (any, error) {
 	if r.ContentLength != 0 {
 		dec := json.NewDecoder(r.Body)
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&ask); err != nil {
+		// A chunked request has no length; an empty one is the default bounds too.
+		if err := dec.Decode(&ask); err != nil && !(r.ContentLength < 0 && errors.Is(err, io.EOF)) {
 			return nil, httpx.Invalid(httpx.Issue{Loc: []string{"body"}, Msg: "not a video's bounds"})
 		}
 	}

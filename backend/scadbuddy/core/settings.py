@@ -363,6 +363,17 @@ class Settings(BaseSettings):
     # #7331: a print timelapse's frame rate, one frame per layer change. Read by core's
     # workflow `PrintTimelapse` at each make.
     camera_timelapse_fps: int = Field(default=30, ge=1, le=120)
+    # #7333 (spec 2026-11-23 §6.6, D3): how long footage no kept print recording uses is
+    # kept, and how long after its end a print recording keeps its footage. ``None`` (a
+    # cleared value) keeps it all. Read by core's footage sweep
+    # (`tools/go/core/internal/camerafootage`), at least a day: the recorders delete no
+    # segment younger than that (`camera/footage.py` `MIN_AGE_S`).
+    camera_footage_retention_seconds: int | None = Field(
+        default=7 * 86400, ge=86400, le=3650 * 86400
+    )
+    camera_print_video_retention_seconds: int | None = Field(
+        default=None, ge=86400, le=3650 * 86400
+    )
     # SCADBUDDY_SLICER_BACKEND: who slices a print: Bambuddy, or the `scadbuddy-slicer`
     # worker on `temporal_task_queue_slicer` (`native`, which needs a content store).
     slicer_backend: Slicer = "bambuddy"
@@ -1502,6 +1513,9 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "camera_print_tail_seconds": "live",
         # Read by core at each timelapse make (#7331).
         "camera_timelapse_fps": "live",
+        # Read by core's footage sweep at each pass (#7333).
+        "camera_footage_retention_seconds": "live",
+        "camera_print_video_retention_seconds": "live",
         # Read from the store by every slice's start.
         "slicer_backend": "live",
         # The store settings, re-read by every process on each change it reads

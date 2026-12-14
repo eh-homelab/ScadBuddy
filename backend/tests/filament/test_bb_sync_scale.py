@@ -371,7 +371,12 @@ async def test_the_in_process_pass_waits_out_a_busy_sync(pg_pool: PgPool) -> Non
     assert report.updated == len(writes)
     assert waits == [InProcessFilamentSync.BUSY_BACKOFF_S]
 
-    # The plan waits out a busy sync too, with its own arguments (#6957 review).
+    # The plan waits out a busy sync too, with its own arguments (#6957 review). It plans
+    # over a snapshot read after the results: the seen copies those stored carry the
+    # wall clock, and a copy newer than the snapshot's `read_at` stands over its listing
+    # (F11), so planning over `made.snap` gave three writes or none by how long the
+    # round took (#10532). An hour's margin also covers a wall clock that steps back.
+    later = made.snap.model_copy(update={"read_at": datetime.now(UTC) + timedelta(hours=1)})
     waits.clear()
     with _sync_held(pg_pool) as (release, freed):
 
@@ -387,7 +392,7 @@ async def test_the_in_process_pass_waits_out_a_busy_sync(pg_pool: PgPool) -> Non
             clock=lambda: now[0],
             sleep=frees_it_again,
         )
-        planned = await sync.plan(made.snap, 3)
+        planned = await sync.plan(later, 3)
     assert waits == [InProcessFilamentSync.BUSY_BACKOFF_S]
     assert len(planned.writes) == 3
     assert planned.pass_id is not None

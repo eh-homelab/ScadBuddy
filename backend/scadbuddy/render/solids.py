@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
+import numpy as np
 import trimesh
+from opentelemetry import trace
 
 from scadbuddy.core.config import Config
 from scadbuddy.core.tracing import span
@@ -85,8 +88,134 @@ def solid_mesh(path: Path) -> trimesh.Trimesh | None:
     if not meshes:
         return None
     if len(meshes) == 1:
-        return meshes[0]
-    return cast(trimesh.Trimesh, trimesh.util.concatenate(meshes))
+        return apart_where_touching(meshes[0])
+    return apart_where_touching(cast(trimesh.Trimesh, trimesh.util.concatenate(meshes)))
+
+
+def _root(group: dict[int, int], face: int) -> int:
+    """The face that stands for ``face``'s group (union-find, with path halving)."""
+    while group[face] != face:
+        group[face] = group[group[face]]
+        face = group[face]
+    return face
+
+
+def apart_where_touching(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """``mesh`` with each vertex that closed surfaces only touch at given one copy per
+    surface, so every edge is two triangles' by the mesh's own vertex indices (#10176).
+
+    Manifold keeps solids that touch along an edge apart, but OpenSCAD's 3MF export
+    gives them one set of vertices: two cubes of one colour that share an edge came
+    out of the wrapper render with that edge on four triangles (measured 2026-12-14,
+    the Dockerfile's base image, ``--backend=Manifold``). A slicer counts edges by
+    index and reports it non-manifold, as the analysis does
+    (`render/geometry.py` `edge_kinds`). With a copy per surface the edge is two
+    edges of two triangles each, one per solid, which the analysis counts as
+    touching: no defect, and no change to any coordinate.
+
+    The triangles round a vertex are split into the groups that their edges from the
+    vertex join: an edge of two triangles joins both, and an edge of more joins its
+    triangles in pairs by `_pairs_round_edge`. The groups depend only on the faces as
+    given, never on the order the vertices are visited in. Each group after the first
+    gets a copy of the vertex."""
+    faces = np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3)
+    if len(faces) == 0:
+        return mesh
+    sides = np.sort(np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1)
+    # One integer per edge: a 1-D unique is several times faster than a row unique.
+    base = int(faces.max()) + 1
+    keys, uses = np.unique(sides[:, 0] * base + sides[:, 1], return_counts=True)
+    pinched = np.unique(np.stack(np.divmod(keys[uses > 2], base)))
+    if len(pinched) == 0:
+        return mesh
+    vertices = np.asarray(mesh.vertices, dtype=np.float64).reshape(-1, 3)
+    added: list[int] = []
+    split = faces.copy()
+    corners = faces.reshape(-1)
+    order = np.argsort(corners, kind="stable")
+    starts = np.searchsorted(corners[order], pinched, side="left")
+    ends = np.searchsorted(corners[order], pinched, side="right")
+    for vertex, start, end in zip(pinched.tolist(), starts, ends, strict=True):
+        around = sorted({int(corner) // 3 for corner in order[start:end]})
+        group = {face: face for face in around}
+        by_end: dict[int, list[int]] = {}
+        for face in around:
+            for other in faces[face].tolist():
+                if other != vertex:
+                    by_end.setdefault(other, []).append(face)
+        for other, joined in by_end.items():
+            pairs = (
+                [joined]
+                if len(joined) == 2
+                else _pairs_round_edge(vertices, faces, vertex, other, joined)
+            )
+            for one, two in pairs:
+                group[_root(group, one)] = _root(group, two)
+        roots = list(dict.fromkeys(_root(group, face) for face in around))
+        for extra in roots[1:]:
+            copy = len(vertices) + len(added)
+            added.append(vertex)
+            for face in around:
+                if _root(group, face) == extra:
+                    split[face][split[face] == vertex] = copy
+    if not added:
+        return mesh
+    trace.get_current_span().set_attribute("scadbuddy.solid.vertices_parted", len(added))
+    return trimesh.Trimesh(
+        vertices=np.concatenate([vertices, vertices[added]]), faces=split, process=False
+    )
+
+
+def _pairs_round_edge(
+    vertices: np.ndarray, faces: np.ndarray, a: int, b: int, joined: list[int]
+) -> list[list[int]]:
+    """The triangles on edge ``a``-``b`` paired by the solid they bound.
+
+    Each triangle is placed by the angle of its third vertex round the edge's axis.
+    A triangle that runs a to b has its outward side towards the larger angle, so its
+    solid lies just below it; one that runs b to a has its solid just above. So each
+    triangle that runs b to a pairs with the next triangle round, which must run a to b.
+    At one angle a triangle that closes a solid comes before one that opens the next,
+    so faces two solids share pair within their own solids. The pairs are the same
+    whichever end is ``a``."""
+    # Plain floats: numpy's per-call cost on 3-vectors is most of the time here.
+    ax, ay, az = vertices[a].tolist()
+    bx, by, bz = vertices[b].tolist()
+    dx, dy, dz = bx - ax, by - ay, bz - az
+    length = math.sqrt(dx * dx + dy * dy + dz * dz)
+    dx, dy, dz = dx / length, dy / length, dz / length
+    # A unit vector across the axis, from the coordinate axis the edge leans least on.
+    if abs(dx) <= abs(dy) and abs(dx) <= abs(dz):
+        fx, fy, fz = 0.0, dz, -dy
+    elif abs(dy) <= abs(dz):
+        fx, fy, fz = -dz, 0.0, dx
+    else:
+        fx, fy, fz = dy, -dx, 0.0
+    length = math.sqrt(fx * fx + fy * fy + fz * fz)
+    fx, fy, fz = fx / length, fy / length, fz / length
+    sx, sy, sz = dy * fz - dz * fy, dz * fx - dx * fz, dx * fy - dy * fx
+    full = round(2 * math.pi, 9)
+    placed: list[tuple[float, int, int]] = []
+    for face in joined:
+        corners = faces[face].tolist()
+        third = next(corner for corner in corners if corner not in (a, b))
+        at = corners.index(a)
+        runs = 1 if corners[(at + 1) % 3] == b else -1
+        tx, ty, tz = vertices[third].tolist()
+        tx, ty, tz = tx - ax, ty - ay, tz - az
+        angle = round(
+            math.atan2(tx * sx + ty * sy + tz * sz, tx * fx + ty * fy + tz * fz) % (2 * math.pi), 9
+        )
+        # At one angle a triangle that runs a to b (it closes a solid) sorts first.
+        placed.append((0.0 if angle >= full else angle, -runs, face))
+    placed.sort()
+    pairs: list[list[int]] = []
+    for index, (_, back, face) in enumerate(placed):
+        if back == 1:
+            _, next_back, partner = placed[(index + 1) % len(placed)]
+            if next_back == -1:
+                pairs.append([face, partner])
+    return pairs
 
 
 async def render_solids(

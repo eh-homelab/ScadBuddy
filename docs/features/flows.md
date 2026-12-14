@@ -55,7 +55,7 @@ with another script adds a new version. After a person edits the flow, no build 
 - `print-video` (`backend/scadbuddy/camera/builtin_flows.py`, #10489), switched by
   `SCADBUDDY_CAMERA_BUILTIN_FLOWS`. It produces a print recording's video
   ([Printer cameras](printer-cameras.md)). Unlike the others it ships with its trigger, on
-  `print.recording.ended`: the start that writes its version 1 makes it, created by the build,
+  `print.recording.ended`: the first start that finds a version the build wrote and no `builtin_flow_triggers` row for the flow makes it (`TriggerStore.make_builtin`), created by the build,
   and the trigger's runs act as the browser (`flow_triggers/fire.py` `runs_as`). A trigger a
   person deletes stays deleted.
 
@@ -707,6 +707,15 @@ change: the call does what the new decision says.
 - e2e: `frontend/e2e/workflows.spec.ts`, `frontend/e2e/flow-station.spec.ts`.
 
 ## Limits and known issues
+
+- A script may compute for at most 1 s between host calls; the sandbox then stops it with
+  `TimeoutError` (the harness's `monty_stepper.STEP_TIME_LIMIT_SECS`). A script's first
+  step also pays its type check inside that second. When the sandbox stops a script before
+  any host call recorded a step, nothing outside the sandbox happened, so the run waits
+  and runs the script again, once per wait in `FIRST_STEP_RETRIES`
+  (`backend/scadbuddy/workflows/project.py` `ProjectWorkflow._run_script`,
+  [#10346](https://github.com/eh-homelab/ScadBuddy/issues/10346)). A script that never
+  awaits fails after its last try.
 
 - Some rare Resets can leave a task row behind its run: one made by hand in Temporal, and one
   through ScadBuddy whose commit was lost and which was then tried again
