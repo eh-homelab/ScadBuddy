@@ -96,36 +96,42 @@ jobs:
               exit 1
             }
           }
-          # One PR per nightly. A run first lists the branch's PRs in any state:
-          # with one, it opens no other, so a rerun, the next day's run while this
-          # one is open, or a run after a person closed it (and its branch went)
-          # adds nothing. It turns on auto-merge for an open PR when that is off,
-          # so a run whose `gh pr merge --auto` failed after `gh pr create` is fixed
-          # by a rerun. A branch with no PR in any state gets one, so a run whose
-          # `gh pr create` failed after the push is fixed by a rerun too.
-          # Only a PR from this repo's own branch counts: a fork's PR may use the
-          # same head branch name, and it is chosen and merged by number.
-          prs="$(gh pr list --head "$branch" --state all --json number,state,isCrossRepository,autoMergeRequest \
-            --jq '[.[] | select(.isCrossRepository == false)]')"
-          if [ "$(jq length <<<"$prs")" != 0 ]; then
-            pr="$(jq -r '[.[] | select(.state == "OPEN" and .autoMergeRequest == null)][0].number // empty' <<<"$prs")"
-            if [ -n "$pr" ]; then
-              gh pr merge "$pr" --auto --squash || {
+          # One PR per nightly: .github/scripts/openscad-bump-pr.sh decides
+          # what this run does (its usage lists the cases; openscad-bump.test.sh).
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            exists=true
+          else
+            status=$?
+            # 2 is "no such branch"; anything else is a failed read.
+            [ "$status" = 2 ] || exit "$status"
+            exists=false
+          fi
+          action="$(gh pr list --head "$branch" --state all --json number,state,isCrossRepository,autoMergeRequest \
+            | .github/scripts/openscad-bump-pr.sh "$exists")"
+          case "$action" in
+            skip)
+              echo "$branch already has a pull request; no new PR."
+              ;;
+            "enable-auto-merge "*)
+              gh pr merge "${action#enable-auto-merge }" --auto --squash || {
                 echo "::error::could not turn on auto-merge for the open PR on $branch; turn it on or merge it by hand"
                 exit 1
               }
-            fi
-            echo "$branch already has a pull request; no new PR."
-            exit 0
-          fi
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-            echo "::warning::$branch exists with no pull request; opening it."
-            open_pr
-            exit 0
-          fi
-          git switch -c "$branch"
-          git -c user.name="scadbuddy-openscad-bump" \
-              -c user.email="scadbuddy-openscad-bump@users.noreply.github.com" \
-              commit -am "fix(docker): bump the OpenSCAD base to $TAG"
-          git push origin "$branch"
-          open_pr
+              ;;
+            open-pr)
+              echo "::warning::$branch exists with no pull request; opening it."
+              open_pr
+              ;;
+            push-and-open-pr)
+              git switch -c "$branch"
+              git -c user.name="scadbuddy-openscad-bump" \
+                  -c user.email="scadbuddy-openscad-bump@users.noreply.github.com" \
+                  commit -am "fix(docker): bump the OpenSCAD base to $TAG"
+              git push origin "$branch"
+              open_pr
+              ;;
+            *)
+              echo "::error::openscad-bump-pr.sh answered '$action'"
+              exit 1
+              ;;
+          esac
