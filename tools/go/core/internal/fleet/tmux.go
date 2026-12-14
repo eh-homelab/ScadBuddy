@@ -210,28 +210,37 @@ type execer interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }
 
-// clearTexts is clearExpiredTexts, and answers how many texts it cleared.
+// clearTexts is clearExpiredTexts, and answers how many rows it changed: the expired commands
+// whose text it cleared, and the expired captures it deleted.
 func clearTexts(ctx context.Context, q execer) (int64, error) {
 	tag, err := q.Exec(ctx, `UPDATE fleet_machine_commands SET text = NULL
-		WHERE text IS NOT NULL AND requested_at < now() - $1::interval`, commandAge)
+		WHERE text IS NOT NULL AND kind <> 'capture' AND requested_at < now() - $1::interval`, commandAge)
 	if err != nil {
 		return 0, err
 	}
-	_, err = q.Exec(ctx, `DELETE FROM fleet_machine_commands
+	gone, err := q.Exec(ctx, `DELETE FROM fleet_machine_commands
 		WHERE kind = 'capture' AND requested_at < now() - $1::interval`, commandAge)
-	return tag.RowsAffected(), err
+	return tag.RowsAffected() + gone.RowsAffected(), err
 }
 
-// enqueue writes a pending command for machine after it checked the queue's bound, and clears the
-// text of expired sends.
+// waitingFor counts machine's pending commands that have not expired, which enqueue bounds by
+// commandsWaitingMax.
+func waitingFor(ctx context.Context, tx pgx.Tx, machine string) (int, error) {
+	var waiting int
+	err := tx.QueryRow(ctx, `SELECT count(*) FROM fleet_machine_commands
+		WHERE machine_id = $1 AND state = 'pending' AND requested_at >= now() - $2::interval`,
+		machine, commandAge).Scan(&waiting)
+	return waiting, err
+}
+
+// enqueue writes a pending command for machine after it checked the queue's bound, clears the
+// text of expired sends and deletes expired captures.
 func enqueue(ctx context.Context, tx pgx.Tx, machine string, insert string, args ...any) (command, error) {
 	if err := clearExpiredTexts(ctx, tx); err != nil {
 		return command{}, err
 	}
-	var waiting int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM fleet_machine_commands
-		WHERE machine_id = $1 AND state = 'pending' AND requested_at >= now() - $2::interval`,
-		machine, commandAge).Scan(&waiting); err != nil {
+	waiting, err := waitingFor(ctx, tx, machine)
+	if err != nil {
 		return command{}, err
 	}
 	if waiting >= commandsWaitingMax {
@@ -423,8 +432,10 @@ type paneView struct {
 
 // capture is a read-only view of session's tmux pane on {machine_id}, gated exactly as a send
 // (mayCommand with TmuxSendSetting, and a live row with a pane). It takes the newest answered
-// capture this person asked for, deleting it and its text, and asks fleetd for the next one unless
-// one is in flight. The pane's text is never logged or audited.
+// capture this person asked for from this view (the body's view_id; a body with none is one view
+// of its own), deleting it and its text, and asks fleetd for the next one unless one is in flight
+// or the machine's queue is full. So two views of one pane each get every frame they asked for.
+// The pane's text is never logged or audited.
 func (s *tmuxCommands) capture(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
 	if err != nil {
@@ -434,11 +445,12 @@ func (s *tmuxCommands) capture(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := crud.ReadBody(r, "machine_id")
+	b, err := crud.ReadBody(r, "machine_id", "view_id")
 	if err != nil {
 		return nil, err
 	}
 	machine := b.Match("machine_id", 64, 64, machinePattern)
+	view := b.OptUUID("view_id")
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
@@ -451,13 +463,14 @@ func (s *tmuxCommands) capture(r *http.Request) (any, error) {
 		if err := inTmux(ctx, tx, session, machine); err != nil {
 			return err
 		}
-		mine := `kind = 'capture' AND session_id = $1 AND machine_id = $2 AND requested_by = $3`
+		mine := `kind = 'capture' AND session_id = $1 AND machine_id = $2 AND requested_by = $3
+			AND view_id IS NOT DISTINCT FROM $4`
 		var (
 			state  string
 			ended  *time.Time
 			answer = tx.QueryRow(ctx, `WITH gone AS (DELETE FROM fleet_machine_commands WHERE `+mine+`
 					AND state IN ('done', 'failed') RETURNING state, text, reason, done_at)
-				SELECT state, text, reason, done_at FROM gone ORDER BY done_at DESC LIMIT 1`, session, machine, principal)
+				SELECT state, text, reason, done_at FROM gone ORDER BY done_at DESC LIMIT 1`, session, machine, principal, view)
 		)
 		err := answer.Scan(&state, &out.Pane, &out.Reason, &ended)
 		switch {
@@ -469,12 +482,17 @@ func (s *tmuxCommands) capture(r *http.Request) (any, error) {
 		}
 		var inFlight bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_machine_commands WHERE `+mine+`
-			AND state IN ('pending', 'claimed') AND requested_at >= now() - $4::interval)`,
-			session, machine, principal, commandAge).Scan(&inFlight); err != nil || inFlight {
+			AND state IN ('pending', 'claimed') AND requested_at >= now() - $5::interval)`,
+			session, machine, principal, view, commandAge).Scan(&inFlight); err != nil || inFlight {
+			return err
+		}
+		// A full queue asks for no frame, and the answer taken above is still the reply: refused,
+		// the transaction would put back the capture it deleted.
+		if waiting, err := waitingFor(ctx, tx, machine); err != nil || waiting >= commandsWaitingMax {
 			return err
 		}
 		_, err = enqueue(ctx, tx, machine, `INSERT INTO fleet_machine_commands (id, machine_id, kind, session_id,
-			requested_by) VALUES (gen_random_uuid(), $1, 'capture', $2, $3)`, machine, session, principal)
+			requested_by, view_id) VALUES (gen_random_uuid(), $1, 'capture', $2, $3, $4)`, machine, session, principal, view)
 		return err
 	})
 	if err != nil {

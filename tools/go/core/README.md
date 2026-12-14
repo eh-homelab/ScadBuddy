@@ -786,12 +786,14 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   session needs a live row on that machine with a `tmux_pane` (422 `not-in-tmux`; no row 404
   `unknown-session`). `SendTextProblem` refuses a blank text and every control character but a
   new line and a tab. Audit `fleet.tmux-send` with the text's length and SHA-256, never the text.
-- `POST /api/v1/fleet/sessions/{session_id}/tmux-capture {machine_id}` (class `person`, #9904):
-  a read-only view of the session's pane, gated exactly as a send (`fleet_tmux_send`, the person
-  check, a live row with a `tmux_pane`). It answers `{state, pane, reason, captured_at}`: the
-  newest capture of that pane this person asked for that fleetd answered (`done` with the pane's
-  text, or `failed` with fleetd's reason), deleting its row, or `waiting`; then it queues the next
-  capture unless one of the person's is in flight. No audit names a capture.
+- `POST /api/v1/fleet/sessions/{session_id}/tmux-capture {machine_id, view_id?}` (class `person`,
+  #9904): a read-only view of the session's pane, gated exactly as a send (`fleet_tmux_send`, the
+  person check, a live row with a `tmux_pane`). It answers `{state, pane, reason, captured_at}`: the
+  newest capture of that pane this person asked for from this view (`view_id`, a UUID the page
+  keeps; a body with none is a view of its own, #10356) that fleetd answered (`done` with the
+  pane's text, or `failed` with fleetd's reason), deleting its row, or `waiting`; then it queues the
+  next capture unless one of this view's is in flight or the machine's queue is full (a full queue
+  still answers, and queues nothing). No audit names a capture.
 - `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, commandable, machines: [{machine_id, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`

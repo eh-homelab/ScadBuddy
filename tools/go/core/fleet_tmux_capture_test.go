@@ -139,3 +139,79 @@ func TestAnExpiredCaptureIsDeleted(t *testing.T) {
 	expect(t, cleared, int64(1))
 	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 0)
 }
+
+func (l *logins) paneCaptureFrom(cookie, session, view string) answer {
+	l.t.Helper()
+	return l.do("POST", panePath(session), object("machine_id", machineID, "view_id", view), personCookie(cookie))
+}
+
+// answerCaptures is fleetd answering every waiting capture with pane, and says how many it answered.
+func (l *logins) answerCaptures(pane string) int {
+	l.t.Helper()
+	list := l.rotator("GET", "/machines/"+machineID+"/commands", "", 200).body["commands"].([]any)
+	for _, each := range list {
+		id := each.(map[string]any)["id"].(string)
+		l.rotator("POST", "/machines/"+machineID+"/commands/"+id+"/claim", "", 200)
+		l.rotator("POST", "/machines/"+machineID+"/commands/"+id+"/result", object("result", "done", "text", pane), 200)
+	}
+	return len(list)
+}
+
+// #10356: two views of one pane by one person each take every frame they asked for; one view's
+// read never takes the other's.
+func TestTwoViewsOfOnePaneEachGetTheirOwnFrames(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_send")
+	s := uuid()
+	l.inTmux(s)
+	desk, phone := uuid(), uuid()
+	expect(t, l.paneCaptureFrom(l.cookie, s, desk).body["state"], "waiting")
+	expect(t, l.paneCaptureFrom(l.cookie, s, phone).body["state"], "waiting")
+	// Each view asks for its own frame, and a read again asks for no other.
+	expect(t, l.paneCaptureFrom(l.cookie, s, desk).body["state"], "waiting")
+	expect(t, l.answerCaptures("frame one"), 2)
+	for _, view := range []string{desk, phone} {
+		got := l.paneCaptureFrom(l.cookie, s, view)
+		expect(t, []any{got.body["state"], got.body["pane"]}, []any{"done", "frame one"})
+	}
+	// Each read took its own row and asked for the next frame: no text is kept.
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE text IS NOT NULL`), 0)
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE kind = 'capture' AND state = 'pending'`), 2)
+	// A read with no view id is a view of its own.
+	expect(t, l.paneCapture(l.cookie, s).body["state"], "waiting")
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE kind = 'capture' AND view_id IS NULL`), 1)
+	expect(t, l.do("POST", panePath(s), object("machine_id", machineID, "view_id", "not-a-uuid"), personCookie(l.cookie)).status, 422)
+}
+
+// #10356: a full queue does not hide an answered capture: the read takes it and asks for no other.
+func TestAFullQueueStillAnswersTheCaptureThatCame(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_send")
+	s := uuid()
+	l.inTmux(s)
+	l.paneCapture(l.cookie, s)
+	l.runPaneCapture("done", "on screen", nil)
+	for i := 0; i < 20; i++ {
+		expect(t, l.sendText(l.cookie, s, "hi").status, 200)
+	}
+	got := l.paneCapture(l.cookie, s)
+	expect(t, []any{got.status, got.body["state"], got.body["pane"]}, []any{200, "done", "on screen"})
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE kind = 'capture'`), 0)
+	expect(t, l.paneCapture(l.cookie, s).body["state"], "waiting")
+}
+
+// #10356: the expiry counts a capture it deleted with no text, one that fleetd never answered.
+func TestTheExpiryCountsAnUnansweredCapture(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_send")
+	s := uuid()
+	l.inTmux(s)
+	l.paneCapture(l.cookie, s)
+	l.sql(`UPDATE fleet_machine_commands SET requested_at = now() - interval '6 minutes'`)
+	cleared, err := (&fleet.TextExpiry{Pool: l.pool}).Activity(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, cleared, int64(1))
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 0)
+}

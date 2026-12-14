@@ -108,10 +108,11 @@ setting and no permission:
   the machine's person unless `fleet_tmux_any_person`, the same route auth (class `person`,
   `PersonAlso`), and a live row with a pane (422 `not-in-tmux`). A claim checks the same setting
   and person again.
-- Core answers the newest capture of that pane that this person asked for and fleetd answered,
-  and deletes its row in the same statement (`done` with the pane's text, `failed` with fleetd's
-  reason), or `waiting`. Then it queues the next capture, unless one of the person's is in
-  flight, so a view holds at most one waiting command.
+- Core answers the newest capture of that pane that this person asked for from this view and
+  fleetd answered, and deletes its row in the same statement (`done` with the pane's text,
+  `failed` with fleetd's reason), or `waiting`. Then it queues the next capture, unless one of
+  this view's is in flight, so a view holds at most one waiting command. A view is the body's
+  `view_id`, a UUID the page keeps, so two views of one pane each get every frame (#10356).
 - fleetd finds the pane as for a send (§5), reads it with `tmux -S <socket> capture-pane -p -e
   -t <pane>` (the visible screen, colors as SGR sequences), types nothing, and reports the text in
   the result's `text`. It does not send a failed capture report again.

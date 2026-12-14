@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ApiError } from '../../../api/client'
 import type { SessionHost } from '../../../api/fleetSession'
-import { captureFleetPane, type PaneView } from '../../../api/fleetTmux'
+import { captureFleetPane, refusedForGood, type PaneView } from '../../../api/fleetTmux'
 import { formatFullTime, timeAgo } from '../../../lib/format'
 import { cn } from '@/lib/utils'
 import { REASON_TEXT } from '../TmuxControls'
@@ -69,16 +69,21 @@ interface Capture {
   waited?: number
 }
 
-/** Reads the pane at mount and again `PANE_POLL_MS` after each answer, while the page is shown. */
+/**
+ * Reads the pane at mount and again `PANE_POLL_MS` after each answer, while the page is shown, as
+ * one view with its own id: two views of one pane each get every frame (#10356). A refusal for
+ * good stops the reads until the view mounts again.
+ */
 function usePaneCapture(sessionId: string, machineId: string): Capture {
   const [capture, setCapture] = useState<Capture>({})
+  const [viewId] = useState(() => crypto.randomUUID())
   useEffect(() => {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     const read = async () => {
       if (!document.hidden) {
         try {
-          const view = await captureFleetPane(sessionId, machineId, controller.signal)
+          const view = await captureFleetPane(sessionId, machineId, viewId, controller.signal)
           const now = Date.now()
           setCapture((was) => {
             const waitingFrom = view.state === 'waiting' ? (was.waitingFrom ?? now) : undefined
@@ -92,6 +97,7 @@ function usePaneCapture(sessionId: string, machineId: string): Capture {
         } catch (cause) {
           if (controller.signal.aborted) return
           setCapture((was) => ({ ...was, error: cause instanceof Error ? cause : new Error(String(cause)) }))
+          if (refusedForGood(cause)) return
         }
       }
       if (!controller.signal.aborted) timer = setTimeout(() => void read(), PANE_POLL_MS)
@@ -101,7 +107,7 @@ function usePaneCapture(sessionId: string, machineId: string): Capture {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [sessionId, machineId])
+  }, [sessionId, machineId, viewId])
   return capture
 }
 

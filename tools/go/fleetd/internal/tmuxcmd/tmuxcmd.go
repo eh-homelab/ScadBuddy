@@ -3,8 +3,8 @@
 // session, send, text typed into a live session's tmux pane, and capture (#9904), a live session's
 // pane read for a person's read-only view. core's rescan read says how many
 // wait; Run lists them, claims each once (a send's text comes only in the claim's answer), runs it
-// and reports the result. A report that fails is sent again at the next poll; a command is never
-// run twice.
+// and reports the result. A report that fails is sent again at the next poll, except a capture's,
+// which is dropped so the pane's text is not kept; a command is never run twice.
 package tmuxcmd
 
 import (
