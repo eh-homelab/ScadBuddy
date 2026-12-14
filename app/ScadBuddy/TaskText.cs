@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 
 namespace ScadBuddy;
@@ -21,10 +22,15 @@ public static class TaskText
 	const string LinkBody = @"\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\)";
 	const string Inner = @"((?:" + LinkBody + @"|(?!" + LinkBody + @").)+?)";
 
-	// Leftmost match wins; at one place, a link, then bold before italic. The match timeout bounds
-	// each match, not the whole parse (not measured on a phone): a paragraph whose parse reaches
-	// it is shown as plain text (Runs).
-	static readonly Regex Inline = new(Link + @"|\*\*" + Inner + @"\*\*|__" + Inner + @"__|\*" + Inner + @"\*|_" + Inner + @"_|`(.+?)`", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+	/// <summary>
+	/// How long one paragraph's parse may take, all its matches together (#10375; not measured on a
+	/// phone). It is checked before each match, and each match also has it as its own timeout, so a
+	/// parse blocks for at most about twice this; one past it is one plain run (Runs).
+	/// </summary>
+	public static readonly TimeSpan ParseBudget = TimeSpan.FromMilliseconds(200);
+
+	// Leftmost match wins; at one place, a link, then bold before italic.
+	static readonly Regex Inline = new(Link + @"|\*\*" + Inner + @"\*\*|__" + Inner + @"__|\*" + Inner + @"\*|_" + Inner + @"_|`(.+?)`", RegexOptions.CultureInvariant, ParseBudget);
 	static readonly Regex Paragraph = new("\n\\s*\n", RegexOptions.CultureInvariant);
 	static readonly Regex ListMark = new(@"^\s*([-*+]|\d+\.)\s+", RegexOptions.CultureInvariant);
 
@@ -42,26 +48,41 @@ public static class TaskText
 
 	/// <summary>
 	/// One paragraph's runs. Emphasis inside a link, and a link inside emphasis, keep both. A
-	/// paragraph whose parse passes the match timeout is one plain run of its text.
+	/// paragraph whose parse passes <see cref="ParseBudget"/> is one plain run of its text.
 	/// </summary>
-	public static List<TextRun> Runs(string text)
+	public static List<TextRun> Runs(string text) => Runs(text, ParseBudget);
+
+	/// <summary><see cref="Runs(string)"/> with a budget of its own, for a test.</summary>
+	internal static List<TextRun> Runs(string text, TimeSpan budget)
 	{
 		var runs = new List<TextRun>();
-		try { Add(runs, text, new TextRun("")); }
+		try { Add(runs, text, new TextRun(""), new Deadline(budget)); }
 		catch (RegexMatchTimeoutException) { return [new TextRun(text)]; }
 		return runs;
 	}
 
-	static void Add(List<TextRun> runs, string text, TextRun style)
+	/// <summary>The end of one paragraph's parse: past it, the next match is not tried.</summary>
+	sealed class Deadline(TimeSpan budget)
+	{
+		readonly Stopwatch clock = Stopwatch.StartNew();
+
+		public void Check(string text)
+		{
+			if (clock.Elapsed >= budget) throw new RegexMatchTimeoutException(text, Inline.ToString(), budget);
+		}
+	}
+
+	static void Add(List<TextRun> runs, string text, TextRun style, Deadline deadline)
 	{
 		var at = 0;
-		foreach (Match m in Inline.Matches(text))
+		deadline.Check(text);
+		for (var m = Inline.Match(text); m.Success; deadline.Check(text), m = m.NextMatch())
 		{
 			if (m.Index > at) runs.Add(style with { Text = text[at..m.Index] });
-			if (m.Groups[1].Success) Add(runs, m.Groups[1].Value, style with { Link = style.Link ?? LinkOf(m.Groups[2].Value) });
+			if (m.Groups[1].Success) Add(runs, m.Groups[1].Value, style with { Link = style.Link ?? LinkOf(m.Groups[2].Value) }, deadline);
 			else if (m.Groups[7].Success) runs.Add(style with { Text = m.Groups[7].Value, Code = true });
-			else if (m.Groups[3].Success || m.Groups[4].Success) Add(runs, (m.Groups[3].Success ? m.Groups[3] : m.Groups[4]).Value, style with { Bold = true });
-			else Add(runs, (m.Groups[5].Success ? m.Groups[5] : m.Groups[6]).Value, style with { Italic = true });
+			else if (m.Groups[3].Success || m.Groups[4].Success) Add(runs, (m.Groups[3].Success ? m.Groups[3] : m.Groups[4]).Value, style with { Bold = true }, deadline);
+			else Add(runs, (m.Groups[5].Success ? m.Groups[5] : m.Groups[6]).Value, style with { Italic = true }, deadline);
 			at = m.Index + m.Length;
 		}
 		if (at < text.Length) runs.Add(style with { Text = text[at..] });
