@@ -1,4 +1,4 @@
-"""The event kinds flow triggers fire on (#10449, spec 2026-12-14 §2)."""
+"""The event kinds flow triggers fire on (#10449, spec 2026-12-14 §3.2)."""
 
 from __future__ import annotations
 

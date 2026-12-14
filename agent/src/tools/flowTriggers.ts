@@ -20,7 +20,7 @@ const subjectDescription =
   eventKinds.map((e) => `- \`${e.kind}\`: ${e.subjects.length ? e.subjects.map((k) => `\`${k}\``).join(', ') : 'none'}`).join('\n')
 const matchDescription =
   'Fire only when each fact named here has one of the listed values, e.g. `{"status": ["accepted"]}`. ' +
-  'Matchable facts per event kind (a fact with no listed values takes any string); a kind that requires a fact is refused without it:\n' +
+  'Matchable facts per event kind; a kind that requires a fact is refused without it:\n' +
   eventKinds
     .map((e) => {
       const facts = Object.entries(e.matchable as Record<string, string[]>).map(

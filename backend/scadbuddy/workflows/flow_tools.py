@@ -2131,7 +2131,8 @@ async def trigger() -> (
     (`print.blocked`: `block_id`, `run_id`, `slug`, `printer`, `printer_name`, `reason`,
     `detail`, `waiting`, `spools`, `since`) or stopped waiting (`print.unblocked`:
     `block_id`, `run_id`, `slug`, `printer`, `reason`, `how`). None for a run started by
-    hand or on a schedule."""
+    hand or on a schedule, and for an event of a kind with no class here (`bus_event()`
+    returns that one)."""
     owner: StepOwner = workflow.instance()
     return typed_trigger_event(owner.trigger_event)
 

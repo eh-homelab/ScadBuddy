@@ -119,7 +119,7 @@ _SPOOL_EVENT = {
     "kind": "spool.changed",
     "spool_id": "0b1c2d3e-0000-4000-8000-000000000001",
     "event_id": "0b1c2d3e-0000-4000-8000-000000000002",
-    "event_kind": "consumed",
+    "event_kind": "loaded",
 }
 
 

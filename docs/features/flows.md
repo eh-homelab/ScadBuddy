@@ -497,7 +497,7 @@ the registry before it listens, so the API stops at start.
   fire `event:<event id>`. A payload that does not read fires nothing. A kind with
   `requires_match` returns early when the event's value is one no trigger may name, so no
   store is read.
-- In a flow's script, `trigger()` returns a typed class for the eight older kinds.
+- In a flow's script, `trigger()` returns a typed class for each kind that has one (`workflows/flow_tools.py` `TypedTriggerEvent`).
   `bus_event()` (`backend/scadbuddy/workflows/flow_tools.py`) returns a `BusEvent` with
   `kind` and `facts` for any other kind, and None for an event `trigger()` types.
 

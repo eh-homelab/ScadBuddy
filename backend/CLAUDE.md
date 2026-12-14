@@ -763,7 +763,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   a hold or a release fires nothing, a return to a status fires again, and a change before
   the trigger's `live_since` (made, its event last edited, or last resumed) or already fired is
   skipped. An item
-  attempt recorded with no status change fires nothing. `EventTiming.subject` `{kind: template|order|order_item|printer, id?}` (a stored
+  attempt recorded with no status change fires nothing. `EventTiming.subject` `{kind, id?}` (the kinds `EventKindSpec.subjects` may list are `SUBJECT_KINDS`, `backend/scadbuddy/core/event_kinds.py`) (a stored
   or sent `slug` reads as a template subject; no migration) and `match` (the fields and
   values the kind's `EventKindSpec.matchable` lists, `core/event_kinds.py`), both applied in
   `TriggerStore.event_triggers` before a fire starts; an order fire's `customer_id` is

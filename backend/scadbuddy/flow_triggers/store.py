@@ -532,7 +532,8 @@ class TriggerStore:
             try:
                 timing = EventTiming.model_validate(row["event"])
             except ValidationError:
-                # One row that no longer reads (a status since removed) stops only itself.
+                # One row that no longer reads (a subject kind or id the registry refuses) stops
+                # only itself.
                 logger.warning("a trigger's event does not read", extra={"trigger": row["id"]})
                 continue
             subject = timing.subject

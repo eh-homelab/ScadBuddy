@@ -171,7 +171,7 @@ export const flowTools: Tool[] = [
       "{kind: 'print.blocked', block_id, run_id, slug, printer, printer_name, reason, detail, waiting, spools, since}, or " +
       "{kind: 'print.unblocked', block_id, run_id, slug, printer, reason, how}; narrow by `kind`). " +
       "For a kind with no typed class here, such as `spool.changed`, `bus_event()` returns {kind, facts}; " +
-      "for `spool.changed`, facts holds spool_id, event_id and event_kind. `trigger()` returns None when no event started the run. " +
+      "for `spool.changed`, facts holds spool_id, event_id and event_kind. `trigger()` returns None when no event started the run, and for a kind with no typed class, which `bus_event()` returns. " +
       '`message` and `body` name the version\'s commit; `display_name` and `description` set the flow\'s ' +
       'details (as update_flow_details does, in a commit of their own after the version\'s); a `details_error` ' +
       'in the answer means the version was saved but they were not: call update_flow_details, never register again. ' +

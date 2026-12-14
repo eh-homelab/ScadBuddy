@@ -354,7 +354,7 @@ describe('FlowTriggers', () => {
           },
         },
       ])
-      expect(await row(/When a spool's record changes \(spool a0000000.*\): event_kind: loaded/)).toBeInTheDocument()
+      expect(await row(/When a spool's record changes \(spool a0000000.*\): event kind: loaded/)).toBeInTheDocument()
       // The form keeps the id the field's own lookup read: one request per code.
       expect(lookups).toBe(1)
     })

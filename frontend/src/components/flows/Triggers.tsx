@@ -166,7 +166,7 @@ function triggerText(
         facts
           .map(([fact, values]) => {
             const text = values.map((v) => valueText(fact, v)).join(', ')
-            return fact === 'status' || fact === 'reason' ? text : `${fact}: ${text}`
+            return fact === 'status' || fact === 'reason' ? text : `${statusText(fact)}: ${text}`
           })
           .join('; ')
       : ''

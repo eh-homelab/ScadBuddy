@@ -1,4 +1,4 @@
-"""The event kind registry (#10449, spec 2026-12-14 §2): each feature's ``EVENT_KINDS``
+"""The event kind registry (#10449, spec 2026-12-14 §3.1): each feature's ``EVENT_KINDS``
 from its ``scadbuddy/<feature>/event_kinds.py``. A kind names its label, the subjects a
 flow trigger may be narrowed to, the facts a trigger's ``match`` may test and the facts
 a kind must be matched on. Nothing is listed by hand.
