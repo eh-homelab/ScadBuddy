@@ -3,6 +3,7 @@ import { HttpResponse, delay, http } from 'msw'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { bridge } from '../../agent/bridge'
+import { listTypes } from '../../api/filament'
 import { isUserOnly } from '../../agent/dom'
 import eventKinds from '../../api/eventKinds.json' with { type: 'json' }
 import { useGlobalAgentTools } from '../../agent/global'
@@ -460,11 +461,31 @@ describe('FlowTriggers', () => {
       }
     })
 
-    it('offers Any only for a spool type', async () => {
+    it("narrows a spool type's trigger to the type chosen, or to any", async () => {
+      const types = [...(await listTypes())].sort((a, b) => a.code.localeCompare(b.code))
+      const label = (t: (typeof types)[number]) => (t.colour_name?.trim() ? `${t.code} (${t.colour_name.trim()})` : t.code)
       const { user, dialog, events } = await openEvent()
       await choose(user, events, 'A spool type changes')
       const subject = within(dialog).getByRole('combobox', { name: 'Spool type' })
-      expect(await optionsOf(user, subject)).toEqual(['Any spool type'])
+      await waitFor(async () => expect(await optionsOf(user, subject)).toEqual(['Any spool type', ...types.map(label)]))
+      await choose(user, subject, label(types[0]!))
+      await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(flowTriggerRequests()).toEqual([
+        {
+          path: '/flow-triggers',
+          body: {
+            definition_id: 'def-swap',
+            overlap: 'skip',
+            event: { kind: 'spool_type.changed', subject: { kind: 'spool_type', id: types[0]!.id } },
+          },
+        },
+      ])
+    })
+
+    it('leaves a spool type trigger on any type when Any is kept', async () => {
+      const { user, dialog, events } = await openEvent()
+      await choose(user, events, 'A spool type changes')
       await user.click(within(dialog).getByRole('button', { name: 'Create' }))
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
       expect(flowTriggerRequests()).toEqual([

@@ -2,6 +2,7 @@ import { useId, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { USER_ONLY } from '../../agent/dom'
 import { api, ApiError } from '../../api/client'
+import { listTypes } from '../../api/filament'
 import eventKindsJson from '../../api/eventKinds.json' with { type: 'json' }
 import type { FlowGrantSpec, FlowTrigger, FlowTriggerCreate, FlowTriggerFire, Order, OrderItem } from '../../api/types'
 
@@ -141,6 +142,7 @@ const SUBJECT_CHOICE: Record<string, string> = {
 }
 /** The editor's "any printer": a Select item needs a value that is not empty. */
 const ANY_PRINTER = 'any'
+const ANY_SPOOL_TYPE = 'any'
 /** Subject kinds the entity picker names (by code); the trigger keeps the row's id. */
 const PICKED = ['spool', 'location']
 
@@ -516,12 +518,23 @@ function NewTrigger({
   const [match, setMatch] = useState<Record<string, string[]>>({})
   const [printer, setPrinter] = useState(ANY_PRINTER)
   const printers = useAsync(async () => (subjectKind === 'printer' ? await api.listPrinters() : []), [subjectKind])
+  const [spoolType, setSpoolType] = useState(ANY_SPOOL_TYPE)
+  const spoolTypes = useAsync(
+    async () =>
+      subjectKind === 'spool_type' ? [...(await listTypes())].sort((a, b) => a.code.localeCompare(b.code)) : [],
+    [subjectKind],
+  )
   const [skip, setSkip] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
 
   function eventTiming(): EventTiming {
-    const id = subjectKind === 'printer' ? (printer === ANY_PRINTER ? '' : printer) : slug.trim()
+    const id =
+      subjectKind === 'printer'
+        ? printer === ANY_PRINTER ? '' : printer
+        : subjectKind === 'spool_type'
+          ? spoolType === ANY_SPOOL_TYPE ? '' : spoolType
+          : slug.trim()
     const facts = Object.entries(match).filter(([, values]) => values.length > 0)
     return {
       kind: event,
@@ -720,14 +733,24 @@ function NewTrigger({
               ) : subjectKind === 'spool_type' ? (
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor={id('spool-type')}>Spool type</Label>
-                  <Select value="any" onValueChange={() => undefined}>
+                  <Select value={spoolType} onValueChange={setSpoolType}>
                     <SelectTrigger id={id('spool-type')} className="w-full">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="any">Any spool type</SelectItem>
+                      <SelectItem value={ANY_SPOOL_TYPE}>Any spool type</SelectItem>
+                      {(spoolTypes.data ?? []).map((t) => (
+                        <SelectItem key={t.id} value={t.id}>
+                          {t.colour_name?.trim() ? `${t.code} (${t.colour_name.trim()})` : t.code}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
+                  {spoolTypes.error && (
+                    <p role="alert" className="text-[12.5px] text-destructive">
+                      The spool types could not be read: {spoolTypes.error.message}
+                    </p>
+                  )}
                 </div>
               ) : PICKED.includes(subjectKind) ? (
                 <div className="flex flex-col gap-1.5">
