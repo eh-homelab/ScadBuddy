@@ -45,6 +45,19 @@ describe('the tag mocks (#7273)', () => {
     expect((out.warnings ?? []).some((one) => one.includes('this NTAG213 holds 40'))).toBe(true)
   })
 
+  it('a backup or a read of records in no spool format makes an OpenSpool tag an other tag; no records keep its kind (#10613)', async () => {
+    const uid = '04:A1:B2:C3:D4:E5:F6'
+    const kindOf = async () => (await listTags()).find((one) => one.tag_uid === '04A1B2C3D4E5F6')!.kind
+    expect(await kindOf()).toBe('ntag_openspool')
+    await createTagBackup({ uid, records: [], reason: 'spool_write' })
+    expect(await kindOf()).toBe('ntag_openspool')
+    const place = { record_type: 'url', data_hex: Array.from(new TextEncoder().encode('https://scadbuddy.example/x/L-4'), (byte) => byte.toString(16).padStart(2, '0')).join('') }
+    await createTagBackup({ uid, records: [place], reason: 'place_write' })
+    expect(await kindOf()).toBe('other')
+    await postTagRead({ uid, tag_type: null, records: [] })
+    expect(await kindOf()).toBe('other')
+  })
+
   // The hand-held Scan mode (#6955): `tag_codes.resolve_records` over the seed's places and spools.
   const hex = (text: string) => Array.from(new TextEncoder().encode(text), (byte) => byte.toString(16).padStart(2, '0')).join('')
   const url = (href: string) => ({ record_type: 'url', data_hex: hex(href) })

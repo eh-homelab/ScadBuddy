@@ -84,6 +84,16 @@ function utf8(hex: string): string | null {
   }
 }
 
+/**
+ * `tags._set_kind`: the kind a tag takes from records it was read or backed up with. No
+ * records keep the kind (`null`); OpenSpool records make it `ntag_openspool`; records in no
+ * format this mock decodes make it `other` (#10365, #10613).
+ */
+export function kindOfRecords(records: readonly S['NdefRecord'][]): S['Tag']['kind'] | null {
+  if (records.length === 0) return null
+  return decodeOpenSpool(records) ? 'ntag_openspool' : 'other'
+}
+
 /** `tag_formats.decode` for OpenSpool: the first `application/json` record whose `protocol` is `openspool`. */
 export function decodeOpenSpool(records: readonly S['NdefRecord'][]): S['DecodedSpool'] | null {
   for (const record of records) {
@@ -531,7 +541,7 @@ function readOn(uid: string | null, records: readonly S['NdefRecord'][], source:
     const resolved = resolveRecords(records)
     return { tag: null, spool: null, decoded, draft: decoded ? draftOf(decoded) : null, resolved, next: resolved ? 'open_code' : 'none' }
   }
-  const kind = decoded ? 'ntag_openspool' : null
+  const kind = kindOfRecords(records)
   const tag = seenTag(uid, kind, source, chip)
   if (bindSpoolId) {
     const bound = bindOn(bindSpoolId, uid, null, kind ?? tag.kind, false)
@@ -606,7 +616,7 @@ export const handlers = [
     const body = (await request.json()) as S['TagBackupIn']
     const uid = cleanTagUid(body.uid)
     if (uid === null) return problem(422, 'a tag with no UID cannot be backed up', 'no_uid')
-    const tag = seenTag(uid, decodeOpenSpool(body.records) ? 'ntag_openspool' : null)
+    const tag = seenTag(uid, kindOfRecords(body.records))
     const backup: Backup = { id: newId(), tag_id: tag.id, uid, records: body.records, reason: body.reason, job_id: body.job_id ?? null, actor: 'owner@example.com', at: new Date().toISOString() }
     backups.push(backup)
     const job = backup.job_id === null ? undefined : jobs.find((one) => one.id === backup.job_id)
