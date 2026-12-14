@@ -420,8 +420,7 @@ def test_repinning_and_removing_checkouts_publish_their_events(
 @pytest.fixture
 def short_pins(app: FastAPI) -> None:
     """``library_pin`` with a short run timeout; before the app starts, so its worker
-    serves the kind as replaced. #10558: the run clones before it pins, so the timeout
-    leaves a loaded runner room for the clone, and stays under the route's
+    serves the kind as replaced. #10558: the timeout stays under the route's
     ``COMMAND_ANSWER_DEADLINE``, so the route answers the run's failure, not a 202."""
     state: AppState = getattr(app.state, STATE_ATTR)
     ops = state.components.get(OPERATIONS)
@@ -456,13 +455,18 @@ def test_a_pin_that_lands_after_its_run_was_cancelled_still_publishes(
     )
     app.dependency_overrides[get_libraries] = lambda: store
     state.libraries = store
+    # #10567: cloned here, before the run, which takes this pin at once. A cancel
+    # during the run's clone would stop it before `pin_library`, so the run's
+    # timeout must count only the held pin below, however slow a clone is.
+    cloned = store.resolve("BOSL2", url=url, ref="v1")
+    monkeypatch.setattr(store, "resolve", lambda *args, **kwargs: cloned)
     pin_library = state.catalogue.pin_library
 
     released = threading.Event()
 
     def slow_pin(*args: Any, **kwargs: Any) -> Any:
         # #10558: held until the route has answered the run's failure, so the pin lands
-        # after the run's timeout however long the clone before it took.
+        # after the run's timeout.
         released.wait(timeout=120)
         return pin_library(*args, **kwargs)
 
