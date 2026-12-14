@@ -471,11 +471,15 @@ func TestARunningTurnsState(t *testing.T) {
 	expect(t, a.ok("GET", "/sessions/"+uuid()+"/turn", "").raw, `{"turn":null}`)
 }
 
-func TestADatabaseOutOfReachIsNoCredential(t *testing.T) {
+// A credential the database could not check is a 503 the caller tries again, not a 401
+// that has it drop a live credential (#10433).
+func TestADatabaseOutOfReachIsNotARefusal(t *testing.T) {
 	a := all(t)
 	sid := a.session(nil)
 	a.pool.Close()
-	expect(t, a.do("GET", base+"/sessions/"+sid+"/events", "").status, 401)
+	got := a.do("GET", base+"/sessions/"+sid+"/events", "")
+	expect(t, got.status, 503)
+	expect(t, got.body["reason"], "database-unavailable")
 }
 
 func TestWhatIsNotListedGoesToPython(t *testing.T) {
