@@ -283,6 +283,7 @@ def test_every_kind_from_the_spec_is_known() -> None:
         "camera.reconnect",
         # A print recording ended (#7329).
         "print.recording.ended",
+        "print.video.produced",
         # Orders (#4249, spec 2026-10-18 §7.1).
         "order.changed",
         "order_item.changed",

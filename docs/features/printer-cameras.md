@@ -345,12 +345,61 @@ Its video is the camera footage of its time range; no bytes are copied.
   Bambuddy-queue print on a printer with no rack, a print with no settle) has no backfilled
   recording.
 - **Reads** (Go, area `print-recordings`, `tools/go/core/internal/printrecordings`):
-  `GET /api/v1/prints/recordings?printer_id=&limit=&cursor=` (newest first) and
+  `GET /api/v1/prints/recordings?printer_id=&link=&limit=&cursor=` (newest first; `link` is
+  `<kind>:<ref>`, a print run, an order attempt or a Bambuddy archive) and
   `GET /api/v1/prints/recordings/{id}`. A deleted recording is not served.
 - **Footage in use** (the rule the retention sweep, phase 5, keeps to). A segment is in use
   when a kept recording (`deleted_at` null) covers it: once its video is produced,
   `[video_from, video_to]`; before, `[started_at - lead, coalesce(ended_at, infinity) +
-  tail]`, with the spec's lead and tail (§6.6: 30 s and 60 s).
+  tail]`, with the lead and tail of the settings below.
+
+## Playback and rewind
+
+- **The playlists** (Go, `internal/printrecordings` `Playlist`). Each is an HLS media
+  playlist built from `camera_segments`: version 7, one `EXT-X-MAP` with a `BYTERANGE` over
+  the init section at the start of each object (`init_bytes` long) and each segment as the
+  rest of its object, again after each break. A break is a segment marked `discontinuity`,
+  a gap over 500 ms, or a new init section; each gets `EXT-X-DISCONTINUITY` and
+  `EXT-X-PROGRAM-DATE-TIME`. A range that may still grow is `EVENT` with no `ENDLIST`; a
+  closed one is `VOD` with `ENDLIST`.
+  - `GET /api/v1/prints/recordings/{id}/index.m3u8`: the recording's video, its frozen
+    bounds once produced, else `[started_at - lead, ended_at + tail]` (at most 72 hours).
+    It stays `EVENT` while the print runs and until its tail has passed.
+  - `GET /api/v1/prints/footage/{printer_id}/index.m3u8?from=&to=`: the rewind, any range
+    of a printer's footage of at most 6 hours; with no `to`, or one in the future, it runs
+    on to now as `EVENT`.
+  - `GET /api/v1/prints/footage/{printer_id}?from=&to=`: the spans with footage (no gap
+    over 500 ms) in a range of at most 7 days, the last 24 hours by default, for the track
+    under the camera.
+- **Signed URLs.** The segment URLs are presigned GETs on the camera bucket; the API sends
+  no video bytes. The bucket keys stay in the recorder pods (spec D10): each recorder is
+  also a Temporal worker on the queue `camera` (`SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA`) and
+  serves the activity `camera_presign` (`camera/activities.py`, signing in
+  `camera/presign.py`: SigV4 query signing, path-style). It signs only keys under its own
+  `camera_s3_prefix`, for at most 7 days. Core starts it as a standalone activity in
+  batches and keeps each URL for its reuse window (`internal/printrecordings` `CameraSigner`:
+  URLs live 6 hours and are reused for 2). With no Temporal, the playlists answer 503
+  `footage_not_configured`; a failed signing answers 503 `footage_unsigned`. The browser
+  fetches the segments from the bucket by range, so the bucket needs a CORS rule that allows
+  `GET` with `Range` from ScadBuddy's origin.
+- **Produce and delete.** `POST /api/v1/prints/recordings/{id}/video` (body `{}` or
+  `{from, to}`) freezes the video's bounds (`frozen_at`, `video_from`, `video_to`) and
+  publishes `print.video.produced` (the ids, the bounds, the segment count, the duration and
+  the gaps), on the same topics as `print.recording.ended`. It answers 409 `recording_open`
+  while the print runs; the same bounds again change nothing and publish nothing.
+  `DELETE /api/v1/prints/recordings/{id}` sets `deleted_at` (204, again 204); its footage is
+  then kept only as unused footage is.
+- **Settings** (Settings › Printing): `camera_print_lead_seconds` (30) and
+  `camera_print_tail_seconds` (60), from 0 to 3600, live. Core reads them at each request.
+- **The UI.** The printer's camera (`components/printers/PrinterCamera.tsx` `CameraLive`)
+  has the rewind under it (`CameraRewind.tsx`): the footage of the last hour, 6 hours or day
+  as a track with the prints on it, a pick or "Back 1 min / 5 min / 30 min" plays the
+  footage from there in `components/prints/RecordedPlayer.tsx` (hls.js, the frame's wall
+  time in its corner), and "Back to live" returns to the live view. The printer's card lists
+  its recordings (`PrinterRecordings.tsx`); each opens its page, `/recordings/<id>`
+  (`pages/RecordingPage.tsx`: the video, its facts and links, "Keep this video" (the
+  produce) and Delete). A print's History page shows "Camera video" when a recording is
+  linked to its archive. Mocks `frontend/src/mocks/features/printRecordings.ts`.
 
 ## Code
 
@@ -359,7 +408,11 @@ Its video is the camera footage of its time range; no bytes are copied.
   client), `uploads.py` (bucket), `mp4.py` (init section parse), `settings.py`
   (`RelaySettings`, `RecorderSettings`, `EdgeSettings`).
 - Print recordings: `backend/scadbuddy/camera/recordings.py`, called by
-  `printers/reports.py` `advance_in`; the reads `tools/go/core/internal/printrecordings`.
+  `printers/reports.py` `advance_in`; the routes `tools/go/core/internal/printrecordings`
+  (`printrecordings.go` the reads, `video.go` the playlists, produce and delete,
+  `playlist.go` the builder, `signer.go` the signing); the presign activity
+  `backend/scadbuddy/camera/activities.py` and `presign.py`, served by `recorder.py`
+  `camera_worker`.
 - API side: `backend/scadbuddy/camera/store.py` (`CameraStore`), `models.py`,
   `backend/scadbuddy/api/crud_camera.py`, `api/crud_camera_relay.py`; the callers in
   `auth/exchange.py` `SERVICE_ACCOUNTS` (`scadbuddy-camera`, `scadbuddy-camera-relay`,

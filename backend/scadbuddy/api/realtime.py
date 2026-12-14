@@ -157,6 +157,7 @@ from scadbuddy.core.events import (
     PrintRecordingEnded,
     PrintRunEvent,
     PrintUnblocked,
+    PrintVideoProduced,
     SessionBusEvent,
     SettingsChanged,
     SourceChanged,
@@ -308,7 +309,7 @@ def topics_of(event: AnyEvent) -> list[str]:
             return [f"preview-slice:{event.slicer}:{event.job_id}"]
         case PrinterEvent() | CameraFeedEvent() | CameraReconnectEvent():
             return ["printers", f"printer:{event.printer_id}"]
-        case PrintRecordingEnded():
+        case PrintRecordingEnded() | PrintVideoProduced():
             return [
                 "print-recordings",
                 f"print-recording:{event.recording_id}",

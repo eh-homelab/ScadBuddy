@@ -142,3 +142,15 @@ A `camera`-queue activity remuxes the range with `ffmpeg -c copy` and stores it 
 ### Task 10: UI
 hls.js player on the recording's page and the print's History row; the printer page's
 rewind control and recordings list. Load `frontend-design` first.
+
+### As built (PR B, 2026-12-14)
+
+- Tasks 5 to 8 and 10 are done, with these changes to the plan:
+  - The rewind routes are `GET /api/v1/prints/footage/{printer_id}/index.m3u8?from=&to=` and
+    `GET /api/v1/prints/footage/{printer_id}` (the spans), in the same Go area, not under
+    `/printers/{id}/camera`, which Python serves.
+  - The list takes `link=<kind>:<ref>`, so a print's History page finds its recording by
+    its archive.
+  - The recording's page is `/recordings/<id>`.
+- Not done, filed: `camera_builtin_flows` and the `print-video` flow (Task 8's last part)
+  are #10489; the MP4 download (Task 9) is #10490.

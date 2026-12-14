@@ -45,6 +45,9 @@ const (
 	// DefaultCustomerFilesQueue is core/settings.py temporal_task_queue_customer_files: the
 	// intake worker's queue, which the invoice text read runs on (#8774).
 	DefaultCustomerFilesQueue = "customer-files"
+	// DefaultCameraQueue is backend/scadbuddy/camera/settings.py temporal_task_queue_camera:
+	// the recorders' queue (#7329).
+	DefaultCameraQueue = "camera"
 )
 
 // Config is where core's Temporal is: SCADBUDDY_TEMPORAL_ADDRESS (host:port, no TLS, as the
@@ -56,6 +59,8 @@ const (
 type Config struct {
 	Address, Namespace, InventoryQueue, FilamentPresetsQueue, LibraryQueue, DevicesQueue, FleetQueue string
 	CustomerFilesQueue                                                                               string
+	// CameraQueue is the recorders' queue (#7329, backend/scadbuddy/camera/activities.py).
+	CameraQueue string
 }
 
 // FromEnv reads the Config. An empty address is an error naming its variable: the start
@@ -71,6 +76,7 @@ func FromEnv(env func(string) string) (Config, error) {
 		DevicesQueue:         env("SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES"),
 		FleetQueue:           env("SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET"),
 		CustomerFilesQueue:   env("SCADBUDDY_TEMPORAL_TASK_QUEUE_CUSTOMER_FILES"),
+		CameraQueue:          env("SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA"),
 	}
 	if c.Address == "" {
 		return Config{}, errors.New("SCADBUDDY_TEMPORAL_ADDRESS is required when SCADBUDDY_CORE_AREAS names inventory")
@@ -95,6 +101,9 @@ func FromEnv(env func(string) string) (Config, error) {
 	}
 	if c.CustomerFilesQueue == "" {
 		c.CustomerFilesQueue = DefaultCustomerFilesQueue
+	}
+	if c.CameraQueue == "" {
+		c.CameraQueue = DefaultCameraQueue
 	}
 	return c, nil
 }

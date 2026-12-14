@@ -1060,3 +1060,21 @@ describe('PrintDetailPage (#311)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('not a print of any ScadBuddy output')
   })
 })
+
+describe('the camera video (#7329)', () => {
+  it('shows the print recording linked to the archive', async () => {
+    render(35)
+    const section = await screen.findByRole('region', { name: 'Camera video' })
+    expect(within(section).getByTestId('recorded-player')).toBeInTheDocument()
+    expect(within(section).getByRole('link', { name: 'The recording' })).toHaveAttribute(
+      'href',
+      '/recordings/20000000-0000-4000-8000-000000000002',
+    )
+  })
+
+  it('shows none for a print no recording is linked to', async () => {
+    render(36)
+    await screen.findByRole('region', { name: 'Outcome' })
+    expect(screen.queryByRole('region', { name: 'Camera video' })).toBeNull()
+  })
+})

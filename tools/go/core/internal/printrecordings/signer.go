@@ -1,0 +1,127 @@
+package printrecordings
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
+)
+
+// Signer gives a presigned GET URL for each camera object key, in order. The camera bucket's
+// keys stay in the recorder pods (spec D10), so core never signs one itself.
+type Signer interface {
+	Sign(ctx context.Context, keys []string) ([]string, error)
+}
+
+const (
+	// PresignActivity is the recorders' activity (backend/scadbuddy/camera/activities.py).
+	PresignActivity = "camera_presign"
+	// urlLife is how long a signed URL holds: longer than a viewing, and a playlist is built
+	// on each request, so a reload after it mends an expired one (spec §6.4).
+	urlLife = 6 * time.Hour
+	// reuseFor is how long a cached URL must still hold to go into a playlist.
+	reuseFor = 2 * time.Hour
+	// batch is the most keys one activity signs; a 10-hour print is about 9000 segments.
+	batch = 4000
+	// cacheMax bounds the cache; past it, the cache starts over.
+	cacheMax = 200000
+	// signTimeout bounds one activity, from its schedule to its close.
+	signTimeout = 20 * time.Second
+)
+
+// signed is camera_presign's answer: base + key + "?" + query + "&X-Amz-Signature=" + sig.
+type signed struct {
+	Base       string    `json:"base"`
+	Query      string    `json:"query"`
+	Signatures []string  `json:"signatures"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+type cached struct {
+	url     string
+	expires time.Time
+}
+
+// CameraSigner signs through a standalone activity on the recorders' camera queue, one
+// activity per batch of keys it has no fresh URL for, and keeps each URL while it holds.
+type CameraSigner struct {
+	Client client.Client
+	Queue  string
+
+	// signBatch replaces the activity, for a test.
+	signBatch func(ctx context.Context, keys []string) (signed, error)
+
+	mu    sync.Mutex
+	cache map[string]cached
+}
+
+// Sign gives each key's URL, signing only the keys with no cached URL that holds reuseFor.
+func (s *CameraSigner) Sign(ctx context.Context, keys []string) ([]string, error) {
+	now := time.Now()
+	urls := make([]string, len(keys))
+	var missing []int
+	s.mu.Lock()
+	for i, k := range keys {
+		if c, ok := s.cache[k]; ok && c.expires.Sub(now) > reuseFor {
+			urls[i] = c.url
+		} else {
+			missing = append(missing, i)
+		}
+	}
+	s.mu.Unlock()
+	for start := 0; start < len(missing); start += batch {
+		part := missing[start:min(start+batch, len(missing))]
+		ask := make([]string, len(part))
+		for j, i := range part {
+			ask[j] = keys[i]
+		}
+		sign := s.signBatch
+		if sign == nil {
+			sign = s.sign
+		}
+		got, err := sign(ctx, ask)
+		if err != nil {
+			return nil, err
+		}
+		if len(got.Signatures) != len(ask) {
+			return nil, errors.New("camera_presign answered another number of signatures")
+		}
+		s.mu.Lock()
+		if s.cache == nil || len(s.cache)+len(ask) > cacheMax {
+			s.cache = map[string]cached{}
+		}
+		for j, i := range part {
+			u := got.Base + ask[j] + "?" + got.Query + "&X-Amz-Signature=" + got.Signatures[j]
+			urls[i] = u
+			s.cache[ask[j]] = cached{url: u, expires: got.ExpiresAt}
+		}
+		s.mu.Unlock()
+	}
+	return urls, nil
+}
+
+func (s *CameraSigner) sign(ctx context.Context, keys []string) (signed, error) {
+	id := make([]byte, 8)
+	_, _ = rand.Read(id)
+	handle, err := s.Client.ExecuteActivity(ctx, client.StartActivityOptions{
+		ID:                     "camera-presign-" + hex.EncodeToString(id),
+		TaskQueue:              s.Queue,
+		ScheduleToCloseTimeout: signTimeout,
+		StartToCloseTimeout:    signTimeout,
+		RetryPolicy:            &temporal.RetryPolicy{MaximumAttempts: 2},
+	}, PresignActivity, map[string]any{"keys": keys, "expires_s": int(urlLife / time.Second)})
+	if err != nil {
+		return signed{}, fmt.Errorf("start camera_presign: %w", err)
+	}
+	var out signed
+	if err := handle.Get(ctx, &out); err != nil {
+		return signed{}, fmt.Errorf("camera_presign: %w", err)
+	}
+	return out, nil
+}

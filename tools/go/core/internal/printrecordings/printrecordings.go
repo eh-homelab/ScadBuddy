@@ -1,8 +1,10 @@
 // Package printrecordings is area print-recordings (#7329, camera phase 2): the print
 // recordings that the API's report write keeps (backend/scadbuddy/camera/recordings.py),
-// read for a person. A recording is one job as the printer's LAN report showed it; its
-// video is the camera footage of its time range. A deleted recording is not listed and
-// reads as 404. Python has no handler for either path.
+// for a person: the list and one recording, its HLS playlist, the produce of its video
+// (print_video_produce) and its delete, and a printer's footage by time (the rewind). A
+// recording is one job as the printer's LAN report showed it; its video is the camera
+// footage of its time range. A deleted recording is not listed and reads as 404. Python has
+// no handler for these paths.
 package printrecordings
 
 import (
@@ -33,19 +35,29 @@ const (
 	readTimeout  = 15 * time.Second
 )
 
-// PublicAreas is the area's routes, for core's router.
-func PublicAreas(pool *pgxpool.Pool, _ *seal.Keys) map[string][]auth.Public {
+// PublicAreas is the area's routes with no signer, for the area's names.
+func PublicAreas(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Public {
+	return Public(pool, keys, nil)
+}
+
+// Public is the area's routes, for core's router. The playlists sign their segments through
+// signer; with none (a core with no Temporal) they answer 503 footage_not_configured.
+func Public(pool *pgxpool.Pool, _ *seal.Keys, signer Signer) map[string][]auth.Public {
+	route := func(method, path string, handle func(r *http.Request) (any, error), maxBody int64) auth.Public {
+		return auth.Public{
+			Pattern: method + " " + path,
+			Route:   auth.Route{Class: "api", Template: path},
+			Handler: crud.Serve(handle, maxBody),
+		}
+	}
 	return map[string][]auth.Public{Area: {
-		{
-			Pattern: "GET " + listPath,
-			Route:   auth.Route{Class: "api", Template: listPath},
-			Handler: crud.Serve(func(r *http.Request) (any, error) { return list(r, pool) }, 0),
-		},
-		{
-			Pattern: "GET " + onePath,
-			Route:   auth.Route{Class: "api", Template: onePath},
-			Handler: crud.Serve(func(r *http.Request) (any, error) { return get(r, pool) }, 0),
-		},
+		route("GET", listPath, func(r *http.Request) (any, error) { return list(r, pool) }, 0),
+		route("GET", onePath, func(r *http.Request) (any, error) { return get(r, pool) }, 0),
+		route("DELETE", onePath, func(r *http.Request) (any, error) { return remove(r, pool) }, 0),
+		route("POST", videoPath, func(r *http.Request) (any, error) { return produce(r, pool) }, 4096),
+		route("GET", playlistPath, func(r *http.Request) (any, error) { return recordingPlaylist(r, pool, signer) }, 0),
+		route("GET", footagePath, func(r *http.Request) (any, error) { return footage(r, pool) }, 0),
+		route("GET", rewindPath, func(r *http.Request) (any, error) { return rewindPlaylist(r, pool, signer) }, 0),
 	}}
 }
 
@@ -86,7 +98,7 @@ const columns = `r.id::text, r.printer_id::text, p.name, r.started_at, r.ended_a
 	COALESCE((SELECT jsonb_agg(jsonb_build_object('kind', k.kind, 'ref', k.ref) ORDER BY k.kind, k.ref)
 		FROM print_recording_links k WHERE k.recording_id = r.id), '[]'::jsonb)`
 
-const from = ` FROM print_recordings r JOIN printers p ON p.id = r.printer_id WHERE r.deleted_at IS NULL`
+const fromSQL = ` FROM print_recordings r JOIN printers p ON p.id = r.printer_id WHERE r.deleted_at IS NULL`
 
 func scan(row pgx.Row) (Recording, error) {
 	var rec Recording
@@ -106,6 +118,10 @@ func list(r *http.Request, pool *pgxpool.Pool) (any, error) {
 	if printer != "" && !crud.IsUUID(printer) {
 		return nil, invalid("printer_id", "Input should be a valid UUID")
 	}
+	linkKind, linkRef, err := linkFilter(query.Get("link"))
+	if err != nil {
+		return nil, err
+	}
 	limit, given, err := crud.QueryInt(r, "limit", 1, MaxLimit)
 	if err != nil {
 		return nil, err
@@ -123,15 +139,17 @@ func list(r *http.Request, pool *pgxpool.Pool) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
 	defer cancel()
-	sql := `SELECT ` + columns + from + ` AND ($1 = '' OR r.printer_id = $1::uuid)
+	sql := `SELECT ` + columns + fromSQL + ` AND ($1 = '' OR r.printer_id = $1::uuid)
 		AND ($2::timestamptz IS NULL OR (r.started_at, r.id) < ($2, $3::uuid))
+		AND ($5 = '' OR EXISTS (SELECT 1 FROM print_recording_links k
+			WHERE k.recording_id = r.id AND k.kind = $5 AND k.ref = $6))
 		ORDER BY r.started_at DESC, r.id DESC LIMIT $4`
 	var at *time.Time
 	var id *string
 	if after != nil {
 		at, id = &after.At, &after.ID
 	}
-	rows, err := pool.Query(ctx, sql, printer, at, id, limit+1)
+	rows, err := pool.Query(ctx, sql, printer, at, id, limit+1, linkKind, linkRef)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +177,7 @@ func get(r *http.Request, pool *pgxpool.Pool) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
 	defer cancel()
-	rec, err := scan(pool.QueryRow(ctx, `SELECT `+columns+from+` AND r.id = $1::uuid`, id))
+	rec, err := scan(pool.QueryRow(ctx, `SELECT `+columns+fromSQL+` AND r.id = $1::uuid`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, httpx.WithReason(http.StatusNotFound, "no print recording has this id", "recording_not_found")
 	}
@@ -167,6 +185,22 @@ func get(r *http.Request, pool *pgxpool.Pool) (any, error) {
 		return nil, err
 	}
 	return rec, nil
+}
+
+// linkKinds are print_recording_links' kinds, which the list's link filter takes.
+var linkKinds = map[string]bool{"print_run": true, "order_attempt": true, "archive": true}
+
+// linkFilter reads the list's link filter, "<kind>:<ref>": the recordings linked to that
+// print run, order attempt or Bambuddy archive. Empty is no filter.
+func linkFilter(raw string) (kind, ref string, err error) {
+	if raw == "" {
+		return "", "", nil
+	}
+	kind, ref, ok := strings.Cut(raw, ":")
+	if !ok || !linkKinds[kind] || ref == "" || len(ref) > 200 {
+		return "", "", invalid("link", "expected <kind>:<ref>, kind print_run, order_attempt or archive")
+	}
+	return kind, ref, nil
 }
 
 // cursor is the last row of a page: the next page starts after it.

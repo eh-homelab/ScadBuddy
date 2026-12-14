@@ -105,6 +105,18 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " waited for its spools to be loaded reads the printer again before it starts,"
             " whatever this says, so it never replaces a print started meanwhile.",
         ),
+        "camera_print_lead_seconds": SettingDoc(
+            "Print video starts before the print, seconds",
+            "A print recording's video begins this many seconds before the printer started"
+            " the job, so the plate before the print is in it. Footage this close to a kept"
+            " recording is kept with it. 0 to 3600.",
+        ),
+        "camera_print_tail_seconds": SettingDoc(
+            "Print video ends after the print, seconds",
+            "A print recording's video ends this many seconds after the job ended, so the"
+            " finished part is in it. Footage this close to a kept recording is kept with it."
+            " 0 to 3600.",
+        ),
         # -- Print watcher -------------------------------------------------------------
         "print_auto_import": SettingDoc(
             "Watcher",

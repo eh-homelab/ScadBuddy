@@ -69,8 +69,13 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 import httpx
 from prometheus_client import Counter, Gauge
 from pydantic import TypeAdapter, ValidationError
+from temporalio.client import Client
+from temporalio.contrib.opentelemetry import TracingInterceptor
+from temporalio.contrib.pydantic import pydantic_data_converter
+from temporalio.worker import Worker
 
 from scadbuddy.auth.service_auth import ServiceAuth, exchange_source
+from scadbuddy.camera.activities import CameraActivities
 from scadbuddy.camera.feed import RETRY_MAX, RETRY_MIN, FeedSender
 from scadbuddy.camera.follow import ChangeFollower
 from scadbuddy.camera.mediamtx import MediaMtx, MediaMtxError, relay_source, why
@@ -89,6 +94,7 @@ from scadbuddy.camera.process import (
 from scadbuddy.camera.settings import CameraRefusal, RecorderSettings
 from scadbuddy.camera.uploads import LocalSegment, Uploader, UploadError
 from scadbuddy.crud.client import CrudClient, CrudRefusedError, wait_for_areas
+from scadbuddy.workflows.sdk_metrics import worker_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -1175,6 +1181,7 @@ async def run(settings: RecorderSettings, stop: asyncio.Event | None = None) -> 
     recorder = Recorder(crud, mtx, uploader, settings)
     hooks: asyncio.Server | None = None
     follower: asyncio.Task[None] | None = None
+    camera_queue: asyncio.Task[None] | None = None
 
     async def alive() -> bool:
         return await healthy(mtx, follower, recorder.wanted()) and recorder.clock_ok()
@@ -1210,8 +1217,12 @@ async def run(settings: RecorderSettings, stop: asyncio.Event | None = None) -> 
         )
         follower = asyncio.create_task(follow.run())
         logger.info("camera recorder %s running", settings.camera_recorder_name)
+        if settings.temporal_address:
+            camera_queue = asyncio.create_task(serve_camera_queue(settings, stop))
         await stop.wait()
     finally:
+        if camera_queue is not None:
+            await asyncio.gather(camera_queue, return_exceptions=True)
         if follower is not None:
             follower.cancel()
             await asyncio.gather(follower, return_exceptions=True)
@@ -1224,6 +1235,58 @@ async def run(settings: RecorderSettings, stop: asyncio.Event | None = None) -> 
         await uploader.aclose()
         await mtx.aclose()
         await crud.aclose()
+
+
+#: The wait before the `camera` queue's worker connects again after Temporal failed it.
+CAMERA_QUEUE_RETRY_S: Final = 10.0
+
+
+async def serve_camera_queue(
+    settings: RecorderSettings,
+    stop: asyncio.Event,
+    worker_of: Callable[[RecorderSettings], Awaitable[Worker]] | None = None,
+    retry_s: float = CAMERA_QUEUE_RETRY_S,
+) -> None:
+    """Serve the `camera` queue until `stop` (#7329). The recording never waits on it: a
+    Temporal that does not answer, or a worker that stops, is logged and tried again after
+    `retry_s`, while the recorder goes on recording."""
+    make = worker_of or camera_worker
+    while not stop.is_set():
+        try:
+            worker = await make(settings)
+            logger.info("camera recorder polling %s", settings.temporal_task_queue_camera)
+            running = asyncio.create_task(worker.run())
+            stopping = asyncio.create_task(stop.wait())
+            await asyncio.wait({running, stopping}, return_when=asyncio.FIRST_COMPLETED)
+            if stopping.done():
+                await worker.shutdown()
+                await asyncio.gather(running, return_exceptions=True)
+                return
+            stopping.cancel()
+            running.result()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("the camera queue's worker stopped; it connects again", exc_info=True)
+        with suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), retry_s)
+
+
+async def camera_worker(settings: RecorderSettings) -> Worker:
+    """The `camera` queue's worker (#7329): the activities that need the bucket's keys."""
+    assert settings.temporal_address is not None
+    client = await Client.connect(
+        settings.temporal_address,
+        namespace=settings.temporal_namespace,
+        data_converter=pydantic_data_converter,
+        interceptors=[TracingInterceptor()],
+        runtime=worker_runtime("scadbuddy-camera-recorder"),
+    )
+    return Worker(
+        client,
+        task_queue=settings.temporal_task_queue_camera,
+        activities=[CameraActivities(settings).presign],
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

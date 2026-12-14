@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -50,13 +51,20 @@ func seed(t *testing.T) *pgxpool.Pool {
 
 func call(t *testing.T, pool *pgxpool.Pool, path string, out any) int {
 	t.Helper()
+	return send(t, pool, nil, http.MethodGet, path, "", out)
+}
+
+func send(t *testing.T, pool *pgxpool.Pool, signer Signer, method, path, body string, out any) int {
+	t.Helper()
 	mux := http.NewServeMux()
-	for _, route := range PublicAreas(pool, nil)[Area] {
+	for _, route := range Public(pool, nil, signer)[Area] {
 		mux.Handle(route.Pattern, route.Handler)
 	}
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-	if out != nil {
+	mux.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+	if text, ok := out.(*string); ok {
+		*text = rec.Body.String()
+	} else if out != nil {
 		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
 			t.Fatalf("%s: %v %s", path, err, rec.Body.String())
 		}
@@ -96,6 +104,24 @@ func TestAPrinterPagesItsOwnRecordings(t *testing.T) {
 	}
 	if code := call(t, pool, listPath+"?printer_id=nope", nil); code != 422 {
 		t.Errorf("a printer id that is no uuid: %d", code)
+	}
+}
+
+func TestTheListFindsARecordingByItsLink(t *testing.T) {
+	pool := seed(t)
+	var page Page
+	call(t, pool, listPath+"?link=archive:77", &page)
+	if len(page.Items) != 1 || page.Items[0].ID != done {
+		t.Fatalf("%+v", page)
+	}
+	call(t, pool, listPath+"?link=print_run:r2", &page)
+	if len(page.Items) != 0 {
+		t.Fatalf("a run no recording links: %+v", page)
+	}
+	for _, bad := range []string{"archive", "archive:", "spool:1", ":77"} {
+		if code := call(t, pool, listPath+"?link="+bad, nil); code != 422 {
+			t.Errorf("link %q: %d", bad, code)
+		}
 	}
 }
 

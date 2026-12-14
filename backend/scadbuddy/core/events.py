@@ -261,6 +261,23 @@ class PrintRecordingEnded(BaseEvent):
     archive_id: str | None = None
 
 
+class PrintVideoProduced(BaseEvent):
+    """A print recording's video was produced (#7329, spec 2026-11-23 §6.4a): core's
+    `print_video_produce` (`POST /prints/recordings/{recording_id}/video`,
+    `tools/go/core/internal/printrecordings`) froze it to ``[video_from, video_to]`` (RFC 3339
+    times). ``segments`` and ``duration_ms`` are the footage in that range, ``gaps`` the
+    breaks in it. Published on the same topics as `PrintRecordingEnded`."""
+
+    kind: Literal["print.video.produced"] = "print.video.produced"
+    recording_id: str
+    printer_id: str
+    video_from: str
+    video_to: str
+    segments: int
+    duration_ms: int
+    gaps: int
+
+
 class OperationEvent(BaseEvent):
     """An operation (#1053, spec 2026-10-01 §4.2) was accepted or ended: re-read
     ``GET /operations/{operation_id}``."""
@@ -546,6 +563,7 @@ Event = Annotated[
     | CameraFeedEvent
     | CameraReconnectEvent
     | PrintRecordingEnded
+    | PrintVideoProduced
     | OperationEvent
     | FlowRunEvent
     | FlowChanged
