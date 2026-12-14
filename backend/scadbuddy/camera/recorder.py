@@ -1223,6 +1223,8 @@ async def run(settings: RecorderSettings, stop: asyncio.Event | None = None) -> 
         await stop.wait()
     finally:
         if camera_queue is not None:
+            # A cancelled run has not set ``stop``; the queue ends only on it.
+            stop.set()
             await asyncio.gather(camera_queue, return_exceptions=True)
         if follower is not None:
             follower.cancel()

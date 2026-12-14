@@ -3,6 +3,7 @@ package printrecordings
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +161,18 @@ func TestTheRewindIsAnyRangeOfAPrintersFootage(t *testing.T) {
 func TestAProducedVideoIsFrozenOnceAndADeleteHidesIt(t *testing.T) {
 	pool := seed(t)
 	footageSeed(t, pool)
+	// A chunked request with no body has no length; it is the default bounds, as an empty one.
+	mux := http.NewServeMux()
+	for _, route := range Public(pool, nil, nil)[Area] {
+		mux.Handle(route.Pattern, route.Handler)
+	}
+	chunked := httptest.NewRequest(http.MethodPost, listPath+"/"+done+"/video", strings.NewReader(""))
+	chunked.ContentLength = -1
+	answer := httptest.NewRecorder()
+	mux.ServeHTTP(answer, chunked)
+	if answer.Code != 200 {
+		t.Fatal(answer.Code, answer.Body.String())
+	}
 	var rec Recording
 	if code := send(t, pool, nil, http.MethodPost, listPath+"/"+done+"/video", "", &rec); code != 200 {
 		t.Fatal(code)

@@ -34,6 +34,9 @@ const (
 	cacheMax = 200000
 	// signTimeout bounds one activity, from its schedule to its close.
 	signTimeout = 20 * time.Second
+	// flightTimeout bounds one batch's signing apart from its callers: the activity's
+	// timeout, plus its start and its answer.
+	flightTimeout = signTimeout + 10*time.Second
 )
 
 // signed is camera_presign's answer: base + key + "?" + query + "&X-Amz-Signature=" + sig.
@@ -47,7 +50,7 @@ type signed struct {
 // flight is one batch's signing, which the same batch asked for meanwhile waits on.
 type flight struct {
 	done chan struct{}
-	got  signed
+	urls []string
 	err  error
 }
 
@@ -102,28 +105,20 @@ func (s *CameraSigner) Sign(ctx context.Context, keys []string) ([]string, error
 		if err != nil {
 			return nil, err
 		}
-		if len(got.Signatures) != len(ask) {
-			return nil, errors.New("camera_presign answered another number of signatures")
-		}
-		s.mu.Lock()
-		if s.cache == nil || len(s.cache)+len(ask) > cacheMax {
-			s.cache = map[string]cached{}
-		}
 		for j, i := range part {
-			u := got.Base + ask[j] + "?" + got.Query + "&X-Amz-Signature=" + got.Signatures[j]
-			urls[i] = u
-			s.cache[ask[j]] = cached{url: u, expires: got.ExpiresAt}
+			urls[i] = got[j]
 		}
-		s.mu.Unlock()
 	}
 	return urls, nil
 }
 
-// shared signs a batch once while it is being signed: a second load of the same uncached range
-// waits for the first one's activity rather than start its own.
+// shared gives a batch's URLs, signing it once while it is being signed: a second load of the
+// same uncached range waits for the first one's activity rather than start its own. The
+// signing runs under a context of its own, bounded by flightTimeout, and caches its URLs before
+// it ends, so a caller that goes away fails only itself.
 func (s *CameraSigner) shared(
 	ctx context.Context, keys []string, sign func(context.Context, []string) (signed, error),
-) (signed, error) {
+) ([]string, error) {
 	h := sha256.New()
 	for _, k := range keys {
 		h.Write([]byte(k))
@@ -131,27 +126,70 @@ func (s *CameraSigner) shared(
 	}
 	id := hex.EncodeToString(h.Sum(nil))
 	s.mu.Lock()
-	if f, ok := s.inflight[id]; ok {
-		s.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.got, f.err
-		case <-ctx.Done():
-			return signed{}, ctx.Err()
+	f, ok := s.inflight[id]
+	if !ok {
+		if urls := s.cachedLocked(keys, time.Now()); urls != nil {
+			s.mu.Unlock()
+			return urls, nil
 		}
+		f = &flight{done: make(chan struct{})}
+		if s.inflight == nil {
+			s.inflight = map[string]*flight{}
+		}
+		s.inflight[id] = f
+		go s.fly(context.WithoutCancel(ctx), id, f, keys, sign)
 	}
-	f := &flight{done: make(chan struct{})}
-	if s.inflight == nil {
-		s.inflight = map[string]*flight{}
-	}
-	s.inflight[id] = f
 	s.mu.Unlock()
-	f.got, f.err = sign(ctx, keys)
+	select {
+	case <-f.done:
+		return f.urls, f.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// cachedLocked gives every key's cached URL that holds reuseFor, or nil when one has none: a
+// flight that ended after Sign's own look at the cache left them there.
+func (s *CameraSigner) cachedLocked(keys []string, now time.Time) []string {
+	urls := make([]string, len(keys))
+	for i, k := range keys {
+		c, ok := s.cache[k]
+		if !ok || c.expires.Sub(now) <= reuseFor {
+			return nil
+		}
+		urls[i] = c.url
+	}
+	return urls
+}
+
+// fly signs one batch, caches its URLs and ends its flight, under one lock, so a later caller
+// finds either the flight or the cached URLs.
+func (s *CameraSigner) fly(
+	ctx context.Context, id string, f *flight, keys []string, sign func(context.Context, []string) (signed, error),
+) {
+	own, cancel := context.WithTimeout(ctx, flightTimeout)
+	defer cancel()
+	got, err := sign(own, keys)
+	if err == nil && len(got.Signatures) != len(keys) {
+		err = errors.New("camera_presign answered another number of signatures")
+	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer close(f.done)
 	delete(s.inflight, id)
-	s.mu.Unlock()
-	close(f.done)
-	return f.got, f.err
+	if err != nil {
+		f.err = err
+		return
+	}
+	if s.cache == nil || len(s.cache)+len(keys) > cacheMax {
+		s.cache = map[string]cached{}
+	}
+	f.urls = make([]string, len(keys))
+	for j, k := range keys {
+		u := got.Base + k + "?" + got.Query + "&X-Amz-Signature=" + got.Signatures[j]
+		f.urls[j] = u
+		s.cache[k] = cached{url: u, expires: got.ExpiresAt}
+	}
 }
 
 func (s *CameraSigner) sign(ctx context.Context, keys []string) (signed, error) {

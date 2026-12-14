@@ -2,6 +2,7 @@ package printrecordings
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -77,5 +78,40 @@ func TestTwoLoadsOfOneUncachedRangeShareOneSigning(t *testing.T) {
 	wg.Wait()
 	if errs[0] != nil || errs[1] != nil || calls.Load() != 1 {
 		t.Fatalf("%v %v, %d signings", errs[0], errs[1], calls.Load())
+	}
+}
+
+func TestACallerThatGoesAwayFailsOnlyItself(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	s := &CameraSigner{signBatch: func(ctx context.Context, keys []string) (signed, error) {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return signed{}, ctx.Err()
+		}
+		return signed{Base: "https://b/", Query: "q", Signatures: make([]string, len(keys)),
+			ExpiresAt: time.Now().Add(urlLife)}, nil
+	}}
+	first, cancel := context.WithCancel(t.Context())
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := s.Sign(first, []string{"a"})
+		firstErr <- err
+	}()
+	<-started
+	secondErr := make(chan error, 1)
+	go func() {
+		_, err := s.Sign(t.Context(), []string{"a"})
+		secondErr <- err
+	}()
+	cancel()
+	if err := <-firstErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the caller that went away: %v", err)
+	}
+	close(release)
+	if err := <-secondErr; err != nil {
+		t.Fatalf("the caller that stayed: %v", err)
 	}
 }
