@@ -21,9 +21,11 @@ from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
 
 from scadbuddy.api.components import component_dep
+from scadbuddy.camera.builtin_flows import ensure_camera_flows
 from scadbuddy.core.components import Component, Components, Core, Key
 from scadbuddy.core.events import PrinterEvent, emit
 from scadbuddy.core.secrets import Kek
+from scadbuddy.flow_triggers.store import TriggerStore
 from scadbuddy.flows.builtin import ensure_builtin
 from scadbuddy.flows.component import FLOWS
 from scadbuddy.flows.definitions import FlowDefinitions
@@ -185,16 +187,24 @@ async def _run(printers: Printers) -> AsyncIterator[None]:
             ensure_builtin(printers.flows, plate_clear_flow()),
             name="register built-in plate-clear flow",
         )
+    # #10489: the camera flows and the trigger of each, on the pool `FLOW_TRIGGERS` uses.
+    camera: asyncio.Task[None] | None = None
+    if printers.flows is not None and printers.core.settings.camera_builtin_flows:
+        camera = asyncio.create_task(
+            ensure_camera_flows(printers.flows, TriggerStore(printers.core.projection.pool)),
+            name="register built-in camera flows",
+        )
     try:
         yield
     finally:
         filling.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await filling
-        if registering is not None:
-            registering.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await registering
+        for task in (registering, camera):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
 
 #: How many times the start's model fill is tried, and the wait between tries, seconds.

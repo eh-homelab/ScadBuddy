@@ -1,0 +1,144 @@
+"""The built-in camera flows (#10489, spec 2026-11-23 §6.4a): `print-video` on
+``print.recording.ended`` waits for the recording's tail, then produces its video
+(`print_video_produce`, core's `POST /prints/recordings/{id}/video`), which publishes
+``print.video.produced``.
+
+The printers component registers each at start, while the setting `camera_builtin_flows`
+is on, through `flows/builtin.py` `ensure_builtin`. The start that writes a flow's version 1
+also makes its event trigger, created by the build (``{"kind": "builtin", "name"}``), which
+runs as the browser (`flow_triggers/fire.py` `runs_as`). Only that start makes one, so a
+trigger the shop deleted stays deleted. A later build whose script is newer moves the
+build's own triggers to its newest version while that version is still the build's own; a
+trigger a person made is left alone. No step is outward, so no trigger needs a standing
+grant.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from scadbuddy.flow_triggers.models import EventTiming, Trigger
+from scadbuddy.flow_triggers.store import TriggerStore
+from scadbuddy.flows.builtin import BuiltinFlow, ensure_builtin
+from scadbuddy.flows.definitions import FlowDefinitions
+from scadbuddy.inventory.invoice_import_flow import stored_script
+
+logger = logging.getLogger(__name__)
+
+PRINT_VIDEO = "print-video"
+#: Seconds the flow waits past the tail, so the last segment is uploaded and indexed.
+INDEX_MARGIN_S = 30
+NO_INPUTS: dict[str, Any] = {"type": "object", "properties": {}, "additionalProperties": False}
+
+PRINT_VIDEO_SOURCE = f'''\
+"""print-video: produce a print recording's video once its tail is recorded."""
+import asyncio
+import json
+
+INDEX_MARGIN_S = {INDEX_MARGIN_S}
+DEFAULT_TAIL_S = 60
+
+
+def data(text):
+    """A tool's JSON answer, out of the untrusted-data envelope when it has one."""
+    value = json.loads(text)
+    if isinstance(value, dict) and "untrusted_data" in value:
+        value = json.loads(value["untrusted_data"]["content"])
+    return value
+
+
+async def main():
+    event = await bus_event()
+    if event is None or event["kind"] != "print.recording.ended":
+        return {{"outcome": "no_recording"}}
+    recording_id = event["facts"]["recording_id"]
+    # The segments after the end come in over the tail (camera_print_tail_seconds).
+    tail = data(await tool("get_settings", {{}})).get("camera_print_tail_seconds")
+    if not isinstance(tail, int) or tail < 0:
+        tail = DEFAULT_TAIL_S
+    await sleep(tail + INDEX_MARGIN_S)
+    # Idempotent: a recording produced with these bounds is answered as it is.
+    video = data(await tool("print_video_produce", {{"recording_id": recording_id}}))
+    return {{"outcome": "produced", "recording_id": recording_id, "video_to": video["video_to"]}}
+
+
+asyncio.run(main())
+'''
+
+
+def print_video_flow() -> BuiltinFlow:
+    return BuiltinFlow(
+        name=PRINT_VIDEO,
+        display_name="Print video",
+        description=(
+            "Produces a print's video when its recording ends: it waits for the tail"
+            " (camera_print_tail_seconds), then freezes the video's bounds, which publishes"
+            " print.video.produced."
+        ),
+        script=stored_script(PRINT_VIDEO_SOURCE),
+        inputs_schema=NO_INPUTS,
+        author={"kind": "builtin", "name": PRINT_VIDEO},
+        log=logger,
+    )
+
+
+#: Each camera flow's name to the event kind its trigger listens for.
+TRIGGER_KINDS: dict[str, str] = {PRINT_VIDEO: "print.recording.ended"}
+
+
+def camera_flows() -> list[BuiltinFlow]:
+    return [print_video_flow()]
+
+
+async def ensure_camera_flows(definitions: FlowDefinitions, triggers: TriggerStore) -> None:
+    """Register each camera flow, and its trigger at its first registration. A failure of
+    one is logged and leaves the others; the next start tries again."""
+    for flow in camera_flows():
+        try:
+            await _ensure(definitions, triggers, flow)
+        except Exception:
+            flow.log.exception("could not register the built-in %s flow's trigger", flow.name)
+
+
+async def _ensure(definitions: FlowDefinitions, triggers: TriggerStore, flow: BuiltinFlow) -> None:
+    had = bool(await asyncio.to_thread(definitions.history.versions, flow.name))
+
+    async def move() -> None:
+        await _move_own(definitions, triggers, flow)
+
+    written = await ensure_builtin(definitions, flow, move)
+    if had or not written:
+        return
+    (newest, *_) = await asyncio.to_thread(definitions.history.versions, flow.name)
+    await triggers.insert(
+        Trigger(
+            id=str(uuid.uuid4()),
+            name=flow.name,
+            definition_id=newest.version_id,
+            kind="event",
+            event=EventTiming(kind=TRIGGER_KINDS[flow.name]),
+            overlap="allow_all",
+            paused=False,
+            created_by=flow.author,
+            created_at=datetime.now(UTC),
+        )
+    )
+    flow.log.info("made the built-in %s flow's trigger", flow.name)
+
+
+async def _move_own(
+    definitions: FlowDefinitions, triggers: TriggerStore, flow: BuiltinFlow
+) -> None:
+    """Move each trigger the build made to the flow's newest version, while that version is
+    the build's own."""
+    versions = await asyncio.to_thread(definitions.history.versions, flow.name)
+    if not versions or versions[0].builtin != flow.name:
+        return
+    newest = versions[0].version_id
+    for trigger in await triggers.list_triggers(name=flow.name, limit=None):
+        if trigger.created_by == flow.author and trigger.definition_id != newest:
+            await triggers.update(trigger.id, {"definition_id": newest}, flow.author, "system")

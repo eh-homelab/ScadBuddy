@@ -1,0 +1,52 @@
+"""The event kinds a print recording publishes (#10489, spec 2026-11-23 §6.4a). Both are
+typed bus events (`core/events.py`); a flow reads the recording with its tools."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict
+
+from scadbuddy.core.event_kinds import EventKindSpec
+
+_PRINTER = {"printer": "printer_id"}
+
+
+class RecordingEndedFacts(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    recording_id: UUID
+    printer_id: UUID
+    end_state: str
+    run_id: str | None = None
+    order_attempt_id: str | None = None
+    archive_id: str | None = None
+
+
+class VideoProducedFacts(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    recording_id: UUID
+    printer_id: UUID
+    video_from: datetime
+    video_to: datetime
+    segments: int
+    duration_ms: int
+    gaps: int
+
+
+EVENT_KINDS: list[EventKindSpec] = [
+    EventKindSpec(
+        "print.recording.ended",
+        "When a print's recording ends",
+        RecordingEndedFacts,
+        _PRINTER,
+    ),
+    EventKindSpec(
+        "print.video.produced",
+        "When a print's video is produced",
+        VideoProducedFacts,
+        _PRINTER,
+    ),
+]

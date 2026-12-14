@@ -52,6 +52,12 @@ with another script adds a new version. After a person edits the flow, no build 
 - `plate-clear` (`backend/scadbuddy/printers/plate_clear_flow.py`, #9889), switched by
   `SCADBUDDY_PLATE_CLEAR_FLOW`. It asks a person to
   clear a printer's plate ([Blocked prints](#blocked-prints-9889)).
+- `print-video` (`backend/scadbuddy/camera/builtin_flows.py`, #10489), switched by
+  `SCADBUDDY_CAMERA_BUILTIN_FLOWS`. It produces a print recording's video
+  ([Printer cameras](printer-cameras.md)). Unlike the others it ships with its trigger, on
+  `print.recording.ended`: the start that writes its version 1 makes it, created by the build,
+  and the trigger's runs act as the browser (`flow_triggers/fire.py` `runs_as`). A trigger a
+  person deletes stays deleted.
 
 **The grant of `invoice_confirm`.** The invoice page starts `invoice-import` with a grant of
 `invoice_confirm` and `invoice_receive_owed` for its invoice. Flow names are unique per version only, so another author could register a

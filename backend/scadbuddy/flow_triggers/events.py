@@ -6,8 +6,9 @@ change, `_change_fires`; a print block's: one per trigger and block, `_block_fir
 ``REJECT_DUPLICATE``, so one fire runs;
 the fire's own row holds it to one beyond Temporal's retention. A kind with a ``facts``
 model in the event kind registry (`core/event_kinds.py`, such as ``spool.changed``) arrives
-as an ``OpaqueEvent``: its payload, less the envelope, is read as its facts, and its fire
-key is the event's id (spec 2026-12-14 §3.5). A template, print or registered payload event
+as an ``OpaqueEvent``, or as a typed print recording event (``print.recording.ended``,
+``print.video.produced``, #10489): its payload, less the envelope, is read as its facts, and
+its fire key is the event's id (spec 2026-12-14 §3.5). A template, print or registered payload event
 lost while the bus was disconnected (``bus.resync``) fires nothing. An order or item status
 change heard late fires on the next event for its order or item, while it is still among
 the newest ``CHANGES_HEARD`` rows. An event of a kind that no unpaused trigger names reads
@@ -37,7 +38,9 @@ from scadbuddy.core.events import (
     OrderItemChanged,
     PrintBlocked,
     PrintOutcome,
+    PrintRecordingEnded,
     PrintUnblocked,
+    PrintVideoProduced,
     VersionCommitted,
 )
 from scadbuddy.flow_triggers.store import StatusChange, TriggerStore
@@ -65,14 +68,16 @@ class TriggerEvent(NamedTuple):
     facts: dict[str, Any]
 
 
-def _registered(event: OpaqueEvent) -> TriggerEvent | None:
-    """An opaque event of a registered kind with ``facts`` (spec 2026-12-14 §3.5). None for
-    an unregistered kind, a payload that does not read, or a ``requires_match`` fact whose
-    value no trigger may match."""
+def _registered(event: AnyEvent) -> TriggerEvent | None:
+    """An event of a registered kind with ``facts`` (spec 2026-12-14 §3.5): an opaque one's
+    payload, or a typed one's fields, less the envelope. None for an unregistered kind, a
+    payload that does not read, or a ``requires_match`` fact whose value no trigger may
+    match."""
     spec = event_kinds().get(event.kind)
     if spec is None or spec.facts is None:
         return None
-    body = {name: value for name, value in event.payload.items() if name not in ENVELOPE_KEYS}
+    payload = event.payload if isinstance(event, OpaqueEvent) else event.model_dump(mode="json")
+    body = {name: value for name, value in payload.items() if name not in ENVELOPE_KEYS}
     try:
         facts = spec.facts.model_validate(body).model_dump(mode="json")
         subjects = {
@@ -95,7 +100,7 @@ def _registered(event: OpaqueEvent) -> TriggerEvent | None:
 
 def trigger_event(event: AnyEvent) -> TriggerEvent | None:
     """The trigger event a bus event is, or None for one no trigger fires on."""
-    if isinstance(event, OpaqueEvent):
+    if isinstance(event, OpaqueEvent | PrintRecordingEnded | PrintVideoProduced):
         return _registered(event)
     if isinstance(event, JobEvent) and event.kind == "job.done":
         facts = {"kind": "render.finished", "slug": event.slug, "job_id": event.job_id}

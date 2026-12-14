@@ -175,6 +175,9 @@ class Settings(BaseSettings):
     # SCADBUDDY_PLATE_CLEAR_FLOW: register the built-in `plate-clear` flow at start, as
     # `orders_builtin_flow` does for its flow (#9889).
     plate_clear_flow: bool = True
+    # SCADBUDDY_CAMERA_BUILTIN_FLOWS: register the built-in camera flows (`print-video`) and
+    # the trigger of each at start, as `orders_builtin_flow` does for its flow (#10489).
+    camera_builtin_flows: bool = True
     # SCADBUDDY_STOREFRONT_WARM_PRICES: publish renders a listing's default variant and
     # starts its storefront slice price, and Prepare colours starts each prepared
     # variant's, before a visitor asks (#6922).
@@ -1179,6 +1182,10 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
             "Whether the API registers the built-in plate-clear flow at its start"
             " (#9889); the deployment's choice, read once, and nothing a running server"
             " can undo."
+        ),
+        "camera_builtin_flows": (
+            "Whether the API registers the built-in camera flows at its start (#10489); the"
+            " deployment's choice, read once, and nothing a running server can undo."
         ),
         "storefront_warm_prices": (
             "Whether publish and Prepare colours start the storefront's slices before a"

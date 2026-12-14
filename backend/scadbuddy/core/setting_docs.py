@@ -379,6 +379,11 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "On, the API registers the built-in plate-clear flow at start when it has no"
             " version, or updates an unedited older built-in version.",
         ),
+        "camera_builtin_flows": SettingDoc(
+            "Register the built-in camera flows",
+            "On, the API registers the built-in print-video flow and its trigger at start when"
+            " it has no version, or updates an unedited older built-in version.",
+        ),
         "storefront_warm_prices": SettingDoc(
             "Warm storefront prices",
             "On, publish slices the price of a listing's default choices (a design's are"

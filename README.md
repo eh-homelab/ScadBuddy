@@ -298,6 +298,10 @@ on shutdown.
   `SCADBUDDY_PLATE_CLEAR_FLOW` (default `true`: at start the API registers the built-in
   `plate-clear` flow (#9889) by the same rule; `false` registers nothing; read from the
   environment only);
+  `SCADBUDDY_CAMERA_BUILTIN_FLOWS` (default `true`: at start the API registers the built-in
+  `print-video` flow (#10489) by the same rule; the start that writes its version 1 also
+  makes its trigger on `print.recording.ended`, and a newer build moves that trigger only;
+  `false` registers nothing; read from the environment only);
   `SCADBUDDY_STOREFRONT_WARM_PRICES` (default `true`: publish renders a listing's default
   variant and starts its storefront slice price, and Prepare colours starts each prepared
   variant's once its renders settle, one at a time under `storefront_slices_concurrent`,

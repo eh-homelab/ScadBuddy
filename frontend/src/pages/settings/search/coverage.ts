@@ -17,6 +17,7 @@ const BOOTSTRAP = [
   'auth_oidc_issuer',
   'auth_oidc_private_network',
   'blob_cache_dir',
+  'camera_builtin_flows',
   'camera_edge_hls_url',
   'camera_edge_read_pass',
   'camera_edge_read_user',
