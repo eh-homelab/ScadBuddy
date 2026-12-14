@@ -1042,6 +1042,45 @@ def test_a_seam_is_given_to_the_part_beside_it(tmp_path: Path) -> None:
     assert repair_3mf(payload)[0] == repaired
 
 
+def test_a_seam_is_not_given_what_the_same_round_cuts_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10339: a floating start whose cutter covers half of the pin's seam in the same
+    round. That half is cut out of every part, so the ledge gets only the other half."""
+    payload = _seam_file(tmp_path)
+    calls = 0
+
+    def with_a_cut_over_the_seam(*args: Any, **kwargs: Any) -> FloatingCheck:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            return FloatingCheck([], 0, False)
+        check = floating_starts(*args, **kwargs)
+        [seam] = check.starts
+        assert seam.kind == "seam"
+        # The pin's right half (it is a disc 1 mm across at x 24.5), clear of the ledge,
+        # which ends at x 24; small enough to be taken out.
+        half = np.array([(24.5, 9.0), (25.6, 9.0), (25.6, 11.0), (24.5, 11.0)])
+        cut = seam.model_copy(
+            update={"kind": "floating", "part": None, "beside": None, "area_mm2": 0.2}
+        )
+        return check._replace(
+            starts=[seam, cut], outlines=[*check.outlines, [half]], total=2, seams=1
+        )
+
+    monkeypatch.setattr(repair, "floating_starts", with_a_cut_over_the_seam)
+    _, report = repair_3mf(payload)
+
+    [each] = report.objects
+    ledge, pin = each.parts
+    half_layer = math.pi * 0.25 * LAYER_MM / 2
+    assert pin.floating_removed_mm3 == pytest.approx(half_layer, rel=0.2)
+    assert pin.seam_moved_mm3 == pytest.approx(half_layer, rel=0.2)
+    # Only the half the cut left: what the pin lost to the seam, not the whole layer.
+    assert ledge.seam_received_mm3 == pytest.approx(pin.seam_moved_mm3, rel=0.05)
+    assert ledge.floating_removed_mm3 == 0.0
+
+
 def test_the_floating_step_changes_no_more_than_its_bound(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
