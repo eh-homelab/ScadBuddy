@@ -10,6 +10,7 @@ from typing import cast
 
 import numpy as np
 import trimesh
+from opentelemetry import trace
 
 from scadbuddy.core.config import Config
 from scadbuddy.core.tracing import span
@@ -111,8 +112,11 @@ def apart_where_touching(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     edges of two triangles each, one per solid, which the analysis counts as
     touching: no defect, and no change to any coordinate.
 
-    The triangles round a vertex are split into the groups that edges of exactly two
-    triangles join; each group after the first gets a copy of the vertex."""
+    The triangles round a vertex are split into the groups that their edges from the
+    vertex join: an edge of two triangles joins both, and an edge of more joins its
+    triangles in pairs by `_pairs_round_edge`. The groups depend only on the faces as
+    given, never on the order the vertices are visited in. Each group after the first
+    gets a copy of the vertex."""
     faces = np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3)
     if len(faces) == 0:
         return mesh
@@ -133,16 +137,19 @@ def apart_where_touching(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     for vertex, start, end in zip(pinched.tolist(), starts, ends, strict=True):
         around = sorted({int(corner) // 3 for corner in order[start:end]})
         group = {face: face for face in around}
-        # An edge from the vertex, by its other end as the faces name it now (an end
-        # split earlier already parts its triangles).
         by_end: dict[int, list[int]] = {}
         for face in around:
-            for other in split[face].tolist():
+            for other in faces[face].tolist():
                 if other != vertex:
                     by_end.setdefault(other, []).append(face)
-        for joined in by_end.values():
-            if len(joined) == 2:
-                group[_root(group, joined[0])] = _root(group, joined[1])
+        for other, joined in by_end.items():
+            pairs = (
+                [joined]
+                if len(joined) == 2
+                else _pairs_round_edge(vertices, faces, vertex, other, joined)
+            )
+            for one, two in pairs:
+                group[_root(group, one)] = _root(group, two)
         roots = list(dict.fromkeys(_root(group, face) for face in around))
         for extra in roots[1:]:
             copy = len(vertices) + len(added)
@@ -152,9 +159,50 @@ def apart_where_touching(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
                     split[face][split[face] == vertex] = copy
     if not added:
         return mesh
+    trace.get_current_span().set_attribute("scadbuddy.solid.vertices_parted", len(added))
     return trimesh.Trimesh(
         vertices=np.concatenate([vertices, vertices[added]]), faces=split, process=False
     )
+
+
+def _pairs_round_edge(
+    vertices: np.ndarray, faces: np.ndarray, a: int, b: int, joined: list[int]
+) -> list[list[int]]:
+    """The triangles on edge ``a``-``b`` paired by the solid they bound.
+
+    Each triangle is placed by the angle of its third vertex round the edge's axis.
+    A triangle that runs a to b has its outward side towards the larger angle, so its
+    solid lies just below it; one that runs b to a has its solid just above. So each
+    triangle that runs b to a pairs with the next triangle round, which must run a to b.
+    At one angle a triangle that closes a solid comes before one that opens the next,
+    so faces two solids share pair within their own solids. The pairs are the same
+    whichever end is ``a``."""
+    axis = vertices[b] - vertices[a]
+    axis = axis / np.linalg.norm(axis)
+    helper = np.zeros(3)
+    helper[int(np.argmin(np.abs(axis)))] = 1.0
+    first = np.cross(axis, helper)
+    first = first / np.linalg.norm(first)
+    second = np.cross(axis, first)
+    full = round(2 * np.pi, 9)
+    placed: list[tuple[float, int, int]] = []
+    for face in joined:
+        corners = faces[face].tolist()
+        third = next(corner for corner in corners if corner not in (a, b))
+        at = corners.index(a)
+        runs = 1 if corners[(at + 1) % 3] == b else -1
+        towards = vertices[third] - vertices[a]
+        angle = round(float(np.arctan2(towards @ second, towards @ first)) % (2 * np.pi), 9)
+        # At one angle a triangle that runs a to b (it closes a solid) sorts first.
+        placed.append((0.0 if angle >= full else angle, -runs, face))
+    placed.sort()
+    pairs: list[list[int]] = []
+    for index, (_, back, face) in enumerate(placed):
+        if back == 1:
+            _, next_back, partner = placed[(index + 1) % len(placed)]
+            if next_back == -1:
+                pairs.append([face, partner])
+    return pairs
 
 
 async def render_solids(
