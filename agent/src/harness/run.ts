@@ -329,9 +329,10 @@ export class PluginConfigError extends Error {
  *   0.3.283 and 0.3.287), the Streamable HTTP transport (spec D5); `'sse'` is
  *   the legacy transport D5 rejects and is never produced. The URL is the
  *   loopback forwarder's, and no header is configured: the forwarder adds the
- *   plugin's own. The SDK passes this config on Claude Code's argv
- *   (`--mcp-config`, sdk.mjs 0.3.283 and 0.3.287), where the forwarder token is
- *   all there is to see.
+ *   plugin's own. The SDK passes this config to Claude Code in its
+ *   `initialize` control request on stdin, not on argv (SDK 0.3.340,
+ *   `test/plugins.e2e.test.ts`), where the forwarder token is all there is to
+ *   see.
  * - `alwaysLoad: true`: "all tools from this server are always included in
  *   the prompt and never deferred behind tool search, except a tool the server
  *   itself lists with _meta anthropic/alwaysLoad set to false ... true also

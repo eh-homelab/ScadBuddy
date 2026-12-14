@@ -23,10 +23,13 @@ const scaleOf = () => Number(/scale\(([\d.]+)\)/.exec(photo().style.transform)?.
 const offsetOf = () =>
   /translate\((-?[\d.]+)px(?:, (-?[\d.]+)px)?\)/.exec(photo().style.transform)!.slice(1).map((n) => Number(n ?? 0))
 
-/** jsdom lays nothing out: give the viewport a 400 x 300 box at the page's origin. */
+/** jsdom lays nothing out: give the viewport a 400 x 300 box at the page's origin. jsdom's
+ * `setPointerCapture` throws for a pointer id that no real input made active, and `fireEvent`
+ * makes none active, so the viewport's capture is a no-op here. */
 function sizeViewport() {
   const viewport = screen.getByTestId('invoice-photo-viewport')
   vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300, x: 0, y: 0, toJSON: () => ({}) })
+  viewport.setPointerCapture = () => {}
   return viewport
 }
 

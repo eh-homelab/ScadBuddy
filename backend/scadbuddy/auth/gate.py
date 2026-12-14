@@ -38,6 +38,9 @@ logger = logging.getLogger(__name__)
 SESSION_COOKIE = "__Host-scadbuddy_session"
 #: Where the caller sits on the scope (an ASGI extension key of ours).
 CALLER_SCOPE_KEY = "scadbuddy.caller"
+#: Set on the scope when a service credential's lookup failed (#10433): the CRUD guard then
+#: answers 503, not 401, so the caller keeps a credential nobody could check.
+LOOKUP_FAILED_SCOPE_KEY = "scadbuddy.credential_lookup_failed"
 #: A failed lookup is logged at most this often, so a Postgres outage does not write a
 #: line for every request that carries a cookie.
 FAILURE_LOG_INTERVAL = 60.0
@@ -105,6 +108,7 @@ class AuthGate:
                 service = await asyncio.to_thread(self.credentials().resolve, bearer.strip())
             except psycopg.Error as error:
                 self._log_failure(error)
+                scope[LOOKUP_FAILED_SCOPE_KEY] = True
                 return ANONYMOUS
             return ANONYMOUS if service is None else service
         if (
@@ -155,6 +159,12 @@ class AuthGate:
         )
         self._logged_at = now
         self._unlogged = 0
+
+
+def lookup_failed(scope: Scope) -> bool:
+    """Whether the request's service credential could not be looked up (the database out of
+    reach), which says nothing of the credential."""
+    return bool(scope.get(LOOKUP_FAILED_SCOPE_KEY))
 
 
 def caller_of(scope: Scope) -> Caller:

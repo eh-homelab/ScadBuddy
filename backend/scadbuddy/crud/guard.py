@@ -32,7 +32,7 @@ from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from scadbuddy.auth.check import FORBIDDEN, SIGNED_OUT
-from scadbuddy.auth.gate import caller_of
+from scadbuddy.auth.gate import caller_of, lookup_failed
 from scadbuddy.auth.models import Service
 from scadbuddy.core.input_schema import PatternsTimedOutError
 from scadbuddy.core.problems import ApiError
@@ -52,6 +52,15 @@ def require_crud(caller: CrudCaller) -> Any:
 
     async def check(request: Request) -> None:
         principal = caller_of(request.scope)
+        if not isinstance(principal, Service) and lookup_failed(request.scope):
+            # The credential could not be checked, which says nothing of it: a 401 would
+            # have the caller drop a live credential and exchange another (#10433).
+            raise ApiError(
+                503,
+                "The database is out of reach.",
+                headers={"Retry-After": "1"},
+                reason=DATABASE_UNAVAILABLE,
+            )
         if not isinstance(principal, Service):
             raise ApiError(
                 401,

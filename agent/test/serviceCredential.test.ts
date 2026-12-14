@@ -1,7 +1,15 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { describe, expect, it, vi } from 'vitest'
-import { CREDENTIAL_WAIT_MS, type CredentialSource, ExchangeCredential, serviceCredentialMiddleware, withServiceCredential } from '../src/api/serviceCredential.js'
+import {
+  CREDENTIAL_LOST_EXIT_MS,
+  CREDENTIAL_WAIT_MS,
+  type CredentialSource,
+  ExchangeCredential,
+  serviceCredentialMiddleware,
+  watchCredential,
+  withServiceCredential,
+} from '../src/api/serviceCredential.js'
 
 // #4975 phase 4: the agent's service credential on its calls to the backend. It reads no view
 // (#5299 step 12): the credential is only ever exchanged for the proof (below).
@@ -507,5 +515,96 @@ describe('ExchangeCredential', () => {
     })
     expect(await credential.untilCurrent()).toBeUndefined()
     expect(calls).toBe(1)
+  })
+})
+
+describe('a lost credential', () => {
+  it('is not lost before the first exchange, however long that takes', async () => {
+    const backend = fakeBackend()
+    backend.state.status = 503
+    const clock = { now: 0 }
+    const credential = exchanging(backend, clock)
+    expect(await credential.current()).toBeUndefined()
+    clock.now = 3_600_000
+    expect(await credential.current()).toBeUndefined()
+    expect(credential.lostFor()).toBe(0)
+  })
+
+  it('is lost from the expiry of the last one held, through failed exchanges, until one succeeds', async () => {
+    const backend = fakeBackend()
+    const clock = { now: 0 }
+    const credential = exchanging(backend, clock)
+    await credential.current()
+    backend.state.status = 503
+    clock.now = 899_000
+    expect(await credential.current()).toMatch(/^sbsvc_/)
+    expect(credential.lostFor()).toBe(0)
+    clock.now = 900_000 + CREDENTIAL_LOST_EXIT_MS
+    expect(await credential.current()).toBeUndefined()
+    expect(credential.lostFor()).toBe(CREDENTIAL_LOST_EXIT_MS)
+    backend.state.status = 200
+    clock.now += 60_000
+    expect(await credential.current()).toMatch(/^sbsvc_/)
+    expect(credential.lostFor()).toBe(0)
+  })
+
+  it('is lost from the 401 when the backend refused a token it had not seen expire', async () => {
+    const backend = fakeBackend()
+    const clock = { now: 0 }
+    const credential = exchanging(backend, clock)
+    const token = (await credential.current())!
+    backend.state.status = 401
+    clock.now = 100_000
+    credential.invalidate(token)
+    clock.now = 160_000
+    expect(await credential.current()).toBeUndefined()
+    expect(credential.lostFor()).toBe(60_000)
+  })
+})
+
+describe('watchCredential', () => {
+  it('calls onLost once the credential has been lost long enough, then stops checking', async () => {
+    vi.useFakeTimers()
+    try {
+      let lost = 0
+      let checks = 0
+      const credential = {
+        current: async () => {
+          checks += 1
+          return undefined
+        },
+        lostFor: () => lost,
+      }
+      const onLost = vi.fn()
+      const stop = watchCredential(credential, { onLost, lostAfterMs: 300_000, everyMs: 30_000 })
+      lost = 299_999
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(onLost).not.toHaveBeenCalled()
+      lost = 300_000
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(onLost).toHaveBeenCalledExactlyOnceWith(300_000)
+      const seen = checks
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(checks).toBe(seen)
+      expect(onLost).toHaveBeenCalledTimes(1)
+      stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('checks nothing more once stopped', async () => {
+    vi.useFakeTimers()
+    try {
+      const current = vi.fn(async () => undefined)
+      const stop = watchCredential({ current, lostFor: () => 0 }, { onLost: () => undefined, everyMs: 30_000 })
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(current).toHaveBeenCalledTimes(1)
+      stop()
+      await vi.advanceTimersByTimeAsync(300_000)
+      expect(current).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

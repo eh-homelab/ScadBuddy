@@ -59,7 +59,7 @@ import { CrudOAuthRows, PluginOAuth } from './plugins/oauthStore.js'
 import { CrudPluginStore, loadEnabledPlugins } from './plugins/registry.js'
 import { toolSecrets } from './plugins/secrets.js'
 import { ResourceHub } from './resources/hub.js'
-import { ExchangeCredential, serviceCredentialMiddleware, withServiceCredential } from './api/serviceCredential.js'
+import { ExchangeCredential, serviceCredentialMiddleware, watchCredential, withServiceCredential } from './api/serviceCredential.js'
 import { BLOB_AREAS, CrudAreas, FORGET_AREAS, GATE_AREAS, KEY_AREAS, RELAY_AREAS, SECRET_AREAS, SESSION_AREAS, START_AREAS, TASK_AREAS, TURN_AREAS, WORKSPACE_AREAS, REST_AREAS, SWEEP_AREAS } from './api/crudAreas.js'
 import { CrudFetchGrants, InputHashKey } from './api/agentKeys.js'
 import { CrudApprovals } from './approvals/crudApprovals.js'
@@ -1368,6 +1368,17 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => void stopOnce())
 }
 
+// A process that lost its service credential stops as on SIGTERM, so Kubernetes starts the
+// container again: its Temporal workers would otherwise go on taking tasks that fail without one
+// (api/serviceCredential.ts CREDENTIAL_LOST_EXIT_MS). The started container polls only once it
+// holds a credential again (AgentWorker's `before`).
+const stopCredentialWatch = watchCredential(serviceCredential, {
+  onLost: (lostForMs) => {
+    console.error(`agent: no service credential for ${Math.round(lostForMs / 1000)} s; stopping so the container restarts`)
+    void stopOnce()
+  },
+})
+
 /** One stop for a signal and a failed worker alike. */
 function stopOnce(): Promise<void> {
   stopping ??= stop()
@@ -1384,6 +1395,7 @@ function workerFailed(): void {
 }
 
 async function stop(): Promise<void> {
+  stopCredentialWatch()
   stopTabHosting()
   stopSweeper?.()
   stopEscalationSweeper?.()

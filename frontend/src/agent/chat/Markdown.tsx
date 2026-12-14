@@ -97,10 +97,27 @@ function blocks(text: string, base: ImageBase | undefined): ReactNode[] {
   })
 }
 
+// A link's address may hold one level of parentheses (https://host/a_(b)), as the app's
+// `app/ScadBuddy/TaskText.cs`. Emphasis takes a link inside it only whole, so a `_` or `*`
+// in the link's address does not end it, and an emphasis mark that never closes cannot
+// end inside a link.
+const ADDRESS = String.raw`(?:[^()\s]|\([^()\s]*\))+`
+const LINK = String.raw`\[[^\]]+\]\(${ADDRESS}\)`
+const emphasised = (not: string) => String.raw`(?:${LINK}|(?!${LINK})[^${not}])`
+
 // One alternation, leftmost match wins: code first so `**` inside backticks stays literal,
 // and an image's `!` starts one character before the `[` a link would match.
-const INLINE =
-  /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*|_([^_\s][^_]*)_|\[([^\]]+)\]\(([^)\s]+)\)|!\[([^\]]*)\]\(([^)\s]+)\)/g
+const INLINE = new RegExp(
+  [
+    '`([^`]+)`',
+    String.raw`\*\*(${emphasised('*')}+)\*\*`,
+    String.raw`\*(${emphasised(String.raw`*\s`)}${emphasised('*')}*)\*`,
+    String.raw`_(${emphasised(String.raw`_\s`)}${emphasised('_')}*)_`,
+    String.raw`\[([^\]]+)\]\((${ADDRESS})\)`,
+    String.raw`!\[([^\]]*)\]\((${ADDRESS})\)`,
+  ].join('|'),
+  'g',
+)
 
 function inline(text: string, base: ImageBase | undefined): ReactNode[] {
   const out: ReactNode[] = []
