@@ -100,14 +100,16 @@ SILENT_RESTARTS = Counter(
     "Times the relay restarted a ready pull of a printer because no bytes came for a while.",
     ["printer"],
 )
-#: A ready pull that gets no bytes for this long is restarted (#8081). The printer's camera
-#: sends about 3.5 MB in 10 s when it works (measured on prod's H2C, 2026-11-27 UTC), so
-#: 30 s of nothing is a stuck source, not a slow one.
-SILENT_SECONDS: Final = 30.0
+#: A ready pull that gets no bytes for this long is restarted (#8081). The H2C's camera
+#: sends about 3.5 MB in 10 s when it works (measured on prod's H2C, 2026-11-27 UTC), with a
+#: key frame every 0.998 s at 30 fps (spec §2, #7327), so 5 s of nothing is a stuck source,
+#: not a slow one. The H2C can go silent on the relay's session when another RTSPS client of
+#: the printer disconnects (#10491).
+SILENT_SECONDS: Final = 5.0
 #: After each restart that brings no bytes, the next wait doubles, up to this.
 SILENT_MAX: Final = 300.0
-#: How often `run` calls `Relay.check_silence`.
-SILENT_TICK: Final = 5.0
+#: How often `run` calls `Relay.check_silence`: a local read of MediaMTX's runtime list.
+SILENT_TICK: Final = 1.0
 _SOURCES = TypeAdapter(list[dict[str, Any]])
 #: The relays' lease route (core's area ``relay-lease``).
 LEASE: Final = f"{BASE}/lease"

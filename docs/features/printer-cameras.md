@@ -80,10 +80,13 @@ flowchart LR
 - **A silent source (#8081).** The H2C can keep its RTSPS session open and send no media.
   MediaMTX then keeps the path `ready`, and its `readTimeout` does not close it: on
   2026-11-26 and 2026-11-27 the path's `bytesReceived` stayed flat for hours while the relay
-  reported `pulling`. Every 5 s the relay reads each ready path's `bytesReceived` from
-  MediaMTX's runtime list (`Relay.check_silence`). When it has not changed for 30 s, the relay
-  restarts the pull, as `camera.reconnect` does. While the source stays silent, the wait
-  doubles after each restart, up to 5 min, and goes back to 30 s once bytes come.
+  reported `pulling`. The H2C's session can also go silent when another RTSPS client of the
+  printer disconnects (#10491). Every `SILENT_TICK` the relay reads each ready path's
+  `bytesReceived` from MediaMTX's runtime list (`Relay.check_silence`). When it has not
+  changed for `SILENT_SECONDS`, the relay restarts the pull, as `camera.reconnect` does. The
+  camera sends a key frame about every second, so a few seconds with no byte is a silent
+  source. While the source stays silent, the wait doubles after each restart, up to
+  `SILENT_MAX`, and goes back to `SILENT_SECONDS` once bytes come.
 - **The recorders** (`python -m scadbuddy.camera.recorder`, `camera/recorder.py`) run as three
   pods (eh-homelab/clusters `applications/scadbuddy-camera/camera-recorder.yaml`). Each MediaMTX reads every recorded printer from the relay with the read user and
   writes fMP4 segments under `/segments`. MediaMTX's `runOnRecordSegmentComplete` hook calls
