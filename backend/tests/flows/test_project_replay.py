@@ -40,7 +40,10 @@ its route, recorded by `tests/api/test_flow_prompt.py`), with `prompt_expired` (
 `timeout_s` ended it) and `prompted_twice` (two prompts at once); `people_only` on #7471's (an
 open `wait_for_human` and a people-only prompt at once); `waited_task` on #8062's (a
 `wait_for_human` that opened a task, answered through `POST /tasks/{id}/answer`, recorded by
-`tests/api/test_flow_prompt.py`). `answered`, `waited_open` and `people_only` hold
+`tests/api/test_flow_prompt.py`); `prompt_block_ended` on #9889's (a `prompt(block=...)`
+whose print block ended, so the call raised `BlockEnded`, recorded by
+`tests/flows/test_prompt.py::test_a_block_bound_prompt_ends_when_its_block_ends`, #9927).
+`answered`, `waited_open` and `people_only` hold
 `wait_for_human` calls from before #8062: their tests no longer record, as they now run the
 patched workflow. Never re-record them. `first_step_retried` on #10346's (a script the
 sandbox's watchdog stopped before any step, run again after each wait of
@@ -92,6 +95,7 @@ NAMES = [
     "people_only",
     "waited_task",
     "first_step_retried",
+    "prompt_block_ended",
 ]
 RECORD = os.environ.get("SCADBUDDY_RECORD_HISTORIES") == "1"
 
