@@ -171,3 +171,18 @@ rewind control and recordings list. Load `frontend-design` first.
   the SHA-256 of its segment keys, so a second download builds nothing; ffmpeg runs in the
   `camera-recorder` image, not a worker image of its own, because only the recorders hold
   the bucket keys.
+
+### As built (#7331, timelapses, 2026-12-14)
+
+- Decision (security review, 2026-12-14): activity inputs are untrusted. Every Temporal
+  client of the namespace can start an activity, the render worker that runs template Python
+  among them. So each step of core's workflow `PrintTimelapse` takes only the recording's id
+  and the run's id. `print_timelapse_make` rebuilds the plan from the database with the plan
+  step's own code and checks it (`checkPlan`: the printer's own folder under `camera/`,
+  segment names with no `..` or leading `/`, at most `maxLayers` layer changes, 1 to 120 fps,
+  an id of 64 hex digits) before it seals `camera_timelapse`'s request, so it is no seal
+  oracle. It records the kept file on the recording's row (`timelapse_sha256`,
+  `timelapse_bytes`, `timelapse_frames`, `timelapse_parked`, `timelapse_filename`).
+  `print_timelapse_attach` and `print_timelapse_done` read the file from that row and write
+  nothing unless `timelapse_status` is `running`. The rule is in
+  `docs/security/trust-boundaries.md`, "Activity inputs are untrusted".

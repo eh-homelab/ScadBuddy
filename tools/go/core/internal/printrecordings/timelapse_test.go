@@ -169,7 +169,9 @@ func timelapseRecorder(t *testing.T, key []byte, url string, body []byte, asks *
 	}
 }
 
-func TestTheMakeKeepsTheRecordersFileAsAnAttachmentBlob(t *testing.T) {
+func TestTheMakeRebuildsItsPlanAndKeepsTheRecordersFile(t *testing.T) {
+	pool := seed(t)
+	footageSeed(t, pool)
 	key, _ := PresignKey(strings.Repeat("k", MinPresignSecret))
 	body := []byte("an mp4 of two frames")
 	served := body
@@ -177,19 +179,28 @@ func TestTheMakeKeepsTheRecordersFileAsAnAttachmentBlob(t *testing.T) {
 	defer server.Close()
 	var asks []timelapsePlain
 	var kept []string
-	a := &TimelapseActivities{Key: key, HTTP: server.Client(),
+	a := &TimelapseActivities{Pool: pool, Key: key, HTTP: server.Client(),
 		execute: timelapseRecorder(t, key, server.URL+"/t.mp4?X-Amz-Signature=s", body, &asks),
 		publish: func(_ context.Context, blobKey, name string, file io.ReadSeeker) error {
 			data, _ := io.ReadAll(file)
 			kept = append(kept, blobKey+" "+name+" "+string(data))
 			return nil
 		}}
-	plan := TimelapsePlan{RecordingID: done, PrinterID: h2c, TimelapseID: strings.Repeat("cd", 32), Dir: "camera/" + h2c + "/",
-		Segments: []TimelapseSegment{{Name: "a", StartMS: 1, DurationMS: 4000}}, Layers: []int64{2}, FPS: 30, Filename: "x-timelapse.mp4"}
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestActivityEnvironment()
 	env.RegisterActivityWithOptions(a.Make, activityOptions(MakeActivity))
-	got, err := env.ExecuteActivity(MakeActivity, plan)
+	// No run began this timelapse: the make refuses it and asks the recorders nothing.
+	if _, err := env.ExecuteActivity(MakeActivity, MakeAsk{RecordingID: done, RunID: "run-1"}); err == nil || len(asks) != 0 {
+		t.Fatalf("%v %d", err, len(asks))
+	}
+	plan, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: "run-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A forged plan beside the ids is not read: the make rebuilds its plan from the database.
+	forged := map[string]any{"recording_id": done, "run_id": "run-1", "dir": "secrets/", "fps": 1000,
+		"segments": []map[string]any{{"name": "../../other"}}}
+	got, err := env.ExecuteActivity(MakeActivity, forged)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,30 +216,66 @@ func TestTheMakeKeepsTheRecordersFileAsAnAttachmentBlob(t *testing.T) {
 	if len(kept) != 1 || kept[0] != "attachment-"+sha+" file "+string(body) {
 		t.Fatal(kept)
 	}
-	if len(asks) != 1 || asks[0].FPS != 30 || asks[0].TimelapseID != plan.TimelapseID || asks[0].Filename != plan.Filename {
+	if len(asks) != 1 || asks[0].Dir != plan.Dir || asks[0].FPS != plan.FPS || asks[0].TimelapseID != plan.TimelapseID ||
+		len(asks[0].Segments) != len(plan.Segments) || asks[0].Filename != plan.Filename {
 		t.Fatalf("%+v", asks)
+	}
+	// The record the later steps read.
+	var rowSHA, rowName string
+	var rowBytes int64
+	if err := pool.QueryRow(t.Context(), `SELECT timelapse_sha256, timelapse_bytes, timelapse_filename
+		FROM print_recordings WHERE id = $1`, done).Scan(&rowSHA, &rowBytes, &rowName); err != nil {
+		t.Fatal(err)
+	}
+	if rowSHA != sha || rowBytes != int64(len(body)) || rowName != plan.Filename {
+		t.Fatal(rowSHA, rowBytes, rowName)
 	}
 	// Bytes that are not the ones the recorder hashed are never kept.
 	served = []byte("other bytes")
-	if _, err := env.ExecuteActivity(MakeActivity, plan); err == nil || len(kept) != 1 {
+	if _, err := env.ExecuteActivity(MakeActivity, MakeAsk{RecordingID: done, RunID: "run-1"}); err == nil || len(kept) != 1 {
 		t.Fatalf("%v %v", err, kept)
+	}
+}
+
+func TestARebuiltPlanOutsideItsBoundsIsRefused(t *testing.T) {
+	good := TimelapsePlan{RecordingID: done, PrinterID: h2c, TimelapseID: strings.Repeat("ab", 32), Dir: "rec/camera/" + h2c + "/",
+		Segments: []TimelapseSegment{{Name: "2026/12/02/095928.000000", StartMS: 1, DurationMS: 4000}}, Layers: []int64{1}, FPS: 30,
+		Filename: "x-timelapse.mp4"}
+	if err := checkPlan(good); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(p *TimelapsePlan){
+		"another printer's folder": func(p *TimelapsePlan) { p.Dir = "rec/camera/" + other + "/" },
+		"a folder off the camera":  func(p *TimelapsePlan) { p.Dir = "rec/secrets/" },
+		"a name with ..":           func(p *TimelapsePlan) { p.Segments[0].Name = "../x" },
+		"a name with a slash out":  func(p *TimelapsePlan) { p.Segments[0].Name = "/etc/x" },
+		"too many layers":          func(p *TimelapsePlan) { p.Layers = make([]int64, maxLayers+1) },
+		"no layers":                func(p *TimelapsePlan) { p.Layers = nil },
+		"a frame rate of 0":        func(p *TimelapsePlan) { p.FPS = 0 },
+		"a frame rate over 120":    func(p *TimelapsePlan) { p.FPS = 121 },
+		"a short id":               func(p *TimelapsePlan) { p.TimelapseID = "ab" },
+		"an id that is not hex":    func(p *TimelapsePlan) { p.TimelapseID = strings.Repeat("zz", 32) },
+	} {
+		p := good
+		p.Segments = append([]TimelapseSegment{}, good.Segments...)
+		change(&p)
+		if err := checkPlan(p); err == nil {
+			t.Errorf("%s: passed", name)
+		}
 	}
 }
 
 func TestTheWorkflowPlansMakesAttachesThenSaysItIsDone(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
-	a := &TimelapseActivities{}
-	RegisterTimelapse(env, a)
+	RegisterTimelapse(env, &TimelapseActivities{})
 	env.RegisterActivityWithOptions(func(context.Context, AttachAsk) (Attached, error) { return Attached{}, nil },
 		activityOptions(AttachActivity))
-	plan := TimelapsePlan{RecordingID: done, PrinterID: h2c, Filename: "x-timelapse.mp4"}
-	made := MadeTimelapse{SHA256: strings.Repeat("ab", 32), Bytes: 10, Frames: 2, Parked: 1}
-	env.OnActivity(PlanActivity, mock.Anything, mock.Anything).Return(plan, nil)
-	env.OnActivity(MakeActivity, mock.Anything, plan).Return(made, nil)
-	env.OnActivity(AttachActivity, mock.Anything, AttachAsk{RecordingID: done, SHA256: made.SHA256, Size: 10,
-		Filename: plan.Filename, Frames: 2, Parked: 1}).Return(Attached{AttachmentID: "att-1"}, nil)
-	env.OnActivity(DoneActivity, mock.Anything, DoneAsk{RecordingID: done, PrinterID: h2c, AttachmentID: "att-1", Made: made}).Return(nil)
+	env.OnActivity(PlanActivity, mock.Anything, mock.Anything).Return(TimelapsePlan{RecordingID: done}, nil)
+	env.OnActivity(MakeActivity, mock.Anything, mock.MatchedBy(func(a MakeAsk) bool { return a.RecordingID == done && a.RunID != "" })).
+		Return(MadeTimelapse{}, nil)
+	env.OnActivity(AttachActivity, mock.Anything, AttachAsk{RecordingID: done}).Return(Attached{AttachmentID: "att-1"}, nil)
+	env.OnActivity(DoneActivity, mock.Anything, DoneAsk{RecordingID: done}).Return(nil)
 	env.ExecuteWorkflow(TimelapseWorkflowName, TimelapseInput{RecordingID: done, LibraryQueue: "library"})
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
@@ -265,8 +312,32 @@ func TestDoneAndFailedWriteTheStatusAndTheEvent(t *testing.T) {
 	if err := a.Failed(ctx, done); err != nil || status(t, ctx, a, done) != "failed" {
 		t.Fatal(err)
 	}
-	made := MadeTimelapse{SHA256: strings.Repeat("ab", 32), Bytes: 10, Frames: 2, Parked: 1}
-	if err := a.Done(ctx, DoneAsk{RecordingID: done, PrinterID: h2c, AttachmentID: "5d0c1f2e-7a3b-4c6d-8e9f-0a1b2c3d4e5f", Made: made}); err != nil {
+	sha := strings.Repeat("ab", 32)
+	// Nothing kept yet: the done step refuses, whatever its caller says.
+	if err := a.Done(ctx, DoneAsk{RecordingID: done}); err == nil || status(t, ctx, a, done) != "failed" {
+		t.Fatal("done passed with no kept file", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'running', timelapse_sha256 = $2,
+		timelapse_bytes = 10, timelapse_frames = 2, timelapse_parked = 1, timelapse_filename = 'x-timelapse.mp4'
+		WHERE id = $1`, done, sha); err != nil {
+		t.Fatal(err)
+	}
+	// Kept, but not attached yet: refused too.
+	if err := a.Done(ctx, DoneAsk{RecordingID: done}); err == nil || status(t, ctx, a, done) != "running" {
+		t.Fatal("done passed with no attachment", err)
+	}
+	attachment := "5d0c1f2e-7a3b-4c6d-8e9f-0a1b2c3d4e5f"
+	if _, err := pool.Exec(ctx, `INSERT INTO entities (kind, ref) VALUES ('print_recording', $1)`, done); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO entity_attachments (id, subject, entity_id, kind, role, filename,
+		media_type, size_bytes, sha256, blob_key, caption, created_by)
+		SELECT $1, 'print_recording:' || $2, e.id, 'video', 'timelapse', 'x-timelapse.mp4', 'video/mp4', 10, $3,
+		'attachment-' || $3, '', '{"kind": "provider"}'::jsonb FROM entities e WHERE e.kind = 'print_recording' AND e.ref = $2`,
+		attachment, done, sha); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Done(ctx, DoneAsk{RecordingID: done}); err != nil {
 		t.Fatal(err)
 	}
 	if s := status(t, ctx, a, done); s != "done" {
@@ -276,7 +347,8 @@ func TestDoneAndFailedWriteTheStatusAndTheEvent(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT payload FROM events WHERE kind = 'print.timelapse.produced'`).Scan(&payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload["recording_id"] != done || payload["frames"] != float64(2) || payload["parked"] != float64(1) || payload["printer_id"] != h2c {
+	if payload["recording_id"] != done || payload["frames"] != float64(2) || payload["parked"] != float64(1) ||
+		payload["printer_id"] != h2c || payload["attachment_id"] != attachment || payload["sha256"] != sha {
 		t.Fatal(payload)
 	}
 }

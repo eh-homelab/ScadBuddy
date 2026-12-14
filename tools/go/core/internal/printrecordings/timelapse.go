@@ -33,18 +33,26 @@ import (
 // the toolhead's park where the footage shows one, as an H.264 MP4. The route starts the
 // workflow PrintTimelapse on core's library-run queue, one run per recording at a time:
 //
-//   - print_timelapse_plan (here): the video's segments, the layer changes and the frame rate;
-//     the status becomes running;
-//   - print_timelapse_make (here): the recorders make the file (camera_timelapse,
-//     backend/scadbuddy/camera/activities.py, sealed as camera_export is), and core keeps it
-//     as the blob attachment-<sha256>, the bytes checked against the recorder's hash. The
-//     signed URL is opened and used inside the activity, so it never reaches a history;
+//   - print_timelapse_plan (here): the status becomes running and the last run's file is
+//     cleared;
+//   - print_timelapse_make (here): it rebuilds the plan from the database (the video's
+//     segments, the layer changes and the frame rate) and checks it (checkPlan); the
+//     recorders make the file (camera_timelapse, backend/scadbuddy/camera/activities.py,
+//     sealed as camera_export is), and core keeps it as the blob attachment-<sha256>, the
+//     bytes checked against the recorder's hash, then records the file on the recording's
+//     row (timelapse_sha256 and the rest). The signed URL is opened and used inside the
+//     activity, so it never reaches a history;
 //   - print_timelapse_attach (Python, the library queue, camera/timelapse_attach.py): the
 //     recording's attachment of role timelapse, and a copy on each linked order attempt;
 //   - print_timelapse_done (here): the status becomes done, and print.timelapse.produced is
 //     published in the same transaction.
 //
-// A run that fails marks the status failed (print_timelapse_failed).
+// Any Temporal client of the namespace can start an activity, the render worker that runs
+// template Python among them, so each step takes only the recording's id (and the run's)
+// and reads the rest from the rows core wrote: a step never seals, attaches or publishes a
+// value from its input, and each refuses a recording whose timelapse is not running
+// (docs/security/trust-boundaries.md). A run that fails marks the status failed
+// (print_timelapse_failed).
 
 const (
 	timelapsePath = "/api/v1/prints/recordings/{recording_id}/timelapse"
@@ -94,6 +102,12 @@ type PlanAsk struct {
 	RunID       string `json:"run_id"`
 }
 
+// MakeAsk is the make's input: the recording and the run, nothing the make trusts beyond them.
+type MakeAsk struct {
+	RecordingID string `json:"recording_id"`
+	RunID       string `json:"run_id"`
+}
+
 // TimelapseSegment is one segment of the video, <Dir><Name>.mp4.
 type TimelapseSegment struct {
 	Name       string `json:"name"`
@@ -113,7 +127,7 @@ type TimelapsePlan struct {
 	Filename    string             `json:"filename"`
 }
 
-// MadeTimelapse is the kept file.
+// MadeTimelapse is the kept file, as the make recorded it on the recording's row.
 type MadeTimelapse struct {
 	SHA256 string `json:"sha256"`
 	Bytes  int64  `json:"bytes"`
@@ -121,14 +135,10 @@ type MadeTimelapse struct {
 	Parked int    `json:"parked"`
 }
 
-// AttachAsk is the Python attach step's input (timelapse_attach.py AttachInput).
+// AttachAsk is the Python attach step's input (timelapse_attach.py AttachInput): it reads
+// the file from the recording's row.
 type AttachAsk struct {
 	RecordingID string `json:"recording_id"`
-	SHA256      string `json:"sha256"`
-	Size        int64  `json:"size"`
-	Filename    string `json:"filename"`
-	Frames      int    `json:"frames"`
-	Parked      int    `json:"parked"`
 }
 
 // Attached is its answer.
@@ -137,12 +147,9 @@ type Attached struct {
 	Attempts     []string `json:"attempts"`
 }
 
-// DoneAsk is the done step's input.
+// DoneAsk is the done step's input: it reads the file and its attachment from the rows.
 type DoneAsk struct {
-	RecordingID  string        `json:"recording_id"`
-	PrinterID    string        `json:"printer_id"`
-	AttachmentID string        `json:"attachment_id"`
-	Made         MadeTimelapse `json:"made"`
+	RecordingID string `json:"recording_id"`
 }
 
 // timelapsePlain is camera_timelapse's sealed request (activities.py TimelapseInput).
@@ -212,7 +219,7 @@ func TimelapseWorkflow(ctx workflow.Context, in TimelapseInput) error {
 	if !crud.IsUUID(in.RecordingID) || in.LibraryQueue == "" {
 		return refuse("a recording id and a library queue are required", "invalid_input")
 	}
-	stop := []string{"invalid_input", "recording_open", "no_footage", "no_layers", "video_too_long"}
+	stop := []string{"invalid_input", "recording_open", "no_footage", "no_layers", "video_too_long", "not_running"}
 	short := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout:    time.Minute,
 		ScheduleToCloseTimeout: time.Hour,
@@ -229,22 +236,16 @@ func TimelapseWorkflow(ctx workflow.Context, in TimelapseInput) error {
 		ScheduleToCloseTimeout: time.Hour,
 		RetryPolicy:            &temporal.RetryPolicy{MaximumInterval: time.Minute, NonRetryableErrorTypes: stop},
 	})
-	var plan TimelapsePlan
-	var made MadeTimelapse
-	var attached Attached
-	ask := PlanAsk{RecordingID: in.RecordingID, RunID: workflow.GetInfo(ctx).WorkflowExecution.RunID}
-	err := workflow.ExecuteActivity(short, PlanActivity, ask).Get(ctx, &plan)
+	run := workflow.GetInfo(ctx).WorkflowExecution.RunID
+	err := workflow.ExecuteActivity(short, PlanActivity, PlanAsk{RecordingID: in.RecordingID, RunID: run}).Get(ctx, nil)
 	if err == nil {
-		err = workflow.ExecuteActivity(making, MakeActivity, plan).Get(ctx, &made)
+		err = workflow.ExecuteActivity(making, MakeActivity, MakeAsk{RecordingID: in.RecordingID, RunID: run}).Get(ctx, nil)
 	}
 	if err == nil {
-		err = workflow.ExecuteActivity(attach, AttachActivity, AttachAsk{RecordingID: in.RecordingID,
-			SHA256: made.SHA256, Size: made.Bytes, Filename: plan.Filename, Frames: made.Frames,
-			Parked: made.Parked}).Get(ctx, &attached)
+		err = workflow.ExecuteActivity(attach, AttachActivity, AttachAsk{RecordingID: in.RecordingID}).Get(ctx, nil)
 	}
 	if err == nil {
-		err = workflow.ExecuteActivity(short, DoneActivity, DoneAsk{RecordingID: in.RecordingID,
-			PrinterID: plan.PrinterID, AttachmentID: attached.AttachmentID, Made: made}).Get(ctx, nil)
+		err = workflow.ExecuteActivity(short, DoneActivity, DoneAsk{RecordingID: in.RecordingID}).Get(ctx, nil)
 	}
 	if err != nil {
 		workflow.GetLogger(ctx).Warn("the timelapse failed", "recording", in.RecordingID, "error", err)
@@ -273,8 +274,26 @@ func intSetting(ctx context.Context, pool *pgxpool.Pool, name string, def, lo, h
 	return v, nil
 }
 
-// Plan is print_timelapse_plan.
+// Plan is print_timelapse_plan: the run's plan, checked; the status becomes running and the
+// last run's file is cleared.
 func (a *TimelapseActivities) Plan(ctx context.Context, ask PlanAsk) (TimelapsePlan, error) {
+	plan, err := a.buildPlan(ctx, ask)
+	if err != nil {
+		return TimelapsePlan{}, err
+	}
+	if _, err := a.Pool.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'running', timelapse_sha256 = NULL,
+		timelapse_bytes = NULL, timelapse_frames = NULL, timelapse_parked = NULL, timelapse_filename = NULL
+		WHERE id = $1::uuid`, ask.RecordingID); err != nil {
+		return TimelapsePlan{}, err
+	}
+	return plan, nil
+}
+
+// buildPlan is the run's plan from the database, checked by checkPlan.
+func (a *TimelapseActivities) buildPlan(ctx context.Context, ask PlanAsk) (TimelapsePlan, error) {
+	if !crud.IsUUID(ask.RecordingID) || ask.RunID == "" || len(ask.RunID) > 200 {
+		return TimelapsePlan{}, refuse("a recording id and a run id are required", "invalid_input")
+	}
 	w, err := recordingWindow(ctx, a.Pool, ask.RecordingID, time.Now())
 	if err != nil {
 		var problem *httpx.Problem
@@ -341,14 +360,70 @@ func (a *TimelapseActivities) Plan(ctx context.Context, ask PlanAsk) (TimelapseP
 	_ = binary.Write(h, binary.BigEndian, int64(fps))
 	h.Write([]byte(ask.RunID))
 	plan.TimelapseID = hex.EncodeToString(h.Sum(nil))
-	if _, err := a.Pool.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'running' WHERE id = $1::uuid`, ask.RecordingID); err != nil {
-		return TimelapsePlan{}, err
+	if err := checkPlan(plan); err != nil {
+		return TimelapsePlan{}, refuse(err.Error(), "invalid_input")
 	}
 	return plan, nil
 }
 
-// Make is print_timelapse_make: the recorders make the file, and core keeps it.
-func (a *TimelapseActivities) Make(ctx context.Context, plan TimelapsePlan) (MadeTimelapse, error) {
+// checkPlan holds a plan to what camera_timelapse may be asked: the printer's own folder
+// under the camera prefix, segment names in it, the layer and frame rate bounds, and an id
+// of 64 hex digits.
+func checkPlan(p TimelapsePlan) error {
+	marker := "camera/" + p.PrinterID + "/"
+	if !crud.IsUUID(p.PrinterID) || !strings.HasSuffix(p.Dir, marker) || strings.Contains(p.Dir, "..") ||
+		strings.Contains(strings.TrimSuffix(p.Dir, marker), "camera/") {
+		return errors.New("the plan's folder is not the printer's camera folder")
+	}
+	if len(p.Segments) == 0 || len(p.Segments) > maxExportSegments {
+		return errors.New("the plan's segments are out of bounds")
+	}
+	for _, s := range p.Segments {
+		if s.Name == "" || strings.HasPrefix(s.Name, "/") || strings.Contains(s.Name, "..") || strings.Contains(s.Name, "\\") {
+			return errors.New("a segment's name is not under the printer's folder")
+		}
+	}
+	if len(p.Layers) == 0 || len(p.Layers) > maxLayers {
+		return errors.New("the plan's layer changes are out of bounds")
+	}
+	if p.FPS < 1 || p.FPS > 120 {
+		return errors.New("the plan's frame rate is out of bounds")
+	}
+	if id, err := hex.DecodeString(p.TimelapseID); err != nil || len(id) != sha256.Size {
+		return errors.New("the plan's id is not 64 hex digits")
+	}
+	return nil
+}
+
+// timelapseRunning refuses a recording whose timelapse no run is making.
+func timelapseRunning(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, id string, lock bool) error {
+	sql := `SELECT timelapse_status FROM print_recordings WHERE id = $1::uuid AND deleted_at IS NULL`
+	if lock {
+		sql += ` FOR UPDATE`
+	}
+	var status string
+	err := q.QueryRow(ctx, sql, id).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != "running") {
+		return refuse("no run is making this recording's timelapse", "not_running")
+	}
+	return err
+}
+
+// Make is print_timelapse_make: the recorders make the file of the plan it rebuilds, and core
+// keeps it and records it on the recording's row.
+func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimelapse, error) {
+	if !crud.IsUUID(ask.RecordingID) {
+		return MadeTimelapse{}, refuse("a recording id is required", "invalid_input")
+	}
+	if err := timelapseRunning(ctx, a.Pool, ask.RecordingID, false); err != nil {
+		return MadeTimelapse{}, err
+	}
+	plan, err := a.buildPlan(ctx, PlanAsk(ask))
+	if err != nil {
+		return MadeTimelapse{}, err
+	}
 	run := a.execute
 	if run == nil {
 		run = a.runTimelapse
@@ -401,7 +476,18 @@ func (a *TimelapseActivities) Make(ctx context.Context, plan TimelapsePlan) (Mad
 	if err := publish(ctx, "attachment-"+answer.SHA256, attachmentFile, file); err != nil && !errors.Is(err, blobstore.ErrStale) {
 		return MadeTimelapse{}, fmt.Errorf("keep the timelapse: %w", err)
 	}
-	return MadeTimelapse{SHA256: answer.SHA256, Bytes: answer.Bytes, Frames: answer.Frames, Parked: answer.Parked}, nil
+	made := MadeTimelapse{SHA256: answer.SHA256, Bytes: answer.Bytes, Frames: answer.Frames, Parked: answer.Parked}
+	tag, err := a.Pool.Exec(ctx, `UPDATE print_recordings SET timelapse_sha256 = $2, timelapse_bytes = $3,
+		timelapse_frames = $4, timelapse_parked = $5, timelapse_filename = $6
+		WHERE id = $1::uuid AND timelapse_status = 'running'`,
+		ask.RecordingID, made.SHA256, made.Bytes, made.Frames, made.Parked, plan.Filename)
+	if err != nil {
+		return MadeTimelapse{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return MadeTimelapse{}, refuse("no run is making this recording's timelapse", "not_running")
+	}
+	return made, nil
 }
 
 // beating runs call while the activity heartbeats every beatEvery.
@@ -479,22 +565,43 @@ func (a *TimelapseActivities) runTimelapse(ctx context.Context, id string, input
 	return nil
 }
 
-// Done is print_timelapse_done.
+// Done is print_timelapse_done: for a running timelapse whose file the make recorded and the
+// attach step attached, the status becomes done and the event is published.
 func (a *TimelapseActivities) Done(ctx context.Context, ask DoneAsk) error {
+	if !crud.IsUUID(ask.RecordingID) {
+		return refuse("a recording id is required", "invalid_input")
+	}
 	return pgx.BeginFunc(ctx, a.Pool, func(tx pgx.Tx) error {
 		if err := bus.HoldLog(ctx, tx); err != nil {
 			return err
 		}
+		if err := timelapseRunning(ctx, tx, ask.RecordingID, true); err != nil {
+			return err
+		}
+		var printer, attachment string
+		var sha *string
+		var frames, parked *int64
+		err := tx.QueryRow(ctx, `SELECT r.printer_id::text, r.timelapse_sha256, r.timelapse_frames, r.timelapse_parked,
+			COALESCE((SELECT a.id::text FROM entity_attachments a WHERE a.subject = 'print_recording:' || r.id::text
+				AND a.role = 'timelapse' AND a.sha256 = r.timelapse_sha256 ORDER BY a.created_at DESC LIMIT 1), '')
+			FROM print_recordings r WHERE r.id = $1::uuid`, ask.RecordingID).Scan(&printer, &sha, &frames, &parked, &attachment)
+		if err != nil {
+			return err
+		}
+		if sha == nil || attachment == "" {
+			// Retried: the attach step may still be committing.
+			return temporal.NewApplicationError("the timelapse is not kept and attached yet", "not_attached")
+		}
 		if _, err := tx.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'done' WHERE id = $1::uuid`, ask.RecordingID); err != nil {
 			return err
 		}
-		_, err := bus.PublishIn(ctx, tx, "print.timelapse.produced",
+		_, err = bus.PublishIn(ctx, tx, "print.timelapse.produced",
 			httpx.Field{Key: "recording_id", Value: ask.RecordingID},
-			httpx.Field{Key: "printer_id", Value: ask.PrinterID},
-			httpx.Field{Key: "attachment_id", Value: ask.AttachmentID},
-			httpx.Field{Key: "sha256", Value: ask.Made.SHA256},
-			httpx.Field{Key: "frames", Value: int64(ask.Made.Frames)},
-			httpx.Field{Key: "parked", Value: int64(ask.Made.Parked)},
+			httpx.Field{Key: "printer_id", Value: printer},
+			httpx.Field{Key: "attachment_id", Value: attachment},
+			httpx.Field{Key: "sha256", Value: *sha},
+			httpx.Field{Key: "frames", Value: *frames},
+			httpx.Field{Key: "parked", Value: *parked},
 		)
 		return err
 	})

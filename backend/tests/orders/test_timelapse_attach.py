@@ -41,15 +41,19 @@ async def _kept(blobs: CachedBlobStore, tmp_path: Path, data: bytes) -> str:  # 
     return sha
 
 
-def _ask(recording: str, sha: str, size: int) -> dict[str, Any]:
-    return {
-        "recording_id": recording,
-        "sha256": sha,
-        "size": size,
-        "filename": "H2C-2026-12-14-0930.mp4",
-        "frames": 5,
-        "parked": 4,
-    }
+def _made(pool: PgPool, recording: str, sha: str, size: int, status: str = "running") -> None:
+    """What core's make step records on the recording's row."""
+    with pool.connection() as conn:
+        conn.execute(
+            "UPDATE print_recordings SET timelapse_status = %s, timelapse_sha256 = %s,"
+            " timelapse_bytes = %s, timelapse_filename = 'H2C-2026-12-14-0930.mp4',"
+            " timelapse_frames = 5, timelapse_parked = 4 WHERE id = %s",
+            (status, sha, size, recording),
+        )
+
+
+def _ask(recording: str) -> dict[str, Any]:
+    return {"recording_id": recording}
 
 
 async def test_the_timelapse_is_the_recordings_and_each_attempts(
@@ -65,10 +69,12 @@ async def test_the_timelapse_is_the_recordings_and_each_attempts(
     attach = timelapse_attach_activity(lambda: blobs, lambda: store, lambda: shop.lifecycle)
 
     first = await _kept(blobs, tmp_path, b"first timelapse")
-    await ActivityEnvironment().run(attach, _ask(recording, first, 15))
+    _made(pool, recording, first, 15)
+    await ActivityEnvironment().run(attach, _ask(recording))
     second = await _kept(blobs, tmp_path, b"second timelapse")
-    done = await ActivityEnvironment().run(attach, _ask(recording, second, 16))
-    again = await ActivityEnvironment().run(attach, _ask(recording, second, 16))
+    _made(pool, recording, second, 16)
+    done = await ActivityEnvironment().run(attach, _ask(recording))
+    again = await ActivityEnvironment().run(attach, _ask(recording))
 
     assert again == done and done["attempts"] == [attempt.id]
     own = store.list(EntityRef("print_recording", recording))
@@ -87,6 +93,56 @@ async def test_a_timelapse_not_in_the_store_is_tried_again(
     recorded(pool, attempt.id)
     store = EntityAttachmentStore(pool, EntityStore(pool))
     attach = timelapse_attach_activity(lambda: blobs, lambda: store, lambda: shop.lifecycle)
+    recording = _recording(pool)
+    _made(pool, recording, "ab" * 32, 10)
     with pytest.raises(ApplicationError) as missing:
-        await ActivityEnvironment().run(attach, _ask(_recording(pool), "ab" * 32, 10))
+        await ActivityEnvironment().run(attach, _ask(recording))
     assert missing.value.type == "blob_missing" and not missing.value.non_retryable
+
+
+@pytest.mark.parametrize("status", ["done", "failed", "pending", "none"])
+async def test_a_recording_whose_timelapse_is_not_running_gets_nothing(
+    shop: Shop,
+    pool: PgPool,
+    blobs: CachedBlobStore,  # noqa: F811
+    tmp_path: Path,
+    status: str,
+) -> None:
+    order, _, attempt = by_hand(shop)
+    recorded(pool, attempt.id)
+    recording = _recording(pool)
+    store = EntityAttachmentStore(pool, EntityStore(pool))
+    attach = timelapse_attach_activity(lambda: blobs, lambda: store, lambda: shop.lifecycle)
+    sha = await _kept(blobs, tmp_path, b"a timelapse")
+    _made(pool, recording, sha, 11, status)
+    with pytest.raises(ApplicationError) as refused:
+        await ActivityEnvironment().run(attach, _ask(recording))
+    assert refused.value.type == "not_running" and refused.value.non_retryable
+    assert store.list(EntityRef("print_recording", recording)) == []
+    assert [a for a in shop.rows.attachments(order.id) if a.role == "timelapse"] == []
+
+
+async def test_an_ask_that_names_a_file_is_refused(
+    shop: Shop,
+    pool: PgPool,
+    blobs: CachedBlobStore,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """A sha256 in the input is never read: an input that sends one is refused whole, and a
+    run with none attaches the file the row names, not the one the caller kept."""
+    order, _, attempt = by_hand(shop)
+    recorded(pool, attempt.id)
+    recording = _recording(pool)
+    store = EntityAttachmentStore(pool, EntityStore(pool))
+    attach = timelapse_attach_activity(lambda: blobs, lambda: store, lambda: shop.lifecycle)
+    named = await _kept(blobs, tmp_path, b"the recorded timelapse")
+    forged = await _kept(blobs, tmp_path, b"another file")
+    _made(pool, recording, named, 22)
+    with pytest.raises(ApplicationError) as refused:
+        await ActivityEnvironment().run(attach, {**_ask(recording), "sha256": forged, "size": 12})
+    assert refused.value.type == "invalid_input" and refused.value.non_retryable
+    assert store.list(EntityRef("print_recording", recording)) == []
+    await ActivityEnvironment().run(attach, _ask(recording))
+    own = store.list(EntityRef("print_recording", recording))
+    assert [a.sha256 for a in own] == [named]
+    assert [a.sha256 for a in shop.rows.attachments(order.id) if a.role == "timelapse"] == [named]
