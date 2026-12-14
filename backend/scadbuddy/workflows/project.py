@@ -273,8 +273,8 @@ class ProjectWorkflow:
         """The script's output, from a new try after each wait of `FIRST_STEP_RETRIES`
         while the sandbox's watchdog stopped it and no host call recorded a step (#10346).
         Such a try made no host call that records a step (`flow_steps.step`); the ones
-        that record none, `inputs()`, `trigger()` and `bus_event()`, only read the run's message, so it
-        did nothing outside the sandbox. A first step pays the script's type check
+        that record none, `inputs()`, `trigger()` and `bus_event()`, only read the run's
+        message, so it did nothing outside the sandbox. A first step pays the script's type check
         inside the watchdog's second, which a starved node can use up before the script
         runs at all. A script that never awaits fails each try, and the run fails with
         the last one's output."""
