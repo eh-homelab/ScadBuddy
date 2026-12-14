@@ -61,6 +61,15 @@ describe('RevisionsPanel (#5280)', () => {
     expect(revisionsOf(ITEM_DRAFT)[0]!.sent_at).toBeNull()
   })
 
+  it('drops the no-attachment alert once a render is added (#8700)', async () => {
+    const { user } = render(ORDER_DRAFT, ITEM_DRAFT)
+    await user.click(await screen.findByRole('button', { name: 'Send to customer' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/attachment/i)
+    await user.upload(screen.getByLabelText('Add render or photo'), photo('render.png'))
+    await within(await screen.findByTestId('revision')).findByRole('listitem', { name: 'render.png' })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('uploads a render and sends the revision', async () => {
     const { user } = render(ORDER_DRAFT, ITEM_DRAFT)
     await user.upload(await screen.findByLabelText('Add render or photo'), photo('render.png'))

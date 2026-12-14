@@ -139,6 +139,8 @@ ITEM_WORDS: Final[dict[ItemStatus, str]] = {
     "failed": "We are making it",
     "cancelled": "Cancelled",
 }
+#: A draft item whose newest design the customer accepted: the shop prices it next (#8700).
+ACCEPTED_DESIGN_WORDS: Final = "Design accepted: we are pricing it"
 #: The largest picture the first view copies for the customer: a design's render or a
 #: test print's photo or short video is well below it. A larger file is shown without a
 #: link rather than held up in the view's request.
@@ -581,7 +583,11 @@ async def _item(
         id=item.id,
         title=item.title,
         quantity=item.quantity,
-        status=ITEM_WORDS[item.status],
+        status=(
+            ACCEPTED_DESIGN_WORDS
+            if item.status == "draft" and newest is not None and newest.answer == "accepted"
+            else ITEM_WORDS[item.status]
+        ),
         revisions=shown,
         quote=_quote(item, rows, revisions),
         sources=rows.sources.get(item.id, []),
