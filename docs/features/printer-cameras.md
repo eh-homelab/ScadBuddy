@@ -561,6 +561,8 @@ Its video is the camera footage of its time range; no bytes are copied.
   error, so only a bug ends one.
 - After MediaMTX's container restarts alone, recording stops until the controller's probe
   fails enough times to restart it (3 failures, 10 s apart, in the README's probe numbers).
+- A recording past `camera_print_video_retention_seconds` stays in the list and on its print's
+  page; once the sweep has deleted its footage, its playlist has no segments.
 - Footage retention needs core's area `print-recordings` with Temporal and the presign
   secret; without them nothing is deleted, and core logs a warning at start.
 - A restart of the relay that leads moves the lease (#8717): a short gap in every printer's
