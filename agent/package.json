@@ -55,7 +55,7 @@
     "@eslint/js": "^10.0.1",
     "@opentelemetry/context-async-hooks": "3.1.2",
     "@temporalio/testing": "^1.27.0",
-    "@types/node": "^24.19.4",
+    "@types/node": "^24.19.5",
     "@types/turndown": "5.0.6",
     "@types/ws": "^8.18.2",
     "eslint": "^10.16.0",
