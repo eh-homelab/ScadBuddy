@@ -27,13 +27,11 @@ unregistered; an old replica only finishes the attempts it had already started.
 from __future__ import annotations
 
 import logging
-import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from temporalio import workflow
-from temporalio.api.workflowservice.v1 import UpdateScheduleRequest
 from temporalio.client import (
     Client,
     Schedule,
@@ -46,7 +44,6 @@ from temporalio.client import (
     ScheduleOverlapPolicy,
     SchedulePolicy,
     ScheduleSpec,
-    ScheduleState,
     ScheduleUpdate,
     ScheduleUpdateInput,
 )
@@ -791,7 +788,7 @@ async def _ensure_workflow_schedule(
     window = BOOT_TRIGGER_WINDOW if boot_window is None else boot_window
     #: Whether this boot changed what a run does (a sweep added or changed, #3057): the
     #: open or recent run did the old action's work, so it converges nothing new. A
-    #: Schedule made now has not run, and one whose describe did not answer cannot tell.
+    #: Schedule made now has not run.
     changed = True
     ran_lately = False
     try:
@@ -799,10 +796,13 @@ async def _ensure_workflow_schedule(
         # Schedule there and runs nothing, never a second time.
         await client.create_schedule(schedule_id, schedule, trigger_immediately=live)
     except ScheduleAlreadyRunningError:
-        described = await _update(client, handle, schedule)
-        if described is not None:
-            changed = await _action_changed(client, described.schedule.action, action)
-            ran_lately = _ran_lately(described.info, min(window, interval))
+        described = await _update(handle, schedule)
+        if described is None:
+            # Left as it is: no update and no run. The pause is not known, so say
+            # none rather than one this boot did not read.
+            return False
+        changed = await _action_changed(client, described.schedule.action, action)
+        ran_lately = _ran_lately(described.info, min(window, interval))
     if live:
         return schedule.state.paused
     if not schedule.state.paused and (changed or not ran_lately):
@@ -839,18 +839,22 @@ async def _action_changed(
     return list(before) != list(action.args)
 
 
-async def _update(
-    client: Client, handle: ScheduleHandle, schedule: Schedule
-) -> ScheduleDescription | None:
+#: The describe's failures that mean the Schedule's own workflow is stuck: Temporal
+#: refuses a query while that workflow's task has failed or timed out
+#: (``FAILED_PRECONDITION``, "Workflow Task in failed state"), or the query times out
+#: (``DEADLINE_EXCEEDED``, "Timeout expired"). #10452 has the logs of such a day.
+STUCK_DESCRIBE = frozenset({RPCStatusCode.FAILED_PRECONDITION, RPCStatusCode.DEADLINE_EXCEEDED})
+
+
+async def _update(handle: ScheduleHandle, schedule: Schedule) -> ScheduleDescription | None:
     """Put ``schedule`` in place of the Schedule ``handle`` names, with the Schedule's
     own state (paused, its note): the operator's, not the deploy's. The description the
-    update read, or None when the Schedule's workflow did not answer the describe.
+    update read, or None when the Schedule's workflow is stuck (`STUCK_DESCRIBE`).
 
-    A describe is a query of the Schedule's workflow, which Temporal refuses while that
-    workflow's task has failed or timed out (#10452 has the logs of such a day). Then
-    the state comes from the visibility store and the update is sent without the
-    describe: an update is a signal, which Temporal takes whatever the workflow's task
-    does."""
+    Then the Schedule is left as it is, with a warning that names it. Its state can be
+    read only from that workflow, so an update without the describe could undo an
+    operator's pause the workflow has not processed yet. A later boot whose describe
+    answers sets it up. Any other failure is raised."""
     described: list[ScheduleDescription] = []
 
     def replace(input: ScheduleUpdateInput) -> ScheduleUpdate:
@@ -861,44 +865,18 @@ async def _update(
     try:
         await handle.update(replace)
     except RPCError as error:
-        if described:  # the describe answered; the update itself failed
+        if described or error.status not in STUCK_DESCRIBE:
             raise
         logger.warning(
-            "the Schedule's workflow did not answer; the Schedule is updated without it",
+            "the Schedule's workflow did not answer; the Schedule is left as it is",
             extra={
                 "schedule_id": handle.id,
                 "workflow_id": scheduler_workflow_id(handle.id),
                 "error": str(error),
             },
         )
-        await _update_unread(client, handle.id, schedule)
         return None
     return described[-1]
-
-
-async def _update_unread(client: Client, schedule_id: str, schedule: Schedule) -> None:
-    """Put ``schedule`` in place of the Schedule ``schedule_id`` with no query of its
-    workflow: its state as the visibility store lists it."""
-    listed = [
-        each
-        async for each in await client.list_schedules(query=f'ScheduleId = "{schedule_id}"')
-        if each.id == schedule_id
-    ]
-    if not listed or listed[0].schedule is None:
-        raise LookupError(f"the visibility store does not list the Schedule {schedule_id}")
-    state = listed[0].schedule.state
-    schedule.state = ScheduleState(note=state.note, paused=state.paused)
-    await client.workflow_service.update_schedule(
-        UpdateScheduleRequest(
-            namespace=client.namespace,
-            schedule_id=schedule_id,
-            # The SDK's own conversion, as `ScheduleHandle.update` sends it.
-            schedule=await schedule._to_proto(client),
-            identity=client.identity,
-            request_id=str(uuid.uuid4()),
-        ),
-        retry=True,
-    )
 
 
 def _ran_lately(info: ScheduleInfo, window: float) -> bool:

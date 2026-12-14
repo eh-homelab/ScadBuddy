@@ -680,33 +680,45 @@ FAILED_TASK = "Unable to query workflow due to Workflow Task in failed state."
 
 
 class _RefuseDescribes(Interceptor):
-    """A client whose Schedule describes fail as Temporal fails them while the Schedule's
-    workflow task is in a failed state. An update describes first, so it fails too."""
+    """A client whose Schedule describes fail with ``status``, as Temporal fails them
+    (``FAILED_PRECONDITION``) while the Schedule's workflow task is in a failed state.
+    An update describes first, so it fails too."""
+
+    def __init__(self, status: RPCStatusCode, message: str) -> None:
+        self.status = status
+        self.message = message
 
     def intercept_client(self, next: OutboundInterceptor) -> OutboundInterceptor:
+        status, message = self.status, self.message
+
         class Refusing(OutboundInterceptor):
             async def describe_schedule(self, input: DescribeScheduleInput) -> ScheduleDescription:
-                raise RPCError(FAILED_TASK, RPCStatusCode.FAILED_PRECONDITION, b"")
+                raise RPCError(message, status, b"")
 
             async def update_schedule(self, input: UpdateScheduleInput) -> None:
-                raise RPCError(FAILED_TASK, RPCStatusCode.FAILED_PRECONDITION, b"")
+                raise RPCError(message, status, b"")
 
         return Refusing(next)
 
 
-def _refusing_describes(client: Client) -> Client:
+def _refusing_describes(
+    client: Client,
+    status: RPCStatusCode = RPCStatusCode.FAILED_PRECONDITION,
+    message: str = FAILED_TASK,
+) -> Client:
     config = client.config()
-    config["interceptors"] = [_RefuseDescribes()]
+    config["interceptors"] = [_RefuseDescribes(status, message)]
     return Client(**config)
 
 
-async def test_a_boot_sets_up_a_schedule_whose_workflow_does_not_answer(
+async def test_a_boot_leaves_a_schedule_whose_workflow_does_not_answer(
     client: Client, caplog: pytest.LogCaptureFixture
 ) -> None:
     """#10452: prod's API retried its set-up for hours because each describe of the
     prune Schedule failed while the Schedule's own workflow task timed out. The boot
-    updates the Schedule and runs it without the describe, says which workflow did not
-    answer, and keeps an operator's pause."""
+    goes on: it leaves that Schedule as it is (no update, no run) and says which
+    workflow did not answer. It sends no state of its own, so an operator's pause the
+    stuck workflow has not processed yet cannot be undone (review of 61669683e)."""
     schedule_id = f"housekeeping-test-{uuid.uuid4().hex[:8]}"
     paused_id = f"housekeeping-test-{uuid.uuid4().hex[:8]}"
     queue = f"library-{uuid.uuid4().hex[:8]}"
@@ -726,13 +738,11 @@ async def test_a_boot_sets_up_a_schedule_whose_workflow_does_not_answer(
             ).terminate("ended by the test")
         await paused.pause(note="incident")
         with caplog.at_level(logging.WARNING, logger="scadbuddy.workflows.housekeeping"):
-            assert not await ensure_schedule(
-                refusing, queue, NO_TICK / 2, schedule_id=schedule_id, sweeps=PRUNE_SWEEPS
-            )
-            assert await ensure_schedule(
-                refusing, queue, NO_TICK / 2, schedule_id=paused_id, sweeps=PRUNE_SWEEPS
-            )
-        # The unpaused one runs: the boot cannot tell whether its action changed.
+            for each in (schedule_id, paused_id):
+                # False: the boot cannot read the pause, and says nothing it did not read.
+                assert not await ensure_schedule(
+                    refusing, queue, NO_TICK / 2, schedule_id=each, sweeps=PRUNE_SWEEPS
+                )
         ran = await _actions(client, schedule_id, 2)
         held = await _actions(client, paused_id, 2)
         described = await handle.describe()
@@ -741,9 +751,10 @@ async def test_a_boot_sets_up_a_schedule_whose_workflow_does_not_answer(
         await handle.delete()
         await paused.delete()
         await terminate_open_workflows(client, queue)
-    assert (ran, held) == (2, 1)
-    assert described.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK / 2)
-    assert described_paused.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK / 2)
+    # Left as they were: no run, the old interval, the operator's pause and note.
+    assert (ran, held) == (1, 1)
+    assert described.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK)
+    assert described_paused.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK)
     assert described_paused.schedule.state.paused
     assert described_paused.schedule.state.note == "incident"
     said = [r for r in caplog.records if getattr(r, "workflow_id", None)]
@@ -752,6 +763,28 @@ async def test_a_boot_sets_up_a_schedule_whose_workflow_does_not_answer(
         f"temporal-sys-scheduler:{paused_id}",
     }
     assert all(FAILED_TASK in r.error for r in said)  # type: ignore[attr-defined]
+
+
+async def test_a_describe_that_fails_for_another_reason_fails_the_set_up(client: Client) -> None:
+    """Only a Schedule's stuck workflow is left alone. Any other describe failure (no
+    permission, the Schedule gone) fails the set-up as before, and names the Schedule."""
+    schedule_id = f"housekeeping-test-{uuid.uuid4().hex[:8]}"
+    queue = f"library-{uuid.uuid4().hex[:8]}"
+    handle = client.get_schedule_handle(schedule_id)
+    refusing = _refusing_describes(client, RPCStatusCode.PERMISSION_DENIED, "denied")
+    try:
+        await ensure_schedule(client, queue, NO_TICK, schedule_id=schedule_id, sweeps=PRUNE_SWEEPS)
+        with pytest.raises(RPCError) as raised:
+            await ensure_schedule(
+                refusing, queue, NO_TICK / 2, schedule_id=schedule_id, sweeps=PRUNE_SWEEPS
+            )
+    finally:
+        await handle.delete()
+        await terminate_open_workflows(client, queue)
+    assert raised.value.status == RPCStatusCode.PERMISSION_DENIED
+    assert f"temporal-sys-scheduler:{schedule_id}" in "".join(
+        getattr(raised.value, "__notes__", [])
+    )
 
 
 async def test_a_schedule_that_cannot_be_set_up_is_named(client: Client) -> None:
