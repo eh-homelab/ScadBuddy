@@ -66,7 +66,7 @@ from scadbuddy.workflows.flows_client import connect_flows, harness_plugins
 from scadbuddy.workflows.payload_codec import flows_converter
 from scadbuddy.workflows.project import ProjectWorkflow
 from scadbuddy.workflows.projects_worker import projects_runner, projects_worker, warm_sandbox
-from tests.flows.flows_support import Flows, Keys, script, stopped_until_retried
+from tests.flows.flows_support import Flows, Keys, script, stopped_until_retried, stops
 
 HISTORIES = Path(__file__).parent.parent / "fixtures" / "project_workflow_histories"
 NAMES = [
@@ -297,4 +297,6 @@ async def test_first_step_retried(flows: Flows) -> None:
     (#10346, `FIRST_STEP_RETRY_PATCH`)."""
     run_id = await flows.start(stopped_until_retried())
     assert (await flows.finished(run_id)).result == "result: 'ran'"
+    # A try the watchdog stopped, so the history holds the retry (#10601).
+    assert await stops(flows, run_id)
     await _record(flows, "first_step_retried", run_id)

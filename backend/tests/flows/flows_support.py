@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import itertools
+import re
 import time
 import uuid
 from collections.abc import Iterable, Mapping
@@ -255,6 +256,13 @@ async def history_payloads(client: Client, workflow_id: str) -> bytes:
     codec = client.data_converter.payload_codec
     decoded = await codec.decode(found) if codec is not None else found
     return b"\n".join(p.data for p in decoded)
+
+
+async def stops(flows: Flows, run_id: str) -> set[bytes]:
+    """The tries of the run's script that the sandbox's watchdog stopped: the harness's
+    marker per stopped step."""
+    payloads = await history_payloads(flows.client, f"flow-{run_id}")
+    return set(re.findall(rb"code-mode/timed-out/[0-9a-f-]+/[0-9]+", payloads))
 
 
 #: The agent's tables a parent's tiers are read from (#2482), as far as the backend
