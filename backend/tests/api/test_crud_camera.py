@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from scadbuddy.api.deps import STATE_ATTR, AppState
+from scadbuddy.camera.store import LEASE_SECONDS
 from scadbuddy.core.events import CameraFeedEvent
 from scadbuddy.printers.component import PRINTERS
 from scadbuddy.printers.models import LanLink, PrinterCreate
@@ -114,6 +115,17 @@ def test_lease_answers_indexed_until(client: TestClient, printer: str) -> None:
     assert until == start + timedelta(seconds=4)
     released = client.post(lease, json={"recorder": "r1", "action": "release"}, headers=headers)
     assert released.json()["held"] is False
+
+
+def test_lease_answers_expires_in_within_the_lease(client: TestClient, printer: str) -> None:
+    headers = bearer_of(client, "camera")
+    lease = f"{CAMERA}/printers/{printer}/lease"
+    held = client.post(lease, json={"recorder": "r1", "action": "acquire"}, headers=headers)
+    assert held.json()["held"] is True
+    assert 0 < held.json()["expires_in"] <= LEASE_SECONDS
+    standby = client.post(lease, json={"recorder": "r2", "action": "acquire"}, headers=headers)
+    assert standby.json()["held"] is False
+    assert 0 < standby.json()["expires_in"] <= LEASE_SECONDS
 
 
 def test_segments_422_for_another_printers_key(client: TestClient, printer: str) -> None:
