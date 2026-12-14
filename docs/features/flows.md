@@ -470,6 +470,71 @@ answers 409 for an entry that had already ended (such as an answer in the panel 
 time) sends `ended`: the task is cancelled with no answer and never opens again, so the phone
 is not notified once more. A respond that answers 503 is tried again on the next pass.
 
+## Event kinds (#10449, #10450)
+
+Design: [event kind registry](../superpowers/specs/2026-12-14-event-kind-registry-triggers-design.md).
+An event trigger names a kind. Each feature registers its kinds as `EVENT_KINDS` in its own
+`event_kinds.py`: `backend/scadbuddy/flow_triggers/event_kinds.py` for `render.finished`,
+`model.changed`, `print.finished`, `print.failed`, `order.changed`, `order_item.changed`,
+`print.blocked` and `print.unblocked`, and `backend/scadbuddy/filament/event_kinds.py` for
+`spool.changed`, `spool_type.changed` and `price_settings.changed`. The registry
+(`backend/scadbuddy/core/event_kinds.py`: `EventKindSpec`, `event_kinds()`, `SUBJECT_KINDS`,
+`catalog()`) holds, for each kind, its label, its facts model, the subjects a trigger may
+narrow to, the facts `match` may name with their values, and the facts a trigger must match
+on (`requires_match`). A bad entry raises `EventKindError`, and `listen_for_triggers` reads
+the registry before it listens, so the API stops at start.
+
+- Create and update check the kind, the subject and `match` against the registry
+  (`flow_triggers/models.py` `check_timing`). A stored trigger of a kind the registry no
+  longer has still reads; it fires nothing.
+- The catalog is in the OpenAPI spec as `components.schemas.EventTiming["x-sb-event-kinds"]`.
+  `pnpm gen:api` writes it to `src/api/eventKinds.json` in `frontend` and `agent`
+  (gitignored). The trigger editor (`frontend/src/components/flows/Triggers.tsx`) and the
+  descriptions of the agent's trigger tools (`agent/src/tools/flowTriggers.ts`) read it, so
+  a kind a feature registers needs no edit there.
+- A kind with a facts model is an opaque bus event: `flow_triggers/events.py`
+  `trigger_event` strips the envelope keys, validates the rest as the facts, and keys the
+  fire `event:<event id>`. A payload that does not read fires nothing. A kind with
+  `requires_match` returns early when the event's value is one no trigger may name, so no
+  store is read.
+- In a flow's script, `trigger()` returns a typed class for the eight older kinds.
+  `bus_event()` (`backend/scadbuddy/workflows/flow_tools.py`) returns a `BusEvent` with
+  `kind` and `facts` for any other kind, and None for an event `trigger()` types.
+
+**The costing kinds.** Payloads are ids only; a flow reads the spool, the type or the setting
+with its tools.
+
+- `spool.changed` (facts `spool_id`, `event_id`, `event_kind`; subject `spool`): a trigger
+  must name `event_kind` in `match`. `ams_reading` is not a value it may name, because the
+  capture books one each time a tray's percent changes while a printer runs. No trigger
+  fires on a tray reading.
+- `spool_type.changed` (fact `type_id`; subject `spool_type`). An event with no `type_id`
+  fires only triggers with no subject.
+- `price_settings.changed` (fact `name`; no subject): `match` may name `name`, one of
+  `filament/event_kinds.py` `PRICE_SETTING_NAMES`.
+
+**When each kind fires.**
+
+- `render.finished`, `model.changed`, `print.finished` and `print.failed` fire once per job,
+  commit or print run. A cancelled print fires neither print kind. A subject, if set, is a
+  template.
+- `order.changed` and `order_item.changed` fire once per recorded status change of the order
+  or the item (`order_status_changes`), not once per event. A plain edit, a hold or a release
+  fires nothing; a return to a status fires again. A change made before the trigger's
+  `live_since`, or one it fired already, is skipped. An item attempt recorded with no status
+  change fires nothing. A visitor's storefront cart fires nothing. `match` may name `status`.
+  An item event for an item that is gone fires nothing.
+- `print.blocked` fires once per block, and `print.unblocked` once when it ends, as
+  [Blocked prints](#blocked-prints-9889) says. A subject is a `printer` or a `template`;
+  `match` may name `reason`. A `print.blocked` fire whose block ended before it ran is
+  skipped.
+- A trigger fires at most `MAX_EVENT_FIRES_PER_HOUR` (`flow_triggers/models.py`) times an
+  hour.
+- An event published while the bus is disconnected fires nothing (`bus.resync` replays
+  nothing into the listeners), for each kind except an order or item status change, which
+  fires on the next event for that order or item while it is still among the newest
+  `CHANGES_HEARD` changes.
+
 ## Blocked prints (#9889)
 
 Design: [queue-blocked flows](../superpowers/specs/2026-12-05-queue-blocked-flows-design.md).
@@ -510,9 +575,9 @@ A flow declares that it takes a scanned thing in its inputs schema (#9833): a st
 with `x-sb-widget` `scan` takes the codes its `expects` names (`kinds` of `spool`,
 `location`, `spool_type`, `item` or `item_kind`, or `codes`; with no `expects`, any code), and
 one with `x-sb-widget` `entity` and `kind` `spool` or `location` takes a code of that kind.
-A trigger's `subject` names a template, an order or a line item
-(`backend/scadbuddy/flow_triggers/models.py` `SUBJECTS`), so no trigger makes a flow take a
-scanned thing.
+A trigger's `subject` is one of an event kind's registered subjects
+(`backend/scadbuddy/core/event_kinds.py` `EventKindSpec.subjects`); a trigger does not make a
+flow take a scanned thing.
 
 When a scan resolves to a thing and no task waits for it, the thing's card offers "Start a
 flow" with each flow whose inputs take it, and Start beside each
@@ -598,6 +663,8 @@ change: the call does what the new decision says.
 - What a flow's author reads of the host functions: the description of the agent's
   `register_flow` tool (`agent/src/tools/flows.ts`).
 - Definitions in git under `data/flows` (`backend/scadbuddy/flows/repository.py`).
+- Event kinds: `backend/scadbuddy/core/event_kinds.py`, `flow_triggers/event_kinds.py`,
+  `filament/event_kinds.py`.
 - Triggers: `backend/scadbuddy/flow_triggers/fire.py:113`, `events.py:170`,
   `backend/scadbuddy/workflows/flow_triggers.py:55`.
 - Agent tools: `agent/src/tools/flows.ts`, `flowTriggers.ts`.

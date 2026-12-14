@@ -765,7 +765,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   skipped. An item
   attempt recorded with no status change fires nothing. `EventTiming.subject` `{kind: template|order|order_item|printer, id?}` (a stored
   or sent `slug` reads as a template subject; no migration) and `match` (the fields and
-  values `models.py` `MATCHABLE` lists per kind), both applied in
+  values the kind's `EventKindSpec.matchable` lists, `core/event_kinds.py`), both applied in
   `TriggerStore.event_triggers` before a fire starts; an order fire's `customer_id` is
   read from the order's row (`order_facts`), and an item event for an item gone since
   fires nothing. `trigger()` returns `OrderChanged` /
