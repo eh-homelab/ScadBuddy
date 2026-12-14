@@ -49,13 +49,17 @@ type cached struct {
 }
 
 // CameraSigner signs through a standalone activity on the recorders' camera queue, one
-// activity per batch of keys it has no fresh URL for, and keeps each URL while it holds.
+// activity per batch of keys it has no fresh URL for, and keeps each URL while it holds. The
+// request and the answer are sealed under Key (seal.go).
 type CameraSigner struct {
 	Client client.Client
 	Queue  string
+	Key    []byte
 
-	// signBatch replaces the activity, for a test.
+	// signBatch replaces the sealed activity, for a test.
 	signBatch func(ctx context.Context, keys []string) (signed, error)
+	// execute replaces the activity's run on Temporal, for a test.
+	execute func(ctx context.Context, input map[string]any, out any) error
 
 	mu    sync.Mutex
 	cache map[string]cached
@@ -107,6 +111,30 @@ func (s *CameraSigner) Sign(ctx context.Context, keys []string) ([]string, error
 }
 
 func (s *CameraSigner) sign(ctx context.Context, keys []string) (signed, error) {
+	plain := map[string]any{"keys": keys, "expires_s": int(urlLife / time.Second), "issued_at": time.Now().Unix()}
+	sealed, nonce, err := sealRequest(s.Key, plain)
+	if err != nil {
+		return signed{}, fmt.Errorf("seal camera_presign: %w", err)
+	}
+	var envelope struct {
+		V      int    `json:"v"`
+		Sealed string `json:"sealed"`
+	}
+	run := s.execute
+	if run == nil {
+		run = s.runActivity
+	}
+	if err := run(ctx, map[string]any{"v": 1, "sealed": sealed}, &envelope); err != nil {
+		return signed{}, err
+	}
+	var out signed
+	if err := openAnswer(s.Key, nonce, envelope.Sealed, &out); err != nil {
+		return signed{}, fmt.Errorf("camera_presign's answer: %w", err)
+	}
+	return out, nil
+}
+
+func (s *CameraSigner) runActivity(ctx context.Context, input map[string]any, out any) error {
 	id := make([]byte, 8)
 	_, _ = rand.Read(id)
 	handle, err := s.Client.ExecuteActivity(ctx, client.StartActivityOptions{
@@ -115,13 +143,12 @@ func (s *CameraSigner) sign(ctx context.Context, keys []string) (signed, error) 
 		ScheduleToCloseTimeout: signTimeout,
 		StartToCloseTimeout:    signTimeout,
 		RetryPolicy:            &temporal.RetryPolicy{MaximumAttempts: 2},
-	}, PresignActivity, map[string]any{"keys": keys, "expires_s": int(urlLife / time.Second)})
+	}, PresignActivity, input)
 	if err != nil {
-		return signed{}, fmt.Errorf("start camera_presign: %w", err)
+		return fmt.Errorf("start camera_presign: %w", err)
 	}
-	var out signed
-	if err := handle.Get(ctx, &out); err != nil {
-		return signed{}, fmt.Errorf("camera_presign: %w", err)
+	if err := handle.Get(ctx, out); err != nil {
+		return fmt.Errorf("camera_presign: %w", err)
 	}
-	return out, nil
+	return nil
 }

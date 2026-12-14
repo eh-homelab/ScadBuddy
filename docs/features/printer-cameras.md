@@ -375,11 +375,23 @@ Its video is the camera footage of its time range; no bytes are copied.
   no video bytes. The bucket keys stay in the recorder pods (spec D10): each recorder is
   also a Temporal worker on the queue `camera` (`SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA`) and
   serves the activity `camera_presign` (`camera/activities.py`, signing in
-  `camera/presign.py`: SigV4 query signing, path-style). It signs only keys under its own
-  `camera_s3_prefix`, for at most 7 days. Core starts it as a standalone activity in
-  batches and keeps each URL for its reuse window (`internal/printrecordings` `CameraSigner`:
-  URLs live 6 hours and are reused for 2). With no Temporal, the playlists answer 503
-  `footage_not_configured`; a failed signing answers 503 `footage_unsigned`. The browser
+  `camera/presign.py`: SigV4 query signing, path-style). It signs only segment keys under its
+  own `camera_s3_prefix` (`uploads.object_key`'s shape), for at most 6 hours. Core starts it
+  as a standalone activity in batches and keeps each URL for its reuse window
+  (`internal/printrecordings` `CameraSigner`: URLs live 6 hours and are reused for 2). With
+  no Temporal or no presign key, the playlists answer 503 `footage_not_configured`; a failed
+  signing answers 503 `footage_unsigned`.
+- **Only core may ask, and only core may read the answer.** Every Temporal client of the
+  namespace can start an activity on the queue `camera`, poll it, or read a closed
+  activity's input and result. The render worker is one, and it runs template Python. So
+  the request and the answer are sealed with AES-256-GCM under a key that only core and the
+  recorders hold, `SCADBUDDY_CAMERA_PRESIGN_KEY` (`camera/presign_seal.py`, Go's copy
+  `internal/printrecordings/seal.go`, both held to
+  `backend/tests/fixtures/camera-presign-seal-vectors.json`). A request that does not open
+  under the key is refused, and so is one issued more than 5 minutes from the recorder's
+  clock. The answer is bound to the request's nonce, so a poller without the key cannot hand
+  core URLs of its own. A recorder with no key does not serve the queue; core with no key
+  answers the playlists 503. The browser
   fetches the segments from the bucket by range, so the bucket needs a CORS rule that allows
   `GET` with `Range` from ScadBuddy's origin.
 - **Produce and delete.** `POST /api/v1/prints/recordings/{id}/video` (body `{}` or

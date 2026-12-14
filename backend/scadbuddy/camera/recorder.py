@@ -1217,8 +1217,10 @@ async def run(settings: RecorderSettings, stop: asyncio.Event | None = None) -> 
         )
         follower = asyncio.create_task(follow.run())
         logger.info("camera recorder %s running", settings.camera_recorder_name)
-        if settings.temporal_address:
+        if settings.temporal_address and settings.camera_presign_key is not None:
             camera_queue = asyncio.create_task(serve_camera_queue(settings, stop))
+        elif settings.temporal_address:
+            logger.warning("no SCADBUDDY_CAMERA_PRESIGN_KEY: the camera queue is not served")
         await stop.wait()
     finally:
         if camera_queue is not None:

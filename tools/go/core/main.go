@@ -216,8 +216,17 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// run's workflow: without Temporal's address it answers 503 proposal_not_configured.
 	invoiceProposalsArea := namesArea(areas, invoiceproposal.Area)
 	// The print recordings' playlists (#7329) sign their segments through a standalone
-	// activity on the recorders' camera queue: without Temporal's address they answer 503.
+	// activity on the recorders' camera queue, sealed under SCADBUDDY_CAMERA_PRESIGN_KEY:
+	// without Temporal's address or that key they answer 503.
 	printRecordingsArea := namesArea(areas, printrecordings.Area)
+	var presignKey []byte
+	if secret := env("SCADBUDDY_CAMERA_PRESIGN_KEY"); secret != "" {
+		key, err := printrecordings.PresignKey(secret)
+		if err != nil {
+			return fmt.Errorf("SCADBUDDY_CAMERA_PRESIGN_KEY: %w", err)
+		}
+		presignKey = key
+	}
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
 		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea || fleetLoginsArea || fleetArea || fleetFilesArea ||
@@ -284,8 +293,10 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			Client: temporalClient, Queue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.CustomerFilesQueue,
 		}))
 	}
-	if printRecordingsArea && temporal != nil {
-		options = append(options, withFootage(&printrecordings.CameraSigner{Client: temporalClient, Queue: temporal.CameraQueue}))
+	if printRecordingsArea && temporal != nil && presignKey != nil {
+		options = append(options, withFootage(&printrecordings.CameraSigner{
+			Client: temporalClient, Queue: temporal.CameraQueue, Key: presignKey,
+		}))
 	}
 	if fleetArea && temporal != nil {
 		options = append(options, withFleetContinues(fleet.TemporalContinues{Client: temporalClient, Queue: temporal.FleetQueue}))

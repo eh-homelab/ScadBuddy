@@ -1,21 +1,35 @@
 """The recorder's presigned segment URLs (#7329, `camera/presign.py`) match botocore's, and
-the `camera` queue's worker that serves them never stops the recording."""
+the `camera` queue's worker signs only what core sealed and never stops the recording."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+import os
+import time
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
 import botocore.session
 import pytest
 from botocore.config import Config
+from pydantic import SecretStr
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from scadbuddy.camera.activities import CameraActivities
 from scadbuddy.camera.presign import PresignRefusedError, presign_gets
+from scadbuddy.camera.presign_seal import (
+    SealRefusedError,
+    open_request,
+    open_response,
+    seal_key,
+    seal_request,
+    seal_response,
+)
 from scadbuddy.camera.recorder import serve_camera_queue
 from tests.camera.support import settings as recorder_settings
 
@@ -90,16 +104,106 @@ def test_a_key_or_lifetime_it_does_not_sign_is_refused(keys: list[str], expires_
         )
 
 
-async def test_the_activity_signs_only_the_recorders_keys() -> None:
-    activities = CameraActivities(recorder_settings(camera_s3_prefix="prod"))
-    env = ActivityEnvironment()
-    signed = await env.run(activities.presign, {"keys": [KEYS[1]], "expires_s": 600})
+PRESIGN_SECRET = "presign-secret-of-core-and-the-recorders-0001"
+SEGMENT = "rec/camera/7f6876fe-546e-432b-b155-9e4cb6a6eab7/2026/12/14/093001.250000.mp4"
+
+
+def _ask(keys: list[str], expires_s: int = 600, issued_at: float | None = None) -> dict[str, Any]:
+    plain = {"keys": keys, "expires_s": expires_s, "issued_at": int(issued_at or time.time())}
+    return {"v": 1, "sealed": seal_request(seal_key(PRESIGN_SECRET), plain)}
+
+
+def _activities() -> CameraActivities:
+    return CameraActivities(recorder_settings(camera_presign_key=SecretStr(PRESIGN_SECRET)))
+
+
+async def test_the_activity_signs_a_sealed_request_and_seals_its_answer() -> None:
+    ask = _ask([SEGMENT])
+    answer = await ActivityEnvironment().run(_activities().presign, ask)
+    assert set(answer) == {"v", "sealed"} and "X-Amz" not in answer["sealed"]
+    nonce, _ = open_request(seal_key(PRESIGN_SECRET), ask["sealed"])
+    signed = open_response(seal_key(PRESIGN_SECRET), nonce, answer["sealed"])
     assert signed["base"].endswith("/") and len(signed["signatures"]) == 1
     assert "X-Amz-Expires=600" in signed["query"]
-    for bad in ({"keys": [KEYS[0]], "expires_s": 600}, {"keys": [], "expires_s": 0}, {"k": 1}):
-        with pytest.raises(ApplicationError) as refused:
-            await env.run(activities.presign, bad)
-        assert refused.value.type == "invalid_input" and refused.value.non_retryable
+
+
+def _refused_with_a_wrong_mac() -> dict[str, Any]:
+    ask = _ask([SEGMENT])
+    raw = bytearray(base64.b64decode(ask["sealed"]))
+    raw[-1] ^= 1
+    return {"v": 1, "sealed": base64.b64encode(bytes(raw)).decode()}
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        pytest.param({"keys": [SEGMENT], "expires_s": 600}, id="no seal"),
+        pytest.param(_refused_with_a_wrong_mac(), id="wrong tag"),
+        pytest.param(
+            {
+                "v": 1,
+                "sealed": seal_request(
+                    seal_key("another-secret-that-is-long-enough-000000"),
+                    {"keys": [SEGMENT], "expires_s": 600, "issued_at": int(time.time())},
+                ),
+            },
+            id="another key",
+        ),
+        pytest.param(_ask(["rec/other/secret.bin"]), id="not a segment"),
+        pytest.param(
+            _ask(["camera/7f6876fe-546e-432b-b155-9e4cb6a6eab7/2026/12/14/093001.250000.mp4"]),
+            id="outside the prefix",
+        ),
+        pytest.param(_ask([SEGMENT], expires_s=6 * 3600 + 1), id="too long a life"),
+        pytest.param(_ask([SEGMENT], issued_at=time.time() - 3600), id="too old"),
+        pytest.param({"v": 2, "sealed": "x"}, id="another version"),
+    ],
+)
+async def test_the_activity_refuses_what_core_did_not_seal(ask: dict[str, Any]) -> None:
+    with pytest.raises(ApplicationError) as refused:
+        await ActivityEnvironment().run(_activities().presign, ask)
+    assert refused.value.type == "invalid_input" and refused.value.non_retryable
+
+
+async def test_a_recorder_with_no_presign_key_signs_nothing() -> None:
+    with pytest.raises(ApplicationError) as refused:
+        await ActivityEnvironment().run(
+            CameraActivities(recorder_settings()).presign, _ask([SEGMENT])
+        )
+    assert refused.value.type == "invalid_input"
+
+
+VECTORS = Path(__file__).parents[1] / "fixtures" / "camera-presign-seal-vectors.json"
+
+
+def _vectors() -> dict[str, Any]:
+    key = seal_key(PRESIGN_SECRET)
+    request_nonce = bytes(range(12))
+    request = {"keys": [SEGMENT, "é \u2028"], "expires_s": 21600, "issued_at": 1765704605}
+    response = {"base": "https://s3/b/", "query": "X-Amz-Expires=21600", "signatures": ["ab"]}
+    return {
+        "secret": PRESIGN_SECRET,
+        "key_hex": key.hex(),
+        "request": request,
+        "request_nonce_hex": request_nonce.hex(),
+        "sealed_request": seal_request(key, request, request_nonce),
+        "response": response,
+        "sealed_response": seal_response(key, request_nonce, response, bytes(range(12, 24))),
+    }
+
+
+def test_the_seal_vectors_are_what_python_writes() -> None:
+    """Go's `seal.go` reads these (`seal_test.go`), so both sides open each other's values.
+    `UPDATE_CAMERA_PRESIGN_SEAL_VECTORS=1` writes the file again."""
+    want = _vectors()
+    if os.environ.get("UPDATE_CAMERA_PRESIGN_SEAL_VECTORS"):
+        VECTORS.write_text(json.dumps(want, indent=2, ensure_ascii=False) + "\n")
+    assert json.loads(VECTORS.read_text()) == want
+    key = bytes.fromhex(want["key_hex"])
+    assert open_request(key, want["sealed_request"])[1] == want["request"]
+    assert open_response(key, bytes(range(12)), want["sealed_response"]) == want["response"]
+    with pytest.raises(SealRefusedError):
+        open_response(key, bytes(12), want["sealed_response"])
 
 
 class _Worker:

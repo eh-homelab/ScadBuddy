@@ -82,9 +82,11 @@ class RecorderSettings(BaseSettings):
     camera_relay_rtsp_url: str
     camera_relay_read_user: str
     camera_relay_read_pass: SecretStr
-    #: Temporal (#7329): with an address the recorder also serves the `camera` queue
-    #: (`activities.py`); without one it records only.
+    #: Temporal (#7329): with an address and `camera_presign_key` the recorder also serves the
+    #: `camera` queue (`activities.py`); without either it records only.
     temporal_address: str | None = None
+    #: The secret core and the recorders share to seal `camera_presign` (`presign_seal.py`).
+    camera_presign_key: SecretStr | None = None
     temporal_namespace: str = "default"
     temporal_task_queue_camera: str = "camera"
     log_level: str = "INFO"

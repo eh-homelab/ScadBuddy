@@ -1,0 +1,22 @@
+{
+  "secret": "presign-secret-of-core-and-the-recorders-0001",
+  "key_hex": "d0a79d0e1be2695ae11e79698771fac6b2ffd241e7e894d737426bbf616c08a1",
+  "request": {
+    "keys": [
+      "rec/camera/7f6876fe-546e-432b-b155-9e4cb6a6eab7/2026/12/14/093001.250000.mp4",
+      "é  "
+    ],
+    "expires_s": 21600,
+    "issued_at": 1765704605
+  },
+  "request_nonce_hex": "000102030405060708090a0b",
+  "sealed_request": "AAECAwQFBgcICQoL5bL686v2trMzhYwYKhOFcM79M7lKTajaG5Br2kilYISMRSM6QvCABU6RgYLNjPe+6SSKNf0WdMlJ8dbzWfj6GYGLrKBOqRm6dx0EB7r8KboAckahCI/gwoWmNTDetBXzMskfVECy+q9ECKwpRJnuvlml1IsG0dY52v+mRn/Q3Vz3DqGO8D3clBRz6iHGudNu/wblhyqD0GLuKsMBrS1s9Sxl",
+  "response": {
+    "base": "https://s3/b/",
+    "query": "X-Amz-Expires=21600",
+    "signatures": [
+      "ab"
+    ]
+  },
+  "sealed_response": "DA0ODxAREhMUFRYXMJuf88ZzIeJjmMutqAs1n8OaSPnOWbMZ/cTNsmKoTYXFBta/XUmb5I6BVOhUraun6wRT4JFyrvKORI4tEU/XJxMQ/t1oqRZ59V4xTC1lTHbkK/PK3nHBs55u"
+}
