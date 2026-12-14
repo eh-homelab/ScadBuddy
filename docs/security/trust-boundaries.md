@@ -126,11 +126,15 @@ holds. Examples:
   `SCADBUDDY_CAMERA_PRESIGN_KEY` (`backend/scadbuddy/camera/presign_seal.py`).
 - A print's timelapse (#7331, `tools/go/core/internal/printrecordings/timelapse.go`): the
   steps of the workflow `PrintTimelapse` take only the recording's id and the run's id.
-  `print_timelapse_make` rebuilds its plan from the database and checks it (`checkPlan`)
-  before it seals a request, so it is no seal oracle. It records the kept file on the
-  recording's row. `print_timelapse_attach` (`backend/scadbuddy/camera/timelapse_attach.py`)
-  and `print_timelapse_done` read that file from the row, and write nothing unless the
-  recording's `timelapse_status` is `running`.
+  Only the authenticated route sets a timelapse `pending`, with a new run id
+  (`timelapse_run_id`). `print_timelapse_plan` moves only a kept recording's `pending` run
+  to `running`. `print_timelapse_make` rebuilds its plan from the database and checks it
+  (`checkPlan`) before it seals a request, so it is no seal oracle. It records the kept
+  file on the recording's row. `print_timelapse_attach`
+  (`backend/scadbuddy/camera/timelapse_attach.py`) and `print_timelapse_done` read that
+  file from the row. Every step after the plan writes nothing unless the recording is kept,
+  its `timelapse_status` is `running` and its run id is the input's. The run id binds a step
+  to its run; a client that can read the workflow's history can read it too.
 
 ## What each pod holds
 

@@ -4,10 +4,11 @@
 store as ``attachment-<sha256>``. It runs here because the attachment rows and their holds
 are written only by Python's stores (`entities/attachments.py`, `orders/lifecycle.py`).
 
-Its input is the recording's id alone. Any Temporal client of the namespace can start an
-activity (the render worker, which runs template Python, is one), so the file it attaches
-is the one core's make step recorded on the recording's row (``timelapse_sha256`` and the
-rest), read here, and only while the recording's ``timelapse_status`` is ``running``; any
+Its input is the recording's id and the run's id alone. Any Temporal client of the namespace
+can start an activity (the render worker, which runs template Python, is one), so the file
+it attaches is the one core's make step recorded on the recording's row
+(``timelapse_sha256`` and the rest), read here, and only while the recording is kept, its
+``timelapse_status`` is ``running`` and its ``timelapse_run_id`` is the input's run; any
 other recording writes nothing (``docs/security/trust-boundaries.md``).
 
 The recording gets the file as its one attachment of role ``timelapse``: an older one is
@@ -43,11 +44,12 @@ _IDS: Final = uuid.UUID("5b0e7f0c-7331-4c1e-9a54-74696d656c61")
 
 
 class AttachInput(BaseModel):
-    """The step's input: the recording, nothing more."""
+    """The step's input: the recording and the run, nothing more."""
 
     model_config = ConfigDict(extra="forbid")
 
     recording_id: uuid.UUID
+    run_id: uuid.UUID
 
 
 class Made(BaseModel):
@@ -68,13 +70,16 @@ class NotRunningError(Exception):
 _MADE: Final = (
     "SELECT timelapse_status, timelapse_sha256, timelapse_bytes, timelapse_filename,"
     " timelapse_frames, timelapse_parked FROM print_recordings"
-    " WHERE id = %s AND deleted_at IS NULL"
+    " WHERE id = %s AND timelapse_run_id = %s AND deleted_at IS NULL"
 )
 
 
-def made_on(conn: Any, recording_id: uuid.UUID, *, share: bool = False) -> Made:
-    """The recorded file of a running timelapse, else `NotRunningError`."""
-    row = conn.execute(_MADE + (" FOR SHARE" if share else ""), (recording_id,)).fetchone()
+def made_on(conn: Any, ask: AttachInput, *, share: bool = False) -> Made:
+    """The recorded file of the run's running timelapse, else `NotRunningError`."""
+    recording_id = ask.recording_id
+    row = conn.execute(
+        _MADE + (" FOR SHARE" if share else ""), (recording_id, ask.run_id)
+    ).fetchone()
     if row is None or row["timelapse_status"] != "running" or row["timelapse_sha256"] is None:
         raise NotRunningError(str(recording_id))
     return Made(
@@ -102,13 +107,17 @@ def _caption(ask: Made) -> str:
 
 
 def attach_on(
-    entities: EntityAttachmentStore, lifecycle: Lifecycle | None, key: str, ask: Made
+    entities: EntityAttachmentStore,
+    lifecycle: Lifecycle | None,
+    key: str,
+    run: AttachInput,
+    ask: Made,
 ) -> AttachResult:
     """The rows, as the module says, while the row still names `ask`'s file as running."""
     ref = EntityRef("print_recording", str(ask.recording_id))
     own = attachment_id(str(ref), ask.sha256)
     with entities.pool.connection() as conn:
-        if made_on(conn, ask.recording_id, share=True) != ask:
+        if made_on(conn, run, share=True) != ask:
             raise NotRunningError(str(ask.recording_id))
         entities.add(
             conn,
@@ -165,9 +174,9 @@ def attach_on(
     return AttachResult(attachment_id=own, attempts=copied)
 
 
-def _made(entities: EntityAttachmentStore, recording_id: uuid.UUID) -> Made:
+def _made(entities: EntityAttachmentStore, ask: AttachInput) -> Made:
     with entities.pool.connection() as conn:
-        return made_on(conn, recording_id)
+        return made_on(conn, ask)
 
 
 def timelapse_attach_activity(
@@ -187,12 +196,12 @@ def timelapse_attach_activity(
             ) from None
         store = entities()
         try:
-            made = await asyncio.to_thread(_made, store, ask.recording_id)
+            made = await asyncio.to_thread(_made, store, ask)
             key = attachments.blob_key(made.sha256)
             if not await blobs().claim(key):
                 # Core published it before this step; a store briefly away is tried again.
                 raise ApplicationError(f"the blob {key} is not in the store", type="blob_missing")
-            done = await asyncio.to_thread(attach_on, store, lifecycle(), key, made)
+            done = await asyncio.to_thread(attach_on, store, lifecycle(), key, ask, made)
         except NotRunningError:
             raise ApplicationError(
                 "no run is making this recording's timelapse",

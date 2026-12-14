@@ -44,15 +44,51 @@ func TestTheTimelapseSealOpensPythonsValuesAndNoOtherOnes(t *testing.T) {
 type fakeTimelapses struct {
 	fakeSigner
 	started []string
+	runs    []string
 	fail    bool
 }
 
-func (f *fakeTimelapses) StartTimelapse(_ context.Context, id string) error {
+func (f *fakeTimelapses) StartTimelapse(_ context.Context, id, run string) error {
 	f.started = append(f.started, id)
+	f.runs = append(f.runs, run)
 	if f.fail {
 		return errors.New("no Temporal")
 	}
 	return nil
+}
+
+const (
+	run1 = "6a000000-0000-4000-8000-000000000001"
+	run2 = "6a000000-0000-4000-8000-000000000002"
+)
+
+// pending is what the route writes before it starts a run.
+func pending(t *testing.T, a *TimelapseActivities, id, run string) {
+	t.Helper()
+	if _, err := a.Pool.Exec(t.Context(), `UPDATE print_recordings SET timelapse_status = 'pending', timelapse_run_id = $2
+		WHERE id = $1`, id, run); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runOf(t *testing.T, a *TimelapseActivities, id string) string {
+	t.Helper()
+	var run *string
+	if err := a.Pool.QueryRow(t.Context(), `SELECT timelapse_run_id::text FROM print_recordings WHERE id = $1`, id).Scan(&run); err != nil {
+		t.Fatal(err)
+	}
+	if run == nil {
+		return ""
+	}
+	return *run
+}
+
+func refusedAs(t *testing.T, err error, kind string) {
+	t.Helper()
+	var refused *temporal.ApplicationError
+	if !errors.As(err, &refused) || refused.Type() != kind || !refused.NonRetryable() {
+		t.Fatalf("want a %s refusal, got %v", kind, err)
+	}
 }
 
 func status(t *testing.T, ctx context.Context, a *TimelapseActivities, id string) string {
@@ -98,8 +134,16 @@ func TestTheTimelapseRouteStartsOneAndRefusesWhatItCannotMake(t *testing.T) {
 	if code := send(t, pool, starter, http.MethodPost, path, `{"again":true}`, &rec); code != 202 || rec.TimelapseStatus != "pending" {
 		t.Fatalf("%d %+v", code, rec)
 	}
-	if len(starter.started) != 2 || starter.started[0] != done {
-		t.Fatal(starter.started)
+	if len(starter.started) != 2 || starter.started[0] != done || starter.runs[0] == starter.runs[1] {
+		t.Fatal(starter.started, starter.runs)
+	}
+	// The run the route stored is the run it started; a second ask while it runs joins it.
+	a := &TimelapseActivities{Pool: pool}
+	if runOf(t, a, done) != starter.runs[1] {
+		t.Fatal(runOf(t, a, done), starter.runs)
+	}
+	if code := send(t, pool, starter, http.MethodPost, path, `{"again":true}`, &rec); code != 202 || starter.runs[2] != starter.runs[1] {
+		t.Fatalf("%d %v", code, starter.runs)
 	}
 	// A start that fails leaves no pending timelapse behind.
 	if _, err := pool.Exec(t.Context(), `UPDATE print_recordings SET timelapse_status = 'failed' WHERE id = $1`, done); err != nil {
@@ -122,7 +166,13 @@ func TestThePlanIsTheVideosSegmentsAndTheLayerChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &TimelapseActivities{Pool: pool}
-	plan, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: "run-1"})
+	// No route asked for this run: the plan refuses it and changes nothing.
+	_, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1})
+	refusedAs(t, err, "not_pending")
+	pending(t, a, done, run1)
+	_, err = a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run2})
+	refusedAs(t, err, "not_pending")
+	plan, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,15 +186,52 @@ func TestThePlanIsTheVideosSegmentsAndTheLayerChanges(t *testing.T) {
 	if s := status(t, t.Context(), a, done); s != "running" {
 		t.Fatal(s)
 	}
+	// A plan tried again for its own run passes.
+	if _, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1}); err != nil {
+		t.Fatal(err)
+	}
 	// Each run makes its own file: "Make the timelapse again" is a new run.
-	again, _ := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: "run-2"})
+	pending(t, a, done, run2)
+	again, _ := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run2})
 	if again.TimelapseID == plan.TimelapseID {
 		t.Fatal("a second run reused the first run's file")
 	}
-	_, err = a.Plan(t.Context(), PlanAsk{RecordingID: first, RunID: "run-1"})
-	var refused *temporal.ApplicationError
-	if !errors.As(err, &refused) || refused.Type() != "no_footage" || !refused.NonRetryable() {
-		t.Fatalf("%v", err)
+	pending(t, a, first, run1)
+	_, err = a.Plan(t.Context(), PlanAsk{RecordingID: first, RunID: run1})
+	refusedAs(t, err, "no_footage")
+}
+
+func TestThePlanClearsNoTimelapseItWasNotAskedFor(t *testing.T) {
+	pool := seed(t)
+	footageSeed(t, pool)
+	a := &TimelapseActivities{Pool: pool}
+	sha := strings.Repeat("cd", 32)
+	keep := `UPDATE print_recordings SET timelapse_status = $2, timelapse_run_id = $3, timelapse_sha256 = $4,
+		timelapse_bytes = 10, timelapse_frames = 2, timelapse_parked = 1, timelapse_filename = 'x-timelapse.mp4' WHERE id = $1`
+	kept := func(id string) bool {
+		var got *string
+		if err := pool.QueryRow(t.Context(), `SELECT timelapse_sha256 FROM print_recordings WHERE id = $1`, id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got != nil && *got == sha
+	}
+	// A finished timelapse.
+	if _, err := pool.Exec(t.Context(), keep, done, "done", run1, sha); err != nil {
+		t.Fatal(err)
+	}
+	_, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1})
+	refusedAs(t, err, "not_pending")
+	if !kept(done) || status(t, t.Context(), a, done) != "done" {
+		t.Fatal("a plan wiped a finished timelapse")
+	}
+	// A deleted recording, though it is pending.
+	if _, err := pool.Exec(t.Context(), keep, gone, "pending", run1, sha); err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.Plan(t.Context(), PlanAsk{RecordingID: gone, RunID: run1})
+	refusedAs(t, err, "not_pending")
+	if !kept(gone) || status(t, t.Context(), a, gone) != "pending" {
+		t.Fatal("a plan moved a deleted recording")
 	}
 }
 
@@ -190,15 +277,20 @@ func TestTheMakeRebuildsItsPlanAndKeepsTheRecordersFile(t *testing.T) {
 	env := suite.NewTestActivityEnvironment()
 	env.RegisterActivityWithOptions(a.Make, activityOptions(MakeActivity))
 	// No run began this timelapse: the make refuses it and asks the recorders nothing.
-	if _, err := env.ExecuteActivity(MakeActivity, MakeAsk{RecordingID: done, RunID: "run-1"}); err == nil || len(asks) != 0 {
+	if _, err := env.ExecuteActivity(MakeActivity, MakeAsk{RecordingID: done, RunID: run1}); err == nil || len(asks) != 0 {
 		t.Fatalf("%v %d", err, len(asks))
 	}
-	plan, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: "run-1"})
+	pending(t, a, done, run1)
+	plan, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Another run's make is refused and asks the recorders nothing.
+	if _, err := env.ExecuteActivity(MakeActivity, MakeAsk{RecordingID: done, RunID: run2}); err == nil || len(asks) != 0 {
+		t.Fatalf("%v %d", err, len(asks))
+	}
 	// A forged plan beside the ids is not read: the make rebuilds its plan from the database.
-	forged := map[string]any{"recording_id": done, "run_id": "run-1", "dir": "secrets/", "fps": 1000,
+	forged := map[string]any{"recording_id": done, "run_id": run1, "dir": "secrets/", "fps": 1000,
 		"segments": []map[string]any{{"name": "../../other"}}}
 	got, err := env.ExecuteActivity(MakeActivity, forged)
 	if err != nil {
@@ -232,7 +324,7 @@ func TestTheMakeRebuildsItsPlanAndKeepsTheRecordersFile(t *testing.T) {
 	}
 	// Bytes that are not the ones the recorder hashed are never kept.
 	served = []byte("other bytes")
-	if _, err := env.ExecuteActivity(MakeActivity, MakeAsk{RecordingID: done, RunID: "run-1"}); err == nil || len(kept) != 1 {
+	if _, err := env.ExecuteActivity(MakeActivity, MakeAsk{RecordingID: done, RunID: run1}); err == nil || len(kept) != 1 {
 		t.Fatalf("%v %v", err, kept)
 	}
 }
@@ -271,12 +363,11 @@ func TestTheWorkflowPlansMakesAttachesThenSaysItIsDone(t *testing.T) {
 	RegisterTimelapse(env, &TimelapseActivities{})
 	env.RegisterActivityWithOptions(func(context.Context, AttachAsk) (Attached, error) { return Attached{}, nil },
 		activityOptions(AttachActivity))
-	env.OnActivity(PlanActivity, mock.Anything, mock.Anything).Return(TimelapsePlan{RecordingID: done}, nil)
-	env.OnActivity(MakeActivity, mock.Anything, mock.MatchedBy(func(a MakeAsk) bool { return a.RecordingID == done && a.RunID != "" })).
-		Return(MadeTimelapse{}, nil)
-	env.OnActivity(AttachActivity, mock.Anything, AttachAsk{RecordingID: done}).Return(Attached{AttachmentID: "att-1"}, nil)
-	env.OnActivity(DoneActivity, mock.Anything, DoneAsk{RecordingID: done}).Return(nil)
-	env.ExecuteWorkflow(TimelapseWorkflowName, TimelapseInput{RecordingID: done, LibraryQueue: "library"})
+	env.OnActivity(PlanActivity, mock.Anything, PlanAsk{RecordingID: done, RunID: run1}).Return(TimelapsePlan{RecordingID: done}, nil)
+	env.OnActivity(MakeActivity, mock.Anything, MakeAsk{RecordingID: done, RunID: run1}).Return(MadeTimelapse{}, nil)
+	env.OnActivity(AttachActivity, mock.Anything, AttachAsk{RecordingID: done, RunID: run1}).Return(Attached{AttachmentID: "att-1"}, nil)
+	env.OnActivity(DoneActivity, mock.Anything, DoneAsk{RecordingID: done, RunID: run1}).Return(nil)
+	env.ExecuteWorkflow(TimelapseWorkflowName, TimelapseInput{RecordingID: done, RunID: run1, LibraryQueue: "library"})
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
@@ -291,8 +382,8 @@ func TestAWorkflowThatFailsMarksTheTimelapseFailed(t *testing.T) {
 		activityOptions(AttachActivity))
 	env.OnActivity(PlanActivity, mock.Anything, mock.Anything).Return(TimelapsePlan{},
 		temporal.NewNonRetryableApplicationError("no footage", "no_footage", nil))
-	env.OnActivity(FailedActivity, mock.Anything, done).Return(nil).Once()
-	env.ExecuteWorkflow(TimelapseWorkflowName, TimelapseInput{RecordingID: done, LibraryQueue: "library"})
+	env.OnActivity(FailedActivity, mock.Anything, FailedAsk{RecordingID: done, RunID: run1}).Return(nil).Once()
+	env.ExecuteWorkflow(TimelapseWorkflowName, TimelapseInput{RecordingID: done, RunID: run1, LibraryQueue: "library"})
 	if env.GetWorkflowError() == nil {
 		t.Fatal("the workflow passed")
 	}
@@ -303,18 +394,22 @@ func TestDoneAndFailedWriteTheStatusAndTheEvent(t *testing.T) {
 	pool := seed(t)
 	a := &TimelapseActivities{Pool: pool}
 	ctx := t.Context()
-	if err := a.Failed(ctx, done); err != nil || status(t, ctx, a, done) != "none" {
+	if err := a.Failed(ctx, FailedAsk{RecordingID: done, RunID: run1}); err != nil || status(t, ctx, a, done) != "none" {
 		t.Fatal("failed moved a timelapse no run had begun", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'running' WHERE id = $1`, done); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'running', timelapse_run_id = $2 WHERE id = $1`, done, run1); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Failed(ctx, done); err != nil || status(t, ctx, a, done) != "failed" {
+	// Another run cannot fail this one.
+	if err := a.Failed(ctx, FailedAsk{RecordingID: done, RunID: run2}); err != nil || status(t, ctx, a, done) != "running" {
+		t.Fatal("another run failed this one", err)
+	}
+	if err := a.Failed(ctx, FailedAsk{RecordingID: done, RunID: run1}); err != nil || status(t, ctx, a, done) != "failed" {
 		t.Fatal(err)
 	}
 	sha := strings.Repeat("ab", 32)
 	// Nothing kept yet: the done step refuses, whatever its caller says.
-	if err := a.Done(ctx, DoneAsk{RecordingID: done}); err == nil || status(t, ctx, a, done) != "failed" {
+	if err := a.Done(ctx, DoneAsk{RecordingID: done, RunID: run1}); err == nil || status(t, ctx, a, done) != "failed" {
 		t.Fatal("done passed with no kept file", err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'running', timelapse_sha256 = $2,
@@ -323,7 +418,7 @@ func TestDoneAndFailedWriteTheStatusAndTheEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Kept, but not attached yet: refused too.
-	if err := a.Done(ctx, DoneAsk{RecordingID: done}); err == nil || status(t, ctx, a, done) != "running" {
+	if err := a.Done(ctx, DoneAsk{RecordingID: done, RunID: run1}); err == nil || status(t, ctx, a, done) != "running" {
 		t.Fatal("done passed with no attachment", err)
 	}
 	attachment := "5d0c1f2e-7a3b-4c6d-8e9f-0a1b2c3d4e5f"
@@ -337,7 +432,11 @@ func TestDoneAndFailedWriteTheStatusAndTheEvent(t *testing.T) {
 		attachment, done, sha); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Done(ctx, DoneAsk{RecordingID: done}); err != nil {
+	// Another run's done step is refused.
+	if err := a.Done(ctx, DoneAsk{RecordingID: done, RunID: run2}); err == nil || status(t, ctx, a, done) != "running" {
+		t.Fatal("another run's done passed", err)
+	}
+	if err := a.Done(ctx, DoneAsk{RecordingID: done, RunID: run1}); err != nil {
 		t.Fatal(err)
 	}
 	if s := status(t, ctx, a, done); s != "done" {

@@ -184,5 +184,12 @@ rewind control and recordings list. Load `frontend-design` first.
   oracle. It records the kept file on the recording's row (`timelapse_sha256`,
   `timelapse_bytes`, `timelapse_frames`, `timelapse_parked`, `timelapse_filename`).
   `print_timelapse_attach` and `print_timelapse_done` read the file from that row and write
-  nothing unless `timelapse_status` is `running`. The rule is in
+  nothing unless `timelapse_status` is `running`.
+- Decision (security review, 2026-12-14, second finding): the plan step cleared the kept file
+  of any recording it was given, so a rogue client could wipe a finished timelapse. Only the
+  route sets `pending`, with a new `timelapse_run_id` ("Make the timelapse again" included);
+  the plan moves only a kept recording's `pending` run to `running`, else `not_pending`; and
+  the make, attach, done and failed steps act only on a kept recording whose run id is the
+  input's. The workflow's id is `print-timelapse-<recording>-<run>`, so a new run never
+  joins an old one that is still closing. The rule is in
   `docs/security/trust-boundaries.md`, "Activity inputs are untrusted".

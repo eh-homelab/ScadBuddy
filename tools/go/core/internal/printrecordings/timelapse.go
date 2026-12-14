@@ -48,11 +48,14 @@ import (
 //     published in the same transaction.
 //
 // Any Temporal client of the namespace can start an activity, the render worker that runs
-// template Python among them, so each step takes only the recording's id (and the run's)
+// template Python among them, so each step takes only the recording's id and the run's id,
 // and reads the rest from the rows core wrote: a step never seals, attaches or publishes a
-// value from its input, and each refuses a recording whose timelapse is not running
-// (docs/security/trust-boundaries.md). A run that fails marks the status failed
-// (print_timelapse_failed).
+// value from its input (docs/security/trust-boundaries.md). The run's id is the one the
+// route stored on the row (timelapse_run_id) when it set the status pending; only the route
+// sets pending, the plan moves only a kept recording's pending run to running, and every
+// later step refuses a recording whose timelapse is not running under the input's run id.
+// The id binds a step to its run; it is no secret from a client that can read the
+// workflow's history. A run that fails marks the status failed (print_timelapse_failed).
 
 const (
 	timelapsePath = "/api/v1/prints/recordings/{recording_id}/timelapse"
@@ -86,17 +89,18 @@ const (
 
 // TimelapseStarter starts a recording's timelapse run, or joins the one that runs.
 type TimelapseStarter interface {
-	StartTimelapse(ctx context.Context, recordingID string) error
+	StartTimelapse(ctx context.Context, recordingID, runID string) error
 }
 
-// TimelapseInput is the workflow's input.
+// TimelapseInput is the workflow's input: RunID is the row's timelapse_run_id.
 type TimelapseInput struct {
 	RecordingID  string `json:"recording_id"`
+	RunID        string `json:"run_id"`
 	LibraryQueue string `json:"library_queue"`
 }
 
 // PlanAsk is the plan's input: the run's id makes the file's id, so a run made again makes
-// a new file.
+// a new file. Every step's input names the run, as the route stored it.
 type PlanAsk struct {
 	RecordingID string `json:"recording_id"`
 	RunID       string `json:"run_id"`
@@ -139,6 +143,7 @@ type MadeTimelapse struct {
 // the file from the recording's row.
 type AttachAsk struct {
 	RecordingID string `json:"recording_id"`
+	RunID       string `json:"run_id"`
 }
 
 // Attached is its answer.
@@ -150,6 +155,13 @@ type Attached struct {
 // DoneAsk is the done step's input: it reads the file and its attachment from the rows.
 type DoneAsk struct {
 	RecordingID string `json:"recording_id"`
+	RunID       string `json:"run_id"`
+}
+
+// FailedAsk is the failed step's input.
+type FailedAsk struct {
+	RecordingID string `json:"recording_id"`
+	RunID       string `json:"run_id"`
 }
 
 // timelapsePlain is camera_timelapse's sealed request (activities.py TimelapseInput).
@@ -216,10 +228,10 @@ func RegisterTimelapse(w TimelapseRegistrar, a *TimelapseActivities) {
 // TimelapseWorkflow plans, makes, attaches and marks the timelapse done; any failure marks
 // it failed.
 func TimelapseWorkflow(ctx workflow.Context, in TimelapseInput) error {
-	if !crud.IsUUID(in.RecordingID) || in.LibraryQueue == "" {
-		return refuse("a recording id and a library queue are required", "invalid_input")
+	if !crud.IsUUID(in.RecordingID) || !crud.IsUUID(in.RunID) || in.LibraryQueue == "" {
+		return refuse("a recording id, a run id and a library queue are required", "invalid_input")
 	}
-	stop := []string{"invalid_input", "recording_open", "no_footage", "no_layers", "video_too_long", "not_running"}
+	stop := []string{"invalid_input", "recording_open", "no_footage", "no_layers", "video_too_long", "not_running", "not_pending"}
 	short := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout:    time.Minute,
 		ScheduleToCloseTimeout: time.Hour,
@@ -236,20 +248,20 @@ func TimelapseWorkflow(ctx workflow.Context, in TimelapseInput) error {
 		ScheduleToCloseTimeout: time.Hour,
 		RetryPolicy:            &temporal.RetryPolicy{MaximumInterval: time.Minute, NonRetryableErrorTypes: stop},
 	})
-	run := workflow.GetInfo(ctx).WorkflowExecution.RunID
-	err := workflow.ExecuteActivity(short, PlanActivity, PlanAsk{RecordingID: in.RecordingID, RunID: run}).Get(ctx, nil)
+	id, run := in.RecordingID, in.RunID
+	err := workflow.ExecuteActivity(short, PlanActivity, PlanAsk{RecordingID: id, RunID: run}).Get(ctx, nil)
 	if err == nil {
-		err = workflow.ExecuteActivity(making, MakeActivity, MakeAsk{RecordingID: in.RecordingID, RunID: run}).Get(ctx, nil)
+		err = workflow.ExecuteActivity(making, MakeActivity, MakeAsk{RecordingID: id, RunID: run}).Get(ctx, nil)
 	}
 	if err == nil {
-		err = workflow.ExecuteActivity(attach, AttachActivity, AttachAsk{RecordingID: in.RecordingID}).Get(ctx, nil)
+		err = workflow.ExecuteActivity(attach, AttachActivity, AttachAsk{RecordingID: id, RunID: run}).Get(ctx, nil)
 	}
 	if err == nil {
-		err = workflow.ExecuteActivity(short, DoneActivity, DoneAsk{RecordingID: in.RecordingID}).Get(ctx, nil)
+		err = workflow.ExecuteActivity(short, DoneActivity, DoneAsk{RecordingID: id, RunID: run}).Get(ctx, nil)
 	}
 	if err != nil {
 		workflow.GetLogger(ctx).Warn("the timelapse failed", "recording", in.RecordingID, "error", err)
-		if failed := workflow.ExecuteActivity(short, FailedActivity, in.RecordingID).Get(ctx, nil); failed != nil {
+		if failed := workflow.ExecuteActivity(short, FailedActivity, FailedAsk{RecordingID: id, RunID: run}).Get(ctx, nil); failed != nil {
 			workflow.GetLogger(ctx).Warn("the timelapse's failure was not recorded", "error", failed)
 		}
 	}
@@ -274,24 +286,30 @@ func intSetting(ctx context.Context, pool *pgxpool.Pool, name string, def, lo, h
 	return v, nil
 }
 
-// Plan is print_timelapse_plan: the run's plan, checked; the status becomes running and the
-// last run's file is cleared.
+// Plan is print_timelapse_plan: the run's plan, checked; a kept recording's timelapse that
+// the route set pending for this run becomes running, and the last run's file is cleared. A
+// plan tried again finds its run running and passes; any other recording is not_pending.
 func (a *TimelapseActivities) Plan(ctx context.Context, ask PlanAsk) (TimelapsePlan, error) {
-	plan, err := a.buildPlan(ctx, ask)
+	if !crud.IsUUID(ask.RecordingID) || !crud.IsUUID(ask.RunID) {
+		return TimelapsePlan{}, refuse("a recording id and a run id are required", "invalid_input")
+	}
+	tag, err := a.Pool.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'running', timelapse_sha256 = NULL,
+		timelapse_bytes = NULL, timelapse_frames = NULL, timelapse_parked = NULL, timelapse_filename = NULL
+		WHERE id = $1::uuid AND deleted_at IS NULL AND timelapse_run_id = $2::uuid
+		AND (timelapse_status = 'pending' OR (timelapse_status = 'running' AND timelapse_sha256 IS NULL))`,
+		ask.RecordingID, ask.RunID)
 	if err != nil {
 		return TimelapsePlan{}, err
 	}
-	if _, err := a.Pool.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'running', timelapse_sha256 = NULL,
-		timelapse_bytes = NULL, timelapse_frames = NULL, timelapse_parked = NULL, timelapse_filename = NULL
-		WHERE id = $1::uuid`, ask.RecordingID); err != nil {
-		return TimelapsePlan{}, err
+	if tag.RowsAffected() == 0 {
+		return TimelapsePlan{}, refuse("no timelapse of this recording waits for this run", "not_pending")
 	}
-	return plan, nil
+	return a.buildPlan(ctx, ask)
 }
 
 // buildPlan is the run's plan from the database, checked by checkPlan.
 func (a *TimelapseActivities) buildPlan(ctx context.Context, ask PlanAsk) (TimelapsePlan, error) {
-	if !crud.IsUUID(ask.RecordingID) || ask.RunID == "" || len(ask.RunID) > 200 {
+	if !crud.IsUUID(ask.RecordingID) || !crud.IsUUID(ask.RunID) {
 		return TimelapsePlan{}, refuse("a recording id and a run id are required", "invalid_input")
 	}
 	w, err := recordingWindow(ctx, a.Pool, ask.RecordingID, time.Now())
@@ -395,18 +413,22 @@ func checkPlan(p TimelapsePlan) error {
 	return nil
 }
 
-// timelapseRunning refuses a recording whose timelapse no run is making.
+// timelapseRunning refuses a recording whose timelapse the run does not make.
 func timelapseRunning(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, id string, lock bool) error {
-	sql := `SELECT timelapse_status FROM print_recordings WHERE id = $1::uuid AND deleted_at IS NULL`
+}, id, run string, lock bool) error {
+	if !crud.IsUUID(id) || !crud.IsUUID(run) {
+		return refuse("a recording id and a run id are required", "invalid_input")
+	}
+	sql := `SELECT timelapse_status FROM print_recordings
+		WHERE id = $1::uuid AND deleted_at IS NULL AND timelapse_run_id = $2::uuid`
 	if lock {
 		sql += ` FOR UPDATE`
 	}
 	var status string
-	err := q.QueryRow(ctx, sql, id).Scan(&status)
+	err := q.QueryRow(ctx, sql, id, run).Scan(&status)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != "running") {
-		return refuse("no run is making this recording's timelapse", "not_running")
+		return refuse("this run is not making this recording's timelapse", "not_running")
 	}
 	return err
 }
@@ -417,7 +439,7 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 	if !crud.IsUUID(ask.RecordingID) {
 		return MadeTimelapse{}, refuse("a recording id is required", "invalid_input")
 	}
-	if err := timelapseRunning(ctx, a.Pool, ask.RecordingID, false); err != nil {
+	if err := timelapseRunning(ctx, a.Pool, ask.RecordingID, ask.RunID, false); err != nil {
 		return MadeTimelapse{}, err
 	}
 	plan, err := a.buildPlan(ctx, PlanAsk(ask))
@@ -479,8 +501,8 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 	made := MadeTimelapse{SHA256: answer.SHA256, Bytes: answer.Bytes, Frames: answer.Frames, Parked: answer.Parked}
 	tag, err := a.Pool.Exec(ctx, `UPDATE print_recordings SET timelapse_sha256 = $2, timelapse_bytes = $3,
 		timelapse_frames = $4, timelapse_parked = $5, timelapse_filename = $6
-		WHERE id = $1::uuid AND timelapse_status = 'running'`,
-		ask.RecordingID, made.SHA256, made.Bytes, made.Frames, made.Parked, plan.Filename)
+		WHERE id = $1::uuid AND timelapse_status = 'running' AND timelapse_run_id = $7::uuid AND deleted_at IS NULL`,
+		ask.RecordingID, made.SHA256, made.Bytes, made.Frames, made.Parked, plan.Filename, ask.RunID)
 	if err != nil {
 		return MadeTimelapse{}, err
 	}
@@ -575,7 +597,7 @@ func (a *TimelapseActivities) Done(ctx context.Context, ask DoneAsk) error {
 		if err := bus.HoldLog(ctx, tx); err != nil {
 			return err
 		}
-		if err := timelapseRunning(ctx, tx, ask.RecordingID, true); err != nil {
+		if err := timelapseRunning(ctx, tx, ask.RecordingID, ask.RunID, true); err != nil {
 			return err
 		}
 		var printer, attachment string
@@ -607,25 +629,29 @@ func (a *TimelapseActivities) Done(ctx context.Context, ask DoneAsk) error {
 	})
 }
 
-// Failed is print_timelapse_failed: a timelapse a run began is failed.
-func (a *TimelapseActivities) Failed(ctx context.Context, recordingID string) error {
+// Failed is print_timelapse_failed: the run's own timelapse, pending or running, is failed.
+func (a *TimelapseActivities) Failed(ctx context.Context, ask FailedAsk) error {
+	if !crud.IsUUID(ask.RecordingID) || !crud.IsUUID(ask.RunID) {
+		return refuse("a recording id and a run id are required", "invalid_input")
+	}
 	_, err := a.Pool.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'failed'
-		WHERE id = $1::uuid AND timelapse_status IN ('pending', 'running')`, recordingID)
+		WHERE id = $1::uuid AND timelapse_run_id = $2::uuid AND timelapse_status IN ('pending', 'running')`,
+		ask.RecordingID, ask.RunID)
 	return err
 }
 
-// StartTimelapse starts the recording's PrintTimelapse run on WorkflowQueue, or joins the
-// one that runs.
-func (s *CameraSigner) StartTimelapse(ctx context.Context, recordingID string) error {
+// StartTimelapse starts the PrintTimelapse run of the recording and run on WorkflowQueue, or
+// joins it.
+func (s *CameraSigner) StartTimelapse(ctx context.Context, recordingID, runID string) error {
 	if s.WorkflowQueue == "" || s.LibraryQueue == "" {
 		return errors.New("core runs no timelapse worker")
 	}
 	_, err := s.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
-		ID:                       "print-timelapse-" + recordingID,
+		ID:                       "print-timelapse-" + recordingID + "-" + runID,
 		TaskQueue:                s.WorkflowQueue,
 		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
 		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
-	}, TimelapseWorkflowName, TimelapseInput{RecordingID: recordingID, LibraryQueue: s.LibraryQueue})
+	}, TimelapseWorkflowName, TimelapseInput{RecordingID: recordingID, RunID: runID, LibraryQueue: s.LibraryQueue})
 	return err
 }
 
@@ -674,14 +700,26 @@ func makeTimelapse(r *http.Request, pool *pgxpool.Pool, signer Signer) (any, err
 	if rec.TimelapseStatus == "done" && !ask.Again {
 		return rec, nil
 	}
-	if _, err := pool.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'pending'
-		WHERE id = $1::uuid AND timelapse_status NOT IN ('pending', 'running')`, id); err != nil {
+	// A new run, unless one is pending or running: then this ask joins it.
+	var run string
+	err = pool.QueryRow(ctx, `UPDATE print_recordings SET timelapse_status = 'pending', timelapse_run_id = gen_random_uuid()
+		WHERE id = $1::uuid AND deleted_at IS NULL AND timelapse_status NOT IN ('pending', 'running')
+		RETURNING timelapse_run_id::text`, id).Scan(&run)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = pool.QueryRow(ctx, `SELECT timelapse_run_id::text FROM print_recordings
+			WHERE id = $1::uuid AND deleted_at IS NULL AND timelapse_status IN ('pending', 'running')
+			AND timelapse_run_id IS NOT NULL`, id).Scan(&run)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, notFound()
+	}
+	if err != nil {
 		return nil, err
 	}
-	if err := starter.StartTimelapse(ctx, id); err != nil {
+	if err := starter.StartTimelapse(ctx, id, run); err != nil {
 		slog.WarnContext(ctx, "the timelapse could not be started", "error", err.Error())
 		_, _ = pool.Exec(ctx, `UPDATE print_recordings SET timelapse_status = 'failed'
-			WHERE id = $1::uuid AND timelapse_status = 'pending'`, id)
+			WHERE id = $1::uuid AND timelapse_status = 'pending' AND timelapse_run_id = $2::uuid`, id, run)
 		return nil, httpx.WithReason(http.StatusServiceUnavailable,
 			"The timelapse could not be started; try again.", "timelapse_not_started")
 	}

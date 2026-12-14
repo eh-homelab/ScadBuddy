@@ -41,19 +41,24 @@ async def _kept(blobs: CachedBlobStore, tmp_path: Path, data: bytes) -> str:  # 
     return sha
 
 
+RUN = "6a000000-0000-4000-8000-000000000001"
+OTHER_RUN = "6a000000-0000-4000-8000-000000000002"
+
+
 def _made(pool: PgPool, recording: str, sha: str, size: int, status: str = "running") -> None:
-    """What core's make step records on the recording's row."""
+    """What the route and core's make step record on the recording's row, for run `RUN`."""
     with pool.connection() as conn:
         conn.execute(
-            "UPDATE print_recordings SET timelapse_status = %s, timelapse_sha256 = %s,"
-            " timelapse_bytes = %s, timelapse_filename = 'H2C-2026-12-14-0930.mp4',"
+            "UPDATE print_recordings SET timelapse_status = %s, timelapse_run_id = %s,"
+            " timelapse_sha256 = %s, timelapse_bytes = %s,"
+            " timelapse_filename = 'H2C-2026-12-14-0930.mp4',"
             " timelapse_frames = 5, timelapse_parked = 4 WHERE id = %s",
-            (status, sha, size, recording),
+            (status, RUN, sha, size, recording),
         )
 
 
-def _ask(recording: str) -> dict[str, Any]:
-    return {"recording_id": recording}
+def _ask(recording: str, run: str = RUN) -> dict[str, Any]:
+    return {"recording_id": recording, "run_id": run}
 
 
 async def test_the_timelapse_is_the_recordings_and_each_attempts(
@@ -146,3 +151,44 @@ async def test_an_ask_that_names_a_file_is_refused(
     own = store.list(EntityRef("print_recording", recording))
     assert [a.sha256 for a in own] == [named]
     assert [a.sha256 for a in shop.rows.attachments(order.id) if a.role == "timelapse"] == [named]
+
+
+async def test_another_runs_attach_writes_nothing(
+    shop: Shop,
+    pool: PgPool,
+    blobs: CachedBlobStore,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    order, _, attempt = by_hand(shop)
+    recorded(pool, attempt.id)
+    recording = _recording(pool)
+    store = EntityAttachmentStore(pool, EntityStore(pool))
+    attach = timelapse_attach_activity(lambda: blobs, lambda: store, lambda: shop.lifecycle)
+    sha = await _kept(blobs, tmp_path, b"a timelapse")
+    _made(pool, recording, sha, 11)
+    with pytest.raises(ApplicationError) as refused:
+        await ActivityEnvironment().run(attach, _ask(recording, OTHER_RUN))
+    assert refused.value.type == "not_running" and refused.value.non_retryable
+    assert store.list(EntityRef("print_recording", recording)) == []
+    assert [a for a in shop.rows.attachments(order.id) if a.role == "timelapse"] == []
+
+
+async def test_a_deleted_recording_gets_nothing(
+    shop: Shop,
+    pool: PgPool,
+    blobs: CachedBlobStore,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    _, _, attempt = by_hand(shop)
+    recorded(pool, attempt.id)
+    recording = _recording(pool)
+    store = EntityAttachmentStore(pool, EntityStore(pool))
+    attach = timelapse_attach_activity(lambda: blobs, lambda: store, lambda: shop.lifecycle)
+    sha = await _kept(blobs, tmp_path, b"a timelapse")
+    _made(pool, recording, sha, 11)
+    with pool.connection() as conn:
+        conn.execute("UPDATE print_recordings SET deleted_at = now() WHERE id = %s", (recording,))
+    with pytest.raises(ApplicationError) as refused:
+        await ActivityEnvironment().run(attach, _ask(recording))
+    assert refused.value.type == "not_running"
+    assert store.list(EntityRef("print_recording", recording)) == []
