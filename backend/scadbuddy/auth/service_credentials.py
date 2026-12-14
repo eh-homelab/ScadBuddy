@@ -154,10 +154,10 @@ def _touch(conn: psycopg.Connection[Any], credential_id: str, at: datetime) -> N
     `tools/go/core/internal/auth/auth.go` `touch`."""
     try:
         with conn.transaction():
-            conn.execute("SET LOCAL synchronous_commit = off")
             conn.execute(
                 "SELECT set_config('statement_timeout', %s, true)", (f"{TOUCH_TIMEOUT_MS}ms",)
             )
+            conn.execute("SET LOCAL synchronous_commit = off")
             conn.execute(
                 "UPDATE service_credentials SET last_used_at = %s"
                 " WHERE id = (SELECT id FROM service_credentials WHERE id = %s"
