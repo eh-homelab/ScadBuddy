@@ -1,6 +1,7 @@
-"""The built-in camera flows (#10489, spec 2026-11-23 §6.4a): `print-video` waits the
-recording's tail and produces its video; the start registers it with its event trigger,
-and a later build moves the build's own trigger to its newer version."""
+"""The built-in camera flows (#10489, #7331, spec 2026-11-23 §6.4a): `print-video` waits the
+recording's tail and produces its video, and `print-timelapse` makes the timelapse of a
+produced video and waits for it; the start registers each with its event trigger, and a
+later build moves the build's own trigger to its newer version."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import pytest
 
 from scadbuddy.camera import builtin_flows
 from scadbuddy.camera.builtin_flows import (
+    PRINT_TIMELAPSE,
     PRINT_VIDEO,
     camera_flows,
     ensure_camera_flows,
@@ -28,9 +30,16 @@ from scadbuddy.flows.typecheck import MAX_SCRIPT_BYTES, check_script
 RECORDING = "0b5e2f4a-3c1d-4e6f-8a9b-1c2d3e4f5a6b"
 
 
-async def test_the_print_video_flow_checks_in_the_sandbox() -> None:
-    flow = builtin_flows.print_video_flow()
-    assert await check_script(builtin_flows.PRINT_VIDEO_SOURCE, flow.inputs_schema) == []
+@pytest.mark.parametrize(
+    ("flow", "source"),
+    [
+        (builtin_flows.print_video_flow(), builtin_flows.PRINT_VIDEO_SOURCE),
+        (builtin_flows.print_timelapse_flow(), builtin_flows.PRINT_TIMELAPSE_SOURCE),
+    ],
+    ids=[PRINT_VIDEO, PRINT_TIMELAPSE],
+)
+async def test_each_camera_flow_checks_in_the_sandbox(flow: BuiltinFlow, source: str) -> None:
+    assert await check_script(source, flow.inputs_schema) == []
     assert await check_script(flow.script, flow.inputs_schema, stored=True) == []
     assert len(flow.script.encode()) <= MAX_SCRIPT_BYTES
 
@@ -77,6 +86,63 @@ async def test_print_video_waits_the_tail_then_produces_the_video() -> None:
 async def test_print_video_ends_quietly_without_a_recording_event() -> None:
     result, calls = await _print_video_in_monty(None, {})
     assert result == {"outcome": "no_recording"}
+    assert calls == []
+
+
+async def _print_timelapse_in_monty(
+    event: dict[str, Any] | None, statuses: list[str]
+) -> tuple[Any, list[tuple[str, Any]]]:
+    """The stored `print-timelapse` script in Monty; each read of the recording answers the
+    next of ``statuses``."""
+    calls: list[tuple[str, Any]] = []
+    left = list(statuses)
+
+    async def bus_event() -> dict[str, Any] | None:
+        return event
+
+    async def sleep(seconds: float) -> None:
+        calls.append(("sleep", seconds))
+
+    async def tool(name: str, args: dict[str, Any]) -> str:
+        calls.append((name, args))
+        status = left.pop(0) if name == "get_print_recording" else "pending"
+        body = {"id": RECORDING, "timelapse_status": status}
+        return json.dumps({"untrusted_data": {"content": json.dumps(body)}})
+
+    async with pydantic_monty.AsyncMonty() as pool, pool.checkout() as session:
+        result = await session.feed_run(
+            builtin_flows.print_timelapse_flow().script,
+            external_lookup=cast(Any, {"bus_event": bus_event, "sleep": sleep, "tool": tool}),
+        )
+    return result, calls
+
+
+async def test_print_timelapse_makes_it_and_waits_for_its_end() -> None:
+    event = {"kind": "print.video.produced", "facts": {"recording_id": RECORDING}}
+    result, calls = await _print_timelapse_in_monty(event, ["running", "running", "done"])
+    wait = ("sleep", builtin_flows.TIMELAPSE_POLL_S)
+    read = ("get_print_recording", {"recording_id": RECORDING})
+    assert calls == [
+        ("print_timelapse_make", {"recording_id": RECORDING}),
+        wait,
+        read,
+        wait,
+        read,
+        wait,
+        read,
+    ]
+    assert result == {"outcome": "done", "recording_id": RECORDING}
+
+
+async def test_print_timelapse_says_when_it_failed() -> None:
+    event = {"kind": "print.video.produced", "facts": {"recording_id": RECORDING}}
+    result, _ = await _print_timelapse_in_monty(event, ["failed"])
+    assert result == {"outcome": "failed", "recording_id": RECORDING}
+
+
+async def test_print_timelapse_ends_quietly_without_a_video_event() -> None:
+    result, calls = await _print_timelapse_in_monty(None, [])
+    assert result == {"outcome": "no_video"}
     assert calls == []
 
 
@@ -151,7 +217,10 @@ async def test_the_first_registration_makes_the_flows_event_trigger(
     _patch_ensure(monkeypatch, history, [_Version("v1", PRINT_VIDEO)])
     triggers = _Triggers()
     await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
-    (made,) = triggers.inserted
+    made, timelapse = triggers.inserted
+    assert timelapse.name == PRINT_TIMELAPSE
+    assert timelapse.event is not None and timelapse.event.kind == "print.video.produced"
+    assert timelapse.created_by == {"kind": "builtin", "name": PRINT_TIMELAPSE}
     assert made.name == PRINT_VIDEO
     assert made.definition_id == "v1"
     assert made.kind == "event"
@@ -202,7 +271,8 @@ async def test_an_upgrade_moves_only_the_builds_own_trigger(
     )
     await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
     assert triggers.updated == [("t-build", {"definition_id": "v2"}, builds)]
-    assert triggers.inserted == []
+    # Only print-timelapse, which this history has no version of, gets a new trigger.
+    assert [t.name for t in triggers.inserted] == [PRINT_TIMELAPSE]
 
 
 async def test_an_edited_flow_moves_no_trigger(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -214,8 +284,8 @@ async def test_an_edited_flow_moves_no_trigger(monkeypatch: pytest.MonkeyPatch) 
     assert triggers.updated == []
 
 
-def test_the_camera_flows_are_print_video() -> None:
-    assert [flow.name for flow in camera_flows()] == [PRINT_VIDEO]
+def test_the_camera_flows_are_print_video_and_print_timelapse() -> None:
+    assert [flow.name for flow in camera_flows()] == [PRINT_VIDEO, PRINT_TIMELAPSE]
 
 
 def test_a_builds_trigger_runs_as_the_browser() -> None:

@@ -1,5 +1,5 @@
-"""The event kinds a print recording publishes (#10489, spec 2026-11-23 §6.4a). Both are
-typed bus events (`core/events.py`); a flow reads the recording with its tools."""
+"""The event kinds a print recording publishes (#10489, #7331, spec 2026-11-23 §6.4a). Each
+is a typed bus event (`core/events.py`); a flow reads the recording with its tools."""
 
 from __future__ import annotations
 
@@ -36,6 +36,17 @@ class VideoProducedFacts(BaseModel):
     gaps: int
 
 
+class TimelapseProducedFacts(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    recording_id: UUID
+    printer_id: UUID
+    attachment_id: UUID
+    sha256: str
+    frames: int
+    parked: int
+
+
 EVENT_KINDS: list[EventKindSpec] = [
     EventKindSpec(
         "print.recording.ended",
@@ -47,6 +58,12 @@ EVENT_KINDS: list[EventKindSpec] = [
         "print.video.produced",
         "When a print's video is produced",
         VideoProducedFacts,
+        _PRINTER,
+    ),
+    EventKindSpec(
+        "print.timelapse.produced",
+        "When a print's timelapse is made",
+        TimelapseProducedFacts,
         _PRINTER,
     ),
 ]

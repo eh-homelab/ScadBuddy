@@ -83,6 +83,7 @@ DEFAULTS: dict[str, object] = {
     "lan_queue_when_busy": True,
     "camera_print_lead_seconds": 30,
     "camera_print_tail_seconds": 60,
+    "camera_timelapse_fps": 30,
     "git_remote_url": None,
     "git_remote_username": None,
     "has_git_remote_token": False,

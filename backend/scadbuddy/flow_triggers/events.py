@@ -3,17 +3,17 @@
 Every replica hears each event and starts ``FlowTriggerFire`` for each matching trigger
 under one workflow id per trigger and event (an order event: one per trigger and status
 change, `_change_fires`; a print block's: one per trigger and block, `_block_fires`), with
-``REJECT_DUPLICATE``, so one fire runs;
-the fire's own row holds it to one beyond Temporal's retention. A kind with a ``facts``
-model in the event kind registry (`core/event_kinds.py`, such as ``spool.changed``) arrives
-as an ``OpaqueEvent``, or as a typed print recording event (``print.recording.ended``,
-``print.video.produced``, #10489): its payload, less the envelope, is read as its facts, and
-its fire key is the event's id (spec 2026-12-14 §3.5). A template, print or registered payload event
-lost while the bus was disconnected (``bus.resync``) fires nothing. An order or item status
-change heard late fires on the next event for its order or item, while it is still among
-the newest ``CHANGES_HEARD`` rows. An event of a kind that no unpaused trigger names reads
-nothing more than the store's cached live kinds (`TriggerStore.live_event_kinds`, #10529).
-"""
+``REJECT_DUPLICATE``, so one fire runs; the fire's own row holds it to one beyond Temporal's
+retention. A kind with a ``facts`` model in the event kind registry (`core/event_kinds.py`,
+such as ``spool.changed``) arrives as an ``OpaqueEvent``, or as a typed print recording
+event (``print.recording.ended``, ``print.video.produced``, #10489;
+``print.timelapse.produced``, #7331): its payload, less the envelope, is read as its facts,
+and its fire key is the event's id (spec 2026-12-14 §3.5). A template, print or registered
+payload event lost while the bus was disconnected (``bus.resync``) fires nothing. An order
+or item status change heard late fires on the next event for its order or item, while it is
+still among the newest ``CHANGES_HEARD`` rows. An event of a kind that no unpaused trigger
+names reads nothing more than the store's cached live kinds (`TriggerStore.live_event_kinds`,
+#10529)."""
 
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ from scadbuddy.core.events import (
     PrintBlocked,
     PrintOutcome,
     PrintRecordingEnded,
+    PrintTimelapseProduced,
     PrintUnblocked,
     PrintVideoProduced,
     VersionCommitted,
@@ -100,7 +101,9 @@ def _registered(event: AnyEvent) -> TriggerEvent | None:
 
 def trigger_event(event: AnyEvent) -> TriggerEvent | None:
     """The trigger event a bus event is, or None for one no trigger fires on."""
-    if isinstance(event, OpaqueEvent | PrintRecordingEnded | PrintVideoProduced):
+    if isinstance(
+        event, OpaqueEvent | PrintRecordingEnded | PrintVideoProduced | PrintTimelapseProduced
+    ):
         return _registered(event)
     if isinstance(event, JobEvent) and event.kind == "job.done":
         facts = {"kind": "render.finished", "slug": event.slug, "job_id": event.job_id}

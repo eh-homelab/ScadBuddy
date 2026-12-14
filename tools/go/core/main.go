@@ -293,9 +293,13 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			Client: temporalClient, Queue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.CustomerFilesQueue,
 		}))
 	}
-	if printRecordingsArea && temporal != nil && presignKey != nil {
+	// A print's timelapse (#7331) runs core's workflow PrintTimelapse on the library-run
+	// worker, its attach step on the API's library queue.
+	timelapses := printRecordingsArea && temporal != nil && presignKey != nil
+	if timelapses {
 		options = append(options, withFootage(&printrecordings.CameraSigner{
 			Client: temporalClient, Queue: temporal.CameraQueue, Key: presignKey,
+			WorkflowQueue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.LibraryQueue,
 		}))
 	}
 	if fleetArea && temporal != nil {
@@ -382,16 +386,26 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			return w
 		}))
 	}
-	if libraryRuns || invoiceTexts {
+	if libraryRuns || invoiceTexts || timelapses {
 		// The workflow of each preset write, each unknown tray's resolve (plan ruling P21, #8489 U2)
 		// and each invoice's text read (#8774). Its one activity runs on the Python library queue,
 		// which the API process serves, except the text read's, which runs on the intake worker's
 		// customer-files queue. A batch print's Queue all (#9479) runs here too: the API starts it,
-		// and its activities run on the same library queue.
+		// and its activities run on the same library queue. So does a print's timelapse (#7331).
+		blobEnv := lookupEnv
+		if blobEnv == nil {
+			blobEnv = os.LookupEnv
+		}
 		stopWorkers = append(stopWorkers, startWorker(ctx, "library-run", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.FilamentPresetsQueue, worker.Options{})
 			w.RegisterWorkflowWithOptions(libraryrun.Workflow, workflow.RegisterOptions{Name: libraryrun.WorkflowName})
 			printbatch.Register(w)
+			if timelapses {
+				printrecordings.RegisterTimelapse(w, &printrecordings.TimelapseActivities{
+					Pool: pool, Blobs: blobstore.New(pool, keys, blobEnv, tel), Client: temporalClient,
+					CameraQueue: temporal.CameraQueue, Key: presignKey,
+				})
+			}
 			return w
 		}))
 	}

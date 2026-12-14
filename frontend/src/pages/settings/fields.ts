@@ -183,6 +183,12 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'printing',
     kind: 'seconds',
   },
+  // #7331 — a print timelapse's frames per second, one frame per layer.
+  {
+    name: 'camera_timelapse_fps',
+    section: 'printing',
+    kind: 'count',
+  },
   // #4953 — whether a fulfilled line item may be unfulfilled (#4952), by a person or the agent.
   {
     name: 'orders_allow_unfulfil',

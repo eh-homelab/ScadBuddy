@@ -1670,6 +1670,27 @@ def step(shop: Shop, tmp_path: Path, blobs: CachedBlobStore) -> Step:
     return run
 
 
+def recorded(pool: PgPool, fulfilment_id: str) -> None:
+    """A print recording of the attempt (#7331): its timelapse comes from the footage."""
+    with pool.connection() as conn:
+        printer = conn.execute(
+            "INSERT INTO printers (id, serial, name)"
+            " VALUES (gen_random_uuid(), '01P00A0000007331', 'H2C') RETURNING id"
+        ).fetchone()
+        assert printer is not None
+        recording = conn.execute(
+            "INSERT INTO print_recordings (printer_id, started_at, ended_at, source)"
+            " VALUES (%s, now() - interval '1 hour', now(), 'report') RETURNING id",
+            (printer["id"],),
+        ).fetchone()
+        assert recording is not None
+        conn.execute(
+            "INSERT INTO print_recording_links (recording_id, kind, ref)"
+            " VALUES (%s, 'order_attempt', %s)",
+            (recording["id"], fulfilment_id),
+        )
+
+
 def media(shop: Shop, order_id: str) -> list[tuple[str | None, int | None, str | None, str]]:
     return [
         (a.fulfilment_id, a.archive_id, a.archive_media, a.filename)
@@ -1681,6 +1702,26 @@ def checked_at(shop: Shop, fulfilment_id: str) -> datetime | None:
     attempt = shop.rows.fulfilment(fulfilment_id)
     assert attempt is not None
     return attempt.media_checked_at
+
+
+async def test_a_recorded_attempt_takes_no_timelapse_from_bambuddy(
+    shop: Shop, pool: PgPool, step: Step
+) -> None:
+    order, _, attempt = by_hand(shop)
+    recorded(pool, attempt.id)
+    seam = Archives(facts(81, completed_at=datetime.now(UTC)))
+
+    found = await step(seam, attempt.id)
+
+    assert not found.missing
+    assert media(shop, order.id) == [(attempt.id, 81, "finished_photo", "finish_2_bb.jpg")]
+    assert [what for _, what, _ in seam.downloads] == ["finished_photo"]
+    assert (
+        shop.rows.attempts_missing_media(
+            datetime.now(UTC) - timedelta(days=1), datetime.now(UTC), LIMIT, batch=10
+        )
+        == []
+    )
 
 
 async def test_a_hand_attempt_imports_its_photo_and_timelapse(shop: Shop, step: Step) -> None:

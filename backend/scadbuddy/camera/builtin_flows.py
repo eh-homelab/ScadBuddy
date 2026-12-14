@@ -1,7 +1,10 @@
-"""The built-in camera flows (#10489, spec 2026-11-23 §6.4a): `print-video` on
+"""The built-in camera flows (#10489, #7331, spec 2026-11-23 §6.4a): `print-video` on
 ``print.recording.ended`` waits for the recording's tail, then produces its video
 (`print_video_produce`, core's `POST /prints/recordings/{id}/video`), which publishes
-``print.video.produced``.
+``print.video.produced``. `print-timelapse` on ``print.video.produced`` makes the
+recording's timelapse (`print_timelapse_make`, core's `POST /prints/recordings/{id}/timelapse`,
+which runs core's workflow `PrintTimelapse`) and reads the recording until the timelapse
+is done or failed; the workflow publishes ``print.timelapse.produced``.
 
 The printers component registers each at start, while the setting `camera_builtin_flows`
 is on, through `flows/builtin.py` `ensure_builtin`. The start that writes a flow's version 1
@@ -30,6 +33,11 @@ from scadbuddy.inventory.invoice_import_flow import stored_script
 logger = logging.getLogger(__name__)
 
 PRINT_VIDEO = "print-video"
+PRINT_TIMELAPSE = "print-timelapse"
+#: Seconds between `print-timelapse`'s reads of the recording.
+TIMELAPSE_POLL_S = 60
+#: The most reads: a timelapse that takes longer is left to its workflow.
+TIMELAPSE_POLLS = 6 * 60
 #: Seconds the flow waits past the tail, so the last segment is uploaded and indexed.
 INDEX_MARGIN_S = 30
 NO_INPUTS: dict[str, Any] = {"type": "object", "properties": {}, "additionalProperties": False}
@@ -86,12 +94,69 @@ def print_video_flow() -> BuiltinFlow:
     )
 
 
+PRINT_TIMELAPSE_SOURCE = f'''\
+"""print-timelapse: make a print recording's timelapse once its video is produced."""
+import asyncio
+import json
+
+POLL_S = {TIMELAPSE_POLL_S}
+POLLS = {TIMELAPSE_POLLS}
+
+
+def data(text):
+    """A tool's JSON answer, out of the untrusted-data envelope when it has one."""
+    value = json.loads(text)
+    if isinstance(value, dict) and "untrusted_data" in value:
+        value = json.loads(value["untrusted_data"]["content"])
+    return value
+
+
+async def main():
+    event = await bus_event()
+    if event is None or event["kind"] != "print.video.produced":
+        return {{"outcome": "no_video"}}
+    recording_id = event["facts"]["recording_id"]
+    # Idempotent: a timelapse being made is joined, a made one is answered as it is.
+    await tool("print_timelapse_make", {{"recording_id": recording_id}})
+    status = "pending"
+    for _ in range(POLLS):
+        await sleep(POLL_S)
+        recording = data(await tool("get_print_recording", {{"recording_id": recording_id}}))
+        status = recording["timelapse_status"]
+        if status in ("done", "failed"):
+            break
+    return {{"outcome": status, "recording_id": recording_id}}
+
+
+asyncio.run(main())
+'''
+
+
+def print_timelapse_flow() -> BuiltinFlow:
+    return BuiltinFlow(
+        name=PRINT_TIMELAPSE,
+        display_name="Print timelapse",
+        description=(
+            "Makes a print's timelapse when its video is produced: one frame per layer, at"
+            " the toolhead's park, at camera_timelapse_fps. The file is the recording's"
+            " attachment and each linked order attempt's; print.timelapse.produced follows."
+        ),
+        script=stored_script(PRINT_TIMELAPSE_SOURCE),
+        inputs_schema=NO_INPUTS,
+        author={"kind": "builtin", "name": PRINT_TIMELAPSE},
+        log=logger,
+    )
+
+
 #: Each camera flow's name to the event kind its trigger listens for.
-TRIGGER_KINDS: dict[str, str] = {PRINT_VIDEO: "print.recording.ended"}
+TRIGGER_KINDS: dict[str, str] = {
+    PRINT_VIDEO: "print.recording.ended",
+    PRINT_TIMELAPSE: "print.video.produced",
+}
 
 
 def camera_flows() -> list[BuiltinFlow]:
-    return [print_video_flow()]
+    return [print_video_flow(), print_timelapse_flow()]
 
 
 async def ensure_camera_flows(definitions: FlowDefinitions, triggers: TriggerStore) -> None:

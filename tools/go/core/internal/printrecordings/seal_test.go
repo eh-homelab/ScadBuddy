@@ -25,6 +25,9 @@ type sealVectors struct {
 	// #10490: camera_export's envelope of the same plaintexts.
 	SealedExportRequest  string `json:"sealed_export_request"`
 	SealedExportResponse string `json:"sealed_export_response"`
+	// #7331: camera_timelapse's.
+	SealedTimelapseRequest  string `json:"sealed_timelapse_request"`
+	SealedTimelapseResponse string `json:"sealed_timelapse_response"`
 }
 
 func readSealVectors(t *testing.T) sealVectors {

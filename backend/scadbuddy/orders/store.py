@@ -2813,7 +2813,8 @@ class OrderStore:
         archives has no finish photo or no timelapse copy on the attempt or on its item (a
         copy from before #5268), and the import did not refuse it as too large at ``limit``
         bytes (the upload limit) or more (#7281 review), and the last step did not find
-        it not offered by an archive past ``FRESH`` (#7453). A settled run's attempt with
+        it not offered by an archive past ``FRESH`` (#7453). An attempt with a print
+        recording lacks no timelapse (#7331). A settled run's attempt with
         no archive copied yet counts too, as its outcome may have been missed. At most
         ``batch`` of them, least lately read first (#7453)."""
         with self._read(None) as c:
@@ -2836,7 +2837,10 @@ class OrderStore:
                 "    AND r.archive_media = m.media AND r.limit_bytes >= %(limit)s)"
                 "   AND NOT EXISTS (SELECT 1 FROM order_attempt_media_not_offered n"
                 "    WHERE n.fulfilment_id = f.id AND n.archive_id = a.id"
-                "    AND n.archive_media = m.media)))"
+                "    AND n.archive_media = m.media)"
+                "   AND NOT (m.media = 'timelapse' AND EXISTS (SELECT 1"
+                "    FROM print_recording_links l WHERE l.kind = 'order_attempt'"
+                "    AND l.ref = f.id::text))))"
                 " ORDER BY f.media_checked_at NULLS FIRST, f.created_at, f.id"
                 " LIMIT %(batch)s",
                 {
@@ -3619,6 +3623,16 @@ class OrderStore:
                 (subject,),
             ).fetchall()
         return [_attachment_of(r)[0] for r in rows]
+
+    def recorded_attempt(self, fulfilment_id: str, *, conn: Conn | None = None) -> bool:
+        """Whether a print recording is linked to the attempt (#7331)."""
+        with self._read(conn) as c:
+            row = c.execute(
+                "SELECT EXISTS (SELECT 1 FROM print_recording_links"
+                " WHERE kind = 'order_attempt' AND ref = %s) AS recorded",
+                (str(fulfilment_id),),
+            ).fetchone()
+        return bool(row and row["recorded"])
 
     def archive_media_present(
         self, fulfilment_id: str, item_id: str, *, conn: Conn | None = None

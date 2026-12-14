@@ -23,7 +23,9 @@ from its archives, as before.
 An archive's ``finish_`` photo and its timelapse are copied into the attempt's
 attachments (§6.2, #4251): the bytes are pulled once through the seam into the claim store,
 kept as ScadBuddy's own blob and recorded as the attachment, with the role ``finished`` or
-``timelapse`` (:func:`copy_in`). Nothing goes the other way. The copy is imported with no
+``timelapse`` (:func:`copy_in`). An attempt with a print recording (#7331) takes no
+timelapse from its archives: the recording's own, made from the camera footage, is copied
+onto it (``camera/timelapse_attach.py``). Nothing goes the other way. The copy is imported with no
 click (#7233, spec 2026-11-05 §4.1): a hand attempt with an archive, a heard outcome and a
 read of the archives start the attempt's ``AttemptMedia`` workflow, whose step is
 :func:`mirror_attempt`. The copy route stays, for a chosen photo and as the fallback.
@@ -404,15 +406,19 @@ def _wanted(facts: ArchiveFacts) -> list[tuple[ArchiveCopyMedia, str | None]]:
 
 
 async def _skipped(
-    lifecycle: Lifecycle, attempt: Fulfilment, limit: int
+    lifecycle: Lifecycle, attempt: Fulfilment, limit: int, facts: list[ArchiveFacts]
 ) -> set[tuple[int, ArchiveCopyMedia]]:
     """Each ``(archive_id, medium)`` the import does not download: the attempt or its
-    item has a copy (spec §4.2), or the import refused it at this limit (#7281 review)."""
+    item has a copy (spec §4.2), or the import refused it at this limit (#7281 review),
+    or it is a timelapse of an attempt with a print recording (#7331)."""
     present = await asyncio.to_thread(
         lifecycle.store.archive_media_present, attempt.id, attempt.order_item_id
     )
     refused = await asyncio.to_thread(lifecycle.store.media_refused, attempt.id, limit)
-    return present | refused
+    skipped = present | refused
+    if await asyncio.to_thread(lifecycle.store.recorded_attempt, attempt.id):
+        skipped |= {(archive.archive_id, "timelapse") for archive in facts}
+    return skipped
 
 
 def _not_offered(
@@ -468,7 +474,7 @@ async def mirror_media(
     item = await asyncio.to_thread(lifecycle.store.item, attempt.order_item_id)
     if item is None:
         return []
-    skipped = await _skipped(lifecycle, attempt, limit)
+    skipped = await _skipped(lifecycle, attempt, limit, facts)
     imported: list[Attachment] = []
     for archive in facts:
         for what, name in _wanted(archive):
@@ -553,7 +559,7 @@ async def mirror_attempt(
             return AttemptMediaStep(missing=False)
         attempt, facts = await mirror_archives(lifecycle, integrations, attempt)
         await mirror_media(lifecycle, integrations, blobs, claims, attempt, facts, limit=limit)
-        skipped = await _skipped(lifecycle, attempt, limit)
+        skipped = await _skipped(lifecycle, attempt, limit, facts)
         now = datetime.now(UTC)
         missing = _missing(facts, skipped, now)
         await asyncio.to_thread(

@@ -175,8 +175,9 @@ class Settings(BaseSettings):
     # SCADBUDDY_PLATE_CLEAR_FLOW: register the built-in `plate-clear` flow at start, as
     # `orders_builtin_flow` does for its flow (#9889).
     plate_clear_flow: bool = True
-    # SCADBUDDY_CAMERA_BUILTIN_FLOWS: register the built-in camera flows (`print-video`) and
-    # the trigger of each at start, as `orders_builtin_flow` does for its flow (#10489).
+    # SCADBUDDY_CAMERA_BUILTIN_FLOWS: register the built-in camera flows (`print-video`,
+    # `print-timelapse`) and the trigger of each at start, as `orders_builtin_flow` does for
+    # its flow (#10489, #7331).
     camera_builtin_flows: bool = True
     # SCADBUDDY_STOREFRONT_WARM_PRICES: publish renders a listing's default variant and
     # starts its storefront slice price, and Prepare colours starts each prepared
@@ -359,6 +360,9 @@ class Settings(BaseSettings):
     # retention sweep.
     camera_print_lead_seconds: int = Field(default=30, ge=0, le=3600)
     camera_print_tail_seconds: int = Field(default=60, ge=0, le=3600)
+    # #7331: a print timelapse's frame rate, one frame per layer change. Read by core's
+    # workflow `PrintTimelapse` at each make.
+    camera_timelapse_fps: int = Field(default=30, ge=1, le=120)
     # SCADBUDDY_SLICER_BACKEND: who slices a print: Bambuddy, or the `scadbuddy-slicer`
     # worker on `temporal_task_queue_slicer` (`native`, which needs a content store).
     slicer_backend: Slicer = "bambuddy"
@@ -1496,6 +1500,8 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         # Read by core at each playlist and video (#7329).
         "camera_print_lead_seconds": "live",
         "camera_print_tail_seconds": "live",
+        # Read by core at each timelapse make (#7331).
+        "camera_timelapse_fps": "live",
         # Read from the store by every slice's start.
         "slicer_backend": "live",
         # The store settings, re-read by every process on each change it reads

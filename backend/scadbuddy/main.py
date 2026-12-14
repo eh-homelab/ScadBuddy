@@ -105,6 +105,7 @@ from scadbuddy.bambuddy.preview import PREVIEW_GRACE, sweep_preview_slices
 from scadbuddy.bambuddy.print_source import MAX_DOWNLOAD_BYTES
 from scadbuddy.bambuddy.runs import PrintRunStore, reap_run_holds
 from scadbuddy.batches.component import PRINT_BATCHES
+from scadbuddy.camera.timelapse_attach import timelapse_attach_activity
 from scadbuddy.core.authorship import AgentAuthorship
 from scadbuddy.core.gitrepo import GitTimeoutError
 from scadbuddy.core.logging import configure_logging
@@ -2601,6 +2602,13 @@ def _library_activities(
         # A batch print's Queue all (#9479): core's workflow PrintBatch runs its plan, each
         # file's step and its finish here, where the batch and the run record are.
         *print_batch_activities(lambda: state),
+        # A print's timelapse (#7331): core's workflow PrintTimelapse keeps the file, then
+        # this step writes its attachment rows, which only Python's stores write.
+        timelapse_attach_activity(
+            lambda: state.store.blobs,
+            lambda: state.components.get(ENTITIES).attachments,
+            lambda: state.components.get(ORDERS).lifecycle,
+        ),
         *operation_activities(ops.store, state.settings_store, _kinds_on(ops, "library")),
         *trigger_activities,
         migrate_activity(lambda: state.settings_store.pool, state.settings),

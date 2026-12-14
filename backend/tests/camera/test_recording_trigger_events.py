@@ -4,7 +4,7 @@ from their registry entries (`camera/event_kinds.py`), narrowed to their printer
 
 from __future__ import annotations
 
-from scadbuddy.core.events import PrintRecordingEnded, PrintVideoProduced
+from scadbuddy.core.events import PrintRecordingEnded, PrintTimelapseProduced, PrintVideoProduced
 from scadbuddy.flow_triggers.events import trigger_event
 
 PRINTER = "6F1C2A4E-0B7D-4C1E-9A55-0D3C2B1A9E87"
@@ -53,3 +53,20 @@ def test_a_produced_video_builds_a_trigger_event_for_its_printer() -> None:
     assert found.subjects == {"printer": PRINTER.lower()}
     assert found.facts["recording_id"] == RECORDING
     assert found.facts["segments"] == 721
+
+
+def test_a_produced_timelapse_builds_a_trigger_event_for_its_printer() -> None:
+    event = PrintTimelapseProduced(
+        id="ev-timelapse",
+        recording_id=RECORDING,
+        printer_id=PRINTER,
+        attachment_id="5d0c1f2e-7a3b-4c6d-8e9f-0a1b2c3d4e5f",
+        sha256="ab" * 32,
+        frames=212,
+        parked=210,
+    )
+    found = trigger_event(event)
+    assert found is not None
+    assert found.kind == "print.timelapse.produced"
+    assert found.subjects == {"printer": PRINTER.lower()}
+    assert (found.facts["frames"], found.facts["parked"]) == (212, 210)

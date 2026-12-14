@@ -1387,6 +1387,62 @@
         "required": true
       }
     ],
+    "print.timelapse.produced": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "str",
+        "required": false
+      },
+      {
+        "name": "at",
+        "nullable": false,
+        "type": "datetime",
+        "required": false
+      },
+      {
+        "name": "kind",
+        "type": "kind",
+        "nullable": false,
+        "required": false
+      },
+      {
+        "name": "recording_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "printer_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "attachment_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "sha256",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "frames",
+        "nullable": false,
+        "type": "int",
+        "required": true
+      },
+      {
+        "name": "parked",
+        "nullable": false,
+        "type": "int",
+        "required": true
+      }
+    ],
     "print.unblocked": [
       {
         "name": "id",
