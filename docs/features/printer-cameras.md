@@ -526,7 +526,8 @@ Its video is the camera footage of its time range; no bytes are copied.
 - Footage retention: `backend/tests/camera/test_footage.py` (the recorders' activities: the
   deletes, the listing, each refusal, the seal's vectors), `tools/go/core/internal/camerafootage`
   (the in-use ranges, the order and batches, a crash between bucket and index, a missing object,
-  the orphan pass, the timelapse release, the seal), `backend/tests/api/test_settings.py`.
+  the orphan pass, the timelapse release, the seal, a rogue start that names keys),
+  `backend/tests/api/test_settings.py`.
 - API proxy: `backend/tests/api/test_camera_live.py` (a mock edge, and one walk through the proxy
   to a real MediaMTX edge: `index.m3u8`, its redirect, the variant, the init and a segment, and one
   blocking reload), `test_camera_routes.py`.

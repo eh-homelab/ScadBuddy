@@ -195,6 +195,13 @@ Spec §6.6, §8 D3 and D10, §9 phase 5. After PR B (#10515), on its settings an
   keys under its own prefix whose start is at least a day before its clock (`MIN_AGE_S`), so
   even a holder of the key cannot delete the last day's footage through it. A replayed
   request (within the 5 minutes `issued_at` allows) deletes again what core chose to delete.
+- **No sealing oracle** (the security review of phase 4, 2026-12-14). Any Temporal client can
+  start core's activities too. So core's `camerafootage.sweep` and `camerafootage.orphans` take
+  no input: each pass reads what to delete from `camera_segments`, the settings and
+  `print_recordings`, or from the recorder's sealed listing, and seals only that. No activity
+  takes an object key, a row id or a hash from its input for a write. The rule is in
+  `docs/security/trust-boundaries.md`, "Activities that any Temporal client can start"; the
+  tests are `camerafootage/rogue_test.go` and `test_footage.py`'s refusals.
 - **The sweep pass.** First it releases the recordings that are no longer kept (deleted, or
   ended longer ago than the print-video retention): their `timelapse` attachments and holds go;
   an order attempt's copy is its own attachment and stays. Then, with a footage retention,

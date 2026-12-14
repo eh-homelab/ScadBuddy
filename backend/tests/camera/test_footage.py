@@ -153,6 +153,8 @@ async def test_a_listing_answers_the_segments_a_page_at_a_time(moto: RecorderSet
         (_delete([OLD.removeprefix("rec/")]), "not one of"),
         (_delete(["rec/models/x.3mf"]), "not one of"),
         (_delete([f"rec/camera/{PRINTER}/../../models/a.mp4"]), "not one of"),
+        (_delete([OLD.replace(PRINTER, "not-a-printer")]), "not one of"),
+        (_delete([OLD.removesuffix(".mp4") + ".m3u8"]), "not one of"),
         (_delete([]), "not a delete request"),
         (_delete([OLD] * 1001), "not a delete request"),
     ],
