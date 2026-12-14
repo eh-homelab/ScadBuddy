@@ -14,7 +14,8 @@ route. A token is never
 logged and never stored: the ledger keeps its sha256 inside the request's digest only.
 
 `view` builds the `CustomerOrderView`: the status in the customer's words (`ORDER_WORDS`,
-`ITEM_WORDS`: a mapping, not new states), each item's sent revisions with their pictures
+`ITEM_WORDS` and `ACCEPTED_DESIGN_WORDS`: a mapping, not new states), each item's sent
+revisions with their pictures
 as presigned GETs, its price, the payment requests (an open one with its pay link; "paid"
 only once the provider's payment settled it, spec §7), the shop's payment instructions
 (`CustomerOrderView.payment_instructions`: only while an open request has no provider, so

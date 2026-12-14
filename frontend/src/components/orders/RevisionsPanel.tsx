@@ -27,10 +27,10 @@ const REVISION_ROLES: OrderAttachmentRole[] = ['render', 'test_print']
 const ANSWER_LABELS = { accepted: 'Accepted', changes_requested: 'Changes requested', superseded: 'Superseded' } as const
 const OUTCOMES: Record<Fulfilment['outcome'], string> = { unknown: 'in progress', succeeded: 'succeeded', failed: 'failed', partial: 'partial' }
 
-/** Saying why a send is refused, in the shop's words; any other refusal is the backend's. */
 /** The refusal of a send with no file: it stops holding once the revision has one (#8700). */
 const EMPTY_REVISION = 'Add a render or photo first: a revision is sent with at least one attachment.'
 
+/** Saying why a send is refused, in the shop's words; any other refusal is the backend's. */
 function sendRefusal(error: unknown): string {
   switch (refusalSlug(error)) {
     case 'revision_empty':
