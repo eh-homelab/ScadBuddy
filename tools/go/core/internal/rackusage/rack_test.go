@@ -118,6 +118,39 @@ func TestAnEntryReadsAsPythonReadsIt(t *testing.T) {
 	}
 }
 
+// A number reads as Python's str of what json.loads gives: an int is its digits, a float
+// its shortest repr with a ".0" when integral, and an exponent from 1e16 up and below 1e-4.
+// Each want is python3's output for the same JSON text.
+func TestANumberReadsAsPythonsStr(t *testing.T) {
+	for raw, want := range map[string]string{
+		`0.40`:                 "0.4",
+		`0.6`:                  "0.6",
+		`1.0`:                  "1.0",
+		`1`:                    "1",
+		`1e2`:                  "100.0",
+		`123456789.0`:          "123456789.0",
+		`1e15`:                 "1000000000000000.0",
+		`9999999999999998.0`:   "9999999999999998.0",
+		`1E16`:                 "1e+16",
+		`1e100`:                "1e+100",
+		`0.0001`:               "0.0001",
+		`0.000123`:             "0.000123",
+		`0.00001`:              "1e-05",
+		`1.5e-5`:               "1.5e-05",
+		`2.5e-7`:               "2.5e-07",
+		`12345678901234567890`: "12345678901234567890",
+		`1e400`:                "inf",
+		`-1e400`:               "-inf",
+		`0`:                    "",
+		`0.0`:                  "",
+		`-0.0`:                 "",
+	} {
+		if got := pyStr([]byte(raw)); got != want {
+			t.Errorf("%s: %q, want %q", raw, got, want)
+		}
+	}
+}
+
 func TestARackColourIsRRGGBB(t *testing.T) {
 	for raw, want := range map[string]string{"C12E1FFF": "#C12E1F", "#ff0000": "#FF0000", " 1a1a1aff ": "#1A1A1A"} {
 		if got := rackColour(raw); got == nil || *got != want {

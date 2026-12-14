@@ -151,14 +151,40 @@ describe('HotendUsagePanel (#1298, #2170, #10307)', () => {
   })
 
   it('reads a Bambuddy-linked printer from Bambuddy while core does not serve the route', async () => {
+    // Core forwards a route it does not serve to Python, whose 404 for no route names no reason.
+    const notServed = { type: 'about:blank', title: 'Not Found', status: 404, detail: 'Not Found', instance: `/api/v1/printers/${H2C}/rack-usage` }
     server.use(
-      http.get(`/api/v1/printers/${H2C}/rack-usage`, () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })),
+      http.get(`/api/v1/printers/${H2C}/rack-usage`, () => HttpResponse.json(notServed, { status: 404 })),
       http.get('/api/v1/print/printers/1/rack-usage', () => HttpResponse.json({ printer_id: 1, hotends: [USED] })),
     )
     renderPage(<HotendUsagePanel printers={[{ id: H2C, name: 'H2C', bambuddyId: 1, path: 'native' }]} />)
 
     const region = await screen.findByRole('region', { name: 'Hotend usage for H2C' })
     expect(within(region).getByRole('listitem', { name: 'Position 2' })).toHaveTextContent('Serial TEST-HOTEND-17')
+  })
+
+  it('lists no rack for a printer core no longer has, and asks Bambuddy nothing', async () => {
+    const asked = noBambuddyRead()
+    let read = false
+    server.use(
+      http.get(`/api/v1/printers/${H2C}/rack-usage`, () => {
+        read = true
+        return HttpResponse.json(
+          { type: 'about:blank', title: 'Not Found', status: 404, detail: 'no printer has this id', reason: 'printer_not_found' },
+          { status: 404 },
+        )
+      }),
+    )
+    const drawn: string[] = []
+    renderPage(
+      <HotendUsagePanel printers={[{ id: H2C, name: 'H2C', bambuddyId: 1, path: 'bambuddy' }]} onDrawn={() => drawn.push('drawn')} />,
+    )
+    await waitFor(() => expect(read).toBe(true))
+    await waitFor(() => expect(screen.queryByText('Loading hotend usage')).toBeNull())
+    expect(screen.queryByRole('region', { name: 'Hotend usage for H2C' })).toBeNull()
+    expect(screen.queryByText(/could not be read/)).toBeNull()
+    expect(drawn).toEqual([])
+    expect(asked()).toBe(0)
   })
 
   it('names a failed read in one quiet note, not an alert (#2102)', async () => {

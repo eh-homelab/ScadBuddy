@@ -584,8 +584,9 @@ in logs, in API errors, in the print dialog (which shows positions), in test
 fixtures (which use invented serials), or in commits.
 
 **Amended (#2170).** The owner asked to see each hotend's serial in Settings. So
-`GET /print/printers/{id}/rack-usage` answers it (`RackHotendUsage.serial`) and the
-Hotend usage panel shows it; that route and that panel are the only places it reaches
+`GET /print/printers/{id}/rack-usage` and Go core's `GET /printers/{printer_id}/rack-usage`
+(area `printer-rack-usage`, #10307) answer it (`RackHotendUsage.serial`) and the
+Hotend usage panel shows it; those routes and that panel are the only places it reaches
 the browser. Everything else above still holds: no serial in logs, API errors, `/check`
 or the print dialog, fixtures or commits (`test_no_serial_appears_anywhere_in_the_check_body` still holds
 the dialog to it). A hotend's spool history (`rack_nozzle_pick_spools`) starts with #2170: picks

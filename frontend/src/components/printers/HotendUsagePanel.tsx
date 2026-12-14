@@ -20,12 +20,17 @@ export interface RackPrinter {
 
 type Read = { id: string; name: string; hotends: RackHotendUsage[]; error: string | null }
 
+/** Core's reason for a registry id no printer has (`tools/go/core/internal/rackusage` `read`). */
+const PRINTER_NOT_FOUND = 'printer_not_found'
+
 /**
  * #10307 — the rack from the printer's stored LAN report (Go core's route, by registry id).
  * A printer that ScadBuddy reads through Bambuddy, and has no rack report for, is read from
- * Bambuddy's status (Python's route, by Bambuddy id). A 404 from the registry route is a
- * core that does not serve the area: a printer linked to Bambuddy is then read from
- * Bambuddy whatever its path, and any other lists no rack.
+ * Bambuddy's status (Python's route, by Bambuddy id). A 404 with no reason from the registry
+ * route is a core that does not serve the area (Python answers the forwarded path): a printer
+ * linked to Bambuddy is then read from Bambuddy whatever its path, and any other lists no
+ * rack. Core's own 404 `printer_not_found` is a printer deleted since the list was read: it
+ * lists no rack and asks Bambuddy nothing.
  */
 async function readOne(printer: RackPrinter): Promise<Read> {
   const read = (hotends: RackHotendUsage[]): Read => ({ id: printer.id, name: printer.name, hotends, error: null })
@@ -36,6 +41,8 @@ async function readOne(printer: RackPrinter): Promise<Read> {
       hotends = (await getRegistryRackUsage(printer.id)).hotends
     } catch (cause) {
       if (!(cause instanceof ApiError && cause.status === 404)) throw cause
+      if (cause.problem.reason === PRINTER_NOT_FOUND) return read([])
+      if (cause.problem.reason !== undefined) throw cause
       served = false
     }
     const throughBambuddy = printer.path === 'bambuddy' || !served

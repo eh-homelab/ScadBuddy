@@ -212,23 +212,56 @@ func pyInt(raw json.RawMessage) (int, bool) {
 	return 0, false
 }
 
-// pyStr is str(value or ""): a falsy value is "", a string is itself, a number its JSON
-// text (0.4 is "0.4", as Python's str of the float).
+// pyStr is str(value or ""): a falsy value is "", a string is itself, and a number is
+// Python's str of what json.loads gives for it (pyNumber).
 func pyStr(raw json.RawMessage) string {
 	switch v := value(raw).(type) {
 	case string:
 		return v
 	case json.Number:
-		if f, err := v.Float64(); err == nil && f == 0 {
-			return ""
-		}
-		return v.String()
+		return pyNumber(v)
 	case bool:
 		if v {
 			return "True"
 		}
 	}
 	return ""
+}
+
+// pyNumber is str(n or "") of the value json.loads gives for a JSON number. A number with
+// no fraction or exponent is a Python int: its own digits. Any other is a float: Python's
+// repr, the shortest text that reads back as the same float, with ".0" when it is
+// integral (0.40 is "0.4", 1.0 is "1.0"), in exponent form when its exponent is below -4
+// or 16 and up ("1e-05", "1e+16"), and "inf" past the float range. Zero is falsy, so "".
+func pyNumber(n json.Number) string {
+	text := n.String()
+	f, err := strconv.ParseFloat(text, 64)
+	if f == 0 {
+		return ""
+	}
+	if !strings.ContainsAny(text, ".eE") {
+		return text
+	}
+	if math.IsInf(f, 1) {
+		return "inf"
+	}
+	if math.IsInf(f, -1) {
+		return "-inf"
+	}
+	if err != nil {
+		return text
+	}
+	// Go's shortest 'e' form has Python's mantissa and its exponent of at least two digits.
+	short := strconv.FormatFloat(f, 'e', -1, 64)
+	exp, _ := strconv.Atoi(short[strings.IndexByte(short, 'e')+1:])
+	if exp < -4 || exp >= 16 {
+		return short
+	}
+	fixed := strconv.FormatFloat(f, 'f', -1, 64)
+	if !strings.Contains(fixed, ".") {
+		fixed += ".0"
+	}
+	return fixed
 }
 
 // text is status.py _text: a string, else "".

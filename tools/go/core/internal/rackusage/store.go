@@ -100,6 +100,8 @@ var errNoPrinter = errors.New("no printer has this id")
 // nozzleBlock is the printer's stored report's device.nozzle, nil with no report. It is
 // errNoPrinter when the registry holds no such printer.
 func nozzleBlock(ctx context.Context, pool *pgxpool.Pool, printer string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
 	var block []byte
 	err := pool.QueryRow(ctx, `SELECT r.report->'device'->'nozzle' FROM printers AS p
 		LEFT JOIN printer_reports AS r ON r.printer_id = p.id WHERE p.id = $1::uuid`, printer).Scan(&block)
