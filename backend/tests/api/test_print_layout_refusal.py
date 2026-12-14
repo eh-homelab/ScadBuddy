@@ -26,6 +26,7 @@ from tests.test_layout_refusal import _cut
 pytestmark = [pytest.mark.requires_postgres, pytest.mark.usefixtures("recorded_sb_spools")]
 
 PLAN = {"slots": [{"slot_id": 1, "spool_id": 9}, {"slot_id": 2, "spool_id": 5}]}
+LAYOUT_ERROR = "ScadBuddy could not lay this file out for the printer"
 
 
 @respx.mock
@@ -107,6 +108,41 @@ def test_a_layout_that_failed_on_scadbuddys_side_is_laid_out_again(
         errors = check.json()["errors"]
         assert len(errors) == 1, errors
         assert errors[0].startswith("ScadBuddy could not lay this file out for the printer")
+    assert len(judged) == 2
+
+
+@respx.mock
+def test_a_check_after_a_passed_layout_fault_has_no_layout_error(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10535: once the fault of a ``layout_failed`` refusal passes, the next check lays the
+    file out and says no layout error."""
+    judged: list[int] = []
+
+    async def failing_once(payload: bytes, *args: Any, **kwargs: Any) -> Any:
+        judged.append(len(payload))
+        if len(judged) == 1:
+            raise LayoutRefusedError("layout_failed", "RuntimeError: a passing fault")
+        return await tower_checked(payload, *args, **kwargs)
+
+    monkeypatch.setattr(print_run, "tower_checked", failing_once)
+    monkeypatch.setattr(print_run, "tower_clock", lambda: 1000.0)
+    configure(client)
+    flow_copy_routes()
+    library_file(89, content=two_colours(tmp_path))
+    run_routes()
+    preset_values({"enable_prime_tower": "1", "wipe_tower_no_sparse_layers": "0"})
+    forget_laid_out()
+    print_run.forget_tower_checks()
+    request = {**body(), "filament_plan": PLAN, "prime_tower": {"enabled": True}}
+
+    first = client.post("/api/v1/print/library/89/check", json=request)
+    again = client.post("/api/v1/print/library/89/check", json=request)
+
+    assert first.status_code == 200, first.text
+    assert [e for e in first.json()["errors"] if e.startswith(LAYOUT_ERROR)]
+    assert again.status_code == 200, again.text
+    assert not [e for e in again.json()["errors"] if e.startswith(LAYOUT_ERROR)]
     assert len(judged) == 2
 
 

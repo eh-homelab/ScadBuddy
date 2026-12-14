@@ -627,6 +627,78 @@ async def test_a_streams_body_waits_the_callers_read_timeout_after_a_cut_try() -
     assert body_read == 30.0
 
 
+class SlowBodyServer:
+    """An HTTP/1.1 server that sends a CRUD answer's headers at once and its body
+    ``delay`` seconds later, so the body read waits on the connection (#10536)."""
+
+    def __init__(self, delay: float) -> None:
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self) -> None:
+                body = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header("X-ScadBuddy-Crud", "1")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.flush()
+                time.sleep(delay)
+                with contextlib.suppress(OSError):
+                    self.wfile.write(body)
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+async def _streamed_in_activity(delay: float, timeout: float) -> bytes:
+    """A `stream` read over a real connection in an activity whose end cuts its try to
+    about 0.8 s, its body sent ``delay`` seconds after its headers."""
+    server = SlowBodyServer(delay)
+    client = CrudClient(
+        server.url,
+        "render",
+        ServiceAuth(Source()),
+        unavailable_budget=0.5,
+        read_budget=READ_BUDGET,
+        backoff=0.01,
+        wall=lambda: WALL,
+    )
+
+    async def reads() -> bytes:
+        opened = await client.stream("GET", PATH, timeout=timeout)
+        try:
+            return b"".join([chunk async for chunk in opened.aiter_bytes()])
+        finally:
+            await opened.aclose()
+
+    try:
+        return await _activity(ACTIVITY_MARGIN + 0.8).run(reads)
+    finally:
+        await client.aclose()
+        server.stop()
+
+
+async def test_a_streams_body_over_a_real_connection_waits_past_the_cut_try() -> None:
+    """#10536: httpcore reads the body's read timeout when the body is read, so a body
+    later than the cut try's 0.8 s but within the caller's timeout arrives."""
+    assert await _streamed_in_activity(delay=2.0, timeout=10.0) == b'{"ok": true}'
+
+
+async def test_a_streams_body_over_a_real_connection_times_out_past_the_callers_timeout() -> None:
+    """#10536: a body later than the caller's own read timeout still times out."""
+    with pytest.raises(httpx.ReadTimeout):
+        await _streamed_in_activity(delay=4.0, timeout=1.5)
+
+
 def test_a_sync_read_in_an_activity_ends_before_the_activity_does() -> None:
     """#10520: `CrudSyncClient.request` cuts its tries as the async client does."""
     api = _SlowApi(FakeClock(), slow=20, last=ok())
