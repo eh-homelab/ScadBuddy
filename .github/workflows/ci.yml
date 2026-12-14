@@ -464,6 +464,14 @@ jobs:
       - name: Test the Postgres pin check
         run: .github/scripts/postgres-pin.test.sh
 
+      # The auth e2e runs frontend's @playwright/test in the Playwright image, which
+      # must carry that version's browsers (#10477).
+      - name: Check that the auth e2e's Playwright image matches the lockfile
+        run: .github/scripts/playwright-image-pin.sh
+
+      - name: Test the Playwright image pin check
+        run: .github/scripts/playwright-image-pin.test.sh
+
       # The Claude Code hook (.claude/settings.json) that bumps a plugin's
       # version on its first change in a branch, then lints it (#896).
       - name: Test the plugin edit hook
