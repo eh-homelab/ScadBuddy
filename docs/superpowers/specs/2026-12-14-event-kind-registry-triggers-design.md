@@ -1,7 +1,9 @@
 # Event kind registry and flow triggers on any registered kind
 
 Issues: #10450 (register the ledger and costing kinds), #10449 (flow triggers accept any
-registered kind). Epic: #9516. Date: 2026-12-14. Base: main at `5c587eefd`.
+registered kind). Epic: #9516 (events are the source of truth), whose design spec step
+this registry seeds. Plan: `docs/superpowers/plans/2026-12-14-event-kind-registry-triggers.md`.
+Date: 2026-12-14. Base: main at `5c587eefd`.
 
 ## 1. Goal
 

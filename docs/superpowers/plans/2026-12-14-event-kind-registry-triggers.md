@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-14-event-kind-registry-triggers-design.md` (read it before your task).
 
+**Issues:** #10450 (register the ledger and costing kinds) and #10449 (flow triggers accept any registered kind), sub-issues of epic #9516.
+
 ## Global Constraints
 
 - Work only in `/home/elan/repos/eh-homelab/ScadBuddy/.claude/worktrees/event-registry-triggers` (branch `worktree-event-registry-triggers`). Commit there; do not push. Never amend, never `git stash`.
