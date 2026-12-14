@@ -55,7 +55,7 @@ from collections import deque
 from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from types import TracebackType
-from typing import Annotated, Any, Literal, Protocol, Self, get_args
+from typing import Annotated, Any, Literal, Protocol, Self, cast, get_args, overload
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
@@ -743,12 +743,25 @@ class EventBus(Protocol):
         """Close every subscription, ending each consumer's iteration."""
         ...
 
-    def add_listener(self, listener: Callable[[Event], None]) -> Callable[[], None]:
-        """Call ``listener`` on the publishing thread for every event; returns its remover."""
+    @overload
+    def add_listener(
+        self, listener: Listener, *, opaque: Literal[False] = False
+    ) -> Callable[[], None]: ...
+    @overload
+    def add_listener(
+        self, listener: OpaqueListener, *, opaque: Literal[True]
+    ) -> Callable[[], None]: ...
+    def add_listener(
+        self, listener: Listener | OpaqueListener, *, opaque: bool = False
+    ) -> Callable[[], None]:
+        """Call ``listener`` on the publishing thread for every event; returns its remover.
+        With ``opaque``, also for each :class:`OpaqueEvent`."""
         ...
 
 
 Listener = Callable[[Event], None]
+#: A listener that also hears each :class:`OpaqueEvent`.
+OpaqueListener = Callable[[AnyEvent], None]
 
 
 class InProcessEventBus:
@@ -760,6 +773,7 @@ class InProcessEventBus:
         self._lock = threading.Lock()
         self._subscriptions: set[Subscription] = set()
         self._listeners: list[Listener] = []
+        self._opaque_listeners: list[OpaqueListener] = []
 
     def publish(self, event: Event) -> None:
         self.deliver(event)
@@ -770,16 +784,22 @@ class InProcessEventBus:
         with self._lock:
             subscriptions = tuple(self._subscriptions)
             listeners = tuple(self._listeners)
+            opaque_listeners = tuple(self._opaque_listeners)
         for subscription in subscriptions:
             subscription.offer(event)
-        if isinstance(event, OpaqueEvent):
-            # The listeners are typed taps on kinds this process models.
-            return
-        for listener in listeners:
-            try:
-                listener(event)
-            except Exception:
-                logger.exception("an event listener failed", extra={"kind": event.kind})
+        if not isinstance(event, OpaqueEvent):
+            # A default listener is a typed tap on the kinds this process models.
+            for listener in listeners:
+                self._call(listener, event)
+        for opaque_listener in opaque_listeners:
+            self._call(opaque_listener, event)
+
+    @staticmethod
+    def _call[E: AnyEvent](listener: Callable[[E], None], event: E) -> None:
+        try:
+            listener(event)
+        except Exception:
+            logger.exception("an event listener failed", extra={"kind": event.kind})
 
     def subscribe(
         self, *, kinds: Collection[str] | None = None, maxsize: int | None = None
@@ -794,20 +814,37 @@ class InProcessEventBus:
             self._subscriptions.add(subscription)
         return subscription
 
-    def add_listener(self, listener: Listener) -> Callable[[], None]:
-        """Call ``listener`` synchronously, on the publishing thread, for every event.
+    @overload
+    def add_listener(
+        self, listener: Listener, *, opaque: Literal[False] = False
+    ) -> Callable[[], None]: ...
+    @overload
+    def add_listener(
+        self, listener: OpaqueListener, *, opaque: Literal[True]
+    ) -> Callable[[], None]: ...
+    def add_listener(
+        self, listener: Listener | OpaqueListener, *, opaque: bool = False
+    ) -> Callable[[], None]:
+        """Call ``listener`` synchronously, on the publishing thread, for every event, and
+        with ``opaque`` for each :class:`OpaqueEvent` too.
 
         For in-process taps that must not miss anything -- tests, and the forwarder
         a Postgres backend would add. It must be quick and must not block. Returns
         the function that removes it.
         """
+        if opaque:
+            # The overloads give an opaque listener the type `OpaqueListener`.
+            return self._add(self._opaque_listeners, cast(OpaqueListener, listener))
+        return self._add(self._listeners, listener)
+
+    def _add[L](self, listeners: list[L], listener: L) -> Callable[[], None]:
         with self._lock:
-            self._listeners.append(listener)
+            listeners.append(listener)
 
         def remove() -> None:
             with self._lock:
-                if listener in self._listeners:
-                    self._listeners.remove(listener)
+                if listener in listeners:
+                    listeners.remove(listener)
 
         return remove
 

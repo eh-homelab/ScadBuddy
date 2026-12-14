@@ -131,7 +131,7 @@ import threading
 from collections import deque
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, cast, overload
 
 from psycopg import AsyncConnection, Connection
 from psycopg.rows import TupleRow
@@ -144,6 +144,8 @@ from scadbuddy.core.events import (
     BusResync,
     Event,
     InProcessEventBus,
+    Listener,
+    OpaqueListener,
     Subscription,
     decode_event,
     encode_event,
@@ -557,8 +559,21 @@ class PgNotifyEventBus:
 
         return release
 
-    def add_listener(self, listener: Callable[[Event], None]) -> Callable[[], None]:
+    @overload
+    def add_listener(
+        self, listener: Listener, *, opaque: Literal[False] = False
+    ) -> Callable[[], None]: ...
+    @overload
+    def add_listener(
+        self, listener: OpaqueListener, *, opaque: Literal[True]
+    ) -> Callable[[], None]: ...
+    def add_listener(
+        self, listener: Listener | OpaqueListener, *, opaque: bool = False
+    ) -> Callable[[], None]:
         """See :meth:`InProcessEventBus.add_listener`: called for each event heard."""
+        if opaque:
+            # The overloads give an opaque listener the type `OpaqueListener`.
+            return self.local.add_listener(cast(OpaqueListener, listener), opaque=True)
         return self.local.add_listener(listener)
 
     @property

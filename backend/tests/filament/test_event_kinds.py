@@ -31,13 +31,13 @@ def test_ams_reading_is_not_matchable() -> None:
 
 
 def test_price_setting_names_match_the_migration() -> None:
-    latest = [
-        path
-        for path in sorted(MIGRATIONS.glob("*.sql"))
-        if "CREATE FUNCTION settings_price_publish" in path.read_text()
-        or "CREATE OR REPLACE FUNCTION settings_price_publish" in path.read_text()
+    texts = (path.read_text() for path in sorted(MIGRATIONS.glob("*.sql")))
+    text = [
+        text
+        for text in texts
+        if "CREATE FUNCTION settings_price_publish" in text
+        or "CREATE OR REPLACE FUNCTION settings_price_publish" in text
     ][-1]
-    text = latest.read_text()
     body = text[text.index("FUNCTION settings_price_publish") :]
     listed = re.search(r"NOT IN \(([^)]*)\)", body)
     assert listed is not None

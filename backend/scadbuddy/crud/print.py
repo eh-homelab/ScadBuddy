@@ -1875,7 +1875,9 @@ class RemoteEvents:
     ) -> Subscription:
         raise WorkerHearsNoEventsError("the print worker does not LISTEN (#5298)")
 
-    def add_listener(self, listener: Callable[[Event], None]) -> Callable[[], None]:
+    def add_listener(
+        self, listener: Callable[[Event], None], *, opaque: bool = False
+    ) -> Callable[[], None]:
         raise WorkerHearsNoEventsError("the print worker does not LISTEN (#5298)")
 
     async def _drain(self, outbox: Outbox[Posted]) -> None:

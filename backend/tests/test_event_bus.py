@@ -550,3 +550,26 @@ async def test_an_opaque_event_reaches_subscribers_but_not_listeners() -> None:
     bus.deliver(event)
     assert await asyncio.wait_for(subscription.get(), 1) == event
     assert heard == []
+
+
+def test_an_opaque_listener_gets_opaque_events() -> None:
+    bus = InProcessEventBus()
+    heard: list[AnyEvent] = []
+    remove = bus.add_listener(heard.append, opaque=True)
+    opaque = decode_event(FLEET_MESSAGE)
+    bus.deliver(opaque)
+    bus.publish(_model("a"))
+    assert heard[0] == opaque
+    assert [event.kind for event in heard] == ["fleet.message", "model.updated"]
+    remove()
+    bus.deliver(opaque)
+    assert len(heard) == 2
+
+
+def test_a_default_listener_does_not() -> None:
+    bus = InProcessEventBus()
+    heard: list[Event] = []
+    bus.add_listener(heard.append)
+    bus.deliver(decode_event(FLEET_MESSAGE))
+    bus.publish(_model("a"))
+    assert [event.kind for event in heard] == ["model.updated"]
