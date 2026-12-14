@@ -96,23 +96,18 @@ jobs:
               exit 1
             }
           }
-          # One PR per nightly: a rerun, or the next day's run while this one is
-          # still open, finds the branch and opens no second PR. It turns on
-          # auto-merge for the branch's open PR when that is off, so a run whose
-          # `gh pr merge --auto` failed after `gh pr create` is fixed by a rerun,
-          # and it opens the PR for a branch that has none in any state, so a run
-          # whose `gh pr create` failed after the push is fixed by a rerun too. A
-          # closed PR on the branch is left closed.
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-            # Only a PR from this repo's own branch: a fork's PR may use the same
-            # head branch name, and it is chosen and merged by number.
-            prs="$(gh pr list --head "$branch" --state all --json number,state,isCrossRepository,autoMergeRequest \
-              --jq '[.[] | select(.isCrossRepository == false)]')"
-            if [ "$(jq length <<<"$prs")" = 0 ]; then
-              echo "::warning::$branch exists with no pull request; opening it."
-              open_pr
-              exit 0
-            fi
+          # One PR per nightly. A run first lists the branch's PRs in any state:
+          # with one, it opens no other, so a rerun, the next day's run while this
+          # one is open, or a run after a person closed it (and its branch went)
+          # adds nothing. It turns on auto-merge for an open PR when that is off,
+          # so a run whose `gh pr merge --auto` failed after `gh pr create` is fixed
+          # by a rerun. A branch with no PR in any state gets one, so a run whose
+          # `gh pr create` failed after the push is fixed by a rerun too.
+          # Only a PR from this repo's own branch counts: a fork's PR may use the
+          # same head branch name, and it is chosen and merged by number.
+          prs="$(gh pr list --head "$branch" --state all --json number,state,isCrossRepository,autoMergeRequest \
+            --jq '[.[] | select(.isCrossRepository == false)]')"
+          if [ "$(jq length <<<"$prs")" != 0 ]; then
             pr="$(jq -r '[.[] | select(.state == "OPEN" and .autoMergeRequest == null)][0].number // empty' <<<"$prs")"
             if [ -n "$pr" ]; then
               gh pr merge "$pr" --auto --squash || {
@@ -120,7 +115,12 @@ jobs:
                 exit 1
               }
             fi
-            echo "$branch already exists; no new PR."
+            echo "$branch already has a pull request; no new PR."
+            exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "::warning::$branch exists with no pull request; opening it."
+            open_pr
             exit 0
           fi
           git switch -c "$branch"
