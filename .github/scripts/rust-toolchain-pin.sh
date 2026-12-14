@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # rust-toolchain-pin.sh [--check] [workflow.yml...]: every dtolnay/rust-toolchain SHA the
 # workflows pin (default: every .github/workflows/*.y*ml) against the action's master. The
-# action has no release tags, so Dependabot never moves these pins (#4099); the weekly
+# action has no release tags, and Dependabot may not move these pins (#4099); the weekly
 # rust-toolchain-pin.yml is the reminder. Prints master and each pin; with --check, exits
 # 1 when any differs, naming each line to change (#4264). A comment line naming the
 # action is not a pin and is skipped. Needs gh.

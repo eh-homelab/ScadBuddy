@@ -2263,9 +2263,9 @@ jobs:
           test -n "$channel"
           echo "channel=$channel" | tee -a "$GITHUB_OUTPUT"
 
-      # The action has no release tags, so Dependabot never moves this SHA:
+      # The action has no release tags, and Dependabot may not move this SHA:
       # rust-toolchain-pin.yml compares it with master weekly (#4099).
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-10-17
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-12-10
         with:
           toolchain: ${{ steps.toolchain.outputs.channel }}
           components: rustfmt, clippy
