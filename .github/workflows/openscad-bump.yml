@@ -72,9 +72,18 @@ jobs:
           set -euo pipefail
           branch="chore/openscad-$TAG"
           # One PR per nightly: a rerun, or the next day's run while this one is
-          # still open, finds the branch and leaves it alone.
+          # still open, finds the branch and opens no second PR. It turns on
+          # auto-merge for the branch's open PR when that is off, so a run whose
+          # `gh pr merge --auto` failed after `gh pr create` is fixed by a rerun.
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-            echo "$branch already exists; nothing to do."
+            pr="$(gh pr list --head "$branch" --state open --json number,autoMergeRequest --jq '.[0] // empty')"
+            if [ -n "$pr" ] && [ "$(jq -r '.autoMergeRequest' <<<"$pr")" = null ]; then
+              gh pr merge "$branch" --auto --squash || {
+                echo "::error::could not turn on auto-merge for the open PR on $branch; turn it on or merge it by hand"
+                exit 1
+              }
+            fi
+            echo "$branch already exists; no new PR."
             exit 0
           fi
           git switch -c "$branch"
@@ -101,4 +110,7 @@ jobs:
           gh pr create --base main --head "$branch" \
             --title "fix(docker): bump the OpenSCAD base to $TAG" \
             --body-file "$body"
-          gh pr merge "$branch" --auto --squash
+          gh pr merge "$branch" --auto --squash || {
+            echo "::error::could not turn on auto-merge for the PR on $branch; re-run this workflow, or merge it by hand"
+            exit 1
+          }
