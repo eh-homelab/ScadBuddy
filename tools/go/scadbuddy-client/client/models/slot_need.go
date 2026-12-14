@@ -15,8 +15,12 @@ type SlotNeed struct {
 	colour SlotNeed_SlotNeed_colourable
 	// The colour_matches property
 	colour_matches []int32
+	// The colour_word property
+	colour_word SlotNeed_SlotNeed_colour_wordable
 	// The material property
 	material SlotNeed_SlotNeed_materialable
+	// The preset property
+	preset SlotNeed_SlotNeed_presetable
 	// The slot_id property
 	slot_id *int32
 	// The used_grams property
@@ -109,6 +113,92 @@ func (m *SlotNeed_SlotNeed_colour) SetString(value *string) {
 	m.string = value
 }
 
+// SlotNeed_SlotNeed_colour_word composed type wrapper for classes SlotNeed_colour_wordMember1able, string
+type SlotNeed_SlotNeed_colour_word struct {
+	// Composed type representation for type SlotNeed_colour_wordMember1able
+	slotNeed_colour_wordMember1 SlotNeed_colour_wordMember1able
+	// Composed type representation for type string
+	string *string
+}
+
+// NewSlotNeed_SlotNeed_colour_word instantiates a new SlotNeed_SlotNeed_colour_word and sets the default values.
+func NewSlotNeed_SlotNeed_colour_word() *SlotNeed_SlotNeed_colour_word {
+	m := &SlotNeed_SlotNeed_colour_word{}
+	return m
+}
+
+// CreateSlotNeed_SlotNeed_colour_wordFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateSlotNeed_SlotNeed_colour_wordFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewSlotNeed_SlotNeed_colour_word()
+	if parseNode != nil {
+		if val, err := parseNode.GetStringValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetString(val)
+		} else if val, err := parseNode.GetObjectValue(CreateSlotNeed_colour_wordMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(SlotNeed_colour_wordMember1able); ok {
+				result.SetSlotNeedColourWordMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *SlotNeed_SlotNeed_colour_word) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *SlotNeed_SlotNeed_colour_word) GetIsComposedType() bool {
+	return true
+}
+
+// GetSlotNeedColourWordMember1 gets the SlotNeed_colour_wordMember1 property value. Composed type representation for type SlotNeed_colour_wordMember1able
+// returns a SlotNeed_colour_wordMember1able when successful
+func (m *SlotNeed_SlotNeed_colour_word) GetSlotNeedColourWordMember1() SlotNeed_colour_wordMember1able {
+	return m.slotNeed_colour_wordMember1
+}
+
+// GetString gets the string property value. Composed type representation for type string
+// returns a *string when successful
+func (m *SlotNeed_SlotNeed_colour_word) GetString() *string {
+	return m.string
+}
+
+// Serialize serializes information the current object
+func (m *SlotNeed_SlotNeed_colour_word) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetString() != nil {
+		err := writer.WriteStringValue("", m.GetString())
+		if err != nil {
+			return err
+		}
+	} else if m.GetSlotNeedColourWordMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetSlotNeedColourWordMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetSlotNeedColourWordMember1 sets the SlotNeed_colour_wordMember1 property value. Composed type representation for type SlotNeed_colour_wordMember1able
+func (m *SlotNeed_SlotNeed_colour_word) SetSlotNeedColourWordMember1(value SlotNeed_colour_wordMember1able) {
+	m.slotNeed_colour_wordMember1 = value
+}
+
+// SetString sets the string property value. Composed type representation for type string
+func (m *SlotNeed_SlotNeed_colour_word) SetString(value *string) {
+	m.string = value
+}
+
 // SlotNeed_SlotNeed_material composed type wrapper for classes SlotNeed_materialMember1able, string
 type SlotNeed_SlotNeed_material struct {
 	// Composed type representation for type SlotNeed_materialMember1able
@@ -192,6 +282,92 @@ func (m *SlotNeed_SlotNeed_material) SetSlotNeedMaterialMember1(value SlotNeed_m
 
 // SetString sets the string property value. Composed type representation for type string
 func (m *SlotNeed_SlotNeed_material) SetString(value *string) {
+	m.string = value
+}
+
+// SlotNeed_SlotNeed_preset composed type wrapper for classes SlotNeed_presetMember1able, string
+type SlotNeed_SlotNeed_preset struct {
+	// Composed type representation for type SlotNeed_presetMember1able
+	slotNeed_presetMember1 SlotNeed_presetMember1able
+	// Composed type representation for type string
+	string *string
+}
+
+// NewSlotNeed_SlotNeed_preset instantiates a new SlotNeed_SlotNeed_preset and sets the default values.
+func NewSlotNeed_SlotNeed_preset() *SlotNeed_SlotNeed_preset {
+	m := &SlotNeed_SlotNeed_preset{}
+	return m
+}
+
+// CreateSlotNeed_SlotNeed_presetFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateSlotNeed_SlotNeed_presetFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewSlotNeed_SlotNeed_preset()
+	if parseNode != nil {
+		if val, err := parseNode.GetStringValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetString(val)
+		} else if val, err := parseNode.GetObjectValue(CreateSlotNeed_presetMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(SlotNeed_presetMember1able); ok {
+				result.SetSlotNeedPresetMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *SlotNeed_SlotNeed_preset) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *SlotNeed_SlotNeed_preset) GetIsComposedType() bool {
+	return true
+}
+
+// GetSlotNeedPresetMember1 gets the SlotNeed_presetMember1 property value. Composed type representation for type SlotNeed_presetMember1able
+// returns a SlotNeed_presetMember1able when successful
+func (m *SlotNeed_SlotNeed_preset) GetSlotNeedPresetMember1() SlotNeed_presetMember1able {
+	return m.slotNeed_presetMember1
+}
+
+// GetString gets the string property value. Composed type representation for type string
+// returns a *string when successful
+func (m *SlotNeed_SlotNeed_preset) GetString() *string {
+	return m.string
+}
+
+// Serialize serializes information the current object
+func (m *SlotNeed_SlotNeed_preset) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetString() != nil {
+		err := writer.WriteStringValue("", m.GetString())
+		if err != nil {
+			return err
+		}
+	} else if m.GetSlotNeedPresetMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetSlotNeedPresetMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetSlotNeedPresetMember1 sets the SlotNeed_presetMember1 property value. Composed type representation for type SlotNeed_presetMember1able
+func (m *SlotNeed_SlotNeed_preset) SetSlotNeedPresetMember1(value SlotNeed_presetMember1able) {
+	m.slotNeed_presetMember1 = value
+}
+
+// SetString sets the string property value. Composed type representation for type string
+func (m *SlotNeed_SlotNeed_preset) SetString(value *string) {
 	m.string = value
 }
 
@@ -281,6 +457,14 @@ func (m *SlotNeed_SlotNeed_used_grams) SetSlotNeedUsedGramsMember1(value SlotNee
 	m.slotNeed_used_gramsMember1 = value
 }
 
+type SlotNeed_SlotNeed_colour_wordable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetSlotNeedColourWordMember1() SlotNeed_colour_wordMember1able
+	GetString() *string
+	SetSlotNeedColourWordMember1(value SlotNeed_colour_wordMember1able)
+	SetString(value *string)
+}
+
 type SlotNeed_SlotNeed_colourable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetSlotNeedColourMember1() SlotNeed_colourMember1able
@@ -294,6 +478,14 @@ type SlotNeed_SlotNeed_materialable interface {
 	GetSlotNeedMaterialMember1() SlotNeed_materialMember1able
 	GetString() *string
 	SetSlotNeedMaterialMember1(value SlotNeed_materialMember1able)
+	SetString(value *string)
+}
+
+type SlotNeed_SlotNeed_presetable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetSlotNeedPresetMember1() SlotNeed_presetMember1able
+	GetString() *string
+	SetSlotNeedPresetMember1(value SlotNeed_presetMember1able)
 	SetString(value *string)
 }
 
@@ -336,6 +528,12 @@ func (m *SlotNeed) GetColourMatches() []int32 {
 	return m.colour_matches
 }
 
+// GetColourWord gets the colour_word property value. The colour_word property
+// returns a SlotNeed_SlotNeed_colour_wordable when successful
+func (m *SlotNeed) GetColourWord() SlotNeed_SlotNeed_colour_wordable {
+	return m.colour_word
+}
+
 // GetFieldDeserializers the deserialization information for the current model
 // returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
 func (m *SlotNeed) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
@@ -366,6 +564,16 @@ func (m *SlotNeed) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896
 		}
 		return nil
 	}
+	res["colour_word"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateSlotNeed_SlotNeed_colour_wordFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetColourWord(val.(SlotNeed_SlotNeed_colour_wordable))
+		}
+		return nil
+	}
 	res["material"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreateSlotNeed_SlotNeed_materialFromDiscriminatorValue)
 		if err != nil {
@@ -373,6 +581,16 @@ func (m *SlotNeed) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896
 		}
 		if val != nil {
 			m.SetMaterial(val.(SlotNeed_SlotNeed_materialable))
+		}
+		return nil
+	}
+	res["preset"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateSlotNeed_SlotNeed_presetFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetPreset(val.(SlotNeed_SlotNeed_presetable))
 		}
 		return nil
 	}
@@ -405,6 +623,12 @@ func (m *SlotNeed) GetMaterial() SlotNeed_SlotNeed_materialable {
 	return m.material
 }
 
+// GetPreset gets the preset property value. The preset property
+// returns a SlotNeed_SlotNeed_presetable when successful
+func (m *SlotNeed) GetPreset() SlotNeed_SlotNeed_presetable {
+	return m.preset
+}
+
 // GetSlotId gets the slot_id property value. The slot_id property
 // returns a *int32 when successful
 func (m *SlotNeed) GetSlotId() *int32 {
@@ -432,7 +656,19 @@ func (m *SlotNeed) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c01
 		}
 	}
 	{
+		err := writer.WriteObjectValue("colour_word", m.GetColourWord())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteObjectValue("material", m.GetMaterial())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("preset", m.GetPreset())
 		if err != nil {
 			return err
 		}
@@ -473,9 +709,19 @@ func (m *SlotNeed) SetColourMatches(value []int32) {
 	m.colour_matches = value
 }
 
+// SetColourWord sets the colour_word property value. The colour_word property
+func (m *SlotNeed) SetColourWord(value SlotNeed_SlotNeed_colour_wordable) {
+	m.colour_word = value
+}
+
 // SetMaterial sets the material property value. The material property
 func (m *SlotNeed) SetMaterial(value SlotNeed_SlotNeed_materialable) {
 	m.material = value
+}
+
+// SetPreset sets the preset property value. The preset property
+func (m *SlotNeed) SetPreset(value SlotNeed_SlotNeed_presetable) {
+	m.preset = value
 }
 
 // SetSlotId sets the slot_id property value. The slot_id property
@@ -493,12 +739,16 @@ type SlotNeedable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetColour() SlotNeed_SlotNeed_colourable
 	GetColourMatches() []int32
+	GetColourWord() SlotNeed_SlotNeed_colour_wordable
 	GetMaterial() SlotNeed_SlotNeed_materialable
+	GetPreset() SlotNeed_SlotNeed_presetable
 	GetSlotId() *int32
 	GetUsedGrams() SlotNeed_SlotNeed_used_gramsable
 	SetColour(value SlotNeed_SlotNeed_colourable)
 	SetColourMatches(value []int32)
+	SetColourWord(value SlotNeed_SlotNeed_colour_wordable)
 	SetMaterial(value SlotNeed_SlotNeed_materialable)
+	SetPreset(value SlotNeed_SlotNeed_presetable)
 	SetSlotId(value *int32)
 	SetUsedGrams(value SlotNeed_SlotNeed_used_gramsable)
 }
