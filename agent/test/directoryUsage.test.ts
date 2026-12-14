@@ -53,6 +53,20 @@ describe('SessionDirectory.usage', () => {
     expect(await dirs.usage(at)).toMatchObject({ cap: 2000 })
   })
 
+  it("keeps a newer read's cap when an older read answers after it", async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let older: (limits: WorkspaceLimits) => void = () => {}
+    let answer: () => Promise<WorkspaceLimits> = () => new Promise((resolve) => (older = resolve))
+    const dirs = directory(() => answer())
+    const at = await placement()
+    await dirs.usage(at)
+    answer = async () => ({ fileMaxBytes: 100, workspaceMaxBytes: 2000 })
+    expect(await dirs.usage(at)).toMatchObject({ cap: 2000 })
+    older({ fileMaxBytes: 100, workspaceMaxBytes: 1000 })
+    answer = () => new Promise(() => {})
+    expect(await dirs.usage(at)).toMatchObject({ cap: 2000 })
+  })
+
   it('uses the default cap when no read has been answered yet', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const dirs = directory(() => Promise.reject(new Error('the backend is not up yet (settings: ECONNREFUSED)')))

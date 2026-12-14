@@ -468,6 +468,9 @@ export class SessionDirectory {
   readonly #warm: (sessionId: string) => boolean
   /** This process's last workspace cap the API answered (`usage`); the default until one is read. */
   #lastCap = DEFAULT_WORKSPACE_MAX_BYTES
+  /** The number of cap reads started, and of the newest one whose answer set `#lastCap`. */
+  #capReads = 0
+  #capApplied = 0
   /** Whether the last read of the cap failed or was late: logged once per outage. */
   #capUnread = false
   readonly #capReadTimeoutMs: number
@@ -743,9 +746,13 @@ export class SessionDirectory {
       timer = setTimeout(() => resolve('late'), this.#capReadTimeoutMs)
       timer.unref()
     })
-    // A late answer still becomes the last cap read.
+    // A late answer still becomes the last cap read, unless a read started after it has answered.
+    const seq = ++this.#capReads
     const read = this.#files.limits().then(({ workspaceMaxBytes }) => {
-      this.#lastCap = workspaceMaxBytes
+      if (seq > this.#capApplied) {
+        this.#capApplied = seq
+        this.#lastCap = workspaceMaxBytes
+      }
       return workspaceMaxBytes
     })
     try {
