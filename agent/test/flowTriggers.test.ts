@@ -153,13 +153,28 @@ describe('flow trigger event kinds come from the catalog', () => {
 
   it('accepts every kind of the catalog, with each of its subject kinds', () => {
     for (const e of eventKinds) {
+      // The server enforces requires_match; the tool schema only checks shape.
       expect(() => parse({ kind: e.kind })).not.toThrow()
       for (const subject of e.subjects) expect(() => parse({ kind: e.kind, subject: { kind: subject, id: 'x1' } })).not.toThrow()
     }
   })
 
-  it("names bus_event() in trigger()'s description", () => {
-    const t = ALL_TOOLS.find((x) => x.description.includes('`trigger()` returns the event'))
-    expect(t?.description).toContain('bus_event()')
+  it("names bus_event() in register_flow's description", () => {
+    expect(tool('register_flow').description).toContain('bus_event()')
+    expect(tool('register_flow').description).toContain('event_kind')
+  })
+
+  it('builds the kind, subject and match descriptions from the catalog', () => {
+    const event = tool('create_flow_trigger').shape.event as unknown as {
+      unwrap(): { shape: Record<'kind' | 'subject' | 'match', { description?: string }> }
+    }
+    const { kind, subject, match } = event.unwrap().shape
+    for (const e of eventKinds) {
+      for (const text of [kind.description, subject.description, match.description]) expect(text).toContain(`\`${e.kind}\``)
+    }
+    const spool = eventKinds.find((e) => e.kind === 'spool.changed')
+    expect(spool?.requires_match).toContain('event_kind')
+    expect(match.description).toMatch(/`spool\.changed`: .*`event_kind`.* required/)
+    expect(subject.description).toMatch(/`spool\.changed`: .*`spool`/)
   })
 })
