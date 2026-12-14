@@ -39,6 +39,7 @@ test.describe("a customer's own models", () => {
     await page.goto('/store/o#models')
     await expect(page.getByRole('heading', { name: 'Order ORD-2026-9', level: 1 })).toBeVisible()
     await expect(page.getByRole('img', { name: 'Preview of bracket.3mf' })).toBeVisible()
+    await expect(page.getByText('Design accepted: we are pricing it')).toBeVisible()
     await expect(page.getByText('Purchase pending: the shop is pricing 1 thing to buy for you.')).toBeVisible()
     await expect(page.getByRole('link', { name: 'Upload it again' })).toBeVisible()
     expect(urls.filter((url) => /[/=?&]models([/?&#]|$)/.test(url))).toEqual([])

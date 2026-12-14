@@ -70,6 +70,19 @@ describe('RevisionsPanel (#5280)', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  it('does not bring the no-attachment alert back when that render is removed (#10594)', async () => {
+    const { user } = render(ORDER_DRAFT, ITEM_DRAFT)
+    await user.click(await screen.findByRole('button', { name: 'Send to customer' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/attachment/i)
+    await user.upload(screen.getByLabelText('Add render or photo'), photo('render.png'))
+    const card = await within(await screen.findByTestId('revision')).findByRole('listitem', { name: 'render.png' })
+    expect(screen.queryByRole('alert')).toBeNull()
+    await user.click(within(card).getByRole('button', { name: 'Remove' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(within(screen.getByTestId('revision')).queryByRole('listitem', { name: 'render.png' })).toBeNull())
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('uploads a render and sends the revision', async () => {
     const { user } = render(ORDER_DRAFT, ITEM_DRAFT)
     await user.upload(await screen.findByLabelText('Add render or photo'), photo('render.png'))
