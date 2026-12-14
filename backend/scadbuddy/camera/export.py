@@ -31,6 +31,9 @@ logger = logging.getLogger(__name__)
 EXPORT_DIR: Final = "camera-exports"
 #: How long an export is kept: `sweep_exports` deletes older ones.
 EXPORT_KEEP: Final = timedelta(days=1)
+#: The longest life of a signed GET of an export (`activities.MAX_URL_LIFE_S`); the sweep
+#: keeps an export this much longer than `EXPORT_KEEP`, so no signed URL outlives its file.
+URL_LIFE: Final = timedelta(hours=6)
 #: Each part of the upload but the last; S3 takes at most 10,000 parts (160 GiB here).
 PART_BYTES: Final = 16 * 1024 * 1024
 #: How much of ffmpeg's output one read takes.
@@ -196,15 +199,16 @@ async def exists(client: S3Client, bucket: str, key: str) -> int | None:
 
 
 async def sweep_exports(client: S3Client, bucket: str, prefix: str, now: datetime) -> int:
-    """Delete the exports older than `EXPORT_KEEP`, and abort the uploads of exports begun
-    before then (a recorder stopped while it uploaded); how many it removed. At most
+    """Delete the exports older than `EXPORT_KEEP` plus `URL_LIFE`, and abort the uploads of
+    exports begun more than `EXPORT_KEEP` ago (a recorder stopped while it uploaded); how many it removed. At most
     `SWEEP_MAX` a call."""
     head = prefix.strip("/")
     folder = f"{head}/{EXPORT_DIR}/" if head else f"{EXPORT_DIR}/"
     before = now - EXPORT_KEEP
     removed = 0
     listed = await client.list_objects_v2(Bucket=bucket, Prefix=folder, MaxKeys=SWEEP_MAX)
-    old = [o["Key"] for o in listed.get("Contents", []) if o["LastModified"] < before]
+    keep_from = before - URL_LIFE
+    old = [o["Key"] for o in listed.get("Contents", []) if o["LastModified"] < keep_from]
     if old:
         await client.delete_objects(
             Bucket=bucket, Delete={"Objects": [{"Key": key} for key in old], "Quiet": True}
