@@ -111,8 +111,11 @@ setting and no permission:
 - Core answers the newest capture of that pane that this person asked for from this view and
   fleetd answered, and deletes its row in the same statement (`done` with the pane's text,
   `failed` with fleetd's reason), or `waiting`. Then it queues the next capture, unless one of
-  this view's is in flight, so a view holds at most one waiting command. A view is the body's
-  `view_id`, a UUID the page keeps, so two views of one pane each get every frame (#10356).
+  this view's is in flight, so a view holds at most one waiting command, or `capturesInFlightMax`
+  of this person's views of the pane are, so reloads while fleetd is offline cannot fill the
+  machine's queue (#10500). A view is the body's `view_id`, a UUID the page keeps, so two views of
+  one pane each get every frame (#10356). The read also deletes this person's answered captures
+  of the pane that another view left for `closedViewAfter`, which only a closed tab leaves.
 - fleetd finds the pane as for a send (§5), reads it with `tmux -S <socket> capture-pane -p -e
   -t <pane>` (the visible screen, colors as SGR sequences), types nothing, and reports the text in
   the result's `text`. It does not send a failed capture report again.
@@ -156,8 +159,9 @@ session, which may run tools. The boundary is:
   registry already knows and fleetd finds under `$HOME`.
 - A capture (§5a) reads what the terminal shows, which can hold secrets. Whoever may send to a
   pane may read it, and no one else. The pane's text travels fleetd → core in the result, and
-  core → the person in the read that deletes its row. An unread capture is deleted at its expiry
-  by the same clearing as an expired send's text. No audit and no log holds it.
+  core → the person in the read that deletes its row. A closed view's answered capture is deleted
+  by the person's next read of the pane from another view once `closedViewAfter` has passed, and an
+  unread capture at its expiry by the same clearing as an expired send's text. No audit and no log holds it.
 
 ## 8. Failure modes
 

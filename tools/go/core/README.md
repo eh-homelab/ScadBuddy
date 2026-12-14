@@ -792,8 +792,11 @@ machine; else only the person whose token registered it, 403 `tmux-not-allowed`)
   newest capture of that pane this person asked for from this view (`view_id`, a UUID the page
   keeps; a body with none is a view of its own, #10356) that fleetd answered (`done` with the
   pane's text, or `failed` with fleetd's reason), deleting its row, or `waiting`; then it queues the
-  next capture unless one of this view's is in flight or the machine's queue is full (a full queue
-  still answers, and queues nothing). No audit names a capture.
+  next capture unless one of this view's is in flight, `capturesInFlightMax` of this person's views'
+  of the pane are (each reload is a new view, #10500), or the machine's queue is full (a full queue
+  still answers, and queues nothing). The read also deletes this person's answered captures of the
+  pane that another view left for `closedViewAfter`, a closed tab's, with their text. No audit
+  names a capture.
 - `GET /api/v1/fleet/tmux` (class `person`): `{spawn, send, commandable, machines: [{machine_id, dirs}],
   panes: [{machine_id, session_id, pane}], commands, remote_control: [{rotation_id, sessions}]}`,
   the machines the person may command (their token registered it, or `fleet_tmux_any_person`

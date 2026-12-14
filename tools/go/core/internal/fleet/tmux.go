@@ -65,6 +65,12 @@ const (
 	resultBodyMax = 2 << 20
 	// remoteControlMax is the most sessions one rotation's Remote Control result names.
 	remoteControlMax = 500
+	// capturesInFlightMax bounds one person's captures of one pane that wait for fleetd, over
+	// every view: a reload makes a new view, and while fleetd is offline each would queue one.
+	capturesInFlightMax = 4
+	// closedViewAfter is how long another view's answered capture waits for its view: an open
+	// Terminal tab reads every 2 s (the frontend's PANE_POLL_MS), so an older one is a closed tab's.
+	closedViewAfter = 30 * time.Second
 )
 
 var (
@@ -74,6 +80,9 @@ var (
 
 // commandAge is commandMaxAge as an SQL interval.
 var commandAge = fmt.Sprintf("%d seconds", int(commandMaxAge.Seconds()))
+
+// closedViewAge is closedViewAfter as an SQL interval.
+var closedViewAge = fmt.Sprintf("%d seconds", int(closedViewAfter.Seconds()))
 
 // command is a row of fleet_machine_commands as a reader sees it. State is computed: a pending
 // command past commandMaxAge is expired, a claimed one past it is lost. It never carries text.
@@ -433,8 +442,10 @@ type paneView struct {
 // capture is a read-only view of session's tmux pane on {machine_id}, gated exactly as a send
 // (mayCommand with TmuxSendSetting, and a live row with a pane). It takes the newest answered
 // capture this person asked for from this view (the body's view_id; a body with none is one view
-// of its own), deleting it and its text, and asks fleetd for the next one unless one is in flight
-// or the machine's queue is full. So two views of one pane each get every frame they asked for.
+// of its own), deleting it and its text, and asks fleetd for the next one unless one is in flight,
+// capturesInFlightMax of this person's views' are, or the machine's queue is full. So two views of
+// one pane each get every frame they asked for. It also deletes this person's answered captures of
+// the pane that another view left for closedViewAfter, with their text: a closed tab's.
 // The pane's text is never logged or audited.
 func (s *tmuxCommands) capture(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
@@ -463,8 +474,8 @@ func (s *tmuxCommands) capture(r *http.Request) (any, error) {
 		if err := inTmux(ctx, tx, session, machine); err != nil {
 			return err
 		}
-		mine := `kind = 'capture' AND session_id = $1 AND machine_id = $2 AND requested_by = $3
-			AND view_id IS NOT DISTINCT FROM $4`
+		pane := `kind = 'capture' AND session_id = $1 AND machine_id = $2 AND requested_by = $3`
+		mine := pane + ` AND view_id IS NOT DISTINCT FROM $4`
 		var (
 			state  string
 			ended  *time.Time
@@ -480,10 +491,20 @@ func (s *tmuxCommands) capture(r *http.Request) (any, error) {
 		default:
 			out.State, out.CapturedAt = state, crud.TimeOf(ended)
 		}
-		var inFlight bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_machine_commands WHERE `+mine+`
-			AND state IN ('pending', 'claimed') AND requested_at >= now() - $5::interval)`,
-			session, machine, principal, view, commandAge).Scan(&inFlight); err != nil || inFlight {
+		if _, err := tx.Exec(ctx, `DELETE FROM fleet_machine_commands WHERE `+pane+`
+			AND view_id IS DISTINCT FROM $4 AND state IN ('done', 'failed') AND done_at < now() - $5::interval`,
+			session, machine, principal, view, closedViewAge); err != nil {
+			return err
+		}
+		var (
+			inFlight bool
+			flying   int
+		)
+		if err := tx.QueryRow(ctx, `SELECT coalesce(bool_or(view_id IS NOT DISTINCT FROM $4), false), count(*)
+			FROM fleet_machine_commands WHERE `+pane+`
+			AND state IN ('pending', 'claimed') AND requested_at >= now() - $5::interval`,
+			session, machine, principal, view, commandAge).Scan(&inFlight, &flying); err != nil ||
+			inFlight || flying >= capturesInFlightMax {
 			return err
 		}
 		// A full queue asks for no frame, and the answer taken above is still the reply: refused,

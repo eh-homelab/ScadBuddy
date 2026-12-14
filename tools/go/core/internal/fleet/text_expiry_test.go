@@ -9,7 +9,7 @@ import (
 	"go.temporal.io/sdk/testsuite"
 )
 
-// The workflow runs the clearing's one activity and answers how many texts it cleared; a failed
+// The workflow runs the clearing's one activity and answers how many rows it changed; a failed
 // try is tried again.
 func TestTextExpiryWorkflowRunsTheActivity(t *testing.T) {
 	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()

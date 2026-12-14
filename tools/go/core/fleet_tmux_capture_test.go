@@ -215,3 +215,36 @@ func TestTheExpiryCountsAnUnansweredCapture(t *testing.T) {
 	expect(t, cleared, int64(1))
 	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 0)
 }
+
+// #10500: reloads while fleetd is offline queue at most capturesInFlightMax captures of one pane
+// for one person, so the person's sends still go in.
+func TestReloadsWhileFleetdIsOfflineDoNotFillTheQueue(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_send")
+	s := uuid()
+	l.inTmux(s)
+	for i := 0; i < 25; i++ {
+		expect(t, l.paneCaptureFrom(l.cookie, s, uuid()).body["state"], "waiting")
+	}
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE kind = 'capture'`), 4)
+	expect(t, l.sendText(l.cookie, s, "hi").status, 200)
+}
+
+// #10500: a closed view's answered capture does not keep the pane's text: another view's read
+// deletes it once it has waited closedViewAfter.
+func TestAClosedViewsAnswerGoesWithTheNextRead(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_send")
+	s := uuid()
+	l.inTmux(s)
+	closed, open := uuid(), uuid()
+	l.paneCaptureFrom(l.cookie, s, closed)
+	l.paneCaptureFrom(l.cookie, s, open)
+	expect(t, l.answerCaptures("on screen"), 2)
+	// Fresh, the closed view's answer stays: its tab may read it yet.
+	expect(t, l.paneCaptureFrom(l.cookie, s, open).body["state"], "done")
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE text IS NOT NULL`), 1)
+	l.sql(`UPDATE fleet_machine_commands SET done_at = now() - interval '31 seconds' WHERE state = 'done'`)
+	expect(t, l.paneCaptureFrom(l.cookie, s, open).body["state"], "waiting")
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE text IS NOT NULL`), 0)
+}
