@@ -212,11 +212,16 @@ async def _fill_models(printers: Printers) -> None:
                 extra={"attempt": attempt},
                 exc_info=True,
             )
-            await asyncio.sleep(FILL_MODEL_RETRY_S)
+            if attempt < FILL_MODEL_TRIES:
+                await asyncio.sleep(FILL_MODEL_RETRY_S)
             continue
         if filled:
             logger.info("filled printer models from their serials", extra={"printers": filled})
         return
+    logger.error(
+        "gave up filling the printers' models from their serials",
+        extra={"attempts": FILL_MODEL_TRIES},
+    )
 
 
 COMPONENT = Component(PRINTERS, build=_build, run=_run)
