@@ -75,6 +75,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pricebook"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/printbatch"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/printgroups"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/printrecordings"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/publish"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/questions"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/rackusage"
@@ -673,7 +674,8 @@ type publicAreas func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Pub
 // publicPackages are the packages with public areas.
 // Area unknown-trays is not among them: its resolve needs the router's Temporal, so newRouter
 // adds its routes itself. Nor is area devices: its task answers go to Python (next).
-var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas}
+var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas,
+	printrecordings.PublicAreas}
 
 // namedAreas are the areas that newRouter's switch names in a case of their own.
 var namedAreas = []string{

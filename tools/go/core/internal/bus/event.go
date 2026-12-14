@@ -223,6 +223,8 @@ func (e *Event) Topics() []string {
 		return []string{"preview-slice:" + t("slicer") + ":" + e.field("job_id").Int}
 	case "printer.report", "printer.changed", "camera.feed", "camera.reconnect":
 		return []string{"printers", "printer:" + t("printer_id")}
+	case "print.recording.ended":
+		return []string{"print-recordings", "print-recording:" + t("recording_id"), "printers", "printer:" + t("printer_id")}
 	case "library.changed":
 		return []string{"libraries", "model:" + t("slug")}
 	case "library.removed":

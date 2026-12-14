@@ -243,6 +243,24 @@ class CameraReconnectEvent(BaseEvent):
     printer_id: str
 
 
+class PrintRecordingEnded(BaseEvent):
+    """A print recording got its end (#7329, spec 2026-11-23 §6.4a): the printer's LAN report
+    showed its job end (``end_state`` is that report's ``gcode_state``, ``REPLACED`` when it
+    named another job), whoever started the job. Published in the report write's transaction
+    (`camera/recordings.py`). The ``print-video`` flow starts on it. The links are the first
+    of each kind found when it ended; re-read ``GET /prints/recordings/{recording_id}`` for
+    all. Published on ``print-recordings``, ``print-recording:<recording id>``, ``printers``
+    and ``printer:<printer id>``."""
+
+    kind: Literal["print.recording.ended"] = "print.recording.ended"
+    recording_id: str
+    printer_id: str
+    end_state: str
+    run_id: str | None = None
+    order_attempt_id: str | None = None
+    archive_id: str | None = None
+
+
 class OperationEvent(BaseEvent):
     """An operation (#1053, spec 2026-10-01 §4.2) was accepted or ended: re-read
     ``GET /operations/{operation_id}``."""
@@ -527,6 +545,7 @@ Event = Annotated[
     | PrinterEvent
     | CameraFeedEvent
     | CameraReconnectEvent
+    | PrintRecordingEnded
     | OperationEvent
     | FlowRunEvent
     | FlowChanged

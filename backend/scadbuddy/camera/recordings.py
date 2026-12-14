@@ -1,0 +1,227 @@
+"""Print recordings (#7329, camera phase 2, spec 2026-11-23 §6.4): one job as the printer's
+LAN report shows it, whoever started it, and the camera footage of its time range.
+
+The report write (`printers/reports.py` `advance_in`) calls `advance_on` in its own
+transaction, under the printer's report lock, with what `advance_print` decided: the job
+running after the report, and the job it ended. So a recording starts and ends
+once per job, also across a reconnect's ``pushall``, a new attempt of the watch, a handover
+between print workers and an owed report sent again (the CRUD route's ledger answers that one
+from its row). It reads nothing the write does not hold.
+
+- A report that ends the job closes the printer's open recording at the report's time, with
+  the report's ``gcode_state`` (`end_state`), stores its links (`link_on`) and publishes
+  ``print.recording.ended`` in the transaction.
+- A report that starts a job, or shows one running while the printer has no open recording
+  (a job that started while the API's replicas rolled out), opens one at the report's time.
+- While a recording is open, each new ``layer_num`` is a row of ``print_recording_layers``
+  (phase 4's timelapse reads them).
+
+The footage a recording uses (the retention sweep's rule, phase 5, #7333): a kept recording
+(``deleted_at`` null) covers ``[video_from, video_to]`` once frozen, else
+``[started_at - lead, coalesce(ended_at, infinity) + tail]``, with spec §6.6's lead and tail
+(``camera_print_lead_seconds``, ``camera_print_tail_seconds``).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from datetime import datetime
+from typing import Any
+
+from psycopg import Connection
+from psycopg.rows import DictRow
+
+from scadbuddy.core.events import PrintRecordingEnded
+from scadbuddy.core.pg_events import notify_payload, write_event
+
+logger = logging.getLogger(__name__)
+
+Conn = Connection[DictRow]
+
+#: Logged, with the step and the error's type, when a recording step failed. The report
+#: write goes on: a recording never fails it.
+RECORDING_FAILED = "a print recording could not be written"
+
+_STATE = re.compile(r"^[A-Z_]{1,32}$")
+
+#: The link kinds, and the event field each one's first ref goes in.
+LINK_FIELDS = {"print_run": "run_id", "order_attempt": "order_attempt_id", "archive": "archive_id"}
+
+#: How long before a recording's start a ScadBuddy LAN start of the same job may be: the run
+#: records its start when it sends the print, and the report that shows ``PREPARE`` comes
+#: after the printer took the file.
+RUN_START_SLACK = "15 minutes"
+
+#: The links of one recording (`link_on`): each LAN start of a ScadBuddy run on the same
+#: printer with the recording's ``subtask_name``, started from `RUN_START_SLACK` before the
+#: recording to its end; each order attempt (``order_item_fulfilments``) of such a run; and
+#: each Bambuddy archive ``lan_print_archives`` records for the run and job.
+LINK_SQL = f"""
+WITH rec AS (
+    SELECT id, printer_id, started_at, ended_at, subtask_name
+    FROM print_recordings WHERE id = %(id)s
+),
+runs AS (
+    SELECT DISTINCT r.id AS run_id
+    FROM rec
+    JOIN print_runs r ON r.printer = rec.printer_id
+    CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(r.result->'lan') = 'array' THEN r.result->'lan' END) AS e(x)
+    WHERE e.x->>'subtask_name' = rec.subtask_name
+      AND pg_input_is_valid(e.x->>'started_at', 'timestamptz')
+      AND (e.x->>'started_at')::timestamptz >= rec.started_at - interval '{RUN_START_SLACK}'
+      AND (e.x->>'started_at')::timestamptz <= COALESCE(rec.ended_at, 'infinity')
+),
+found AS (
+    SELECT 'print_run' AS kind, run_id AS ref FROM runs
+    UNION
+    SELECT 'order_attempt', f.id::text FROM order_item_fulfilments f
+    JOIN runs ON f.print_run_id = runs.run_id
+    UNION
+    SELECT 'archive', a.archive_id::text FROM lan_print_archives a
+    JOIN runs ON a.run_id = runs.run_id
+    JOIN rec ON a.subtask_name = rec.subtask_name
+)
+INSERT INTO print_recording_links (recording_id, kind, ref)
+SELECT %(id)s, kind, ref FROM found
+ON CONFLICT DO NOTHING
+"""
+
+
+def link_on(conn: Conn, recording_id: str) -> dict[str, str]:
+    """Store the links `LINK_SQL` finds for the recording, and answer the first ref of each
+    kind it has (stored now or before), keyed by `LINK_FIELDS`' event field."""
+    conn.execute(LINK_SQL, {"id": recording_id})
+    rows = conn.execute(
+        "SELECT kind, min(ref) AS ref FROM print_recording_links"
+        " WHERE recording_id = %s GROUP BY kind",
+        (recording_id,),
+    ).fetchall()
+    return {LINK_FIELDS[row["kind"]]: row["ref"] for row in rows}
+
+
+def end_state_of(report: dict[str, Any], ended_subtask: str) -> str:
+    """How the report ended the job: its ``gcode_state`` when it names that job, else
+    ``REPLACED`` (the printer moved on to another job)."""
+    named, state = report.get("subtask_name"), report.get("gcode_state")
+    if named != ended_subtask:
+        return "REPLACED"
+    return state if isinstance(state, str) and _STATE.match(state) else "UNKNOWN"
+
+
+def _layer(report: dict[str, Any]) -> int | None:
+    value = report.get("layer_num")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def advance_on(
+    conn: Conn,
+    printer_id: str,
+    *,
+    running: str | None,
+    ended_subtask: str | None,
+    old_report: dict[str, Any] | None,
+    report: dict[str, Any],
+    seen_at: datetime,
+) -> None:
+    """Move the printer's recordings on by one written report (the module's docstring).
+    Each step runs in a savepoint of its own; a failure is logged by its type and dropped."""
+    if ended_subtask is not None:
+        _step(
+            conn, printer_id, "end", lambda: _end(conn, printer_id, report, ended_subtask, seen_at)
+        )
+    if running is None:
+        return
+    task_id = report.get("task_id")
+    task = task_id if isinstance(task_id, str) and 0 < len(task_id) <= 100 else None
+
+    def start() -> None:
+        _start(conn, printer_id, running, task, seen_at, layer=_layer(report), old=old_report)
+
+    _step(conn, printer_id, "start", start)
+
+
+def _step(conn: Conn, printer_id: str, what: str, step: Any) -> None:
+    try:
+        with conn.transaction():
+            step()
+    except Exception as error:
+        logger.warning(
+            RECORDING_FAILED,
+            extra={"printer_id": printer_id, "what": what, "error": type(error).__name__},
+        )
+
+
+def _end(
+    conn: Conn, printer_id: str, report: dict[str, Any], ended_subtask: str, seen_at: datetime
+) -> None:
+    state = end_state_of(report, ended_subtask)
+    rows = conn.execute(
+        "UPDATE print_recordings SET ended_at = GREATEST(%s, started_at), end_state = %s"
+        " WHERE printer_id = %s AND ended_at IS NULL RETURNING id::text AS id",
+        (seen_at, state, printer_id),
+    ).fetchall()
+    for row in rows:
+        links = link_on(conn, row["id"])
+        _publish(
+            conn,
+            PrintRecordingEnded(
+                recording_id=row["id"],
+                printer_id=printer_id,
+                end_state=state,
+                run_id=links.get("run_id"),
+                order_attempt_id=links.get("order_attempt_id"),
+                archive_id=links.get("archive_id"),
+            ),
+        )
+
+
+def _start(
+    conn: Conn,
+    printer_id: str,
+    running: str,
+    task_id: str | None,
+    seen_at: datetime,
+    *,
+    layer: int | None,
+    old: dict[str, Any] | None,
+) -> None:
+    """Open a recording for ``running`` unless the printer has one open; then record the
+    report's layer when it is new. An open recording of another job (none should be: the
+    report that moved on ended it) is closed ``REPLACED`` first."""
+    found = conn.execute(
+        "SELECT id::text AS id, subtask_name FROM print_recordings"
+        " WHERE printer_id = %s AND ended_at IS NULL",
+        (printer_id,),
+    ).fetchone()
+    if found is not None and found["subtask_name"] != running:
+        _end(conn, printer_id, {"subtask_name": running}, found["subtask_name"], seen_at)
+        found = None
+    opened = False
+    if found is None:
+        found = conn.execute(
+            "INSERT INTO print_recordings (printer_id, started_at, subtask_name, task_id, source)"
+            " VALUES (%s, %s, %s, %s, 'report') ON CONFLICT DO NOTHING RETURNING id::text AS id",
+            (printer_id, seen_at, running[:500], task_id),
+        ).fetchone()
+        opened = found is not None
+    if found is None or layer is None:
+        return
+    if not opened and old is not None and _layer(old) == layer:
+        return
+    conn.execute(
+        "INSERT INTO print_recording_layers (recording_id, layer_num, at) VALUES (%s, %s, %s)"
+        " ON CONFLICT DO NOTHING",
+        (found["id"], layer, seen_at),
+    )
+
+
+def _publish(conn: Conn, event: PrintRecordingEnded) -> None:
+    """Log and NOTIFY ``event`` in the report write's transaction (`pg_events.write_event`),
+    so it is heard once, on commit, however often the report is sent."""
+    payload = notify_payload(event)
+    if payload is not None:
+        write_event(conn, event, payload)

@@ -70,6 +70,8 @@ KINDS: dict[str, EntityKind] = {
         _kind("colour", "filament_colours", "uuid"),
         _kind("location_kind", "filament_location_kinds", "uuid"),
         _kind("task", "tasks"),
+        # A print's camera recording (#7329): its timelapse and photos hang off it.
+        _kind("print_recording", "print_recordings", "uuid"),
         # A kind is a relationship's end (inventory K1, design §6.3).
         _kind("item_kind", "item_kinds"),
     )

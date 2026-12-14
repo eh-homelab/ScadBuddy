@@ -329,6 +329,22 @@ def _repoint_keyed(table: str, keys: tuple[str, ...]) -> RepointHook:
     return repoint
 
 
+def _repoint_recordings(conn: Connection[DictRow], merged: str, into: str, by: Actor) -> None:
+    """#7329: the gone printer's print recordings move to the kept printer, except one that
+    starts when one of the kept printer's does (the kept one stands). The gone printer's open
+    recording is closed ``MERGED`` first when the kept printer has one open, as a printer has
+    at most one."""
+    conn.execute(
+        "UPDATE print_recordings AS gone"
+        " SET ended_at = GREATEST(now(), gone.started_at), end_state = 'MERGED'"
+        " WHERE gone.printer_id = %(merged)s::uuid AND gone.ended_at IS NULL"
+        " AND EXISTS (SELECT 1 FROM print_recordings AS kept"
+        " WHERE kept.printer_id = %(into)s::uuid AND kept.ended_at IS NULL)",
+        {"merged": merged, "into": into},
+    )
+    _repoint_keyed("print_recordings", ("started_at",))(conn, merged, into, by)
+
+
 def _forget_run_activity(conn: Connection[DictRow], printer_id: str) -> None:
     conn.execute(
         "UPDATE activity SET facets = facets - 'printer'"
@@ -600,6 +616,8 @@ PRINTER_REFERENCES: tuple[PrinterReference | RepointHook, ...] = (
     PrinterReference("camera_segments", "printer_id"),
     PrinterReference("camera_leases", "printer_id", unique=True),
     PrinterReference("camera_feeds", "printer_id", unique=True),
+    # #7329: the print recordings, by their start (`_repoint_recordings`).
+    PrinterReference("print_recordings", "printer_id", repoint=_repoint_recordings),
     # #5774: ScadBuddy's hour counter; the kept printer's row stays, the gone one's
     # moves only when the kept printer has none.
     PrinterReference("printer_run_hours", "printer", unique=True),
