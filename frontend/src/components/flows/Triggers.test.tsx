@@ -3,7 +3,7 @@ import { HttpResponse, delay, http } from 'msw'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { bridge } from '../../agent/bridge'
-import { listTypes } from '../../api/filament'
+import { listTypes, upsertType } from '../../api/filament'
 import { isUserOnly } from '../../agent/dom'
 import eventKinds from '../../api/eventKinds.json' with { type: 'json' }
 import { useGlobalAgentTools } from '../../agent/global'
@@ -501,6 +501,16 @@ describe('FlowTriggers', () => {
       const escaped = `(${type.code} (${type.colour_name!.trim()}))`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       const shown = await row(new RegExp(escaped))
       expect(shown).not.toHaveTextContent(type.id)
+    })
+
+    // #10545: a type archived after the trigger was made is still named.
+    it("names a trigger's spool type after the type was archived", async () => {
+      const type = (await listTypes()).find((t) => t.colour_name?.trim())!
+      await upsertType({ archived: true }, type.id)
+      changeFlowTrigger('trig-render', { event: { kind: 'spool_type.changed', subject: { kind: 'spool_type', id: type.id } } })
+      render()
+      const escaped = `(${type.code} (${type.colour_name!.trim()}))`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      expect(await row(new RegExp(escaped))).not.toHaveTextContent('one spool type')
     })
 
     it('words a trigger of a kind the catalog does not know by its kind', async () => {
