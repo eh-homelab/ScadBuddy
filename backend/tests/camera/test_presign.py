@@ -23,6 +23,7 @@ from temporalio.testing import ActivityEnvironment
 from scadbuddy.camera.activities import CameraActivities
 from scadbuddy.camera.presign import PresignRefusedError, presign_gets
 from scadbuddy.camera.presign_seal import (
+    MIN_SECRET_CHARS,
     SealRefusedError,
     open_request,
     open_response,
@@ -30,7 +31,7 @@ from scadbuddy.camera.presign_seal import (
     seal_request,
     seal_response,
 )
-from scadbuddy.camera.recorder import serve_camera_queue
+from scadbuddy.camera.recorder import serve_camera_queue, serves_camera_queue
 from tests.camera.support import settings as recorder_settings
 
 NOW = datetime(2026, 12, 14, 9, 30, 5, tzinfo=UTC)
@@ -243,3 +244,21 @@ async def test_the_camera_queue_never_stops_the_recording() -> None:
     stop.set()
     await asyncio.wait_for(serving, 1)
     assert made[1].ended.is_set()
+
+
+def test_the_camera_queue_needs_an_address_and_a_long_enough_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A key ``seal_key`` would refuse leaves the recorder recording, with a warning."""
+    long_key = SecretStr("k" * MIN_SECRET_CHARS)
+    assert serves_camera_queue(
+        recorder_settings(temporal_address="t:7233", camera_presign_key=long_key)
+    )
+    assert not serves_camera_queue(recorder_settings(camera_presign_key=long_key))
+    assert not serves_camera_queue(recorder_settings(temporal_address="t:7233"))
+    short = SecretStr("k" * (MIN_SECRET_CHARS - 1))
+    with caplog.at_level("WARNING"):
+        assert not serves_camera_queue(
+            recorder_settings(temporal_address="t:7233", camera_presign_key=short)
+        )
+    assert "shorter than" in caplog.text

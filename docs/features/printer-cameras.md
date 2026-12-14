@@ -368,7 +368,8 @@ Its video is the camera footage of its time range; no bytes are copied.
     It stays `EVENT` while the print runs and until its tail has passed.
   - `GET /api/v1/prints/footage/{printer_id}/index.m3u8?from=&to=`: the rewind, any range
     of a printer's footage of at most 6 hours; with no `to`, or one in the future, it runs
-    on to now as `EVENT`.
+    on to now as `EVENT`, and once now is more than 6 hours after `from` it is `VOD` up to
+    `from` + 6 hours.
   - `GET /api/v1/prints/footage/{printer_id}?from=&to=`: the spans with footage (no gap
     over 500 ms) in a range of at most 7 days, the last 24 hours by default, for the track
     under the camera.
@@ -399,7 +400,9 @@ Its video is the camera footage of its time range; no bytes are copied.
   `{from, to}`) freezes the video's bounds (`frozen_at`, `video_from`, `video_to`) and
   publishes `print.video.produced` (the ids, the bounds, the segment count, the duration and
   the gaps), on the same topics as `print.recording.ended`. It answers 409 `recording_open`
-  while the print runs; the same bounds again change nothing and publish nothing.
+  while the print runs, and 422 for bounds that start more than an hour before the print or
+  end more than an hour after it (`MaxVideoEdge`); the same bounds again change nothing and
+  publish nothing.
   `DELETE /api/v1/prints/recordings/{id}` sets `deleted_at` (204, again 204); its footage is
   then kept only as unused footage is.
 - **Settings** (Settings › Printing): `camera_print_lead_seconds` (30) and

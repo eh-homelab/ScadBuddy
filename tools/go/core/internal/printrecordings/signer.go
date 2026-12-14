@@ -3,6 +3,7 @@ package printrecordings
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -43,6 +44,13 @@ type signed struct {
 	ExpiresAt  time.Time `json:"expires_at"`
 }
 
+// flight is one batch's signing, which the same batch asked for meanwhile waits on.
+type flight struct {
+	done chan struct{}
+	got  signed
+	err  error
+}
+
 type cached struct {
 	url     string
 	expires time.Time
@@ -61,8 +69,9 @@ type CameraSigner struct {
 	// execute replaces the activity's run on Temporal, for a test.
 	execute func(ctx context.Context, input map[string]any, out any) error
 
-	mu    sync.Mutex
-	cache map[string]cached
+	mu       sync.Mutex
+	cache    map[string]cached
+	inflight map[string]*flight
 }
 
 // Sign gives each key's URL, signing only the keys with no cached URL that holds reuseFor.
@@ -89,7 +98,7 @@ func (s *CameraSigner) Sign(ctx context.Context, keys []string) ([]string, error
 		if sign == nil {
 			sign = s.sign
 		}
-		got, err := sign(ctx, ask)
+		got, err := s.shared(ctx, ask, sign)
 		if err != nil {
 			return nil, err
 		}
@@ -108,6 +117,41 @@ func (s *CameraSigner) Sign(ctx context.Context, keys []string) ([]string, error
 		s.mu.Unlock()
 	}
 	return urls, nil
+}
+
+// shared signs a batch once while it is being signed: a second load of the same uncached range
+// waits for the first one's activity rather than start its own.
+func (s *CameraSigner) shared(
+	ctx context.Context, keys []string, sign func(context.Context, []string) (signed, error),
+) (signed, error) {
+	h := sha256.New()
+	for _, k := range keys {
+		h.Write([]byte(k))
+		h.Write([]byte{0})
+	}
+	id := hex.EncodeToString(h.Sum(nil))
+	s.mu.Lock()
+	if f, ok := s.inflight[id]; ok {
+		s.mu.Unlock()
+		select {
+		case <-f.done:
+			return f.got, f.err
+		case <-ctx.Done():
+			return signed{}, ctx.Err()
+		}
+	}
+	f := &flight{done: make(chan struct{})}
+	if s.inflight == nil {
+		s.inflight = map[string]*flight{}
+	}
+	s.inflight[id] = f
+	s.mu.Unlock()
+	f.got, f.err = sign(ctx, keys)
+	s.mu.Lock()
+	delete(s.inflight, id)
+	s.mu.Unlock()
+	close(f.done)
+	return f.got, f.err
 }
 
 func (s *CameraSigner) sign(ctx context.Context, keys []string) (signed, error) {

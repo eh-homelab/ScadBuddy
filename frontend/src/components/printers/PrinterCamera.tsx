@@ -130,16 +130,15 @@ function CameraLive({ printer, aside }: { printer: PrinterNow; aside?: ReactNode
   const [attempt, setAttempt] = useState(0)
   const [rewound, setRewound] = useState<{ at: Date; src: string; open: boolean } | null>(null)
   const restart = useCallback(() => setAttempt((count) => count + 1), [])
-  const recorded = rewound
   return (
     <CameraLayout
       stream={
         <>
-          {recorded ? (
+          {rewound ? (
             <RecordedPlayer
-              key={recorded.src}
-              src={recorded.src}
-              live={recorded.open}
+              key={rewound.src}
+              src={rewound.src}
+              live={rewound.open}
               label={`Recorded camera of ${printer.name}`}
             />
           ) : (

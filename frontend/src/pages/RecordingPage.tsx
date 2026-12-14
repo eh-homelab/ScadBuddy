@@ -47,9 +47,9 @@ const LINK_TEXT: Record<PrintRecordingLink['kind'], string> = {
  * #7329 — one print recording: the camera video of a job the printer ran, its facts, what it
  * was found to be, "Keep this video" (the produce: the video's bounds are frozen, so a later
  * change of the lead or tail setting leaves them) and Delete. A deleted recording's footage is
- * kept only as long as unused footage is.
+ * kept only as long as unused footage is. The page scrolls in its own box, as the app's other
+ * pages do (`e2e/page-scroll.spec.ts`).
  */
-/** The page scrolls in its own box, as the app's other pages do (`e2e/page-scroll.spec.ts`). */
 export function RecordingPage() {
   return (
     <div className="h-full overflow-y-auto">

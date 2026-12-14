@@ -143,6 +143,12 @@ func TestTheRewindIsAnyRangeOfAPrintersFootage(t *testing.T) {
 			t.Errorf("%s: %d", bad, code)
 		}
 	}
+	// An open range more than 6 hours long closes at from + 6 hours, not a 422 on a reload.
+	if code := send(t, pool, signer, http.MethodGet, "/api/v1/prints/footage/"+h2c+
+		"/index.m3u8?from=2026-12-02T09:00:00Z", "", &body); code != 200 ||
+		!strings.Contains(body, "VOD") || !strings.HasSuffix(body, "#EXT-X-ENDLIST\n") {
+		t.Fatal(code, body)
+	}
 	var got Footage
 	send(t, pool, signer, http.MethodGet, "/api/v1/prints/footage/"+h2c+
 		"?from=2026-12-02T09:00:00Z&to=2026-12-02T13:00:00Z", "", &got)
@@ -187,6 +193,11 @@ func TestAProducedVideoIsFrozenOnceAndADeleteHidesIt(t *testing.T) {
 	}
 	if code := send(t, pool, nil, http.MethodPost, listPath+"/"+open+"/video", "", nil); code != 409 {
 		t.Errorf("a print still running: %d", code)
+	}
+	for _, body := range []string{`{"from":"2026-12-02T08:59:59Z"}`, `{"to":"2026-12-02T13:00:01Z"}`} {
+		if code := send(t, pool, nil, http.MethodPost, listPath+"/"+done+"/video", body, nil); code != 422 {
+			t.Errorf("bounds over an hour past the print, %s: %d", body, code)
+		}
 	}
 	if code := send(t, pool, nil, http.MethodPost, listPath+"/"+done+"/video", `{"nope":1}`, nil); code != 422 {
 		t.Errorf("a bad body: %d", code)

@@ -81,6 +81,7 @@ from scadbuddy.camera.follow import ChangeFollower
 from scadbuddy.camera.mediamtx import MediaMtx, MediaMtxError, relay_source, why
 from scadbuddy.camera.models import CameraSource, LeaseAnswer, SegmentIn
 from scadbuddy.camera.mp4 import init_span, segment_start
+from scadbuddy.camera.presign_seal import MIN_SECRET_CHARS
 from scadbuddy.camera.process import (
     CHECK_BUDGET,
     HEALTH_PORT,
@@ -1217,10 +1218,8 @@ async def run(settings: RecorderSettings, stop: asyncio.Event | None = None) -> 
         )
         follower = asyncio.create_task(follow.run())
         logger.info("camera recorder %s running", settings.camera_recorder_name)
-        if settings.temporal_address and settings.camera_presign_key is not None:
+        if serves_camera_queue(settings):
             camera_queue = asyncio.create_task(serve_camera_queue(settings, stop))
-        elif settings.temporal_address:
-            logger.warning("no SCADBUDDY_CAMERA_PRESIGN_KEY: the camera queue is not served")
         await stop.wait()
     finally:
         if camera_queue is not None:
@@ -1241,6 +1240,25 @@ async def run(settings: RecorderSettings, stop: asyncio.Event | None = None) -> 
 
 #: The wait before the `camera` queue's worker connects again after Temporal failed it.
 CAMERA_QUEUE_RETRY_S: Final = 10.0
+
+
+def serves_camera_queue(settings: RecorderSettings) -> bool:
+    """Whether the recorder serves the ``camera`` queue: a Temporal address and a presign key
+    long enough for ``presign_seal.seal_key``. Without them it records only, with a warning."""
+    if not settings.temporal_address:
+        return False
+    key = settings.camera_presign_key
+    if key is None:
+        logger.warning("no SCADBUDDY_CAMERA_PRESIGN_KEY: the camera queue is not served")
+        return False
+    if len(key.get_secret_value()) < MIN_SECRET_CHARS:
+        logger.warning(
+            "SCADBUDDY_CAMERA_PRESIGN_KEY is shorter than %d characters: "
+            "the camera queue is not served",
+            MIN_SECRET_CHARS,
+        )
+        return False
+    return True
 
 
 async def serve_camera_queue(

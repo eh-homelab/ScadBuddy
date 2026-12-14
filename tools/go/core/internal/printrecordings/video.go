@@ -27,6 +27,9 @@ const (
 	// MaxVideo is the longest print video a playlist names: a recording longer than this
 	// plays its first MaxVideo.
 	MaxVideo = 72 * time.Hour
+	// MaxVideoEdge is how far a produced video may start before its print or end after it:
+	// the lead and tail settings' highest value (secondsSetting).
+	MaxVideoEdge = time.Hour
 	// MaxFootageWindow is the longest range the footage spans cover.
 	MaxFootageWindow = 7 * 24 * time.Hour
 	// settle is how long after a recording's end plus tail its playlist stays EVENT, so the
@@ -307,6 +310,12 @@ func produce(r *http.Request, pool *pgxpool.Pool) (any, error) {
 		}
 		if !videoTo.After(videoFrom) || videoTo.Sub(videoFrom) > MaxVideo {
 			return invalid("to", "a video ends after it starts and is at most 72 hours")
+		}
+		if videoFrom.Before(started.Add(-MaxVideoEdge)) {
+			return invalid("from", "a video starts at most an hour before its print")
+		}
+		if videoTo.After(ended.Add(MaxVideoEdge)) {
+			return invalid("to", "a video ends at most an hour after its print")
 		}
 		if frozenFrom != nil && frozenFrom.Equal(videoFrom) && frozenTo.Equal(videoTo) {
 			return nil

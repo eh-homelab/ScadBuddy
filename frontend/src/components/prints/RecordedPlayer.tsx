@@ -54,8 +54,12 @@ export function RecordedPlayer({
   const [problem, setProblem] = useState<string | null>(null)
   const [at, setAt] = useState<Date | null>(null)
   const [attempt, setAttempt] = useState(0)
+  // The player reads `live` when it starts; a change (the print ended) keeps the player and
+  // its position, and hls.js follows the playlist's own ENDLIST.
   const liveRef = useRef(live)
-  liveRef.current = live
+  useEffect(() => {
+    liveRef.current = live
+  }, [live])
 
   useEffect(() => {
     const element = video.current
