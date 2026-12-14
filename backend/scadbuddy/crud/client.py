@@ -34,8 +34,10 @@ module imports no database code (`crud/wire.py`, `auth/service_auth.py`).
   timed out reading the answer within that budget, not ``unavailable_budget``, unless
   the call names a ``budget``. The workers' clients take `READ_BUDGET`. Inside a Temporal
   activity that budget ends `ACTIVITY_MARGIN` before the activity's start-to-close
-  timeout, never before ``unavailable_budget``: the read's end is then the activity's
-  `CrudUnavailableError`, not Temporal's timeout (#10297).
+  timeout, never before ``unavailable_budget``, and a try started before that end has
+  its timeout cut to end there too: the read's end is then the activity's
+  `CrudUnavailableError`, not Temporal's timeout (#10297). The time left of the
+  activity is read on the client's ``wall`` clock.
 - ``timeout`` on a request replaces the client's per-request timeout for a route that
   answers later by design (a flow Reset waits on Temporal under the run's lock).
   ``budget`` replaces ``unavailable_budget`` for a call that must end inside a bound of
@@ -180,16 +182,16 @@ def activity_key(ordinal: int, namespace: str | None = None) -> str:
     return hashlib.sha256(material.encode()).hexdigest()
 
 
-def _activity_left() -> float | None:
-    """Seconds left of the running activity's start-to-close time: None outside an
-    activity, or for one with no such bound."""
+def _activity_left(now: datetime) -> float | None:
+    """Seconds left at ``now`` of the running activity's start-to-close time: None
+    outside an activity, or for one with no such bound."""
     if not activity.in_activity():
         return None
     info = activity.info()
     if info.start_to_close_timeout is None:
         return None
     ends = info.started_time + info.start_to_close_timeout
-    return (ends - datetime.now(UTC)).total_seconds()
+    return (ends - now).total_seconds()
 
 
 def _area(path: str) -> str:
@@ -221,11 +223,15 @@ class _Call:
             if budget is None and owner._read_budget is not None and safe
             else self._deadline
         )
-        left = _activity_left()
+        #: Where a try of a read the activity's end cut short must end (`try_timeout`).
+        self._activity_ends: float | None = None
+        left = _activity_left(owner._wall())
         if left is not None and self._read_deadline > self._deadline:
-            self._read_deadline = max(
-                self._deadline, min(self._read_deadline, now + left - ACTIVITY_MARGIN)
-            )
+            ends = now + left - ACTIVITY_MARGIN
+            # Never below ``unavailable_budget``: a short activity keeps its tries whole.
+            if self._deadline < ends < self._read_deadline:
+                self._activity_ends = ends
+            self._read_deadline = max(self._deadline, min(self._read_deadline, ends))
         #: Whether the last try was taken by the API and timed out reading its answer.
         self.read_timed_out = False
         self._attempt = 0
@@ -290,6 +296,21 @@ class _Call:
         self.read_timed_out = isinstance(error, httpx.ReadTimeout)
         self.observe("transport", started)
 
+    def try_timeout(self, timeout: float | httpx.Timeout | None) -> float | httpx.Timeout | None:
+        """The next try's timeout: ``timeout`` (None is the client's), cut so that a
+        try started before the activity's end, less `ACTIVITY_MARGIN`, ends there."""
+        if self._activity_ends is None:
+            return timeout
+        left = self._activity_ends - self._owner._clock()
+        if left <= 0:
+            return timeout
+        given = httpx.Timeout(self._owner._timeout if timeout is None else timeout)
+        cut = {
+            part: left if value is None else min(value, left)
+            for part, value in given.as_dict().items()
+        }
+        return httpx.Timeout(**cut)
+
     def delay(self) -> float:
         """The wait before the next try; raises once the budget is spent."""
         deadline = self._deadline
@@ -321,6 +342,7 @@ class _Base:
         read_budget: float | None = None,
         backoff: float = BACKOFF_FIRST,
         clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._caller = caller
@@ -331,6 +353,7 @@ class _Base:
         self._read_budget = read_budget
         self._backoff = backoff
         self._clock = clock
+        self._wall = wall
 
     @staticmethod
     def _kwargs(
@@ -438,6 +461,7 @@ class CrudClient(_Base):
             read_budget=self._read_budget,
             backoff=self._backoff,
             clock=self._clock,
+            wall=self._wall,
         )
 
     async def request(
@@ -464,7 +488,9 @@ class CrudClient(_Base):
                 response = await (fresh or self._http).request(
                     method,
                     path,
-                    **self._kwargs(json, idempotency_key, timeout, headers, content, upload),
+                    **self._kwargs(
+                        json, idempotency_key, call.try_timeout(timeout), headers, content, upload
+                    ),
                 )
             except httpx.TransportError as error:
                 call.failed(error, started)
@@ -504,7 +530,10 @@ class CrudClient(_Base):
                 # decode a gzipped body to more bytes than that length declares.
                 plain = {"Accept-Encoding": "identity", **(headers or {})}
                 sent = http.build_request(
-                    method, path, params=params, **self._kwargs(None, None, timeout, plain, content)
+                    method,
+                    path,
+                    params=params,
+                    **self._kwargs(None, None, call.try_timeout(timeout), plain, content),
                 )
                 response = await http.send(sent, stream=True)
             except httpx.TransportError as error:
@@ -576,7 +605,9 @@ class CrudSyncClient(_Base):
             fresh = self._build() if call.take_fresh_connection() else None
             try:
                 response = (fresh or self._http).request(
-                    method, path, **self._kwargs(json, idempotency_key, timeout, headers)
+                    method,
+                    path,
+                    **self._kwargs(json, idempotency_key, call.try_timeout(timeout), headers),
                 )
             except httpx.TransportError as error:
                 call.failed(error, started)

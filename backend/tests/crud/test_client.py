@@ -454,7 +454,8 @@ def test_a_calls_budget_replaces_the_clients() -> None:
 
 class _SlowApi:
     """An API that takes each try and answers ``slow`` of them late: each such try ends
-    in `httpx.ReadTimeout` after the client's 10 s, on the fake clock."""
+    in `httpx.ReadTimeout` after its read timeout (the client's 10 s unless cut), on the
+    fake clock."""
 
     def __init__(self, clock: FakeClock, slow: int, last: httpx.Response) -> None:
         self.clock = clock
@@ -465,9 +466,13 @@ class _SlowApi:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.methods.append(request.method)
         if len(self.methods) <= self.slow:
-            self.clock.now += 10.0
+            self.clock.now += request.extensions["timeout"]["read"]
             raise httpx.ReadTimeout("slow")
         return self.last
+
+
+#: The wall clock's reading at the fake clock's 0, for a client in a fake activity.
+WALL = datetime(2026, 12, 14, tzinfo=UTC)
 
 
 def _read_budget_client(api: _SlowApi, read_budget: float | None) -> CrudClient:
@@ -481,6 +486,7 @@ def _read_budget_client(api: _SlowApi, read_budget: float | None) -> CrudClient:
         backoff=0.25,
         clock=api.clock,
         sleep=api.clock.sleep,
+        wall=lambda: WALL + timedelta(seconds=api.clock.now),
     )
 
 
@@ -526,7 +532,7 @@ async def test_only_a_safe_read_with_no_bound_of_its_own_takes_the_read_budget(
 
 
 async def _read_in_activity(
-    start_to_close: float, slow: int
+    start_to_close: float, slow: int, attempt: int = 1
 ) -> tuple[_SlowApi, BaseException | None]:
     """A safe read of a worker's client in an activity started now with ``start_to_close``
     seconds, against an API that answers its first ``slow`` tries late."""
@@ -535,7 +541,8 @@ async def _read_in_activity(
     env = ActivityEnvironment()
     env.info = dataclasses.replace(
         env.info,
-        started_time=datetime.now(UTC),
+        attempt=attempt,
+        started_time=WALL,
         start_to_close_timeout=timedelta(seconds=start_to_close),
     )
 
@@ -552,13 +559,16 @@ async def _read_in_activity(
         await client.aclose()
 
 
-async def test_a_safe_read_in_an_activity_ends_before_the_activity_does() -> None:
+# A retried attempt's `started_time` is its own start, so it gets a whole window too.
+@pytest.mark.parametrize("attempt", [1, 3])
+async def test_a_safe_read_in_an_activity_ends_before_the_activity_does(attempt: int) -> None:
     """#10297: a read still trying when its activity's start-to-close runs out is timed
-    out by Temporal; it ends as `CrudUnavailableError` `ACTIVITY_MARGIN` before."""
-    api, failed = await _read_in_activity(40.0, slow=5)
+    out by Temporal; it ends as `CrudUnavailableError` `ACTIVITY_MARGIN` before, its last
+    try cut short to end there too."""
+    api, failed = await _read_in_activity(40.0, slow=5, attempt=attempt)
     assert failed is not None
     assert len(api.methods) == 4
-    assert api.clock.now <= 40.0 - ACTIVITY_MARGIN + 10.0
+    assert api.clock.now == pytest.approx(40.0 - ACTIVITY_MARGIN)
 
 
 async def test_a_long_activity_keeps_the_whole_read_budget() -> None:
