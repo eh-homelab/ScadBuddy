@@ -548,6 +548,11 @@ keeps everything.
   rows whose objects are gone; the next pass deletes those rows. An object that is already
   gone is not an error. The orphan pass lists objects under `camera/` older than one day
   that have no row and deletes them.
+  As built (#7333, 2026-12-14): the sweep runs in Go core (`tools/go/core/internal/camerafootage`)
+  on two Temporal Schedules of its own, not in `Housekeeping`, because the index's SQL belongs to
+  the CRUD service and new backend work is Go (#7667). Core asks the recorders, which alone hold
+  the bucket's keys, to delete and list through the sealed activities `camera_delete` and
+  `camera_list` (`docs/features/printer-cameras.md` "Footage retention").
 - Deleting a print releases its segments to the unused-footage rule.
 
 ### 6.7 Live view

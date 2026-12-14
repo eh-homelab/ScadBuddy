@@ -105,7 +105,8 @@ func TestTheConfigNeedsAnAddressAndHasItsDefaults(t *testing.T) {
 	c, err := FromEnv(func(k string) string { return map[string]string{"SCADBUDDY_TEMPORAL_ADDRESS": "temporal:7233"}[k] })
 	if err != nil || c != (Config{Address: "temporal:7233", Namespace: "scadbuddy", InventoryQueue: "inventory",
 		FilamentPresetsQueue: "filament-presets", LibraryQueue: "library", DevicesQueue: "devices", FleetQueue: "fleet",
-		CustomerFilesQueue: "customer-files", CameraQueue: "camera"}) {
+		CustomerFilesQueue: "customer-files", CameraQueue: "camera",
+		CameraFootageQueue: "camera-footage"}) {
 		t.Fatalf("%+v %v", c, err)
 	}
 	c, err = FromEnv(func(k string) string {
@@ -113,10 +114,10 @@ func TestTheConfigNeedsAnAddressAndHasItsDefaults(t *testing.T) {
 			"SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY": "q", "SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS": "p",
 			"SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY": "l", "SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES": "d",
 			"SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET": "f", "SCADBUDDY_TEMPORAL_TASK_QUEUE_CUSTOMER_FILES": "c",
-			"SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA": "v"}[k]
+			"SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA": "v", "SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA_FOOTAGE": "w"}[k]
 	})
 	if err != nil || c != (Config{Address: "t:1", Namespace: "ns", InventoryQueue: "q", FilamentPresetsQueue: "p", LibraryQueue: "l",
-		DevicesQueue: "d", FleetQueue: "f", CustomerFilesQueue: "c", CameraQueue: "v"}) {
+		DevicesQueue: "d", FleetQueue: "f", CustomerFilesQueue: "c", CameraQueue: "v", CameraFootageQueue: "w"}) {
 		t.Fatalf("%+v %v", c, err)
 	}
 	if _, err := Client(c, nil, nil); err != nil {

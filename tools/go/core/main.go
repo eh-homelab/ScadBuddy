@@ -42,6 +42,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobs"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/camerafootage"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/camerarelay"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/changes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
@@ -452,6 +453,40 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	} else if fleetFilesArea {
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the fleet uploads' retention does not run, " +
 			"so the fleet's transcripts and session files are never deleted")
+	}
+	// The camera footage's retention (#7333): core decides what goes, and the recorders, which
+	// alone hold the camera bucket's keys, delete it through sealed activities on their camera
+	// queue. With the area print-recordings, Temporal's address and the presign secret, core runs
+	// the camera-footage worker and keeps its two Schedules.
+	if printRecordingsArea && temporal != nil && presignKey != nil {
+		footageKey, err := camerafootage.FootageKey(env("SCADBUDDY_CAMERA_PRESIGN_KEY"))
+		if err != nil {
+			return fmt.Errorf("SCADBUDDY_CAMERA_PRESIGN_KEY: %w", err)
+		}
+		sweep := &camerafootage.Sweep{Pool: pool, Meter: tel.Meter(), Recorder: &camerafootage.CameraRecorder{
+			Client: temporalClient, Queue: temporal.CameraQueue, Key: footageKey,
+		}}
+		slog.Info("the camera footage's retention runs on Schedules", "queue", temporal.CameraFootageQueue)
+		stopWorkers = append(stopWorkers, startWorker(ctx, "camera-footage", health, func() worker.Worker {
+			w := worker.New(temporalClient, temporal.CameraFootageQueue, worker.Options{})
+			camerafootage.Register(w, sweep)
+			return w
+		}))
+		// As the devices Schedule's keeper: the drain waits for it.
+		scheduled := make(chan struct{})
+		go func() {
+			defer close(scheduled)
+			camerafootage.KeepSchedules(ctx, temporalClient, temporal.CameraFootageQueue, 30*time.Second)
+		}()
+		stopWorkers = append(stopWorkers, func(drain context.Context) {
+			select {
+			case <-scheduled:
+			case <-drain.Done():
+			}
+		})
+	} else if printRecordingsArea {
+		slog.Warn("no Temporal address or SCADBUDDY_CAMERA_PRESIGN_KEY: the camera footage's retention " +
+			"does not run, so no footage is deleted")
 	}
 	if fleetLoginsArea && temporal != nil {
 		slog.Info("the expired tmux sends' texts are cleared on a Schedule",

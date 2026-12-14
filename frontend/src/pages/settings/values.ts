@@ -456,6 +456,15 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     }
     return seconds
   }
+  // #7333 — empty keeps all footage, which beats the deployment's value until it is reset.
+  if (name === 'camera_footage_retention_seconds' || name === 'camera_print_video_retention_seconds') {
+    if (raw.trim() === '') return null
+    const seconds = Number(raw)
+    if (!Number.isInteger(seconds) || seconds < DAY_SECONDS || seconds > RETENTION_MAX_DAYS * DAY_SECONDS) {
+      return { problem: `Enter at least ${DAY_SECONDS} seconds (a day), or leave it empty to keep all footage.` } satisfies Problem
+    }
+    return seconds
+  }
   const kind = SPECS[name]?.kind ?? extraSpecs(settings).find((spec) => spec.name === name)?.kind
   if (kind === 'bool') return raw === 'true'
   if (kind === 'json') {

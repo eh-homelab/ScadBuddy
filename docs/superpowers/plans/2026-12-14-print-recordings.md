@@ -182,7 +182,7 @@ Spec §6.6, §8 D3 and D10, §9 phase 5. After PR B (#10515), on its settings an
   day, run when core serves the area `print-recordings` with Temporal and
   `SCADBUDDY_CAMERA_PRESIGN_KEY`.
 - **Who deletes: the recorders.** Only they hold the camera bucket's keys (D10). Two new
-  activities on the `camera` queue, `camera_delete` (at most 1000 keys, S3 DeleteObjects) and
+  activities on the `camera` queue, `camera_delete` (at most 1000 keys, one S3 DeleteObject each, 16 at a time: Spaces and the blob store take single deletes) and
   `camera_list` (one ListObjectsV2 page under `<prefix>/camera/`). Core runs each as a
   Standalone Activity, as it runs `camera_presign`.
 - **How a delete is authorised.** Every Temporal client of the namespace, the render worker

@@ -1496,6 +1496,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `tests/fixtures/camera-presign-seal-vectors.json`, written with
   `UPDATE_CAMERA_PRESIGN_SEAL_VECTORS=1`, read by Go's `seal_test.go`), because any Temporal
   client of the namespace, the render worker among them, can start or read an activity there.
+  The same worker serves `footage.py` `camera_delete` and `camera_list`, which delete and list
+  the camera folder's segment objects for core's footage retention (#7333,
+  `tools/go/core/internal/camerafootage`); they refuse a segment younger than a day
+  (`MIN_AGE_S`). Their envelope is `footage_seal.py`, under a key of its own label and with the
+  activity's name in the associated data (vectors `tests/fixtures/camera-footage-seal-vectors.json`,
+  written with `UPDATE_CAMERA_FOOTAGE_SEAL_VECTORS=1`).
   Tests: `tests/camera/` (the real-MediaMTX e2e `test_e2e_mediamtx.py` needs MediaMTX and
   ffmpeg, which the `test` stage has; locally it fetches the pinned MediaMTX itself).
 - Agent fleet chat (spec `docs/superpowers/specs/2026-11-25-agent-fleet-messaging-design.md`):
