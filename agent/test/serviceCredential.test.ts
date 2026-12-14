@@ -663,8 +663,8 @@ describe('watchCredential', () => {
     }
   })
 
-  // #10510: a wait as long as the interval ran into the next tick, which the check still running
-  // dropped, so onLost came one interval late.
+  // #10510: a wait as long as the interval runs into the next tick, which the running check drops,
+  // so onLost would come one interval late.
   it('waits at most half the interval, so the first check past lostAfterMs calls onLost', async () => {
     vi.useFakeTimers()
     try {
