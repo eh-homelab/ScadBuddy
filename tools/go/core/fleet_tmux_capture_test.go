@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"net/http"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
 )
@@ -247,4 +250,73 @@ func TestAClosedViewsAnswerGoesWithTheNextRead(t *testing.T) {
 	l.sql(`UPDATE fleet_machine_commands SET done_at = now() - interval '31 seconds' WHERE state = 'done'`)
 	expect(t, l.paneCaptureFrom(l.cookie, s, open).body["state"], "waiting")
 	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE text IS NOT NULL`), 0)
+}
+
+// #10512: reads of one pane from many views at once queue no more than capturesInFlightMax
+// captures: mayCommand's lock on the machine's row orders them.
+func TestReadsAtOnceKeepTheCapturesInFlightCap(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_send")
+	s := uuid()
+	l.inTmux(s)
+	for i := 0; i < 3; i++ {
+		l.paneCaptureFrom(l.cookie, s, uuid())
+	}
+	views := make([]string, 3)
+	for i := range views {
+		views[i] = uuid()
+	}
+	// The reads queue up behind this lock, which their first write of the commands waits on, and
+	// go on together once it is let go: with nothing that orders them, each would count the same
+	// three captures in flight and queue one.
+	held, err := l.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(context.Background())
+	if _, err := held.Exec(t.Context(), `LOCK TABLE fleet_machine_commands IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	statuses := make([]int, len(views))
+	var wg sync.WaitGroup
+	for i, view := range views {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			statuses[i] = l.paneCaptureFrom(l.cookie, s, view).status
+		}()
+	}
+	for deadline := time.Now().Add(10 * time.Second); l.count(`SELECT count(*) FROM pg_stat_activity
+		WHERE datname = current_database() AND wait_event_type = 'Lock'`) < len(views); {
+		if time.Now().After(deadline) {
+			t.Fatal("the reads never all waited")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := held.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	for _, status := range statuses {
+		expect(t, status, 200)
+	}
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE kind = 'capture'`), 4)
+}
+
+// #10512: a view whose answered capture another view deleted after closedViewAfter (a hidden or
+// slow tab) reads again and is answered waiting, with a new capture queued for it.
+func TestAViewWhoseAnswerWasDeletedAsksAgain(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_send")
+	s := uuid()
+	l.inTmux(s)
+	hidden, shown := uuid(), uuid()
+	l.paneCaptureFrom(l.cookie, s, hidden)
+	expect(t, l.answerCaptures("on screen"), 1)
+	l.sql(`UPDATE fleet_machine_commands SET done_at = now() - interval '31 seconds' WHERE state = 'done'`)
+	expect(t, l.paneCaptureFrom(l.cookie, s, shown).body["state"], "waiting")
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE text IS NOT NULL`), 0)
+	expect(t, l.paneCaptureFrom(l.cookie, s, hidden).body["state"], "waiting")
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE kind = 'capture' AND state = 'pending'
+		AND view_id = '`+hidden+`'`), 1)
 }

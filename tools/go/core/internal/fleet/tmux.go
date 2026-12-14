@@ -68,8 +68,8 @@ const (
 	// capturesInFlightMax bounds one person's captures of one pane that wait for fleetd, over
 	// every view: a reload makes a new view, and while fleetd is offline each would queue one.
 	capturesInFlightMax = 4
-	// closedViewAfter is how long another view's answered capture waits for its view: an open
-	// Terminal tab reads every 2 s (the frontend's PANE_POLL_MS), so an older one is a closed tab's.
+	// closedViewAfter is how long another view's answered capture waits for its view: a shown
+	// Terminal tab reads every 2 s (the frontend's PANE_POLL_MS), so an older one is a closed or hidden tab's.
 	closedViewAfter = 30 * time.Second
 )
 
@@ -445,7 +445,9 @@ type paneView struct {
 // of its own), deleting it and its text, and asks fleetd for the next one unless one is in flight,
 // capturesInFlightMax of this person's views' are, or the machine's queue is full. So two views of
 // one pane each get every frame they asked for. It also deletes this person's answered captures of
-// the pane that another view left for closedViewAfter, with their text: a closed tab's.
+// the pane that another view left for closedViewAfter, with their text: a closed or hidden tab's.
+// mayCommand's lock on the machine's row orders the reads of one machine, so reads at once never
+// queue past capturesInFlightMax (TestReadsAtOnceKeepTheCapturesInFlightCap).
 // The pane's text is never logged or audited.
 func (s *tmuxCommands) capture(r *http.Request) (any, error) {
 	principal, err := person(r.Context())
