@@ -102,6 +102,13 @@ def approve(client: TestClient, trigger_id: str, spec: dict[str, Any] | None = N
 _TRIGGERED: dict[str, float] = {}
 
 
+@pytest.fixture(autouse=True)
+def _forget_triggers() -> Iterator[None]:
+    """Each test's trigger times stay in that test."""
+    yield
+    _TRIGGERED.clear()
+
+
 def fire(reaper: WorkflowReaper, client: TestClient, trigger_id: str) -> dict[str, Any]:
     """Trigger the Schedule now, and the fire it made once it is decided."""
     before = len(view(client, trigger_id)["fires"])
