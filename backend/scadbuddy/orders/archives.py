@@ -749,10 +749,10 @@ async def copy_in(
         same = next((a for a in existing if a.sha256 == copied.sha256 and a.role == role), None)
         if same is not None:
             return same
-        with claims.open(copied.sha256) as handle:
-            head = handle.read(attachments.SNIFF_BYTES)
-        kind, media_type = attachments.sniff(head, copied.filename)
         try:
+            with claims.open(copied.sha256) as handle:
+                head = handle.read(attachments.SNIFF_BYTES)
+            kind, media_type = attachments.sniff(head, copied.filename)
             key = await attachments.keep(blobs, claims, copied.sha256, copied.sha256)
         except ClaimGoneError as error:
             raise ApiError(

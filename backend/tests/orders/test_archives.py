@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 
 import psycopg
 import pytest
@@ -1507,6 +1507,45 @@ async def test_a_store_error_while_keeping_a_copy_is_no_swept_claim(
             by=BY,
             limit=1 << 20,
         )
+    assert shop.rows.attachments(order.id) == []
+
+
+async def test_a_claim_swept_before_the_sniff_is_a_swept_claim(
+    shop: Shop,
+    pool: PgPool,
+    tmp_path: Path,
+    blobs: CachedBlobStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10606: a sweep caught at the sniff read answers the same 409 as one caught at
+    the keep, never a 500."""
+    order, item, attempt, _ = printed(shop, pool)
+    claims = ClaimStore(tmp_path / "claims")
+    real_open = claims.open
+
+    def swept_open(name: str) -> BinaryIO:
+        (claims.root / name).unlink()
+        return real_open(name)
+
+    monkeypatch.setattr(claims, "open", swept_open)
+    with pytest.raises(ApiError) as refused:
+        await copy_in(
+            store=shop.rows,
+            lifecycle=shop.lifecycle,
+            integrations=Archives(facts(81)),
+            blobs=blobs,
+            claims=claims,
+            order_id=order.id,
+            item_id=item.id,
+            fulfilment_id=attempt.id,
+            archive_id=81,
+            what="finished_photo",
+            name=None,
+            by=BY,
+            limit=1 << 20,
+        )
+    assert refused.value.status == 409
+    assert "swept before it was kept" in refused.value.detail
     assert shop.rows.attachments(order.id) == []
 
 

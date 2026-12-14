@@ -61,6 +61,14 @@ def test_a_link_into_a_missing_directory_is_no_gone_claim(tmp_path: Path) -> Non
         claims.link(name, tmp_path / "absent" / "linked")
 
 
+def test_a_link_of_a_gone_claim_into_a_missing_directory_is_a_gone_claim(tmp_path: Path) -> None:
+    """#10606: with the claim and the target directory both missing, the claim's loss
+    is the error a caller answers."""
+    name = hashlib.sha256(b"x").hexdigest()
+    with pytest.raises(ClaimGoneError):
+        ClaimStore(tmp_path / "claims").link(name, tmp_path / "missing" / "linked")
+
+
 @pytest.mark.parametrize("bad", ["../x", "a/b", "", "..", "ab" * 31 + "/."])
 def test_a_name_that_is_not_a_digest_is_refused(tmp_path: Path, bad: str) -> None:
     with pytest.raises(ValueError):
