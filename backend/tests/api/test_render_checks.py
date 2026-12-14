@@ -92,6 +92,7 @@ def _begin(client: TestClient, output_id: str) -> str:
         output_id,
         retry_after=checks_module.RETRY_FAILED_AFTER,
         attempts=checks_module.FAILED_ATTEMPTS,
+        mismatch_attempts=checks_module.MISMATCH_ATTEMPTS,
     )
     return sha256
 
@@ -476,7 +477,7 @@ def test_an_answer_of_another_analysis_version_is_measured_again(
         _check_now(remote_client, output_id)
         check = _ok(remote_client.get(f"{CHECKS}/{output_id}"))["check"]
         assert (check["state"], check["detail"]) == ("failed", "version_mismatch")
-    # Each such retry is logged: it has no ceiling.
+    # Each such retry is logged.
     waits = [
         row
         for row in caplog.records
@@ -489,3 +490,44 @@ def test_an_answer_of_another_analysis_version_is_measured_again(
     monkeypatch.setattr(mesh_check, "ANALYSIS_VERSION", ANALYSIS_VERSION)
     _check_now(remote_client, output_id)
     assert _ended(remote_client, output_id, timeout=60.0)["check"]["state"] == "clean"
+
+
+def test_a_check_of_another_analysis_version_stops_at_its_own_ceiling(
+    remote_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#10256: a worker that stays on another version does not start a check of the
+    file for ever. Past `MISMATCH_ATTEMPTS` retries the check stays failed, the sweep
+    lists it no more, and the last retry logs an error."""
+    from scadbuddy.workflows import mesh_check
+
+    def unique(path: Path) -> None:
+        box = trimesh.creation.box(extents=(10, 10, 5 + int.from_bytes(os.urandom(2)) / 1000))
+        write_bambu_3mf([ColourPart(1, "Color 1", "#FF0000", box)], path, thumbnails=None)
+
+    created = remote_client.post(
+        "/api/v1/models", json={"name": "Widget", "source": "width = 10;\n"}, headers=press()
+    )
+    output_id = _unchecked_output(remote_client, _ok(created, 201)["slug"], unique)
+    monkeypatch.setattr(mesh_check, "ANALYSIS_VERSION", ANALYSIS_VERSION + 1)
+    monkeypatch.setattr(checks_module, "RETRY_FAILED_AFTER", timedelta(0))
+    monkeypatch.setattr(checks_module, "MISMATCH_ATTEMPTS", 1)
+    for _ in range(2):
+        _check_now(remote_client, output_id)
+        check = _ok(remote_client.get(f"{CHECKS}/{output_id}"))["check"]
+        assert (check["state"], check["detail"]) == ("failed", "version_mismatch")
+    stopped = [
+        row
+        for row in caplog.records
+        if "is not begun again" in row.getMessage() and getattr(row, "output", None) == output_id
+    ]
+    assert [row.levelname for row in stopped] == ["ERROR"]
+    store = _checks(remote_client).store
+    assert output_id not in store.failed(timedelta(0), checks_module.FAILED_ATTEMPTS, 1, 1000)
+
+    # The worker answers at this version again: the check is not begun, so it stays failed.
+    monkeypatch.setattr(mesh_check, "ANALYSIS_VERSION", ANALYSIS_VERSION)
+    _check_now(remote_client, output_id)
+    check = _ok(remote_client.get(f"{CHECKS}/{output_id}"))["check"]
+    assert (check["state"], check["detail"]) == ("failed", "version_mismatch")

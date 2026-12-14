@@ -536,9 +536,10 @@ runs:
   `RETRY_FAILED_AFTER` and until it was begun `FAILED_ATTEMPTS` times
   (`render_checks.attempts`). A file whose analyses are too large to carry
   (`too_large`) is not begun again. A worker of another build that answers at another
-  `ANALYSIS_VERSION` gives `version_mismatch`, a failure that is begun again however
-  many times it was begun (`render_checks/store.py` `NOT_COUNTED`), and the
-  next attempt starts a new run and does not read the old answer
+  `ANALYSIS_VERSION` gives `version_mismatch`, a failure that uses up no attempt
+  (`render_checks/store.py` `NOT_COUNTED`): it is begun again until it was begun again
+  `MISMATCH_ATTEMPTS` times (`render_checks.mismatch_attempts`), and the last one logs
+  an error. The next attempt starts a new run and does not read the old answer
   (`RenderChecks._on_worker`).
 
 **The notice.** The frontend reads `GET /render-checks` as one more "Needs you" source
