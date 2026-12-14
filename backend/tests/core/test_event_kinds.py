@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import pytest
 from pydantic import BaseModel
 
@@ -47,10 +49,15 @@ class _Facts(BaseModel):
     slug: str
 
 
-def _spec(kind: str = "x.y", **changes: object) -> EventKindSpec:
-    fields: dict[str, object] = {"kind": kind, "label": "X", "facts": None}
-    fields.update(changes)
-    return EventKindSpec(**fields)  # type: ignore[arg-type]
+def _spec(
+    kind: str = "x.y",
+    *,
+    facts: type[BaseModel] | None = None,
+    subjects: Mapping[str, str] | None = None,
+    matchable: Mapping[str, frozenset[str]] | None = None,
+    requires_match: frozenset[str] = frozenset(),
+) -> EventKindSpec:
+    return EventKindSpec(kind, "X", facts, subjects or {}, matchable or {}, requires_match)
 
 
 def test_a_duplicate_kind_raises() -> None:

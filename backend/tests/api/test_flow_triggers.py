@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -15,6 +16,7 @@ import psycopg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
 from temporalio.client import Client, ScheduleActionStartWorkflow, ScheduleOverlapPolicy
 from temporalio.service import RPCError, RPCStatusCode
 
@@ -988,3 +990,98 @@ def test_the_list_is_newest_first_and_bounded(client: TestClient) -> None:
     assert listed.status_code == 200, listed.text
     assert [t["id"] for t in listed.json()] == [t["id"] for t in made[::-1][:2]]
     assert client.get("/api/v1/flow-triggers", params={"limit": 201}).status_code == 422
+
+
+def _post_event(client: TestClient, event: dict[str, Any]) -> Any:
+    definition = register(client, QUICK, name=f"ev-{uuid.uuid4().hex[:8]}")
+    return client.post(
+        "/api/v1/flow-triggers", json={"definition_id": definition["id"], "event": event}
+    )
+
+
+def test_create_refuses_an_unknown_kind(client: TestClient) -> None:
+    response = _post_event(client, {"kind": "nope.changed"})
+    assert response.status_code == 422
+    assert "unknown event kind" in response.text
+
+
+def test_create_refuses_a_subject_the_kind_lacks(client: TestClient) -> None:
+    response = _post_event(
+        client, {"kind": "render.finished", "subject": {"kind": "order", "id": "o1"}}
+    )
+    assert response.status_code == 422
+    assert "has no order subject" in response.text
+
+
+def test_create_refuses_a_match_value_outside_its_set(client: TestClient) -> None:
+    response = _post_event(client, {"kind": "order.changed", "match": {"status": ["acepted"]}})
+    assert response.status_code == 422
+    assert "acepted" in response.text
+
+
+def test_a_stored_trigger_of_an_unregistered_kind_still_reads(
+    client: TestClient, pg_conninfo: str
+) -> None:
+    definition = register(client, QUICK, name="gone-kind")
+    with psycopg.connect(pg_conninfo) as conn:
+        conn.execute(
+            "INSERT INTO flow_triggers (id, name, definition_id, kind, event, created_by)"
+            " VALUES ('trig-gone', 'gone', %s, 'event', %s, '{}')",
+            (definition["id"], Jsonb({"kind": "gone.kind"})),
+        )
+    shown = client.get("/api/v1/flow-triggers/trig-gone")
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["event"]["kind"] == "gone.kind"
+    listed = client.get("/api/v1/flow-triggers", params={"limit": 200})
+    assert listed.status_code == 200, listed.text
+    assert "trig-gone" in [t["id"] for t in listed.json()]
+
+
+EXISTING_KINDS = [
+    {"kind": "render.finished", "subject": {"kind": "template", "id": "box"}},
+    {"kind": "model.changed", "subject": {"kind": "template", "id": "box"}},
+    {"kind": "print.finished", "subject": {"kind": "template", "id": "box"}},
+    {"kind": "print.failed"},
+    {
+        "kind": "order.changed",
+        "subject": {"kind": "order", "id": "o1"},
+        "match": {"status": ["accepted"]},
+    },
+    {
+        "kind": "order_item.changed",
+        "subject": {"kind": "order_item", "id": "i1"},
+        "match": {"status": ["printed"]},
+    },
+    {
+        "kind": "print.blocked",
+        "subject": {"kind": "printer", "id": "6f1c2a7e-0d4b-4e8a-9a51-3c2f8e1b7d90"},
+        "match": {"reason": ["plate_clear"]},
+    },
+    {"kind": "print.unblocked", "subject": {"kind": "template", "id": "box"}},
+]
+
+
+@pytest.mark.usefixtures("triggers")
+@pytest.mark.parametrize("event", EXISTING_KINDS, ids=lambda e: e["kind"])
+def test_each_existing_kind_keeps_its_subjects_and_match(
+    client: TestClient, event: dict[str, Any]
+) -> None:
+    response = _post_event(client, event)
+    assert response.status_code == 201, response.text
+    shown = {k: v for k, v in response.json()["event"].items() if v is not None}
+    assert shown == event
+
+
+@pytest.mark.usefixtures("triggers")
+def test_upper_case_printer_id_is_stored_lower_case(client: TestClient) -> None:
+    printer = "6F1C2A7E-0D4B-4E8A-9A51-3C2F8E1B7D90"
+    response = _post_event(
+        client, {"kind": "print.blocked", "subject": {"kind": "printer", "id": printer}}
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["event"]["subject"]["id"] == printer.lower()
+
+
+def test_openapi_carries_the_catalog(client: TestClient) -> None:
+    schema = client.app.openapi()["components"]["schemas"]["EventTiming"]  # type: ignore[attr-defined]
+    assert "print.blocked" in [k["kind"] for k in schema["x-sb-event-kinds"]]

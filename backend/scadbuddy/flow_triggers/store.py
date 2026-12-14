@@ -29,7 +29,6 @@ from pydantic import ValidationError
 
 from scadbuddy.bambuddy.runs import PrintRunStore
 from scadbuddy.flow_triggers.models import (
-    EventKind,
     EventTiming,
     Fire,
     FireOutcome,
@@ -194,7 +193,7 @@ class TriggerStore:
         return await self._call(self._delete, trigger_id, revoked_by)
 
     async def event_triggers(
-        self, kind: EventKind, subjects: dict[str, str], facts: dict[str, Any]
+        self, kind: str, subjects: dict[str, str], facts: dict[str, Any]
     ) -> list[str]:
         """The unpaused event triggers this event fires."""
         return await self._call(self._event_triggers, kind, subjects, facts)
@@ -232,7 +231,7 @@ class TriggerStore:
         return await self._call(self._status_changes, order_id, item_id, limit)
 
     async def event_triggers_each(
-        self, kind: EventKind, subjects: dict[str, str], each: list[dict[str, Any]]
+        self, kind: str, subjects: dict[str, str], each: list[dict[str, Any]]
     ) -> list[list[str]]:
         """`event_triggers` for each of `each` (facts), from one read of the triggers."""
         return await self._call(self._event_triggers_each, kind, subjects, each)
@@ -510,14 +509,14 @@ class TriggerStore:
         return deleted.rowcount > 0
 
     def _event_triggers(
-        self, kind: EventKind, subjects: dict[str, str], facts: dict[str, Any]
+        self, kind: str, subjects: dict[str, str], facts: dict[str, Any]
     ) -> list[str]:
         """The live event triggers of `kind` whose subject is one of `subjects` (by its
         kind) or unset, and whose `match` the event's `facts` pass (orders spec §7.1)."""
         return self._event_triggers_each(kind, subjects, [facts])[0]
 
     def _event_triggers_each(
-        self, kind: EventKind, subjects: dict[str, str], each: list[dict[str, Any]]
+        self, kind: str, subjects: dict[str, str], each: list[dict[str, Any]]
     ) -> list[list[str]]:
         with self._pool.connection() as conn:
             rows = conn.execute(

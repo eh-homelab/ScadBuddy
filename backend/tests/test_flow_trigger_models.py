@@ -7,7 +7,14 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from scadbuddy.flow_triggers.models import EventTiming, Subject, matches
+from scadbuddy.core.event_kinds import EventKindSpec
+from scadbuddy.flow_triggers import models
+from scadbuddy.flow_triggers.models import EventTiming, Subject, Trigger, TriggerCreate, matches
+
+
+def write(event: dict[str, Any]) -> TriggerCreate:
+    """An event as a request writes it: the registry checks run here, not on read."""
+    return TriggerCreate.model_validate({"definition_id": "d1", "event": event})
 
 
 def test_a_slug_reads_as_a_template_subject() -> None:
@@ -40,7 +47,7 @@ def test_a_stored_slug_of_none_reads_as_no_subject() -> None:
 )
 def test_a_subject_the_kind_has_no_such_thing_of_is_refused(event: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
-        EventTiming.model_validate(event)
+        write(event)
 
 
 def test_an_item_event_takes_its_order_or_the_item_as_its_subject() -> None:
@@ -67,7 +74,7 @@ def test_a_match_on_a_field_or_value_the_event_cannot_have_is_refused(
     event: dict[str, Any],
 ) -> None:
     with pytest.raises(ValidationError):
-        EventTiming.model_validate(event)
+        write(event)
 
 
 def test_a_match_admits_only_the_values_it_lists() -> None:
@@ -120,4 +127,45 @@ def test_a_blocked_trigger_matches_on_reason_and_printer() -> None:
 )
 def test_a_block_trigger_refuses_what_a_block_cannot_be(event: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
-        EventTiming.model_validate(event)
+        write(event)
+
+
+def test_an_unregistered_kind_reads_but_is_not_written() -> None:
+    timing = EventTiming.model_validate({"kind": "gone.kind", "match": {"x": ["1"]}})
+    assert timing.kind == "gone.kind"
+    with pytest.raises(ValidationError, match="unknown event kind"):
+        write({"kind": "gone.kind"})
+    stored = Trigger.model_validate(
+        {
+            "id": "t1",
+            "name": "n",
+            "definition_id": "d1",
+            "kind": "event",
+            "event": {"kind": "gone.kind"},
+            "overlap": "skip",
+            "paused": False,
+            "created_by": {},
+            "created_at": "2026-12-14T00:00:00Z",
+        }
+    )
+    assert stored.event is not None and stored.event.kind == "gone.kind"
+
+
+def test_a_subject_kind_outside_the_registry_is_a_validation_error() -> None:
+    with pytest.raises(ValidationError, match="subject kind"):
+        Subject.model_validate({"kind": "nope", "id": "x"})
+
+
+def test_a_kind_requires_the_match_fact_its_spec_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = EventKindSpec(
+        "x.y",
+        "X",
+        None,
+        {"template": "slug"},
+        {"size": frozenset({"big"})},
+        frozenset({"size"}),
+    )
+    monkeypatch.setattr(models, "event_kinds", lambda: {"x.y": spec})
+    with pytest.raises(ValidationError, match="size"):
+        write({"kind": "x.y"})
+    assert write({"kind": "x.y", "match": {"size": ["big"]}}).event is not None

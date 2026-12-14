@@ -23,6 +23,7 @@ from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
+from scadbuddy.core.event_kinds import event_kinds
 from scadbuddy.core.events import (
     Event,
     EventBus,
@@ -34,7 +35,6 @@ from scadbuddy.core.events import (
     PrintUnblocked,
     VersionCommitted,
 )
-from scadbuddy.flow_triggers.models import EventKind
 from scadbuddy.flow_triggers.store import StatusChange, TriggerStore
 from scadbuddy.workflows.flow_triggers import FIRE_TIMEOUT, FIRE_WORKFLOW, schedule_id
 
@@ -43,15 +43,15 @@ logger = logging.getLogger(__name__)
 #: A print's recorded outcome (#2665) and the trigger event it fires. A cancelled print
 #: fires neither: a person stopped it, which is a decision, not a failure (Ruling 24);
 #: nor does one whose end is unknown.
-PRINT_KINDS: dict[str, EventKind] = {"finished": "print.finished", "failed": "print.failed"}
+PRINT_KINDS: dict[str, str] = {"finished": "print.finished", "failed": "print.failed"}
 
 
 class TriggerEvent(NamedTuple):
     """A bus event as triggers see it: its kind, the subjects it is about (by subject
-    kind, `flow_triggers/models.py` `SUBJECTS`), its fire key and its facts. An order
+    kind, `core/event_kinds.py` `SUBJECT_KINDS`), its fire key and its facts. An order
     event's key is completed by `fire_event` with the change that set its status."""
 
-    kind: EventKind
+    kind: str
     subjects: dict[str, str]
     key: str
     facts: dict[str, Any]
@@ -258,6 +258,7 @@ def listen_for_triggers(
 ) -> Callable[[], Coroutine[Any, Any, None]]:
     """Fire the event triggers of every event heard, off the listener's thread. Returns
     the remover, which stops hearing events and waits for the fires in flight."""
+    event_kinds()  # a registry error stops the start here, before any event is heard
     loop = asyncio.get_running_loop()
     pending: set[asyncio.Task[None]] = set()
     stopped = False
