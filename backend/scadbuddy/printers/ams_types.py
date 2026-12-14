@@ -1,5 +1,5 @@
-"""Bambu Studio's AMS types and how it numbers their slots, at the slicer's pinned tag
-(the Dockerfile's ``BAMBU_STUDIO_VERSION``, v02.09.02.62). Pure: no I/O.
+"""Bambu Studio's AMS types and how it numbers their slots, at Bambu Studio v02.09.02.62.
+Pure: no I/O.
 
 A unit's type is not told by its id: the printer reports it in bits 0-3 of the unit's hex
 ``info`` (`type_of_info`), and the unit's slots are the trays it reports. Only the rules

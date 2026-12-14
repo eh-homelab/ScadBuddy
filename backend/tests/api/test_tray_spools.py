@@ -388,6 +388,36 @@ def test_a_unit_no_printer_has_is_422(
     assert client.delete(_path(lan_printer, ams_id, tray_id)).status_code == 422
 
 
+def _with_rack(report: dict[str, Any]) -> dict[str, Any]:
+    """``report`` with unit 32 as prod's H3C reports its AMS-3H (``info`` ``240002006``:
+    type 6), each of its nine slots holding the untagged white PLA of AMS 0 slot 1."""
+    untagged = report["ams"]["ams"][0]["tray"][1]
+    trays = [{**untagged, "id": str(k)} for k in range(9)]
+    report["ams"]["ams"].append({"id": "32", "info": "240002006", "tray": trays})
+    return report
+
+
+def test_a_rack_slots_spool_unlinks_once_the_report_drops_the_rack(
+    client: TestClient, lan_printer: str
+) -> None:
+    """#10354: a spool linked to a rack AMS's slot can be unlinked when the printer's latest
+    report no longer lists that unit (unplugged, or its ``info`` missing). The link itself
+    says that the slot is real."""
+    printers = _printers(client)
+    printers.reports.put(lan_printer, _with_rack(_report()), datetime.now(UTC))
+    spool = _sb_spool(client)
+    linked = client.put(_path(lan_printer, 32, 4), json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+
+    printers.reports.put(lan_printer, _report(), datetime.now(UTC))
+    gone = client.delete(_path(lan_printer, 32, 4))
+    assert gone.status_code == 204, gone.text
+    after = _filament(client).spools.get(spool)
+    assert after is not None and after.location_id is None
+    # A slot of that unit with no link is still one no printer has.
+    assert client.delete(_path(lan_printer, 32, 5)).status_code == 422
+
+
 # -- create from slot (#7150) -------------------------------------------------------------
 
 

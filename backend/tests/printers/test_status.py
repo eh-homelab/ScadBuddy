@@ -622,6 +622,23 @@ def test_the_ams_3h_presence_bits_are_its_global_trays() -> None:
     assert [unit.ams_type for unit in status.ams] == [6]
 
 
+def test_a_presence_bit_a_rack_shares_with_an_ams_7_vetoes_neither() -> None:
+    """#10354: an AMS 7's trays 0-3 are bits 28-31 (``ams_id * 4 + tray``), which are also
+    the AMS-3H's slots 0-3 (``28 + k``). With both reported, a shared bit says nothing about
+    either tray, while the rack's own slots 4-8 (bits 32-36) still take their bits."""
+    ams_7 = {"id": "7", "tray": [{"id": str(k), "tray_type": "PLA", "state": 11} for k in range(4)]}
+    trays = [{"id": str(k), "tray_type": "", "state": 27} for k in range(9)]
+    rack = {"id": "32", "info": "240002006", "tray": trays}
+    report = _lan({"ams": {"tray_exist_bits": "15f0000000", "ams": [ams_7, rack]}})
+    status = status_from_report(row(), report, now=report.received_at)
+    exists = {(unit.id, tray.id): tray.exists for unit in status.ams for tray in unit.tray}
+    assert exists == {
+        **{(7, k): None for k in range(4)},
+        **{(32, k): None for k in range(4)},
+        **{(32, k): k in (4, 6, 8) for k in range(4, 9)},
+    }
+
+
 def test_a_unit_without_a_rack_type_takes_no_rack_bits() -> None:
     """The bits follow the reported type, not the id: unit 32 with no ``info`` is no rack."""
     trays = [{"id": "1", "tray_type": "", "state": 27}]

@@ -921,10 +921,10 @@ class FilamentInventory:
             FilamentSpoolStore.bind_on(conn, spool_id, uid, tray, kind, None, actor)
         clear_on(conn, printer_id, ams_id, tray_id)
 
-    def unlink(self, printer_id: UUID, ams_id: int, tray_id: int, *, actor: str) -> None:
+    def unlink(self, printer_id: UUID, ams_id: int, tray_id: int, *, actor: str) -> int:
         """Move every spool in the tray's place to no place, each with a ``moved``
-        event. Nothing is written for a tray with no place or no spool. Takes the tray's
-        advisory lock first, then the spools, as `link` does."""
+        event, and give how many moved. Nothing is written for a tray with no place or no
+        spool. Takes the tray's advisory lock first, then the spools, as `link` does."""
         with self._pool.connection() as conn, conn.transaction():
             _tray_lock(conn, printer_id, ams_id, tray_id)
             rows = conn.execute(
@@ -935,6 +935,7 @@ class FilamentInventory:
             ).fetchall()
             for row in rows:
                 LocationStore.move_on(conn, row["id"], None, actor=actor)
+            return len(rows)
 
     # -- internals --------------------------------------------------------------------
 

@@ -167,7 +167,10 @@ async def put_tray_spool(
     summary="Forget which spool is in a tray",
     description=(
         "The tray's spool moves to no place, with a `moved` ledger event; the spool "
-        "itself stays. 404 for an unknown printer."
+        "itself stays. A slot that holds a linked spool unlinks whatever the printer's "
+        "latest report shows, so a rack AMS's spool unlinks after the report drops the "
+        "rack. 404 for an unknown printer; 422 for a unit or slot no printer has and no "
+        "spool is linked to."
     ),
 )
 async def delete_tray_spool(
@@ -180,13 +183,15 @@ async def delete_tray_spool(
 ) -> Response:
     sc.known_slot(ams_id, tray_id)
     row = await _row(printers, printer_id)
-    if not sc.fixed_unit(ams_id):
+    moved = await asyncio.to_thread(
+        filament.inventory.unlink, UUID(row.id), ams_id, tray_id, actor=actor(caller)
+    )
+    if not moved and not sc.fixed_unit(ams_id):
+        # A rack slot with no linked spool must be one the printer reports. A linked
+        # spool shows that the slot exists, so the unlink above does not need the report.
         report = await asyncio.to_thread(printers.reports.get, row.id)
         units = [] if report is None else report_status(row, report, now=datetime.now(UTC)).ams
         sc.known_slot(ams_id, tray_id, units)
-    await asyncio.to_thread(
-        filament.inventory.unlink, UUID(row.id), ams_id, tray_id, actor=actor(caller)
-    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
