@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.temporal.io/sdk/temporal"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
@@ -47,12 +48,19 @@ type bucket struct {
 	deletes [][]string
 	// beforeDelete runs at each Delete, before any object goes.
 	beforeDelete func(keys []string)
+	// refuse, when it answers an error, refuses the whole batch with it before any object goes.
+	refuse func(keys []string) error
 }
 
 func (b *bucket) Delete(_ context.Context, keys []string) (Deleted, error) {
 	b.deletes = append(b.deletes, slices.Clone(keys))
 	if b.beforeDelete != nil {
 		b.beforeDelete(keys)
+	}
+	if b.refuse != nil {
+		if err := b.refuse(keys); err != nil {
+			return Deleted{}, err
+		}
 	}
 	out := Deleted{Deleted: []string{}, Errors: []KeyFailed{}}
 	for _, k := range keys {
@@ -322,9 +330,54 @@ func TestAMissingObjectIsNoErrorAndAFailedOneKeepsItsRow(t *testing.T) {
 	if !reflect.DeepEqual(h.indexed(), []string{refused}) {
 		t.Fatalf("indexed %v; %s should be gone", h.indexed(), missing)
 	}
-	// The failed key ends the printer's turn: one delete, not a loop over it.
+	// The failed key is not asked again in the pass: one delete, not a loop over it.
 	if len(h.bucket.deletes) != 1 {
 		t.Fatalf("deletes %v", h.bucket.deletes)
+	}
+}
+
+// #10571: a key the bucket keeps failing to delete stays the printer's oldest, so a pass that
+// stopped at it never reached the printer's later segments.
+func TestAKeyThatKeepsFailingDoesNotHoldBackTheLaterSegments(t *testing.T) {
+	h := newHarness(t)
+	h.setting(SettingFootage, "86400")
+	var keys []string
+	for i := range 4 {
+		keys = append(keys, h.segment(h2c, at("2026-12-10T10:00:00Z").Add(time.Duration(i)*5*time.Second), false))
+	}
+	h.sweep.Batch = 2
+	h.bucket.fail = map[string]bool{keys[0]: true}
+	got, err := h.sweep.Footage(t.Context())
+	if err != nil || got.Objects != 3 || got.Failed != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if want := [][]string{keys[0:2], keys[2:4]}; !reflect.DeepEqual(h.bucket.deletes, want) {
+		t.Fatalf("batches %v, want %v", h.bucket.deletes, want)
+	}
+	if !reflect.DeepEqual(h.indexed(), []string{keys[0]}) {
+		t.Fatalf("indexed %v", h.indexed())
+	}
+}
+
+// #10571: a batch the recorder refuses for good ends that printer's turn, not the pass.
+func TestARefusedBatchSkipsOnlyItsPrinter(t *testing.T) {
+	h := newHarness(t)
+	h.setting(SettingFootage, "86400")
+	// h3c's id sorts first, so its batch is sent first.
+	refused := h.segment(h3c, at("2026-12-10T10:00:00Z"), false)
+	kept := h.segment(h2c, at("2026-12-10T10:00:00Z"), false)
+	h.bucket.refuse = func(keys []string) error {
+		if slices.Contains(keys, refused) {
+			return temporal.NewNonRetryableApplicationError("a key outside the camera prefix", "invalid_input", nil)
+		}
+		return nil
+	}
+	got, err := h.sweep.Footage(t.Context())
+	if err != nil || got.Objects != 1 || got.Failed != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if !reflect.DeepEqual(h.indexed(), []string{refused}) {
+		t.Fatalf("indexed %v; %s should be gone", h.indexed(), kept)
 	}
 }
 

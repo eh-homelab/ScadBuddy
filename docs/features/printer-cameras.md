@@ -432,7 +432,9 @@ Its video is the camera footage of its time range; no bytes are copied.
   segments that overlap no kept recording's range and that started before the footage retention
   are deleted, oldest first, a batch at a time. The objects go first, then the rows of the keys the
   recorder answered as deleted. A key that is already gone counts as deleted; a crash between
-  the two leaves rows that the next pass deletes. Every day, the orphan pass lists the camera
+  the two leaves rows that the next pass deletes. A key the bucket does not delete waits for the
+  next pass, and the pass goes on to the printer's later segments; a batch the recorder refuses
+  for good skips that printer until the next pass. Every day, the orphan pass lists the camera
   folder and deletes each segment object more than a day old that has no row.
 - **The deletes** run on the recorders, which hold the camera bucket's keys: the activities
   `camera_delete` and `camera_list` (`backend/scadbuddy/camera/footage.py`) on the queue

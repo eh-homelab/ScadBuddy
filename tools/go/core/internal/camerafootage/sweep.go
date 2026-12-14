@@ -73,7 +73,8 @@ type Swept struct {
 	Released int64 `json:"released"`
 	Objects  int64 `json:"objects"`
 	Bytes    int64 `json:"bytes"`
-	// Failed is how many keys the bucket did not delete; the next pass tries them again.
+	// Failed is how many keys were not deleted: the bucket did not delete them, or the
+	// recorder refused their batch for good. The next pass tries them again.
 	Failed int64 `json:"failed"`
 }
 
@@ -218,13 +219,13 @@ holds AS (DELETE FROM blob_refs b USING gone g
 	WHERE b.holder_kind = '` + timelapseHolder + `' AND b.holder_id = g.id RETURNING 1)
 SELECT (SELECT count(*) FROM gone), (SELECT count(*) FROM holds)`
 
-// unused picks the printer $1's oldest $7 segments that started before $2 and that no kept
-// recording uses (#7333's contract with phase 2). A recording is kept while it is not deleted
+// unused picks the printer $1's oldest $7 segments that started before $2, are not among the
+// ids $8 and that no kept recording uses (#7333's contract with phase 2). A recording is kept while it is not deleted
 // and, with a print-video retention of $4 seconds, has not ended more than that before $3. It
 // uses a segment that overlaps it: a frozen one [video_from, video_to], any other
 // [started_at - $5 s, coalesce(ended_at, infinity) + $6 s].
 const unused = `SELECT s.id, s.object_key, s.bytes FROM camera_segments s
-WHERE s.printer_id = $1::uuid AND s.started_at < $2
+WHERE s.printer_id = $1::uuid AND s.started_at < $2 AND s.id <> ALL($8::bigint[])
 AND NOT EXISTS (SELECT 1 FROM print_recordings r WHERE r.printer_id = s.printer_id
 	AND r.deleted_at IS NULL
 	AND ($4::double precision IS NULL OR r.ended_at IS NULL
@@ -245,8 +246,9 @@ type segment struct {
 // past it, per printer, oldest first, a batch at a time: the recorder deletes the objects, then
 // the pass deletes the rows of the keys it answered as deleted. A crash between the two leaves
 // rows whose objects are gone; the next pass sends their keys again, which the bucket deletes
-// again, and then deletes the rows. A batch with a key the bucket did not delete ends that
-// printer's turn, so the pass never spins on it.
+// again, and then deletes the rows. A key the bucket did not delete is left out of the rest of
+// the pass, so the pass never spins on it and goes on to the printer's later segments. A batch
+// the recorder refuses for good ends that printer's turn only.
 func (s *Sweep) Footage(ctx context.Context) (Swept, error) {
 	var out Swept
 	ok, err := migrated(ctx, s.Pool)
@@ -301,10 +303,13 @@ func (s *Sweep) Footage(ctx context.Context) (Swept, error) {
 		return out, err
 	}
 	for _, printer := range printers {
+		// kept are the ids of this printer's keys that this pass did not delete. Never nil:
+		// pgx sends a nil slice as NULL, and "<> ALL(NULL)" leaves out every row.
+		kept := []int64{}
 		for s.now().Before(stop) {
 			heartbeat(ctx, out)
 			rows, err := s.Pool.Query(ctx, unused, printer, cutoff, now, secondsOf(video),
-				lead.Seconds(), tail.Seconds(), batch)
+				lead.Seconds(), tail.Seconds(), batch, kept)
 			if err != nil {
 				return out, err
 			}
@@ -318,18 +323,27 @@ func (s *Sweep) Footage(ctx context.Context) (Swept, error) {
 			if len(segs) == 0 {
 				break
 			}
-			gone, bytes, failed, err := s.deleteSegments(ctx, segs)
+			gone, bytes, failed, left, err := s.deleteSegments(ctx, segs)
 			out.Objects += gone
 			out.Bytes += bytes
 			out.Failed += failed
 			add(ctx, m.objects, gone)
 			add(ctx, m.bytes, bytes)
+			if err != nil && final(err) {
+				// A refusal that a repeat would meet again, such as invalid_input for a key
+				// under another prefix: the other printers' footage still goes.
+				slog.WarnContext(ctx, "the recorder refused a camera footage batch; skipping the printer this pass",
+					"printer", printer, "keys", len(segs), "error", err.Error())
+				out.Failed += int64(len(segs))
+				break
+			}
 			if err != nil {
 				return out, err
 			}
-			if failed > 0 || len(segs) < batch {
+			if len(segs) < batch {
 				break
 			}
+			kept = append(kept, left...)
 		}
 	}
 	if out.Objects > 0 || out.Released > 0 || out.Failed > 0 {
@@ -340,7 +354,8 @@ func (s *Sweep) Footage(ctx context.Context) (Swept, error) {
 }
 
 // deleteSegments deletes the segments' objects, then the rows of those the recorder deleted.
-func (s *Sweep) deleteSegments(ctx context.Context, segs []segment) (gone, bytes, failed int64, err error) {
+// left are the ids of the segments it did not delete.
+func (s *Sweep) deleteSegments(ctx context.Context, segs []segment) (gone, bytes, failed int64, left []int64, err error) {
 	keys := make([]string, len(segs))
 	byKey := make(map[string]segment, len(segs))
 	for i, g := range segs {
@@ -349,7 +364,7 @@ func (s *Sweep) deleteSegments(ctx context.Context, segs []segment) (gone, bytes
 	}
 	answer, err := s.Recorder.Delete(ctx, keys)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, nil, err
 	}
 	var ids []int64
 	for _, key := range answer.Deleted {
@@ -360,12 +375,15 @@ func (s *Sweep) deleteSegments(ctx context.Context, segs []segment) (gone, bytes
 		}
 	}
 	failed = int64(len(answer.Errors))
+	for _, g := range byKey {
+		left = append(left, g.id)
+	}
 	if len(ids) == 0 {
-		return 0, 0, failed, nil
+		return 0, 0, failed, left, nil
 	}
 	tag, err := s.Pool.Exec(ctx, `DELETE FROM camera_segments WHERE id = ANY($1::bigint[])`, ids)
 	if err != nil {
-		return 0, 0, failed, err
+		return 0, 0, failed, left, err
 	}
-	return tag.RowsAffected(), bytes, failed, nil
+	return tag.RowsAffected(), bytes, failed, left, nil
 }
