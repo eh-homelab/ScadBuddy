@@ -1,4 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react'
+import { HttpResponse, http } from 'msw'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { bridge } from '../../agent/bridge'
@@ -10,7 +11,8 @@ import {
   reset as resetFlowTriggers,
   standingGrant,
 } from '../../mocks/features/flowTriggers'
-import { choose } from '../../test/select'
+import { server } from '../../mocks/server'
+import { choose, optionsOf } from '../../test/select'
 import { renderPage } from '../../test/utils'
 import { FlowTriggers } from './Triggers'
 
@@ -291,6 +293,84 @@ describe('FlowTriggers', () => {
     await user.type(within(dialog).getByLabelText('Only for item id (optional)'), 'i2')
     await choose(user, within(dialog).getByRole('combobox', { name: 'Narrow by' }), 'Its order')
     expect(within(dialog).getByLabelText('Only for order id (optional)')).toHaveValue('')
+  })
+
+  // Event kinds come from the registry's catalog (`src/api/eventKinds.json`).
+  describe('a kind from the catalog', () => {
+    async function openEvent() {
+      const { user } = render()
+      await user.click(await screen.findByRole('button', { name: 'New trigger…' }))
+      const dialog = await screen.findByRole('dialog', { name: 'New trigger' })
+      await user.click(within(dialog).getByLabelText('On an event'))
+      return { user, dialog, events: within(dialog).getByRole('combobox', { name: 'Event' }) }
+    }
+
+    it('offers the spool event with its label, and each older kind still', async () => {
+      const { user, events } = await openEvent()
+      const names = await optionsOf(user, events)
+      expect(names).toContain("A spool's record changes")
+      expect(names).toContain('A spool type changes')
+      expect(names).toContain('A print is unblocked')
+    })
+
+    it('shows the required event_kind fact, leaves out ams_reading, and refuses to save with none', async () => {
+      const { user, dialog, events } = await openEvent()
+      await choose(user, events, "A spool's record changes")
+      const fact = within(dialog).getByRole('group', { name: /event kind.*required/i })
+      expect(within(fact).getByLabelText('loaded')).toBeInTheDocument()
+      expect(within(dialog).queryByLabelText('ams reading')).not.toBeInTheDocument()
+      expect(within(dialog).queryByLabelText('ams_reading')).not.toBeInTheDocument()
+      await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(/event kind/i)
+      expect(flowTriggerRequests()).toEqual([])
+    })
+
+    it('saves a spool trigger narrowed by the entity picker, and words it with its fact', async () => {
+      server.use(
+        http.get('/api/v1/codes/:code', ({ params }) =>
+          HttpResponse.json({ kind: 'spool', id: 'a0000000-0000-4000-8000-000000000001', code: String(params['code']), name: 'Spool', archived: false }),
+        ),
+      )
+      const { user, dialog, events } = await openEvent()
+      await choose(user, events, "A spool's record changes")
+      await user.type(within(dialog).getByLabelText('Only for spool (optional)'), 'S-3{Enter}')
+      await user.click(within(dialog).getByLabelText('loaded'))
+      await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(flowTriggerRequests()).toEqual([
+        {
+          path: '/flow-triggers',
+          body: {
+            definition_id: 'def-swap',
+            overlap: 'skip',
+            event: {
+              kind: 'spool.changed',
+              subject: { kind: 'spool', id: 'a0000000-0000-4000-8000-000000000001' },
+              match: { event_kind: ['loaded'] },
+            },
+          },
+        },
+      ])
+      expect(await row(/When a spool's record changes \(spool a0000000.*\): event_kind: loaded/)).toBeInTheDocument()
+    })
+
+    it('offers Any only for a spool type', async () => {
+      const { user, dialog, events } = await openEvent()
+      await choose(user, events, 'A spool type changes')
+      const subject = within(dialog).getByRole('combobox', { name: 'Spool type' })
+      expect(await optionsOf(user, subject)).toEqual(['Any spool type'])
+      await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(flowTriggerRequests()).toEqual([
+        { path: '/flow-triggers', body: { definition_id: 'def-swap', overlap: 'skip', event: { kind: 'spool_type.changed' } } },
+      ])
+    })
+
+    it('words a trigger of a kind the catalog does not know by its kind', async () => {
+      changeFlowTrigger('trig-render', { event: { kind: 'gone.changed', match: { thing: ['a', 'b'] } } })
+      render()
+      expect(await row(/gone\.changed: thing: a, b/)).toBeInTheDocument()
+    })
   })
 
   // The browser bridge acts in the person's tab as the browser user: everything but
