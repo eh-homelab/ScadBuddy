@@ -244,27 +244,31 @@ export type CredentialWatch = {
 }
 
 /**
- * Checks the credential every `everyMs`: an exchange when one is due (`current`), then how long it
- * has been lost (`lostFor`). Past `lostAfterMs` it calls `onLost` once and stops checking. Its
- * timer is unref'd. Returns the stop.
+ * Checks the credential every `everyMs`: first how long it has been lost (`lostFor`), then, unless
+ * one is still running, an exchange when one is due (`current`). Past `lostAfterMs` it calls
+ * `onLost` once and stops checking. A `current` that rejects or never settles does not hold the
+ * check, so a hung exchange still ends in `onLost`. Its timer is unref'd. Returns the stop.
  */
 export function watchCredential(credential: Pick<ExchangeCredential, 'current' | 'lostFor'>, watch: CredentialWatch): () => void {
   const lostAfterMs = watch.lostAfterMs ?? CREDENTIAL_LOST_EXIT_MS
-  let checking = false
-  const check = async (): Promise<void> => {
-    if (checking) return
-    checking = true
-    try {
-      await credential.current()
-      const lost = credential.lostFor()
-      if (lost < lostAfterMs) return
+  let exchanging = false
+  const check = (): void => {
+    const lost = credential.lostFor()
+    if (lost >= lostAfterMs) {
       clearInterval(timer)
       watch.onLost(lost)
-    } finally {
-      checking = false
+      return
     }
+    if (exchanging) return
+    exchanging = true
+    credential
+      .current()
+      .catch(() => undefined)
+      .finally(() => {
+        exchanging = false
+      })
   }
-  const timer = setInterval(() => void check(), watch.everyMs ?? CREDENTIAL_WATCH_MS)
+  const timer = setInterval(check, watch.everyMs ?? CREDENTIAL_WATCH_MS)
   timer.unref()
   return () => clearInterval(timer)
 }
