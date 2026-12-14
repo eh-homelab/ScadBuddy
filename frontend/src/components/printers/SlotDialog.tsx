@@ -24,6 +24,7 @@ import { Said, stopped, usePrinterCommand } from '../settings/usePrinterCommand'
 import { Spinner } from '../ui/spinner'
 import type { SlotTarget } from './PrinterCard'
 import { rememberSpoolPreset, type PresetKey } from './presetMemory'
+import { savedPresetStale } from './savedPresetStale'
 import { SlotActions } from './SlotActions'
 import { dryingReason, lockReason } from './slotLock'
 import type { WrittenView } from './usePrinterAms'
@@ -158,8 +159,8 @@ function viewWith(
                     nozzle_temp_min: sent.nozzle_temp_min,
                     nozzle_temp_max: sent.nozzle_temp_max,
                     saved_preset: saved,
-                    // As the next read: stale when it is not the slot's preset (#9921).
-                    saved_preset_stale: saved != null && (saved.tray_info_idx || saved.preset_id) !== sent.preset_id,
+                    // As the next read (#9921, #10587).
+                    saved_preset_stale: savedPresetStale(saved, sent.preset_id),
                     ...(sent.spool_id != null && sent.spool_id !== slot.spool_id
                       ? // Another spool: the next read says which spool the slot holds and whether its preset matches.
                         { spool_id: null, spool_number: null, spool_grams_left: null, spool_preset_id: null, preset_mismatch: false }

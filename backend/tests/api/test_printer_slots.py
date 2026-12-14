@@ -311,6 +311,22 @@ def test_a_saved_preset_the_slot_holds_is_not_stale(
     assert (view["preset_mismatch"], view["saved_preset_stale"]) == (True, False)
 
 
+def test_a_saved_preset_with_no_filament_id_is_not_stale(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    """#10587: the preset route saves a setting id with no `tray_info_idx`. It names no
+    filament id to compare with the slot's, so no "earlier spool" banner shows."""
+    report = tagged(idle(), 0, tray_color="112233FF", tray_type="PLA", tray_info_idx="GFA00")
+    pid = lan_printer(client, report)
+    saved = {"preset_id": "GFSA00_02", "preset_name": "Bambu PLA Basic @BBL H2C"}
+    assert client.put(f"{slot(pid, 0, 0)}/preset", json=saved).status_code == 200
+
+    view = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][0]
+
+    assert view["saved_preset"]["tray_info_idx"] is None
+    assert view["saved_preset_stale"] is False
+
+
 def test_a_tagged_slot_shows_no_mismatch(client: TestClient, catalogue: list[PresetChoice]) -> None:
     key = {"tray_uuid": "A" * 32, "tag_uid": "B" * 16}
     report = tagged(idle(), 0, tray_type="PLA", tray_info_idx="GFG00", **key)

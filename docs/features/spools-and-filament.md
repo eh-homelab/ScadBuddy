@@ -585,9 +585,9 @@ marked "Suggested". A slot whose preset is not its linked spool's (`preset_misma
 fix "Use the spool's preset". A tagged slot (`rfid`) never shows that warning: the tag sets its
 preset. A slot whose spool has an override tag is not `rfid`: ScadBuddy sets that slot from the
 spool's own preset (see the override tag below), so it can show the warning. ScadBuddy's saved
-preset is written only when ScadBuddy configures the slot, so a spool loaded since leaves it naming
-the earlier spool's filament: the view then sets `saved_preset_stale` (its filament id is not the
-slot's reported one, `backend/scadbuddy/printers/ams_slots.py` `saved_preset_stale`, #9921), and the dialog says so above "Clear saved preset". When the person picks a preset other than the suggested one, "Remember for this
+preset is written when the slot dialog configures the slot or through `PUT …/trays/{ams_id}/{tray_id}/preset`,
+never from the printer's report, so a spool loaded since leaves it naming the earlier spool's filament: the view then sets `saved_preset_stale` (its `tray_info_idx` is not the
+slot's reported one; a save with no `tray_info_idx` is never stale, `backend/scadbuddy/printers/ams_slots.py` `saved_preset_stale`, #9921), and the dialog says so above "Clear saved preset". When the person picks a preset other than the suggested one, "Remember for this
 spool" (on each time) stores it as the spool's own preset for that model and nozzle after the configure answers
 (`frontend/src/components/printers/presetMemory.ts`). The slot's commands are in
 `frontend/src/components/printers/SlotActions.tsx`.
