@@ -49,7 +49,16 @@ const LINK_TEXT: Record<PrintRecordingLink['kind'], string> = {
  * change of the lead or tail setting leaves them) and Delete. A deleted recording's footage is
  * kept only as long as unused footage is.
  */
+/** The page scrolls in its own box, as the app's other pages do (`e2e/page-scroll.spec.ts`). */
 export function RecordingPage() {
+  return (
+    <div className="h-full overflow-y-auto">
+      <RecordingView />
+    </div>
+  )
+}
+
+function RecordingView() {
   const { recordingId = '' } = useParams()
   const navigate = useNavigate()
   const [recording, setRecording] = useState<PrintRecording | null>(null)
