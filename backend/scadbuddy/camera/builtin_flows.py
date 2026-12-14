@@ -24,9 +24,8 @@ from typing import Any
 
 from scadbuddy.flow_triggers.models import EventTiming, Trigger
 from scadbuddy.flow_triggers.store import TriggerStore
-from scadbuddy.flows.builtin import BuiltinFlow, ensure_builtin
+from scadbuddy.flows.builtin import BuiltinFlow, ensure_builtin, stored_script
 from scadbuddy.flows.definitions import FlowDefinitions
-from scadbuddy.inventory.invoice_import_flow import stored_script
 
 logger = logging.getLogger(__name__)
 
