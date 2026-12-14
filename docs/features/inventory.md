@@ -321,7 +321,12 @@ confirm (the `library` activity `invoice_fila_presets`). So does a new Bambu Lab
 no id whose material and subtype name a Bambu Studio system filament (`Bambu PLA Basic` is
 `GFA00`; `backend/scadbuddy/filament/bambu_system.py`, #10431), and the confirm starts no
 3DFP fetch for it. A Bambu Lab type no system filament fits gets no presets, and the
-activity's answer names it with the reason.
+activity's answer names it with the reason. Any other Bambu Lab type gets them too, from the
+housekeeping sweep `housekeeping_offer_system_presets` on both Schedules
+(`backend/scadbuddy/filament/system_presets.py`): a type made by hand, a type that was there
+before, and a printer of a new model, each within the prune interval. The sweep writes a
+printer model and nozzle once, only where the type has no preset, and records it in
+`filament_system_preset_offers`, so a preset a person sets or deletes stays as they left it.
 
 ### Receive by RFID
 

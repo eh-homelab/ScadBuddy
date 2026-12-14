@@ -298,6 +298,13 @@ BLOCK_TASKS_PATCH = "housekeeping-end-block-tasks"
 #: version has its commit.
 PRESET_HISTORY_SWEEP = "housekeeping_commit_preset_versions"
 PRESET_HISTORY_PATCH = "housekeeping-commit-preset-versions"
+#: #10431: give each Bambu Lab spool type Bambu Studio's system preset for each printer
+#: model and nozzle it was never offered one for (`filament/system_presets.py`
+#: `sweep_system_presets`). Last, behind its own patch; on the prune Schedule too, so a new
+#: type or a printer of a new model gets its presets within `PRUNE_INTERVAL`, with the
+#: sweeps off as well.
+SYSTEM_PRESETS_SWEEP = "housekeeping_offer_system_presets"
+SYSTEM_PRESETS_PATCH = "housekeeping-offer-system-presets"
 #: Today's order: settled jobs first (they hold blob refs), then what they freed.
 SWEEPS = (
     "housekeeping_prune_jobs",
@@ -337,6 +344,7 @@ SWEEPS = (
     WARM_LISTINGS_SWEEP,
     BLOCK_TASKS_SWEEP,
     PRESET_HISTORY_SWEEP,
+    SYSTEM_PRESETS_SWEEP,
 )
 #: Every `PRUNE_INTERVAL`, whatever the sweep interval: settled jobs and request claims,
 #: which would otherwise pile up for good with the sweeps off (review 3c M1); the files
@@ -370,7 +378,8 @@ SWEEPS = (
 #: (#7234), behind `ATTEMPT_MEDIA_PATCH`: imported within the hour. And the published
 #: listings with no price (#7665), behind `WARM_LISTINGS_PATCH`. And the flow tasks of
 #: ended print blocks (#9889), behind `BLOCK_TASKS_PATCH`. And the filament preset
-#: versions git lacks (#9989), behind `PRESET_HISTORY_PATCH`.
+#: versions git lacks (#9989), behind `PRESET_HISTORY_PATCH`. And the Bambu Lab types'
+#: system presets (#10431), behind `SYSTEM_PRESETS_PATCH`.
 PRUNE_SWEEPS = (
     SWEEPS[0],
     SWEEPS[4],
@@ -393,6 +402,7 @@ PRUNE_SWEEPS = (
     WARM_LISTINGS_SWEEP,
     BLOCK_TASKS_SWEEP,
     PRESET_HISTORY_SWEEP,
+    SYSTEM_PRESETS_SWEEP,
 )
 #: An asset sweep converges with the store over Bambuddy, at length.
 SWEEP_TIMEOUT = timedelta(minutes=30)
@@ -503,6 +513,9 @@ BLOCK_TASKS_TIMEOUT = timedelta(minutes=5)
 #: from the blob store and a git commit per version, under the write lock, whose wait is
 #: bounded by the git timeout.
 PRESET_HISTORY_TIMEOUT = timedelta(minutes=10)
+#: A read of the types and the offers, the image's catalogue (built once per process, a few
+#: seconds), and one short transaction per type with a key not yet offered.
+SYSTEM_PRESETS_TIMEOUT = timedelta(minutes=5)
 #: What a run spends between its activities: workflow tasks, and a start on a busy worker.
 RUN_MARGIN = timedelta(minutes=3)
 
@@ -569,6 +582,8 @@ def sweep_timeout(sweep: str) -> timedelta:
         return BLOCK_TASKS_TIMEOUT
     if sweep == PRESET_HISTORY_SWEEP:
         return PRESET_HISTORY_TIMEOUT
+    if sweep == SYSTEM_PRESETS_SWEEP:
+        return SYSTEM_PRESETS_TIMEOUT
     return SWEEP_TIMEOUT
 
 
@@ -651,6 +666,8 @@ class Housekeeping:
             if sweep == BLOCK_TASKS_SWEEP and not workflow.patched(BLOCK_TASKS_PATCH):
                 continue
             if sweep == PRESET_HISTORY_SWEEP and not workflow.patched(PRESET_HISTORY_PATCH):
+                continue
+            if sweep == SYSTEM_PRESETS_SWEEP and not workflow.patched(SYSTEM_PRESETS_PATCH):
                 continue
             try:
                 await workflow.execute_activity(

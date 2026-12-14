@@ -236,19 +236,25 @@ class SpoolTypeStore:
             row = self._row(conn, type_id)
             return None if row is None else _marked(conn, m.SpoolType.model_validate(row))
 
-    def identities(self, type_ids: Sequence[UUID]) -> dict[UUID, TypeIdentity]:
-        """Each listed type's brand, material and subtype names (`bambu_system.py`). A type
-        that does not exist is left out."""
-        if not type_ids:
+    def identities(self, type_ids: Sequence[UUID] | None) -> dict[UUID, TypeIdentity]:
+        """Each listed type's brand, material and subtype names (`bambu_system.py`), or
+        with ``None`` each type's that is not archived and has a brand. A type that does
+        not exist is left out."""
+        if type_ids is not None and not type_ids:
             return {}
+        where, args = (
+            (" WHERE t.archived_at IS NULL AND t.brand_id IS NOT NULL", ())
+            if type_ids is None
+            else (" WHERE t.id = ANY(%s)", (list(type_ids),))
+        )
         with self._pool.connection() as conn:
             rows = conn.execute(
                 "SELECT t.id, b.name AS brand, mat.name AS material, sub.name AS subtype"
                 " FROM filament_spool_types t"
                 " JOIN filament_materials mat ON mat.id = t.material_id"
                 " LEFT JOIN filament_subtypes sub ON sub.id = t.subtype_id"
-                " LEFT JOIN filament_brands b ON b.id = t.brand_id WHERE t.id = ANY(%s)",
-                (list(type_ids),),
+                " LEFT JOIN filament_brands b ON b.id = t.brand_id" + where,
+                args,
             ).fetchall()
         return {
             row["id"]: TypeIdentity(row["brand"], row["material"], row["subtype"]) for row in rows
@@ -436,6 +442,59 @@ class SpoolTypeStore:
         already (a try again of the same write, which writes nothing); ``False`` when the
         type has other presets; ``None`` for no such type."""
         return self._replace_presets(type_id, rows, actor=actor, only_if_none=True)
+
+    def system_offers(self, type_ids: Sequence[UUID]) -> set[tuple[UUID, str, str]]:
+        """The keys (type, printer model, nozzle) the system presets sweep has offered a
+        preset for (`filament_system_preset_offers`, #10431)."""
+        if not type_ids:
+            return set()
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT type_id, printer_model, nozzle_diameter"
+                " FROM filament_system_preset_offers WHERE type_id = ANY(%s)",
+                (list(type_ids),),
+            ).fetchall()
+        return {(r["type_id"], r["printer_model"], r["nozzle_diameter"]) for r in rows}
+
+    def offer_system_presets(self, type_id: UUID, rows: _Presets, *, actor: str) -> int | None:
+        """Each of ``rows`` whose key was never offered, under the type's row lock in one
+        transaction: written when the type has no preset of that key, kept out when it has
+        one, and recorded as offered either way, so a later sweep never writes that key
+        again. The number of rows written; ``None`` for no such type."""
+        with self._orders.transaction() as conn:
+            if self._row(conn, type_id, lock=True) is None:
+                return None
+            held = {
+                (r["printer_model"], r["nozzle_diameter"])
+                for r in conn.execute(
+                    "SELECT printer_model, nozzle_diameter FROM filament_spool_type_presets"
+                    " WHERE type_id = %s UNION SELECT printer_model, nozzle_diameter"
+                    " FROM filament_system_preset_offers WHERE type_id = %s",
+                    (type_id, type_id),
+                ).fetchall()
+            }
+            fresh = [row for row in rows if (row.printer_model, row.nozzle_diameter) not in held]
+            with list_edit(conn, type_id, "presets", actor):
+                for row in fresh:
+                    conn.execute(
+                        "INSERT INTO filament_spool_type_presets (type_id, printer_model,"
+                        " nozzle_diameter, slicer_filament, slicer_filament_name)"
+                        " VALUES (%s, %s, %s, %s, %s)",
+                        (
+                            type_id,
+                            row.printer_model,
+                            row.nozzle_diameter,
+                            row.slicer_filament,
+                            row.slicer_filament_name,
+                        ),
+                    )
+            for row in rows:
+                conn.execute(
+                    "INSERT INTO filament_system_preset_offers (type_id, printer_model,"
+                    " nozzle_diameter) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                    (type_id, row.printer_model, row.nozzle_diameter),
+                )
+            return len(fresh)
 
     def _replace_presets(
         self, type_id: UUID, rows: _Presets, *, actor: str, only_if_none: bool
