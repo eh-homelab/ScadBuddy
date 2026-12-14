@@ -360,7 +360,7 @@ class Settings(BaseSettings):
     # kept, and how long after its end a print recording keeps its footage. ``None`` (a
     # cleared value) keeps it all. Read by core's footage sweep
     # (`tools/go/core/internal/camerafootage`), at least a day: the recorders delete no
-    # segment younger than that (`camera/activities.py` `MIN_AGE_S`).
+    # segment younger than that (`camera/footage.py` `MIN_AGE_S`).
     camera_footage_retention_seconds: int | None = Field(
         default=7 * 86400, ge=86400, le=3650 * 86400
     )

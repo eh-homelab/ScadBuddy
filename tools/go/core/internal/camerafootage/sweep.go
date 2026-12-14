@@ -221,7 +221,7 @@ SELECT (SELECT count(*) FROM gone), (SELECT count(*) FROM holds)`
 // unused picks the printer $1's oldest $7 segments that started before $2 and that no kept
 // recording uses (#7333's contract with phase 2). A recording is kept while it is not deleted
 // and, with a print-video retention of $4 seconds, has not ended more than that before $3. It
-// uses a segment whose start it covers: a frozen one [video_from, video_to], any other
+// uses a segment that overlaps it: a frozen one [video_from, video_to], any other
 // [started_at - $5 s, coalesce(ended_at, infinity) + $6 s].
 const unused = `SELECT s.id, s.object_key, s.bytes FROM camera_segments s
 WHERE s.printer_id = $1::uuid AND s.started_at < $2
@@ -229,8 +229,9 @@ AND NOT EXISTS (SELECT 1 FROM print_recordings r WHERE r.printer_id = s.printer_
 	AND r.deleted_at IS NULL
 	AND ($4::double precision IS NULL OR r.ended_at IS NULL
 		OR r.ended_at >= $3::timestamptz - make_interval(secs => $4))
-	AND CASE WHEN r.frozen_at IS NOT NULL THEN s.started_at BETWEEN r.video_from AND r.video_to
-		ELSE s.started_at >= r.started_at - make_interval(secs => $5)
+	AND CASE WHEN r.frozen_at IS NOT NULL THEN s.started_at < r.video_to
+			AND s.started_at + s.duration_ms * interval '1 millisecond' > r.video_from
+		ELSE s.started_at + s.duration_ms * interval '1 millisecond' > r.started_at - make_interval(secs => $5)
 			AND (r.ended_at IS NULL OR s.started_at <= r.ended_at + make_interval(secs => $6)) END)
 ORDER BY s.started_at LIMIT $7`
 

@@ -2230,7 +2230,7 @@ activity, each started by a Schedule core keeps while `SCADBUDDY_CORE_AREAS` nam
   attachments' blob holds. Then, with a `camera_footage_retention_seconds`, it deletes each
   printer's unused segments that started before the retention, oldest first, a batch at a time:
   the objects first, then the rows of the keys the recorder answered as deleted. A segment is in
-  use while a kept recording of its printer covers its start: a frozen one `[video_from,
+  use while a kept recording of its printer overlaps it: a frozen one `[video_from,
   video_to]`, any other `[started_at - lead, coalesce(ended_at, infinity) + tail]`. No segment
   younger than a day and 10 minutes is asked for.
 - `CameraFootageOrphans` (`camerafootage.orphans`, Schedule `scadbuddy-camera-orphans-<queue>`,
