@@ -683,6 +683,8 @@ export const EXTRACTORS: Readonly<Record<string, Extractor>> = {
     const slug = str(input.slug)
     return slug ? [{ type: 'model', id: slug, action: 'modified', model: slug }] : []
   },
+  // A print recording (#10489) is no resource kind here: its own page shows its video.
+  print_video_produce: () => [],
   pull_print_timelapse: (input) => {
     const archive = bambuddyId(input.archive_id)
     return archive ? [{ type: 'print_archive', id: archive, action: 'modified' }] : []
