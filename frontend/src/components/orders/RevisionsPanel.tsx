@@ -71,9 +71,9 @@ export function RevisionsPanel({
 
   const revisions = [...item.revisions].sort((a, b) => b.number - a.number)
   const newest = revisions[0]
-  // The empty-send refusal no longer holds once the newest revision has a file (#8700).
-  const shownError =
-    error === EMPTY_REVISION && newest && attachments.some((a) => a.revision_id === newest.id) ? null : error
+  // The empty-send refusal no longer holds once the newest revision has a file (#8700). It is
+  // cleared, not hidden, so removing that file later does not bring it back (#10594).
+  if (error === EMPTY_REVISION && newest && attachments.some((a) => a.revision_id === newest.id)) setError(null)
   const settled = item.status === 'fulfilled' || item.status === 'cancelled'
   const ended = ENDED.has(order.status)
   // #5349: an item added after acceptance has no accepted price, and still takes revisions.
@@ -227,9 +227,9 @@ export function RevisionsPanel({
           )}
         </div>
       )}
-      {shownError && (
+      {error && (
         <p role="alert" className="text-[13px] text-warn">
-          {shownError}
+          {error}
         </p>
       )}
       {revisions.length === 0 ? (

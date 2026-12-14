@@ -359,6 +359,29 @@ func TestAKeyThatKeepsFailingDoesNotHoldBackTheLaterSegments(t *testing.T) {
 	}
 }
 
+// #10586: the keys a pass did not delete build up across its batch rounds, so a failing key
+// in a later batch never brings back one from an earlier batch.
+func TestFailingKeysOfEveryBatchStayLeftOut(t *testing.T) {
+	h := newHarness(t)
+	h.setting(SettingFootage, "86400")
+	var keys []string
+	for i := range 6 {
+		keys = append(keys, h.segment(h2c, at("2026-12-10T10:00:00Z").Add(time.Duration(i)*5*time.Second), false))
+	}
+	h.sweep.Batch = 2
+	h.bucket.fail = map[string]bool{keys[0]: true, keys[2]: true}
+	got, err := h.sweep.Footage(t.Context())
+	if err != nil || got.Objects != 4 || got.Failed != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if want := [][]string{keys[0:2], keys[2:4], keys[4:6]}; !reflect.DeepEqual(h.bucket.deletes, want) {
+		t.Fatalf("batches %v, want %v", h.bucket.deletes, want)
+	}
+	if want := []string{keys[0], keys[2]}; !reflect.DeepEqual(h.indexed(), want) {
+		t.Fatalf("indexed %v, want %v", h.indexed(), want)
+	}
+}
+
 // #10571: a batch the recorder refuses for good ends that printer's turn, not the pass.
 func TestARefusedBatchSkipsOnlyItsPrinter(t *testing.T) {
 	h := newHarness(t)

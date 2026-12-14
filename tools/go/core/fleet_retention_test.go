@@ -291,3 +291,34 @@ func TestTheRetentionHeartbeatsEachBlob(t *testing.T) {
 	expect(t, got.Blobs, int64(12))
 	expect(t, fmt.Sprint(beats), "[1 2 3 4 5 6 7 8 9 10 11 12 12]")
 }
+
+// A live row that its machine has not sent within fleet.LiveFor is ended by the sweep, as a
+// send of an ended session would end it: its tmux pane goes, its other facts stay (#9634). A
+// live row sent within LiveFor stays live. The ended session's uploads then take the limits
+// as any ended session's do.
+func TestTheSweepEndsALiveRowItsMachineStoppedSending(t *testing.T) {
+	f := newFilesAPI(t)
+	ctx := context.Background()
+	stale := f.sessionWith(t, true, 40*24*time.Hour, "stale")
+	fresh := f.sessionWith(t, true, 40*24*time.Hour, "fresh")
+	f.sql(`UPDATE fleet_session_hosts SET last_seen = now() - interval '2 hours', tmux_pane = '%1'
+		WHERE session_id = $1`, stale)
+	f.sql(`UPDATE fleet_session_hosts SET last_seen = now() - interval '5 minutes' WHERE session_id = $1`, fresh)
+
+	out, err := f.retention().Sweep(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.EndedLive != 1 || out.Sessions != 1 {
+		t.Fatalf("the sweep ended %d live rows and deleted %d sessions, want 1 and 1", out.EndedLive, out.Sessions)
+	}
+	expect(t, f.count(`SELECT count(*) FROM fleet_session_hosts WHERE session_id = $1 AND NOT live
+		AND tmux_pane IS NULL AND cwd IS NOT NULL`, stale), 1)
+	expect(t, f.count(`SELECT count(*) FROM fleet_session_hosts WHERE session_id = $1 AND live`, fresh), 1)
+	if blobs, files, objects := f.left(stale); blobs+files+objects != 0 {
+		t.Fatalf("the ended session left %d blobs, %d upload states and %d objects", blobs, files, objects)
+	}
+	if blobs, _, _ := f.left(fresh); blobs == 0 {
+		t.Fatal("the sweep deleted a live session's uploads")
+	}
+}

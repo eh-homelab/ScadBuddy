@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import itertools
+import time
 import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any, Literal
@@ -22,7 +23,12 @@ from scadbuddy.crud.projects import RemoteFlowStore
 from scadbuddy.flows.models import TERMINAL, Run, StoredDefinition
 from scadbuddy.flows.store import FlowStore
 from scadbuddy.workflows.flow_tools import FLOW_TOOL_TIER
-from scadbuddy.workflows.project import PROJECT_WORKFLOW, FlowStart, RunFlow
+from scadbuddy.workflows.project import (
+    FIRST_STEP_RETRIES,
+    PROJECT_WORKFLOW,
+    FlowStart,
+    RunFlow,
+)
 
 #: The key a flow approval's input hash is made with in these tests (#2318).
 HASH_KEY = b"\x05" * 32
@@ -205,6 +211,21 @@ async def backdate(
 def script(*body: str) -> str:
     lines = ["import asyncio", "async def main():", *(f"    {b}" for b in body)]
     return "\n".join([*lines, "asyncio.run(main())"])
+
+
+def stopped_until_retried() -> str:
+    """A script the sandbox's watchdog stops on each try before `until`, and that returns
+    'ran' after it (#10346). `until` is the run's start plus every wait of
+    `FIRST_STEP_RETRIES`: the last try starts after those timers, so it always passes the
+    gate, and the first try passes only when it starts that late (#10570)."""
+    until = time.time() + sum(w.total_seconds() for w in FIRST_STEP_RETRIES)
+    return script(
+        "import time",
+        f"if time.time() < {until}:",
+        "    while True:",
+        "        pass",
+        "return 'ran'",
+    )
 
 
 async def history_payloads(client: Client, workflow_id: str) -> bytes:

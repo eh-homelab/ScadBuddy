@@ -124,6 +124,28 @@ function modelsOrder(): CustomerOrder {
           },
         ],
       },
+      {
+        id: 'om2',
+        title: 'Wall hook',
+        quantity: 1,
+        // The edge's words for a draft item whose newest design was accepted
+        // (`backend/scadbuddy/orders/storefront/order_page.py` `ACCEPTED_DESIGN_WORDS`).
+        status: 'Design accepted: we are pricing it',
+        revisions: [
+          {
+            id: 'omr1',
+            number: 1,
+            note: 'The hook with a 40 mm reach.',
+            sent_at: '2026-11-09T10:00:00Z',
+            answer: 'accepted',
+            answer_note: null,
+            can_answer: false,
+            pictures: [],
+            colours: [],
+          },
+        ],
+        quote: null,
+      },
     ],
     payments: [],
     payment_instructions: null,

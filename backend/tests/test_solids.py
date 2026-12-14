@@ -622,6 +622,41 @@ def test_parting_does_not_depend_on_the_vertex_order(seed: int) -> None:
     assert len(apart.vertices) == len(shared.vertices) + 3
 
 
+def _shared_edge(mesh: trimesh.Trimesh) -> tuple[int, int]:
+    """The ends of the one edge of ``mesh`` that four triangles name."""
+    edges, uses = np.unique(np.sort(mesh.edges, axis=1), axis=0, return_counts=True)
+    a, b = edges[uses == 4][0].tolist()
+    return int(a), int(b)
+
+
+def test_a_face_that_repeats_a_vertex_is_left_out_of_the_parting() -> None:
+    """#10591: a mesh with a face ``(a, a, b)`` on an edge four triangles share is
+    parted as the same mesh without it, and that face keeps its indices."""
+    boxes = _welded_boxes((0, 0, 0), (1, 1, 0))
+    a, b = _shared_edge(boxes)
+    faces = np.concatenate([np.asarray(boxes.faces), [[a, a, b]]])
+    shared = trimesh.Trimesh(boxes.vertices, faces, process=False)
+
+    apart = apart_where_touching(shared)
+
+    assert len(apart.vertices) == len(shared.vertices) + 2
+    assert np.asarray(apart.faces)[-1].tolist() == [a, a, b]
+    rest = trimesh.Trimesh(apart.vertices, np.asarray(apart.faces)[:-1], process=False)
+    assert _edge_uses(rest) == {2}
+
+
+def test_a_touching_edge_of_no_length_leaves_its_ends_as_they_are() -> None:
+    """#10591: when the two ends of an edge four triangles share are at one point,
+    the triangles round it cannot be ordered, so neither end is parted."""
+    boxes = _welded_boxes((0, 0, 0), (1, 1, 0))
+    a, b = _shared_edge(boxes)
+    vertices = np.array(boxes.vertices)
+    vertices[b] = vertices[a]
+    shared = trimesh.Trimesh(vertices, boxes.faces, process=False)
+
+    assert apart_where_touching(shared) is shared
+
+
 def test_a_mesh_with_no_touching_edge_is_kept_as_it_is() -> None:
     box = trimesh.creation.box(extents=(1, 1, 1))
     assert apart_where_touching(box) is box

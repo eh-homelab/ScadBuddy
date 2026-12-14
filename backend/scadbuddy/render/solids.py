@@ -117,7 +117,11 @@ def apart_where_touching(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     vertex join: an edge of two triangles joins both, and an edge of more joins its
     triangles in pairs by `_pairs_round_edge`. The groups depend only on the faces as
     given, never on the order the vertices are visited in. Each group after the first
-    gets a copy of the vertex."""
+    gets a copy of the vertex.
+
+    A face that names one vertex twice joins no group and keeps its indices. A vertex
+    with a shared edge whose ends are at one point keeps one copy, because the
+    triangles round that edge have no order (#10591)."""
     faces = np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3)
     if len(faces) == 0:
         return mesh
@@ -132,25 +136,38 @@ def apart_where_touching(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     added: list[int] = []
     split = faces.copy()
     corners = faces.reshape(-1)
+    repeats = (
+        (faces[:, 0] == faces[:, 1]) | (faces[:, 1] == faces[:, 2]) | (faces[:, 2] == faces[:, 0])
+    )
     order = np.argsort(corners, kind="stable")
     starts = np.searchsorted(corners[order], pinched, side="left")
     ends = np.searchsorted(corners[order], pinched, side="right")
     for vertex, start, end in zip(pinched.tolist(), starts, ends, strict=True):
-        around = sorted({int(corner) // 3 for corner in order[start:end]})
+        around = sorted(
+            {int(corner) // 3 for corner in order[start:end] if not repeats[int(corner) // 3]}
+        )
         group = {face: face for face in around}
         by_end: dict[int, list[int]] = {}
         for face in around:
             for other in faces[face].tolist():
                 if other != vertex:
                     by_end.setdefault(other, []).append(face)
+        pairs: list[list[int]] = []
         for other, joined in by_end.items():
-            pairs = (
+            round_edge = (
                 [joined]
                 if len(joined) == 2
                 else _pairs_round_edge(vertices, faces, vertex, other, joined)
             )
-            for one, two in pairs:
-                group[_root(group, one)] = _root(group, two)
+            if round_edge is None:
+                break
+            pairs.extend(round_edge)
+        else:
+            round_edge = []
+        if round_edge is None:
+            continue
+        for one, two in pairs:
+            group[_root(group, one)] = _root(group, two)
         roots = list(dict.fromkeys(_root(group, face) for face in around))
         for extra in roots[1:]:
             copy = len(vertices) + len(added)
@@ -168,8 +185,9 @@ def apart_where_touching(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
 
 def _pairs_round_edge(
     vertices: np.ndarray, faces: np.ndarray, a: int, b: int, joined: list[int]
-) -> list[list[int]]:
-    """The triangles on edge ``a``-``b`` paired by the solid they bound.
+) -> list[list[int]] | None:
+    """The triangles on edge ``a``-``b`` paired by the solid they bound, or None when
+    ``a`` and ``b`` are at one point and the triangles have no order round the edge.
 
     Each triangle is placed by the angle of its third vertex round the edge's axis.
     A triangle that runs a to b has its outward side towards the larger angle, so its
@@ -183,6 +201,8 @@ def _pairs_round_edge(
     bx, by, bz = vertices[b].tolist()
     dx, dy, dz = bx - ax, by - ay, bz - az
     length = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if length == 0:
+        return None
     dx, dy, dz = dx / length, dy / length, dz / length
     # A unit vector across the axis, from the coordinate axis the edge leans least on.
     if abs(dx) <= abs(dy) and abs(dx) <= abs(dz):

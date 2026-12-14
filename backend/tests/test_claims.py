@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from scadbuddy.operations.claims import ClaimStore
+from scadbuddy.operations.claims import ClaimGoneError, ClaimStore
 
 
 def test_a_claim_reads_back_what_was_put(tmp_path: Path) -> None:
@@ -43,9 +43,22 @@ def test_the_sweep_of_no_claims_is_nothing(tmp_path: Path) -> None:
     assert ClaimStore(tmp_path / "absent").sweep(timedelta(days=1)) == 0
 
 
-def test_a_claim_that_was_swept_is_a_lookup_error(tmp_path: Path) -> None:
-    with pytest.raises(LookupError):
-        ClaimStore(tmp_path).get(hashlib.sha256(b"x").hexdigest())
+def test_a_claim_that_was_swept_is_a_gone_claim(tmp_path: Path) -> None:
+    claims, name = ClaimStore(tmp_path / "claims"), hashlib.sha256(b"x").hexdigest()
+    with pytest.raises(ClaimGoneError):
+        claims.get(name)
+    with pytest.raises(ClaimGoneError):
+        claims.open(name)
+    with pytest.raises(ClaimGoneError):
+        claims.link(name, tmp_path / "linked")
+
+
+def test_a_link_into_a_missing_directory_is_no_gone_claim(tmp_path: Path) -> None:
+    """#9445: a caller that answers a gone claim must not answer this as one."""
+    claims = ClaimStore(tmp_path / "claims")
+    name = claims.put(b"x")
+    with pytest.raises(FileNotFoundError):
+        claims.link(name, tmp_path / "absent" / "linked")
 
 
 @pytest.mark.parametrize("bad", ["../x", "a/b", "", "..", "ab" * 31 + "/."])

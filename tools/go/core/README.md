@@ -1008,6 +1008,14 @@ retention"). Each sweep reads them again:
   `fleet_transcript` and `fleet_file` hold more than this, the oldest ended sessions are deleted.
   No row or `null` is 20 GiB. 0 turns the limit off.
 
+Each sweep first ends every `live` row of `fleet_session_hosts` whose `last_seen` is older than
+`LiveFor` (30 minutes, `internal/fleet/stale.go` `EndStaleLive`, #9634), as fleetd's send of an
+ended session would: `live` false, no `tmux_pane`, the other facts kept. fleetd sends each live
+row again every `--refresh` (5 minutes by default), so such a row is a session its machine no
+longer reports: one that ended with no transcript to report as ended, one that ended while fleetd
+was down, or a machine that went away. fleetd's next send of a session still running makes its row
+live again. The activity's result counts them (`ended_live`).
+
 The sweep deletes whole sessions, oldest last upload first: every object under
 `fleet/sessions/<session>/`, its `store_blobs` rows (`blobstore.Blobs.DeleteNamed`: the S3
 object by a presigned DELETE, then the row; a 404 is a delete done) and its `fleet_session_files`
