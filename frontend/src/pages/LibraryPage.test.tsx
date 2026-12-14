@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { api } from '../api/client'
 import { libraryFiles, libraryFolders } from '../mocks/features/library'
 import { spoolId } from '../mocks/features/filament/seed'
+import { setPrintGroupsServed } from '../mocks/features/printGroups'
 import type { LibraryEntry, PrintSummary } from '../api/types'
 import { resetMockState } from '../mocks/handlers'
 import { server } from '../mocks/server'
@@ -1267,6 +1268,16 @@ describe('LibraryPage file details (#1031)', () => {
     window.localStorage.clear()
   })
 
+  it('leaves out the spools used before where core does not serve them (#9876)', async () => {
+    setPrintGroupsServed(false)
+    const { user } = renderPage(<LibraryPage />, { route: '/library' })
+    await user.click(await screen.findByTestId('library-open-89'))
+    const drawer = await screen.findByRole('dialog', { name: /bag-clip-/ })
+    const first = await within(await within(drawer).findByTestId('library-details-slots')).findByTestId('library-slot-1')
+    expect(await within(first).findByRole('link', { name: 'My PLA, slower' })).toBeInTheDocument()
+    expect(first).not.toHaveTextContent('Used before')
+  })
+
   it("opens a file's details from its card as a URL, which Back and Close leave", async () => {
     libraryPrints({ 89: [libraryPrint(89, 7001, 'completed'), libraryPrint(89, 7002, 'failed')] })
     const { user } = renderPage(
@@ -1319,6 +1330,13 @@ describe('LibraryPage file details (#1031)', () => {
     expect(second).toHaveTextContent('Generic PLA @BBL H2C')
     expect(within(second).queryByRole('link', { name: 'Generic PLA @BBL H2C' })).toBeNull()
     expect(second).toHaveTextContent('Deep Pink')
+    // The spools this file's prints used in each slot, from the ledger (Go core's print-groups).
+    expect(await within(first).findByRole('link', { name: '#4 PLA Black' })).toHaveAttribute(
+      'href',
+      `/filament/spools/${spoolId(4)}`,
+    )
+    expect(first).toHaveTextContent('2 prints, 24.5 g')
+    expect(second).toHaveTextContent('No print recorded')
 
     // Its prints, each linking to its detail, and the whole history.
     const history = await within(drawer).findByTestId('library-details-prints')

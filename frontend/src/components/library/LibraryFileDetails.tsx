@@ -374,7 +374,7 @@ function Details({
           ) : slots.length === 0 || !choices.data ? (
             <p className="text-sm text-muted-foreground">The file names no filaments.</p>
           ) : (
-            <LibrarySlots filaments={choices.data.filaments} />
+            <LibrarySlots fileId={file.id} filaments={choices.data.filaments} />
           )}
         </Section>
       )}

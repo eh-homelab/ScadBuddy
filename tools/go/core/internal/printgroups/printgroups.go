@@ -1,11 +1,13 @@
 // Package printgroups is the Prints page's stacks (epic #9561, area print-groups): the print
 // history grouped by the same file (one output, or one library file) or by template family
 // (a template and the templates that hang from it through upstream), with each group's
-// counts, and the copies of one group. Area prints-list (prints.go, #10002) is the flat
+// counts, the copies of one group, and the spools a file's prints used by slot
+// (slotspools.go, #9876). Area prints-list (prints.go, #10002) is the flat
 // History list over the same read.
 //
 // It reads ScadBuddy's own print records only (store.go copiesSQL: print_links,
-// print_sends, print_runs, print_outcomes, lan_print_archives, filament_spool_events),
+// print_sends, print_runs, print_outcomes, lan_print_archives, filament_spool_events, and
+// for slotspools.go the spools' rows),
 // never Bambuddy. A fact those records lack is null, or the status unknown. Enricher is the
 // seam where an optional integration could fill such facts; core sets none.
 package printgroups
@@ -77,7 +79,7 @@ func (g *PrintGroups) Public() []auth.Public {
 			Handler: crud.Serve(handle, 0),
 		}
 	}
-	return []auth.Public{route(listPath, g.list), route(copiesPath, g.copies)}
+	return []auth.Public{route(listPath, g.list), route(copiesPath, g.copies), route(slotSpoolsPath, g.slotSpools)}
 }
 
 func invalid(name, msg string) error {
