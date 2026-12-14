@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -177,22 +178,34 @@ def _pairs_round_edge(
     At one angle a triangle that closes a solid comes before one that opens the next,
     so faces two solids share pair within their own solids. The pairs are the same
     whichever end is ``a``."""
-    axis = vertices[b] - vertices[a]
-    axis = axis / np.linalg.norm(axis)
-    helper = np.zeros(3)
-    helper[int(np.argmin(np.abs(axis)))] = 1.0
-    first = np.cross(axis, helper)
-    first = first / np.linalg.norm(first)
-    second = np.cross(axis, first)
-    full = round(2 * np.pi, 9)
+    # Plain floats: numpy's per-call cost on 3-vectors is most of the time here.
+    ax, ay, az = vertices[a].tolist()
+    bx, by, bz = vertices[b].tolist()
+    dx, dy, dz = bx - ax, by - ay, bz - az
+    length = math.sqrt(dx * dx + dy * dy + dz * dz)
+    dx, dy, dz = dx / length, dy / length, dz / length
+    # A unit vector across the axis, from the coordinate axis the edge leans least on.
+    if abs(dx) <= abs(dy) and abs(dx) <= abs(dz):
+        fx, fy, fz = 0.0, dz, -dy
+    elif abs(dy) <= abs(dz):
+        fx, fy, fz = -dz, 0.0, dx
+    else:
+        fx, fy, fz = dy, -dx, 0.0
+    length = math.sqrt(fx * fx + fy * fy + fz * fz)
+    fx, fy, fz = fx / length, fy / length, fz / length
+    sx, sy, sz = dy * fz - dz * fy, dz * fx - dx * fz, dx * fy - dy * fx
+    full = round(2 * math.pi, 9)
     placed: list[tuple[float, int, int]] = []
     for face in joined:
         corners = faces[face].tolist()
         third = next(corner for corner in corners if corner not in (a, b))
         at = corners.index(a)
         runs = 1 if corners[(at + 1) % 3] == b else -1
-        towards = vertices[third] - vertices[a]
-        angle = round(float(np.arctan2(towards @ second, towards @ first)) % (2 * np.pi), 9)
+        tx, ty, tz = vertices[third].tolist()
+        tx, ty, tz = tx - ax, ty - ay, tz - az
+        angle = round(
+            math.atan2(tx * sx + ty * sy + tz * sz, tx * fx + ty * fy + tz * fz) % (2 * math.pi), 9
+        )
         # At one angle a triangle that runs a to b (it closes a solid) sorts first.
         placed.append((0.0 if angle >= full else angle, -runs, face))
     placed.sort()
