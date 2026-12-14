@@ -916,12 +916,9 @@ async def ensure_schedule(
     )
 
 
-async def ensure_schedules(
-    client: Client, task_queue: str, interval: float, *, live: bool = False
-) -> bool:
-    """Both Schedules: the prune's fixed one, and every sweep at ``interval``. True
-    when an operator has paused the sweeps' one."""
-    await ensure_schedule(
+async def ensure_prune_schedule(client: Client, task_queue: str, *, live: bool = False) -> bool:
+    """The prune's Schedule: `PRUNE_SWEEPS` every `PRUNE_INTERVAL`."""
+    return await ensure_schedule(
         client,
         task_queue,
         PRUNE_INTERVAL,
@@ -929,4 +926,20 @@ async def ensure_schedules(
         sweeps=PRUNE_SWEEPS,
         live=live,
     )
+
+
+async def ensure_sweeps_schedule(
+    client: Client, task_queue: str, interval: float, *, live: bool = False
+) -> bool:
+    """The sweeps' Schedule, every sweep at ``interval``. True when an operator has
+    paused it."""
     return await ensure_schedule(client, task_queue, interval, live=live)
+
+
+async def ensure_schedules(
+    client: Client, task_queue: str, interval: float, *, live: bool = False
+) -> bool:
+    """Both Schedules: the prune's fixed one, and every sweep at ``interval``. True
+    when an operator has paused the sweeps' one."""
+    await ensure_prune_schedule(client, task_queue, live=live)
+    return await ensure_sweeps_schedule(client, task_queue, interval, live=live)

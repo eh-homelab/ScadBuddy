@@ -300,7 +300,8 @@ from scadbuddy.workflows.housekeeping import (
     TRANSFER_PUTS_SWEEP,
     WARM_LISTINGS_SWEEP,
     ScheduleStuckError,
-    ensure_schedules,
+    ensure_prune_schedule,
+    ensure_sweeps_schedule,
     library_worker,
 )
 from scadbuddy.workflows.library_copy import VersionedLibraryCopy
@@ -2729,7 +2730,8 @@ async def _set_up_housekeeping(
     With ``live`` (a saved change, #9668) a Schedule runs only when this set-up made it
     (`ensure_workflow_schedule`). True when the sweeps' one is paused."""
     steps: list[tuple[str, Callable[[], Awaitable[object]]]] = [
-        ("sweeps", lambda: ensure_schedules(client, queue, interval, live=live)),
+        ("prune", lambda: ensure_prune_schedule(client, queue, live=live)),
+        ("sweeps", lambda: ensure_sweeps_schedule(client, queue, interval, live=live)),
         ("spool", lambda: ensure_spool_schedule(client, queue, spool_refresh, live=live)),
     ]
     if print_queue is not None:

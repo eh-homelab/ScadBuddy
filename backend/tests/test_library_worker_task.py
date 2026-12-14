@@ -32,7 +32,7 @@ from scadbuddy.workflows.housekeeping import (
     SWEEPS,
     ScheduleStuckError,
 )
-from tests.test_library_versioning import _library_state, _Nudges
+from tests.test_library_versioning import _library_state, _Nudges, no_prune_schedule
 from tests.test_print_worker_task import StubWorker
 
 
@@ -64,7 +64,8 @@ async def test_a_library_worker_that_fails_while_running_is_started_again(
 
     monkeypatch.setattr(main, "library_worker", build)
     monkeypatch.setattr(main, "PRINT_WORKER_RECONNECT", 0.01)
-    monkeypatch.setattr(main, "ensure_schedules", no_schedules)
+    monkeypatch.setattr(main, "ensure_prune_schedule", no_prune_schedule)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", no_schedules)
     monkeypatch.setattr(main, "_housekeeping_activities", lambda state: [])
 
     async def no_triggers() -> None:
@@ -117,7 +118,8 @@ async def test_the_library_worker_is_built_off_the_event_loop(
         pass
 
     monkeypatch.setattr(main, "library_worker", build)
-    monkeypatch.setattr(main, "ensure_schedules", no_schedules)
+    monkeypatch.setattr(main, "ensure_prune_schedule", no_prune_schedule)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", no_schedules)
     monkeypatch.setattr(main, "_housekeeping_activities", lambda state: [])
     monkeypatch.setattr(main, "_flow_triggers", lambda *args: ([], no_triggers))
     stop = asyncio.Event()
@@ -180,7 +182,8 @@ async def test_the_schedules_are_set_up_once_temporal_answers(
         spools.append(interval)
 
     spools: list[float] = []
-    monkeypatch.setattr(main, "ensure_schedules", flaky)
+    monkeypatch.setattr(main, "ensure_prune_schedule", no_prune_schedule)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", flaky)
     monkeypatch.setattr(main, "ensure_spool_schedule", spool_schedule)
     monkeypatch.setattr(main, "ensure_preview_schedule", preview_schedule)
     monkeypatch.setattr(main, "PRINT_WORKER_RECONNECT", 0.01)
@@ -201,25 +204,31 @@ async def test_the_schedules_are_set_up_once_temporal_answers(
 async def test_a_stuck_schedule_is_tried_again_while_the_others_are_set_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#10452, review of 2bb3586b0: a Schedule whose own workflow does not answer its
-    describe does not hold the others back, and is tried again until it answers, so a
-    saved change still reaches it. The other Schedules are set up once, while it is
-    still stuck."""
+    """#10452, reviews of 2bb3586b0 and 71b987eea: a Schedule whose own workflow does
+    not answer its describe (the prune's, as on prod) does not hold the others back,
+    the sweeps' included, and is tried again until it answers, so a saved change still
+    reaches it. The other Schedules are set up once, while it is still stuck."""
     order: list[str] = []
-    calls: list[bool] = []
+    prunes: list[bool] = []
+    sweeps: list[float] = []
     spools: list[float] = []
     previews: list[float | None] = []
 
-    async def stuck_twice(
-        client: object, queue: str, interval: float, *, live: bool = False
-    ) -> bool:
-        calls.append(live)
-        order.append(f"sweeps {len(calls)}")
-        if len(calls) <= 2:
+    async def prune_stuck_twice(client: object, queue: str, *, live: bool = False) -> bool:
+        prunes.append(live)
+        order.append(f"prune {len(prunes)}")
+        if len(prunes) <= 2:
             raise ScheduleStuckError(
                 "scadbuddy-prune-library",
                 RPCError("Workflow Task in failed state", RPCStatusCode.FAILED_PRECONDITION, b""),
             )
+        return False
+
+    async def sweeps_schedule(
+        client: object, queue: str, interval: float, *, live: bool = False
+    ) -> bool:
+        sweeps.append(interval)
+        order.append("sweeps")
         return True
 
     async def spool_schedule(
@@ -234,7 +243,8 @@ async def test_a_stuck_schedule_is_tried_again_while_the_others_are_set_up(
         previews.append(render_bound)
         order.append("preview")
 
-    monkeypatch.setattr(main, "ensure_schedules", stuck_twice)
+    monkeypatch.setattr(main, "ensure_prune_schedule", prune_stuck_twice)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", sweeps_schedule)
     monkeypatch.setattr(main, "ensure_spool_schedule", spool_schedule)
     monkeypatch.setattr(main, "ensure_preview_schedule", preview_schedule)
     monkeypatch.setattr(main, "PRINT_WORKER_RECONNECT", 0.01)
@@ -250,10 +260,10 @@ async def test_a_stuck_schedule_is_tried_again_while_the_others_are_set_up(
         ),
         5,
     )
-    assert calls == [True, True, True]
-    assert (spools, previews) == ([300], [360.0])
-    # Set up in the first pass, while the sweeps' Schedule was stuck.
-    assert order == ["sweeps 1", "spool", "preview", "sweeps 2", "sweeps 3"]
+    assert prunes == [True, True, True]
+    assert (sweeps, spools, previews) == ([600.0], [300], [360.0])
+    # Set up in the first pass, while the prune's Schedule was stuck.
+    assert order == ["prune 1", "sweeps", "spool", "preview", "prune 2", "prune 3"]
     assert paused
 
 
@@ -285,7 +295,8 @@ async def test_a_paused_schedule_leaves_the_uploads_backfill_to_the_boot(
         pass
 
     monkeypatch.setattr(main, "library_worker", lambda *a, **k: StubWorker(False, asyncio.Event()))
-    monkeypatch.setattr(main, "ensure_schedules", schedules)
+    monkeypatch.setattr(main, "ensure_prune_schedule", no_prune_schedule)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", schedules)
     monkeypatch.setattr(main, "ensure_preview_schedule", no_preview_schedule)
     monkeypatch.setattr(main, "ensure_spool_schedule", no_spool_schedule)
 
@@ -362,7 +373,8 @@ async def test_a_saved_change_sets_the_schedules_up_live_and_leaves_the_backfill
         pass
 
     monkeypatch.setattr(main, "library_worker", lambda *a, **k: StubWorker(False, asyncio.Event()))
-    monkeypatch.setattr(main, "ensure_schedules", schedules)
+    monkeypatch.setattr(main, "ensure_prune_schedule", no_prune_schedule)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", schedules)
     monkeypatch.setattr(main, "ensure_preview_schedule", nothing)
     monkeypatch.setattr(main, "ensure_spool_schedule", nothing)
     monkeypatch.setattr(main, "ensure_sensor_notify_schedule", nothing)
