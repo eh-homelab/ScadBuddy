@@ -115,7 +115,7 @@ export function LibraryFileDetails({
       actions={
         file && (
           // #9875 — Delete stands apart at the row's far end, outside the buttons that wrap,
-          // so it never lands under Print, the action a person opens the drawer for.
+          // so it stays on Print's line, away from the action a person opens the drawer for (e2e/library.spec.ts "keeps the details' Delete off Print's line…").
           <div className="flex items-start gap-2">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
               {file.printable && (
