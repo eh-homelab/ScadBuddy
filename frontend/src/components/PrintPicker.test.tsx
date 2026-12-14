@@ -6648,6 +6648,30 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     expect(screen.queryByText(/Bambuddy slices and queues it/)).not.toBeInTheDocument()
   })
 
+  it('names no route when the choices read failed, with a LAN row offered (#10288)', async () => {
+    setHotPath(true)
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json(
+          {
+            title: 'Bad Gateway',
+            status: 502,
+            detail: 'Bambuddy answered 599 when asked to list the printers',
+            lan_printers: [HOT_PRINTER.id],
+          },
+          { status: 502, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    renderPicker()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Bambuddy answered 599')
+    expect(await screen.findByRole('button', { name: 'Print on H2C over the LAN' })).toBeInTheDocument()
+    expect(
+      screen.getByText('Choose the spools, and the nozzle, bed plate and quality in the summary row.'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).not.toHaveTextContent(/Bambuddy slices|Bambu presets|over the LAN\./)
+  })
+
   it('names Bambuddy only once it knows the print takes Bambuddy\u2019s route (#10288)', async () => {
     let release: () => void = () => undefined
     const held = new Promise<void>((resolve) => {
