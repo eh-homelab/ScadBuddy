@@ -339,7 +339,7 @@ The backend's migration files and its settings tables: `backend/CLAUDE.md`.
   check. Once it pushes, Dependabot stops rebasing that PR (`@dependabot recreate`
   starts over).
 - The `rust` job pins `dtolnay/rust-toolchain` by commit (the toolchain itself is
-  `rust-toolchain.toml`'s). The action has no release tags, so Dependabot never moves
+  `rust-toolchain.toml`'s). The action has no release tags, and Dependabot may not move
   that SHA: `rust-toolchain-pin.yml` runs `.github/scripts/rust-toolchain-pin.sh --check`
   weekly over every workflow's pin, failing (the reminder) when master has moved past
   one, naming each line to change (#4099, #4264). Move it, and its `master as of` date, in a reviewed PR.
