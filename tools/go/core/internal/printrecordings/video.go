@@ -199,6 +199,9 @@ func rewindPlaylist(r *http.Request, pool *pgxpool.Pool, signer Signer) (any, er
 	if !to.After(from) {
 		return nil, invalid("to", "to must be after from")
 	}
+	if open && to.Sub(from) > MaxRewind {
+		to, open = from.Add(MaxRewind), false
+	}
 	if to.Sub(from) > MaxRewind {
 		return nil, invalid("to", "a range is at most 6 hours")
 	}

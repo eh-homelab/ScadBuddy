@@ -358,9 +358,10 @@ Its video is the camera footage of its time range; no bytes are copied.
 - **The playlists** (Go, `internal/printrecordings` `Playlist`). Each is an HLS media
   playlist built from `camera_segments`: version 7, one `EXT-X-MAP` with a `BYTERANGE` over
   the init section at the start of each object (`init_bytes` long) and each segment as the
-  rest of its object, again after each break. A break is a segment marked `discontinuity`,
-  a gap over 500 ms, or a new init section; each gets `EXT-X-DISCONTINUITY` and
-  `EXT-X-PROGRAM-DATE-TIME`. A range that may still grow is `EVENT` with no `ENDLIST`; a
+  rest of its object, again after each break. A break is a segment marked `discontinuity`
+  or a gap over 500 ms; each gets `EXT-X-DISCONTINUITY`, `EXT-X-PROGRAM-DATE-TIME` and a new
+  `EXT-X-MAP`. A segment whose init section differs from the one mapped gets a new `EXT-X-MAP`
+  only. A range that may still grow is `EVENT` with no `ENDLIST`; a
   closed one is `VOD` with `ENDLIST`.
   - `GET /api/v1/prints/recordings/{id}/index.m3u8`: the recording's video, its frozen
     bounds once produced, else `[started_at - lead, ended_at + tail]` (at most 72 hours).

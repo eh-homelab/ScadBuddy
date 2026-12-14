@@ -54,6 +54,8 @@ export function RecordedPlayer({
   const [problem, setProblem] = useState<string | null>(null)
   const [at, setAt] = useState<Date | null>(null)
   const [attempt, setAttempt] = useState(0)
+  const liveRef = useRef(live)
+  liveRef.current = live
 
   useEffect(() => {
     const element = video.current
@@ -91,7 +93,7 @@ export function RecordedPlayer({
       }
       if (over) return
       if (Player.isSupported()) {
-        const player = new Player({ startPosition: 0, liveDurationInfinity: live })
+        const player = new Player({ startPosition: 0, liveDurationInfinity: liveRef.current })
         hls = player
         player.on(Player.Events.ERROR, (_event, data) => {
           if (data.fatal && hls === player) fail()
@@ -115,7 +117,7 @@ export function RecordedPlayer({
       element.removeEventListener('error', fail)
       element.removeAttribute('src')
     }
-  }, [src, live, attempt])
+  }, [src, attempt])
 
   return (
     <div

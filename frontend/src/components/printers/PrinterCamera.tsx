@@ -128,9 +128,9 @@ function CameraImage({ printer, bambuddyId }: { printer: PrinterNow; bambuddyId:
 function CameraLive({ printer, aside }: { printer: PrinterNow; aside?: ReactNode }) {
   // A reconnect restarts the relay's pull, so the player starts over too, once the pull is back.
   const [attempt, setAttempt] = useState(0)
-  const [rewound, setRewound] = useState<Date | null>(null)
+  const [rewound, setRewound] = useState<{ at: Date; src: string; open: boolean } | null>(null)
   const restart = useCallback(() => setAttempt((count) => count + 1), [])
-  const recorded = rewound ? rewindUrl(printer.id, rewound) : null
+  const recorded = rewound
   return (
     <CameraLayout
       stream={
@@ -145,7 +145,12 @@ function CameraLive({ printer, aside }: { printer: PrinterNow; aside?: ReactNode
           ) : (
             <LivePlayer key={attempt} printerId={printer.id} />
           )}
-          <CameraRewind printerId={printer.id} at={rewound} onRewind={setRewound} onLive={() => setRewound(null)} />
+          <CameraRewind
+            printerId={printer.id}
+            at={rewound?.at ?? null}
+            onRewind={(from) => setRewound({ at: from, ...rewindUrl(printer.id, from) })}
+            onLive={() => setRewound(null)}
+          />
         </>
       }
       aside={
