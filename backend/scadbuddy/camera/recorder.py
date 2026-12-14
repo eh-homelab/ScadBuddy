@@ -800,7 +800,7 @@ class Recorder:
         try:
             await self._lease(printer_id, "release")
         except Exception as error:
-            # The lease runs out by itself in 20 s.
+            # The lease runs out by itself (`camera/store.py` `LEASE_SECONDS`).
             logger.warning(
                 "camera recorder: the release of %s failed (%s)", printer_id, type(error).__name__
             )
