@@ -2719,8 +2719,9 @@ async def _set_up_housekeeping(
     notifications' pass on ``print_queue`` (the ``bambuddy`` queue, every minute, #6646)
     and the
     preview backfill's (``previews``: the scheduler's render bound; None, previews off:
-    none), retried until Temporal takes them: a frontend can answer the connect before
-    it can create one. Each boot's set-up triggers its Schedule, so the preview one comes
+    none), retried until Temporal takes them (a frontend can answer the connect before
+    it can create one), except a Schedule whose own workflow does not answer its
+    describe, which is left as it is (``housekeeping._update``). Each boot's set-up triggers its Schedule, so the preview one comes
     last: a retry after the housekeeping ones failed does not run the backfill twice (a
     refresh or a notification pass run twice is only a pass). With ``live`` (a saved
     change, #9668) a Schedule runs only when this set-up made it
