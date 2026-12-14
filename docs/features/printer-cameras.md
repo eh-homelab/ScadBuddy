@@ -7,7 +7,9 @@ of about 4 s in the blob store, with an index in Postgres. Phase 1 of
 [#7334](https://github.com/eh-homelab/ScadBuddy/issues/7334) ([#7328](https://github.com/eh-homelab/ScadBuddy/issues/7328))
 records and indexes only. Phase 3
 ([#7330](https://github.com/eh-homelab/ScadBuddy/issues/7330)) adds the live view (see "Live
-view" below). Per-print video, timelapses and retention are phases 2, 4 and 5 (spec
+view" below). Phase 2 ([#7329](https://github.com/eh-homelab/ScadBuddy/issues/7329)) keeps a
+print recording for each print (see "Print recordings" below); its playback comes in a second
+part. Timelapses and retention are phases 4 and 5 (spec
 [§9](../superpowers/specs/2026-11-23-printer-camera-recording-design.md#9-phases-each-one-issue-under-one-new-epic)).
 
 A printer qualifies when all four are true (`camera/store.py` `CameraStore.sources`):
@@ -302,12 +304,62 @@ and `docker run --entrypoint sh`/`curl`, which both fail with "executable file n
 The hooks need `curl`, so the camera images take the release binary on
 `python:3.12-slim-bookworm` with `curl` from apt.
 
+## Print recordings
+
+A print recording is one job as the printer's LAN report shows it, whoever started it:
+ScadBuddy, the Bambuddy queue, Bambu Studio or the printer's screen (spec
+[§6.4](../superpowers/specs/2026-11-23-printer-camera-recording-design.md#64-prints-and-their-hls-playlists)).
+Its video is the camera footage of its time range; no bytes are copied.
+
+- **Start and end.** The API's report write (`printers/reports.py` `advance_in`, the CRUD
+  route `PUT …/crud/print/reports/{printer_id}` that the printer watch calls) runs
+  `camera/recordings.py` `advance_on` in its transaction, after `advance_print` has decided
+  which job runs. A report that starts a job (`PREPARE`, `RUNNING`) opens a recording at the
+  report's time. A report that ends it (`FINISH`, `FAILED`, `IDLE`, or another job's name)
+  closes it with that state as `end_state` (`REPLACED` for another job). A pause does not end
+  it. The report write holds the printer's report lock, and the route's ledger answers a
+  report sent again, so a watcher restart, a handover or an owed resend makes no second
+  recording. A report that shows a job running while the printer has no open recording (the
+  start was written by an older build while the API rolled out) opens one at that report's
+  time. A failed step is logged ("a print recording could not be written") and never fails
+  the report.
+- **Layers.** While a recording is open, each new `layer_num` is a row of
+  `print_recording_layers` with the time of the first report that showed it (for the
+  timelapse, phase 4).
+- **Links.** At the end, `link_on` stores what the recording was (`print_recording_links`):
+  each ScadBuddy run with a LAN start of the same `subtask_name` on the printer, from 15
+  minutes before the recording's start to its end; each order attempt of such a run
+  (`order_item_fulfilments.print_run_id`); and each Bambuddy archive `lan_print_archives`
+  records for the run and job.
+- **The event.** The end publishes `print.recording.ended` (`core/events.py`
+  `PrintRecordingEnded`: the ids, `end_state`, and the first run, order attempt and archive
+  linked) in the same transaction, on the topics `print-recordings`,
+  `print-recording:<id>`, `printers` and `printer:<id>`.
+- **An entity.** `print_recording:<id>` is an entity kind (`entities/registry.py`), so files
+  and links can hang off a recording.
+- **The backfill** (`migrations/20261214T0901Z_print_recordings_backfill.sql`) made the
+  recordings of the prints before this, from ScadBuddy's LAN starts, the rack's settled
+  prints and the watcher's records of jobs started elsewhere, for printers with footage
+  (`source` `backfill`). An end no record held is the printer's next print's start, at most
+  24 hours later (`end_state` `UNKNOWN`). A print that none of those tables recorded (a
+  Bambuddy-queue print on a printer with no rack, a print with no settle) has no backfilled
+  recording.
+- **Reads** (Go, area `print-recordings`, `tools/go/core/internal/printrecordings`):
+  `GET /api/v1/prints/recordings?printer_id=&limit=&cursor=` (newest first) and
+  `GET /api/v1/prints/recordings/{id}`. A deleted recording is not served.
+- **Footage in use** (the rule the retention sweep, phase 5, keeps to). A segment is in use
+  when a kept recording (`deleted_at` null) covers it: once its video is produced,
+  `[video_from, video_to]`; before, `[started_at - lead, coalesce(ended_at, infinity) +
+  tail]`, with the spec's lead and tail (§6.6: 30 s and 60 s).
+
 ## Code
 
 - Processes: `backend/scadbuddy/camera/relay.py`, `recorder.py`, `edge.py`, shared `process.py` (hook
   server, `/healthz`, `/readyz`, `main_with`), `follow.py`, `feed.py`, `mediamtx.py` (control API
   client), `uploads.py` (bucket), `mp4.py` (init section parse), `settings.py`
   (`RelaySettings`, `RecorderSettings`, `EdgeSettings`).
+- Print recordings: `backend/scadbuddy/camera/recordings.py`, called by
+  `printers/reports.py` `advance_in`; the reads `tools/go/core/internal/printrecordings`.
 - API side: `backend/scadbuddy/camera/store.py` (`CameraStore`), `models.py`,
   `backend/scadbuddy/api/crud_camera.py`, `api/crud_camera_relay.py`; the callers in
   `auth/exchange.py` `SERVICE_ACCOUNTS` (`scadbuddy-camera`, `scadbuddy-camera-relay`,
@@ -332,6 +384,8 @@ The hooks need `curl`, so the camera images take the release binary on
   `printers.camera_recording` (`backend/scadbuddy/migrations/20261124T0059Z_camera_recording.sql`);
   `camera_relay_leases`, the relays' one lease row (`20261128T2110Z_camera_relay_lease.sql`,
   #8717).
+- `print_recordings`, `print_recording_layers` and `print_recording_links`
+  (`20261214T0900Z_print_recordings.sql`, #7329).
 - Events: `camera.feed` (a feed state changed, `core/events.py` `CameraFeedEvent`) and
   `camera.reconnect` (the browser's Reconnect, `CameraReconnectEvent`; the relay's follower
   replaces that printer's path, `api/crud_camera.py` `CAMERA_KINDS`). The browser also gets
@@ -364,6 +418,8 @@ The hooks need `curl`, so the camera images take the release binary on
   The same file has the edge test: with no viewer the relay path has 0 readers; HLS through the
   edge answers 200; the relay then shows 1 reader, gone 60 s after the last request at most;
   HLS and WHEP answer 401 without the edge read password; no log holds a password.
+- Print recordings: `backend/tests/printers/test_print_recordings.py`,
+  `test_print_recordings_backfill.py`, `tools/go/core/internal/printrecordings`.
 - API proxy: `backend/tests/api/test_camera_live.py` (a mock edge, and one walk through the proxy
   to a real MediaMTX edge: `index.m3u8`, its redirect, the variant, the init and a segment, and one
   blocking reload), `test_camera_routes.py`.

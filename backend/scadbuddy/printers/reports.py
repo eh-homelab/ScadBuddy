@@ -28,6 +28,9 @@ A write that shows a print running that was not running before it returns the st
 The row's ``running_subtask`` changes once per job, under the row's lock, so one job
 gives one start, also across a reconnect's ``pushall`` and a new attempt of the watch.
 
+A written report also moves the printer's print recordings on (`camera/recordings.py`
+`advance_on`, #7329): a job's start and end, and its layer changes.
+
 A written report and a touch also move the printer's hour counter (`run_hours.py`,
 #5774) in their transaction, the report row locked first, then the counter row.
 
@@ -57,6 +60,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from scadbuddy.bambuddy.models import PrinterStatus
+from scadbuddy.camera import recordings
 from scadbuddy.core.tracing import traced_transaction
 from scadbuddy.filament import prints
 from scadbuddy.printers import run_hours
@@ -483,6 +487,15 @@ class PrinterReportStore:
         run_hours.advance_in(conn, printer_id, seen_at, report)
         _capture(conn, printer_id, ended, None if old is None else old["report"], report, seen_at)
         _capture_sensors(conn, printer_id, report, seen_at)
+        recordings.advance_on(
+            conn,
+            printer_id,
+            running=running,
+            ended_subtask=None if ended is None else ended.subtask_name,
+            old_report=None if old is None else old["report"],
+            report=report,
+            seen_at=seen_at,
+        )
         return Advance(ended=ended, started=started_print(before, running))
 
     def touch(self, printer_id: str, seen_at: datetime) -> None:

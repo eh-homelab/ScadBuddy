@@ -154,6 +154,7 @@ from scadbuddy.core.events import (
     PrinterEvent,
     PrintEvent,
     PrintOutcome,
+    PrintRecordingEnded,
     PrintRunEvent,
     PrintUnblocked,
     SessionBusEvent,
@@ -212,6 +213,8 @@ COLLECTION_TOPICS = frozenset(
         "printers",
         # Every print run (#9258): "Needs you" reads the spools and trays a run waits for.
         "print-runs",
+        # Every print recording (#7329): a printer's recordings list re-reads.
+        "print-recordings",
         # Orders (#4249, spec 2026-10-18 §4): the list re-reads on any order's change.
         "orders",
         # Tasks (#7364): the list of every task a flow asks.
@@ -246,6 +249,8 @@ _TOPIC = re.compile(
             f"workflow-run:{FLOW_RUN_ID_PATTERN}",
             # A registry printer (#3823): its id is a UUID, as `printers/store.py` makes.
             f"printer:{FLOW_RUN_ID_PATTERN}",
+            # A print recording (#7329): its id is a UUID, as `print_recordings` makes it.
+            f"print-recording:{FLOW_RUN_ID_PATTERN}",
             # An order (#4249): its id is a text uuid, as `orders/store.py` makes it.
             f"order:{FLOW_RUN_ID_PATTERN}",
             # A task (#7364): its id is the harness call id, a UUID; ``tasks:<place>`` is
@@ -303,6 +308,13 @@ def topics_of(event: AnyEvent) -> list[str]:
             return [f"preview-slice:{event.slicer}:{event.job_id}"]
         case PrinterEvent() | CameraFeedEvent() | CameraReconnectEvent():
             return ["printers", f"printer:{event.printer_id}"]
+        case PrintRecordingEnded():
+            return [
+                "print-recordings",
+                f"print-recording:{event.recording_id}",
+                "printers",
+                f"printer:{event.printer_id}",
+            ]
         case LibraryChanged():
             return ["libraries", f"model:{event.slug}"]
         case LibraryRemoved():

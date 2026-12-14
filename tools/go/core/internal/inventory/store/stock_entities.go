@@ -36,6 +36,7 @@ var entityKinds = map[string]entityKind{
 	"effect": {table: "filament_effects", uuid: true}, "insert_material": {table: "filament_insert_materials", uuid: true},
 	"insert_type": {table: "filament_insert_types", uuid: true}, "colour": {table: "filament_colours", uuid: true},
 	"location_kind": {table: "filament_location_kinds", uuid: true}, "item_kind": {table: "item_kinds"},
+	"print_recording": {table: "print_recordings", uuid: true},
 }
 
 // entityRefProblem is entities/problems.py PROBLEMS: an entity reference's codes keep the

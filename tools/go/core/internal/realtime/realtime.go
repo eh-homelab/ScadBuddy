@@ -996,13 +996,14 @@ var topicPattern = regexp.MustCompile(`^(?:` + strings.Join([]string{
 	`preview-slice:(?:bambuddy|native):[1-9][0-9]{0,17}`,
 	`workflow-run:` + uuidText,
 	`printer:` + uuidText,
+	`print-recording:` + uuidText,
 	`order:` + uuidText,
 	`task:` + uuidText,
 	`tasks:[^\x00-\x1f\x7f-\x9f]{1,100}`,
 	`activity:(?:render|operation|print_run|agent_operation):[A-Za-z0-9_-]{1,64}`,
 	`needs-you:(?:` + strings.Join(bus.NeedsYouSources, "|") + `)`,
 	`activity`, `analyzers`, `flows`, `fonts`, `libraries`, `models`, `orders`, `outputs`,
-	`plugin-packages`, `print-runs`, `printers`, `settings`, `tasks`, `workflow-runs`,
+	`plugin-packages`, `print-recordings`, `print-runs`, `printers`, `settings`, `tasks`, `workflow-runs`,
 }, "|") + `)$`)
 
 // ValidTopic is realtime.py valid_topic.

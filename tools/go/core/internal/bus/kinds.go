@@ -51,6 +51,9 @@ func init() {
 	kinds([]Field{str("output_id"), str("slug"), str("run_id"),
 		choice("outcome", "finished", "failed", "cancelled", "unknown"), optStr("printer")}, "print.outcome")
 	kinds([]Field{str("printer_id")}, "printer.report", "printer.changed", "camera.feed", "camera.reconnect")
+	// A print recording ended (#7329): ids, the end state and the first link of each kind.
+	kinds([]Field{str("recording_id"), str("printer_id"), str("end_state"), optStr("run_id"),
+		optStr("order_attempt_id"), optStr("archive_id")}, "print.recording.ended")
 	kinds([]Field{str("operation_id"), str("op_kind"), str("subject")}, "operation.changed")
 	kinds([]Field{str("run_id"), str("definition_id"), str("status")}, "flow_run.changed")
 	kinds([]Field{str("name")}, "flow.changed", "plugin_packages.changed")
