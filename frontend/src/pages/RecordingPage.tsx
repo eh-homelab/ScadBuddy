@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { ChevronRightIcon, FilmIcon, Trash2Icon } from 'lucide-react'
+import { ChevronRightIcon, DownloadIcon, FilmIcon, Trash2Icon } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError } from '../api/client'
 import {
@@ -7,6 +7,7 @@ import {
   getRecording,
   produceVideo,
   recordingPlaylistUrl,
+  videoDownload,
   type PrintRecording,
   type PrintRecordingLink,
 } from '../api/printRecordings'
@@ -16,6 +17,7 @@ import { HISTORY_PATH } from '../components/prints/prints'
 import { RecordedPlayer } from '../components/prints/RecordedPlayer'
 import { endText, recordingTitle, runText } from '../components/recordings/recordingText'
 import { Spinner } from '../components/ui/spinner'
+import { downloadUrl } from '../lib/embed'
 import { useSubscription } from '../lib/realtime'
 import {
   AlertDialog,
@@ -46,9 +48,9 @@ const LINK_TEXT: Record<PrintRecordingLink['kind'], string> = {
 /**
  * #7329 — one print recording: the camera video of a job the printer ran, its facts, what it
  * was found to be, "Keep this video" (the produce: the video's bounds are frozen, so a later
- * change of the lead or tail setting leaves them) and Delete. A deleted recording's footage is
- * kept only as long as unused footage is. The page scrolls in its own box, as the app's other
- * pages do (`e2e/page-scroll.spec.ts`).
+ * change of the lead or tail setting leaves them), "Download video" (one MP4, #10490) and
+ * Delete. A deleted recording's footage is kept only as long as unused footage is. The page
+ * scrolls in its own box, as the app's other pages do (`e2e/page-scroll.spec.ts`).
  */
 export function RecordingPage() {
   return (
@@ -64,7 +66,7 @@ function RecordingView() {
   const [recording, setRecording] = useState<PrintRecording | null>(null)
   const [readError, setReadError] = useState<string | null>(null)
   const [generation, setGeneration] = useState(0)
-  const [busy, setBusy] = useState<'produce' | 'delete' | null>(null)
+  const [busy, setBusy] = useState<'produce' | 'delete' | 'download' | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
 
@@ -94,6 +96,18 @@ function RecordingView() {
       .catch((cause: unknown) => setActionError(problemText(cause, 'The video could not be kept.')))
       .finally(() => setBusy(null))
   }, [recordingId])
+
+  // The window opens at the click, before the file exists: the recorders may take minutes to
+  // copy a long print's video, and only a click may open one (`lib/embed.ts` `downloadUrl`).
+  const download = () => {
+    setBusy('download')
+    setActionError(null)
+    downloadUrl(async () => (await videoDownload(recordingId)).url)
+      .catch((cause: unknown) =>
+        setActionError(problemText(cause, cause instanceof Error ? cause.message : 'The video could not be downloaded.')),
+      )
+      .finally(() => setBusy(null))
+  }
 
   const remove = () => {
     if (!recording) return
@@ -154,6 +168,16 @@ function RecordingView() {
           >
             {busy === 'produce' ? <Spinner /> : <FilmIcon aria-hidden="true" />}
             {recording.frozen_at ? 'Video kept' : 'Keep this video'}
+          </Button>
+          <Button
+            variant="outline"
+            onClick={download}
+            disabled={busy !== null || printing}
+            title={printing ? 'The video can be downloaded once the print has ended.' : undefined}
+            {...USER_ONLY}
+          >
+            {busy === 'download' ? <Spinner /> : <DownloadIcon aria-hidden="true" />}
+            {busy === 'download' ? 'Making the video file' : 'Download video'}
           </Button>
           <Button variant="outline" onClick={() => setConfirming(true)} disabled={busy !== null} {...USER_ONLY}>
             <Trash2Icon aria-hidden="true" />

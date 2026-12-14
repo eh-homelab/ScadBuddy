@@ -2579,6 +2579,9 @@ jobs:
             docker run --rm "$image" curl --version | head -n 1
           done
           test "$(docker run --rm scadbuddy-camera-recorder:ci printenv TZ)" = UTC
+          # camera_export (#10490) reads the segments over presigned https URLs.
+          docker run --rm scadbuddy-camera-recorder:ci ffmpeg -hide_banner -protocols | grep -x '  https' > /dev/null
+          if docker run --rm scadbuddy-camera-relay:ci sh -c 'command -v ffmpeg'; then exit 1; fi
           status=0
           docker run --rm --network none scadbuddy-camera-relay:ci > "$RUNNER_TEMP/relay.log" 2>&1 || status=$?
           cat "$RUNNER_TEMP/relay.log"

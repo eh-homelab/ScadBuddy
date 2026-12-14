@@ -22,6 +22,9 @@ type sealVectors struct {
 	SealedRequest   string         `json:"sealed_request"`
 	Response        map[string]any `json:"response"`
 	SealedResponse  string         `json:"sealed_response"`
+	// #10490: camera_export's envelope of the same plaintexts.
+	SealedExportRequest  string `json:"sealed_export_request"`
+	SealedExportResponse string `json:"sealed_export_response"`
 }
 
 func readSealVectors(t *testing.T) sealVectors {
@@ -59,6 +62,30 @@ func TestTheSealOpensPythonsValues(t *testing.T) {
 	// A request does not open as an answer, nor an answer as a request.
 	if err := openAnswer(key, nonce, v.SealedRequest, &answer); err == nil {
 		t.Fatal("a request opened as an answer")
+	}
+}
+
+func TestTheExportSealOpensPythonsValuesAndNoPresignOnes(t *testing.T) {
+	v := readSealVectors(t)
+	key, _ := PresignKey(v.Secret)
+	var req map[string]any
+	nonce, err := openWith(key, v.SealedExportRequest, []byte(exportRequestAAD), &req)
+	if err != nil || !reflect.DeepEqual(req, v.Request) {
+		t.Fatalf("export request %v %v", req, err)
+	}
+	var answer map[string]any
+	if err := openExportAnswer(key, nonce, v.SealedExportResponse, &answer); err != nil || !reflect.DeepEqual(answer, v.Response) {
+		t.Fatalf("export answer %v %v", answer, err)
+	}
+	// One activity's envelope never opens as the other's.
+	if err := openExportAnswer(key, nonce, v.SealedResponse, &answer); err == nil {
+		t.Fatal("a presign answer opened as an export answer")
+	}
+	if err := openAnswer(key, nonce, v.SealedExportResponse, &answer); err == nil {
+		t.Fatal("an export answer opened as a presign answer")
+	}
+	if _, err := openWith(key, v.SealedExportRequest, []byte(sealRequestAAD), &req); err == nil {
+		t.Fatal("an export request opened as a presign request")
 	}
 }
 

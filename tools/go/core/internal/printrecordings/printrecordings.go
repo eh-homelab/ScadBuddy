@@ -1,7 +1,8 @@
 // Package printrecordings is area print-recordings (#7329, camera phase 2): the print
 // recordings that the API's report write keeps (backend/scadbuddy/camera/recordings.py),
 // for a person: the list and one recording, its HLS playlist, the produce of its video
-// (print_video_produce) and its delete, and a printer's footage by time (the rewind). A
+// (print_video_produce), its download as one MP4 (export.go) and its delete, and a printer's
+// footage by time (the rewind). A
 // recording is one job as the printer's LAN report showed it; its video is the camera
 // footage of its time range. A deleted recording is not listed and reads as 404. Python has
 // no handler for these paths.
@@ -58,6 +59,7 @@ func Public(pool *pgxpool.Pool, _ *seal.Keys, signer Signer) map[string][]auth.P
 		route("GET", playlistPath, func(r *http.Request) (any, error) { return recordingPlaylist(r, pool, signer) }, 0),
 		route("GET", footagePath, func(r *http.Request) (any, error) { return footage(r, pool) }, 0),
 		route("GET", rewindPath, func(r *http.Request) (any, error) { return rewindPlaylist(r, pool, signer) }, 0),
+		route("POST", downloadPath, func(r *http.Request) (any, error) { return download(r, pool, signer) }, 0),
 	}}
 }
 

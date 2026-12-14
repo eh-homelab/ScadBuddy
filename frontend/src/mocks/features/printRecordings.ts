@@ -71,12 +71,20 @@ function seed(now = Date.now()): PrintRecording[] {
   ]
 }
 
-const state: { recordings: PrintRecording[]; deleted: Set<string> } = { recordings: seed(), deleted: new Set() }
+const state: { recordings: PrintRecording[]; deleted: Set<string>; exports: Map<string, number> } = {
+  recordings: seed(),
+  deleted: new Set(),
+  exports: new Map(),
+}
 
 export function reset(): void {
   state.recordings = seed()
   state.deleted = new Set()
+  state.exports = new Map()
 }
+
+/** How many times the page asked for the recording's MP4 (#10490). */
+export const exportCalls = (id: string): number => state.exports.get(id) ?? 0
 
 const PROBLEM = { 'Content-Type': 'application/problem+json' }
 
@@ -140,6 +148,21 @@ export const handlers = [
       announce(rec, 'print.video.produced')
     }
     return HttpResponse.json(rec)
+  }),
+  // The MP4 (#10490): the recorders build it on the first ask (202), then sign it.
+  http.post(`${base}/recordings/:id/video.mp4`, ({ params }) => {
+    const rec = find(String(params.id))
+    if (!rec) return notFound()
+    if (rec.ended_at === null) return problem(409, 'Conflict', "The print's video is still being recorded.", 'recording_open')
+    const calls = (state.exports.get(rec.id) ?? 0) + 1
+    state.exports.set(rec.id, calls)
+    if (calls === 1) return HttpResponse.json({ status: 'building' }, { status: 202 })
+    return HttpResponse.json({
+      url: `https://camera.example/exports/${rec.id}.mp4?X-Amz-Signature=mock`,
+      expires_at: iso(Date.now() + HOUR),
+      bytes: 48_000_000,
+      filename: `${rec.printer_name}-print.mp4`,
+    })
   }),
   http.get(`${base}/recordings/:id/index.m3u8`, ({ params }) => (find(String(params.id)) ? unsigned() : notFound())),
   http.get(`${base}/footage/:printer/index.m3u8`, () => unsigned()),

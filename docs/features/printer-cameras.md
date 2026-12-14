@@ -335,6 +335,19 @@ Its video is the camera footage of its time range; no bytes are copied.
   `PrintRecordingEnded`: the ids, `end_state`, and the first run, order attempt and archive
   linked) in the same transaction, on the topics `print-recordings`,
   `print-recording:<id>`, `printers` and `printer:<id>`.
+- **Trigger kinds.** `print.recording.ended` and `print.video.produced` are flow trigger
+  kinds (`camera/event_kinds.py`), subject `printer`; a flow reads the event with
+  `bus_event()`.
+- **The built-in flow `print-video`** (#10489, spec §6.4a, `camera/builtin_flows.py`). At
+  each API start, while the setting `camera_builtin_flows` is on (the default;
+  `SCADBUDDY_CAMERA_BUILTIN_FLOWS`), the printers component registers it as the order flow
+  is registered (`flows/builtin.py` `ensure_builtin`), with an event trigger on
+  `print.recording.ended` that it makes once, at the first registration. A new build's
+  version moves only the triggers the build made; a person's edit of the flow stops that.
+  A run waits for the tail (`camera_print_tail_seconds`) plus 30 s for the last segments'
+  index, then calls the agent tool `print_video_produce` (core's
+  `POST …/{id}/video`), which freezes the video and publishes `print.video.produced`. No
+  step is outward, and a second produce changes nothing. A fire runs as the browser actor.
 - **An entity.** `print_recording:<id>` is an entity kind (`entities/registry.py`), so files
   and links can hang off a recording.
 - **The backfill** (`migrations/20261214T0901Z_print_recordings_backfill.sql`) made the
@@ -405,6 +418,25 @@ Its video is the camera footage of its time range; no bytes are copied.
   publish nothing.
   `DELETE /api/v1/prints/recordings/{id}` sets `deleted_at` (204, again 204); its footage is
   then kept only as unused footage is.
+- **Download as one MP4** (#10490). `POST /api/v1/prints/recordings/{id}/video.mp4` (Go,
+  `internal/printrecordings/export.go`) names the video's segments (its frozen bounds, else
+  its default range) and starts the recorders' activity `camera_export`
+  (`camera/activities.py`, `camera/export.py`) on the queue `camera`, sealed as
+  `camera_presign` is, with its own associated data (`presign_seal.py` `EXPORT`). The
+  recorder copies the segments into one fragmented MP4 with ffmpeg (`-c copy`, never encoded
+  again), reading each over a presigned GET and writing ffmpeg's output into a multipart
+  upload, so no copy lands on its disk. The file is
+  `<prefix>/camera-exports/<recording id>/<export id>.mp4`, where the export id is the
+  SHA-256 of the segment keys: a second download of the same video signs the file that
+  exists, and each build first deletes the exports older than a day. The answer is a
+  presigned GET for 1 hour with `Content-Disposition: attachment`. All asks for one file join
+  one activity (its id is the export id); a request that joined another request's run
+  cannot open that run's sealed answer, so it starts the activity again, which finds the file.
+  The route waits 20 s, then answers 202 `{status: building}` while the file is made; it
+  answers 409 `recording_open` while the video may still grow, 404 `no_footage`, 422
+  `video_too_long` past 20000 segments (about 27 hours), and 503 `export_failed` when the
+  recorders fail. ffmpeg runs in the `camera-recorder` image only: the recorders already
+  hold the bucket's keys and serve the queue, so no other image gets them.
 - **Settings** (Settings › Printing): `camera_print_lead_seconds` (30) and
   `camera_print_tail_seconds` (60), from 0 to 3600, live. Core reads them at each request.
 - **The UI.** The printer's camera (`components/printers/PrinterCamera.tsx` `CameraLive`)
@@ -414,7 +446,8 @@ Its video is the camera footage of its time range; no bytes are copied.
   time in its corner), and "Back to live" returns to the live view. The printer's card lists
   its recordings (`PrinterRecordings.tsx`); each opens its page, `/recordings/<id>`
   (`pages/RecordingPage.tsx`: the video, its facts and links, "Keep this video" (the
-  produce) and Delete). A print's History page shows "Camera video" when a recording is
+  produce), "Download video" (the MP4: the window opens at the click, and the page asks
+  again while the answer is 202) and Delete). A print's History page shows "Camera video" when a recording is
   linked to its archive. Mocks `frontend/src/mocks/features/printRecordings.ts`.
 
 ## Code
@@ -426,9 +459,11 @@ Its video is the camera footage of its time range; no bytes are copied.
 - Print recordings: `backend/scadbuddy/camera/recordings.py`, called by
   `printers/reports.py` `advance_in`; the routes `tools/go/core/internal/printrecordings`
   (`printrecordings.go` the reads, `video.go` the playlists, produce and delete,
-  `playlist.go` the builder, `signer.go` the signing); the presign activity
-  `backend/scadbuddy/camera/activities.py` and `presign.py`, served by `recorder.py`
-  `camera_worker`.
+  `playlist.go` the builder, `signer.go` the signing, `export.go` the MP4 download); the
+  activities `backend/scadbuddy/camera/activities.py` (`presign.py`, `export.py`), served by
+  `recorder.py` `camera_worker`; the trigger kinds `camera/event_kinds.py` and the built-in
+  flow `camera/builtin_flows.py`, registered by `printers/component.py`; the agent tool
+  `print_video_produce` (`agent/src/tools/printRecordings.ts`).
 - API side: `backend/scadbuddy/camera/store.py` (`CameraStore`), `models.py`,
   `backend/scadbuddy/api/crud_camera.py`, `api/crud_camera_relay.py`; the callers in
   `auth/exchange.py` `SERVICE_ACCOUNTS` (`scadbuddy-camera`, `scadbuddy-camera-relay`,
@@ -459,8 +494,9 @@ Its video is the camera footage of its time range; no bytes are copied.
   `camera.reconnect` (the browser's Reconnect, `CameraReconnectEvent`; the relay's follower
   replaces that printer's path, `api/crud_camera.py` `CAMERA_KINDS`). The browser also gets
   `camera.feed` on the topic `printer:<id>` (`api/realtime.py`).
-- Blobs: one object per segment, under `<prefix>/camera/` in the camera bucket. Only the
-  recorder pods hold its keys.
+- Blobs: one object per segment, under `<prefix>/camera/` in the camera bucket, and each
+  MP4 download for a day, under `<prefix>/camera-exports/`. Only the recorder pods hold its
+  keys.
 - Metrics. The relay (`camera/relay.py`): `scadbuddy_camera_relay_pulling` (1 while the
   pull is ready, 0 while MediaMTX tries it) and `scadbuddy_camera_relay_reconnects_total`
   (each time the pull is ready again after it was not; a replaced path counts too) and
@@ -488,7 +524,10 @@ Its video is the camera footage of its time range; no bytes are copied.
   edge answers 200; the relay then shows 1 reader, gone 60 s after the last request at most;
   HLS and WHEP answer 401 without the edge read password; no log holds a password.
 - Print recordings: `backend/tests/printers/test_print_recordings.py`,
-  `test_print_recordings_backfill.py`, `tools/go/core/internal/printrecordings`.
+  `test_print_recordings_backfill.py`, `tools/go/core/internal/printrecordings`
+  (`export_test.go` the download); the built-in flow `backend/tests/camera/test_camera_flows.py`
+  and `test_recording_trigger_events.py`; the export `backend/tests/camera/test_export.py`
+  (moto and the real ffmpeg on `fixtures/seg.mp4`); the page `frontend/src/pages/RecordingPage.test.tsx`.
 - API proxy: `backend/tests/api/test_camera_live.py` (a mock edge, and one walk through the proxy
   to a real MediaMTX edge: `index.m3u8`, its redirect, the variant, the init and a segment, and one
   blocking reload), `test_camera_routes.py`.
@@ -498,7 +537,8 @@ Its video is the camera footage of its time range; no bytes are copied.
   no live view once Settings turns the recording off).
 - The toggle: `frontend/src/components/settings/Printers.test.tsx`, `agent/test/printers.test.ts`,
   `backend/tests/api/test_printers.py`, `backend/tests/printers/test_store.py`.
-- Images: `ci.yml` job `camera-image` (MediaMTX's version, `curl`, `TZ=UTC`, the refusals,
+- Images: `ci.yml` job `camera-image` (MediaMTX's version, `curl`, `TZ=UTC`, the recorder's
+  ffmpeg with `https` and none in the relay, the refusals,
   MediaMTX on each config, the relay's read user from `MTX_AUTHINTERNALUSERS_0_*`, and the
   edge's: HLS and WHEP answer 401 without or with a wrong password, and 404 with the right one).
 

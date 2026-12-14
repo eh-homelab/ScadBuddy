@@ -1,4 +1,4 @@
-import { API_BASE, request } from './client'
+import { API_BASE, request, requestWithStatus } from './client'
 
 /**
  * #7329 — print recordings: each job a printer's LAN report showed, whoever started it, and
@@ -73,6 +73,30 @@ export function produceVideo(id: string, bounds: { from?: string; to?: string } 
     method: 'POST',
     body: JSON.stringify(bounds),
   })
+}
+
+/** The video file's download: a presigned GET served as an attachment. */
+export type VideoDownload = { url: string; expires_at: string; bytes: number; filename: string }
+
+/** The pause between two asks while the recorders make the file (a test shortens it). */
+export const exportFollow = { intervalMs: 3000, maxWaitMs: 3 * 3600_000 }
+
+/**
+ * #10490 — the video as one MP4. The recorders copy its segments into one file once
+ * (`POST …/video.mp4`, `tools/go/core/internal/printrecordings/export.go`); each ask waits
+ * on the server, then answers 202 while the file is made, so this asks again until it is.
+ */
+export async function videoDownload(id: string, now = Date.now): Promise<VideoDownload> {
+  const until = now() + exportFollow.maxWaitMs
+  for (;;) {
+    const answer = await requestWithStatus<VideoDownload | { status: 'building' }>(
+      `/prints/recordings/${seg(id)}/video.mp4`,
+      { method: 'POST' },
+    )
+    if (answer.status !== 202) return answer.body as VideoDownload
+    if (now() > until) throw new Error('The video file took too long to make. Try again.')
+    await new Promise((resolve) => setTimeout(resolve, exportFollow.intervalMs))
+  }
 }
 
 export function getFootage(printerId: string, from: Date, to: Date): Promise<Footage> {

@@ -163,5 +163,11 @@ rewind control and recordings list. Load `frontend-design` first.
     request alone (the first proposal) would leave the signed URLs readable in Temporal's
     history; AEAD covers both. A check of each key against the index through CRUD was not
     added: only core can ask, and core asks only for indexed keys.
-- Not done, filed: `camera_builtin_flows` and the `print-video` flow (Task 8's last part)
-  are #10489; the MP4 download (Task 9) is #10490.
+- Not done in #7329, filed: `camera_builtin_flows` and the `print-video` flow (Task 8's last
+  part) were #10489; the MP4 download (Task 9) was #10490. Both were built on 2026-12-14
+  (branch `10489-camera-flows-mp4`). Decisions there: a fire of a built-in flow's trigger runs
+  as the browser actor (`flow_triggers/fire.py` `runs_as`); the trigger is made only at the
+  flow's first registration, so a person's delete of it stands; the export's file is keyed by
+  the SHA-256 of its segment keys, so a second download builds nothing; ffmpeg runs in the
+  `camera-recorder` image, not a worker image of its own, because only the recorders hold
+  the bucket keys.

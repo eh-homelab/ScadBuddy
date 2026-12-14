@@ -1496,6 +1496,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `tests/fixtures/camera-presign-seal-vectors.json`, written with
   `UPDATE_CAMERA_PRESIGN_SEAL_VECTORS=1`, read by Go's `seal_test.go`), because any Temporal
   client of the namespace, the render worker among them, can start or read an activity there.
+  The same worker serves `camera_export` (#10490, `export.py`): the MP4 download, a remux
+  with ffmpeg (`-c copy`) of the segments into `<prefix>/camera-exports/`, sealed with its
+  own associated data (`presign_seal.py` `EXPORT`). `camera/event_kinds.py` makes
+  `print.recording.ended` and `print.video.produced` trigger kinds, and
+  `camera/builtin_flows.py` is the built-in flow `print-video` (#10489), registered by
+  `printers/component.py` while `camera_builtin_flows` is on.
   Tests: `tests/camera/` (the real-MediaMTX e2e `test_e2e_mediamtx.py` needs MediaMTX and
   ffmpeg, which the `test` stage has; locally it fetches the pinned MediaMTX itself).
 - Agent fleet chat (spec `docs/superpowers/specs/2026-11-25-agent-fleet-messaging-design.md`):

@@ -980,6 +980,17 @@ COPY deploy/camera/mediamtx-recorder.yml /etc/mediamtx/mediamtx.yml
 # refuses any other TZ (`RecorderSettings.check_environment`). Both containers of the pod
 # run this image, so both get it.
 ENV TZ=UTC
+# ffmpeg for the activity `camera_export` (#10490, `camera/export.py`): a print video's
+# segments remuxed with `-c copy` into one MP4. It runs here, not in a worker image of its
+# own, because only the recorders hold the camera bucket's keys (spec D10) and already
+# serve the `camera` queue; the relay and the edge images do not get it.
+USER root
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/* \
+    && ffmpeg -hide_banner -version
+USER 10001:10001
 # The controller's /healthz and /metrics (`camera.process.HEALTH_PORT`).
 EXPOSE 9090
 CMD ["python", "-m", "scadbuddy.camera.recorder"]

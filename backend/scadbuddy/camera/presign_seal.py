@@ -1,5 +1,5 @@
-"""The sealed envelope of `camera_presign` (#7329): only core may ask for signed URLs, and only
-core may read them.
+"""The sealed envelope of `camera_presign` (#7329) and `camera_export` (#10490): only core may
+ask for signed URLs, and only core may read them.
 
 Every Temporal client of the namespace can start an activity on the `camera` queue, poll it, or
 read a closed activity's input and result. The render worker is such a client, and it runs
@@ -17,7 +17,8 @@ The wire, which Go's copy (`tools/go/core/internal/printrecordings/seal.go`) mat
 - key: SHA-256 of `KEY_LABEL` then the secret's UTF-8 bytes;
 - a sealed value: base64 (standard, padded) of the 12-byte nonce, then the ciphertext and tag;
 - request associated data `REQUEST_AAD`; answer associated data `RESPONSE_AAD` then the
-  request's nonce;
+  request's nonce; `camera_export`'s are its own (`EXPORT`), so one activity's request or
+  answer never opens as the other's;
 - the request's plaintext is JSON with `issued_at` (Unix seconds), which the recorder takes only
   within `MAX_SKEW_S` of its clock."""
 
@@ -28,6 +29,7 @@ import binascii
 import hashlib
 import json
 import os
+from dataclasses import dataclass
 from typing import Any, Final
 
 from cryptography.exceptions import InvalidTag
@@ -36,11 +38,25 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 KEY_LABEL: Final = b"scadbuddy camera_presign v1\x00"
 REQUEST_AAD: Final = b"scadbuddy camera_presign request v1"
 RESPONSE_AAD: Final = b"scadbuddy camera_presign response v1\x00"
+EXPORT_REQUEST_AAD: Final = b"scadbuddy camera_export request v1"
+EXPORT_RESPONSE_AAD: Final = b"scadbuddy camera_export response v1\x00"
 NONCE_BYTES: Final = 12
 #: How far a request's `issued_at` may be from the recorder's clock.
 MAX_SKEW_S: Final = 300
 #: The shortest secret either side takes.
 MIN_SECRET_CHARS: Final = 32
+
+
+@dataclass(frozen=True)
+class Purpose:
+    """One activity's associated data: its request's, and its answer's before the nonce."""
+
+    request: bytes
+    response: bytes
+
+
+PRESIGN: Final = Purpose(REQUEST_AAD, RESPONSE_AAD)
+EXPORT: Final = Purpose(EXPORT_REQUEST_AAD, EXPORT_RESPONSE_AAD)
 
 
 class SealRefusedError(Exception):
@@ -58,7 +74,7 @@ def _seal(key: bytes, nonce: bytes, plain: dict[str, Any], aad: bytes) -> str:
     return base64.b64encode(nonce + AESGCM(key).encrypt(nonce, body, aad)).decode()
 
 
-def _open(key: bytes, sealed: object, aad_of: bytes | None) -> tuple[bytes, dict[str, Any]]:
+def _open(key: bytes, sealed: object, aad: bytes) -> tuple[bytes, dict[str, Any]]:
     if not isinstance(sealed, str):
         raise SealRefusedError("not a sealed value")
     try:
@@ -68,7 +84,6 @@ def _open(key: bytes, sealed: object, aad_of: bytes | None) -> tuple[bytes, dict
     if len(raw) <= NONCE_BYTES + 16:
         raise SealRefusedError("not a sealed value")
     nonce = raw[:NONCE_BYTES]
-    aad = REQUEST_AAD if aad_of is None else RESPONSE_AAD + aad_of
     try:
         body = AESGCM(key).decrypt(nonce, raw[NONCE_BYTES:], aad)
     except InvalidTag:
@@ -82,20 +97,31 @@ def _open(key: bytes, sealed: object, aad_of: bytes | None) -> tuple[bytes, dict
     return nonce, plain
 
 
-def seal_request(key: bytes, plain: dict[str, Any], nonce: bytes | None = None) -> str:
-    return _seal(key, nonce or os.urandom(NONCE_BYTES), plain, REQUEST_AAD)
+def seal_request(
+    key: bytes, plain: dict[str, Any], nonce: bytes | None = None, *, purpose: Purpose = PRESIGN
+) -> str:
+    return _seal(key, nonce or os.urandom(NONCE_BYTES), plain, purpose.request)
 
 
-def open_request(key: bytes, sealed: object) -> tuple[bytes, dict[str, Any]]:
+def open_request(
+    key: bytes, sealed: object, *, purpose: Purpose = PRESIGN
+) -> tuple[bytes, dict[str, Any]]:
     """The request's nonce, which the answer is bound to, and its plaintext."""
-    return _open(key, sealed, None)
+    return _open(key, sealed, purpose.request)
 
 
 def seal_response(
-    key: bytes, request_nonce: bytes, plain: dict[str, Any], nonce: bytes | None = None
+    key: bytes,
+    request_nonce: bytes,
+    plain: dict[str, Any],
+    nonce: bytes | None = None,
+    *,
+    purpose: Purpose = PRESIGN,
 ) -> str:
-    return _seal(key, nonce or os.urandom(NONCE_BYTES), plain, RESPONSE_AAD + request_nonce)
+    return _seal(key, nonce or os.urandom(NONCE_BYTES), plain, purpose.response + request_nonce)
 
 
-def open_response(key: bytes, request_nonce: bytes, sealed: object) -> dict[str, Any]:
-    return _open(key, sealed, request_nonce)[1]
+def open_response(
+    key: bytes, request_nonce: bytes, sealed: object, *, purpose: Purpose = PRESIGN
+) -> dict[str, Any]:
+    return _open(key, sealed, purpose.response + request_nonce)[1]

@@ -23,6 +23,7 @@ from temporalio.testing import ActivityEnvironment
 from scadbuddy.camera.activities import CameraActivities
 from scadbuddy.camera.presign import PresignRefusedError, presign_gets
 from scadbuddy.camera.presign_seal import (
+    EXPORT,
     MIN_SECRET_CHARS,
     SealRefusedError,
     open_request,
@@ -190,6 +191,11 @@ def _vectors() -> dict[str, Any]:
         "sealed_request": seal_request(key, request, request_nonce),
         "response": response,
         "sealed_response": seal_response(key, request_nonce, response, bytes(range(12, 24))),
+        # #10490: camera_export's envelope, the same plaintexts under its own associated data.
+        "sealed_export_request": seal_request(key, request, request_nonce, purpose=EXPORT),
+        "sealed_export_response": seal_response(
+            key, request_nonce, response, bytes(range(12, 24)), purpose=EXPORT
+        ),
     }
 
 
@@ -205,6 +211,24 @@ def test_the_seal_vectors_are_what_python_writes() -> None:
     assert open_response(key, bytes(range(12)), want["sealed_response"]) == want["response"]
     with pytest.raises(SealRefusedError):
         open_response(key, bytes(12), want["sealed_response"])
+    export_request = want["sealed_export_request"]
+    assert open_request(key, export_request, purpose=EXPORT)[1] == want["request"]
+    assert (
+        open_response(key, bytes(range(12)), want["sealed_export_response"], purpose=EXPORT)
+        == want["response"]
+    )
+
+
+def test_one_activitys_envelope_does_not_open_as_the_others() -> None:
+    """A presign request is no export request, and an export's answer no presign's."""
+    key = seal_key(PRESIGN_SECRET)
+    nonce = bytes(range(12))
+    with pytest.raises(SealRefusedError):
+        open_request(key, seal_request(key, {"a": 1}, nonce), purpose=EXPORT)
+    with pytest.raises(SealRefusedError):
+        open_request(key, seal_request(key, {"a": 1}, nonce, purpose=EXPORT))
+    with pytest.raises(SealRefusedError):
+        open_response(key, nonce, seal_response(key, nonce, {"a": 1}, purpose=EXPORT))
 
 
 class _Worker:

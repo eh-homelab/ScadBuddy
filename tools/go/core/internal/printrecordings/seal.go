@@ -11,7 +11,8 @@ import (
 	"fmt"
 )
 
-// The sealed envelope of camera_presign: backend/scadbuddy/camera/presign_seal.py has the
+// The sealed envelope of camera_presign and camera_export (#10490), each with its own
+// associated data: backend/scadbuddy/camera/presign_seal.py has the
 // reasons and the wire, which this copy matches (held to
 // backend/tests/fixtures/camera-presign-seal-vectors.json). Any Temporal client of the
 // namespace can start, poll or read an activity on the camera queue; only a holder of the key
@@ -20,7 +21,10 @@ const (
 	sealKeyLabel   = "scadbuddy camera_presign v1\x00"
 	sealRequestAAD = "scadbuddy camera_presign request v1"
 	sealAnswerAAD  = "scadbuddy camera_presign response v1\x00"
-	sealNonceBytes = 12
+	// exportRequestAAD and exportAnswerAAD are camera_export's (presign_seal.py `EXPORT`).
+	exportRequestAAD = "scadbuddy camera_export request v1"
+	exportAnswerAAD  = "scadbuddy camera_export response v1\x00"
+	sealNonceBytes   = 12
 	// MinPresignSecret is the shortest secret either side takes.
 	MinPresignSecret = 32
 )
@@ -75,14 +79,29 @@ func openWith(key []byte, sealed string, aad []byte, out any) ([]byte, error) {
 	return nonce, nil
 }
 
-// sealRequest seals a request under a fresh nonce, which the answer is bound to.
+// sealRequest seals a camera_presign request under a fresh nonce, which the answer is bound to.
 func sealRequest(key []byte, plain any) (sealed string, nonce []byte, err error) {
+	return sealFresh(key, plain, sealRequestAAD)
+}
+
+// sealExportRequest seals a camera_export request as sealRequest does.
+func sealExportRequest(key []byte, plain any) (sealed string, nonce []byte, err error) {
+	return sealFresh(key, plain, exportRequestAAD)
+}
+
+func sealFresh(key []byte, plain any, aad string) (sealed string, nonce []byte, err error) {
 	nonce = make([]byte, sealNonceBytes)
 	if _, err := rand.Read(nonce); err != nil {
 		return "", nil, err
 	}
-	sealed, err = sealWith(key, nonce, plain, []byte(sealRequestAAD))
+	sealed, err = sealWith(key, nonce, plain, []byte(aad))
 	return sealed, nonce, err
+}
+
+// openExportAnswer opens camera_export's answer to the request sealed under requestNonce.
+func openExportAnswer(key, requestNonce []byte, sealed string, out any) error {
+	_, err := openWith(key, sealed, append([]byte(exportAnswerAAD), requestNonce...), out)
+	return err
 }
 
 // openAnswer opens the recorder's answer to the request sealed under requestNonce.

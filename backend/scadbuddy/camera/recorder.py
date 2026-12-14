@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import functools
 import logging
 import math
 import re
@@ -1270,7 +1271,21 @@ async def serve_camera_queue(
     """Serve the `camera` queue until `stop` (#7329). The recording never waits on it: a
     Temporal that does not answer, or a worker that stops, is logged and tried again after
     `retry_s`, while the recorder goes on recording."""
-    make = worker_of or camera_worker
+    shared = CameraActivities(settings) if worker_of is None else None
+    make = worker_of or functools.partial(camera_worker, activities=shared)
+    try:
+        await _serve_camera_queue(settings, stop, make, retry_s)
+    finally:
+        if shared is not None:
+            await shared.aclose()
+
+
+async def _serve_camera_queue(
+    settings: RecorderSettings,
+    stop: asyncio.Event,
+    make: Callable[[RecorderSettings], Awaitable[Worker]],
+    retry_s: float,
+) -> None:
     while not stop.is_set():
         try:
             worker = await make(settings)
@@ -1292,9 +1307,13 @@ async def serve_camera_queue(
             await asyncio.wait_for(stop.wait(), retry_s)
 
 
-async def camera_worker(settings: RecorderSettings) -> Worker:
-    """The `camera` queue's worker (#7329): the activities that need the bucket's keys."""
+async def camera_worker(
+    settings: RecorderSettings, activities: CameraActivities | None = None
+) -> Worker:
+    """The `camera` queue's worker (#7329): the activities that need the bucket's keys.
+    ``activities`` keeps its bucket client across the worker's reconnects."""
     assert settings.temporal_address is not None
+    activities = activities or CameraActivities(settings)
     client = await Client.connect(
         settings.temporal_address,
         namespace=settings.temporal_namespace,
@@ -1305,7 +1324,7 @@ async def camera_worker(settings: RecorderSettings) -> Worker:
     return Worker(
         client,
         task_queue=settings.temporal_task_queue_camera,
-        activities=[CameraActivities(settings).presign],
+        activities=[activities.presign, activities.export],
     )
 
 

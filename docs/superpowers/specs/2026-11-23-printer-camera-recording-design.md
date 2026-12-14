@@ -419,8 +419,14 @@ would rebuild the same parts.
   presigned by the recorders' `camera`-queue activity, so the bucket keys stay in the
   recorder pods (D10). The activity's request and answer are sealed under a key only core
   and the recorders hold, because any client of the Temporal namespace (the render worker
-  among them) can start or read it. `docs/features/printer-cameras.md` "Playback and rewind". The
-  `print-video` flow and `camera_builtin_flows` are #10489; the MP4 download is #10490.
+  among them) can start or read it. `docs/features/printer-cameras.md` "Playback and rewind".
+- As built (#10489, #10490, 2026-12-14): the `print-video` flow with its trigger on
+  `print.recording.ended` and the setting `camera_builtin_flows` (§6.4a), and the MP4
+  download: the recorders' activity `camera_export`, sealed as `camera_presign` with its own
+  associated data, remuxes the segments into one file in the camera bucket per set of
+  segments, kept for a day, and answers a presigned GET of it. ffmpeg is in the
+  `camera-recorder` image, the one that holds the bucket keys. `docs/features/printer-cameras.md`
+  "Print recordings" and "Playback and rewind".
 - **Download:** a print's video can be downloaded as one MP4. The API starts a
   `camera`-queue activity that builds it with a remux (`ffmpeg -c copy`), not a re-encode.
 
