@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   CREDENTIAL_LOST_EXIT_MS,
   CREDENTIAL_WAIT_MS,
+  CREDENTIAL_WATCH_EXCHANGE_MS,
   type CredentialSource,
   ExchangeCredential,
   serviceCredentialMiddleware,
@@ -610,7 +611,7 @@ describe('watchCredential', () => {
       await vi.advanceTimersByTimeAsync(60_000)
       expect(onLost).not.toHaveBeenCalled()
       lost = 300_000
-      await vi.advanceTimersByTimeAsync(30_000)
+      await vi.advanceTimersByTimeAsync(30_000 + CREDENTIAL_WATCH_EXCHANGE_MS)
       expect(onLost).toHaveBeenCalledExactlyOnceWith(300_000)
       stop()
       vi.useRealTimers()
@@ -618,6 +619,33 @@ describe('watchCredential', () => {
       expect(unhandled).not.toHaveBeenCalled()
     } finally {
       process.off('unhandledRejection', unhandled)
+      vi.useRealTimers()
+    }
+  })
+
+  // #10498: the check that would pass lostAfterMs runs its exchange first, so one that succeeds
+  // in time keeps the process.
+  it('does not call onLost when the exchange of the crossing check succeeds', async () => {
+    vi.useFakeTimers()
+    try {
+      let lost = 0
+      let rescue = false
+      const current = vi.fn(async () => {
+        if (rescue) lost = 0
+        else throw new Error('backend down')
+        return undefined
+      })
+      const onLost = vi.fn()
+      const stop = watchCredential({ current, lostFor: () => lost }, { onLost, lostAfterMs: 300_000, everyMs: 30_000 })
+      lost = 299_999
+      await vi.advanceTimersByTimeAsync(30_000)
+      lost = 300_000
+      rescue = true
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(current).toHaveBeenCalledTimes(2)
+      expect(onLost).not.toHaveBeenCalled()
+      stop()
+    } finally {
       vi.useRealTimers()
     }
   })

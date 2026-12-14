@@ -93,7 +93,7 @@ import { CrudSessionPresence } from './sessions/presence.js'
 import { resolveTabWaits, SessionManager, type SessionManagerDeps, SETTING_MODEL } from './sessions/manager.js'
 import { readStartSettings, wireRuntimeSync } from './sessions/runtimeSync.js'
 import { drainRetains, type MemoryOptions } from './memory/hindsight.js'
-import { exitCode, shutdown, type StopCause } from './shutdown.js'
+import { shutdown, stopOnce as stopOnceWith, type ShutdownResult } from './shutdown.js'
 import { shutdownTelemetry, traceListener } from './telemetry/runtime.js'
 import { temporalRuntimeOptions } from './telemetry/signals.js'
 import { harnessTools } from './tools/harness.js'
@@ -1359,8 +1359,9 @@ const server = serve({ fetch: (app ?? health!).fetch, hostname: '0.0.0.0', port:
 })
 
 // Drain the listener first (bounded, see shutdown.ts), then the last publishes,
-// then exit: non-zero when the drain timed out and requests were cut.
-let stopping: Promise<void> | undefined
+// then exit: non-zero when the drain timed out and requests were cut, or when a failed worker
+// stopped the service (shutdown.ts exitCode).
+const stopOnce = stopOnceWith(stop, (code) => process.exit(code))
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => void stopOnce())
 }
@@ -1376,26 +1377,16 @@ const stopCredentialWatch = watchCredential(serviceCredential, {
   },
 })
 
-// A failed worker's stop exits 1, also when it joins a stop a signal started (shutdown.ts exitCode).
-let stopCause: StopCause = 'asked'
-
-/** One stop for a signal and a failed worker alike. */
-function stopOnce(): Promise<void> {
-  stopping ??= stop()
-  return stopping
-}
-
 /**
  * A Temporal worker that failed while it ran is not started again in this process (AgentWorker
  * `onFailed`, #10344): the service stops as on SIGTERM, and Kubernetes starts the container again.
  */
 function workerFailed(): void {
   console.error('agent: a Temporal worker failed; stopping so the container restarts')
-  stopCause = 'worker failed'
-  void stopOnce()
+  void stopOnce('worker failed')
 }
 
-async function stop(): Promise<void> {
+async function stop(): Promise<ShutdownResult> {
   stopCredentialWatch()
   stopTabHosting()
   stopSweeper?.()
@@ -1487,5 +1478,5 @@ async function stop(): Promise<void> {
   // The last spans (this shutdown's turns among them), within 2 s of the
   // pod's grace period. Without --import no SDK started and this is a no-op.
   await shutdownTelemetry()
-  process.exit(exitCode(result, stopCause))
+  return result
 }

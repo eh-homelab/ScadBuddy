@@ -241,36 +241,63 @@ export type CredentialWatch = {
   onLost: (lostForMs: number) => void
   lostAfterMs?: number
   everyMs?: number
+  /** How long a check waits for its exchange before it reads `lostFor`; at most `everyMs`. */
+  exchangeWaitMs?: number
 }
 
+/** How long `watchCredential` waits for a check's exchange (`CredentialWatch.exchangeWaitMs`). */
+export const CREDENTIAL_WATCH_EXCHANGE_MS = 10_000
+
 /**
- * Checks the credential every `everyMs`: first how long it has been lost (`lostFor`), then, unless
- * one is still running, an exchange when one is due (`current`). Past `lostAfterMs` it calls
- * `onLost` once and stops checking. A `current` that rejects or never settles does not hold the
- * check, so a hung exchange still ends in `onLost`. Its timer is unref'd. Returns the stop.
+ * Checks the credential every `everyMs`: an exchange when one is due (`current`), unless one is
+ * still running, then how long it has been lost (`lostFor`). It waits at most `exchangeWaitMs` for
+ * the exchange, so one that succeeds in time still counts on the check that would pass
+ * `lostAfterMs`, and one that rejects or never settles does not hold the check. Past `lostAfterMs`
+ * it calls `onLost` once and stops checking. Its timers are unref'd. Returns the stop.
  */
 export function watchCredential(credential: Pick<ExchangeCredential, 'current' | 'lostFor'>, watch: CredentialWatch): () => void {
   const lostAfterMs = watch.lostAfterMs ?? CREDENTIAL_LOST_EXIT_MS
-  let exchanging = false
-  const check = (): void => {
-    const lost = credential.lostFor()
-    if (lost >= lostAfterMs) {
+  const everyMs = watch.everyMs ?? CREDENTIAL_WATCH_MS
+  const waitMs = Math.min(watch.exchangeWaitMs ?? CREDENTIAL_WATCH_EXCHANGE_MS, everyMs)
+  let exchange: Promise<void> | undefined
+  let checking = false
+  let stopped = false
+  const check = async (): Promise<void> => {
+    if (checking) return
+    checking = true
+    try {
+      exchange ??= credential
+        .current()
+        .then(() => undefined, () => undefined)
+        .finally(() => {
+          exchange = undefined
+        })
+      await settledWithin(exchange, waitMs)
+      const lost = credential.lostFor()
+      if (stopped || lost < lostAfterMs) return
+      stopped = true
       clearInterval(timer)
       watch.onLost(lost)
-      return
+    } finally {
+      checking = false
     }
-    if (exchanging) return
-    exchanging = true
-    credential
-      .current()
-      .catch(() => undefined)
-      .finally(() => {
-        exchanging = false
-      })
   }
-  const timer = setInterval(check, watch.everyMs ?? CREDENTIAL_WATCH_MS)
+  const timer = setInterval(() => void check(), everyMs)
   timer.unref()
-  return () => clearInterval(timer)
+  return () => {
+    stopped = true
+    clearInterval(timer)
+  }
+}
+
+/** Resolves when `work` settles or after `ms`, whichever is first, and then clears its timer. */
+function settledWithin(work: Promise<void>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined
+  const elapsed = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms)
+    timer.unref()
+  })
+  return Promise.race([work, elapsed]).finally(() => clearTimeout(timer))
 }
 
 /**
