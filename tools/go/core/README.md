@@ -1239,8 +1239,8 @@ Their recorded answers are in `activities/testdata/answers/purchasing/`.
   scheduled or started reads `running`, closed reads its end as above, and an id Temporal does
   not know is 404 `operation_not_found`. A Temporal out of reach is 503 `inventory_unavailable`
   (`store.ErrTemporalUnavailable`), since the activity may still run.
-- The SDK is `go.temporal.io/sdk` v1.52.0 (Standalone Activities on the client side,
-  [`internal/internal_activity_client.go`](https://github.com/temporalio/sdk-go/blob/v1.52.0/internal/internal_activity_client.go)),
+- The SDK is `go.temporal.io/sdk`, at the version `tools/go/core/go.mod` pins (Standalone Activities on the client side,
+  [`internal/internal_activity_client.go`](https://github.com/temporalio/sdk-go/blob/v1.53.0/internal/internal_activity_client.go)),
   with its OpenTelemetry tracing interceptor (`contrib/opentelemetry` v0.9.0) when traces are on.
 
 Each of `browser-origins`, `bridge-tabs`, `pairings`, `mcp-tokens`, `plugin-packages` and
