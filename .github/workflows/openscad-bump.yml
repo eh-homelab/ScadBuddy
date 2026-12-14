@@ -9,8 +9,11 @@ name: OpenSCAD Bump
 # The PR moves the tag, the digest and OPENSCAD_VERSION together
 # (`.github/scripts/openscad-bump.sh`). Its own CI is the re-verification: a
 # Dockerfile change runs every template's verify.sh (the `models` job) and the
-# image's requires_openscad tests. It is never auto-merged: a human reads the
-# result, records it in spec §3, and merges.
+# image's requires_openscad tests. The workflow turns on auto-merge when it
+# opens the PR (the owner's decision, 2026-12-14), so a bump merges once the
+# required checks (`CI Summary`, `claude-review`) pass. A failed check leaves
+# the PR open: a human finds which §3 fact moved, fixes it in the PR, and
+# records it in spec §3.
 #
 # The PR is opened with the eh-homelab-org-runners App token, not GITHUB_TOKEN:
 # a push or PR made with GITHUB_TOKEN starts no workflow, so the PR would sit
@@ -88,13 +91,14 @@ jobs:
           ARG OPENSCAD_VERSION=$VERSION
           \`\`\`
 
-          Opened by \`.github/workflows/openscad-bump.yml\` (#508). This PR is **not** auto-merged. Before merging, re-verify spec §3 (\`docs/superpowers/specs/2026-09-22-scadbuddy-design.md\`):
+          Opened by \`.github/workflows/openscad-bump.yml\` (#508). Auto-merge is on: this PR merges once \`CI Summary\` and \`claude-review\` pass. That CI is the re-verification of spec §3 (\`docs/superpowers/specs/2026-09-22-scadbuddy-design.md\`):
 
-          - [ ] The \`models\` job passes. A Dockerfile change runs every template's \`verify.sh\`.
-          - [ ] The image job passes, including the \`requires_openscad\` tests.
-          - [ ] If anything failed, find which §3 fact moved. Fix it here, or stop and raise it.
-          - [ ] Add a "Re-verified <date> against OpenSCAD $VERSION" note to §3, with the evidence.
+          - The \`models\` job runs every template's \`verify.sh\`, because the Dockerfile changed.
+          - The image job runs the \`requires_openscad\` tests.
+
+          If a check fails, the PR stays open. Find which §3 fact moved, fix it here, and add a "Re-verified <date> against OpenSCAD $VERSION" note to §3 with the evidence.
           EOF
           gh pr create --base main --head "$branch" \
             --title "fix(docker): bump the OpenSCAD base to $TAG" \
             --body-file "$body"
+          gh pr merge "$branch" --auto --squash

@@ -7,7 +7,7 @@
 # breaks every PR at once; it waits here instead. This script only proposes the
 # bump: tag, digest and OPENSCAD_VERSION move together, and the PR's own CI
 # (every template's verify.sh, the image's requires_openscad tests) is the §3
-# re-verification a human reads before merging.
+# re-verification; the workflow turns on auto-merge, so a green PR merges.
 #
 # Usage: openscad-bump.sh [repo-root]
 # Prints `bump=true|false`, and for a bump `tag=`, `digest=`, `version=`, as

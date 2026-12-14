@@ -165,7 +165,8 @@ The backend's migration files and its settings tables: `backend/CLAUDE.md`.
   deliberately: re-verify spec §3 against the new build, then change the tag,
   digest and `OPENSCAD_VERSION` in the same commit. The daily `OpenSCAD Bump`
   workflow (`openscad-bump.yml`) opens that PR when a newer nightly exists; its CI
-  is the re-verification, and it is never auto-merged.
+  is the re-verification, and the workflow turns on auto-merge, so the PR merges
+  once `CI Summary` and `claude-review` pass (owner, 2026-12-14).
 - **No Python in the base image.** The Dockerfile `apt install`s `python3` and uv
   provides 3.12. Do not switch to a Python base with OpenSCAD installed beside it —
   the facts below were measured on this exact image.
