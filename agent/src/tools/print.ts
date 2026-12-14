@@ -403,8 +403,9 @@ async function analysePrint(ctx: ToolContext, source: Source, name: string, requ
         `that no decision covers: ${blocking.map((row) => `${row.key} (${row.message})`).join('; ')}. ` +
         'Show them to the user. To print anyway after the user agrees, record an `ignore` decision for each with ' +
         `record_analyzer_decision${scope ? ` (scope ${JSON.stringify({ kind: scope.kind, key: scope.key })} is this print's)` : ''}, ` +
-        'or accept one of its fixes (preview_analyzer_fix, apply_analyzer_fix) and name the decision in ' +
-        '`accepted_fixes`; then call print_output again. Nothing was sliced or sent.',
+        'or accept one of its fixes (preview_analyzer_fix, apply_analyzer_fix): the stored decision clears the finding. ' +
+        "Name an accepted fix's decision in `accepted_fixes` so that the print applies its change. Then call " +
+        'print_output again. Nothing was sliced or sent.',
     )
   }
   return {

@@ -1484,6 +1484,18 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `camera_edge_whep_url`, `camera_edge_hls_url`, `camera_edge_read_user` and
   `camera_edge_read_pass` (`Settings.camera_edge_ready()`: `PrinterNow.camera_live` is true only
   with all four); the player is `frontend/src/components/prints/LivePlayer.tsx`.
+  Print recordings (#7329, `docs/features/printer-cameras.md` "Print recordings"):
+  `recordings.py` (`advance_on`, run by `printers/reports.py` `advance_in`; `link_on`), and
+  the footage's signing: with `SCADBUDDY_TEMPORAL_ADDRESS` and `SCADBUDDY_CAMERA_PRESIGN_KEY`
+  set, the recorder is also a Temporal worker on the queue `camera` (`recorder.py`
+  `serve_camera_queue`, which never stops the recording), serving `activities.py`
+  `camera_presign`, which signs GET URLs of segment keys under its own prefix with the
+  recorder's bucket keys (`presign.py` `presign_gets`, checked against botocore by
+  `tests/camera/test_presign.py`). Go core calls it for the playlists. Its request and answer
+  are sealed under the key core and the recorders share (`presign_seal.py`; vectors
+  `tests/fixtures/camera-presign-seal-vectors.json`, written with
+  `UPDATE_CAMERA_PRESIGN_SEAL_VECTORS=1`, read by Go's `seal_test.go`), because any Temporal
+  client of the namespace, the render worker among them, can start or read an activity there.
   Tests: `tests/camera/` (the real-MediaMTX e2e `test_e2e_mediamtx.py` needs MediaMTX and
   ffmpeg, which the `test` stage has; locally it fetches the pinned MediaMTX itself).
 - Agent fleet chat (spec `docs/superpowers/specs/2026-11-25-agent-fleet-messaging-design.md`):

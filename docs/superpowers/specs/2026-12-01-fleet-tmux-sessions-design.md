@@ -115,7 +115,7 @@ setting and no permission:
   of this person's views of the pane are, so reloads while fleetd is offline cannot fill the
   machine's queue (#10500). A view is the body's `view_id`, a UUID the page keeps, so two views of
   one pane each get every frame (#10356). The read also deletes this person's answered captures
-  of the pane that another view left for `closedViewAfter`, which only a closed tab leaves.
+  of the pane that another view left for `closedViewAfter`, which a closed or hidden tab leaves (a hidden tab does not read).
 - fleetd finds the pane as for a send (§5), reads it with `tmux -S <socket> capture-pane -p -e
   -t <pane>` (the visible screen, colors as SGR sequences), types nothing, and reports the text in
   the result's `text`. It does not send a failed capture report again.

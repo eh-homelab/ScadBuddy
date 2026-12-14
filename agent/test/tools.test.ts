@@ -985,6 +985,8 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
       expect(text).toContain('record_analyzer_decision')
       expect(text).toContain(`{"kind":"print","key":"${OUT}"}`)
       expect(text).toContain('accepted_fixes')
+      // #10180: the gate reads the stored decision; `accepted_fixes` only applies a fix's change.
+      expect(text).toContain('the stored decision clears the finding')
       expect(text).not.toContain('SB1005 (')
       expect(run.body).toBeUndefined()
     })

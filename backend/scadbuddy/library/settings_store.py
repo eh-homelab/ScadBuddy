@@ -1248,6 +1248,8 @@ class SettingsPatch(BaseModel):
     lan_require_plate_clear: bool | None = None
     #: Whether a native run waits for a busy printer rather than send (#6871).
     lan_queue_when_busy: bool | None = None
+    camera_print_lead_seconds: int | None = Field(default=None, ge=0, le=3600)
+    camera_print_tail_seconds: int | None = Field(default=None, ge=0, le=3600)
     #: The S3 store (spec 2026-10-16 §4.2); the secret is write-only, ``""`` clears it.
     store_s3_endpoint: str | None = None
     store_s3_region: str | None = None

@@ -81,6 +81,8 @@ DEFAULTS: dict[str, object] = {
     "storefront_slice_profile": None,
     "lan_require_plate_clear": False,
     "lan_queue_when_busy": True,
+    "camera_print_lead_seconds": 30,
+    "camera_print_tail_seconds": 60,
     "git_remote_url": None,
     "git_remote_username": None,
     "has_git_remote_token": False,

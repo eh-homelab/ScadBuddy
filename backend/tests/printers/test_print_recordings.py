@@ -121,6 +121,23 @@ def test_another_job_ends_the_open_one_and_starts_its_own(
     )
 
 
+def test_a_job_name_longer_than_the_row_holds_is_one_recording(
+    printers_with_kek: PrinterStore, pg_pool: PgPool
+) -> None:
+    """The row keeps `SUBTASK_MAX` characters; a later report of the same long name is the
+    same job, and its end names it (#10480 review)."""
+    long_job = "j" * (recordings.SUBTASK_MAX + 100)
+    pid = _linked(printers_with_kek)
+    reports = PrinterReportStore(pg_pool)
+    reports.put(pid, _report("RUNNING", job=long_job, layer_num=1), _at(10))
+    reports.put(pid, _report("RUNNING", job=long_job, layer_num=2), _at(20))
+    reports.put(pid, _report("FINISH", job=long_job, layer_num=2), _at(30))
+    [done] = _recordings(pg_pool, pid)
+    assert (done["started_at"], done["ended_at"], done["end_state"]) == (_at(10), _at(30), "FINISH")
+    assert done["subtask_name"] == long_job[: recordings.SUBTASK_MAX]
+    assert len(_ended_events(pg_pool)) == 1
+
+
 def test_an_idle_printer_ends_the_job(printers_with_kek: PrinterStore, pg_pool: PgPool) -> None:
     pid = _linked(printers_with_kek)
     reports = PrinterReportStore(pg_pool)

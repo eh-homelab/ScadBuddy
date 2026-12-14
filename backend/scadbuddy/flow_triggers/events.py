@@ -10,7 +10,8 @@ as an ``OpaqueEvent``: its payload, less the envelope, is read as its facts, and
 key is the event's id (spec 2026-12-14 §3.5). A template, print or registered payload event
 lost while the bus was disconnected (``bus.resync``) fires nothing. An order or item status
 change heard late fires on the next event for its order or item, while it is still among
-the newest ``CHANGES_HEARD`` rows.
+the newest ``CHANGES_HEARD`` rows. An event of a kind that no unpaused trigger names reads
+nothing more than the store's cached live kinds (`TriggerStore.live_event_kinds`, #10529).
 """
 
 from __future__ import annotations
@@ -266,6 +267,8 @@ async def fire_event(
     if found is None:
         return []
     kind, subjects, key, facts = found
+    if kind not in await store.live_event_kinds():
+        return []  # no trigger listens: no read of the triggers or the event's rows
     if kind in ("order.changed", "order_item.changed"):
         fires = await _change_fires(store, found)
     elif kind in ("print.blocked", "print.unblocked"):

@@ -59,6 +59,7 @@ from scadbuddy.render.geometry import (
     OVERHANG_ANGLES,
     SPECK_MM3,
     FloatingStart,
+    GeometryAnalysis,
     MeshEdge,
     PartGeometry,
 )
@@ -308,23 +309,29 @@ def _bed_gaps(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                 f"over a skin of {_those(below)}."
             )
             label = "start above the bed"
+            why = (
+                "The placement drops the lowest point of the whole model to the bed, "
+                "as Bambu Studio does for an object, and checks no part on its own. A "
+                "part of another colour that ends a little lower leaves a skin thinner "
+                "than a layer under this one, which the slicer prints in the other "
+                "colour or drops. Make the parts end at the same height in the model."
+            )
         else:
             message = (
                 f"The {gap.colour} part reaches {gap.distance_mm:.3f} mm below the bed where "
                 "the file places it."
             )
             label = "depth below the bed"
+            why = (
+                "The slicer cuts every object at the bed, so the part of it below z 0 "
+                "is not printed. Move the part up so that it starts on the bed, or make "
+                "it shorter by that depth in the model."
+            )
         found.append(
             analyzer.diagnose(
                 key=f"part-{gap.part}-{gap.kind}",
                 message=message,
-                why=(
-                    "The placement drops the lowest point of the whole model to the bed, "
-                    "as Bambu Studio does for an object, and checks no part on its own. A "
-                    "part of another colour that ends a little lower leaves a skin thinner "
-                    "than a layer under this one, which the slicer prints in the other "
-                    "colour or drops. Make the parts end at the same height in the model."
-                ),
+                why=why,
                 location=DiagnosticLocation(
                     kind="mesh", part=gap.part, colour=gap.colour, bbox=boxes.get(gap.part)
                 ),
@@ -414,11 +421,28 @@ def _union(boxes: list[BoundingBox]) -> BoundingBox | None:
 
 
 #: Why the floating check gave up on a mesh (`render/geometry.py` `FloatingSkip`), in
-#: words. A part that is not closed has its own findings (SB1001, SB1002) and no note.
+#: words. A checked part that is not closed has its own findings (SB1001, SB1002) and no
+#: note; a part whose edges were not checked (a split fallback) has none, so it gets
+#: the `open_part` note (`_skipped_why`).
 _NOT_CHECKED = {
     "extent": "its size is not a number, or is past what the check reads",
     "work": "its mesh needs more work than the check allows",
+    "open_part": (
+        "a part fell back to the preview's split mesh, whose seams are open, and the "
+        "check reads only closed parts"
+    ),
 }
+
+
+def _skipped_why(geometry: GeometryAnalysis) -> str | None:
+    """The words for a floating check that gave up, or None when it ran or when the
+    parts' own edge findings already say why."""
+    skipped = geometry.floating_skipped
+    if skipped is None:
+        return None
+    if skipped == "open_part" and all(part.edges_checked for part in geometry.parts):
+        return None
+    return _NOT_CHECKED[skipped]
 
 
 def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
@@ -426,7 +450,8 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
     assert geometry is not None
     if context.request.supports_asked():
         return []
-    if geometry.floating_skipped in _NOT_CHECKED:
+    why = _skipped_why(geometry)
+    if why is not None:
         # Not checked is not clean: say so, as a note.
         return [
             analyzer.diagnose(
@@ -434,7 +459,7 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                 severity="info",
                 message=(
                     "The model was not checked for parts that start in mid-air: "
-                    f"{_NOT_CHECKED[geometry.floating_skipped]}. Where the slicer warns "
+                    f"{why}. Where the slicer warns "
                     "of floating regions, its warning is the one to go by."
                 ),
                 location=DiagnosticLocation(kind="mesh"),

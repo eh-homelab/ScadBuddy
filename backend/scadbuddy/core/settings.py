@@ -350,6 +350,12 @@ class Settings(BaseSettings):
     # is clear. Off, the run sends at once and a busy printer refuses it. Read by each
     # run's plan, which keeps it.
     lan_queue_when_busy: bool = True
+    # #7329: a print recording's video starts this many seconds before the print and ends
+    # this many after it (spec 2026-11-23 §6.4, D4). Read by core's playlist and video
+    # routes (`tools/go/core/internal/printrecordings`) and kept footage in use for the
+    # retention sweep.
+    camera_print_lead_seconds: int = Field(default=30, ge=0, le=3600)
+    camera_print_tail_seconds: int = Field(default=60, ge=0, le=3600)
     # SCADBUDDY_SLICER_BACKEND: who slices a print: Bambuddy, or the `scadbuddy-slicer`
     # worker on `temporal_task_queue_slicer` (`native`, which needs a content store).
     slicer_backend: Slicer = "bambuddy"
@@ -1480,6 +1486,9 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         # Read from the store by each print run's plan; a run keeps what it read.
         "lan_require_plate_clear": "live",
         "lan_queue_when_busy": "live",
+        # Read by core at each playlist and video (#7329).
+        "camera_print_lead_seconds": "live",
+        "camera_print_tail_seconds": "live",
         # Read from the store by every slice's start.
         "slicer_backend": "live",
         # The store settings, re-read by every process on each change it reads

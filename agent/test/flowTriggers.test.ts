@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { tiersUpTo } from '../src/auth/principal.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
 import { NOT_A_TOOL } from '../src/tools/coverage.js'
-import type { Tool, ToolContext } from '../src/tools/registry.js'
+import { runTool, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { BACKEND, services } from './helpers/mcp.js'
 import eventKinds from '../src/api/eventKinds.json' with { type: 'json' }
 
@@ -121,6 +121,28 @@ describe('flow trigger tools (#2484)', () => {
     expect(() =>
       tool('create_flow_trigger').parse({ definition_id: DEFINITION, event: { kind: 'print.unblocked', match: { reason: ['spools'] } } }),
     ).not.toThrow()
+  })
+
+  // The tool's schema leaves a match's facts and values to the server (#10517): its 422 must
+  // reach the model with the server's own words, so the model can correct the trigger.
+  it.each([
+    ['an unknown fact', { colour: ['red'] }, "Value error, a spool.changed event has no field 'colour' to match"],
+    ['an unknown value', { event_kind: ['melted'] }, 'Value error, match.event_kind: melted is not one it takes'],
+  ])("hands the server's 422 for %s back to the model", async (_, match, msg) => {
+    server.use(
+      http.post(`${BACKEND}/api/v1/flow-triggers`, () =>
+        HttpResponse.json(
+          { detail: [{ type: 'value_error', loc: ['body', 'event'], msg, input: { kind: 'spool.changed', match } }] },
+          { status: 422 },
+        ),
+      ),
+    )
+    const event = { kind: 'spool.changed', match }
+    // As an approved call runs it (the workflow's gate): outward, it would otherwise park.
+    const result = await runTool(tool('create_flow_trigger'), { definition_id: DEFINITION, event }, { ...ctx(), gate: 'workflow' })
+    expect(result.isError).toBe(true)
+    const text = result.content.map((part) => ('text' in part ? part.text : '')).join('\n')
+    expect(text).toContain(msg)
   })
 
   it('refuses fields the routes do not take', () => {

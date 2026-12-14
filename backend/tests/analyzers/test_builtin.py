@@ -229,6 +229,7 @@ def test_a_part_above_the_bed_names_the_part_that_reaches_the_bed() -> None:
     )
     values = {row.label: row.value for row in found.evidence}
     assert values["parts that reach the bed"] == "part 1 (#000080)"
+    assert found.why is not None and "another colour" in found.why
 
 
 def test_a_part_above_the_bed_names_every_part_that_reaches_the_bed() -> None:
@@ -249,6 +250,10 @@ def test_a_part_placed_below_the_bed_is_a_warning_with_its_depth() -> None:
     [found] = _run(BED_GAPS, geometry=geometry)
     assert found.key == "SB1004:part-1-below_bed"
     assert "0.500 mm below the bed" in found.message
+    # #10180: its own reason, not the gap case's.
+    assert found.why is not None
+    assert found.why.startswith("The slicer cuts every object at the bed")
+    assert "another colour" not in found.why
 
 
 def _floating_geometry() -> GeometryAnalysis:
@@ -313,6 +318,25 @@ def test_an_open_part_gets_no_floating_note_beside_its_own_finding() -> None:
     geometry = geometry_of(open_box())
     assert geometry.floating_skipped == "open_part"
     assert _run(FLOATING_STARTS, geometry=geometry) == []
+
+
+def test_a_split_part_skipped_by_the_floating_check_gets_the_note() -> None:
+    """#10180: a split fallback's edges are not checked, so no SB1001/SB1002 covers it."""
+    geometry = geometry_of(cube())
+    geometry = geometry.model_copy(
+        update={
+            "floating_checked": False,
+            "floating_skipped": "open_part",
+            "parts": [
+                part.model_copy(update={"source": "split", "edges_checked": False})
+                for part in geometry.parts
+            ],
+        }
+    )
+    [found] = _run(FLOATING_STARTS, geometry=geometry)
+    assert (found.key, found.severity) == ("SB1005:not-checked", "info")
+    assert "split mesh" in found.message
+    assert found.evidence[0].value == "open_part"
 
 
 def _round(radius: float, height: float, at: tuple[float, float, float], sections: int) -> Any:

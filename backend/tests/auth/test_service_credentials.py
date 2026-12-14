@@ -20,6 +20,7 @@ from scadbuddy.auth.service_credentials import (
     REREAD_MIN_SECONDS,
     ROTATE_BEFORE,
     SCOPES,
+    TOUCH_TIMEOUT_MS,
     InProcessProvider,
     ServiceCredentialStore,
     TokenReader,
@@ -181,6 +182,34 @@ def test_a_credential_being_touched_resolves_at_once(
     store.resolve(token)
     (agent,) = [c for c in store.list() if c.caller == "agent"]
     assert agent.last_used_at is not None
+
+
+def test_a_last_use_write_that_cannot_finish_gives_up(
+    store: ServiceCredentialStore, pg_conninfo: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A table lock `SKIP LOCKED` cannot skip (SHARE lets the lookup's SELECT through and
+    stops its UPDATE): the write gives up after `TOUCH_TIMEOUT_MS` and the credential still
+    passes. The lock is released after `held` seconds, so a write with no bound fails the
+    timing assertion instead of hanging the test."""
+    store.rotate_due(KEK)
+    token = _token(pg_conninfo, "agent")
+    held = 5.0
+    with psycopg.connect(pg_conninfo) as other:
+        other.execute("LOCK TABLE service_credentials IN SHARE MODE")
+        release = threading.Timer(held, other.rollback)
+        release.start()
+        try:
+            started = time.monotonic()
+            service = store.resolve(token)
+            took = time.monotonic() - started
+        finally:
+            release.cancel()
+            other.rollback()
+    assert service is not None and service.caller == "agent"
+    assert TOUCH_TIMEOUT_MS / 1000 <= took < held - 1, took
+    assert "a service credential's last use was not written" in caplog.text
+    (agent,) = [c for c in store.list() if c.caller == "agent"]
+    assert agent.last_used_at is None
 
 
 async def test_the_gate_resolves_a_bearer_credential(

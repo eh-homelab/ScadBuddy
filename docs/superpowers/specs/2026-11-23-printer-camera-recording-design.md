@@ -412,8 +412,15 @@ would rebuild the same parts.
 - **Player:** hls.js in the browser (Safari plays HLS natively).
 - As built (#7329, part one): the tables, the start and end from the report write, the
   layers, the links, `print.recording.ended`, a backfill and the reads.
-  `docs/features/printer-cameras.md` "Print recordings". The playlist, the flow and the
-  player come in part two.
+  `docs/features/printer-cameras.md` "Print recordings".
+- As built (#7329, part two): the playlists (a recording's, and the rewind over any range of
+  a printer's footage), the produce and the delete routes, the lead and tail settings, the
+  player, the rewind under the live camera and the recordings' pages. The segment URLs are
+  presigned by the recorders' `camera`-queue activity, so the bucket keys stay in the
+  recorder pods (D10). The activity's request and answer are sealed under a key only core
+  and the recorders hold, because any client of the Temporal namespace (the render worker
+  among them) can start or read it. `docs/features/printer-cameras.md` "Playback and rewind". The
+  `print-video` flow and `camera_builtin_flows` are #10489; the MP4 download is #10490.
 - **Download:** a print's video can be downloaded as one MP4. The API starts a
   `camera`-queue activity that builds it with a remux (`ffmpeg -c copy`), not a re-encode.
 

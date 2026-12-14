@@ -6,7 +6,10 @@ import { useSubscription } from '../../lib/realtime'
 import { RefreshCwIcon, VideoIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { rewindUrl } from '../../api/printRecordings'
 import { LivePlayer } from '../prints/LivePlayer'
+import { RecordedPlayer } from '../prints/RecordedPlayer'
+import { CameraRewind } from './CameraRewind'
 import type { NowCard } from '../prints/nowCards'
 
 /**
@@ -117,14 +120,38 @@ function CameraImage({ printer, bambuddyId }: { printer: PrinterNow; bambuddyId:
   )
 }
 
-/** #7330 — the live view, with the camera's feed states below what the caller shows beside it. */
+/**
+ * #7330 — the live view, with the camera's feed states below what the caller shows beside it.
+ * #7329 — under it, the rewind: a pick plays the recorded footage from there in place of the
+ * live view, until "Back to live".
+ */
 function CameraLive({ printer, aside }: { printer: PrinterNow; aside?: ReactNode }) {
   // A reconnect restarts the relay's pull, so the player starts over too, once the pull is back.
   const [attempt, setAttempt] = useState(0)
+  const [rewound, setRewound] = useState<{ at: Date; src: string; open: boolean } | null>(null)
   const restart = useCallback(() => setAttempt((count) => count + 1), [])
   return (
     <CameraLayout
-      stream={<LivePlayer key={attempt} printerId={printer.id} />}
+      stream={
+        <>
+          {rewound ? (
+            <RecordedPlayer
+              key={rewound.src}
+              src={rewound.src}
+              live={rewound.open}
+              label={`Recorded camera of ${printer.name}`}
+            />
+          ) : (
+            <LivePlayer key={attempt} printerId={printer.id} />
+          )}
+          <CameraRewind
+            printerId={printer.id}
+            at={rewound?.at ?? null}
+            onRewind={(from) => setRewound({ at: from, ...rewindUrl(printer.id, from) })}
+            onLive={() => setRewound(null)}
+          />
+        </>
+      }
       aside={
         <>
           {aside}

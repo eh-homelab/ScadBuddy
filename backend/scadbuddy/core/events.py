@@ -247,10 +247,10 @@ class PrintRecordingEnded(BaseEvent):
     """A print recording got its end (#7329, spec 2026-11-23 §6.4a): the printer's LAN report
     showed its job end (``end_state`` is that report's ``gcode_state``, ``REPLACED`` when it
     named another job), whoever started the job. Published in the report write's transaction
-    (`camera/recordings.py`). The links are the first
-    of each kind found when it ended; re-read ``GET /prints/recordings/{recording_id}`` for
-    all. Published on ``print-recordings``, ``print-recording:<recording id>``, ``printers``
-    and ``printer:<printer id>``."""
+    (`camera/recordings.py`). The links are the first of each kind found when it ended;
+    re-read ``GET /prints/recordings/{recording_id}`` for all. Published on
+    ``print-recordings``, ``print-recording:<recording id>``, ``printers`` and
+    ``printer:<printer id>``."""
 
     kind: Literal["print.recording.ended"] = "print.recording.ended"
     recording_id: str
@@ -259,6 +259,23 @@ class PrintRecordingEnded(BaseEvent):
     run_id: str | None = None
     order_attempt_id: str | None = None
     archive_id: str | None = None
+
+
+class PrintVideoProduced(BaseEvent):
+    """A print recording's video was produced (#7329, spec 2026-11-23 §6.4a): core's
+    `print_video_produce` (`POST /prints/recordings/{recording_id}/video`,
+    `tools/go/core/internal/printrecordings`) froze it to ``[video_from, video_to]`` (RFC 3339
+    times). ``segments`` and ``duration_ms`` are the footage in that range, ``gaps`` the
+    breaks in it. Published on the same topics as `PrintRecordingEnded`."""
+
+    kind: Literal["print.video.produced"] = "print.video.produced"
+    recording_id: str
+    printer_id: str
+    video_from: str
+    video_to: str
+    segments: int
+    duration_ms: int
+    gaps: int
 
 
 class OperationEvent(BaseEvent):
@@ -546,6 +563,7 @@ Event = Annotated[
     | CameraFeedEvent
     | CameraReconnectEvent
     | PrintRecordingEnded
+    | PrintVideoProduced
     | OperationEvent
     | FlowRunEvent
     | FlowChanged

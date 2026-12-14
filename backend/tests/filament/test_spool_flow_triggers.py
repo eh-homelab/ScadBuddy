@@ -96,3 +96,58 @@ async def test_an_ams_reading_row_fires_nothing(pg_pool: PgPool) -> None:
     client = _Client()
     assert await fire_event(client, "library", triggers, event) == []  # type: ignore[arg-type]
     assert client.started == []
+
+
+def _count_reads(triggers: TriggerStore, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Count the store's reads of `flow_triggers`: its live kinds and its event triggers."""
+    reads = {"live_kinds": 0, "event_triggers": 0}
+    live, each = triggers._live_event_kinds, triggers._event_triggers_each
+
+    def live_kinds() -> frozenset[str]:
+        reads["live_kinds"] += 1
+        return live()
+
+    def event_triggers(*args: Any) -> list[list[str]]:
+        reads["event_triggers"] += 1
+        return each(*args)
+
+    monkeypatch.setattr(triggers, "_live_event_kinds", live_kinds)
+    monkeypatch.setattr(triggers, "_event_triggers_each", event_triggers)
+    return reads
+
+
+@pg
+async def test_spool_rows_with_no_spool_trigger_read_the_triggers_once(
+    pg_pool: PgPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #10529: a bulk import books many rows; with no live spool.changed trigger they read
+    # no trigger rows, and only the first reads which kinds have one.
+    triggers = TriggerStore(pg_pool)
+    await _on(triggers, {"kind": "order.changed"})
+    reads = _count_reads(triggers, monkeypatch)
+    spool = _spool(pg_pool)
+    client = _Client()
+    for _ in range(3):
+        event = _book(pg_pool, spool, "loaded", source="person")
+        assert await fire_event(client, "library", triggers, event) == []  # type: ignore[arg-type]
+    assert reads == {"live_kinds": 1, "event_triggers": 0}
+    assert client.started == []
+
+
+@pg
+async def test_a_spool_trigger_made_after_the_answer_was_kept_fires_on_the_next_row(
+    pg_pool: PgPool,
+) -> None:
+    triggers = TriggerStore(pg_pool)
+    spool = _spool(pg_pool)
+    client = _Client()
+    first = _book(pg_pool, spool, "loaded", source="person")
+    assert await fire_event(client, "library", triggers, first) == []  # type: ignore[arg-type]
+    # Another store on the same pool, as the orders component's: its write drops the answer too.
+    trigger_id = await _on(
+        TriggerStore(pg_pool),
+        {"kind": "spool.changed", "match": {"event_kind": ["loaded"]}},
+    )
+    second = _book(pg_pool, spool, "loaded", source="person")
+    assert len(await fire_event(client, "library", triggers, second)) == 1  # type: ignore[arg-type]
+    assert [args[0] for _, args in client.started] == [trigger_id]

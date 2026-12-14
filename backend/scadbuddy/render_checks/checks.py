@@ -108,6 +108,10 @@ SWEEP_CONCURRENCY = 4
 #: does not use up :data:`FAILED_ATTEMPTS` (`render_checks/store.py` `NOT_COUNTED`): a
 #: slow rollout leaves no file unchecked.
 VERSION_MISMATCH = NOT_COUNTED[0]
+#: How many times a :data:`VERSION_MISMATCH` check is begun again: a day of
+#: :data:`RETRY_FAILED_AFTER`, far longer than a rollout. A worker that stays on another
+#: version past it leaves the check failed, and the last one logs an error (#10256).
+MISMATCH_ATTEMPTS = 144
 
 
 class WorkerVersionError(Exception):
@@ -325,6 +329,7 @@ class RenderChecks:
                 output_id,
                 retry_after=RETRY_FAILED_AFTER,
                 attempts=FAILED_ATTEMPTS,
+                mismatch_attempts=MISMATCH_ATTEMPTS,
             )
         )
         # A row that is already ended stays as it is (`finish` changes a pending row
@@ -333,9 +338,9 @@ class RenderChecks:
         try:
             analyses = await self._measured(meta, sha256)
         except WorkerVersionError as mismatch:
-            # Begun again later (`RETRY_FAILED_AFTER`), when the rollout has ended. Such a
-            # retry has no ceiling, so each one is logged: a worker that stays on another
-            # version shows as this line repeating.
+            # Begun again later (`RETRY_FAILED_AFTER`), when the rollout has ended, at most
+            # `MISMATCH_ATTEMPTS` times. Each one is logged: a worker that stays on another
+            # version shows as this line repeating, and then as the error below.
             logger.warning(
                 "a mesh check waits for a render worker at analysis version %s: %s",
                 ANALYSIS_VERSION,
@@ -343,6 +348,15 @@ class RenderChecks:
                 extra={"output": output_id},
             )
             await self._end(sha256, Verdict(state="failed", detail=VERSION_MISMATCH))
+            tried = await asyncio.to_thread(self.store.mismatch_attempts, sha256, VERSION)
+            if tried >= MISMATCH_ATTEMPTS:
+                logger.error(
+                    "a mesh check is not begun again: no render worker answered at "
+                    "analysis version %s in %d tries",
+                    ANALYSIS_VERSION,
+                    tried + 1,
+                    extra={"output": output_id},
+                )
             return
         except ActivityFailureError as failed:
             await self._end(sha256, Verdict(state="failed", detail=_cause(failed)))
@@ -399,7 +413,11 @@ class RenderChecks:
         await self.adopt()
         left = await asyncio.to_thread(self.store.left_pending, LEFT_PENDING, SWEEP_LIMIT)
         failed = await asyncio.to_thread(
-            self.store.failed, RETRY_FAILED_AFTER, FAILED_ATTEMPTS, SWEEP_LIMIT
+            self.store.failed,
+            RETRY_FAILED_AFTER,
+            FAILED_ATTEMPTS,
+            MISMATCH_ATTEMPTS,
+            SWEEP_LIMIT,
         )
         await self._check_all(dict.fromkeys([*left, *failed]))
         # Page by page: an output with no check to make (no model file, or a file

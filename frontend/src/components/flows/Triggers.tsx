@@ -2,6 +2,7 @@ import { useId, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { USER_ONLY } from '../../agent/dom'
 import { api, ApiError } from '../../api/client'
+import { listTypes } from '../../api/filament'
 import eventKindsJson from '../../api/eventKinds.json' with { type: 'json' }
 import type { FlowGrantSpec, FlowTrigger, FlowTriggerCreate, FlowTriggerFire, Order, OrderItem } from '../../api/types'
 
@@ -141,23 +142,30 @@ const SUBJECT_CHOICE: Record<string, string> = {
 }
 /** The editor's "any printer": a Select item needs a value that is not empty. */
 const ANY_PRINTER = 'any'
+const ANY_SPOOL_TYPE = 'any'
 /** Subject kinds the entity picker names (by code); the trigger keeps the row's id. */
 const PICKED = ['spool', 'location']
 
-/** Registry printers' names by id, for the rows of triggers narrowed to one. */
-type PrinterNames = ReadonlyMap<string, string>
+/** Registry printers' and spool types' names by id, for the rows of triggers narrowed to one. */
+type SubjectNames = { printers?: ReadonlyMap<string, string>; spoolTypes?: ReadonlyMap<string, string> }
 
-function subjectText(subject: EventTiming['subject'], printers: PrinterNames): string {
+/** A spool type as the trigger dialog lists it: its code, and its colour's name when it has one. */
+function spoolTypeLabel(t: { code: string; colour_name?: string | null }): string {
+  return t.colour_name?.trim() ? `${t.code} (${t.colour_name.trim()})` : t.code
+}
+
+function subjectText(subject: EventTiming['subject'], names: SubjectNames): string {
   if (!subject?.id) return ''
   if (subject.kind === 'template') return ` (${subject.id})`
-  if (subject.kind === 'printer') return ` (${printers.get(subject.id) ?? 'one printer'})`
+  if (subject.kind === 'printer') return ` (${names.printers?.get(subject.id) ?? 'one printer'})`
+  if (subject.kind === 'spool_type') return ` (${names.spoolTypes?.get(subject.id) ?? 'one spool type'})`
   return ` (${subject.kind.replace('_', ' ')} ${subject.id})`
 }
 
 /** A trigger's timing, as one phrase. */
 function triggerText(
   trigger: Pick<FlowTrigger, 'kind' | 'schedule' | 'event'>,
-  printers: PrinterNames = new Map(),
+  names: SubjectNames = {},
 ): string {
   if (trigger.kind === 'event' && trigger.event) {
     const facts = Object.entries(trigger.event.match ?? {}).filter(([, values]) => values.length > 0)
@@ -171,7 +179,7 @@ function triggerText(
           .join('; ')
       : ''
     const label = entryOf(trigger.event.kind)?.label ?? trigger.event.kind
-    return `${label}${subjectText(trigger.event.subject, printers)}${match}`
+    return `${label}${subjectText(trigger.event.subject, names)}${match}`
   }
   const schedule = trigger.schedule
   if (!schedule) return 'Schedule'
@@ -206,15 +214,22 @@ export function TriggerList({
   onChanged: () => void
   compact?: boolean
 }) {
-  // Printers' names only when a row names a printer (#9889); unread, the row says "one printer".
-  const named = triggers.some((t) => t.event?.subject?.kind === 'printer' && t.event.subject.id)
-  const printers = useAsync(async () => (named ? await api.listPrinters() : []), [named])
-  const names: PrinterNames = new Map((printers.data ?? []).map((p) => [p.id, p.name]))
+  // Names only when a row names a printer (#9889) or a spool type (#10533); unread, the row says
+  // "one printer" or "one spool type".
+  const narrowsTo = (kind: string) => triggers.some((t) => t.event?.subject?.kind === kind && t.event.subject.id)
+  const namesPrinter = narrowsTo('printer')
+  const namesType = narrowsTo('spool_type')
+  const printers = useAsync(async () => (namesPrinter ? await api.listPrinters() : []), [namesPrinter])
+  const types = useAsync(async () => (namesType ? await listTypes() : []), [namesType])
+  const names: SubjectNames = {
+    printers: new Map((printers.data ?? []).map((p) => [p.id, p.name])),
+    spoolTypes: new Map((types.data ?? []).map((t) => [t.id, spoolTypeLabel(t)])),
+  }
   if (triggers.length === 0) return compact ? null : <p className="text-[12.5px] text-muted-foreground">No triggers.</p>
   return (
     <ul aria-label="Triggers" className="flex flex-col gap-2">
       {triggers.map((trigger) => (
-        <TriggerRow key={trigger.id} trigger={trigger} onChanged={onChanged} compact={compact} printers={names} />
+        <TriggerRow key={trigger.id} trigger={trigger} onChanged={onChanged} compact={compact} names={names} />
       ))}
     </ul>
   )
@@ -226,12 +241,12 @@ function TriggerRow({
   trigger,
   onChanged,
   compact,
-  printers,
+  names,
 }: {
   trigger: FlowTrigger
   onChanged: () => void
   compact: boolean
-  printers: PrinterNames
+  names: SubjectNames
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -269,10 +284,10 @@ function TriggerRow({
   }
 
   return (
-    <li data-trigger={trigger.id} aria-label={`Trigger ${triggerText(trigger, printers)}`}>
+    <li data-trigger={trigger.id} aria-label={`Trigger ${triggerText(trigger, names)}`}>
       <Card size="sm" className="gap-1 px-3 text-[12.5px]">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-[13px] font-medium">{triggerText(trigger, printers)}</span>
+          <span className="text-[13px] font-medium">{triggerText(trigger, names)}</span>
           {trigger.version != null && <span className="text-muted-foreground">runs v{trigger.version}</span>}
           {trigger.paused && (
             <Badge variant="secondary">Paused{trigger.paused_reason ? `: ${trigger.paused_reason}` : ''}</Badge>
@@ -402,7 +417,7 @@ function TriggerRow({
             <DialogHeader>
               <DialogTitle>{open === 'attach' ? 'Attach a standing grant' : 'Review the standing grant'}</DialogTitle>
               <DialogDescription>
-                What each run of “{triggerText(trigger, printers)}” may do without asking you, spent across all its runs. At most 30
+                What each run of “{triggerText(trigger, names)}” may do without asking you, spent across all its runs. At most 30
                 days.
               </DialogDescription>
             </DialogHeader>
@@ -516,12 +531,23 @@ function NewTrigger({
   const [match, setMatch] = useState<Record<string, string[]>>({})
   const [printer, setPrinter] = useState(ANY_PRINTER)
   const printers = useAsync(async () => (subjectKind === 'printer' ? await api.listPrinters() : []), [subjectKind])
+  const [spoolType, setSpoolType] = useState(ANY_SPOOL_TYPE)
+  const spoolTypes = useAsync(
+    async () =>
+      subjectKind === 'spool_type' ? [...(await listTypes())].sort((a, b) => a.code.localeCompare(b.code)) : [],
+    [subjectKind],
+  )
   const [skip, setSkip] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
 
   function eventTiming(): EventTiming {
-    const id = subjectKind === 'printer' ? (printer === ANY_PRINTER ? '' : printer) : slug.trim()
+    const id =
+      subjectKind === 'printer'
+        ? printer === ANY_PRINTER ? '' : printer
+        : subjectKind === 'spool_type'
+          ? spoolType === ANY_SPOOL_TYPE ? '' : spoolType
+          : slug.trim()
     const facts = Object.entries(match).filter(([, values]) => values.length > 0)
     return {
       kind: event,
@@ -720,14 +746,24 @@ function NewTrigger({
               ) : subjectKind === 'spool_type' ? (
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor={id('spool-type')}>Spool type</Label>
-                  <Select value="any" onValueChange={() => undefined}>
+                  <Select value={spoolType} onValueChange={setSpoolType}>
                     <SelectTrigger id={id('spool-type')} className="w-full">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="any">Any spool type</SelectItem>
+                      <SelectItem value={ANY_SPOOL_TYPE}>Any spool type</SelectItem>
+                      {(spoolTypes.data ?? []).map((t) => (
+                        <SelectItem key={t.id} value={t.id}>
+                          {spoolTypeLabel(t)}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
+                  {spoolTypes.error && (
+                    <p role="alert" className="text-[12.5px] text-destructive">
+                      The spool types could not be read: {spoolTypes.error.message}
+                    </p>
+                  )}
                 </div>
               ) : PICKED.includes(subjectKind) ? (
                 <div className="flex flex-col gap-1.5">

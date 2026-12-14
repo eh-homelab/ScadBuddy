@@ -142,3 +142,26 @@ A `camera`-queue activity remuxes the range with `ffmpeg -c copy` and stores it 
 ### Task 10: UI
 hls.js player on the recording's page and the print's History row; the printer page's
 rewind control and recordings list. Load `frontend-design` first.
+
+### As built (PR B, 2026-12-14)
+
+- Tasks 5 to 8 and 10 are done, with these changes to the plan:
+  - The rewind routes are `GET /api/v1/prints/footage/{printer_id}/index.m3u8?from=&to=` and
+    `GET /api/v1/prints/footage/{printer_id}` (the spans), in the same Go area, not under
+    `/printers/{id}/camera`, which Python serves.
+  - The list takes `link=<kind>:<ref>`, so a print's History page finds its recording by
+    its archive.
+  - The recording's page is `/recordings/<id>`.
+  - Decision (security review, 2026-12-14): `camera_presign` is sealed. Threat: every
+    Temporal client of the namespace can start, poll or read an activity on the queue
+    `camera`; the render worker is one and runs template Python, so without a seal it could
+    get a signed URL of any key, or read the URLs from a closed activity's result. Chosen:
+    AES-256-GCM over the request and the answer under `SCADBUDDY_CAMERA_PRESIGN_KEY`, held by
+    core and the recorders only (a 1Password item that eh-homelab/clusters' tofu makes); the
+    answer bound to the request's nonce; a request issued more than 5 minutes off refused;
+    only segment keys under the recorder's prefix, for at most 6 hours. An HMAC over the
+    request alone (the first proposal) would leave the signed URLs readable in Temporal's
+    history; AEAD covers both. A check of each key against the index through CRUD was not
+    added: only core can ask, and core asks only for indexed keys.
+- Not done, filed: `camera_builtin_flows` and the `print-video` flow (Task 8's last part)
+  are #10489; the MP4 download (Task 9) is #10490.

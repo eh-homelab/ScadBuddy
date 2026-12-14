@@ -8,6 +8,8 @@ import { MediaLightbox } from '../components/media/MediaLightbox'
 import type { Slide } from '../components/media/slides'
 import { PrintPicker } from '../components/PrintPicker'
 import { PrintAttachments } from '../components/prints/PrintAttachments'
+import { RecordingVideo } from '../components/recordings/PrintVideo'
+import { useArchiveRecording } from '../components/recordings/useArchiveRecording'
 import { ParamsTable, PrintFiles } from '../components/prints/PrintFiles'
 import { HISTORY_PATH, libraryPrintsPath, printerLabel } from '../components/prints/prints'
 import { PrintStatus } from '../components/prints/PrintStatus'
@@ -245,6 +247,7 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
           {!deleted && <GallerySection print={print} />}
           <RenderSection print={print} />
           {!deleted && <TimelapseSection print={print} onPulled={reload} />}
+          <CameraVideoSection archiveId={print.archive_id} />
           {!deleted && (
             <Section title="Photos and videos">
               <PrintAttachments print={print} onChanged={reload} />
@@ -285,6 +288,17 @@ function PrintView({ print, reload }: { print: PrintDetail; reload: () => void }
         <AttachToOrderItem open={attaching} archiveId={print.archive_id} printStatus={print.status} onClose={() => setAttaching(false)} />
       )}
     </div>
+  )
+}
+
+/** #7329 — ScadBuddy's own camera video of the print, when a print recording is linked to it. */
+function CameraVideoSection({ archiveId }: { archiveId: number }) {
+  const recording = useArchiveRecording(archiveId)
+  if (!recording) return null
+  return (
+    <Section title="Camera video">
+      <RecordingVideo recording={recording} />
+    </Section>
   )
 }
 

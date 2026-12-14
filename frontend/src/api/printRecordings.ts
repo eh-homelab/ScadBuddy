@@ -1,0 +1,105 @@
+import { API_BASE, request } from './client'
+
+/**
+ * #7329 — print recordings: each job a printer's LAN report showed, whoever started it, and
+ * its camera video. Go serves the routes (`tools/go/core/internal/printrecordings`, area
+ * `print-recordings`), so `pnpm gen:api`, which exports Python's OpenAPI only, has no type
+ * for them; these are the Go types' JSON.
+ */
+export type PrintRecordingLink = { kind: 'print_run' | 'order_attempt' | 'archive'; ref: string }
+
+export type PrintRecording = {
+  id: string
+  printer_id: string
+  printer_name: string
+  started_at: string
+  /** Null while the printer runs the job. */
+  ended_at: string | null
+  /** The report's state that ended it (`FINISH`, `FAILED`, `IDLE`), or `REPLACED`, `MERGED`, `BACKFILLED`, `UNKNOWN`. */
+  end_state: string | null
+  subtask_name: string
+  task_id: string | null
+  source: 'report' | 'backfill'
+  /** Set once the video's bounds are frozen (`produceVideo`). */
+  frozen_at: string | null
+  video_from: string | null
+  video_to: string | null
+  timelapse_status: 'none' | 'pending' | 'running' | 'done' | 'failed'
+  layers: number
+  links: PrintRecordingLink[]
+}
+
+export type PrintRecordingPage = { items: PrintRecording[]; next_cursor: string | null }
+
+/** A stretch of a printer's footage with no gap. */
+export type FootageSpan = { from: string; to: string }
+export type Footage = { printer_id: string; from: string; to: string; spans: FootageSpan[] }
+
+/** The longest range the rewind plays (`printrecordings.MaxRewind`). */
+export const MAX_REWIND_MS = 6 * 3600_000
+
+const seg = encodeURIComponent
+
+export type RecordingFilter = {
+  printerId?: string
+  /** The recordings linked to one print run, order attempt or Bambuddy archive. */
+  link?: PrintRecordingLink
+  limit?: number
+  cursor?: string | null
+}
+
+export function listRecordings(filter: RecordingFilter = {}): Promise<PrintRecordingPage> {
+  const query = new URLSearchParams()
+  if (filter.printerId) query.set('printer_id', filter.printerId)
+  if (filter.link) query.set('link', `${filter.link.kind}:${filter.link.ref}`)
+  if (filter.limit) query.set('limit', String(filter.limit))
+  if (filter.cursor) query.set('cursor', filter.cursor)
+  const text = query.toString()
+  return request<PrintRecordingPage>(`/prints/recordings${text ? `?${text}` : ''}`)
+}
+
+export function getRecording(id: string): Promise<PrintRecording> {
+  return request<PrintRecording>(`/prints/recordings/${seg(id)}`)
+}
+
+/** Deletes the recording: its footage is then kept only as long as unused footage is. */
+export function deleteRecording(id: string): Promise<void> {
+  return request<void>(`/prints/recordings/${seg(id)}`, { method: 'DELETE' })
+}
+
+/** Freezes the video's bounds: by default the print with its lead and tail. */
+export function produceVideo(id: string, bounds: { from?: string; to?: string } = {}): Promise<PrintRecording> {
+  return request<PrintRecording>(`/prints/recordings/${seg(id)}/video`, {
+    method: 'POST',
+    body: JSON.stringify(bounds),
+  })
+}
+
+export function getFootage(printerId: string, from: Date, to: Date): Promise<Footage> {
+  const query = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() })
+  return request<Footage>(`/prints/footage/${seg(printerId)}?${query}`)
+}
+
+/** The recording's HLS playlist, for the player. */
+export function recordingPlaylistUrl(id: string): string {
+  return `${API_BASE}/prints/recordings/${seg(id)}/index.m3u8`
+}
+
+/** The printer's footage from `from`, to `to` or on to now (an open playlist that grows). */
+export function footagePlaylistUrl(printerId: string, from: Date, to?: Date): string {
+  const query = new URLSearchParams({ from: from.toISOString() })
+  if (to) query.set('to', to.toISOString())
+  return `${API_BASE}/prints/footage/${seg(printerId)}/index.m3u8?${query}`
+}
+
+/**
+ * The recorded footage from `from`: on to now while that is within the rewind's cap (a
+ * playlist that grows), else the cap's length.
+ */
+export function rewindUrl(printerId: string, from: Date, now = Date.now()): { src: string; open: boolean } {
+  const open = now - from.getTime() < MAX_REWIND_MS
+  return {
+    src: footagePlaylistUrl(printerId, from, open ? undefined : new Date(from.getTime() + MAX_REWIND_MS)),
+    open,
+  }
+}

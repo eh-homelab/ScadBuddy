@@ -215,10 +215,22 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// An invoice's proposal (#8774) runs the intake worker's text read through the library
 	// run's workflow: without Temporal's address it answers 503 proposal_not_configured.
 	invoiceProposalsArea := namesArea(areas, invoiceproposal.Area)
+	// The print recordings' playlists (#7329) sign their segments through a standalone
+	// activity on the recorders' camera queue, sealed under SCADBUDDY_CAMERA_PRESIGN_KEY:
+	// without Temporal's address or that key they answer 503.
+	printRecordingsArea := namesArea(areas, printrecordings.Area)
+	var presignKey []byte
+	if secret := env("SCADBUDDY_CAMERA_PRESIGN_KEY"); secret != "" {
+		key, err := printrecordings.PresignKey(secret)
+		if err != nil {
+			return fmt.Errorf("SCADBUDDY_CAMERA_PRESIGN_KEY: %w", err)
+		}
+		presignKey = key
+	}
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
 		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea || fleetLoginsArea || fleetArea || fleetFilesArea ||
-			invoiceProposalsArea) &&
+			invoiceProposalsArea || printRecordingsArea) &&
 			env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
 		c, err := temporalx.FromEnv(env)
 		if err != nil {
@@ -279,6 +291,11 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		// The same workflow on core's worker, its one activity on the intake worker's queue.
 		options = append(options, withInvoiceTexts(libraryrun.TemporalStarter{
 			Client: temporalClient, Queue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.CustomerFilesQueue,
+		}))
+	}
+	if printRecordingsArea && temporal != nil && presignKey != nil {
+		options = append(options, withFootage(&printrecordings.CameraSigner{
+			Client: temporalClient, Queue: temporal.CameraQueue, Key: presignKey,
 		}))
 	}
 	if fleetArea && temporal != nil {
@@ -674,8 +691,9 @@ type publicAreas func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Pub
 // publicPackages are the packages with public areas.
 // Area unknown-trays is not among them: its resolve needs the router's Temporal, so newRouter
 // adds its routes itself. Nor is area devices: its task answers go to Python (next).
-var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas,
-	printrecordings.PublicAreas}
+// Area print-recordings is not among them either: its playlists sign through the router's
+// Temporal (#7329), so newRouter adds its routes itself.
+var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas}
 
 // namedAreas are the areas that newRouter's switch names in a case of their own.
 var namedAreas = []string{
@@ -699,6 +717,7 @@ func areaNames() []string {
 		names = slices.AppendSeq(names, maps.Keys(p(nil, keys)))
 	}
 	names = slices.AppendSeq(names, maps.Keys(unknowntrays.Public(nil, keys, nil)))
+	names = slices.AppendSeq(names, maps.Keys(printrecordings.Public(nil, keys, nil)))
 	slices.Sort(names)
 	return slices.Compact(names)
 }
@@ -778,6 +797,8 @@ type routerOptions struct {
 	fleetProxy   []auth.Public
 	// fleetContinues starts a person's continue (#9633); none: the route answers 503.
 	fleetContinues fleet.ContinueStarter
+	// footage signs camera segments (#7329); none: the playlists answer 503.
+	footage printrecordings.Signer
 	// jwksFetch replaces the front door's JWKS read (#9444), for a test.
 	jwksFetch func(ctx context.Context, url string) ([]byte, error)
 }
@@ -788,6 +809,10 @@ func withStreams(s *streams) routerOption { return func(o *routerOptions) { o.st
 
 func withLibraryRuns(s libraryrun.Starter) routerOption {
 	return func(o *routerOptions) { o.libraryRuns = s }
+}
+
+func withFootage(s printrecordings.Signer) routerOption {
+	return func(o *routerOptions) { o.footage = s }
 }
 
 func withInvoiceTexts(s libraryrun.Starter) routerOption {
@@ -866,6 +891,9 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		}
 	}
 	for name, routes := range unknowntrays.Public(pool, keys, opts.libraryRuns) {
+		publics[name] = append(publics[name], routes...)
+	}
+	for name, routes := range printrecordings.Public(pool, keys, opts.footage) {
 		publics[name] = append(publics[name], routes...)
 	}
 	// mountPublic serves a named area's public routes behind the gate.

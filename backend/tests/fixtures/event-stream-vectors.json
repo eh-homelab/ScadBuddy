@@ -1419,6 +1419,68 @@
         "required": true
       }
     ],
+    "print.video.produced": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "str",
+        "required": false
+      },
+      {
+        "name": "at",
+        "nullable": false,
+        "type": "datetime",
+        "required": false
+      },
+      {
+        "name": "kind",
+        "type": "kind",
+        "nullable": false,
+        "required": false
+      },
+      {
+        "name": "recording_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "printer_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "video_from",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "video_to",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "segments",
+        "nullable": false,
+        "type": "int",
+        "required": true
+      },
+      {
+        "name": "duration_ms",
+        "nullable": false,
+        "type": "int",
+        "required": true
+      },
+      {
+        "name": "gaps",
+        "nullable": false,
+        "type": "int",
+        "required": true
+      }
+    ],
     "printer.changed": [
       {
         "name": "id",
