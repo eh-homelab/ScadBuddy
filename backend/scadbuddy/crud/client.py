@@ -229,7 +229,7 @@ class _Call:
         if left is not None and self._read_deadline > self._deadline:
             ends = now + left - ACTIVITY_MARGIN
             # Never below ``unavailable_budget``: a short activity keeps its tries whole.
-            if self._deadline < ends < self._read_deadline:
+            if ends > self._deadline:
                 self._activity_ends = ends
             self._read_deadline = max(self._deadline, min(self._read_deadline, ends))
         #: Whether the last try was taken by the API and timed out reading its answer.

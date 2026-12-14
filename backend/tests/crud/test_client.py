@@ -571,6 +571,14 @@ async def test_a_safe_read_in_an_activity_ends_before_the_activity_does(attempt:
     assert api.clock.now == pytest.approx(40.0 - ACTIVITY_MARGIN)
 
 
+async def test_a_read_whose_activity_ends_just_past_the_read_budget_ends_before_it() -> None:
+    """The last try started before the read budget runs out is cut to end
+    `ACTIVITY_MARGIN` before the activity, though that end is past the read budget."""
+    api, failed = await _read_in_activity(126.0, slow=20)
+    assert isinstance(failed, CrudUnavailableError)
+    assert api.clock.now == pytest.approx(126.0 - ACTIVITY_MARGIN)
+
+
 async def test_a_long_activity_keeps_the_whole_read_budget() -> None:
     api, failed = await _read_in_activity(600.0, slow=5)
     assert failed is None
