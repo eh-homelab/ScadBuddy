@@ -64,16 +64,7 @@ func TestTwoLoadsOfOneUncachedRangeShareOneSigning(t *testing.T) {
 		}()
 	}
 	// The second load joins the first one's flight before the signing answers.
-	for deadline := time.Now().Add(5 * time.Second); ; {
-		s.mu.Lock()
-		joined := len(s.inflight) == 1
-		s.mu.Unlock()
-		if joined && calls.Load() == 1 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	time.Sleep(20 * time.Millisecond)
+	joinedOnce(t, s)
 	close(release)
 	wg.Wait()
 	if errs[0] != nil || errs[1] != nil || calls.Load() != 1 {
@@ -140,9 +131,7 @@ func TestAFailedSigningReachesEveryWaiterAndLeavesNothing(t *testing.T) {
 					errs <- err
 				}()
 			}
-			for deadline := time.Now().Add(5 * time.Second); calls.Load() == 0 && time.Now().Before(deadline); {
-				time.Sleep(time.Millisecond)
-			}
+			joinedOnce(t, s)
 			close(release)
 			for range 2 {
 				if err := <-errs; err == nil {
@@ -151,9 +140,29 @@ func TestAFailedSigningReachesEveryWaiterAndLeavesNothing(t *testing.T) {
 			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			if len(s.inflight) != 0 || len(s.cache) != 0 {
-				t.Fatalf("inflight %d, cache %d", len(s.inflight), len(s.cache))
+			if len(s.inflight) != 0 || len(s.cache) != 0 || calls.Load() != 1 {
+				t.Fatalf("inflight %d, cache %d, %d signings", len(s.inflight), len(s.cache), calls.Load())
 			}
 		})
+	}
+}
+
+// joinedOnce waits until a second caller has joined the signer's one flight.
+func joinedOnce(t *testing.T, s *CameraSigner) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		s.mu.Lock()
+		joined := 0
+		for _, f := range s.inflight {
+			joined += f.joined
+		}
+		s.mu.Unlock()
+		if joined == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no second caller joined the flight")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

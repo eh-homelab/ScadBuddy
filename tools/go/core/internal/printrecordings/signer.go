@@ -52,6 +52,8 @@ type flight struct {
 	done chan struct{}
 	urls []string
 	err  error
+	// joined counts the callers that found the flight running, under CameraSigner.mu.
+	joined int
 }
 
 type cached struct {
@@ -127,7 +129,9 @@ func (s *CameraSigner) shared(
 	id := hex.EncodeToString(h.Sum(nil))
 	s.mu.Lock()
 	f, ok := s.inflight[id]
-	if !ok {
+	if ok {
+		f.joined++
+	} else {
 		if urls := s.cachedLocked(keys, time.Now()); urls != nil {
 			s.mu.Unlock()
 			return urls, nil
