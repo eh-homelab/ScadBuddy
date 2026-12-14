@@ -1,5 +1,5 @@
-"""The sealed envelope of `camera_presign` (#7329) and `camera_export` (#10490): only core may
-ask for signed URLs, and only core may read them.
+"""The sealed envelope of `camera_presign` (#7329), `camera_export` (#10490) and
+`camera_timelapse` (#7331): only core may ask for signed URLs, and only core may read them.
 
 Every Temporal client of the namespace can start an activity on the `camera` queue, poll it, or
 read a closed activity's input and result. The render worker is such a client, and it runs
@@ -17,8 +17,8 @@ The wire, which Go's copy (`tools/go/core/internal/printrecordings/seal.go`) mat
 - key: SHA-256 of `KEY_LABEL` then the secret's UTF-8 bytes;
 - a sealed value: base64 (standard, padded) of the 12-byte nonce, then the ciphertext and tag;
 - request associated data `REQUEST_AAD`; answer associated data `RESPONSE_AAD` then the
-  request's nonce; `camera_export`'s are its own (`EXPORT`), so one activity's request or
-  answer never opens as the other's;
+  request's nonce; `camera_export`'s (`EXPORT`) and `camera_timelapse`'s (`TIMELAPSE`) are
+  their own, so one activity's request or answer never opens as another's;
 - the request's plaintext is JSON with `issued_at` (Unix seconds), which the recorder takes only
   within `MAX_SKEW_S` of its clock."""
 
@@ -40,6 +40,8 @@ REQUEST_AAD: Final = b"scadbuddy camera_presign request v1"
 RESPONSE_AAD: Final = b"scadbuddy camera_presign response v1\x00"
 EXPORT_REQUEST_AAD: Final = b"scadbuddy camera_export request v1"
 EXPORT_RESPONSE_AAD: Final = b"scadbuddy camera_export response v1\x00"
+TIMELAPSE_REQUEST_AAD: Final = b"scadbuddy camera_timelapse request v1"
+TIMELAPSE_RESPONSE_AAD: Final = b"scadbuddy camera_timelapse response v1\x00"
 NONCE_BYTES: Final = 12
 #: How far a request's `issued_at` may be from the recorder's clock.
 MAX_SKEW_S: Final = 300
@@ -57,6 +59,7 @@ class Purpose:
 
 PRESIGN: Final = Purpose(REQUEST_AAD, RESPONSE_AAD)
 EXPORT: Final = Purpose(EXPORT_REQUEST_AAD, EXPORT_RESPONSE_AAD)
+TIMELAPSE: Final = Purpose(TIMELAPSE_REQUEST_AAD, TIMELAPSE_RESPONSE_AAD)
 
 
 class SealRefusedError(Exception):

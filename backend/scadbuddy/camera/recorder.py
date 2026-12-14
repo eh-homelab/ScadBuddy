@@ -1324,7 +1324,7 @@ async def camera_worker(
     return Worker(
         client,
         task_queue=settings.temporal_task_queue_camera,
-        activities=[activities.presign, activities.export],
+        activities=[activities.presign, activities.export, activities.timelapse],
     )
 
 

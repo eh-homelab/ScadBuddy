@@ -25,6 +25,7 @@ from scadbuddy.camera.presign import PresignRefusedError, presign_gets
 from scadbuddy.camera.presign_seal import (
     EXPORT,
     MIN_SECRET_CHARS,
+    TIMELAPSE,
     SealRefusedError,
     open_request,
     open_response,
@@ -196,6 +197,10 @@ def _vectors() -> dict[str, Any]:
         "sealed_export_response": seal_response(
             key, request_nonce, response, bytes(range(12, 24)), purpose=EXPORT
         ),
+        "sealed_timelapse_request": seal_request(key, request, request_nonce, purpose=TIMELAPSE),
+        "sealed_timelapse_response": seal_response(
+            key, request_nonce, response, bytes(range(12, 24)), purpose=TIMELAPSE
+        ),
     }
 
 
@@ -217,6 +222,12 @@ def test_the_seal_vectors_are_what_python_writes() -> None:
         open_response(key, bytes(range(12)), want["sealed_export_response"], purpose=EXPORT)
         == want["response"]
     )
+    timelapse_request = want["sealed_timelapse_request"]
+    assert open_request(key, timelapse_request, purpose=TIMELAPSE)[1] == want["request"]
+    assert (
+        open_response(key, bytes(range(12)), want["sealed_timelapse_response"], purpose=TIMELAPSE)
+        == want["response"]
+    )
 
 
 def test_one_activitys_envelope_does_not_open_as_the_others() -> None:
@@ -229,6 +240,8 @@ def test_one_activitys_envelope_does_not_open_as_the_others() -> None:
         open_request(key, seal_request(key, {"a": 1}, nonce, purpose=EXPORT))
     with pytest.raises(SealRefusedError):
         open_response(key, nonce, seal_response(key, nonce, {"a": 1}, purpose=EXPORT))
+    with pytest.raises(SealRefusedError):
+        open_request(key, seal_request(key, {"a": 1}, nonce, purpose=EXPORT), purpose=TIMELAPSE)
 
 
 class _Worker:

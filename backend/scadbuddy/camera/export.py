@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 #: The exports' folder below the recorder's prefix.
 EXPORT_DIR: Final = "camera-exports"
+#: The timelapses' folder below the prefix (#7331): core copies each into the blob store.
+TIMELAPSE_DIR: Final = "camera-timelapses"
 #: How long an export is kept: `sweep_exports` deletes older ones.
 EXPORT_KEEP: Final = timedelta(days=1)
 #: Each part of the upload but the last; S3 takes at most 10,000 parts (160 GiB here).
@@ -43,10 +45,11 @@ class ExportFailedError(Exception):
     """ffmpeg or the bucket did not make the export. The text names neither a URL nor a key."""
 
 
-def export_key(prefix: str, recording_id: str, export_id: str) -> str:
-    """``<prefix>/camera-exports/<recording id>/<export id>.mp4``."""
+def export_key(prefix: str, recording_id: str, export_id: str, folder: str = EXPORT_DIR) -> str:
+    """``<prefix>/<folder>/<recording id>/<export id>.mp4``, ``folder`` `EXPORT_DIR` or
+    `TIMELAPSE_DIR`."""
     head = prefix.strip("/")
-    name = f"{EXPORT_DIR}/{recording_id}/{export_id}.mp4"
+    name = f"{folder}/{recording_id}/{export_id}.mp4"
     return f"{head}/{name}" if head else name
 
 
@@ -195,12 +198,14 @@ async def exists(client: S3Client, bucket: str, key: str) -> int | None:
     return int(head["ContentLength"])
 
 
-async def sweep_exports(client: S3Client, bucket: str, prefix: str, now: datetime) -> int:
-    """Delete the exports older than `EXPORT_KEEP`, and abort the uploads of exports begun
-    before then (a recorder stopped while it uploaded); how many it removed. At most
+async def sweep_exports(
+    client: S3Client, bucket: str, prefix: str, now: datetime, folder_name: str = EXPORT_DIR
+) -> int:
+    """Delete the files under ``folder_name`` older than `EXPORT_KEEP`, and abort the uploads
+    begun before then (a recorder stopped while it uploaded); how many it removed. At most
     `SWEEP_MAX` a call."""
     head = prefix.strip("/")
-    folder = f"{head}/{EXPORT_DIR}/" if head else f"{EXPORT_DIR}/"
+    folder = f"{head}/{folder_name}/" if head else f"{folder_name}/"
     before = now - EXPORT_KEEP
     removed = 0
     listed = await client.list_objects_v2(Bucket=bucket, Prefix=folder, MaxKeys=SWEEP_MAX)

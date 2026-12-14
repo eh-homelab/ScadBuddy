@@ -5,6 +5,9 @@ Standalone Activity on this queue (`tools/go/core/internal/printrecordings`).
 - `camera_presign`: signs a GET of each segment a playlist names (`presign.py`).
 - `camera_export` (#10490): remuxes a recording's segments into one MP4 in the bucket, once,
   and signs a GET of it (`export.py`).
+- `camera_timelapse` (#7331): one frame per layer change into an H.264 MP4 in the bucket,
+  once per `timelapse_id`, and a GET of it signed (`timelapse.py`); core copies it into the
+  blob store.
 
 Any Temporal client of the namespace can start an activity here, so each takes only a request
 sealed under the key core and the recorders share, and seals its answer (`presign_seal.py`,
@@ -19,10 +22,13 @@ signature reaches a log."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
+import tempfile
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -30,6 +36,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from scadbuddy.camera.export import (
+    TIMELAPSE_DIR,
     ExportFailedError,
     build_export,
     exists,
@@ -41,6 +48,7 @@ from scadbuddy.camera.presign_seal import (
     EXPORT,
     MAX_SKEW_S,
     PRESIGN,
+    TIMELAPSE,
     Purpose,
     SealRefusedError,
     open_request,
@@ -48,6 +56,7 @@ from scadbuddy.camera.presign_seal import (
     seal_response,
 )
 from scadbuddy.camera.settings import RecorderSettings
+from scadbuddy.camera.timelapse import Segment, build_timelapse
 from scadbuddy.camera.uploads import Uploader
 
 if TYPE_CHECKING:
@@ -107,6 +116,40 @@ class ExportInput(BaseModel):
     issued_at: int
 
 
+#: The most layer changes one timelapse takes.
+MAX_LAYERS: Final = 20000
+#: The largest timelapse kept: core's blob uploads' limit (blobstore `uploadMax`).
+MAX_TIMELAPSE_BYTES: Final = 256 * 1024 * 1024
+#: The timelapses one recorder makes at once; another waits, heartbeating.
+TIMELAPSES_AT_ONCE: Final = 1
+
+
+class TimelapseSegment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(max_length=64)
+    start_ms: int
+    duration_ms: int = Field(ge=1, le=600_000)
+
+
+class TimelapseInput(BaseModel):
+    """A print's timelapse: the video's segments, ``<dir><name>.mp4`` in order, and the
+    times of its layer changes (Unix ms)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recording_id: str = Field(pattern=rf"^{_UUID}$")
+    #: core's id of this make: one file per id, so a retry of the activity reuses it.
+    timelapse_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    dir: str = Field(max_length=1024)
+    segments: list[TimelapseSegment] = Field(min_length=1, max_length=MAX_KEYS)
+    layers: list[int] = Field(min_length=1, max_length=MAX_LAYERS)
+    fps: int = Field(ge=1, le=120)
+    filename: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.mp4$")
+    expires_s: int = Field(ge=1, le=MAX_URL_LIFE_S)
+    issued_at: int
+
+
 def _invalid(message: str) -> ApplicationError:
     return ApplicationError(message, type="invalid_input", non_retryable=True)
 
@@ -120,6 +163,7 @@ class CameraActivities:
         self._ffmpeg = ffmpeg
         self._uploader = Uploader(settings)
         self._building = asyncio.Semaphore(EXPORTS_AT_ONCE)
+        self._timelapses = asyncio.Semaphore(TIMELAPSES_AT_ONCE)
 
     async def client(self) -> S3Client:
         return await self._uploader.client()
@@ -189,16 +233,12 @@ class CameraActivities:
         (`export.EXPORT_KEEP`), and a GET of it signed for `expires_s`."""
         settings = self._settings
         key, nonce, ask = self._opened(raw, ExportInput, EXPORT, "an export request")
-        head = self._head()
-        folder = ask.dir[len(head) :] if ask.dir.startswith(head) else ""
-        if not PRINTER_DIR.fullmatch(folder):
-            raise _invalid("the folder is not one of the recorder's printers")
+        self._folder(ask.dir)
         if any(not SEGMENT_NAME.fullmatch(name) for name in ask.names):
             raise _invalid("a name is not one of the recorder's segments")
-        bucket = settings.camera_s3_bucket
         target = export_key(settings.camera_s3_prefix, ask.recording_id, ask.export_id)
         client = await self.client()
-        size = await exists(client, bucket, target)
+        size = await exists(client, settings.camera_s3_bucket, target)
         built = False
         if size is None:
             await self._turn()
@@ -206,31 +246,141 @@ class CameraActivities:
                 size, built = await self._build(client, target, ask)
             finally:
                 self._building.release()
-        url = await client.generate_presigned_url(
-            "get_object",
-            Params={
-                "Bucket": bucket,
-                "Key": target,
-                "ResponseContentDisposition": f'attachment; filename="{ask.filename}"',
-            },
-            ExpiresIn=ask.expires_s,
-        )
-        answer = {
-            "url": url,
-            "expires_at": (datetime.now(UTC) + timedelta(seconds=ask.expires_s)).isoformat(),
-            "bytes": size,
-            "built": built,
-        }
+        url, expires_at = await self._signed_get(target, ask.filename, ask.expires_s)
+        answer = {"url": url, "expires_at": expires_at, "bytes": size, "built": built}
         return {"v": 1, "sealed": seal_response(key, nonce, answer, purpose=EXPORT)}
 
-    async def _turn(self) -> None:
-        """Wait for one of `EXPORTS_AT_ONCE`, heartbeating."""
+    async def _turn(self, slots: asyncio.Semaphore | None = None) -> None:
+        """Wait for one of ``slots`` (`EXPORTS_AT_ONCE` by default), heartbeating."""
+        slots = slots or self._building
         while True:
             try:
-                await asyncio.wait_for(self._building.acquire(), WAIT_BEAT_S)
+                await asyncio.wait_for(slots.acquire(), WAIT_BEAT_S)
                 return
             except TimeoutError:
                 activity.heartbeat("waiting")
+
+    def _folder(self, folder: str) -> str:
+        """``folder``, a printer's folder of segments, or `invalid_input`."""
+        head = self._head()
+        rest = folder[len(head) :] if folder.startswith(head) else ""
+        if not PRINTER_DIR.fullmatch(rest):
+            raise _invalid("the folder is not one of the recorder's printers")
+        return folder
+
+    def _signed_urls(self, folder: str, names: list[str]) -> list[str]:
+        settings = self._settings
+        signed = presign_gets(
+            endpoint=settings.camera_s3_endpoint,
+            bucket=settings.camera_s3_bucket,
+            region="us-east-1",
+            access_key=settings.camera_s3_access_key.get_secret_value(),
+            secret_key=settings.camera_s3_secret_key.get_secret_value(),
+            keys=[f"{folder}{name}.mp4" for name in names],
+            expires_s=MAX_URL_LIFE_S,
+            now=datetime.now(UTC),
+        )
+        return [
+            f"{signed.base}{folder}{name}.mp4?{signed.query}&X-Amz-Signature={signature}"
+            for name, signature in zip(names, signed.signatures, strict=True)
+        ]
+
+    async def _signed_get(self, key: str, filename: str, expires_s: int) -> tuple[str, str]:
+        """A GET of ``key`` served as the attachment ``filename``, and when it expires."""
+        client = await self.client()
+        url = await client.generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": self._settings.camera_s3_bucket,
+                "Key": key,
+                "ResponseContentDisposition": f'attachment; filename="{filename}"',
+            },
+            ExpiresIn=expires_s,
+        )
+        expires_at = (datetime.now(UTC) + timedelta(seconds=expires_s)).isoformat()
+        return url, expires_at
+
+    @activity.defn(name="camera_timelapse")
+    async def timelapse(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """The recording's timelapse (#7331): built once per `timelapse_id`, kept for a day
+        (`export.EXPORT_KEEP`) for core to copy, and a GET of it signed for `expires_s`."""
+        settings = self._settings
+        key, nonce, ask = self._opened(raw, TimelapseInput, TIMELAPSE, "a timelapse request")
+        folder = self._folder(ask.dir)
+        if any(not SEGMENT_NAME.fullmatch(s.name) for s in ask.segments):
+            raise _invalid("a name is not one of the recorder's segments")
+        bucket = settings.camera_s3_bucket
+        target = export_key(
+            settings.camera_s3_prefix, ask.recording_id, ask.timelapse_id, TIMELAPSE_DIR
+        )
+        client = await self.client()
+        made = await _made(client, bucket, target)
+        built = False
+        if made is None:
+            await self._turn(self._timelapses)
+            try:
+                made = await self._make_timelapse(client, target, folder, ask)
+                built = True
+            finally:
+                self._timelapses.release()
+        url, expires_at = await self._signed_get(target, ask.filename, ask.expires_s)
+        answer = {"url": url, "expires_at": expires_at, "built": built, **made}
+        return {"v": 1, "sealed": seal_response(key, nonce, answer, purpose=TIMELAPSE)}
+
+    async def _make_timelapse(
+        self, client: S3Client, target: str, folder: str, ask: TimelapseInput
+    ) -> dict[str, Any]:
+        settings = self._settings
+        bucket = settings.camera_s3_bucket
+        try:
+            await sweep_exports(
+                client, bucket, settings.camera_s3_prefix, datetime.now(UTC), TIMELAPSE_DIR
+            )
+        except Exception as error:
+            logger.warning("the timelapse sweep failed: %s", type(error).__name__)
+        segments = [Segment(s.name, s.start_ms, s.duration_ms) for s in ask.segments]
+        urls = dict(
+            zip(
+                [s.name for s in segments],
+                self._signed_urls(folder, [s.name for s in segments]),
+                strict=True,
+            )
+        )
+        with tempfile.TemporaryDirectory(prefix="camera-timelapse-out-") as scratch:
+            out = Path(scratch) / "timelapse.mp4"
+            try:
+                picks = await build_timelapse(
+                    ask.layers,
+                    segments,
+                    lambda segment: urls[segment.name],
+                    ffmpeg=self._ffmpeg,
+                    fps=ask.fps,
+                    out=out,
+                    beat=activity.heartbeat,
+                )
+            except ExportFailedError as failure:
+                raise ApplicationError(str(failure), type="timelapse_failed") from None
+            body = out.read_bytes()
+        if len(body) > MAX_TIMELAPSE_BYTES:
+            raise ApplicationError(
+                f"the timelapse is {len(body)} bytes, more than {MAX_TIMELAPSE_BYTES}",
+                type="timelapse_failed",
+                non_retryable=True,
+            )
+        made = {
+            "sha256": hashlib.sha256(body).hexdigest(),
+            "bytes": len(body),
+            "frames": len(picks),
+            "parked": sum(1 for pick in picks if pick.parked),
+        }
+        await client.put_object(
+            Bucket=bucket,
+            Key=target,
+            Body=body,
+            ContentType="video/mp4",
+            Metadata={name: str(value) for name, value in made.items()},
+        )
+        return made
 
     async def _build(self, client: S3Client, target: str, ask: ExportInput) -> tuple[int, bool]:
         settings = self._settings
@@ -243,20 +393,7 @@ class CameraActivities:
         size = await exists(client, bucket, target)
         if size is not None:
             return size, False
-        signed = presign_gets(
-            endpoint=settings.camera_s3_endpoint,
-            bucket=bucket,
-            region="us-east-1",
-            access_key=settings.camera_s3_access_key.get_secret_value(),
-            secret_key=settings.camera_s3_secret_key.get_secret_value(),
-            keys=[f"{ask.dir}{name}.mp4" for name in ask.names],
-            expires_s=MAX_URL_LIFE_S,
-            now=datetime.now(UTC),
-        )
-        urls = [
-            f"{signed.base}{ask.dir}{name}.mp4?{signed.query}&X-Amz-Signature={signature}"
-            for name, signature in zip(ask.names, signed.signatures, strict=True)
-        ]
+        urls = self._signed_urls(ask.dir, ask.names)
         try:
             size = await build_export(
                 client, bucket, target, urls, ffmpeg=self._ffmpeg, beat=activity.heartbeat
@@ -264,3 +401,29 @@ class CameraActivities:
         except ExportFailedError as failure:
             raise ApplicationError(str(failure), type="export_failed") from None
         return size, True
+
+
+async def _made(client: S3Client, bucket: str, key: str) -> dict[str, Any] | None:
+    """A timelapse made before under ``key``, as its metadata says; None when there is none."""
+    try:
+        head = await client.head_object(Bucket=bucket, Key=key)
+    except Exception as error:
+        response = getattr(error, "response", None)
+        if isinstance(response, dict) and str(response.get("Error", {}).get("Code")) in (
+            "404",
+            "NoSuchKey",
+            "NotFound",
+        ):
+            return None
+        raise
+    meta = head.get("Metadata", {})
+    try:
+        return {
+            "sha256": meta["sha256"],
+            "bytes": int(meta["bytes"]),
+            "frames": int(meta["frames"]),
+            "parked": int(meta["parked"]),
+        }
+    except (KeyError, ValueError):
+        # Not one this activity wrote whole: make it again over it.
+        return None
