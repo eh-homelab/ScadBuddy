@@ -117,13 +117,14 @@ def fire(reaper: WorkflowReaper, client: TestClient, trigger_id: str) -> dict[st
     handle = temporal.get_schedule_handle(schedule_id(trigger_id))
     # A Schedule names its workflow by its id and the trigger's time to the second, so a
     # second trigger in the same second starts nothing (#10108): wait for the second after
-    # the last trigger returned.
+    # the last fire was decided, when its action has run whichever part stamped its time.
     last = _TRIGGERED.get(trigger_id)
     if last is not None and time.time() < int(last) + 1:
         time.sleep(int(last) + 1 - time.time())
     reaper.run(handle.trigger(overlap=ScheduleOverlapPolicy.ALLOW_ALL))
+    result = decided(client, trigger_id, before + 1)
     _TRIGGERED[trigger_id] = time.time()
-    return decided(client, trigger_id, before + 1)
+    return result
 
 
 def decided(client: TestClient, trigger_id: str, count: int, timeout: float = 30) -> dict[str, Any]:
