@@ -203,8 +203,8 @@ export function LivePlayer({
           clearTimers()
           report('webrtc')
           if (!framed) {
-            frameBy ??= Date.now() + WEBRTC_FRAME_WAIT_MS
-            later(Math.max(0, frameBy - Date.now()), () => void startHls())
+            frameBy ??= performance.now() + WEBRTC_FRAME_WAIT_MS
+            later(Math.max(0, frameBy - performance.now()), () => void startHls())
           }
         } else if (ice === 'failed') {
           void startHls()

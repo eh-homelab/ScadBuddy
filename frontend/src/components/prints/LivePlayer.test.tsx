@@ -213,6 +213,39 @@ describe('LivePlayer (#7330)', () => {
     await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
   })
 
+  it('keeps the first-frame wait when the wall clock steps back before a reconnect (#10501)', async () => {
+    edge()
+    renderPlayer()
+    await waitFor(() => expect(FakePeer.all[0]?.remote).not.toBeNull())
+    const peer = FakePeer.all[0]!
+    act(() => peer.connect())
+    await act(() => vi.advanceTimersByTimeAsync(WEBRTC_FRAME_WAIT_MS - 2_000))
+    act(() => {
+      peer.iceConnectionState = 'disconnected'
+      peer.oniceconnectionstatechange?.()
+    })
+    // An NTP step: Date moves back a minute, the monotonic clock does not.
+    vi.setSystemTime(Date.now() - 60_000)
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
+    act(() => peer.connect())
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
+    await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
+  })
+
+  it('stays on WebRTC when the first frame comes within the frame wait (#10501)', async () => {
+    edge()
+    const { states } = renderPlayer()
+    await waitFor(() => expect(FakePeer.all[0]?.remote).not.toBeNull())
+    const peer = FakePeer.all[0]!
+    act(() => peer.connect())
+    await act(() => vi.advanceTimersByTimeAsync(WEBRTC_FRAME_WAIT_MS - 1_000))
+    fireEvent.loadedData(document.querySelector('video')!)
+    await act(() => vi.advanceTimersByTimeAsync(WEBRTC_FRAME_WAIT_MS))
+    expect(hlsFake.instances).toHaveLength(0)
+    expect(peer.closed).toBe(false)
+    expect(states.at(-1)).toBe('webrtc')
+  })
+
   it('ends the session of an answer that comes after the fallback', async () => {
     let answer = () => {}
     const seen = edge('ok', new Promise<void>((resolve) => (answer = resolve)))
