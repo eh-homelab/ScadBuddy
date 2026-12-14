@@ -410,6 +410,37 @@ describe('the Scan button (#8550)', () => {
     expect(screen.getByLabelText(/Spool/)).toHaveValue('S-3')
   })
 
+  it('drops a tag read that answers after a newer tag read set the field (#10495)', async () => {
+    nfc = installNdefStub()
+    let first = true
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async () => {
+        if (!first) return undefined
+        first = false
+        await answered
+        // On to the mocks' own answer: this tag is on no spool, which refuses and opens the picker.
+        return undefined
+      }),
+    )
+    const { user } = draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { kinds: ['spool'] } } })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:99:88:77:66:55:44', records: [] })
+    expect(await screen.findByText('Looking up…')).toBeInTheDocument()
+    await waitFor(() => expect(nfc!.scanning).toBe(false))
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    await waitFor(() => expect(screen.getByLabelText(/Spool/)).toHaveValue('S-3'))
+    answer()
+    await delay(50)
+    expect(screen.queryByText(/on no spool/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByLabelText(/Spool/)).toHaveValue('S-3')
+  })
+
   it('hands a tag with no code to onTag, and says it holds no code without onTag (#9030)', async () => {
     nfc = installNdefStub()
     const onRead = vi.fn()

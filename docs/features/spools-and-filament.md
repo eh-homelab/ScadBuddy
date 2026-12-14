@@ -1472,7 +1472,7 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   `POST /api/v1/filament/tags/reads`; a tag on no spool offers a new spool (`UnknownTag`, as
   the shared spool picker shows it). The station's scan box has the same button. A flow form's
   scan field (`frontend/src/components/flows/widgets/ScanField.tsx`) looks up such a tag the same
-  way and takes the code of the spool or place it names; a tag on no spool is refused there.
+  way and takes the code of the spool or place it names; a tag on no spool is refused there, and in a field that takes spools it opens the spool picker with the tag's UID in its search.
   "Attach a photo" comes last, on every device (#9041). Its file input has no `capture`, so a
   desktop can attach a file. The photo is kept (`POST /api/v1/scan/images`) and decoded on the
   server (`POST /api/v1/scan/codes`), as the identify panel's photo is. The photo's first code
