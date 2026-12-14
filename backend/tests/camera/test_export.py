@@ -20,7 +20,7 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from scadbuddy.camera.activities import CameraActivities
-from scadbuddy.camera.export import EXPORT_KEEP, export_key, sweep_exports
+from scadbuddy.camera.export import EXPORT_KEEP, URL_LIFE, exists, export_key, sweep_exports
 from scadbuddy.camera.presign_seal import (
     EXPORT,
     open_request,
@@ -213,12 +213,37 @@ async def test_the_sweep_deletes_exports_past_their_day_and_nothing_else(
         segment = f"rec/camera/{PRINTER}/{NAMES[0]}.mp4"
         for key in (old, new, segment):
             await client.put_object(Bucket=moto.camera_s3_bucket, Key=key, Body=b"x")
-        # moto stamps each object now: a sweep now keeps them, one past EXPORT_KEEP does not.
+        # moto stamps each object now: a sweep now keeps them, one past EXPORT_KEEP and
+        # URL_LIFE does not.
         kept = await sweep_exports(client, moto.camera_s3_bucket, "rec", datetime.now(UTC))
-        later = datetime.now(UTC) + EXPORT_KEEP + timedelta(minutes=1)
+        later = datetime.now(UTC) + EXPORT_KEEP + URL_LIFE + timedelta(minutes=1)
         removed = await sweep_exports(client, moto.camera_s3_bucket, "rec", later)
         listed = await client.list_objects_v2(Bucket=moto.camera_s3_bucket)
     finally:
         await uploader.aclose()
     assert (kept, removed) == (0, 2)
     assert [o["Key"] for o in listed["Contents"]] == [segment]
+
+
+async def test_an_export_past_its_day_is_kept_while_a_url_may_name_it(
+    moto: RecorderSettings,
+) -> None:
+    """An export past `EXPORT_KEEP` is built again, never signed, and the sweep keeps it
+    `URL_LIFE` more, so a URL signed before its day ended still reads it."""
+    uploader = Uploader(moto)
+    try:
+        client = await uploader.client()
+        key = export_key("rec", RECORDING, EXPORT_ID)
+        await client.put_object(Bucket=moto.camera_s3_bucket, Key=key, Body=b"x")
+        now = datetime.now(UTC)
+        late = now + EXPORT_KEEP + URL_LIFE - timedelta(minutes=1)
+        fresh = await exists(client, moto.camera_s3_bucket, key, now)
+        stale = await exists(
+            client, moto.camera_s3_bucket, key, now + EXPORT_KEEP + timedelta(minutes=1)
+        )
+        removed = await sweep_exports(client, moto.camera_s3_bucket, "rec", late)
+        listed = await client.list_objects_v2(Bucket=moto.camera_s3_bucket)
+    finally:
+        await uploader.aclose()
+    assert (fresh, stale, removed) == (1, None, 0)
+    assert [o["Key"] for o in listed["Contents"]] == [key]

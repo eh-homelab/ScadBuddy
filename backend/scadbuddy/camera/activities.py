@@ -239,7 +239,7 @@ class CameraActivities:
             raise _invalid("a name is not one of the recorder's segments")
         target = export_key(settings.camera_s3_prefix, ask.recording_id, ask.export_id)
         client = await self.client()
-        size = await exists(client, settings.camera_s3_bucket, target)
+        size = await exists(client, settings.camera_s3_bucket, target, datetime.now(UTC))
         built = False
         if size is None:
             await self._turn()
@@ -401,7 +401,7 @@ class CameraActivities:
         except Exception as error:
             logger.warning("the export sweep failed: %s", type(error).__name__)
         # Another attempt may have built it while this one waited.
-        size = await exists(client, bucket, target)
+        size = await exists(client, bucket, target, datetime.now(UTC))
         if size is not None:
             return size, False
         urls = self._signed_urls(ask.dir, ask.names)

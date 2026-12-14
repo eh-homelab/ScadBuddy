@@ -203,6 +203,13 @@ class TriggerStore:
     async def insert(self, trigger: Trigger) -> Trigger:
         return await self._write(self._insert, trigger)
 
+    async def make_builtin(self, trigger: Trigger) -> Trigger | None:
+        """Make a built-in flow's trigger once (#10489): the flow's `builtin_flow_triggers`
+        row and the trigger in one transaction. None, making nothing, when the row is there
+        (a trigger the shop deleted stays deleted). With no row but a trigger the build
+        made (``created_by``), it writes the row only."""
+        return await self._write(self._make_builtin, trigger)
+
     async def get(self, trigger_id: str) -> Trigger | None:
         return await self._call(self._get, trigger_id)
 
@@ -418,6 +425,41 @@ class TriggerStore:
 
     def _insert(self, trigger: Trigger) -> Trigger:
         with self._pool.connection() as conn:
+            row = conn.execute(
+                "INSERT INTO flow_triggers (id, name, definition_id, kind, schedule, event,"
+                " overlap, inputs, approval_timeout_s, paused, created_by)"
+                f" VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, false, %s) RETURNING {_TRIGGER}",
+                (
+                    trigger.id,
+                    trigger.name,
+                    trigger.definition_id,
+                    trigger.kind,
+                    _json(trigger.schedule and trigger.schedule.model_dump()),
+                    _json(trigger.event and trigger.event.model_dump(exclude_none=True)),
+                    trigger.overlap,
+                    _json(trigger.inputs),
+                    trigger.approval_timeout_s,
+                    Jsonb(trigger.created_by),
+                ),
+            ).fetchone()
+        assert row is not None
+        return Trigger.model_validate(row)
+
+    def _make_builtin(self, trigger: Trigger) -> Trigger | None:
+        with self._pool.connection() as conn, conn.transaction():
+            first = conn.execute(
+                "INSERT INTO builtin_flow_triggers (flow_name) VALUES (%s)"
+                " ON CONFLICT DO NOTHING RETURNING flow_name",
+                (trigger.name,),
+            ).fetchone()
+            if first is None:
+                return None
+            made = conn.execute(
+                "SELECT 1 FROM flow_triggers WHERE name = %s AND created_by = %s",
+                (trigger.name, Jsonb(trigger.created_by)),
+            ).fetchone()
+            if made is not None:
+                return None
             row = conn.execute(
                 "INSERT INTO flow_triggers (id, name, definition_id, kind, schedule, event,"
                 " overlap, inputs, approval_timeout_s, paused, created_by)"

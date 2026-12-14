@@ -33,6 +33,9 @@ EXPORT_DIR: Final = "camera-exports"
 TIMELAPSE_DIR: Final = "camera-timelapses"
 #: How long an export is kept: `sweep_exports` deletes older ones.
 EXPORT_KEEP: Final = timedelta(days=1)
+#: The longest life of a signed GET of an export (`activities.MAX_URL_LIFE_S`); the sweep
+#: keeps an export this much longer than `EXPORT_KEEP`, so no signed URL outlives its file.
+URL_LIFE: Final = timedelta(hours=6)
 #: Each part of the upload but the last; S3 takes at most 10,000 parts (160 GiB here).
 PART_BYTES: Final = 16 * 1024 * 1024
 #: How much of ffmpeg's output one read takes.
@@ -182,8 +185,10 @@ def _why(error: Exception) -> str:
     return type(error).__name__
 
 
-async def exists(client: S3Client, bucket: str, key: str) -> int | None:
-    """The object's size, or None when there is none."""
+async def exists(client: S3Client, bucket: str, key: str, now: datetime) -> int | None:
+    """The export's size, or None when there is none or it is older than `EXPORT_KEEP`: an
+    old one is built again, so a URL is signed only for an export the sweep keeps for
+    `URL_LIFE` more."""
     try:
         head = await client.head_object(Bucket=bucket, Key=key)
     except Exception as error:
@@ -195,21 +200,24 @@ async def exists(client: S3Client, bucket: str, key: str) -> int | None:
         ):
             return None
         raise
+    if head["LastModified"] < now - EXPORT_KEEP:
+        return None
     return int(head["ContentLength"])
 
 
 async def sweep_exports(
     client: S3Client, bucket: str, prefix: str, now: datetime, folder_name: str = EXPORT_DIR
 ) -> int:
-    """Delete the files under ``folder_name`` older than `EXPORT_KEEP`, and abort the uploads
-    begun before then (a recorder stopped while it uploaded); how many it removed. At most
-    `SWEEP_MAX` a call."""
+    """Delete the files under ``folder_name`` older than `EXPORT_KEEP` plus `URL_LIFE`, and
+    abort the uploads begun more than `EXPORT_KEEP` ago (a recorder stopped while it
+    uploaded); how many it removed. At most `SWEEP_MAX` a call."""
     head = prefix.strip("/")
     folder = f"{head}/{folder_name}/" if head else f"{folder_name}/"
     before = now - EXPORT_KEEP
     removed = 0
     listed = await client.list_objects_v2(Bucket=bucket, Prefix=folder, MaxKeys=SWEEP_MAX)
-    old = [o["Key"] for o in listed.get("Contents", []) if o["LastModified"] < before]
+    keep_from = before - URL_LIFE
+    old = [o["Key"] for o in listed.get("Contents", []) if o["LastModified"] < keep_from]
     if old:
         await client.delete_objects(
             Bucket=bucket, Delete={"Objects": [{"Key": key} for key in old], "Quiet": True}

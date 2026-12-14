@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRightIcon, DownloadIcon, FilmIcon, Trash2Icon } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError } from '../api/client'
@@ -100,10 +100,14 @@ function RecordingView() {
 
   // The window opens at the click, before the file exists: the recorders may take minutes to
   // copy a long print's video, and only a click may open one (`lib/embed.ts` `downloadUrl`).
+  const downloading = useRef<AbortController | null>(null)
+  useEffect(() => () => downloading.current?.abort(), [])
   const download = () => {
     setBusy('download')
     setActionError(null)
-    downloadUrl(async () => (await videoDownload(recordingId)).url)
+    const stop = new AbortController()
+    downloading.current = stop
+    downloadUrl(async () => (await videoDownload(recordingId, { signal: stop.signal })).url)
       .catch((cause: unknown) =>
         setActionError(problemText(cause, cause instanceof Error ? cause.message : 'The video could not be downloaded.')),
       )

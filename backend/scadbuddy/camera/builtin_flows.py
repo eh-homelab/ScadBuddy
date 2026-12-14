@@ -7,13 +7,14 @@ which runs core's workflow `PrintTimelapse`) and reads the recording until the t
 is done or failed; the workflow publishes ``print.timelapse.produced``.
 
 The printers component registers each at start, while the setting `camera_builtin_flows`
-is on, through `flows/builtin.py` `ensure_builtin`. The start that writes a flow's version 1
-also makes its event trigger, created by the build (``{"kind": "builtin", "name"}``), which
-runs as the browser (`flow_triggers/fire.py` `runs_as`). Only that start makes one, so a
-trigger the shop deleted stays deleted. A later build whose script is newer moves the
-build's own triggers to its newest version while that version is still the build's own; a
-trigger a person made is left alone. No step is outward, so no trigger needs a standing
-grant.
+is on, through `flows/builtin.py` `ensure_builtin`, then makes the flow's event trigger
+once, created by the build (``{"kind": "builtin", "name"}``), which runs as the browser
+(`flow_triggers/fire.py` `runs_as`). The table `builtin_flow_triggers` records that it was
+made (`TriggerStore.make_builtin`), so a trigger the shop deleted stays deleted, and a start
+that failed after the flow's version is made good by the next one. A later build whose
+script is newer moves the build's own triggers to its newest version while that version is
+still the build's own; a trigger a person made is left alone. No step is outward, so no
+trigger needs a standing grant.
 """
 
 from __future__ import annotations
@@ -160,8 +161,8 @@ def camera_flows() -> list[BuiltinFlow]:
 
 
 async def ensure_camera_flows(definitions: FlowDefinitions, triggers: TriggerStore) -> None:
-    """Register each camera flow, and its trigger at its first registration. A failure of
-    one is logged and leaves the others; the next start tries again."""
+    """Register each camera flow, and make its trigger once. A failure of one is logged and
+    leaves the others; the next start tries again."""
     for flow in camera_flows():
         try:
             await _ensure(definitions, triggers, flow)
@@ -170,20 +171,19 @@ async def ensure_camera_flows(definitions: FlowDefinitions, triggers: TriggerSto
 
 
 async def _ensure(definitions: FlowDefinitions, triggers: TriggerStore, flow: BuiltinFlow) -> None:
-    had = bool(await asyncio.to_thread(definitions.history.versions, flow.name))
-
     async def move() -> None:
         await _move_own(definitions, triggers, flow)
 
-    written = await ensure_builtin(definitions, flow, move)
-    if had or not written:
+    await ensure_builtin(definitions, flow, move)
+    versions = await asyncio.to_thread(definitions.history.versions, flow.name)
+    if not versions:
         return
-    (newest, *_) = await asyncio.to_thread(definitions.history.versions, flow.name)
-    await triggers.insert(
+    own = [v for v in versions if v.builtin == flow.name]
+    made = await triggers.make_builtin(
         Trigger(
             id=str(uuid.uuid4()),
             name=flow.name,
-            definition_id=newest.version_id,
+            definition_id=(own or versions)[0].version_id,
             kind="event",
             event=EventTiming(kind=TRIGGER_KINDS[flow.name]),
             overlap="allow_all",
@@ -192,7 +192,8 @@ async def _ensure(definitions: FlowDefinitions, triggers: TriggerStore, flow: Bu
             created_at=datetime.now(UTC),
         )
     )
-    flow.log.info("made the built-in %s flow's trigger", flow.name)
+    if made is not None:
+        flow.log.info("made the built-in %s flow's trigger", flow.name)
 
 
 async def _move_own(
