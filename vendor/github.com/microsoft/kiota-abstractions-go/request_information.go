@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"reflect"
@@ -63,7 +64,7 @@ func NewRequestInformationWithMethodAndUrlTemplateAndPathParameters(method HttpM
 	value := NewRequestInformation()
 	value.Method = method
 	value.UrlTemplate = urlTemplate
-	value.PathParameters = pathParameters
+	value.PathParameters = maps.Clone(pathParameters)
 	return value
 }
 func ConfigureRequestInformation[T any](request *RequestInformation, config *RequestConfiguration[T]) {
@@ -124,7 +125,8 @@ func (request *RequestInformation) GetUri() (*u.URL, error) {
 			substitutions[key] = request.sanitizeValue(value)
 		}
 		for key, value := range request.PathParametersAny {
-			substitutions[key] = request.normalizeParameters(reflect.ValueOf(value), request.sanitizeValue(value), false)
+			sanitized := request.sanitizeValue(value)
+			substitutions[key] = request.normalizeParameters(reflect.ValueOf(sanitized), sanitized, false)
 		}
 		for key, value := range request.QueryParameters {
 			substitutions[key] = request.sanitizeValue(value)
@@ -189,16 +191,16 @@ func (request *RequestInformation) sanitizeValue(value any) any {
 
 	switch v := value.(type) {
 	case *time.Time:
-		return v.Format(time.RFC3339)
+		return v.Format(time.RFC3339Nano)
 	case time.Time:
-		return v.Format(time.RFC3339)
+		return v.Format(time.RFC3339Nano)
 	case []*time.Time:
 		return castItem(v, func(t *time.Time) string {
-			return t.Format(time.RFC3339)
+			return t.Format(time.RFC3339Nano)
 		})
 	case []time.Time:
 		return castItem(v, func(t time.Time) string {
-			return t.Format(time.RFC3339)
+			return t.Format(time.RFC3339Nano)
 		})
 	case *s.ISODuration:
 		return v.String()
