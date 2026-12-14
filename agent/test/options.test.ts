@@ -43,6 +43,10 @@ describe('buildQueryOptions', () => {
     expect(options.settings).toEqual({ disableSkillShellExecution: true })
   })
 
+  it('sends the settings on stdin, not on the command line (#10439)', () => {
+    expect(options.settingsDelivery).toBe('initialize')
+  })
+
   it('grants no tool permissions up front', () => {
     expect(options.allowedTools).toBeUndefined()
     expect(options.permissionMode).toBeUndefined()
