@@ -204,7 +204,9 @@ def _patch_ensure(
         seen.append(flow.name)
         had = bool(history.versions(flow.name))
         if writes is not None:
-            history.by_name[flow.name] = writes + history.versions(flow.name)
+            # A version the build writes names the flow it was written for.
+            own = [_Version(v.version_id, flow.name if v.builtin else None) for v in writes]
+            history.by_name[flow.name] = own + history.versions(flow.name)
         if had and move is not None:
             await move()
         return writes is not None
