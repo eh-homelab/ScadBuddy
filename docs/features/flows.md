@@ -55,7 +55,7 @@ with another script adds a new version. After a person edits the flow, no build 
 - `print-video` (`backend/scadbuddy/camera/builtin_flows.py`, #10489), switched by
   `SCADBUDDY_CAMERA_BUILTIN_FLOWS`. It produces a print recording's video
   ([Printer cameras](printer-cameras.md)). Unlike the others it ships with its trigger, on
-  `print.recording.ended`: the start that writes its version 1 makes it, created by the build,
+  `print.recording.ended`: the first start that finds a version the build wrote and no `builtin_flow_triggers` row for the flow makes it (`TriggerStore.make_builtin`), created by the build,
   and the trigger's runs act as the browser (`flow_triggers/fire.py` `runs_as`). A trigger a
   person deletes stays deleted.
 

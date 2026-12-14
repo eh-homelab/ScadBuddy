@@ -342,7 +342,7 @@ Its video is the camera footage of its time range; no bytes are copied.
   each API start, while the setting `camera_builtin_flows` is on (the default;
   `SCADBUDDY_CAMERA_BUILTIN_FLOWS`), the printers component registers it as the order flow
   is registered (`flows/builtin.py` `ensure_builtin`), with an event trigger on
-  `print.recording.ended` that it makes once, at the first registration. A new build's
+  `print.recording.ended` that it makes once: the first start that finds a version the build wrote and no `builtin_flow_triggers` row for the flow makes it (`TriggerStore.make_builtin`). A new build's
   version moves only the triggers the build made; a person's edit of the flow stops that.
   A run waits for the tail (`camera_print_tail_seconds`) plus 30 s for the last segments'
   index, then calls the agent tool `print_video_produce` (core's
@@ -427,8 +427,8 @@ Its video is the camera footage of its time range; no bytes are copied.
   again), reading each over a presigned GET and writing ffmpeg's output into a multipart
   upload, so no copy lands on its disk. The file is
   `<prefix>/camera-exports/<recording id>/<export id>.mp4`, where the export id is the
-  SHA-256 of the segment keys: a second download of the same video signs the file that
-  exists, and each build first deletes the exports older than a day. The answer is a
+  SHA-256 of the segment keys: a second download of the same video within a day signs the file that
+  exists (an older one is built again), and each build first deletes the exports older than a day plus the longest URL life (`export.py` `EXPORT_KEEP` plus `URL_LIFE`, 6 hours). The answer is a
   presigned GET for 1 hour with `Content-Disposition: attachment`. All asks for one file join
   one activity (its id is the export id); a request that joined another request's run
   cannot open that run's sealed answer, so it starts the activity again, which finds the file.
