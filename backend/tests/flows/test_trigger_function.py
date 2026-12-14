@@ -1,7 +1,10 @@
 """`trigger()` (#2666): the event that started a run, typed per kind, or None. It is
 data the script reads, never authority: who the run acts as stays the trigger's record."""
 
+from typing import Any
+
 import pytest
+from temporalio import workflow
 
 from scadbuddy.flows.host_interface import host_interface
 from scadbuddy.flows.typecheck import check_script
@@ -165,3 +168,43 @@ async def test_a_script_reading_bus_event_type_checks() -> None:
         "return None",
     )
     assert await check_script(script) == []
+
+
+def _user_fn(tool: Any) -> Any:
+    """The function `tool_defn` wrapped: it keeps it in the wrapper's closure."""
+    cells = dict(zip(tool.__code__.co_freevars, tool.__closure__ or (), strict=True))
+    return cells["user_fn"].cell_contents
+
+
+class _Owner:
+    def __init__(self, event: dict[str, Any] | None) -> None:
+        self.trigger_event = event
+
+
+def _run_as(monkeypatch: pytest.MonkeyPatch, event: dict[str, Any] | None) -> None:
+    monkeypatch.setattr(workflow, "instance", lambda: _Owner(event))
+
+
+async def test_the_bus_event_host_function_reads_the_runs_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _run_as(monkeypatch, dict(_SPOOL_EVENT))
+    ev = await _user_fn(flow_tools.bus_event)()
+    assert isinstance(ev, flow_tools.BusEvent)
+    assert ev.kind == "spool.changed"
+    assert ev.facts["spool_id"] == _SPOOL_EVENT["spool_id"]
+    _run_as(monkeypatch, {"kind": "model.changed", "slug": "a", "commit": "c"})
+    assert await _user_fn(flow_tools.bus_event)() is None
+    _run_as(monkeypatch, None)
+    assert await _user_fn(flow_tools.bus_event)() is None
+
+
+async def test_the_trigger_host_function_reads_the_runs_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _run_as(monkeypatch, dict(_SPOOL_EVENT))
+    assert await _user_fn(flow_tools.trigger)() is None
+    _run_as(monkeypatch, {"kind": "model.changed", "slug": "a", "commit": "c"})
+    assert isinstance(await _user_fn(flow_tools.trigger)(), flow_tools.ModelChanged)
+    _run_as(monkeypatch, None)
+    assert await _user_fn(flow_tools.trigger)() is None

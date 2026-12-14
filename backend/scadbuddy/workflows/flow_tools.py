@@ -2056,12 +2056,29 @@ class OrderItemChanged(BaseModel):
     attempt: int | None = None
 
 
-# `trigger()` (#2666): the event a trigger fired this run on, as the fire recorded it, or
-# None. It reads the run's own message, so it records no step. Data only: who the run
-# acts as, and its grant, are the trigger's record (spec 2026-10-11 §12.4).
+class BusEvent(BaseModel):
+    """The event of a kind `trigger()` has no typed class for: its `kind`, and every other
+    fact the fire recorded, by name."""
+
+    kind: str
+    facts: dict[str, Any]
+
+
+#: Every class `trigger()` returns.
+TypedTriggerEvent = (
+    ModelChanged
+    | RenderFinished
+    | PrintFinished
+    | PrintFailed
+    | OrderChanged
+    | OrderItemChanged
+    | PrintBlocked
+    | PrintUnblocked
+)
+
 #: The class `trigger()` returns for each kind it types; `bus_event()` gives the event of
 #: any other kind.
-_TRIGGER_CLASSES: dict[str, type[BaseModel]] = {
+_TRIGGER_CLASSES: dict[str, type[TypedTriggerEvent]] = {
     "model.changed": ModelChanged,
     "print.finished": PrintFinished,
     "print.failed": PrintFailed,
@@ -2073,28 +2090,27 @@ _TRIGGER_CLASSES: dict[str, type[BaseModel]] = {
 }
 
 
-def typed_trigger_event(event: dict[str, Any] | None) -> BaseModel | None:
+def typed_trigger_event(event: dict[str, Any] | None) -> TypedTriggerEvent | None:
     """The event as its typed class, or None when it has none (or there is no event)."""
-    cls = _TRIGGER_CLASSES.get(event.get("kind", "")) if event is not None else None
-    return None if cls is None or event is None else cls.model_validate(event)
+    if event is None:
+        return None
+    cls = _TRIGGER_CLASSES.get(event.get("kind", ""))
+    return None if cls is None else cls.model_validate(event)
 
 
-def untyped_trigger_event(event: dict[str, Any] | None) -> "BusEvent | None":
+def untyped_trigger_event(event: dict[str, Any] | None) -> BusEvent | None:
     """The event as a `BusEvent` when `trigger()` has no class for its kind, else None."""
-    kind = None if event is None else event.get("kind")
-    if event is None or not isinstance(kind, str) or kind in _TRIGGER_CLASSES:
+    if event is None:
+        return None
+    kind = event.get("kind")
+    if not isinstance(kind, str) or kind in _TRIGGER_CLASSES:
         return None
     return BusEvent(kind=kind, facts={k: v for k, v in event.items() if k != "kind"})
 
 
-class BusEvent(BaseModel):
-    """The event of a kind `trigger()` has no typed class for: its `kind`, and every other
-    fact the fire recorded, by name."""
-
-    kind: str
-    facts: dict[str, Any]
-
-
+# `trigger()` (#2666): the event a trigger fired this run on, as the fire recorded it, or
+# None. It reads the run's own message, so it records no step. Data only: who the run
+# acts as, and its grant, are the trigger's record (spec 2026-10-11 §12.4).
 @agent.tool_defn(inherently_safe=True)
 async def trigger() -> (
     ModelChanged
@@ -2117,7 +2133,7 @@ async def trigger() -> (
     `block_id`, `run_id`, `slug`, `printer`, `reason`, `how`). None for a run started by
     hand or on a schedule."""
     owner: StepOwner = workflow.instance()
-    return typed_trigger_event(owner.trigger_event)  # type: ignore[return-value]
+    return typed_trigger_event(owner.trigger_event)
 
 
 # `bus_event()`: the event a trigger fired this run on when `trigger()` has no typed class
@@ -2159,7 +2175,7 @@ def run_flow_tool(inputs_schema: dict[str, Any] | None = None) -> Any:
 
 @functools.lru_cache(maxsize=64)
 def _flow_tool(inputs_schema: str | None) -> Any:
-    tools = [*HOST_FUNCTIONS]
+    tools = list(HOST_FUNCTIONS)
     if inputs_schema is not None:
         tools.append(inputs_tool(json.loads(inputs_schema)))
     return agent.code_mode_tool(tools, name="run_flow")
