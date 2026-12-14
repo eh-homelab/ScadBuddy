@@ -247,7 +247,7 @@ class PrintRecordingEnded(BaseEvent):
     """A print recording got its end (#7329, spec 2026-11-23 §6.4a): the printer's LAN report
     showed its job end (``end_state`` is that report's ``gcode_state``, ``REPLACED`` when it
     named another job), whoever started the job. Published in the report write's transaction
-    (`camera/recordings.py`). The ``print-video`` flow starts on it. The links are the first
+    (`camera/recordings.py`). The links are the first
     of each kind found when it ended; re-read ``GET /prints/recordings/{recording_id}`` for
     all. Published on ``print-recordings``, ``print-recording:<recording id>``, ``printers``
     and ``printer:<printer id>``."""

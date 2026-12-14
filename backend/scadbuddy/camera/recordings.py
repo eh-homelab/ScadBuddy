@@ -6,7 +6,8 @@ transaction, under the printer's report lock, with what `advance_print` decided:
 running after the report, and the job it ended. So a recording starts and ends
 once per job, also across a reconnect's ``pushall``, a new attempt of the watch, a handover
 between print workers and an owed report sent again (the CRUD route's ledger answers that one
-from its row). It reads nothing the write does not hold.
+from its row). Its only reads outside the report write's own rows are `link_on`'s, at a
+recording's end.
 
 - A report that ends the job closes the printer's open recording at the report's time, with
   the report's ``gcode_state`` (`end_state`), stores its links (`link_on`) and publishes
@@ -15,6 +16,8 @@ from its row). It reads nothing the write does not hold.
   (a job that started while the API's replicas rolled out), opens one at the report's time.
 - While a recording is open, each new ``layer_num`` is a row of ``print_recording_layers``
   (phase 4's timelapse reads them).
+- A job is known by its ``subtask_name`` cut to `SUBTASK_MAX`, as the row stores it: each
+  report's name and each link's name are cut alike before they are compared (#10513).
 
 The footage a recording uses (the retention sweep's rule, phase 5, #7333): a kept recording
 (``deleted_at`` null) covers ``[video_from, video_to]`` once frozen, else
@@ -45,6 +48,14 @@ RECORDING_FAILED = "a print recording could not be written"
 
 _STATE = re.compile(r"^[A-Z_]{1,32}$")
 
+#: The longest ``subtask_name`` a recording stores (the column's check).
+SUBTASK_MAX = 500
+
+
+def _cut(name: str) -> str:
+    return name[:SUBTASK_MAX]
+
+
 #: The link kinds, and the event field each one's first ref goes in.
 LINK_FIELDS = {"print_run": "run_id", "order_attempt": "order_attempt_id", "archive": "archive_id"}
 
@@ -68,7 +79,7 @@ runs AS (
     JOIN print_runs r ON r.printer = rec.printer_id
     CROSS JOIN LATERAL jsonb_array_elements(
         CASE WHEN jsonb_typeof(r.result->'lan') = 'array' THEN r.result->'lan' END) AS e(x)
-    WHERE e.x->>'subtask_name' = rec.subtask_name
+    WHERE left(e.x->>'subtask_name', {SUBTASK_MAX}) = rec.subtask_name
       AND pg_input_is_valid(e.x->>'started_at', 'timestamptz')
       AND (e.x->>'started_at')::timestamptz >= rec.started_at - interval '{RUN_START_SLACK}'
       AND (e.x->>'started_at')::timestamptz <= COALESCE(rec.ended_at, 'infinity')
@@ -81,7 +92,7 @@ found AS (
     UNION
     SELECT 'archive', a.archive_id::text FROM lan_print_archives a
     JOIN runs ON a.run_id = runs.run_id
-    JOIN rec ON a.subtask_name = rec.subtask_name
+    JOIN rec ON left(a.subtask_name, {SUBTASK_MAX}) = rec.subtask_name
 )
 INSERT INTO print_recording_links (recording_id, kind, ref)
 SELECT %(id)s, kind, ref FROM found
@@ -105,7 +116,7 @@ def end_state_of(report: dict[str, Any], ended_subtask: str) -> str:
     """How the report ended the job: its ``gcode_state`` when it names that job, else
     ``REPLACED`` (the printer moved on to another job)."""
     named, state = report.get("subtask_name"), report.get("gcode_state")
-    if named != ended_subtask:
+    if not isinstance(named, str) or _cut(named) != _cut(ended_subtask):
         return "REPLACED"
     return state if isinstance(state, str) and _STATE.match(state) else "UNKNOWN"
 
@@ -130,11 +141,13 @@ def advance_on(
     """Move the printer's recordings on by one written report (the module's docstring).
     Each step runs in a savepoint of its own; a failure is logged by its type and dropped."""
     if ended_subtask is not None:
+        ended_subtask = _cut(ended_subtask)
         _step(
             conn, printer_id, "end", lambda: _end(conn, printer_id, report, ended_subtask, seen_at)
         )
     if running is None:
         return
+    running = _cut(running)
     task_id = report.get("task_id")
     task = task_id if isinstance(task_id, str) and 0 < len(task_id) <= 100 else None
 
@@ -205,7 +218,7 @@ def _start(
         found = conn.execute(
             "INSERT INTO print_recordings (printer_id, started_at, subtask_name, task_id, source)"
             " VALUES (%s, %s, %s, %s, 'report') ON CONFLICT DO NOTHING RETURNING id::text AS id",
-            (printer_id, seen_at, running[:500], task_id),
+            (printer_id, seen_at, running, task_id),
         ).fetchone()
         opened = found is not None
     if found is None or layer is None:
