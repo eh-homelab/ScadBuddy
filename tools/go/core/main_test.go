@@ -576,6 +576,8 @@ func TestAreaNamesNeedNoPool(t *testing.T) {
 // TestEveryAreaNameStarts holds `scadbuddy-core areas` (areaNames) to the names newRouter
 // accepts: each listed name starts, with the KEK, and newRouter refuses every name the list
 // lacks before its switch, so a case of the switch that namedAreas lacks never starts.
+// Without the KEK, a listed sealed name is refused for the KEK, and an unlisted one such
+// as keys:read as unknown.
 func TestEveryAreaNameStarts(t *testing.T) {
 	pool := testdb.New(t)
 	key := filepath.Join(t.TempDir(), "kek")
@@ -601,6 +603,15 @@ func TestEveryAreaNameStarts(t *testing.T) {
 	_, err = newRouter(pool, nil, keys, "no-such-area", "", callerPackages, nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "which this build does not have") {
 		t.Errorf("no-such-area: %v", err)
+	}
+	for name, want := range map[string]string{
+		"credentials:read": "which needs " + seal.Variable,
+		"keys:read":        "which this build does not have",
+	} {
+		_, err = newRouter(pool, nil, nil, name, "", callerPackages, nil, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s without the KEK: %v, want %q", name, err, want)
+		}
 	}
 }
 

@@ -910,10 +910,12 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		name = strings.TrimSpace(name)
 		_, routes := more[name]
 		_, open := publics[name]
-		if name != "" && !slices.Contains(namedAreas, name) && !routes && !open && !sealed[strings.TrimSuffix(name, ":read")] {
+		// A sealed area's routes are in more only with the KEK. Without it, a name areaNames
+		// lists goes on to the default case, which names the KEK; any other name is refused.
+		sealedWithoutKEK := keys == nil && sealed[strings.TrimSuffix(name, ":read")] && slices.Contains(areaNames(), name)
+		if name != "" && !slices.Contains(namedAreas, name) && !routes && !open && !sealedWithoutKEK {
 			// A case below whose name namedAreas lacks is refused here too, so the switch
-			// answers no name that areaNames does not list. A sealed area without the KEK goes
-			// on to the default case, which names the KEK.
+			// answers no name that areaNames does not list.
 			return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which this build does not have", name)
 		}
 		switch name {
