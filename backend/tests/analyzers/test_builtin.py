@@ -315,6 +315,25 @@ def test_an_open_part_gets_no_floating_note_beside_its_own_finding() -> None:
     assert _run(FLOATING_STARTS, geometry=geometry) == []
 
 
+def test_a_split_part_skipped_by_the_floating_check_gets_the_note() -> None:
+    """#10180: a split fallback's edges are not checked, so no SB1001/SB1002 covers it."""
+    geometry = geometry_of(cube())
+    geometry = geometry.model_copy(
+        update={
+            "floating_checked": False,
+            "floating_skipped": "open_part",
+            "parts": [
+                part.model_copy(update={"source": "split", "edges_checked": False})
+                for part in geometry.parts
+            ],
+        }
+    )
+    [found] = _run(FLOATING_STARTS, geometry=geometry)
+    assert (found.key, found.severity) == ("SB1005:not-checked", "info")
+    assert "split mesh" in found.message
+    assert found.evidence[0].value == "open_part"
+
+
 def _round(radius: float, height: float, at: tuple[float, float, float], sections: int) -> Any:
     mesh = trimesh.creation.cylinder(radius=radius, height=height, sections=sections)
     mesh.apply_translation(np.array(at) + np.array([0, 0, height / 2]))
