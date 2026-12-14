@@ -15,13 +15,13 @@ from scadbuddy.bambuddy.filaments import (
     LoadedAt,
     SlotNeed,
     SpoolOption,
+    colour_word,
     colours_match,
     family,
     suggest,
 )
 from scadbuddy.bambuddy.models import AmsTray, AmsUnit, PrinterStatus, SlotChoice
 from scadbuddy.bambuddy.trays import (
-    colour_word,
     loaded_trays,
     loading_trays,
     seen_trays,

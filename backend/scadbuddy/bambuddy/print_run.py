@@ -81,6 +81,7 @@ from scadbuddy.bambuddy.filaments import (
     asked_plates,
     build_options,
     check,
+    colour_word,
     every_plate,
     family,
     fold_plates,
@@ -187,7 +188,6 @@ from scadbuddy.bambuddy.supports import (
 )
 from scadbuddy.bambuddy.tower_check import TowerCheck, TowerLayoutBusyError, tower_checked
 from scadbuddy.bambuddy.trays import (
-    colour_word,
     held_tray_plan,
     not_loaded_refusal,
     tray_colours,
