@@ -5,11 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
+
+	"go.temporal.io/sdk/temporal"
 )
 
 type sealVectors struct {
@@ -112,6 +115,47 @@ func TestTheRecorderTakesOnlyAnAnswerSealedToItsRequest(t *testing.T) {
 	}}
 	if _, err := rogue.Delete(t.Context(), []string{"k"}); err == nil {
 		t.Fatal("an answer sealed by another key was taken")
+	}
+}
+
+func TestARetrySealsItsRequestAfreshAndARefusalIsNotRetried(t *testing.T) {
+	key, _ := FootageKey("presign-secret-of-core-and-the-recorders-0001")
+	clock := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	var nonces []string
+	var issued []any
+	var fail []error
+	r := &CameraRecorder{Key: key, Now: func() time.Time { clock = clock.Add(6 * time.Minute); return clock },
+		execute: func(_ context.Context, op string, input map[string]any, out any) error {
+			var plain map[string]any
+			nonce, err := openWith(key, input["sealed"].(string), requestAAD(op), &plain)
+			if err != nil {
+				return err
+			}
+			nonces = append(nonces, hex.EncodeToString(nonce))
+			issued = append(issued, plain["issued_at"])
+			if len(fail) > 0 {
+				err, fail = fail[0], fail[1:]
+				return err
+			}
+			sealed, err := sealWith(key, make([]byte, sealNonceBytes), Deleted{Deleted: []string{"k"}}, answerAAD(op, nonce))
+			if err != nil {
+				return err
+			}
+			return remarshal(map[string]any{"v": 1, "sealed": sealed}, out)
+		}}
+	// A try that timed out: the next is sealed again, with its own nonce and issued_at.
+	fail = []error{errors.New("activity StartToClose timeout")}
+	if got, err := r.Delete(t.Context(), []string{"k"}); err != nil || !reflect.DeepEqual(got.Deleted, []string{"k"}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if len(nonces) != 2 || nonces[0] == nonces[1] || issued[0] == issued[1] {
+		t.Fatalf("nonces %v issued %v", nonces, issued)
+	}
+	// The recorder's refusal is final: no second try.
+	nonces, issued = nil, nil
+	fail = []error{temporal.NewNonRetryableApplicationError("refused", "invalid_input", nil)}
+	if _, err := r.Delete(t.Context(), []string{"k"}); err == nil || len(nonces) != 1 {
+		t.Fatalf("err %v, tries %d", err, len(nonces))
 	}
 }
 

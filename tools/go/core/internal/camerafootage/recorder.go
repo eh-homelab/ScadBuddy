@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -21,6 +22,9 @@ const (
 	// callTimeout bounds one activity, from its schedule to its close: a delete of Batch keys
 	// takes a few seconds at footage.py's DELETE_AT_ONCE.
 	callTimeout = 2 * time.Minute
+	// callTries is how many times call runs an activity, each with a request sealed afresh: a
+	// retry of the same sealed request could start past footage.py's MAX_SKEW_S and be refused.
+	callTries = 2
 )
 
 // Recorder deletes and lists camera objects. Only the recorder pods hold the camera bucket's
@@ -87,7 +91,26 @@ func (r *CameraRecorder) List(ctx context.Context, after string) (Listing, error
 	return out, err
 }
 
+// call runs op, and once more with a request sealed afresh when a try fails with an error the
+// recorder did not mark final. A repeat is safe: a delete counts a missing object as deleted,
+// and a listing only reads.
 func (r *CameraRecorder) call(ctx context.Context, op string, plain map[string]any, out any) error {
+	var err error
+	for try := 0; try < callTries; try++ {
+		if err = r.try(ctx, op, plain, out); err == nil || final(err) || ctx.Err() != nil {
+			return err
+		}
+	}
+	return err
+}
+
+// final reports whether err is a refusal that a repeat would meet again.
+func final(err error) bool {
+	var app *temporal.ApplicationError
+	return errors.As(err, &app) && app.NonRetryable()
+}
+
+func (r *CameraRecorder) try(ctx context.Context, op string, plain map[string]any, out any) error {
 	now := time.Now
 	if r.Now != nil {
 		now = r.Now
@@ -122,7 +145,7 @@ func (r *CameraRecorder) runActivity(ctx context.Context, op string, input map[s
 		TaskQueue:              r.Queue,
 		ScheduleToCloseTimeout: callTimeout,
 		StartToCloseTimeout:    callTimeout,
-		RetryPolicy:            &temporal.RetryPolicy{MaximumAttempts: 2},
+		RetryPolicy:            &temporal.RetryPolicy{MaximumAttempts: 1},
 	}, op, input)
 	if err != nil {
 		return fmt.Errorf("start %s: %w", op, err)

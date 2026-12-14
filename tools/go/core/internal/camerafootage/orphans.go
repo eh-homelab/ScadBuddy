@@ -37,7 +37,9 @@ func (s *Sweep) Orphans(ctx context.Context) (Orphans, error) {
 	var out Orphans
 	now := s.now()
 	stop := now.Add(s.budget())
-	old := now.Add(-OrphanAge)
+	// clockMargin, as the footage pass keeps it: the recorder refuses the whole batch if one key
+	// is younger than its own MIN_AGE_S, by a clock that may run a little ahead of core's.
+	old := now.Add(-OrphanAge - clockMargin)
 	m := s.instruments()
 	after := ""
 	for s.now().Before(stop) {

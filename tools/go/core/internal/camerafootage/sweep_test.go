@@ -205,23 +205,29 @@ func TestASegmentAKeptRecordingCoversIsKept(t *testing.T) {
 	h.recording(h2c, "2026-12-01T10:00:00Z", "2026-12-01T11:00:00Z", "", "", false)
 	// Still printing on the other printer since 2026-12-11: everything after its start.
 	h.recording(h3c, "2026-12-11T06:00:00Z", "", "", "", false)
+	// Each segment lasts 4.991 s: one is used when it overlaps a range, as the player and the
+	// producer pick them (printrecordings/playlist.go segmentsIn).
 	kept := []string{
+		h.segment(h2c, at("2026-12-10T07:59:57Z"), false), // starts before the video, runs into it
 		h.segment(h2c, at("2026-12-10T08:00:00Z"), false),
 		h.segment(h2c, at("2026-12-10T08:59:59Z"), false),
+		h.segment(h2c, at("2026-12-11T09:59:26Z"), false), // runs into the lead
 		h.segment(h2c, at("2026-12-11T09:59:31Z"), false), // in the lead
 		h.segment(h2c, at("2026-12-11T11:00:59Z"), false), // in the tail
+		h.segment(h3c, at("2026-12-11T05:59:26Z"), false), // runs into the open one's lead
 		h.segment(h3c, at("2026-12-11T05:59:30Z"), false), // in the open one's lead
 		h.segment(h3c, at("2026-12-12T00:00:00Z"), false),
 		h.segment(h2c, at("2026-12-13T00:00:00Z"), false), // younger than 2 days
 	}
 	gone := []string{
 		h.segment(h2c, at("2026-12-10T07:30:00Z"), false), // in the run, outside the frozen video
+		h.segment(h2c, at("2026-12-10T07:59:55Z"), false), // ends just before the video
 		h.segment(h2c, at("2026-12-10T09:00:01Z"), false),
-		h.segment(h2c, at("2026-12-11T09:59:29Z"), false), // before the lead
+		h.segment(h2c, at("2026-12-11T09:59:25Z"), false), // ends before the lead
 		h.segment(h2c, at("2026-12-11T11:01:01Z"), false), // after the tail
 		h.segment(h2c, at("2026-12-12T08:30:00Z"), false), // the deleted recording's
 		h.segment(h2c, at("2026-12-01T10:30:00Z"), false), // the expired recording's
-		h.segment(h3c, at("2026-12-11T05:59:29Z"), false), // before the open one's lead
+		h.segment(h3c, at("2026-12-11T05:59:25Z"), false), // ends before the open one's lead
 	}
 	got, err := h.sweep.Footage(t.Context())
 	if err != nil {
@@ -392,14 +398,18 @@ func TestTheOrphanPassDeletesOnlyOldObjectsWithNoRow(t *testing.T) {
 	h.bucket.objects[young] = Object{Key: young, Bytes: 1, Modified: now.Add(-time.Hour)}
 	late := key(h2c, at("2026-12-10T11:00:00Z")) // old start, uploaded an hour ago
 	h.bucket.objects[late] = Object{Key: late, Bytes: 1, Modified: now.Add(-time.Hour)}
+	// Past OrphanAge by less than clockMargin: a recorder whose clock runs ahead of core's
+	// may still count it younger than its MIN_AGE_S and refuse the whole batch.
+	edge := key(h2c, now.Add(-OrphanAge-5*time.Minute))
+	h.bucket.objects[edge] = Object{Key: edge, Bytes: 1, Modified: now.Add(-OrphanAge - 5*time.Minute)}
 	got, err := h.sweep.Orphans(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Listed != 5 || got.Found != 2 || got.Deleted != 2 || got.Bytes != 1000 {
+	if got.Listed != 6 || got.Found != 2 || got.Deleted != 2 || got.Bytes != 1000 {
 		t.Fatalf("%+v", got)
 	}
-	if !reflect.DeepEqual(h.held(), sorted(indexed, young, late)) {
+	if !reflect.DeepEqual(h.held(), sorted(indexed, young, late, edge)) {
 		t.Fatalf("held %v", h.held())
 	}
 }

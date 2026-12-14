@@ -429,8 +429,8 @@ Its video is the camera footage of its time range; no bytes are copied.
   (#7333)"). Core runs it on Temporal Schedules while it serves the area `print-recordings` with
   Temporal and `SCADBUDDY_CAMERA_PRESIGN_KEY`: every hour, the recordings no longer kept
   (deleted, or past the video retention) lose their `timelapse` attachments, and each printer's
-  segments that no kept recording covers and that started before the footage retention are
-  deleted, oldest first, a batch at a time. The objects go first, then the rows of the keys the
+  segments that overlap no kept recording's range and that started before the footage retention
+  are deleted, oldest first, a batch at a time. The objects go first, then the rows of the keys the
   recorder answered as deleted. A key that is already gone counts as deleted; a crash between
   the two leaves rows that the next pass deletes. Every day, the orphan pass lists the camera
   folder and deletes each segment object more than a day old that has no row.
