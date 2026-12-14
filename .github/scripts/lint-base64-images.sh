@@ -31,6 +31,7 @@ agent/src/temporal/payloadCodec.ts	const b64 = 	the Temporal payload codec: seal
 agent-durable/src/scadbuddy_durable/codec.py	return base64.b64encode\(data\)	the Temporal payload codec: sealed ciphertext, not images
 backend/scadbuddy/workflows/payload_codec.py	return base64.b64encode\(data\)	the Temporal payload codec: sealed ciphertext, not images
 backend/scadbuddy/flows/operations.py	return base64.b64encode\(seal_bytes	a sealed answer, not an image
+backend/scadbuddy/camera/presign_seal.py	return base64.b64encode\(nonce \+ AESGCM	the camera_presign AEAD envelope between core and a recorder (#7329): sealed signing requests and URLs, not an image
 backend/scadbuddy/library/settings_store.py	"(secret|dek)": base64.b64encode\(envelope	a sealed secret, not an image
 backend/scadbuddy/api/crud_projects.py	SealedKey\(dek_sealed=base64.b64encode	a sealed payload data key on the projects CRUD route (plan D10), not an image
 backend/scadbuddy/api/crud_agent_secrets.py	DataKey\(data_key=base64.b64encode	a subject's payload data key released to the agent (#5299 D5, #5342), not an image
