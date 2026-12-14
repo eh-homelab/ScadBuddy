@@ -420,6 +420,49 @@ def test_a_child_out_of_clock_time_is_busy_unless_it_hung() -> None:
     assert worked.extensions == {}
 
 
+def test_cpu_used_reads_this_process_as_running() -> None:
+    read = layout_child._cpu_used(os.getpid())
+
+    assert read is not None
+    used, blocked = read
+    assert isinstance(used, float)
+    assert used >= 0
+    assert not blocked
+
+
+def test_cpu_used_reads_the_state_and_times_after_a_name_with_brackets_and_spaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # proc(5) stat: pid (comm) state ppid ... utime (14th) stime (15th); comm may hold ") ".
+    line = "4242 (lay) out x) D " + " ".join(["7"] * 10) + " 250 150 3 4 20 0\n"
+    read_paths: list[str] = []
+
+    class Stat:
+        def __init__(self, path: str) -> None:
+            read_paths.append(path)
+
+        def read_text(self) -> str:
+            return line
+
+    monkeypatch.setattr(layout_child, "Path", Stat)
+
+    assert layout_child._cpu_used(4242) == (400 / os.sysconf("SC_CLK_TCK"), True)
+    assert read_paths == ["/proc/4242/stat"]
+
+
+def test_cpu_used_is_none_when_the_stat_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Gone:
+        def __init__(self, path: str) -> None:
+            pass
+
+        def read_text(self) -> str:
+            raise FileNotFoundError("/proc/4242/stat")
+
+    monkeypatch.setattr(layout_child, "Path", Gone)
+
+    assert layout_child._cpu_used(4242) is None
+
+
 def test_a_directory_that_memory_backs_is_told_from_one_on_disk(tmp_path: Path) -> None:
     mounts = tmp_path / "mountinfo"
     mounts.write_text(
