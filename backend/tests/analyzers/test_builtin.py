@@ -229,6 +229,7 @@ def test_a_part_above_the_bed_names_the_part_that_reaches_the_bed() -> None:
     )
     values = {row.label: row.value for row in found.evidence}
     assert values["parts that reach the bed"] == "part 1 (#000080)"
+    assert found.why is not None and "another colour" in found.why
 
 
 def test_a_part_above_the_bed_names_every_part_that_reaches_the_bed() -> None:
@@ -249,6 +250,10 @@ def test_a_part_placed_below_the_bed_is_a_warning_with_its_depth() -> None:
     [found] = _run(BED_GAPS, geometry=geometry)
     assert found.key == "SB1004:part-1-below_bed"
     assert "0.500 mm below the bed" in found.message
+    # #10180: its own reason, not the gap case's.
+    assert found.why is not None
+    assert found.why.startswith("The slicer cuts every object at the bed")
+    assert "another colour" not in found.why
 
 
 def _floating_geometry() -> GeometryAnalysis:

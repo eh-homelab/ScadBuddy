@@ -309,23 +309,29 @@ def _bed_gaps(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                 f"over a skin of {_those(below)}."
             )
             label = "start above the bed"
+            why = (
+                "The placement drops the lowest point of the whole model to the bed, "
+                "as Bambu Studio does for an object, and checks no part on its own. A "
+                "part of another colour that ends a little lower leaves a skin thinner "
+                "than a layer under this one, which the slicer prints in the other "
+                "colour or drops. Make the parts end at the same height in the model."
+            )
         else:
             message = (
                 f"The {gap.colour} part reaches {gap.distance_mm:.3f} mm below the bed where "
                 "the file places it."
             )
             label = "depth below the bed"
+            why = (
+                "The slicer cuts every object at the bed, so the part of it below z 0 "
+                "is not printed. Move the part up so that it starts on the bed, or make "
+                "it shorter by that depth in the model."
+            )
         found.append(
             analyzer.diagnose(
                 key=f"part-{gap.part}-{gap.kind}",
                 message=message,
-                why=(
-                    "The placement drops the lowest point of the whole model to the bed, "
-                    "as Bambu Studio does for an object, and checks no part on its own. A "
-                    "part of another colour that ends a little lower leaves a skin thinner "
-                    "than a layer under this one, which the slicer prints in the other "
-                    "colour or drops. Make the parts end at the same height in the model."
-                ),
+                why=why,
                 location=DiagnosticLocation(
                     kind="mesh", part=gap.part, colour=gap.colour, bbox=boxes.get(gap.part)
                 ),
