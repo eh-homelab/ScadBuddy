@@ -513,7 +513,9 @@ def test_a_check_of_another_analysis_version_stops_at_its_own_ceiling(
     monkeypatch.setattr(mesh_check, "ANALYSIS_VERSION", ANALYSIS_VERSION + 1)
     monkeypatch.setattr(checks_module, "RETRY_FAILED_AFTER", timedelta(0))
     monkeypatch.setattr(checks_module, "MISMATCH_ATTEMPTS", 1)
-    for _ in range(2):
+    # The third check begins nothing (#10528): it measures the file again, as a second
+    # output of it would, and logs no second error.
+    for _ in range(3):
         _check_now(remote_client, output_id)
         check = _ok(remote_client.get(f"{CHECKS}/{output_id}"))["check"]
         assert (check["state"], check["detail"]) == ("failed", "version_mismatch")
