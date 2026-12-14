@@ -132,8 +132,6 @@ github.com/microsoft/kiota-serialization-multipart-go
 # github.com/microsoft/kiota-serialization-text-go v1.1.8
 ## explicit; go 1.26.0
 github.com/microsoft/kiota-serialization-text-go
-# github.com/modelcontextprotocol/go-sdk v1.8.0
-## explicit; go 1.25.0
 # github.com/modelcontextprotocol/go-sdk v1.9.0
 ## explicit; go 1.25.0
 github.com/modelcontextprotocol/go-sdk/auth
@@ -196,13 +194,12 @@ github.com/yosida95/uritemplate/v3
 ## explicit; go 1.25.0
 go.opentelemetry.io/auto/sdk
 go.opentelemetry.io/auto/sdk/internal/telemetry
-# go.opentelemetry.io/contrib/bridges/otelslog v0.21.0
+# go.opentelemetry.io/contrib/bridges/otelslog v0.21.1
 ## explicit; go 1.26.0
 go.opentelemetry.io/contrib/bridges/otelslog
-# go.opentelemetry.io/contrib/instrumentation/runtime v0.72.0
+# go.opentelemetry.io/contrib/instrumentation/runtime v0.73.0
 ## explicit; go 1.26.0
 go.opentelemetry.io/contrib/instrumentation/runtime
-go.opentelemetry.io/contrib/instrumentation/runtime/internal/deprecatedruntime
 go.opentelemetry.io/contrib/instrumentation/runtime/internal/x
 # go.opentelemetry.io/otel v1.47.0
 ## explicit; go 1.26.0
@@ -221,9 +218,8 @@ go.opentelemetry.io/otel/propagation
 go.opentelemetry.io/otel/propagation/internal/hextable
 go.opentelemetry.io/otel/semconv/internal/metricpool
 go.opentelemetry.io/otel/semconv/v1.37.0
-go.opentelemetry.io/otel/semconv/v1.43.0
-go.opentelemetry.io/otel/semconv/v1.43.0/goconv
 go.opentelemetry.io/otel/semconv/v1.45.0
+go.opentelemetry.io/otel/semconv/v1.45.0/goconv
 go.opentelemetry.io/otel/semconv/v1.45.0/otelconv
 # go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.24.0
 ## explicit; go 1.26.0
@@ -273,6 +269,9 @@ go.opentelemetry.io/otel/log/noop
 go.opentelemetry.io/otel/metric
 go.opentelemetry.io/otel/metric/embedded
 go.opentelemetry.io/otel/metric/noop
+# go.opentelemetry.io/otel/metric/x v0.70.0
+## explicit; go 1.26.0
+go.opentelemetry.io/otel/metric/x
 # go.opentelemetry.io/otel/sdk v1.48.0
 ## explicit; go 1.26.0
 go.opentelemetry.io/otel/sdk

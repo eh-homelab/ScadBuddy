@@ -49,6 +49,8 @@ var (
 // ConfigGogc is an instrument used to record metric values conforming to the
 // "go.config.gogc" semantic conventions. It represents the heap size target
 // percentage configured by the user, otherwise 100.
+//
+// Stability: Development
 type ConfigGogc struct {
 	metric.Int64ObservableUpDownCounter
 }
@@ -59,6 +61,8 @@ var newConfigGogcOpts = []metric.Int64ObservableUpDownCounterOption{
 }
 
 // NewConfigGogc returns a new ConfigGogc instrument.
+//
+// Stability: Development
 func NewConfigGogc(
 	m metric.Meter,
 	opt ...metric.Int64ObservableUpDownCounterOption,
@@ -71,7 +75,7 @@ func NewConfigGogc(
 	if len(opt) == 0 {
 		opt = newConfigGogcOpts
 	} else {
-		opt = append(opt, newConfigGogcOpts...)
+		opt = append(opt[:len(opt):len(opt)], newConfigGogcOpts...)
 	}
 
 	i, err := m.Int64ObservableUpDownCounter(
@@ -107,6 +111,8 @@ func (ConfigGogc) Description() string {
 // CPUTime is an instrument used to record metric values conforming to the
 // "go.cpu.time" semantic conventions. It represents the estimated CPU time spent
 // by the Go runtime.
+//
+// Stability: Development
 type CPUTime struct {
 	metric.Float64Counter
 }
@@ -117,6 +123,8 @@ var newCPUTimeOpts = []metric.Float64CounterOption{
 }
 
 // NewCPUTime returns a new CPUTime instrument.
+//
+// Stability: Development
 func NewCPUTime(
 	m metric.Meter,
 	opt ...metric.Float64CounterOption,
@@ -129,7 +137,7 @@ func NewCPUTime(
 	if len(opt) == 0 {
 		opt = newCPUTimeOpts
 	} else {
-		opt = append(opt, newCPUTimeOpts...)
+		opt = append(opt[:len(opt):len(opt)], newCPUTimeOpts...)
 	}
 
 	i, err := m.Float64Counter(
@@ -234,6 +242,8 @@ func (CPUTime) AttrCPUDetailedState(val string) attribute.KeyValue {
 // CPUTimeObservable is an instrument used to record metric values conforming to
 // the "go.cpu.time" semantic conventions. It represents the estimated CPU time
 // spent by the Go runtime.
+//
+// Stability: Development
 type CPUTimeObservable struct {
 	metric.Float64ObservableCounter
 }
@@ -244,6 +254,8 @@ var newCPUTimeObservableOpts = []metric.Float64ObservableCounterOption{
 }
 
 // NewCPUTimeObservable returns a new CPUTimeObservable instrument.
+//
+// Stability: Development
 func NewCPUTimeObservable(
 	m metric.Meter,
 	opt ...metric.Float64ObservableCounterOption,
@@ -256,7 +268,7 @@ func NewCPUTimeObservable(
 	if len(opt) == 0 {
 		opt = newCPUTimeObservableOpts
 	} else {
-		opt = append(opt, newCPUTimeObservableOpts...)
+		opt = append(opt[:len(opt):len(opt)], newCPUTimeObservableOpts...)
 	}
 
 	i, err := m.Float64ObservableCounter(
@@ -305,6 +317,8 @@ func (CPUTimeObservable) AttrCPUDetailedState(val string) attribute.KeyValue {
 // GoroutineCount is an instrument used to record metric values conforming to the
 // "go.goroutine.count" semantic conventions. It represents the count of live
 // goroutines.
+//
+// Stability: Development
 type GoroutineCount struct {
 	metric.Int64ObservableUpDownCounter
 }
@@ -315,6 +329,8 @@ var newGoroutineCountOpts = []metric.Int64ObservableUpDownCounterOption{
 }
 
 // NewGoroutineCount returns a new GoroutineCount instrument.
+//
+// Stability: Development
 func NewGoroutineCount(
 	m metric.Meter,
 	opt ...metric.Int64ObservableUpDownCounterOption,
@@ -327,7 +343,7 @@ func NewGoroutineCount(
 	if len(opt) == 0 {
 		opt = newGoroutineCountOpts
 	} else {
-		opt = append(opt, newGoroutineCountOpts...)
+		opt = append(opt[:len(opt):len(opt)], newGoroutineCountOpts...)
 	}
 
 	i, err := m.Int64ObservableUpDownCounter(
@@ -363,6 +379,8 @@ func (GoroutineCount) Description() string {
 // MemoryAllocated is an instrument used to record metric values conforming to
 // the "go.memory.allocated" semantic conventions. It represents the memory
 // allocated to the heap by the application.
+//
+// Stability: Development
 type MemoryAllocated struct {
 	metric.Int64ObservableCounter
 }
@@ -373,6 +391,8 @@ var newMemoryAllocatedOpts = []metric.Int64ObservableCounterOption{
 }
 
 // NewMemoryAllocated returns a new MemoryAllocated instrument.
+//
+// Stability: Development
 func NewMemoryAllocated(
 	m metric.Meter,
 	opt ...metric.Int64ObservableCounterOption,
@@ -385,7 +405,7 @@ func NewMemoryAllocated(
 	if len(opt) == 0 {
 		opt = newMemoryAllocatedOpts
 	} else {
-		opt = append(opt, newMemoryAllocatedOpts...)
+		opt = append(opt[:len(opt):len(opt)], newMemoryAllocatedOpts...)
 	}
 
 	i, err := m.Int64ObservableCounter(
@@ -421,6 +441,8 @@ func (MemoryAllocated) Description() string {
 // MemoryAllocations is an instrument used to record metric values conforming to
 // the "go.memory.allocations" semantic conventions. It represents the count of
 // allocations to the heap by the application.
+//
+// Stability: Development
 type MemoryAllocations struct {
 	metric.Int64ObservableCounter
 }
@@ -431,6 +453,8 @@ var newMemoryAllocationsOpts = []metric.Int64ObservableCounterOption{
 }
 
 // NewMemoryAllocations returns a new MemoryAllocations instrument.
+//
+// Stability: Development
 func NewMemoryAllocations(
 	m metric.Meter,
 	opt ...metric.Int64ObservableCounterOption,
@@ -443,7 +467,7 @@ func NewMemoryAllocations(
 	if len(opt) == 0 {
 		opt = newMemoryAllocationsOpts
 	} else {
-		opt = append(opt, newMemoryAllocationsOpts...)
+		opt = append(opt[:len(opt):len(opt)], newMemoryAllocationsOpts...)
 	}
 
 	i, err := m.Int64ObservableCounter(
@@ -479,6 +503,8 @@ func (MemoryAllocations) Description() string {
 // MemoryGCCycles is an instrument used to record metric values conforming to the
 // "go.memory.gc.cycles" semantic conventions. It represents the number of
 // completed GC cycles.
+//
+// Stability: Development
 type MemoryGCCycles struct {
 	metric.Int64Counter
 }
@@ -489,6 +515,8 @@ var newMemoryGCCyclesOpts = []metric.Int64CounterOption{
 }
 
 // NewMemoryGCCycles returns a new MemoryGCCycles instrument.
+//
+// Stability: Development
 func NewMemoryGCCycles(
 	m metric.Meter,
 	opt ...metric.Int64CounterOption,
@@ -501,7 +529,7 @@ func NewMemoryGCCycles(
 	if len(opt) == 0 {
 		opt = newMemoryGCCyclesOpts
 	} else {
-		opt = append(opt, newMemoryGCCyclesOpts...)
+		opt = append(opt[:len(opt):len(opt)], newMemoryGCCyclesOpts...)
 	}
 
 	i, err := m.Int64Counter(
@@ -575,6 +603,8 @@ func (m MemoryGCCycles) AddSet(ctx context.Context, incr int64, set attribute.Se
 // MemoryGCCyclesObservable is an instrument used to record metric values
 // conforming to the "go.memory.gc.cycles" semantic conventions. It represents
 // the number of completed GC cycles.
+//
+// Stability: Development
 type MemoryGCCyclesObservable struct {
 	metric.Int64ObservableCounter
 }
@@ -585,6 +615,8 @@ var newMemoryGCCyclesObservableOpts = []metric.Int64ObservableCounterOption{
 }
 
 // NewMemoryGCCyclesObservable returns a new MemoryGCCyclesObservable instrument.
+//
+// Stability: Development
 func NewMemoryGCCyclesObservable(
 	m metric.Meter,
 	opt ...metric.Int64ObservableCounterOption,
@@ -597,7 +629,7 @@ func NewMemoryGCCyclesObservable(
 	if len(opt) == 0 {
 		opt = newMemoryGCCyclesObservableOpts
 	} else {
-		opt = append(opt, newMemoryGCCyclesObservableOpts...)
+		opt = append(opt[:len(opt):len(opt)], newMemoryGCCyclesObservableOpts...)
 	}
 
 	i, err := m.Int64ObservableCounter(
@@ -633,6 +665,8 @@ func (MemoryGCCyclesObservable) Description() string {
 // MemoryGCGoal is an instrument used to record metric values conforming to the
 // "go.memory.gc.goal" semantic conventions. It represents the heap size target
 // for the end of the GC cycle.
+//
+// Stability: Development
 type MemoryGCGoal struct {
 	metric.Int64ObservableUpDownCounter
 }
@@ -643,6 +677,8 @@ var newMemoryGCGoalOpts = []metric.Int64ObservableUpDownCounterOption{
 }
 
 // NewMemoryGCGoal returns a new MemoryGCGoal instrument.
+//
+// Stability: Development
 func NewMemoryGCGoal(
 	m metric.Meter,
 	opt ...metric.Int64ObservableUpDownCounterOption,
@@ -655,7 +691,7 @@ func NewMemoryGCGoal(
 	if len(opt) == 0 {
 		opt = newMemoryGCGoalOpts
 	} else {
-		opt = append(opt, newMemoryGCGoalOpts...)
+		opt = append(opt[:len(opt):len(opt)], newMemoryGCGoalOpts...)
 	}
 
 	i, err := m.Int64ObservableUpDownCounter(
@@ -692,6 +728,8 @@ func (MemoryGCGoal) Description() string {
 // to the "go.memory.gc.pause.duration" semantic conventions. It represents the
 // distribution of individual GC-related stop-the-world pause latencies. This is
 // the time from deciding to stop the world until the world is started again.
+//
+// Stability: Development
 type MemoryGCPauseDuration struct {
 	metric.Float64Histogram
 }
@@ -702,6 +740,8 @@ var newMemoryGCPauseDurationOpts = []metric.Float64HistogramOption{
 }
 
 // NewMemoryGCPauseDuration returns a new MemoryGCPauseDuration instrument.
+//
+// Stability: Development
 func NewMemoryGCPauseDuration(
 	m metric.Meter,
 	opt ...metric.Float64HistogramOption,
@@ -714,7 +754,7 @@ func NewMemoryGCPauseDuration(
 	if len(opt) == 0 {
 		opt = newMemoryGCPauseDurationOpts
 	} else {
-		opt = append(opt, newMemoryGCPauseDurationOpts...)
+		opt = append(opt[:len(opt):len(opt)], newMemoryGCPauseDurationOpts...)
 	}
 
 	i, err := m.Float64Histogram(
@@ -790,6 +830,8 @@ func (m MemoryGCPauseDuration) RecordSet(ctx context.Context, val float64, set a
 // MemoryLimit is an instrument used to record metric values conforming to the
 // "go.memory.limit" semantic conventions. It represents the go runtime memory
 // limit configured by the user, if a limit exists.
+//
+// Stability: Development
 type MemoryLimit struct {
 	metric.Int64ObservableUpDownCounter
 }
@@ -800,6 +842,8 @@ var newMemoryLimitOpts = []metric.Int64ObservableUpDownCounterOption{
 }
 
 // NewMemoryLimit returns a new MemoryLimit instrument.
+//
+// Stability: Development
 func NewMemoryLimit(
 	m metric.Meter,
 	opt ...metric.Int64ObservableUpDownCounterOption,
@@ -812,7 +856,7 @@ func NewMemoryLimit(
 	if len(opt) == 0 {
 		opt = newMemoryLimitOpts
 	} else {
-		opt = append(opt, newMemoryLimitOpts...)
+		opt = append(opt[:len(opt):len(opt)], newMemoryLimitOpts...)
 	}
 
 	i, err := m.Int64ObservableUpDownCounter(
@@ -848,6 +892,8 @@ func (MemoryLimit) Description() string {
 // MemoryUsed is an instrument used to record metric values conforming to the
 // "go.memory.used" semantic conventions. It represents the memory used by the Go
 // runtime.
+//
+// Stability: Development
 type MemoryUsed struct {
 	metric.Int64ObservableUpDownCounter
 }
@@ -858,6 +904,8 @@ var newMemoryUsedOpts = []metric.Int64ObservableUpDownCounterOption{
 }
 
 // NewMemoryUsed returns a new MemoryUsed instrument.
+//
+// Stability: Development
 func NewMemoryUsed(
 	m metric.Meter,
 	opt ...metric.Int64ObservableUpDownCounterOption,
@@ -870,7 +918,7 @@ func NewMemoryUsed(
 	if len(opt) == 0 {
 		opt = newMemoryUsedOpts
 	} else {
-		opt = append(opt, newMemoryUsedOpts...)
+		opt = append(opt[:len(opt):len(opt)], newMemoryUsedOpts...)
 	}
 
 	i, err := m.Int64ObservableUpDownCounter(
@@ -919,6 +967,8 @@ func (MemoryUsed) AttrMemoryDetailedType(val string) attribute.KeyValue {
 // ProcessorLimit is an instrument used to record metric values conforming to the
 // "go.processor.limit" semantic conventions. It represents the number of OS
 // threads that can execute user-level Go code simultaneously.
+//
+// Stability: Development
 type ProcessorLimit struct {
 	metric.Int64ObservableUpDownCounter
 }
@@ -929,6 +979,8 @@ var newProcessorLimitOpts = []metric.Int64ObservableUpDownCounterOption{
 }
 
 // NewProcessorLimit returns a new ProcessorLimit instrument.
+//
+// Stability: Development
 func NewProcessorLimit(
 	m metric.Meter,
 	opt ...metric.Int64ObservableUpDownCounterOption,
@@ -941,7 +993,7 @@ func NewProcessorLimit(
 	if len(opt) == 0 {
 		opt = newProcessorLimitOpts
 	} else {
-		opt = append(opt, newProcessorLimitOpts...)
+		opt = append(opt[:len(opt):len(opt)], newProcessorLimitOpts...)
 	}
 
 	i, err := m.Int64ObservableUpDownCounter(
@@ -978,6 +1030,8 @@ func (ProcessorLimit) Description() string {
 // the "go.schedule.duration" semantic conventions. It represents the time
 // goroutines have spent in the scheduler in a runnable state before actually
 // running.
+//
+// Stability: Development
 type ScheduleDuration struct {
 	metric.Float64Histogram
 }
@@ -988,6 +1042,8 @@ var newScheduleDurationOpts = []metric.Float64HistogramOption{
 }
 
 // NewScheduleDuration returns a new ScheduleDuration instrument.
+//
+// Stability: Development
 func NewScheduleDuration(
 	m metric.Meter,
 	opt ...metric.Float64HistogramOption,
@@ -1000,7 +1056,7 @@ func NewScheduleDuration(
 	if len(opt) == 0 {
 		opt = newScheduleDurationOpts
 	} else {
-		opt = append(opt, newScheduleDurationOpts...)
+		opt = append(opt[:len(opt):len(opt)], newScheduleDurationOpts...)
 	}
 
 	i, err := m.Float64Histogram(
