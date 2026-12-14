@@ -9,6 +9,7 @@ import { renderPage } from '../../test/utils'
 import { choose } from '../../test/select'
 import { SchemaForm } from './SchemaForm'
 import { ScanButton } from './widgets/ScanButton'
+import { ScanField } from './widgets/ScanField'
 
 // #8062 — the widgets a task's form draws from `x-sb-widget` and the plain types.
 
@@ -651,5 +652,33 @@ describe('a photo field that attaches to an entity (#9003)', () => {
     expect(await screen.findByText(/L-2 is a place/)).toBeInTheDocument()
     expect(screen.getByText('Scan Box first: the photo goes on what it names.')).toBeInTheDocument()
     expect(screen.getByLabelText(/Label photo/)).toBeDisabled()
+  })
+})
+
+describe('a scan field that is gone', () => {
+  it('drops the answer of a lookup that ends after the field unmounts', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let answered!: () => void
+    const answer = new Promise<void>((resolve) => (answered = resolve))
+    server.use(
+      http.get('/api/v1/codes/:code', async ({ params }) => {
+        await held
+        answered()
+        return HttpResponse.json({ kind: 'location', id: 'loc-1', code: String(params['code']), name: 'Shelf', archived: false })
+      }),
+    )
+    const onChange = vi.fn()
+    const onId = vi.fn()
+    const { user, unmount } = renderPage(<ScanField id="where" expects={{ kinds: ['location'] }} value="" onChange={onChange} onId={onId} />)
+    await user.type(screen.getByRole('textbox'), 'L-1{Enter}')
+    onChange.mockClear()
+    onId.mockClear()
+    unmount()
+    release()
+    await answer
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onId).not.toHaveBeenCalled()
   })
 })

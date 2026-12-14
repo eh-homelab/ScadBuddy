@@ -371,6 +371,37 @@ describe('FlowTriggers', () => {
       expect(flowTriggerRequests()).toEqual([])
     })
 
+    it('drops a lookup that answers after the subject kind changed', async () => {
+      const spoolId = 'a0000000-0000-4000-8000-000000000003'
+      let release!: () => void
+      const held = new Promise<void>((resolve) => (release = resolve))
+      let answered!: () => void
+      const answer = new Promise<void>((resolve) => (answered = resolve))
+      server.use(
+        http.get('/api/v1/codes/:code', async ({ params }) => {
+          await held
+          answered()
+          return HttpResponse.json({ kind: 'spool', id: spoolId, code: String(params['code']), name: 'Spool', archived: false })
+        }),
+        http.get('/api/v1/filament/spools/:id', () => HttpResponse.json({ detail: 'not found' }, { status: 404 })),
+      )
+      const { user, dialog, events } = await openEvent()
+      await choose(user, events, "A spool's record changes")
+      await user.type(within(dialog).getByLabelText('Only for spool (optional)'), 'S-3{Enter}')
+      // The subject is a spool type now; the spool field is gone while its lookup is held.
+      await choose(user, events, 'A spool type changes')
+      release()
+      await answer
+      // Let the answer's handlers run: `name` reads the spool after the code.
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(flowTriggerRequests()).toEqual([
+        { path: '/flow-triggers', body: { definition_id: 'def-swap', overlap: 'skip', event: { kind: 'spool_type.changed' } } },
+      ])
+      expect(JSON.stringify(flowTriggerRequests())).not.toContain(spoolId)
+    })
+
     it('sends nothing when the lookup fails, and says why under the field', async () => {
       server.use(http.get('/api/v1/codes/:code', () => HttpResponse.json({ detail: 'store down' }, { status: 503 })))
       const { user, dialog, events } = await openEvent()

@@ -94,6 +94,13 @@ export function ScanField({
   const [picking, setPicking] = useState<ReturnType<typeof pickerSearch> | null>(null)
   // Counts edits and lookups: a result that is not the latest is dropped.
   const latest = useRef(0)
+  // A lookup that answers after the field is gone drops its result: it must not set the form's answer.
+  useEffect(
+    () => () => {
+      latest.current++
+    },
+    [],
+  )
   const input = useRef<HTMLInputElement>(null)
   const spools = takesSpools(expects)
   // #8828 — a code the field looked up and refused is no answer that is on its way: it does not hold another field's send.
