@@ -441,8 +441,9 @@ Its video is the camera footage of its time range; no bytes are copied.
   every 0.998 s, no audio, about 2 Mbit/s, so about 21 GB a day per printer. The H2C
   accepted nine RTSPS sessions at once with no refusal.
 - When another RTSPS client of the H2C disconnects (Bambu Studio, Handy, an `ffprobe`), the
-  relay's pull can go silent. The relay restarts it after `SILENT_SECONDS` (30 s), so each
-  such event left a gap of about 40 s in the recording (spec §2, #10491).
+  relay's pull can go silent. The relay restarts it after `SILENT_SECONDS` (`camera/relay.py`).
+  With a 30 s wait, each such event left a gap of about 40 s in the recording (measured on
+  prod 2026-12-14, spec §2, #10491).
 - The live edge's LL-HLS muxer stops when the stream's timestamps step back, and every HLS
   viewer of the printer starts over (#10492).
 - Timelapse parking (spec §2 "Timelapse parking"): the delay from the report's layer change

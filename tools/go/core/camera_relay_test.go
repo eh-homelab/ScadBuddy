@@ -140,6 +140,25 @@ func TestAHoldersAcquireWritesOnlyWhenItsLeaseRunsLow(t *testing.T) {
 	}
 }
 
+// The holder's read short-cut compares Postgres's host(address) with Go's form of the
+// address, so an IPv6 or IPv4-mapped address must match too, or every acquire writes (#10518).
+func TestAHoldersAcquireOnIPv6ReadsAboveRenewBelow(t *testing.T) {
+	for _, address := range []string{"2001:db8::1", "::ffff:10.0.0.1", "fd00:10:42::5"} {
+		t.Run(address, func(t *testing.T) {
+			a := newAPI(t, "relay-lease")
+			relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
+			expect(t, a.do("POST", relayLeasePath, leaseBody("relay-a", address, "acquire"), relay).body["held"], true)
+			a.sql(`UPDATE camera_relay_leases SET expires_at = now() + make_interval(secs => $1)`, float64(camerarelay.RenewBelow)+5)
+			var before, after string
+			relayXmax(t, a, &before)
+			got := a.do("POST", relayLeasePath, leaseBody("relay-a", address, "acquire"), relay)
+			expect(t, got.body["held"], true)
+			relayXmax(t, a, &after)
+			expect(t, after, before)
+		})
+	}
+}
+
 func TestAnExpiredLeaseGoesToTheNextRelay(t *testing.T) {
 	a := newAPI(t, "relay-lease")
 	relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
