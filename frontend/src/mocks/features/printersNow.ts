@@ -141,7 +141,10 @@ function withLan(cards: PrinterNow[]): PrinterNow[] {
         camera_live: false,
       }),
     )
-  return [...shown, ...lanOnly]
+  // #8231: the backend's `camera_live` needs the printer recorded, and a printer whose
+  // `camera_recording` is off is not.
+  const recorded = (card: PrinterNow) => rows.find((row) => row.id === card.id)?.camera_recording !== false
+  return [...shown, ...lanOnly].map((card) => (card.camera_live && !recorded(card) ? { ...card, camera_live: false } : card))
 }
 
 const IDLE = PRINTERS_NOW[2]!

@@ -8,7 +8,7 @@ import { useAsync } from '../../lib/useAsync'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { ChoiceSelect, LabeledInput, LoadingLines } from './form'
+import { ChoiceSelect, LabeledInput, LoadingLines, SwitchField } from './form'
 import { Spinner } from '../ui/spinner'
 import { VirtualPrintersPanel } from './VirtualPrinters'
 import { PrinterKProfiles } from './PrinterKProfiles'
@@ -200,6 +200,26 @@ function PrinterItem({
               <span className="text-muted-foreground">No LAN link</span>
             )}
           </div>
+
+          {/* #8231: `camera_recording` (docs/features/printer-cameras.md). A virtual printer has no camera. */}
+          {!virtual && (
+            <div className="space-y-0.5">
+              <SwitchField
+                label={<span className="text-xs font-medium">Record the camera</span>}
+                ariaLabel={`Record the camera of ${row.name}`}
+                checked={row.camera_recording}
+                disabled={busy}
+                userOnly={false}
+                describedBy={`camera-recording-${row.id}`}
+                onCheckedChange={(on) =>
+                  void act(() => api.patchPrinter(row.id, { camera_recording: on }), 'Could not save the camera recording.')
+                }
+              />
+              <p id={`camera-recording-${row.id}`} className="pl-11 text-xs text-muted-foreground">
+                Off, ScadBuddy stops recording this camera and stops its own live view of it.
+              </p>
+            </div>
+          )}
 
           {merging && <StillWorking id={merging.id} />}
           {free.length > 0 && (

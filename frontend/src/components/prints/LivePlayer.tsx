@@ -12,6 +12,13 @@ export type LiveState = 'connecting' | 'webrtc' | 'hls' | 'failed'
 /** How long WebRTC has to connect before the player switches to LL-HLS (#7330). */
 export const WEBRTC_WAIT_MS = 6_000
 /**
+ * How long WebRTC has, from its first connected ICE state, to show a first frame before the
+ * player switches to LL-HLS (#9796). The browser decodes from a key frame, and the edge relays
+ * the camera's own stream, so a first frame may wait up to one key-frame interval (about 5 s on
+ * the H2C, see {@link HLS_WAIT_MS}); the wait allows two.
+ */
+export const WEBRTC_FRAME_WAIT_MS = 10_000
+/**
  * How long LL-HLS has to show a first frame before the player gives up (#9674). A cold edge
  * muxer (MediaMTX v1.21.4) answers its first playlist only after a whole segment, which starts
  * at a key frame: up to two key-frame intervals. The H2C camera's interval is about 5 s (prod's
@@ -30,7 +37,8 @@ const BADGE: Partial<Record<LiveState, string>> = { webrtc: 'WebRTC', hls: 'HLS'
 /**
  * #7330 — a printer's live camera, from the live edge through ScadBuddy's origin
  * (`api/camera.py`). WebRTC (WHEP) first; when ICE has not connected in
- * {@link WEBRTC_WAIT_MS}, or the offer fails, it ends that session and plays LL-HLS with
+ * {@link WEBRTC_WAIT_MS}, when no frame came {@link WEBRTC_FRAME_WAIT_MS} after it connected,
+ * or the offer fails, it ends that session and plays LL-HLS with
  * hls.js (or the browser's own HLS where hls.js cannot run). LL-HLS with no frame in
  * {@link HLS_WAIT_MS} is `failed`. Unmounting, or another printer, ends the WHEP session
  * and stops hls.js, so the edge stops pulling a camera nobody watches.
@@ -187,11 +195,17 @@ export function LivePlayer({
       }
       const current = () => !over && peer === connection
       const connected = () => ['connected', 'completed'].includes(connection.iceConnectionState)
+      /** When a first frame is due: set by the first connect, kept by a reconnect. */
+      let frameBy: number | null = null
       connection.oniceconnectionstatechange = () => {
         const ice = connection.iceConnectionState
         if (connected()) {
           clearTimers()
           report('webrtc')
+          if (!framed) {
+            frameBy ??= Date.now() + WEBRTC_FRAME_WAIT_MS
+            later(Math.max(0, frameBy - Date.now()), () => void startHls())
+          }
         } else if (ice === 'failed') {
           void startHls()
         } else if (ice === 'disconnected') {

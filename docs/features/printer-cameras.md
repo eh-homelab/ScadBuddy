@@ -17,8 +17,11 @@ A printer qualifies when all four are true (`camera/store.py` `CameraStore.sourc
 - its LAN link has a sealed access code;
 - its last LAN report's `ipcam.rtsp_url` starts with `rtsps://`;
 - its toggle `printers.camera_recording` is on. The default is on. The API's
-  `PATCH /api/v1/printers/{id}` sets it (`printers/models.py` `PrinterPatch`). Phase 1
-  has no UI for it.
+  `PATCH /api/v1/printers/{id}` sets it (`printers/models.py` `PrinterPatch`), from the
+  "Record the camera" switch on a physical printer in Settings › Printers
+  (`frontend/src/components/settings/Printers.tsx`, #8231) or from the agent's
+  `update_printer` (`agent/src/tools/printers.ts`). Off, the printer is not recorded, so
+  its page has no live view either (see "Live view").
 
 ## How it works
 
@@ -223,8 +226,9 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   the proxy does not pass), `camera-live-session-ended` (404: MediaMTX dropped the HLS session;
   the player starts again), `camera-not-recorded` (409 on reconnect; 404 on the live routes).
 - **The player** (`LivePlayer.tsx`). It tries WebRTC first. It falls back to LL-HLS (hls.js,
-  loaded on demand) after 6 s without a connected ICE state, after 6 s of ICE `disconnected`, or
-  at once when the offer is refused or ICE fails. After `HLS_WAIT_MS` of HLS with no frame it
+  loaded on demand) after 6 s without a connected ICE state, after 6 s of ICE `disconnected`,
+  `WEBRTC_FRAME_WAIT_MS` after the first connected ICE state with no frame (#9796; a
+  reconnect keeps that deadline), or at once when the offer is refused or ICE fails. After `HLS_WAIT_MS` of HLS with no frame it
   shows "Camera unavailable" with "Try again". The wait covers a cold edge muxer, which
   answers its first playlist only after a whole segment: up to two key-frame intervals of the
   camera (#9674; the measurements are at `HLS_WAIT_MS`). A fatal HLS error before the first frame is retried
@@ -280,7 +284,8 @@ The hooks need `curl`, so the camera images take the release binary on
   `api/streaming.py` (`ClosingStreamingResponse`).
 - Frontend: `frontend/src/components/prints/LivePlayer.tsx`, `hlsLoader.ts`, `JobMedia.tsx`,
   `printers/PrinterCamera.tsx` (`CameraLive`, `CameraFeeds`, `CameraStream`), `src/mocks/features/camera.ts`.
-- Agent: `agent/src/tools/print.ts` `get_printer_camera_state` (`read`) and
+- Agent: `agent/src/tools/printers.ts` `update_printer` (`write`: its `camera_recording` is the
+  toggle), `agent/src/tools/print.ts` `get_printer_camera_state` (`read`) and
   `reconnect_printer_camera` (`write`: it restarts ScadBuddy's own pull and sends nothing to the
   printer, so it needs no approval). The live routes are `NOT_A_TOOL` entries in
   `agent/src/tools/coverage.ts`; an agent reads a frame with `get_printer_camera`.
@@ -333,7 +338,10 @@ The hooks need `curl`, so the camera images take the release binary on
   blocking reload), `test_camera_routes.py`.
 - Player: `frontend/src/components/prints/LivePlayer.test.tsx` (a fake `RTCPeerConnection` and hls.js),
   `printers/PrinterCamera.test.tsx`, and Playwright `frontend/e2e/camera-live.spec.ts` (the fallback to HLS
-  through msw, the 302, the feed list, Reconnect, and no reads after leaving the printer's page).
+  through msw, the 302, the feed list, Reconnect, no reads after leaving the printer's page, and
+  no live view once Settings turns the recording off).
+- The toggle: `frontend/src/components/settings/Printers.test.tsx`, `agent/test/printers.test.ts`,
+  `backend/tests/api/test_printers.py`, `backend/tests/printers/test_store.py`.
 - Images: `ci.yml` job `camera-image` (MediaMTX's version, `curl`, `TZ=UTC`, the refusals,
   MediaMTX on each config, the relay's read user from `MTX_AUTHINTERNALUSERS_0_*`, and the
   edge's: HLS and WHEP answer 401 without or with a wrong password, and 404 with the right one).
