@@ -99,6 +99,23 @@ export async function videoDownload(id: string, now = Date.now): Promise<VideoDo
   }
 }
 
+/** The pause between two reads of a timelapse being made (a test shortens it). */
+export const timelapseFollow = { intervalMs: 5000 }
+
+/**
+ * #7331 — makes the recording's timelapse: one frame per layer change, at the toolhead's park
+ * where the footage shows one (`POST …/timelapse`, core's workflow `PrintTimelapse`). It
+ * answers the recording, with `timelapse_status` `pending` once a run starts, or as it is when
+ * its timelapse is made and `again` is false. The file becomes the recording's attachment of
+ * role `timelapse` (`print_recording:<id>`).
+ */
+export function makeTimelapse(id: string, again = false): Promise<PrintRecording> {
+  return request<PrintRecording>(`/prints/recordings/${seg(id)}/timelapse`, {
+    method: 'POST',
+    body: JSON.stringify(again ? { again: true } : {}),
+  })
+}
+
 export function getFootage(printerId: string, from: Date, to: Date): Promise<Footage> {
   const query = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() })
   return request<Footage>(`/prints/footage/${seg(printerId)}?${query}`)

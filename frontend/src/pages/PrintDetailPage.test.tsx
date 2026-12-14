@@ -1072,6 +1072,15 @@ describe('the camera video (#7329)', () => {
     )
   })
 
+  it('offers the video download and the recording\'s timelapse (#7331)', async () => {
+    const { user } = render(35)
+    const section = await screen.findByRole('region', { name: 'Camera video' })
+    expect(within(section).getByRole('button', { name: 'Download video' })).toBeEnabled()
+    const timelapse = within(section).getByRole('region', { name: 'Timelapse' })
+    await user.click(within(timelapse).getByRole('button', { name: 'Make the timelapse' }))
+    expect(await within(timelapse).findByRole('button', { name: 'Download timelapse' })).toBeEnabled()
+  })
+
   it('shows none for a print no recording is linked to', async () => {
     render(36)
     await screen.findByRole('region', { name: 'Outcome' })

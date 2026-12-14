@@ -15,6 +15,7 @@ import { USER_ONLY } from '../agent/dom'
 import { printerCardPath } from '../components/printers/printerCardPath'
 import { HISTORY_PATH } from '../components/prints/prints'
 import { RecordedPlayer } from '../components/prints/RecordedPlayer'
+import { RecordingTimelapse } from '../components/recordings/RecordingTimelapse'
 import { endText, recordingTitle, runText } from '../components/recordings/recordingText'
 import { Spinner } from '../components/ui/spinner'
 import { downloadUrl } from '../lib/embed'
@@ -49,7 +50,7 @@ const LINK_TEXT: Record<PrintRecordingLink['kind'], string> = {
  * #7329 — one print recording: the camera video of a job the printer ran, its facts, what it
  * was found to be, "Keep this video" (the produce: the video's bounds are frozen, so a later
  * change of the lead or tail setting leaves them), "Download video" (one MP4, #10490) and
- * Delete. A deleted recording's footage is kept only as long as unused footage is. The page
+ * Delete, and its timelapse (#7331, `RecordingTimelapse`). A deleted recording's footage is kept only as long as unused footage is. The page
  * scrolls in its own box, as the app's other pages do (`e2e/page-scroll.spec.ts`).
  */
 export function RecordingPage() {
@@ -214,6 +215,10 @@ function RecordingView() {
           <Fact label="Found by">The print records from before recordings were kept</Fact>
         )}
       </dl>
+
+      <div className="mt-5">
+        <RecordingTimelapse recording={recording} />
+      </div>
 
       {recording.links.length > 0 && (
         <section aria-labelledby="recording-links" className="mt-4">

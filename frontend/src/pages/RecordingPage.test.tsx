@@ -1,8 +1,15 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { Route, Routes } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
-import { exportFollow } from '../api/printRecordings'
-import { RECORDED_PRINTER, RECORDING, exportCalls } from '../mocks/features/printRecordings'
+import { exportFollow, timelapseFollow } from '../api/printRecordings'
+import {
+  RECORDED_PRINTER,
+  RECORDING,
+  exportCalls,
+  finishTimelapse,
+  holdTimelapses,
+  timelapseRuns,
+} from '../mocks/features/printRecordings'
 import { renderPage } from '../test/utils'
 import { RecordingPage } from './RecordingPage'
 
@@ -70,5 +77,46 @@ describe('RecordingPage (#7329)', () => {
   it('says so for a recording that does not exist', async () => {
     open_('20000000-0000-4000-8000-0000000000ff')
     await waitFor(() => expect(screen.getByText('no print recording has this id')).toBeInTheDocument())
+  })
+
+  describe('the timelapse (#7331)', () => {
+    it('makes the timelapse, then plays it and offers it again', async () => {
+      const { user } = open_(RECORDING.ARCHIVED)
+      const section = await screen.findByRole('region', { name: 'Timelapse' })
+      await user.click(within(section).getByRole('button', { name: 'Make the timelapse' }))
+      // The mock makes it a moment later and announces it.
+      const video = await within(section).findByLabelText('Timelapse of name-keychain-reagan')
+      expect(video.getAttribute('src')).toContain(`/entities/print_recording%3A${RECORDING.ARCHIVED}/attachments/`)
+      expect(within(section).getByText(/112 frames/)).toBeInTheDocument()
+      expect(within(section).getByRole('button', { name: 'Download timelapse' })).toBeEnabled()
+      await user.click(within(section).getByRole('button', { name: 'Make the timelapse again' }))
+      await waitFor(() => expect(timelapseRuns(RECORDING.ARCHIVED)).toBe(2))
+    })
+
+    it('says it is being made, and reads the recording again until it is', async () => {
+      timelapseFollow.intervalMs = 20
+      holdTimelapses()
+      const { user } = open_(RECORDING.ARCHIVED)
+      const section = await screen.findByRole('region', { name: 'Timelapse' })
+      await user.click(within(section).getByRole('button', { name: 'Make the timelapse' }))
+      expect(await within(section).findByText(/Making the timelapse from 112 layer changes/)).toBeInTheDocument()
+      finishTimelapse(RECORDING.ARCHIVED, 'failed')
+      expect(await within(section).findByText(/could not be made/)).toBeInTheDocument()
+      expect(within(section).getByRole('button', { name: 'Make the timelapse again' })).toBeEnabled()
+    })
+
+    it('offers no timelapse of a print that still runs or that has no layer changes', async () => {
+      open_(RECORDING.RUNNING)
+      const running = await screen.findByRole('region', { name: 'Timelapse' })
+      expect(within(running).queryByRole('button', { name: 'Make the timelapse' })).toBeNull()
+      expect(within(running).getByText('The timelapse can be made once the print has ended.')).toBeInTheDocument()
+    })
+
+    it('offers no timelapse of a print with no layer changes', async () => {
+      open_(RECORDING.FAILED)
+      const section = await screen.findByRole('region', { name: 'Timelapse' })
+      expect(within(section).queryByRole('button', { name: 'Make the timelapse' })).toBeNull()
+      expect(within(section).getByText(/no layer changes/)).toBeInTheDocument()
+    })
   })
 })

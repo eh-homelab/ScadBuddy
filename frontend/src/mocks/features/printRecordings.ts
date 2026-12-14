@@ -1,13 +1,16 @@
 import { HttpResponse, http } from 'msw'
 import type { Footage, PrintRecording } from '../../api/printRecordings'
 import { emitRealtime } from '../realtime'
+import { entityMock, seedEntityAttachment } from './entities'
 
 /**
  * #7329 — Go core's print recordings (`tools/go/core/internal/printrecordings`). The recorded
  * mock printer ("Spare", the one with `camera_live`) has a running print, a finished one that
  * Bambuddy archive 35 is, and an older failed one. Its footage is the last day with a gap. The
  * playlists answer as a core with no Temporal does, 503 `footage_not_configured`: the mocks
- * have no video for the player to play.
+ * have no video for the player to play. A timelapse (#7331) is made a moment after it is asked
+ * for: the recording's `timelapse_status` turns `done`, it gets an attachment of role
+ * `timelapse`, and `print.timelapse.produced` is announced.
  */
 export const RECORDED_PRINTER = '00000000-0000-4000-8000-000000000003'
 export const RECORDING = {
@@ -71,16 +74,62 @@ function seed(now = Date.now()): PrintRecording[] {
   ]
 }
 
-const state: { recordings: PrintRecording[]; deleted: Set<string>; exports: Map<string, number> } = {
+const state: {
+  recordings: PrintRecording[]
+  deleted: Set<string>
+  exports: Map<string, number>
+  timelapses: Map<string, number>
+  /** A timelapse asked for stays `running` until the test says otherwise. */
+  holdTimelapses: boolean
+} = {
   recordings: seed(),
   deleted: new Set(),
   exports: new Map(),
+  timelapses: new Map(),
+  holdTimelapses: false,
 }
 
 export function reset(): void {
   state.recordings = seed()
   state.deleted = new Set()
   state.exports = new Map()
+  state.timelapses = new Map()
+  state.holdTimelapses = false
+}
+
+/** How many timelapse runs the page started (#7331). */
+export const timelapseRuns = (id: string): number => state.timelapses.get(id) ?? 0
+
+/** Keeps the timelapses asked for `running`, as a long print's would be. */
+export function holdTimelapses(hold = true): void {
+  state.holdTimelapses = hold
+}
+
+/** Ends a recording's timelapse run as the workflow would. */
+export function finishTimelapse(id: string, outcome: 'done' | 'failed' = 'done'): void {
+  const rec = state.recordings.find((r) => r.id === id)
+  if (!rec) return
+  rec.timelapse_status = outcome
+  if (outcome === 'done') {
+    const entity = `print_recording:${id}`
+    entityMock.attachments.set(
+      entity,
+      (entityMock.attachments.get(entity) ?? []).filter((a) => a.role !== 'timelapse'),
+    )
+    const run = timelapseRuns(id)
+    seedEntityAttachment(entity, {
+      kind: 'video',
+      role: 'timelapse',
+      filename: `${rec.printer_name}-${rec.subtask_name}-timelapse.mp4`.replace(/[^A-Za-z0-9._-]+/g, '-'),
+      media_type: 'video/mp4',
+      size_bytes: 3_400_000 + run,
+      sha256: String(run % 10).repeat(64),
+      caption: `Timelapse: ${rec.layers} frames, ${rec.layers - 2} at the toolhead's park`,
+    })
+    announce(rec, 'print.timelapse.produced')
+  } else {
+    announce(rec, 'print.recording.ended')
+  }
 }
 
 /** How many times the page asked for the recording's MP4 (#10490). */
@@ -163,6 +212,24 @@ export const handlers = [
       bytes: 48_000_000,
       filename: `${rec.printer_name}-print.mp4`,
     })
+  }),
+  http.post(`${base}/recordings/:id/timelapse`, async ({ params, request }) => {
+    const rec = find(String(params.id))
+    if (!rec) return notFound()
+    if (rec.ended_at === null) return problem(409, 'Conflict', "The print's video is still being recorded.", 'recording_open')
+    if (rec.layers === 0)
+      return problem(422, 'Unprocessable Entity', 'This print has no layer changes to make a timelapse of.', 'no_layers')
+    const text = await request.text()
+    const again = text !== '' && (JSON.parse(text) as { again?: boolean }).again === true
+    if (rec.timelapse_status === 'done' && !again) return HttpResponse.json(rec)
+    if (rec.timelapse_status !== 'pending' && rec.timelapse_status !== 'running') {
+      state.timelapses.set(rec.id, timelapseRuns(rec.id) + 1)
+      rec.timelapse_status = 'pending'
+      // A timer left by an earlier test ends nothing of this one's.
+      const recordings = state.recordings
+      if (!state.holdTimelapses) setTimeout(() => state.recordings === recordings && finishTimelapse(rec.id), 30)
+    }
+    return HttpResponse.json(rec, { status: 202 })
   }),
   http.get(`${base}/recordings/:id/index.m3u8`, ({ params }) => (find(String(params.id)) ? unsigned() : notFound())),
   http.get(`${base}/footage/:printer/index.m3u8`, () => unsigned()),
