@@ -237,6 +237,9 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   (502), `camera-edge-refused` (502: the edge refused the read user, or sent a redirect that
   the proxy does not pass), `camera-live-session-ended` (404: MediaMTX dropped the HLS session;
   the player starts again), `camera-not-recorded` (409 on reconnect; 404 on the live routes).
+- **The live routes' check.** Each live request checks that the printer is recorded
+  (`api/camera.py` `_recorded`). A process keeps a yes for `RECORDED_KEPT_S`, so a viewer's
+  playlist and part requests share one database read; a no is never kept (#10614).
 - **The player** (`LivePlayer.tsx`). It tries WebRTC first. It falls back to LL-HLS (hls.js,
   loaded on demand) after 6 s without a connected ICE state, after 6 s of ICE `disconnected`,
   `WEBRTC_FRAME_WAIT_MS` after the first connected ICE state with no frame (#9796; a
