@@ -447,7 +447,7 @@ Its video is the camera footage of its time range; no bytes are copied.
   SHA-256 of the segment keys: a second download of the same video within a day signs the file that
   exists (an older one is built again), and each build first deletes the exports older than a day plus the longest URL life (`export.py` `EXPORT_KEEP` plus `URL_LIFE`, 6 hours). The answer is a
   presigned GET for 1 hour with `Content-Disposition: attachment`. All asks for one file join
-  one activity (its id is the export id); a request that joined another request's run
+  one activity (its id is `camera-export-` followed by the export id's first 40 characters); a request that joined another request's run
   cannot open that run's sealed answer, so it starts the activity again, which finds the file.
   The route waits 20 s, then answers 202 `{status: building}` while the file is made; it
   answers 409 `recording_open` while the video may still grow, 404 `no_footage`, 422

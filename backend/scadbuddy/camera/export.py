@@ -36,7 +36,7 @@ EXPORT_KEEP: Final = timedelta(days=1)
 #: The longest life of a signed GET of an export (`activities.MAX_URL_LIFE_S`); the sweep
 #: keeps an export this much longer than `EXPORT_KEEP`, so no signed URL outlives its file.
 URL_LIFE: Final = timedelta(hours=6)
-#: Each part of the upload but the last; S3 takes at most 10,000 parts (160 GiB here).
+#: Each part of the upload but the last; S3 takes at most 10,000 parts (about 156 GiB here).
 PART_BYTES: Final = 16 * 1024 * 1024
 #: How much of ffmpeg's output one read takes.
 READ_BYTES: Final = 1024 * 1024
