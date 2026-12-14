@@ -125,15 +125,24 @@ describe('AMS slot tools (#7153)', () => {
     expect(posted).toEqual(['0/1'])
   })
 
-  it.each(['printer_slot_configure', 'printer_slot_refresh', 'printer_slot_preset_set'])(
-    "%s takes a rack AMS's unit and slot as its printer reports them",
-    (name) => {
-      // An H3C's AMS-3H was unit 32 with slots 0-8 (prod, measured 2026-12-13).
-      const t = tool(name)
-      const body = name === 'printer_slot_preset_set' ? { preset_id: 'GFA00', preset_name: 'Bambu PLA Basic' } : {}
-      expect(() => t.parse({ printer_id: PRINTER, ams_id: 32, tray_id: 8, ...body })).not.toThrow()
-    },
-  )
+  it.each([
+    ['printer_slot_configure', 'POST', 'configure', {}],
+    ['printer_slot_refresh', 'POST', 'refresh', {}],
+    ['printer_slot_preset_set', 'PUT', 'preset', { preset_id: 'GFA00', preset_name: 'Bambu PLA Basic' }],
+  ] as const)("%s sends a rack AMS's unit and slot as its printer reports them", async (name, method, action, body) => {
+    // An H3C's AMS-3H was unit 32 with slots 0-8 (prod, measured 2026-12-13).
+    const sent: string[] = []
+    const route = method === 'PUT' ? http.put : http.post
+    server.use(
+      route(`${BASE}/trays/:ams/:tray/${action}`, ({ params }) => {
+        sent.push(`${params.ams}/${params.tray}`)
+        return HttpResponse.json({ ams_id: 32, tray_id: 8 })
+      }),
+    )
+    const t = tool(name)
+    await t.execute(t.parse({ printer_id: PRINTER, ams_id: 32, tray_id: 8, ...body }), ctx())
+    expect(sent).toEqual(['32/8'])
+  })
 
   it('sends a configure body without the path fields', async () => {
     let body: unknown
