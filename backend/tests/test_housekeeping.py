@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import suppress
@@ -12,11 +13,16 @@ import pytest
 from temporalio import activity
 from temporalio.client import (
     Client,
+    DescribeScheduleInput,
+    Interceptor,
+    OutboundInterceptor,
     ScheduleActionExecutionStartWorkflow,
     ScheduleActionStartWorkflow,
+    ScheduleDescription,
     ScheduleOverlapPolicy,
+    UpdateScheduleInput,
 )
-from temporalio.service import RPCError
+from temporalio.service import RPCError, RPCStatusCode
 from temporalio.worker import Worker
 
 from scadbuddy.library.history import MAINTAIN_TIMEOUT
@@ -666,3 +672,97 @@ async def test_a_paused_schedule_stays_paused_and_is_not_triggered(client: Clien
     assert described.schedule.state.note == "incident"
     assert described.schedule.spec.intervals[0].every == timedelta(seconds=2 * NO_TICK)
     assert actions == 1
+
+
+#: What Temporal answers a Schedule's describe while the Schedule's own workflow
+#: (``temporal-sys-scheduler:<id>``) has a workflow task that failed or timed out (#10452).
+FAILED_TASK = "Unable to query workflow due to Workflow Task in failed state."
+
+
+class _RefuseDescribes(Interceptor):
+    """A client whose Schedule describes fail as Temporal fails them while the Schedule's
+    workflow task is in a failed state. An update describes first, so it fails too."""
+
+    def intercept_client(self, next: OutboundInterceptor) -> OutboundInterceptor:
+        class Refusing(OutboundInterceptor):
+            async def describe_schedule(self, input: DescribeScheduleInput) -> ScheduleDescription:
+                raise RPCError(FAILED_TASK, RPCStatusCode.FAILED_PRECONDITION, b"")
+
+            async def update_schedule(self, input: UpdateScheduleInput) -> None:
+                raise RPCError(FAILED_TASK, RPCStatusCode.FAILED_PRECONDITION, b"")
+
+        return Refusing(next)
+
+
+def _refusing_describes(client: Client) -> Client:
+    config = client.config()
+    config["interceptors"] = [_RefuseDescribes()]
+    return Client(**config)
+
+
+async def test_a_boot_sets_up_a_schedule_whose_workflow_does_not_answer(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#10452: prod's API retried its set-up for hours because each describe of the
+    prune Schedule failed while the Schedule's own workflow task timed out. The boot
+    updates the Schedule and runs it without the describe, says which workflow did not
+    answer, and keeps an operator's pause."""
+    schedule_id = f"housekeeping-test-{uuid.uuid4().hex[:8]}"
+    paused_id = f"housekeeping-test-{uuid.uuid4().hex[:8]}"
+    queue = f"library-{uuid.uuid4().hex[:8]}"
+    handle = client.get_schedule_handle(schedule_id)
+    paused = client.get_schedule_handle(paused_id)
+    refusing = _refusing_describes(client)
+    try:
+        for each in (schedule_id, paused_id):
+            await ensure_schedule(client, queue, NO_TICK, schedule_id=each, sweeps=PRUNE_SWEEPS)
+            assert await _actions(client, each, 1) == 1
+            started = (
+                (await client.get_schedule_handle(each).describe()).info.recent_actions[-1].action
+            )
+            assert isinstance(started, ScheduleActionExecutionStartWorkflow)
+            await client.get_workflow_handle(
+                started.workflow_id, run_id=started.first_execution_run_id
+            ).terminate("ended by the test")
+        await paused.pause(note="incident")
+        with caplog.at_level(logging.WARNING, logger="scadbuddy.workflows.housekeeping"):
+            assert not await ensure_schedule(
+                refusing, queue, NO_TICK / 2, schedule_id=schedule_id, sweeps=PRUNE_SWEEPS
+            )
+            assert await ensure_schedule(
+                refusing, queue, NO_TICK / 2, schedule_id=paused_id, sweeps=PRUNE_SWEEPS
+            )
+        # The unpaused one runs: the boot cannot tell whether its action changed.
+        ran = await _actions(client, schedule_id, 2)
+        held = await _actions(client, paused_id, 2)
+        described = await handle.describe()
+        described_paused = await paused.describe()
+    finally:
+        await handle.delete()
+        await paused.delete()
+        await terminate_open_workflows(client, queue)
+    assert (ran, held) == (2, 1)
+    assert described.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK / 2)
+    assert described_paused.schedule.spec.intervals[0].every == timedelta(seconds=NO_TICK / 2)
+    assert described_paused.schedule.state.paused
+    assert described_paused.schedule.state.note == "incident"
+    said = [r for r in caplog.records if getattr(r, "workflow_id", None)]
+    assert {r.workflow_id for r in said} == {  # type: ignore[attr-defined]
+        f"temporal-sys-scheduler:{schedule_id}",
+        f"temporal-sys-scheduler:{paused_id}",
+    }
+    assert all(FAILED_TASK in r.error for r in said)  # type: ignore[attr-defined]
+
+
+async def test_a_schedule_that_cannot_be_set_up_is_named(client: Client) -> None:
+    """#10452: a set-up that fails names the Schedule and its workflow in the error the
+    API logs, not only the call that failed."""
+    schedule_id = f"housekeeping-test-{uuid.uuid4().hex[:8]}"
+    queue = f"library-{uuid.uuid4().hex[:8]}"
+    config = client.config()
+    config["namespace"] = f"missing-{uuid.uuid4().hex[:8]}"
+    elsewhere = Client(**config)
+    with pytest.raises(RPCError) as raised:
+        await ensure_schedule(elsewhere, queue, NO_TICK, schedule_id=schedule_id)
+    notes = getattr(raised.value, "__notes__", [])
+    assert f"temporal-sys-scheduler:{schedule_id}" in "".join(notes)
