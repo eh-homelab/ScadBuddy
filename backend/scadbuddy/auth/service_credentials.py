@@ -139,6 +139,9 @@ RATE_PER_POD = 6
 RATE_PER_CALLER = 30
 #: ``last_used_at`` is written at most this often per credential.
 TOUCH_INTERVAL = timedelta(minutes=1)
+#: The write of a credential's last use gives up after this; the credential still passes.
+#: Go's copy is `tools/go/core/internal/auth/auth.go` `touchTimeout`.
+TOUCH_TIMEOUT_MS = 1000
 
 
 def _touch(conn: psycopg.Connection[Any], credential_id: str, at: datetime) -> None:
@@ -146,11 +149,15 @@ def _touch(conn: psycopg.Connection[Any], credential_id: str, at: datetime) -> N
     a lock: concurrent requests on one credential all saw the old value, and each UPDATE
     queued behind the last one's commit until the lookups ran out of time and the routes
     answered 401 (#10433). A row another request is writing is skipped, the commit does not
-    wait for the WAL flush (a last use lost in a crash costs nothing), and a failure is
-    logged. Go's copy is `tools/go/core/internal/auth/auth.go` `touch`."""
+    wait for the WAL flush (a last use lost in a crash costs nothing), the write gives up
+    after :data:`TOUCH_TIMEOUT_MS`, and a failure is logged. Go's copy is
+    `tools/go/core/internal/auth/auth.go` `touch`."""
     try:
         with conn.transaction():
             conn.execute("SET LOCAL synchronous_commit = off")
+            conn.execute(
+                "SELECT set_config('statement_timeout', %s, true)", (f"{TOUCH_TIMEOUT_MS}ms",)
+            )
             conn.execute(
                 "UPDATE service_credentials SET last_used_at = %s"
                 " WHERE id = (SELECT id FROM service_credentials WHERE id = %s"
