@@ -746,8 +746,8 @@ async def ensure_workflow_schedule(
     Schedule an operator paused stays paused, and is not run: True says so (review
     #1095 2), since then nothing converges until it resumes. A Schedule whose own
     workflow does not answer its describe (`STUCK_DESCRIBE`) is left as it is, with no
-    update and no run, and answers False, since its pause was not read. Every Schedule the API
-    keeps (housekeeping, the preview backfill) is made here.
+    update and no run, and `ScheduleStuckError` is raised, since its pause was not read.
+    Every Schedule the API keeps (housekeeping, the preview backfill) is made here.
 
     ``live``: a saved setting's change, which every replica applies (#9668). An existing
     Schedule is updated and not run; only the replica whose create made the Schedule
