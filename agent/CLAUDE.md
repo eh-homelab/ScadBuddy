@@ -39,7 +39,10 @@ refused connection (`src/api/backendUp.ts` `backendNotUp`, #5868) is tried again
 call and logged once as "waiting for the backend". With no token held, a backend call
 (`withServiceCredential`, `serviceCredentialMiddleware`) waits for the next exchange when it ends
 within `CREDENTIAL_WAIT_MS` (15 s, counted from the first answer; #6647), so a call can take that
-much longer in a back-off; the call's own signal ends the wait.
+much longer in a back-off; the call's own signal ends the wait. A process that held a credential
+and then has none for `CREDENTIAL_LOST_EXIT_MS` (expired, or refused with 401, and no exchange
+since) stops as on SIGTERM (`watchCredential`, wired in `main.ts`), so Kubernetes starts the
+container again: its Temporal workers would otherwise go on taking tasks that fail without one.
 
 Readiness: `src/api/crudAreas.ts` `CrudAreas` reads `GET …/crud/agent/areas` from the start
 (back-off 1 s doubling to 30 s) until every wanted area is listed, and until then the agent is

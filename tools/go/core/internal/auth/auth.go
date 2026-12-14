@@ -29,6 +29,10 @@ const touchInterval = time.Minute
 // timeout bounds one lookup, as the backend's scadbuddy-auth pool does.
 const timeout = 5 * time.Second
 
+// touchTimeout bounds the write of a credential's last use. The write is a record only: one
+// that does not finish in time is dropped, and the credential still passes.
+const touchTimeout = time.Second
+
 var tokenPattern = regexp.MustCompile(`^sbsvc_[0-9a-f]{16}\.[A-Za-z0-9_-]{43}$`)
 
 // perMachineCallers have one bootstrap secret per machine, each in <caller>.<machine>
@@ -84,12 +88,20 @@ type Resolver struct {
 }
 
 // Resolve is the service the Authorization header names, or nil. A database that does not
-// answer is no service, as gate.py's anonymous caller: the route then answers 401.
+// answer is no service, as gate.py's anonymous caller; Lookup tells that apart.
 func (r *Resolver) Resolve(ctx context.Context, authorization string) *Service {
+	service, _ := r.Lookup(ctx, authorization)
+	return service
+}
+
+// Lookup is Resolve with the lookup's error: a database that does not answer is an error,
+// not a credential that is not live, so a route can answer 503 and the caller keeps its
+// credential (crud.go refusal).
+func (r *Resolver) Lookup(ctx context.Context, authorization string) (*Service, error) {
 	scheme, bearer, _ := strings.Cut(authorization, " ")
 	token := strings.TrimSpace(bearer)
 	if !strings.EqualFold(scheme, "bearer") || !tokenPattern.MatchString(token) {
-		return nil
+		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -100,9 +112,9 @@ func (r *Resolver) Resolve(ctx context.Context, authorization string) *Service {
 	service, err := r.lookup(ctx, sha256.Sum256([]byte(token)), now().UTC())
 	if err != nil {
 		slog.WarnContext(ctx, "a service credential could not be looked up", "error", err.Error())
-		return nil
+		return nil, err
 	}
-	return service
+	return service, nil
 }
 
 func (r *Resolver) lookup(ctx context.Context, hash [32]byte, now time.Time) (*Service, error) {
@@ -134,12 +146,34 @@ func (r *Resolver) lookup(ctx context.Context, hash [32]byte, now time.Time) (*S
 		return nil, nil
 	}
 	if last == nil || now.Sub(*last) >= touchInterval {
-		if _, err := r.Pool.Exec(ctx,
-			`UPDATE service_credentials SET last_used_at = $1 WHERE id = $2`, now, id); err != nil {
-			return nil, err
-		}
+		r.touch(ctx, id, now)
 	}
 	return &s, nil
+}
+
+// touch writes the credential's last use, as service_credentials.py `_touch` does. It never
+// refuses the credential and never waits for a lock: concurrent requests on one credential
+// all saw the old value, and each UPDATE queued behind the last one's commit until the
+// lookups ran out of time and their routes answered 401 (#10433). A row another request is
+// writing is skipped, the commit does not wait for the WAL flush (a last use lost in a crash
+// costs nothing), and a failure is logged.
+func (r *Resolver) touch(ctx context.Context, id string, now time.Time) {
+	ctx, cancel := context.WithTimeout(ctx, touchTimeout)
+	defer cancel()
+	err := pgx.BeginFunc(ctx, r.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL synchronous_commit = off`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE service_credentials SET last_used_at = $1
+			WHERE id = (SELECT id FROM service_credentials WHERE id = $2
+			            AND (last_used_at IS NULL OR last_used_at <= $3)
+			            FOR UPDATE SKIP LOCKED)`,
+			now, id, now.Add(-touchInterval))
+		return err
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "a service credential's last use was not written", "error", err.Error())
+	}
 }
 
 // proofName is the bootstrap proof file of caller's machine, <caller>.<machine>; false when

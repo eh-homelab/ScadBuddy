@@ -332,6 +332,82 @@ describe('the Scan button (#8550)', () => {
     await waitFor(() => expect(nfc!.scanning).toBe(true))
     nfc.tap({ serialNumber: '04:99:88:77:66:55:44', records: [] })
     expect(await screen.findByText('This tag is on no spool and names no place. Scan the label, or type the code.')).toBeInTheDocument()
+    expect(await screen.findByRole('group', { name: 'Pick the spool' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Find a spool')).toHaveValue('04:99:88:77:66:55:44')
+  })
+
+  it('opens no spool picker for a tag on no spool in a field that takes places', async () => {
+    nfc = installNdefStub()
+    const { user } = draw({ place: { 'x-sb-widget': 'scan', type: 'string', title: 'Place', expects: { kinds: ['location'] } } })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:99:88:77:66:55:44', records: [] })
+    expect(await screen.findByText('This tag is on no spool and names no place. Scan the label, or type the code.')).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Pick the spool' })).not.toBeInTheDocument()
+  })
+
+  it('says it could not look up a tag when the read fails', async () => {
+    nfc = installNdefStub()
+    server.use(http.post('/api/v1/filament/tags/reads', () => HttpResponse.json({ title: 'Busy', status: 503, detail: 'try later' }, { status: 503 })))
+    const { user } = draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { kinds: ['spool'] } } })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    expect(await screen.findByText(/^ScadBuddy could not look up the tag/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/Spool/)).toHaveValue('')
+  })
+
+  it('drops a tag read that answers after the person typed', async () => {
+    nfc = installNdefStub()
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async () => {
+        await answered
+        return HttpResponse.json({ title: 'Busy', status: 503, detail: 'try later' }, { status: 503 })
+      }),
+    )
+    const { user } = draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { kinds: ['spool'] } } })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    expect(await screen.findByText('Looking up…')).toBeInTheDocument()
+    const field = screen.getByLabelText(/Spool/)
+    await user.type(field, 'S-9')
+    answer()
+    await waitFor(() => expect(screen.queryByText('Looking up…')).not.toBeInTheDocument())
+    await delay(50)
+    expect(screen.queryByText(/could not look up the tag/)).not.toBeInTheDocument()
+    expect(field).toHaveValue('S-9')
+  })
+
+  it('drops a tag read that a newer tag read overtook', async () => {
+    nfc = installNdefStub()
+    let first = true
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async () => {
+        if (!first) return undefined
+        first = false
+        await answered
+        return HttpResponse.json({ title: 'Busy', status: 503, detail: 'try later' }, { status: 503 })
+      }),
+    )
+    const { user } = draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { kinds: ['spool'] } } })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:99:88:77:66:55:44', records: [] })
+    expect(await screen.findByText('Looking up…')).toBeInTheDocument()
+    await waitFor(() => expect(nfc!.scanning).toBe(false))
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    await waitFor(() => expect(screen.getByLabelText(/Spool/)).toHaveValue('S-3'))
+    answer()
+    await delay(50)
+    expect(screen.queryByText(/could not look up the tag/)).not.toBeInTheDocument()
+    expect(screen.getByLabelText(/Spool/)).toHaveValue('S-3')
   })
 
   it('hands a tag with no code to onTag, and says it holds no code without onTag (#9030)', async () => {

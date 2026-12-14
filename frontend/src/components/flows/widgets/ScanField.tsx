@@ -56,6 +56,7 @@ const unknownText =(caught: unknown) =>
  *
  * A tag that holds no code (a bare UID, or a Bambu tag) is looked up through `postTap`
  * (`POST /filament/tags/reads`), and the code of the spool or place it names goes the way of a scan.
+ * A tag on no spool, in a field that takes spools, opens the spool picker with its UID in the search.
  */
 export function ScanField({
   id,
@@ -197,7 +198,12 @@ export function ScanField({
       return
     }
     if (mine !== latest.current) return
-    if (code === undefined) return refuse('This tag is on no spool and names no place. Scan the label, or type the code.')
+    if (code === undefined) {
+      refuse('This tag is on no spool and names no place. Scan the label, or type the code.')
+      // As a scan with no match: the Spools search matches a tag's UID.
+      if (spools) setPicking(pickerSearch(uid))
+      return
+    }
     setText(code)
     input.current?.focus()
     void look(code, true)

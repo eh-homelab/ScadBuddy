@@ -77,8 +77,9 @@ import type { SessionBrowser } from '../sessions/rows.js'
 //     client can.
 //
 // The token is a per-registration capability (144 random bits), released
-// when the run ends. It is on Claude Code's command line (the SDK passes MCP
-// config there, spec §3.1), which is why it is not the secret.
+// when the run ends. It is in what the SDK sends Claude Code (the MCP config, in
+// its `initialize` control request on stdin; `test/plugins.e2e.test.ts`), which
+// is why it is not the secret.
 
 export type ForwardOptions = {
   /** Filter `tools/list` results (disabled and colliding tools). Off for the connection test, which shows them all. */

@@ -59,7 +59,7 @@ import { CrudOAuthRows, PluginOAuth } from './plugins/oauthStore.js'
 import { CrudPluginStore, loadEnabledPlugins } from './plugins/registry.js'
 import { toolSecrets } from './plugins/secrets.js'
 import { ResourceHub } from './resources/hub.js'
-import { ExchangeCredential, serviceCredentialMiddleware, withServiceCredential } from './api/serviceCredential.js'
+import { ExchangeCredential, serviceCredentialMiddleware, watchCredential, withServiceCredential } from './api/serviceCredential.js'
 import { BLOB_AREAS, CrudAreas, FORGET_AREAS, GATE_AREAS, KEY_AREAS, RELAY_AREAS, SECRET_AREAS, SESSION_AREAS, START_AREAS, TASK_AREAS, TURN_AREAS, WORKSPACE_AREAS, REST_AREAS, SWEEP_AREAS } from './api/crudAreas.js'
 import { CrudFetchGrants, InputHashKey } from './api/agentKeys.js'
 import { CrudApprovals } from './approvals/crudApprovals.js'
@@ -93,7 +93,7 @@ import { CrudSessionPresence } from './sessions/presence.js'
 import { resolveTabWaits, SessionManager, type SessionManagerDeps, SETTING_MODEL } from './sessions/manager.js'
 import { readStartSettings, wireRuntimeSync } from './sessions/runtimeSync.js'
 import { drainRetains, type MemoryOptions } from './memory/hindsight.js'
-import { shutdown } from './shutdown.js'
+import { exitCode, shutdown, type StopCause } from './shutdown.js'
 import { shutdownTelemetry, traceListener } from './telemetry/runtime.js'
 import { temporalRuntimeOptions } from './telemetry/signals.js'
 import { harnessTools } from './tools/harness.js'
@@ -128,7 +128,7 @@ import { DURABLE_TURNS_DIR, sweepTurnDirs, turnServers } from './temporal/turnSe
 import { SessionClients } from './temporal/sessionClients.js'
 import { type ListedTools, listTurnTools, turnToolActivities, turnToolActivity } from './temporal/turnTools.js'
 import { AgentWorker, workerIdentity } from './temporal/worker.js'
-import { FilePayloadStore, CrudPayloadKeys, subjectDataConverter } from './temporal/payloadCodec.js'
+import { agentDataConverters, FilePayloadStore, CrudPayloadKeys } from './temporal/payloadCodec.js'
 import { DurableGate } from './gate/durable.js'
 import { CrudHttpBodies, CrudSessionBlobs } from './sessions/crudBlobs.js'
 import type { HttpBodiesFor } from './sessions/httpBodies.js'
@@ -691,15 +691,12 @@ const payloadKeys = temporal ? dataKeys : undefined
 const flowBlobs = payloadKeys ? new CrudFlowBlobs(config.backendUrl, payloadKeys, { fetch: crudFetch }) : undefined
 // A session's large payloads are files on the data share, by reference (#2243).
 const payloadStore = config.payloadDir ? new FilePayloadStore(config.payloadDir) : undefined
-const dataConverter = payloadKeys ? subjectDataConverter(payloadKeys, payloadStore) : undefined
-// The worker also moves failures' messages into payloads, so the codec seals them (5c Ruling 11).
-// A worker encodes a forgotten subject's payloads as empty sealed ones; a client refuses them (#10344).
-const workerDataConverter = payloadKeys
-  ? {
-      ...subjectDataConverter(payloadKeys, payloadStore, { forgotten: 'empty' }),
-      failureConverterPath: fileURLToPath(new URL('./temporal/failureConverter.js', import.meta.url)),
-    }
+// The client's converter and the workers' (agentDataConverters says how they differ).
+const converters = payloadKeys
+  ? agentDataConverters(payloadKeys, payloadStore, fileURLToPath(new URL('./temporal/failureConverter.js', import.meta.url)))
   : undefined
+const dataConverter = converters?.client
+const workerDataConverter = converters?.worker
 // Package copies no turn has used for a week (#2395): the shared ones on the payload
 // volume, and this pod's own copies without their http servers. Every hour.
 {
@@ -1368,6 +1365,20 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => void stopOnce())
 }
 
+// A process that lost its service credential stops as on SIGTERM, so Kubernetes starts the
+// container again: its Temporal workers would otherwise go on taking tasks that fail without one
+// (api/serviceCredential.ts CREDENTIAL_LOST_EXIT_MS). The started container polls only once it
+// holds a credential again (AgentWorker's `before`).
+const stopCredentialWatch = watchCredential(serviceCredential, {
+  onLost: (lostForMs) => {
+    console.error(`agent: no service credential for ${Math.round(lostForMs / 1000)} s; stopping so the container restarts`)
+    void stopOnce()
+  },
+})
+
+// A failed worker's stop exits 1, also when it joins a stop a signal started (shutdown.ts exitCode).
+let stopCause: StopCause = 'asked'
+
 /** One stop for a signal and a failed worker alike. */
 function stopOnce(): Promise<void> {
   stopping ??= stop()
@@ -1380,10 +1391,12 @@ function stopOnce(): Promise<void> {
  */
 function workerFailed(): void {
   console.error('agent: a Temporal worker failed; stopping so the container restarts')
+  stopCause = 'worker failed'
   void stopOnce()
 }
 
 async function stop(): Promise<void> {
+  stopCredentialWatch()
   stopTabHosting()
   stopSweeper?.()
   stopEscalationSweeper?.()
@@ -1474,5 +1487,5 @@ async function stop(): Promise<void> {
   // The last spans (this shutdown's turns among them), within 2 s of the
   // pod's grace period. Without --import no SDK started and this is a no-op.
   await shutdownTelemetry()
-  process.exit(result === 'clean' ? 0 : 1)
+  process.exit(exitCode(result, stopCause))
 }

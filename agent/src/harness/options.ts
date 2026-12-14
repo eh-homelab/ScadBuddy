@@ -17,6 +17,10 @@ import type { Options } from '@anthropic-ai/claude-agent-sdk'
 //     it is not merged with `process.env`." Passing it explicitly is what keeps
 //     the service's own environment (the database URL above all) out of the
 //     Claude Code subprocess; credentials are added per query by #255.
+//   settingsDelivery: "'initialize' - Over stdin, off the command line of the
+//     Claude Code this SDK starts" (0.3.345, where leaving it unset is
+//     deprecated and "A future release defaults to 'initialize'"). Set, so an
+//     SDK bump cannot move `settings` between argv and stdin unseen (#10439).
 
 /**
  * The service-owned state directory in the image (Dockerfile `agent` stage).
@@ -73,5 +77,6 @@ export function buildQueryOptions(paths: HarnessPaths): Options {
     cwd: scratchDir(paths),
     env,
     settings: { disableSkillShellExecution: true },
+    settingsDelivery: 'initialize',
   }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { shutdown } from '../src/shutdown.js'
+import { exitCode, shutdown } from '../src/shutdown.js'
 
 describe('shutdown', () => {
   it('waits for the server to drain before the last step', async () => {
@@ -65,5 +65,17 @@ describe('shutdown', () => {
     endPinned()
     expect(await done).toBe('clean')
     expect(order).toEqual(['server closed', 'last step done'])
+  })
+})
+
+describe('exitCode (#10349)', () => {
+  it('exits 0 only for a stop that was asked for and drained clean', () => {
+    expect(exitCode('clean', 'asked')).toBe(0)
+    expect(exitCode('timed out', 'asked')).toBe(1)
+  })
+
+  it("exits 1 for a failed worker's stop, however the drain ended", () => {
+    expect(exitCode('clean', 'worker failed')).toBe(1)
+    expect(exitCode('timed out', 'worker failed')).toBe(1)
   })
 })

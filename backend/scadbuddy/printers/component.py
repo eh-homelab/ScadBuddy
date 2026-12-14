@@ -202,7 +202,9 @@ FILL_MODEL_TRIES = 5
 FILL_MODEL_RETRY_S = 10.0
 
 
-async def _fill_models(printers: Printers) -> None:
+async def _fill_models(
+    printers: Printers, *, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+) -> None:
     for attempt in range(1, FILL_MODEL_TRIES + 1):
         try:
             filled = await asyncio.to_thread(printers.store.fill_models)
@@ -213,7 +215,7 @@ async def _fill_models(printers: Printers) -> None:
                 exc_info=True,
             )
             if attempt < FILL_MODEL_TRIES:
-                await asyncio.sleep(FILL_MODEL_RETRY_S)
+                await sleep(FILL_MODEL_RETRY_S)
             continue
         if filled:
             logger.info("filled printer models from their serials", extra={"printers": filled})
