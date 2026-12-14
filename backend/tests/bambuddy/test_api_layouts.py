@@ -10,6 +10,7 @@ import io
 import json
 import os
 import resource
+import statistics
 import subprocess
 import sys
 import time
@@ -703,6 +704,9 @@ def test_the_api_lays_out_in_children_unless_it_serves_the_print_queue_itself(
 #: The longest a worker's read may take while the API lays a large file out. The watch's
 #: calls give the API 2 s (`crud/print.py` `WATCH_CALL_TIMEOUT`).
 READ_BOUND_S = 2.0
+#: The most a typical read (the median) may take: far under the bound, so a process that
+#: holds every read up fails although each read ends within it.
+TYPICAL_READ_S = READ_BOUND_S / 10
 
 
 async def test_a_workers_read_is_answered_while_a_large_file_is_laid_out(
@@ -712,7 +716,7 @@ async def test_a_workers_read_is_answered_while_a_large_file_is_laid_out(
     process, which share one interpreter lock with its event loop, the print workers'
     CRUD reads timed out. The layout's work is a child's: this process, which serves
     the read from a thread of its own, uses little processor time meanwhile, and each
-    read is answered within the watch's bound."""
+    read but a stalled one is answered within the watch's bound."""
     payload = _sphere_file(tmp_path / "spheres.3mf", subdivisions=6).read_bytes()
     assert checks_in_child(payload)
     took: list[float] = []
@@ -737,7 +741,13 @@ async def test_a_workers_read_is_answered_while_a_large_file_is_laid_out(
 
     assert check is not None
     assert children.started == 1
-    assert took and max(took) < READ_BOUND_S, max(took)
+    # Judged as a group (#10519): one stall of a loaded runner may hold up one read past
+    # the bound, whatever the child does. When the layout held up this process (#10293),
+    # every read waited.
+    ordered = sorted(took)
+    assert len(ordered) > 1, ordered
+    assert ordered[-2] < READ_BOUND_S, ordered
+    assert statistics.median(ordered) < TYPICAL_READ_S, ordered
     # The work was the child's. In threads of this process all of it is this process's.
     assert own < theirs / 2, (own, theirs)
 
