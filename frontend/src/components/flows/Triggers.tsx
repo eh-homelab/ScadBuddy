@@ -54,7 +54,7 @@ interface EventKindEntry {
   requires_match: string[]
 }
 
-const EVENT_KINDS = eventKindsJson as readonly EventKindEntry[]
+const EVENT_KINDS = eventKindsJson as unknown as readonly EventKindEntry[]
 const entryOf = (kind: string) => EVENT_KINDS.find((e) => e.kind === kind)
 /** The kind select's wording: the catalog's "When a print fails" as "A print fails". */
 const choiceText = (label: string) => {
