@@ -54,6 +54,7 @@ type S = components['schemas']
 
 const BASE = '/api/v1/filament'
 const OPENSPOOL_MEDIA = 'application/json'
+const OPENTAG3D_MEDIA = 'application/opentag3d'
 
 const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null)
 
@@ -86,12 +87,25 @@ function utf8(hex: string): string | null {
 
 /**
  * `tags._set_kind`: the kind a tag takes from records it was read or backed up with. No
- * records keep the kind (`null`); OpenSpool records make it `ntag_openspool`; records in no
- * format this mock decodes make it `other` (#10365, #10613).
+ * records keep the kind (`null`); the first record in a spool format names it (OpenSpool
+ * `ntag_openspool`, OpenTag3D `ntag_opentag`, as `tag_formats.KIND_OF`); records in no spool
+ * format make it `other` (#10365, #10613, #10622).
  */
 export function kindOfRecords(records: readonly S['NdefRecord'][]): S['Tag']['kind'] | null {
   if (records.length === 0) return null
-  return decodeOpenSpool(records) ? 'ntag_openspool' : 'other'
+  const format = formatOfRecords(records)
+  return format === 'openspool' ? 'ntag_openspool' : format === 'opentag3d' ? 'ntag_opentag' : 'other'
+}
+
+/** `tag_formats.format_of`: the format of the first record that holds one, in record order. */
+function formatOfRecords(records: readonly S['NdefRecord'][]): 'openspool' | 'opentag3d' | null {
+  for (const record of records) {
+    if (record.record_type !== 'mime' || !record.media_type) continue
+    const media = (record.media_type.split(';', 1)[0] ?? '').trim().toLowerCase()
+    if (media === OPENTAG3D_MEDIA) return 'opentag3d'
+    if (media === OPENSPOOL_MEDIA && decodeOpenSpool([{ ...record, media_type: media }])) return 'openspool'
+  }
+  return null
 }
 
 /** `tag_formats.decode` for OpenSpool: the first `application/json` record whose `protocol` is `openspool`. */
