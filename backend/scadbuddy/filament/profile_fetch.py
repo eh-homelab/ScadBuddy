@@ -55,6 +55,7 @@ from scadbuddy.bambuddy.models import KProfile
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.tracing import traced_transaction
 from scadbuddy.crud.idempotency import Replay, idempotent, record, stored
+from scadbuddy.filament.bambu_system import system_fila_id
 from scadbuddy.filament.models import TypeKValue, TypePreset
 from scadbuddy.filament.preset_history import FROM_3DFP, commit_written, import_message
 from scadbuddy.filament.preset_mirror import mirror_pending
@@ -566,8 +567,11 @@ async def start_fetch(
 async def start_profile_fetches(state: AppState, type_ids: Sequence[UUID], *, actor: str) -> None:
     """Start a fetch for each type that has a 3DFP id (an invoice confirm's new types,
     plan Decision 12), all at once, each start bounded by `START_TIMEOUT_SECONDS`. A type
-    without one is skipped; no printer model is logged once; any other refusal or failure
-    is logged, never raised, so it never fails the caller."""
+    without one is skipped, and so is a Bambu Lab type with a system filament id, whose
+    presets `fila_presets.py` sets (`with_no_system_id`, #10431); no printer model is
+    logged once; any other refusal or failure is logged, never raised, so it never fails
+    the caller."""
+    type_ids = await with_no_system_id(state, type_ids)
     refusals = await asyncio.gather(*(_start_logged(state, t, actor=actor) for t in type_ids))
     if "no_printer_models" in refusals:
         logger.warning(
@@ -575,6 +579,26 @@ async def start_profile_fetches(state: AppState, type_ids: Sequence[UUID], *, ac
             "no printer has a model to fetch presets for",
             refusals.count("no_printer_models"),
         )
+
+
+async def with_no_system_id(state: AppState, type_ids: Sequence[UUID]) -> list[UUID]:
+    """``type_ids`` less each Bambu Lab type that has a system filament id
+    (`bambu_system.py` `system_fila_id`). A failed read of the types keeps them all."""
+    from scadbuddy.filament.component import FILAMENT
+
+    if not type_ids:
+        return []
+    try:
+        named = await asyncio.to_thread(state.components.get(FILAMENT).types.identities, type_ids)
+    except Exception:
+        logger.warning("could not read the spool types' brands", exc_info=True)
+        return list(type_ids)
+    system = {
+        type_id
+        for type_id, identity in named.items()
+        if (match := system_fila_id(identity)) is not None and match.fila_id is not None
+    }
+    return [type_id for type_id in type_ids if type_id not in system]
 
 
 async def _start_logged(state: AppState, type_id: UUID, *, actor: str) -> str | None:

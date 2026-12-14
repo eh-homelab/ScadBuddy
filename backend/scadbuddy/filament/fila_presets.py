@@ -2,7 +2,11 @@
 
 An invoice line's proposed spool type can carry ``bambu_fila_id`` (`models.py`
 `SpoolTypeCreate`), the ``filament_id`` of Bambu's own presets. The type stores nothing
-of it. After a confirm or an amend, the API starts the workflow ``FilaPresets``
+of it. A new type whose line carries none, and whose brand is Bambu Lab, takes the id its
+material and subtype name (`bambu_system.py` `system_fila_id`, #10431); a Bambu Lab type no
+system filament fits is a gap with its reason (`FilaPresetsDone.gaps`), and is logged.
+
+After a confirm or an amend, the API starts the workflow ``FilaPresets``
 (`workflows/fila_presets.py`) with `start_fila_presets`, beside the profile fetches
 (`api/filament_purchasing.py` `confirm_with_go`, `inventory/confirm_fetches.py`
 `after_operation`); that start is all the API code does. The workflow's one activity,
@@ -11,7 +15,9 @@ invoice from Go once, and for each new type that has no presets it sets the imag
 of its id for each printer model and nozzle a profile fetch would export for
 (`presets_for`), then fills the type from them (`profile_fill.py` `fill_quietly`). A type
 it cannot set is logged and the rest go on. A start that fails is logged and never fails
-the confirm.
+the confirm. The confirm starts no 3DFP fetch for a type that has a system filament id
+(`profile_fetch.py` `start_profile_fetches`), so no such fetch writes its presets over
+these.
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ from scadbuddy.bambuddy.catalogue import Catalogue
 from scadbuddy.bambuddy.filaments3mf import model_key
 from scadbuddy.bambuddy.resolver import by_filament_id
 from scadbuddy.filament import models as m
+from scadbuddy.filament.bambu_system import TypeIdentity, system_fila_id
 from scadbuddy.profile_fetch.wire import ExportTarget
 from scadbuddy.workflows.fila_presets import (
     EXECUTION_TIMEOUT,
@@ -104,10 +111,12 @@ class FilaPresetsInput(BaseModel):
 
 
 class FilaPresetsDone(BaseModel):
-    """The types whose presets the activity set, and those it could not set."""
+    """The types whose presets the activity set, those it could not set, and the Bambu Lab
+    types it found no system preset for, each with the reason."""
 
     set: list[UUID] = Field(default_factory=list)
     failed: list[UUID] = Field(default_factory=list)
+    gaps: dict[UUID, str] = Field(default_factory=dict)
 
 
 class TypePresets(Protocol):
@@ -116,6 +125,8 @@ class TypePresets(Protocol):
     def set_presets_if_none(
         self, type_id: UUID, rows: list[m.TypePreset], *, actor: str
     ) -> bool | None: ...
+
+    def identities(self, type_ids: Sequence[UUID]) -> dict[UUID, TypeIdentity]: ...
 
 
 @dataclass
@@ -185,6 +196,18 @@ async def set_fila_presets(deps: FilaPresetDeps, raw: Any) -> FilaPresetsDone:
     detail = await deps.read_invoice(body.invoice_id)
     done = FilaPresetsDone()
     ids = _fila_ids(detail, body.new_type_ids)
+    rest = [type_id for type_id in body.new_type_ids if type_id not in ids]
+    if rest:
+        named = await asyncio.to_thread(deps.types.identities, rest)
+        for type_id, identity in named.items():
+            match = system_fila_id(identity)
+            if match is None:
+                continue
+            if match.fila_id is None:
+                logger.info("spool type %s has no system preset: %s", type_id, match.reason)
+                done.gaps[type_id] = match.reason or ""
+            else:
+                ids[type_id] = match.fila_id
     if not ids:
         return done
     # Every type needs both reads, so a failed one is the activity's, tried again by
@@ -199,6 +222,9 @@ async def set_fila_presets(deps: FilaPresetDeps, raw: Any) -> FilaPresetsDone:
             ]
             if not rows:
                 logger.info("no image preset has filament id %s for spool type %s", fila, type_id)
+                done.gaps[type_id] = (
+                    f"no system preset of {fila} fits a printer model and nozzle to fetch for"
+                )
                 continue
             wrote = await asyncio.to_thread(
                 deps.types.set_presets_if_none, type_id, rows, actor=body.actor

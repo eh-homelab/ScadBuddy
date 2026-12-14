@@ -317,7 +317,11 @@ An order-level discount, a coupon, a gift card or store credit makes the invoice
 `unsupported`. The flow needs the intake Deployments and an S3 blob store; with a local
 store the proposal is `unread` with the reason `store_not_s3`, and the invoice goes to the assistant. A proposal
 that returns a spool type with a Bambu filament id gets the image's presets after the
-confirm (the `library` activity `invoice_fila_presets`).
+confirm (the `library` activity `invoice_fila_presets`). So does a new Bambu Lab type with
+no id whose material and subtype name a Bambu Studio system filament (`Bambu PLA Basic` is
+`GFA00`; `backend/scadbuddy/filament/bambu_system.py`, #10431), and the confirm starts no
+3DFP fetch for it. A Bambu Lab type no system filament fits gets no presets, and the
+activity's answer names it with the reason.
 
 ### Receive by RFID
 

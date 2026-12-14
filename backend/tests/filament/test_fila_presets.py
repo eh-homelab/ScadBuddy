@@ -17,6 +17,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 
 from scadbuddy.bambuddy.catalogue import Catalogue
+from scadbuddy.filament.bambu_system import SystemMatch, TypeIdentity, system_fila_id
 from scadbuddy.filament.fila_presets import (
     FilaPresetDeps,
     image_catalogue,
@@ -25,6 +26,7 @@ from scadbuddy.filament.fila_presets import (
     start_fila_presets,
 )
 from scadbuddy.filament.models import SpoolTypeCreate, TypePreset, TypePresetCreate
+from scadbuddy.filament.profile_fetch import with_no_system_id
 from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.profile_fetch.wire import ExportTarget
 from scadbuddy.slicing.catalogue import native_catalogue
@@ -133,10 +135,18 @@ class FakeTypes:
     """The type store's presets, in memory; ``refuse`` names types whose write raises. Its
     check and write are one step, as `SpoolTypeStore.set_presets_if_none` makes them."""
 
-    def __init__(self, held: Mapping[UUID, list[TypePreset]] | None = None) -> None:
+    def __init__(
+        self,
+        held: Mapping[UUID, list[TypePreset]] | None = None,
+        names: Mapping[UUID, TypeIdentity] | None = None,
+    ) -> None:
         self.rows: dict[UUID, list[TypePreset]] = dict(held or {})
+        self.names: dict[UUID, TypeIdentity] = dict(names or {})
         self.refuse: set[UUID] = set()
         self.actors: list[str] = []
+
+    def identities(self, type_ids: Sequence[UUID]) -> dict[UUID, TypeIdentity]:
+        return {t: self.names[t] for t in type_ids if t in self.names}
 
     def set_presets_if_none(
         self, type_id: UUID, rows: list[TypePreset], *, actor: str
@@ -386,3 +396,128 @@ async def test_a_failed_start_is_logged_never_raised(caplog: pytest.LogCaptureFi
     with caplog.at_level(logging.WARNING, logger="scadbuddy.filament.fila_presets"):
         await start_fila_presets(_state(client), invoice, [uuid4()], actor="ann")
     assert any(str(invoice) in record.getMessage() for record in caplog.records)
+
+
+# -- a Bambu Lab type's system filament id (#10431) ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("brand", "material", "subtype", "fila_id"),
+    [
+        ("Bambu Lab", "PLA", "Basic", "GFA00"),
+        ("bambu  lab", "pla", "basic", "GFA00"),
+        ("Bambu", "PETG", "HF", "GFG02"),
+        ("BambuLab", "PLA", "Palette", "GFA20"),
+        ("Bambu Lab", "ABS", None, "GFB00"),
+        ("Bambu Lab", "PLA", "CF", "GFA50"),
+        ("Bambu Lab", "PLA", "Silk+", "GFA06"),
+    ],
+)
+def test_a_bambu_lab_type_maps_to_its_system_filament(
+    brand: str, material: str, subtype: str | None, fila_id: str
+) -> None:
+    assert system_fila_id(TypeIdentity(brand, material, subtype)) == SystemMatch(fila_id)
+
+
+def test_a_bambu_lab_type_no_system_filament_fits_is_a_gap_with_its_reason() -> None:
+    match = system_fila_id(TypeIdentity("Bambu Lab", "PLA", "Dual-Color"))
+    assert match is not None and match.fila_id is None
+    assert match.reason == "Bambu Studio has no system filament named 'Bambu PLA Dual-Color'"
+
+
+@pytest.mark.parametrize("brand", [None, "Polymaker", "Generic"])
+def test_another_brand_has_no_system_filament(brand: str | None) -> None:
+    assert system_fila_id(TypeIdentity(brand, "PLA", "Basic")) is None
+
+
+async def test_a_new_bambu_lab_type_with_no_fila_id_takes_its_system_presets(
+    catalogue: Catalogue,
+) -> None:
+    bambu, dual, other, named = uuid4(), uuid4(), uuid4(), uuid4()
+    types = FakeTypes(
+        names={
+            bambu: TypeIdentity("Bambu Lab", "PLA", "Basic"),
+            dual: TypeIdentity("Bambu Lab", "PLA", "Dual-Color"),
+            other: TypeIdentity("Polymaker", "PLA", "Basic"),
+            named: TypeIdentity("Bambu Lab", "PLA", "Dual-Color"),
+        }
+    )
+    filled = Filled()
+    lines = [_line(bambu, None), _line(dual, None), _line(other, None), _line(named, "GFA00")]
+
+    done = await set_fila_presets(
+        _deps(lines, types, catalogue, filled), _input(uuid4(), bambu, dual, other, named)
+    )
+
+    assert [(p.printer_model, p.slicer_filament) for p in types.rows[bambu]] == [(H2C, PLA_H2C)]
+    assert [(p.printer_model, p.slicer_filament) for p in types.rows[named]] == [(H2C, PLA_H2C)]
+    assert dual not in types.rows and other not in types.rows
+    assert sorted(done.set) == sorted([bambu, named])
+    assert done.gaps == {dual: "Bambu Studio has no system filament named 'Bambu PLA Dual-Color'"}
+
+
+async def test_a_system_id_with_no_preset_for_any_target_is_a_gap(catalogue: Catalogue) -> None:
+    """The test tree has no Bambu PETG HF preset for the H2C."""
+    hf = uuid4()
+    types = FakeTypes(names={hf: TypeIdentity("Bambu Lab", "PETG", "HF")})
+
+    done = await set_fila_presets(
+        _deps([_line(hf, None)], types, catalogue, Filled()), _input(uuid4(), hf)
+    )
+
+    assert types.rows == {}
+    assert done.gaps == {
+        hf: "no system preset of GFG02 fits a printer model and nozzle to fetch for"
+    }
+
+
+class _Components:
+    def __init__(self, types: object) -> None:
+        self._filament = SimpleNamespace(types=types)
+
+    def get(self, _component: object) -> object:
+        return self._filament
+
+
+async def test_the_confirm_fetches_skip_a_type_that_has_a_system_filament() -> None:
+    bambu, dual, other = uuid4(), uuid4(), uuid4()
+    types = FakeTypes(
+        names={
+            bambu: TypeIdentity("Bambu Lab", "PLA", "Basic"),
+            dual: TypeIdentity("Bambu Lab", "PLA", "Dual-Color"),
+            other: TypeIdentity("Polymaker", "PLA", "Basic"),
+        }
+    )
+    state = cast(Any, SimpleNamespace(components=_Components(types)))
+
+    assert await with_no_system_id(state, [bambu, dual, other]) == [dual, other]
+
+
+async def test_a_failed_read_of_the_types_keeps_every_fetch() -> None:
+    class Broken:
+        def identities(self, _ids: Sequence[UUID]) -> dict[UUID, TypeIdentity]:
+            raise RuntimeError("down")
+
+    ids = [uuid4(), uuid4()]
+    state = cast(Any, SimpleNamespace(components=_Components(Broken())))
+
+    assert await with_no_system_id(state, ids) == ids
+
+
+@pytest.mark.requires_postgres
+def test_identities_reads_each_types_catalog_names(pg_pool: PgPool) -> None:
+    store = SpoolTypeStore(pg_pool)
+    bambu = store.create(
+        SpoolTypeCreate.model_validate(
+            _type_body(brand_name="Bambu Lab", material_name="PLA", subtype_name="Basic")
+        )
+    )
+    plain = store.create(
+        SpoolTypeCreate.model_validate(_type_body(code="X-2", material_name="PETG"))
+    )
+
+    assert store.identities([bambu.id, plain.id, uuid4()]) == {
+        bambu.id: TypeIdentity("Bambu Lab", "PLA", "Basic"),
+        plain.id: TypeIdentity(None, "PETG", None),
+    }
+    assert store.identities([]) == {}

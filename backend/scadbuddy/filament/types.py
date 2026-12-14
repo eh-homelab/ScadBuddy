@@ -11,7 +11,7 @@ prices a priced type's row and links every unarchived type; this module writes n
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -31,6 +31,7 @@ from scadbuddy.entities.required import (
 )
 from scadbuddy.filament import ledger
 from scadbuddy.filament import models as m
+from scadbuddy.filament.bambu_system import TypeIdentity
 from scadbuddy.filament.bb_sync_models import forget_sync
 from scadbuddy.filament.catalog import (
     CatalogExistsError,
@@ -234,6 +235,24 @@ class SpoolTypeStore:
         with self._pool.connection() as conn:
             row = self._row(conn, type_id)
             return None if row is None else _marked(conn, m.SpoolType.model_validate(row))
+
+    def identities(self, type_ids: Sequence[UUID]) -> dict[UUID, TypeIdentity]:
+        """Each listed type's brand, material and subtype names (`bambu_system.py`). A type
+        that does not exist is left out."""
+        if not type_ids:
+            return {}
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT t.id, b.name AS brand, mat.name AS material, sub.name AS subtype"
+                " FROM filament_spool_types t"
+                " JOIN filament_materials mat ON mat.id = t.material_id"
+                " LEFT JOIN filament_subtypes sub ON sub.id = t.subtype_id"
+                " LEFT JOIN filament_brands b ON b.id = t.brand_id WHERE t.id = ANY(%s)",
+                (list(type_ids),),
+            ).fetchall()
+        return {
+            row["id"]: TypeIdentity(row["brand"], row["material"], row["subtype"]) for row in rows
+        }
 
     def presets(self, type_id: UUID) -> _Presets:
         with self._pool.connection() as conn:
