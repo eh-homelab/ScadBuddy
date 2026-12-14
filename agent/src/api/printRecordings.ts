@@ -1,7 +1,7 @@
 import type { Client } from 'openapi-fetch'
 import type { BackendClient } from './backend.js'
 
-// #10489: the print recording routes. Go serves them (`tools/go/core/internal/printrecordings`), so
+// #10489, #7331: the print recording routes. Go serves them (`tools/go/core/internal/printrecordings`), so
 // `pnpm gen:api`, which exports Python's OpenAPI only, has no types for them. These types are
 // written by hand from the routes' JSON.
 
@@ -35,9 +35,34 @@ export interface VideoAsk {
   to?: string
 }
 
+/** core `printrecordings.timelapseAsk` (#7331): `again` makes a made timelapse again. */
+export interface TimelapseAsk {
+  again?: boolean
+}
+
 type Problem = { reason?: string; detail?: string; title?: string }
 
 export interface PrintRecordingPaths {
+  '/api/v1/prints/recordings/{recording_id}': {
+    get: {
+      parameters: { query?: never; header?: never; path: { recording_id: string }; cookie?: never }
+      responses: {
+        200: { headers: Record<string, unknown>; content: { 'application/json': PrintRecording } }
+        default: { headers: Record<string, unknown>; content: { 'application/problem+json': Problem } }
+      }
+    }
+  }
+  '/api/v1/prints/recordings/{recording_id}/timelapse': {
+    post: {
+      parameters: { query?: never; header?: never; path: { recording_id: string }; cookie?: never }
+      requestBody?: { content: { 'application/json': TimelapseAsk } }
+      responses: {
+        200: { headers: Record<string, unknown>; content: { 'application/json': PrintRecording } }
+        202: { headers: Record<string, unknown>; content: { 'application/json': PrintRecording } }
+        default: { headers: Record<string, unknown>; content: { 'application/problem+json': Problem } }
+      }
+    }
+  }
   '/api/v1/prints/recordings/{recording_id}/video': {
     post: {
       parameters: { query?: never; header?: never; path: { recording_id: string }; cookie?: never }

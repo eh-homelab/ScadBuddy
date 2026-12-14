@@ -80,3 +80,45 @@ describe('print_video_produce', () => {
     expect(err.message).toContain('print-recordings')
   })
 })
+
+// #7331: the timelapse's start and the recording's read.
+const TIMELAPSE = `${BACKEND}/api/v1/prints/recordings/${RECORDING}/timelapse`
+const ONE = `${BACKEND}/api/v1/prints/recordings/${RECORDING}`
+
+describe('print_timelapse_make', () => {
+  it('is a write over core, and asks again only when told to', async () => {
+    const bodies: string[] = []
+    server.use(
+      http.post(TIMELAPSE, async ({ request }) => {
+        bodies.push(await request.text())
+        return HttpResponse.json({ ...ROW, timelapse_status: 'pending' }, { status: 202 })
+      }),
+    )
+    const t = tool('print_timelapse_make')
+    expect(t.risk).toBe('write')
+    expect(t.routes).toEqual([])
+    expect(firstText(await t.execute({ recording_id: RECORDING }, ctx()))).toEqual({ ...ROW, timelapse_status: 'pending' })
+    await t.execute({ recording_id: RECORDING, again: true }, ctx())
+    expect(bodies[0]).toBe('')
+    expect(JSON.parse(bodies[1] ?? '')).toEqual({ again: true })
+  })
+
+  it("names core's reason when the print has no layer changes", async () => {
+    server.use(
+      http.post(TIMELAPSE, () =>
+        HttpResponse.json({ status: 422, reason: 'no_layers', detail: 'This print has no layer changes.' }, { status: 422 }),
+      ),
+    )
+    const err = await caught(tool('print_timelapse_make').execute({ recording_id: RECORDING }, ctx()))
+    expect(err.message).toContain('no_layers')
+  })
+})
+
+describe('get_print_recording', () => {
+  it('is a read of one recording', async () => {
+    server.use(http.get(ONE, () => HttpResponse.json({ ...ROW, timelapse_status: 'done' })))
+    const t = tool('get_print_recording')
+    expect(t.risk).toBe('read')
+    expect(firstText(await t.execute({ recording_id: RECORDING }, ctx()))).toEqual({ ...ROW, timelapse_status: 'done' })
+  })
+})
