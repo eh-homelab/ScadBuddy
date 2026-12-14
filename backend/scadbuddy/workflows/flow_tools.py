@@ -2059,6 +2059,42 @@ class OrderItemChanged(BaseModel):
 # `trigger()` (#2666): the event a trigger fired this run on, as the fire recorded it, or
 # None. It reads the run's own message, so it records no step. Data only: who the run
 # acts as, and its grant, are the trigger's record (spec 2026-10-11 §12.4).
+#: The class `trigger()` returns for each kind it types; `bus_event()` gives the event of
+#: any other kind.
+_TRIGGER_CLASSES: dict[str, type[BaseModel]] = {
+    "model.changed": ModelChanged,
+    "print.finished": PrintFinished,
+    "print.failed": PrintFailed,
+    "order.changed": OrderChanged,
+    "order_item.changed": OrderItemChanged,
+    "render.finished": RenderFinished,
+    "print.blocked": PrintBlocked,
+    "print.unblocked": PrintUnblocked,
+}
+
+
+def typed_trigger_event(event: dict[str, Any] | None) -> BaseModel | None:
+    """The event as its typed class, or None when it has none (or there is no event)."""
+    cls = _TRIGGER_CLASSES.get(event.get("kind", "")) if event is not None else None
+    return None if cls is None or event is None else cls.model_validate(event)
+
+
+def untyped_trigger_event(event: dict[str, Any] | None) -> "BusEvent | None":
+    """The event as a `BusEvent` when `trigger()` has no class for its kind, else None."""
+    kind = None if event is None else event.get("kind")
+    if event is None or not isinstance(kind, str) or kind in _TRIGGER_CLASSES:
+        return None
+    return BusEvent(kind=kind, facts={k: v for k, v in event.items() if k != "kind"})
+
+
+class BusEvent(BaseModel):
+    """The event of a kind `trigger()` has no typed class for: its `kind`, and every other
+    fact the fire recorded, by name."""
+
+    kind: str
+    facts: dict[str, Any]
+
+
 @agent.tool_defn(inherently_safe=True)
 async def trigger() -> (
     ModelChanged
@@ -2081,33 +2117,25 @@ async def trigger() -> (
     `block_id`, `run_id`, `slug`, `printer`, `reason`, `how`). None for a run started by
     hand or on a schedule."""
     owner: StepOwner = workflow.instance()
-    event = owner.trigger_event
-    if event is None:
-        return None
-    match event.get("kind"):
-        case "model.changed":
-            return ModelChanged.model_validate(event)
-        case "print.finished":
-            return PrintFinished.model_validate(event)
-        case "print.failed":
-            return PrintFailed.model_validate(event)
-        case "order.changed":
-            return OrderChanged.model_validate(event)
-        case "order_item.changed":
-            return OrderItemChanged.model_validate(event)
-        case "render.finished":
-            return RenderFinished.model_validate(event)
-        case "print.blocked":
-            return PrintBlocked.model_validate(event)
-        case "print.unblocked":
-            return PrintUnblocked.model_validate(event)
-        case _:
-            return None
+    return typed_trigger_event(owner.trigger_event)  # type: ignore[return-value]
+
+
+# `bus_event()`: the event a trigger fired this run on when `trigger()` has no typed class
+# for its kind (`spool.changed`, for one), or None. It reads the run's own message and no
+# registry, so it records no step.
+@agent.tool_defn(inherently_safe=True)
+async def bus_event() -> BusEvent | None:
+    """The event that started this run, when its kind is not one `trigger()` types:
+    `kind`, and `facts`, a dict of every other fact the event carries (`spool.changed`:
+    `spool_id`, `event_id`, `event_kind`). None for a run started by hand or on a
+    schedule, and for an event `trigger()` returns."""
+    owner: StepOwner = workflow.instance()
+    return untyped_trigger_event(owner.trigger_event)
 
 
 #: Every host function a script of a flow without inputs may call, as the type check and
 #: the editor see them.
-HOST_FUNCTIONS: list[Any] = [*SCRIPT_TOOLS, trigger]
+HOST_FUNCTIONS: list[Any] = [*SCRIPT_TOOLS, trigger, bus_event]
 #: The name of every host function a script may call on this build, `inputs()` included
 #: (#4146): what the API stamps on a run it starts (`FlowStart.host_functions`), and what
 #: the ``projects`` worker says it serves (`registered.RegisteredActivities`).
@@ -2115,8 +2143,8 @@ HOST_FUNCTION_NAMES: frozenset[str] = frozenset([*(fn.__name__ for fn in HOST_FU
 
 
 def run_flow_tool(inputs_schema: dict[str, Any] | None = None) -> Any:
-    """The Code Mode tool over the host functions a script may call, with `trigger()`,
-    and `inputs()` when the flow declares inputs.
+    """The Code Mode tool over the host functions a script may call (`trigger()` and
+    `bus_event()` among them), and `inputs()` when the flow declares inputs.
 
     One tool per inputs schema, made once per process and shared by every run (#7066).
     The harness renders the stubs and builds a pydantic adapter per parameter when it
@@ -2131,7 +2159,7 @@ def run_flow_tool(inputs_schema: dict[str, Any] | None = None) -> Any:
 
 @functools.lru_cache(maxsize=64)
 def _flow_tool(inputs_schema: str | None) -> Any:
-    tools = [*SCRIPT_TOOLS, trigger]
+    tools = [*HOST_FUNCTIONS]
     if inputs_schema is not None:
         tools.append(inputs_tool(json.loads(inputs_schema)))
     return agent.code_mode_tool(tools, name="run_flow")

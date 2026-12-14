@@ -89,6 +89,8 @@ async def test_a_loaded_row_fires_a_spool_changed_trigger(pg_pool: PgPool) -> No
 async def test_an_ams_reading_row_fires_nothing(pg_pool: PgPool) -> None:
     triggers = TriggerStore(pg_pool)
     spool = _spool(pg_pool)
+    # No `match` on purpose: the API refuses that shape, so only `trigger_event`'s early
+    # return keeps this event from firing.
     await _on(triggers, {"kind": "spool.changed"})
     event = _book(pg_pool, spool, "ams_reading", source="ams_remain", absolute_g=500.0)
     client = _Client()
