@@ -3,6 +3,12 @@ import { ok } from './call.js'
 import { approvalTimeout, definitionId, grantRule, runInputs } from './flows.js'
 import { page, PAGED, pageInput } from './pagination.js'
 import { defineTool, json, type Tool } from './registry.js'
+import eventKinds from '../api/eventKinds.json' with { type: 'json' }
+
+// The event kinds, their subject kinds and their matchable facts come from the backend's catalog
+// (`x-sb-event-kinds`, written by scripts/gen-api.mjs).
+const kindNames = eventKinds.map((e) => e.kind) as [string, ...string[]]
+const subjectKinds = [...new Set(eventKinds.flatMap((e) => e.subjects))].sort() as [string, ...string[]]
 
 // Flow triggers (#2484, spec 2026-10-11 §12): runs of a pinned flow version started on a
 // Temporal Schedule or on an event, as whoever made the trigger, with that principal's tiers
@@ -24,16 +30,7 @@ const schedule = z
 const event = z
   .object({
     kind: z
-      .enum([
-        'render.finished',
-        'model.changed',
-        'print.finished',
-        'print.failed',
-        'order.changed',
-        'order_item.changed',
-        'print.blocked',
-        'print.unblocked',
-      ])
+      .enum(kindNames)
       .describe(
         "The bus event's name. A print that was cancelled fires neither print event. `order.changed` fires once " +
           "each time an order's status changes; `order_item.changed` once each time a line item's status " +
@@ -50,7 +47,7 @@ const event = z
       .describe("Only for this template (a library file's print: `library-<file id>`); the same as subject `template`"),
     subject: z
       .object({
-        kind: z.enum(['template', 'order', 'order_item', 'printer']),
+        kind: z.enum(subjectKinds),
         id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/).optional(),
       })
       .strict()
@@ -61,11 +58,7 @@ const event = z
           'printer, list_printers) or a `template` slug for `print.blocked` and `print.unblocked`',
       ),
     match: z
-      .object({
-        status: z.array(z.string()).min(1).max(32).optional(),
-        reason: z.array(z.enum(['plate_clear', 'spools', 'trays', 'printer_busy', 'other'])).min(1).max(32).optional(),
-      })
-      .strict()
+      .record(z.string(), z.array(z.string()).min(1).max(32))
       .optional()
       .describe(
         'For the order events: fire only when the new `status` is one of these, e.g. `{"status": ["accepted"]}`. ' +

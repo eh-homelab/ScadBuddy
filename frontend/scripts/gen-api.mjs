@@ -54,3 +54,7 @@ for (const [spec, out] of targets) {
 const docs = JSON.parse(readFileSync(targets[0][0], 'utf8')).components.schemas.SettingsView.properties.docs.default
 if (!docs || typeof docs !== 'object') throw new Error('the spec has no SettingsView.docs default (#887)')
 writeFileSync(`${pkg}/src/api/settingDocs.json`, `${JSON.stringify(docs, null, 2)}\n`)
+
+const kinds = JSON.parse(readFileSync(targets[0][0], 'utf8')).components.schemas.EventTiming?.['x-sb-event-kinds']
+if (!Array.isArray(kinds) || kinds.length === 0) throw new Error('the spec has no EventTiming x-sb-event-kinds (#10449)')
+writeFileSync(`${pkg}/src/api/eventKinds.json`, `${JSON.stringify(kinds, null, 2)}\n`)
