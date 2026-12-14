@@ -795,18 +795,25 @@ async def serve_hooks(relay: Relay, host: str, port: int) -> asyncio.Server:
     return await serve_local(route, host, port)
 
 
-async def _watch_silence(relay: Relay, stop: asyncio.Event) -> None:
-    """Call `Relay.check_silence` every `SILENT_TICK` until ``stop``. A failed check is
-    logged, and the next tick tries again."""
+async def _watch_silence(relay: Relay, stop: asyncio.Event, tick: float = SILENT_TICK) -> None:
+    """Call `Relay.check_silence` every ``tick`` until ``stop``. A failure is logged when it
+    starts and when it ends, not at each tick, and the next tick tries again."""
+    failing = False
     while not stop.is_set():
         try:
             await relay.check_silence(time.monotonic())
         except Exception as error:
-            logger.warning(
-                "camera relay: silence check failed (%s: %s)", type(error).__name__, error
-            )
+            if not failing:
+                logger.warning(
+                    "camera relay: silence check failed (%s: %s)", type(error).__name__, error
+                )
+            failing = True
+        else:
+            if failing:
+                logger.info("camera relay: the silence check answers again")
+            failing = False
         with suppress(TimeoutError):
-            await asyncio.wait_for(stop.wait(), SILENT_TICK)
+            await asyncio.wait_for(stop.wait(), tick)
 
 
 async def run(settings: RelaySettings, stop: asyncio.Event | None = None) -> None:

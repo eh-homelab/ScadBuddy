@@ -18,6 +18,7 @@ from scadbuddy.camera.relay import (
     SILENT_TICK,
     Relay,
     SourceError,
+    _watch_silence,
     rtsps_source,
     serve_hooks,
 )
@@ -570,6 +571,28 @@ async def test_a_silent_h2c_pull_is_restarted_within_six_seconds() -> None:
     assert restarts(mtx, "p1") == 1
     assert SILENT_SECONDS + SILENT_TICK <= 6.0
     await subject.aclose()
+
+
+async def test_a_failing_silence_check_logs_when_it_starts_and_when_it_ends(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The check runs every SILENT_TICK: a MediaMTX that does not answer must not log a
+    # warning each second.
+    stop = asyncio.Event()
+    results = [RuntimeError("down")] * 3 + [None] * 2
+
+    class Flaky:
+        async def check_silence(self, now: float) -> None:
+            outcome = results.pop(0)
+            if not results:
+                stop.set()
+            if outcome is not None:
+                raise outcome
+
+    with caplog.at_level("INFO", logger="scadbuddy.camera.relay"):
+        await _watch_silence(Flaky(), stop, tick=0.0)  # type: ignore[arg-type]
+    assert caplog.text.count("silence check failed") == 1
+    assert caplog.text.count("silence check answers again") == 1
 
 
 async def test_a_pull_that_is_not_ready_is_left_to_mediamtx() -> None:
