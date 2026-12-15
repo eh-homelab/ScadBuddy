@@ -77,6 +77,64 @@ func TestSlotSpoolsOfAnOutputAndOfAFileWithNoUse(t *testing.T) {
 	}
 }
 
+// A start the run settled as not used (not_applied) is no use, and a start whose estimate
+// Bambuddy's usage covered counts on the spool Bambuddy booked, with its grams (#10637).
+func TestSlotSpoolsCountTheSpoolTheSettlementBooked(t *testing.T) {
+	a := newApp(t)
+	a.run("run-1", "library:5", nil, time.Hour, map[string]any{"lan": []any{map[string]any{"subtask_name": "p"}}})
+	failed, estimate, booked := a.spool(), a.spool(), a.spool()
+	bbEvent := a.one(`INSERT INTO filament_spool_events (spool_id, kind, at, delta_g, ref_kind, ref_id, data)
+		VALUES ($1, 'print_ended', '2026-12-01T10:30:00Z', -7, 'bb_usage', '41', '{"job": "p", "basis": "bb_usage"}')
+		RETURNING id::text`, booked)
+	a.exec(`INSERT INTO filament_spool_events (spool_id, kind, at, delta_g, ref_kind, ref_id, data) VALUES
+		($1, 'print_started', '2026-12-01T09:00:00Z', -3, 'print_run', 'run-1/p/1', '{}'),
+		($1, 'print_ended', '2026-12-01T09:20:00Z', 0, 'print_run', 'run-1/p/1', '{"basis": "not_applied"}'),
+		($2, 'print_started', '2026-12-01T10:00:00Z', -3, 'print_run', 'run-1/p/2', '{}'),
+		($2, 'print_ended', '2026-12-01T10:30:00Z', 0, 'print_run', 'run-1/p/2',
+			jsonb_build_object('basis', 'covered', 'job', 'p', 'covered_by', $3::text))`, failed, estimate, bbEvent)
+
+	var got SlotSpools
+	if code := a.get("/api/v1/print-groups/file:library:5/slot-spools", &got); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	if len(got.Slots) != 1 || got.Slots[0].SlotID != 2 {
+		t.Fatalf("a not_applied start is no use: %+v", got.Slots)
+	}
+	two := got.Slots[0]
+	if len(two.Spools) != 1 || two.Total != 1 {
+		t.Fatalf("slot 2 %+v", two)
+	}
+	if s := two.Spools[0]; s.SpoolID != booked || s.Prints != 1 || s.UsedG == nil || *s.UsedG != 7 {
+		t.Fatalf("a covered start counts on Bambuddy's spool: %+v", s)
+	}
+}
+
+// A spool's colour comes from its type when it names none, and an archived spool says so.
+func TestSlotSpoolsTakeTheTypesColourAndSayArchived(t *testing.T) {
+	a := newApp(t)
+	a.run("run-1", "library:6", nil, time.Hour, map[string]any{"lan": []any{map[string]any{"subtask_name": "p"}}})
+	typed := a.one(`WITH t AS (
+			INSERT INTO filament_spool_types (code, material_id, rgba, label_weight_g, colour_name)
+			SELECT 'T-10637', id, '#112233FF', 1000, 'Jade' FROM filament_materials ORDER BY name LIMIT 1
+			RETURNING id, material_id)
+		INSERT INTO filament_spools (type_id, material_id, label_weight_g, archived_at)
+		SELECT id, material_id, 1000, now() FROM t RETURNING id::text`)
+	a.exec(`INSERT INTO filament_spool_events (spool_id, kind, at, delta_g, ref_kind, ref_id, data) VALUES
+		($1, 'print_started', '2026-12-01T10:00:00Z', -3, 'print_run', 'run-1/p/1', '{}')`, typed)
+
+	var got SlotSpools
+	if code := a.get("/api/v1/print-groups/file:library:6/slot-spools", &got); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	if len(got.Slots) != 1 || len(got.Slots[0].Spools) != 1 {
+		t.Fatalf("slots %+v", got.Slots)
+	}
+	s := got.Slots[0].Spools[0]
+	if s.ColourName == nil || *s.ColourName != "Jade" || s.RGBA == nil || *s.RGBA != "#112233FF" || !s.Archived {
+		t.Fatalf("type's colour and archived: %+v", s)
+	}
+}
+
 // Only a file's key names a file's slots: a family or a print key is a 422.
 func TestSlotSpoolsRefuseAKeyThatIsNoFile(t *testing.T) {
 	a := newApp(t)

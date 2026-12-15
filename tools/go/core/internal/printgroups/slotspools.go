@@ -52,6 +52,10 @@ type SpoolUsed struct {
 // slotSpoolsSQL: starts are each LAN start of the subject's runs (result.lan), uses the
 // print_started events of a start's slots, matched as copiesSQL's uses match them (a
 // subtask may hold '/', so the rest after run/subtask/ must hold none), each event once.
+// A use counts by its print_ended's data.basis (filament/prints.py, bambuddy_usage.py):
+// a not_applied end (the start used nothing) leaves it out, and a covered end counts it
+// on the spool and with the grams of the event its data.covered_by names, the spool
+// Bambuddy booked the plate on (#10637).
 const slotSpoolsSQL = `
 WITH starts AS (
 	SELECT r.id AS run_id, e.x->>'subtask_name' AS subtask
@@ -61,14 +65,19 @@ WITH starts AS (
 ),
 uses AS (
 	SELECT DISTINCT ON (s.id) s.id, substr(s.ref_id, length(st.run_id || '/' || st.subtask || '/') + 1) AS slot,
-		s.spool_id, s.at, d.delta_g AS ended_g
+		coalesce(c.spool_id, s.spool_id) AS spool_id, s.at,
+		CASE WHEN d.basis = 'covered' THEN c.delta_g ELSE d.delta_g END AS ended_g
 	FROM starts st
 	JOIN filament_spool_events s ON s.kind = 'print_started' AND s.ref_kind = 'print_run'
 		AND s.ref_id ~>=~ (st.run_id || '/' || st.subtask || '/') AND s.ref_id ~<~ (st.run_id || '/' || st.subtask || '0')
 		AND strpos(substr(s.ref_id, length(st.run_id || '/' || st.subtask || '/') + 1), '/') = 0
-	LEFT JOIN LATERAL (SELECT e.delta_g FROM filament_spool_events e
+	LEFT JOIN LATERAL (SELECT e.delta_g, e.data->>'basis' AS basis, e.data->>'covered_by' AS covered_by
+		FROM filament_spool_events e
 		WHERE e.spool_id = s.spool_id AND e.kind = 'print_ended' AND e.ref_kind = s.ref_kind AND e.ref_id = s.ref_id
 		ORDER BY e.at LIMIT 1) d ON true
+	LEFT JOIN filament_spool_events c ON d.basis = 'covered' AND c.kind = 'print_ended'
+		AND c.id = CASE WHEN d.covered_by ~ '^[0-9a-fA-F-]{36}$' THEN d.covered_by::uuid END
+	WHERE d.basis IS DISTINCT FROM 'not_applied' AND (d.basis IS DISTINCT FROM 'covered' OR c.id IS NOT NULL)
 	ORDER BY s.id
 ),
 per AS (

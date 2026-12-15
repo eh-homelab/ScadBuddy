@@ -1278,6 +1278,22 @@ describe('LibraryPage file details (#1031)', () => {
     expect(first).not.toHaveTextContent('Used before')
   })
 
+  it('says the spools used before could not be read when the read fails (#10637)', async () => {
+    server.use(
+      http.get('/api/v1/print-groups/:key/slot-spools', () =>
+        HttpResponse.json({ detail: 'boom' }, { status: 500 }),
+      ),
+    )
+    const { user } = renderPage(<LibraryPage />, { route: '/library' })
+    await user.click(await screen.findByTestId('library-open-89'))
+    const drawer = await screen.findByRole('dialog', { name: /bag-clip-/ })
+    const first = await within(await within(drawer).findByTestId('library-details-slots')).findByTestId('library-slot-1')
+    expect(await within(first).findByRole('link', { name: 'My PLA, slower' })).toBeInTheDocument()
+    expect(await within(first).findByTestId('library-slot-used-error')).toHaveTextContent(
+      'Could not read the spools used before.',
+    )
+  })
+
   it("opens a file's details from its card as a URL, which Back and Close leave", async () => {
     libraryPrints({ 89: [libraryPrint(89, 7001, 'completed'), libraryPrint(89, 7002, 'failed')] })
     const { user } = renderPage(

@@ -13,7 +13,8 @@ import { colourText, SPOOLS_SHOWN, spoolsOnHand } from './librarySlots'
  * names (linked, with its version, when it is one of ScadBuddy's presets) and the
  * spools on hand that match it, linked, with their grams left; and the spools this file's
  * prints used in that slot, from the filament ledger (Go core's area `print-groups`; the
- * row is left out where core does not serve it).
+ * row is left out where core does not serve it, and says it could not be read when the
+ * read fails).
  */
 export function LibrarySlots({ fileId, filaments }: { fileId: number; filaments: FilamentOptions }) {
   const slots = filaments.slots ?? []
@@ -55,13 +56,22 @@ export function LibrarySlots({ fileId, filaments }: { fileId: number; filaments:
               <dd className="min-w-0">
                 <SpoolList spools={onHand} />
               </dd>
-              {used.data?.served && (
+              {used.data?.served ? (
                 <>
                   <dt className="text-muted-foreground">Used before</dt>
                   <dd className="min-w-0">
                     <UsedList used={usedBySlot.get(slot.slot_id)} />
                   </dd>
                 </>
+              ) : (
+                used.error && (
+                  <>
+                    <dt className="text-muted-foreground">Used before</dt>
+                    <dd className="min-w-0 text-muted-foreground" data-testid="library-slot-used-error">
+                      Could not read the spools used before.
+                    </dd>
+                  </>
+                )
               )}
             </dl>
           </li>
