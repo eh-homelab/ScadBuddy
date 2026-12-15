@@ -96,17 +96,16 @@ async def ensure_builtin(
         try:
             return await _ensure_once(definitions, flow, move_triggers, check, wrote)
         except Exception:
-            if tried == REGISTER_TRIES:
-                log.exception(
-                    "could not register the built-in %s flow; tried %d times", flow.name, tried
-                )
-                return wrote.version
-            log.warning(
-                "could not register the built-in %s flow; trying again in %s s",
-                flow.name,
-                wait,
-                exc_info=True,
+            # #10652: once a try wrote the version, only the trigger move is still failing.
+            what = (
+                f"registered the built-in {flow.name} flow but could not move its triggers"
+                if wrote.version
+                else f"could not register the built-in {flow.name} flow"
             )
+            if tried == REGISTER_TRIES:
+                log.exception("%s; tried %d times", what, tried)
+                return wrote.version
+            log.warning("%s; trying again in %s s", what, wait, exc_info=True)
         await sleep(wait)
         wait *= 2
     return wrote.version

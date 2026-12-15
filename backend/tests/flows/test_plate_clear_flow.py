@@ -317,6 +317,33 @@ async def test_an_upgrade_whose_move_failed_counts_on_the_next_try(
 
 @pytest.mark.requires_postgres
 @pytest.mark.requires_git
+async def test_an_upgrade_whose_moves_all_failed_logs_the_version_as_registered(
+    tmp_path: Path, jobs: JobProjection, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#10652: when a try wrote the new version and every try failed to move the triggers,
+    each log line says the version was registered and only the move failed."""
+    definitions, triggers, trigger = await _old_with_trigger(tmp_path, jobs)
+    flow = plate_clear_flow()
+
+    async def move() -> int:
+        raise OSError("the database did not answer")
+
+    async def sleep(seconds: float) -> None:
+        pass
+
+    with caplog.at_level(logging.INFO, logger=flow.log.name):
+        assert await ensure_builtin(definitions, flow, move, sleep=sleep) is True
+    last = caplog.records[-1].getMessage()
+    assert "registered the built-in" in last and "could not move its triggers" in last
+    assert "could not register" not in caplog.text
+    moved = await triggers.get(trigger.id)
+    assert moved is not None
+    _, old = definitions.history.versions(NAME)
+    assert moved.definition_id == old.version_id
+
+
+@pytest.mark.requires_postgres
+@pytest.mark.requires_git
 async def test_a_grant_approved_later_moves_the_trigger_then(
     tmp_path: Path, jobs: JobProjection
 ) -> None:
