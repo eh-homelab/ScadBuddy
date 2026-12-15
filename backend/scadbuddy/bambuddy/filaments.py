@@ -206,7 +206,7 @@ class SpoolOption(BaseModel):
     #: The tray, as a person reads it ("AMS-A slot 1", "HT-A", "External"), on a native
     #: run's tray choices only.
     label: str | None = None
-    #: The tray's colour as a word ("blue", `trays.colour_word`), for "PLA blue in AMS-A
+    #: The tray's colour as a word ("blue", `colour_word`), for "PLA blue in AMS-A
     #: slot 1"; on a tray's choice only (a native run's, or `trays.tray_option`'s), as
     #: ``UnknownTray.colour_word``.
     colour_word: str | None = None

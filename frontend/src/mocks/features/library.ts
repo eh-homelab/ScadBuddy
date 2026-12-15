@@ -214,7 +214,7 @@ const uploads: LibraryEntry[] = []
 
 /**
  * #9876 — what the choices read adds to each slot: its colour as a word (`colour_word`) and
- * the preset the file names. Slot 1's is the mock's ScadBuddy preset 3, slot 2's no preset.
+ * the preset the file names. Slot 1's is the mock's ScadBuddy preset 3, slot 2's a name no ScadBuddy preset has.
  */
 const SLOT_FACTS: Record<number, Partial<SlotNeed>> = {
   1: { colour_word: 'blue', preset: 'My PLA, slower' },
