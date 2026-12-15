@@ -12,7 +12,7 @@ import pytest
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
-from scadbuddy.camera.timelapse_attach import timelapse_attach_activity
+from scadbuddy.camera.timelapse_attach import TIMELAPSE_ACTOR, timelapse_attach_activity
 from scadbuddy.entities.attachments import EntityAttachmentStore
 from scadbuddy.entities.refs import EntityRef
 from scadbuddy.entities.registry import EntityStore
@@ -87,6 +87,51 @@ async def test_the_timelapse_is_the_recordings_and_each_attempts(
     on_attempt = [a for a in shop.rows.attachments(order.id) if a.role == "timelapse"]
     assert sorted(a.sha256 for a in on_attempt) == sorted([first, second])
     assert {a.fulfilment_id for a in on_attempt} == {attempt.id}
+
+
+async def test_an_attempt_with_the_archives_timelapse_keeps_only_that_one(
+    shop: Shop,
+    pool: PgPool,
+    blobs: CachedBlobStore,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """#10656: an attempt whose recording stayed open past `OPEN_RECORDING_MAX` imported
+    the archive's timelapse; the recording's, made once it closed, is the recording's
+    alone, so the attempt has one timelapse."""
+    order, item, attempt = by_hand(shop)
+    recorded(pool, attempt.id)
+    recording = _recording(pool)
+    archived = await _kept(blobs, tmp_path, b"the archive's timelapse")
+    shop.lifecycle.add_attachment(
+        order.id,
+        item.id,
+        TIMELAPSE_ACTOR,
+        attachment_id="6a000000-0000-4000-8000-0000000000aa",
+        kind="video",
+        role="timelapse",
+        filename="archive.mp4",
+        media_type="video/mp4",
+        size_bytes=len(b"the archive's timelapse"),
+        sha256=archived,
+        blob_key=attachments.blob_key(archived),
+        caption="Attempt 1, Bambuddy archive 81",
+        fulfilment_id=attempt.id,
+        archive_id=81,
+        archive_media="timelapse",
+        source="archive",
+    )
+    store = EntityAttachmentStore(pool, EntityStore(pool))
+    attach = timelapse_attach_activity(lambda: blobs, lambda: store, lambda: shop.lifecycle)
+
+    made = await _kept(blobs, tmp_path, b"the recording's timelapse")
+    _made(pool, recording, made, len(b"the recording's timelapse"))
+    done = await ActivityEnvironment().run(attach, _ask(recording))
+
+    assert done["attempts"] == []
+    own = store.list(EntityRef("print_recording", recording))
+    assert [(a.role, a.sha256) for a in own] == [("timelapse", made)]
+    on_attempt = [a for a in shop.rows.attachments(order.id) if a.role == "timelapse"]
+    assert [(a.sha256, a.archive_media) for a in on_attempt] == [(archived, "timelapse")]
 
 
 async def test_a_timelapse_not_in_the_store_is_tried_again(

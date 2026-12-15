@@ -13,7 +13,9 @@ other recording writes nothing (``docs/security/trust-boundaries.md``).
 
 The recording gets the file as its one attachment of role ``timelapse``: an older one is
 deleted. Each order attempt the recording is linked to gets it too, unless the attempt has
-those bytes as a timelapse already. Every step may run again: the ids are the recording's
+those bytes as a timelapse already, or a copy of a Bambuddy archive's timelapse: an attempt
+whose recording stayed open past `OPEN_RECORDING_MAX` imports the archive's, and keeps that
+one (#10656). Every step may run again: the ids are the recording's
 and the bytes', so a second run finds the rows the first wrote."""
 
 from __future__ import annotations
@@ -153,6 +155,8 @@ def attach_on(
         if attempt is None or item is None:
             continue
         have = lifecycle.store.subject_attachments(fulfilment_subject(fulfilment_id))
+        if any(a.archive_media == "timelapse" for a in have):
+            continue
         if not any(a.sha256 == ask.sha256 and a.role == ROLE for a in have):
             lifecycle.add_attachment(
                 item.order_id,

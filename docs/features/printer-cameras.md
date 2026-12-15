@@ -495,7 +495,8 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   blob `attachment-<sha256>` and records it on the recording's row (`timelapse_sha256`,
   `timelapse_bytes`, `timelapse_frames`, `timelapse_parked`, `timelapse_filename`).
   `print_timelapse_attach` (Python, `camera/timelapse_attach.py`) makes it the recording's
-  one attachment of role `timelapse` and copies it onto each linked order attempt.
+  one attachment of role `timelapse` and copies it onto each linked order attempt that holds
+  no copy of a Bambuddy archive's timelapse.
   `print_timelapse_done` sets `done` and publishes `print.timelapse.produced` (`core/events.py`
   `PrintTimelapseProduced`) in the same transaction, on the recording's topics. A failed run
   sets `failed`.
@@ -525,7 +526,9 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   `OPEN_RECORDING_MAX` (a recorder that never closed it) no longer counts. An attempt with
   no recording, or whose recording's timelapse failed, had no run an hour after the end,
   stayed open past that bound, or was deleted with the recording, keeps the archive's; the
-  media sweep reads it again after that.
+  media sweep reads it again after that. An attempt that holds the archive's timelapse gets
+  no copy of the recording's, which a recording closed after that bound can still make
+  (#10656).
 - **The UI.** The recording's page and a print's History page ("Camera video") show the
   timelapse in a player under the video (`components/recordings/RecordingTimelapse.tsx`),
   with "Download timelapse", "Make the timelapse" (an ended print with layer changes and no

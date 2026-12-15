@@ -3650,7 +3650,8 @@ class OrderStore:
     def recording_timelapse(self, fulfilment_id: str, *, conn: Conn | None = None) -> bool:
         """Whether a print recording linked to the attempt makes its timelapse (#7331,
         #10626: ``RECORDING_TIMELAPSE``): one made, pending or running, or no run yet while
-        the recording is open or ended less than ``RECORDING_FRESH`` ago."""
+        the recording is open (started less than ``OPEN_RECORDING_MAX`` ago) or ended less
+        than ``RECORDING_FRESH`` ago."""
         with self._read(conn) as c:
             row = c.execute(
                 "SELECT EXISTS (SELECT 1 FROM print_recording_links l"
