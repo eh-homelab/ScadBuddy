@@ -37,8 +37,8 @@ const tools: Tool[] = [
 /**
  * Each old filament purchasing name and the generic tool it stands for. A new name for
  * `invoice_confirm` also goes in `backend/scadbuddy/api/flows.py` `BUILTIN_GRANT_TOOLS`, which
- * refuses a run grant of it, at a start or an approval, for any version but the built-in
- * invoice import's (a trigger's grant is not checked: #9866).
+ * refuses a grant of it for any version but the built-in invoice import's: a run's grant at a
+ * start, an approval or an inherit from its parent run, and a trigger's standing grant (#9866).
  */
 const ALIASES: Record<string, string> = {
   filament_supplier_list: 'supplier_list',

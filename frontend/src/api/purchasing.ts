@@ -224,8 +224,9 @@ export const INVOICE_IMPORT_FLOW = 'invoice-import'
 /**
  * Whether a flow version is the built-in's as the build wrote it: its `created_by` is the
  * `BuiltinFlow.author` the build registers (Ruling T8-4). Only such a version gets the import's
- * grant; the API refuses a run grant to any other, at a start or an approval (`api/flows.py`
- * `BUILTIN_GRANT_TOOLS`; a trigger's grant is not checked: #9866).
+ * grant; the API refuses such a grant to any other: a run's at a start, an approval or an
+ * inherit from its parent run, and a trigger's standing grant (`api/flows.py`
+ * `BUILTIN_GRANT_TOOLS`, #9866).
  */
 export function isBuiltinImportFlow(createdBy: Record<string, unknown>): boolean {
   return Object.keys(createdBy).length === 2 && createdBy['kind'] === 'builtin' && createdBy['name'] === INVOICE_IMPORT_FLOW

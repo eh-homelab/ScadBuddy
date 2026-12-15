@@ -440,6 +440,43 @@ def test_invoice_confirm_is_a_standing_grant_only_of_the_builtins_own_version(
     assert approved.json()["status"] == "approved"
 
 
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [("definition_id", "gone-version"), ("commit", "f" * 40)],
+    ids=["version-deleted", "script-missing"],
+)
+@pytest.mark.usefixtures("triggers")
+def test_a_grant_on_a_trigger_whose_version_is_gone_is_404_and_stores_nothing(
+    client: TestClient, pg_conninfo: str, column: str, value: str
+) -> None:
+    """#9866, #10670: a grant is checked against the trigger's pinned version, so a
+    trigger whose version was deleted, or whose script is gone from git, takes no grant,
+    at an attach or at an approval."""
+    definition = register(client, QUICK)
+    attached = create(client, definition["id"], AGENT)
+    requested = create(client, definition["id"], AGENT)
+    assert attach(client, requested["id"], grant({"fn": "queue_print"}), AGENT).status_code == 200
+    with psycopg.connect(pg_conninfo, autocommit=True) as conn:
+        if column == "definition_id":
+            conn.execute(
+                "UPDATE flow_triggers SET definition_id = %s WHERE id = ANY(%s)",
+                (value, [attached["id"], requested["id"]]),
+            )
+        else:
+            conn.execute(
+                "UPDATE workflow_definitions SET commit = %s WHERE id = %s",
+                (value, definition["id"]),
+            )
+    refused = attach(client, attached["id"], grant({"fn": "queue_print"}))
+    assert refused.status_code == 404, refused.text
+    assert refused.json()["detail"] == "No such flow."
+    assert view(client, attached["id"])["grant"] is None
+    approval = approve(client, requested["id"])
+    assert approval.status_code == 404, approval.text
+    assert approval.json()["detail"] == "No such flow."
+    assert view(client, requested["id"])["grant"]["status"] == "requested"
+
+
 @pytest.mark.usefixtures("triggers")
 def test_a_standing_grant_expires_within_30_days(client: TestClient) -> None:
     definition = register(client, WAITS)
