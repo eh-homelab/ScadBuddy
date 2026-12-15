@@ -486,6 +486,40 @@ def test_only_attempt_numbers_count_as_stopped_short(details: list[Any], short: 
     assert stopped_short(details) == short
 
 
+async def test_a_real_retry_reads_what_the_attempt_before_it_recorded(
+    client: Client, fake: Fake
+) -> None:
+    """#10681: on a real server the next attempt reads the details of the last heartbeat
+    `before_the_effect` sent, so an attempt that stopped before its effect lets the next
+    one run it; without them the next attempt would refuse as unconfirmed."""
+    attempts: list[int] = []
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {"checked": True}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        attempts.append(activity.info().attempt)
+        first_attempt_only("tried already")
+        with before_the_effect():
+            if activity.info().attempt == 1:
+                raise OSError("spool full")
+        return {"ran": True}
+
+    kind_check, kind_run = _kind_activities(
+        OperationKind(name="test", check=check, run=run, run_attempts=2)
+    )
+    queue = f"op-{uuid.uuid4().hex[:8]}"
+    async with Worker(
+        client,
+        task_queue=queue,
+        workflows=[OperationWorkflow],
+        activities=[kind_check, fake.insert, kind_run, fake.finish],
+    ):
+        answer = await start(client, queue, op_input(run_attempts=2))
+    assert attempts == [1, 2]
+    assert answer.operation is not None and answer.operation.result == {"ran": True}
+
+
 async def test_a_second_update_while_running_is_a_repeat_that_runs_nothing(
     client: Client, worker: str, fake: Fake
 ) -> None:

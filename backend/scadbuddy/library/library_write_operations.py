@@ -534,14 +534,15 @@ def library_write_kinds(state: Core, components: Components) -> list[OperationKi
         key = made_by("library_file_upload", request)
         if body.store == "blob":
             return await upload_blob_run(body, key, checked)
+        # Asked before the claim is opened, so a refusal leaves no file open (#10681).
+        native = await library.serving_native()
+        same_library(checked, native)
         try:
             # Streamed from the claim, never read whole: an upload may be 256 MB, and
             # this worker runs inside the API process.
             held = await asyncio.to_thread(ClaimStore(state.paths.claims).open, body.claim)
         except LookupError:
             raise ApiError(status.HTTP_409_CONFLICT, UPLOAD_GONE) from None
-        native = await library.serving_native()
-        same_library(checked, native)
         if native is not None:
             with held:
                 try:

@@ -909,6 +909,28 @@ def test_an_upload_whose_check_read_the_other_library_is_refused(
     assert made["filename"] == "switched.stl"
 
 
+def test_an_upload_refused_for_the_other_library_leaves_its_claim_closed(
+    native_client: TestClient, paths: DataPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10681: the refusal comes before the claim is opened, so no file is left open
+    until the collector finds it."""
+    name = ClaimStore(paths.claims).put(b"solid x\nendsolid x\n")
+    real_open = ClaimStore.open
+    opened: list[Any] = []
+
+    def tracked(self: ClaimStore, digest: str) -> Any:
+        held = real_open(self, digest)
+        opened.append(held)
+        return held
+
+    monkeypatch.setattr(ClaimStore, "open", tracked)
+    with pytest.raises(FinalApiError):
+        _upload_kind_run(
+            native_client, {"claim": name, "filename": "x.stl"}, {CHECKED_LIBRARY: "bambuddy"}
+        )
+    assert all(held.closed for held in opened)
+
+
 def test_a_copy_whose_check_read_the_other_library_is_refused(
     native_client: TestClient, uploaded: NativeFile
 ) -> None:
