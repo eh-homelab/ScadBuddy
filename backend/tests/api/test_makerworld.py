@@ -487,9 +487,10 @@ def test_an_import_tries_again_after_a_lost_worker_within_the_follow_budget(
 def test_an_import_run_again_answers_the_same_file_and_copies_nothing_twice(
     native_client: TestClient,
 ) -> None:
-    """#8734: a second attempt of one import (its first ended after the effect) gives
-    the same file: Bambuddy dedupes by the source URL, and the native copy skips bytes
-    it holds."""
+    """#8734: a second attempt of one import (its first ended after the effect) copies
+    nothing twice into the native library, which skips bytes it holds. Bambuddy's answer
+    is stubbed as ``was_existing``, so this test does not check Bambuddy's dedupe
+    (``makerworld/operations.py`` ``RUN_ATTEMPTS``)."""
     answers = iter([_imported(), _imported(was_existing=True)])
     route = respx.post(f"{API}/makerworld/import").mock(
         side_effect=lambda request: Response(200, json=next(answers))

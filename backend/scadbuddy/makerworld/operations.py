@@ -40,6 +40,16 @@ QUICK_FAILURE = 60.0
 #: Temporal's attempts of the run: another only after a lost worker or a crash, since a
 #: Bambuddy failure the run gave up on is final. A later attempt gets what is left of
 #: ``IMPORT_TIMEOUT``.
+#: After a heartbeat timeout on a worker that is still alive (``workflows/operation.py``
+#: ``heartbeat_timed_out``), the next attempt can call Bambuddy while the earlier call
+#: still runs there. Bambuddy's dedupe reads for the source URL and then inserts, with no
+#: lock and no unique constraint: ``import_instance`` and ``save_3mf_bytes_to_library``,
+#: https://github.com/maziggy/bambuddy/blob/2ddb5b51e2190813bea4bf9ce923fd1d1244c038/backend/app/api/routes/makerworld.py
+#: https://github.com/maziggy/bambuddy/blob/2ddb5b51e2190813bea4bf9ce923fd1d1244c038/backend/app/api/routes/library.py
+#: and ``LibraryFile.source_url``, indexed but not unique,
+#: https://github.com/maziggy/bambuddy/blob/2ddb5b51e2190813bea4bf9ce923fd1d1244c038/backend/app/models/library.py
+#: Two calls in flight together can then both save, and Bambuddy keeps two library files
+#: of the import. The native copy takes its locks, so ScadBuddy's library keeps one.
 RUN_ATTEMPTS = 3
 #: Bambuddy's download, then the copy into the native library, after two quick failures
 #: and their backoff (1 s, 2 s): 903 s. It bounds one attempt and all of them together
