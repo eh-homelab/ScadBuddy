@@ -91,15 +91,16 @@ async def ensure_builtin(
         return False
     log = flow.log
     wait = REGISTER_WAIT_S
+    wrote = _Wrote()
     for tried in range(1, REGISTER_TRIES + 1):
         try:
-            return await _ensure_once(definitions, flow, move_triggers, check)
+            return await _ensure_once(definitions, flow, move_triggers, check, wrote)
         except Exception:
             if tried == REGISTER_TRIES:
                 log.exception(
                     "could not register the built-in %s flow; tried %d times", flow.name, tried
                 )
-                return False
+                return wrote.version
             log.warning(
                 "could not register the built-in %s flow; trying again in %s s",
                 flow.name,
@@ -108,7 +109,15 @@ async def ensure_builtin(
             )
         await sleep(wait)
         wait *= 2
-    return False
+    return wrote.version
+
+
+@dataclass
+class _Wrote:
+    """Whether a try of :func:`ensure_builtin` wrote a version: a later try finds this
+    build's script newest and writes none (#10636)."""
+
+    version: bool = False
 
 
 async def _ensure_once(
@@ -116,6 +125,7 @@ async def _ensure_once(
     flow: BuiltinFlow,
     move_triggers: Callable[[], Awaitable[object]] | None,
     check: Check,
+    wrote: _Wrote,
 ) -> bool:
     """One try of :func:`ensure_builtin`; a failure raises."""
     log = flow.log
@@ -124,11 +134,12 @@ async def _ensure_once(
     # #5682).
     versions = await asyncio.to_thread(definitions.history.versions, flow.name)
     if versions:
-        upgraded = await _upgraded(definitions, flow, versions[0], check)
+        if await _upgraded(definitions, flow, versions[0], check):
+            wrote.version = True
         if move_triggers is not None:
             # Every start, so a start that stopped between the two still moves them.
             await move_triggers()
-        if upgraded:
+        if wrote.version:
             return True
         log.info("the built-in %s flow was not registered: the name has versions", flow.name)
         return False

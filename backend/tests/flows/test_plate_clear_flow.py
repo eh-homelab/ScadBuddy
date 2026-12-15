@@ -4,6 +4,7 @@ own block after a person said the plate is clear."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,6 +19,7 @@ from scadbuddy.flows.builtin import (
     REGISTER_TRIES,
     REGISTER_WAIT_S,
     ensure_builtin,
+    move_after_approval,
     move_builtin_triggers,
 )
 from scadbuddy.flows.definitions import FlowDefinitions
@@ -207,11 +209,15 @@ async def test_a_registration_that_keeps_failing_gives_up_after_its_tries() -> N
 OLD_SCRIPT = SCRIPT.replace('{"outcome": "no_block"}', '{"outcome": "nothing"}')
 
 
-@pytest.mark.requires_postgres
-@pytest.mark.requires_git
-async def test_a_new_version_moves_the_shops_trigger(tmp_path: Path, jobs: JobProjection) -> None:
-    """#9928: a trigger pins its version, so the upgrade moves the shop's trigger of the
-    unedited built-in to the new version, keeping its approved grant."""
+#: Who made and approved the shop's trigger.
+BROWSER = {"kind": "browser"}
+
+
+async def _old_with_trigger(
+    tmp_path: Path, jobs: JobProjection
+) -> tuple[FlowDefinitions, TriggerStore, Trigger]:
+    """An older build's version of the flow, and the shop's trigger of it with an approved
+    grant."""
     assert OLD_SCRIPT != SCRIPT
     definitions = FlowDefinitions(
         FlowHistory(tmp_path / "flows"), FlowStore(jobs.pool), FlowStates(jobs.pool)
@@ -230,7 +236,6 @@ async def test_a_new_version_moves_the_shops_trigger(tmp_path: Path, jobs: JobPr
     assert made is not None
     [old] = definitions.history.versions(NAME)
     triggers = TriggerStore(jobs.pool)
-    browser = {"kind": "browser"}
     trigger = await triggers.insert(
         Trigger.model_validate(
             {
@@ -243,17 +248,31 @@ async def test_a_new_version_moves_the_shops_trigger(tmp_path: Path, jobs: JobPr
                 ),
                 "overlap": "skip",
                 "paused": False,
-                "created_by": browser,
+                "created_by": BROWSER,
                 "created_at": datetime.now(UTC),
             }
         )
     )
+    await _approve(triggers, trigger)
+    return definitions, triggers, trigger
+
+
+async def _approve(triggers: TriggerStore, trigger: Trigger) -> None:
     spec = GrantSpec(
         expires_at=datetime.now(UTC) + timedelta(days=6),
         rules=[GrantRule(fn="tool", tool="confirm_plate_clear")],
     )
     seen = await asyncio.to_thread(triggers.live_hash, trigger)
-    assert await triggers.attach_grant(trigger.id, spec, "approved", browser, seen)
+    assert await triggers.attach_grant(trigger.id, spec, "approved", BROWSER, seen)
+
+
+@pytest.mark.requires_postgres
+@pytest.mark.requires_git
+async def test_a_new_version_moves_the_shops_trigger(tmp_path: Path, jobs: JobProjection) -> None:
+    """#9928: a trigger pins its version, so the upgrade moves the shop's trigger of the
+    unedited built-in to the new version, keeping its approved grant."""
+    definitions, triggers, trigger = await _old_with_trigger(tmp_path, jobs)
+    flow = plate_clear_flow()
 
     async def move() -> int:
         return await move_builtin_triggers(definitions, triggers, flow)
@@ -266,3 +285,57 @@ async def test_a_new_version_moves_the_shops_trigger(tmp_path: Path, jobs: JobPr
     assert (moved.definition_id, moved.notice) == (newest.version_id, None)
     grant = await triggers.current_grant(trigger.id)
     assert grant is not None and grant.status == "approved"
+
+
+@pytest.mark.requires_postgres
+@pytest.mark.requires_git
+async def test_an_upgrade_whose_move_failed_counts_on_the_next_try(
+    tmp_path: Path, jobs: JobProjection, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#10636: a try that wrote the new version and then failed to move the triggers is
+    tried again, and the start still says it wrote the version."""
+    definitions, triggers, trigger = await _old_with_trigger(tmp_path, jobs)
+    flow = plate_clear_flow()
+    failures = [OSError("the database did not answer")]
+
+    async def move() -> int:
+        if failures:
+            raise failures.pop()
+        return await move_builtin_triggers(definitions, triggers, flow)
+
+    async def sleep(seconds: float) -> None:
+        pass
+
+    with caplog.at_level(logging.INFO, logger=flow.log.name):
+        assert await ensure_builtin(definitions, flow, move, sleep=sleep) is True
+    assert "not registered" not in caplog.text
+    newest, _ = definitions.history.versions(NAME)
+    assert definitions.history.script_at(NAME, newest.commit) == SCRIPT
+    moved = await triggers.get(trigger.id)
+    assert moved is not None and moved.definition_id == newest.version_id
+
+
+@pytest.mark.requires_postgres
+@pytest.mark.requires_git
+async def test_a_grant_approved_later_moves_the_trigger_then(
+    tmp_path: Path, jobs: JobProjection
+) -> None:
+    """#10636: a plate-clear trigger left behind for want of an approved grant moves once a
+    person approves one, not only at the API's next start."""
+    definitions, triggers, trigger = await _old_with_trigger(tmp_path, jobs)
+    flow = plate_clear_flow()
+    await triggers.revoke_grant(trigger.id, "browser")
+
+    async def move() -> int:
+        return await move_builtin_triggers(definitions, triggers, flow)
+
+    assert await ensure_builtin(definitions, flow, move) is True
+    newest, old = definitions.history.versions(NAME)
+    left = await triggers.get(trigger.id)
+    assert left is not None and left.definition_id == old.version_id
+
+    await _approve(triggers, left)
+    await move_after_approval(definitions, triggers, left, (plate_clear_flow(),))
+    moved = await triggers.get(trigger.id)
+    assert moved is not None
+    assert (moved.definition_id, moved.notice) == (newest.version_id, None)
