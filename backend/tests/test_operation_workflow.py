@@ -151,7 +151,11 @@ async def worker(client: Client, fake: Fake) -> AsyncIterator[str]:
 
 
 def op_input(
-    *, run_attempts: int = 1, answer_running: bool = False, where: str = "Bambuddy"
+    *,
+    run_attempts: int = 1,
+    answer_running: bool = False,
+    where: str = "Bambuddy",
+    run_total_s: float | None = None,
 ) -> OperationInput:
     return OperationInput(
         kind="test",
@@ -159,6 +163,7 @@ def op_input(
         key=uuid.uuid4().hex,
         request={"archive_id": 5},
         run_attempts=run_attempts,
+        run_total_s=run_total_s,
         answer_running=answer_running,
         where=where,
     )
@@ -268,6 +273,31 @@ async def test_the_run_activity_takes_the_kinds_attempts(
                     timeout = scheduled.start_to_close_timeout.ToTimedelta().total_seconds()
                     attempts["check_timeout"] = int(timeout)
     assert attempts == {"run1": 1, "run3": 3, "check_timeout": 8, "run_heartbeat": 30}
+
+
+async def test_a_run_with_a_total_bound_bounds_all_its_attempts(
+    client: Client, worker: str, fake: Fake
+) -> None:
+    """#8734: a kind's ``run_total`` is the run's schedule-to-close, behind its patch; a
+    run without one schedules none and records no marker."""
+    bounds: dict[str, float] = {}
+    markers: dict[str, int] = {}
+    for name, total in (("bounded", 120.0), ("unbounded", None)):
+        arg = op_input(run_attempts=3, run_total_s=total)
+        await start(client, worker, arg)
+        await ended(client, arg)
+        history = await client.get_workflow_handle(f"op-{arg.kind}-{arg.key}").fetch_history()
+        markers[name] = sum(
+            e.event_type == EventType.EVENT_TYPE_MARKER_RECORDED for e in history.events
+        )
+        for event in history.events:
+            if event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED:
+                scheduled = event.activity_task_scheduled_event_attributes
+                if scheduled.activity_type.name == "op.test.run":
+                    timeout = scheduled.schedule_to_close_timeout.ToTimedelta()
+                    bounds[name] = timeout.total_seconds()
+    assert bounds == {"bounded": 120.0, "unbounded": 0.0}
+    assert markers == {"bounded": 1, "unbounded": 0}
 
 
 async def test_a_retryable_effect_failure_is_tried_again_and_records_the_last_problem(

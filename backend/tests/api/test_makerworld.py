@@ -28,6 +28,9 @@ from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.makerworld.imports import DEFAULT_FOLDER, import_model
 from scadbuddy.makerworld.models import MakerWorldImported, MakerWorldImportRequest
+from scadbuddy.makerworld.operations import IMPORT_TIMEOUT, IMPORT_TRIES, KIND
+from scadbuddy.operations.component import OPERATIONS
+from scadbuddy.operations.kinds import FinalApiError
 from scadbuddy.print_library.copy_store import LibraryCopyStore
 from scadbuddy.print_library.ids import is_native_id
 from scadbuddy.print_library.native import NativeLibrary
@@ -458,6 +461,59 @@ def test_an_import_tries_a_quick_failure_again(bambuddy_client: TestClient) -> N
     )
     assert answer.status_code == 200, answer.text
     assert route.call_count == 2
+
+
+def _import_kind_run(client: TestClient, request: dict[str, Any]) -> dict[str, Any]:
+    state = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    kind = state.components.get(OPERATIONS).kinds[KIND]
+    assert client.portal is not None
+    result: dict[str, Any] = client.portal.call(kind.run, request, {})
+    return result
+
+
+def test_an_import_tries_again_after_a_lost_worker_within_the_follow_budget(
+    native_client: TestClient,
+) -> None:
+    """#8734: Temporal tries the run again after a lost worker, and every attempt
+    together stays inside ``IMPORT_TIMEOUT``, so the browser's follow still outlasts it."""
+    state = getattr(native_client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    kind = state.components.get(OPERATIONS).kinds[KIND]
+    assert kind.run_attempts > 1
+    assert kind.run_total == IMPORT_TIMEOUT
+    assert kind.run_timeout is not None and kind.run_timeout <= kind.run_total
+
+
+@respx.mock
+def test_an_import_run_again_answers_the_same_file_and_copies_nothing_twice(
+    native_client: TestClient,
+) -> None:
+    """#8734: a second attempt of one import (its first ended after the effect) gives
+    the same file: Bambuddy dedupes by the source URL, and the native copy skips bytes
+    it holds."""
+    answers = iter([_imported(), _imported(was_existing=True)])
+    route = respx.post(f"{API}/makerworld/import").mock(
+        side_effect=lambda request: Response(200, json=next(answers))
+    )
+    _bambuddy_file()
+    request = {"model_id": 123, "profile_id": 77, "bambuddy_folder_id": 31}
+    first = _import_kind_run(native_client, request)
+    again = _import_kind_run(native_client, request)
+    assert route.call_count == 2
+    assert again["library_file_id"] == first["library_file_id"]
+    assert again["copied"] is False
+    assert len(_native(native_client).rows.files_by_sha256([DIGEST])) == 1
+
+
+@respx.mock
+def test_an_import_whose_tries_failed_is_final(bambuddy_client: TestClient) -> None:
+    """#8734: a Bambuddy failure the run gave up on is not tried again by Temporal: only
+    a lost worker or a crash is."""
+    route = respx.post(f"{API}/makerworld/import").mock(
+        return_value=Response(502, json={"detail": "bad gateway"})
+    )
+    with pytest.raises(FinalApiError):
+        _import_kind_run(bambuddy_client, {"model_id": 123})
+    assert route.call_count == IMPORT_TRIES
 
 
 @respx.mock

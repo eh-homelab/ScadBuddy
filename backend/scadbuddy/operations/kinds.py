@@ -52,6 +52,10 @@ class OperationKind:
     queue: Queue = "bambuddy"
     #: How long one run may take; the workflow's ``RUN_TIMEOUT`` when None.
     run_timeout: timedelta | None = None
+    #: How long all the run's attempts together may take, retries and their backoff
+    #: included (Temporal's schedule-to-close), so a kind with a fixed time budget can
+    #: still try again after a lost worker. No bound of its own when None.
+    run_total: timedelta | None = None
     #: What to check before repeating an effect that may have happened ("Check
     #: Bambuddy ..."); its queue's ``WHERE`` when left empty, so never empty once made.
     where: str = ""

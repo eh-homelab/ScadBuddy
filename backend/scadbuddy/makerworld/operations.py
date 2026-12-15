@@ -23,7 +23,7 @@ from scadbuddy.bambuddy.errors import is_transient
 from scadbuddy.core.problems import ApiError
 from scadbuddy.makerworld.imports import FOLDER_ON_BAMBUDDY, import_model
 from scadbuddy.makerworld.models import MakerWorldImportRequest
-from scadbuddy.operations.kinds import KindsBuild, OperationKind
+from scadbuddy.operations.kinds import FinalApiError, KindsBuild, OperationKind
 from scadbuddy.print_library.component import PRINT_LIBRARY
 from scadbuddy.print_library.copy_store import LibraryCopyStore
 
@@ -37,11 +37,15 @@ KIND = "makerworld_import"
 #: download that ran out of time would only run out of time again.
 IMPORT_TRIES = 3
 QUICK_FAILURE = 60.0
+#: Temporal's attempts of the run: another only after a lost worker or a crash, since a
+#: Bambuddy failure the run gave up on is final. A later attempt gets what is left of
+#: ``IMPORT_TIMEOUT``.
+RUN_ATTEMPTS = 3
 #: Bambuddy's download, then the copy into the native library, after two quick failures
-#: and their backoff (1 s, 2 s): 903 s. Temporal runs it once (a lost run is not tried
-#: again), so with the run's ``CANCEL_GRACE`` (30 s) and the reconciler's
-#: ``LOST_RUN_INTERVAL`` (300 s, ``main.py``) it ends within 1233 s, under the browser's
-#: ``operationFollowMs`` (1260 s, frontend ``client.ts``).
+#: and their backoff (1 s, 2 s): 903 s. It bounds one attempt and all of them together
+#: (``run_total``), so with the run's ``CANCEL_GRACE`` (30 s) and the reconciler's
+#: ``LOST_RUN_INTERVAL`` (300 s, ``main.py``) the import ends within 1233 s, under the
+#: browser's ``operationFollowMs`` (1260 s, frontend ``client.ts``).
 IMPORT_TIMEOUT = (
     timedelta(seconds=MAKERWORLD_IMPORT_TIMEOUT)
     + timedelta(minutes=3)
@@ -102,7 +106,7 @@ def _kinds(core: Core, components: Components) -> list[OperationKind]:
                     )
             except ApiError as error:
                 if attempt == IMPORT_TRIES or not _try_again(error, loop.time() - began):
-                    raise
+                    raise FinalApiError.of(error) from error
                 await asyncio.sleep(attempt)
                 continue
             dumped: dict[str, Any] = imported.model_dump(mode="json")
@@ -115,7 +119,9 @@ def _kinds(core: Core, components: Components) -> list[OperationKind]:
             check,
             run,
             queue="library",
+            run_attempts=RUN_ATTEMPTS,
             run_timeout=IMPORT_TIMEOUT,
+            run_total=IMPORT_TIMEOUT,
             where="Bambuddy's library and ScadBuddy's library",
         )
     ]
