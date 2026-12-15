@@ -443,39 +443,69 @@ class SpoolTypeStore:
         type has other presets; ``None`` for no such type."""
         return self._replace_presets(type_id, rows, actor=actor, only_if_none=True)
 
-    def system_offers(self, type_ids: Sequence[UUID]) -> set[tuple[UUID, str, str]]:
+    def system_offers(self, type_ids: Sequence[UUID]) -> dict[tuple[UUID, str, str], str | None]:
         """The keys (type, printer model, nozzle) the system presets sweep has offered a
-        preset for (`filament_system_preset_offers`, #10431)."""
+        preset for (`filament_system_preset_offers`, #10431), each with the system filament
+        id it offered (#10641; ``None`` for an offer that names none, which counts for
+        every filament)."""
         if not type_ids:
-            return set()
+            return {}
         with self._pool.connection() as conn:
             rows = conn.execute(
-                "SELECT type_id, printer_model, nozzle_diameter"
+                "SELECT type_id, printer_model, nozzle_diameter, fila_id"
                 " FROM filament_system_preset_offers WHERE type_id = ANY(%s)",
                 (list(type_ids),),
             ).fetchall()
-        return {(r["type_id"], r["printer_model"], r["nozzle_diameter"]) for r in rows}
+        return {
+            (r["type_id"], r["printer_model"], r["nozzle_diameter"]): r["fila_id"] for r in rows
+        }
 
-    def offer_system_presets(self, type_id: UUID, rows: _Presets, *, actor: str) -> int | None:
-        """Each of ``rows`` whose key was never offered, under the type's row lock in one
-        transaction: written when the type has no preset of that key, kept out when it has
-        one, and recorded as offered either way, so a later sweep never writes that key
-        again. The number of rows written; ``None`` for no such type."""
+    def offer_system_presets(
+        self, type_id: UUID, fila_id: str, rows: _Presets, *, actor: str
+    ) -> int | None:
+        """Each of ``rows``, the presets of the system filament ``fila_id``, whose key was
+        never offered for that filament, under the type's row lock in one transaction. A key
+        with no preset gets the row. A key that holds the preset an offer of another
+        filament wrote gets the row in its place (#10641: the type's material or subtype
+        changed). A key that holds any other preset keeps it. Each key is recorded as
+        offered for ``fila_id`` either way, with the preset written, so a later sweep
+        writes it again only for another filament. An offer that names no filament counts
+        for every one. The number of rows written; ``None`` for no such type."""
         with self._orders.transaction() as conn:
             if self._row(conn, type_id, lock=True) is None:
                 return None
             held = {
-                (r["printer_model"], r["nozzle_diameter"])
+                (r["printer_model"], r["nozzle_diameter"]): r["slicer_filament"]
                 for r in conn.execute(
-                    "SELECT printer_model, nozzle_diameter FROM filament_spool_type_presets"
-                    " WHERE type_id = %s UNION SELECT printer_model, nozzle_diameter"
-                    " FROM filament_system_preset_offers WHERE type_id = %s",
-                    (type_id, type_id),
+                    "SELECT printer_model, nozzle_diameter, slicer_filament"
+                    " FROM filament_spool_type_presets WHERE type_id = %s",
+                    (type_id,),
                 ).fetchall()
             }
-            fresh = [row for row in rows if (row.printer_model, row.nozzle_diameter) not in held]
+            offers = {
+                (r["printer_model"], r["nozzle_diameter"]): r
+                for r in conn.execute(
+                    "SELECT printer_model, nozzle_diameter, fila_id, slicer_filament"
+                    " FROM filament_system_preset_offers WHERE type_id = %s",
+                    (type_id,),
+                ).fetchall()
+            }
+            added: _Presets = []
+            replaced: _Presets = []
+            kept: _Presets = []
+            for row in rows:
+                key = (row.printer_model, row.nozzle_diameter)
+                offer = offers.get(key)
+                if offer is not None and offer["fila_id"] in (None, fila_id):
+                    continue
+                if key not in held:
+                    added.append(row)
+                elif offer is not None and held[key] == offer["slicer_filament"]:
+                    replaced.append(row)
+                else:
+                    kept.append(row)
             with list_edit(conn, type_id, "presets", actor):
-                for row in fresh:
+                for row in added:
                     conn.execute(
                         "INSERT INTO filament_spool_type_presets (type_id, printer_model,"
                         " nozzle_diameter, slicer_filament, slicer_filament_name)"
@@ -488,13 +518,35 @@ class SpoolTypeStore:
                             row.slicer_filament_name,
                         ),
                     )
-            for row in rows:
+                for row in replaced:
+                    conn.execute(
+                        "UPDATE filament_spool_type_presets SET slicer_filament = %s,"
+                        " slicer_filament_name = %s WHERE type_id = %s AND printer_model = %s"
+                        " AND nozzle_diameter = %s",
+                        (
+                            row.slicer_filament,
+                            row.slicer_filament_name,
+                            type_id,
+                            row.printer_model,
+                            row.nozzle_diameter,
+                        ),
+                    )
+            for row, wrote in [(r, True) for r in added + replaced] + [(r, False) for r in kept]:
                 conn.execute(
                     "INSERT INTO filament_system_preset_offers (type_id, printer_model,"
-                    " nozzle_diameter) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
-                    (type_id, row.printer_model, row.nozzle_diameter),
+                    " nozzle_diameter, fila_id, slicer_filament) VALUES (%s, %s, %s, %s, %s)"
+                    " ON CONFLICT (type_id, printer_model, nozzle_diameter) DO UPDATE SET"
+                    " fila_id = EXCLUDED.fila_id, slicer_filament = EXCLUDED.slicer_filament,"
+                    " offered_at = now()",
+                    (
+                        type_id,
+                        row.printer_model,
+                        row.nozzle_diameter,
+                        fila_id,
+                        row.slicer_filament if wrote else None,
+                    ),
                 )
-            return len(fresh)
+            return len(added) + len(replaced)
 
     def _replace_presets(
         self, type_id: UUID, rows: _Presets, *, actor: str, only_if_none: bool

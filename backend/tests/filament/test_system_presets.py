@@ -51,7 +51,7 @@ class FakeTypes:
 
     def __init__(self, names: dict[UUID, TypeIdentity]) -> None:
         self.names = names
-        self.offered: set[tuple[UUID, str, str]] = set()
+        self.offered: dict[tuple[UUID, str, str], str | None] = {}
         self.rows: dict[UUID, list[TypePreset]] = {}
         self.writes: list[tuple[UUID, str]] = []
 
@@ -59,15 +59,15 @@ class FakeTypes:
         assert type_ids is None
         return dict(self.names)
 
-    def system_offers(self, type_ids: Sequence[UUID]) -> set[tuple[UUID, str, str]]:
-        return {key for key in self.offered if key[0] in type_ids}
+    def system_offers(self, type_ids: Sequence[UUID]) -> dict[tuple[UUID, str, str], str | None]:
+        return {key: fila for key, fila in self.offered.items() if key[0] in type_ids}
 
     def offer_system_presets(
-        self, type_id: UUID, rows: list[TypePreset], *, actor: str
+        self, type_id: UUID, fila_id: str, rows: list[TypePreset], *, actor: str
     ) -> int | None:
         self.writes.append((type_id, actor))
         for row in rows:
-            self.offered.add((type_id, row.printer_model, row.nozzle_diameter))
+            self.offered[(type_id, row.printer_model, row.nozzle_diameter)] = fila_id
         self.rows.setdefault(type_id, []).extend(rows)
         return len(rows)
 
@@ -98,16 +98,30 @@ def test_a_failed_write_is_logged_and_the_rest_go_on(catalogue: Catalogue) -> No
 
     class Refusing(FakeTypes):
         def offer_system_presets(
-            self, type_id: UUID, rows: list[TypePreset], *, actor: str
+            self, type_id: UUID, fila_id: str, rows: list[TypePreset], *, actor: str
         ) -> int | None:
             if type_id == bad:
                 raise RuntimeError("refused")
-            return super().offer_system_presets(type_id, rows, actor=actor)
+            return super().offer_system_presets(type_id, fila_id, rows, actor=actor)
 
     types = Refusing({bad: pla, good: pla})
 
     assert sweep_system_presets(types, TARGETS, catalogue) == 1
     assert list(types.rows) == [good]
+
+
+@pytest.mark.parametrize(("offered", "again"), [("GFG02", True), (None, False)])
+def test_a_key_offered_for_another_filament_is_offered_again(
+    catalogue: Catalogue, offered: str | None, again: bool
+) -> None:
+    """#10641: the type's material or subtype changed since the offer. An offer made before
+    offers named their filament counts for every one."""
+    bambu = uuid4()
+    types = FakeTypes({bambu: TypeIdentity("Bambu Lab", "PLA", "Basic")})
+    types.offered[(bambu, H2C, "0.4")] = offered
+
+    assert sweep_system_presets(types, TARGETS, catalogue) == (1 if again else 0)
+    assert types.offered[(bambu, H2C, "0.4")] == ("GFA00" if again else None)
 
 
 def _type(store: SpoolTypeStore, code: str, **names: str) -> UUID:
@@ -123,15 +137,84 @@ def test_an_offer_writes_only_keys_with_no_preset_and_never_again(pg_pool: PgPoo
     store.set_presets(type_id, [own], actor="ann")
 
     offered = [_preset(type_id, "0.4"), _preset(type_id, "0.6")]
-    assert store.offer_system_presets(type_id, offered, actor=SYSTEM_ACTOR) == 1
+    assert store.offer_system_presets(type_id, "GFA00", offered, actor=SYSTEM_ACTOR) == 1
     assert store.presets(type_id) == [_preset(type_id, "0.4"), own]
-    assert store.system_offers([type_id]) == {(type_id, H2C, "0.4"), (type_id, H2C, "0.6")}
+    assert store.system_offers([type_id]) == {
+        (type_id, H2C, "0.4"): "GFA00",
+        (type_id, H2C, "0.6"): "GFA00",
+    }
 
     # A person deletes the system preset: a later offer leaves the key empty.
     store.set_presets(type_id, [own], actor="ann")
-    assert store.offer_system_presets(type_id, offered, actor=SYSTEM_ACTOR) == 0
+    assert store.offer_system_presets(type_id, "GFA00", offered, actor=SYSTEM_ACTOR) == 0
     assert store.presets(type_id) == [own]
-    assert store.offer_system_presets(uuid4(), offered, actor=SYSTEM_ACTOR) is None
+    assert store.offer_system_presets(uuid4(), "GFA00", offered, actor=SYSTEM_ACTOR) is None
+
+
+PETG_H2C = "Bambu PETG HF @BBL H2C"
+
+
+@pytest.mark.requires_postgres
+def test_another_filament_replaces_only_the_presets_the_sweep_wrote(pg_pool: PgPool) -> None:
+    """#10641: the type's material or subtype changed to name another system filament."""
+    store = SpoolTypeStore(pg_pool)
+    type_id = _type(store, "PLA-B", brand_name="Bambu Lab", material_name="PLA")
+    keys = ["0.2", "0.4", "0.6"]
+    assert (
+        store.offer_system_presets(
+            type_id, "GFA00", [_preset(type_id, n) for n in keys], actor=SYSTEM_ACTOR
+        )
+        == 3
+    )
+    # A person sets their own preset at 0.4 and deletes the one at 0.6.
+    mine = _preset(type_id, "0.4", "Mine")
+    store.set_presets(type_id, [_preset(type_id, "0.2"), mine], actor="ann")
+
+    petg = [_preset(type_id, n, PETG_H2C) for n in keys]
+    assert store.offer_system_presets(type_id, "GFG02", petg, actor=SYSTEM_ACTOR) == 2
+    assert store.presets(type_id) == [_preset(type_id, "0.2", PETG_H2C), mine, petg[2]]
+    assert set(store.system_offers([type_id]).values()) == {"GFG02"}
+
+    # Back to the first filament: the keys the sweep wrote take it again.
+    first = [_preset(type_id, n) for n in keys]
+    assert store.offer_system_presets(type_id, "GFA00", first, actor=SYSTEM_ACTOR) == 2
+    assert store.presets(type_id) == [first[0], mine, first[2]]
+
+
+@pytest.mark.requires_postgres
+def test_a_profile_fetch_import_after_an_offer_stands(pg_pool: PgPool) -> None:
+    """#10641: a 3DFP import replaces an offered key's preset (`merge_presets`); no later
+    offer writes over it, for the same filament or another."""
+    store = SpoolTypeStore(pg_pool)
+    type_id = _type(store, "PLA-B", brand_name="Bambu Lab", material_name="PLA")
+    assert store.offer_system_presets(type_id, "GFA00", [_preset(type_id)], actor=SYSTEM_ACTOR)
+    imported = _preset(type_id, "0.4", "Imported PLA @BBL H2C")
+    with pg_pool.connection() as conn:
+        SpoolTypeStore.merge_presets(conn, type_id, [imported])
+
+    for fila, name in (("GFA00", PLA_H2C), ("GFG02", PETG_H2C)):
+        offered = [_preset(type_id, "0.4", name)]
+        assert store.offer_system_presets(type_id, fila, offered, actor=SYSTEM_ACTOR) == 0
+        assert store.presets(type_id) == [imported]
+
+
+@pytest.mark.requires_postgres
+def test_an_offer_from_before_the_filament_was_recorded_counts_for_every_one(
+    pg_pool: PgPool,
+) -> None:
+    store = SpoolTypeStore(pg_pool)
+    type_id = _type(store, "PLA-B", brand_name="Bambu Lab", material_name="PLA")
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO filament_system_preset_offers (type_id, printer_model, nozzle_diameter)"
+            " VALUES (%s, %s, '0.4')",
+            (type_id, H2C),
+        )
+
+    assert store.system_offers([type_id]) == {(type_id, H2C, "0.4"): None}
+    petg = [_preset(type_id, "0.4", PETG_H2C)]
+    assert store.offer_system_presets(type_id, "GFG02", petg, actor=SYSTEM_ACTOR) == 0
+    assert store.presets(type_id) == []
 
 
 @pytest.mark.requires_postgres

@@ -1334,8 +1334,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   is a gap with its reason, `FilaPresetsDone.gaps`), and no presets, checked under the type's row
   lock (`types.py` `set_presets_if_none`, #8774); a failure of that step never fails the confirm.
   The housekeeping sweep `SYSTEM_PRESETS_SWEEP` (`filament/system_presets.py`, both Schedules)
-  gives every Bambu Lab type the rest: each printer model and nozzle never offered, written only
-  where the type has no preset and recorded in `filament_system_preset_offers`
+  gives every Bambu Lab type whose material and subtype name a system filament (`bambu_system.py`
+  `system_fila_id`) the rest: each printer model and nozzle never offered for that filament,
+  written only where the type has no preset, or where the preset is one an offer of another
+  filament wrote and no one changed since (#10641), and recorded in
+  `filament_system_preset_offers` with the filament and the preset written
   (`SpoolTypeStore.offer_system_presets`). Every
   refusal is a 409 with Go's code and message. `invoice_money.py` keeps `unit_cost`
   only, for the spool page (#9301; the tax, shipping and per-kg arithmetic is Go's), and

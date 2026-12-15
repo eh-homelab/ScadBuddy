@@ -325,8 +325,11 @@ activity's answer names it with the reason. Any other Bambu Lab type gets them t
 housekeeping sweep `housekeeping_offer_system_presets` on both Schedules
 (`backend/scadbuddy/filament/system_presets.py`): a type made by hand, a type that was there
 before, and a printer of a new model, each within the prune interval. The sweep writes a
-printer model and nozzle once, only where the type has no preset, and records it in
-`filament_system_preset_offers`, so a preset a person sets or deletes stays as they left it.
+printer model and nozzle once per system filament, only where the type has no preset, and
+records it in `filament_system_preset_offers` with that filament, so a preset a person sets or
+deletes stays as they left it. When a type's material or subtype changes to name another system
+filament, the sweep offers that filament's presets: a key the sweep filled and no one changed
+since takes the new preset, and an empty key gets it.
 
 ### Receive by RFID
 
