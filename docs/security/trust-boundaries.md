@@ -145,8 +145,13 @@ from its input. It takes an id, reads the rest from rows its own service wrote, 
 the row's state first; or its input and answer are sealed under a key that no untrusted pod
 holds. Examples:
 
-- `camera_presign`, `camera_export` and `camera_timelapse` are sealed under
+- `camera_presign`, `camera_export`, `camera_timelapse` and `camera_still` are sealed under
   `SCADBUDDY_CAMERA_PRESIGN_KEY` (`backend/scadbuddy/camera/presign_seal.py`).
+- A printer's camera still (#9925, `tools/go/core/internal/printrecordings/still.go`): core's
+  `camera_still_keep` takes only the printer's id. It reads the segment from
+  `camera_segments`, checks the recorder's file against the hash and size in the sealed
+  answer, and names the blob by its bytes' hash. A rogue start can only make that printer's
+  still of its newest footage.
 - A print's timelapse (#7331, `tools/go/core/internal/printrecordings/timelapse.go`): the
   steps of the workflow `PrintTimelapse` take only the recording's id and the run's id.
   Only the authenticated route sets a timelapse `pending`, with a new run id

@@ -8,6 +8,8 @@ Standalone Activity on this queue (`tools/go/core/internal/printrecordings`).
 - `camera_timelapse` (#7331): one frame per layer change into an H.264 MP4 in the bucket,
   once per `timelapse_id`, and a GET of it signed (`timelapse.py`); core copies it into the
   blob store.
+- `camera_still` (#9925): the first frame of one segment as a JPEG in the bucket, once per
+  `still_id`, and a GET of it signed (`still.py`); core keeps it as a blob.
 
 Any Temporal client of the namespace can start an activity here, so each takes only a request
 sealed under the key core and the recorders share, and seals its answer (`presign_seal.py`,
@@ -48,6 +50,7 @@ from scadbuddy.camera.presign_seal import (
     EXPORT,
     MAX_SKEW_S,
     PRESIGN,
+    STILL,
     TIMELAPSE,
     Purpose,
     SealRefusedError,
@@ -56,6 +59,7 @@ from scadbuddy.camera.presign_seal import (
     seal_response,
 )
 from scadbuddy.camera.settings import RecorderSettings
+from scadbuddy.camera.still import STILL_DIR, made_still, make_still, still_key
 from scadbuddy.camera.timelapse import Segment, build_timelapse
 from scadbuddy.camera.uploads import Uploader
 
@@ -147,6 +151,19 @@ class TimelapseInput(BaseModel):
     layers: list[int] = Field(min_length=1, max_length=MAX_LAYERS)
     fps: int = Field(ge=1, le=120)
     filename: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.mp4$")
+    expires_s: int = Field(ge=1, le=MAX_URL_LIFE_S)
+    issued_at: int
+
+
+class StillInput(BaseModel):
+    """A still of one segment, ``<dir><name>.mp4``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: core's hash of the segment's key: one still per segment, so a retry reuses it.
+    still_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    dir: str = Field(max_length=1024)
+    name: str = Field(max_length=64)
     expires_s: int = Field(ge=1, le=MAX_URL_LIFE_S)
     issued_at: int
 
@@ -327,6 +344,44 @@ class CameraActivities:
         url, expires_at = await self._signed_get(target, ask.filename, ask.expires_s)
         answer = {"url": url, "expires_at": expires_at, "built": built, **made}
         return {"v": 1, "sealed": seal_response(key, nonce, answer, purpose=TIMELAPSE)}
+
+    @activity.defn(name="camera_still")
+    async def still(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """The segment's still (#9925): made once per `still_id`, kept for a day
+        (`export.EXPORT_KEEP`) for core to copy, and a GET of it signed for `expires_s`."""
+        settings = self._settings
+        key, nonce, ask = self._opened(raw, StillInput, STILL, "a still request")
+        folder = self._folder(ask.dir)
+        if not SEGMENT_NAME.fullmatch(ask.name):
+            raise _invalid("the name is not one of the recorder's segments")
+        bucket = settings.camera_s3_bucket
+        target = still_key(settings.camera_s3_prefix, ask.still_id)
+        client = await self.client()
+        made = await made_still(client, bucket, target)
+        built = False
+        if made is None:
+            try:
+                await sweep_exports(
+                    client, bucket, settings.camera_s3_prefix, datetime.now(UTC), STILL_DIR
+                )
+            except Exception as error:
+                logger.warning("the still sweep failed: %s", type(error).__name__)
+            try:
+                jpeg = await make_still(self._ffmpeg, self._signed_urls(folder, [ask.name])[0])
+            except ExportFailedError as failure:
+                raise ApplicationError(str(failure), type="still_failed") from None
+            made = {"sha256": hashlib.sha256(jpeg).hexdigest(), "bytes": len(jpeg)}
+            await client.put_object(
+                Bucket=bucket,
+                Key=target,
+                Body=jpeg,
+                ContentType="image/jpeg",
+                Metadata={name: str(value) for name, value in made.items()},
+            )
+            built = True
+        url, expires_at = await self._signed_get(target, "still.jpg", ask.expires_s)
+        answer = {"url": url, "expires_at": expires_at, "built": built, **made}
+        return {"v": 1, "sealed": seal_response(key, nonce, answer, purpose=STILL)}
 
     async def _make_timelapse(
         self, client: S3Client, target: str, folder: str, ask: TimelapseInput

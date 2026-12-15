@@ -296,12 +296,15 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	}
 	// A print's timelapse (#7331) runs core's workflow PrintTimelapse on the library-run
 	// worker, its attach step on the API's library queue.
+	// A printer's camera still (#9925) is core's activity camera_still_keep on the same worker.
 	timelapses := printRecordingsArea && temporal != nil && presignKey != nil
+	var cameraSigner *printrecordings.CameraSigner
 	if timelapses {
-		options = append(options, withFootage(&printrecordings.CameraSigner{
+		cameraSigner = &printrecordings.CameraSigner{
 			Client: temporalClient, Queue: temporal.CameraQueue, Key: presignKey,
 			WorkflowQueue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.LibraryQueue,
-		}))
+		}
+		options = append(options, withFootage(cameraSigner))
 	}
 	if fleetArea && temporal != nil {
 		options = append(options, withFleetContinues(fleet.TemporalContinues{Client: temporalClient, Queue: temporal.FleetQueue}))
@@ -315,6 +318,10 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		<-ctx.Done()
 		hub.Close()
 	}()
+	if cameraSigner != nil {
+		// A task that opens with a camera block asks for the printer's still (#9925).
+		go printrecordings.WatchTaskStills(ctx, hub, pool, cameraSigner)
+	}
 	if env("SCADBUDDY_SERVICE_BOOTSTRAP_DIR") == "" {
 		// Said once at start (#8175): with no directory, no machine has its proof file.
 		slog.Warn("SCADBUDDY_SERVICE_BOOTSTRAP_DIR is unset: core refuses, and revokes, every " +
@@ -402,8 +409,13 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			w.RegisterWorkflowWithOptions(libraryrun.Workflow, workflow.RegisterOptions{Name: libraryrun.WorkflowName})
 			printbatch.Register(w)
 			if timelapses {
+				blobs := blobstore.New(pool, keys, blobEnv, tel)
 				printrecordings.RegisterTimelapse(w, &printrecordings.TimelapseActivities{
-					Pool: pool, Blobs: blobstore.New(pool, keys, blobEnv, tel), Client: temporalClient,
+					Pool: pool, Blobs: blobs, Client: temporalClient,
+					CameraQueue: temporal.CameraQueue, Key: presignKey,
+				})
+				printrecordings.RegisterStill(w, &printrecordings.StillActivities{
+					Pool: pool, Blobs: blobs, Client: temporalClient,
 					CameraQueue: temporal.CameraQueue, Key: presignKey,
 				})
 			}

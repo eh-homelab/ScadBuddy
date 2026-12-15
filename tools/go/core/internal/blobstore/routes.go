@@ -60,8 +60,10 @@ const Area = "blobs"
 // holds. A Bambu tag's raw dump (#7905) is about 1 KiB. A scan's photo (#8155) is a JPEG,
 // PNG or WebP still: a 12 MP phone JPEG is about 3 to 6 MiB and a phone's PNG screenshot
 // is under 10 MiB, so 12 MiB takes every photo a phone makes and still bounds what one
-// upload holds in memory (Put holds the whole blob).
-var Kinds = map[string]int64{"tag_dump": 64 << 10, "scan_image": 12 << 20}
+// upload holds in memory (Put holds the whole blob). A printer's camera still (#9925,
+// internal/printrecordings still.go) is one JPEG frame the recorders make, at most 4 MiB
+// (backend/scadbuddy/camera/still.py MAX_STILL_BYTES).
+var Kinds = map[string]int64{"tag_dump": 64 << 10, "scan_image": 12 << 20, "camera_still": 4 << 20}
 
 // uploadMax is the most bytes one presigned upload of a render's piece or output holds
 // (#8584). The commit spools the staging object to a file under os.TempDir, never memory,

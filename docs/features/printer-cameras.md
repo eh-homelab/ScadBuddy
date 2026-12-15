@@ -528,6 +528,46 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   "Download video".
 - **Agent.** `print_timelapse_make` (write; `again`) and `get_print_recording` (read),
   `agent/src/tools/printRecordings.ts`.
+## Camera stills
+
+A printer's camera still (#9925, spec 2026-12-05 G3, G4) is one JPEG of ScadBuddy's own
+footage. A flow task's `camera` block shows it, and the task's push shows it as its image
+([Flows](flows.md#questions-to-a-person)). Bambuddy takes no part in it.
+
+- **Make.** Core's activity `camera_still_keep` (`internal/printrecordings/still.go`, on core's
+  library-run queue, one at a time per printer, id `camera-still-keep-<printer>`) takes only
+  the printer's id. It reads the printer's newest segment from `camera_segments`, which must
+  have ended in the last 2 minutes (else the refusal `no_footage`). It starts the recorders'
+  activity `camera_still` (`camera/activities.py`, `camera/still.py`, sealed as
+  `camera_export` is, `presign_seal.py` `STILL`). The recorder runs ffmpeg once on the
+  segment's presigned GET and takes its first frame as a JPEG of at most 4 MiB: a segment
+  starts at a key frame, so ffmpeg decodes one frame only. It keeps the JPEG under
+  `<prefix>/camera-stills/<still id>.jpg` in the camera bucket for a day, once per still id
+  (core's SHA-256 of the segment's key), and answers a presigned GET with its SHA-256 and
+  size. Core reads it, checks both, keeps it as the blob `camera_still-<sha256>`
+  (`blobstore.Put`) and records a `camera_stills` row. A segment's still is made once (the
+  row's `segment_key`). Each new still removes the printer's rows older than a day, all but its
+  newest.
+- **When.** When a task opens with a `camera` block (`task.changed`, state `open`), core's
+  watch of the event stream (`still.go` `WatchTaskStills`) starts `camera_still_keep` for each
+  printer the blocks name. Every core replica watches; each start joins the printer's
+  running activity. An event core did not hear (the process was away) asks for no still.
+- **Routes** (Go, area `print-recordings`): `GET /api/v1/printers/{printer_id}/camera/still`
+  is the newest still, `{name, mediaType, taken_at}`, or 404 `no_still`.
+  `POST` on the same path starts or joins `camera_still_keep` and waits up to 25 s: 200 with
+  the still, 202 `{status: making}` while the recorders make it, 409 `no_footage`, 503
+  `still_not_configured` (core has no Temporal or presign key) or `still_failed`.
+  `GET /api/v1/printers/{printer_id}/camera/stills/{name}` is the JPEG, for an `<img>` (a
+  scriptless route), only for a name of that printer's rows.
+- **Push.** Core's `GET …/push/waiting` (area `notify`, `internal/notify/waiting.go`) gives an
+  open notify task with a `camera` block the still of its first camera's printer, made at most
+  2 minutes before the task opened, as `still {printer_id, name, mediaType}`. It leaves the task
+  out for up to a minute while that printer has no such still and has footage from the last 2
+  minutes. Python's copy of that route sends no still.
+- **The UI.** `CameraBlock.tsx` reads the newest still and its time. Refresh (or "Take a still"
+  when there is none) posts the route; on a 202 it reads the still again every 3 s, up to 10
+  reads, and on a 409 it says that ScadBuddy is not recording the printer now.
+
 ## Footage retention
 
 - **Settings** (Settings, Printing): `camera_footage_retention_seconds` (default 7 days) keeps
@@ -568,9 +608,9 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   `printers/reports.py` `advance_in`; the routes `tools/go/core/internal/printrecordings`
   (`printrecordings.go` the reads, `video.go` the playlists, produce and delete,
   `playlist.go` the builder, `signer.go` the signing, `export.go` the MP4 download,
-  `timelapse.go` the timelapse's route and workflow); the
+  `timelapse.go` the timelapse's route and workflow, `still.go` the camera still); the
   activities `backend/scadbuddy/camera/activities.py` (`presign.py`, `export.py`,
-  `timelapse.py`), served by
+  `timelapse.py`, `still.py`), served by
   `recorder.py` `camera_worker`; the trigger kinds `camera/event_kinds.py` and the built-in
   flows `camera/builtin_flows.py`, registered by `printers/component.py`; the timelapse's
   attach step `camera/timelapse_attach.py`; the agent tools `print_video_produce`,
@@ -604,14 +644,18 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   #8717).
 - `print_recordings`, `print_recording_layers` and `print_recording_links`
   (`20261214T0900Z_print_recordings.sql`, #7329); the timelapse's run and file columns
-  (`20261214T1531Z_print_recording_timelapse.sql`, #7331).
+  (`20261214T1531Z_print_recording_timelapse.sql`, #7331); `camera_stills`, a pointer per
+  segment's still and never its bytes (`20261214T2343Z_camera_stills.sql`, #9925).
 - Events: `camera.feed` (a feed state changed, `core/events.py` `CameraFeedEvent`) and
   `camera.reconnect` (the browser's Reconnect, `CameraReconnectEvent`; the relay's follower
   replaces that printer's path, `api/crud_camera.py` `CAMERA_KINDS`). The browser also gets
   `camera.feed` on the topic `printer:<id>` (`api/realtime.py`).
 - Blobs: one object per segment, under `<prefix>/camera/` in the camera bucket, and each
   MP4 download for a day, under `<prefix>/camera-exports/`. Only the recorder pods hold its
-  keys. A timelapse is the blob store's `attachment-<sha256>`, held by its attachments.
+  keys. A timelapse is the blob store's `attachment-<sha256>`, held by its attachments. A
+  camera still is the recorders' JPEG for a day under `<prefix>/camera-stills/`, then the blob
+  store's `camera_still-<sha256>`, held in `blob_refs` by its `camera_stills` row
+  (`camera_still`, the row's id) until the row goes.
 - Metrics. The relay (`camera/relay.py`): `scadbuddy_camera_relay_pulling` (1 while the
   pull is ready, 0 while MediaMTX tries it) and `scadbuddy_camera_relay_reconnects_total`
   (each time the pull is ready again after it was not; a replaced path counts too) and
@@ -651,6 +695,13 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   recorded attempt), `tools/go/core/internal/printrecordings/timelapse_test.go` (the route,
   the workflow and each step's refusals), `agent/test/printRecordings.test.ts`, and the
   pages `RecordingPage.test.tsx` and `PrintDetailPage.test.tsx`.
+- Camera stills: `backend/tests/camera/test_still.py` (moto and the real ffmpeg: the first
+  frame, made once per still id, each refusal), `backend/tests/camera/test_presign.py` (the
+  seal's vectors), `tools/go/core/internal/printrecordings/still_test.go` (the keep, the
+  checks of the recorder's file, the prune, the routes, the task watch),
+  `tools/go/core/internal/notify/waiting_test.go` (the push list's still and its wait),
+  `agent/test/waitingNotices.test.ts`, `frontend/src/pushSw.test.ts` and
+  `frontend/src/components/flows/ContextBlocks.test.tsx`.
 - Footage retention: `backend/tests/camera/test_footage.py` (the recorders' activities: the
   deletes, the listing, each refusal, the seal's vectors), `tools/go/core/internal/camerafootage`
   (the in-use ranges, the order and batches, a crash between bucket and index, a missing object,

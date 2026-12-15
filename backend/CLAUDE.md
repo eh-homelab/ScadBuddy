@@ -1511,6 +1511,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `print.video.produced`. Each step takes only the recording's and the run's ids and reads
   the rest from rows core wrote (`docs/security/trust-boundaries.md`, "Activity inputs are
   untrusted"); a new step must do the same.
+  Camera stills (#9925, `docs/features/printer-cameras.md` "Camera stills"): the same worker
+  serves `camera_still` (`still.py`: the first frame of one segment as a JPEG under
+  `<prefix>/camera-stills/`, sealed with `presign_seal.py` `STILL`), which core's activity
+  `camera_still_keep` (`tools/go/core/internal/printrecordings/still.go`) starts; core keeps
+  the JPEG as a `camera_still` blob (`store/content_models.py` `SWEPT_KINDS`).
   The same worker serves `footage.py` `camera_delete` and `camera_list`, which delete and list
   the camera folder's segment objects for core's footage retention (#7333,
   `tools/go/core/internal/camerafootage`); they refuse a segment younger than a day

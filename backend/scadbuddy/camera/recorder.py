@@ -1341,6 +1341,7 @@ async def camera_worker(
             activities.presign,
             activities.export,
             activities.timelapse,
+            activities.still,
             footage.delete,
             footage.list,
         ],

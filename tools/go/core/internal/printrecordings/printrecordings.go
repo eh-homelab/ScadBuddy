@@ -2,7 +2,8 @@
 // recordings that the API's report write keeps (backend/scadbuddy/camera/recordings.py),
 // for a person: the list and one recording, its HLS playlist, the produce of its video
 // (print_video_produce), its download as one MP4 (export.go), its timelapse (timelapse.go)
-// and its delete, and a printer's footage by time (the rewind). A
+// and its delete, a printer's footage by time (the rewind), and a printer's camera still
+// (still.go). A
 // recording is one job as the printer's LAN report showed it; its video is the camera
 // footage of its time range. A deleted recording is not listed and reads as 404. Python has
 // no handler for these paths.
@@ -13,6 +14,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
@@ -43,7 +46,10 @@ func PublicAreas(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Public {
 
 // Public is the area's routes, for core's router. The playlists sign their segments through
 // signer; with none (a core with no Temporal) they answer 503 footage_not_configured.
-func Public(pool *pgxpool.Pool, _ *seal.Keys, signer Signer) map[string][]auth.Public {
+//
+// A printer's camera still (#9925, still.go) is made through signer too, when it is a
+// StillMaker; its bytes are read from the blob store, which opens its secret key with keys.
+func Public(pool *pgxpool.Pool, keys *seal.Keys, signer Signer) map[string][]auth.Public {
 	route := func(method, path string, handle func(r *http.Request) (any, error), maxBody int64) auth.Public {
 		return auth.Public{
 			Pattern: method + " " + path,
@@ -51,6 +57,10 @@ func Public(pool *pgxpool.Pool, _ *seal.Keys, signer Signer) map[string][]auth.P
 			Handler: crud.Serve(handle, maxBody),
 		}
 	}
+	blobs := blobstore.New(pool, keys, os.LookupEnv, nil)
+	// The still's bytes are an <img>'s, which sends no script header.
+	image := route("GET", stillFilePath, func(r *http.Request) (any, error) { return stillFile(r, pool, blobs.OpenKey) }, 0)
+	image.Route.Scriptless = true
 	return map[string][]auth.Public{Area: {
 		route("GET", listPath, func(r *http.Request) (any, error) { return list(r, pool) }, 0),
 		route("GET", onePath, func(r *http.Request) (any, error) { return get(r, pool) }, 0),
@@ -61,6 +71,9 @@ func Public(pool *pgxpool.Pool, _ *seal.Keys, signer Signer) map[string][]auth.P
 		route("GET", rewindPath, func(r *http.Request) (any, error) { return rewindPlaylist(r, pool, signer) }, 0),
 		route("POST", downloadPath, func(r *http.Request) (any, error) { return download(r, pool, signer) }, 0),
 		route("POST", timelapsePath, func(r *http.Request) (any, error) { return makeTimelapse(r, pool, signer) }, 4096),
+		route("GET", stillPath, func(r *http.Request) (any, error) { return getStill(r, pool) }, 0),
+		route("POST", stillPath, func(r *http.Request) (any, error) { return makeStill(r, signer) }, 0),
+		image,
 	}}
 }
 

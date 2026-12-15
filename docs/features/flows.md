@@ -129,7 +129,13 @@ one boolean property with `x-sb-widget: confirm`, the push has that field's titl
 button, which answers the task from the service worker (`frontend/public/push-sw.js`) as the
 signed-in person. An answer lost to a network error or a 5xx is sent once more under the same
 `Idempotency-Key`; if it is refused, redirected or fails again, the task's run page opens, as it
-does for any other click. A push carries no image yet, not even the camera still. Both are behind `PROMPT_BLOCK_PATCH`, a patch id per call.
+does for any other click. A task with a `camera` block (#9925) carries the still of its first
+camera's printer, a blob that ScadBuddy's own recorders made, by its name only; the
+notification shows it as its image ([Printer cameras](printer-cameras.md#camera-stills)).
+While that printer is recorded and has no still from the task's time, core leaves the task out
+of the push list for up to a minute, so the push waits for the still. A printer ScadBuddy does
+not record gets no still, and its task's push goes at once with none. Both are behind
+`PROMPT_BLOCK_PATCH`, a patch id per call.
 
 **Old runs keep their timer.** A `wait_for_human` that a run called before this change
 replays with the old callback, its default of an hour and its range of 10 to 86400 seconds
@@ -259,11 +265,14 @@ drawn as that block (`context_problems`, `frontend/src/components/flows/ContextB
 `table` (`{columns, rows}`), `checklist` (a list of texts, ticked on the screen and not
 kept), `expect` (`{weight_g, tolerance_g}`, which a `weight` field checks the weighing
 against) and `camera` (`{printer: <registry id>, start: "still" | "live"}`, #9889;
-`start` is `still` when absent). A `camera` block shows the printer's latest still from
-Bambuddy's camera with its time, Refresh and, where the relay records the printer, Watch live
-and Back to still (`frontend/src/components/flows/CameraBlock.tsx`); a printer with no
-Bambuddy link has no still. The live feed ends when the tab is
-hidden and when the block leaves the screen. A printer with no camera says so. Opening a
+`start` is `still` when absent). A `camera` block shows the printer's latest still with the
+time the camera took it, Refresh and, where the relay records the printer, Watch live and Back
+to still (`frontend/src/components/flows/CameraBlock.tsx`). The still is ScadBuddy's own
+(#9925, [Printer cameras](printer-cameras.md#camera-stills)): core asks the recorders for one
+when the task opens, and Refresh asks for a new one. It never comes from Bambuddy, so a printer
+that ScadBuddy does not record has no still. The live feed ends when the tab is
+hidden and when the block leaves the screen. A printer with no still, no recording and no live
+view says it has no camera. Opening a
 task whose `camera` block names a printer that is not in the registry is refused with 422
 (`TaskStore.open`, `UnknownPrinterError`).
 

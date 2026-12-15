@@ -11,8 +11,8 @@ import (
 	"fmt"
 )
 
-// The sealed envelope of camera_presign, camera_export (#10490) and camera_timelapse (#7331),
-// each with its own associated data: backend/scadbuddy/camera/presign_seal.py has the
+// The sealed envelope of camera_presign, camera_export (#10490), camera_timelapse (#7331) and
+// camera_still (#9925), each with its own associated data: backend/scadbuddy/camera/presign_seal.py has the
 // reasons and the wire, which this copy matches (held to
 // backend/tests/fixtures/camera-presign-seal-vectors.json). Any Temporal client of the
 // namespace can start, poll or read an activity on the camera queue; only a holder of the key
@@ -28,7 +28,10 @@ const (
 	// `TIMELAPSE`).
 	timelapseRequestAAD = "scadbuddy camera_timelapse request v1"
 	timelapseAnswerAAD  = "scadbuddy camera_timelapse response v1\x00"
-	sealNonceBytes      = 12
+	// stillRequestAAD and stillAnswerAAD are camera_still's (presign_seal.py `STILL`).
+	stillRequestAAD = "scadbuddy camera_still request v1"
+	stillAnswerAAD  = "scadbuddy camera_still response v1\x00"
+	sealNonceBytes  = 12
 	// MinPresignSecret is the shortest secret either side takes.
 	MinPresignSecret = 32
 )
@@ -105,6 +108,12 @@ func sealFresh(key []byte, plain any, aad string) (sealed string, nonce []byte, 
 // openTimelapseAnswer opens camera_timelapse's answer to the request sealed under requestNonce.
 func openTimelapseAnswer(key, requestNonce []byte, sealed string, out any) error {
 	_, err := openWith(key, sealed, append([]byte(timelapseAnswerAAD), requestNonce...), out)
+	return err
+}
+
+// openStillAnswer opens camera_still's answer to the request sealed under requestNonce.
+func openStillAnswer(key, requestNonce []byte, sealed string, out any) error {
+	_, err := openWith(key, sealed, append([]byte(stillAnswerAAD), requestNonce...), out)
 	return err
 }
 

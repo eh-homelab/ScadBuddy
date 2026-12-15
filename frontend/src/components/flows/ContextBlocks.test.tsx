@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
+import { stillFollow } from '../../api/printRecordings'
 import { removeMockLabelQueue } from '../../mocks/features/labelPrinting'
 import { Route, Routes } from 'react-router'
 import { L, spoolId } from '../../mocks/features/filament/seed'
@@ -119,26 +120,83 @@ describe('context blocks', () => {
   })
 
   describe('camera (#9889)', () => {
-    const serveCamera = (row: { bambuddy_printer_id: number | null }, live: boolean) =>
+    const STILL = { name: `camera_still-${'a'.repeat(64)}`, mediaType: 'image/jpeg', taken_at: '2026-12-14T09:30:00Z' }
+    const NEWER = { name: `camera_still-${'b'.repeat(64)}`, mediaType: 'image/jpeg', taken_at: '2026-12-14T09:31:00Z' }
+    const stillSrc = (name: string) => `/api/v1/printers/p-1/camera/stills/${name}`
+    const noStill = () => HttpResponse.json({ title: 'Not Found', status: 404, reason: 'no_still' }, { status: 404 })
+    const serveCamera = (
+      { still, bambuddy = null }: { still: typeof STILL | null; bambuddy?: number | null },
+      live: boolean,
+    ) =>
       server.use(
-        http.get('/api/v1/printers', () => HttpResponse.json([{ id: 'p-1', name: 'H2C', ...row }])),
+        http.get('/api/v1/printers', () =>
+          HttpResponse.json([{ id: 'p-1', name: 'H2C', bambuddy_printer_id: bambuddy }]),
+        ),
         http.get('/api/v1/printers/:id/camera', () => HttpResponse.json({ feeds: [], live, recorded: live })),
+        http.get('/api/v1/printers/:id/camera/still', () => (still ? HttpResponse.json(still) : noStill())),
       )
 
-    it('draws a camera block as a still with Watch live', async () => {
-      serveCamera({ bambuddy_printer_id: 3 }, true)
+    it("draws a camera block as ScadBuddy's own still with Refresh and Watch live (#9925)", async () => {
+      serveCamera({ still: STILL, bambuddy: 3 }, true)
       draw([{ camera: { printer: 'p-1' } }])
-      expect(await screen.findByRole('img', { name: 'Camera still of H2C' })).toHaveAttribute(
-        'src',
-        expect.stringMatching(/^\/api\/v1\/print\/printers\/3\/camera\?at=\d+$/),
-      )
+      expect(await screen.findByRole('img', { name: 'Camera still of H2C' })).toHaveAttribute('src', stillSrc(STILL.name))
+      expect(screen.getByText(`H2C, taken at ${new Date(STILL.taken_at).toLocaleTimeString()}`)).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Watch live' })).toBeInTheDocument()
       expect(screen.queryByTestId('live-player')).toBeNull()
     })
 
+    it("never shows Bambuddy's camera for a printer ScadBuddy does not record (#9925)", async () => {
+      serveCamera({ still: null, bambuddy: 3 }, false)
+      const { container } = draw([{ camera: { printer: 'p-1' } }])
+      expect(await screen.findByText('No camera for this printer.')).toBeInTheDocument()
+      expect(container.querySelector('img')).toBeNull()
+    })
+
+    it('Refresh shows the still the recorders took', async () => {
+      serveCamera({ still: STILL }, true)
+      server.use(http.post('/api/v1/printers/:id/camera/still', () => HttpResponse.json(NEWER)))
+      const { user } = draw([{ camera: { printer: 'p-1' } }])
+      await user.click(await screen.findByRole('button', { name: 'Refresh' }))
+      await waitFor(() =>
+        expect(screen.getByRole('img', { name: 'Camera still of H2C' })).toHaveAttribute('src', stillSrc(NEWER.name)),
+      )
+    })
+
+    it('Refresh waits for a still the recorders still make', async () => {
+      const follow = { ...stillFollow }
+      stillFollow.intervalMs = 10
+      try {
+        let reads = 0
+        serveCamera({ still: null }, true)
+        server.use(
+          http.post('/api/v1/printers/:id/camera/still', () => HttpResponse.json({ status: 'making' }, { status: 202 })),
+          http.get('/api/v1/printers/:id/camera/still', () => (++reads > 2 ? HttpResponse.json(NEWER) : noStill())),
+        )
+        const { user } = draw([{ camera: { printer: 'p-1' } }])
+        expect(await screen.findByText('H2C has no still yet. Watch live to see it.')).toBeInTheDocument()
+        await user.click(screen.getByRole('button', { name: 'Take a still' }))
+        expect(await screen.findByRole('img', { name: 'Camera still of H2C' })).toHaveAttribute('src', stillSrc(NEWER.name))
+      } finally {
+        Object.assign(stillFollow, follow)
+      }
+    })
+
+    it('Refresh says when ScadBuddy is not recording the printer', async () => {
+      serveCamera({ still: STILL }, false)
+      server.use(
+        http.post('/api/v1/printers/:id/camera/still', () =>
+          HttpResponse.json({ title: 'Conflict', status: 409, reason: 'no_footage' }, { status: 409 }),
+        ),
+      )
+      const { user } = draw([{ camera: { printer: 'p-1' } }])
+      await user.click(await screen.findByRole('button', { name: 'Refresh' }))
+      expect(await screen.findByRole('status')).toHaveTextContent('ScadBuddy is not recording H2C now, so it has no new still.')
+      expect(screen.getByRole('img', { name: 'Camera still of H2C' })).toHaveAttribute('src', stillSrc(STILL.name))
+    })
+
     it('switches to live and back, and ends live when the tab is hidden', async () => {
-      serveCamera({ bambuddy_printer_id: 3 }, true)
+      serveCamera({ still: STILL }, true)
       const { user } = draw([{ camera: { printer: 'p-1', start: 'still' } }])
       await user.click(await screen.findByRole('button', { name: 'Watch live' }))
       expect(screen.getByTestId('live-player')).toHaveTextContent('p-1')
@@ -155,7 +213,7 @@ describe('context blocks', () => {
     })
 
     it('starts live when the block says so', async () => {
-      serveCamera({ bambuddy_printer_id: 3 }, true)
+      serveCamera({ still: STILL }, true)
       draw([{ camera: { printer: 'p-1', start: 'live' } }])
       expect(await screen.findByTestId('live-player')).toBeInTheDocument()
     })
@@ -171,7 +229,7 @@ describe('context blocks', () => {
       }
       vi.stubGlobal('IntersectionObserver', FakeObserver)
       try {
-        serveCamera({ bambuddy_printer_id: 3 }, true)
+        serveCamera({ still: STILL }, true)
         draw([{ camera: { printer: 'p-1', start: 'live' } }])
         expect(await screen.findByTestId('live-player')).toBeInTheDocument()
         act(() => callbacks.forEach((call) => call([{ isIntersecting: false }])))
@@ -185,7 +243,7 @@ describe('context blocks', () => {
     })
 
     it('a relay-only printer starts live only on ask, can stop, and stays stopped when the tab returns', async () => {
-      serveCamera({ bambuddy_printer_id: null }, true)
+      serveCamera({ still: null }, true)
       const { user } = draw([{ camera: { printer: 'p-1' } }])
       await user.click(await screen.findByRole('button', { name: 'Watch live' }))
       expect(screen.getByTestId('live-player')).toBeInTheDocument()
@@ -225,7 +283,7 @@ describe('context blocks', () => {
     })
 
     it('a printer with no camera says so and keeps the answer', async () => {
-      serveCamera({ bambuddy_printer_id: null }, false)
+      serveCamera({ still: null }, false)
       draw([{ camera: { printer: 'p-1' } }, { text: 'Still here' }])
       expect(await screen.findByText('No camera for this printer.')).toBeInTheDocument()
       expect(screen.getByText('Still here')).toBeInTheDocument()

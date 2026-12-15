@@ -28,6 +28,9 @@ type sealVectors struct {
 	// #7331: camera_timelapse's.
 	SealedTimelapseRequest  string `json:"sealed_timelapse_request"`
 	SealedTimelapseResponse string `json:"sealed_timelapse_response"`
+	// #9925: camera_still's.
+	SealedStillRequest  string `json:"sealed_still_request"`
+	SealedStillResponse string `json:"sealed_still_response"`
 }
 
 func readSealVectors(t *testing.T) sealVectors {

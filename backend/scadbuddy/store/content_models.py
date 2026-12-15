@@ -35,6 +35,9 @@ BlobKind = Literal[
     #: `bambuddy/shared_layouts.py`), written by core (`tools/go/core/internal/blobstore`
     #: `LayoutKind`).
     "layout",
+    #: A printer's camera still (#9925), a JPEG core keeps from the recorders' `camera_still`
+    #: (`tools/go/core/internal/printrecordings` `still.go`).
+    "camera_still",
 ]
 #: What a put stores: bytes, or a seekable file read from its start, which is hashed and
 #: uploaded a chunk at a time rather than held whole (#503).
@@ -71,6 +74,8 @@ def blob_digest(data: BlobData) -> tuple[str, int]:
 #: `tools/go/core/internal/scan` until the scan is deleted; a paired device's upload of
 #: either kind is held `(device_call, <call id>)` by `tools/go/core/internal/devices`, #8244,
 #: until the call's retention deletes the call, #8251)
+#: and a printer's camera still (#9925, held `(camera_still, <camera_stills id>)` by core's
+#: `tools/go/core/internal/printrecordings` until its row is pruned)
 #: and a payment webhook delivery's sealed body and headers (#8675, held
 #: `(payment_webhook_delivery, <delivery id>)` until the retention prune deletes its row)
 #: by `blob_refs` and grace. A print worker's layout (#10278) is held by nothing: its row
@@ -91,6 +96,7 @@ SWEPT_KINDS: tuple[BlobKind, ...] = (
     "webhook",
     "repaired",
     "layout",
+    "camera_still",
 )
 
 
