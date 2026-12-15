@@ -7,6 +7,7 @@ import { H2C, L, LK, spoolId } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
 import { NeedsYouHarness } from '../../test/needsYou'
+import { installNdefStub } from '../../test/ndefStub'
 import { Address } from '../../test/address'
 import { choose, optionsOf } from '../../test/select'
 import { renderPage } from '../../test/utils'
@@ -365,5 +366,35 @@ describe('the location page · edit in place (#9827)', () => {
     await screen.findByRole('heading', { level: 1 })
     expect(screen.queryByRole('button', { name: 'Edit details' })).toBeNull()
     expect(screen.getByText("A printer's tray: the printer names it, so it is not edited here.")).toBeInTheDocument()
+  })
+
+  describe('"Write tag" (#10365)', () => {
+    it('writes the place tag from the page, as the Swap wizard does', async () => {
+      const stub = installNdefStub()
+      try {
+        const { user } = open(L.AMS_A1)
+        await user.click(await screen.findByRole('button', { name: 'Write tag for H2C AMS-A slot 1' }))
+        expect(await screen.findByText(/A tap on the tag opens/)).toHaveTextContent(`/x/L-4`)
+        expect(screen.queryByRole('button', { name: 'Write tag for H2C AMS-A slot 1' })).toBeNull()
+      } finally {
+        stub.restore()
+      }
+    })
+
+    it('opens the write at once from the deep link a flow task gives', async () => {
+      const stub = installNdefStub()
+      try {
+        renderPage(<LocationPage />, { route: `/filament/locations/${L.AMS_A1}?write=tag`, path: '/filament/locations/:id' })
+        expect(await screen.findByText(/A tap on the tag opens/)).toHaveTextContent('H2C AMS-A slot 1')
+      } finally {
+        stub.restore()
+      }
+    })
+
+    it('says where tags work when the browser has no NFC, and offers no button', async () => {
+      renderPage(<LocationPage />, { route: `/filament/locations/${L.AMS_A1}?write=tag`, path: '/filament/locations/:id' })
+      expect(await screen.findByText('Writing a tag needs NFC in the browser: open this page in Chrome on an Android phone.')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^Write tag for/ })).toBeNull()
+    })
   })
 })

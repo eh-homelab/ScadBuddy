@@ -1247,7 +1247,11 @@ and compares it with what was sent; a difference is a failed write ("The tag doe
 what was sent."), and the tag is not bound. An agent reads or writes a tag (`nfc_read`, `nfc_write`) through the
 person's paired phone when its app is in front and lists `nfc.read` or `nfc.write` (#9076): the
 tool makes a device call (core's `/api/v1/devices` routes), records the read as the page records
-its own (`POST /filament/tags/reads`), and answers it in the job's shape with `via: "device"`. A
+its own (`POST /filament/tags/reads`), and answers it in the job's shape with `via: "device"`.
+The tool takes the API's records (`record_type`, `data_hex`) and sends the app's wire records
+(`recordType`, `text` or `hex`), the only shape core's nfc.write takes (`agent/src/tools/nfc.ts`
+`wireRecord`, #10365); a record that shape cannot carry (an `id`, a smart poster) is written
+through the page's job instead. A
 write there waits for a person's approval of core's pending action first, and the app backs the
 tag up and reads it back. A later tap of the same tag with the same records uses that backup
 again, so the taps while the screen asks upload no more dumps (`DeviceProtocol.cs` `WriteBackup`). The approval does not show what the tag holds, so the app guards the
@@ -1395,7 +1399,9 @@ No step has a default answer. When both are named, "Move" sends one
   that still wait, and "Clear" drops them.
 - **Tags.** Where Web NFC works, "Write tag" writes a spool's tag (the spool write of the Scan
   mode) or a place's tag (one NDEF `url` record, the place label's URL `<label base>/x/L-<n>`,
-  `WritePlaceTag`). Each write backs the tag up first and reads it back. The page never makes a
+  `WritePlaceTag`), on the Swap wizard or on the place's own page, where
+  `/filament/locations/<id>?write=tag` opens the write at once for a flow task to link to
+  (#10365). Each write backs the tag up first and reads it back. The page never makes a
   tag read-only, so a tag stays reusable. In a browser a Bambu tag gives its UID only (Web NFC
   reads NDEF only, https://w3c.github.io/web-nfc/), so it names a spool only for a side the AMS
   saw. In the ScadBuddy app the read also carries the tag's blocks, so either side names it.
