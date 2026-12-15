@@ -1197,7 +1197,8 @@ SILK_KEYS: Final = {
 
 def apply_silk(doc: dict[str, Any], top: int | None) -> list[str]:
     """A silk's settings written into ``doc``, in place (#9092): its nozzle temperatures at
-    ``top``, the top of the type's range, for layer bonding, and `SILK_KEYS`. A note per
+    ``top``, the top of the type's range, for layer bonding, and `SILK_KEYS`. A range high
+    below ``top`` (3DFP's, when only the subtype states a top) is raised to it. A note per
     value replaced."""
     wanted: dict[str, str] = dict(SILK_KEYS)
     if top is not None:
@@ -1211,6 +1212,16 @@ def apply_silk(doc: dict[str, Any], top: int | None) -> list[str]:
         doc[name] = new
         was = f", not 3DFP's {', '.join(map(str, old))}" if isinstance(old, list) and old else ""
         notes.append(f"{name} is {value} for a silk{was}")
+    high = doc.get(RANGE_KEYS[1])
+    if top is not None and isinstance(high, list):
+        raised = [
+            str(top) if (n := _number(item)) is not None and n < top else item for item in high
+        ]
+        if raised != high:
+            doc[RANGE_KEYS[1]] = raised
+            notes.append(
+                f"{RANGE_KEYS[1]} is {top} for a silk, not 3DFP's {', '.join(map(str, high))}"
+            )
     return notes
 
 

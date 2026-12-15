@@ -688,15 +688,24 @@ def test_the_types_own_temperatures_win(fetch: Fetch) -> None:
     ]
 
 
-def _subtype(fetch: Fetch, name: str) -> None:
-    """The type's subtype, made as ``name``."""
+def _subtype(
+    fetch: Fetch,
+    name: str,
+    *,
+    type_range: tuple[int | None, int | None] = (200, 220),
+    subtype_max: int | None = None,
+) -> None:
+    """The type's subtype, made as ``name`` with ``subtype_max`` as its top, and the type's
+    own nozzle range ``type_range``."""
     fetch.rows(
-        "WITH s AS (INSERT INTO filament_subtypes (name, material_id)"
-        " SELECT %s, material_id FROM filament_spool_types WHERE id = %s RETURNING id)"
+        "WITH s AS (INSERT INTO filament_subtypes (name, material_id, nozzle_temp_max)"
+        " SELECT %s, material_id, %s FROM filament_spool_types WHERE id = %s RETURNING id)"
         " UPDATE filament_spool_types SET subtype_id = (SELECT id FROM s),"
-        " nozzle_temp_min = 200, nozzle_temp_max = 220 WHERE id = %s RETURNING id",
+        " nozzle_temp_min = %s, nozzle_temp_max = %s WHERE id = %s RETURNING id",
         name,
+        subtype_max,
         fetch.type_id,
+        *type_range,
         fetch.type_id,
     )
 
@@ -737,6 +746,55 @@ def test_a_silk_types_preset_takes_a_silks_temperature_and_cooling(fetch: Fetch)
         " not 3DFP's uniform_cooling",
         "H2C 0.4 mm: nozzle_temperature is 220 for a silk, not 3DFP's 210",
         "H2C 0.4 mm: nozzle_temperature_initial_layer is 220 for a silk, not 3DFP's 210",
+    ]
+
+
+@respx.mock
+def test_a_silk_with_only_its_subtypes_top_raises_the_range_to_it(fetch: Fetch) -> None:
+    """#9092: with no range of its own, a silk type prints at its subtype's top, and 3DFP's
+    range high below that top is raised to it, so the preset's temperature stays in its
+    own range."""
+    _subtype(fetch, "Dual Silk", type_range=(None, None), subtype_max=235)
+    assert fetch.put(export(**SILK_EXPORT)).status_code == 204
+    mirror()
+    no_k_profiles()
+    r = fetch.import_(ONLY_04)
+    assert r.status_code == 200, r.text
+    [preset] = own_presets(fetch)
+    doc = own_doc(fetch, preset)
+    assert {k: doc[k] for k in SILK_EXPORT} == {
+        "nozzle_temperature_range_low": ["200"],
+        "nozzle_temperature_range_high": ["235"],
+        "nozzle_temperature": ["235"],
+        "nozzle_temperature_initial_layer": ["235"],
+        "no_slow_down_for_cooling_on_outwalls": ["1"],
+        "cooling_slowdown_logic": ["consistent_surface"],
+    }
+    assert r.json()["notes"][-1] == (
+        "H2C 0.4 mm: nozzle_temperature_range_high is 235 for a silk, not 3DFP's 220"
+    )
+
+
+@respx.mock
+def test_a_silk_with_no_top_keeps_3dfps_temperatures(fetch: Fetch) -> None:
+    """#9092: a silk type with no top, its own or its subtype's, takes only the silk's
+    cooling."""
+    _subtype(fetch, "Dual Silk", type_range=(None, None))
+    assert fetch.put(export(**SILK_EXPORT)).status_code == 204
+    mirror()
+    no_k_profiles()
+    r = fetch.import_(ONLY_04)
+    assert r.status_code == 200, r.text
+    [preset] = own_presets(fetch)
+    doc = own_doc(fetch, preset)
+    assert {k: doc[k] for k in SILK_EXPORT} == SILK_EXPORT | {
+        "no_slow_down_for_cooling_on_outwalls": ["1"],
+        "cooling_slowdown_logic": ["consistent_surface"],
+    }
+    assert r.json()["notes"] == [
+        "H2C 0.4 mm: no_slow_down_for_cooling_on_outwalls is 1 for a silk, not 3DFP's 0",
+        "H2C 0.4 mm: cooling_slowdown_logic is consistent_surface for a silk,"
+        " not 3DFP's uniform_cooling",
     ]
 
 
