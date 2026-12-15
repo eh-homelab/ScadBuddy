@@ -208,10 +208,11 @@ async def _move_own(
     definitions: FlowDefinitions, triggers: TriggerStore, flow: BuiltinFlow
 ) -> None:
     """Move each trigger the build made to the flow's newest version, while that version is
-    the build's own. A trigger with an approved standing grant keeps it
+    the build's own. A trigger with an approved standing grant in force keeps it
     (`flows/builtin.py` `move_keeping_grant`), and stays behind with
     :data:`NEWER_NOTICE` when the grant does not admit the new script's calls (#10619). A
-    trigger with no approved grant has none to keep, and moves by an edit."""
+    trigger whose grant is not approved, or no longer in force, has none to keep, and moves
+    by an edit, which returns that grant to requested."""
     versions = await asyncio.to_thread(definitions.history.versions, flow.name)
     if not versions or versions[0].builtin != flow.name:
         return
@@ -222,7 +223,7 @@ async def _move_own(
         if trigger.created_by != flow.author or trigger.definition_id == newest.version_id:
             continue
         grant = await triggers.current_grant(trigger.id)
-        if grant is None or grant.approval_id is None:
+        if grant is None or grant.approval_id is None or not grant.in_force(datetime.now(UTC)):
             await triggers.update(
                 trigger.id, {"definition_id": newest.version_id}, flow.author, "system"
             )
@@ -233,6 +234,24 @@ async def _move_own(
             )
             calls = script_calls(script)
         if not await move_keeping_grant(
-            definitions, triggers, flow, trigger, builtin, newest, calls
+            definitions, triggers, flow, trigger, builtin, newest, calls, grant=grant
         ):
             await triggers.set_notice(trigger.id, NEWER_NOTICE, trigger.definition_id)
+
+
+async def move_camera_after_approval(
+    definitions: FlowDefinitions, triggers: TriggerStore, trigger: Trigger
+) -> None:
+    """After a person approves ``trigger``'s grant: when it is a camera flow's trigger, move
+    the build's own triggers of that flow now (:func:`_move_own`), not only at the API's
+    next start. The caller runs it only while the setting `camera_builtin_flows` is on. A
+    failure is logged; the approval stands either way."""
+    if not definitions.history.available:
+        return
+    for flow in camera_flows():
+        if trigger.name != flow.name:
+            continue
+        try:
+            await _move_own(definitions, triggers, flow)
+        except Exception:
+            flow.log.exception("could not move the built-in %s flow's triggers", flow.name)

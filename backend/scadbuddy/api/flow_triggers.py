@@ -32,6 +32,7 @@ from scadbuddy.api.flows import (
     agent_tool_tiers,
     run_grant_view,
 )
+from scadbuddy.camera.builtin_flows import move_camera_after_approval
 from scadbuddy.core.authorship import by_a_person, current_author, requester_record
 from scadbuddy.core.problems import ApiError
 from scadbuddy.flow_triggers.component import Triggers, TriggersDep
@@ -571,11 +572,20 @@ async def attach_flow_trigger_grant(
     if view is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "No such trigger.")
     if browser:
-        # #4673: a built-in trigger left behind for want of a grant moves now.
-        await move_after_approval(
-            triggers.flows.definitions, triggers.store, trigger, (order_flow(), plate_clear_flow())
-        )
+        await _moved_after_approval(triggers, trigger)
     return view
+
+
+async def _moved_after_approval(triggers: Triggers, trigger: Trigger) -> None:
+    """A built-in trigger left behind for want of a grant moves now (#4673): the order and
+    plate-clear flows' by `move_after_approval`, a camera flow's build-made one by
+    `move_camera_after_approval` while the camera flows are on (#10619)."""
+    definitions = triggers.flows.definitions
+    await move_after_approval(
+        definitions, triggers.store, trigger, (order_flow(), plate_clear_flow())
+    )
+    if triggers.camera_flows:
+        await move_camera_after_approval(definitions, triggers.store, trigger)
 
 
 def _unseen() -> ApiError:
@@ -640,10 +650,7 @@ async def approve_flow_trigger_grant(
     if view is None:
         raise _no_grant()
     if approved is not None and approved.status == "approved":
-        trigger = await _load(triggers, trigger_id)
-        await move_after_approval(
-            triggers.flows.definitions, triggers.store, trigger, (order_flow(), plate_clear_flow())
-        )
+        await _moved_after_approval(triggers, await _load(triggers, trigger_id))
     return view
 
 

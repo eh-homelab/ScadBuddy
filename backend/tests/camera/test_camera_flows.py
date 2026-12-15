@@ -14,12 +14,14 @@ from typing import Any, cast
 import pydantic_monty
 import pytest
 
+from scadbuddy.api import flow_triggers as flow_triggers_api
 from scadbuddy.camera import builtin_flows
 from scadbuddy.camera.builtin_flows import (
     PRINT_TIMELAPSE,
     PRINT_VIDEO,
     camera_flows,
     ensure_camera_flows,
+    move_camera_after_approval,
 )
 from scadbuddy.flow_triggers.fire import runs_as
 from scadbuddy.flow_triggers.models import StandingGrant, Trigger
@@ -350,16 +352,18 @@ async def test_an_upgrade_moves_only_the_builds_own_trigger(
 SCRIPTS = {"c1": 'tool("get_printer", {})', "c2": 'tool("get_printer", {})\nqueue_print({})'}
 
 
-def _approved(trigger_id: str, rules: list[dict[str, Any]]) -> StandingGrant:
+def _approved(
+    trigger_id: str, rules: list[dict[str, Any]], expires_in: timedelta = timedelta(days=1)
+) -> StandingGrant:
     now = datetime.now(UTC)
     return StandingGrant.model_validate(
         {
             "id": "g-" + trigger_id,
             "trigger_id": trigger_id,
             "status": "approved",
-            "spec": {"expires_at": now + timedelta(days=1), "rules": rules},
+            "spec": {"expires_at": now + expires_in, "rules": rules},
             "requested_by": {"kind": "browser"},
-            "expires_at": now + timedelta(days=1),
+            "expires_at": now + expires_in,
             "created_at": now,
             "approval_id": "a-" + trigger_id,
         }
@@ -398,6 +402,66 @@ async def test_an_upgrade_that_needs_more_leaves_the_trigger_with_a_notice(
     assert triggers.moved == []
     assert triggers.updated == []
     assert triggers.notices == [("t-build", NEWER_NOTICE, "v1")]
+
+
+async def test_an_upgrade_past_an_expired_grant_moves_by_an_edit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10619 review: an approved grant no longer in force admits nothing, so it holds no
+    trigger back; the trigger moves by an edit, which returns the grant to requested."""
+    history = _History([_Version("v1", PRINT_VIDEO, "c1")])
+    _patch_ensure(monkeypatch, history, [_Version("v2", PRINT_VIDEO, "c2")])
+    builds = {"kind": "builtin", "name": PRINT_VIDEO}
+    triggers = _Triggers(marked=True, existing=[_trigger("t-build", "v1", builds)])
+    triggers.grants["t-build"] = _approved(
+        "t-build",
+        [{"fn": "tool", "tool": "get_printer"}, {"fn": "queue_print"}],
+        expires_in=-timedelta(hours=1),
+    )
+    await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
+    assert triggers.moved == []
+    assert triggers.updated == [("t-build", {"definition_id": "v2"}, builds)]
+    assert triggers.notices == []
+
+
+async def test_an_approval_moves_the_camera_trigger_left_behind() -> None:
+    """#10619 review: once a person approves a grant that admits the new calls, the build's
+    trigger moves then, keeping the grant, not only at the API's next start."""
+    history = _History([_Version("v2", PRINT_VIDEO, "c2"), _Version("v1", PRINT_VIDEO, "c1")])
+    builds = {"kind": "builtin", "name": PRINT_VIDEO}
+    left = _trigger("t-build", "v1", builds)
+    triggers = _Triggers(marked=True, existing=[left])
+    triggers.grants["t-build"] = _approved(
+        "t-build", [{"fn": "tool", "tool": "get_printer"}, {"fn": "queue_print"}]
+    )
+    await move_camera_after_approval(_definitions(history), cast(TriggerStore, triggers), left)
+    assert triggers.moved == [("t-build", "v1", "v2", "a-t-build")]
+    other = left.model_copy(update={"name": "order-fulfilment"})
+    triggers.moved.clear()
+    await move_camera_after_approval(_definitions(history), cast(TriggerStore, triggers), other)
+    assert triggers.moved == []
+
+
+@pytest.mark.parametrize("camera_flows", [True, False])
+async def test_an_approval_moves_camera_triggers_only_while_the_camera_flows_are_on(
+    monkeypatch: pytest.MonkeyPatch, camera_flows: bool
+) -> None:
+    moved: list[str] = []
+
+    async def builtin(definitions: Any, store: Any, trigger: Trigger, flows: Any) -> None:
+        moved.append("builtin")
+
+    async def camera(definitions: Any, store: Any, trigger: Trigger) -> None:
+        moved.append("camera")
+
+    monkeypatch.setattr(flow_triggers_api, "move_after_approval", builtin)
+    monkeypatch.setattr(flow_triggers_api, "move_camera_after_approval", camera)
+    triggers = SimpleNamespace(
+        flows=SimpleNamespace(definitions=None), store=None, camera_flows=camera_flows
+    )
+    trigger = _trigger("t-build", "v1", {"kind": "builtin", "name": PRINT_VIDEO})
+    await flow_triggers_api._moved_after_approval(cast(Any, triggers), trigger)
+    assert moved == (["builtin", "camera"] if camera_flows else ["builtin"])
 
 
 async def test_an_edited_flow_moves_no_trigger(monkeypatch: pytest.MonkeyPatch) -> None:

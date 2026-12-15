@@ -747,7 +747,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   as its creator, with a run grant only from a standing grant a person approved; never
   take an author or a grant status from a body. A trigger pins a version; any edit
   returns its standing grant to requested (the one exception: a built-in flow's move,
-  `flows/builtin.py` `move_builtin_triggers`, #4673, #9928), and an approval names the state it saw
+  `flows/builtin.py` `move_keeping_grant`, which `move_builtin_triggers` and
+  `camera/builtin_flows.py` `_move_own` call, #4673, #9928, #10619), and an approval names the state it saw
   (`seen`); a fire is admitted, and a standing grant spent, under row locks.
   The `orders` bound (#4252, orders spec §7.2): `GrantRule.orders` (ids, or `"any"`)
   bounds `queue_print` and `tool` by the order the call names (`CallFacts.order_id`: an

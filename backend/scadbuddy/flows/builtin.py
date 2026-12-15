@@ -29,7 +29,7 @@ from scadbuddy.flows.repository import FlowCommit
 from scadbuddy.flows.typecheck import ScriptProblem, check_script
 
 if TYPE_CHECKING:
-    from scadbuddy.flow_triggers.models import Trigger
+    from scadbuddy.flow_triggers.models import StandingGrant, Trigger
     from scadbuddy.flow_triggers.store import TriggerStore
     from scadbuddy.flows.grants import GrantRule
 
@@ -329,15 +329,19 @@ async def move_keeping_grant(
     builtin: dict[str, FlowCommit],
     newest: FlowCommit,
     calls: set[tuple[str, str | None]],
+    *,
+    grant: StandingGrant | None = None,
 ) -> bool:
     """Move ``trigger`` to ``newest`` with :meth:`TriggerStore.move_builtin`, keeping its
     approved standing grant, when it runs a version in ``builtin``, its grant is approved
     and in force, and the grant admits each of ``calls`` (the newest script's) that its
-    version did not make. Whether it moved."""
+    version did not make. ``grant`` is the trigger's current grant when the caller read it
+    already; else it is read here. Whether it moved."""
     old = builtin.get(trigger.definition_id)
     if old is None:
         return False  # a person's version
-    grant = await triggers.current_grant(trigger.id)
+    if grant is None:
+        grant = await triggers.current_grant(trigger.id)
     if grant is None or not grant.in_force(datetime.now(UTC)) or grant.approval_id is None:
         return False
     before = script_calls(

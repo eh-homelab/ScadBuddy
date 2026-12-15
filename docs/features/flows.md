@@ -64,7 +64,11 @@ exists. `order-fulfilment` and `plate-clear` move their triggers this way.
   ([Printer cameras](printer-cameras.md)). Unlike the others it ships with its trigger, on
   `print.recording.ended`: the first start that finds a version the build wrote and no `builtin_flow_triggers` row for the flow makes it (`TriggerStore.make_builtin`), created by the build,
   and the trigger's runs act as the browser (`flow_triggers/fire.py` `runs_as`). A trigger a
-  person deletes stays deleted.
+  person deletes stays deleted. A later build moves only the triggers it made, keeping an
+  approved grant in force when it admits every call the new script adds, and moves them again
+  when a person approves such a trigger's grant (`move_camera_after_approval`, #10619). A trigger
+  whose grant is not approved or no longer in force moves by an edit, which returns that grant
+  to requested.
 
 **The grant of `invoice_confirm`.** The invoice page starts `invoice-import` with a grant of
 `invoice_confirm` and `invoice_receive_owed` for its invoice. Flow names are unique per version only, so another author could register a
