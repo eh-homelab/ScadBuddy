@@ -310,8 +310,8 @@ URL to the tag, backed up first and read back, as the place's own page writes it
 (`frontend/src/components/flows/WriteTagBlock.tsx`, `components/filament/WritePlaceTag.tsx`).
 Where it has none, the block links to the place's page with `?write=tag`, which opens the write
 at once on a phone that has it; inside Bambuddy the link opens in a tab of its own, since a page
-in Bambuddy's frame cannot use NFC. The phone app draws the item as a plain key and value. A
-flow from before #10365 keeps its rules for an item with this key
+in Bambuddy's frame cannot use NFC.
+A flow from before #10365 keeps its rules for an item with this key
 (`flow_tools.PROMPT_TAGS_PATCH`).
 
 Any other item is stored and drawn as before.
