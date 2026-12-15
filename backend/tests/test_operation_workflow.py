@@ -9,7 +9,8 @@ import dataclasses
 import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from temporalio import activity
@@ -20,10 +21,13 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
+from scadbuddy.api import models as models_api
+from scadbuddy.api.deps import AppState
 from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, SCOPE_PROBLEM, UNAVAILABLE_PROBLEM
 from scadbuddy.bambuddy.runs import PrintRunError
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.client import CrudRefusedError
+from scadbuddy.library.model_operations import DELETED_OUTPUTS, model_kinds
 from scadbuddy.operations.kinds import (
     CHECK_ON_BAMBUDDY,
     UNCONFIRMED_PROBLEM,
@@ -858,6 +862,58 @@ async def test_the_run_activity_heartbeats_while_the_effect_runs(
     env.on_heartbeat = lambda *details: beats.append(details)
     assert await env.run(run, RunOp(request={}, checked={})) == {"done": True}
     assert beats
+
+
+async def test_the_periodic_heartbeat_carries_the_runs_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10701: a beat sent while the effect runs carries what the run recorded and the
+    attempts that stopped short, so a long attempt's record reaches the next attempt."""
+    monkeypatch.setattr(operation_activities, "HEARTBEAT_EVERY", 0.01)
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        record("made", ["a"])
+        await asyncio.sleep(0.2)
+        return {}
+
+    _, activity_run = _kind_activities(OperationKind(name="k", check=check, run=run))
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(env.info, attempt=3, heartbeat_details=[[1], {"kept": 1}])
+    beats: list[Any] = []
+    env.on_heartbeat = lambda *details: beats.append(details)
+    await env.run(activity_run, RunOp(request={}, checked={}))
+    assert len(beats) > 1
+    assert beats[-1] == ([1], {"kept": 1, "made": ["a"]})
+
+
+async def test_a_delete_that_finds_the_model_gone_records_the_ids_it_forgets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10701: the attempt that finds the model gone records every id it forgets, the
+    check's and the earlier attempts', so its own heartbeat carries them to the next."""
+    forgot: list[list[str]] = []
+
+    async def forget(slug: str, ids: Any, state: Any, *, delete_inbox_copies: bool) -> None:
+        forgot.append(list(ids))
+        raise RuntimeError("the worker stopped after the forget")
+
+    monkeypatch.setattr(models_api, "forget_deleted_template", forget)
+    state = cast(AppState, SimpleNamespace(catalogue=SimpleNamespace(exists=lambda slug: False)))
+    delete = next(kind for kind in model_kinds(state) if kind.name == "model_delete")
+    _, activity_run = _kind_activities(delete)
+    env = ActivityEnvironment()
+    earlier = [[], {DELETED_OUTPUTS: ["first"]}]
+    env.info = dataclasses.replace(env.info, attempt=2, heartbeat_details=earlier)
+    beats: list[Any] = []
+    env.on_heartbeat = lambda *details: beats.append(details)
+    request = {"slug": "gone", "force": False}
+    with pytest.raises(RuntimeError):
+        await env.run(activity_run, RunOp(request=request, checked={"output_ids": ["checked"]}))
+    assert forgot == [["checked", "first"]]
+    assert beats == [([], {DELETED_OUTPUTS: ["checked", "first"]})]
 
 
 @pytest.mark.parametrize(

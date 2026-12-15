@@ -159,11 +159,13 @@ def model_kinds(state: AppState) -> list[OperationKind]:
             # answer is the delete's. An attempt whose process died before its heartbeat
             # recorded nothing: an output saved after the check then keeps its upload
             # rows and print links, and its Parts go with the hold reaper
-            # (`reap_orphan_holds`, no row).
+            # (`reap_orphan_holds`, no row). This attempt records the ids again, so its own
+            # heartbeat carries them to the next attempt (#10701).
             kept = recorded(DELETED_OUTPUTS)
             ids = list(checked.get("output_ids", []))
             if isinstance(kept, list):
                 ids += [i for i in kept if isinstance(i, str) and i not in ids]
+            record(DELETED_OUTPUTS, ids)
             await models_api.forget_deleted_template(slug, ids, state, delete_inbox_copies=inbox)
             return {}
         await models_api.delete_template(
