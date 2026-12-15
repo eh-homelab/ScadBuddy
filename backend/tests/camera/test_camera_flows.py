@@ -442,6 +442,39 @@ async def test_an_approval_moves_the_camera_trigger_left_behind() -> None:
     assert triggers.moved == []
 
 
+async def test_an_approval_too_narrow_for_the_new_calls_leaves_the_trigger_behind() -> None:
+    """#10664: an approved grant that still does not admit the new script's calls moves
+    nothing; the trigger keeps its version and its notice."""
+    history = _History([_Version("v2", PRINT_VIDEO, "c2"), _Version("v1", PRINT_VIDEO, "c1")])
+    builds = {"kind": "builtin", "name": PRINT_VIDEO}
+    left = _trigger("t-build", "v1", builds)
+    triggers = _Triggers(marked=True, existing=[left])
+    triggers.grants["t-build"] = _approved("t-build", [{"fn": "tool", "tool": "get_printer"}])
+    await move_camera_after_approval(_definitions(history), cast(TriggerStore, triggers), left)
+    assert triggers.moved == []
+    assert triggers.updated == []
+    assert triggers.notices == [("t-build", NEWER_NOTICE, "v1")]
+
+
+async def test_an_upgrade_leaves_a_build_trigger_a_person_pinned_to_their_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10664: a person who pinned the build's trigger to a version they wrote chose it; an
+    upgrade keeps it there, and its approved grant, with the notice, as the other built-in
+    flows' moves do (`flows/builtin.py` `move_builtin_triggers`)."""
+    history = _History([_Version("v-mine", None, "c1"), _Version("v1", PRINT_VIDEO, "c1")])
+    _patch_ensure(monkeypatch, history, [_Version("v2", PRINT_VIDEO, "c2")])
+    builds = {"kind": "builtin", "name": PRINT_VIDEO}
+    triggers = _Triggers(marked=True, existing=[_trigger("t-build", "v-mine", builds)])
+    triggers.grants["t-build"] = _approved(
+        "t-build", [{"fn": "tool", "tool": "get_printer"}, {"fn": "queue_print"}]
+    )
+    await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
+    assert triggers.moved == []
+    assert triggers.updated == []
+    assert triggers.notices == [("t-build", NEWER_NOTICE, "v-mine")]
+
+
 @pytest.mark.parametrize("camera_flows", [True, False])
 async def test_an_approval_moves_camera_triggers_only_while_the_camera_flows_are_on(
     monkeypatch: pytest.MonkeyPatch, camera_flows: bool

@@ -13,8 +13,12 @@ once, created by the build (``{"kind": "builtin", "name"}``), which runs as the 
 made (`TriggerStore.make_builtin`), so a trigger the shop deleted stays deleted, and a start
 that failed after the flow's version is made good by the next one. A later build whose
 script is newer moves the build's own triggers to its newest version while that version is
-still the build's own; a trigger a person made is left alone. No step is outward, so no
-trigger needs a standing grant.
+still the build's own, keeping an approved grant in force when it admits the new script's
+calls (`flows/builtin.py` `move_keeping_grant`). A trigger whose approved grant does not
+admit them, or that a person pinned to a version of their own, stays on its version with
+`NEWER_NOTICE`; an approval of a grant that admits them moves it then
+(`move_camera_after_approval`). A trigger a person made is left alone. No step is outward,
+so no trigger needs a standing grant.
 """
 
 from __future__ import annotations
