@@ -333,7 +333,10 @@ printer model and nozzle once per system filament, only where the type has no pr
 records it in `filament_system_preset_offers` with that filament, so a preset a person sets or
 deletes stays as they left it. When a type's material or subtype changes to name another system
 filament, the sweep offers that filament's presets: a key the sweep filled and no one changed
-since takes the new preset, and an empty key gets it.
+since takes the new preset, and an empty key gets it. A key offered before the sweep recorded
+the filament (#10641) counts as offered for every filament until the sweep finds it holding the
+preset of the type's current filament; it then records that filament, so a later change
+replaces that preset too (#10655).
 
 ### Receive by RFID
 

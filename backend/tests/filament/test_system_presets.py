@@ -218,6 +218,30 @@ def test_an_offer_from_before_the_filament_was_recorded_counts_for_every_one(
 
 
 @pytest.mark.requires_postgres
+def test_an_offer_from_before_the_filament_was_recorded_takes_the_one_its_key_holds(
+    pg_pool: PgPool,
+) -> None:
+    """#10655: an old offer whose key holds the preset of this filament gets the filament
+    and the preset, so a later filament replaces that preset."""
+    store = SpoolTypeStore(pg_pool)
+    type_id = _type(store, "PLA-B", brand_name="Bambu Lab", material_name="PLA")
+    pla = _preset(type_id)
+    store.set_presets(type_id, [pla], actor=SYSTEM_ACTOR)
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO filament_system_preset_offers (type_id, printer_model, nozzle_diameter)"
+            " VALUES (%s, %s, '0.4')",
+            (type_id, H2C),
+        )
+
+    assert store.offer_system_presets(type_id, "GFA00", [pla], actor=SYSTEM_ACTOR) == 0
+    assert store.system_offers([type_id]) == {(type_id, H2C, "0.4"): "GFA00"}
+    petg = [_preset(type_id, "0.4", PETG_H2C)]
+    assert store.offer_system_presets(type_id, "GFG02", petg, actor=SYSTEM_ACTOR) == 1
+    assert store.presets(type_id) == petg
+
+
+@pytest.mark.requires_postgres
 def test_identities_of_none_lists_each_branded_type_not_archived(pg_pool: PgPool) -> None:
     store = SpoolTypeStore(pg_pool)
     bambu = _type(store, "B-1", brand_name="Bambu Lab", material_name="PLA", subtype_name="Basic")

@@ -469,8 +469,11 @@ class SpoolTypeStore:
         filament wrote gets the row in its place (#10641: the type's material or subtype
         changed). A key that holds any other preset keeps it. Each key is recorded as
         offered for ``fila_id`` either way, with the preset written, so a later sweep
-        writes it again only for another filament. An offer that names no filament counts
-        for every one. The number of rows written; ``None`` for no such type."""
+        writes it again only for another filament. An offer that names no filament (made
+        before #10641) counts for every one, until its key is found holding the preset of
+        ``rows``: that proves the offer was of ``fila_id``, so it gets that filament and
+        preset, and a later change of filament replaces the preset (#10655). The number of
+        rows written; ``None`` for no such type."""
         with self._orders.transaction() as conn:
             if self._row(conn, type_id, lock=True) is None:
                 return None
@@ -493,10 +496,15 @@ class SpoolTypeStore:
             added: _Presets = []
             replaced: _Presets = []
             kept: _Presets = []
+            proved: _Presets = []
             for row in rows:
                 key = (row.printer_model, row.nozzle_diameter)
                 offer = offers.get(key)
-                if offer is not None and offer["fila_id"] in (None, fila_id):
+                if offer is not None and offer["fila_id"] is None:
+                    if held.get(key) == row.slicer_filament:
+                        proved.append(row)
+                    continue
+                if offer is not None and offer["fila_id"] == fila_id:
                     continue
                 if key not in held:
                     added.append(row)
@@ -544,6 +552,19 @@ class SpoolTypeStore:
                         row.nozzle_diameter,
                         fila_id,
                         row.slicer_filament if wrote else None,
+                    ),
+                )
+            for row in proved:
+                conn.execute(
+                    "UPDATE filament_system_preset_offers SET fila_id = %s, slicer_filament = %s"
+                    " WHERE type_id = %s AND printer_model = %s AND nozzle_diameter = %s"
+                    " AND fila_id IS NULL",
+                    (
+                        fila_id,
+                        row.slicer_filament,
+                        type_id,
+                        row.printer_model,
+                        row.nozzle_diameter,
                     ),
                 )
             return len(added) + len(replaced)
