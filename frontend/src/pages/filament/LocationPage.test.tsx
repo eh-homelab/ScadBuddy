@@ -399,5 +399,20 @@ describe('the location page · edit in place (#9827)', () => {
       await user.click(screen.getByRole('button', { name: 'Close' }))
       expect(screen.queryByText(note)).toBeNull()
     })
+
+    it('says to open the page in its own tab when it is inside Bambuddy (#10686)', async () => {
+      const top = window.top
+      Object.defineProperty(window, 'top', { value: {}, configurable: true })
+      try {
+        renderPage(<LocationPage />, { route: `/filament/locations/${L.AMS_A1}?write=tag`, path: '/filament/locations/:id' })
+        expect(
+          await screen.findByText('Open this page in its own tab to write the tag: a page inside Bambuddy cannot use NFC.'),
+        ).toBeInTheDocument()
+        expect(screen.queryByText(/open this page in Chrome on an Android phone/)).toBeNull()
+        expect(screen.queryByRole('button', { name: /^Write tag for/ })).toBeNull()
+      } finally {
+        Object.defineProperty(window, 'top', { value: top, configurable: true })
+      }
+    })
   })
 })
