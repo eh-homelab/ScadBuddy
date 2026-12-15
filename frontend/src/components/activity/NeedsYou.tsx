@@ -53,7 +53,13 @@ function kindLabel(item: NeedsYouItem): string {
       return 'Mesh check'
     case 'agent': {
       const { entry } = item
-      if (entry.run) return entry.kind === 'approval' ? 'Flow run approval' : 'Flow run question'
+      if (entry.run) {
+        // #10706 — as the run's toast, `flowNoticeTitle`, says it.
+        if (entry.kind === 'approval') return 'Flow run approval'
+        if (entry.reason === 'blocked') return 'Flow run blocked'
+        if (entry.reason === 'tab_disconnected') return 'Flow run lost its tab'
+        return 'Flow run question'
+      }
       if (entry.kind === 'approval') return entry.sessionId ? 'Approval' : 'Prepared action'
       if (entry.kind === 'question') return 'Question'
       return noticeTitle(entry.reason ?? '').replace(/^The assistant /, 'Assistant: ')
