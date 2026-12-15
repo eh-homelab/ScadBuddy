@@ -518,7 +518,10 @@ a person approves each) are in `frontend/src/pages/filament/` and `agent/src/too
 
 A fetch writes ScadBuddy only: each file is the type's `3dfp` preset of its key, a changed
 one a new version with its changed keys in the run's notes, and the type's own nozzle range
-wins over 3DFP's (#7142). Fetching presets is the `ProfileFetch` workflow on the
+wins over 3DFP's (#7142). A type whose subtype is a silk gets the silk's settings
+(#9092, `apply_silk`): both nozzle temperatures at the top of the type's range,
+`no_slow_down_for_cooling_on_outwalls` on and `cooling_slowdown_logic`
+`consistent_surface`, each change a note. Fetching presets is the `ProfileFetch` workflow on the
 profile-fetch worker, and a 3DFP search or add is its `TdfpSearch` or `TdfpCreate` workflow (#7025, `filament/tdfp.py`)
 ([processes.md](../architecture/processes.md#profile-fetch-worker-and-browser)).
 

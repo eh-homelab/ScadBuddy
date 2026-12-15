@@ -10,7 +10,8 @@ G-code (`clean_preset`), keeps the result as a blob held by the run
 the key and the preset's name in the run's ``files``. The import (`import_run`) makes each
 held file the type's ScadBuddy preset of its key (#7176, plan
 2026-11-23-scadbuddy-filament-presets.md Decisions 3, 12, 13): the type's own nozzle range
-wins over 3DFP's (`apply_type_temps`, #7142), a key with no fetched preset gets a new
+wins over 3DFP's (`apply_type_temps`, #7142), a silk type's preset takes a silk's
+temperature and cooling (`apply_silk`, #9092), a key with no fetched preset gets a new
 ``3dfp`` one, and one whose document changed gets a new version, its changed keys named in
 the run's notes. It merges their ``sb-<id>`` refs over the type's preset rows of the
 fetched keys, reads the K values the type's printers hold for an exact filament match
@@ -1120,7 +1121,10 @@ async def _import(
     own = FilamentPresetStore(state.settings_store.pool, lambda: state.store.blobs)
     for f in files:
         doc = dict(docs[f.sha256] or {})
-        for note in apply_type_temps(doc, *temps):
+        notes = apply_type_temps(doc, temps.low, temps.high)
+        if temps.silk:
+            notes += apply_silk(doc, temps.top)
+        for note in notes:
             ending.notes.append(f"{f.printer_model} {f.nozzle} mm: {note}")
         named = NamedDocuments(doc, f.name)
         current = await asyncio.to_thread(own.fetched, row["type_id"], f.printer_model, f.nozzle)
@@ -1151,14 +1155,63 @@ async def _import(
     return ending
 
 
-def _type_temps(pool: ConnectionPool[Conn], type_id: UUID) -> tuple[int | None, int | None]:
-    """The type's own nozzle range, which wins over 3DFP's (#7142)."""
+@dataclass(frozen=True)
+class TypeTemps:
+    """What an import takes from the type: its own nozzle range (#7142), and whether its
+    subtype is a silk, with the top of its range (#9092)."""
+
+    low: int | None = None
+    high: int | None = None
+    silk: bool = False
+    #: The type's own top, else its subtype's.
+    top: int | None = None
+
+
+def _type_temps(pool: ConnectionPool[Conn], type_id: UUID) -> TypeTemps:
+    """The type's own nozzle range, which wins over 3DFP's (#7142), and its silk facts."""
     with pool.connection() as conn:
         row = conn.execute(
-            "SELECT nozzle_temp_min, nozzle_temp_max FROM filament_spool_types WHERE id = %s",
+            "SELECT t.nozzle_temp_min, t.nozzle_temp_max,"
+            " COALESCE(t.nozzle_temp_max, s.nozzle_temp_max) AS top,"
+            " COALESCE(lower(s.name) LIKE '%%silk%%', false) AS silk"
+            " FROM filament_spool_types t"
+            " LEFT JOIN filament_subtypes s ON s.id = t.subtype_id"
+            " WHERE t.id = %s",
             (type_id,),
         ).fetchone()
-    return (None, None) if row is None else (row["nozzle_temp_min"], row["nozzle_temp_max"])
+    if row is None:
+        return TypeTemps()
+    return TypeTemps(row["nozzle_temp_min"], row["nozzle_temp_max"], row["silk"], row["top"])
+
+
+#: What a silk prints with (#9092, after Bambu's silk guide,
+#: https://wiki.bambulab.com/en/x1/manual/printing-with-silk-filaments): outer walls not
+#: slowed for cooling, and the consistent-surface slowdown. The enum value is Bambu
+#: Studio's `s_keys_map_CoolingSlowdownLogicType`
+#: (https://github.com/bambulab/BambuStudio/blob/cf1945fdbcd4b12545b6c32d6d1bc220a032834e/src/libslic3r/PrintConfig.cpp).
+SILK_KEYS: Final = {
+    "no_slow_down_for_cooling_on_outwalls": "1",
+    "cooling_slowdown_logic": "consistent_surface",
+}
+
+
+def apply_silk(doc: dict[str, Any], top: int | None) -> list[str]:
+    """A silk's settings written into ``doc``, in place (#9092): its nozzle temperatures at
+    ``top``, the top of the type's range, for layer bonding, and `SILK_KEYS`. A note per
+    value replaced."""
+    wanted: dict[str, str] = dict(SILK_KEYS)
+    if top is not None:
+        wanted |= {name: str(top) for name in CLAMPED_KEYS}
+    notes: list[str] = []
+    for name, value in wanted.items():
+        old = doc.get(name)
+        new = [value] * len(old) if isinstance(old, list) and old else [value]
+        if old == new:
+            continue
+        doc[name] = new
+        was = f", not 3DFP's {', '.join(map(str, old))}" if isinstance(old, list) and old else ""
+        notes.append(f"{name} is {value} for a silk{was}")
+    return notes
 
 
 #: The keys a type's nozzle range sets, and the ones clamped into it (#7142).

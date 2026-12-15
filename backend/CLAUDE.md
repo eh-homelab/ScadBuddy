@@ -1435,7 +1435,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   each written preset after the commit while the stored setting `filament_preset_mirror` is on, and
   again at the end of each scheduled pull, whatever `filament_sync` says, `mirror_after_pull`; the
   type's nozzle range wins, #7142,
-  `apply_type_temps`) and `api/crud_profile_fetch.py` (`crud_router(
+  `apply_type_temps`; a silk subtype's preset takes a silk's temperature and cooling, #9092,
+  `apply_silk`) and `api/crud_profile_fetch.py` (`crud_router(
   "profile-fetch")`, area `runs`: `PUT …/runs/{run_id}/files/{sha256}`, `POST …/runs/{run_id}/import`
   and `…/failed`). The public routes are `POST` and `GET /filament/types/{id}/profile-fetch`
   (`api/filament.py`). Invoice confirm starts a fetch for each new type with a `tdfp_id`, except a Bambu Lab type whose system filament id has an image preset (`filament/profile_fetch.py` `with_no_system_id`).
