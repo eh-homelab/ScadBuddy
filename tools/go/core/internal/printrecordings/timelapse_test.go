@@ -12,12 +12,17 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/worker"
 )
 
 func TestTheTimelapseSealOpensPythonsValuesAndNoOtherOnes(t *testing.T) {
@@ -329,6 +334,56 @@ func TestTheMakeRebuildsItsPlanAndKeepsTheRecordersFile(t *testing.T) {
 	}
 }
 
+// The recorder's real keys: a prefix that ends in "camera", then dated folders and a name
+// with microseconds (uploads.py object_key). The read and keep of the file heartbeat too
+// (#10626).
+func TestAMakeOfRealSegmentKeysHeartbeatsWhileItKeepsTheFile(t *testing.T) {
+	pool := seed(t)
+	footageSeedAt(t, pool, "scadbuddy-camera/", "YYYY/MM/DD/HH24MISS.US")
+	key, _ := PresignKey(strings.Repeat("k", MinPresignSecret))
+	body := []byte("an mp4 of two frames")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+	defer server.Close()
+	var asks []timelapsePlain
+	var keeping atomic.Bool
+	beat := make(chan struct{})
+	var once sync.Once
+	a := &TimelapseActivities{Pool: pool, Key: key, HTTP: server.Client(), beat: time.Millisecond,
+		execute: timelapseRecorder(t, key, server.URL+"/t.mp4", body, &asks),
+		publish: func(ctx context.Context, _, _ string, _ io.ReadSeeker) error {
+			keeping.Store(true)
+			select {
+			case <-beat:
+				return nil
+			case <-time.After(30 * time.Second):
+				return errors.New("no heartbeat while the file was kept")
+			}
+		}}
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestActivityEnvironment()
+	env.SetWorkerOptions(worker.Options{DefaultHeartbeatThrottleInterval: time.Millisecond})
+	env.SetOnActivityHeartbeatListener(func(*activity.Info, converter.EncodedValues) {
+		if keeping.Load() {
+			once.Do(func() { close(beat) })
+		}
+	})
+	env.RegisterActivityWithOptions(a.Make, activityOptions(MakeActivity))
+	pending(t, a, done, run1)
+	plan, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Dir != "scadbuddy-camera/camera/"+h2c+"/" || plan.Segments[0].Name != "2026/12/02/095928.000000" {
+		t.Fatalf("%s %+v", plan.Dir, plan.Segments[0])
+	}
+	if _, err := env.ExecuteActivity(MakeActivity, MakeAsk{RecordingID: done, RunID: run1}); err != nil {
+		t.Fatal(err)
+	}
+	if len(asks) != 1 || asks[0].Dir != plan.Dir || asks[0].Segments[0].Name != plan.Segments[0].Name {
+		t.Fatalf("%+v", asks)
+	}
+}
+
 func TestARebuiltPlanOutsideItsBoundsIsRefused(t *testing.T) {
 	good := TimelapsePlan{RecordingID: done, PrinterID: h2c, TimelapseID: strings.Repeat("ab", 32), Dir: "rec/camera/" + h2c + "/",
 		Segments: []TimelapseSegment{{Name: "2026/12/02/095928.000000", StartMS: 1, DurationMS: 4000}}, Layers: []int64{1}, FPS: 30,
@@ -336,9 +391,24 @@ func TestARebuiltPlanOutsideItsBoundsIsRefused(t *testing.T) {
 	if err := checkPlan(good); err != nil {
 		t.Fatal(err)
 	}
+	// A camera prefix may end in "camera" or be one (#10626).
+	for _, dir := range []string{"camera/" + h2c + "/", "camera/camera/" + h2c + "/",
+		"scadbuddy-camera/camera/" + h2c + "/", "a/camera/b/camera/" + h2c + "/"} {
+		p := good
+		p.Dir = dir
+		if err := checkPlan(p); err != nil {
+			t.Errorf("%s: %v", dir, err)
+		}
+	}
 	for name, change := range map[string]func(p *TimelapsePlan){
 		"another printer's folder": func(p *TimelapsePlan) { p.Dir = "rec/camera/" + other + "/" },
 		"a folder off the camera":  func(p *TimelapsePlan) { p.Dir = "rec/secrets/" },
+		"inside another printer's": func(p *TimelapsePlan) { p.Dir = "camera/" + other + "/camera/" + h2c + "/" },
+		"a deeper one's":           func(p *TimelapsePlan) { p.Dir = "rec/camera/" + other + "/x/camera/" + h2c + "/" },
+		"an absolute folder":       func(p *TimelapsePlan) { p.Dir = "/camera/" + h2c + "/" },
+		"an empty folder name":     func(p *TimelapsePlan) { p.Dir = "rec//camera/" + h2c + "/" },
+		"a name that ends camera":  func(p *TimelapsePlan) { p.Dir = "reccamera/" + h2c + "/" },
+		"a backslash":              func(p *TimelapsePlan) { p.Dir = "rec\\x/camera/" + h2c + "/" },
 		"a name with ..":           func(p *TimelapsePlan) { p.Segments[0].Name = "../x" },
 		"a name with a slash out":  func(p *TimelapsePlan) { p.Segments[0].Name = "/etc/x" },
 		"too many layers":          func(p *TimelapsePlan) { p.Layers = make([]int64, maxLayers+1) },

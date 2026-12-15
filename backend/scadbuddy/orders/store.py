@@ -268,6 +268,11 @@ _CHARGE = (
 #: The charge kinds only the lifecycle writes (#6133): a replace of the typed charges
 #: keeps their rows and never writes one.
 LIFECYCLE_CHARGES: frozenset[str] = frozenset({"purchase", "handling"})
+#: The print recording ``r`` makes the attempt's timelapse (#7331, #10626): one is made,
+#: pending or running. A failed run, no run and a deleted recording leave it to the archives.
+RECORDING_TIMELAPSE = (
+    "r.deleted_at IS NULL AND r.timelapse_status IN ('pending', 'running', 'done')"
+)
 #: The label of the order's one ``handling`` charge (spec 2026-11-13 §10.3).
 HANDLING_LABEL = "Handling for bought items"
 _PURCHASE = (
@@ -2813,8 +2818,9 @@ class OrderStore:
         archives has no finish photo or no timelapse copy on the attempt or on its item (a
         copy from before #5268), and the import did not refuse it as too large at ``limit``
         bytes (the upload limit) or more (#7281 review), and the last step did not find
-        it not offered by an archive past ``FRESH`` (#7453). An attempt with a print
-        recording lacks no timelapse (#7331). A settled run's attempt with
+        it not offered by an archive past ``FRESH`` (#7453). An attempt whose print
+        recording makes a timelapse lacks no timelapse (#7331, #10626:
+        ``RECORDING_TIMELAPSE``). A settled run's attempt with
         no archive copied yet counts too, as its outcome may have been missed. At most
         ``batch`` of them, least lately read first (#7453)."""
         with self._read(None) as c:
@@ -2839,8 +2845,9 @@ class OrderStore:
                 "    WHERE n.fulfilment_id = f.id AND n.archive_id = a.id"
                 "    AND n.archive_media = m.media)"
                 "   AND NOT (m.media = 'timelapse' AND EXISTS (SELECT 1"
-                "    FROM print_recording_links l WHERE l.kind = 'order_attempt'"
-                "    AND l.ref = f.id::text))))"
+                "    FROM print_recording_links l JOIN print_recordings r ON r.id = l.recording_id"
+                "    WHERE l.kind = 'order_attempt' AND l.ref = f.id::text"
+                f"    AND {RECORDING_TIMELAPSE}))))"
                 " ORDER BY f.media_checked_at NULLS FIRST, f.created_at, f.id"
                 " LIMIT %(batch)s",
                 {
@@ -3624,12 +3631,15 @@ class OrderStore:
             ).fetchall()
         return [_attachment_of(r)[0] for r in rows]
 
-    def recorded_attempt(self, fulfilment_id: str, *, conn: Conn | None = None) -> bool:
-        """Whether a print recording is linked to the attempt (#7331)."""
+    def recording_timelapse(self, fulfilment_id: str, *, conn: Conn | None = None) -> bool:
+        """Whether a print recording linked to the attempt has a timelapse made, pending
+        or running (#7331, #10626: ``RECORDING_TIMELAPSE``)."""
         with self._read(conn) as c:
             row = c.execute(
-                "SELECT EXISTS (SELECT 1 FROM print_recording_links"
-                " WHERE kind = 'order_attempt' AND ref = %s) AS recorded",
+                "SELECT EXISTS (SELECT 1 FROM print_recording_links l"
+                " JOIN print_recordings r ON r.id = l.recording_id"
+                f" WHERE l.kind = 'order_attempt' AND l.ref = %s AND {RECORDING_TIMELAPSE})"
+                " AS recorded",
                 (str(fulfilment_id),),
             ).fetchone()
         return bool(row and row["recorded"])

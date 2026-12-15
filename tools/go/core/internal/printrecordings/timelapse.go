@@ -201,10 +201,11 @@ type TimelapseActivities struct {
 	// HTTP reads the recorder's file; http.DefaultClient when nil.
 	HTTP *http.Client
 
-	// execute replaces camera_timelapse's run on Temporal, and publish the blob store's
-	// PublishFile, for a test.
+	// execute replaces camera_timelapse's run on Temporal, publish the blob store's
+	// PublishFile, and beat beatEvery, for a test.
 	execute func(ctx context.Context, id string, input map[string]any, out any) error
 	publish func(ctx context.Context, key, name string, file io.ReadSeeker) error
+	beat    time.Duration
 }
 
 func activityOptions(name string) activity.RegisterOptions {
@@ -387,11 +388,11 @@ func (a *TimelapseActivities) buildPlan(ctx context.Context, ask PlanAsk) (Timel
 
 // checkPlan holds a plan to what camera_timelapse may be asked: the printer's own folder
 // under the camera prefix, segment names in it, the layer and frame rate bounds, and an id
-// of 64 hex digits.
+// of 64 hex digits. Core does not know the prefix, so the folder is checked by its shape:
+// `<prefix>/camera/<printer>/` (uploads.py object_key), the prefix empty or relative
+// folders with no printer's camera folder among them.
 func checkPlan(p TimelapsePlan) error {
-	marker := "camera/" + p.PrinterID + "/"
-	if !crud.IsUUID(p.PrinterID) || !strings.HasSuffix(p.Dir, marker) || strings.Contains(p.Dir, "..") ||
-		strings.Contains(strings.TrimSuffix(p.Dir, marker), "camera/") {
+	if !crud.IsUUID(p.PrinterID) || !cameraFolder(p.Dir, p.PrinterID) {
 		return errors.New("the plan's folder is not the printer's camera folder")
 	}
 	if len(p.Segments) == 0 || len(p.Segments) > maxExportSegments {
@@ -412,6 +413,28 @@ func checkPlan(p TimelapsePlan) error {
 		return errors.New("the plan's id is not 64 hex digits")
 	}
 	return nil
+}
+
+// cameraFolder says whether dir is `<prefix>/camera/<printer>/` for a prefix that is empty
+// or holds folders only, none of them `camera/<a printer>/`.
+func cameraFolder(dir, printer string) bool {
+	head, found := strings.CutSuffix(dir, "camera/"+printer+"/")
+	if !found || strings.Contains(dir, "..") || strings.Contains(dir, "\\") {
+		return false
+	}
+	if head == "" {
+		return true
+	}
+	if !strings.HasSuffix(head, "/") || strings.HasPrefix(head, "/") || strings.Contains(head, "//") {
+		return false
+	}
+	parts := strings.Split(strings.TrimSuffix(head, "/"), "/")
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] == "camera" && crud.IsUUID(parts[i+1]) {
+			return false
+		}
+	}
+	return true
 }
 
 // timelapseRunning refuses a recording whose timelapse the run does not make.
@@ -483,21 +506,27 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 	if answer.Bytes <= 0 || answer.Bytes > maxTimelapseBytes || len(answer.SHA256) != 64 {
 		return MadeTimelapse{}, refuse("the recorder's timelapse is not a file core keeps", "invalid_input")
 	}
-	file, err := a.fetch(ctx, answer)
-	if err != nil {
-		return MadeTimelapse{}, err
-	}
-	defer func() {
-		_ = file.Close()
-		_ = os.Remove(file.Name())
-	}()
 	publish := a.publish
 	if publish == nil {
 		publish = a.Blobs.PublishFile
 	}
-	// The key is the bytes' hash: a blob there already is these bytes.
-	if err := publish(ctx, "attachment-"+answer.SHA256, attachmentFile, file); err != nil && !errors.Is(err, blobstore.ErrStale) {
-		return MadeTimelapse{}, fmt.Errorf("keep the timelapse: %w", err)
+	// The read and the keep of a file of up to maxTimelapseBytes heartbeat too.
+	if err := a.beating(ctx, func(ctx context.Context) error {
+		file, err := a.fetch(ctx, answer)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			_ = file.Close()
+			_ = os.Remove(file.Name())
+		}()
+		// The key is the bytes' hash: a blob there already is these bytes.
+		if err := publish(ctx, "attachment-"+answer.SHA256, attachmentFile, file); err != nil && !errors.Is(err, blobstore.ErrStale) {
+			return fmt.Errorf("keep the timelapse: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return MadeTimelapse{}, err
 	}
 	made := MadeTimelapse{SHA256: answer.SHA256, Bytes: answer.Bytes, Frames: answer.Frames, Parked: answer.Parked}
 	tag, err := a.Pool.Exec(ctx, `UPDATE print_recordings SET timelapse_sha256 = $2, timelapse_bytes = $3,
@@ -517,7 +546,11 @@ func (a *TimelapseActivities) Make(ctx context.Context, ask MakeAsk) (MadeTimela
 func (a *TimelapseActivities) beating(ctx context.Context, call func(context.Context) error) error {
 	done := make(chan error, 1)
 	go func() { done <- call(ctx) }()
-	tick := time.NewTicker(beatEvery)
+	every := beatEvery
+	if a.beat > 0 {
+		every = a.beat
+	}
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
 		select {
