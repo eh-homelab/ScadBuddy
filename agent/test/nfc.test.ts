@@ -756,6 +756,11 @@ describe('wireRecord', () => {
       { record_type: 'text', encoding: 'utf-16', data_hex: Buffer.from('L-91', 'utf16le').swap16().toString('hex') },
       { recordType: 'text', encoding: 'utf-16', text: 'L-91' },
     ],
+    [
+      'a UTF-16LE text, sent as utf-16',
+      { record_type: 'text', encoding: 'utf-16le', data_hex: Buffer.from('L-91', 'utf16le').toString('hex') },
+      { recordType: 'text', encoding: 'utf-16', text: 'L-91' },
+    ],
     ['a MIME record, hex lower-cased', { record_type: 'mime', media_type: 'application/json', data_hex: '7B7D' }, { recordType: 'mime', mediaType: 'application/json', hex: '7b7d' }],
     ['an external type', { record_type: 'openspool.org:spool', data_hex: '01' }, { recordType: 'openspool.org:spool', hex: '01' }],
     ['an empty record', { record_type: 'empty', data_hex: '' }, { recordType: 'empty' }],

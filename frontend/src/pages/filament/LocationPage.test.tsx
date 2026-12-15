@@ -391,10 +391,13 @@ describe('the location page · edit in place (#9827)', () => {
       }
     })
 
-    it('says where tags work when the browser has no NFC, and offers no button', async () => {
-      renderPage(<LocationPage />, { route: `/filament/locations/${L.AMS_A1}?write=tag`, path: '/filament/locations/:id' })
-      expect(await screen.findByText('Writing a tag needs NFC in the browser: open this page in Chrome on an Android phone.')).toBeInTheDocument()
+    it('says where tags work when the browser has no NFC, offers no button, and closes the note', async () => {
+      const { user } = renderPage(<LocationPage />, { route: `/filament/locations/${L.AMS_A1}?write=tag`, path: '/filament/locations/:id' })
+      const note = 'Writing a tag needs NFC in the browser: open this page in Chrome on an Android phone.'
+      expect(await screen.findByText(note)).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: /^Write tag for/ })).toBeNull()
+      await user.click(screen.getByRole('button', { name: 'Close' }))
+      expect(screen.queryByText(note)).toBeNull()
     })
   })
 })

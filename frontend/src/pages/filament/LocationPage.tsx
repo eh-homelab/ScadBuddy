@@ -232,11 +232,16 @@ function Place() {
           (session ? (
             <WritePlaceTag session={session} place={place} onClose={() => setWritingTag(false)} />
           ) : (
-            <p role="status" className="text-muted-foreground">
-              {nfc === 'embedded'
-                ? 'Open this page in its own tab to write the tag: a page inside Bambuddy cannot use NFC.'
-                : 'Writing a tag needs NFC in the browser: open this page in Chrome on an Android phone.'}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p role="status" className="text-muted-foreground">
+                {nfc === 'embedded'
+                  ? 'Open this page in its own tab to write the tag: a page inside Bambuddy cannot use NFC.'
+                  : 'Writing a tag needs NFC in the browser: open this page in Chrome on an Android phone.'}
+              </p>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setWritingTag(false)}>
+                Close
+              </Button>
+            </div>
           ))}
         {place.children.length > 0 && (
           <section aria-label={place.printer_root ? 'Units' : 'Inside'} className="flex flex-col gap-1">
