@@ -21,6 +21,13 @@ vi.mock('../prints/LivePlayer', () => ({
 const draw = (items: Record<string, unknown>[]) => renderPage(<ContextBlocks items={items} />)
 
 describe('context blocks', () => {
+  it('grows with the page: the box neither scrolls inside itself nor takes a tab stop (#8527)', () => {
+    draw([{ text: 'Tare the scale' }, { checklist: ['Tare the scale', 'Weigh the spool', 'Put it back'] }])
+    const box = screen.getByRole('group', { name: 'Context' })
+    expect(box).not.toHaveAttribute('tabindex')
+    expect(box.className).not.toMatch(/overflow-y-auto|max-h-/)
+  })
+
   it('draws text as Markdown and never as raw HTML', () => {
     const { container } = draw([{ text: '**Check** the loop <b>now</b> <script>alert(1)</script>' }])
     expect(screen.getByText('Check').tagName).toBe('STRONG')

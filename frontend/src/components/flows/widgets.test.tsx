@@ -80,6 +80,21 @@ describe('task widgets (#8062)', () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ place: 'L-7' }, { note: 'Sent L-7' }))
   })
 
+  it('shows a scanned spool\'s name and colour under the field, not its code (#8527)', async () => {
+    const { user } = draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { kinds: ['spool'] } } })
+    server.use(
+      // A spool has no name of its own in the code lookup; the field reads the spool for it.
+      http.get('/api/v1/codes/:code', () => HttpResponse.json({ kind: 'spool', id: 's36', code: 'S-36', name: null, archived: false })),
+      http.get('/api/v1/filament/spools/:id', () =>
+        HttpResponse.json({ id: 's36', number: 36, colour_name: 'Blue Gray', rgba: '#5B6770FF', names: { brand: 'Bambu', material: 'PLA', subtype: 'Matte' } }),
+      ),
+    )
+    await user.type(screen.getByLabelText(/Spool/), 'S-36')
+    await user.tab()
+    expect(await screen.findByText('Bambu PLA Matte — Blue Gray')).toBeInTheDocument()
+    expect(screen.getByTestId('rgba-swatch')).toHaveAttribute('data-colour', '#5B6770FF')
+  })
+
   it('looks a typed code up when the field is left, with no Enter', async () => {
     const { user, onSubmit } = draw({ place: { 'x-sb-widget': 'scan', type: 'string', title: 'Shelf' } })
     server.use(

@@ -5,6 +5,7 @@ import {
   NOTICE_BODY_MAX,
   attentionNotificationsState,
   noticeTitle,
+  titleOf,
   requestAttentionNotifications,
   useAttentionNotifications,
 } from './attentionNotifications'
@@ -177,6 +178,12 @@ describe('permission', () => {
     expect(noticeTitle('blocked')).toBe('The assistant is blocked')
     expect(noticeTitle('approval')).toBe('The assistant needs your approval')
     expect(noticeTitle('something-new')).toBe('The assistant needs you')
+  })
+
+  it('titles a flow run\'s request by the flow (#8527)', () => {
+    expect(titleOf({ reason: 'question', flow: 'station-demo' })).toBe('Flow station-demo has a question')
+    expect(titleOf({ reason: 'approval', flow: 'station-demo' })).toBe('Flow station-demo needs your approval')
+    expect(titleOf({ reason: 'question' })).toBe('The assistant has a question')
   })
 })
 

@@ -196,13 +196,7 @@ export function ContextBlocks({ items }: { items: TaskQuestion['context'] }) {
   const shown = items.filter((item) => Object.keys(item).length > 0)
   if (shown.length === 0) return null
   return (
-    <div
-      role="group"
-      aria-label="Context"
-      // It scrolls, so the keyboard must reach it.
-      tabIndex={0}
-      className={`mb-3 flex max-h-64 flex-col gap-2 overflow-y-auto outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${INSET}`}
-    >
+    <div role="group" aria-label="Context" className={`mb-3 flex flex-col gap-2 ${INSET}`}>
       {shown.map((item, i) => (
         <div key={i} className="not-first:border-t not-first:pt-2">
           {block(item) ?? (

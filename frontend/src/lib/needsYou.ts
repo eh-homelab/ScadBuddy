@@ -5,7 +5,7 @@ import { type AttentionNotice, type WaitingEntry } from '../agent/attention'
 import type { PairingEntry } from '../agent/linkProtocol'
 import type { AwaitedTray, Spool } from '../api/filament'
 import type { UnknownSpoolTray } from '../api/unknownTrays'
-import { noticeTitle } from '../agent/attentionNotifications'
+import { flowNoticeTitle, noticeTitle } from '../agent/attentionNotifications'
 import { flowRunPath } from './flows'
 import { awaitedSpoolTitle, awaitedTrayTitle } from './awaitedSpools'
 import { homeReturnTitle } from './homeReturns'
@@ -191,7 +191,8 @@ function toastTitle(item: NeedsYouItem): string {
   if (item.kind === 'task') return noticeTitle('task')
   if (item.kind === 'mesh-check') return noticeTitle('mesh_check')
   const { entry } = item
-  return noticeTitle(entry.kind === 'approval' ? 'approval' : (entry.reason ?? 'question'))
+  const reason = entry.kind === 'approval' ? 'approval' : (entry.reason ?? 'question')
+  return entry.run ? flowNoticeTitle(entry.run.name, reason) : noticeTitle(reason)
 }
 
 function toastDetail(item: NeedsYouItem): string {

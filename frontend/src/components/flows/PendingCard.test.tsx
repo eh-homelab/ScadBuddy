@@ -531,13 +531,6 @@ describe('PendingCard, a prompt (#7364)', () => {
     expect(sent[0]!.key).toBe(sent[1]!.key)
   })
 
-  it('has a context a keyboard reaches', async () => {
-    const { user } = draw()
-    await user.tab()
-    await user.tab()
-    expect(screen.getByRole('group', { name: 'Context' })).toHaveFocus()
-  })
-
   it.each([
     [403, {}, 'refused 403'],
     [404, {}, 'refused 404'],

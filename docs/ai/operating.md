@@ -2328,7 +2328,8 @@ When the assistant needs the person, these channels announce it. That covers a
 (`AskUserQuestion`, a durable `ask_user`), and a parked call's approval. A `done` summary
 waits for nothing, so it is not announced. The notice names the kind ("The assistant needs
 your approval", "The assistant has a question"), never the question or the call it would
-approve:
+approve. In the page's toast and OS notification, a flow run's call names the flow in place of
+the assistant ("Flow station-demo has a question", `attentionNotifications.ts` `flowNoticeTitle`):
 
 - **The badge.** The shell reads `GET /api/v1/ai/pending-input`. It reads again as soon as
   `GET /api/v1/ai/pending-input/changes` says something changed, and every 15 s
