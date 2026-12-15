@@ -1979,7 +1979,11 @@ async def _offer_system_presets_logged(state: AppState) -> None:
         types = state.components.get(FILAMENT).types
         return sweep_system_presets(types, fetches(state).targets(), catalogue)
 
-    written = await asyncio.to_thread(run)
+    try:
+        written = await asyncio.to_thread(run)
+    except Exception:
+        logger.exception("could not offer the Bambu Studio system presets")
+        raise
     if written:
         logger.info("set %d Bambu Studio system preset(s) on Bambu Lab spool types", written)
 
