@@ -106,6 +106,7 @@ export function useInputs(fields: InputField[], { answer = false, problems = [],
       error={errors[field.name] ?? said[field.name]}
       answer={answer}
       names={names}
+      alone={fields.length === 1}
       taskId={taskId}
       expect={expect}
       offer={offer?.field === field.name ? offer : undefined}
@@ -147,6 +148,7 @@ function Field({
   error,
   answer,
   names,
+  alone,
   taskId,
   expect,
   offer,
@@ -155,6 +157,8 @@ function Field({
   onMatch,
   onPending,
 }: {
+  /** #8532 — the form's only field: a confirm then sends the form. */
+  alone: boolean
   offer?: ScanOffer
   /** #9003 — the field an upload's `attach_to` names. */
   source?: AttachSource
@@ -215,6 +219,37 @@ function Field({
       {error}
     </p>
   )
+
+  // #8532: beside other fields, a confirm is a Yes / No pair that sets the value; the form's
+  // own button sends it.
+  if (field.type === 'boolean' && field.widget === 'confirm' && !alone) {
+    return (
+      <div className="flex flex-col gap-1.5">
+        <Label id={`${id}-label`} className="min-w-0">
+          {label}
+        </Label>
+        <div role="group" aria-labelledby={`${id}-label`} className="grid grid-cols-2 gap-2">
+          {([true, false] as const).map((choice) => (
+            <Button
+              key={String(choice)}
+              type="button"
+              size="lg"
+              variant={value === choice ? 'default' : 'outline'}
+              aria-pressed={value === choice}
+              aria-describedby={common['aria-describedby']}
+              aria-invalid={common['aria-invalid']}
+              className="h-12 text-base"
+              onClick={() => onChange(choice)}
+            >
+              {choice ? 'Yes' : 'No'}
+            </Button>
+          ))}
+        </div>
+        {hint}
+        {problem}
+      </div>
+    )
+  }
 
   if (field.type === 'boolean' && field.widget === 'confirm') {
     return (

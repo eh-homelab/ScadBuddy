@@ -119,6 +119,37 @@ function itemEnumOf(options: unknown): { itemEnum?: (string | number)[] } {
   return itemEnum.length > 0 ? { itemEnum } : {}
 }
 
+/** #8532 — a last part of a field's name that is a unit: `weight_g` reads "Weight (g)". */
+const UNITS: Readonly<Record<string, string>> = {
+  g: 'g',
+  kg: 'kg',
+  mm: 'mm',
+  cm: 'cm',
+  m: 'm',
+  ml: 'ml',
+  s: 's',
+  ms: 'ms',
+  min: 'min',
+  h: 'h',
+  c: '°C',
+  pct: '%',
+}
+
+/**
+ * #8532 — a field's name as a person reads it, for a field with no `title`: `_` and `-`
+ * as spaces, the first letter upper, and a last part that is a unit in brackets
+ * (`weight_g` is "Weight (g)", `nozzle_temp_c` is "Nozzle temp (°C)"). The answer keeps the name.
+ */
+export function readableName(name: string): string {
+  const parts = name.split(/[_-]+/).filter(Boolean)
+  if (parts.length === 0) return name
+  const last = parts[parts.length - 1]!.toLowerCase()
+  const unit = parts.length > 1 ? UNITS[last] : undefined
+  const words = (unit ? parts.slice(0, -1) : parts).join(' ')
+  const text = words.charAt(0).toUpperCase() + words.slice(1)
+  return unit ? `${text} (${unit})` : text
+}
+
 /** The schema's inputs, in its order; none for a flow without one. */
 export function inputFields(schema: unknown): InputField[] {
   if (!isObject(schema) || !isObject(schema['properties'])) return []
@@ -138,7 +169,7 @@ export function inputFields(schema: unknown): InputField[] {
         type: type as InputType,
         ...(type === 'array' ? { itemType: itemType ?? 'string' } : {}),
         ...(type === 'array' && isObject(items) ? itemEnumOf(items['enum']) : {}),
-        label: typeof prop['title'] === 'string' && prop['title'] ? prop['title'] : name,
+        label: typeof prop['title'] === 'string' && prop['title'] ? prop['title'] : readableName(name),
         ...(typeof prop['description'] === 'string' ? { description: prop['description'] } : {}),
         required: required.has(name),
         ...('default' in prop ? { default: prop['default'] } : {}),
@@ -163,7 +194,7 @@ export function undrawnFields(schema: unknown): string[] {
   const drawn = new Set(inputFields(schema).map((field) => field.name))
   return Object.entries(schema['properties']).flatMap(([name, prop]) => {
     if (drawn.has(name)) return []
-    return [isObject(prop) && typeof prop['title'] === 'string' && prop['title'] ? prop['title'] : name]
+    return [isObject(prop) && typeof prop['title'] === 'string' && prop['title'] ? prop['title'] : readableName(name)]
   })
 }
 

@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils'
 import { taskTopic, waitingText } from '../../lib/flows'
 import { useAsync } from '../../lib/useAsync'
 import { useLatest } from '../../lib/useLatest'
-import { AnsweredBy, PeopleOnly, StepLine, WAITING, type CardProps } from './pendingParts'
+import { AnsweredBy, PeopleOnly, WAITING, type CardProps } from './pendingParts'
 import { ELSEWHERE, TaskPanel, type Closed } from './TaskPanel'
 
 const STATE_TEXT: Record<Exclude<TaskQuestion['state'], 'open'>, string> = {
@@ -32,7 +32,7 @@ function closedText({ state, updated_at, ended_reason }: TaskQuestion, closed: C
  * card each read the task; the newer read is shown. Once the form is closed here, a read
  * that says `open` draws it again only when its row is newer.
  */
-export function TaskCard({ entry, task: listed, step, respond }: CardProps & { task: TaskQuestion }) {
+export function TaskCard({ entry, task: listed, respond }: CardProps & { task: TaskQuestion }) {
   const read = useAsync(() => api.getTask(listed.id), [listed.id], [taskTopic(listed.id)])
   const task: TaskQuestion =
     read.data && Date.parse(read.data.updated_at) >= Date.parse(listed.updated_at) ? read.data : listed
@@ -74,8 +74,9 @@ export function TaskCard({ entry, task: listed, step, respond }: CardProps & { t
       className={cn('outline-none focus-visible:ring-3 focus-visible:ring-ring/50', open ? WAITING : 'mb-3')}
     >
       <CardContent>
-        <p className="mb-2 text-[13px] font-medium break-words">{heading}</p>
-        {step && <StepLine step={step} />}
+        {/* #8532: the task's title is the card's heading; the step that asked is the run's, not the person's. */}
+        {open && <p className="text-[12px] font-medium text-destructive">Waiting for your answer</p>}
+        <h3 className="mb-2 text-base font-semibold break-words">{task.title}</h3>
         {entry.summary && <p className="mb-2 text-[12.5px]">{entry.summary}</p>}
         {open && entry.people_only && <PeopleOnly />}
         <TaskPanel

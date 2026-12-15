@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, delay, http } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { spoolId } from '../../mocks/features/filament/seed'
@@ -240,6 +240,35 @@ describe('task widgets (#8062)', () => {
     const { user, onSubmit } = draw({ done: { 'x-sb-widget': 'confirm', type: 'boolean', title: 'Plate is clear' } })
     await user.click(screen.getByRole('button', { name: 'Plate is clear' }))
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ done: true }))
+  })
+
+  // #8532: beside other fields, a confirm sets a value and the form's own button sends it.
+  it('draws confirm beside other fields as Yes and No that send nothing', async () => {
+    const { user, onSubmit } = draw({
+      done: { 'x-sb-widget': 'confirm', type: 'boolean', title: 'Plate is clear' },
+      note: { type: 'string' },
+    })
+    const group = screen.getByRole('group', { name: /Plate is clear/ })
+    await user.click(within(group).getByRole('button', { name: 'Yes' }))
+    expect(within(group).getByRole('button', { name: 'Yes' })).toHaveAttribute('aria-pressed', 'true')
+    expect(onSubmit).not.toHaveBeenCalled()
+    await user.click(within(group).getByRole('button', { name: 'No' }))
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ done: false })
+  })
+
+  it('has no second button when a confirm is the only field', () => {
+    draw({ done: { 'x-sb-widget': 'confirm', type: 'boolean', title: 'Plate is clear' } })
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull()
+  })
+
+  // #8532: a field with no title reads as words; the answer keeps its name.
+  it('labels a field with no title by its name made readable', async () => {
+    const { user, onSubmit } = draw({ weight_g: { type: 'number' } })
+    expect(screen.queryByText('weight_g')).toBeNull()
+    await user.type(screen.getByLabelText(/^Weight \(g\)/), '640')
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ weight_g: 640 })
   })
 
   it('draws the plain field for an unknown widget and logs it', () => {

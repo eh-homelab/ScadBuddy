@@ -56,10 +56,13 @@ export function SchemaForm({
   const id = useId()
   const form = useRef<HTMLFormElement>(null)
   const fields = inputFields(schema)
-  const { parse, rendered, errors, rest, auto } = useInputs(fields, { answer, problems, taskId, expect, offer })
+  // #8532: an answer's labels are the person's words; a run's inputs show each name too.
+  const { parse, rendered, errors, rest, auto } = useInputs(fields, { answer, names: !answer, problems, taskId, expect, offer })
   /** #8787 — the note of the answer a matching read sends, until its submit reads it. */
   const autoNote = useRef<string | null>(null)
   const undrawn = answer ? undrawnFields(schema) : []
+  /** #8532 — a form of one confirm field: its own large button sends it. */
+  const confirmOnly = fields.length === 1 && undrawn.length === 0 && fields[0]!.type === 'boolean' && fields[0]!.widget === 'confirm'
 
   // An answer that does not fit moves to its first bad field, whoever found it.
   useEffect(() => {
@@ -88,15 +91,23 @@ export function SchemaForm({
     }
   }
 
+  // #8532: an answer's button is the form's main action, as large as its fields.
   const button = (
-    <Button type="submit" form={id} size={answer ? 'sm' : 'default'} disabled={busy} aria-busy={busy}>
+    <Button
+      type="submit"
+      form={id}
+      size={answer ? 'lg' : 'default'}
+      className={cn(answer && 'h-12 w-full text-base')}
+      disabled={busy}
+      aria-busy={busy}
+    >
       {busy && <Spinner />}
       {busy ? busyLabel : submitLabel}
     </Button>
   )
   return (
     <>
-      <form ref={form} id={id} noValidate onSubmit={submit} className={cn('flex min-w-0 flex-col gap-4', answer && 'max-w-lg')}>
+      <form ref={form} id={id} noValidate onSubmit={submit} className="flex min-w-0 flex-col gap-4">
         {rendered}
         {undrawn.map((label, i) => (
           <div key={i} className="flex flex-col gap-1.5 text-sm">
@@ -105,7 +116,7 @@ export function SchemaForm({
           </div>
         ))}
         <FormError error={[...rest, ...(error ? [error] : [])].join('\n')} />
-        {!actions && <div>{button}</div>}
+        {!actions && !(answer && confirmOnly) && <div>{button}</div>}
       </form>
       {actions?.(button)}
     </>

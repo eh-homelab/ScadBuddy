@@ -698,9 +698,9 @@ describe('PendingCard and the assistant', () => {
   it('may not fill or send a prompt’s form, or read its draft', async () => {
     const { user } = draw()
     await user.type(email(), 'draft@example.com')
-    expect(await refused('fill', { label: 'Email *email', value: 'agent@example.com' })).toBe('This is for the user to fill in.')
+    expect(await refused('fill', { label: 'Email *', value: 'agent@example.com' })).toBe('This is for the user to fill in.')
     await refused('click', { role: 'button', name: 'Answer' })
-    await refused('click', { role: 'switch', name: 'Also send a text messagealso_sms' })
+    await refused('click', { role: 'switch', name: 'Also send a text message' })
     // Settings' own tool does not reach a run's page.
     expect((await bridge.call('set_field', { field: 'bambuddy_url', value: 'x' })).ok).toBe(false)
     expect(email()).toHaveValue('draft@example.com')
