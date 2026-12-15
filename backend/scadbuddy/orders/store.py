@@ -268,15 +268,26 @@ _CHARGE = (
 #: The charge kinds only the lifecycle writes (#6133): a replace of the typed charges
 #: keeps their rows and never writes one.
 LIFECYCLE_CHARGES: frozenset[str] = frozenset({"purchase", "handling"})
+#: How long after a print an archive can still gain a timelapse, and how long after its
+#: recording ends the built-in flows may take to start the recording's own (spec
+#: 2026-11-05 §4.4, #10626). `archives.FRESH` is this value.
+RECORDING_FRESH = timedelta(hours=1)
+#: How long a recording that never ended still counts as open (#10640): longer than any
+#: print, and shorter than the media sweep's window (`archives.SWEEP_DAYS`), so the sweep
+#: reads the attempt again once a recorder that never closed one is past it.
+OPEN_RECORDING_MAX = timedelta(days=7)
 #: The print recording ``r`` makes the attempt's timelapse (#7331, #10626): one is made,
-#: pending or running, or no run has started while the recording is open or ended less
-#: than an hour ago (``archives.FRESH``), the time the built-in flows take to start one.
-#: A failed run, no run an hour after the end and a deleted recording leave it to the
-#: archives; the media sweep reads the attempt again after that hour.
+#: pending or running, or no run has started while the recording is open (started less
+#: than `OPEN_RECORDING_MAX` ago) or ended less than `RECORDING_FRESH` ago, the time the
+#: built-in flows take to start one. A failed run, no run `RECORDING_FRESH` after the end,
+#: a recording open past `OPEN_RECORDING_MAX` and a deleted recording leave it to the
+#: archives; the media sweep reads the attempt again after that.
 RECORDING_TIMELAPSE = (
     "r.deleted_at IS NULL AND (r.timelapse_status IN ('pending', 'running', 'done')"
     " OR (r.timelapse_status = 'none'"
-    " AND (r.ended_at IS NULL OR r.ended_at > now() - interval '1 hour')))"
+    " AND ((r.ended_at IS NULL AND r.started_at > now() - interval"
+    f" '{int(OPEN_RECORDING_MAX.total_seconds())} seconds')"
+    f" OR r.ended_at > now() - interval '{int(RECORDING_FRESH.total_seconds())} seconds')))"
 )
 #: The label of the order's one ``handling`` charge (spec 2026-11-13 §10.3).
 HANDLING_LABEL = "Handling for bought items"
@@ -3637,8 +3648,9 @@ class OrderStore:
         return [_attachment_of(r)[0] for r in rows]
 
     def recording_timelapse(self, fulfilment_id: str, *, conn: Conn | None = None) -> bool:
-        """Whether a print recording linked to the attempt has a timelapse made, pending
-        or running (#7331, #10626: ``RECORDING_TIMELAPSE``)."""
+        """Whether a print recording linked to the attempt makes its timelapse (#7331,
+        #10626: ``RECORDING_TIMELAPSE``): one made, pending or running, or no run yet while
+        the recording is open or ended less than ``RECORDING_FRESH`` ago."""
         with self._read(conn) as c:
             row = c.execute(
                 "SELECT EXISTS (SELECT 1 FROM print_recording_links l"

@@ -69,6 +69,7 @@ from scadbuddy.orders.models import (
 )
 from scadbuddy.orders.problems import PROBLEMS
 from scadbuddy.orders.store import (
+    RECORDING_FRESH,
     ArchiveCopyExistsError,
     LanRecord,
     OrderStore,
@@ -101,7 +102,8 @@ LAN_CANDIDATES = 20
 LAN_LINK_WINDOW = LOOKBACK
 #: How long after its print completed an archive can still gain a timelapse (spec
 #: 2026-11-05 §4.4): Bambuddy writes it minutes after, and the UI says "waiting" till then.
-FRESH = timedelta(hours=1)
+#: The store's recording window is the same value (`RECORDING_TIMELAPSE`, #10640).
+FRESH = RECORDING_FRESH
 
 ROLES: dict[ArchiveCopyMedia, AttachmentRole] = {
     "finished_photo": "finished",

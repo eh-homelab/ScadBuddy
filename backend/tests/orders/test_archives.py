@@ -36,6 +36,7 @@ from scadbuddy.orders import archives as archives_module
 from scadbuddy.orders import attempt_media as attempt_media_module
 from scadbuddy.orders.archives import (
     FRESH,
+    SWEEP_DAYS,
     attempt_archives,
     copy_check,
     copy_in,
@@ -66,7 +67,7 @@ from scadbuddy.orders.models import (
     OrderItem,
 )
 from scadbuddy.orders.printing import listen_for_prints
-from scadbuddy.orders.store import LanRecord, OrderStore
+from scadbuddy.orders.store import OPEN_RECORDING_MAX, LanRecord, OrderStore
 from scadbuddy.printers.lan_models import LanStarted
 from scadbuddy.store.cache import CachedBlobStore
 from scadbuddy.store.content import ContentStore
@@ -1750,6 +1751,7 @@ def recorded(
     *,
     deleted: bool = False,
     ended: timedelta | None = timedelta(0),
+    started: timedelta = timedelta(hours=3),
 ) -> None:
     """A print recording of the attempt (#7331) whose timelapse is at ``status``."""
     with pool.connection() as conn:
@@ -1761,9 +1763,9 @@ def recorded(
         recording = conn.execute(
             "INSERT INTO print_recordings"
             " (printer_id, started_at, ended_at, source, timelapse_status, deleted_at)"
-            " VALUES (%s, now() - interval '3 hours', now() - %s::interval, 'report', %s,"
+            " VALUES (%s, now() - %s::interval, now() - %s::interval, 'report', %s,"
             " CASE WHEN %s THEN now() END) RETURNING id",
-            (printer["id"], ended, status, deleted),
+            (printer["id"], started, ended, status, deleted),
         ).fetchone()
         assert recording is not None
         conn.execute(
@@ -1840,6 +1842,34 @@ async def test_a_recording_that_makes_no_timelapse_leaves_bambuddys(
         (attempt.id, 81, "finished_photo", "finish_2_bb.jpg"),
         (attempt.id, 81, "timelapse", "timelapse-81.avi"),
     ]
+
+
+async def test_a_recording_never_closed_leaves_bambuddys_once_past_its_bound(
+    shop: Shop, pool: PgPool, step: Step
+) -> None:
+    """A recorder that never closed its recording does not hold the archive's timelapse
+    back for ever (#10640): past `OPEN_RECORDING_MAX` the attempt takes the archive's."""
+    order, _, attempt = by_hand(shop)
+    recorded(pool, attempt.id, "none", ended=None, started=OPEN_RECORDING_MAX + timedelta(hours=1))
+    since = datetime.now(UTC) - timedelta(days=1)
+    assert shop.rows.attempts_missing_media(since, datetime.now(UTC), LIMIT, batch=10) == [
+        attempt.id
+    ]
+    assert not shop.rows.recording_timelapse(attempt.id)
+    seam = Archives(facts(81, completed_at=datetime.now(UTC)))
+
+    found = await step(seam, attempt.id)
+
+    assert not found.missing
+    assert media(shop, order.id) == [
+        (attempt.id, 81, "finished_photo", "finish_2_bb.jpg"),
+        (attempt.id, 81, "timelapse", "timelapse-81.avi"),
+    ]
+
+
+def test_an_open_recordings_bound_ends_inside_the_media_sweeps_window() -> None:
+    """So the sweep reads the attempt again once its recording stops counting (#10640)."""
+    assert OPEN_RECORDING_MAX < SWEEP_DAYS
 
 
 async def test_a_hand_attempt_imports_its_photo_and_timelapse(shop: Shop, step: Step) -> None:

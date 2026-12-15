@@ -521,9 +521,11 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   running takes the recording's and pulls no timelapse from its Bambuddy archives
   (`orders/archives.py` `_skipped`, `orders/store.py` `RECORDING_TIMELAPSE`). So does one
   whose recording is open or ended less than an hour ago with no run yet, the time the
-  built-in flows take to start one. An attempt with no recording, or whose recording's
-  timelapse failed, had no run an hour after the end, or was deleted with the recording,
-  keeps the archive's; the media sweep reads it again after that hour.
+  built-in flows take to start one. A recording that stays open longer than
+  `OPEN_RECORDING_MAX` (a recorder that never closed it) no longer counts. An attempt with
+  no recording, or whose recording's timelapse failed, had no run an hour after the end,
+  stayed open past that bound, or was deleted with the recording, keeps the archive's; the
+  media sweep reads it again after that.
 - **The UI.** The recording's page and a print's History page ("Camera video") show the
   timelapse in a player under the video (`components/recordings/RecordingTimelapse.tsx`),
   with "Download timelapse", "Make the timelapse" (an ended print with layer changes and no
