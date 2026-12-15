@@ -67,9 +67,22 @@ export function noticeTitle(reason: string): string {
   }
 }
 
-/** #8527 — the title of a request a flow run's call parked: it names the flow, not the assistant. */
-export const flowNoticeTitle = (flow: string, reason: string): string =>
-  reason === 'approval' ? `Flow ${flow} needs your approval` : `Flow ${flow} has a question`
+/** #8527 — the title of a request a flow run's call parked: it names the flow, not the assistant,
+ * with `noticeTitle`'s wording for each reason (#10694). */
+export function flowNoticeTitle(flow: string, reason: string): string {
+  switch (reason) {
+    case 'approval':
+      return `Flow ${flow} needs your approval`
+    case 'question':
+      return `Flow ${flow} has a question`
+    case 'blocked':
+      return `Flow ${flow} is blocked`
+    case 'tab_disconnected':
+      return `Flow ${flow} lost its ScadBuddy tab`
+    default:
+      return `Flow ${flow} needs you`
+  }
+}
 
 /** A notice's title: the flow's for a flow run's request, else the reason's. */
 export const titleOf = (notice: Pick<AttentionNotice, 'reason' | 'flow'>): string =>

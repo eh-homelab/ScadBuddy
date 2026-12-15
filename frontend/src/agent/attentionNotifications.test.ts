@@ -4,6 +4,7 @@ import type { AttentionNotice } from './attention'
 import {
   NOTICE_BODY_MAX,
   attentionNotificationsState,
+  flowNoticeTitle,
   noticeTitle,
   titleOf,
   requestAttentionNotifications,
@@ -203,5 +204,18 @@ describe('useAttentionNotifications: a flow task', () => {
     expect(onOpen).toHaveBeenCalledWith(null, '/workflows/runs/run-1')
     rerender({ notices: [], on: true })
     expect(n.closed).toBe(true)
+  })
+})
+
+describe('flowNoticeTitle', () => {
+  it.each([
+    ['approval', 'Flow Weigh needs your approval'],
+    ['question', 'Flow Weigh has a question'],
+    ['blocked', 'Flow Weigh is blocked'],
+    ['tab_disconnected', 'Flow Weigh lost its ScadBuddy tab'],
+    ['something_new', 'Flow Weigh needs you'],
+  ])('names the flow and the reason %s (#10694)', (reason, title) => {
+    expect(flowNoticeTitle('Weigh', reason)).toBe(title)
+    expect(titleOf({ reason, flow: 'Weigh' })).toBe(title)
   })
 })
