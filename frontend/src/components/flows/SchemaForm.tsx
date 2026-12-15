@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, type FormEvent, type ReactNode } from 'react'
 import type { AnswerProblem } from '../../api/types'
-import { inputFields, undrawnFields } from '../../lib/flowInputs'
+import { confirmAlone, inputFields, undrawnFields } from '../../lib/flowInputs'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { Spinner } from '../ui/spinner'
@@ -56,13 +56,13 @@ export function SchemaForm({
   const id = useId()
   const form = useRef<HTMLFormElement>(null)
   const fields = inputFields(schema)
+  const undrawn = answer ? undrawnFields(schema) : []
   // #8532: an answer's labels are the person's words; a run's inputs show each name too.
-  const { parse, rendered, errors, rest, auto } = useInputs(fields, { answer, names: !answer, problems, taskId, expect, offer })
+  const { parse, rendered, errors, rest, auto } = useInputs(fields, { answer, names: !answer, problems, taskId, expect, offer, undrawn: undrawn.length })
   /** #8787 — the note of the answer a matching read sends, until its submit reads it. */
   const autoNote = useRef<string | null>(null)
-  const undrawn = answer ? undrawnFields(schema) : []
   /** #8532 — a form of one confirm field: its own large button sends it. */
-  const confirmOnly = fields.length === 1 && undrawn.length === 0 && fields[0]!.type === 'boolean' && fields[0]!.widget === 'confirm'
+  const confirmOnly = confirmAlone(fields, undrawn.length)
 
   // An answer that does not fit moves to its first bad field, whoever found it.
   useEffect(() => {

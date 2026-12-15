@@ -255,11 +255,26 @@ export function itemLines(text: string): { line: number; text: string }[] {
   return text.split('\n').flatMap((item, i) => (item.trim() === '' ? [] : [{ line: i + 1, text: item }]))
 }
 
-/** The form at each input's default: an array one item per line. */
+/**
+ * #8532 — whether the form is one confirm field and nothing else, drawn or not: its own large
+ * button then sends the form. `undrawn` counts the schema's fields the form cannot draw.
+ */
+export function confirmAlone(fields: readonly InputField[], undrawn: number): boolean {
+  const [only] = fields
+  return fields.length === 1 && undrawn === 0 && only!.type === 'boolean' && only!.widget === 'confirm'
+}
+
+/**
+ * The form at each input's default: an array one item per line. A required confirm with no
+ * default starts unpicked (`''`), so the person picks Yes or No (#10683).
+ */
 export function initialValues(fields: InputField[]): InputValues {
   return Object.fromEntries(
     fields.map((field) => {
-      if (field.type === 'boolean') return [field.name, field.default === true]
+      if (field.type === 'boolean') {
+        const unpicked = field.widget === 'confirm' && field.required && field.default == null
+        return [field.name, unpicked ? '' : field.default === true]
+      }
       if (field.default === undefined || field.default === null) return [field.name, '']
       if (Array.isArray(field.default)) return [field.name, field.default.map(String).join('\n')]
       if (isDateTime(field)) return [field.name, localInput(String(field.default))]
@@ -314,7 +329,10 @@ export function toInputs(
   for (const field of fields) {
     const raw = values[field.name]
     if (field.type === 'boolean') {
-      inputs[field.name] = raw === true
+      // An unpicked confirm is sent only once picked (#10683).
+      if (raw === '') {
+        if (field.required) errors[field.name] = 'Required'
+      } else inputs[field.name] = raw === true
       continue
     }
     const text = typeof raw === 'string' ? raw : ''

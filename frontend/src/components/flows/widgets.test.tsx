@@ -257,6 +257,38 @@ describe('task widgets (#8062)', () => {
     expect(onSubmit).toHaveBeenCalledWith({ done: false })
   })
 
+  // #10683: a required confirm with no default is the person's pick, never a silent No.
+  it('starts a required confirm with neither pressed and sends it only once picked', async () => {
+    const { user, onSubmit } = draw(
+      { done: { 'x-sb-widget': 'confirm', type: 'boolean', title: 'Plate is clear' }, note: { type: 'string' } },
+      { required: ['done'] },
+    )
+    const group = screen.getByRole('group', { name: /Plate is clear/ })
+    expect(within(group).getByRole('button', { name: 'Yes' })).toHaveAttribute('aria-pressed', 'false')
+    expect(within(group).getByRole('button', { name: 'No' })).toHaveAttribute('aria-pressed', 'false')
+    await user.click(press())
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(screen.getByText('Required')).toBeInTheDocument()
+    await user.click(within(group).getByRole('button', { name: 'No' }))
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ done: false })
+  })
+
+  // #10683: the field and the form share one rule, so a confirm beside a field the form cannot
+  // draw is a Yes and No pair under the form's own button.
+  it('draws a lone confirm beside an undrawn field as Yes and No under the Answer button', async () => {
+    const { user, onSubmit } = draw({
+      done: { 'x-sb-widget': 'confirm', type: 'boolean', title: 'Plate is clear' },
+      extra: { type: 'object', title: 'Extra' },
+    })
+    expect(screen.getByText('This field cannot be answered here.')).toBeInTheDocument()
+    const group = screen.getByRole('group', { name: /Plate is clear/ })
+    await user.click(within(group).getByRole('button', { name: 'Yes' }))
+    expect(onSubmit).not.toHaveBeenCalled()
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ done: true })
+  })
+
   it('has no second button when a confirm is the only field', () => {
     draw({ done: { 'x-sb-widget': 'confirm', type: 'boolean', title: 'Plate is clear' } })
     expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull()

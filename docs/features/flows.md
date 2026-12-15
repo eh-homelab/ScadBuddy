@@ -165,12 +165,14 @@ the answer is still the type's value:
 | `photo`, `file` | string | an upload; the value is the id of an attachment of the task (entity kind `task`), or of the entity its `attach_to` names (#9003) |
 | `entity` | string | a pick of a row, with `kind`: `library_file` (the value is the file's id), `location` or `spool` (the value is its code, such as `S-9`) |
 | `weight` | number | a weight in grams |
-| `confirm` | boolean | the form's only field: one large button that sends `true`; beside other fields: a Yes and No pair that sets the value, sent by the form's own button (#8532) |
+| `confirm` | boolean | one large button that sends `true`; on the web task screen, beside other fields, a Yes and No pair that sets the value, sent by the form's own button; a required one with no default starts with neither pressed, and the form is sent only once one is picked (#8532, #10683) |
 
-A field's label is its schema `title`. A field with no `title` is labelled by its name made
-readable (#8532, `frontend/src/lib/flowInputs.ts` `readableName`): `_` and `-` as spaces, the
-first letter upper, and a last part that is a unit in brackets (`weight_g` reads "Weight (g)").
-The answer keeps the name. On a task's screen the task's title is the card's heading.
+A field's label is its schema `title`. On the web task screen, a field with no `title` is
+labelled by its name made readable (#8532, `frontend/src/lib/flowInputs.ts` `readableName`): `_`
+and `-` as spaces, the first letter upper, and a last part that is a unit in brackets
+(`weight_g` reads "Weight (g)"). The phone app (`app/ScadBuddy/TaskForm.cs`) shows the name with
+`_` as spaces. The answer keeps the name. On the web run page's task card the task's title is the
+card's heading.
 
 A flow that wants a person to tap a spool's tag asks with a `scan` field (#9076). The phone app
 reads the tag natively and sends the answer by itself when the read matches (#8787), and the web

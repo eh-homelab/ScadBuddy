@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { AnswerProblem } from '../../api/types'
-import { defaultText, expectedText, initialValues, itemChoices, itemLines, noErrors, toInputs, type InputField, type InputValues } from '../../lib/flowInputs'
+import { confirmAlone, defaultText, expectedText, initialValues, itemChoices, itemLines, noErrors, toInputs, type InputField, type InputValues } from '../../lib/flowInputs'
 import { autoSends } from '../../lib/scanAutoSend'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
@@ -32,6 +32,8 @@ interface InputsOptions {
   expect?: { weight_g: number; tolerance_g?: number }
   /** #8062 — a code scanned elsewhere, for the scan field of this name. */
   offer?: ScanOffer
+  /** #10683 — how many of the schema's fields the form cannot draw (`confirmAlone`). Default 0. */
+  undrawn?: number
 }
 
 /** A string enum of up to this many options is drawn as buttons, more as a select (spec §6.3). */
@@ -71,7 +73,7 @@ interface AutoSend {
  * field fills the last required field of an answer (#8787, `lib/scanAutoSend.ts`); the form
  * then sends itself.
  */
-export function useInputs(fields: InputField[], { answer = false, problems = [], values: starts, names = true, onChange, taskId, expect, offer }: InputsOptions = {}) {
+export function useInputs(fields: InputField[], { answer = false, problems = [], values: starts, names = true, onChange, taskId, expect, offer, undrawn = 0 }: InputsOptions = {}) {
   const [values, setValues] = useState<InputValues>(() =>
     initialValues(starts ? fields.map((field) => ({ ...field, default: starts[field.name] })) : fields),
   )
@@ -106,7 +108,7 @@ export function useInputs(fields: InputField[], { answer = false, problems = [],
       error={errors[field.name] ?? said[field.name]}
       answer={answer}
       names={names}
-      alone={fields.length === 1}
+      alone={confirmAlone(fields, undrawn)}
       taskId={taskId}
       expect={expect}
       offer={offer?.field === field.name ? offer : undefined}
@@ -157,7 +159,7 @@ function Field({
   onMatch,
   onPending,
 }: {
-  /** #8532 — the form's only field: a confirm then sends the form. */
+  /** #8532 — the form's only field, with nothing undrawn: a confirm then sends the form. */
   alone: boolean
   offer?: ScanOffer
   /** #9003 — the field an upload's `attach_to` names. */
