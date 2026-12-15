@@ -12,6 +12,7 @@ import { typeFilament } from '../orders/priceBook'
 // Also a cycle (`purchasing.ts` calls `addInvoicedSpools`): only inside functions.
 import { invoiceRefOf, typeSuppliersOf } from '../purchasing'
 import { printersState } from '../printers'
+import { unlinkMockSlot } from '../printerAmsSlots'
 import { H2C, L, LK, seed, spoolId, type Catalogs, type Seed, type SpoolRow } from './seed'
 import { jobOf } from '../../../components/filament/eventText'
 import { CATALOGS } from '../../../components/filament/catalogs'
@@ -3014,7 +3015,9 @@ export const handlers = [
   }),
   // #7150 — create from slot: the mock's report is the tray's place; a new PLA spool, placed there.
   // #7151 — unassign: the tray's spool moves to no place; a tray with none answers 204 too.
+  // The AMS slot mock's link goes too (#10629).
   http.delete('/api/v1/printers/:printer/trays/:ams/:tray/spool', ({ params }) => {
+    unlinkMockSlot(String(params.printer), Number(params.ams), Number(params.tray))
     const place = state.locations.find((one) => one.printer_id === params.printer && one.ams_id === Number(params.ams) && one.tray_id === Number(params.tray))
     for (const [at, row] of state.spools.entries()) {
       if (!place || row.location_id !== place.id) continue

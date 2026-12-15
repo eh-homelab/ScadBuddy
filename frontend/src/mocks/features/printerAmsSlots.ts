@@ -30,8 +30,10 @@ import { spoolId } from './filament/seed'
  *
  * #8948 — each printer id has its own AMS state (`amsFor`), seeded with the H2C's units for any
  * id; `setMockAms` replaces one. Slot labels are 1-based (`AMS-A slot 1` is tray 0). The H2C's
- * seed has a tagged first slot, and a second slot whose linked spool S-3 wants another preset
- * than the slot holds (`preset_mismatch`). The preset choices of a slot
+ * seed has a tagged first slot, and a second slot whose linked spool S-9 wants another preset
+ * than the slot holds (`preset_mismatch`). S-9 has no place in the filament seed, so the spool
+ * page names no other place for it (#10629). An unlink (`filament/index.ts`) clears the link
+ * (`unlinkMockSlot`). The preset choices of a slot
  * (`GET /printers/{id}/trays/{ams}/{tray}/preset-choices`) come from a fixed list, kept by the
  * printer's model and the slot's nozzle as the backend keeps them. `setMockPresetChoices`
  * replaces that list, `setMockSuggested` names the preset it suggests for a spool, and
@@ -43,8 +45,8 @@ import { spoolId } from './filament/seed'
 
 export const H2C = '00000000-0000-4000-8000-000000000001'
 const FEATURE = 'AMS'
-/** S-3 of the filament seed, so the slot dialog reads the spool it shows (#9920). */
-export const H2C_SPOOL_ID = spoolId(3)
+/** S-9 of the filament seed, so the slot dialog reads the spool it shows (#9920). */
+export const H2C_SPOOL_ID = spoolId(9)
 const SENT = 'sent'
 const UNCONFIRMED = 'sent; the printer did not acknowledge it in time'
 
@@ -88,7 +90,7 @@ function seedUnits(): AmsUnitView[] {
         slot(0, { colour: '#000000FF', loaded: true, rfid: true }),
         slot(1, {
           spool_id: H2C_SPOOL_ID,
-          spool_number: 3,
+          spool_number: 9,
           spool_preset_id: 'GFA00',
           preset_mismatch: true,
           material: 'PETG',
@@ -436,6 +438,12 @@ const noPrinter = (id: string) =>
 
 function find(id: string, ams: number, tray: number): SlotView | undefined {
   return amsFor(id).units.find((u) => u.ams_id === ams)?.slots.find((s) => s.tray_id === tray)
+}
+
+/** The unlink of a slot's spool: the slot links none after it. */
+export function unlinkMockSlot(id: string, ams: number, tray: number): void {
+  const slot = find(id, ams, tray)
+  if (slot) Object.assign(slot, { spool_id: null, spool_number: null, spool_preset_id: null, preset_mismatch: false })
 }
 
 export const handlers = [

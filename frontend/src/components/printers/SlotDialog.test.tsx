@@ -1021,9 +1021,9 @@ it('drops the earlier spool’s saved preset once a configure sets the slot (#99
 it('shows the linked spool at the top of the dialog', async () => {
   const { dialog } = await open('AMS-A slot 2')
   const linked = within(dialog).getByRole('region', { name: 'Linked spool' })
-  expect(within(linked).getByRole('link', { name: 'S-3' })).toHaveAttribute('href', `/filament/spools/${H2C_SPOOL_ID}`)
-  expect(await within(linked).findByText('Hot Pink')).toBeInTheDocument()
-  expect(within(linked).getByText('930 g')).toBeInTheDocument()
+  expect(within(linked).getByRole('link', { name: 'S-9' })).toHaveAttribute('href', `/filament/spools/${H2C_SPOOL_ID}`)
+  expect(await within(linked).findByText('Gold')).toBeInTheDocument()
+  expect(within(linked).getByText('1000 g')).toBeInTheDocument()
   expect(within(linked).getByText('Grams from')).toBeInTheDocument()
   expect(within(linked).getByText('By hand')).toBeInTheDocument()
   expect(within(linked).getByText('Not the slot’s preset')).toBeInTheDocument()
@@ -1044,7 +1044,9 @@ it('unlinks the linked spool', async () => {
   const linked = within(dialog).getByRole('region', { name: 'Linked spool' })
   await user.click(within(linked).getByRole('button', { name: 'Unlink' }))
   await waitFor(() => expect(sent.some((one) => one.method === 'DELETE' && one.path.endsWith('/trays/0/1/spool'))).toBe(true))
-  await waitFor(() => expect(getToasts().map((one) => one.title)).toContain('S-3 is no longer linked to AMS-A slot 2.'))
+  await waitFor(() => expect(getToasts().map((one) => one.title)).toContain('S-9 is no longer linked to AMS-A slot 2.'))
+  // The dialog reads the slot again, which links no spool now (#10629).
+  await waitFor(() => expect(within(linked).getByText('No spool is linked to this slot.')).toBeInTheDocument())
 })
 
 it('offers no spool change on a tagged slot', async () => {
