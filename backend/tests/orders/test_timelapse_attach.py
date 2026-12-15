@@ -5,6 +5,7 @@ again."""
 from __future__ import annotations
 
 import hashlib
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +18,20 @@ from scadbuddy.entities.attachments import EntityAttachmentStore
 from scadbuddy.entities.refs import EntityRef
 from scadbuddy.entities.registry import EntityStore
 from scadbuddy.orders import attachments
+from scadbuddy.orders.store import OPEN_RECORDING_MAX
 from scadbuddy.store.cache import CachedBlobStore
 from tests.conftest import PgPool
-from tests.orders.test_archives import _shop, blobs, by_hand, recorded  # noqa: F401
+from tests.orders.test_archives import (  # noqa: F401
+    LIMIT,
+    Archives,
+    Step,
+    _shop,
+    blobs,
+    by_hand,
+    facts,
+    recorded,
+    step,
+)
 from tests.orders.test_lifecycle import Shop
 
 pytestmark = pytest.mark.requires_postgres
@@ -132,6 +144,51 @@ async def test_an_attempt_with_the_archives_timelapse_keeps_only_that_one(
     assert [(a.role, a.sha256) for a in own] == [("timelapse", made)]
     on_attempt = [a for a in shop.rows.attachments(order.id) if a.role == "timelapse"]
     assert [(a.sha256, a.archive_media) for a in on_attempt] == [(archived, "timelapse")]
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["kept", "deleted"])
+async def test_an_attempt_with_the_recordings_timelapse_takes_none_from_the_archive(
+    shop: Shop,
+    pool: PgPool,
+    blobs: CachedBlobStore,  # noqa: F811
+    step: Step,  # noqa: F811
+    tmp_path: Path,
+    deleted: bool,
+) -> None:
+    """#10671: the recording's timelapse reaches the attempt first; the media sweep that
+    reads the attempt's archive later, past `RECORDING_FRESH` and `OPEN_RECORDING_MAX`,
+    and after the recording is deleted, imports no second one."""
+    order, _, attempt = by_hand(shop)
+    recorded(pool, attempt.id, "running")
+    recording = _recording(pool)
+    store = EntityAttachmentStore(pool, EntityStore(pool))
+    attach = timelapse_attach_activity(lambda: blobs, lambda: store, lambda: shop.lifecycle)
+    made = await _kept(blobs, tmp_path, b"the recording's timelapse")
+    _made(pool, recording, made, len(b"the recording's timelapse"))
+    done = await ActivityEnvironment().run(attach, _ask(recording))
+    assert done["attempts"] == [attempt.id]
+    with pool.connection() as conn:
+        conn.execute(
+            "UPDATE print_recordings SET timelapse_status = 'done',"
+            " started_at = now() - %s::interval, ended_at = now() - %s::interval,"
+            " deleted_at = CASE WHEN %s THEN now() END WHERE id = %s",
+            (
+                OPEN_RECORDING_MAX + timedelta(hours=3),
+                OPEN_RECORDING_MAX + timedelta(hours=1),
+                deleted,
+                recording,
+            ),
+        )
+    seam = Archives(facts(81, completed_at=datetime.now(UTC)))
+
+    found = await step(seam, attempt.id, LIMIT)
+
+    assert not found.missing
+    assert [what for _, what, _ in seam.downloads] == ["finished_photo"]
+    on_attempt = [a for a in shop.rows.attachments(order.id) if a.role == "timelapse"]
+    assert [(a.sha256, a.archive_media) for a in on_attempt] == [(made, None)]
+    now = datetime.now(UTC)
+    assert shop.rows.attempts_missing_media(now - timedelta(days=1), now, LIMIT, batch=10) == []
 
 
 async def test_a_timelapse_not_in_the_store_is_tried_again(

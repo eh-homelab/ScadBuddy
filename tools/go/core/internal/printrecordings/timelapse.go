@@ -43,7 +43,8 @@ import (
 //     row (timelapse_sha256 and the rest). The signed URL is opened and used inside the
 //     activity, so it never reaches a history;
 //   - print_timelapse_attach (Python, the library queue, camera/timelapse_attach.py): the
-//     recording's attachment of role timelapse, and a copy on each linked order attempt;
+//     recording's attachment of role timelapse, and a copy on each linked order attempt that
+//     holds no copy of a Bambuddy archive's timelapse;
 //   - print_timelapse_done (here): the status becomes done, and print.timelapse.produced is
 //     published in the same transaction.
 //

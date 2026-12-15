@@ -533,7 +533,9 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   stayed open past that bound, or was deleted with the recording, keeps the archive's; the
   media sweep reads it again after that. An attempt that holds the archive's timelapse gets
   no copy of the recording's, which a recording closed after that bound can still make
-  (#10656).
+  (#10656). An attempt that holds a copy of the recording's timelapse pulls none from its
+  archives, also after the recording is deleted or past those bounds (#10671,
+  `orders/store.py` `recording_copy`).
 - **The UI.** The recording's page and a print's History page ("Camera video") show the
   timelapse in a player under the video (`components/recordings/RecordingTimelapse.tsx`),
   with "Download timelapse", "Make the timelapse" (an ended print with layer changes and no

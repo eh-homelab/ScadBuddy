@@ -28,7 +28,9 @@ made, pending or running, or whose recording ended less than ``FRESH`` ago with 
 yet, takes no timelapse from its archives: the recording's own, made from the camera
 footage, is copied onto it (``camera/timelapse_attach.py``). One whose recording's
 timelapse failed, or had no run ``FRESH`` after the recording ended, takes the archive's
-(#10626, ``orders/store.py`` ``RECORDING_TIMELAPSE``). Nothing goes the other way. The
+(#10626, ``orders/store.py`` ``RECORDING_TIMELAPSE``), unless it holds a copy of the
+recording's timelapse, also after the recording is deleted (#10671, ``recording_copy``).
+Nothing goes the other way. The
 copy is imported with no click (#7233, spec 2026-11-05 §4.1): a hand attempt with an
 archive, a heard outcome and a read of the archives start the attempt's ``AttemptMedia``
 workflow, whose step is :func:`mirror_attempt`. The copy route stays, for a chosen photo
@@ -416,7 +418,8 @@ async def _skipped(
 ) -> set[tuple[int, ArchiveCopyMedia]]:
     """Each ``(archive_id, medium)`` the import does not download: the attempt or its
     item has a copy (spec §4.2), or the import refused it at this limit (#7281 review),
-    or it is a timelapse of an attempt whose print recording makes one (#7331, #10626)."""
+    or it is a timelapse of an attempt whose print recording makes one (#7331, #10626) or
+    that holds a copy of a recording's (#10671)."""
     present = await asyncio.to_thread(
         lifecycle.store.archive_media_present, attempt.id, attempt.order_item_id
     )
