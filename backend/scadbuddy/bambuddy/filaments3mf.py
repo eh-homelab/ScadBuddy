@@ -98,8 +98,9 @@ _X1_FAMILY = frozenset({"X1", "X1C", "X1E", "P1P", "P1S"})
 _PLATE_PREFIX = len("Metadata/plate_")
 _GCODE_SUFFIX = -len(".gcode")
 #: Moves when what is read from the same bytes changes, so an older cached read is not
-#: served. 2: a plate's slots include its parts' feature filaments (#9680).
-FILAMENTS_VERSION = 2
+#: served. 2: a plate's slots include its parts' feature filaments (#9680). 3: each slot
+#: names the preset the project gives it (``filament_settings_id``, #9876).
+FILAMENTS_VERSION = 3
 #: Parts that never print in their extruder's filament.
 _NO_FILAMENT = {"negative_part", "support_blocker", "support_enforcer"}
 #: Project settings naming a filament for supports: a slot they name may print on any
