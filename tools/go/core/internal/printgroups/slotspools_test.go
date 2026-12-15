@@ -140,6 +140,33 @@ func TestSlotSpoolsCountACoveredStartWhoseCoverIsGoneOnItsOwnSpool(t *testing.T)
 	}
 }
 
+// A start whose cover is gone and a booked start on one spool and slot count as two
+// prints, with the booked grams only (#10649).
+func TestSlotSpoolsSumABookedStartBesideOneWhoseCoverIsGone(t *testing.T) {
+	a := newApp(t)
+	lan := map[string]any{"lan": []any{map[string]any{"subtask_name": "p"}}}
+	a.run("run-1", "library:9", nil, time.Hour, lan)
+	a.run("run-2", "library:9", nil, time.Hour, lan)
+	spool := a.spool()
+	a.exec(`INSERT INTO filament_spool_events (spool_id, kind, at, delta_g, ref_kind, ref_id, data) VALUES
+		($1, 'print_started', '2026-12-01T09:00:00Z', -3, 'print_run', 'run-1/p/1', '{}'),
+		($1, 'print_ended', '2026-12-01T09:20:00Z', 0, 'print_run', 'run-1/p/1',
+			jsonb_build_object('basis', 'covered', 'covered_by', gen_random_uuid()::text)),
+		($1, 'print_started', '2026-12-01T10:00:00Z', -3, 'print_run', 'run-2/p/1', '{}'),
+		($1, 'print_ended', '2026-12-01T10:30:00Z', -5, 'print_run', 'run-2/p/1', '{}')`, spool)
+
+	var got SlotSpools
+	if code := a.get("/api/v1/print-groups/file:library:9/slot-spools", &got); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	if len(got.Slots) != 1 || got.Slots[0].SlotID != 1 || len(got.Slots[0].Spools) != 1 {
+		t.Fatalf("one slot with one spool: %+v", got.Slots)
+	}
+	if s := got.Slots[0].Spools[0]; s.SpoolID != spool || s.Prints != 2 || s.UsedG == nil || *s.UsedG != 5 {
+		t.Fatalf("both starts count, with the booked grams: %+v", s)
+	}
+}
+
 // A spool's colour comes from its type when it names none, and an archived spool says so.
 func TestSlotSpoolsTakeTheTypesColourAndSayArchived(t *testing.T) {
 	a := newApp(t)
