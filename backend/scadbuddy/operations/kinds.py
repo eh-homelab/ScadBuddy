@@ -6,12 +6,17 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
+
+from fastapi import status
+
+from scadbuddy.core.problems import ApiError
 
 if TYPE_CHECKING:
     from scadbuddy.core.components import Components, Core
@@ -166,6 +171,50 @@ THREAD_STEPS: ContextVar[ThreadSteps | None] = ContextVar("thread_steps", defaul
 #: the run's activity; None outside one. A run's claim is keyed by it, so the same
 #: operation's retry can take its own claim back.
 OPERATION_RUN: ContextVar[str | None] = ContextVar("operation_run", default=None)
+#: The attempt of the run in progress, counted from 1, set by the run's activity (#8734).
+RUN_ATTEMPT: ContextVar[int] = ContextVar("run_attempt", default=1)
+#: The problem type of a run's attempt that refuses because an earlier attempt may have
+#: made its effect where nothing records it (#8734).
+UNCONFIRMED_PROBLEM = "https://scadbuddy.dev/problems/operation-unconfirmed"
+
+
+class FinalApiError(ApiError):
+    """An `ApiError` that no later attempt of the run tries, whatever
+    `bambuddy.errors.tried_again` says of it: the effect may have happened where nothing
+    records it, so another attempt could make it twice (#8734)."""
+
+    @classmethod
+    def of(cls, error: ApiError) -> FinalApiError:
+        final = cls(
+            error.status,
+            error.detail,
+            title=error.title,
+            type_=error.type,
+            headers=error.headers,
+            **error.extensions,
+        )
+        final.upstream = error.upstream
+        return final
+
+
+def made_by(kind: str, request: dict[str, Any], *parts: object) -> str | None:
+    """The key of what a run of ``kind`` makes for ``request`` (and ``parts``, one thing of
+    several), the same on every attempt of one operation, so an attempt finds what an
+    earlier one made (#8734). The request is in the key because a run that another
+    operation's run calls shares that operation's id. None outside an operation."""
+    operation = OPERATION_RUN.get()
+    if operation is None:
+        return None
+    canonical = json.dumps(request, sort_keys=True, separators=(",", ":"))
+    named = ":".join(str(part) for part in parts)
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"scadbuddy:{kind}:{operation}:{canonical}:{named}").hex
+
+
+def first_attempt_only(detail: str) -> None:
+    """Refuses an attempt after the first with `FinalApiError` 409: for an effect that
+    nothing records, so a later attempt cannot tell whether the earlier one made it."""
+    if RUN_ATTEMPT.get() > 1:
+        raise FinalApiError(status.HTTP_409_CONFLICT, detail, type_=UNCONFIRMED_PROBLEM)
 
 
 async def to_thread_to_end[T](fn: Callable[[], T], landed: Callable[[T], None] | None = None) -> T:

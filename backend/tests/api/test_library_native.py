@@ -39,6 +39,7 @@ from scadbuddy.main import create_app
 from scadbuddy.operations.blob_claims import UPLOAD_KEY_PREFIX, sweep_upload_blobs, upload_key
 from scadbuddy.operations.claims import ClaimStore
 from scadbuddy.operations.component import OPERATIONS
+from scadbuddy.operations.kinds import OPERATION_RUN
 from scadbuddy.print_library import filing
 from scadbuddy.print_library.component import PRINT_LIBRARY
 from scadbuddy.print_library.ids import is_native_id
@@ -807,6 +808,34 @@ def test_an_upload_is_put_in_the_blob_store_while_it_is_received(
     with native_client.stream("GET", f"/api/v1/print/library/{f['id']}/file") as r:
         assert r.read() == three_mf.read_bytes()
     assert native_client.get(f"/api/v1/print/library/{f['id']}/plates").json() != []
+
+
+def test_a_copy_tried_again_answers_the_copies_the_first_try_made(
+    native_client: TestClient, uploaded: NativeFile
+) -> None:
+    """#8734: each attempt of one operation runs with its id, so a later attempt finds
+    the native copies an earlier one made and makes none of its own."""
+    state = getattr(native_client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    kind = state.components.get(OPERATIONS).kinds["library_file_copy"]
+    request = {"file_ids": [uploaded.id], "folder_id": None}
+    checked = {"folder_id": None, "files": [{"id": uploaded.id, "filename": uploaded.name}]}
+
+    async def attempt(operation: str) -> dict[str, Any]:
+        token = OPERATION_RUN.set(operation)
+        try:
+            result: dict[str, Any] = await kind.run(request, checked)
+            return result
+        finally:
+            OPERATION_RUN.reset(token)
+
+    assert native_client.portal is not None
+    first = native_client.portal.call(attempt, "op-a")
+    again = native_client.portal.call(attempt, "op-a")
+    other = native_client.portal.call(attempt, "op-b")
+    assert again["copied"] == first["copied"]
+    assert other["copied"][0]["id"] != first["copied"][0]["id"]
+    files = _native(native_client).rows.files(None)
+    assert len(files) == 3
 
 
 def test_a_run_whose_upload_blob_is_gone_is_409(native_client: TestClient) -> None:

@@ -67,7 +67,13 @@ from scadbuddy.library.library_file_operations import (
     SkippedLibraryFile,
     read_native_files,
 )
-from scadbuddy.operations.kinds import OperationKind, waiting_on_bambuddy
+from scadbuddy.operations.kinds import (
+    FinalApiError,
+    OperationKind,
+    first_attempt_only,
+    made_by,
+    waiting_on_bambuddy,
+)
 from scadbuddy.print_library.component import PRINT_LIBRARY
 from scadbuddy.print_library.copies import release_moved
 from scadbuddy.print_library.store import file_type_of
@@ -95,6 +101,14 @@ MAX_FILENAME = 255
 COPY_LOST = "the file was deleted while it was copied"
 #: A native copy whose target folder was deleted after the check.
 TARGET_GONE = "the folder it was copied into is no longer in the library"
+#: A copy's attempts (#8734): a native one finds the copies an earlier attempt made
+#: (`NativeLibrary.copy` ``made_by``); one in Bambuddy's library runs once only.
+COPY_ATTEMPTS = 3
+BAMBUDDY_COPY_UNCONFIRMED = (
+    "an earlier try of this copy stopped before it answered, and Bambuddy keeps no record "
+    "of the copies it made, so it was not tried again. Look in the target folder in "
+    "Bambuddy's library, and copy what is missing again"
+)
 MOVE_TARGET_GONE = "the folder it was moved into is no longer in the library"
 
 
@@ -330,14 +344,18 @@ async def _native_move(native: NativeLibrary, checked: dict[str, Any]) -> Librar
     return result
 
 
-async def _native_copy(native: NativeLibrary, checked: dict[str, Any]) -> LibraryCopyResult:
+async def _native_copy(
+    native: NativeLibrary, request: dict[str, Any], checked: dict[str, Any]
+) -> LibraryCopyResult:
     """Each file in turn, by `NativeLibrary.copy`; one that could not be copied is
-    skipped, so the copies made are always answered."""
+    skipped, so the copies made are always answered. Each copy is made under its own
+    operation key, so a later attempt answers the copies an earlier one made (#8734)."""
     folder_id: int | None = checked["folder_id"]
     result = LibraryCopyResult(folder_id=folder_id, copied=[], skipped=[])
     for entry in checked["files"]:
+        key = made_by("library_file_copy", request, entry["id"])
         try:
-            row = await native.copy(entry["id"], folder_id)
+            row = await native.copy(entry["id"], folder_id, made_by=key)
         except ReuseLostError:
             reason = COPY_LOST
         except ApiError as error:
@@ -478,7 +496,16 @@ def library_file_move_kinds(state: Core, components: Components) -> list[Operati
         ``skipped``, so the one run never fails having made copies nobody is told of."""
         native = await library.serving_native()
         if native is not None:
-            return (await _native_copy(native, checked)).model_dump(mode="json")
+            return (await _native_copy(native, request, checked)).model_dump(mode="json")
+        # Bambuddy gives each upload a new id and nothing records which copies an attempt
+        # made, so only the first attempt copies, and none tries its failure again.
+        first_attempt_only(BAMBUDDY_COPY_UNCONFIRMED)
+        try:
+            return await _bambuddy_copy(checked)
+        except ApiError as error:
+            raise FinalApiError.of(error) from None
+
+    async def _bambuddy_copy(checked: dict[str, Any]) -> dict[str, Any]:
         folder_id: int | None = checked["folder_id"]
         settings = await asyncio.to_thread(state.settings_store.load)
         # A copy into the inbox stays an ordinary file: a recorded inbox copy is one the
@@ -600,6 +627,7 @@ def library_file_move_kinds(state: Core, components: Components) -> list[Operati
             queue="library",
             where=WHERE,
             run_timeout=COPY_TIMEOUT,
+            run_attempts=COPY_ATTEMPTS,
         ),
         OperationKind(
             "library_file_rename", rename_check, rename_run, queue="library", where=WHERE

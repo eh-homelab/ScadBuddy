@@ -33,6 +33,7 @@ from scadbuddy.print_library.ids import is_native_id
 from scadbuddy.print_library.store import (
     FolderCycleError,
     FolderFiles,
+    MadeByTakenError,
     NativeFile,
     NativeFolder,
     NativeLibraryStore,
@@ -315,14 +316,19 @@ class NativeLibrary:
         output_id: str | None = None,
         filed: bool = False,
         print_subject: str | None = None,
+        made_by: str | None = None,
     ) -> NativeFile:
         """``print_subject`` marks a run's per-print copy or slice (#4337), never a
-        person's upload or an output's filed copy."""
+        person's upload or an output's filed copy. ``made_by`` is the operation's key for
+        the file (`operations.kinds.made_by`): the file made under it already, by an
+        earlier attempt, is the answer, and no second is made (#8734)."""
+        if (made := await self._made(made_by)) is not None:
+            return made
         await self._folder_must_exist(folder_id)
         row = await self.stage(filename, data, folder_id, output_id=output_id, filed=filed)
         if print_subject is not None:
             row = row.model_copy(update={"print_subject": print_subject})
-        return await self._insert(row, folder_id)
+        return await self._insert(row, folder_id, made_by)
 
     async def stage(
         self,
@@ -351,12 +357,16 @@ class NativeLibrary:
             file_id, filename, folder_id, ref, file_type, plates, has_thumbnail, output_id, filed
         )
 
-    async def adopt(self, filename: str, ref: BlobRef, folder_id: int | None) -> NativeFile:
+    async def adopt(
+        self, filename: str, ref: BlobRef, folder_id: int | None, *, made_by: str | None = None
+    ) -> NativeFile:
         """A person's upload whose bytes are in the store already (#7373): the object
         ``ref`` names is indexed under the new file's key, moving no bytes, as `copy`
         does. A 3MF is read once for its plates, from a copy under the spool (a hit in
         the download cache when this replica received it). `ReuseLostError` (the
-        object freed meanwhile) propagates."""
+        object freed meanwhile) propagates. ``made_by`` as in `upload`."""
+        if (made := await self._made(made_by)) is not None:
+            return made
         await self._folder_must_exist(folder_id)
         file_type = file_type_of(filename)
         plates: list[LibraryPlate] = []
@@ -374,15 +384,32 @@ class NativeLibrary:
         key = blob_key(file_id)
         await self.content.link(key, ref, scope=BlobScope(), meta={"file_id": file_id})
         row = _new_row(file_id, filename, folder_id, ref, file_type, plates, has_thumbnail)
-        return await self._insert(row, folder_id)
+        return await self._insert(row, folder_id, made_by)
 
-    async def _insert(self, row: NativeFile, folder_id: int | None) -> NativeFile:
+    async def _made(self, made_by: str | None) -> NativeFile | None:
+        if made_by is None:
+            return None
+        return await traced_thread("native_library.made_by", self.rows.made_by, made_by)
+
+    async def _insert(
+        self, row: NativeFile, folder_id: int | None, made_by: str | None = None
+    ) -> NativeFile:
         """The row for a blob just stored. Any failure releases the blob first: the generic
         sweep skips the `library` kind, and `sweep_library` (print_library/sweep.py) collects
         the orphans a crash leaves, only later. The folder deleted since its check is the
-        FK's refusal, the 404."""
+        FK's refusal, the 404. Another attempt that inserted under ``made_by`` first (one
+        that timed out and ran on) made the answer: this blob is released and its file is
+        answered (#8734)."""
         try:
-            return await traced_thread("native_library.insert_file", self.rows.insert_file, row)
+            return await traced_thread(
+                "native_library.insert_file", self.rows.insert_file, row, made_by
+            )
+        except MadeByTakenError:
+            await self.content.delete(row.blob_key)
+            made = await self._made(made_by)
+            if made is None:
+                raise
+            return made
         except ForeignKeyViolation:
             await self.content.delete(row.blob_key)
             raise _folder_not_found(folder_id) from None
@@ -390,9 +417,14 @@ class NativeLibrary:
             await self.content.delete(row.blob_key)
             raise
 
-    async def copy(self, file_id: int, folder_id: int | None) -> NativeFile:
+    async def copy(
+        self, file_id: int, folder_id: int | None, *, made_by: str | None = None
+    ) -> NativeFile:
         """A new file, the same bytes: the source's object indexed under the copy's key
-        (`ContentStore.link`). `ReuseLostError` (the source freed mid-copy) propagates."""
+        (`ContentStore.link`). `ReuseLostError` (the source freed mid-copy) propagates.
+        ``made_by`` as in `upload`."""
+        if (made := await self._made(made_by)) is not None:
+            return made
         source = await self._file(file_id)
         await self._folder_must_exist(folder_id)
         stat = await self.content.stat(source.blob_key)
@@ -415,7 +447,7 @@ class NativeLibrary:
                 "deleted_at": None,
             }
         )
-        return await self._insert(row, folder_id)
+        return await self._insert(row, folder_id, made_by)
 
     async def update_file(
         self,

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
@@ -23,7 +24,14 @@ from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, SCOPE_PROBLEM, UNAVAI
 from scadbuddy.bambuddy.runs import PrintRunError
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.client import CrudRefusedError
-from scadbuddy.operations.kinds import CHECK_ON_BAMBUDDY, OperationKind, waiting_on_bambuddy
+from scadbuddy.operations.kinds import (
+    CHECK_ON_BAMBUDDY,
+    UNCONFIRMED_PROBLEM,
+    FinalApiError,
+    OperationKind,
+    first_attempt_only,
+    waiting_on_bambuddy,
+)
 from scadbuddy.operations.store import Operation
 from scadbuddy.workflows import operation, operation_activities
 from scadbuddy.workflows.commands import start_command
@@ -342,6 +350,55 @@ async def test_only_a_transient_bambuddy_failure_of_a_kind_that_may_run_again_is
     assert caught.value.type == FAILED
     assert caught.value.non_retryable is not retryable
     assert problem_of(caught.value).status == error.status
+
+
+async def test_a_final_failure_is_not_tried_again_whatever_its_type() -> None:
+    """#8734: a kind that may run again still fails for good on an effect that nothing
+    records, even when Bambuddy did not answer."""
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        raise FinalApiError.of(GATEWAY_503)
+
+    _, activity_run = _kind_activities(
+        OperationKind(name="k", check=check, run=run, run_attempts=3)
+    )
+    with pytest.raises(ApplicationError) as caught:
+        await ActivityEnvironment().run(activity_run, RunOp(request={}, checked={}))
+    assert caught.value.non_retryable
+    assert problem_of(caught.value).status == GATEWAY_503.status
+    assert problem_of(caught.value).type == UNAVAILABLE_PROBLEM
+
+
+@pytest.mark.parametrize(("attempt", "refused"), [(1, False), (2, True)])
+async def test_a_run_knows_its_attempt_and_a_later_one_may_refuse(
+    attempt: int, refused: bool
+) -> None:
+    """#8734: the run reads its attempt, so an effect nothing records runs on the first
+    attempt only, and the refusal of a later one is final."""
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        first_attempt_only("tried already")
+        return {"ran": True}
+
+    _, activity_run = _kind_activities(
+        OperationKind(name="k", check=check, run=run, run_attempts=3)
+    )
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(env.info, attempt=attempt)
+    if not refused:
+        assert await env.run(activity_run, RunOp(request={}, checked={})) == {"ran": True}
+        return
+    with pytest.raises(ApplicationError) as caught:
+        await env.run(activity_run, RunOp(request={}, checked={}))
+    assert caught.value.non_retryable
+    assert problem_of(caught.value).status == 409
+    assert problem_of(caught.value).type == UNCONFIRMED_PROBLEM
 
 
 async def test_a_second_update_while_running_is_a_repeat_that_runs_nothing(

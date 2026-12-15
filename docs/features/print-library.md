@@ -31,6 +31,13 @@ Queue all remembers a started file's step choices, and its printer's plate, only
 values remembered no later than the step was saved, and dates them by the step, so a later
 step's plate replaces an earlier step's (#9762).
 
+An upload or a copy of library files (the operations `library_file_upload` and
+`library_file_copy`) is tried again when an attempt fails or times out. In the native library
+each file it makes keeps its operation's key (`library_files.made_by`, from
+`operations/kinds.py` `made_by`), so a later attempt answers the file an earlier one made.
+Bambuddy's library keeps no such key, so there only the first attempt uploads or copies, and
+a later one refuses with 409 and asks the person to look in the folder (#8734).
+
 ## Code
 
 - UI: `frontend/src/pages/LibraryPage.tsx`, `frontend/src/components/library/`,

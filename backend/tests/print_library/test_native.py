@@ -135,6 +135,60 @@ async def test_copy_moves_no_bytes(
     assert await downloaded(native, c.id) == three_mf.read_bytes()
 
 
+async def test_an_upload_made_by_an_operation_is_made_once(
+    native: NativeLibrary, three_mf: Path, spy_backend: UploadSpy
+) -> None:
+    """#8734: a later attempt of one operation answers the file the earlier one made, and
+    stores no second copy of the bytes."""
+    with three_mf.open("rb") as data:
+        first = await native.upload(three_mf.name, data, None, made_by="op-upload")
+    uploads = spy_backend.uploads
+    native.rows.trash([first.id])
+    with three_mf.open("rb") as data:
+        again = await native.upload(three_mf.name, data, None, made_by="op-upload")
+    assert again.id == first.id and spy_backend.uploads == uploads
+    with three_mf.open("rb") as data:
+        other = await native.upload(three_mf.name, data, None, made_by="op-other")
+    assert other.id != first.id
+
+
+async def test_a_copy_made_by_an_operation_is_made_once(
+    native: NativeLibrary, three_mf: Path
+) -> None:
+    a = await upload(native, three_mf)
+    first = await native.copy(a.id, None, made_by="op-copy")
+    again = await native.copy(a.id, None, made_by="op-copy")
+    assert again.id == first.id
+    assert sorted(f.id for f in native.rows.files(None)) == sorted([a.id, first.id])
+
+
+async def test_an_attempt_that_loses_the_insert_answers_the_winners_file(
+    native: NativeLibrary, three_mf: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#8734: an attempt that timed out and ran on inserts first; the next attempt, which
+    read no file before it, answers that one and leaves no blob of its own."""
+    winner = await upload(native, three_mf)
+    with native.rows._pool.connection() as conn:
+        conn.execute("UPDATE library_files SET made_by = 'op-race' WHERE id = %s", (winner.id,))
+    reads = iter([None])
+    made_by = native.rows.made_by
+    monkeypatch.setattr(native.rows, "made_by", lambda key: next(reads, made_by(key)))
+    tried: list[NativeFile] = []
+    insert = native.rows.insert_file
+
+    def inserted(row: NativeFile, made_by: str | None = None) -> NativeFile:
+        tried.append(row)
+        return insert(row, made_by)
+
+    monkeypatch.setattr(native.rows, "insert_file", inserted)
+    with three_mf.open("rb") as data:
+        answer = await native.upload(three_mf.name, data, None, made_by="op-race")
+    assert answer.id == winner.id
+    [lost] = tried
+    assert await native.content.stat(lost.blob_key) is None
+    assert [f.id for f in native.rows.files(None)] == [winner.id]
+
+
 async def test_a_bambuddy_range_id_is_404(native: NativeLibrary) -> None:
     with pytest.raises(ApiError) as e:
         await native.library_file(42)
@@ -444,7 +498,7 @@ async def test_a_failed_insert_leaves_no_library_blob(
     source = await upload(native, three_mf) if copying else None
     tried: list[NativeFile] = []
 
-    def broken(row: NativeFile) -> NativeFile:
+    def broken(row: NativeFile, made_by: str | None = None) -> NativeFile:
         tried.append(row)
         raise psycopg.OperationalError("the connection dropped")
 
