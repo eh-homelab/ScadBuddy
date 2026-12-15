@@ -227,6 +227,10 @@ every device until core serves none of them. A scanner that types the code and p
 keyboard wedge) works in the field as before. An `entity` field of kind `library_file` keeps
 its picker only.
 
+In the phone app, a task's `write_tag` context block (#10365) is a card with a **Write tag**
+button. The button opens the place's page with `?write=tag` in the app's web view, and the page
+writes the tag through that same Web NFC (`app/ScadBuddy/ContextViews.cs` `WriteTag`).
+
 **The check on the device.** A read, typed or scanned, is checked at once against the field's
 `expects`, with no request (`frontend/src/lib/scanRead.ts`). The read can be a code (`S-36`,
 `s36`, `L-07`, folded as `GET /codes/{code}` folds it), the address of a label
