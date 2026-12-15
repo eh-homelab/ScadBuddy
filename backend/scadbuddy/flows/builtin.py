@@ -96,12 +96,13 @@ async def ensure_builtin(
         try:
             return await _ensure_once(definitions, flow, move_triggers, check, wrote)
         except Exception:
-            # #10652: once a try wrote the version, only the trigger move is still failing.
-            what = (
-                f"registered the built-in {flow.name} flow but could not move its triggers"
-                if wrote.version
-                else f"could not register the built-in {flow.name} flow"
-            )
+            # The wording names the step that raised (#10652, #10672).
+            if wrote.version:
+                what = f"registered the built-in {flow.name} flow but could not move its triggers"
+            elif wrote.moving:
+                what = f"could not move the triggers of the built-in {flow.name} flow"
+            else:
+                what = f"could not register the built-in {flow.name} flow"
             if tried == REGISTER_TRIES:
                 log.exception("%s; tried %d times", what, tried)
                 return wrote.version
@@ -114,9 +115,11 @@ async def ensure_builtin(
 @dataclass
 class _Wrote:
     """Whether a try of :func:`ensure_builtin` wrote a version: a later try finds this
-    build's script newest and writes none (#10636)."""
+    build's script newest and writes none (#10636). ``moving`` is whether the last try
+    reached the trigger move, so its failure is logged as the move's (#10672)."""
 
     version: bool = False
+    moving: bool = False
 
 
 async def _ensure_once(
@@ -128,6 +131,7 @@ async def _ensure_once(
 ) -> bool:
     """One try of :func:`ensure_builtin`; a failure raises."""
     log = flow.log
+    wrote.moving = False
     # The usual start: the name has versions, so nothing to write unless the newest
     # is an older built-in. `register_new`'s locked check stays the guard (review of
     # #5682).
@@ -137,7 +141,9 @@ async def _ensure_once(
             wrote.version = True
         if move_triggers is not None:
             # Every start, so a start that stopped between the two still moves them.
+            wrote.moving = True
             await move_triggers()
+            wrote.moving = False
         if wrote.version:
             return True
         log.info("the built-in %s flow was not registered: the name has versions", flow.name)

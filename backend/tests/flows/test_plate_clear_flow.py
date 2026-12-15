@@ -205,6 +205,34 @@ async def test_a_registration_that_keeps_failing_gives_up_after_its_tries() -> N
     assert waits == [REGISTER_WAIT_S * 2**at for at in range(REGISTER_TRIES - 1)]
 
 
+@pytest.mark.requires_postgres
+@pytest.mark.requires_git
+async def test_a_move_that_keeps_failing_on_a_current_version_logs_the_move(
+    tmp_path: Path, jobs: JobProjection, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#10672: when the name already has this build's version and every try fails to move
+    the triggers, each log line names the move, not the registration."""
+    definitions = FlowDefinitions(
+        FlowHistory(tmp_path / "flows"), FlowStore(jobs.pool), FlowStates(jobs.pool)
+    )
+    await definitions.start()
+    flow = plate_clear_flow()
+    assert await ensure_builtin(definitions, flow) is True
+
+    async def move() -> int:
+        raise OSError("the Schedule update failed")
+
+    async def sleep(seconds: float) -> None:
+        pass
+
+    with caplog.at_level(logging.INFO, logger=flow.log.name):
+        assert await ensure_builtin(definitions, flow, move, sleep=sleep) is False
+    lines = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(lines) == REGISTER_TRIES
+    assert all(f"could not move the triggers of the built-in {NAME} flow" in m for m in lines)
+    assert "could not register" not in caplog.text
+
+
 #: An older build's script: the same calls, another text.
 OLD_SCRIPT = SCRIPT.replace('{"outcome": "no_block"}', '{"outcome": "nothing"}')
 
