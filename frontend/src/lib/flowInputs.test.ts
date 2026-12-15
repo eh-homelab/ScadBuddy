@@ -261,3 +261,22 @@ describe('readable names (#8532)', () => {
     expect(fields.map((field) => field.label)).toEqual(['Weight (g)', 'Dried?'])
   })
 })
+
+describe('a confirm field (#10683, #10698)', () => {
+  const confirm = (required: string[], extra: Record<string, unknown> = {}) =>
+    inputFields({ type: 'object', properties: { done: { type: 'boolean', 'x-sb-widget': 'confirm', ...extra } }, required })
+
+  it('starts a required confirm with no default unpicked, and sends it only once picked', () => {
+    const fields = confirm(['done'])
+    const values = initialValues(fields)
+    expect(values).toEqual({ done: '' })
+    expect(toInputs(fields, values)).toEqual({ inputs: {}, errors: { done: 'Required' } })
+    expect(toInputs(fields, { done: false })).toEqual({ inputs: { done: false }, errors: {} })
+  })
+
+  it('starts a confirm that is not required, or has a default, at its default', () => {
+    expect(initialValues(confirm([]))).toEqual({ done: false })
+    expect(initialValues(confirm(['done'], { default: true }))).toEqual({ done: true })
+    expect(toInputs(confirm([]), { done: false })).toEqual({ inputs: { done: false }, errors: {} })
+  })
+})

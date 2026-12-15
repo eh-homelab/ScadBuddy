@@ -257,6 +257,14 @@ describe('task widgets (#8062)', () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ done: true }))
   })
 
+  // #10698: a required lone confirm starts unpicked, and its one button still sends true.
+  it('sends true from a required lone confirm with no Required error', async () => {
+    const { user, onSubmit } = draw({ done: { 'x-sb-widget': 'confirm', type: 'boolean', title: 'Plate is clear' } }, { required: ['done'] })
+    await user.click(screen.getByRole('button', { name: 'Plate is clear' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ done: true }))
+    expect(screen.queryByText('Required')).not.toBeInTheDocument()
+  })
+
   // #8532: beside other fields, a confirm sets a value and the form's own button sends it.
   it('draws confirm beside other fields as Yes and No that send nothing', async () => {
     const { user, onSubmit } = draw({
