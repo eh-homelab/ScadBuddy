@@ -27,7 +27,14 @@ from typing import Any
 
 from scadbuddy.flow_triggers.models import EventTiming, Trigger
 from scadbuddy.flow_triggers.store import TriggerStore
-from scadbuddy.flows.builtin import BuiltinFlow, ensure_builtin, stored_script
+from scadbuddy.flows.builtin import (
+    NEWER_NOTICE,
+    BuiltinFlow,
+    ensure_builtin,
+    move_keeping_grant,
+    script_calls,
+    stored_script,
+)
 from scadbuddy.flows.definitions import FlowDefinitions
 
 logger = logging.getLogger(__name__)
@@ -201,11 +208,31 @@ async def _move_own(
     definitions: FlowDefinitions, triggers: TriggerStore, flow: BuiltinFlow
 ) -> None:
     """Move each trigger the build made to the flow's newest version, while that version is
-    the build's own."""
+    the build's own. A trigger with an approved standing grant keeps it
+    (`flows/builtin.py` `move_keeping_grant`), and stays behind with
+    :data:`NEWER_NOTICE` when the grant does not admit the new script's calls (#10619). A
+    trigger with no approved grant has none to keep, and moves by an edit."""
     versions = await asyncio.to_thread(definitions.history.versions, flow.name)
     if not versions or versions[0].builtin != flow.name:
         return
-    newest = versions[0].version_id
+    newest = versions[0]
+    builtin = {v.version_id: v for v in versions if v.builtin == flow.name}
+    calls: set[tuple[str, str | None]] | None = None
     for trigger in await triggers.list_triggers(name=flow.name, limit=None):
-        if trigger.created_by == flow.author and trigger.definition_id != newest:
-            await triggers.update(trigger.id, {"definition_id": newest}, flow.author, "system")
+        if trigger.created_by != flow.author or trigger.definition_id == newest.version_id:
+            continue
+        grant = await triggers.current_grant(trigger.id)
+        if grant is None or grant.approval_id is None:
+            await triggers.update(
+                trigger.id, {"definition_id": newest.version_id}, flow.author, "system"
+            )
+            continue
+        if calls is None:
+            script = await asyncio.to_thread(
+                definitions.history.script_at, flow.name, newest.commit
+            )
+            calls = script_calls(script)
+        if not await move_keeping_grant(
+            definitions, triggers, flow, trigger, builtin, newest, calls
+        ):
+            await triggers.set_notice(trigger.id, NEWER_NOTICE, trigger.definition_id)

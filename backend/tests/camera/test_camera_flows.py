@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -21,9 +22,9 @@ from scadbuddy.camera.builtin_flows import (
     ensure_camera_flows,
 )
 from scadbuddy.flow_triggers.fire import runs_as
-from scadbuddy.flow_triggers.models import Trigger
+from scadbuddy.flow_triggers.models import StandingGrant, Trigger
 from scadbuddy.flow_triggers.store import TriggerStore
-from scadbuddy.flows.builtin import BuiltinFlow
+from scadbuddy.flows.builtin import NEWER_NOTICE, BuiltinFlow
 from scadbuddy.flows.definitions import FlowDefinitions
 from scadbuddy.flows.typecheck import MAX_SCRIPT_BYTES, check_script
 
@@ -150,6 +151,7 @@ async def test_print_timelapse_ends_quietly_without_a_video_event() -> None:
 class _Version:
     version_id: str
     builtin: str | None
+    commit: str = ""
 
 
 class _History:
@@ -161,6 +163,9 @@ class _History:
     def versions(self, name: str) -> list[_Version]:
         return list(self.by_name.get(name, []))
 
+    def script_at(self, name: str, commit: str) -> str:
+        return SCRIPTS.get(commit, "")
+
 
 class _Triggers:
     """`TriggerStore`'s calls here; `marked` is the flows `builtin_flow_triggers` holds
@@ -171,6 +176,9 @@ class _Triggers:
         self.marked = {PRINT_VIDEO} if marked else set()
         self.inserted: list[Trigger] = []
         self.updated: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+        self.grants: dict[str, StandingGrant] = {}
+        self.moved: list[tuple[str, str, str, str]] = []
+        self.notices: list[tuple[str, str | None, str]] = []
 
     async def make_builtin(self, trigger: Trigger) -> Trigger | None:
         if trigger.name in self.marked:
@@ -190,6 +198,23 @@ class _Triggers:
         self.updated.append((trigger_id, fields, by))
         return None
 
+    async def current_grant(self, trigger_id: str) -> StandingGrant | None:
+        return self.grants.get(trigger_id)
+
+    async def move_builtin(
+        self,
+        trigger_id: str,
+        from_definition_id: str,
+        to_definition_id: str,
+        approval_id: str,
+        by: dict[str, Any],
+    ) -> Trigger | None:
+        self.moved.append((trigger_id, from_definition_id, to_definition_id, approval_id))
+        return next(t for t in self.existing if t.id == trigger_id)
+
+    async def set_notice(self, trigger_id: str, notice: str | None, definition_id: str) -> None:
+        self.notices.append((trigger_id, notice, definition_id))
+
 
 def _patch_ensure(
     monkeypatch: pytest.MonkeyPatch, history: _History, writes: list[_Version] | None
@@ -205,7 +230,9 @@ def _patch_ensure(
         had = bool(history.versions(flow.name))
         if writes is not None:
             # A version the build writes names the flow it was written for.
-            own = [_Version(v.version_id, flow.name if v.builtin else None) for v in writes]
+            own = [
+                _Version(v.version_id, flow.name if v.builtin else None, v.commit) for v in writes
+            ]
             history.by_name[flow.name] = own + history.versions(flow.name)
         if had and move is not None:
             await move()
@@ -317,6 +344,60 @@ async def test_an_upgrade_moves_only_the_builds_own_trigger(
     assert triggers.updated == [("t-build", {"definition_id": "v2"}, builds)]
     # Only print-timelapse, which this history has no version of, gets a new trigger.
     assert [t.name for t in triggers.inserted] == [PRINT_TIMELAPSE]
+
+
+#: The scripts at the test versions' commits: what each version calls.
+SCRIPTS = {"c1": 'tool("get_printer", {})', "c2": 'tool("get_printer", {})\nqueue_print({})'}
+
+
+def _approved(trigger_id: str, rules: list[dict[str, Any]]) -> StandingGrant:
+    now = datetime.now(UTC)
+    return StandingGrant.model_validate(
+        {
+            "id": "g-" + trigger_id,
+            "trigger_id": trigger_id,
+            "status": "approved",
+            "spec": {"expires_at": now + timedelta(days=1), "rules": rules},
+            "requested_by": {"kind": "browser"},
+            "expires_at": now + timedelta(days=1),
+            "created_at": now,
+            "approval_id": "a-" + trigger_id,
+        }
+    )
+
+
+async def test_an_upgrade_keeps_the_builds_approved_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10619: a trigger whose grant a person approved moves by `move_builtin`, which keeps
+    the grant, never by an edit, which would ask for it again."""
+    history = _History([_Version("v1", PRINT_VIDEO, "c1")])
+    _patch_ensure(monkeypatch, history, [_Version("v2", PRINT_VIDEO, "c2")])
+    builds = {"kind": "builtin", "name": PRINT_VIDEO}
+    triggers = _Triggers(marked=True, existing=[_trigger("t-build", "v1", builds)])
+    triggers.grants["t-build"] = _approved(
+        "t-build", [{"fn": "tool", "tool": "get_printer"}, {"fn": "queue_print"}]
+    )
+    await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
+    assert triggers.moved == [("t-build", "v1", "v2", "a-t-build")]
+    assert triggers.updated == []
+    assert triggers.notices == []
+
+
+async def test_an_upgrade_that_needs_more_leaves_the_trigger_with_a_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10619: a new call the approved grant does not admit keeps the trigger on its version
+    and its grant approved; the notice tells a person a newer version waits."""
+    history = _History([_Version("v1", PRINT_VIDEO, "c1")])
+    _patch_ensure(monkeypatch, history, [_Version("v2", PRINT_VIDEO, "c2")])
+    builds = {"kind": "builtin", "name": PRINT_VIDEO}
+    triggers = _Triggers(marked=True, existing=[_trigger("t-build", "v1", builds)])
+    triggers.grants["t-build"] = _approved("t-build", [{"fn": "tool", "tool": "get_printer"}])
+    await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
+    assert triggers.moved == []
+    assert triggers.updated == []
+    assert triggers.notices == [("t-build", NEWER_NOTICE, "v1")]
 
 
 async def test_an_edited_flow_moves_no_trigger(monkeypatch: pytest.MonkeyPatch) -> None:

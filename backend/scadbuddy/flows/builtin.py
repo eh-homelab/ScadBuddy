@@ -291,7 +291,7 @@ async def move_builtin_triggers(
             if trigger.notice is not None:
                 await triggers.set_notice(trigger.id, None, newest.version_id)
             continue
-        if await _move(definitions, triggers, flow, trigger, builtin, newest, calls):
+        if await move_keeping_grant(definitions, triggers, flow, trigger, builtin, newest, calls):
             moved += 1
         else:
             await triggers.set_notice(trigger.id, NEWER_NOTICE, trigger.definition_id)
@@ -321,7 +321,7 @@ async def move_after_approval(
             flow.log.exception("could not move the built-in %s flow's triggers", flow.name)
 
 
-async def _move(
+async def move_keeping_grant(
     definitions: FlowDefinitions,
     triggers: TriggerStore,
     flow: BuiltinFlow,
@@ -330,6 +330,10 @@ async def _move(
     newest: FlowCommit,
     calls: set[tuple[str, str | None]],
 ) -> bool:
+    """Move ``trigger`` to ``newest`` with :meth:`TriggerStore.move_builtin`, keeping its
+    approved standing grant, when it runs a version in ``builtin``, its grant is approved
+    and in force, and the grant admits each of ``calls`` (the newest script's) that its
+    version did not make. Whether it moved."""
     old = builtin.get(trigger.definition_id)
     if old is None:
         return False  # a person's version
