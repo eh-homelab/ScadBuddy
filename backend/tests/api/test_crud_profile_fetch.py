@@ -819,6 +819,29 @@ def test_a_silk_lowers_3dfps_range_low_above_its_top(fetch: Fetch) -> None:
 
 
 @respx.mock
+def test_a_silk_lowers_3dfps_range_low_above_its_types_own_high(fetch: Fetch) -> None:
+    """#10714: a silk type with its own high and no low, below 3DFP's range low, lowers that
+    low to its high, so the preset's temperature stays in its own range."""
+    _subtype(fetch, "Dual Silk", type_range=(None, 195))
+    assert fetch.put(export(**SILK_EXPORT)).status_code == 204
+    mirror()
+    no_k_profiles()
+    r = fetch.import_(ONLY_04)
+    assert r.status_code == 200, r.text
+    [preset] = own_presets(fetch)
+    doc = own_doc(fetch, preset)
+    assert {k: doc[k] for k in RANGE_KEYS + CLAMPED_KEYS} == {
+        "nozzle_temperature_range_low": ["195"],
+        "nozzle_temperature_range_high": ["195"],
+        "nozzle_temperature": ["195"],
+        "nozzle_temperature_initial_layer": ["195"],
+    }
+    assert r.json()["notes"][-1] == (
+        "H2C 0.4 mm: nozzle_temperature_range_low is 195 for a silk, not 3DFP's 200"
+    )
+
+
+@respx.mock
 def test_a_silk_with_no_top_keeps_3dfps_temperatures(fetch: Fetch) -> None:
     """#9092: a silk type with no top, its own or its subtype's, takes only the silk's
     cooling."""

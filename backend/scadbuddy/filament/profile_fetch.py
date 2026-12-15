@@ -1201,9 +1201,9 @@ SILK_KEYS: Final = {
 def apply_silk(doc: dict[str, Any], top: int | None) -> list[str]:
     """A silk's settings written into ``doc``, in place (#9092): its nozzle temperatures at
     ``top``, the top of the type's range, for layer bonding, and `SILK_KEYS`. 3DFP's range
-    is moved to take ``top`` in, when only the subtype states a top: a range high below it
-    is raised to it, and a range low above it lowered to it (`_type_temps` keeps ``top`` at
-    or above the type's own low). A note per value replaced."""
+    is moved to take ``top`` in: a range high below it is raised to it, and a range low
+    above it lowered to it (`_type_temps` keeps ``top`` at or above the type's own low). A
+    note per value replaced."""
     wanted: dict[str, str] = dict(SILK_KEYS)
     if top is not None:
         wanted |= {name: str(top) for name in CLAMPED_KEYS}
