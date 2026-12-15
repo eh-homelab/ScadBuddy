@@ -1172,7 +1172,10 @@ def _type_temps(pool: ConnectionPool[Conn], type_id: UUID) -> TypeTemps:
     with pool.connection() as conn:
         row = conn.execute(
             "SELECT t.nozzle_temp_min, t.nozzle_temp_max,"
-            " COALESCE(t.nozzle_temp_max, s.nozzle_temp_max) AS top,"
+            # A subtype's top below the type's own low is raised to that low (#10711).
+            " CASE WHEN COALESCE(t.nozzle_temp_max, s.nozzle_temp_max) IS NOT NULL THEN"
+            " GREATEST(COALESCE(t.nozzle_temp_max, s.nozzle_temp_max), t.nozzle_temp_min)"
+            " END AS top,"
             " COALESCE(lower(s.name) LIKE '%%silk%%', false) AS silk"
             " FROM filament_spool_types t"
             " LEFT JOIN filament_subtypes s ON s.id = t.subtype_id"
@@ -1197,9 +1200,10 @@ SILK_KEYS: Final = {
 
 def apply_silk(doc: dict[str, Any], top: int | None) -> list[str]:
     """A silk's settings written into ``doc``, in place (#9092): its nozzle temperatures at
-    ``top``, the top of the type's range, for layer bonding, and `SILK_KEYS`. A range high
-    below ``top`` (3DFP's, when only the subtype states a top) is raised to it. A note per
-    value replaced."""
+    ``top``, the top of the type's range, for layer bonding, and `SILK_KEYS`. 3DFP's range
+    is moved to take ``top`` in, when only the subtype states a top: a range high below it
+    is raised to it, and a range low above it lowered to it (`_type_temps` keeps ``top`` at
+    or above the type's own low). A note per value replaced."""
     wanted: dict[str, str] = dict(SILK_KEYS)
     if top is not None:
         wanted |= {name: str(top) for name in CLAMPED_KEYS}
@@ -1212,16 +1216,20 @@ def apply_silk(doc: dict[str, Any], top: int | None) -> list[str]:
         doc[name] = new
         was = f", not 3DFP's {', '.join(map(str, old))}" if isinstance(old, list) and old else ""
         notes.append(f"{name} is {value} for a silk{was}")
-    high = doc.get(RANGE_KEYS[1])
-    if top is not None and isinstance(high, list):
-        raised = [
-            str(top) if (n := _number(item)) is not None and n < top else item for item in high
+    if top is None:
+        return notes
+    for name, sign in ((RANGE_KEYS[1], 1), (RANGE_KEYS[0], -1)):
+        bound = doc.get(name)
+        if not isinstance(bound, list):
+            continue
+        # A high below ``top`` (sign 1) or a low above it (sign -1) moves to ``top``.
+        moved = [
+            str(top) if (n := _number(item)) is not None and sign * (top - n) > 0 else item
+            for item in bound
         ]
-        if raised != high:
-            doc[RANGE_KEYS[1]] = raised
-            notes.append(
-                f"{RANGE_KEYS[1]} is {top} for a silk, not 3DFP's {', '.join(map(str, high))}"
-            )
+        if moved != bound:
+            doc[name] = moved
+            notes.append(f"{name} is {top} for a silk, not 3DFP's {', '.join(map(str, bound))}")
     return notes
 
 

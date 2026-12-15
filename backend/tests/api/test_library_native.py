@@ -35,7 +35,7 @@ from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.settings import Settings
 from scadbuddy.library import output_operations
-from scadbuddy.library.library_file_operations import CHECKED_LIBRARY
+from scadbuddy.library.library_file_operations import CHECKED_LIBRARY, LIBRARY_SWITCHED
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.operations.blob_claims import UPLOAD_KEY_PREFIX, sweep_upload_blobs, upload_key
@@ -924,11 +924,12 @@ def test_an_upload_refused_for_the_other_library_leaves_its_claim_closed(
         return held
 
     monkeypatch.setattr(ClaimStore, "open", tracked)
-    with pytest.raises(FinalApiError):
+    with pytest.raises(FinalApiError) as caught:
         _upload_kind_run(
             native_client, {"claim": name, "filename": "x.stl"}, {CHECKED_LIBRARY: "bambuddy"}
         )
-    assert all(held.closed for held in opened)
+    assert (caught.value.status, caught.value.detail) == (409, LIBRARY_SWITCHED)
+    assert opened == []
 
 
 def test_a_copy_whose_check_read_the_other_library_is_refused(

@@ -38,7 +38,7 @@ from scadbuddy.filament.models import (
     TypePreset,
 )
 from scadbuddy.filament.preset_history import PRESET_VERSION_TRAILER, preset_path
-from scadbuddy.filament.profile_fetch import HOLDER, ProfileFetches
+from scadbuddy.filament.profile_fetch import CLAMPED_KEYS, HOLDER, RANGE_KEYS, ProfileFetches
 from scadbuddy.filament.sb_presets import (
     NAME_TRIES,
     NamedDocuments,
@@ -772,6 +772,49 @@ def test_a_silk_with_only_its_subtypes_top_raises_the_range_to_it(fetch: Fetch) 
     }
     assert r.json()["notes"][-1] == (
         "H2C 0.4 mm: nozzle_temperature_range_high is 235 for a silk, not 3DFP's 220"
+    )
+
+
+@respx.mock
+def test_a_silk_prints_at_least_at_its_types_own_low(fetch: Fetch) -> None:
+    """#10711: a subtype's top below the type's own low is not the silk's temperature: the
+    silk prints at the type's low, inside the preset's range."""
+    _subtype(fetch, "Dual Silk", type_range=(230, None), subtype_max=220)
+    assert fetch.put(export(**SILK_EXPORT)).status_code == 204
+    mirror()
+    no_k_profiles()
+    r = fetch.import_(ONLY_04)
+    assert r.status_code == 200, r.text
+    [preset] = own_presets(fetch)
+    doc = own_doc(fetch, preset)
+    assert {k: doc[k] for k in RANGE_KEYS + CLAMPED_KEYS} == {
+        "nozzle_temperature_range_low": ["230"],
+        "nozzle_temperature_range_high": ["230"],
+        "nozzle_temperature": ["230"],
+        "nozzle_temperature_initial_layer": ["230"],
+    }
+
+
+@respx.mock
+def test_a_silk_lowers_3dfps_range_low_above_its_top(fetch: Fetch) -> None:
+    """#10711: with no range of its own, a silk whose subtype's top is below 3DFP's range
+    low lowers that low to the top, so the preset's temperature stays in its own range."""
+    _subtype(fetch, "Dual Silk", type_range=(None, None), subtype_max=195)
+    assert fetch.put(export(**SILK_EXPORT)).status_code == 204
+    mirror()
+    no_k_profiles()
+    r = fetch.import_(ONLY_04)
+    assert r.status_code == 200, r.text
+    [preset] = own_presets(fetch)
+    doc = own_doc(fetch, preset)
+    assert {k: doc[k] for k in RANGE_KEYS + CLAMPED_KEYS} == {
+        "nozzle_temperature_range_low": ["195"],
+        "nozzle_temperature_range_high": ["220"],
+        "nozzle_temperature": ["195"],
+        "nozzle_temperature_initial_layer": ["195"],
+    }
+    assert r.json()["notes"][-1] == (
+        "H2C 0.4 mm: nozzle_temperature_range_low is 195 for a silk, not 3DFP's 200"
     )
 
 

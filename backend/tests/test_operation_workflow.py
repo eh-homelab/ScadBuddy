@@ -927,7 +927,9 @@ async def test_a_delete_that_finds_the_model_gone_records_the_ids_it_forgets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#10701: the attempt that finds the model gone records every id it forgets, the
-    check's and the earlier attempts', so its own heartbeat carries them to the next."""
+    check's and the earlier attempts', so its own heartbeat carries them to the next. The
+    beat it sends is the last one, whatever periodic beats a slow runner adds (#10710)."""
+    monkeypatch.setattr(operation_activities, "HEARTBEAT_EVERY", 3600.0)
     forgot: list[list[str]] = []
 
     async def forget(slug: str, ids: Any, state: Any, *, delete_inbox_copies: bool) -> None:
@@ -947,7 +949,7 @@ async def test_a_delete_that_finds_the_model_gone_records_the_ids_it_forgets(
     with pytest.raises(RuntimeError):
         await env.run(activity_run, RunOp(request=request, checked={"output_ids": ["checked"]}))
     assert forgot == [["checked", "first"]]
-    assert beats == [([], {DELETED_OUTPUTS: ["checked", "first"]})]
+    assert beats and beats[-1] == ([], {DELETED_OUTPUTS: ["checked", "first"]})
 
 
 @pytest.mark.parametrize(

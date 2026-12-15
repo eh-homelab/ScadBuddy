@@ -475,19 +475,24 @@ async def test_an_upgrade_leaves_a_build_trigger_a_person_pinned_to_their_versio
     assert triggers.notices == [("t-build", NEWER_NOTICE, "v-mine")]
 
 
-@pytest.mark.parametrize("approved", [False, True])
+@pytest.mark.parametrize("grant", ["none", "expired", "in_force"])
 async def test_an_upgrade_leaves_a_pinned_build_trigger_whatever_its_grant(
-    monkeypatch: pytest.MonkeyPatch, approved: bool
+    monkeypatch: pytest.MonkeyPatch, grant: str
 ) -> None:
-    """#10678: a build trigger a person pinned to their own version stays there with the
-    notice, with no grant or a grant that is not approved too; no edit moves it."""
+    """#10678, #10708: a build trigger a person pinned to their own version stays there
+    with the notice, with no grant, an approved grant past its expiry, or an approved grant
+    in force that admits the new version's calls; no edit moves it."""
     history = _History([_Version("v-mine", None, "c1"), _Version("v1", PRINT_VIDEO, "c1")])
     _patch_ensure(monkeypatch, history, [_Version("v2", PRINT_VIDEO, "c2")])
     builds = {"kind": "builtin", "name": PRINT_VIDEO}
     triggers = _Triggers(marked=True, existing=[_trigger("t-build", "v-mine", builds)])
-    if approved:
+    if grant == "expired":
         triggers.grants["t-build"] = _approved(
             "t-build", [{"fn": "tool", "tool": "get_printer"}], expires_in=-timedelta(hours=1)
+        )
+    elif grant == "in_force":
+        triggers.grants["t-build"] = _approved(
+            "t-build", [{"fn": "tool", "tool": "get_printer"}, {"fn": "queue_print"}]
         )
     await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
     assert triggers.moved == []
