@@ -60,12 +60,15 @@ from scadbuddy.bambuddy.send import is_inbox
 from scadbuddy.bambuddy.uploads import LibraryCopy
 from scadbuddy.core.problems import ApiError
 from scadbuddy.library.library_file_operations import (
+    CHECKED_LIBRARY,
     GONE,
     MAX_FILES,
     READ_CONCURRENCY,
     WHERE,
     SkippedLibraryFile,
+    library_name,
     read_native_files,
+    same_library,
 )
 from scadbuddy.operations.kinds import (
     FinalApiError,
@@ -480,7 +483,8 @@ def library_file_move_kinds(state: Core, components: Components) -> list[Operati
         body = LibraryTransferRequest.model_validate(request)
         native = await library.serving_native()
         if native is not None:
-            return await _native_transfer_check(native, body)
+            checked = await _native_transfer_check(native, body)
+            return {**checked, CHECKED_LIBRARY: library_name(native)}
         settings = await asyncio.to_thread(state.settings_store.load)
         async with waiting_on_bambuddy(), client_for(settings) as client:
             target = await _target(client, body)
@@ -488,6 +492,7 @@ def library_file_move_kinds(state: Core, components: Components) -> list[Operati
         return {
             "folder_id": target["folder_id"],
             "files": [{"id": file.id, "filename": file.filename} for file in files],
+            CHECKED_LIBRARY: library_name(None),
         }
 
     async def copy_run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
@@ -495,6 +500,7 @@ def library_file_move_kinds(state: Core, components: Components) -> list[Operati
         so far are reported (and recorded), the file that failed and those after it are
         ``skipped``, so the one run never fails having made copies nobody is told of."""
         native = await library.serving_native()
+        same_library(checked, native)
         if native is not None:
             return (await _native_copy(native, request, checked)).model_dump(mode="json")
         # Bambuddy gives each upload a new id and nothing records which copies an attempt

@@ -29,7 +29,9 @@ from scadbuddy.operations.kinds import (
     UNCONFIRMED_PROBLEM,
     FinalApiError,
     OperationKind,
+    before_the_effect,
     first_attempt_only,
+    stopped_short,
     waiting_on_bambuddy,
 )
 from scadbuddy.operations.store import Operation
@@ -399,6 +401,59 @@ async def test_a_run_knows_its_attempt_and_a_later_one_may_refuse(
     assert caught.value.non_retryable
     assert problem_of(caught.value).status == 409
     assert problem_of(caught.value).type == UNCONFIRMED_PROBLEM
+
+
+async def test_an_attempt_that_stopped_before_its_effect_lets_the_next_one_run() -> None:
+    """#10661: an attempt that fails before its effect starts records itself in the run's
+    heartbeat, so the next attempt runs the effect; an attempt with no such record (one
+    whose process died, or that failed in its effect) still refuses the next."""
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        first_attempt_only("tried already")
+        with before_the_effect():
+            if request.get("fail_before"):
+                raise OSError("spool full")
+        return {"ran": True}
+
+    _, activity_run = _kind_activities(
+        OperationKind(name="k", check=check, run=run, run_attempts=3)
+    )
+
+    async def attempt(n: int, recorded: list[Any], request: dict[str, Any]) -> list[Any]:
+        env = ActivityEnvironment()
+        env.info = dataclasses.replace(env.info, attempt=n, heartbeat_details=recorded)
+        beats: list[Any] = []
+        env.on_heartbeat = lambda *details: beats.append(details)
+        if request.get("fail_before"):
+            with pytest.raises(OSError):
+                await env.run(activity_run, RunOp(request=request, checked={}))
+        else:
+            assert await env.run(activity_run, RunOp(request=request, checked={})) == {"ran": True}
+        return beats
+
+    beats = await attempt(1, [], {"fail_before": True})
+    assert beats == [([1],)]
+    # The second attempt fails before its effect too, so the third may run.
+    beats = await attempt(2, [[1]], {"fail_before": True})
+    assert beats == [([1, 2],)]
+    assert await attempt(3, [[1, 2]], {}) == []
+    # Attempt 2 left no record, so the third cannot tell whether it made the effect.
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(env.info, attempt=3, heartbeat_details=[[1]])
+    with pytest.raises(ApplicationError) as caught:
+        await env.run(activity_run, RunOp(request={}, checked={}))
+    assert problem_of(caught.value).type == UNCONFIRMED_PROBLEM
+
+
+@pytest.mark.parametrize(
+    ("details", "short"),
+    [([], frozenset()), ([None], frozenset()), (["x"], frozenset()), ([[1, True, "2", 3]], {1, 3})],
+)
+def test_only_attempt_numbers_count_as_stopped_short(details: list[Any], short: set[int]) -> None:
+    assert stopped_short(details) == short
 
 
 async def test_a_second_update_while_running_is_a_repeat_that_runs_nothing(

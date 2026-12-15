@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
-from contextlib import aclosing
+from contextlib import ExitStack, aclosing
 from datetime import timedelta
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -44,14 +44,17 @@ from scadbuddy.bambuddy.models import FileUpdate, Folder, FolderCreate, FolderUp
 from scadbuddy.bambuddy.send import is_inbox
 from scadbuddy.core.problems import ApiError
 from scadbuddy.library.library_file_operations import (
+    CHECKED_LIBRARY,
     MAX_FILES,
     READ_CONCURRENCY,
     WHERE,
     DeletedLibraryFile,
     SkippedLibraryFile,
     delete_files,
+    library_name,
     read_files,
     refuse_queued,
+    same_library,
 )
 from scadbuddy.library.operations import PIN_TIMEOUT
 from scadbuddy.operations.blob_claims import BlobClaims
@@ -59,6 +62,7 @@ from scadbuddy.operations.claims import ClaimStore
 from scadbuddy.operations.kinds import (
     FinalApiError,
     OperationKind,
+    before_the_effect,
     first_attempt_only,
     made_by,
     waiting_on_bambuddy,
@@ -92,7 +96,8 @@ MOVED_TO_TOP = "It was moved to the top level of the library first."
 #: Not "send it again": a re-send with the same key replays this answer.
 UPLOAD_GONE = "this request's upload is no longer held; upload the file again"
 #: An upload's attempts (#8734): a native one finds the file an earlier attempt made
-#: (`NativeLibrary.upload` ``made_by``); one into Bambuddy's library runs once only.
+#: (`NativeLibrary.upload` ``made_by``); one into Bambuddy's library runs again only after
+#: attempts that stopped before they reached Bambuddy (#10661).
 UPLOAD_ATTEMPTS = 3
 BAMBUDDY_UPLOAD_UNCONFIRMED = (
     "an earlier try of this upload stopped before it answered, and Bambuddy keeps no "
@@ -468,11 +473,12 @@ def library_write_kinds(state: Core, components: Components) -> list[OperationKi
 
     async def upload_check(request: dict[str, Any]) -> dict[str, Any]:
         LibraryFileUpload.model_validate(request)
-        return {}
+        return {CHECKED_LIBRARY: library_name(await library.serving_native())}
 
     async def bambuddy_upload(body: LibraryFileUpload, data: Any) -> LibraryFile:
         """Bambuddy makes a new file for each upload and nothing records which an attempt
-        made, so only the first attempt uploads, and none tries its failure again."""
+        made, so an attempt uploads only when no earlier one may have reached Bambuddy
+        (`first_attempt_only`), and none tries its failure again."""
         first_attempt_only(BAMBUDDY_UPLOAD_UNCONFIRMED)
         try:
             async with client_for(await settings()) as client:
@@ -485,7 +491,9 @@ def library_write_kinds(state: Core, components: Components) -> list[OperationKi
         except ApiError as error:
             raise FinalApiError.of(error) from None
 
-    async def upload_blob_run(body: LibraryFileUpload, key: str | None) -> dict[str, Any]:
+    async def upload_blob_run(
+        body: LibraryFileUpload, key: str | None, checked: dict[str, Any]
+    ) -> dict[str, Any]:
         """The bytes are in the blob store already: the native library indexes the same
         object under its file's key, and Bambuddy gets them streamed from a copy under
         the spool (a download-cache hit on the replica that received them)."""
@@ -497,18 +505,22 @@ def library_write_kinds(state: Core, components: Components) -> list[OperationKi
         except LookupError:
             raise ApiError(status.HTTP_409_CONFLICT, UPLOAD_GONE) from None
         native = await library.serving_native()
+        same_library(checked, native)
         try:
             if native is not None:
                 row = await native.adopt(body.filename, ref, body.folder_id, made_by=key)
                 return LibraryEntryUpdated(
                     id=row.id, filename=row.name, folder_id=row.folder_id
                 ).model_dump(mode="json")
-            await asyncio.to_thread(content.spool.mkdir, parents=True, exist_ok=True)
-            with tempfile.TemporaryFile(dir=content.spool) as copy:
-                async with aclosing(content.get(ref)) as chunks:
-                    async for chunk in chunks:
-                        await asyncio.to_thread(copy.write, chunk)
-                await asyncio.to_thread(copy.seek, 0)
+            with ExitStack() as files:
+                # A failure here leaves Bambuddy untouched, so the next attempt uploads.
+                with before_the_effect():
+                    await asyncio.to_thread(content.spool.mkdir, parents=True, exist_ok=True)
+                    copy = files.enter_context(tempfile.TemporaryFile(dir=content.spool))
+                    async with aclosing(content.get(ref)) as chunks:
+                        async for chunk in chunks:
+                            await asyncio.to_thread(copy.write, chunk)
+                    await asyncio.to_thread(copy.seek, 0)
                 made = await bambuddy_upload(body, copy)
         except (ReuseLostError, BlobMissingError):
             raise ApiError(status.HTTP_409_CONFLICT, UPLOAD_GONE) from None
@@ -521,7 +533,7 @@ def library_write_kinds(state: Core, components: Components) -> list[OperationKi
         body = LibraryFileUpload.model_validate(request)
         key = made_by("library_file_upload", request)
         if body.store == "blob":
-            return await upload_blob_run(body, key)
+            return await upload_blob_run(body, key, checked)
         try:
             # Streamed from the claim, never read whole: an upload may be 256 MB, and
             # this worker runs inside the API process.
@@ -529,6 +541,7 @@ def library_write_kinds(state: Core, components: Components) -> list[OperationKi
         except LookupError:
             raise ApiError(status.HTTP_409_CONFLICT, UPLOAD_GONE) from None
         native = await library.serving_native()
+        same_library(checked, native)
         if native is not None:
             with held:
                 try:

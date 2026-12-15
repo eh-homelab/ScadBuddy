@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import zipfile
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -18,12 +19,13 @@ from scadbuddy.bambuddy.models import Folder, LibraryListRow
 from scadbuddy.core.components import Components, Core
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.settings import Settings
+from scadbuddy.operations.blob_claims import upload_key
 from scadbuddy.print_library.component import COMPONENT, PRINT_LIBRARY, PrintLibrary
 from scadbuddy.print_library.native import NativeLibrary
 from scadbuddy.print_library.reads import LibraryListingSource, LibraryReads
 from scadbuddy.print_library.store import NativeFile, NativeListedFile, Unset
 from scadbuddy.rows.component import COMPONENT as ROWS_COMPONENT
-from scadbuddy.store.content import ContentStore
+from scadbuddy.store.content import BlobScope, ContentStore
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS
 from tests.print_library.conftest import upload
 
@@ -187,6 +189,40 @@ async def test_an_attempt_that_loses_the_insert_answers_the_winners_file(
     [lost] = tried
     assert await native.content.stat(lost.blob_key) is None
     assert [f.id for f in native.rows.files(None)] == [winner.id]
+
+
+async def test_an_adopt_that_loses_the_insert_answers_the_winners_file(
+    native: NativeLibrary, three_mf: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10661: an adopt that loses the insert to an earlier attempt answers the winner's
+    file, drops the index row it linked, and leaves the uploaded object, which the
+    winner's file and the upload's own row still name, readable."""
+    payload = three_mf.read_bytes()
+    digest = hashlib.sha256(payload).hexdigest()
+    with three_mf.open("rb") as data:
+        ref = await native.content.put(
+            "library", data, name=three_mf.name, scope=BlobScope(), key=upload_key(digest)
+        )
+    winner = await native.adopt(three_mf.name, ref, None, made_by="op-race")
+    reads = iter([None])
+    made_by = native.rows.made_by
+    monkeypatch.setattr(native.rows, "made_by", lambda key: next(reads, made_by(key)))
+    tried: list[NativeFile] = []
+    insert = native.rows.insert_file
+
+    def inserted(row: NativeFile, made_by: str | None = None) -> NativeFile:
+        tried.append(row)
+        return insert(row, made_by)
+
+    monkeypatch.setattr(native.rows, "insert_file", inserted)
+    answer = await native.adopt(three_mf.name, ref, None, made_by="op-race")
+    assert answer.id == winner.id
+    [lost] = tried
+    assert lost.blob_key != winner.blob_key
+    assert await native.content.stat(lost.blob_key) is None
+    assert [f.id for f in native.rows.files(None)] == [winner.id]
+    assert await downloaded(native, winner.id) == payload
+    assert await native.content.stat(upload_key(digest)) is not None
 
 
 async def test_a_bambuddy_range_id_is_404(native: NativeLibrary) -> None:

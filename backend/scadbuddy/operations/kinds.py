@@ -7,8 +7,16 @@ import contextlib
 import hashlib
 import json
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
-from contextlib import asynccontextmanager
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterable,
+    Iterator,
+    Sequence,
+)
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import timedelta
@@ -173,6 +181,15 @@ THREAD_STEPS: ContextVar[ThreadSteps | None] = ContextVar("thread_steps", defaul
 OPERATION_RUN: ContextVar[str | None] = ContextVar("operation_run", default=None)
 #: The attempt of the run in progress, counted from 1, set by the run's activity (#8734).
 RUN_ATTEMPT: ContextVar[int] = ContextVar("run_attempt", default=1)
+#: The earlier attempts of the run in progress that ended before their effect started, as
+#: the run's last heartbeat recorded them (`before_the_effect`, #10661); set by the run's
+#: activity.
+RUN_STOPPED_SHORT: ContextVar[frozenset[int]] = ContextVar("run_stopped_short", default=frozenset())
+#: Sends the run's heartbeat with the details given; set by the run's activity, None
+#: outside one.
+RUN_HEARTBEAT: ContextVar[Callable[[list[int]], None] | None] = ContextVar(
+    "run_heartbeat", default=None
+)
 #: The problem type of a run's attempt that refuses because an earlier attempt may have
 #: made its effect where nothing records it (#8734).
 UNCONFIRMED_PROBLEM = "https://scadbuddy.dev/problems/operation-unconfirmed"
@@ -212,9 +229,36 @@ def made_by(kind: str, request: dict[str, Any], *parts: object) -> str | None:
 
 def first_attempt_only(detail: str) -> None:
     """Refuses an attempt after the first with `FinalApiError` 409: for an effect that
-    nothing records, so a later attempt cannot tell whether the earlier one made it."""
-    if RUN_ATTEMPT.get() > 1:
+    nothing records, so a later attempt cannot tell whether the earlier one made it. An
+    attempt goes on when every earlier one is recorded as ended in `before_the_effect`
+    (#10661)."""
+    attempt = RUN_ATTEMPT.get()
+    if attempt > 1 and not set(range(1, attempt)) <= RUN_STOPPED_SHORT.get():
         raise FinalApiError(status.HTTP_409_CONFLICT, detail, type_=UNCONFIRMED_PROBLEM)
+
+
+def stopped_short(details: Sequence[Any]) -> frozenset[int]:
+    """The attempts a run's heartbeat details name as ended in `before_the_effect`."""
+    if not details or not isinstance(details[0], list):
+        return frozenset()
+    return frozenset(a for a in details[0] if isinstance(a, int) and not isinstance(a, bool))
+
+
+@contextmanager
+def before_the_effect() -> Iterator[None]:
+    """The steps of an attempt before its effect starts (#10661). An exception from them, a
+    cancel included, records the attempt in the run's heartbeat with the earlier ones that
+    stopped short, and Temporal gives the next attempt that last heartbeat's details (on a
+    dev server of temporalio 1.38.0, an attempt that heartbeated and then raised: its
+    next attempt read those details, with and without a heartbeat timeout). An attempt
+    whose process dies records nothing, so the next one refuses in `first_attempt_only`."""
+    try:
+        yield
+    except BaseException:
+        beat = RUN_HEARTBEAT.get()
+        if beat is not None:
+            beat(sorted(RUN_STOPPED_SHORT.get() | {RUN_ATTEMPT.get()}))
+        raise
 
 
 async def to_thread_to_end[T](fn: Callable[[], T], landed: Callable[[T], None] | None = None) -> T:

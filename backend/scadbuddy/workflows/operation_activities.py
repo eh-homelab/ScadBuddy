@@ -28,10 +28,13 @@ from scadbuddy.operations.kinds import (
     CHECK_ON_BAMBUDDY,
     OPERATION_RUN,
     RUN_ATTEMPT,
+    RUN_HEARTBEAT,
+    RUN_STOPPED_SHORT,
     THREAD_STEPS,
     FinalApiError,
     OperationKind,
     ThreadSteps,
+    stopped_short,
 )
 from scadbuddy.operations.store import Operation, OperationStore
 from scadbuddy.workflows.operation_models import (
@@ -189,6 +192,8 @@ def _kind_activities(kind: OperationKind) -> list[Callable[..., Any]]:
         author = input.author
         operation = OPERATION_RUN.set(activity.info().workflow_id)
         attempt = RUN_ATTEMPT.set(activity.info().attempt)
+        short = RUN_STOPPED_SHORT.set(stopped_short(activity.info().heartbeat_details))
+        beat = RUN_HEARTBEAT.set(activity.heartbeat)
         try:
             # Set before the run's task is made, which copies the context: its commits,
             # in threads, are the agent's that asked (#252).
@@ -212,6 +217,8 @@ def _kind_activities(kind: OperationKind) -> list[Callable[..., Any]]:
             final = ApiError(refused.status, str(refused.problem.get("detail", refused)))
             raise raised_as(final, FAILED, non_retryable=True) from None
         finally:
+            RUN_HEARTBEAT.reset(beat)
+            RUN_STOPPED_SHORT.reset(short)
             RUN_ATTEMPT.reset(attempt)
             OPERATION_RUN.reset(operation)
 

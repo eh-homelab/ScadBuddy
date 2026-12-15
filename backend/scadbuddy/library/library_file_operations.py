@@ -37,7 +37,7 @@ from pydantic import BaseModel, Field
 from scadbuddy.bambuddy.client import BambuddyClient, client_for
 from scadbuddy.bambuddy.stages import stage_of
 from scadbuddy.core.problems import ApiError
-from scadbuddy.operations.kinds import OperationKind, waiting_on_bambuddy
+from scadbuddy.operations.kinds import FinalApiError, OperationKind, waiting_on_bambuddy
 from scadbuddy.print_library.component import PRINT_LIBRARY
 
 if TYPE_CHECKING:
@@ -90,6 +90,28 @@ NOT_OWNED = "Bambuddy deletes only files its API key's user added"
 NOT_IN_TRASH = "it is not in the trash"
 #: A native file trashed or purged between a check and its run.
 GONE = "it is no longer in the library"
+
+
+#: The key of a write's check result that names the library the check read (#10661).
+CHECKED_LIBRARY = "library"
+LIBRARY_SWITCHED = (
+    "the library in use changed while this ran, so it was not done, in either library. "
+    "Look in the library in use, and do it again if it is not there"
+)
+
+
+def library_name(native: NativeLibrary | None) -> str:
+    return "bambuddy" if native is None else "native"
+
+
+def same_library(checked: dict[str, Any], native: NativeLibrary | None) -> None:
+    """Refuses with `FinalApiError` 409 a run on another library than its check read
+    (#10661): an attempt after a switch would not see what an earlier one made in the
+    other library, and could make the file in both. A check result with no
+    `CHECKED_LIBRARY` (an older build's) is not refused."""
+    read = checked.get(CHECKED_LIBRARY)
+    if read is not None and read != library_name(native):
+        raise FinalApiError(status.HTTP_409_CONFLICT, LIBRARY_SWITCHED)
 
 
 def _unique(ids: list[int]) -> list[int]:

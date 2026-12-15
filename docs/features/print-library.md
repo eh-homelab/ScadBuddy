@@ -36,7 +36,12 @@ An upload or a copy of library files (the operations `library_file_upload` and
 each file it makes keeps its operation's key (`library_files.made_by`, from
 `operations/kinds.py` `made_by`), so a later attempt answers the file an earlier one made.
 Bambuddy's library keeps no such key, so there only the first attempt uploads or copies, and
-a later one refuses with 409 and asks the person to look in the folder (#8734).
+a later one refuses with 409 and asks the person to look in the folder (#8734). An upload's
+attempt that failed before it reached Bambuddy (while it copied the stored bytes to send) is
+recorded in the run's heartbeat, and the next attempt uploads (`operations/kinds.py`
+`before_the_effect`, #10661). Each attempt writes to the library its check read: when the
+library in use changed since, the attempt refuses with 409 rather than make the file in the
+other one (`library/library_file_operations.py` `same_library`, #10661).
 
 ## Code
 

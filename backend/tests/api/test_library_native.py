@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import tempfile
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -34,12 +35,19 @@ from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.settings import Settings
 from scadbuddy.library import output_operations
+from scadbuddy.library.library_file_operations import CHECKED_LIBRARY
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.operations.blob_claims import UPLOAD_KEY_PREFIX, sweep_upload_blobs, upload_key
 from scadbuddy.operations.claims import ClaimStore
 from scadbuddy.operations.component import OPERATIONS
-from scadbuddy.operations.kinds import OPERATION_RUN
+from scadbuddy.operations.kinds import (
+    OPERATION_RUN,
+    RUN_ATTEMPT,
+    RUN_HEARTBEAT,
+    RUN_STOPPED_SHORT,
+    FinalApiError,
+)
 from scadbuddy.print_library import filing
 from scadbuddy.print_library.component import PRINT_LIBRARY
 from scadbuddy.print_library.ids import is_native_id
@@ -780,11 +788,13 @@ def _content(client: TestClient) -> ContentStore:
     return content
 
 
-def _upload_kind_run(client: TestClient, request: dict[str, Any]) -> dict[str, Any]:
+def _upload_kind_run(
+    client: TestClient, request: dict[str, Any], checked: dict[str, Any] | None = None
+) -> dict[str, Any]:
     state = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
     kind = state.components.get(OPERATIONS).kinds["library_file_upload"]
     assert client.portal is not None
-    result: dict[str, Any] = client.portal.call(kind.run, request, {})
+    result: dict[str, Any] = client.portal.call(kind.run, request, checked or {})
     return result
 
 
@@ -882,6 +892,42 @@ def test_a_claim_file_from_an_older_replica_still_uploads(
         assert r.read() == payload
 
 
+def test_an_upload_whose_check_read_the_other_library_is_refused(
+    native_client: TestClient, paths: DataPaths
+) -> None:
+    """#10661: a run after the library backend switched would not see what an earlier
+    attempt made in the other library, so it makes nothing and says why."""
+    name = ClaimStore(paths.claims).put(b"solid x\nendsolid x\n")
+    request = {"claim": name, "filename": "switched.stl"}
+    with pytest.raises(FinalApiError) as caught:
+        _upload_kind_run(native_client, request, {CHECKED_LIBRARY: "bambuddy"})
+    assert caught.value.status == 409
+    assert "library in use changed" in str(caught.value)
+    assert _native(native_client).rows.files(None) == []
+    # The check of this build names the library it read, and a run on it goes on.
+    made = _upload_kind_run(native_client, request, {CHECKED_LIBRARY: "native"})
+    assert made["filename"] == "switched.stl"
+
+
+def test_a_copy_whose_check_read_the_other_library_is_refused(
+    native_client: TestClient, uploaded: NativeFile
+) -> None:
+    state = getattr(native_client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    kind = state.components.get(OPERATIONS).kinds["library_file_copy"]
+    request = {"file_ids": [uploaded.id], "folder_id": None}
+    checked = {
+        "folder_id": None,
+        "files": [{"id": uploaded.id, "filename": uploaded.name}],
+        CHECKED_LIBRARY: "bambuddy",
+    }
+    assert native_client.portal is not None
+    with pytest.raises(FinalApiError) as caught:
+        native_client.portal.call(kind.run, request, checked)
+    assert caught.value.status == 409
+    assert len(_native(native_client).rows.files(None)) == 1
+    assert native_client.portal.call(kind.check, request)[CHECKED_LIBRARY] == "native"
+
+
 def test_an_upload_blob_nothing_released_goes_after_the_claims_age(
     native_client: TestClient, tmp_path: Path
 ) -> None:
@@ -946,6 +992,73 @@ def test_an_upload_to_bambuddy_on_a_remote_store_goes_by_blob(
         assert "library.hold_upload" in names and "claims.hold_file" not in names
         assert not paths.claims.exists() or list(paths.claims.iterdir()) == []
         assert _upload_keys(client) == []
+
+
+@respx.mock
+def test_a_bambuddy_upload_whose_first_try_failed_before_bambuddy_uploads_on_the_next(
+    settings: Settings, s3: S3Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10661: the first attempt fails while it copies the stored bytes to send, so it
+    never reached Bambuddy; the next attempt uploads once, rather than refuse."""
+    with TestClient(
+        create_app(_native_settings(settings, s3, library_backend="bambuddy"))
+    ) as client:
+        configure(client)
+        up = respx.post("https://bambuddy.test/api/v1/library/files").mock(
+            return_value=httpx.Response(200, json={"id": 51, "filename": "box.3mf"})
+        )
+        payload = b"PK\x03\x04" + os.urandom(1_000)
+        digest = hashlib.sha256(payload).hexdigest()
+        content = _content(client)
+        assert client.portal is not None
+        client.portal.call(
+            partial(
+                content.put,
+                "library",
+                io.BytesIO(payload),
+                name="box.3mf",
+                scope=BlobScope(),
+                key=upload_key(digest),
+            )
+        )
+        state = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+        kind = state.components.get(OPERATIONS).kinds["library_file_upload"]
+        request = {"claim": digest, "filename": "box.3mf", "store": "blob"}
+        checked = client.portal.call(kind.check, request)
+        real_file = tempfile.TemporaryFile
+        failures = iter([OSError("the spool is full")])
+
+        def spool_file(*args: Any, **kwargs: Any) -> Any:
+            failure = next(failures, None)
+            if failure is not None:
+                raise failure
+            return real_file(*args, **kwargs)
+
+        monkeypatch.setattr(tempfile, "TemporaryFile", spool_file)
+        beats: list[list[int]] = []
+
+        async def attempt(n: int, short: frozenset[int]) -> dict[str, Any]:
+            tokens = (
+                RUN_ATTEMPT.set(n),
+                RUN_STOPPED_SHORT.set(short),
+                RUN_HEARTBEAT.set(beats.append),
+            )
+            try:
+                result: dict[str, Any] = await kind.run(request, checked)
+                return result
+            finally:
+                RUN_HEARTBEAT.reset(tokens[2])
+                RUN_STOPPED_SHORT.reset(tokens[1])
+                RUN_ATTEMPT.reset(tokens[0])
+
+        with pytest.raises(OSError):
+            client.portal.call(attempt, 1, frozenset())
+        assert beats == [[1]]
+        assert not up.called
+        made = client.portal.call(attempt, 2, frozenset(beats[-1]))
+        assert made["id"] == 51
+        assert up.call_count == 1
+        assert payload in up.calls.last.request.content
 
 
 # --- Task 7a: printing a native file ------------------------------------------------------
