@@ -206,6 +206,9 @@ type TimelapseActivities struct {
 	execute func(ctx context.Context, id string, input map[string]any, out any) error
 	publish func(ctx context.Context, key, name string, file io.ReadSeeker) error
 	beat    time.Duration
+	// record replaces activity.RecordHeartbeat in tests: the test environment throttles
+	// heartbeats at the SDK's 30 s default, whatever the worker options say.
+	record func(ctx context.Context, details ...any)
 }
 
 func activityOptions(name string) activity.RegisterOptions {
@@ -550,6 +553,10 @@ func (a *TimelapseActivities) beating(ctx context.Context, call func(context.Con
 	if a.beat > 0 {
 		every = a.beat
 	}
+	record := activity.RecordHeartbeat
+	if a.record != nil {
+		record = a.record
+	}
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
@@ -557,7 +564,7 @@ func (a *TimelapseActivities) beating(ctx context.Context, call func(context.Con
 		case err := <-done:
 			return err
 		case <-tick.C:
-			activity.RecordHeartbeat(ctx, "making")
+			record(ctx, "making")
 		}
 	}
 }

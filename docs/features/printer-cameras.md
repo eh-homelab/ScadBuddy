@@ -517,11 +517,13 @@ as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
   to 120), whose fragmented MP4 streams into a multipart upload: nothing lands on the
   recorder's disk. Each ffmpeg runs on one thread, so the encode stays near 200 MB
   (measured 2026-12-14 on 60 frames of the H2C; the controller's limit is 512 MiB).
-- **Order attempts.** An attempt whose print recording has a timelapse made, or one pending
-  or running, takes the recording's and pulls no timelapse from its Bambuddy archives
-  (`orders/archives.py` `_skipped`, `orders/store.py` `recording_timelapse`). An attempt
-  with no recording, or whose recording's timelapse failed, was never started or was
-  deleted with the recording, keeps the archive's.
+- **Order attempts.** An attempt whose print recording has a timelapse made, pending or
+  running takes the recording's and pulls no timelapse from its Bambuddy archives
+  (`orders/archives.py` `_skipped`, `orders/store.py` `RECORDING_TIMELAPSE`). So does one
+  whose recording is open or ended less than an hour ago with no run yet, the time the
+  built-in flows take to start one. An attempt with no recording, or whose recording's
+  timelapse failed, had no run an hour after the end, or was deleted with the recording,
+  keeps the archive's; the media sweep reads it again after that hour.
 - **The UI.** The recording's page and a print's History page ("Camera video") show the
   timelapse in a player under the video (`components/recordings/RecordingTimelapse.tsx`),
   with "Download timelapse", "Make the timelapse" (an ended print with layer changes and no

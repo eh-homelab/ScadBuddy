@@ -24,13 +24,15 @@ An archive's ``finish_`` photo and its timelapse are copied into the attempt's
 attachments (§6.2, #4251): the bytes are pulled once through the seam into the claim store,
 kept as ScadBuddy's own blob and recorded as the attachment, with the role ``finished`` or
 ``timelapse`` (:func:`copy_in`). An attempt whose print recording (#7331) has a timelapse
-made, pending or running takes no timelapse from its archives: the recording's own, made
-from the camera footage, is copied onto it (``camera/timelapse_attach.py``). One whose
-recording's timelapse failed or never started takes the archive's (#10626). Nothing goes
-the other way. The copy is imported with no
-click (#7233, spec 2026-11-05 §4.1): a hand attempt with an archive, a heard outcome and a
-read of the archives start the attempt's ``AttemptMedia`` workflow, whose step is
-:func:`mirror_attempt`. The copy route stays, for a chosen photo and as the fallback.
+made, pending or running, or whose recording ended less than ``FRESH`` ago with no run
+yet, takes no timelapse from its archives: the recording's own, made from the camera
+footage, is copied onto it (``camera/timelapse_attach.py``). One whose recording's
+timelapse failed, or had no run ``FRESH`` after the recording ended, takes the archive's
+(#10626, ``orders/store.py`` ``RECORDING_TIMELAPSE``). Nothing goes the other way. The
+copy is imported with no click (#7233, spec 2026-11-05 §4.1): a hand attempt with an
+archive, a heard outcome and a read of the archives start the attempt's ``AttemptMedia``
+workflow, whose step is :func:`mirror_attempt`. The copy route stays, for a chosen photo
+and as the fallback.
 """
 
 from __future__ import annotations

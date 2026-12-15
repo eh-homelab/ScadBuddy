@@ -18,11 +18,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
-	"go.temporal.io/sdk/activity"
-	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
-	"go.temporal.io/sdk/worker"
 )
 
 func TestTheTimelapseSealOpensPythonsValuesAndNoOtherOnes(t *testing.T) {
@@ -355,18 +352,17 @@ func TestAMakeOfRealSegmentKeysHeartbeatsWhileItKeepsTheFile(t *testing.T) {
 			select {
 			case <-beat:
 				return nil
-			case <-time.After(30 * time.Second):
+			case <-time.After(5 * time.Second):
 				return errors.New("no heartbeat while the file was kept")
+			}
+		},
+		record: func(context.Context, ...any) {
+			if keeping.Load() {
+				once.Do(func() { close(beat) })
 			}
 		}}
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestActivityEnvironment()
-	env.SetWorkerOptions(worker.Options{DefaultHeartbeatThrottleInterval: time.Millisecond})
-	env.SetOnActivityHeartbeatListener(func(*activity.Info, converter.EncodedValues) {
-		if keeping.Load() {
-			once.Do(func() { close(beat) })
-		}
-	})
 	env.RegisterActivityWithOptions(a.Make, activityOptions(MakeActivity))
 	pending(t, a, done, run1)
 	plan, err := a.Plan(t.Context(), PlanAsk{RecordingID: done, RunID: run1})
@@ -393,7 +389,7 @@ func TestARebuiltPlanOutsideItsBoundsIsRefused(t *testing.T) {
 	}
 	// A camera prefix may end in "camera" or be one (#10626).
 	for _, dir := range []string{"camera/" + h2c + "/", "camera/camera/" + h2c + "/",
-		"scadbuddy-camera/camera/" + h2c + "/", "a/camera/b/camera/" + h2c + "/"} {
+		"scadbuddy-camera/camera/" + h2c + "/", "a/camera/b/camera/" + h2c + "/", "x/camera/notes/camera/" + h2c + "/"} {
 		p := good
 		p.Dir = dir
 		if err := checkPlan(p); err != nil {

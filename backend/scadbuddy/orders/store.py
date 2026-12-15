@@ -269,9 +269,14 @@ _CHARGE = (
 #: keeps their rows and never writes one.
 LIFECYCLE_CHARGES: frozenset[str] = frozenset({"purchase", "handling"})
 #: The print recording ``r`` makes the attempt's timelapse (#7331, #10626): one is made,
-#: pending or running. A failed run, no run and a deleted recording leave it to the archives.
+#: pending or running, or no run has started while the recording is open or ended less
+#: than an hour ago (``archives.FRESH``), the time the built-in flows take to start one.
+#: A failed run, no run an hour after the end and a deleted recording leave it to the
+#: archives; the media sweep reads the attempt again after that hour.
 RECORDING_TIMELAPSE = (
-    "r.deleted_at IS NULL AND r.timelapse_status IN ('pending', 'running', 'done')"
+    "r.deleted_at IS NULL AND (r.timelapse_status IN ('pending', 'running', 'done')"
+    " OR (r.timelapse_status = 'none'"
+    " AND (r.ended_at IS NULL OR r.ended_at > now() - interval '1 hour')))"
 )
 #: The label of the order's one ``handling`` charge (spec 2026-11-13 §10.3).
 HANDLING_LABEL = "Handling for bought items"

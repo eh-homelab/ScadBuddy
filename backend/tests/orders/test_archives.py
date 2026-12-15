@@ -1744,7 +1744,12 @@ def step(shop: Shop, tmp_path: Path, blobs: CachedBlobStore) -> Step:
 
 
 def recorded(
-    pool: PgPool, fulfilment_id: str, status: str = "done", *, deleted: bool = False
+    pool: PgPool,
+    fulfilment_id: str,
+    status: str = "done",
+    *,
+    deleted: bool = False,
+    ended: timedelta | None = timedelta(0),
 ) -> None:
     """A print recording of the attempt (#7331) whose timelapse is at ``status``."""
     with pool.connection() as conn:
@@ -1756,9 +1761,9 @@ def recorded(
         recording = conn.execute(
             "INSERT INTO print_recordings"
             " (printer_id, started_at, ended_at, source, timelapse_status, deleted_at)"
-            " VALUES (%s, now() - interval '1 hour', now(), 'report', %s,"
+            " VALUES (%s, now() - interval '3 hours', now() - %s::interval, 'report', %s,"
             " CASE WHEN %s THEN now() END) RETURNING id",
-            (printer["id"], status, deleted),
+            (printer["id"], ended, status, deleted),
         ).fetchone()
         assert recording is not None
         conn.execute(
@@ -1781,12 +1786,22 @@ def checked_at(shop: Shop, fulfilment_id: str) -> datetime | None:
     return attempt.media_checked_at
 
 
-@pytest.mark.parametrize("status", ["pending", "running", "done"])
+@pytest.mark.parametrize(
+    ("status", "ended"),
+    [
+        ("pending", timedelta(0)),
+        ("running", timedelta(0)),
+        ("done", timedelta(hours=2)),
+        # The built-in flows have not started the recording's run yet (#10626 review).
+        ("none", timedelta(minutes=1)),
+        ("none", None),
+    ],
+)
 async def test_a_recorded_attempt_takes_no_timelapse_from_bambuddy(
-    shop: Shop, pool: PgPool, step: Step, status: str
+    shop: Shop, pool: PgPool, step: Step, status: str, ended: timedelta | None
 ) -> None:
     order, _, attempt = by_hand(shop)
-    recorded(pool, attempt.id, status)
+    recorded(pool, attempt.id, status, ended=ended)
     seam = Archives(facts(81, completed_at=datetime.now(UTC)))
 
     found = await step(seam, attempt.id)
@@ -1808,10 +1823,10 @@ async def test_a_recorded_attempt_takes_no_timelapse_from_bambuddy(
 async def test_a_recording_that_makes_no_timelapse_leaves_bambuddys(
     shop: Shop, pool: PgPool, step: Step, status: str, deleted: bool
 ) -> None:
-    """A recording whose timelapse failed or never started, or a deleted one, makes none
-    for the attempt: the archive's is the attempt's timelapse (#10626)."""
+    """A recording whose timelapse failed or had no run an hour after it ended, or a
+    deleted one, makes none for the attempt: the archive's is its timelapse (#10626)."""
     order, _, attempt = by_hand(shop)
-    recorded(pool, attempt.id, status, deleted=deleted)
+    recorded(pool, attempt.id, status, deleted=deleted, ended=timedelta(hours=2))
     since = datetime.now(UTC) - timedelta(days=1)
     assert shop.rows.attempts_missing_media(since, datetime.now(UTC), LIMIT, batch=10) == [
         attempt.id
