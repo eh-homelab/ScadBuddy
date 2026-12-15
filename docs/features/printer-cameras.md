@@ -360,8 +360,9 @@ Its video is the camera footage of its time range; no bytes are copied.
   A trigger whose standing grant a person approved keeps it through the move
   (`camera/builtin_flows.py` `_move_own`, over `flows/builtin.py` `move_keeping_grant`), and
   stays on its version with a notice when the new version calls what the grant does not admit,
-  or when a person pinned it to a version of their own. Approving a grant that admits the new
-  calls moves it then (`move_camera_after_approval`).
+  or when a person pinned it to a version of their own. In the first case, approving a grant
+  that admits the new calls moves it then (`move_camera_after_approval`); a pinned one stays,
+  whatever its grant.
   A run waits for the tail (`camera_print_tail_seconds`) plus 30 s for the last segments'
   index, then calls the agent tool `print_video_produce` (core's
   `POST …/{id}/video`), which freezes the video and publishes `print.video.produced`. No

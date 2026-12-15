@@ -14,8 +14,9 @@ made (`TriggerStore.make_builtin`), so a trigger the shop deleted stays deleted,
 that failed after the flow's version is made good by the next one. A later build whose
 script is newer moves the build's own triggers to its newest version while that version is
 still the build's own, keeping an approved grant in force when it admits the new script's
-calls (`flows/builtin.py` `move_keeping_grant`). A trigger whose approved grant does not
-admit them, or that a person pinned to a version of their own, stays on its version with
+calls (`flows/builtin.py` `move_keeping_grant`). A trigger that a person pinned to a version
+of their own never moves; it stays on that version with `NEWER_NOTICE`, whatever its grant.
+A trigger whose approved grant does not admit the new calls also stays on its version with
 `NEWER_NOTICE`; an approval of a grant that admits them moves it then
 (`move_camera_after_approval`). A trigger a person made is left alone. No step is outward,
 so no trigger needs a standing grant.
@@ -212,8 +213,9 @@ async def _move_own(
     definitions: FlowDefinitions, triggers: TriggerStore, flow: BuiltinFlow
 ) -> None:
     """Move each trigger the build made to the flow's newest version, while that version is
-    the build's own. A trigger with an approved standing grant in force keeps it
-    (`flows/builtin.py` `move_keeping_grant`), and stays behind with
+    the build's own. A trigger a person pinned to a version of their own stays on it with
+    :data:`NEWER_NOTICE`, whatever its grant (#10678). A trigger with an approved standing
+    grant in force keeps it (`flows/builtin.py` `move_keeping_grant`), and stays behind with
     :data:`NEWER_NOTICE` when the grant does not admit the new script's calls (#10619). A
     trigger whose grant is not approved, or no longer in force, has none to keep, and moves
     by an edit, which returns that grant to requested."""
@@ -225,6 +227,10 @@ async def _move_own(
     calls: set[tuple[str, str | None]] | None = None
     for trigger in await triggers.list_triggers(name=flow.name, limit=None):
         if trigger.created_by != flow.author or trigger.definition_id == newest.version_id:
+            continue
+        if trigger.definition_id not in builtin:
+            # A person pinned it to a version of their own (#10678).
+            await triggers.set_notice(trigger.id, NEWER_NOTICE, trigger.definition_id)
             continue
         grant = await triggers.current_grant(trigger.id)
         if grant is None or grant.approval_id is None or not grant.in_force(datetime.now(UTC)):

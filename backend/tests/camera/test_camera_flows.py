@@ -475,6 +475,26 @@ async def test_an_upgrade_leaves_a_build_trigger_a_person_pinned_to_their_versio
     assert triggers.notices == [("t-build", NEWER_NOTICE, "v-mine")]
 
 
+@pytest.mark.parametrize("approved", [False, True])
+async def test_an_upgrade_leaves_a_pinned_build_trigger_whatever_its_grant(
+    monkeypatch: pytest.MonkeyPatch, approved: bool
+) -> None:
+    """#10678: a build trigger a person pinned to their own version stays there with the
+    notice, with no grant or a grant that is not approved too; no edit moves it."""
+    history = _History([_Version("v-mine", None, "c1"), _Version("v1", PRINT_VIDEO, "c1")])
+    _patch_ensure(monkeypatch, history, [_Version("v2", PRINT_VIDEO, "c2")])
+    builds = {"kind": "builtin", "name": PRINT_VIDEO}
+    triggers = _Triggers(marked=True, existing=[_trigger("t-build", "v-mine", builds)])
+    if approved:
+        triggers.grants["t-build"] = _approved(
+            "t-build", [{"fn": "tool", "tool": "get_printer"}], expires_in=-timedelta(hours=1)
+        )
+    await ensure_camera_flows(_definitions(history), cast(TriggerStore, triggers))
+    assert triggers.moved == []
+    assert triggers.updated == []
+    assert triggers.notices == [("t-build", NEWER_NOTICE, "v-mine")]
+
+
 @pytest.mark.parametrize("camera_flows", [True, False])
 async def test_an_approval_moves_camera_triggers_only_while_the_camera_flows_are_on(
     monkeypatch: pytest.MonkeyPatch, camera_flows: bool
