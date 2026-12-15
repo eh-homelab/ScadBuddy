@@ -646,6 +646,23 @@ describe('NFC tools on the paired phone', () => {
     expect(made).toEqual([{ kind: 'write', records: [withId], ttl_s: 30 }])
   })
 
+  it('writes through the page when core refuses the records as bad_args', async () => {
+    const made = jobs()
+    let calls = 0
+    server.use(
+      http.get(DEVICES, () => HttpResponse.json({ devices: [phone()] })),
+      http.post(`${DEVICES}/${DEVICE}/calls`, () => {
+        calls += 1
+        return HttpResponse.json({ status: 422, detail: 'bad record', reason: 'bad_args' }, { status: 422 })
+      }),
+    )
+    const mailto = { record_type: 'url', data_hex: Buffer.from('mailto:a@b.example', 'utf8').toString('hex') }
+    const got = await runTool(tool('nfc_write'), { records: [mailto], timeout_s: 30 }, me())
+    expect(got.isError).toBeFalsy()
+    expect(calls).toBe(1)
+    expect(made).toEqual([{ kind: 'write', records: [mailto], ttl_s: 30 }])
+  })
+
   it.each([
     ['approval_denied', 'cancelled'],
     ['approval_expired', 'expired'],

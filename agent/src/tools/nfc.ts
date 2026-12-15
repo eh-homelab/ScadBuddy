@@ -261,7 +261,10 @@ export function wireRecord(record: z.infer<typeof RECORD>): WireRecord | undefin
   return EXTERNAL_TYPE.test(type) ? { recordType: type, hex } : undefined
 }
 
-/** Start a device call. Undefined when core says the phone is no longer in front (409 `offline`): the job then. */
+/**
+ * Start a device call. Undefined when core says the phone is no longer in front (409 `offline`),
+ * or refuses an `nfc.write`'s records (422 `bad_args`, core devices `ndef.go` `parseRecord`): the job then.
+ */
 async function startCall(
   ctx: ToolContext,
   phone: Phone,
@@ -274,7 +277,9 @@ async function startCall(
     body: { method, ...(args ? { args } : {}), timeout_s: Math.min(timeout_s, DEVICE_MAX_TIMEOUT_S), on_behalf_of: phone.who },
     signal: ctx.signal,
   })
-  if (answer.response.status === 409 && (answer.error as DeviceProblem | undefined)?.reason === 'offline') return undefined
+  const reason = (answer.error as DeviceProblem | undefined)?.reason
+  if (answer.response.status === 409 && reason === 'offline') return undefined
+  if (method === 'nfc.write' && answer.response.status === 422 && reason === 'bad_args') return undefined
   const { data } = await deviceOk(Promise.resolve(answer), `call ${method} on device ${phone.id}`)
   return data as { call_id: string; pending_action_id?: string }
 }
