@@ -75,8 +75,8 @@ class ClaimStore:
 
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
-        """The store's lock, held for one change of a claim's name (#7947); closing the
-        file releases it."""
+        """The store's lock, held for one change of a claim's name (#7947) and for a link
+        of it (#10651); closing the file releases it."""
         with self._lock_file() as fd:
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
@@ -154,14 +154,20 @@ class ClaimStore:
     def link(self, name: str, target: Path) -> None:
         """Link the claim ``name`` at ``target`` on this volume, for a run that moves
         the bytes on (a media upload into ``media/``) while the claim stays. A missing
-        ``target`` directory is its own ``FileNotFoundError``, not a gone claim."""
+        ``target`` directory is its own ``FileNotFoundError``, not a gone claim.
+
+        Under the store's lock (#10651): Linux's link(2) answers ENOENT when the file it
+        looked up loses its last name before the link, and a put of the same bytes
+        replaces the claim's file: unlocked, a link beside that put fails with the claim
+        and the directory both there."""
         source = self._path(name)
-        try:
-            os.link(source, target)
-        except FileNotFoundError as error:
-            if source.exists():
-                raise
-            raise ClaimGoneError(f"claim {name} is gone") from error
+        with self._locked():
+            try:
+                os.link(source, target)
+            except FileNotFoundError as error:
+                if source.exists():
+                    raise
+                raise ClaimGoneError(f"claim {name} is gone") from error
 
     def release(self, held: Held) -> None:
         """Remove the claim ``held`` created, unless a put has written it since; a claim

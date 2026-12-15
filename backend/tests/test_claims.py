@@ -266,6 +266,36 @@ def test_a_put_waits_while_a_release_checks_and_removes_its_claim(
     assert [path.name for path in (tmp_path / "claims").iterdir()] == [held.name]
 
 
+def test_a_put_waits_while_a_run_links_its_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, puts: list[threading.Thread]
+) -> None:
+    """#10651: a put of the same bytes replaces the claim's file, and Linux's link(2)
+    answers ENOENT for a file that lost its last name after the lookup: a run linking the
+    claim beside that put fails with the claim and the directory both there. The put
+    waits on the lock until the link is made."""
+    claims = ClaimStore(tmp_path / "claims")
+    name = claims.put(b"a")
+    link = os.link
+    waited: list[bool] = []
+
+    def link_with_a_put(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(src).name == name and not waited:
+            put = threading.Thread(target=claims.put, args=(b"a",))
+            put.start()
+            puts.append(put)
+            put.join(timeout=0.3)
+            waited.append(put.is_alive())
+        link(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "link", link_with_a_put)
+    claims.link(name, tmp_path / "linked")
+    for put in puts:
+        put.join(timeout=5)
+    assert waited == [True]
+    assert (tmp_path / "linked").read_bytes() == b"a"
+    assert claims.get(name) == b"a"
+
+
 def test_hold_file_moves_a_streamed_file_in_and_a_second_renews_it(tmp_path: Path) -> None:
     """A media upload is streamed to disk, never read into memory (#1054): its file
     is moved in under the digest computed while streaming."""
