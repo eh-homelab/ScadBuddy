@@ -21,6 +21,7 @@ from temporalio.client import Client, ScheduleActionStartWorkflow, ScheduleOverl
 from temporalio.service import RPCError, RPCStatusCode
 
 from scadbuddy.api import flow_triggers as routes
+from scadbuddy.api import flows as flow_routes
 from scadbuddy.api.deps import STATE_ATTR, transactional_events
 from scadbuddy.bambuddy.follow import Follower
 from scadbuddy.bambuddy.outcomes import PrintOutcomeStore
@@ -407,6 +408,36 @@ def test_a_standing_grant_never_lets_anyone_else_answer(client: TestClient) -> N
     assert refused.status_code == 422, refused.text
     assert refused.json()["type"] == "https://scadbuddy.dev/problems/flow-grant-invalid"
     assert "answer" in refused.json()["problems"][0]["message"]
+
+
+@pytest.mark.usefixtures("triggers")
+def test_invoice_confirm_is_a_standing_grant_only_of_the_builtins_own_version(
+    client: TestClient, agent_tools: FakeAgentTools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9866: each fire's run is of the trigger's pinned version, so a standing grant
+    names `invoice_confirm` only when that version is the built-in's own, at an attach and
+    at an approval."""
+    agent_tools.tiers = {"invoice_confirm": "outward"}
+    confirm = {"fn": "tool", "tool": "invoice_confirm", "max_calls": 1}
+    definition = register(client, WAITS)
+    trigger = create(client, definition["id"], AGENT)
+    refused = attach(client, trigger["id"], grant(confirm), AGENT)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["type"] == "https://scadbuddy.dev/problems/flow-grant-invalid"
+    assert "invoice_confirm is granted only to the built-in flow" in refused.text
+    # An agent's request is only a proposal; the person's approval is refused the same.
+    requested = attach(client, trigger["id"], grant({"fn": "queue_print"}), AGENT)
+    assert requested.status_code == 200, requested.text
+    approval = approve(client, trigger["id"], grant(confirm))
+    assert approval.status_code == 422, approval.text
+    assert view(client, trigger["id"])["grant"]["status"] == "requested"
+    # The built-in's own version (here: one whose author is taken for the built-in's).
+    monkeypatch.setitem(
+        flow_routes.BUILTIN_GRANT_TOOLS, "invoice_confirm", definition["created_by"]
+    )
+    approved = approve(client, trigger["id"], grant(confirm))
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
 
 
 @pytest.mark.usefixtures("triggers")

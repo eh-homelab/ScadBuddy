@@ -30,6 +30,7 @@ from scadbuddy.api.flows import (
     GRANT_STATE,
     GrantView,
     agent_tool_tiers,
+    builtin_tool_problems,
     run_grant_view,
 )
 from scadbuddy.core.authorship import by_a_person, current_author, requester_record
@@ -214,9 +215,13 @@ def _check_inputs(definition: Definition, inputs: dict[str, Any] | None) -> None
         ) from None
 
 
-async def _check_grant(triggers: Triggers, spec: GrantSpec) -> None:
+async def _check_grant(triggers: Triggers, spec: GrantSpec, trigger: Trigger) -> None:
     tool_tiers = await agent_tool_tiers(triggers.flows)
     problems = validate_rules(spec.rules, tool_tiers=tool_tiers)
+    # #9866: each fire's run is of the pinned version, so a rule kept for a built-in flow
+    # is granted only when that version is the built-in's own.
+    definition = await _definition(triggers, trigger.definition_id)
+    problems += builtin_tool_problems(spec, definition.created_by)
     if spec.answers is not None:
         # Never in a standing grant (#7471, spec §4.3): each fire's run would let an
         # answerer in that no person looked at.
@@ -550,7 +555,7 @@ async def attach_flow_trigger_grant(
     browser = by_a_person()
     if browser and body.seen is None:
         raise _unseen()
-    await _check_grant(triggers, body.spec)
+    await _check_grant(triggers, body.spec, trigger)
     try:
         grant = await triggers.store.attach_grant(
             trigger_id,
@@ -621,7 +626,7 @@ async def approve_flow_trigger_grant(
     """Browser only: no agent approves a grant, its own or another's. Bound to the
     trigger and the grant as they were shown (`seen`): 409 when either changed since."""
     _browser_only()
-    await _load(triggers, trigger_id)
+    trigger = await _load(triggers, trigger_id)
     if body is None or body.seen is None:
         raise _unseen()
     current = await triggers.store.current_grant(trigger_id)
@@ -629,7 +634,9 @@ async def approve_flow_trigger_grant(
         raise _no_grant()
     spec = body.spec or current.spec
     if current.status == "requested" and current.revoked_at is None:
-        await _check_grant(triggers, spec)
+        # Against the trigger as loaded here: `seen` refuses the approval (409) when it
+        # moved to another version since.
+        await _check_grant(triggers, spec, trigger)
     try:
         approved = await triggers.store.approve_grant(trigger_id, spec, body.seen)
     except StandingGrantStateError as err:

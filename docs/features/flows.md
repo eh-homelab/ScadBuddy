@@ -70,10 +70,12 @@ exists. `order-fulfilment` and `plate-clear` move their triggers this way.
 `invoice_confirm` and `invoice_receive_owed` for its invoice. Flow names are unique per version only, so another author could register a
 newer `invoice-import`. `backend/scadbuddy/api/flows.py` `BUILTIN_GRANT_TOOLS` lists the tools
 that a grant may name only for a version the build wrote (`backend/tests/test_builtin_grant_tools.py` checks it): `invoice_confirm` and its alias
-`filament_invoice_confirm`, and `invoice_receive_owed` (#8778). The API refuses such a grant, at a start and at an approval, for a
-version another author wrote. The page starts the run only on a version whose `created_by` is
-the build's, and hides "Import" and "Receive by RFID" when the newest version is not. A grant on a trigger, and a
-grant a run inherits, are not covered by this check: #9866.
+`filament_invoice_confirm`, and `invoice_receive_owed` (#8778). The API refuses such a grant
+for a version another author wrote: a run's grant at a start and at an approval, a grant a run
+started from another run would inherit (the start is refused), and a trigger's standing grant at
+an attach and at an approval, against the trigger's pinned version (#9866). The page starts the
+run only on a version whose `created_by` is the build's, and hides "Import" and "Receive by
+RFID" when the newest version is not.
 
 ## Questions to a person
 
