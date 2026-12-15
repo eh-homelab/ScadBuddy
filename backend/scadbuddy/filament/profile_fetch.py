@@ -595,7 +595,9 @@ async def with_no_system_id(
     `system_presets.py` when that run fails, sets that type's presets. A type whose id has no
     such preset keeps its fetch (#10634). ``targets`` and ``catalogue`` default to the
     fetch's targets and the image's catalogue. A failed read of the types, the targets or the
-    catalogue keeps them all."""
+    catalogue keeps them all: the fetch's import then holds each key it writes
+    (`SpoolTypeStore.merge_presets`), and the system presets the other keys, in either order
+    (#10658)."""
     from scadbuddy.filament.component import FILAMENT
     from scadbuddy.filament.fila_presets import image_catalogue, presets_for
 

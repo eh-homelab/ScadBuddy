@@ -250,3 +250,32 @@ async def test_the_housekeeping_activity_runs_the_sweep(
     await ActivityEnvironment().run(sweeps[SYSTEM_PRESETS_SWEEP])
 
     assert types.rows == ({bambu: [_preset(bambu)]} if profiles is not None else {})
+
+
+@pytest.mark.requires_postgres
+@pytest.mark.parametrize("fetch_first", [False, True])
+def test_a_profile_fetch_and_the_system_presets_end_alike_in_either_order(
+    pg_pool: PgPool, fetch_first: bool
+) -> None:
+    """#10658: when `with_no_system_id` cannot read and keeps a Bambu Lab type's fetch, the
+    3DFP import and the system presets (the confirm's `set_presets_if_none`, then the
+    sweep's offer) both run. Whichever ends first, the import's preset holds each key it
+    writes, and the system presets hold the other keys."""
+    store = SpoolTypeStore(pg_pool)
+    type_id = _type(store, "PLA-B", brand_name="Bambu Lab", material_name="PLA")
+    system = [_preset(type_id, "0.2"), _preset(type_id, "0.4")]
+    imported = _preset(type_id, "0.4", "Imported PLA @BBL H2C")
+
+    def fetch() -> None:
+        with pg_pool.connection() as conn:
+            SpoolTypeStore.merge_presets(conn, type_id, [imported])
+
+    if fetch_first:
+        fetch()
+        assert store.set_presets_if_none(type_id, system, actor=SYSTEM_ACTOR) is False
+    else:
+        assert store.set_presets_if_none(type_id, system, actor=SYSTEM_ACTOR) is True
+        fetch()
+    store.offer_system_presets(type_id, "GFA00", system, actor=SYSTEM_ACTOR)
+
+    assert store.presets(type_id) == [system[0], imported]

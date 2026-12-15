@@ -322,7 +322,10 @@ confirm (the `library` activity `invoice_fila_presets`). So does a new Bambu Lab
 no id whose material and subtype name a Bambu Studio system filament (`Bambu PLA Basic` is
 `GFA00`; `backend/scadbuddy/filament/bambu_system.py`, #10431). The confirm starts no 3DFP
 fetch for such a type when the image has a preset of its id for a printer model and nozzle to
-fetch for; when it has none, the type keeps its 3DFP fetch (#10634). A Bambu Lab type no
+fetch for; when it has none, the type keeps its 3DFP fetch (#10634). When that check cannot
+read the types, the printers or the image, every new type keeps its fetch; a type that then
+gets both keeps the fetch's preset at each printer model and nozzle the fetch wrote, and the
+system presets at the rest, whichever ends first (#10658). A Bambu Lab type no
 system filament fits gets no system presets and keeps its fetch. The activity's answer
 (`FilaPresetsDone.gaps`) and the API's log name each such type with the reason, and the
 type's page lists each printer model and nozzle it has no preset for. Any other Bambu Lab type gets them too, from the
