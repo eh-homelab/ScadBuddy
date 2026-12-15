@@ -55,7 +55,9 @@ type SpoolUsed struct {
 // A use counts by its print_ended's data.basis (filament/prints.py, bambuddy_usage.py):
 // a not_applied end (the start used nothing) leaves it out, and a covered end counts it
 // on the spool and with the grams of the event its data.covered_by names, the spool
-// Bambuddy booked the plate on (#10637).
+// Bambuddy booked the plate on (#10637). A covered end whose data.covered_by is no uuid,
+// or names no print_ended event, counts the start on its own spool with no grams, since
+// the covered end books none (#10644).
 const slotSpoolsSQL = `
 WITH starts AS (
 	SELECT r.id AS run_id, e.x->>'subtask_name' AS subtask
@@ -77,7 +79,7 @@ uses AS (
 		ORDER BY e.at LIMIT 1) d ON true
 	LEFT JOIN filament_spool_events c ON d.basis = 'covered' AND c.kind = 'print_ended'
 		AND c.id = CASE WHEN d.covered_by ~ '^[0-9a-fA-F-]{36}$' THEN d.covered_by::uuid END
-	WHERE d.basis IS DISTINCT FROM 'not_applied' AND (d.basis IS DISTINCT FROM 'covered' OR c.id IS NOT NULL)
+	WHERE d.basis IS DISTINCT FROM 'not_applied'
 	ORDER BY s.id
 ),
 per AS (
