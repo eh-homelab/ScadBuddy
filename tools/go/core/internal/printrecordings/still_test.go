@@ -19,6 +19,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 )
 
@@ -327,5 +328,50 @@ func TestATaskThatOpensWithACameraAsksForItsPrintersStill(t *testing.T) {
 	askTaskStills(ctx, pool, stills, "k-none")
 	if !reflect.DeepEqual(stills.started, []string{h2c}) {
 		t.Fatal(stills.started)
+	}
+}
+
+// subscribed hands the watch's subscriber to the test once it is open.
+type subscribed struct {
+	hub  *bus.Hub
+	subs chan *bus.Sub
+}
+
+func (s subscribed) Subscribe(o bus.Options) (*bus.Sub, error) {
+	sub, err := s.hub.Subscribe(o)
+	if err == nil {
+		s.subs <- sub
+	}
+	return sub, err
+}
+
+// The watch ends when its context does, and forgets its subscriber (#10648).
+func TestTheTaskStillsWatchEndsWithItsContext(t *testing.T) {
+	pool := seed(t)
+	hub := bus.NewHub(pool, nil)
+	t.Cleanup(hub.Close)
+	waiter := subscribed{hub: hub, subs: make(chan *bus.Sub, 1)}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		WatchTaskStills(ctx, waiter, pool, &fakeStills{})
+	}()
+	var sub *bus.Sub
+	select {
+	case sub = <-waiter.subs:
+	case <-done:
+		t.Fatal("the watch ended before it was cancelled")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watch did not end with its context")
+	}
+	// The hub's close tells only the subscribers it still has to end.
+	hub.Close()
+	if it, ok := sub.Next(context.Background(), 50*time.Millisecond); ok {
+		t.Fatalf("the watch's subscriber was still open: %+v", it)
 	}
 }
