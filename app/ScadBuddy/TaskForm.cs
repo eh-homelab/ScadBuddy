@@ -319,7 +319,7 @@ public static class TaskForm
 
 	/// <summary>
 	/// The context as the screen draws it: an item with one key of text, entity, image, table,
-	/// checklist, expect or print_labels is that block, any other is a list of names and values (as the web).
+	/// checklist, expect, print_labels or write_tag is that block, any other is a list of names and values (as the web).
 	/// An entity block takes its card from <c>context_view</c>, at the same index.
 	/// </summary>
 	public static List<ContextBlock> Blocks(DeviceTask task)
@@ -369,6 +369,8 @@ public static class TaskForm
 					return new ExpectBlock($"Expect {Show(weight)} g{(tolerance is { } t ? $" ± {Show(t)} g" : "")}");
 				case "print_labels" when value is JsonArray refs && refs.Count > 0 && refs.All(e => e is JsonValue ev && ev.TryGetValue<string>(out _)):
 					return new LabelsBlock(index, refs.Select(e => e!.GetValue<string>()).ToArray());
+				case "write_tag" when value is JsonValue v && v.TryGetValue<string>(out var place) && place.StartsWith("location:", StringComparison.Ordinal) && place.Length > "location:".Length:
+					return new WriteTagBlock(place["location:".Length..]);
 			}
 		}
 		catch (InvalidOperationException) { }
@@ -457,6 +459,17 @@ public static class TaskForm
 	/// <summary>#10360 — a print_labels block's button: one label, or how many.</summary>
 	public static string LabelsButton(LabelsBlock block) =>
 		block.Refs.Length == 1 ? "Print label" : $"Print {block.Refs.Length} labels";
+
+	/// <summary>
+	/// #10365 — a write_tag block's page: the place's own page on the web view's origin, with
+	/// <c>?write=tag</c>, which opens the write at once. The page takes an id or a code.
+	/// </summary>
+	public static string WriteTagPath(WriteTagBlock block) =>
+		$"/filament/locations/{Uri.EscapeDataString(block.Place)}?write=tag";
+
+	/// <summary>#10365 — the line over a write_tag block's button: the place's code, when the block names one.</summary>
+	public static string WriteTagText(WriteTagBlock block) =>
+		Guid.TryParse(block.Place, out _) ? "Write this place's NFC tag." : $"Write the NFC tag of {block.Place}.";
 
 	/// <summary>
 	/// #10360 — what <c>task-labels</c> answered, as the person reads it: the job sent, or core's
@@ -695,6 +708,7 @@ public sealed record ChecklistBlock(string[] Items) : ContextBlock;
 public sealed record ExpectBlock(string Text) : ContextBlock;
 /// <summary>#10360 — the labels a task's Print label button prints; <c>Index</c> is the block's place in the context.</summary>
 public sealed record LabelsBlock(int Index, string[] Refs) : ContextBlock;
+public sealed record WriteTagBlock(string Place) : ContextBlock;
 public sealed record PairsBlock(List<(string Name, string Value)> Pairs) : ContextBlock;
 
 /// <summary>

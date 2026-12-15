@@ -18,6 +18,7 @@ static class ContextViews
 		ExpectBlock expect => TaskTheme.Card(TaskTheme.Body(expect.Text, 22).Also(l => l.FontFamily = "OpenSansSemibold")),
 		PairsBlock pairs => Pairs(pairs),
 		LabelsBlock labels => Labels(labels, taskId),
+		WriteTagBlock tag => WriteTag(tag, openLink),
 		_ => new ContentView(),
 	};
 
@@ -133,6 +134,17 @@ static class ContextViews
 			grid.Add(TaskTheme.Body(pairs.Pairs[i].Value, 15), 1, i);
 		}
 		return TaskTheme.Card(grid);
+	}
+
+	/// <summary>
+	/// #10365 — a write_tag block: its button opens the place's page with <c>?write=tag</c> in the
+	/// web view, whose Web NFC is this app's own reader (<c>nfc-polyfill.js</c>).
+	/// </summary>
+	static View WriteTag(WriteTagBlock block, Action<Uri> openLink)
+	{
+		var button = TaskTheme.Quiet("Write tag");
+		button.Clicked += (_, _) => openLink(new Uri(TaskForm.WriteTagPath(block), UriKind.Relative));
+		return TaskTheme.Card(new VerticalStackLayout { Spacing = 8, Children = { TaskTheme.Body(TaskForm.WriteTagText(block), 15), button } });
 	}
 
 	/// <summary>

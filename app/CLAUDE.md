@@ -193,7 +193,10 @@ That stays until a release key signs every build (the #8376 follow-up).
   - `Platforms/Android/TaskInbox.cs`: the live list over `GET /api/v1/devices/tasks` and
     `GET /api/v1/devices/task?id=`, and `task-answer`, `task-photo`, `task-scan`,
     `task-image` and `task-labels` (#10360: a `print_labels` context block's button,
-    `ContextViews` `Labels`; `TaskForm.LabelsReply` says what core answered). A task notifies once per id in a process (`Arrived`). A 404 from the list
+    `ContextViews` `Labels`; `TaskForm.LabelsReply` says what core answered). A `write_tag`
+    block (#10365, `WriteTagBlock`) has a Write tag button that opens the place's page with
+    `?write=tag` in the web view (`TaskForm.WriteTagPath`, a path that `MainPage.OpenLink` puts
+    on the web view's origin), where the page writes the tag through the app's own Web NFC. A task notifies once per id in a process (`Arrived`). A 404 from the list
     (a core without the routes) is no tasks; a 403 `device_tasks_off` empties the list.
     Its reloads, `task.changed` reads and an answer's removal run one at a time through
     `TaskReadGate` (in `TaskForm.cs`, tested), each turn bounded to 60 s with `WaitAsync`; a
