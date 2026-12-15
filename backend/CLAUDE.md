@@ -1322,8 +1322,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   that changes fields and the archive state is one `OfferUpdate` (R-K3-16). The invoice file stays this process's blob
   (`keep_invoice_file`), and Go records its key (`InvoiceSetFile`, read back by `GET
   …/inventory/invoices/{id}/file`). Confirm is Go's `inventory.InvoiceConfirm`; after it the
-  API starts a profile fetch for each of its `new_type_ids` but a Bambu Lab type with a
-  system filament id (`confirm_with_go`; for a confirm that answered 202,
+  API starts a profile fetch for each of its `new_type_ids` but a Bambu Lab type whose
+  system filament id has an image preset for a printer to fetch for (`confirm_with_go`; for a confirm that answered 202,
   `inventory/confirm_fetches.py` on its `inventory_operation.changed`; `profile_fetch.py`
   `with_no_system_id`, #10431), then
   the workflow `FilaPresets` (`workflows/fila_presets.py`, one per invoice and set of new
@@ -1434,7 +1434,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `apply_type_temps`) and `api/crud_profile_fetch.py` (`crud_router(
   "profile-fetch")`, area `runs`: `PUT …/runs/{run_id}/files/{sha256}`, `POST …/runs/{run_id}/import`
   and `…/failed`). The public routes are `POST` and `GET /filament/types/{id}/profile-fetch`
-  (`api/filament.py`). Invoice confirm starts a fetch for each new type with a `tdfp_id`.
+  (`api/filament.py`). Invoice confirm starts a fetch for each new type with a `tdfp_id`, except a Bambu Lab type whose system filament id has an image preset (`filament/profile_fetch.py` `with_no_system_id`).
   3DFP search and add (#7025, plan `docs/superpowers/plans/2026-11-22-3dfp-search-add.md`):
   the workflows `TdfpSearch` and `TdfpCreate` on the same queue (`workflow.py`; a search's activity
   runs on `search_queue`, a second worker in the same process, `worker.temporal_workers`, #7062), their

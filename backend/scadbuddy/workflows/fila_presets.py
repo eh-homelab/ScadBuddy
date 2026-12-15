@@ -4,7 +4,9 @@
 invoice and set of new types (`workflow_id`). An invoice confirm or amend starts it after
 the profile fetches (`filament/fila_presets.py` `start_fila_presets`). Its one activity,
 ``invoice_fila_presets`` (`filament/fila_presets.py` `set_fila_presets`), sets the presets
-of each new type whose proposed type carries a ``bambu_fila_id``. A failure of the run
+of each new type whose proposed type carries a ``bambu_fila_id``, or whose brand is Bambu Lab
+and whose material and subtype name a system filament (`filament/bambu_system.py`
+`system_fila_id`). A failure of the run
 never fails or undoes the confirm.
 
 On the versioned ``library`` worker it is AUTO_UPGRADE (`VersionedFilaPresets`). A change

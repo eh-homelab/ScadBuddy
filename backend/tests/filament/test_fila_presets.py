@@ -479,7 +479,9 @@ class _Components:
         return self._filament
 
 
-async def test_the_confirm_fetches_skip_a_type_that_has_a_system_filament() -> None:
+async def test_the_confirm_fetches_skip_a_type_that_has_a_system_filament(
+    catalogue: Catalogue,
+) -> None:
     bambu, dual, other = uuid4(), uuid4(), uuid4()
     types = FakeTypes(
         names={
@@ -490,7 +492,48 @@ async def test_the_confirm_fetches_skip_a_type_that_has_a_system_filament() -> N
     )
     state = cast(Any, SimpleNamespace(components=_Components(types)))
 
-    assert await with_no_system_id(state, [bambu, dual, other]) == [dual, other]
+    kept = await with_no_system_id(
+        state,
+        [bambu, dual, other],
+        targets=lambda: [target(H2C, ["0.4"])],
+        catalogue=lambda: catalogue,
+    )
+
+    assert kept == [dual, other]
+
+
+async def test_a_system_id_with_no_image_preset_keeps_its_fetch(catalogue: Catalogue) -> None:
+    """#10634: the test tree has no Bambu PETG HF preset for the H2C, so nothing would set
+    that type's presets, and it keeps its 3DFP fetch."""
+    pla, hf = uuid4(), uuid4()
+    types = FakeTypes(
+        names={
+            pla: TypeIdentity("Bambu Lab", "PLA", "Basic"),
+            hf: TypeIdentity("Bambu Lab", "PETG", "HF"),
+        }
+    )
+    state = cast(Any, SimpleNamespace(components=_Components(types)))
+
+    kept = await with_no_system_id(
+        state, [pla, hf], targets=lambda: [target(H2C, ["0.4"])], catalogue=lambda: catalogue
+    )
+
+    assert kept == [hf]
+
+
+async def test_a_failed_read_of_the_catalogue_keeps_every_fetch() -> None:
+    pla = uuid4()
+    types = FakeTypes(names={pla: TypeIdentity("Bambu Lab", "PLA", "Basic")})
+    state = cast(Any, SimpleNamespace(components=_Components(types)))
+
+    def broken() -> Catalogue:
+        raise RuntimeError("no profile tree")
+
+    kept = await with_no_system_id(
+        state, [pla], targets=lambda: [target(H2C, ["0.4"])], catalogue=broken
+    )
+
+    assert kept == [pla]
 
 
 async def test_a_failed_read_of_the_types_keeps_every_fetch() -> None:

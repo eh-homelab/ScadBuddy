@@ -97,6 +97,7 @@ from scadbuddy.workflows.pollers import queue_pollers
 
 if TYPE_CHECKING:
     from scadbuddy.api.deps import AppState
+    from scadbuddy.bambuddy.catalogue import Catalogue
 
 logger = logging.getLogger(__name__)
 
@@ -567,8 +568,8 @@ async def start_fetch(
 async def start_profile_fetches(state: AppState, type_ids: Sequence[UUID], *, actor: str) -> None:
     """Start a fetch for each type that has a 3DFP id (an invoice confirm's new types,
     plan Decision 12), all at once, each start bounded by `START_TIMEOUT_SECONDS`. A type
-    without one is skipped, and so is a Bambu Lab type with a system filament id, whose
-    presets `fila_presets.py` sets (`with_no_system_id`, #10431); no printer model is
+    without one is skipped, and so is a Bambu Lab type whose system filament id has an image
+    preset, which `fila_presets.py` sets (`with_no_system_id`, #10431); no printer model is
     logged once; any other refusal or failure is logged, never raised, so it never fails
     the caller."""
     type_ids = await with_no_system_id(state, type_ids)
@@ -581,24 +582,45 @@ async def start_profile_fetches(state: AppState, type_ids: Sequence[UUID], *, ac
         )
 
 
-async def with_no_system_id(state: AppState, type_ids: Sequence[UUID]) -> list[UUID]:
-    """``type_ids`` less each Bambu Lab type that has a system filament id
-    (`bambu_system.py` `system_fila_id`). A failed read of the types keeps them all."""
+async def with_no_system_id(
+    state: AppState,
+    type_ids: Sequence[UUID],
+    *,
+    targets: Callable[[], list[ExportTarget]] | None = None,
+    catalogue: Callable[[], Catalogue] | None = None,
+) -> list[UUID]:
+    """``type_ids`` less each Bambu Lab type whose system filament id (`bambu_system.py`
+    `system_fila_id`) has an image preset for a printer model and nozzle a fetch would export
+    for (`fila_presets.py` `presets_for`): `fila_presets.py`, or the sweep
+    `system_presets.py` when that run fails, sets that type's presets. A type whose id has no
+    such preset keeps its fetch (#10634). ``targets`` and ``catalogue`` default to the
+    fetch's targets and the image's catalogue. A failed read of the types, the targets or the
+    catalogue keeps them all."""
     from scadbuddy.filament.component import FILAMENT
+    from scadbuddy.filament.fila_presets import image_catalogue, presets_for
 
     if not type_ids:
         return []
     try:
         named = await asyncio.to_thread(state.components.get(FILAMENT).types.identities, type_ids)
+        system = {
+            type_id: match.fila_id
+            for type_id, identity in named.items()
+            if (match := system_fila_id(identity)) is not None and match.fila_id is not None
+        }
+        if not system:
+            return list(type_ids)
+        found_targets = await asyncio.to_thread(targets or fetches(state).targets)
+        found_catalogue = await asyncio.to_thread(catalogue or (lambda: image_catalogue(state)))
     except Exception:
-        logger.warning("could not read the spool types' brands", exc_info=True)
+        logger.warning("could not read the spool types' system presets", exc_info=True)
         return list(type_ids)
-    system = {
+    covered = {
         type_id
-        for type_id, identity in named.items()
-        if (match := system_fila_id(identity)) is not None and match.fila_id is not None
+        for type_id, fila in system.items()
+        if presets_for(fila, found_targets, found_catalogue)
     }
-    return [type_id for type_id in type_ids if type_id not in system]
+    return [type_id for type_id in type_ids if type_id not in covered]
 
 
 async def _start_logged(state: AppState, type_id: UUID, *, actor: str) -> str | None:

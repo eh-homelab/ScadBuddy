@@ -130,7 +130,9 @@ Tools, in the order you use them:
 5. **A filament line of another brand than Bambu Lab** that makes a new spool type gets its
    3dfilamentprofiles.com id (`tdfp_id`) from `filament_tdfp_search`, never from a web
    search. Follow the filament skill's "Find or add the 3DFP id". The confirm starts the
-   preset fetch for each new type with a `tdfp_id` (the filament skill's "Profiles").
+   preset fetch for each new type with a `tdfp_id`, except a Bambu Lab type whose material
+   and subtype name a Bambu Studio system filament that the image has a preset of, which
+   takes Bambu Studio's system presets instead (the filament skill's "Profiles").
 6. **Link an expense line** to what it was for (a printer, a unit, an order) with
    `invoice_line_links_set`, after the person says which. A confirmed expense line's link
    writes a maintenance event for a printer, or a material cost entry for an order. A stock

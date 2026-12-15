@@ -15,9 +15,10 @@ invoice from Go once, and for each new type that has no presets it sets the imag
 of its id for each printer model and nozzle a profile fetch would export for
 (`presets_for`), then fills the type from them (`profile_fill.py` `fill_quietly`). A type
 it cannot set is logged and the rest go on. A start that fails is logged and never fails
-the confirm. The confirm starts no 3DFP fetch for a type that has a system filament id
-(`profile_fetch.py` `start_profile_fetches`), so no such fetch writes its presets over
-these.
+the confirm. The confirm starts no 3DFP fetch for a type whose system filament id has an
+image preset for a printer model and nozzle to fetch for (`profile_fetch.py`
+`with_no_system_id`), so no such fetch writes its presets over these; a type whose id has
+none keeps its fetch.
 """
 
 from __future__ import annotations
