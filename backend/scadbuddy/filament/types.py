@@ -471,9 +471,12 @@ class SpoolTypeStore:
         offered for ``fila_id`` either way, with the preset written, so a later sweep
         writes it again only for another filament. An offer that names no filament (made
         before #10641) counts for every one, until its key is found holding the preset of
-        ``rows``: that proves the offer was of ``fila_id``, so it gets that filament and
-        preset, and a later change of filament replaces the preset (#10655). The number of
-        rows written; ``None`` for no such type."""
+        ``rows``. Then it is taken as an offer of ``fila_id``: it gets that filament and
+        preset, and a later change of filament replaces the preset (#10655). This proves
+        nothing: no record says who set a type's preset, so a person's own choice of the same
+        preset is taken alike. An old offer whose key holds another preset writes nothing
+        and stays as it is (#10676). The number of rows written; ``None`` for no such
+        type."""
         with self._orders.transaction() as conn:
             if self._row(conn, type_id, lock=True) is None:
                 return None

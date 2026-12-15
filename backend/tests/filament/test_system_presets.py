@@ -242,6 +242,31 @@ def test_an_offer_from_before_the_filament_was_recorded_takes_the_one_its_key_ho
 
 
 @pytest.mark.requires_postgres
+def test_an_offer_from_before_the_filament_was_recorded_keeps_another_preset(
+    pg_pool: PgPool,
+) -> None:
+    """#10676: an old offer whose key holds a preset other than this filament's writes
+    nothing and stays without a filament, so another filament's offer keeps that preset."""
+    store = SpoolTypeStore(pg_pool)
+    type_id = _type(store, "PLA-B", brand_name="Bambu Lab", material_name="PLA")
+    own = [_preset(type_id, "0.4", "My PLA @BBL H2C")]
+    store.set_presets(type_id, own, actor="ann")
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO filament_system_preset_offers (type_id, printer_model, nozzle_diameter)"
+            " VALUES (%s, %s, '0.4')",
+            (type_id, H2C),
+        )
+
+    pla = [_preset(type_id)]
+    assert store.offer_system_presets(type_id, "GFA00", pla, actor=SYSTEM_ACTOR) == 0
+    assert store.system_offers([type_id]) == {(type_id, H2C, "0.4"): None}
+    petg = [_preset(type_id, "0.4", PETG_H2C)]
+    assert store.offer_system_presets(type_id, "GFG02", petg, actor=SYSTEM_ACTOR) == 0
+    assert store.presets(type_id) == own
+
+
+@pytest.mark.requires_postgres
 def test_identities_of_none_lists_each_branded_type_not_archived(pg_pool: PgPool) -> None:
     store = SpoolTypeStore(pg_pool)
     bambu = _type(store, "B-1", brand_name="Bambu Lab", material_name="PLA", subtype_name="Basic")
@@ -284,15 +309,17 @@ def test_a_profile_fetch_and_the_system_presets_end_alike_in_either_order(
     """#10658: when `with_no_system_id` cannot read and keeps a Bambu Lab type's fetch, the
     3DFP import and the system presets (the confirm's `set_presets_if_none`, then the
     sweep's offer) both run. Whichever ends first, the import's preset holds each key it
-    writes, and the system presets hold the other keys."""
+    writes, a key outside the system set included (#10674), and the system presets hold
+    the other keys."""
     store = SpoolTypeStore(pg_pool)
     type_id = _type(store, "PLA-B", brand_name="Bambu Lab", material_name="PLA")
     system = [_preset(type_id, "0.2"), _preset(type_id, "0.4")]
     imported = _preset(type_id, "0.4", "Imported PLA @BBL H2C")
+    beyond = _preset(type_id, "0.6", "Imported PLA @BBL H2C 0.6")
 
     def fetch() -> None:
         with pg_pool.connection() as conn:
-            SpoolTypeStore.merge_presets(conn, type_id, [imported])
+            SpoolTypeStore.merge_presets(conn, type_id, [imported, beyond])
 
     if fetch_first:
         fetch()
@@ -302,4 +329,4 @@ def test_a_profile_fetch_and_the_system_presets_end_alike_in_either_order(
         fetch()
     store.offer_system_presets(type_id, "GFA00", system, actor=SYSTEM_ACTOR)
 
-    assert store.presets(type_id) == [system[0], imported]
+    assert store.presets(type_id) == [system[0], imported, beyond]
