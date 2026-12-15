@@ -185,8 +185,11 @@ RUN_ATTEMPT: ContextVar[int] = ContextVar("run_attempt", default=1)
 #: the run's last heartbeat recorded them (`before_the_effect`, #10661); set by the run's
 #: activity.
 RUN_STOPPED_SHORT: ContextVar[frozenset[int]] = ContextVar("run_stopped_short", default=frozenset())
-#: Sends the run's heartbeat with the details given; set by the run's activity, None
-#: outside one.
+#: What the run's attempts kept with `record` (#8734), as the run's last heartbeat carried
+#: it; set by the run's activity, None outside one. The run's heartbeats carry it on.
+RUN_RECORD: ContextVar[dict[str, Any] | None] = ContextVar("run_record", default=None)
+#: Sends the run's heartbeat with the attempts given as stopped short, and the run's
+#: record; set by the run's activity, None outside one.
 RUN_HEARTBEAT: ContextVar[Callable[[list[int]], None] | None] = ContextVar(
     "run_heartbeat", default=None
 )
@@ -242,6 +245,31 @@ def stopped_short(details: Sequence[Any]) -> frozenset[int]:
     if not details or not isinstance(details[0], list):
         return frozenset()
     return frozenset(a for a in details[0] if isinstance(a, int) and not isinstance(a, bool))
+
+
+def run_record(details: Sequence[Any]) -> dict[str, Any]:
+    """What a run's heartbeat details carry as the run's record (`record`)."""
+    if len(details) < 2 or not isinstance(details[1], dict):
+        return {}
+    return dict(details[1])
+
+
+def record(name: str, value: Any) -> None:
+    """Keeps ``value`` (JSON) under ``name`` in the run's heartbeat, where a later attempt
+    of the run reads it with `recorded` (#8734). An attempt whose process dies before the
+    heartbeat is sent keeps nothing. Does nothing outside a run."""
+    kept = RUN_RECORD.get()
+    if kept is None:
+        return
+    kept[name] = value
+    beat = RUN_HEARTBEAT.get()
+    if beat is not None:
+        beat(sorted(RUN_STOPPED_SHORT.get()))
+
+
+def recorded(name: str) -> Any:
+    """What an earlier attempt of the run kept under ``name`` with `record`, else None."""
+    return (RUN_RECORD.get() or {}).get(name)
 
 
 @contextmanager

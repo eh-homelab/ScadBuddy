@@ -31,6 +31,9 @@ from scadbuddy.operations.kinds import (
     OperationKind,
     before_the_effect,
     first_attempt_only,
+    record,
+    recorded,
+    run_record,
     stopped_short,
     waiting_on_bambuddy,
 )
@@ -435,10 +438,10 @@ async def test_an_attempt_that_stopped_before_its_effect_lets_the_next_one_run()
         return beats
 
     beats = await attempt(1, [], {"fail_before": True})
-    assert beats == [([1],)]
+    assert beats == [([1], {})]
     # The second attempt fails before its effect too, so the third may run.
     beats = await attempt(2, [[1]], {"fail_before": True})
-    assert beats == [([1, 2],)]
+    assert beats == [([1, 2], {})]
     assert await attempt(3, [[1, 2]], {}) == []
     # Attempt 2 left no record, so the third cannot tell whether it made the effect.
     env = ActivityEnvironment()
@@ -446,6 +449,52 @@ async def test_an_attempt_that_stopped_before_its_effect_lets_the_next_one_run()
     with pytest.raises(ApplicationError) as caught:
         await env.run(activity_run, RunOp(request={}, checked={}))
     assert problem_of(caught.value).type == UNCONFIRMED_PROBLEM
+
+
+async def test_what_an_attempt_records_reaches_the_next_attempt() -> None:
+    """#8734: `record` keeps a value in the run's heartbeat, the next attempt reads it with
+    `recorded`, and a later beat, `before_the_effect`'s included, carries it on."""
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        seen = recorded("deleted")
+        if seen is None:
+            record("deleted", ["o1"])
+        with before_the_effect():
+            if request.get("fail"):
+                raise OSError("the worker stopped")
+        return {"seen": seen}
+
+    _, activity_run = _kind_activities(
+        OperationKind(name="k", check=check, run=run, run_attempts=3)
+    )
+
+    async def attempt(n: int, details: list[Any], fail: bool) -> tuple[Any, list[Any]]:
+        env = ActivityEnvironment()
+        env.info = dataclasses.replace(env.info, attempt=n, heartbeat_details=details)
+        beats: list[Any] = []
+        env.on_heartbeat = lambda *sent: beats.append(sent)
+        if fail:
+            with pytest.raises(OSError):
+                await env.run(activity_run, RunOp(request={"fail": True}, checked={}))
+            return None, beats
+        return await env.run(activity_run, RunOp(request={}, checked={})), beats
+
+    _, beats = await attempt(1, [], fail=True)
+    assert beats == [([], {"deleted": ["o1"]}), ([1], {"deleted": ["o1"]})]
+    answer, beats = await attempt(2, list(beats[-1]), fail=False)
+    assert answer == {"seen": ["o1"]}
+    assert beats == []
+
+
+@pytest.mark.parametrize(
+    ("details", "kept"),
+    [([], {}), ([[1]], {}), ([[1], None], {}), ([[1], ["x"]], {}), ([[], {"a": 1}], {"a": 1})],
+)
+def test_only_a_mapping_is_a_run_record(details: list[Any], kept: dict[str, Any]) -> None:
+    assert run_record(details) == kept
 
 
 @pytest.mark.parametrize(

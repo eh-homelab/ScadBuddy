@@ -1603,14 +1603,20 @@ async def delete_model(
 
 
 async def delete_template(
-    slug: str, force: bool, state: AppState, *, delete_inbox_copies: bool = False
+    slug: str,
+    force: bool,
+    state: AppState,
+    *,
+    delete_inbox_copies: bool = False,
+    deleted: Callable[[list[str]], None] | None = None,
 ) -> None:
     """The ``model_delete`` operation's run (#1054). The model's unfinished renders are
     cancelled first (#2387); one that has not settled after the wait still refuses. A
     delete the run refuses for another reason (a duplicate made since the check, the
     model no longer the caller's) cancels nothing: that half is asked first.
     ``delete_inbox_copies`` does to each output's native filed copy what an output
-    delete with it does (#5117)."""
+    delete with it does (#5117). ``deleted`` is given the outputs' ids once the model is
+    deleted, before they are forgotten (#8734)."""
     await asyncio.to_thread(
         refuse_delete, slug, state.catalogue, state.render, force, renders=False
     )
@@ -1618,6 +1624,8 @@ async def delete_template(
     output_ids = await asyncio.to_thread(
         _delete_model, slug, state.catalogue, state.render, state.outputs, force
     )
+    if deleted is not None:
+        deleted(output_ids)
     await forget_deleted_template(slug, output_ids, state, delete_inbox_copies=delete_inbox_copies)
 
 

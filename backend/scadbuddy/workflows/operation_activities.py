@@ -29,11 +29,13 @@ from scadbuddy.operations.kinds import (
     OPERATION_RUN,
     RUN_ATTEMPT,
     RUN_HEARTBEAT,
+    RUN_RECORD,
     RUN_STOPPED_SHORT,
     THREAD_STEPS,
     FinalApiError,
     OperationKind,
     ThreadSteps,
+    run_record,
     stopped_short,
 )
 from scadbuddy.operations.store import Operation, OperationStore
@@ -150,7 +152,9 @@ async def _heartbeating[T](work: Awaitable[T], *, where: str) -> T:
                     f"running, so it may have been done. Reload and check {where} before "
                     "trying again.",
                 )
-            activity.heartbeat()
+            # The run's own details, so a beat never drops what `before_the_effect` or
+            # `record` gave the next attempt (#8734).
+            activity.heartbeat(sorted(RUN_STOPPED_SHORT.get()), RUN_RECORD.get() or {})
     finally:
         if not task.done():
             task.cancel()
@@ -192,8 +196,11 @@ def _kind_activities(kind: OperationKind) -> list[Callable[..., Any]]:
         author = input.author
         operation = OPERATION_RUN.set(activity.info().workflow_id)
         attempt = RUN_ATTEMPT.set(activity.info().attempt)
-        short = RUN_STOPPED_SHORT.set(stopped_short(activity.info().heartbeat_details))
-        beat = RUN_HEARTBEAT.set(activity.heartbeat)
+        details = activity.info().heartbeat_details
+        short = RUN_STOPPED_SHORT.set(stopped_short(details))
+        kept = run_record(details)
+        record = RUN_RECORD.set(kept)
+        beat = RUN_HEARTBEAT.set(lambda stopped: activity.heartbeat(stopped, kept))
         try:
             # Set before the run's task is made, which copies the context: its commits,
             # in threads, are the agent's that asked (#252).
@@ -218,6 +225,7 @@ def _kind_activities(kind: OperationKind) -> list[Callable[..., Any]]:
             raise raised_as(final, FAILED, non_retryable=True) from None
         finally:
             RUN_HEARTBEAT.reset(beat)
+            RUN_RECORD.reset(record)
             RUN_STOPPED_SHORT.reset(short)
             RUN_ATTEMPT.reset(attempt)
             OPERATION_RUN.reset(operation)

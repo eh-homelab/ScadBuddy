@@ -29,10 +29,14 @@ from scadbuddy.library.catalogue import ModelMeta, ModelPatch, ModelRecord
 from scadbuddy.library.libraries import CheckoutFetcher
 from scadbuddy.library.operations import PIN_TIMEOUT, answered_as_routes
 from scadbuddy.operations.claims import ClaimStore
-from scadbuddy.operations.kinds import OperationKind
+from scadbuddy.operations.kinds import OperationKind, record, recorded
 
 if TYPE_CHECKING:
     from scadbuddy.api.deps import AppState
+
+#: The ids of the outputs a ``model_delete`` attempt deleted with the model, in the run's
+#: record (#8734).
+DELETED_OUTPUTS = "deleted_output_ids"
 
 
 def model_kinds(state: AppState) -> list[OperationKind]:
@@ -151,15 +155,24 @@ def model_kinds(state: AppState) -> list[OperationKind]:
             # The check found the model, so a delete got there first: this operation's
             # earlier attempt, which then failed before its answer (#8473). The model is
             # gone, as asked. The steps after its delete run again over the outputs the
-            # check read, and the answer is the delete's. An output saved between the
-            # check and that attempt's delete is not among them: its Parts go with the
-            # hold reaper (`reap_orphan_holds`, no row), but its upload rows and print
-            # links stay (#8734).
-            await models_api.forget_deleted_template(
-                slug, checked.get("output_ids", []), state, delete_inbox_copies=inbox
-            )
+            # check read and the ones that attempt recorded it deleted (#8734), and the
+            # answer is the delete's. An attempt whose process died before its heartbeat
+            # recorded nothing: an output saved after the check then keeps its upload
+            # rows and print links, and its Parts go with the hold reaper
+            # (`reap_orphan_holds`, no row).
+            kept = recorded(DELETED_OUTPUTS)
+            ids = list(checked.get("output_ids", []))
+            if isinstance(kept, list):
+                ids += [i for i in kept if isinstance(i, str) and i not in ids]
+            await models_api.forget_deleted_template(slug, ids, state, delete_inbox_copies=inbox)
             return {}
-        await models_api.delete_template(slug, request["force"], state, delete_inbox_copies=inbox)
+        await models_api.delete_template(
+            slug,
+            request["force"],
+            state,
+            delete_inbox_copies=inbox,
+            deleted=lambda ids: record(DELETED_OUTPUTS, ids),
+        )
         return {}
 
     async def source_put_check(request: dict[str, Any]) -> dict[str, Any]:
