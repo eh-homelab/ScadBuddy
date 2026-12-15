@@ -55,7 +55,7 @@ test.describe('workflows (#1057)', () => {
     await expect(page).toHaveURL(/\/workflows\/runs\/run-new-1$/)
   })
 
-  test('a phone shows every value of a long context, which scrolls in its own box', async ({ page }) => {
+  test('a phone shows every value of a long context, in a box that grows with the page (#8527)', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/workflows/runs/run-prompt')
     const context = page.getByRole('group', { name: 'Context' })
@@ -66,12 +66,12 @@ test.describe('workflows (#1057)', () => {
     expect(box.width).toBeGreaterThan(120)
     expect(box.x + box.width).toBeLessThanOrEqual(390)
     expect(await page.evaluate<number>('document.documentElement.scrollWidth')).toBeLessThanOrEqual(390)
-    expect((await context.boundingBox())!.height).toBeLessThanOrEqual(260)
-    await context.evaluate((node) => (node.scrollTop = 0))
-    await context.focus()
-    await expect(context).toBeFocused()
-    await page.keyboard.press('End')
-    await expect.poll(() => context.evaluate((node) => node.scrollTop)).toBeGreaterThan(0)
+    // The box does not scroll inside itself, so it takes no tab stop: the page scrolls to its last line.
+    expect(await context.evaluate((node) => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1)
+    await expect(context).not.toHaveAttribute('tabindex')
+    const last = context.getByText(/Oct 10: packed/)
+    await last.scrollIntoViewIfNeeded()
+    await expect(last).toBeInViewport()
   })
 })
 
