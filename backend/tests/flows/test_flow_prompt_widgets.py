@@ -179,6 +179,35 @@ async def test_a_bad_print_labels_block_raises_before_any_activity(flows: Flows)
     assert "flow_task_open" not in await activities(flows, run_id)
 
 
+@temporal
+@postgres
+async def test_a_bad_write_tag_block_raises_before_any_activity(flows: Flows) -> None:
+    """#10365."""
+    bad = "[{'write_tag': 'spool:S-1'}]"
+    run_id = await flows.start(
+        script(
+            "try:",
+            f"    await prompt('q', {SCAN!r}, context={bad})",
+            "except ValueError as e:",
+            "    return str(e)",
+        )
+    )
+    done = await flows.finished(run_id)
+    assert done.status == "succeeded" and "context[0] write_tag" in (done.result or "")
+    assert "flow_task_open" not in await activities(flows, run_id)
+
+
+def test_a_prompt_from_before_10365_takes_any_write_tag_item() -> None:
+    """A call replayed without `PROMPT_TAGS_PATCH` is checked as it was: the item is stored."""
+    from scadbuddy.workflows.flow_tools import _prompt_task
+
+    old = [{"write_tag": "anything"}]
+    fields: dict[str, Any] = {"title": "q", "schema": SCAN, "context": old}
+    assert _prompt_task("c1", "r1", widgets=True, tags=False, **fields)["context"] == old
+    with pytest.raises(ValueError, match="write_tag"):
+        _prompt_task("c1", "r1", widgets=True, **fields)
+
+
 def test_a_prompt_from_before_10360_takes_any_print_labels_item() -> None:
     """A call replayed without `PROMPT_LABELS_PATCH` is checked as it was: the item is stored."""
     from scadbuddy.workflows.flow_tools import _prompt_task

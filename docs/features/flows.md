@@ -303,6 +303,17 @@ server's or printer's refusal. No page opens. The web does it in the browser
 checks that the label size fits the queue's media, as the Labels page does. A flow from before
 #10360 keeps its rules for an item with this key (`flow_tools.PROMPT_LABELS_PATCH`).
 
+A `write_tag` block (#10365) names one place, `location:<id or L-code>`, for example
+`{"write_tag": "location:L-29"}`. On the web it shows the place's name and code and a **Write
+tag** button where the browser has Web NFC (Chrome on Android): one tap writes the place label's
+URL to the tag, backed up first and read back, as the place's own page writes it
+(`frontend/src/components/flows/WriteTagBlock.tsx`, `components/filament/WritePlaceTag.tsx`).
+Where it has none, the block links to the place's page with `?write=tag`, which opens the write
+at once on a phone that has it; inside Bambuddy the link opens in a tab of its own, since a page
+in Bambuddy's frame cannot use NFC. The phone app draws the item as a plain key and value. A
+flow from before #10365 keeps its rules for an item with this key
+(`flow_tools.PROMPT_TAGS_PATCH`).
+
 Any other item is stored and drawn as before.
 
 **Codes and ids** (#8530). The API's spool and location routes, and the entities routes

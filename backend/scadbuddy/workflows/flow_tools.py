@@ -30,6 +30,7 @@ with workflow.unsafe.imports_passed_through():
     from scadbuddy.tasks.models import (
         BEFORE_ATTACH,
         BEFORE_LABELS,
+        BEFORE_TAGS,
         BEFORE_WIDGETS,
         BLOCK_ENDED_ERROR,
         HUMAN_ANSWER_SCHEMA,
@@ -107,6 +108,10 @@ PROMPT_BLOCK_PATCH = "flow-prompt-block-9889"
 #: `PROMPT_ATTACH_PATCH`: a call from before replays with the rules it was checked by
 #: (`tasks/models.BEFORE_LABELS`).
 PROMPT_LABELS_PATCH = "flow-prompt-labels-10360"
+#: `prompt()` checks a `write_tag` context block (#10365). One id per call, as
+#: `PROMPT_ATTACH_PATCH`: a call from before replays with the rules it was checked by
+#: (`tasks/models.BEFORE_TAGS`).
+PROMPT_TAGS_PATCH = "flow-prompt-tags-10365"
 #: `agent()` refuses a `result_schema` that holds a pattern (#9049). One id per run: a run
 #: from before replays every call by the old rule.
 RESULT_PATTERNS_PATCH = "flow-result-patterns-9049"
@@ -271,12 +276,14 @@ def _prompt_task(
     widgets: bool,
     attach: bool = True,
     labels: bool = True,
+    tags: bool = True,
     **fields: Any,
 ) -> dict[str, Any]:
     """The prompt's task as the open activity takes it. ValueError names what is wrong.
     Without ``widgets``, it checks by the rules from before #8062 (`PROMPT_WIDGETS_PATCH`);
     without ``attach``, by those from before #9003 (`PROMPT_ATTACH_PATCH`); without
-    ``labels``, by those from before #10360 (`PROMPT_LABELS_PATCH`).
+    ``labels``, by those from before #10360 (`PROMPT_LABELS_PATCH`); without ``tags``, by
+    those from before #10365 (`PROMPT_TAGS_PATCH`).
 
     A refusal here schedules nothing, so a run replays only if its calls are refused and
     taken as they were. A change of what this takes needs a patch, in either direction: a
@@ -285,7 +292,7 @@ def _prompt_task(
     try:
         task = TaskOpen.model_validate(
             {"id": call_id, "run_id": run_id, **fields},
-            context=rules if labels else rules | BEFORE_LABELS,
+            context=rules | ({} if labels else BEFORE_LABELS) | ({} if tags else BEFORE_TAGS),
         )
         # A call from before #9889 names no block: its activity's input is as it was.
         dumped = task.model_dump(
@@ -371,8 +378,10 @@ async def prompt(
     (`{entity, attachment_id}`), `table` (`{columns, rows}`), `checklist` (a list of texts),
     `expect` (`{weight_g, tolerance_g}`), `camera` (`{printer, start}`) or `print_labels`
     (#10360: a list of `"spool:<id or S-code>"` and `"location:<id or L-code>"`, which draws
-    a Print label button that prints their labels on the saved label queue). A widget on a
-    type it does not fit, or a malformed block, raises ValueError."""
+    a Print label button that prints their labels on the saved label queue) or `write_tag`
+    (#10365: `"location:<id or L-code>"`, which draws a Write tag button that writes that
+    place's NFC tag from the person's phone). A widget on a type it does not fit, or a
+    malformed block, raises ValueError."""
     people_only = _people_only(people_only)
     timeout_s = _wait_s(timeout_s)
     owner: StepOwner = workflow.instance()
@@ -382,6 +391,7 @@ async def prompt(
     widgets = workflow.patched(f"{PROMPT_WIDGETS_PATCH}:{call_id}")
     attach = workflow.patched(f"{PROMPT_ATTACH_PATCH}:{call_id}")
     labels = workflow.patched(f"{PROMPT_LABELS_PATCH}:{call_id}")
+    tags = workflow.patched(f"{PROMPT_TAGS_PATCH}:{call_id}")
     tied = _tied(call_id, block, notify)
     answer = await _task_wait(
         owner,
@@ -394,6 +404,7 @@ async def prompt(
         widgets=widgets,
         attach=attach,
         labels=labels,
+        tags=tags,
         context=[] if context is None else context,
         place=place,
         ui=ui,
@@ -419,10 +430,11 @@ async def _task_wait(
     widgets: bool,
     attach: bool = True,
     labels: bool = True,
+    tags: bool = True,
     **fields: Any,
 ) -> dict[str, Any]:
     """Open the task `call_id` and wait for its answer, in the step `fn`. Returns the
-    answer as its answerer sent it. `widgets`, `attach` and `labels` as `_prompt_task`;
+    answer as its answerer sent it. `widgets`, `attach`, `labels` and `tags` as `_prompt_task`;
     `fields` are the task's other fields."""
     expires = None if timeout_s is None else workflow.now() + timedelta(seconds=timeout_s)
     task = _prompt_task(
@@ -431,6 +443,7 @@ async def _task_wait(
         widgets=widgets,
         attach=attach,
         labels=labels,
+        tags=tags,
         title=title,
         schema=schema,
         expires_at=expires,

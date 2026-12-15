@@ -14,6 +14,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { CameraBlock } from './CameraBlock'
 import { INSET } from './pendingParts'
 import { PrintLabelsBlock } from './PrintLabelsBlock'
+import { WriteTagBlock } from './WriteTagBlock'
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -176,6 +177,9 @@ function block(item: Record<string, unknown>) {
   if (key === 'print_labels' && Array.isArray(value) && value.length > 0 && value.every((entry) => typeof entry === 'string')) {
     return <PrintLabelsBlock entries={value as string[]} />
   }
+  if (key === 'write_tag' && typeof value === 'string' && value.startsWith('location:')) {
+    return <WriteTagBlock entry={value} />
+  }
   if (key === 'expect' && isObject(value) && typeof value['weight_g'] === 'number') {
     const tolerance = value['tolerance_g']
     return (
@@ -189,7 +193,7 @@ function block(item: Record<string, unknown>) {
 
 /**
  * #8062 (R8) — what the flow gave with a task. An item with one key of `text`, `entity`,
- * `image`, `table`, `checklist`, `expect`, `camera` or `print_labels` is drawn as that block; any other dict is a
+ * `image`, `table`, `checklist`, `expect`, `camera`, `print_labels` or `write_tag` is drawn as that block; any other dict is a
  * definition list, as A1 drew every item. All of it is text and elements, never markup.
  */
 export function ContextBlocks({ items }: { items: TaskQuestion['context'] }) {

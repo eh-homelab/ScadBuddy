@@ -9,6 +9,7 @@ import { L, spoolId } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
 import { LocationPage } from '../../pages/filament/LocationPage'
 import { SpoolPage } from '../../pages/filament/SpoolPage'
+import { installNdefStub } from '../../test/ndefStub'
 import { renderPage } from '../../test/utils'
 import { ContextBlocks } from './ContextBlocks'
 
@@ -292,6 +293,33 @@ describe('context blocks', () => {
     it('draws a camera block of a wrong shape as a definition list', () => {
       const { container } = draw([{ camera: { printer: 'p-1', start: 'video' } }])
       expect([...container.querySelectorAll('dt')].map((term) => term.textContent)).toEqual(['camera'])
+    })
+  })
+
+  describe('write_tag (#10365)', () => {
+    it('writes the place tag from the task when the browser has Web NFC', async () => {
+      const stub = installNdefStub()
+      try {
+        const { user } = draw([{ write_tag: 'location:L-4' }])
+        await user.click(await screen.findByRole('button', { name: 'Write tag for H2C AMS-A slot 1' }))
+        expect(await screen.findByText(/A tap on the tag opens/)).toHaveTextContent('/x/L-4')
+        expect(screen.queryByRole('button', { name: 'Write tag for H2C AMS-A slot 1' })).toBeNull()
+      } finally {
+        stub.restore()
+      }
+    })
+
+    it("links to the place's page to write the tag when the browser has no NFC", async () => {
+      draw([{ write_tag: `location:${L.AMS_A1}` }])
+      const link = await screen.findByRole('link', { name: 'Open the place to write its tag' })
+      expect(link).toHaveAttribute('href', `/filament/locations/${L.AMS_A1}?write=tag`)
+      expect(screen.getByText('Writing a tag needs NFC in the browser: open this task in Chrome on an Android phone.')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^Write tag for/ })).toBeNull()
+    })
+
+    it('says when no place has the code', async () => {
+      draw([{ write_tag: 'location:L-999' }])
+      expect(await screen.findByRole('alert')).toHaveTextContent('No place has the code L-999.')
     })
   })
 
