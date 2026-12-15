@@ -132,7 +132,7 @@ signed-in person. An answer lost to a network error or a 5xx is sent once more u
 does for any other click. A task with a `camera` block (#9925) carries the still of its first
 camera's printer, a blob that ScadBuddy's own recorders made, by its name only; the
 notification shows it as its image ([Printer cameras](printer-cameras.md#camera-stills)).
-While that printer is recorded and has no still from the task's time, core leaves the task out
+While that printer is recorded and has no still from the task's time, the route leaves the task out
 of the push list for up to a minute, so the push waits for the still. A printer ScadBuddy does
 not record gets no still, and its task's push goes at once with none. Both are behind
 `PROMPT_BLOCK_PATCH`, a patch id per call.

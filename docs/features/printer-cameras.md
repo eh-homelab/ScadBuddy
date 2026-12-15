@@ -559,11 +559,12 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
   `still_not_configured` (core has no Temporal or presign key) or `still_failed`.
   `GET /api/v1/printers/{printer_id}/camera/stills/{name}` is the JPEG, for an `<img>` (a
   scriptless route), only for a name of that printer's rows.
-- **Push.** Core's `GET …/push/waiting` (area `notify`, `internal/notify/waiting.go`) gives an
+- **Push.** `GET …/push/waiting` (core's area `notify`, `internal/notify/waiting.go`, and
+  Python's copy `api/crud_agent_notify.py` `push_waiting`) gives an
   open notify task with a `camera` block the still of its first camera's printer, made at most
   2 minutes before the task opened, as `still {printer_id, name, mediaType}`. It leaves the task
   out for up to a minute while that printer has no such still and has footage from the last 2
-  minutes. Python's copy of that route sends no still.
+  minutes.
 - **The UI.** `CameraBlock.tsx` reads the newest still and its time. Refresh (or "Take a still"
   when there is none) posts the route; on a 202 it reads the still again every 3 s, up to 10
   reads, and on a 409 it says that ScadBuddy is not recording the printer now.

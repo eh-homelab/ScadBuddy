@@ -57,6 +57,13 @@ export function CameraBlock({ printer, start }: { printer: string; start: 'still
     }
   }, [])
 
+  // A still taken, a note and a failed load belong to the printer they were for.
+  useEffect(() => {
+    setTaken(null)
+    setNote(null)
+    setStillFailed(false)
+  }, [printer])
+
   useEffect(() => {
     if (!root || typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver((entries) => {
@@ -92,6 +99,7 @@ export function CameraBlock({ printer, start }: { printer: string; start: 'still
     setNote(null)
     try {
       const answer = await takeStill(printer)
+      if (!mounted.current) return
       if ('still' in answer) {
         setStillFailed(false)
         setTaken(answer.still)
@@ -105,15 +113,16 @@ export function CameraBlock({ printer, start }: { printer: string; start: 'still
       for (let read = 0; read < stillFollow.reads && mounted.current; read++) {
         await pause(stillFollow.intervalMs)
         const newest = await latestStill(printer)
+        if (!mounted.current) return
         if (newest && newest.name !== still?.name) {
           setStillFailed(false)
           setTaken(newest)
           return
         }
       }
-      setNote('The new still is not ready yet. Refresh again in a moment.')
+      if (mounted.current) setNote('The new still is not ready yet. Refresh again in a moment.')
     } catch (error) {
-      setNote(`A new still could not be taken: ${error instanceof Error ? error.message : String(error)}`)
+      if (mounted.current) setNote(`A new still could not be taken: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
       if (mounted.current) setTaking(false)
     }

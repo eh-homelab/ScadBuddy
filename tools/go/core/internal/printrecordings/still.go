@@ -210,6 +210,8 @@ func (a *StillActivities) Keep(ctx context.Context, ask StillAsk) (Still, error)
 	}
 	var still Still
 	err = pgx.BeginFunc(ctx, a.Pool, func(tx pgx.Tx) error {
+		// A still that lost the race for its segment leaves the blob just put unheld; the
+		// blob sweep removes it. The row read below is the winner's.
 		if _, err := tx.Exec(ctx, `INSERT INTO camera_stills (printer_id, segment_key, blob_key, media_type, sha256, bytes, taken_at)
 			VALUES ($1::uuid, $2, $3, $4, $5, $6, $7) ON CONFLICT (segment_key) DO NOTHING`,
 			printer, seg.Key, committed.Key, StillMediaType, committed.SHA256, committed.Size, seg.StartedAt); err != nil {
