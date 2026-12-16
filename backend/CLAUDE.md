@@ -1069,6 +1069,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   the implied ones read live (a model's `mesh_source`, an output's copy). A trashed file's
   rows are hidden, not deleted (a restore shows them again); a purge deletes them by FK, and
   a model's delete (`api/models.py` `delete_template`) deletes the model's.
+  The native library's ranked search (#7336) is Go core's (`tools/go/core/internal/librarysearch`,
+  area `library-search`, `GET /api/v1/library/search`); Python's `GET /print/library/search`
+  stays the name-only search of either library, and clients fall back to it. The migration
+  `20261216T0030Z_library_search_trigram.sql` creates `pg_trgm` (trusted, so the database owner
+  may) and the trigram indexes on `lower(name)` of `library_files` and `library_folders`.
   Copies between the two libraries (#5355): `print_library/copy.py` (the plan's walk,
   the batch, the ``library`` queue activities), `copy_models.py`, `copy_store.py`
   (`library_copies`, `library_copy_files`), `workflows/library_copy.py` (`LibraryCopy`,

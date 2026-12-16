@@ -283,6 +283,14 @@ same way, `vite.config.ts`).
   and a row skipped for it offers "Send here too", both sending with
   `also_when_storefront_mails`. Mocks `src/mocks/features/orders/messages.ts`.
 
+- Ranked library search (#7336): `api/librarySearch.ts` `searchLibraryRanked` calls Go core's
+  `GET /library/search` (area `library-search`; types by hand, as `pnpm gen:api` exports Python's
+  OpenAPI only). A 404 with no reason (core does not serve the area) or a 409 `library_not_native`
+  (Bambuddy's library) is `served: false`, and the caller uses `api.searchLibrary`, Python's
+  name-only search. A hit's `matches` are half-open spans in code points of the field they name
+  (`Array.from(text).slice(start, end)`). The mock `src/mocks/features/librarySearch.ts` ranks the
+  mocked library as core does, with a port of pg_trgm's `similarity` and `word_similarity`
+  (`setLibrarySearchServed`, `setLibrarySearchNative`). The picker UI is #7337.
 - Unknown spools (#7143): `api/unknownTrays.ts` (the list, resolve and dismiss calls; a 404 on the
   list is an empty list with `served: false`, as the area may be off; `UnknownSpoolButton` then says to link from the slot's page, `UnknownSpoolAreaOff`, and the Needs-you source and callouts stay quiet), `lib/unknownSpools.ts` (`useUnknownSpools`,
   read on the realtime topic `needs-you:unknown_trays`, `lib/followedRead.ts` `useFollowedRead`; `useUnknownTrayList`;

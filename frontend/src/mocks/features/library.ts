@@ -898,6 +898,19 @@ function listedFiles(): LibraryEntry[] {
     }))
 }
 
+/**
+ * #7336 — what the ranked search's mock (`librarySearch.ts`) ranks: the live files, the
+ * trashed ones, and the folders.
+ */
+export function mockLibrarySearchSource(): { live: LibraryEntry[]; trashed: LibraryEntry[]; folders: LibraryFolderView[] } {
+  const all = [...libraryFiles, ...copies].filter((file) => !removed.has(file.id))
+  return {
+    live: listedFiles(),
+    trashed: all.filter((file) => trashed.has(file.id)),
+    folders: listedFolders(),
+  }
+}
+
 /** #5544 — a file of the mocked library by id, as an order's library file item reads it. */
 export function mockLibraryFile(fileId: number): LibraryEntry | undefined {
   return listedFiles().find((file) => file.id === fileId)

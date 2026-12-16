@@ -31,6 +31,20 @@ Queue all remembers a started file's step choices, and its printer's plate, only
 values remembered no later than the step was saved, and dates them by the step, so a later
 step's plate replaces an earlier step's (#9762).
 
+Ranked search (#7336) is Go core's `GET /api/v1/library/search` (area `library-search`,
+`tools/go/core/internal/librarysearch`), for the native library only. Each word of the query
+must match a file's name, a folder of its path, its model's name or a model tag: as a word
+start, inside a word, or, from 3 characters, close to a word by pg_trgm's `word_similarity`
+([pg_trgm](https://www.postgresql.org/docs/18/pgtrgm.html)). The best match ranks first;
+recency, then print count, break ties. Filters: type (3MF, STL, sliced), folder (with its
+subfolders), printed or never printed, and the trash. A cursor pages it. Each hit names the
+spans each word matched (code points, so the client highlights what the server scored), its
+folder path, size, dates, sha256, print count, model and the other files with the same bytes.
+On Bambuddy's library the route answers 409 `library_not_native`, and where core does not
+serve the area, 404 with no reason; clients then use Python's name-only
+`GET /print/library/search`. The README in `tools/go/core` gives the parameters and the score.
+Project ranking waits for projects.
+
 An upload or a copy of library files (the operations `library_file_upload` and
 `library_file_copy`) is tried again when an attempt fails or times out. In the native library
 each file it makes keeps its operation's key (`library_files.made_by`, from
@@ -54,6 +68,10 @@ other one (`library/library_file_operations.py` `same_library`, #10661).
   `sweep.py`; workers read it through `print_library/remote.py`.
 - Search: `backend/scadbuddy/library_search/index.py:51` (an in-memory snapshot of
   Bambuddy's library, fresh for 30 s), `backend/scadbuddy/bambuddy/library_listing.py:187`.
+  Ranked search: `tools/go/core/internal/librarysearch` (route, SQL, spans), the trigram
+  indexes `backend/scadbuddy/migrations/20261216T0030Z_library_search_trigram.sql`, the
+  clients `frontend/src/api/librarySearch.ts` and `agent/src/api/librarySearch.ts`
+  (`search_library`), the mock `frontend/src/mocks/features/librarySearch.ts`.
 - Copies: `backend/scadbuddy/print_library/copy.py`, `backend/scadbuddy/workflows/library_copy.py:68`.
 - Desktop mount: `tools/go/bambuddy-fs` ([README](../../tools/go/bambuddy-fs/README.md)).
 
@@ -63,12 +81,16 @@ other one (`library/library_file_operations.py` `same_library`, #10661).
   `copy_leases`, `print_batches`, `print_batch_items`.
 - Blob keys: `library-file-<id>`, `library-copy-<hash>`, `library-<id>`.
 - Settings: `library_backend`.
+- Extension: `pg_trgm`, with GIN trigram indexes on the lowered file and folder names.
 
 ## Tests
 
 - Backend: `backend/tests/print_library/`, `backend/tests/api/test_print_library.py`,
   `test_library_cop*.py`, `test_print_batches.py`, `backend/tests/bambuddy/test_library_search.py`,
   `backend/tests/test_library_copy_replay.py`.
+- Ranked search: `tools/go/core/internal/librarysearch/*_test.go`,
+  `tools/go/core/library_search_test.go`, `agent/test/libraryPrint.test.ts`,
+  `frontend/src/mocks/features/librarySearch.test.ts`.
 - e2e: `frontend/e2e/library.spec.ts`.
 - `bambuddy-fs`: its Go tests and the live mounts in the `image` CI job
   (`.github/scripts/bambuddy-fs-live.sh`).

@@ -107,6 +107,7 @@ prints one line that points here and exits 0.
 | `print-groups` | Public, class `api` (`internal/printgroups`, #9561): `GET /api/v1/print-groups?by=file\|family`, the print history grouped into stacks with each group's counts, `GET /api/v1/print-groups/{key}/copies`, one stack's copies, and `GET /api/v1/print-groups/{key}/slot-spools`, the spools a file's prints used by slot (#9876), all from ScadBuddy's own print records with no call to Bambuddy ("Print groups"). Python has no handler for these paths |
 | `prints-list` | Public, class `api` (`internal/printgroups/prints.go`, #10002): `GET /api/v1/prints`, the flat History list as Python's `PrintPage`, from the same read as `print-groups`, with no call to Bambuddy ("Print groups"). Python's handler for the path stays; without the area the path goes on to it |
 | `printer-rack-usage` | Public, class `api` (`internal/rackusage`, #10307): `GET /api/v1/printers/{printer_id}/rack-usage`, what each hotend on a registry printer's rack has printed, from ScadBuddy's own stored LAN report, with no call to Bambuddy ("Printer rack usage"). Python has no handler for the path |
+| `library-search` | Public, class `api` (`internal/librarysearch`, #7336): `GET /api/v1/library/search`, the native library's files ranked by name, folder path, model and the model's tags, with typo matches by pg_trgm, filters and a cursor ("Library search"). Python has no handler for the path |
 | `print-recordings` | Public, class `api` (`internal/printrecordings`, #7329): `GET /api/v1/prints/recordings` (`printer_id`, `link` `<kind>:<ref>`, `limit` 50 by default and 200 at most, `cursor`; `{items, next_cursor}`, newest first), `GET` and `DELETE /api/v1/prints/recordings/{recording_id}` (404 `recording_not_found`), `POST …/{recording_id}/video` (the produce, 409 `recording_open`), `GET …/{recording_id}/index.m3u8` and `GET /api/v1/prints/footage/{printer_id}/index.m3u8` (HLS playlists of the recorder's segments), and `GET /api/v1/prints/footage/{printer_id}` (the spans with footage). The playlists' segment URLs are signed by the recorders' activity `camera_presign` on the Temporal queue `camera` (`SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA`), its request and answer sealed under `SCADBUDDY_CAMERA_PRESIGN_KEY` (`seal.go`), so the playlists need `SCADBUDDY_TEMPORAL_ADDRESS` and that key and answer 503 `footage_not_configured` without either. `POST …/{recording_id}/video.mp4` (#10490, `export.go`) is the video as one MP4: the recorders' activity `camera_export` on the same queue, sealed the same way, remuxes the segments into the camera bucket once per set of segments and signs a GET of it; it answers 200 `{url, expires_at, bytes, filename}`, 202 `{status: building}` while the file is made, 409 `recording_open` while the video may still grow, 404 `no_footage` and 422 `video_too_long`, and 503 without that Temporal and key; a key shorter than 32 characters stops core's start. With the same Temporal address and key, the area also runs the camera footage's retention ("Camera footage retention (#7333)"). `POST …/{recording_id}/timelapse` (#7331, `timelapse.go`; body `{again}`, optional) stores a new run id (`timelapse_run_id`) unless a run is pending or running, then starts or joins the workflow `PrintTimelapse` (`print-timelapse-<recording id>-<run id>`) on core's library-run worker and answers 202 with the recording (`timelapse_status` `pending`), or 200 with it when its timelapse is `done` and `again` is not set; 409 `recording_open`, 422 `no_layers`, 503 `timelapse_not_configured` or `timelapse_not_started`. The workflow's steps: `print_timelapse_plan`, `print_timelapse_make` (the plan rebuilt from the database and checked, then the recorders' `camera_timelapse`, sealed the same way; core keeps the file as the blob `attachment-<sha256>` and records it on the recording's row), the API's `print_timelapse_attach` on the library queue, then `print_timelapse_done`, which publishes `print.timelapse.produced`. Each step takes only the recording's id and the run's id: the plan moves only that run's `pending` timelapse of a kept recording to `running`, the make, attach and done steps read the file from the row and write nothing unless `timelapse_status` is `running` under that run, and `print_timelapse_failed` marks only that run's `pending` or `running` timelapse failed (`docs/security/trust-boundaries.md`, "Activity inputs are untrusted"). `GET /api/v1/printers/{printer_id}/camera/still` (#9925, `still.go`) is the printer's newest camera still `{name, mediaType, taken_at}` (404 `no_still`); `POST` on that path starts or joins core's activity `camera_still_keep` on the library-run worker (the recorders' `camera_still`, sealed the same way, on the printer's newest segment; core keeps the JPEG as the blob `camera_still-<sha256>` and a `camera_stills` row) and answers 200 with the still, 202 `{status: making}`, 409 `no_footage` or 503 `still_not_configured`, `still_failed`; `GET …/camera/stills/{name}` serves the JPEG of one of that printer's stills. Core also asks for a still when a task opens with a `camera` block (`WatchTaskStills`). Python has no handler for these paths (`docs/features/printer-cameras.md` "Print recordings", "Playback and rewind", "Camera stills") |
 | `relay-lease` | Caller `camera-relay` (`callerPackages`): `POST /api/v1/internal/crud/camera-relay/lease` `{holder, address, action}` (`internal/camerarelay`, #8717): the camera relays' one lease, table `camera_relay_leases`, `LeaseSeconds` from the database's clock. `acquire` takes it when it is free, expired or the holder's (so it also renews); the holder's acquire writes only once less than `RenewBelow` is left or its address moved, and answers from a read otherwise, as does another relay's acquire of a live lease; `release` deletes the holder's. The answer is `{held, holder, address, expires_at, expires_in}`, `expires_in` the seconds left by the database's clock. Python has no handler for it |
 | `invoice-files` † | Caller `intake`: `POST /api/v1/internal/crud/intake/invoice-files/{invoice_id}/read` `{sha256}` (`internal/invoicefiles`, #8774): a presigned GET of the invoice's file for 5 minutes, `{url, size, sha256, media_type}` (`test-fixtures/inventory/invoice-text-wire.json` `file_read`), over the blob store in process. The size and SHA-256 are the blob row's (`blobstore.Blobs.Ref`). Refusals, each code in the problem's `reason`: 404 `invoice_not_found`, 404 `invoice_file_not_found` (no file, or no blob row), 409 `file_changed` (the file is not that SHA-256), 409 `store_not_s3` (a store or a row that is not S3, or S3 settings not fully set; the detail says which). The URL is in the answer's body only; the route logs nothing. The intake worker's other routes are Python's (`api/crud_intake.py`); Python has no handler for this one |
@@ -1707,6 +1708,40 @@ Bambuddy's status, and stays.
   filament profiles.
 - A printer with no stored report, or whose report has no rack id, lists no hotends. An id
   that is no UUID is a 422; one the registry does not hold is 404 `printer_not_found`.
+
+## Library search (#7336)
+
+Area `library-search` (`internal/librarysearch`) answers `GET /api/v1/library/search` for a
+native library (`settings` row `library_backend`, else `SCADBUDDY_LIBRARY_BACKEND`, read on
+each request). On any other backend it answers 409 `library_not_native`, and a client uses
+Python's name-only `GET /api/v1/print/library/search`, as it does on the 404 with no reason
+of a deployment without the area. Bambuddy's library keeps that name-only search.
+
+| Parameter | What |
+|---|---|
+| `q` | 1 to `QueryMax` characters, at most `WordsMax` words. The database lowers it, and it is cut at Python's separators (space, `_`, `-`, `.`, `(`, `)`, `[`, `]`). No word is a 422 |
+| `type` | Repeated: `3mf`, `stl`, `sliced` (`.gcode.3mf`). None is every type |
+| `folder_id` | The folder and its subfolders. A folder that does not exist is 404 `folder_not_found` |
+| `printed` | `true`: printed at least once; `false`: never |
+| `include_trash` | Trashed files too, marked `trashed` |
+| `limit`, `cursor` | `LimitDefault` by default, at most `LimitMax`; `next_cursor` is null on the last page. A cursor of another search (other words or filters) is a 422 |
+
+- Each word must match a field: the name, the model's name, a folder of the path or a
+  model tag. A word prefix scores 1.0, a substring 0.7, and from 3 characters a
+  `word_similarity` of at least 0.6 scores 0.6 times it. A word takes its best field, by
+  weight (name 1.0, model 0.8, path 0.6, tags 0.5) times that score. The score is the
+  words' mean plus a quarter of `similarity` between the query and the name, rounded to 6
+  places. Ties go to the newer `updated_at`, the higher `print_count`, then the higher id
+  (`store.go` `searchSQL`).
+- `matches` are the spans of the field and kind each word scored by (`spans.go` `Spans`),
+  in code points of the text shown, half-open, with the folder or tag `index`.
+- The model is the file's output's template, else its per-print copy's output's, else its
+  oldest `model:` association's. `print_count` counts the file's succeeded runs, and its
+  `print_links` archives that no run's send recorded. `copies` counts the other live files
+  with its SHA-256, and `copy_ids` lists the lowest `CopyIDsMax` of them.
+- The candidates come through the GIN trigram indexes on `lower(name)` of `library_files`
+  and `library_folders` (migration `20261216T0030Z_library_search_trigram`, which creates
+  `pg_trgm`), and through the models whose name or tags match.
 
 ## Devices (#8244)
 

@@ -418,7 +418,7 @@ describe('the library routes', () => {
     )
   })
 
-  it('finds files by name in every folder (#3630)', async () => {
+  it('finds files by name in every folder when the ranked search is not served (#3630, #7336)', async () => {
     let query = ''
     const found = {
       query: 'dino',
@@ -428,6 +428,8 @@ describe('the library routes', () => {
       hidden: 0,
     }
     server.use(
+      // Core without area library-search: Python answers the path 404 with no reason.
+      http.get(`${BACKEND}/api/v1/library/search`, () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })),
       http.get(`${BACKEND}/api/v1/print/library/search`, ({ request }) => {
         query = new URL(request.url).search
         return HttpResponse.json(found)
@@ -436,9 +438,62 @@ describe('the library routes', () => {
     expect(tool('search_library').risk).toBe('read')
     const result = firstText(await tool('search_library').execute({ query: 'dino' }, ctx()))
     expect(query).toBe('?q=dino')
-    expect(result).toEqual(found)
+    expect(result).toEqual({ ranked: false, ...found })
     await tool('search_library').execute({ query: 'dino', fresh: true }, ctx())
     expect(query).toBe('?q=dino&fresh=true')
+  })
+
+  it("ranks the native library's files, with the filters and the cursor (#7336)", async () => {
+    let query: URLSearchParams | undefined
+    const page = {
+      query: 'dino',
+      words: ['dino'],
+      items: [{ id: 7, name: 'Dino.3mf', matches: [{ word: 'dino', field: 'name', index: 0, start: 0, end: 4, kind: 'prefix' }] }],
+      next_cursor: 'c2',
+    }
+    server.use(
+      http.get(`${BACKEND}/api/v1/library/search`, ({ request }) => {
+        query = new URL(request.url).searchParams
+        return HttpResponse.json(page)
+      }),
+    )
+    const result = firstText(
+      await tool('search_library').execute(
+        { query: 'dino', types: ['3mf', 'sliced'], folder_id: 3, printed: false, include_trash: true, limit: 5, cursor: 'c1' },
+        ctx(),
+      ),
+    )
+    expect(result).toEqual({ ranked: true, ...page })
+    expect(query?.get('q')).toBe('dino')
+    expect(query?.getAll('type')).toEqual(['3mf', 'sliced'])
+    expect(Object.fromEntries([...query!].filter(([k]) => k !== 'type'))).toEqual({
+      q: 'dino',
+      folder_id: '3',
+      printed: 'false',
+      include_trash: 'true',
+      limit: '5',
+      cursor: 'c1',
+    })
+  })
+
+  it("falls back on Bambuddy's library, where a cursor does not apply, and passes other refusals on (#7336)", async () => {
+    let named = 0
+    server.use(
+      http.get(`${BACKEND}/api/v1/library/search`, ({ request }) => {
+        const q = new URL(request.url).searchParams.get('q')
+        if (q === 'gone') return HttpResponse.json({ detail: 'no library folder has this id', reason: 'folder_not_found' }, { status: 404 })
+        return HttpResponse.json({ detail: "the library is Bambuddy's", reason: 'library_not_native' }, { status: 409 })
+      }),
+      http.get(`${BACKEND}/api/v1/print/library/search`, () => {
+        named++
+        return HttpResponse.json({ query: 'dino', all: false, files: [], total: 0, hidden: 0 })
+      }),
+    )
+    expect(firstText(await tool('search_library').execute({ query: 'dino' }, ctx()))).toMatchObject({ ranked: false })
+    expect(named).toBe(1)
+    await expect(tool('search_library').execute({ query: 'dino', cursor: 'c1' }, ctx())).rejects.toThrow(/cursor/)
+    await expect(tool('search_library').execute({ query: 'gone', folder_id: 9 }, ctx())).rejects.toThrow(/HTTP 404/)
+    expect(named).toBe(1)
   })
 
   it('get_library_file reads one file by id, any type, with its folder path (#5321)', async () => {
