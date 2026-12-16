@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/flowgrants"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 )
 
@@ -28,9 +29,10 @@ const (
 	stillWaitingBodyMx = 8 * 1024 * 1024 // api/limits.py MAX_TEXT_BODY_BYTES
 )
 
-// grantInForce: a run grant's approval holds only while the grant is in force.
-const grantInForce = "EXISTS (SELECT 1 FROM flow_grants g WHERE 'grant:' || g.id = d.responder" +
-	" AND g.status = 'approved' AND g.revoked_at IS NULL AND now() < g.expires_at)"
+// grantInForce: a run grant's approval holds only while the grant's whole chain is in force
+// (flowgrants.InForce, as Python's `chain_in_force`, #8203).
+var grantInForce = "EXISTS (SELECT 1 FROM flow_grants g WHERE 'grant:' || g.id = d.responder" +
+	" AND " + flowgrants.InForce("g.id") + ")"
 
 // approved is one approval of the call with this hash.
 const approved = "FROM workflow_run_decisions d WHERE d.request_id = $1" +
@@ -177,8 +179,7 @@ func (a *Reads) decisionChecks(r *http.Request, _ crud.Params) (any, error) {
 		JOIN flow_grants g ON 'grant:' || g.id = d.responder
 		WHERE d.request_id = $1 AND d.kind = 'approval'
 		AND d.outcome = 'approved' AND d.input_hash = $2
-		AND (g.status <> 'approved' OR g.revoked_at IS NOT NULL OR g.expires_at IS NULL
-		OR now() >= g.expires_at)) AS lapsed`, *request, *hash).
+		AND NOT `+flowgrants.InForce("g.id")+`) AS lapsed`, *request, *hash).
 		Scan(&out.Approved, &out.ApprovedUnresolved, &out.ByPerson, &out.Lapsed)
 	if err != nil {
 		return nil, err
@@ -191,15 +192,13 @@ func (a *Reads) grantInForce(r *http.Request, _ crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var one int
-	err = a.Pool.QueryRow(r.Context(), `SELECT 1 FROM flow_grants WHERE id = $1 AND status = 'approved'
-		AND revoked_at IS NULL AND now() < expires_at`, *grant).Scan(&one)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var holds bool
+	if err := a.Pool.QueryRow(r.Context(), `SELECT `+flowgrants.InForce("$1"), *grant).Scan(&holds); err != nil {
 		return nil, err
 	}
 	return struct {
 		InForce bool `json:"in_force"`
-	}{err == nil}, nil
+	}{holds}, nil
 }
 
 type hopOut struct {
