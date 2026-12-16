@@ -485,6 +485,28 @@ describe('redirects', () => {
     expect(body.note).toMatch(/not followed/)
     expect(other.seen).toHaveLength(0)
   })
+
+  it('does not follow a redirect to another origin off the allow list (#1682)', async () => {
+    const other = await serve((_req, res) => res.end('there'))
+    const { url } = await serve((req, res) => {
+      if (req.url === '/same') res.writeHead(302, { location: '/landing' }).end()
+      else if (req.url === '/away') res.writeHead(302, { location: `${other.url}/landing` }).end()
+      else res.end('here')
+    })
+    const listed = new URL(url).origin
+    const ctx = await context({ onList: async (u) => u.origin === listed })
+    // A redirect within the origin is followed.
+    expect(json(await runHttpRequest(args({ url: `${url}/same` }), ctx))).toMatchObject({ status: 200, body: 'here' })
+    // One to an origin off the list is the result, with a note; nothing reaches that origin.
+    const body = json(await runHttpRequest(args({ url: `${url}/away` }), ctx))
+    expect(body.status).toBe(302)
+    expect(body.note).toMatch(new RegExp(`not followed: a redirect to ${other.url}, which is not on the allow list`))
+    expect(other.seen).toHaveLength(0)
+    // A list that cannot be read follows nothing to another origin.
+    const failing = await context({ onList: () => Promise.reject(new Error('settings down')) })
+    expect(json(await runHttpRequest(args({ url: `${url}/away` }), failing)).status).toBe(302)
+    expect(other.seen).toHaveLength(0)
+  })
 })
 
 describe('audit', () => {
@@ -510,6 +532,21 @@ describe('audit', () => {
     })
     const all = JSON.stringify(ctx.audit.entries)
     for (const leaked of ['secret-path', 'private', 'request-body-text', 'response-body-text']) expect(all).not.toContain(leaked)
+  })
+})
+
+describe('the audit tier of a GET (#1682)', () => {
+  it('is read on the allow list, outward off it or when the list cannot be read, and read with no list', async () => {
+    const { url } = await serve((_req, res) => res.end('ok'))
+    const tierOf = async (overrides: Partial<HttpRequestContext>) => {
+      const ctx = await context(overrides)
+      await runHttpRequest(args({ url }), ctx)
+      return ctx.audit.entries.map((e) => e.tier)
+    }
+    expect(await tierOf({ onList: async () => true })).toEqual(['read'])
+    expect(await tierOf({ onList: async () => false })).toEqual(['outward'])
+    expect(await tierOf({ onList: () => Promise.reject(new Error('settings down')) })).toEqual(['outward'])
+    expect(await tierOf({})).toEqual(['read'])
   })
 })
 

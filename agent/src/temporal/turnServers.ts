@@ -26,6 +26,7 @@ import type { LoadedPackage, PackagesForRun } from '../plugins/packages/install.
 import { type PackageServers, serverAccess } from '../plugins/packages/mcp.js'
 import { pluginTierResolver } from '../plugins/registry.js'
 import { browserGuard, type BrowserOriginsAccess } from '../browser/guard.js'
+import { httpOriginGuard } from '../harness/httpOrigins.js'
 import type { WorkspaceFiles } from '../workspace/store.js'
 import { localPackageServers, switchedOffServer } from './packageServers.js'
 import { connectHttp, connectInProcess, type TurnContext, type TurnServer, type TurnServers } from './turnTools.js'
@@ -201,6 +202,8 @@ export function turnServers(deps: TurnServerDeps): (context: TurnContext) => Pro
     if (http && httpAccess?.enabled && httpAccess.access !== 'off') {
       const httpTier = httpAccessTierOf(httpAccess.access)
       const fixedHttpTier = httpAccess.access
+      // The allow list judges a GET or HEAD only while its access is the default, its method's tier (#1682).
+      const httpOrigins = fixedHttpTier === undefined && deps.browserOrigins ? httpOriginGuard(deps.browserOrigins) : undefined
       let saved: SavedBodies
       if (context.flow) {
         const saveDir = path.join(http.saveRoot, context.session, 'http')
@@ -236,6 +239,7 @@ export function turnServers(deps: TurnServerDeps): (context: TurnContext) => Pro
                 ...(http.resolve ? { resolve: http.resolve } : {}),
                 ...(http.limits ? { limits: http.limits } : {}),
                 ...(http.allowPrivate ? { allowPrivate: true } : {}),
+                ...(httpOrigins ? { onList: httpOrigins.onList } : {}),
               }).instance,
           ),
         tierOf: (name, input) => httpTier(name, input) ?? 'outward',
@@ -247,6 +251,7 @@ export function turnServers(deps: TurnServerDeps): (context: TurnContext) => Pro
         // http_request's tier is its method's, unless its access is a tier; reading a saved body is always read.
         fixedTier: (name) => (name === HTTP_READ_TOOL_NAME ? 'read' : name === HTTP_TOOL_NAME ? fixedHttpTier : undefined),
         pinned: true,
+        ...(httpOrigins ? { guard: (name: string, input: unknown) => httpOrigins.check(name, input) } : {}),
       })
     }
     const problems = [...(forwarded?.problems ?? [])]

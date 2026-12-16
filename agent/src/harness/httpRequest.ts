@@ -34,7 +34,8 @@ import type { RiskTier, TierResolver } from './permissions.js'
 // carrying user:password.
 //
 // TIERS, by method (permissions.ts reads the call's input for this one tool):
-//   GET, HEAD                  read     runs at once
+//   GET, HEAD                  read     runs at once while its URL is on the allow list
+//                                       (httpOrigins.ts, #1682); outward when it is not
 //   POST, PUT, PATCH, DELETE   outward  parks for a human approval (#258),
 //                                       bound to the exact input
 //   any, with allow_private_host  outward, whatever its access tier (#8178)
@@ -109,7 +110,8 @@ const PAGE_DEFAULT_BYTES = 256 * 1024
 /**
  * The tier of an http tool call by its input, or undefined for any other tool.
  * GET and HEAD (and no method, which the schema defaults to GET) are `read`;
- * anything else, including a method the schema would refuse, is `outward`.
+ * anything else, including a method the schema would refuse, is `outward`. The allow
+ * list's guard (httpOrigins.ts) raises a GET or HEAD to a URL off the list to `outward`.
  */
 export function httpTierOf(toolName: string, input?: unknown): RiskTier | undefined {
   if (toolName === HTTP_READ_TOOL_NAME) return 'read'
@@ -150,7 +152,7 @@ const FORBIDDEN_HEADERS: ReadonlySet<string> = new Set([
 const CREDENTIAL_HEADERS: ReadonlySet<string> = new Set(['authorization', 'cookie', 'proxy-authorization'])
 
 export const HttpRequestInput = {
-  method: z.enum(METHODS).optional().describe('HTTP method (default GET); GET and HEAD to a public host run at once, the others wait for the user to approve'),
+  method: z.enum(METHODS).optional().describe('HTTP method (default GET); GET and HEAD to a site on the allow list run at once, the others wait for the user to approve'),
   url: z
     .string()
     .max(8192)
@@ -275,6 +277,23 @@ export type HttpRequestContext = {
   refusePrivate?: boolean | undefined
   /** Tests only: a GET or HEAD may reach a private or loopback host with no allow_private_host (their servers listen on loopback). */
   allowPrivate?: boolean | undefined
+  /**
+   * Whether the allow list matches a URL (#1682, httpOrigins.ts `onList`): a redirect to
+   * another origin off the list is not followed (its 3xx is the result, with a note), and a
+   * GET or HEAD off it is audited `outward`. Unset while http_request's access is a tier.
+   */
+  onList?: ((url: URL) => Promise<boolean>) | undefined
+}
+
+/** The tier an http request is audited at: its method's, and `outward` for a GET or HEAD off the allow list. */
+async function auditTier(method: string, allowPrivateHost: string | undefined, url: string, context: Pick<HttpRequestContext, 'onList'>): Promise<RiskTier> {
+  if (!READ_METHODS.has(method) || allowPrivateHost !== undefined) return 'outward'
+  if (!context.onList) return 'read'
+  try {
+    return (await context.onList(new URL(url))) ? 'read' : 'outward'
+  } catch {
+    return 'outward'
+  }
 }
 
 function contains(value: string, secrets: readonly string[]): boolean {
@@ -457,6 +476,7 @@ export async function exchange(args: HttpRequestArgs, context: Omit<HttpRequestC
   }
   for (let hop = 0; ; hop++) {
     const startedAt = new Date()
+    const tier = await auditTier(method, args.allow_private_host, url.href, context)
     const audited = (
       outcome: 'ok' | 'error' | 'refused',
       extra: { status?: number; size?: number; detail?: string; saved?: string },
@@ -468,7 +488,7 @@ export async function exchange(args: HttpRequestArgs, context: Omit<HttpRequestC
         actor: context.actor,
         sessionId: context.sessionId,
         turnId: context.turnId,
-        tier: READ_METHODS.has(method) && args.allow_private_host === undefined ? 'read' : 'outward',
+        tier,
         inputSummary: JSON.stringify({
           method,
           scheme: url.protocol.replace(/:$/, ''),
@@ -537,6 +557,17 @@ export async function exchange(args: HttpRequestArgs, context: Omit<HttpRequestC
       return { ok: false, reason: (err as Error).message }
     }
     const crossOrigin = next.origin !== url.origin
+    if (crossOrigin && context.onList && !(await context.onList(next).catch(() => false))) {
+      return {
+        ok: true,
+        url,
+        redirects,
+        hop: result,
+        audit: last,
+        note: `not followed: a redirect to ${next.origin}, which is not on the allow list; call ${HTTP_TOOL} with that URL to read it, and a person approves it`,
+        redirectTo: next.href,
+      }
+    }
     if (context.sameHostRedirects && next.host !== url.host) {
       return { ok: true, url, redirects, hop: result, audit: last, note: `not followed: a redirect to another host`, redirectTo: next.href }
     }
@@ -666,7 +697,7 @@ export async function runHttpRequest(
       actor: context.actor,
       sessionId: context.sessionId,
       turnId: context.turnId,
-      tier: READ_METHODS.has(args.method) && args.allow_private_host === undefined ? 'read' : 'outward',
+      tier: await auditTier(args.method, args.allow_private_host, args.url, context),
       inputSummary: JSON.stringify({ method: args.method, host }),
       outcome: 'refused',
       detail: safeDetail(problem, context.secrets()),
@@ -864,7 +895,9 @@ function signalOf(extra: unknown): AbortSignal | undefined {
 /** What the model reads of http_request, and the Tools and plugins page shows. */
 export const HTTP_TOOL_DESCRIPTION =
   'Make one HTTP request, like curl, to any http or https URL. ' +
-  'GET and HEAD run at once; POST, PUT, PATCH and DELETE wait for the user to approve that exact request. ' +
+  'GET and HEAD to a site on the allow list (Settings, the headless browser\'s "Opens without asking") run at once; ' +
+  'a GET or HEAD to any other site, and every POST, PUT, PATCH and DELETE, waits for the user to approve that exact request. ' +
+  'A redirect to another site that is not on the allow list is returned, not followed. ' +
   'A GET or HEAD to a private or loopback address (the local network, the cluster, localhost) is refused unless ' +
   'you name its host as allow_private_host; that request then waits for the user to approve it. ' +
   'Only the headers you give are sent. Returns the status, the response headers and the body ' +

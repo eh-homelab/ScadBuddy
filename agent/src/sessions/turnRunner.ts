@@ -53,6 +53,7 @@ import { poolRemainingUsd, recordMemoryActivity, SETTING_MODEL, systemAppend } f
 import { createTurnSlot, NO_TURN, slotHooks, slotHttpContext, slotWebContext, type TurnContext, type TurnSlot } from './turnSlot.js'
 import { nestedQueries } from '../builtins/nested.js'
 import { browserGuard } from '../browser/guard.js'
+import { httpOriginGuard } from '../harness/httpOrigins.js'
 import { loadAgentDefinitions } from '../harness/agentDefinitions.js'
 import { BUILTIN_SERVER, sessionBuiltinNote, sessionBuiltinServer } from '../builtins/server.js'
 import { sandboxShellTools, sandboxStarter, SHELL_BUILTINS, type ShellContext } from '../builtins/sandboxShell.js'
@@ -224,6 +225,7 @@ export class TurnRunner {
     'maxRetries',
     'tierOf',
     'browser',
+    'httpOrigins',
     'builtInPolicy',
     'live',
     'approvalGate',
@@ -289,6 +291,7 @@ export class TurnRunner {
     remotePlugins: 'plugins',
     disallowedTools: 'disabledTools', // a local package server's tools set off (#4757)
     browser: 'plugins', // judges the remote plugins' browser_* calls; reads the lists and approvals per call
+    httpOrigins: 'httpTier', // present only while http_request's access is its method's tier; reads the allow list per call
     memoryHooks: 'slot',
     traceHooks: 'slot',
     stderr: 'spawn', // a constant sink (fingerprint rule)
@@ -635,6 +638,8 @@ export class TurnRunner {
       // saved bodies live in Postgres, so any replica serves them (#2374), and it
       // never sees the turn's secrets except to refuse a request that carries one.
       if (httpAccess) httpTier = httpAccessTierOf(httpAccess.access)
+      // The allow list judges a GET or HEAD only while its access is the default, its method's tier (#1682).
+      const httpOrigins = httpAccess?.access === undefined ? httpOriginGuard(this.deps.browserOrigins) : undefined
       const http =
         this.deps.httpRequest && httpAccess?.enabled && httpAccess.access !== 'off'
           ? httpRequestServer(
@@ -650,6 +655,7 @@ export class TurnRunner {
                   ...(this.deps.httpRequest.resolve ? { resolve: this.deps.httpRequest.resolve } : {}),
                   ...(this.deps.httpRequest.limits ? { limits: this.deps.httpRequest.limits } : {}),
                   ...(this.deps.httpRequest.allowPrivate ? { allowPrivate: true } : {}),
+                  ...(httpOrigins ? { onList: httpOrigins.onList } : {}),
                 },
                 slot,
               ),
@@ -716,6 +722,7 @@ export class TurnRunner {
           sessionId: id,
           plugins: remotePlugins.map((p) => p.name),
         }),
+        ...(http && httpOrigins ? { httpOrigins } : {}),
         ...(builtIn ? { builtInPolicy: builtIn } : {}),
         ...(live ? { live } : {}),
         approvalGate: async (request) => {

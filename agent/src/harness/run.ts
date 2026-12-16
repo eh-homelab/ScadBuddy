@@ -40,6 +40,7 @@ import { type LineRedactor, lineRedactor } from './redactLines.js'
 import { TOOL_SEARCH, type ToolSearchMode, toolSearchEnv } from './toolSearch.js'
 import type { SystemPromptBase } from '../sessions/turnSettings.js'
 import type { BrowserGuard } from '../browser/guard.js'
+import type { HttpOriginGuard } from './httpOrigins.js'
 import type { BuiltInPolicy } from '../plugins/builtInTools.js'
 import type { HarnessPlugin } from '../plugins/forwarder.js'
 import { harnessToolName, pluginTierResolver, toolPrefix } from '../plugins/registry.js'
@@ -212,6 +213,11 @@ export type HarnessRun = {
    * page the browser reached that the lists do not let the model read.
    */
   browser?: BrowserGuard
+  /**
+   * The allow list's input guard on http_request (#1682, httpOrigins.ts): a GET or HEAD to a
+   * URL off the list is outward. Unset while http_request's access is a tier.
+   */
+  httpOrigins?: HttpOriginGuard
   /**
    * Settings › Tools & plugins' overrides of the built-in tools (#1953,
    * plugins/builtInTools.ts): raised tiers, applied over every other tier
@@ -505,9 +511,11 @@ function buildHarness(run: HarnessRun): { options: Options; stderr: LineRedactor
   const confine = run.nativeTools?.length
     ? confineGuard(run.cwd, sdkSessionId === undefined ? undefined : { configDir: claudeConfigDir(run.paths), sessionId: sdkSessionId })
     : undefined
+  const httpOrigins = run.httpOrigins
   const guard: InputGuard | undefined =
-    confine || browser
-      ? async (name, input) => (await confine?.(name, input)) ?? (browser ? browser.check(name, input) : undefined)
+    confine || browser || httpOrigins
+      ? async (name, input) =>
+          (await confine?.(name, input)) ?? (browser ? await browser.check(name, input) : undefined) ?? (httpOrigins ? httpOrigins.check(name, input) : undefined)
       : undefined
   const permission = makeCanUseTool(tierOf, run.onDecision, gate, guard, run.prepareApproval, run.live)
   const abort = new AbortController()

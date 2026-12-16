@@ -1911,8 +1911,13 @@ call (`agent/src/access/live.ts`), so `off` refuses a call in a turn under way.
   Link-local and cloud metadata addresses are always refused. If the pod must not reach
   something, an egress NetworkPolicy is the way to say so; see
   [security.md](security.md#http-request-tool-827).
-- `GET` and `HEAD` to a public host run at once; `POST`, `PUT`, `PATCH` and `DELETE` wait
-  for an approval in the UI.
+- `GET` and `HEAD` run at once only to a URL the headless browser's allow list matches
+  (Settings › Tools & plugins › Built-in, "Opens without asking", `browser_origins`; #1682,
+  [`agent/src/harness/httpOrigins.ts`](../../agent/src/harness/httpOrigins.ts)). A `GET` or
+  `HEAD` to any other URL, and every `POST`, `PUT`, `PATCH` and `DELETE`, waits for an
+  approval in the UI. A redirect to another origin off the list is not followed: the model
+  gets the redirect and calls again with its URL. This holds while http_request's access is
+  its default; an access set to a tier is that tier for every call.
 - Limits: 30 s per request by default (the model may ask for up to 120 s), 5
   redirects, 1 MiB inline and 20 MiB read. A binary body is a workspace file (§13,
   #2511), never base64 in the result. A longer text body is saved in

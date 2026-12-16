@@ -1157,7 +1157,16 @@ checked (`pinnedRequestOptions()` in
 between check and connect reaches nothing new. A redirect to a private host other than
 `allow_private_host` is refused.
 
-- **Tiers by method.** `GET` and `HEAD` to a public host are `read` and run at once; `POST`, `PUT`,
+- **Tiers by method and allow list.** `GET` and `HEAD` are `read` and run at once only to a
+  URL the headless browser's allow list matches (`browser_origins`, the rules in
+  [`agent/src/browser/origins.ts`](../../agent/src/browser/origins.ts)): an input guard
+  ([`agent/src/harness/httpOrigins.ts`](../../agent/src/harness/httpOrigins.ts), #1682)
+  makes any other `GET` or `HEAD` `outward` for that call, so it parks for a person's
+  approval as a write does, in a session turn (the permission seam) and in a durable or
+  flow call (`turn_tool_tier` and the call's own check, `turnTools.ts`). A redirect to
+  another origin off the list is not followed, and such a request is audited `outward`.
+  The guard applies while http_request's access is its default; an access a person set
+  is that tier for every call. `POST`, `PUT`,
   `PATCH` and `DELETE` are `outward` and park for a human approval bound to the exact
   input, like every outward tool. This is the one tool whose tier reads its input:
   `TierResolver` takes the call's input (`permissions.ts`), and `httpTierOf()` answers
@@ -1613,10 +1622,10 @@ From the merged code and PR bodies:
     headless browser is gone; Playwright MCP, added as a plugin, runs wherever it is
     deployed, and ScadBuddy does not limit what it opens
     ([A browser plugin](#a-browser-plugin-playwright-mcp)).
-13. **The `http_request` tool's `GET` to a public host needs no human** (#827, #8178;
-    [HTTP request tool](#http-request-tool-827)). Injected content can make the model
-    read any public URL and put data it already holds into a URL's query string. A
-    private or loopback host needs a person's approval of that call. The turn's own
+13. **The `http_request` tool's `GET` to a site on the allow list needs no human** (#827,
+    #8178, #1682; [HTTP request tool](#http-request-tool-827)). Injected content can make
+    the model read such a URL and put data it already holds into its query string. Any
+    other URL, and a private or loopback host, needs a person's approval of that call. The turn's own
     secrets are refused in any request, and every request is audited, but neither is a
     network boundary; an egress NetworkPolicy on the pod (eh-homelab/clusters#3182) is.
 

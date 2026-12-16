@@ -88,6 +88,11 @@ export function BrowserOriginsSetting() {
             <code>makerworld.com</code> (https only), all its subdomains as <code>*.example.com</code>, an exact origin
             such as <code>http://printer.lan:8080</code>, or an address range such as <code>10.0.0.0/8</code>.
           </p>
+          <p className="text-xs text-muted-foreground">
+            The assistant&rsquo;s web requests (<code>http_request</code>) use the &ldquo;Opens without asking&rdquo; list
+            too: they read a site on it at once, and ask you first for any other site, one on &ldquo;Never opens&rdquo;
+            included.
+          </p>
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-1.5">
               <Label htmlFor="browser-origins-allow" className="font-normal">
