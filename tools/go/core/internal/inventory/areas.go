@@ -9,7 +9,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/routes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/store"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 // Caller is the service caller the routes belong to: /api/v1/internal/crud/inventory/, scope

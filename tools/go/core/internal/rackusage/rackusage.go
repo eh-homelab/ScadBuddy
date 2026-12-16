@@ -19,7 +19,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/filamentids"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 const (

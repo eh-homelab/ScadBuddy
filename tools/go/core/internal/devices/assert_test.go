@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 // vectorsPath is the backend's fixture, which Python's tests read too.

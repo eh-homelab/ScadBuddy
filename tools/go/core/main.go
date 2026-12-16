@@ -84,7 +84,6 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/realtime"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/receiving"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/scan"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/secrets"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/sessions"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/stores"
@@ -96,6 +95,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/turns"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/unknowntrays"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/workspace"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 const (
