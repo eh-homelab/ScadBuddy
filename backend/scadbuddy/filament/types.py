@@ -107,14 +107,20 @@ _INHERITED: frozenset[str] = frozenset(
 )
 
 
+#: A printer row ScadBuddy reaches over its LAN link, as `PrinterRow.lan_linked` says.
+LAN_LINKED = (
+    "kind = 'physical' AND COALESCE(lan_host, '') <> '' AND COALESCE(lan_cert_sha256, '') <> ''"
+    " AND access_code_sealed IS NOT NULL"
+)
+
+
 @dataclass(frozen=True)
 class LinkedPrinter:
-    """A registry printer linked to a Bambuddy printer."""
+    """A registry printer ScadBuddy reaches over its LAN link (#7604)."""
 
     id: UUID
     name: str
     model: str | None
-    bambuddy_printer_id: int
 
 
 def k_value_key(row: Mapping[str, Any]) -> _KKey:
@@ -789,21 +795,12 @@ class SpoolTypeStore:
         return found
 
     def linked_printers(self) -> _Printers:
-        """Each registry printer linked to a Bambuddy printer, with its model (#6720)."""
+        """Each registry printer linked over the LAN, with its model (#6720, #7604)."""
         with self._pool.connection() as conn:
             rows = conn.execute(
-                "SELECT id, name, model, bambuddy_printer_id FROM printers"
-                " WHERE bambuddy_printer_id IS NOT NULL ORDER BY name, id"
+                f"SELECT id, name, model FROM printers WHERE {LAN_LINKED} ORDER BY name, id"
             ).fetchall()
-        return [
-            LinkedPrinter(
-                id=row["id"],
-                name=row["name"],
-                model=row["model"],
-                bambuddy_printer_id=row["bambuddy_printer_id"],
-            )
-            for row in rows
-        ]
+        return [LinkedPrinter(id=row["id"], name=row["name"], model=row["model"]) for row in rows]
 
     def linked_bb_spools(self, type_id: UUID) -> _Ids:
         """The Bambuddy spool ids the type's spools are linked to, the newest spool's

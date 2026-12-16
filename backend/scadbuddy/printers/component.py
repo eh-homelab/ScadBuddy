@@ -35,7 +35,7 @@ from scadbuddy.printers.address import lan_address
 from scadbuddy.printers.command_data import PrinterCommandData
 from scadbuddy.printers.lan import LanPrinter, fetch_cert_sha256
 from scadbuddy.printers.lan_models import LanReport
-from scadbuddy.printers.native import LanCommands
+from scadbuddy.printers.native import LanCommands, LanKTables
 from scadbuddy.printers.plate_clear_flow import plate_clear_flow
 from scadbuddy.printers.reports import PrinterReportStore
 from scadbuddy.printers.store import PrinterStore
@@ -150,6 +150,12 @@ class Printers:
             client_getter=lambda: self.core.print_runs.client,
             task_queue=self.core.settings.temporal_task_queue_bambuddy,
         )
+
+    @property
+    def k_tables(self) -> LanKTables:
+        """A printer's K table read over the LAN link, for the type profile fill and the
+        3DFP fetch's import (#7604)."""
+        return LanKTables(self.store, self.reports, self.lan_commands)
 
     def changed(self, printer_id: str) -> None:
         """Announce a write to ``printer_id``'s row (``printer.changed``)."""

@@ -991,10 +991,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `tests/fixtures/lan_command_histories/` in `tests/test_lan_command_replay.py`, so a change to
   its commands goes behind `workflow.patched`). It is a new workflow type: roll
   `scadbuddy-print` with `Recreate` (README, "A release that needs `Recreate`"). Routes:
-  `api/printer_kprofiles.py` and `api/printer_slots.py`. `BambuddyClient` keeps one call to a
-  printer's K table, the GET `k_profiles` that `filament/profile_fetch.py` reads, until #7604
-  (its `put_spool_k_profiles` is the filament sync's push of a spool's K values, not a printer
-  write).
+  `api/printer_kprofiles.py` and `api/printer_slots.py`. The type profile fill and the 3DFP
+  fetch read a printer's K table over the same link (#7604, `printers/native.py` `LanKTables`,
+  the `Printers.k_tables` property): only printers linked over the LAN
+  (`filament/types.py` `LAN_LINKED`) are read. `BambuddyClient` has no call to a printer's K
+  table; its `put_spool_k_profiles` is the filament sync's push of a spool's K values.
   `slicing/catalogue.py` and `slicing/values.py` give a native run the image's
   presets and a process preset's values in Bambuddy's shapes, with ScadBuddy's own
   filament and process presets as `local` `sb-<id>` refs (`Profiles.own`, #7176, #9991). No Bambuddy local
@@ -1126,8 +1127,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `docs/superpowers/plans/2026-11-20-filament-type-from-profile.md`: a type's empty print and
   drying values from its slicer profile, but not a drying value its subtype or material sets
   (a refresh offers it, R-6714-20); its linked Bambuddy spools' K values while it has none,
-  then each linked printer's K calibrations of a preset's `filament_id`, read with GET row by
-  row, into a key with no row or over an older `printer_calibration` row only,
+  then each LAN-linked printer's K calibrations of a preset's `filament_id`, read over
+  ScadBuddy's LAN link and validated entry by entry (#7604), into a key with no row or over an older `printer_calibration` row only,
   `SpoolTypeStore.add_k_values`, so a person's K value stands),
   `spools.py`
   (instances and tag bindings; every writer locks the tag before the spool; archive closes

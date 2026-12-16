@@ -636,9 +636,10 @@ and does not call Bambuddy.
 One write to a printer still goes through Bambuddy. The print dialog's tray-question
 answer (`BambuddyClient.assign_spool`, `POST /inventory/assignments`) places the spool at the
 tray in ScadBuddy and writes Bambuddy's assignment for a linked spool, after which Bambuddy
-configures the tray over MQTT. #7641 moves it. The K-profile read for the profile fill
-(`BambuddyClient.k_profiles`, `filament/profile_fetch.py`) also stays on Bambuddy until
-[#7604](https://github.com/eh-homelab/ScadBuddy/issues/7604).
+configures the tray over MQTT. #7641 moves it. The type profile fill and the 3DFP fetch read
+the printers' K tables over the LAN link too
+([#7604](https://github.com/eh-homelab/ScadBuddy/issues/7604), `printers/native.py`
+`LanKTables`), so they read only printers linked over the LAN.
 
 ### Unknown spools (#7143)
 
@@ -1634,7 +1635,7 @@ does not reach it on its own.
   - `bb_sync_*.py` and `bambuddy_pull.py`;
   - `profile_fetch.py`, `sb_presets.py` (ScadBuddy's presets) and
     `backend/scadbuddy/slicing/own_presets.py` (their refs, as the native slicer reads them);
-  - a printer's K-profiles: `backend/scadbuddy/printers/kprofiles.py` (the bodies and the LAN steps) and `backend/scadbuddy/api/printer_kprofiles.py` (over ScadBuddy's own LAN link, #7276); `BambuddyClient` has no printer K-profile write, slot command, slot preset or AMS label call any more (removed in #7276; it keeps the K-table read `k_profiles` that `profile_fetch.py` uses, until #7604, `put_spool_k_profiles` for the sync's spool K values, and `assign_spool` for the tray question, until #7641).
+  - a printer's K-profiles: `backend/scadbuddy/printers/kprofiles.py` (the bodies and the LAN steps) and `backend/scadbuddy/api/printer_kprofiles.py` (over ScadBuddy's own LAN link, #7276); `BambuddyClient` has no printer K-profile write, slot command, slot preset or AMS label call any more (removed in #7276; it keeps `put_spool_k_profiles` for the sync's spool K values, and `assign_spool` for the tray question, until #7641).
 - Unknown spools (#7143):
   - `tools/go/core/internal/unknowntrays` (list, rank, dismiss, and the print worker's block read);
   - `backend/scadbuddy/filament/unknown_tray_rows.py` (the rows and the block text) and `unknown_resolve.py` (the resolve activity);

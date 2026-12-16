@@ -18,10 +18,14 @@ from scadbuddy.core.settings import Settings
 from scadbuddy.filament.models import SpoolCreate
 from scadbuddy.filament.profile_fill import TypeFiller
 from scadbuddy.filament.spools import FilamentSpoolStore
+from scadbuddy.printers.component import PRINTERS, Printers
+from scadbuddy.printers.models import LanLink, PrinterCreate
 from tests.api.test_filament_purchasing import MISSING
 from tests.api.test_filament_purchasing import answer as go_answer_of
 from tests.api.test_send import API, configure
 from tests.filament.test_profile_fill import TREE
+from tests.filament.test_type_fill import FakeKTables
+from tests.printers.conftest import KEK
 from tests.support.inventory_core import install_go
 from tests.support.operations import press
 
@@ -232,10 +236,11 @@ def test_a_shown_row_s_source_and_type_id_are_ignored(client: TestClient) -> Non
     assert [(row["type_id"], row["source"]) for row in saved] == [(made["id"], "profile")]
 
 
-def _calibration(k: str) -> httpx.Response:
-    """Bambuddy printer 1's K table at 0.4 mm: one calibration of GFA05 on extruder 0."""
+def _calibration(k: str) -> dict[str, Any]:
+    """The printer's ``extrusion_cali_get`` reply at 0.4 mm: one calibration of GFA05 on
+    extruder 0."""
     row = {
-        "slot_id": 2,
+        "cali_idx": 2,
         "extruder_id": 0,
         "nozzle_id": "HS00-0.4",
         "nozzle_diameter": "0.4",
@@ -247,23 +252,26 @@ def _calibration(k: str) -> httpx.Response:
         "tray_id": 0,
         "setting_id": "SGFA05",
     }
-    return httpx.Response(200, json={"profiles": [row], "nozzle_diameter": "0.4"})
+    return {"command": "extrusion_cali_get", "nozzle_diameter": "0.4", "filaments": [row]}
 
 
 @respx.mock
-def test_a_put_that_changes_a_calibration_s_k_makes_it_a_person_s(client: TestClient) -> None:
+def test_a_put_that_changes_a_calibration_s_k_makes_it_a_person_s(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """R-6714-19, through the routes: a person's `PUT …/k-values` that changes only the K of
     a `printer_calibration` row tags it `person`, and a later fill, with the printer
     recalibrated, leaves it alone."""
     configure(client)
     state: AppState = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
-    with state.settings_store.pool.connection() as conn:
-        conn.execute(
-            "INSERT INTO printers (id, serial, name, model, bambuddy_printer_id)"
-            " VALUES (gen_random_uuid(), 'TEST00000006859', 'H2C', 'H2C', 1)"
-        )
-    table = respx.get(f"{API}/printers/1/kprofiles/")
-    table.mock(return_value=_calibration("0.020"))
+    printers = state.components.get(PRINTERS)
+    printers.store.kek = KEK
+    row = printers.store.create(PrinterCreate(serial="TEST00000006859", name="H2C", model="H2C"))
+    printers.store.link_lan(
+        row.id, LanLink(host="10.0.0.9", access_code="12345678"), cert_sha256="ab" * 32
+    )
+    table = FakeKTables(_calibration("0.020"))
+    monkeypatch.setattr(Printers, "k_tables", property(lambda _self: table))
     made = _type(client)
     # The first presets fill the type (R-6714-6), the printer's calibration with it.
     assert client.put(f"{TYPES}/{made['id']}/presets", json=SILK_04).status_code == 200
@@ -285,7 +293,7 @@ def test_a_put_that_changes_a_calibration_s_k_makes_it_a_person_s(client: TestCl
         k: v for k, v in first[0].items() if k not in same
     }
 
-    table.mock(return_value=_calibration("0.030"))
+    table.reply = _calibration("0.030")
     fill = client.post(f"{TYPES}/{made['id']}/fill-from-profile", json={})
     assert fill.status_code == 200, fill.text
     assert fill.json()["k_values"] == []

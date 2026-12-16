@@ -1,7 +1,7 @@
 """#6625 Task 3: the profile-fetch worker's CRUD routes and the import they end in. The
 worker uploads a run's preset files; the API holds them as blobs, makes them ScadBuddy's
 own presets (#7176), mirrors them to Bambuddy, and sets the type's presets and K values.
-Bambuddy is respx only."""
+Bambuddy is respx only; the printers' K tables are a fake LAN reader (#7604)."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 
 from scadbuddy.api.deps import STATE_ATTR, AppState
 from scadbuddy.auth.service_credentials import ServiceCredentialStore
+from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import profile_fetch
 from scadbuddy.filament.component import FILAMENT
 from scadbuddy.filament.models import (
@@ -48,9 +49,12 @@ from scadbuddy.filament.sb_presets import (
     likely_name,
 )
 from scadbuddy.orders.attachments import blob_path
-from scadbuddy.printers.component import PRINTERS
+from scadbuddy.printers.component import PRINTERS, Printers
+from scadbuddy.printers.models import LanLink, PrinterCreate
 from tests.api.test_send import API, configure
+from tests.filament.test_type_fill import FakeKTables
 from tests.filament.test_types import _body
+from tests.printers.conftest import KEK
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -59,7 +63,6 @@ EXPORT = Path(__file__).parents[1] / "profile_fetch" / "site" / "export-h2c-0.4.
 #: A real export (#7029; `tests/filament/test_profile_fetch.py` `REAL_EXPORT` says which).
 REAL_EXPORT = Path(__file__).parents[1] / "fixtures" / "3dfp" / "export-35902-h2c-0.4.json"
 NOZZLES = ["0.2", "0.4", "0.6", "0.8"]
-KPROFILES = re.compile(rf"{re.escape(API)}/printers/(\d+)/kprofiles/.*")
 
 
 def _state(client: TestClient) -> AppState:
@@ -98,6 +101,8 @@ class Fetch:
     run_id: UUID
     printer_id: str
     bearer: dict[str, str]
+    #: The printers' K tables, an empty table for every printer and nozzle by default.
+    k: FakeKTables
 
     def put(
         self,
@@ -151,17 +156,26 @@ def bearer_of(client: TestClient, caller: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {issued.token}"}
 
 
+def lan_printer(client: TestClient, serial: str, name: str, model: str) -> str:
+    """A registry printer linked over the LAN, whose K tables the import reads (#7604)."""
+    store = _state(client).components.get(PRINTERS).store
+    store.kek = KEK
+    row = store.create(PrinterCreate(serial=serial, name=name, model=model))
+    store.link_lan(row.id, LanLink(host="10.0.0.9", access_code="12345678"), cert_sha256="ab" * 32)
+    return row.id
+
+
 @pytest.fixture
-def fetch(client: TestClient) -> Fetch:
+def fetch(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> Fetch:
     configure(client)
     state = _state(client)
     pool = state.settings_store.pool
-    printer = state.components.get(PRINTERS).store.create_linked(
-        serial="31B598000000", name="H2C", model="H2C", bambuddy_printer_id=1
-    )
+    printer_id = lan_printer(client, "31B598000000", "H2C", "H2C")
+    k = FakeKTables()
+    monkeypatch.setattr(Printers, "k_tables", property(lambda _self: k))
     type_id = state.components.get(FILAMENT).types.create(_body(pool, tdfp_id=30173)).id
     run, _ = ProfileFetches(pool, lambda: NOZZLES).open(type_id, actor="person:test")
-    return Fetch(client, type_id, run.id, printer.id, bearer_of(client, "profile-fetch"))
+    return Fetch(client, type_id, run.id, printer_id, bearer_of(client, "profile-fetch"), k)
 
 
 def mirror(first_id: int = 101, status_code: int = 200) -> respx.Route:
@@ -206,12 +220,6 @@ def own_doc(fetch: Fetch, preset: dict[str, Any]) -> Any:
 
 def refs(fetch: Fetch) -> list[str]:
     return [p[2] for p in fetch.presets()]
-
-
-def no_k_profiles() -> respx.Route:
-    return respx.get(url__regex=KPROFILES.pattern).mock(
-        return_value=httpx.Response(200, json={"profiles": []})
-    )
 
 
 def put_all(fetch: Fetch, nozzles: list[str] = NOZZLES) -> list[bytes]:
@@ -364,7 +372,6 @@ def test_a_real_3dfp_export_is_kept_and_imported(fetch: Fetch) -> None:
     assert (entry["name"], kept["inherits"]) == (doc["name"], "")
 
     sent = mirror()
-    no_k_profiles()
     r = fetch.import_(
         [{"printer_model": "H2C", "nozzle": n, "reason": "x"} for n in ("0.2", "0.6", "0.8")]
     )
@@ -401,7 +408,6 @@ def test_import_makes_scadbuddy_presets_and_mirrors_them(fetch: Fetch) -> None:
     bodies = put_all(fetch)
     sent = mirror()
     imported = respx.post(f"{API}/local-presets/import")
-    no_k_profiles()
 
     r = fetch.import_()
 
@@ -441,7 +447,6 @@ def test_a_3dfp_import_commits_each_preset_it_wrote(fetch: Fetch) -> None:
     history.ensure_repo()
     put_all(fetch, ["0.4", "0.6"])
     mirror()
-    no_k_profiles()
     both = [{"printer_model": "H2C", "nozzle": n, "reason": "x"} for n in ("0.2", "0.8")]
 
     assert fetch.import_(both).status_code == 200
@@ -489,7 +494,6 @@ def test_the_first_presets_an_import_sets_fill_the_type(
     monkeypatch.setattr(TypeFiller, "fill", spy)
     put_all(fetch)
     mirror()
-    no_k_profiles()
     assert fetch.import_().status_code == 200
     assert asked == [[fetch.type_id]]
 
@@ -517,7 +521,6 @@ def test_a_filler_lookup_that_fails_after_the_commit_never_fails_the_import(
     _state(fetch.client).components.override(gone, _NoFiller())
     put_all(fetch)
     mirror()
-    no_k_profiles()
     with caplog.at_level("WARNING"):
         r = fetch.import_()
     assert r.status_code == 200, r.text
@@ -542,7 +545,6 @@ def test_the_preset_carries_no_site_gcode(fetch: Fetch) -> None:
     # otherwise.
     path.write_bytes(export(**GCODE, filament_notes=["tampered"]))
     mirror()
-    no_k_profiles()
     r = fetch.import_(
         [{"printer_model": "H2C", "nozzle": n, "reason": "x"} for n in ("0.2", "0.6", "0.8")]
     )
@@ -570,7 +572,6 @@ def test_a_refetch_of_changed_content_is_a_new_version_sent_in_place(fetch: Fetc
     the mirror rewrites Bambuddy's preset in place under the id spools and slots name."""
     [body] = put_all(fetch, ["0.4"])
     created = mirror(first_id=41)
-    no_k_profiles()
     assert fetch.import_(ONLY_04).status_code == 200
     [first] = own_presets(fetch)
     ref = refs(fetch)
@@ -609,7 +610,6 @@ def test_a_refetch_of_changed_content_is_a_new_version_sent_in_place(fetch: Fetc
 def test_a_refetch_of_the_same_content_changes_nothing(fetch: Fetch) -> None:
     [body] = put_all(fetch, ["0.4"])
     created = mirror(first_id=41)
-    no_k_profiles()
     assert fetch.import_(ONLY_04).status_code == 200
 
     _next_run(fetch)
@@ -629,7 +629,6 @@ def test_a_mirror_refusal_never_fails_the_import(fetch: Fetch) -> None:
     as it would have, and the next refresh sends it again."""
     put_all(fetch, ["0.4"])
     mirror(status_code=403)
-    no_k_profiles()
     r = fetch.import_(ONLY_04)
     assert r.status_code == 200, r.text
     assert (r.json()["status"], r.json()["presets"]) == ("partial", 1)
@@ -644,7 +643,6 @@ def test_no_mirror_when_the_setting_is_off(fetch: Fetch) -> None:
     configure(fetch.client, filament_preset_mirror=False)
     put_all(fetch, ["0.4"])
     sent = mirror()
-    no_k_profiles()
     assert fetch.import_(ONLY_04).status_code == 200
     assert sent.call_count == 0
     [preset] = own_presets(fetch)
@@ -668,7 +666,6 @@ def test_the_types_own_temperatures_win(fetch: Fetch) -> None:
     )
     assert fetch.put(body).status_code == 204
     mirror()
-    no_k_profiles()
     r = fetch.import_(ONLY_04)
     assert r.status_code == 200, r.text
     [preset] = own_presets(fetch)
@@ -727,7 +724,6 @@ def test_a_silk_types_preset_takes_a_silks_temperature_and_cooling(fetch: Fetch)
     _subtype(fetch, "Dual Silk")
     assert fetch.put(export(**SILK_EXPORT)).status_code == 204
     mirror()
-    no_k_profiles()
     r = fetch.import_(ONLY_04)
     assert r.status_code == 200, r.text
     [preset] = own_presets(fetch)
@@ -757,7 +753,6 @@ def test_a_silk_with_only_its_subtypes_top_raises_the_range_to_it(fetch: Fetch) 
     _subtype(fetch, "Dual Silk", type_range=(None, None), subtype_max=235)
     assert fetch.put(export(**SILK_EXPORT)).status_code == 204
     mirror()
-    no_k_profiles()
     r = fetch.import_(ONLY_04)
     assert r.status_code == 200, r.text
     [preset] = own_presets(fetch)
@@ -782,7 +777,6 @@ def test_a_silk_prints_at_least_at_its_types_own_low(fetch: Fetch) -> None:
     _subtype(fetch, "Dual Silk", type_range=(230, None), subtype_max=220)
     assert fetch.put(export(**SILK_EXPORT)).status_code == 204
     mirror()
-    no_k_profiles()
     r = fetch.import_(ONLY_04)
     assert r.status_code == 200, r.text
     [preset] = own_presets(fetch)
@@ -802,7 +796,6 @@ def test_a_silk_lowers_3dfps_range_low_above_its_top(fetch: Fetch) -> None:
     _subtype(fetch, "Dual Silk", type_range=(None, None), subtype_max=195)
     assert fetch.put(export(**SILK_EXPORT)).status_code == 204
     mirror()
-    no_k_profiles()
     r = fetch.import_(ONLY_04)
     assert r.status_code == 200, r.text
     [preset] = own_presets(fetch)
@@ -825,7 +818,6 @@ def test_a_silk_lowers_3dfps_range_low_above_its_types_own_high(fetch: Fetch) ->
     _subtype(fetch, "Dual Silk", type_range=(None, 195))
     assert fetch.put(export(**SILK_EXPORT)).status_code == 204
     mirror()
-    no_k_profiles()
     r = fetch.import_(ONLY_04)
     assert r.status_code == 200, r.text
     [preset] = own_presets(fetch)
@@ -848,7 +840,6 @@ def test_a_silk_with_no_top_keeps_3dfps_temperatures(fetch: Fetch) -> None:
     _subtype(fetch, "Dual Silk", type_range=(None, None))
     assert fetch.put(export(**SILK_EXPORT)).status_code == 204
     mirror()
-    no_k_profiles()
     r = fetch.import_(ONLY_04)
     assert r.status_code == 200, r.text
     [preset] = own_presets(fetch)
@@ -870,7 +861,6 @@ def test_a_plain_types_preset_keeps_3dfps_temperature_and_cooling(fetch: Fetch) 
     _subtype(fetch, "Matte")
     assert fetch.put(export(**SILK_EXPORT)).status_code == 204
     mirror()
-    no_k_profiles()
     r = fetch.import_(ONLY_04)
     assert r.status_code == 200, r.text
     [preset] = own_presets(fetch)
@@ -883,7 +873,6 @@ def test_a_plain_types_preset_keeps_3dfps_temperature_and_cooling(fetch: Fetch) 
 def test_a_missing_key_makes_the_run_partial(fetch: Fetch) -> None:
     put_all(fetch, ["0.4", "0.6", "0.8"])
     mirror()
-    no_k_profiles()
     reason = "3DFP offers no 0.2 mm nozzle for H2C"
     r = fetch.import_([{"printer_model": "H2C", "nozzle": "0.2", "reason": reason}])
     assert r.status_code == 200, r.text
@@ -909,7 +898,6 @@ def test_a_file_named_as_another_preset_is_not_made_a_second_one(fetch: Fetch) -
         )
     put_all(fetch)
     mirror()
-    no_k_profiles()
 
     r = fetch.import_()
 
@@ -961,7 +949,6 @@ def test_a_refetch_renamed_to_a_taken_name_keeps_the_presets_name(fetch: Fetch) 
     that name to Bambuddy."""
     [body] = put_all(fetch, ["0.4"])
     mirror(first_id=41)
-    no_k_profiles()
     assert fetch.import_(ONLY_04).status_code == 200
     [first] = own_presets(fetch)
     taken = _manual(fetch, "Taken PLA+")
@@ -991,7 +978,6 @@ def test_a_kept_name_is_taken_once_it_is_free(fetch: Fetch) -> None:
     the same file once no other preset has it."""
     put_all(fetch, ["0.4"])
     mirror(first_id=41)
-    no_k_profiles()
     assert fetch.import_(ONLY_04).status_code == 200
     [first] = own_presets(fetch)
     taken = _manual(fetch, "Taken PLA+")
@@ -1037,7 +1023,6 @@ def test_a_name_taken_after_the_guess_is_kept_and_written_again(
     presets hold each entry once, and the version and its document hold the kept name."""
     bodies = put_all(fetch, ["0.2", "0.4"])
     mirror(first_id=41)
-    no_k_profiles()
     assert fetch.import_(BOTH_OTHERS).status_code == 200
     first = {p["nozzle_diameter"]: p for p in own_presets(fetch)}
     _next_run(fetch)
@@ -1101,7 +1086,6 @@ def test_a_name_that_keeps_moving_skips_that_preset_and_imports_the_rest(
     here) stays as it was too."""
     bodies = put_all(fetch, ["0.2", "0.4"])
     mirror(first_id=41)
-    no_k_profiles()
     assert fetch.import_(BOTH_OTHERS).status_code == 200
     first = {p["nozzle_diameter"]: p for p in own_presets(fetch)}
     own_02, own_04 = first["0.2"], first["0.4"]
@@ -1193,7 +1177,7 @@ def _second_type(fetch: Fetch, **over: Any) -> Fetch:
     types = state.components.get(FILAMENT).types
     type_id = types.create(_body(pool, code="PLA-TWO", tdfp_id=30173, **over)).id
     run, _ = ProfileFetches(pool, lambda: NOZZLES).open(type_id, actor="person:test")
-    return Fetch(fetch.client, type_id, run.id, fetch.printer_id, fetch.bearer)
+    return Fetch(fetch.client, type_id, run.id, fetch.printer_id, fetch.bearer, fetch.k)
 
 
 @respx.mock
@@ -1203,7 +1187,6 @@ def test_a_second_type_of_the_same_file_takes_the_first_types_preset(fetch: Fetc
     second preset can have its name."""
     [body] = put_all(fetch, ["0.4"])
     mirror()
-    no_k_profiles()
     assert fetch.import_(ONLY_04).status_code == 200
     [first] = own_presets(fetch)
 
@@ -1227,7 +1210,6 @@ def test_a_refetch_of_a_shared_preset_names_the_other_types(fetch: Fetch) -> Non
     (`_same_file`) says that type slices with the new version too."""
     [body] = put_all(fetch, ["0.4"])
     mirror(first_id=41)
-    no_k_profiles()
     assert fetch.import_(ONLY_04).status_code == 200
     [first] = own_presets(fetch)
     second = _second_type(fetch)
@@ -1260,7 +1242,6 @@ def test_a_second_type_with_other_values_says_which_preset_has_the_name(fetch: F
     do."""
     put_all(fetch, ["0.4"])
     mirror()
-    no_k_profiles()
     assert fetch.import_(ONLY_04).status_code == 200
     [first] = own_presets(fetch)
 
@@ -1302,15 +1283,19 @@ def test_other_keys_are_kept(fetch: Fetch) -> None:
     )
     put_all(fetch)
     mirror()
-    no_k_profiles()
     assert fetch.import_().status_code == 200
     assert ("X1C", "0.4", "7", "mine") in fetch.presets()
     assert len(fetch.presets()) == 5
 
 
+def _table(*rows: dict[str, Any]) -> dict[str, Any]:
+    """A printer's ``extrusion_cali_get`` reply."""
+    return {"command": "extrusion_cali_get", "filaments": list(rows)}
+
+
 def _profile(filament_id: str, k: str, slot: int = 5, extruder: int = 0) -> dict[str, Any]:
     return {
-        "slot_id": slot,
+        "cali_idx": slot,
         "extruder_id": extruder,
         "nozzle_id": "HS00-0.4",
         "nozzle_diameter": "0.4",
@@ -1324,31 +1309,24 @@ def _profile(filament_id: str, k: str, slot: int = 5, extruder: int = 0) -> dict
 @respx.mock
 def test_k_values_need_an_exact_non_gf_match(fetch: Fetch) -> None:
     state = _state(fetch.client)
-    other = state.components.get(PRINTERS).store.create_linked(
-        serial="31B598000001", name="H2C 2", model="H2C", bambuddy_printer_id=2
-    )
+    other = lan_printer(fetch.client, "31B598000001", "H2C 2", "H2C")
     bodies = [export("0.2", filament_id="GFL99"), export("0.4"), export("0.6"), export("0.8")]
     for nozzle, body in zip(NOZZLES, bodies, strict=True):
         assert fetch.put(body, nozzle=nozzle).status_code == 204
     mirror()
-    tables = {
-        "0.2": httpx.Response(200, json={"profiles": [_profile("GFL99", "0.03")]}),
-        "0.4": httpx.Response(
-            200, json={"profiles": [_profile("P1a2b3c4", "0.025"), _profile("GFA00", "0.04")]}
-        ),
-        "0.6": httpx.Response(
-            200,
-            json={"profiles": [_profile("P1a2b3c4", "0.02"), _profile("P1a2b3c4", "0.03", 6)]},
-        ),
-        "0.8": httpx.Response(502, json={"detail": "printer offline"}),
+    tables: dict[str, Any] = {
+        "0.2": _table(_profile("GFL99", "0.03")),
+        "0.4": _table(_profile("P1a2b3c4", "0.025"), _profile("GFA00", "0.04")),
+        "0.6": _table(_profile("P1a2b3c4", "0.02"), _profile("P1a2b3c4", "0.03", 6)),
+        "0.8": ApiError(502, "printer offline", code="printer_no_answer"),
     }
 
-    def answer(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/printers/2/kprofiles/"):
-            return httpx.Response(403, json={"detail": "Forbidden"})
-        return tables[request.url.params["nozzle_diameter"]]
+    def answer(printer_id: str, nozzle: str) -> Any:
+        if printer_id == other:
+            return ApiError(409, "H2C 2 is not linked over the LAN", code="not_lan_linked")
+        return tables[nozzle]
 
-    respx.get(url__regex=KPROFILES.pattern).mock(side_effect=answer)
+    fetch.k.answer = answer
 
     r = fetch.import_()
 
@@ -1369,7 +1347,7 @@ def test_k_values_need_an_exact_non_gf_match(fetch: Fetch) -> None:
     assert any("0.8" in n and "H2C" in n for n in notes), notes
     # 0.2's preset has a Bambu system id: no printer is asked for it.
     assert sum(1 for n in notes if "H2C 2" in n) == 3, notes
-    assert other.id != fetch.printer_id
+    assert other != fetch.printer_id
 
 
 def _k_row(fetch: Fetch, printer_id: str, nozzle: str, k: str, extruder: int = 0) -> TypeKValue:
@@ -1402,15 +1380,14 @@ def _seed_k(fetch: Fetch, rows: list[tuple[TypeKValue, str]]) -> None:
             )
 
 
-def _k_table_answer(request: httpx.Request) -> httpx.Response:
+def _k_table_answer(printer_id: str, nozzle: str) -> Any:
     """The H2C's K table: 0.4 matches the fetched preset, 0.8 does not answer, the rest
     hold no match."""
-    nozzle = request.url.params["nozzle_diameter"]
     if nozzle == "0.8":
-        return httpx.Response(502, json={"detail": "printer offline"})
+        return ApiError(502, "printer offline", code="printer_no_answer")
     if nozzle == "0.4":
-        return httpx.Response(200, json={"profiles": [_profile("P1a2b3c4", "0.025")]})
-    return httpx.Response(200, json={"profiles": []})
+        return _table(_profile("P1a2b3c4", "0.025"))
+    return _table()
 
 
 @respx.mock
@@ -1422,9 +1399,7 @@ def test_a_stale_k_value_of_a_fetched_key_is_removed_and_named(fetch: Fetch) -> 
     printer calibration set is never removed."""
     state = _state(fetch.client)
     types = state.components.get(FILAMENT).types
-    x1c = state.components.get(PRINTERS).store.create_linked(
-        serial="31B598000002", name="X1C", model="X1C", bambuddy_printer_id=3
-    )
+    x1c = lan_printer(fetch.client, "31B598000002", "X1C", "X1C")
     _seed_k(
         fetch,
         [
@@ -1432,7 +1407,7 @@ def test_a_stale_k_value_of_a_fetched_key_is_removed_and_named(fetch: Fetch) -> 
             (_k_row(fetch, fetch.printer_id, "0.4", "0.05", extruder=1), "profile_fetch"),  # gone
             (_k_row(fetch, fetch.printer_id, "0.4", "0.04"), "profile_fetch"),  # matched: replaced
             (_k_row(fetch, fetch.printer_id, "0.8", "0.06"), "profile_fetch"),  # K table failed
-            (_k_row(fetch, x1c.id, "0.4", "0.07"), "profile_fetch"),  # not fetched: kept
+            (_k_row(fetch, x1c, "0.4", "0.07"), "profile_fetch"),  # not fetched: kept
             (_k_row(fetch, fetch.printer_id, "0.2", "0.08", extruder=1), "person"),  # kept
             (_k_row(fetch, fetch.printer_id, "0.6", "0.09"), "printer_calibration"),  # kept
             (_k_row(fetch, fetch.printer_id, "0.6", "0.01", extruder=1), "profile"),  # kept
@@ -1442,7 +1417,7 @@ def test_a_stale_k_value_of_a_fetched_key_is_removed_and_named(fetch: Fetch) -> 
     for nozzle, body in zip(NOZZLES, bodies, strict=True):
         assert fetch.put(body, nozzle=nozzle).status_code == 204
     mirror()
-    respx.get(url__regex=KPROFILES.pattern).mock(side_effect=_k_table_answer)
+    fetch.k.answer = _k_table_answer
 
     r = fetch.import_()
 
@@ -1454,7 +1429,7 @@ def test_a_stale_k_value_of_a_fetched_key_is_removed_and_named(fetch: Fetch) -> 
     assert kept == {
         (fetch.printer_id, 0, "0.4"): (Decimal("0.0250"), "profile_fetch"),
         (fetch.printer_id, 0, "0.8"): (Decimal("0.0600"), "profile_fetch"),
-        (x1c.id, 0, "0.4"): (Decimal("0.0700"), "profile_fetch"),
+        (x1c, 0, "0.4"): (Decimal("0.0700"), "profile_fetch"),
         (fetch.printer_id, 1, "0.2"): (Decimal("0.0800"), "person"),
         (fetch.printer_id, 0, "0.6"): (Decimal("0.0900"), "printer_calibration"),
         (fetch.printer_id, 1, "0.6"): (Decimal("0.0100"), "profile"),
@@ -1486,7 +1461,7 @@ def test_a_fetch_keeps_a_k_value_it_did_not_set(fetch: Fetch, source: str, why: 
     _seed_k(fetch, [(_k_row(fetch, fetch.printer_id, "0.4", "0.04"), source)])
     put_all(fetch)
     mirror()
-    respx.get(url__regex=KPROFILES.pattern).mock(side_effect=_k_table_answer)
+    fetch.k.answer = _k_table_answer
 
     r = fetch.import_()
 
@@ -1504,7 +1479,6 @@ def test_a_fetch_keeps_a_k_value_it_did_not_set(fetch: Fetch, source: str, why: 
 def test_import_twice_with_one_key_imports_once(fetch: Fetch) -> None:
     put_all(fetch)
     sent = mirror()
-    no_k_profiles()
     first = fetch.import_()
     again = fetch.import_()
     assert (first.status_code, again.status_code) == (200, 200)
@@ -1520,28 +1494,27 @@ def test_import_twice_with_one_key_imports_once(fetch: Fetch) -> None:
 @respx.mock
 def test_a_retried_import_of_an_imported_run_calls_bambuddy_no_more(fetch: Fetch) -> None:
     """R-F2: a run already ``imported`` answers its stored outcome, under its first key or
-    another one, and Bambuddy is not asked anything again."""
+    another one, and neither Bambuddy nor a printer is asked anything again."""
     put_all(fetch)
     mirror()
-    no_k_profiles()
     first = fetch.import_()
     assert first.json()["status"] == "imported"
-    calls = respx.calls.call_count
+    calls, reads = respx.calls.call_count, len(fetch.k.calls)
     for key in ("k1", "k2"):
         again = fetch.import_(key=key)
         assert (again.status_code, again.json()) == (200, first.json())
-    assert respx.calls.call_count == calls
+    assert (respx.calls.call_count, len(fetch.k.calls)) == (calls, reads)
 
 
-def _slow_k_tables(reached: threading.Event, release: threading.Event) -> respx.Route:
+def _slow_k_tables(fetch: Fetch, reached: threading.Event, release: threading.Event) -> None:
     """The printers' K tables, the import's one slow step: the first read waits."""
 
-    async def slow(request: httpx.Request) -> httpx.Response:
+    async def slow(printer_id: str, nozzle: str) -> dict[str, Any]:
         reached.set()
         await asyncio.to_thread(release.wait, 30)
-        return httpx.Response(200, json={"profiles": []})
+        return _table()
 
-    return respx.get(url__regex=KPROFILES.pattern).mock(side_effect=slow)
+    fetch.k.answer = slow
 
 
 @respx.mock
@@ -1560,7 +1533,7 @@ def test_two_concurrent_imports_of_a_run_write_once(
     monkeypatch.setattr(TypeFiller, "fill", no_fill)
     put_all(fetch)
     reached, release = threading.Event(), threading.Event()
-    tables = _slow_k_tables(reached, release)
+    _slow_k_tables(fetch, reached, release)
     mirror()
     replies: dict[str, Any] = {}
 
@@ -1572,7 +1545,7 @@ def test_two_concurrent_imports_of_a_run_write_once(
     assert reached.wait(30)
     second = threading.Thread(target=call, args=("second",))
     second.start()
-    # Long enough for an unlocked second request to reach Bambuddy as well.
+    # Long enough for an unlocked second request to read the K tables as well.
     second.join(timeout=1.5)
     release.set()
     first.join(timeout=60)
@@ -1581,7 +1554,7 @@ def test_two_concurrent_imports_of_a_run_write_once(
     assert replies["second"].status_code == 200, replies["second"].text
     assert replies["second"].json() == replies["first"].json()
     assert replies["first"].json()["status"] == "imported"
-    assert tables.call_count == 4
+    assert len(fetch.k.calls) == 4
     assert [p["version"] for p in own_presets(fetch)] == [1, 1, 1, 1]
 
 
@@ -1590,7 +1563,7 @@ def test_a_waiting_import_holds_no_pool_connection(
     fetch: Fetch, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """R-PR3: a request that finds the run's import lease held waits with no pooled
-    connection (it polls with short statements), and the holder holds none while Bambuddy
+    connection (it polls with short statements), and the holder holds none while a printer
     takes its time. Each checkout of the pool is timed: over the wait, no one checkout
     covers more than half of it (a held connection would cover all of it). The longest,
     not the sum: on a slow runner the short polls add up to more than the wait (#7593)."""
@@ -1619,7 +1592,7 @@ def test_a_waiting_import_holds_no_pool_connection(
                 held.append((began, time.monotonic()))
 
     monkeypatch.setattr(pool, "connection", timed)
-    _slow_k_tables(reached, release)
+    _slow_k_tables(fetch, reached, release)
     mirror()
     replies: dict[str, Any] = {}
 
@@ -1640,13 +1613,13 @@ def test_a_waiting_import_holds_no_pool_connection(
     first = threading.Thread(target=call, args=("first",))
     first.start()
     assert reached.wait(30)
-    # The holder now waits on Bambuddy with no checkout, so every new one is the waiter's.
+    # The holder now waits on the K table read with no checkout, so every new one is the waiter's.
     seen = polls()
     second = threading.Thread(target=call, args=("second",))
     second.start()
     # The window opens at the waiter's first poll: on a loaded runner its request can take
     # longer than the window to reach the lease at all (#8010).
-    # 20 s, well inside the holder's own 30 s wait on Bambuddy (`_slow_k_tables`), so the
+    # 20 s, well inside the holder's own 30 s wait on the K table read (`_slow_k_tables`), so the
     # window below opens while the waiter still waits (#8104).
     assert until(lambda: polls() > seen, time.monotonic() + 20), "the waiting import never polled"
 
@@ -1683,7 +1656,6 @@ def test_an_expired_lease_is_claimed(fetch: Fetch, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(profile_fetch, "LEASE_POLL_SECONDS", 0.05)
     put_all(fetch)
     mirror()
-    no_k_profiles()
     fetch.rows(
         "UPDATE filament_profile_fetches SET import_lease_until = now() + interval '1 second'"
         " WHERE id = %s RETURNING id",
@@ -1719,11 +1691,9 @@ def test_failed_ends_the_run_with_its_reason(fetch: Fetch) -> None:
 # -- the import fans out to the type's spools (R-T9-3) ---------------------------------------
 
 
-def _k_table(request: httpx.Request) -> httpx.Response:
+def _k_table(printer_id: str, nozzle: str) -> dict[str, Any]:
     """One K row, for the 0.4 nozzle, that the fetched preset matches."""
-    if request.url.params["nozzle_diameter"] == "0.4":
-        return httpx.Response(200, json={"profiles": [_profile("P1a2b3c4", "0.025")]})
-    return httpx.Response(200, json={"profiles": []})
+    return _table(_profile("P1a2b3c4", "0.025")) if nozzle == "0.4" else _table()
 
 
 def _edits(fetch: Fetch, spool_id: UUID) -> list[Any]:
@@ -1768,7 +1738,7 @@ def test_an_import_writes_edited_on_spools_that_inherit(
     before = {s: len(_edits(fetch, s)) for s in (heir, own)}
     put_all(fetch)
     mirror()
-    respx.get(url__regex=KPROFILES.pattern).mock(side_effect=_k_table)
+    fetch.k.answer = _k_table
 
     r = fetch.import_()
 
@@ -1791,7 +1761,6 @@ def test_an_import_writes_edited_on_spools_that_inherit(
 def test_an_import_that_changes_nothing_writes_no_event(fetch: Fetch) -> None:
     bodies = put_all(fetch)
     mirror()
-    no_k_profiles()
     assert fetch.import_().status_code == 200
     spools = _state(fetch.client).components.get(FILAMENT).spools
     heir = spools.create(SpoolCreate(type_id=fetch.type_id), actor="ann").id

@@ -51,7 +51,6 @@ from temporalio.api.enums.v1 import TaskQueueType
 from temporalio.client import Client
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 
-from scadbuddy.bambuddy.client import BambuddyClient, client_for
 from scadbuddy.bambuddy.models import KProfile
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.tracing import traced_transaction
@@ -74,8 +73,9 @@ from scadbuddy.filament.sb_presets import (
     name_holder_on,
     version_on,
 )
-from scadbuddy.filament.types import SpoolTypeStore, list_edit
+from scadbuddy.filament.types import LAN_LINKED, SpoolTypeStore, list_edit
 from scadbuddy.orders.attachments import keep_file, read_blob
+from scadbuddy.printers.native import PrinterKTables
 from scadbuddy.profile_fetch.wire import (
     FETCH_WORKFLOW,
     MAX_FILE_BYTES,
@@ -897,9 +897,8 @@ async def import_run(
             if lease is None:
                 return None, None, None, []
             printers = conn.execute(
-                "SELECT id, name, model, bambuddy_printer_id FROM printers"
-                " WHERE bambuddy_printer_id IS NOT NULL AND model IS NOT NULL"
-                " ORDER BY name, id"
+                f"SELECT id, name, model FROM printers WHERE {LAN_LINKED}"
+                " AND model IS NOT NULL ORDER BY name, id"
             ).fetchall()
         return None, row, lease, printers
 
@@ -1138,14 +1137,12 @@ async def _import(
             None if current is None else await _changed_keys(own, current, named.document(name))
         )
         ending.writes.append(_Write(f, named, changed))
-    settings = await asyncio.to_thread(state.settings_store.load)
-    if printers and settings.bambuddy_url:
-        # K values are the printers' calibrations, read through Bambuddy (Decision 12).
-        try:
-            async with client_for(settings) as client:
-                await _k_values(client, ending, row["type_id"], ending.writes, printers)
-        except ApiError as error:
-            ending.notes.append(f"no K values were read from Bambuddy: {error.detail}")
+    if printers:
+        from scadbuddy.printers.component import PRINTERS
+
+        # K values are the printers' calibrations (Decision 12), read over the LAN (#7604).
+        k_tables = state.components.get(PRINTERS).k_tables
+        await _k_values(k_tables, ending, row["type_id"], ending.writes, printers)
     ending.missing = [
         MissingKey(printer_model=m, nozzle_diameter=n, reason=r)
         for (m, n), r in sorted(missing.items())
@@ -1500,7 +1497,7 @@ async def _read_blob(state: AppState, key: str) -> bytes:
 
 
 async def _k_values(
-    client: BambuddyClient,
+    k_tables: PrinterKTables,
     ending: _Ending,
     type_id: UUID,
     writes: list[_Write],
@@ -1522,14 +1519,14 @@ async def _k_values(
                 ending.k_scope[(printer_id, f.nozzle)] = label
                 continue
             try:
-                rows = await client.k_profiles(printer["bambuddy_printer_id"], f.nozzle)
+                table = await k_tables.read(str(printer_id), f.nozzle)
             except ApiError as error:
                 ending.notes.append(
                     f"{label} did not give its {f.nozzle} mm K table: {error.detail}"
                 )
                 continue
             ending.k_scope[(printer_id, f.nozzle)] = label
-            ending.k_values.extend(_matched(type_id, printer_id, f.nozzle, filament_id, rows))
+            ending.k_values.extend(_matched(type_id, printer_id, f.nozzle, filament_id, table.rows))
 
 
 #: Why a fetch kept a K row of a key it fetched, by the row's ``source`` (Decision 127).

@@ -52,7 +52,13 @@ from scadbuddy.printers.lan_commands import (
     extrusion_cali_set,
 )
 from scadbuddy.printers.models import PrinterRow
-from scadbuddy.printers.native import LanCommands, command_response, lan_row, live_status
+from scadbuddy.printers.native import (
+    K_FEATURE,
+    LanCommands,
+    command_response,
+    lan_row,
+    live_status,
+)
 from scadbuddy.printers.store import printer_uuid
 from scadbuddy.workflows.lan_command import LanCommandKind
 from scadbuddy.workflows.print_models import LAN_REPLY_WAIT_READ, LAN_REPLY_WAIT_WRITE
@@ -62,7 +68,7 @@ router = APIRouter(prefix="/printers", tags=["printers"])
 PATH = "/{printer_id}/kprofiles"
 #: The placeholder ``sequence_id`` of a builder's payload: ``lan_command`` replaces it.
 SEQ = "0"
-FEATURE = "K-profiles"
+FEATURE = K_FEATURE
 COMMAND = (
     " ScadBuddy reaches the printer over its own LAN link, so the printer must be linked over"
     " the LAN (409 `not_lan_linked`) and heard from lately (409 `printer_offline`). 404 for an"
