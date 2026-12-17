@@ -40,9 +40,14 @@ its route, recorded by `tests/api/test_flow_prompt.py`), with `prompt_expired` (
 `timeout_s` ended it) and `prompted_twice` (two prompts at once); `people_only` on #7471's (an
 open `wait_for_human` and a people-only prompt at once); `waited_task` on #8062's (a
 `wait_for_human` that opened a task, answered through `POST /tasks/{id}/answer`, recorded by
-`tests/api/test_flow_prompt.py`). `answered`, `waited_open` and `people_only` hold
+`tests/api/test_flow_prompt.py`); `prompt_block_ended` on #9889's (a `prompt(block=...)`
+whose print block ended, so the call raised `BlockEnded`, recorded by
+`tests/flows/test_prompt.py::test_a_block_bound_prompt_ends_when_its_block_ends`, #9927).
+`answered`, `waited_open` and `people_only` hold
 `wait_for_human` calls from before #8062: their tests no longer record, as they now run the
-patched workflow. Never re-record them.
+patched workflow. Never re-record them. `first_step_retried` on #10346's (a script the
+sandbox's watchdog stopped before any step, run again after each wait of
+`FIRST_STEP_RETRIES` until it returned, recorded by `test_first_step_retried`, #10570).
 Their payloads are sealed under `flows_support.Keys`, a key derived from each subject.
 """
 
@@ -64,7 +69,7 @@ from scadbuddy.workflows.flows_client import connect_flows, harness_plugins
 from scadbuddy.workflows.payload_codec import flows_converter
 from scadbuddy.workflows.project import ProjectWorkflow
 from scadbuddy.workflows.projects_worker import projects_runner, projects_worker, warm_sandbox
-from tests.flows.flows_support import Flows, Keys, script
+from tests.flows.flows_support import Flows, Keys, script, stopped_until_retried, stops
 
 HISTORIES = Path(__file__).parent.parent / "fixtures" / "project_workflow_histories"
 NAMES = [
@@ -89,6 +94,8 @@ NAMES = [
     "prompted_twice",
     "people_only",
     "waited_task",
+    "first_step_retried",
+    "prompt_block_ended",
 ]
 RECORD = os.environ.get("SCADBUDDY_RECORD_HISTORIES") == "1"
 
@@ -285,3 +292,15 @@ async def test_a_run_outlives_its_worker_with_each_step_once(
         await _record(flows, "restarted", run_id)
     assert run.status == "succeeded"
     assert [(s.seq, s.status) for s in run.steps] == [(1, "succeeded"), (2, "succeeded")]
+
+
+@pytest.mark.requires_temporal
+@pytest.mark.requires_postgres
+async def test_first_step_retried(flows: Flows) -> None:
+    """A first try stopped before any step, then a try after a wait that returns
+    (#10346, `FIRST_STEP_RETRY_PATCH`)."""
+    run_id = await flows.start(stopped_until_retried())
+    assert (await flows.finished(run_id)).result == "result: 'ran'"
+    # A try the watchdog stopped, so the history holds the retry (#10601).
+    assert await stops(flows, run_id)
+    await _record(flows, "first_step_retried", run_id)

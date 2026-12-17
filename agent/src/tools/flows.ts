@@ -136,8 +136,9 @@ export const flowTools: Tool[] = [
       'with the optional `role` (such as label), the field also offers its photos to pick, and the answer is still the attachment id, ' +
       'shown later with an image block of that entity; ' +
       "a `context` item of one key may be a block: entity ('<kind>:<ref>'), text, image ({entity, attachment_id}), table ({columns, rows}), " +
-      "checklist (a list of texts), expect ({weight_g, tolerance_g}), camera ({printer, start}) or print_labels (1 to 30 of 'spool:<id or S-code>' " +
-      "and 'location:<id or L-code>': a Print label button that prints them on the saved label queue); `place` is the code of the station that shows the task, " +
+      "checklist (a list of texts), expect ({weight_g, tolerance_g}), camera ({printer, start}), print_labels (1 to 30 of 'spool:<id or S-code>' " +
+      "and 'location:<id or L-code>': a Print label button that prints them on the saved label queue) or write_tag ('location:<id or L-code>': " +
+      "a Write tag button that writes that place's NFC tag from the person's phone); `place` is the code of the station that shows the task, " +
       "a location's code such as L-7 (l7 is stored as L-7); `assignee` names who the task is for and limits no one; " +
       'both with no limit unless `timeout_s` (at least 10 s; then a TimeoutError) sets one, and answered by a person; ' +
       "with people_only False the user's setting flow_answerers or the run's grant may also let an assistant answer, " +

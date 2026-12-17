@@ -209,4 +209,33 @@ describe('waiting requests by Web Push (#6399)', () => {
     await dispatcher(store, [], read).pass()
     expect(claims.sort()).toEqual(['task:k1 -> push:b1', 'task:k2 -> push:b1'])
   })
+
+  it("carries a task's camera still by name, never its bytes (#9925)", async () => {
+    const still = { printer_id: 'p1', name: `camera_still-${'a'.repeat(64)}`, mediaType: 'image/jpeg' }
+    const fetch = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            requests: [
+              { id: 'task:k3', reason: 'task', since: new Date().toISOString(), task_id: 'k3', run_id: 'r3', still },
+              { id: 'task:k4', reason: 'task', since: new Date().toISOString(), task_id: 'k4', run_id: 'r4', still: { printer_id: 'p1' } },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json', 'x-scadbuddy-crud': '1' } },
+        ),
+      )
+    const [shot, half] = await crudGrantRequests({ baseUrl: 'http://api.test', fetch: fetch as typeof globalThis.fetch })()
+    expect(pushPayload(shot!)).toEqual({
+      request_id: 'task:k3',
+      session_id: null,
+      reason: 'task',
+      task_id: 'k3',
+      run_id: 'r3',
+      still_printer_id: 'p1',
+      still_name: still.name,
+      still_media_type: 'image/jpeg',
+    })
+    // A still that names no blob is none.
+    expect(pushPayload(half!)).toEqual({ request_id: 'task:k4', session_id: null, reason: 'task', task_id: 'k4', run_id: 'r4' })
+  })
 })

@@ -156,12 +156,22 @@ def table_of(reply: dict[str, Any], nozzle_diameter: str) -> KProfileTable:
     diameter dropped, as Bambuddy's ``_parse_kprofile_entries`` does (L7392-L7438):
     https://github.com/maziggy/bambuddy/blob/d3be761f3bd0b6bac78045dc53599331d64c3672/backend/app/services/bambu_mqtt.py#L7392-L7438
     The reply is the printer's, so an entry whose numbers do not parse, or that the model
-    refuses, is dropped too, never a 500.
+    refuses, is dropped too, never a 500 (`table_rows` counts them).
     """
+    profiles, _ = table_rows(reply, nozzle_diameter)
+    return KProfileTable(profiles=profiles, nozzle_diameter=nozzle_diameter)
+
+
+def table_rows(reply: dict[str, Any], nozzle_diameter: str) -> tuple[list[KProfile], int]:
+    """`table_of`'s rows, and how many entries of the nozzle diameter it dropped because
+    they were not an object, their numbers did not parse or the model refused them (the
+    type profile fill says how many, #7604)."""
     entries = reply.get("filaments")
     profiles: list[KProfile] = []
+    skipped = 0
     for entry in entries if isinstance(entries, list) else []:
         if not isinstance(entry, dict):
+            skipped += 1
             continue
         diameter = str(entry.get("nozzle_diameter") or nozzle_diameter)
         if diameter != nozzle_diameter:
@@ -181,9 +191,10 @@ def table_of(reply: dict[str, Any], nozzle_diameter: str) -> KProfileTable:
                 tray_id=int(entry.get("tray_id", -1)),
             )
         except (TypeError, ValueError):  # a pydantic ValidationError is a ValueError
+            skipped += 1
             continue
         profiles.append(profile)
-    return KProfileTable(profiles=profiles, nozzle_diameter=nozzle_diameter)
+    return profiles, skipped
 
 
 def new_setting_id() -> str:

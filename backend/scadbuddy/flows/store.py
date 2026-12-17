@@ -119,6 +119,15 @@ class GrantStateError(Exception):
         self.grant = grant
 
 
+class GrantRefusedError(Exception):
+    """The grant a run would inherit names what its own version may not be granted
+    (#9866): ``problems`` say which rules."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
 class HopMovedError(Exception):
     """The parked call is no longer at the hop the decision was made for (#2482): the
     starter session's hop ended, or a person decided it first."""
@@ -529,6 +538,7 @@ class FlowStore:
         requested_by: dict[str, Any],
         *,
         approved: bool,
+        refuse: Callable[[GrantSpec], list[str]] | None = None,
     ) -> Grant | None:
         """The grant run `run_id`, started from run `parent_run_id`, inherits (#4252,
         orders spec §7.2): `grants.inherited` of the parent's grant. `approved` (the caller
@@ -537,9 +547,10 @@ class FlowStore:
         request a person decides. Either way it names the parent's (`parent_grant_id`): a
         requested one a person approves is in force only while the parent's is too. None
         when the parent has no grant in force; the existing
-        one when the run has one already."""
+        one when the run has one already. `GrantRefusedError`, with nothing written, when
+        `refuse` finds problems in the spec the run would inherit (#9866)."""
         return await asyncio.to_thread(
-            self._inherit_grant, run_id, parent_run_id, order_id, requested_by, approved
+            self._inherit_grant, run_id, parent_run_id, order_id, requested_by, approved, refuse
         )
 
     async def get_grant(self, run_id: str) -> Grant | None:
@@ -646,6 +657,7 @@ class FlowStore:
         order_id: str | None,
         requested_by: dict[str, Any],
         approved: bool,
+        refuse: Callable[[GrantSpec], list[str]] | None,
     ) -> Grant | None:
         with self._pool.connection() as conn, conn.transaction():
             # Under the parent's lock, as a revocation takes it: wholly before or after.
@@ -653,6 +665,9 @@ class FlowStore:
             if parent is None or not self._chain_in_force(conn, parent):
                 return None
             spec = inherited(parent.spec, order_id, approved=approved)
+            problems = refuse(spec) if refuse is not None else []
+            if problems:
+                raise GrantRefusedError(problems)
             row = conn.execute(
                 "INSERT INTO flow_grants (id, run_id, status, spec, requested_by, approved_by,"
                 " approved_at, expires_at, parent_grant_id)"

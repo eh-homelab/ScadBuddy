@@ -1250,6 +1250,7 @@ class SettingsPatch(BaseModel):
     lan_queue_when_busy: bool | None = None
     camera_print_lead_seconds: int | None = Field(default=None, ge=0, le=3600)
     camera_print_tail_seconds: int | None = Field(default=None, ge=0, le=3600)
+    camera_timelapse_fps: int | None = Field(default=None, ge=1, le=120)
     #: #7333: ``null`` keeps all footage (or every print's video) until a reset.
     camera_footage_retention_seconds: int | None = Field(
         default=None, ge=86400, le=int(RETENTION_MAX_SECONDS)

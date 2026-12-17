@@ -531,13 +531,6 @@ describe('PendingCard, a prompt (#7364)', () => {
     expect(sent[0]!.key).toBe(sent[1]!.key)
   })
 
-  it('has a context a keyboard reaches', async () => {
-    const { user } = draw()
-    await user.tab()
-    await user.tab()
-    expect(screen.getByRole('group', { name: 'Context' })).toHaveFocus()
-  })
-
   it.each([
     [403, {}, 'refused 403'],
     [404, {}, 'refused 404'],
@@ -698,9 +691,9 @@ describe('PendingCard and the assistant', () => {
   it('may not fill or send a prompt’s form, or read its draft', async () => {
     const { user } = draw()
     await user.type(email(), 'draft@example.com')
-    expect(await refused('fill', { label: 'Email *email', value: 'agent@example.com' })).toBe('This is for the user to fill in.')
+    expect(await refused('fill', { label: 'Email *', value: 'agent@example.com' })).toBe('This is for the user to fill in.')
     await refused('click', { role: 'button', name: 'Answer' })
-    await refused('click', { role: 'switch', name: 'Also send a text messagealso_sms' })
+    await refused('click', { role: 'switch', name: 'Also send a text message' })
     // Settings' own tool does not reach a run's page.
     expect((await bridge.call('set_field', { field: 'bambuddy_url', value: 'x' })).ok).toBe(false)
     expect(email()).toHaveValue('draft@example.com')

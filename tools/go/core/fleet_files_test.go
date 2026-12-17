@@ -17,8 +17,8 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 // A session's files (#8612, internal/fleet/files.go): fleetd writes transcripts and session

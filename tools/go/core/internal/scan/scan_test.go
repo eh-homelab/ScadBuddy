@@ -35,8 +35,8 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/codes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 func TestMain(m *testing.M) { testdb.Main(m) }

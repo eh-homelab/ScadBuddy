@@ -24,8 +24,8 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 // The tests of backend/tests/crud/test_crud_agent_workspace.py that cover the routes of

@@ -1,4 +1,4 @@
-import { API_BASE, request } from './client'
+import { API_BASE, ApiError, request, requestWithStatus } from './client'
 
 /**
  * #7329 — print recordings: each job a printer's LAN report showed, whoever started it, and
@@ -75,6 +75,66 @@ export function produceVideo(id: string, bounds: { from?: string; to?: string } 
   })
 }
 
+/** The video file's download: a presigned GET served as an attachment. */
+export type VideoDownload = { url: string; expires_at: string; bytes: number; filename: string }
+
+/** The pause between two asks while the recorders make the file (a test shortens it). */
+export const exportFollow = { intervalMs: 3000, maxWaitMs: 3 * 3600_000 }
+
+/**
+ * #10490 — the video as one MP4. The recorders copy its segments into one file once
+ * (`POST …/video.mp4`, `tools/go/core/internal/printrecordings/export.go`); each ask waits
+ * on the server, then answers 202 while the file is made, so this asks again until it is.
+ */
+export async function videoDownload(
+  id: string,
+  { signal, now = Date.now }: { signal?: AbortSignal; now?: () => number } = {},
+): Promise<VideoDownload> {
+  const until = now() + exportFollow.maxWaitMs
+  for (;;) {
+    const answer = await requestWithStatus<VideoDownload | { status: 'building' }>(
+      `/prints/recordings/${seg(id)}/video.mp4`,
+      { method: 'POST', signal },
+    )
+    if (answer.status !== 202) return answer.body as VideoDownload
+    if (now() > until) throw new Error('The video file took too long to make. Try again.')
+    await pause(exportFollow.intervalMs, signal)
+  }
+}
+
+/** The pause between two reads of a timelapse being made (a test shortens it). */
+export const timelapseFollow = { intervalMs: 5000 }
+
+/**
+ * #7331 — makes the recording's timelapse: one frame per layer change, at the toolhead's park
+ * where the footage shows one (`POST …/timelapse`, core's workflow `PrintTimelapse`). It
+ * answers the recording, with `timelapse_status` `pending` once a run starts, or as it is when
+ * its timelapse is made and `again` is false. The file becomes the recording's attachment of
+ * role `timelapse` (`print_recording:<id>`).
+ */
+export function makeTimelapse(id: string, again = false): Promise<PrintRecording> {
+  return request<PrintRecording>(`/prints/recordings/${seg(id)}/timelapse`, {
+    method: 'POST',
+    body: JSON.stringify(again ? { again: true } : {}),
+  })
+}
+
+/** A wait that an abort ends at once, with the signal's reason. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted()
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop)
+      resolve()
+    }, ms)
+    const stop = () => {
+      clearTimeout(timer)
+      reject(signal?.reason)
+    }
+    signal?.addEventListener('abort', stop, { once: true })
+  })
+}
+
 export function getFootage(printerId: string, from: Date, to: Date): Promise<Footage> {
   const query = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() })
   return request<Footage>(`/prints/footage/${seg(printerId)}?${query}`)
@@ -103,3 +163,44 @@ export function rewindUrl(printerId: string, from: Date, now = Date.now()): { sr
     open,
   }
 }
+
+/**
+ * #9925 — a printer's camera still: one JPEG of ScadBuddy's own footage, which the recorders
+ * make from the printer's newest segment and core keeps as a blob
+ * (`tools/go/core/internal/printrecordings/still.go`). Named by its blob, never its bytes.
+ */
+export type CameraStill = { name: string; mediaType: string; taken_at: string }
+
+/** The printer's newest still, or null when it has none. */
+export async function latestStill(printerId: string): Promise<CameraStill | null> {
+  try {
+    return await request<CameraStill>(`/printers/${seg(printerId)}/camera/still`)
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null
+    throw error
+  }
+}
+
+/**
+ * Asks for a still of the printer's newest footage: the still once made, `making` while the
+ * recorders still make it, or `no_footage` when ScadBuddy is not recording the printer now.
+ */
+export async function takeStill(
+  printerId: string,
+): Promise<{ still: CameraStill } | { status: 'making' } | { status: 'no_footage' }> {
+  try {
+    const answer = await requestWithStatus<CameraStill>(`/printers/${seg(printerId)}/camera/still`, { method: 'POST' })
+    return answer.status === 202 ? { status: 'making' } : { still: answer.body }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) return { status: 'no_footage' }
+    throw error
+  }
+}
+
+/** The still's bytes, for an <img>. */
+export function stillUrl(printerId: string, name: string): string {
+  return `${API_BASE}/printers/${seg(printerId)}/camera/stills/${seg(name)}`
+}
+
+/** How a page waits for a still the recorders still make: a read each interval, so many times (a test shortens it). */
+export const stillFollow = { intervalMs: 3000, reads: 10 }

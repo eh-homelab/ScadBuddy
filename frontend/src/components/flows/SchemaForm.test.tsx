@@ -46,12 +46,12 @@ describe('SchemaForm (#7364)', () => {
       day: { type: 'string', format: 'date' },
       at: { type: 'string', format: 'date-time' },
     })
-    expect(screen.getByLabelText('day')).toHaveAttribute('type', 'date')
-    expect(screen.getByLabelText('at')).toHaveAttribute('type', 'datetime-local')
+    expect(screen.getByLabelText('Day')).toHaveAttribute('type', 'date')
+    expect(screen.getByLabelText('At')).toHaveAttribute('type', 'datetime-local')
     expect(press().closest('form')).toHaveAttribute('novalidate')
     await user.type(screen.getByLabelText(/^Email/), 'jo@host')
-    fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-07-01' } })
-    fireEvent.change(screen.getByLabelText('at'), { target: { value: '2026-07-01T09:30' } })
+    fireEvent.change(screen.getByLabelText('Day'), { target: { value: '2026-07-01' } })
+    fireEvent.change(screen.getByLabelText('At'), { target: { value: '2026-07-01T09:30' } })
     await user.click(press())
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(onSubmit.mock.calls[0]![0]).toEqual({
@@ -73,9 +73,9 @@ describe('SchemaForm (#7364)', () => {
     await user.click(press())
     expect(onSubmit).toHaveBeenLastCalledWith({ copies: 2, also_sms: false })
     await user.click(screen.getByRole('radio', { name: 'blue' }))
-    await user.type(screen.getByRole('spinbutton', { name: /size/ }), '1.5')
-    await user.type(screen.getByRole('textbox', { name: /tags/ }), 'a{Enter}b')
-    await user.click(screen.getByRole('switch', { name: /also_sms/ }))
+    await user.type(screen.getByRole('spinbutton', { name: /Size/ }), '1.5')
+    await user.type(screen.getByRole('textbox', { name: /Tags/ }), 'a{Enter}b')
+    await user.click(screen.getByRole('switch', { name: /Also sms/ }))
     await user.click(press())
     expect(onSubmit).toHaveBeenLastCalledWith({ colour: 'blue', copies: 2, size: 1.5, tags: ['a', 'b'], also_sms: true })
   })
@@ -94,14 +94,14 @@ describe('SchemaForm (#7364)', () => {
       { note: { type: 'string', default: 'hello' }, name: { type: 'string', default: 'Jo' }, other: { type: 'string', default: '' } },
       { required: ['name'] },
     )
-    const note = screen.getByLabelText('note')
+    const note = screen.getByLabelText('Note')
     expect(note).not.toHaveAccessibleDescription()
-    expect(screen.getByLabelText('other')).not.toHaveAccessibleDescription()
+    expect(screen.getByLabelText('Other')).not.toHaveAccessibleDescription()
     await user.clear(note)
     expect(note).toHaveAccessibleDescription('Left empty, this is hello.')
     await user.click(press())
     expect(onSubmit).toHaveBeenLastCalledWith({ name: 'Jo' })
-    const name = screen.getByLabelText(/^name/)
+    const name = screen.getByLabelText(/^Name/)
     expect(name).toHaveAttribute('aria-required', 'true')
     await user.clear(name)
     await user.click(press())
@@ -111,7 +111,7 @@ describe('SchemaForm (#7364)', () => {
 
   it('does not send a value the browser could not read', async () => {
     const { user, onSubmit } = draw({ at: { type: 'string', format: 'date-time' } })
-    const at = screen.getByLabelText<HTMLInputElement>('at')
+    const at = screen.getByLabelText<HTMLInputElement>('At')
     // A date with no time: the browser's value is empty, and it says the input is bad.
     Object.defineProperty(at, 'validity', { value: { badInput: true } })
     await user.click(press())
@@ -121,18 +121,18 @@ describe('SchemaForm (#7364)', () => {
 
   it('says a number it could not read must be a number', async () => {
     const { user, onSubmit } = draw({ size: { type: 'number' }, copies: { type: 'integer' } }, { required: ['copies'] })
-    for (const name of ['size', 'copies']) {
+    for (const name of ['Size', 'Copies']) {
       Object.defineProperty(screen.getByRole('spinbutton', { name: new RegExp(name) }), 'validity', { value: { badInput: true } })
     }
     await user.click(press())
-    expect(screen.getByRole('spinbutton', { name: /size/ })).toHaveAccessibleDescription('A number')
-    expect(screen.getByRole('spinbutton', { name: /copies/ })).toHaveAccessibleDescription('A whole number')
+    expect(screen.getByRole('spinbutton', { name: /Size/ })).toHaveAccessibleDescription('A number')
+    expect(screen.getByRole('spinbutton', { name: /Copies/ })).toHaveAccessibleDescription('A whole number')
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
   it('names the line the person typed, not the item sent, and keeps it through an edit', async () => {
     const { user, again, onSubmit } = draw({ tags: { type: 'array', items: { type: 'string', format: 'email' } } })
-    const tags = screen.getByRole('textbox', { name: /tags/ })
+    const tags = screen.getByRole('textbox', { name: /Tags/ })
     await user.type(tags, 'a{Enter}{Enter}b{Enter}c')
     await user.click(press())
     expect(onSubmit).toHaveBeenLastCalledWith({ tags: ['a', 'b', 'c'] })
@@ -144,7 +144,7 @@ describe('SchemaForm (#7364)', () => {
 
   it('says what an emptied date-time becomes in local time', async () => {
     const { user } = draw({ at: { type: 'string', format: 'date-time', default: '2026-12-01T17:30:00Z' } })
-    const at = screen.getByLabelText('at')
+    const at = screen.getByLabelText('At')
     await user.clear(at)
     expect(at).toHaveAccessibleDescription(`Left empty, this is ${new Date('2026-12-01T17:30:00Z').toLocaleString()}.`)
   })
@@ -166,7 +166,7 @@ describe('SchemaForm (#7364)', () => {
       tags: { type: 'array', items: { type: 'string', format: 'email' } },
     })
     await user.type(screen.getByLabelText(/^Email/), 'jo')
-    await user.type(screen.getByRole('textbox', { name: /tags/ }), 'a')
+    await user.type(screen.getByRole('textbox', { name: /Tags/ }), 'a')
     again([
       { field: 'tags/1', message: 'not a valid email' },
       { field: 'email', message: 'not a valid email' },
@@ -177,7 +177,7 @@ describe('SchemaForm (#7364)', () => {
     expect(email).toHaveValue('jo')
     expect(email).toHaveFocus()
     expect(email).toHaveAccessibleDescription('not a valid email; is shorter than 6 characters')
-    expect(screen.getByRole('textbox', { name: /tags/ })).toHaveAccessibleDescription('One per line. Line 2: not a valid email')
+    expect(screen.getByRole('textbox', { name: /Tags/ })).toHaveAccessibleDescription('One per line. Line 2: not a valid email')
     // A name the form does not draw has no place of its own.
     expect(screen.getByRole('alert')).toHaveTextContent('gone: is odd')
   })
@@ -257,7 +257,7 @@ describe('SchemaForm (#7364)', () => {
     const { user, onSubmit } = draw({ where: { type: 'object', title: 'Where' }, note: { type: 'string' } })
     expect(screen.getByText('Where')).toBeInTheDocument()
     expect(screen.getByText('This field cannot be answered here.')).toBeInTheDocument()
-    await user.type(screen.getByLabelText('note'), 'hi')
+    await user.type(screen.getByLabelText('Note'), 'hi')
     await user.click(press())
     expect(onSubmit).toHaveBeenCalledWith({ note: 'hi' })
   })

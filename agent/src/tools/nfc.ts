@@ -220,7 +220,51 @@ async function recordRead(ctx: ToolContext, dump: DeviceTagDump, tap: boolean): 
   return (await ok(ctx.backend.POST('/api/v1/filament/tags/reads', { body, signal: ctx.signal }), 'record the tag read')) as Recorded
 }
 
-/** Start a device call. Undefined when core says the phone is no longer in front (409 `offline`): the job then. */
+/** A record as core's nfc.write takes it: the app's wire record (core devices `ndef.go`). */
+type WireRecord = { recordType: string; mediaType?: string; lang?: string; encoding?: string; text?: string; hex?: string }
+
+const EXTERNAL_TYPE = /^[a-z0-9][a-z0-9.-]{0,62}:[A-Za-z0-9_.-]{1,63}$/
+
+/** The text a record's bytes hold, or undefined when they are not valid text in that encoding. */
+function textOf(hex: string, encoding: string): string | undefined {
+  try {
+    return new TextDecoder(encoding, { fatal: true }).decode(Buffer.from(hex, 'hex'))
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The record as core's nfc.write takes it, or undefined when that shape cannot carry it (an `id`, a
+ * smart poster, a text that is not valid in its encoding): the /scan page's job writes those. A
+ * text record's `data_hex` is its text in its encoding, a URL record's its URL in UTF-8, as the
+ * page writes them (frontend `lib/webNfc.ts` `toInit`).
+ */
+export function wireRecord(record: z.infer<typeof RECORD>): WireRecord | undefined {
+  if (record.id) return undefined
+  const type = record.record_type
+  const hex = record.data_hex.toLowerCase()
+  if (type === 'empty') return { recordType: type }
+  if (type === 'url' || type === 'absolute-url') {
+    const text = textOf(hex, 'utf-8')
+    return text === undefined ? undefined : { recordType: type, text }
+  }
+  if (type === 'text') {
+    const named = record.encoding?.toLowerCase() ?? 'utf-8'
+    const utf16 = named === 'utf-16' || named === 'utf-16be' || named === 'utf-16le'
+    if (!utf16 && named !== 'utf-8') return undefined
+    const text = textOf(hex, named === 'utf-16le' ? 'utf-16le' : utf16 ? 'utf-16be' : 'utf-8')
+    if (text === undefined) return undefined
+    return { recordType: type, ...(record.lang ? { lang: record.lang } : {}), ...(utf16 ? { encoding: 'utf-16' } : {}), text }
+  }
+  if (type === 'mime') return record.media_type ? { recordType: type, mediaType: record.media_type, hex } : undefined
+  return EXTERNAL_TYPE.test(type) ? { recordType: type, hex } : undefined
+}
+
+/**
+ * Start a device call. Undefined when core says the phone is no longer in front (409 `offline`),
+ * or refuses an `nfc.write`'s records (422 `bad_args`, core devices `ndef.go` `parseRecord`): the job then.
+ */
 async function startCall(
   ctx: ToolContext,
   phone: Phone,
@@ -233,7 +277,9 @@ async function startCall(
     body: { method, ...(args ? { args } : {}), timeout_s: Math.min(timeout_s, DEVICE_MAX_TIMEOUT_S), on_behalf_of: phone.who },
     signal: ctx.signal,
   })
-  if (answer.response.status === 409 && (answer.error as DeviceProblem | undefined)?.reason === 'offline') return undefined
+  const reason = (answer.error as DeviceProblem | undefined)?.reason
+  if (answer.response.status === 409 && reason === 'offline') return undefined
+  if (method === 'nfc.write' && answer.response.status === 422 && reason === 'bad_args') return undefined
   const { data } = await deviceOk(Promise.resolve(answer), `call ${method} on device ${phone.id}`)
   return data as { call_id: string; pending_action_id?: string }
 }
@@ -321,7 +367,9 @@ async function writeByPhone(
   records: z.infer<typeof RECORD>[],
   timeout_s: number,
 ): Promise<PhoneOutcome | undefined> {
-  const started = await startCall(ctx, phone, 'nfc.write', { records }, timeout_s)
+  const wire = records.map(wireRecord)
+  if (wire.some((one) => one === undefined)) return undefined
+  const started = await startCall(ctx, phone, 'nfc.write', { records: wire }, timeout_s)
   if (!started) return undefined
   const base = { via: 'device' as const, device_id: phone.id, call_id: started.call_id }
   if (started.pending_action_id) {
@@ -451,7 +499,8 @@ export const nfcTools = [
       'tag again. Else it fails and the tag keeps its data (on the app, `overwrite_not_confirmed`, or ' +
       '`overwrite_not_tapped` when they pressed "Write over it" but did not tap the tag again). A flow run, or a ' +
       'session a flow run started or sent the ' +
-      "turn of, cannot call it: its approval is a person's, the approval or the Arm on the page.",
+      "turn of, cannot call it: its approval is a person's, the approval or the Arm on the page. A record the app " +
+      'cannot take (one with an `id`, a smart poster, a text not valid in its encoding) is written through the page.',
     input: z.object({ records: z.array(RECORD).min(1).max(16), timeout_s: TIMEOUT }),
     risk: 'outward',
     // docs/superpowers/specs/2026-11-23-web-nfc-tags-design.md, Constraints: "The person's

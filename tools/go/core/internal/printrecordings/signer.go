@@ -68,6 +68,11 @@ type CameraSigner struct {
 	Client client.Client
 	Queue  string
 	Key    []byte
+	// WorkflowQueue is core's library-run queue, where PrintTimelapse runs, and LibraryQueue
+	// the API's library queue, where its attach step runs (timelapse.go). Empty, no
+	// timelapse starts.
+	WorkflowQueue string
+	LibraryQueue  string
 
 	// signBatch replaces the sealed activity, for a test.
 	signBatch func(ctx context.Context, keys []string) (signed, error)

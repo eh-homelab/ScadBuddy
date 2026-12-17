@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NoReturn
@@ -282,14 +282,21 @@ def clock() -> _Clock:
     return _Clock()
 
 
-@pytest.fixture
-async def deps(
-    projection: JobProjection, paths: DataPaths, clock: _Clock
+#: The try and outage bound of `deps` (#10697). The test's render CRUD server runs on a
+#: thread that shares the GIL with the test: on a loaded runner one accept took past the
+#: client's default try timeout, the activity ran again, and the test counted two
+#: accepts. It stays under the accept's own `pipelines.SHORT`.
+PATIENT_BOUND = 50.0
+
+
+@asynccontextmanager
+async def _worker_deps(
+    projection: JobProjection, paths: DataPaths, clock: _Clock, **bounds: float
 ) -> AsyncIterator[WorkerDeps]:
     """The render worker's: its job rows through the API's CRUD routes on ``projection``
-    (#5298), whose outage it gives up on after a second."""
+    (#5298), with the client's ``bounds``."""
     config = replace(load_config({}), data_dir=paths.root)
-    async with served_render_jobs(projection, unavailable_budget=1.0, clock=clock) as jobs:
+    async with served_render_jobs(projection, clock=clock, **bounds) as jobs:
         yield WorkerDeps(
             config=config,
             paths=paths,
@@ -298,6 +305,27 @@ async def deps(
             refs=BlobRefs(projection.pool),
             projection=jobs,
         )
+
+
+@pytest.fixture
+async def deps(
+    projection: JobProjection, paths: DataPaths, clock: _Clock
+) -> AsyncIterator[WorkerDeps]:
+    """The render worker's, with a try and an outage bound a loaded runner does not reach
+    (`PATIENT_BOUND`)."""
+    bounds = {"timeout": PATIENT_BOUND, "unavailable_budget": PATIENT_BOUND}
+    async with _worker_deps(projection, paths, clock, **bounds) as made:
+        yield made
+
+
+@pytest.fixture
+async def prompt_deps(
+    projection: JobProjection, paths: DataPaths, clock: _Clock
+) -> AsyncIterator[WorkerDeps]:
+    """The render worker's, on the client's default try timeout, giving up on an outage
+    after a second: for the tests of a slow, unreachable or broken accept route."""
+    async with _worker_deps(projection, paths, clock, unavailable_budget=1.0) as made:
+        yield made
 
 
 ServiceFactory = Callable[..., RenderService]
@@ -1939,7 +1967,7 @@ async def test_a_state_that_passes_at_the_accept_is_still_accepting_not_a_500(
 
 async def test_a_database_outage_at_the_accept_route_is_still_accepting_not_a_500(
     make_service: ServiceFactory,
-    deps: WorkerDeps,
+    prompt_deps: WorkerDeps,
     projection: JobProjection,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1950,7 +1978,7 @@ async def test_a_database_outage_at_the_accept_route_is_still_accepting_not_a_50
         raise psycopg.OperationalError("connection refused")
 
     monkeypatch.setattr(projection, "accept", unreachable)
-    assert await _still_accepting(make_service, deps) >= ACCEPT_RETRY.maximum_attempts
+    assert await _still_accepting(make_service, prompt_deps) >= ACCEPT_RETRY.maximum_attempts
 
 
 #: How long a held accept or a waiting retry waits at most: a guard so that a broken
@@ -2043,16 +2071,16 @@ def _read_timeout(error: BaseException) -> bool:
 
 async def test_an_api_slow_on_every_accept_is_still_accepting_not_a_500(
     make_service: ServiceFactory,
-    deps: WorkerDeps,
+    prompt_deps: WorkerDeps,
     projection: JobProjection,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A read timeout fails the first attempts but passes on the last: a persistently
     slow API is a state that passes (`pipelines.ACCEPT_RETRY`)."""
     slow = SlowAccepts(projection, monkeypatch, slow=math.inf)
-    acts = SlowAcceptActivities(deps, slow)
+    acts = SlowAcceptActivities(prompt_deps, slow)
     try:
-        accepts = await _still_accepting(make_service, deps, acts)
+        accepts = await _still_accepting(make_service, prompt_deps, acts)
     finally:
         slow.finish()
     assert accepts == ACCEPT_RETRY.maximum_attempts
@@ -2066,13 +2094,13 @@ async def test_an_api_slow_on_every_accept_is_still_accepting_not_a_500(
 
 async def test_a_slow_first_accept_is_retried_in_the_same_run(
     make_service: ServiceFactory,
-    deps: WorkerDeps,
+    prompt_deps: WorkerDeps,
     projection: JobProjection,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The retry finds the row the slow attempt committed, by its workflow ids."""
     slow = SlowAccepts(projection, monkeypatch, slow=1)
-    acts = SlowAcceptActivities(deps, slow)
+    acts = SlowAcceptActivities(prompt_deps, slow)
     try:
         async with temporal_client() as client:
             queue = f"t-{uuid.uuid4().hex[:8]}"
@@ -2096,7 +2124,7 @@ async def test_a_slow_first_accept_is_retried_in_the_same_run(
 
 async def test_a_500_from_the_accept_route_is_answered_unstartable(
     make_service: ServiceFactory,
-    deps: WorkerDeps,
+    prompt_deps: WorkerDeps,
     projection: JobProjection,
     clock: _Clock,
     monkeypatch: pytest.MonkeyPatch,
@@ -2116,7 +2144,7 @@ async def test_a_500_from_the_accept_route_is_answered_unstartable(
     async with temporal_client() as client:
         queue = f"t-{uuid.uuid4().hex[:8]}"
         service = make_service(client, queue)
-        acts = ProjectingActivities(deps)
+        acts = ProjectingActivities(prompt_deps)
         async with _worker(client, queue, acts):
             began = time.monotonic()
             with pytest.raises(WorkflowUpdateFailedError) as refused:

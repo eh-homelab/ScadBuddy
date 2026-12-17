@@ -117,6 +117,10 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " finished part is in it. Footage this close to a kept recording is kept with it."
             " 0 to 3600.",
         ),
+        "camera_timelapse_fps": SettingDoc(
+            "Print timelapse frames per second",
+            "A print timelapse has one frame per layer, shown at this rate. 1 to 120.",
+        ),
         "camera_footage_retention_seconds": SettingDoc(
             "Keep camera footage that no print uses for, seconds",
             "Each recorded camera adds about 21.5 GB a day to the camera bucket (a Bambu"
@@ -392,6 +396,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Register the built-in plate-clear flow",
             "On, the API registers the built-in plate-clear flow at start when it has no"
             " version, or updates an unedited older built-in version.",
+        ),
+        "camera_builtin_flows": SettingDoc(
+            "Register the built-in camera flows",
+            "On, the API registers the built-in print-video and print-timelapse flows and"
+            " their triggers at start when they have no version, or updates an unedited older"
+            " built-in version.",
         ),
         "storefront_warm_prices": SettingDoc(
             "Warm storefront prices",
@@ -1199,6 +1209,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Where the API reaches the live camera edge's WebRTC (WHEP) port inside the"
             " cluster: a comma list, one URL per edge pod. Each printer is watched through"
             " one of them. Unset, the Printers page offers no live view.",
+        ),
+        "camera_footage_url": SettingDoc(
+            "Camera footage URL",
+            "The camera bucket's URL prefix, which every signed footage URL starts with. The"
+            " page lets the recording player load that folder only. Unset, recordings do"
+            " not play.",
         ),
         "camera_edge_hls_url": SettingDoc(
             "Camera edge HLS URL",

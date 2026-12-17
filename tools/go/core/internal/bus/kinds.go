@@ -57,6 +57,9 @@ func init() {
 	// A print recording's video was produced (#7329): its bounds and what is in them.
 	kinds([]Field{str("recording_id"), str("printer_id"), str("video_from"), str("video_to"),
 		integer("segments"), integer("duration_ms"), integer("gaps")}, "print.video.produced")
+	// A print recording's timelapse was made (#7331): its attachment and its frames.
+	kinds([]Field{str("recording_id"), str("printer_id"), str("attachment_id"), str("sha256"),
+		integer("frames"), integer("parked")}, "print.timelapse.produced")
 	kinds([]Field{str("operation_id"), str("op_kind"), str("subject")}, "operation.changed")
 	kinds([]Field{str("run_id"), str("definition_id"), str("status")}, "flow_run.changed")
 	kinds([]Field{str("name")}, "flow.changed", "plugin_packages.changed")

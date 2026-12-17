@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { tiersUpTo } from '../src/auth/principal.js'
 import { TOUCHES_NOTHING } from '../src/sessions/touched.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
+import { wireRecord } from '../src/tools/nfc.js'
 import { runTool, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { BACKEND, firstText, services } from './helpers/mcp.js'
 
@@ -613,7 +614,8 @@ describe('NFC tools on the paired phone', () => {
     expect(made).toEqual([])
     expect(confirms).toBe(3)
     expect(asked).toEqual({
-      call: { method: 'nfc.write', args: { records: [REC] }, timeout_s: 30, on_behalf_of: ME },
+      // Core's nfc.write takes the app's wire records, not the API's (#10365).
+      call: { method: 'nfc.write', args: { records: [{ recordType: 'mime', mediaType: 'application/json', hex: '7b7d' }] }, timeout_s: 30, on_behalf_of: ME },
       confirm: { on_behalf_of: ME },
       // A read-back marks the tag seen and keeps no scan history row, as the job's does.
       tagRead: { uid: NTAG.uid, tag_type: 'NfcA', records: [REC], tap: false },
@@ -625,6 +627,40 @@ describe('NFC tools on the paired phone', () => {
       state: 'done',
       result: { uid: NTAG.uid, records: [REC], read_id: READ, backup_key: 'blobs/sha256/bk' },
     })
+  })
+
+  it('writes through the page when a record is one the app cannot take, and makes no call', async () => {
+    const made = jobs()
+    let called = false
+    server.use(
+      http.get(DEVICES, () => HttpResponse.json({ devices: [phone()] })),
+      http.post(`${DEVICES}/${DEVICE}/calls`, () => {
+        called = true
+        return HttpResponse.json({ call_id: CALL }, { status: 202 })
+      }),
+    )
+    const withId = { ...REC, id: 'x' }
+    const got = await runTool(tool('nfc_write'), { records: [withId], timeout_s: 30 }, me())
+    expect(got.isError).toBeFalsy()
+    expect(called).toBe(false)
+    expect(made).toEqual([{ kind: 'write', records: [withId], ttl_s: 30 }])
+  })
+
+  it('writes through the page when core refuses the records as bad_args', async () => {
+    const made = jobs()
+    let calls = 0
+    server.use(
+      http.get(DEVICES, () => HttpResponse.json({ devices: [phone()] })),
+      http.post(`${DEVICES}/${DEVICE}/calls`, () => {
+        calls += 1
+        return HttpResponse.json({ status: 422, detail: 'bad record', reason: 'bad_args' }, { status: 422 })
+      }),
+    )
+    const mailto = { record_type: 'url', data_hex: Buffer.from('mailto:a@b.example', 'utf8').toString('hex') }
+    const got = await runTool(tool('nfc_write'), { records: [mailto], timeout_s: 30 }, me())
+    expect(got.isError).toBeFalsy()
+    expect(calls).toBe(1)
+    expect(made).toEqual([{ kind: 'write', records: [mailto], ttl_s: 30 }])
   })
 
   it.each([
@@ -704,5 +740,42 @@ describe('NFC tools on the paired phone', () => {
     const got = await runTool(tool('nfc_read'), { timeout_s: 30 }, { ...me(), flowTurn: { run_id: 'r', call_id: 'c' } })
     expect(made).toEqual([])
     expect(firstText(got)).toMatchObject({ via: 'device', state: 'expired' })
+  })
+})
+
+// #10365: core's nfc.write takes the app's wire records (core devices `ndef.go`); the tool's are
+// the API's, as the /scan page's job takes them.
+describe('wireRecord', () => {
+  const hex = (text: string, encoding: BufferEncoding = 'utf8') => Buffer.from(text, encoding).toString('hex')
+
+  it.each([
+    ['a place URL', { record_type: 'url', data_hex: hex('https://sb.example/x/L-91') }, { recordType: 'url', text: 'https://sb.example/x/L-91' }],
+    ['a text', { record_type: 'text', lang: 'en', data_hex: hex('L-91') }, { recordType: 'text', lang: 'en', text: 'L-91' }],
+    [
+      'a UTF-16 text',
+      { record_type: 'text', encoding: 'utf-16', data_hex: Buffer.from('L-91', 'utf16le').swap16().toString('hex') },
+      { recordType: 'text', encoding: 'utf-16', text: 'L-91' },
+    ],
+    [
+      'a UTF-16LE text, sent as utf-16',
+      { record_type: 'text', encoding: 'utf-16le', data_hex: Buffer.from('L-91', 'utf16le').toString('hex') },
+      { recordType: 'text', encoding: 'utf-16', text: 'L-91' },
+    ],
+    ['a MIME record, hex lower-cased', { record_type: 'mime', media_type: 'application/json', data_hex: '7B7D' }, { recordType: 'mime', mediaType: 'application/json', hex: '7b7d' }],
+    ['an external type', { record_type: 'openspool.org:spool', data_hex: '01' }, { recordType: 'openspool.org:spool', hex: '01' }],
+    ['an empty record', { record_type: 'empty', data_hex: '' }, { recordType: 'empty' }],
+    ['a URL record with a null media type', { record_type: 'url', media_type: null, data_hex: hex('https://a.example/') }, { recordType: 'url', text: 'https://a.example/' }],
+  ])('carries %s', (_name, record, wire) => {
+    expect(wireRecord(record)).toEqual(wire)
+  })
+
+  it.each([
+    ['an id', { record_type: 'mime', media_type: 'text/plain', id: 'x', data_hex: '00' }],
+    ['a smart poster', { record_type: 'smart-poster', data_hex: '00' }],
+    ['a URL that is not UTF-8', { record_type: 'url', data_hex: 'ff' }],
+    ['a MIME record with no media type', { record_type: 'mime', data_hex: '00' }],
+    ['a text in another encoding', { record_type: 'text', encoding: 'latin1', data_hex: '41' }],
+  ])('carries no record with %s', (_name, record) => {
+    expect(wireRecord(record)).toBeUndefined()
   })
 })

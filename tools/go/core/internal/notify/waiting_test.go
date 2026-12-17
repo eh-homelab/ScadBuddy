@@ -2,7 +2,9 @@ package notify
 
 import (
 	"net/http"
+	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -77,5 +79,60 @@ func TestOpenNotifyTasksAreListed(t *testing.T) {
 	}
 	if _, has := second["confirm_field"]; second["id"] != "task:k-two" || has {
 		t.Fatalf("second %v", second)
+	}
+}
+
+func TestAnOpenTaskWithACameraCarriesItsPrintersStill(t *testing.T) {
+	a := held(t)
+	shot := "11111111-1111-4111-8111-111111111111"
+	waits := "22222222-2222-4222-8222-222222222222"
+	dark := "33333333-3333-4333-8333-333333333333"
+	a.sql(`INSERT INTO workflow_definitions (id, name, version, created_by) VALUES ('d1', 'f', 1, '{}')`)
+	a.sql(`INSERT INTO workflow_runs (id, definition_id, version, name, status, workflow_id,
+		workflow_run_id, started_by) VALUES ('r1', 'd1', 1, 'f', 'running', 'r1', 'r1', '{}')`)
+	for _, id := range []string{shot, waits, dark} {
+		a.sql(`INSERT INTO printers (id, serial, name) VALUES ($1::uuid, $2, 'P')`, id, "S-"+id[:4])
+	}
+	// The first printer has a still made after its task opened, and an older one; the second
+	// records but has no still yet; the third records nothing.
+	blob := "camera_still-" + strings.Repeat("a", 64)
+	a.sql(`INSERT INTO camera_stills (printer_id, segment_key, blob_key, media_type, sha256, bytes, taken_at, made_at) VALUES
+		($1::uuid, 'new', $2, 'image/jpeg', $3, 4, now(), now()),
+		($1::uuid, 'old', 'camera_still-old', 'image/jpeg', $3, 4, now() - interval '1 hour', now() - interval '1 hour')`,
+		shot, blob, strings.Repeat("a", 64))
+	a.sql(`INSERT INTO camera_segments (printer_id, started_at, duration_ms, object_key, bytes, init_bytes, init_sha256, recorder)
+		VALUES ($1::uuid, now() - interval '5 seconds', 4000, 'camera/x.mp4', 1, 1, 'a', 'r')`, waits)
+	camera := func(printer string) string {
+		return `[{"text": "look"}, {"camera": {"printer": "` + strings.ToUpper(printer) + `", "start": "still"}}]`
+	}
+	task := func(id, context, age string) {
+		a.sql(`INSERT INTO tasks (id, run_id, title, schema, context, state, notify, created_at)
+			VALUES ($1, 'r1', 't', '{"type":"object"}', $2::jsonb, 'open', true, now() - $3::interval)`, id, context, age)
+	}
+	task("k-shot", camera(shot), "10 seconds")
+	task("k-waits", camera(waits), "20 seconds")
+	task("k-dark", camera(dark), "30 seconds")
+	task("k-late", camera(waits), "3 minutes")
+	task("k-plain", "[]", "4 minutes")
+	got := a.ok("GET", "/push/waiting", nil)["requests"].([]any)
+	ids := []string{}
+	stills := map[string]any{}
+	for _, r := range got {
+		row := r.(map[string]any)
+		ids = append(ids, row["id"].(string))
+		stills[row["id"].(string)] = row["still"]
+	}
+	// A task whose printer records waits for its still, for stillWait at most.
+	if want := []string{"task:k-shot", "task:k-dark", "task:k-late", "task:k-plain"}; !reflect.DeepEqual(ids, want) {
+		t.Fatal(ids)
+	}
+	want := map[string]any{"printer_id": shot, "name": blob, "mediaType": "image/jpeg"}
+	if !reflect.DeepEqual(stills["task:k-shot"], want) {
+		t.Fatal(stills["task:k-shot"])
+	}
+	for _, id := range []string{"task:k-dark", "task:k-late", "task:k-plain"} {
+		if stills[id] != nil {
+			t.Fatal(id, stills[id])
+		}
 	}
 }

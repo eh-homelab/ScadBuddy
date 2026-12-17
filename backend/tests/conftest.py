@@ -854,6 +854,7 @@ def settings(data_dir: Path, seed_dir: Path, fake_openscad: str, pg_conninfo: st
         invoice_import_flow=False,
         # Off for the same reason; `tests/flows/test_plate_clear_flow.py` registers it.
         plate_clear_flow=False,
+        camera_builtin_flows=False,
         # Off, so no publish renders and slices behind a test's back;
         # `tests/api/test_storefront_warm_prices.py` turns it on (#6922).
         storefront_warm_prices=False,

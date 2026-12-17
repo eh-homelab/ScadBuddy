@@ -45,7 +45,7 @@ export function colourName(spool: SpoolOption, trays: boolean): string {
 /**
  * #3818 — a loaded tray as a native run's choice: `"PLA Blue in AMS-A slot 1"`, from the
  * tray's material, its one colour name (`colourName`, #6885) and its `label`, each the
- * backend's (`trays.py` `colour_word`, `tray_label`): nothing about the colour is worked
+ * backend's (`filaments.py` `colour_word`, `trays.py` `tray_label`): nothing about the colour is worked
  * out here.
  */
 export function trayChoiceLabel(spool: SpoolOption): string {

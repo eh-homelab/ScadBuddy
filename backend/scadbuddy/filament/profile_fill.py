@@ -52,6 +52,7 @@ from scadbuddy.filament.types import (
 )
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.orders.density import DensityTable, density_text
+from scadbuddy.printers.native import KTableRead, PrinterKTables
 from scadbuddy.slicing.own_presets import OwnPresets, sb_id
 from scadbuddy.slicing.profiles import ProfileError
 
@@ -363,12 +364,14 @@ def _ranges(current: Mapping[str, Any], wanted: dict[Field, Value]) -> dict[Fiel
 
 
 class _Reads:
-    """One fill's Bambuddy reads, each made at most once."""
+    """One fill's reads of Bambuddy's spools and the printers' K tables, each made at
+    most once."""
 
-    def __init__(self, client: BambuddyClient | None) -> None:
+    def __init__(self, client: BambuddyClient | None, k_tables: PrinterKTables | None) -> None:
         self.client = client
+        self.k_tables = k_tables
         self._spools: dict[int, Spool] | Unread | None = None
-        self._k_tables: dict[tuple[int, str], _KTable | Unread] = {}
+        self._k_tables: dict[tuple[UUID, str], KTableRead | Unread] = {}
         self.printers: list[LinkedPrinter] | None = None
 
     async def spools(self) -> dict[int, Spool] | Unread:
@@ -392,34 +395,18 @@ class _Reads:
                     self._spools = found
         return self._spools
 
-    async def k_table(self, printer_id: int, nozzle: str) -> _KTable | Unread:
-        """Bambuddy printer ``printer_id``'s K calibrations for one nozzle, read with GET
-        once per fill (#6720). Each row is validated on its own, as `spools` does: a row of
-        another shape is left out and counted (#6856). Only while Bambuddy is linked."""
-        assert self.client is not None
+    async def k_table(self, printer_id: UUID, nozzle: str) -> KTableRead | Unread:
+        """Registry printer ``printer_id``'s K calibrations for one nozzle, read over the
+        LAN link once per fill (#6720, #7604). Each row is validated on its own: a row of
+        another shape is left out and counted (#6856)."""
+        assert self.k_tables is not None
         key = (printer_id, nozzle)
         if key not in self._k_tables:
             try:
-                rows = await self.client.k_profile_rows(printer_id, nozzle)
+                self._k_tables[key] = await self.k_tables.read(str(printer_id), nozzle)
             except ApiError as error:
                 self._k_tables[key] = Unread(str(error.detail))
-            else:
-                table = _KTable()
-                for row in rows:
-                    try:
-                        table.rows.append(KProfile.model_validate(row))
-                    except ValidationError:
-                        table.skipped += 1
-                self._k_tables[key] = table
         return self._k_tables[key]
-
-
-@dataclass
-class _KTable:
-    """A printer's K table for one nozzle: the rows that validated, and how many did not."""
-
-    rows: list[KProfile] = field(default_factory=list)
-    skipped: int = 0
 
 
 @dataclass(frozen=True)
@@ -508,6 +495,8 @@ class TypeFiller:
     table: Callable[[], DensityTable | None]
     #: ScadBuddy's own filament presets (#7176), which an ``sb-`` preset is read from.
     own: OwnPresets | None = None
+    #: The printers' K tables over the LAN link (#7604); ``None`` reads none.
+    k_tables: PrinterKTables | None = None
 
     async def fill(
         self,
@@ -527,7 +516,7 @@ class TypeFiller:
             rows = [row for row in found if row is not None]
         table = await asyncio.to_thread(self.table)
         async with _bambuddy(settings) as client:
-            reads = _Reads(client)
+            reads = _Reads(client, self.k_tables)
             return [
                 await self._one(row, table, reads, actor=actor, refresh=refresh) for row in rows
             ]
@@ -551,7 +540,7 @@ class TypeFiller:
         table = await asyncio.to_thread(self.table)
         imported = _KImport()
         async with _bambuddy(settings) as client:
-            reads = _Reads(client)
+            reads = _Reads(client, self.k_tables)
             result, profile = await self._read(row, table, reads)
             if values:
                 if profile is None:
@@ -727,16 +716,16 @@ class TypeFiller:
         self, type_id: UUID, reads: _Reads, spools: Sequence[m.TypeKValueCreate]
     ) -> tuple[list[m.TypeKValueCreate], list[str]]:
         """The printers' K calibrations for the type (#6720, R-6714-12 to R-6714-14): for each
-        of its presets, each Bambuddy-linked printer of the preset's model gives its K
-        table for the preset's nozzle (GET only), and a calibration whose ``filament_id``
-        is the preset's ``slicer_filament`` is a row for that printer, extruder and nozzle,
-        with the calibration's nozzle type, name, slot and setting. A key the type has a
+        of its presets, each printer linked over the LAN of the preset's model gives its K
+        table for the preset's nozzle (a read, ``extrusion_cali_get``, #7604), and a
+        calibration whose ``filament_id`` is the preset's ``slicer_filament`` is a row for
+        that printer, extruder and nozzle, with the calibration's nozzle type, name, slot
+        and setting. A key the type has a
         row for that is not a ``printer_calibration`` row, or that ``spools`` fills, is left
         out, and so is a calibration its key's ``printer_calibration`` row already holds
         (R-6714-19); calibrations of one key that differ
-        in K or nozzle type are left out with a reason. Nothing while no Bambuddy is
-        linked."""
-        if reads.client is None:
+        in K or nozzle type are left out with a reason. Nothing with no K table reader."""
+        if reads.k_tables is None:
             return [], []
         presets = await asyncio.to_thread(self.types.presets, type_id)
         if not presets:
@@ -764,7 +753,7 @@ class TypeFiller:
             for printer in printers:
                 if (printer.model or "").strip().upper() != model:
                     continue
-                table = await reads.k_table(printer.bambuddy_printer_id, nozzle)
+                table = await reads.k_table(printer.id, nozzle)
                 if isinstance(table, Unread):
                     reasons.append(
                         f"{printer.name} did not give its {nozzle} mm K table: {table.reason}"

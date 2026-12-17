@@ -24,6 +24,8 @@ PRELUDE_REQUESTED = "_prelude"
 #: reaches a history: the task that would record it fails instead.
 DEFER_CHECK_PATCH = "op-defer-unregistered-check"
 DEFER_RUN_PATCH = "op-defer-unregistered-run"
+#: Guards the run's schedule-to-close bound (``OperationInput.run_total_s``, #8734).
+RUN_TOTAL_PATCH = "op-run-total"
 #: The extern function a worker gives its workflows (`client.RegisteredActivities`):
 #: the names of the activities it registers.
 REGISTERED_ACTIVITIES = "scadbuddy_registered_activities"
@@ -75,6 +77,9 @@ class OperationInput(BaseModel):
     run_attempts: int = 1
     #: The kind's run timeout in seconds; the workflow's ``RUN_TIMEOUT`` when None.
     run_timeout_s: float | None = None
+    #: The kind's ``run_total`` in seconds: all the run's attempts together. None is no
+    #: bound beyond the attempts' own.
+    run_total_s: float | None = None
     #: Upsert the Scadbuddy* Search Attributes (``SCADBUDDY_TEMPORAL_SEARCH_ATTRIBUTES``).
     search_attributes: bool = False
     #: The request's agent author, when an agent made it.

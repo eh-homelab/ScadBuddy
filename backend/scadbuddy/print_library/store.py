@@ -9,6 +9,7 @@ from enum import Enum
 from typing import Any, Literal
 
 from psycopg import Connection
+from psycopg.errors import UniqueViolation
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -110,12 +111,22 @@ _FOLDER_COLUMNS = "id, name, parent_id, created_at"
 _FOLDER_TREE_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('scadbuddy:library:tree', 0))"
 
 
-def _insert_file(conn: Connection[DictRow], row: NativeFile) -> NativeFile:
+#: The unique index on `library_files.made_by` (#8734).
+MADE_BY_INDEX = "library_files_made_by"
+
+
+class MadeByTakenError(Exception):
+    """Another attempt of the operation inserted its file first (#8734)."""
+
+
+def _insert_file(
+    conn: Connection[DictRow], row: NativeFile, made_by: str | None = None
+) -> NativeFile:
     out = conn.execute(
         f"INSERT INTO library_files (id, folder_id, name, size, sha256, blob_key, media_type,"
         f" plates, has_thumbnail, output_id, filed, created_at, updated_at, deleted_at,"
-        f" print_subject)"
-        f" VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        f" print_subject, made_by)"
+        f" VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
         f" RETURNING {_FILE_COLUMNS}".encode(),
         (
             row.id,
@@ -133,6 +144,7 @@ def _insert_file(conn: Connection[DictRow], row: NativeFile) -> NativeFile:
             row.updated_at,
             row.deleted_at,
             row.print_subject,
+            made_by,
         ),
     ).fetchone()
     assert out is not None
@@ -296,12 +308,24 @@ class NativeLibraryStore:
         assert row is not None
         return int(row["id"])
 
-    def insert_file(self, row: NativeFile) -> NativeFile:
+    def insert_file(self, row: NativeFile, made_by: str | None = None) -> NativeFile:
         """An upload or a copy, under its folder's names lock (`_lock_folder_names`). It
-        keeps the name it is given, as a Bambuddy upload does."""
+        keeps the name it is given, as a Bambuddy upload does. ``made_by`` is the
+        operation's key for the file (`operations.kinds.made_by`); a second row with one
+        is the unique index's refusal, `MadeByTakenError` (#8734)."""
         with self._pool.connection() as conn, conn.transaction():
             _lock_folder_names(conn, row.folder_id)
-            return _insert_file(conn, row)
+            try:
+                return _insert_file(conn, row, made_by)
+            except UniqueViolation as error:
+                if error.diag.constraint_name == MADE_BY_INDEX:
+                    raise MadeByTakenError(made_by) from None
+                raise
+
+    def made_by(self, key: str) -> NativeFile | None:
+        """The file an operation made under ``key``, trashed or not (#8734)."""
+        found = self._files(f"SELECT {_FILE_COLUMNS} FROM library_files WHERE made_by = %s", (key,))
+        return found[0] if found else None
 
     def file(self, id: int, *, trashed: bool = False) -> NativeFile | None:
         state = "IS NOT NULL" if trashed else "IS NULL"

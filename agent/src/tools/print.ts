@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { ACCEPTING_MS, command, reattach, reattachFollowing, RESPOND_ASYNC } from './command.js'
 import { binaryImage } from './binary.js'
 import type { BackendClient } from '../api/backend.js'
+import { librarySearchClient, rankedUnserved } from '../api/librarySearch.js'
 import type { components } from '../api/schema.js'
 import { ok } from './call.js'
 import { outputId, slug } from './common.js'
@@ -1505,29 +1506,55 @@ export const printTools: Tool[] = [
     },
   }),
 
-  // #3630 — a file found by name, without walking the folders one at a time.
+  // #3630 — a file found by name, without walking the folders one at a time; #7336 — ranked on the
+  // native library.
   defineTool({
     name: 'search_library',
-    label: 'Search the Bambuddy library',
+    label: 'Search the library',
     description:
-      "Find files in Bambuddy's library by name, in every folder at once: each word of `query` must appear (as " +
-      'a substring) in ' +
-      "the file's name or its folder path, whatever the case or separator. Each file names its `folder_path`. " +
-      'Without `all` only unsliced 3MFs (`hidden` counts the other matches); with it every file. At most 100 ' +
-      'files; `total` says how many matched. The library is read whole and kept for 30 s: after changing it ' +
-      '(delete_library_files, a move, copy or rename) pass `fresh: true` so the search sees the change.',
-    input: z.object({ query: z.string().min(1).max(200), all: z.boolean().optional(), fresh: z.boolean().optional() }),
+      'Find files in the print library in every folder at once. On the native library the search is ranked ' +
+      '(`ranked: true`): each word of `query` must match the file\'s name, a folder of its path, its model\'s name ' +
+      'or a model tag, as a word start, inside a word or, from 3 letters, close to a word (a typo); the best ' +
+      'match comes first. Each hit has `matches` (the field and the span each word matched), `folder_path`, ' +
+      '`print_count`, `model` and `copies` (other files with the same bytes, `copy_ids`). Filters: `types` ' +
+      '(`3mf`, `stl`, `sliced`; none is every type), `folder_id` (that folder and its subfolders), `printed`, ' +
+      '`include_trash`; `limit` (20, at most 100) and `cursor` (the previous answer\'s `next_cursor`, with the ' +
+      "same query and filters) page it. On Bambuddy's library the search is by name only (`ranked: false`): " +
+      "each word must appear in the file's name or folder path; without `all` only unsliced 3MFs (`hidden` " +
+      'counts the other matches), at most 100 files, `total` says how many matched; that library is read whole ' +
+      'and kept for 30 s, so pass `fresh: true` after changing it. The ranked filters and `cursor` do not apply there.',
+    input: z.object({
+      query: z.string().min(1).max(200),
+      all: z.boolean().optional(),
+      fresh: z.boolean().optional(),
+      types: z.array(z.enum(['3mf', 'stl', 'sliced'])).max(3).optional(),
+      folder_id: z.number().int().positive().optional(),
+      printed: z.boolean().optional(),
+      include_trash: z.boolean().optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+      cursor: z.string().min(1).max(512).optional(),
+    }),
     risk: 'read',
-    source: 'Bambuddy data (folder and file names) that anyone with access to Bambuddy can write',
+    source: 'Library data (folder, file, model and tag names) that anyone with access to the library or Bambuddy can write',
     bambuddyScope: ['Manage Library'],
     routes: ['GET /api/v1/print/library/search'],
-    handler: async ({ query, all, fresh }, { backend }) =>
-      json(
-        await ok(
-          backend.GET('/api/v1/print/library/search', { params: { query: { q: query, all, fresh } } }),
-          'search the library',
-        ),
-      ),
+    handler: async ({ query, all, fresh, types, folder_id, printed, include_trash, limit, cursor }, { backend }) => {
+      const ranked = await librarySearchClient(backend).GET('/api/v1/library/search', {
+        params: { query: { q: query, type: types, folder_id, printed, include_trash, limit, cursor } },
+      })
+      if (ranked.response.ok) return json({ ranked: true, ...ranked.data })
+      if (!rankedUnserved(ranked.response.status, ranked.error)) {
+        await ok(Promise.resolve(ranked), 'search the library') // throws: the answer is not ok
+      }
+      if (cursor !== undefined) {
+        throw new ToolError('This library has no ranked search, so `cursor` does not apply: search again without it.')
+      }
+      const named = await ok(
+        backend.GET('/api/v1/print/library/search', { params: { query: { q: query, all, fresh } } }),
+        'search the library',
+      )
+      return json({ ranked: false, ...named })
+    },
   }),
 
   // #5321 — one file by id, whatever its type, with where it is.

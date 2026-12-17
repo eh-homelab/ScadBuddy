@@ -616,6 +616,8 @@ PRINTER_REFERENCES: tuple[PrinterReference | RepointHook, ...] = (
     PrinterReference("camera_segments", "printer_id"),
     PrinterReference("camera_leases", "printer_id", unique=True),
     PrinterReference("camera_feeds", "printer_id", unique=True),
+    # #9925: the stills move with the segments they were taken from.
+    PrinterReference("camera_stills", "printer_id"),
     # #7329: the print recordings, by their start (`_repoint_recordings`).
     PrinterReference("print_recordings", "printer_id", repoint=_repoint_recordings),
     # #5774: ScadBuddy's hour counter; the kept printer's row stays, the gone one's

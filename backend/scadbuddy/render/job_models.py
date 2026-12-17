@@ -26,8 +26,10 @@ StepState = Literal["pending", "running", "done", "failed", "cancelled"]
 #: also adds its own patch id to `workflows/models.py` `PLATE_WRITER_PATCHES` and keeps
 #: the older entries, so a run recorded at an older writer replays with that writer's
 #: piece key (`tests/test_workflow_models.py` fails when this has no entry there). 1: a
-#: template plate is written as its objects (#6245, #9663).
-PLATE_WRITER = 1
+#: template plate is written as its objects (#6245, #9663). 2: solids of one colour that
+#: touch along an edge get their own vertices (`render/solids.py` `apart_where_touching`,
+#: #10176).
+PLATE_WRITER = 2
 
 
 class StepInfo(BaseModel):

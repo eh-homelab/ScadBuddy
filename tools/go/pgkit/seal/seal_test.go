@@ -21,7 +21,7 @@ const kekB64 = "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlo="
 func fixture(t *testing.T, name string, v any) {
 	t.Helper()
 	_, file, _, _ := runtime.Caller(0)
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(file), "../../../../../backend/tests/fixtures", name))
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(file), "../../../../backend/tests/fixtures", name))
 	if err != nil {
 		t.Fatal(err)
 	}

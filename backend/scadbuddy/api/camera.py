@@ -29,9 +29,11 @@ import hashlib
 import ipaddress
 import logging
 import re
+import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, suppress
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import httpx
 from fastapi import APIRouter, Request, Response, status
@@ -217,16 +219,34 @@ def _moved_on(printer: str, index: int, error: BaseException) -> None:
     )
 
 
+#: How long a process keeps a printer's "recorded" answer (#10614). A live viewer sends
+#: playlist and part requests several times a second, and each read took a connection from
+#: the pool, so a busy pool ended the viewer's session. Only a yes is kept: recording turned
+#: on applies at once, and turned off ends live access within this time.
+RECORDED_KEPT_S = 10.0
+_recorded_until: WeakKeyDictionary[object, dict[str, float]] = WeakKeyDictionary()
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
 async def _recorded(state: StateDep, printer_id: str) -> str:
     """The printer's uuid as the edge names its path; 404 unless it is recorded."""
     key = printer_uuid(printer_id)
     if key is None:
         raise _not_found(f"no recorded printer {printer_id}")
+    printer = str(key)
     printers = state.components.get(PRINTERS)
+    kept = _recorded_until.setdefault(printers.store.pool, {})
+    if kept.get(printer, 0.0) > _now():
+        return printer
     store = CameraStore(printers.store.pool, printers.store)
-    if not await asyncio.to_thread(store.recorded, str(key)):
+    if not await asyncio.to_thread(store.recorded, printer):
+        kept.pop(printer, None)
         raise _not_found(f"printer {printer_id} is not recorded")
-    return str(key)
+    kept[printer] = _now() + RECORDED_KEPT_S
+    return printer
 
 
 def _viewer(state: StateDep, request: Request) -> dict[str, str]:

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, delay, http } from 'msw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { spoolId } from '../../mocks/features/filament/seed'
@@ -78,6 +78,21 @@ describe('task widgets (#8062)', () => {
     expect(await screen.findByText('Shelf seven')).toBeInTheDocument()
     // A scanner that types ends its code with Enter, so Enter is a scan.
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ place: 'L-7' }, { note: 'Sent L-7' }))
+  })
+
+  it('shows a scanned spool\'s name and colour under the field, not its code (#8527)', async () => {
+    const { user } = draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { kinds: ['spool'] } } })
+    server.use(
+      // A spool has no name of its own in the code lookup; the field reads the spool for it.
+      http.get('/api/v1/codes/:code', () => HttpResponse.json({ kind: 'spool', id: 's36', code: 'S-36', name: null, archived: false })),
+      http.get('/api/v1/filament/spools/:id', () =>
+        HttpResponse.json({ id: 's36', number: 36, colour_name: 'Blue Gray', rgba: '#5B6770FF', names: { brand: 'Bambu', material: 'PLA', subtype: 'Matte' } }),
+      ),
+    )
+    await user.type(screen.getByLabelText(/Spool/), 'S-36')
+    await user.tab()
+    expect(await screen.findByText('Bambu PLA Matte — Blue Gray')).toBeInTheDocument()
+    expect(screen.getByTestId('rgba-swatch')).toHaveAttribute('data-colour', '#5B6770FF')
   })
 
   it('looks a typed code up when the field is left, with no Enter', async () => {
@@ -240,6 +255,75 @@ describe('task widgets (#8062)', () => {
     const { user, onSubmit } = draw({ done: { 'x-sb-widget': 'confirm', type: 'boolean', title: 'Plate is clear' } })
     await user.click(screen.getByRole('button', { name: 'Plate is clear' }))
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ done: true }))
+  })
+
+  // #10698: a required lone confirm starts unpicked, and its one button still sends true.
+  it('sends true from a required lone confirm with no Required error', async () => {
+    const { user, onSubmit } = draw({ done: { 'x-sb-widget': 'confirm', type: 'boolean', title: 'Plate is clear' } }, { required: ['done'] })
+    await user.click(screen.getByRole('button', { name: 'Plate is clear' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ done: true }))
+    expect(screen.queryByText('Required')).not.toBeInTheDocument()
+  })
+
+  // #8532: beside other fields, a confirm sets a value and the form's own button sends it.
+  it('draws confirm beside other fields as Yes and No that send nothing', async () => {
+    const { user, onSubmit } = draw({
+      done: { 'x-sb-widget': 'confirm', type: 'boolean', title: 'Plate is clear' },
+      note: { type: 'string' },
+    })
+    const group = screen.getByRole('group', { name: /Plate is clear/ })
+    await user.click(within(group).getByRole('button', { name: 'Yes' }))
+    expect(within(group).getByRole('button', { name: 'Yes' })).toHaveAttribute('aria-pressed', 'true')
+    expect(onSubmit).not.toHaveBeenCalled()
+    await user.click(within(group).getByRole('button', { name: 'No' }))
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ done: false })
+  })
+
+  // #10683: a required confirm with no default is the person's pick, never a silent No.
+  it('starts a required confirm with neither pressed and sends it only once picked', async () => {
+    const { user, onSubmit } = draw(
+      { done: { 'x-sb-widget': 'confirm', type: 'boolean', title: 'Plate is clear' }, note: { type: 'string' } },
+      { required: ['done'] },
+    )
+    const group = screen.getByRole('group', { name: /Plate is clear/ })
+    expect(within(group).getByRole('button', { name: 'Yes' })).toHaveAttribute('aria-pressed', 'false')
+    expect(within(group).getByRole('button', { name: 'No' })).toHaveAttribute('aria-pressed', 'false')
+    await user.click(press())
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(screen.getByText('Required')).toBeInTheDocument()
+    await user.click(within(group).getByRole('button', { name: 'No' }))
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ done: false })
+  })
+
+  // #10683: the field and the form share one rule, so a confirm beside a field the form cannot
+  // draw is a Yes and No pair under the form's own button.
+  it('draws a lone confirm beside an undrawn field as Yes and No under the Answer button', async () => {
+    const { user, onSubmit } = draw({
+      done: { 'x-sb-widget': 'confirm', type: 'boolean', title: 'Plate is clear' },
+      extra: { type: 'object', title: 'Extra' },
+    })
+    expect(screen.getByText('This field cannot be answered here.')).toBeInTheDocument()
+    const group = screen.getByRole('group', { name: /Plate is clear/ })
+    await user.click(within(group).getByRole('button', { name: 'Yes' }))
+    expect(onSubmit).not.toHaveBeenCalled()
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ done: true })
+  })
+
+  it('has no second button when a confirm is the only field', () => {
+    draw({ done: { 'x-sb-widget': 'confirm', type: 'boolean', title: 'Plate is clear' } })
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull()
+  })
+
+  // #8532: a field with no title reads as words; the answer keeps its name.
+  it('labels a field with no title by its name made readable', async () => {
+    const { user, onSubmit } = draw({ weight_g: { type: 'number' } })
+    expect(screen.queryByText('weight_g')).toBeNull()
+    await user.type(screen.getByLabelText(/^Weight \(g\)/), '640')
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ weight_g: 640 })
   })
 
   it('draws the plain field for an unknown widget and logs it', () => {

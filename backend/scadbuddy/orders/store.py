@@ -268,6 +268,45 @@ _CHARGE = (
 #: The charge kinds only the lifecycle writes (#6133): a replace of the typed charges
 #: keeps their rows and never writes one.
 LIFECYCLE_CHARGES: frozenset[str] = frozenset({"purchase", "handling"})
+#: How long after a print an archive can still gain a timelapse, and how long after its
+#: recording ends the built-in flows may take to start the recording's own (spec
+#: 2026-11-05 §4.4, #10626). `archives.FRESH` is this value.
+RECORDING_FRESH = timedelta(hours=1)
+#: How long a recording that never ended still counts as open (#10640): longer than any
+#: print, and shorter than the media sweep's window (`archives.SWEEP_DAYS`), so the sweep
+#: reads the attempt again once a recorder that never closed one is past it.
+OPEN_RECORDING_MAX = timedelta(days=7)
+#: The print recording ``r`` makes the attempt's timelapse (#7331, #10626): one is made,
+#: pending or running, or no run has started while the recording is open (started less
+#: than `OPEN_RECORDING_MAX` ago) or ended less than `RECORDING_FRESH` ago, the time the
+#: built-in flows take to start one. A failed run, no run `RECORDING_FRESH` after the end,
+#: a recording open past `OPEN_RECORDING_MAX` and a deleted recording leave it to the
+#: archives, unless the attempt holds a copy of the recording's (`recording_copy`); the
+#: media sweep reads the attempt again after that.
+RECORDING_TIMELAPSE = (
+    "r.deleted_at IS NULL AND (r.timelapse_status IN ('pending', 'running', 'done')"
+    " OR (r.timelapse_status = 'none'"
+    " AND ((r.ended_at IS NULL AND r.started_at > now() - interval"
+    f" '{int(OPEN_RECORDING_MAX.total_seconds())} seconds')"
+    f" OR r.ended_at > now() - interval '{int(RECORDING_FRESH.total_seconds())} seconds')))"
+)
+
+
+def recording_copy(subject: str) -> str:
+    """SQL: the attachment subject ``subject`` (an SQL expression) holds a copy of a print
+    recording's timelapse (#10671): `camera/timelapse_attach.py` `attach_on` writes it with
+    role ``timelapse``, no archive, and the author `TIMELAPSE_ACTOR`. That attempt has its
+    timelapse, also once its recording stops making one, so it takes none from its
+    archives."""
+    return (
+        "EXISTS (SELECT 1 FROM entity_attachments e"
+        f" WHERE e.subject = {subject} AND e.role = 'timelapse' AND e.archive_id IS NULL"
+        ' AND e.created_by @> \'{"kind": "provider", "principal": "camera_timelapse"}\')'
+    )
+
+
+#: `recording_copy` of the attempt ``f`` of the media sweep's query.
+ATTEMPT_COPY = recording_copy("'order_item_fulfilment:' || f.id")
 #: The label of the order's one ``handling`` charge (spec 2026-11-13 §10.3).
 HANDLING_LABEL = "Handling for bought items"
 _PURCHASE = (
@@ -2813,7 +2852,10 @@ class OrderStore:
         archives has no finish photo or no timelapse copy on the attempt or on its item (a
         copy from before #5268), and the import did not refuse it as too large at ``limit``
         bytes (the upload limit) or more (#7281 review), and the last step did not find
-        it not offered by an archive past ``FRESH`` (#7453). A settled run's attempt with
+        it not offered by an archive past ``FRESH`` (#7453). An attempt whose print
+        recording makes a timelapse, or that holds a copy of a recording's timelapse, lacks
+        no timelapse (#7331, #10626: ``RECORDING_TIMELAPSE``; #10671: `recording_copy`). A
+        settled run's attempt with
         no archive copied yet counts too, as its outcome may have been missed. At most
         ``batch`` of them, least lately read first (#7453)."""
         with self._read(None) as c:
@@ -2836,7 +2878,12 @@ class OrderStore:
                 "    AND r.archive_media = m.media AND r.limit_bytes >= %(limit)s)"
                 "   AND NOT EXISTS (SELECT 1 FROM order_attempt_media_not_offered n"
                 "    WHERE n.fulfilment_id = f.id AND n.archive_id = a.id"
-                "    AND n.archive_media = m.media)))"
+                "    AND n.archive_media = m.media)"
+                "   AND NOT (m.media = 'timelapse' AND (EXISTS (SELECT 1"
+                "    FROM print_recording_links l JOIN print_recordings r ON r.id = l.recording_id"
+                "    WHERE l.kind = 'order_attempt' AND l.ref = f.id::text"
+                f"    AND {RECORDING_TIMELAPSE})"
+                f"    OR {ATTEMPT_COPY}))))"
                 " ORDER BY f.media_checked_at NULLS FIRST, f.created_at, f.id"
                 " LIMIT %(batch)s",
                 {
@@ -3619,6 +3666,22 @@ class OrderStore:
                 (subject,),
             ).fetchall()
         return [_attachment_of(r)[0] for r in rows]
+
+    def recording_timelapse(self, fulfilment_id: str, *, conn: Conn | None = None) -> bool:
+        """Whether a print recording linked to the attempt makes its timelapse (#7331,
+        #10626: ``RECORDING_TIMELAPSE``): one made, pending or running, or no run yet while
+        the recording is open (started less than ``OPEN_RECORDING_MAX`` ago) or ended less
+        than ``RECORDING_FRESH`` ago; or the attempt holds a copy of a recording's
+        timelapse (#10671: `recording_copy`)."""
+        with self._read(conn) as c:
+            row = c.execute(
+                "SELECT EXISTS (SELECT 1 FROM print_recording_links l"
+                " JOIN print_recordings r ON r.id = l.recording_id"
+                f" WHERE l.kind = 'order_attempt' AND l.ref = %s AND {RECORDING_TIMELAPSE})"
+                f" OR {recording_copy('%s')} AS recorded",
+                (str(fulfilment_id), fulfilment_subject(fulfilment_id)),
+            ).fetchone()
+        return bool(row and row["recorded"])
 
     def archive_media_present(
         self, fulfilment_id: str, item_id: str, *, conn: Conn | None = None

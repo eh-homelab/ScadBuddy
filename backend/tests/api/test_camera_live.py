@@ -19,6 +19,7 @@ from pydantic import SecretStr
 
 from scadbuddy.api import camera as camera_api
 from scadbuddy.auth.check import SIGNED_OUT
+from scadbuddy.camera.store import CameraStore
 from scadbuddy.core.settings import Settings
 from scadbuddy.printers.component import PRINTERS
 from tests.api.test_auth_enforce import PUBLIC, _app, _configure
@@ -689,6 +690,34 @@ def test_a_printer_not_recorded_is_a_404(client: TestClient, edge: Edge, method:
     assert _call(client, str(uuid.uuid4()), method).status_code == 404
     assert _call(client, "not-a-uuid", method).status_code == 404
     assert edge.requests == []
+
+
+def test_a_viewer_reads_whether_the_printer_is_recorded_once_per_window(
+    client: TestClient, edge: Edge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10614: a viewer's requests share one read of the printer, and only a yes is kept."""
+    reads: list[str] = []
+    real = CameraStore.recorded
+
+    def counted(self: CameraStore, printer_id: str) -> bool:
+        reads.append(printer_id)
+        return real(self, printer_id)
+
+    clock = [1000.0]
+    monkeypatch.setattr(CameraStore, "recorded", counted)
+    monkeypatch.setattr(camera_api, "_now", lambda: clock[0])
+    printer = _make_printer(client, recorded=True)
+    for _ in range(5):
+        assert _call(client, printer, "hls").status_code == 200
+    assert len(reads) == 1
+    clock[0] += camera_api.RECORDED_KEPT_S + 1
+    assert _call(client, printer, "hls").status_code == 200
+    assert len(reads) == 2
+
+    other = _make_printer(client, recorded=False, serial="01P00A000000002")
+    assert _call(client, other, "hls").status_code == 404
+    assert _call(client, other, "hls").status_code == 404
+    assert reads[2:] == [other, other]
 
 
 def test_the_read_password_never_reaches_a_response_or_the_log(

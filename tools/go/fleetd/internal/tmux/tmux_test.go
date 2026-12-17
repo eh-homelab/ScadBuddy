@@ -220,20 +220,25 @@ func TestTheRealTmuxTakesTheTextAsTyped(t *testing.T) {
 	run("new-session", "-d", "-s", name, "-x", "120", "-y", "20", "--", "cat")
 	t.Cleanup(func() { _ = exec.Command("tmux", "-S", sock, "kill-server").Run() })
 	pid, _ := strconv.Atoi(strings.TrimSpace(run("list-panes", "-t", "="+name, "-F", "#{pane_pid}")))
-	// The pane's process exists before it execs cat; until then /proc shows tmux's own
-	// environment, with no TMUX. Wait for the exec.
+	// tmux runs a one-word command through its default shell, which then execs cat, and
+	// until the first exec /proc shows tmux's own environment, with no TMUX. A read during
+	// an exec can miss TMUX too (#10026). Wait until the process is cat and Find answers,
+	// so that no later read of /proc meets an exec.
+	ctx := context.Background()
+	var p Pane
 	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if _, ok := PaneOf("/proc", pid); ok {
+		comm, _ := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm"))
+		found, err := Find(ctx, Exec{}, "/proc", pid)
+		if strings.TrimSpace(string(comm)) == "cat" && err == nil {
+			p = found
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the pane's process never showed TMUX in its environment")
+			t.Fatalf("the pane's process is %q and Find answers %+v %v", comm, found, err)
 		}
 	}
-	ctx := context.Background()
-	p, err := Find(ctx, Exec{}, "/proc", pid)
-	if err != nil || p.Socket != sock {
-		t.Fatalf("Find: %+v %v", p, err)
+	if p.Socket != sock {
+		t.Fatalf("Find: %+v, want socket %s", p, sock)
 	}
 	if err := Submit(ctx, Exec{}, p, `say "hi" $HOME`); err != nil {
 		t.Fatal(err)

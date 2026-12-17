@@ -66,6 +66,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/invoiceproposal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/labelprint"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/libraryrun"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/librarysearch"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/mcprelay"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/notify"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/ordercosts"
@@ -83,7 +84,6 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/realtime"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/receiving"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/scan"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/secrets"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/sessions"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/stores"
@@ -95,6 +95,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/turns"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/unknowntrays"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/workspace"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 const (
@@ -294,10 +295,17 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			Client: temporalClient, Queue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.CustomerFilesQueue,
 		}))
 	}
-	if printRecordingsArea && temporal != nil && presignKey != nil {
-		options = append(options, withFootage(&printrecordings.CameraSigner{
+	// A print's timelapse (#7331) runs core's workflow PrintTimelapse on the library-run
+	// worker, its attach step on the API's library queue.
+	// A printer's camera still (#9925) is core's activity camera_still_keep on the same worker.
+	timelapses := printRecordingsArea && temporal != nil && presignKey != nil
+	var cameraSigner *printrecordings.CameraSigner
+	if timelapses {
+		cameraSigner = &printrecordings.CameraSigner{
 			Client: temporalClient, Queue: temporal.CameraQueue, Key: presignKey,
-		}))
+			WorkflowQueue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.LibraryQueue,
+		}
+		options = append(options, withFootage(cameraSigner))
 	}
 	if fleetArea && temporal != nil {
 		options = append(options, withFleetContinues(fleet.TemporalContinues{Client: temporalClient, Queue: temporal.FleetQueue}))
@@ -311,6 +319,10 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		<-ctx.Done()
 		hub.Close()
 	}()
+	if cameraSigner != nil {
+		// A task that opens with a camera block asks for the printer's still (#9925).
+		go printrecordings.WatchTaskStills(ctx, hub, pool, cameraSigner)
+	}
 	if env("SCADBUDDY_SERVICE_BOOTSTRAP_DIR") == "" {
 		// Said once at start (#8175): with no directory, no machine has its proof file.
 		slog.Warn("SCADBUDDY_SERVICE_BOOTSTRAP_DIR is unset: core refuses, and revokes, every " +
@@ -383,16 +395,31 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			return w
 		}))
 	}
-	if libraryRuns || invoiceTexts {
+	if libraryRuns || invoiceTexts || timelapses {
 		// The workflow of each preset write, each unknown tray's resolve (plan ruling P21, #8489 U2)
 		// and each invoice's text read (#8774). Its one activity runs on the Python library queue,
 		// which the API process serves, except the text read's, which runs on the intake worker's
 		// customer-files queue. A batch print's Queue all (#9479) runs here too: the API starts it,
-		// and its activities run on the same library queue.
+		// and its activities run on the same library queue. So does a print's timelapse (#7331).
+		blobEnv := lookupEnv
+		if blobEnv == nil {
+			blobEnv = os.LookupEnv
+		}
 		stopWorkers = append(stopWorkers, startWorker(ctx, "library-run", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.FilamentPresetsQueue, worker.Options{})
 			w.RegisterWorkflowWithOptions(libraryrun.Workflow, workflow.RegisterOptions{Name: libraryrun.WorkflowName})
 			printbatch.Register(w)
+			if timelapses {
+				blobs := blobstore.New(pool, keys, blobEnv, tel)
+				printrecordings.RegisterTimelapse(w, &printrecordings.TimelapseActivities{
+					Pool: pool, Blobs: blobs, Client: temporalClient,
+					CameraQueue: temporal.CameraQueue, Key: presignKey,
+				})
+				printrecordings.RegisterStill(w, &printrecordings.StillActivities{
+					Pool: pool, Blobs: blobs, Client: temporalClient,
+					CameraQueue: temporal.CameraQueue, Key: presignKey,
+				})
+			}
 			return w
 		}))
 	}
@@ -728,7 +755,7 @@ type publicAreas func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Pub
 // adds its routes itself. Nor is area devices: its task answers go to Python (next).
 // Area print-recordings is not among them either: its playlists sign through the router's
 // Temporal (#7329), so newRouter adds its routes itself.
-var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas}
+var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas, librarysearch.PublicAreas}
 
 // namedAreas are the areas that newRouter's switch names in a case of their own.
 var namedAreas = []string{

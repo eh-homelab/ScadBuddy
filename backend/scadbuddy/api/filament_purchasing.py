@@ -792,11 +792,13 @@ async def confirm_with_go(
         "written, for an invoice with no lines, one of an archived supplier, one not in the "
         "shop's currency, one whose total is more than 0.05 from its lines plus shipping, or a "
         "line that cannot be confirmed (the message names the line). After the commit it "
-        "starts a 3DFP preset fetch for each new type that has a `tdfp_id` (`POST "
+        "starts a 3DFP preset fetch for each new type that has a `tdfp_id`, except a "
+        "Bambu Lab type whose material and subtype name a Bambu Studio system filament "
+        "that the image has a preset of for a printer to fetch for (`POST "
         "/filament/types/{type_id}/profile-fetch`); a fetch that cannot start never "
-        "fails the confirm. Then each new type whose proposed type has a `bambu_fila_id` "
-        "and no presets gets the image's Bambu presets of that id, in the background; "
-        "that step never fails the confirm either." + CONFIRM_BODY
+        "fails the confirm. Then each new type with no presets whose proposed type has a "
+        "`bambu_fila_id`, or that is such a Bambu Lab type, gets the image's Bambu presets "
+        "of that id, in the background; that step never fails the confirm either." + CONFIRM_BODY
     ),
     responses=write_codes((404, "`invoice_not_found`"), CONFIRM_REFUSALS),
 )

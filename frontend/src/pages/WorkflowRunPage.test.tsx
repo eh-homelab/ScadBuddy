@@ -183,7 +183,9 @@ describe('WorkflowRunPage', () => {
   it("answers a prompt from its task's schema, and the run moves on", async () => {
     const { user } = render('run-prompt')
     const card = await screen.findByRole('region', { name: 'Waiting for your answer: Where do we send the pickup note?' })
-    expect(card).toHaveTextContent('Step 2 (prompt)')
+    // #8532: the task's title is the card's heading, and the step that asked is not shown.
+    expect(within(card).getByRole('heading', { name: 'Where do we send the pickup note?' })).toBeInTheDocument()
+    expect(card).not.toHaveTextContent('Step 2 (prompt)')
     expect(within(card).queryByRole('textbox', { name: 'Your answer' })).toBeNull()
     await user.type(within(card).getByLabelText(/^Email/), 'jo@example.com')
     await user.click(within(card).getByRole('button', { name: 'Answer' }))

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 // An upload's id is a ticket, so no row stands for an upload not yet committed. Its format:

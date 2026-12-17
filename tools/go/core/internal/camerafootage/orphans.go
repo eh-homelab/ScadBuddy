@@ -80,6 +80,9 @@ func (s *Sweep) Orphans(ctx context.Context) (Orphans, error) {
 			out.Found += int64(len(orphans))
 			add(ctx, m.found, int64(len(orphans)))
 			if len(orphans) > 0 {
+				// Each recorder call may take callTries times callTimeout, so the pass beats
+				// before each one, not once a page.
+				heartbeat(ctx, out)
 				answer, err := s.Recorder.Delete(ctx, orphans)
 				if err != nil {
 					return out, err

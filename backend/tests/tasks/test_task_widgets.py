@@ -10,6 +10,7 @@ from scadbuddy.core.input_schema import schema_problems
 from scadbuddy.tasks.models import (
     BEFORE_ATTACH,
     BEFORE_LABELS,
+    BEFORE_TAGS,
     BEFORE_WIDGETS,
     UNCHECKED_DEFAULTS,
     TaskOpen,
@@ -195,6 +196,27 @@ def test_before_labels_keeps_a_print_labels_item_as_it_is() -> None:
         _opened(UNCHECKED_DEFAULTS, schema=_asks({"type": "string"}), context=context)
     for rules in (UNCHECKED_DEFAULTS, BEFORE_ATTACH):
         opened = _opened(rules | BEFORE_LABELS, schema=_asks({"type": "string"}), context=context)
+        assert opened.context == context
+
+
+def test_a_write_tag_block_names_one_place() -> None:
+    """#10365."""
+    for ok in ("location:L-29", "location:l29", f"location:{SPOOL_ID}"):
+        assert context_problems([{"write_tag": ok}]) == []
+    for bad in (["location:L-29"], "spool:S-36", "location:S-36", "location:", "L-29", 29):
+        assert context_problems([{"write_tag": bad}]) == [
+            "context[0] write_tag: write_tag is 'location:<id or L-code>'"
+        ]
+
+
+def test_before_tags_keeps_a_write_tag_item_as_it_is() -> None:
+    """A call from before #10365 (`flow_tools.PROMPT_TAGS_PATCH`) stored any shape."""
+    context = [{"write_tag": ["not", "a", "place"]}]
+    assert context_problems(context, tags=False) == []
+    with pytest.raises(ValidationError, match="write_tag"):
+        _opened(UNCHECKED_DEFAULTS, schema=_asks({"type": "string"}), context=context)
+    for rules in (UNCHECKED_DEFAULTS, BEFORE_ATTACH, UNCHECKED_DEFAULTS | BEFORE_LABELS):
+        opened = _opened(rules | BEFORE_TAGS, schema=_asks({"type": "string"}), context=context)
         assert opened.context == context
 
 

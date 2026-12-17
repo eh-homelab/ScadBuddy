@@ -28,6 +28,8 @@ from scadbuddy.filament.spools import FilamentDefaults, FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.library.repo_lock import presets_coordinator
 from scadbuddy.orders.density import DensityTable, density_table
+from scadbuddy.printers.component import PRINTERS
+from scadbuddy.printers.native import PrinterKTables
 
 
 @dataclass
@@ -54,10 +56,14 @@ class Filament:
     #: (`slicing/component.py`). ``None`` in a test that builds none.
     history: PresetHistory | None = None
 
+    #: The printers' K tables over the LAN link (#7604), read from `PRINTERS` on use;
+    #: ``None`` in a test that builds no printers.
+    k_tables: Callable[[], PrinterKTables | None] = lambda: None
+
     @property
     def filler(self) -> TypeFiller:
         """Fills spool types from their slicer profiles (#6714)."""
-        return TypeFiller(self.types, self.profile_table, self.own_presets)
+        return TypeFiller(self.types, self.profile_table, self.own_presets, self.k_tables())
 
     @property
     def reads(self) -> PoolSbSpoolReads:
@@ -142,6 +148,7 @@ def _build(core: Core, components: Components) -> Filament:
         metrics=MetricsStore(pool, spools, metrics_settings),
         profile_table=lambda: density_table(core.settings.slicer_profiles_dir),
         own_presets=FilamentPresetStore(pool, lambda: core.store.blobs),
+        k_tables=lambda: components.get(PRINTERS).k_tables,
         # Every replica commits to the one repository on the share, as for flows.
         history=PresetHistory(
             core.paths.presets,

@@ -21,10 +21,12 @@ from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
 
 from scadbuddy.api.components import component_dep
+from scadbuddy.camera.builtin_flows import ensure_camera_flows
 from scadbuddy.core.components import Component, Components, Core, Key
 from scadbuddy.core.events import PrinterEvent, emit
 from scadbuddy.core.secrets import Kek
-from scadbuddy.flows.builtin import ensure_builtin
+from scadbuddy.flow_triggers.store import TriggerStore
+from scadbuddy.flows.builtin import ensure_builtin, move_builtin_triggers
 from scadbuddy.flows.component import FLOWS
 from scadbuddy.flows.definitions import FlowDefinitions
 from scadbuddy.library.settings_store import settings_kek
@@ -33,7 +35,7 @@ from scadbuddy.printers.address import lan_address
 from scadbuddy.printers.command_data import PrinterCommandData
 from scadbuddy.printers.lan import LanPrinter, fetch_cert_sha256
 from scadbuddy.printers.lan_models import LanReport
-from scadbuddy.printers.native import LanCommands
+from scadbuddy.printers.native import LanCommands, LanKTables
 from scadbuddy.printers.plate_clear_flow import plate_clear_flow
 from scadbuddy.printers.reports import PrinterReportStore
 from scadbuddy.printers.store import PrinterStore
@@ -149,6 +151,12 @@ class Printers:
             task_queue=self.core.settings.temporal_task_queue_bambuddy,
         )
 
+    @property
+    def k_tables(self) -> LanKTables:
+        """A printer's K table read over the LAN link, for the type profile fill and the
+        3DFP fetch's import (#7604)."""
+        return LanKTables(self.store, self.reports, self.lan_commands)
+
     def changed(self, printer_id: str) -> None:
         """Announce a write to ``printer_id``'s row (``printer.changed``)."""
         emit(self.core.events, PrinterEvent(kind="printer.changed", printer_id=printer_id))
@@ -181,9 +189,25 @@ async def _run(printers: Printers) -> AsyncIterator[None]:
     # Beside the start, so a slow flows repository delays nothing.
     registering: asyncio.Task[bool] | None = None
     if printers.flows is not None and printers.core.settings.plate_clear_flow:
+        definitions = printers.flows
+        flow = plate_clear_flow()
+        # A trigger pins its version, so the shop's triggers follow an upgrade, on the pool
+        # `FLOW_TRIGGERS` uses (#9928).
+        triggers = TriggerStore(printers.core.projection.pool)
+
+        async def move() -> int:
+            return await move_builtin_triggers(definitions, triggers, flow)
+
         registering = asyncio.create_task(
-            ensure_builtin(printers.flows, plate_clear_flow()),
+            ensure_builtin(definitions, flow, move),
             name="register built-in plate-clear flow",
+        )
+    # #10489: the camera flows and the trigger of each, on the pool `FLOW_TRIGGERS` uses.
+    camera: asyncio.Task[None] | None = None
+    if printers.flows is not None and printers.core.settings.camera_builtin_flows:
+        camera = asyncio.create_task(
+            ensure_camera_flows(printers.flows, TriggerStore(printers.core.projection.pool)),
+            name="register built-in camera flows",
         )
     try:
         yield
@@ -191,10 +215,11 @@ async def _run(printers: Printers) -> AsyncIterator[None]:
         filling.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await filling
-        if registering is not None:
-            registering.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await registering
+        for task in (registering, camera):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
 
 #: How many times the start's model fill is tried, and the wait between tries, seconds.

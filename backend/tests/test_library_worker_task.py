@@ -486,6 +486,14 @@ async def test_a_failing_sweep_fails_its_activity(
     monkeypatch.setattr(main, "sweep_block_tasks", _broken_async)
     # #9989: the filament preset versions git lacks.
     monkeypatch.setattr(main, "sweep_pending", _broken_async)
+    # #10431: the Bambu Lab types' system presets.
+    from scadbuddy.filament import fila_presets, profile_fetch, system_presets
+
+    monkeypatch.setattr(fila_presets, "image_catalogue", lambda state: object())
+    monkeypatch.setattr(profile_fetch, "fetches", lambda state: SimpleNamespace(targets=list))
+    monkeypatch.setattr(
+        system_presets, "sweep_system_presets", _broken(OSError("the database is gone"))
+    )
     monkeypatch.setattr(
         main, "ClaimStore", lambda root: SimpleNamespace(sweep=_broken(OSError("read-only")))
     )
@@ -534,6 +542,7 @@ async def test_a_failing_sweep_fails_its_activity(
                 integrations=None,
                 media_starter=None,
                 history=object(),  # #9989: read by the stubbed preset history sweep
+                types=None,  # #10431: read by the stubbed system presets sweep
             )
         ),
         settings_store=SimpleNamespace(load=StoredSettings, pool=None),
@@ -733,6 +742,16 @@ async def test_the_prune_sweeps_heartbeat_while_they_run(
     monkeypatch.setattr(main, "sweep_block_tasks", slow_block_tasks)
     # #9989: the filament preset versions git lacks, a read and a commit per version.
     monkeypatch.setattr(main, "sweep_pending", slow_block_tasks)
+    # #10431: the Bambu Lab types' system presets, a write per type.
+    from scadbuddy.filament import fila_presets, profile_fetch, system_presets
+
+    def slow_offers(*args: object) -> int:
+        time.sleep(0.1)
+        return 0
+
+    monkeypatch.setattr(fila_presets, "image_catalogue", lambda state: object())
+    monkeypatch.setattr(profile_fetch, "fetches", lambda state: SimpleNamespace(targets=list))
+    monkeypatch.setattr(system_presets, "sweep_system_presets", slow_offers)
     state.settings_store = SimpleNamespace(load=StoredSettings, pool=None)
     # #2718: the claims sweep's batch-print store, beside the library index.
     state.components = SimpleNamespace(
@@ -775,6 +794,7 @@ async def test_the_prune_sweeps_heartbeat_while_they_run(
             integrations=None,
             media_starter=None,
             history=object(),  # #9989: read by the stubbed preset history sweep
+            types=None,  # #10431: read by the stubbed system presets sweep
         )
     )
     activities = dict(zip(SWEEPS, main._housekeeping_activities(state), strict=True))  # type: ignore[arg-type]

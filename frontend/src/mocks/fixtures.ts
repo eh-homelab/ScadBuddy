@@ -1208,6 +1208,7 @@ export const settingsDefaults = {
   // #7329 — a print video's lead and tail.
   camera_print_lead_seconds: 30,
   camera_print_tail_seconds: 60,
+  camera_timelapse_fps: 30,
   // #7333 — how long unused footage and print videos are kept; null keeps them all.
   camera_footage_retention_seconds: 604800,
   camera_print_video_retention_seconds: null,

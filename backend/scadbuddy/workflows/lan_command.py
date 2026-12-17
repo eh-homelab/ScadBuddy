@@ -148,9 +148,12 @@ async def execute_lan_commands(
     *,
     kind: LanCommandKind,
     key: str | None,
+    wait: float | None = None,
 ) -> LanCommandAnswer:
     """`start_lan_commands`' answer alone."""
-    answer, _ = await start_lan_commands(client, task_queue, printer_id, run, kind=kind, key=key)
+    answer, _ = await start_lan_commands(
+        client, task_queue, printer_id, run, kind=kind, key=key, wait=wait
+    )
     return answer
 
 
@@ -162,12 +165,13 @@ async def start_lan_commands(
     *,
     kind: LanCommandKind,
     key: str | None,
+    wait: float | None = None,
 ) -> tuple[LanCommandAnswer, LanCommandRun]:
     """Run ``run`` on ``task_queue`` (the ``bambuddy`` queue), bounded by the sum of its
-    commands' timeouts (P20), and wait for it at most `LAN_ROUTE_WAIT_S` (P27): a run
-    still open then is `LanCommandPending`, the route's 202, which `read_lan_commands`
-    follows. A key sent again joins the open run or reads the closed one's outcome.
-    Failures are `_answer`'s.
+    commands' timeouts (P20), and wait for it at most ``wait`` seconds, by default a
+    route's `LAN_ROUTE_WAIT_S` (P27): a run still open then is `LanCommandPending`, the route's
+    202, which `read_lan_commands` follows. A key sent again joins the open run or reads
+    the closed one's outcome. Failures are `_answer`'s.
 
     With the answer comes the run it belongs to, which a route builds its body from. With a
     key it is the run the execution was started with, read from its first event: two first
@@ -190,7 +194,7 @@ async def start_lan_commands(
         # It closed: its outcome, never the commands again (R-7276-8).
         handle = client.get_workflow_handle(workflow_id, result_type=LanCommandOutcome)
     started = run if not key else await _started_run(client, handle)
-    return await _answer(client, handle, started), started
+    return await _answer(client, handle, started, wait), started
 
 
 async def read_lan_commands(
@@ -257,14 +261,16 @@ async def _answer(
     client: Client,
     handle: WorkflowHandle[Any, LanCommandOutcome],
     run: LanCommandRun | None,
+    wait: float | None = None,
 ) -> LanCommandAnswer:
-    """The run's outcome within `LAN_ROUTE_WAIT_S`, else `LanCommandPending`. A failure is
+    """The run's outcome within ``wait`` seconds (``None``: `LAN_ROUTE_WAIT_S`, read at the
+    call), else `LanCommandPending`. A failure is
     the route's problem (`_problem`). A run that timed out whole (its ``execution_timeout``),
     or was cancelled or terminated, answers ``confirmed: false`` for every command when
     all are writes, which may have reached the printer, else 502 ``printer_no_answer``
     (P30)."""
     try:
-        async with asyncio.timeout(LAN_ROUTE_WAIT_S):
+        async with asyncio.timeout(LAN_ROUTE_WAIT_S if wait is None else wait):
             outcome: LanCommandOutcome = await handle.result()
             return outcome
     except TimeoutError:

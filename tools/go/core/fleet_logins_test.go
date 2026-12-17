@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 // The fleet's logins (#7984; spec 2026-11-26-fleet-session-registry-and-rotator-design §6.2):

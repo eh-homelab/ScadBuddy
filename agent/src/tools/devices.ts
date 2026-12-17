@@ -227,7 +227,12 @@ export const deviceTools = [
         .object({})
         .catchall(z.unknown())
         .optional()
-        .describe('The method\'s args: for nfc.write, `{records: [...]}` as the app takes them'),
+        .describe(
+          "The method's args. nfc.write takes `{records: [...]}`, each record one of " +
+            '`{recordType: "text", text, lang?, encoding?: "utf-8" | "utf-16"}`, `{recordType: "url" | "absolute-url", text}` ' +
+            '(an absolute URI), `{recordType: "mime", mediaType, text | hex}`, `{recordType: "<domain>:<type>", text | hex}` ' +
+            'or `{recordType: "empty"}`; hex is lower-case. Any other key is refused (422 `bad_args`)',
+        ),
       timeout_s: z
         .number()
         .int()

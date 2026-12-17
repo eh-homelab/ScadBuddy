@@ -17,6 +17,7 @@ import { Swatch } from '../print/Swatch'
 import { RecordDrawer } from '../records/RecordDrawer'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { LibrarySlots } from './LibrarySlots'
 import { RelatedAssociations } from './RelatedAssociations'
 import type { TransferMode } from './TransferLibraryFilesDialog'
 
@@ -370,21 +371,10 @@ function Details({
             <Reading />
           ) : choices.error ? (
             <p className="text-sm text-muted-foreground">{problem(choices.error, 'Could not read its filaments.')}</p>
-          ) : slots.length === 0 ? (
+          ) : slots.length === 0 || !choices.data ? (
             <p className="text-sm text-muted-foreground">The file names no filaments.</p>
           ) : (
-            <ul className="space-y-1 text-sm">
-              {slots.map((slot) => (
-                <li key={slot.slot_id} className="flex items-center gap-2">
-                  <Swatch colour={slot.colour} size="sm" />
-                  <span className="text-muted-foreground">Slot {slot.slot_id}:</span>
-                  <span>{slot.material ?? 'Unknown material'}</span>
-                  {slot.used_grams != null && (
-                    <span className="sb-num ml-auto text-muted-foreground">{slot.used_grams.toFixed(1)} g</span>
-                  )}
-                </li>
-              ))}
-            </ul>
+            <LibrarySlots fileId={file.id} filaments={choices.data.filaments} />
           )}
         </Section>
       )}

@@ -284,6 +284,8 @@ def test_every_kind_from_the_spec_is_known() -> None:
         # A print recording ended (#7329).
         "print.recording.ended",
         "print.video.produced",
+        # A print recording's timelapse was made (#7331).
+        "print.timelapse.produced",
         # Orders (#4249, spec 2026-10-18 §7.1).
         "order.changed",
         "order_item.changed",

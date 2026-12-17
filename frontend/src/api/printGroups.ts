@@ -136,3 +136,46 @@ export function listPrintGroupCopies(
   const query = search(filters, page)
   return request<PrintGroupCopyPage>(`/print-groups/${encodeURIComponent(key)}/copies${query ? `?${query}` : ''}`)
 }
+
+/** One spool a file's prints used in a slot (core's `SpoolUsed`). */
+export interface SlotSpoolUsed {
+  sb_spool_id: string
+  sb_number: number
+  material: string
+  colour_name: string | null
+  rgba: string | null
+  archived: boolean
+  /** The LAN starts that booked this spool in the slot. */
+  prints: number
+  /** The grams of the uses whose end is booked; null with none. */
+  used_g: number | null
+  last_used_at: string
+}
+
+/** A slot's spools, used last first; `total` counts every spool, `spools` the newest. */
+export interface SlotSpools {
+  slot_id: number
+  spools: SlotSpoolUsed[]
+  total: number
+}
+
+/** The spools a file's prints used, by slot; `served` is false when core has no `print-groups` area. */
+export interface SlotSpoolsRead {
+  slots: SlotSpools[]
+  served: boolean
+}
+
+/**
+ * #9876 — the spools a file's LAN prints used in each slot, from the filament ledger
+ * (`internal/printgroups/slotspools.go`). `key` is a file's group key, `file:library:<n>`
+ * or `file:output:<id>`.
+ */
+export async function listSlotSpools(key: string): Promise<SlotSpoolsRead> {
+  try {
+    const body = await request<{ slots: SlotSpools[] }>(`/print-groups/${encodeURIComponent(key)}/slot-spools`)
+    return { slots: body.slots, served: true }
+  } catch (cause) {
+    if (cause instanceof ApiError && cause.status === 404) return { slots: [], served: false }
+    throw cause
+  }
+}

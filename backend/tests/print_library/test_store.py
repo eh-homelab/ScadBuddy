@@ -247,8 +247,8 @@ def _paused_after_writing(
             written.set()
             assert go.wait(30)
 
-    def insert_paused(conn: Any, row: NativeFile) -> NativeFile:
-        out = insert(conn, row)
+    def insert_paused(conn: Any, row: NativeFile, made_by: str | None = None) -> NativeFile:
+        out = insert(conn, row, made_by)
         hold(row.id)
         return out
 

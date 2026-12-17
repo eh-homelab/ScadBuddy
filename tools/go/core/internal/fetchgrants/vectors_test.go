@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 type vectors struct {

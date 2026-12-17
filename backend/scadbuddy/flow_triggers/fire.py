@@ -57,7 +57,11 @@ def order_of(event: dict[str, Any] | None) -> str | None:
 
 def runs_as(created_by: dict[str, Any]) -> dict[str, Any]:
     """Who a triggered run acts as (§12.4): the trigger's creator from its row, without
-    the session it was made in, which is not there when it fires."""
+    the session it was made in, which is not there when it fires. A trigger the build made
+    (``{"kind": "builtin", "name"}``, `camera/builtin_flows.py`, #10489) runs as the browser:
+    no request can write that creator, and no agent may change such a trigger."""
+    if created_by.get("kind") == "builtin":
+        return {"kind": "browser"}
     if created_by.get("kind") == "agent" and isinstance(created_by.get("principal"), str):
         return {"kind": "agent", "principal": created_by["principal"]}
     if created_by.get("kind") == "browser":

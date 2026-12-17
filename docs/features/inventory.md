@@ -231,7 +231,8 @@ with an offer gets an `invoice` price point. A total more than 0.05 off the line
 shipping, or one bad line, refuses the whole confirm; the refusal names the line's position,
 and the invoice stays a draft. A second confirm answers the first result and makes nothing.
 A good that is not filament is made only at this confirm, which a person runs (ruling 9).
-After it, the API starts a profile fetch for each new spool type (R-K3-15).
+After it, the API starts a profile fetch for each new spool type with a `tdfp_id` (R-K3-15),
+except a Bambu Lab type with a Bambu Studio system filament id (see the invoice import below).
 
 **A line that costs 0** (#9301, `store/zero_cost.go`). A gift or a free sample stays 0 on the invoice and on its stock,
 so the invoice adds up to what was paid. The confirm body's `zero_cost` gives, for each line
@@ -317,7 +318,28 @@ An order-level discount, a coupon, a gift card or store credit makes the invoice
 `unsupported`. The flow needs the intake Deployments and an S3 blob store; with a local
 store the proposal is `unread` with the reason `store_not_s3`, and the invoice goes to the assistant. A proposal
 that returns a spool type with a Bambu filament id gets the image's presets after the
-confirm (the `library` activity `invoice_fila_presets`).
+confirm (the `library` activity `invoice_fila_presets`). So does a new Bambu Lab type with
+no id whose material and subtype name a Bambu Studio system filament (`Bambu PLA Basic` is
+`GFA00`; `backend/scadbuddy/filament/bambu_system.py`, #10431). The confirm starts no 3DFP
+fetch for such a type when the image has a preset of its id for a printer model and nozzle to
+fetch for; when it has none, the type keeps its 3DFP fetch (#10634). When that check cannot
+read the types, the printers or the image, every new type keeps its fetch; a type that then
+gets both keeps the fetch's preset at each printer model and nozzle the fetch wrote, and the
+system presets at the rest, whichever ends first (#10658). A Bambu Lab type no
+system filament fits gets no system presets and keeps its fetch. The activity's answer
+(`FilaPresetsDone.gaps`) and the API's log name each such type with the reason, and the
+type's page lists each printer model and nozzle it has no preset for. Any other Bambu Lab type gets them too, from the
+housekeeping sweep `housekeeping_offer_system_presets` on both Schedules
+(`backend/scadbuddy/filament/system_presets.py`): a type made by hand, a type that was there
+before, and a printer of a new model, each within the prune interval. The sweep writes a
+printer model and nozzle once per system filament, only where the type has no preset, and
+records it in `filament_system_preset_offers` with that filament, so a preset a person sets or
+deletes stays as they left it. When a type's material or subtype changes to name another system
+filament, the sweep offers that filament's presets: a key the sweep filled and no one changed
+since takes the new preset, and an empty key gets it. A key offered before the sweep recorded
+the filament (#10641) counts as offered for every filament until the sweep finds it holding the
+preset of the type's current filament; it then records that filament, so a later change
+replaces that preset too (#10655).
 
 ### Receive by RFID
 

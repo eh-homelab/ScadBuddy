@@ -7,22 +7,25 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Protocol
 
 from fastapi import Response, status
 from pydantic import BaseModel
 from temporalio.client import Client
 
-from scadbuddy.bambuddy.models import PrinterStatus
+from scadbuddy.bambuddy.models import KProfile, PrinterStatus
 from scadbuddy.core.problems import ApiError
 from scadbuddy.printers.ams_slots import slot_view
-from scadbuddy.printers.kprofiles import kprofile_table_view, kprofile_write_view
+from scadbuddy.printers.kprofiles import kprofile_table_view, kprofile_write_view, table_rows
 from scadbuddy.printers.lan_command_models import (
+    LanCommandInput,
     LanCommandOutcome,
     LanCommandPending,
     LanCommandRun,
+    run_timeout,
 )
+from scadbuddy.printers.lan_commands import extrusion_cali_get
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.reports import PrinterReportStore, report_status
 from scadbuddy.printers.store import PrinterStore, printer_uuid
@@ -35,6 +38,7 @@ from scadbuddy.workflows.lan_command import (
     lan_command_keyed,
     start_lan_commands,
 )
+from scadbuddy.workflows.print_models import LAN_REPLY_WAIT_READ
 
 
 def is_lan_linked(row: PrinterRow) -> bool:
@@ -70,6 +74,9 @@ async def live_status(
         return PrinterStatus(id=row.bambuddy_printer_id or 0, name=row.name, connected=False)
     return report_status(row, report, now=now)
 
+
+#: What a K table read names in its refusals, as the K-profile routes do.
+K_FEATURE = "K-profiles"
 
 CommandView = Callable[[LanCommandRun, LanCommandOutcome], BaseModel]
 """A route's 200 body from the run it sent and the run's outcome."""
@@ -170,3 +177,76 @@ class LanCommands:
     ) -> LanCommandRun | None:
         """The run ``key`` already started on the route ``kind``, as started (P41)."""
         return await lan_command_keyed(self.client_getter(), printer_id, kind, key)
+
+    async def run_to_end(
+        self, printer_id: str, run: LanCommandRun, *, kind: LanCommandKind
+    ) -> LanCommandAnswer:
+        """`run` with no key, waited for past its own bound (`run_timeout`), for a caller
+        that has no route to answer 202 from. `LanCommandPending` only when the run's
+        result did not come back within `RUN_END_MARGIN_S` of that bound."""
+        wait = run_timeout(run).total_seconds() + RUN_END_MARGIN_S
+        return await execute_lan_commands(
+            self.client_getter(), self.task_queue, printer_id, run, kind=kind, key=None, wait=wait
+        )
+
+
+#: How much longer than its own bound a caller with no route waits for a run: the run's
+#: start and its result's way back (`LanCommands.run_to_end`).
+RUN_END_MARGIN_S = 5.0
+
+
+@dataclass(frozen=True)
+class KTableRead:
+    """A printer's K table at one nozzle diameter, and how many entries of it were dropped
+    as not well formed (`kprofiles.table_rows`)."""
+
+    rows: list[KProfile]
+    skipped: int
+
+
+class PrinterKTables(Protocol):
+    """Reads a registry printer's K table (#7604). A printer that cannot give it raises the
+    `ApiError` the K-profile route would answer: 404, 409 ``not_lan_linked`` or
+    ``printer_offline``, 502 ``printer_no_answer`` and the rest."""
+
+    async def read(self, printer_id: str, nozzle_diameter: str) -> KTableRead: ...
+
+
+@dataclass(frozen=True)
+class LanKTables:
+    """`PrinterKTables` over ScadBuddy's own LAN link: ``extrusion_cali_get`` (tried three
+    times), as ``GET /printers/{id}/kprofiles`` sends it, waited for to its end."""
+
+    printers: PrinterStore
+    reports: PrinterReportStore
+    commands: LanCommands
+
+    async def read(self, printer_id: str, nozzle_diameter: str) -> KTableRead:
+        row = await lan_row(self.printers, printer_id, feature=K_FEATURE)
+        seen = await live_status(self.reports, row, now=datetime.now(UTC))
+        if not seen.connected:
+            raise ApiError(
+                status.HTTP_409_CONFLICT,
+                f"{row.name} has not been heard from lately, so its {K_FEATURE} cannot be read.",
+                code="printer_offline",
+            )
+        run = LanCommandRun(
+            commands=[
+                LanCommandInput(
+                    printer_id=row.id,
+                    name="extrusion_cali_get",
+                    payload=extrusion_cali_get(nozzle_diameter, "0"),
+                    wait_s=LAN_REPLY_WAIT_READ,
+                    kind="read",
+                )
+            ]
+        )
+        answer = await self.commands.run_to_end(row.id, run, kind="kprofile-read")
+        if isinstance(answer, LanCommandPending):
+            raise ApiError(
+                status.HTTP_502_BAD_GATEWAY,
+                f"{row.name} did not give its {K_FEATURE} in time.",
+                code="printer_no_answer",
+            )
+        rows, skipped = table_rows(answer.replies[0].reply or {}, nozzle_diameter)
+        return KTableRead(rows=rows, skipped=skipped)

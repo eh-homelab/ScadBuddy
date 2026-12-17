@@ -10,7 +10,9 @@
  * A flow task (#9889) also carries task_id, run_id and, for a schema of one confirm button,
  * confirm_field and confirm_label: the button answers the task from here with the person's
  * session (`answerTask`: sent once more after a network error or a 5xx), and any other click,
- * or an answer that is refused or still fails, opens the task's run page.
+ * or an answer that is refused or still fails, opens the task's run page. A task with a camera
+ * block (#9925) carries its still as still_printer_id and still_name, a blob that ScadBuddy's own
+ * recorders made: the notification shows it as its image, read from the API by its URL.
  * Titles mirror src/agent/attentionNotifications.ts `noticeTitle`. */
 
 const TITLES = {
@@ -32,6 +34,13 @@ const BODIES = {
 const NEEDS_YOU = { grant: true, pairing: true }
 const NEEDS_YOU_PATH = '/activity#needs-you'
 const CONFIRM_ACTION = 'confirm'
+/** The task's camera still as a notification image's URL, or null (core's GET …/camera/stills/{name}). */
+function stillOf(data) {
+  if (data.reason !== 'task' || typeof data.still_printer_id !== 'string' || typeof data.still_name !== 'string') return null
+  if (!data.still_printer_id || !data.still_name) return null
+  const path = `/api/v1/printers/${encodeURIComponent(data.still_printer_id)}/camera/stills/${encodeURIComponent(data.still_name)}`
+  return new URL(path, self.location.origin).href
+}
 /** The page a pushed notice opens in this app, or null for a session (frontend `lib/needsYou.ts` `taskPath`). */
 function hrefOf(data) {
   if (data.reason === 'task') {
@@ -57,9 +66,11 @@ self.addEventListener('push', (event) => {
       if (windows.some((w) => w.visibilityState === 'visible')) return
       const id = typeof data.request_id === 'string' ? data.request_id : undefined
       const confirm = data.reason === 'task' && typeof data.task_id === 'string' && typeof data.confirm_field === 'string' && typeof data.confirm_label === 'string'
+      const still = stillOf(data)
       await self.registration.showNotification(TITLES[data.reason] || 'The assistant needs you', {
         body: BODIES[data.reason] || 'Open ScadBuddy to answer it.',
         icon: '/logo-512.png',
+        ...(still ? { image: still } : {}),
         // One per request: a page's own notification for it (same tag) replaces this, and the reverse.
         ...(id ? { tag: id } : {}),
         ...(confirm ? { actions: [{ action: CONFIRM_ACTION, title: data.confirm_label }] } : {}),

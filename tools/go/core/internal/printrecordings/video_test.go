@@ -80,11 +80,16 @@ u4
 
 // footageSeed adds the H2C's segments every 4 s from 09:59 to 12:02 on 2026-12-02.
 func footageSeed(t *testing.T, pool *pgxpool.Pool) {
+	footageSeedAt(t, pool, "", "HH24MISS")
+}
+
+// footageSeedAt names each segment `<prefix>camera/<printer>/<to_char(started_at, name)>.mp4`.
+func footageSeedAt(t *testing.T, pool *pgxpool.Pool, prefix, name string) {
 	if _, err := pool.Exec(t.Context(), `INSERT INTO camera_segments (printer_id, started_at, duration_ms,
 		object_key, bytes, init_bytes, init_sha256, recorder)
-		SELECT $1::uuid, g, 4000, 'camera/' || $1::text || '/' || to_char(g, 'HH24MISS') || '.mp4', 1000, 100, 'a', 'r'
+		SELECT $1::uuid, g, 4000, $2 || 'camera/' || $1::text || '/' || to_char(g, $3) || '.mp4', 1000, 100, 'a', 'r'
 		FROM generate_series('2026-12-02T09:59:00Z'::timestamptz, '2026-12-02T12:02:00Z', interval '4 seconds') g`,
-		h2c); err != nil {
+		h2c, prefix, name); err != nil {
 		t.Fatal(err)
 	}
 }

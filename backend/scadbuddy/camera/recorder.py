@@ -7,9 +7,10 @@ read user, and cuts fMP4 segments to the local disk (`SEGMENTS`). MediaMTX calls
 hook server when a segment is complete (``runOnRecordSegmentComplete``), and
 `Recorder.on_segment` takes it.
 
-Per printer, the recorder that holds the CRUD-backed lease (`camera_leases`, 20 s) is the
-leader. A task of its own renews the lease every `TICK_SECONDS`, whatever the uploads do;
-a recorder whose last renewal is a lease period old leads no more. The leader uploads its
+Per printer, the recorder that holds the CRUD-backed lease (`camera_leases`,
+`camera/store.py` ``LEASE_SECONDS``) is the leader. A task of its own renews the lease every
+`TICK_SECONDS`, whatever the uploads do; a recorder leads until its last held answer's send
+plus the lease that answer said was left, less `LEAD_MARGIN` (#10488). The leader uploads its
 segments oldest first (each put bounded by `PUT_TIMEOUT`), then indexes them (`POST
 …/segments`, at most `BATCH` per call, after at most `INDEX_EVERY` seconds of puts): an
 index call never names an object that is not in the bucket yet. A 409 ``not_leader`` means
@@ -50,6 +51,7 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import functools
 import logging
 import math
 import re
@@ -106,8 +108,11 @@ AREAS: Final = frozenset({"printers", "changes"})
 SEGMENTS: Final = Path("/segments")
 #: The renewal period, and the pause between upload passes.
 TICK_SECONDS: Final = 5.0
-#: The API's lease (`camera/store.py` ``LEASE_SECONDS``).
+#: The lease an answer without ``expires_in`` (an older API) counts as: that API's 20 s.
 LEASE_SECONDS: Final = 20.0
+#: A leader stops leading this long before its lease runs out by its last held answer, so
+#: no other recorder holds the lease while it still leads (#10488).
+LEAD_MARGIN: Final = 5.0
 #: The longest one put may take.
 PUT_TIMEOUT: Final = 10.0
 #: The most seconds of puts before an index call.
@@ -124,7 +129,7 @@ STALL_SECONDS: Final = 120.0
 #: A leader that renews this many times in a row with no segment indexed, while its
 #: MediaMTX says the path is ready, gives up the lease (#7407): 30 s, past `ADOPT_AGE`
 #: plus an upload pass and `INDEX_EVERY`, the longest a healthy leader goes without an
-#: index while video arrives, and past the 20 s lease a standby needs to take over.
+#: index while video arrives. Its release lets a standby take the lease at once.
 STALLED_LEAD_TICKS: Final = 6
 GAP: Final = timedelta(seconds=1)
 #: The largest offset from the API's clock a recorder accepts (spec §6.9): segment times
@@ -196,8 +201,9 @@ class _Feed:
     gap: bool = False
     #: The last lease answer said held.
     held: bool = False
-    #: When the last held answer's request was sent (the recorder's clock).
-    renewed_at: float | None = None
+    #: Until when the last held answer lets this recorder lead (the recorder's clock): its
+    #: request's send plus the lease it said was left, less `LEAD_MARGIN`.
+    lead_until: float | None = None
     #: The end of the index as this recorder last left it.
     own_end: datetime | None = None
     #: The end of the index call on its way, if one is.
@@ -768,14 +774,17 @@ class Recorder:
         return LeaseAnswer.model_validate(response.json())
 
     def _leads(self, feed: _Feed) -> bool:
-        """The last answer said held, and came less than a lease period ago."""
-        return (
-            feed.held
-            and feed.renewed_at is not None
-            and self._clock() - feed.renewed_at < LEASE_SECONDS
-        )
+        """The last answer said held, and its lease, less `LEAD_MARGIN`, has not run out."""
+        return feed.held and feed.lead_until is not None and self._clock() < feed.lead_until
 
-    def _lead(self, printer_id: str, feed: _Feed, held: bool, sent: float | None = None) -> None:
+    def _lead(
+        self,
+        printer_id: str,
+        feed: _Feed,
+        held: bool,
+        sent: float | None = None,
+        expires_in: float | None = None,
+    ) -> None:
         if feed.held and not held:
             # Only the leader reports: the new leader's report must not be overwritten.
             self._feed.forget(printer_id)
@@ -783,15 +792,16 @@ class Recorder:
             # lease running out): a stall count must not carry over to the next time (#7998).
             feed.stall_ticks = 0
         feed.held = held
-        if held:
-            feed.renewed_at = sent
+        if held and sent is not None:
+            left = LEASE_SECONDS if expires_in is None else expires_in
+            feed.lead_until = sent + left - LEAD_MARGIN
         LEADER.labels(printer_id, self._name).set(1 if held else 0)
 
     async def _release(self, printer_id: str, feed: _Feed) -> None:
         try:
             await self._lease(printer_id, "release")
         except Exception as error:
-            # The lease runs out by itself in 20 s.
+            # The lease runs out by itself (`camera/store.py` `LEASE_SECONDS`).
             logger.warning(
                 "camera recorder: the release of %s failed (%s)", printer_id, type(error).__name__
             )
@@ -822,7 +832,7 @@ class Recorder:
                         "camera recorder: the API has no printer %s; standby now", printer_id
                     )
                 return
-            # No answer: keep every segment. Past the lease period, lead no more.
+            # No answer: keep every segment. Past the last held answer's lease, lead no more.
             logger.warning(
                 "camera recorder: the lease call for %s failed (%s); keeping %d segments",
                 printer_id,
@@ -835,7 +845,7 @@ class Recorder:
             return
         if self._feeds.get(printer_id) is not feed:
             return
-        self._lead(printer_id, feed, answer.held, sent)
+        self._lead(printer_id, feed, answer.held, sent, answer.expires_in)
         if not answer.held:
             self._prune(feed, answer.indexed_until)
             return
@@ -1273,7 +1283,21 @@ async def serve_camera_queue(
     """Serve the `camera` queue until `stop` (#7329). The recording never waits on it: a
     Temporal that does not answer, or a worker that stops, is logged and tried again after
     `retry_s`, while the recorder goes on recording."""
-    make = worker_of or camera_worker
+    shared = CameraActivities(settings) if worker_of is None else None
+    make = worker_of or functools.partial(camera_worker, activities=shared)
+    try:
+        await _serve_camera_queue(settings, stop, make, retry_s)
+    finally:
+        if shared is not None:
+            await shared.aclose()
+
+
+async def _serve_camera_queue(
+    settings: RecorderSettings,
+    stop: asyncio.Event,
+    make: Callable[[RecorderSettings], Awaitable[Worker]],
+    retry_s: float,
+) -> None:
     while not stop.is_set():
         try:
             worker = await make(settings)
@@ -1295,9 +1319,13 @@ async def serve_camera_queue(
             await asyncio.wait_for(stop.wait(), retry_s)
 
 
-async def camera_worker(settings: RecorderSettings) -> Worker:
-    """The `camera` queue's worker (#7329): the activities that need the bucket's keys."""
+async def camera_worker(
+    settings: RecorderSettings, activities: CameraActivities | None = None
+) -> Worker:
+    """The `camera` queue's worker (#7329): the activities that need the bucket's keys.
+    ``activities`` keeps its bucket client across the worker's reconnects."""
     assert settings.temporal_address is not None
+    activities = activities or CameraActivities(settings)
     client = await Client.connect(
         settings.temporal_address,
         namespace=settings.temporal_namespace,
@@ -1309,7 +1337,14 @@ async def camera_worker(settings: RecorderSettings) -> Worker:
     return Worker(
         client,
         task_queue=settings.temporal_task_queue_camera,
-        activities=[CameraActivities(settings).presign, footage.delete, footage.list],
+        activities=[
+            activities.presign,
+            activities.export,
+            activities.timelapse,
+            activities.still,
+            footage.delete,
+            footage.list,
+        ],
     )
 
 

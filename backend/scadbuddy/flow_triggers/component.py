@@ -22,6 +22,8 @@ class Triggers:
     client: Client
     #: The `library` queue: the Schedules' fires run there.
     task_queue: str
+    #: The setting `camera_builtin_flows`: whether the camera flows are the build's.
+    camera_flows: bool = False
 
 
 FLOW_TRIGGERS: Key[Triggers] = Key("flow_triggers")
@@ -33,6 +35,7 @@ def _build(core: Core, components: Components) -> Triggers:
         flows=components.get(FLOWS),
         client=core.print_runs.client,
         task_queue=core.settings.temporal_task_queue_library,
+        camera_flows=core.settings.camera_builtin_flows,
     )
 
 

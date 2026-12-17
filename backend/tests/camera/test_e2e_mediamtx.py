@@ -35,7 +35,7 @@ from scadbuddy.camera import relay as relay_module
 from scadbuddy.camera.mediamtx import MediaMtx
 from scadbuddy.camera.models import FeedReport, SegmentIn
 from scadbuddy.camera.settings import EdgeSettings
-from scadbuddy.camera.store import CameraStore, NotLeaderError
+from scadbuddy.camera.store import LEASE_SECONDS, CameraStore, NotLeaderError
 from scadbuddy.camera.uploads import Uploader
 from scadbuddy.core.secrets import Kek
 from scadbuddy.crud.client import CrudClient
@@ -54,6 +54,8 @@ READ_USER, READ_PASS = "reader", "relay-read-pass"
 EDGE_USER, EDGE_PASS = "edge-reader", "edge-read-pass"
 #: Segments to index before the kill, and after it.
 BEFORE, AFTER = 10, 10
+#: Seconds to wait for ``BEFORE`` segments, and for ``AFTER`` once the standby leads.
+SEGMENTS_WAIT = 120
 #: The longest hole allowed between one indexed segment's end and the next one's start.
 HOLE = timedelta(seconds=1)
 #: Starts of one MediaMTX before the test gives up on free ports.
@@ -409,7 +411,7 @@ async def test_two_recorders_no_gap_on_leader_kill(
             ]
         }
 
-        await until(f"{BEFORE} indexed segments", lambda: count_at_least(BEFORE), 120)
+        await until(f"{BEFORE} indexed segments", lambda: count_at_least(BEFORE), SEGMENTS_WAIT)
         # The relay's ready hook (``runOnAvailable``) and the leader both report.
         assert await asyncio.to_thread(feed, "relay") == "pulling"
         assert await asyncio.to_thread(feed, "recorder") == "pulling"
@@ -423,7 +425,12 @@ async def test_two_recorders_no_gap_on_leader_kill(
         leader.hooks.close()
         await leader.recorder.aclose()
 
-        await until(f"{AFTER} more indexed segments", lambda: count_at_least(before + AFTER), 180)
+        # The dead leader keeps its lease until it runs out; only then can the standby lead.
+        await until(
+            f"{AFTER} more indexed segments",
+            lambda: count_at_least(before + AFTER),
+            LEASE_SECONDS + SEGMENTS_WAIT,
+        )
         assert await asyncio.to_thread(holder) == standby.name
         await standby.recorder.shutdown()
 

@@ -39,6 +39,12 @@ CLAIM_MAX_AGE = timedelta(days=1)
 _NAME = re.compile(r"[0-9a-f]{64}")
 
 
+class ClaimGoneError(LookupError):
+    """The claim is not in the store: a release or the sweep removed it, or no put made
+    it. A caller that maps a gone claim to an answer catches this, never a bare
+    ``LookupError``, so another error keeps its own traceback (#9445)."""
+
+
 @dataclass(frozen=True)
 class Held:
     """What one put left: the claim's name, the file it wrote (its inode and mtime: an
@@ -69,8 +75,8 @@ class ClaimStore:
 
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
-        """The store's lock, held for one change of a claim's name (#7947); closing the
-        file releases it."""
+        """The store's lock, held for one change of a claim's name (#7947) and for a link
+        of it (#10651); closing the file releases it."""
         with self._lock_file() as fd:
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
@@ -135,7 +141,7 @@ class ClaimStore:
         try:
             return self._path(name).read_bytes()
         except FileNotFoundError:
-            raise LookupError(f"claim {name} is gone") from None
+            raise ClaimGoneError(f"claim {name} is gone") from None
 
     def open(self, name: str) -> BinaryIO:
         """The claim ``name`` open for reading, for a run that streams it on rather than
@@ -143,15 +149,25 @@ class ClaimStore:
         try:
             return self._path(name).open("rb")
         except FileNotFoundError:
-            raise LookupError(f"claim {name} is gone") from None
+            raise ClaimGoneError(f"claim {name} is gone") from None
 
     def link(self, name: str, target: Path) -> None:
         """Link the claim ``name`` at ``target`` on this volume, for a run that moves
-        the bytes on (a media upload into ``media/``) while the claim stays."""
-        try:
-            os.link(self._path(name), target)
-        except FileNotFoundError:
-            raise LookupError(f"claim {name} is gone") from None
+        the bytes on (a media upload into ``media/``) while the claim stays. A missing
+        ``target`` directory is its own ``FileNotFoundError``, not a gone claim.
+
+        Under the store's lock (#10651): Linux's link(2) answers ENOENT when the file it
+        looked up loses its last name before the link, and a put of the same bytes
+        replaces the claim's file: unlocked, a link beside that put fails with the claim
+        and the directory both there."""
+        source = self._path(name)
+        with self._locked():
+            try:
+                os.link(source, target)
+            except FileNotFoundError as error:
+                if source.exists():
+                    raise
+                raise ClaimGoneError(f"claim {name} is gone") from error
 
     def release(self, held: Held) -> None:
         """Remove the claim ``held`` created, unless a put has written it since; a claim

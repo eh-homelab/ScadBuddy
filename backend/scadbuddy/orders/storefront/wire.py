@@ -1006,7 +1006,8 @@ class CustomerItem(BaseModel):
     id: str
     title: str
     quantity: int
-    #: The item's state in the customer's words (`order_page.py` `ITEM_WORDS`).
+    #: The item's state in the customer's words (`order_page.py` `ITEM_WORDS`, or
+    #: `ACCEPTED_DESIGN_WORDS` for a draft item whose newest design was accepted).
     status: str
     revisions: list[CustomerRevision]
     quote: CustomerQuote | None

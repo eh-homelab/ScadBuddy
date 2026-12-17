@@ -4,7 +4,9 @@ import type { AttentionNotice } from './attention'
 import {
   NOTICE_BODY_MAX,
   attentionNotificationsState,
+  flowNoticeTitle,
   noticeTitle,
+  titleOf,
   requestAttentionNotifications,
   useAttentionNotifications,
 } from './attentionNotifications'
@@ -178,6 +180,12 @@ describe('permission', () => {
     expect(noticeTitle('approval')).toBe('The assistant needs your approval')
     expect(noticeTitle('something-new')).toBe('The assistant needs you')
   })
+
+  it('titles a flow run\'s request by the flow (#8527)', () => {
+    expect(titleOf({ reason: 'question', flow: 'station-demo' })).toBe('Flow station-demo has a question')
+    expect(titleOf({ reason: 'approval', flow: 'station-demo' })).toBe('Flow station-demo needs your approval')
+    expect(titleOf({ reason: 'question' })).toBe('The assistant has a question')
+  })
 })
 
 // #9889 — a flow task opened with notify raises an OS notice that opens its run page.
@@ -196,5 +204,18 @@ describe('useAttentionNotifications: a flow task', () => {
     expect(onOpen).toHaveBeenCalledWith(null, '/workflows/runs/run-1')
     rerender({ notices: [], on: true })
     expect(n.closed).toBe(true)
+  })
+})
+
+describe('flowNoticeTitle', () => {
+  it.each([
+    ['approval', 'Flow Weigh needs your approval'],
+    ['question', 'Flow Weigh has a question'],
+    ['blocked', 'Flow Weigh is blocked'],
+    ['tab_disconnected', 'Flow Weigh lost its ScadBuddy tab'],
+    ['something_new', 'Flow Weigh needs you'],
+  ])('names the flow and the reason %s (#10694)', (reason, title) => {
+    expect(flowNoticeTitle('Weigh', reason)).toBe(title)
+    expect(titleOf({ reason, flow: 'Weigh' })).toBe(title)
   })
 })

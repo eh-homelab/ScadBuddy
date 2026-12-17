@@ -30,8 +30,10 @@ from scadbuddy.api.flows import (
     GRANT_STATE,
     GrantView,
     agent_tool_tiers,
+    builtin_tool_problems,
     run_grant_view,
 )
+from scadbuddy.camera.builtin_flows import move_camera_after_approval
 from scadbuddy.core.authorship import by_a_person, current_author, requester_record
 from scadbuddy.core.problems import ApiError
 from scadbuddy.flow_triggers.component import Triggers, TriggersDep
@@ -49,11 +51,13 @@ from scadbuddy.flow_triggers.store import (
     StandingGrantStateError,
     TriggerChangedError,
 )
+from scadbuddy.flows.builtin import move_after_approval
 from scadbuddy.flows.definitions import ScriptMissingError
 from scadbuddy.flows.grants import GrantSpec, GrantStatus, validate_rules
 from scadbuddy.flows.inputs import InputsError, resolve_inputs
 from scadbuddy.flows.models import Definition, RunStatus
-from scadbuddy.orders.builtin_flow import move_after_approval
+from scadbuddy.orders.builtin_flow import order_flow
+from scadbuddy.printers.plate_clear_flow import plate_clear_flow
 from scadbuddy.workflows.flow_triggers import (
     delete_trigger_schedule,
     ensure_trigger_schedule,
@@ -212,9 +216,13 @@ def _check_inputs(definition: Definition, inputs: dict[str, Any] | None) -> None
         ) from None
 
 
-async def _check_grant(triggers: Triggers, spec: GrantSpec) -> None:
+async def _check_grant(triggers: Triggers, spec: GrantSpec, trigger: Trigger) -> None:
     tool_tiers = await agent_tool_tiers(triggers.flows)
     problems = validate_rules(spec.rules, tool_tiers=tool_tiers)
+    # #9866: each fire's run is of the pinned version, so a rule kept for a built-in flow
+    # is granted only when that version is the built-in's own.
+    definition = await _definition(triggers, trigger.definition_id)
+    problems += builtin_tool_problems(spec, definition.created_by)
     if spec.answers is not None:
         # Never in a standing grant (#7471, spec §4.3): each fire's run would let an
         # answerer in that no person looked at.
@@ -548,7 +556,7 @@ async def attach_flow_trigger_grant(
     browser = by_a_person()
     if browser and body.seen is None:
         raise _unseen()
-    await _check_grant(triggers, body.spec)
+    await _check_grant(triggers, body.spec, trigger)
     try:
         grant = await triggers.store.attach_grant(
             trigger_id,
@@ -569,9 +577,20 @@ async def attach_flow_trigger_grant(
     if view is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, "No such trigger.")
     if browser:
-        # #4673: a built-in trigger left behind for want of a grant moves now.
-        await move_after_approval(triggers.flows.definitions, triggers.store, trigger)
+        await _moved_after_approval(triggers, trigger)
     return view
+
+
+async def _moved_after_approval(triggers: Triggers, trigger: Trigger) -> None:
+    """A built-in trigger left behind for want of a grant moves now (#4673): the order and
+    plate-clear flows' by `move_after_approval`, a camera flow's build-made one by
+    `move_camera_after_approval` while the camera flows are on (#10619)."""
+    definitions = triggers.flows.definitions
+    await move_after_approval(
+        definitions, triggers.store, trigger, (order_flow(), plate_clear_flow())
+    )
+    if triggers.camera_flows:
+        await move_camera_after_approval(definitions, triggers.store, trigger)
 
 
 def _unseen() -> ApiError:
@@ -617,7 +636,7 @@ async def approve_flow_trigger_grant(
     """Browser only: no agent approves a grant, its own or another's. Bound to the
     trigger and the grant as they were shown (`seen`): 409 when either changed since."""
     _browser_only()
-    await _load(triggers, trigger_id)
+    trigger = await _load(triggers, trigger_id)
     if body is None or body.seen is None:
         raise _unseen()
     current = await triggers.store.current_grant(trigger_id)
@@ -625,7 +644,9 @@ async def approve_flow_trigger_grant(
         raise _no_grant()
     spec = body.spec or current.spec
     if current.status == "requested" and current.revoked_at is None:
-        await _check_grant(triggers, spec)
+        # Against the trigger as loaded here: `seen` refuses the approval (409) when it
+        # moved to another version since.
+        await _check_grant(triggers, spec, trigger)
     try:
         approved = await triggers.store.approve_grant(trigger_id, spec, body.seen)
     except StandingGrantStateError as err:
@@ -636,8 +657,7 @@ async def approve_flow_trigger_grant(
     if view is None:
         raise _no_grant()
     if approved is not None and approved.status == "approved":
-        trigger = await _load(triggers, trigger_id)
-        await move_after_approval(triggers.flows.definitions, triggers.store, trigger)
+        await _moved_after_approval(triggers, await _load(triggers, trigger_id))
     return view
 
 

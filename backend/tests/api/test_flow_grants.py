@@ -13,7 +13,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from scadbuddy.api.flows import FLOW_NAMESPACE
+from scadbuddy.api.flows import BUILTIN_GRANT_TOOLS, FLOW_NAMESPACE
 from tests.api.conftest import FakeAgentTools
 from tests.api.test_crud_agent_cost import token
 from tests.api.test_customers import create as create_customer
@@ -122,6 +122,40 @@ def test_invoice_confirm_is_granted_only_to_the_builtins_own_version(
     )
     assert approve.status_code == 422, approve.text
     assert view_grant(client, run_id)["status"] == "requested"
+
+
+def test_a_run_from_a_run_never_inherits_invoice_confirm_for_another_version(
+    client: TestClient,
+    agent_tools: FakeAgentTools,
+    pg_conninfo: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9866: a run started from a run with no grant of its own inherits the parent's
+    grant, so a rule kept for a built-in flow refuses the start (422, no run) unless the
+    child's version is the built-in's own."""
+    agent_tools.tiers = {"invoice_confirm": "outward"}
+    parent = started(client, "ip", {"grant": grant({"fn": "queue_print"})})
+    confirm = {"fn": "tool", "tool": "invoice_confirm", "max_calls": 1}
+    with psycopg.connect(pg_conninfo) as conn:
+        conn.execute(
+            "UPDATE flow_grants SET spec = jsonb_set(spec, '{rules}', %s::jsonb) WHERE run_id = %s",
+            (json.dumps([confirm]), parent),
+        )
+    from_parent = {"X-ScadBuddy-Agent-Author": "browser", "X-ScadBuddy-Flow-Run": parent}
+    definition = register(client, WAITS)
+    refused = client.post(
+        f"/api/v1/workflows/{definition['id']}/runs",
+        headers={"Idempotency-Key": "ic-child", **from_parent},
+        json={},
+    )
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["type"] == "https://scadbuddy.dev/problems/flow-grant-invalid"
+    assert "invoice_confirm is granted only to the built-in flow" in refused.text
+    assert [r["id"] for r in client.get("/api/v1/workflow-runs").json()] == [parent]
+    # The built-in's own version (here: one whose author is taken for the built-in's).
+    monkeypatch.setitem(BUILTIN_GRANT_TOOLS, "invoice_confirm", definition["created_by"])
+    child = started(client, "ic-child-2", {}, **from_parent)
+    assert view_grant(client, child)["spec"]["rules"][0]["tool"] == "invoice_confirm"
 
 
 def test_a_grant_names_a_tool_the_agent_raised_to_outward_in_settings(

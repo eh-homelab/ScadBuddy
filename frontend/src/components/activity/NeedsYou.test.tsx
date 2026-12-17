@@ -14,7 +14,8 @@ import { renderPage } from '../../test/utils'
 import { listUnknownTrays } from '../../api/unknownTrays'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
 import { setMockAwaitedTrays } from '../../mocks/features/filament'
-import { NeedsYouSection } from './NeedsYou'
+import { NeedsYouRow, NeedsYouSection } from './NeedsYou'
+import type { WaitingEntry } from '../../agent/attention'
 import { announceNeedsYou, emitRealtime } from '../../mocks/realtime'
 import { addTask, BLOCK_TASK, NOTIFY_TASK, setTask } from '../../mocks/features/tasks'
 import { seedMeshCheck } from '../../mocks/features/renderChecks'
@@ -412,5 +413,27 @@ describe('NeedsYouSection (#6399)', () => {
     await screen.findByText('loaded')
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(screen.queryByRole('region', { name: /Needs you/ })).not.toBeInTheDocument()
+  })
+})
+
+describe("a flow run's row (#10706)", () => {
+  const entry = (kind: WaitingEntry['kind'], reason?: string): WaitingEntry => ({
+    id: 'p-1',
+    kind,
+    sessionId: null,
+    tool: '',
+    text: 'Waiting on you',
+    ...(reason ? { reason } : {}),
+    run: { id: 'run-1', name: 'station-demo' },
+  })
+
+  it.each([
+    [entry('approval'), 'Flow run approval'],
+    [entry('question'), 'Flow run question'],
+    [entry('attention', 'blocked'), 'Flow run blocked'],
+    [entry('attention', 'tab_disconnected'), 'Flow run lost its tab'],
+  ])('names the reason as the run\'s toast does: %#', (waiting, label) => {
+    renderPage(<NeedsYouRow item={{ kind: 'agent', key: 'agent:p-1', entry: waiting }} now={Date.now()} />)
+    expect(screen.getByText(label)).toBeInTheDocument()
   })
 })

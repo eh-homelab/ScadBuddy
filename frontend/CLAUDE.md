@@ -283,6 +283,14 @@ same way, `vite.config.ts`).
   and a row skipped for it offers "Send here too", both sending with
   `also_when_storefront_mails`. Mocks `src/mocks/features/orders/messages.ts`.
 
+- Ranked library search (#7336): `api/librarySearch.ts` `searchLibraryRanked` calls Go core's
+  `GET /library/search` (area `library-search`; types by hand, as `pnpm gen:api` exports Python's
+  OpenAPI only). A 404 with no reason (core does not serve the area) or a 409 `library_not_native`
+  (Bambuddy's library) is `served: false`, and the caller uses `api.searchLibrary`, Python's
+  name-only search. A hit's `matches` are half-open spans in code points of the field they name
+  (`Array.from(text).slice(start, end)`). The mock `src/mocks/features/librarySearch.ts` ranks the
+  mocked library as core does, with a port of pg_trgm's `similarity` and `word_similarity`
+  (`setLibrarySearchServed`, `setLibrarySearchNative`). The picker UI is #7337.
 - Unknown spools (#7143): `api/unknownTrays.ts` (the list, resolve and dismiss calls; a 404 on the
   list is an empty list with `served: false`, as the area may be off; `UnknownSpoolButton` then says to link from the slot's page, `UnknownSpoolAreaOff`, and the Needs-you source and callouts stay quiet), `lib/unknownSpools.ts` (`useUnknownSpools`,
   read on the realtime topic `needs-you:unknown_trays`, `lib/followedRead.ts` `useFollowedRead`; `useUnknownTrayList`;
@@ -747,7 +755,10 @@ same way, `vite.config.ts`).
   Task screens (#8062): `components/flows/TaskPanel.tsx` is a task's context and answer form,
   shared by `TaskCard`, the station and the code page. `ContextBlocks.tsx` draws the checked
   context blocks; a `print_labels` block is `PrintLabelsBlock.tsx` (#10360), which prints on the
-  saved label queue through `api/labelPrinting.ts` `sendLabels`, the Labels page's own send. `components/flows/widgets/` holds the controls of `x-sb-widget`
+  saved label queue through `api/labelPrinting.ts` `sendLabels`, the Labels page's own send; a
+  `write_tag` block is `WriteTagBlock.tsx` (#10365), which writes the place's tag with
+  `filament/WritePlaceTag.tsx`, or links to the place's page with `?write=tag` where the browser
+  has no Web NFC. `components/flows/widgets/` holds the controls of `x-sb-widget`
   (`ScanField`, `UploadField`, `LibraryField`, `Stepper`, `Segmented`; `ScanButton`, the camera
   and NFC reader of a scan field, an entity field of a spool or place, and the station's box, #8550);
   `lib/flowInputs.ts` reads `widget`, `expects` and `kind`, `lib/scanRead.ts` parses a read and

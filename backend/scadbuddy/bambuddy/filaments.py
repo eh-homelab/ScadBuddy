@@ -206,7 +206,7 @@ class SpoolOption(BaseModel):
     #: The tray, as a person reads it ("AMS-A slot 1", "HT-A", "External"), on a native
     #: run's tray choices only.
     label: str | None = None
-    #: The tray's colour as a word ("blue", `trays.colour_word`), for "PLA blue in AMS-A
+    #: The tray's colour as a word ("blue", `colour_word`), for "PLA blue in AMS-A
     #: slot 1"; on a tray's choice only (a native run's, or `trays.tray_option`'s), as
     #: ``UnknownTray.colour_word``.
     colour_word: str | None = None
@@ -269,6 +269,12 @@ class SlotNeed(BaseModel):
     #: The spools whose colour still fits this slot's (`colours_match`): only these
     #: may keep a remembered choice for it (#933). Filled in by `build_options`.
     colour_matches: list[int] = Field(default_factory=list)
+    #: ``colour`` as a basic word ("blue", `colour_word`), filled in with
+    #: ``colour_matches`` (#9876).
+    colour_word: str | None = None
+    #: The filament preset the file names for this slot (its ``filament_settings_id``
+    #: entry, #9876); ``None`` when the file names none or Bambuddy read the file.
+    preset: str | None = None
 
 
 class FilamentWarning(BaseModel):
@@ -497,6 +503,43 @@ def ciede2000(first: Lab, second: Lab) -> float:
     return math.sqrt(lightness**2 + chroma**2 + hue**2 + r_t * chroma * hue)
 
 
+#: Basic colour words, for "black PLA" (#2164's question). :func:`colour_word` takes the
+#: nearest by CIEDE2000, so a hue with no word near it falls to a wrong one: with eleven
+#: words, Bambu Lab Turquoise ``#00B1B7`` read "grey" and DEEPLEE Navy Blue ``#000080``
+#: read "purple" (#6885, prod's H2C on 2026-11-21). Light grey, beige, teal, light blue
+#: and navy fill those gaps; ``tests/bambuddy/test_trays.py`` pins both cases.
+_WORDS: dict[str, tuple[int, int, int]] = {
+    "black": (25, 25, 25),
+    "white": (245, 245, 245),
+    "grey": (128, 128, 128),
+    "light grey": (190, 190, 190),
+    "beige": (225, 200, 160),
+    "red": (200, 30, 30),
+    "orange": (240, 130, 30),
+    "yellow": (240, 220, 40),
+    "green": (40, 160, 60),
+    "teal": (0, 160, 160),
+    "light blue": (140, 190, 230),
+    "blue": (30, 70, 220),
+    "navy": (20, 30, 110),
+    "purple": (130, 50, 170),
+    "pink": (240, 120, 180),
+    "brown": (110, 70, 40),
+}
+
+
+def colour_word(colour: str | None) -> str | None:
+    """The nearest basic colour word for ``#RRGGBB``, as a person would say it."""
+    hex_ = normalise_colour(colour)
+    if hex_ is None:
+        return None
+    best = min(
+        _WORDS.items(),
+        key=lambda item: colour_distance(hex_, "#{:02X}{:02X}{:02X}".format(*item[1])) or 0.0,
+    )
+    return best[0]
+
+
 def colours_match(
     slot_colour: str | None, spool_colour: str | None, *, spool_rgba: str | None = None
 ) -> bool:
@@ -697,7 +740,8 @@ def _options(
                         option.spool_id
                         for option in options
                         if colours_match(slot.colour, option.colour, spool_rgba=option.rgba)
-                    ]
+                    ],
+                    "colour_word": colour_word(slot.colour),
                 }
             )
             for slot in requirements
@@ -1468,6 +1512,7 @@ async def _requirements(
             # 0 g is what an unsliced plate reports for every slot; it is unknown, and
             # saying so is what keeps the "enough filament left" warning honest.
             used_grams=filament.used_grams or None,
+            preset=filament.preset,
         )
         for filament in answer.filaments
         if filament.used_in_plate

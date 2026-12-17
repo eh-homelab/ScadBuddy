@@ -31,7 +31,13 @@ from scadbuddy.camera.models import (
 )
 from scadbuddy.printers.store import PrinterNotFoundError, PrinterStore, printer_uuid
 
-LEASE_SECONDS = 20
+#: How long a recorder's lease holds without a new acquire or renew (#10488).
+LEASE_SECONDS = 60
+#: The lease left under which the holder's call writes a full lease again. Above it, the
+#: holder's call is a read: one commit every ``LEASE_SECONDS - RENEW_BELOW`` seconds, not
+#: one per renewal. A standby's call is always a read while the lease is live: an
+#: ``INSERT … ON CONFLICT`` whose ``WHERE`` is false still locks the row, and so commits.
+RENEW_BELOW = 45
 
 #: The end of a printer's index. It reads only the rows that start in the 5 minutes before
 #: the newest start (found through ``camera_segments_printer_started``), not the printer's
@@ -202,6 +208,13 @@ class CameraStore:
                 )
                 won = False
             else:
+                row = _lease_row(conn, args)
+                expires_at = row["expires_at"]
+                live = expires_at is not None and expires_at >= args["now"]
+                if live and row["holder"] != args["rec"]:
+                    return _lease_answer(row, False, args["now"])
+                if live and expires_at - args["now"] >= timedelta(seconds=RENEW_BELOW):
+                    return _lease_answer(row, True, args["now"])
                 won = (
                     conn.execute(
                         "INSERT INTO camera_leases AS l (printer_id, holder, expires_at)"
@@ -214,18 +227,8 @@ class CameraStore:
                     ).fetchone()
                     is not None
                 )
-            current = conn.execute(
-                "SELECT holder, expires_at, " + INDEXED_UNTIL + " AS indexed_until"
-                " FROM (SELECT 1) x LEFT JOIN camera_leases ON printer_id = %(pid)s",
-                args,
-            ).fetchone()
-        assert current is not None
-        return LeaseAnswer(
-            held=won,
-            holder=current["holder"],
-            expires_at=current["expires_at"],
-            indexed_until=current["indexed_until"],
-        )
+            current = _lease_row(conn, args)
+        return _lease_answer(current, won, args["now"])
 
     def recorded(self, printer_id: str) -> bool:
         """Whether the printer qualifies for recording: false for anything else, a printer
@@ -274,3 +277,27 @@ class CameraStore:
                 (key, report.part, Jsonb(report.model_dump(mode="json"))),
             )
         return old is None or old["state"] != report.state
+
+
+def _lease_row(conn: Connection[DictRow], args: dict[str, Any]) -> DictRow:
+    """The printer's lease row (nulls for none) and the end of its index."""
+    row = conn.execute(
+        "SELECT holder, expires_at, " + INDEXED_UNTIL + " AS indexed_until"
+        " FROM (SELECT 1) x LEFT JOIN camera_leases ON printer_id = %(pid)s",
+        args,
+    ).fetchone()
+    assert row is not None
+    return row
+
+
+def _lease_answer(row: DictRow, held: bool, now: datetime) -> LeaseAnswer:
+    """The answer to a lease call. ``expires_in`` is the seconds the lease has left at
+    ``now``, which the API read after the recorder sent its call."""
+    expires_at = row["expires_at"]
+    return LeaseAnswer(
+        held=held,
+        holder=row["holder"],
+        expires_at=expires_at,
+        expires_in=None if expires_at is None else max((expires_at - now).total_seconds(), 0.0),
+        indexed_until=row["indexed_until"],
+    )

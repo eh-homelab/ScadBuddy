@@ -183,6 +183,12 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'printing',
     kind: 'seconds',
   },
+  // #7331 — a print timelapse's frames per second, one frame per layer.
+  {
+    name: 'camera_timelapse_fps',
+    section: 'printing',
+    kind: 'count',
+  },
   // #7333 — how long footage no print uses, and a print's video, are kept; empty keeps all.
   {
     name: 'camera_footage_retention_seconds',

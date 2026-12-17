@@ -50,6 +50,7 @@ with workflow.unsafe.imports_passed_through():
         OPERATION_WORKFLOW,
         PRELUDE_PATCH,
         REGISTERED_ACTIVITIES,
+        RUN_TOTAL_PATCH,
         FinishOp,
         InsertOp,
         OperationAnswer,
@@ -263,6 +264,13 @@ class OperationWorkflow:
                     ),
                 )
             where = input.where
+            # Only a run started with a total bound asks for the patch, so the histories
+            # of runs without one replay as they were recorded.
+            run_total = (
+                timedelta(seconds=input.run_total_s)
+                if input.run_total_s and workflow.patched(RUN_TOTAL_PATCH)
+                else None
+            )
             result: dict[str, Any] = await workflow.execute_activity(
                 run_activity(input.kind),
                 RunOp(request=input.request, checked=checked, author=input.author),
@@ -270,6 +278,7 @@ class OperationWorkflow:
                 start_to_close_timeout=(
                     timedelta(seconds=input.run_timeout_s) if input.run_timeout_s else RUN_TIMEOUT
                 ),
+                schedule_to_close_timeout=run_total,
                 heartbeat_timeout=RUN_HEARTBEAT,
                 retry_policy=RetryPolicy(
                     maximum_attempts=input.run_attempts,

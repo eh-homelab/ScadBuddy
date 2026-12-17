@@ -67,6 +67,27 @@ export function noticeTitle(reason: string): string {
   }
 }
 
+/** #8527 — the title of a request a flow run's call parked: it names the flow, not the assistant,
+ * with `noticeTitle`'s wording for each reason (#10694). */
+export function flowNoticeTitle(flow: string, reason: string): string {
+  switch (reason) {
+    case 'approval':
+      return `Flow ${flow} needs your approval`
+    case 'question':
+      return `Flow ${flow} has a question`
+    case 'blocked':
+      return `Flow ${flow} is blocked`
+    case 'tab_disconnected':
+      return `Flow ${flow} lost its ScadBuddy tab`
+    default:
+      return `Flow ${flow} needs you`
+  }
+}
+
+/** A notice's title: the flow's for a flow run's request, else the reason's. */
+export const titleOf = (notice: Pick<AttentionNotice, 'reason' | 'flow'>): string =>
+  notice.flow ? flowNoticeTitle(notice.flow, notice.reason) : noticeTitle(notice.reason)
+
 /** The most of a message a notification's body carries. */
 export const NOTICE_BODY_MAX = 200
 
@@ -112,7 +133,7 @@ export function useAttentionNotifications(
       if (before.has(notice.id)) continue
       let notification: Notification
       try {
-        notification = new Notification(noticeTitle(notice.reason), { body: bodyOf(notice.message), tag: notice.id })
+        notification = new Notification(titleOf(notice), { body: bodyOf(notice.message), tag: notice.id })
       } catch {
         // Android's Chrome has no constructor (only a service worker's showNotification).
         return

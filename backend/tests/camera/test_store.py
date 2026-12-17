@@ -10,7 +10,13 @@ from typing import Any
 import pytest
 
 from scadbuddy.camera.models import FeedReport, SegmentIn
-from scadbuddy.camera.store import CameraStore, NotLeaderError, ObjectKeyError
+from scadbuddy.camera.store import (
+    LEASE_SECONDS,
+    RENEW_BELOW,
+    CameraStore,
+    NotLeaderError,
+    ObjectKeyError,
+)
 from scadbuddy.core.secrets import Kek
 from scadbuddy.printers.store import PrinterStore
 from tests.camera.support import CERT, CODE, NOW, make_printer
@@ -116,23 +122,56 @@ def test_acquire_by_the_holder_renews(
     pid = make_printer(printers, pg_pool)
     first = camera.lease(pid, "a", "acquire", NOW)
     assert first.held and first.holder == "a"
-    assert first.expires_at == NOW + timedelta(seconds=20)
-    later = NOW + timedelta(seconds=5)
+    assert first.expires_at == NOW + timedelta(seconds=LEASE_SECONDS)
+    assert first.expires_in == LEASE_SECONDS
+    # While RENEW_BELOW or more is left, the holder's renew keeps the lease as it is.
+    early = NOW + timedelta(seconds=LEASE_SECONDS - RENEW_BELOW)
+    kept = camera.lease(pid, "a", "renew", early)
+    assert kept.held and kept.expires_at == first.expires_at
+    assert kept.expires_in == RENEW_BELOW
+    later = early + timedelta(seconds=1)
     renewed = camera.lease(pid, "a", "renew", later)
-    assert renewed.held and renewed.expires_at == later + timedelta(seconds=20)
+    assert renewed.held and renewed.expires_at == later + timedelta(seconds=LEASE_SECONDS)
     other = camera.lease(pid, "b", "acquire", later)
     assert not other.held and other.holder == "a"
 
 
-def test_lease_expires_after_20s(
+def test_lease_expires_after_lease_seconds(
     camera: CameraStore, printers: PrinterStore, pg_pool: PgPool
 ) -> None:
     pid = make_printer(printers, pg_pool)
     assert camera.lease(pid, "a", "acquire", NOW).held
-    assert not camera.lease(pid, "b", "acquire", NOW + timedelta(seconds=19)).held
-    taken = camera.lease(pid, "b", "acquire", NOW + timedelta(seconds=21))
+    assert not camera.lease(pid, "b", "acquire", NOW + timedelta(seconds=LEASE_SECONDS - 1)).held
+    taken = camera.lease(pid, "b", "acquire", NOW + timedelta(seconds=LEASE_SECONDS + 1))
     assert taken.held and taken.holder == "b"
-    assert not camera.lease(pid, "a", "renew", NOW + timedelta(seconds=22)).held
+    assert not camera.lease(pid, "a", "renew", NOW + timedelta(seconds=LEASE_SECONDS + 2)).held
+
+
+def test_a_standby_and_a_holder_with_lease_to_spare_write_nothing(
+    camera: CameraStore, printers: PrinterStore, pg_pool: PgPool
+) -> None:
+    """#10488: a standby's acquire and the holder's early renew are reads. A write, an
+    ``INSERT … ON CONFLICT`` whose ``WHERE`` is false included, changes the row's
+    ``xmin`` or locks it (``xmax``)."""
+    pid = make_printer(printers, pg_pool)
+    camera.lease(pid, "a", "acquire", NOW)
+
+    def version() -> tuple[str, str]:
+        with pg_pool.connection() as conn:
+            row = conn.execute(
+                "SELECT xmin::text AS xmin, xmax::text AS xmax FROM camera_leases"
+                " WHERE printer_id = %s::uuid",
+                (pid,),
+            ).fetchone()
+        assert row is not None
+        return row["xmin"], row["xmax"]
+
+    before = version()
+    standby = camera.lease(pid, "b", "acquire", NOW + timedelta(seconds=5))
+    renewed = camera.lease(pid, "a", "renew", NOW + timedelta(seconds=10))
+    assert not standby.held and standby.holder == "a"
+    assert renewed.held
+    assert version() == before
 
 
 def test_release_only_by_holder(
@@ -260,9 +299,10 @@ def test_index_uses_the_callers_clock(
     pid = make_printer(printers, pg_pool)
     t = datetime(2030, 1, 1, tzinfo=UTC)
     assert camera.lease(pid, "a", "acquire", t).held
-    assert camera.index(pid, "a", [seg(pid, t)], t + timedelta(seconds=19)) == 1
+    lease = timedelta(seconds=LEASE_SECONDS)
+    assert camera.index(pid, "a", [seg(pid, t)], t + lease - timedelta(seconds=1)) == 1
     with pytest.raises(NotLeaderError):
-        camera.index(pid, "a", [seg(pid, t, key="late")], t + timedelta(seconds=21))
+        camera.index(pid, "a", [seg(pid, t, key="late")], t + lease + timedelta(seconds=1))
 
 
 def test_sources_use_the_linked_host(

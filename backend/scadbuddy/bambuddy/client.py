@@ -66,7 +66,6 @@ from scadbuddy.bambuddy.models import (
     FolderUpdate,
     HaEntity,
     InventoryRemain,
-    KProfile,
     LibraryFile,
     LibraryListRow,
     LibraryPlates,
@@ -228,7 +227,6 @@ Operation = Literal[
     "printers.files",
     "printers.files.download",
     "printers.inventory_remain",
-    "printers.kprofiles",
     "printers.list",
     "printers.read",
     "printers.status",
@@ -876,44 +874,6 @@ class BambuddyClient:
             operation="slicer.local_preset.delete",
             what=f"delete local preset {preset_id}",
         )
-
-    async def k_profiles(self, printer_id: int, nozzle_diameter: str) -> list[KProfile]:
-        """``GET /api/v1/printers/{id}/kprofiles/?nozzle_diameter=``: the K table the
-        printer holds for one nozzle. The trailing slash is Bambuddy's route (#6625). A
-        row of another shape fails the whole read (`ValidationError`); `k_profile_rows`
-        gives them unvalidated."""
-        rows = await self.k_profile_rows(printer_id, nozzle_diameter)
-        return [KProfile.model_validate(row) for row in rows]
-
-    async def k_profile_rows(self, printer_id: int, nozzle_diameter: str) -> list[Any]:
-        """`k_profiles`' rows as Bambuddy sent them, not yet validated, for a caller that
-        skips a bad row (#6856). A body that is not JSON, or not an object whose
-        ``profiles`` is a list, is a 502 `BAD_BODY_PROBLEM`, as `_rows` answers."""
-        what = f"read printer {printer_id}'s K profiles"
-        response = await self._send(
-            "GET",
-            f"/printers/{printer_id}/kprofiles/",
-            scope=Scope.READ_STATUS,
-            operation="printers.kprofiles",
-            what=what,
-            params={"nozzle_diameter": nozzle_diameter},
-        )
-        try:
-            body = response.json()
-        except ValueError:
-            raise ApiError(
-                status.HTTP_502_BAD_GATEWAY,
-                f"Bambuddy answered something that is not JSON when asked to {what}",
-                type_=BAD_BODY_PROBLEM,
-            ) from None
-        rows = body.get("profiles", []) if isinstance(body, dict) else None
-        if not isinstance(rows, list):
-            raise ApiError(
-                status.HTTP_502_BAD_GATEWAY,
-                f"Bambuddy answered no list of profiles when asked to {what}",
-                type_=BAD_BODY_PROBLEM,
-            )
-        return rows
 
     # --- inventory -----------------------------------------------------------
 

@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import io
 import json
+import os
 import ssl
 import uuid
 import zipfile
@@ -94,6 +95,7 @@ from tests.printers.test_spool_wait import inventory_spool
 from tests.support.fake_lan import FakeLan, needs_fake_lan, running_fake_lan
 from tests.support.printers import MERGED_BY
 from tests.support.temporal import temporal_client
+from tests.test_print_replay import HISTORIES, SEQUENCE_HISTORIES
 from tests.test_print_workflow import PLAN, Fake, ended, start
 
 pytestmark = [
@@ -2059,6 +2061,17 @@ def _ends(run: PrintRun) -> list[tuple[str, str, str | None]]:
     return [(block.block_id, block.reason, block.how) for block in run.result.blocks]
 
 
+async def _record_lan(client: Client, name: str, key: str, run_id: str) -> None:
+    """With ``SCADBUDDY_RECORD_HISTORIES=1``, write the ``PrintRun`` and its sequence's
+    histories as ``name`` for ``tests/test_print_replay.py`` (#9927)."""
+    if os.environ.get("SCADBUDDY_RECORD_HISTORIES") != "1":
+        return
+    run = await client.get_workflow_handle(f"print-{key}").fetch_history()
+    sequence = await client.get_workflow_handle(lan_sequence_id(run_id)).fetch_history()
+    (HISTORIES / f"{name}.json").write_text(run.to_json())
+    (SEQUENCE_HISTORIES / f"{name}.json").write_text(sequence.to_json())
+
+
 async def test_a_plate_clear_wait_records_an_open_block_then_answered(
     client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
 ) -> None:
@@ -2067,6 +2080,7 @@ async def test_a_plate_clear_wait_records_an_open_block_then_answered(
     seen: dict[str, Any] = {}
 
     async def confirm(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        seen["key"] = arg.key
         seen["waiting"] = await _block_open(fake, "run-1:1")
         await client.get_workflow_handle(lan_sequence_id("run-1")).signal(
             PLATE_CLEARED_SIGNAL, args=[1, "run-1:1"]
@@ -2102,6 +2116,7 @@ async def test_a_plate_clear_wait_records_an_open_block_then_answered(
     assert ended_block.block_id == "run-1:1" and ended_block.how == "answered"
     assert ended_block.ended_at is not None and ended_block.since == block.since
     assert result.open_block() is None
+    await _record_lan(client, "lan_block_answered", seen["key"], "run-1")
 
 
 async def test_a_confirm_for_another_block_is_ignored(

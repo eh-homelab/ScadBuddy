@@ -278,6 +278,22 @@ class PrintVideoProduced(BaseEvent):
     gaps: int
 
 
+class PrintTimelapseProduced(BaseEvent):
+    """A print recording's timelapse was made (#7331, spec 2026-11-23 §6.4a): core's workflow
+    `PrintTimelapse` (`tools/go/core/internal/printrecordings/timelapse.go`) kept it as the
+    recording's attachment ``attachment_id`` of role ``timelapse``. ``frames`` is one per
+    layer change with footage; ``parked`` the frames at the toolhead's park. Published on
+    the same topics as `PrintRecordingEnded`."""
+
+    kind: Literal["print.timelapse.produced"] = "print.timelapse.produced"
+    recording_id: str
+    printer_id: str
+    attachment_id: str
+    sha256: str
+    frames: int
+    parked: int
+
+
 class OperationEvent(BaseEvent):
     """An operation (#1053, spec 2026-10-01 §4.2) was accepted or ended: re-read
     ``GET /operations/{operation_id}``."""
@@ -564,6 +580,7 @@ Event = Annotated[
     | CameraReconnectEvent
     | PrintRecordingEnded
     | PrintVideoProduced
+    | PrintTimelapseProduced
     | OperationEvent
     | FlowRunEvent
     | FlowChanged

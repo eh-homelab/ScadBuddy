@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from scadbuddy.operations.claims import ClaimStore
+from scadbuddy.operations.claims import ClaimGoneError, ClaimStore
 
 
 def test_a_claim_reads_back_what_was_put(tmp_path: Path) -> None:
@@ -43,9 +43,30 @@ def test_the_sweep_of_no_claims_is_nothing(tmp_path: Path) -> None:
     assert ClaimStore(tmp_path / "absent").sweep(timedelta(days=1)) == 0
 
 
-def test_a_claim_that_was_swept_is_a_lookup_error(tmp_path: Path) -> None:
-    with pytest.raises(LookupError):
-        ClaimStore(tmp_path).get(hashlib.sha256(b"x").hexdigest())
+def test_a_claim_that_was_swept_is_a_gone_claim(tmp_path: Path) -> None:
+    claims, name = ClaimStore(tmp_path / "claims"), hashlib.sha256(b"x").hexdigest()
+    with pytest.raises(ClaimGoneError):
+        claims.get(name)
+    with pytest.raises(ClaimGoneError):
+        claims.open(name)
+    with pytest.raises(ClaimGoneError):
+        claims.link(name, tmp_path / "linked")
+
+
+def test_a_link_into_a_missing_directory_is_no_gone_claim(tmp_path: Path) -> None:
+    """#9445: a caller that answers a gone claim must not answer this as one."""
+    claims = ClaimStore(tmp_path / "claims")
+    name = claims.put(b"x")
+    with pytest.raises(FileNotFoundError):
+        claims.link(name, tmp_path / "absent" / "linked")
+
+
+def test_a_link_of_a_gone_claim_into_a_missing_directory_is_a_gone_claim(tmp_path: Path) -> None:
+    """#10606: with the claim and the target directory both missing, the claim's loss
+    is the error a caller answers."""
+    name = hashlib.sha256(b"x").hexdigest()
+    with pytest.raises(ClaimGoneError):
+        ClaimStore(tmp_path / "claims").link(name, tmp_path / "missing" / "linked")
 
 
 @pytest.mark.parametrize("bad", ["../x", "a/b", "", "..", "ab" * 31 + "/."])
@@ -243,6 +264,36 @@ def test_a_put_waits_while_a_release_checks_and_removes_its_claim(
     assert waited == [True]
     assert claims.get(held.name) == b"a"
     assert [path.name for path in (tmp_path / "claims").iterdir()] == [held.name]
+
+
+def test_a_put_waits_while_a_run_links_its_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, puts: list[threading.Thread]
+) -> None:
+    """#10651: a put of the same bytes replaces the claim's file, and Linux's link(2)
+    answers ENOENT for a file that lost its last name after the lookup: a run linking the
+    claim beside that put fails with the claim and the directory both there. The put
+    waits on the lock until the link is made."""
+    claims = ClaimStore(tmp_path / "claims")
+    name = claims.put(b"a")
+    link = os.link
+    waited: list[bool] = []
+
+    def link_with_a_put(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(src).name == name and not waited:
+            put = threading.Thread(target=claims.put, args=(b"a",))
+            put.start()
+            puts.append(put)
+            put.join(timeout=0.3)
+            waited.append(put.is_alive())
+        link(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "link", link_with_a_put)
+    claims.link(name, tmp_path / "linked")
+    for put in puts:
+        put.join(timeout=5)
+    assert waited == [True]
+    assert (tmp_path / "linked").read_bytes() == b"a"
+    assert claims.get(name) == b"a"
 
 
 def test_hold_file_moves_a_streamed_file_in_and_a_second_renews_it(tmp_path: Path) -> None:

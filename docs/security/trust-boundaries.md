@@ -135,6 +135,37 @@ controls.
 | Temporal frontend on 7233 | pods named in its ingress policy (clusters `networkpolicy-temporal-v2-frontend.yaml`) | that policy; payloads of `session-*` and `flow-*` workflows sealed per subject | No mTLS (clusters `temporal-cluster-v2.yaml:237`). A pod in the list is a full client. |
 | S3 (DO Spaces) | the API and the render worker, with the store's S3 keys (the render worker gets them from the API's CRUD route); the slicer, through presigned URLs; since #8584 the render worker uploads its pieces and outputs, and since #10217 its mesh repairs' repaired files, through core's area `blobs` (a presigned PUT to a staging object, then a commit that checks the bytes), and still reads, checks and deletes objects with the keys; since #10278 the print worker keeps and reads its layouts (kind `layout`) through two routes of the same area, which carry the bytes themselves, so it gets no URL of the store | the slicer and the print worker hold no store secret; the keys reach no other pod | The keys open the whole bucket: template Python in the render pod can reach them (see "Where untrusted code runs") and overwrite or delete any object, every service's. #5296. Since #8612 the bucket also holds every fleet machine's Claude Code transcripts and session files in plain text (`fleet/`), which those keys read too. |
 
+### Activity inputs are untrusted
+
+Every client of the Temporal namespace can start an activity on any queue: a workflow's
+activity, or a Standalone Activity with no workflow. The render worker, which runs template
+Python, is one such client. So an activity's input is untrusted data. An activity that
+touches footage, attachments, blobs or a seal never takes a key, a hash, a path or a status
+from its input. It takes an id, reads the rest from rows its own service wrote, and checks
+the row's state first; or its input and answer are sealed under a key that no untrusted pod
+holds. Examples:
+
+- `camera_presign`, `camera_export`, `camera_timelapse` and `camera_still` are sealed under
+  `SCADBUDDY_CAMERA_PRESIGN_KEY` (`backend/scadbuddy/camera/presign_seal.py`).
+- A printer's camera still (#9925, `tools/go/core/internal/printrecordings/still.go`): core's
+  `camera_still_keep` takes only the printer's id. It reads the segment from
+  `camera_segments`, checks the recorder's file against the hash and size in the sealed
+  answer, and names the blob by its bytes' hash. A rogue start can only make that printer's
+  still of its newest footage.
+- A print's timelapse (#7331, `tools/go/core/internal/printrecordings/timelapse.go`): the
+  steps of the workflow `PrintTimelapse` take only the recording's id and the run's id.
+  Only the authenticated route sets a timelapse `pending`, with a new run id
+  (`timelapse_run_id`). `print_timelapse_plan` moves only a kept recording's `pending` run
+  to `running`. `print_timelapse_make` rebuilds its plan from the database and checks it
+  (`checkPlan`) before it seals a request, so it is no seal oracle. It records the kept
+  file on the recording's row. `print_timelapse_attach`
+  (`backend/scadbuddy/camera/timelapse_attach.py`) and `print_timelapse_done` read that
+  file from the row. The make, attach and done steps write nothing unless the recording is
+  kept, its `timelapse_status` is `running` and its run id is the input's;
+  `print_timelapse_failed` marks only the input run's `pending` or `running` timelapse
+  failed. The run id binds a step
+  to its run; a client that can read the workflow's history can read it too.
+
 ## What each pod holds
 
 From the clusters manifests at `3618296a`; replicas and policies checked live. The render,

@@ -45,6 +45,45 @@ describe('the tag mocks (#7273)', () => {
     expect((out.warnings ?? []).some((one) => one.includes('this NTAG213 holds 40'))).toBe(true)
   })
 
+  it('a backup or a read of records in no spool format makes an OpenSpool tag an other tag; no records keep its kind (#10613)', async () => {
+    const uid = '04:A1:B2:C3:D4:E5:F6'
+    const kindOf = async () => (await listTags()).find((one) => one.tag_uid === '04A1B2C3D4E5F6')!.kind
+    expect(await kindOf()).toBe('ntag_openspool')
+    await createTagBackup({ uid, records: [], reason: 'spool_write' })
+    expect(await kindOf()).toBe('ntag_openspool')
+    const place = { record_type: 'url', data_hex: Array.from(new TextEncoder().encode('https://scadbuddy.example/x/L-4'), (byte) => byte.toString(16).padStart(2, '0')).join('') }
+    await createTagBackup({ uid, records: [place], reason: 'place_write' })
+    expect(await kindOf()).toBe('other')
+    await postTagRead({ uid, tag_type: null, records: [] })
+    expect(await kindOf()).toBe('other')
+  })
+
+  it('a backup or a read of OpenTag3D records makes the tag an OpenTag3D tag (#10622)', async () => {
+    const uid = '04:A1:B2:C3:D4:E5:F6'
+    const kindOf = async () => (await listTags()).find((one) => one.tag_uid === '04A1B2C3D4E5F6')!.kind
+    const opentag = { record_type: 'mime', media_type: 'application/opentag3d', data_hex: '00' }
+    await createTagBackup({ uid, records: [opentag], reason: 'spool_write' })
+    expect(await kindOf()).toBe('ntag_opentag')
+    await postTagRead({ uid, tag_type: null, records: [{ ...opentag, media_type: 'Application/OpenTag3D; v=1' }] })
+    expect(await kindOf()).toBe('ntag_opentag')
+  })
+
+  it('the first record in a spool format names the tag kind, as tag_formats.format_of does (#10628)', async () => {
+    const uid = '04:A1:B2:C3:D4:E5:F6'
+    const kindOf = async () => (await listTags()).find((one) => one.tag_uid === '04A1B2C3D4E5F6')!.kind
+    const opentag = { record_type: 'mime', media_type: 'application/opentag3d', data_hex: '00' }
+    const json = JSON.stringify({ protocol: 'openspool', version: '1.0', type: 'PLA', color_hex: '00AE42' })
+    const openspool = { record_type: 'mime', media_type: 'application/json', data_hex: Array.from(new TextEncoder().encode(json), (byte) => byte.toString(16).padStart(2, '0')).join('') }
+    await createTagBackup({ uid, records: [opentag, openspool], reason: 'spool_write' })
+    expect(await kindOf()).toBe('ntag_opentag')
+    await createTagBackup({ uid, records: [openspool, opentag], reason: 'spool_write' })
+    expect(await kindOf()).toBe('ntag_openspool')
+    await postTagRead({ uid, tag_type: null, records: [opentag, openspool] })
+    expect(await kindOf()).toBe('ntag_opentag')
+    await postTagRead({ uid, tag_type: null, records: [openspool, opentag] })
+    expect(await kindOf()).toBe('ntag_openspool')
+  })
+
   // The hand-held Scan mode (#6955): `tag_codes.resolve_records` over the seed's places and spools.
   const hex = (text: string) => Array.from(new TextEncoder().encode(text), (byte) => byte.toString(16).padStart(2, '0')).join('')
   const url = (href: string) => ({ record_type: 'url', data_hex: hex(href) })

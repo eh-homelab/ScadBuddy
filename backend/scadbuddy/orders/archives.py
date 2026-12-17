@@ -23,10 +23,18 @@ from its archives, as before.
 An archive's ``finish_`` photo and its timelapse are copied into the attempt's
 attachments (§6.2, #4251): the bytes are pulled once through the seam into the claim store,
 kept as ScadBuddy's own blob and recorded as the attachment, with the role ``finished`` or
-``timelapse`` (:func:`copy_in`). Nothing goes the other way. The copy is imported with no
-click (#7233, spec 2026-11-05 §4.1): a hand attempt with an archive, a heard outcome and a
-read of the archives start the attempt's ``AttemptMedia`` workflow, whose step is
-:func:`mirror_attempt`. The copy route stays, for a chosen photo and as the fallback.
+``timelapse`` (:func:`copy_in`). An attempt whose print recording (#7331) has a timelapse
+made, pending or running, or whose recording ended less than ``FRESH`` ago with no run
+yet, takes no timelapse from its archives: the recording's own, made from the camera
+footage, is copied onto it (``camera/timelapse_attach.py``). One whose recording's
+timelapse failed, or had no run ``FRESH`` after the recording ended, takes the archive's
+(#10626, ``orders/store.py`` ``RECORDING_TIMELAPSE``), unless it holds a copy of the
+recording's timelapse, also after the recording is deleted (#10671, ``recording_copy``).
+Nothing goes the other way. The
+copy is imported with no click (#7233, spec 2026-11-05 §4.1): a hand attempt with an
+archive, a heard outcome and a read of the archives start the attempt's ``AttemptMedia``
+workflow, whose step is :func:`mirror_attempt`. The copy route stays, for a chosen photo
+and as the fallback.
 """
 
 from __future__ import annotations
@@ -43,7 +51,7 @@ from pydantic import BaseModel, Field
 
 from scadbuddy.bambuddy.lan_files import lan_subtask, starts_by_files
 from scadbuddy.core.problems import ApiError
-from scadbuddy.operations.claims import ClaimStore
+from scadbuddy.operations.claims import ClaimGoneError, ClaimStore
 from scadbuddy.orders import attachments
 from scadbuddy.orders.attempt_media import MediaStarter, start_media
 from scadbuddy.orders.integrations import (
@@ -63,6 +71,7 @@ from scadbuddy.orders.models import (
 )
 from scadbuddy.orders.problems import PROBLEMS
 from scadbuddy.orders.store import (
+    RECORDING_FRESH,
     ArchiveCopyExistsError,
     LanRecord,
     OrderStore,
@@ -95,7 +104,8 @@ LAN_CANDIDATES = 20
 LAN_LINK_WINDOW = LOOKBACK
 #: How long after its print completed an archive can still gain a timelapse (spec
 #: 2026-11-05 §4.4): Bambuddy writes it minutes after, and the UI says "waiting" till then.
-FRESH = timedelta(hours=1)
+#: The store's recording window is the same value (`RECORDING_TIMELAPSE`, #10640).
+FRESH = RECORDING_FRESH
 
 ROLES: dict[ArchiveCopyMedia, AttachmentRole] = {
     "finished_photo": "finished",
@@ -404,15 +414,20 @@ def _wanted(facts: ArchiveFacts) -> list[tuple[ArchiveCopyMedia, str | None]]:
 
 
 async def _skipped(
-    lifecycle: Lifecycle, attempt: Fulfilment, limit: int
+    lifecycle: Lifecycle, attempt: Fulfilment, limit: int, facts: list[ArchiveFacts]
 ) -> set[tuple[int, ArchiveCopyMedia]]:
     """Each ``(archive_id, medium)`` the import does not download: the attempt or its
-    item has a copy (spec §4.2), or the import refused it at this limit (#7281 review)."""
+    item has a copy (spec §4.2), or the import refused it at this limit (#7281 review),
+    or it is a timelapse of an attempt whose print recording makes one (#7331, #10626) or
+    that holds a copy of a recording's (#10671)."""
     present = await asyncio.to_thread(
         lifecycle.store.archive_media_present, attempt.id, attempt.order_item_id
     )
     refused = await asyncio.to_thread(lifecycle.store.media_refused, attempt.id, limit)
-    return present | refused
+    skipped = present | refused
+    if await asyncio.to_thread(lifecycle.store.recording_timelapse, attempt.id):
+        skipped |= {(archive.archive_id, "timelapse") for archive in facts}
+    return skipped
 
 
 def _not_offered(
@@ -468,7 +483,7 @@ async def mirror_media(
     item = await asyncio.to_thread(lifecycle.store.item, attempt.order_item_id)
     if item is None:
         return []
-    skipped = await _skipped(lifecycle, attempt, limit)
+    skipped = await _skipped(lifecycle, attempt, limit, facts)
     imported: list[Attachment] = []
     for archive in facts:
         for what, name in _wanted(archive):
@@ -553,7 +568,7 @@ async def mirror_attempt(
             return AttemptMediaStep(missing=False)
         attempt, facts = await mirror_archives(lifecycle, integrations, attempt)
         await mirror_media(lifecycle, integrations, blobs, claims, attempt, facts, limit=limit)
-        skipped = await _skipped(lifecycle, attempt, limit)
+        skipped = await _skipped(lifecycle, attempt, limit, facts)
         now = datetime.now(UTC)
         missing = _missing(facts, skipped, now)
         await asyncio.to_thread(
@@ -749,16 +764,16 @@ async def copy_in(
         same = next((a for a in existing if a.sha256 == copied.sha256 and a.role == role), None)
         if same is not None:
             return same
-        with claims.open(copied.sha256) as handle:
-            head = handle.read(attachments.SNIFF_BYTES)
-        kind, media_type = attachments.sniff(head, copied.filename)
         try:
+            with claims.open(copied.sha256) as handle:
+                head = handle.read(attachments.SNIFF_BYTES)
+            kind, media_type = attachments.sniff(head, copied.filename)
             key = await attachments.keep(blobs, claims, copied.sha256, copied.sha256)
-        except LookupError:
+        except ClaimGoneError as error:
             raise ApiError(
                 status.HTTP_409_CONFLICT,
                 "the copied file was swept before it was kept; copy it again",
-            ) from None
+            ) from error
         filename = attachments.clean_filename(copied.filename)
         try:
             return await asyncio.to_thread(

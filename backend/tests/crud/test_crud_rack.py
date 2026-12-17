@@ -23,6 +23,7 @@ from temporalio.testing import ActivityEnvironment
 from scadbuddy.api.crud_areas import CRUD_AREAS
 from scadbuddy.auth.service_auth import ServiceAuth
 from scadbuddy.core.settings import Settings
+from scadbuddy.crud import print as print_store
 from scadbuddy.crud.client import CrudClient, CrudRefusedError
 from scadbuddy.crud.idempotency import KEY_REQUIRED_PROBLEM
 from scadbuddy.crud.print import BASE, RACK_API_ONLY, ApiOnlyError, RemoteRackUsage
@@ -385,10 +386,19 @@ async def test_a_lan_start_s_picks_are_one_write_per_key(
 
 @pytest.mark.requires_postgres
 async def test_the_settles_behave_as_the_sql_path(
-    remote: RemoteRackUsage, sql: RackUsageStore, pg_conninfo: str, printer: str
+    remote: RemoteRackUsage,
+    sql: RackUsageStore,
+    pg_conninfo: str,
+    printer: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A run's settle and the watch's settle of a start, as `RackUsageStore`'s: timed
     from the pick, grams the group's, and a start settled already writes nothing."""
+    # The API here answers on the test's own loop, and on a loaded runner a settle took
+    # longer than the watch's 2 s bounds (#10590). This test checks what the settles
+    # write, not their time; tests/printers/test_watch_crud_bound.py keeps the bounds.
+    monkeypatch.setattr(print_store, "WATCH_CALL_TIMEOUT", 30.0)
+    monkeypatch.setattr(print_store, "WATCH_CALL_BUDGET", 30.0)
     await remote.record_lan_picks(RUN, FIRST, printer, [_picked(A, GREEN, BLACK)])
     await remote.record_lan_picks(
         RUN, SECOND, printer, [_picked(B, GREEN), _picked(C, BLACK, group_id=1)]

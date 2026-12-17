@@ -163,8 +163,48 @@ rewind control and recordings list. Load `frontend-design` first.
     request alone (the first proposal) would leave the signed URLs readable in Temporal's
     history; AEAD covers both. A check of each key against the index through CRUD was not
     added: only core can ask, and core asks only for indexed keys.
-- Not done, filed: `camera_builtin_flows` and the `print-video` flow (Task 8's last part)
-  are #10489; the MP4 download (Task 9) is #10490.
+- Not done in #7329, filed: `camera_builtin_flows` and the `print-video` flow (Task 8's last
+  part) were #10489; the MP4 download (Task 9) was #10490. Both were built on 2026-12-14
+  (branch `10489-camera-flows-mp4`). Decisions there: a fire of a built-in flow's trigger runs
+  as the browser actor (`flow_triggers/fire.py` `runs_as`); the trigger is made only at the
+  flow's first registration, so a person's delete of it stands; the export's file is keyed by
+  the SHA-256 of its segment keys, so a second download builds nothing; ffmpeg runs in the
+  `camera-recorder` image, not a worker image of its own, because only the recorders hold
+  the bucket keys.
+
+### As built (#7331, timelapses, 2026-12-14)
+
+- Decision (security review, 2026-12-14): activity inputs are untrusted. Every Temporal
+  client of the namespace can start an activity, the render worker that runs template Python
+  among them. So each step of core's workflow `PrintTimelapse` takes only the recording's id
+  and the run's id. `print_timelapse_make` rebuilds the plan from the database with the plan
+  step's own code and checks it (`checkPlan`: the printer's own folder under `camera/`,
+  segment names with no `..` or leading `/`, at most `maxLayers` layer changes, 1 to 120 fps,
+  an id of 64 hex digits) before it seals `camera_timelapse`'s request, so it is no seal
+  oracle. It records the kept file on the recording's row (`timelapse_sha256`,
+  `timelapse_bytes`, `timelapse_frames`, `timelapse_parked`, `timelapse_filename`).
+  `print_timelapse_attach` and `print_timelapse_done` read the file from that row and write
+  nothing unless `timelapse_status` is `running`.
+- Decision (security review, 2026-12-14, second finding): the plan step cleared the kept file
+  of any recording it was given, so a rogue client could wipe a finished timelapse. Only the
+  route sets `pending`, with a new `timelapse_run_id` ("Make the timelapse again" included);
+  the plan moves only a kept recording's `pending` run to `running`, else `not_pending`; and
+  the make, attach and done steps act only on a kept recording whose run id is the input's,
+  and the failed step only on the input run's `pending` or `running` timelapse. The workflow's id is `print-timelapse-<recording>-<run>`, so a new run never
+  joins an old one that is still closing. The rule is in
+  `docs/security/trust-boundaries.md`, "Activity inputs are untrusted".
+- Measured (2026-12-14): on the H2C the park came 11.0 to 13.4 s after the report's layer
+  change (12 layers of one print; spec §2 "Timelapse parking" has the method), so the frame
+  is found in the footage and `PARK_WINDOW_MS` is 25 s, not 15 s.
+- ffmpeg runs in the recorder pods only (the `camera-recorder` image), which already hold the
+  bucket keys: the decode for the frame choice, the full-size frames and the libx264
+  encode. The frames go through pipes and the file streams into a multipart upload, since
+  the controller's `/tmp` is a 64 MiB emptyDir and a full-size frame is about 340 kB; each
+  ffmpeg runs on one thread (the encode took 850 MB at its default on 22 cores, 200 MB on
+  one, measured 2026-12-14). Core reads the file over a presigned GET inside its make step
+  and keeps it as a blob through `blobstore.PublishFile`.
+- UI: `frontend/src/components/recordings/RecordingTimelapse.tsx`, on the recording's page
+  and under the History page's "Camera video", which also gains "Download video".
 
 ## Phase 5: footage retention and the sweep (#7333)
 

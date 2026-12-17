@@ -49,6 +49,7 @@ from tests.flows.conftest import serve_flows
 from tests.flows.fake_api import Outward
 from tests.flows.flows_support import Flows, backdate, script
 from tests.flows.test_flow_reset import point_after, point_before, reset
+from tests.flows.test_project_replay import HISTORIES, RECORD
 
 temporal = pytest.mark.requires_temporal
 postgres = pytest.mark.requires_postgres
@@ -911,6 +912,9 @@ async def test_a_block_bound_prompt_ends_when_its_block_ends(flows: Flows, call:
     # Heard again (another replica, the sweep): nothing is marked, and nothing fails.
     assert await end_block_tasks(flows.client, tasks_of(flows), "pr-1:1", block) == 0
     assert (await task_of(flows, call_id)).state == "ended"
+    if RECORD and call.startswith("prompt("):
+        history = await flows.client.get_workflow_handle(f"flow-{run_id}").fetch_history()
+        (HISTORIES / "prompt_block_ended.json").write_text(history.to_json())
 
 
 @temporal

@@ -1911,8 +1911,13 @@ call (`agent/src/access/live.ts`), so `off` refuses a call in a turn under way.
   Link-local and cloud metadata addresses are always refused. If the pod must not reach
   something, an egress NetworkPolicy is the way to say so; see
   [security.md](security.md#http-request-tool-827).
-- `GET` and `HEAD` to a public host run at once; `POST`, `PUT`, `PATCH` and `DELETE` wait
-  for an approval in the UI.
+- `GET` and `HEAD` run at once only to a URL the headless browser's allow list matches
+  (Settings › Tools & plugins › Built-in, "Opens without asking", `browser_origins`; #1682,
+  [`agent/src/harness/httpOrigins.ts`](../../agent/src/harness/httpOrigins.ts)). A `GET` or
+  `HEAD` to any other URL, and every `POST`, `PUT`, `PATCH` and `DELETE`, waits for an
+  approval in the UI. A redirect to another origin off the list is not followed: the model
+  gets the redirect and calls again with its URL. This holds while http_request's access is
+  its default; an access set to a tier is that tier for every call.
 - Limits: 30 s per request by default (the model may ask for up to 120 s), 5
   redirects, 1 MiB inline and 20 MiB read. A binary body is a workspace file (§13,
   #2511), never base64 in the result. A longer text body is saved in
@@ -2328,7 +2333,8 @@ When the assistant needs the person, these channels announce it. That covers a
 (`AskUserQuestion`, a durable `ask_user`), and a parked call's approval. A `done` summary
 waits for nothing, so it is not announced. The notice names the kind ("The assistant needs
 your approval", "The assistant has a question"), never the question or the call it would
-approve:
+approve. In the page's toast and OS notification, a flow run's call names the flow in place of
+the assistant ("Flow station-demo has a question", `attentionNotifications.ts` `flowNoticeTitle`):
 
 - **The badge.** The shell reads `GET /api/v1/ai/pending-input`. It reads again as soon as
   `GET /api/v1/ai/pending-input/changes` says something changed, and every 15 s

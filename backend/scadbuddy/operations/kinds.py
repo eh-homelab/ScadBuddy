@@ -6,12 +6,25 @@ import asyncio
 import contextlib
 import hashlib
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
-from contextlib import asynccontextmanager
+import uuid
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterable,
+    Iterator,
+    Sequence,
+)
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
+
+from fastapi import status
+
+from scadbuddy.core.problems import ApiError
 
 if TYPE_CHECKING:
     from scadbuddy.core.components import Components, Core
@@ -47,6 +60,10 @@ class OperationKind:
     queue: Queue = "bambuddy"
     #: How long one run may take; the workflow's ``RUN_TIMEOUT`` when None.
     run_timeout: timedelta | None = None
+    #: How long all the run's attempts together may take, retries and their backoff
+    #: included (Temporal's schedule-to-close), so a kind with a fixed time budget can
+    #: still try again after a lost worker. No bound of its own when None.
+    run_total: timedelta | None = None
     #: What to check before repeating an effect that may have happened ("Check
     #: Bambuddy ..."); its queue's ``WHERE`` when left empty, so never empty once made.
     where: str = ""
@@ -166,6 +183,114 @@ THREAD_STEPS: ContextVar[ThreadSteps | None] = ContextVar("thread_steps", defaul
 #: the run's activity; None outside one. A run's claim is keyed by it, so the same
 #: operation's retry can take its own claim back.
 OPERATION_RUN: ContextVar[str | None] = ContextVar("operation_run", default=None)
+#: The attempt of the run in progress, counted from 1, set by the run's activity (#8734).
+RUN_ATTEMPT: ContextVar[int] = ContextVar("run_attempt", default=1)
+#: The earlier attempts of the run in progress that ended before their effect started, as
+#: the run's last heartbeat recorded them (`before_the_effect`, #10661); set by the run's
+#: activity.
+RUN_STOPPED_SHORT: ContextVar[frozenset[int]] = ContextVar("run_stopped_short", default=frozenset())
+#: What the run's attempts kept with `record` (#8734), as the run's last heartbeat carried
+#: it; set by the run's activity, None outside one. The run's heartbeats carry it on.
+RUN_RECORD: ContextVar[dict[str, Any] | None] = ContextVar("run_record", default=None)
+#: Sends the run's heartbeat with the attempts given as stopped short, and the run's
+#: record; set by the run's activity, None outside one.
+RUN_HEARTBEAT: ContextVar[Callable[[list[int]], None] | None] = ContextVar(
+    "run_heartbeat", default=None
+)
+#: The problem type of a run's attempt that refuses because an earlier attempt may have
+#: made its effect where nothing records it (#8734).
+UNCONFIRMED_PROBLEM = "https://scadbuddy.dev/problems/operation-unconfirmed"
+
+
+class FinalApiError(ApiError):
+    """An `ApiError` that no later attempt of the run tries, whatever
+    `bambuddy.errors.tried_again` says of it: the effect may have happened where nothing
+    records it, so another attempt could make it twice (#8734)."""
+
+    @classmethod
+    def of(cls, error: ApiError) -> FinalApiError:
+        final = cls(
+            error.status,
+            error.detail,
+            title=error.title,
+            type_=error.type,
+            headers=error.headers,
+            **error.extensions,
+        )
+        final.upstream = error.upstream
+        return final
+
+
+def made_by(kind: str, request: dict[str, Any], *parts: object) -> str | None:
+    """The key of what a run of ``kind`` makes for ``request`` (and ``parts``, one thing of
+    several), the same on every attempt of one operation, so an attempt finds what an
+    earlier one made (#8734). The request is in the key because a run that another
+    operation's run calls shares that operation's id. None outside an operation."""
+    operation = OPERATION_RUN.get()
+    if operation is None:
+        return None
+    canonical = json.dumps(request, sort_keys=True, separators=(",", ":"))
+    named = ":".join(str(part) for part in parts)
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"scadbuddy:{kind}:{operation}:{canonical}:{named}").hex
+
+
+def first_attempt_only(detail: str) -> None:
+    """Refuses an attempt after the first with `FinalApiError` 409: for an effect that
+    nothing records, so a later attempt cannot tell whether the earlier one made it. An
+    attempt goes on when every earlier one is recorded as ended in `before_the_effect`
+    (#10661)."""
+    attempt = RUN_ATTEMPT.get()
+    if attempt > 1 and not set(range(1, attempt)) <= RUN_STOPPED_SHORT.get():
+        raise FinalApiError(status.HTTP_409_CONFLICT, detail, type_=UNCONFIRMED_PROBLEM)
+
+
+def stopped_short(details: Sequence[Any]) -> frozenset[int]:
+    """The attempts a run's heartbeat details name as ended in `before_the_effect`."""
+    if not details or not isinstance(details[0], list):
+        return frozenset()
+    return frozenset(a for a in details[0] if isinstance(a, int) and not isinstance(a, bool))
+
+
+def run_record(details: Sequence[Any]) -> dict[str, Any]:
+    """What a run's heartbeat details carry as the run's record (`record`)."""
+    if len(details) < 2 or not isinstance(details[1], dict):
+        return {}
+    return dict(details[1])
+
+
+def record(name: str, value: Any) -> None:
+    """Keeps ``value`` (JSON) under ``name`` in the run's heartbeat, where a later attempt
+    of the run reads it with `recorded` (#8734). An attempt whose process dies before the
+    heartbeat is sent keeps nothing. Does nothing outside a run."""
+    kept = RUN_RECORD.get()
+    if kept is None:
+        return
+    kept[name] = value
+    beat = RUN_HEARTBEAT.get()
+    if beat is not None:
+        beat(sorted(RUN_STOPPED_SHORT.get()))
+
+
+def recorded(name: str) -> Any:
+    """What an earlier attempt of the run kept under ``name`` with `record`, else None."""
+    return (RUN_RECORD.get() or {}).get(name)
+
+
+@contextmanager
+def before_the_effect() -> Iterator[None]:
+    """The steps of an attempt before its effect starts (#10661). An exception from them, a
+    cancel included, records the attempt in the run's heartbeat with the earlier ones that
+    stopped short, and Temporal gives the next attempt that last heartbeat's details (on a
+    dev server of temporalio 1.38.0, an attempt that heartbeated and then raised: its
+    next attempt read those details, with and without a heartbeat timeout). An attempt
+    whose process dies records nothing, so the next one refuses in `first_attempt_only`."""
+    try:
+        yield
+    except BaseException:
+        beat = RUN_HEARTBEAT.get()
+        if beat is not None:
+            beat(sorted(RUN_STOPPED_SHORT.get() | {RUN_ATTEMPT.get()}))
+        raise
 
 
 async def to_thread_to_end[T](fn: Callable[[], T], landed: Callable[[T], None] | None = None) -> T:

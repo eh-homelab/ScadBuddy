@@ -185,6 +185,18 @@ def test_the_machine_time_label_shows_the_hours_to_two_places() -> None:
     assert line.amount_minor == 84
 
 
+def test_a_run_under_the_shown_hours_is_not_labelled_zero_hours() -> None:
+    """#10563: 10 s is 0.0028 h, which rounds to 0.00; the label says it is under 0.01 h,
+    since the amount, from the hours unrounded, is not zero at a high rate."""
+    short = [Plate(index=1, print_seconds=10, filaments=[])]
+    policy = POLICY.model_copy(update={"machine_rate_per_hour": "90.00"})
+    priced = price(short, USD_BOOK, policy, currency="USD", quantity=1)
+    [line] = [line for line in priced.lines if line.kind == "machine_time"]
+    assert line.label == "Machine time, < 0.01 h at 90.00 per hour"
+    # 10 s at 90.00 per hour is 0.25 dollars.
+    assert line.amount_minor == 25
+
+
 def test_a_plate_with_no_seconds_is_an_error() -> None:
     unknown = [*plates(), Plate(index=3, print_seconds=0, filaments=[])]
     with pytest.raises(PricingError) as raised:

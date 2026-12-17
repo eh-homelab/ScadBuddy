@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/flowgrants"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/jsonv"
 )
 
@@ -336,6 +337,12 @@ func (g *Gate) grant(r *http.Request, _ crud.Params) (any, error) {
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		// Inherited, or seeded from a standing grant: only while its whole chain is in force,
+		// as the API's check of the call requires (Python's `chain_in_force`, #8203).
+		var holds bool
+		if err := tx.QueryRow(ctx, `SELECT `+flowgrants.InForce("$1"), grant).Scan(&holds); err != nil || !holds {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO ai_input_responses (request_id, session_id, kind,

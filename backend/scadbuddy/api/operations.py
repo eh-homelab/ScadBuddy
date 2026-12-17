@@ -461,6 +461,7 @@ async def _run_operation(
         request=body if prelude is None else {**body, PRELUDE_REQUESTED: prelude.kind},
         run_attempts=kind.run_attempts,
         run_timeout_s=kind.run_timeout.total_seconds() if kind.run_timeout else None,
+        run_total_s=kind.run_total.total_seconds() if kind.run_total else None,
         search_attributes=ops.search_attributes,
         author=_author(),
         person=current_person(),

@@ -416,6 +416,12 @@ opens every one and seals it again byte for byte).
   per tool, projected in-process for the harness and over `/mcp` (`src/mcp/http.ts`,
   auth in `src/auth/`); every `/api/v1` operation needs a tool or a
   `src/tools/coverage.ts` entry, or `test/coverage.test.ts` fails.
+  - Library search (#7336): `search_library` (`src/tools/print.ts`) calls Go core's ranked
+    `GET /api/v1/library/search` first (`src/api/librarySearch.ts`, types by hand) and answers
+    `ranked: true` with its hits, spans and `next_cursor`; on a 404 with no reason (core does not
+    serve area `library-search`) or a 409 `library_not_native` (Bambuddy's library) it answers
+    Python's name-only search with `ranked: false`, and refuses a `cursor` there. Tests:
+    `test/libraryPrint.test.ts`.
   - Unknown spools (#7143): `filament_unknown_trays` (read: the loaded trays no spool holds, with
     ranked candidates and `made_from_tags`) and `filament_unknown_tray_resolve` (write, linked as a
     `spool`; it takes `seen_at` as listed and the user's own choice, never a candidate the agent picks)
