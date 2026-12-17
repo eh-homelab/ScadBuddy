@@ -26,10 +26,10 @@ ARG BOSL2_COMMIT=f47030c41d88d0676bca73be1c6b7ba58564f9dd
 # value. See `slicer-dist` for how to bump it. BAMBU_STUDIO_ASSET_ID is the same
 # asset's id in the REST API, the fallback when the release URL fails (#5706); a bump
 # changes it too.
-ARG BAMBU_STUDIO_VERSION=02.09.02.62
-ARG BAMBU_STUDIO_ASSET=BambuStudio_ubu24-v02.09.02.62-20261124164959.AppImage
-ARG BAMBU_STUDIO_ASSET_ID=787358056
-ARG BAMBU_STUDIO_SHA256_AMD64=01a9d25179df6495ecb3d402628232b31a10cff1f8991f052988383adf680eea
+ARG BAMBU_STUDIO_VERSION=02.09.02.65
+ARG BAMBU_STUDIO_ASSET=BambuStudio_ubuntu24.04-v02.09.02.65-20261208142859.AppImage
+ARG BAMBU_STUDIO_ASSET_ID=849596308
+ARG BAMBU_STUDIO_SHA256_AMD64=7a94fed5e851157dd6ec18877a7657dd6d6407284c592736d3144555ed5bc04c
 
 # ── uv ────────────────────────────────────────────────────────────────────────
 # A FROM line, not `COPY --from=ghcr.io/astral-sh/uv:...`, so Dependabot's
@@ -542,8 +542,9 @@ RUN cargo build --release --locked -p scadbuddy-slicer
 # opens that PR when a newer stable release exists (#8325), taking the sha256 from the
 # `digest` GitHub lists for the asset, or from a download when there is none. For
 # v02.09.02.62 the digest equals `curl -sL <asset URL> | sha256sum` (measured
-# 2026-11-27). The AppImage was named `BambuStudio_ubuntu24.04-…` up to v02.08.02.61
-# and `BambuStudio_ubu24-…` from v02.09.01.70.
+# 2026-11-27). The AppImage was named `BambuStudio_ubuntu24.04-…` up to v02.08.02.61,
+# `BambuStudio_ubu24-…` from v02.09.01.70 to v02.09.02.62, and
+# `BambuStudio_ubuntu24.04-…` again at v02.09.02.65.
 # Upstream publishes no arm64 AppImage, so this stage always takes the amd64 one,
 # whatever TARGETARCH is: the profiles are JSON and serve every app image, and only
 # `slicer`, which runs the CLI, refuses another architecture.
