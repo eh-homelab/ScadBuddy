@@ -54,8 +54,10 @@ runs them. An id that Vet does not know switches nothing off.
 
 Vet also reports a symbolic link, a special file and a file over `MaxFileBytes`
 (`CheckSymlink`, `CheckSpecialFile`, `CheckFileTooLarge`, with hash.ts's words;
-ScadBuddy refuses them at install). Vet and ReadPackage open a regular file within the
-cap and nothing else, so a FIFO cannot block them. Vet resolves symbolic links before
+ScadBuddy refuses them at install). ReadFiles, Vet and ReadPackage read a regular file
+within the cap and nothing else. They decide on the open handle, not on the name: on
+unix the open does not block and does not follow a link (`O_NONBLOCK|O_NOFOLLOW`), and
+Fstat of the handle refuses the rest, so a FIFO cannot block them. Vet resolves symbolic links before
 each containment check, so a declared file that a link takes outside the root is
 `CheckOutsidePlugin`, and Vet does not read it.
 

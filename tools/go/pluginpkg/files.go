@@ -114,8 +114,15 @@ func ReadFiles(root string) ([]File, error) {
 		if total > MaxTotalBytes {
 			return nil, contentErr("the package is larger than %d bytes", MaxTotalBytes)
 		}
-		data, err := os.ReadFile(f.abs)
-		if err != nil {
+		// The checks above are of the name; readRegular checks the open handle, so a file
+		// swapped since then is refused, not read.
+		data, kind, err := readRegular(f.abs)
+		switch kind {
+		case readNotRegular:
+			return nil, contentErr("%s changed while it was read", f.rel)
+		case readTooLarge:
+			return nil, contentErr("%s is larger than %d bytes", f.rel, MaxFileBytes)
+		case readFailed:
 			return nil, err
 		}
 		sum := sha256.Sum256(data)

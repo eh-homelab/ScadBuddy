@@ -1,0 +1,50 @@
+//go:build unix
+
+package pluginpkg
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// readRegular decides on the open handle, not on the name: it opens a FIFO without
+// blocking (O_NONBLOCK) and refuses it after Fstat. No earlier check of the name stands
+// in front of it, so this test calls it directly on a FIFO.
+func TestReadRegularChecksTheHandle(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "pipe")
+	if err := mkfifo(fifo); err != nil {
+		t.Skipf("no FIFO here: %v", err)
+	}
+	var kind readKind
+	within(t, "readRegular on a FIFO", func() { _, kind, _ = readRegular(fifo) })
+	if kind != readNotRegular {
+		t.Fatalf("FIFO: kind %v", kind)
+	}
+
+	big := filepath.Join(dir, "big")
+	if err := os.WriteFile(big, []byte(strings.Repeat("x", MaxFileBytes+1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, kind, _ := readRegular(big); kind != readTooLarge {
+		t.Fatalf("big: kind %v", kind)
+	}
+
+	link := filepath.Join(dir, "link")
+	small := filepath.Join(dir, "small")
+	if err := os.WriteFile(small, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(small, link); err != nil {
+		t.Fatal(err)
+	}
+	// A link swapped in for a resolved path is not followed (O_NOFOLLOW).
+	if _, kind, _ := readRegular(link); kind == readOK {
+		t.Fatal("a symbolic link was followed")
+	}
+	if data, kind, err := readRegular(small); kind != readOK || err != nil || string(data) != "ok" {
+		t.Fatalf("small: %q %v %v", data, kind, err)
+	}
+}

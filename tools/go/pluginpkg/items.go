@@ -85,12 +85,6 @@ func isFile(p string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// tooLarge reports whether the file at p is over MaxFileBytes, which hash.ts refuses.
-func tooLarge(p string) bool {
-	info, err := os.Stat(p)
-	return err == nil && info.Size() > MaxFileBytes
-}
-
 var nonNameChar = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 
 // RootSkillName is vet.ts `rootSkillName`: the name Claude Code gives a package root
@@ -248,13 +242,12 @@ func commandFiles(root string, m *object) *named {
 }
 
 func readText(root, rel string) (string, bool) {
-	// Only a regular file within the cap is opened: a FIFO would block the read.
 	p, in := resolveIn(root, rel)
-	if !in || !isFile(p) || tooLarge(p) {
+	if !in {
 		return "", false
 	}
-	data, err := os.ReadFile(p)
-	if err != nil {
+	data, kind, _ := readRegular(p)
+	if kind != readOK {
 		return "", false
 	}
 	return decodeUTF8(data), true

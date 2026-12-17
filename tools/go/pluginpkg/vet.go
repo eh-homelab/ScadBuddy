@@ -184,16 +184,16 @@ func (v *vetter) readJSONOnce(rel string, required bool) any {
 		v.add(CheckInvalidJSON, shown, 0, rel+" is not valid JSON")
 		return undefined
 	}
-	// Only a regular file within the cap is opened: a FIFO would block the read. The walk
-	// (listFiles) reports a special file.
-	if !isFile(file) {
+	// readRegular opens only a regular file within the cap, decided on the handle: a FIFO
+	// would block the read. The walk (listFiles) reports a special file.
+	data, kind, err := readRegular(file)
+	switch kind {
+	case readNotRegular:
 		return undefined
-	}
-	if tooLarge(file) {
+	case readTooLarge:
 		v.add(CheckFileTooLarge, shown, 0, fmt.Sprintf("%s is larger than %d bytes", shown, MaxFileBytes))
 		return undefined
 	}
-	data, err := os.ReadFile(file)
 	var val any
 	if err == nil {
 		val, err = parseJSON([]byte(decodeUTF8(data)))
@@ -641,16 +641,16 @@ func Vet(root string, opts Options) (*Result, error) {
 			v.add(CheckOutsidePlugin, "", 0, rel+" is outside the plugin")
 			return nil
 		}
-		// Only a regular file within the cap is opened: a FIFO would block the read.
-		if !isFile(p) {
+		// readRegular opens only a regular file within the cap, decided on the handle: a
+		// FIFO would block the read.
+		data, kind, err := readRegular(p)
+		switch kind {
+		case readNotRegular:
 			return nil
-		}
-		if tooLarge(p) {
+		case readTooLarge:
 			v.add(CheckFileTooLarge, rel, 0, fmt.Sprintf("%s is larger than %d bytes", rel, MaxFileBytes))
 			return nil
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
+		case readFailed:
 			return err
 		}
 		v.checkMarkdown(rel, rel, true, decodeUTF8(data), builtins)
