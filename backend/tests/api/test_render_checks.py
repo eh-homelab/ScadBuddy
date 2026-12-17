@@ -530,8 +530,9 @@ def test_the_sweep_checks_every_file_of_an_older_analysis_page_by_page(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Each sweep logs how many files it checked of an older analysis only, so a file
-    that stays so tick after tick shows up."""
+    """Each sweep logs how many files its older-analysis pass listed, so a file that
+    stays checked at an older analysis only shows up tick after tick. The line says
+    "listed": the count is of files listed, not of checks begun."""
     outputs = [_unchecked_output(client, model, _off_the_bed(lift)) for lift in (3, 4, 5)]
     for output_id in outputs:
         _older_verdict(client, output_id, OLDER_ERRORS)
@@ -541,11 +542,14 @@ def test_the_sweep_checks_every_file_of_an_older_analysis_page_by_page(
     caplog.set_level("INFO", logger=checks_module.__name__)
 
     def older_counts() -> list[object]:
-        return [
-            getattr(row, "files", None)
-            for row in caplog.records
-            if "of an older analysis version only" in row.getMessage()
-        ]
+        lines = [row for row in caplog.records if "older analysis version" in row.getMessage()]
+        counts = [getattr(row, "files", None) for row in lines]
+        for row, files in zip(lines, counts, strict=True):
+            assert row.getMessage() == (
+                f"the mesh checks' sweep listed {files} file(s) checked at an older "
+                "analysis version only"
+            )
+        return counts
 
     client.portal.call(_checks(client).sweep)
     checks = [_ok(client.get(f"{CHECKS}/{each}"))["check"] for each in outputs]
@@ -581,6 +585,40 @@ def test_a_check_of_an_older_analysis_left_pending_takes_no_place_of_this_ones(
     for output_id in (older, current):
         check = _ok(client.get(f"{CHECKS}/{output_id}"))["check"]
         assert (check["state"], check["older_analysis"]) == ("open", False), output_id
+
+
+def test_the_older_analysis_pass_names_the_newest_older_rows_output_while_it_holds_the_file(
+    client: TestClient, model: str, tmp_path: Path
+) -> None:
+    """The pass names the output of the file's newest older row while that output holds
+    the file, else the oldest output that holds it, and leaves out a file no output
+    holds (#10726 keeps this rule while it bounds each page)."""
+    _part_off_the_bed(tmp_path / "model.3mf")
+    same = (tmp_path / "model.3mf").read_bytes()
+
+    def write(path: Path) -> None:
+        path.write_bytes(same)
+
+    oldest, middle, newest = (_unchecked_output(client, model, write) for _ in range(3))
+    state = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    sha256: str = state.outputs.model_sha(oldest)
+    store = _checks(client).store
+    for version, output_id in ((str(int(OLDER) - 1), middle), (OLDER, newest)):
+        store.begin(
+            sha256, version, output_id, retry_after=timedelta(0), attempts=1, mismatch_attempts=1
+        )
+        assert store.finish(sha256, version, OLDER_WARNING)
+
+    def listed() -> list[tuple[str, str]]:
+        return store.older_only(checks_module.VERSION, "", 10)
+
+    assert listed() == [(sha256, newest)]
+    assert store.older_only(checks_module.VERSION, sha256, 10) == [], "after the file"
+    assert client.delete(f"/api/v1/outputs/{newest}", headers=press()).status_code == 204
+    assert listed() == [(sha256, oldest)], "the oldest holder, not the older row's output"
+    for output_id in (oldest, middle):
+        assert client.delete(f"/api/v1/outputs/{output_id}", headers=press()).status_code == 204
+    assert listed() == []
 
 
 def _at_this_version(client: TestClient, output_id: str, timeout: float = 30.0) -> Any:
