@@ -52,10 +52,12 @@ opts := pluginpkg.Options{Checks: pluginpkg.DefaultChecks().Off(pluginpkg.CheckR
 A check that is off reports nothing. `AllChecks()` lists the ids in the order that Vet
 runs them. An id that Vet does not know switches nothing off.
 
-Vet also reports a symbolic link or a special file in the package (`CheckSymlink`,
-`CheckSpecialFile`, with hash.ts's words; ScadBuddy refuses them at install). It
-resolves symbolic links before each containment check, so a declared file that a link
-takes outside the root is `CheckOutsidePlugin`, and Vet does not read it.
+Vet also reports a symbolic link, a special file and a file over `MaxFileBytes`
+(`CheckSymlink`, `CheckSpecialFile`, `CheckFileTooLarge`, with hash.ts's words;
+ScadBuddy refuses them at install). Vet and ReadPackage open a regular file within the
+cap and nothing else, so a FIFO cannot block them. Vet resolves symbolic links before
+each containment check, so a declared file that a link takes outside the root is
+`CheckOutsidePlugin`, and Vet does not read it.
 
 ## Reading a package
 

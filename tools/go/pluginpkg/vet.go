@@ -179,6 +179,15 @@ func (v *vetter) readJSONOnce(rel string, required bool) any {
 		}
 		return undefined
 	}
+	// Only a regular file within the cap is opened: a FIFO would block the read. The walk
+	// (listFiles) reports a special file.
+	if !isFile(file) {
+		return undefined
+	}
+	if tooLarge(file) {
+		v.add(CheckFileTooLarge, shown, 0, fmt.Sprintf("%s is larger than %d bytes", shown, MaxFileBytes))
+		return undefined
+	}
 	data, err := os.ReadFile(file)
 	var val any
 	if err == nil {
@@ -333,7 +342,7 @@ func (v *vetter) manifestRefs(value any, field string) []declaredConfig {
 
 // listFiles is vet.ts `listFiles`: every regular file under root, sorted. A symbolic
 // link or another entry that is not a regular file or a directory is a finding, and the
-// walk does not follow it.
+// walk does not follow it. A file over MaxFileBytes is a finding too.
 func (v *vetter) listFiles(rel string) []string {
 	var out []string
 	entries, err := os.ReadDir(filepath.Join(v.root, filepath.FromSlash(rel)))
@@ -350,6 +359,9 @@ func (v *vetter) listFiles(rel string) []string {
 			out = append(out, v.listFiles(p)...)
 		case t.IsRegular():
 			out = append(out, p)
+			if info, err := e.Info(); err == nil && info.Size() > MaxFileBytes {
+				v.add(CheckFileTooLarge, p, 0, fmt.Sprintf("%s is larger than %d bytes", p, MaxFileBytes))
+			}
 		case t&fs.ModeSymlink != 0:
 			v.add(CheckSymlink, p, 0, p+" is a symbolic link; a package holds regular files only")
 		default:
@@ -622,6 +634,14 @@ func Vet(root string, opts Options) (*Result, error) {
 		p, in := resolveIn(abs, rel)
 		if !in {
 			v.add(CheckOutsidePlugin, "", 0, rel+" is outside the plugin")
+			return nil
+		}
+		// Only a regular file within the cap is opened: a FIFO would block the read.
+		if !isFile(p) {
+			return nil
+		}
+		if tooLarge(p) {
+			v.add(CheckFileTooLarge, rel, 0, fmt.Sprintf("%s is larger than %d bytes", rel, MaxFileBytes))
 			return nil
 		}
 		data, err := os.ReadFile(p)

@@ -59,6 +59,9 @@ const (
 	// A device, FIFO, socket or other entry that is not a regular file or a directory;
 	// hash.ts refuses it at install, with the same message.
 	CheckSpecialFile CheckID = "special-file"
+	// A file over MaxFileBytes; hash.ts refuses it at install, with the same message.
+	// Vet and ReadPackage do not read it.
+	CheckFileTooLarge CheckID = "file-too-large"
 	// Dynamic context injection in Markdown: a "!`cmd`" or a "```!" block.
 	CheckShellInjection CheckID = "shell-injection"
 	// Frontmatter in a YAML form a package may not use, or not valid YAML.
@@ -124,6 +127,7 @@ var allChecks = []CheckInfo{
 	{CheckWorkflows, false},
 	{CheckSymlink, true},
 	{CheckSpecialFile, true},
+	{CheckFileTooLarge, true},
 	{CheckShellInjection, false},
 	{CheckFrontmatterForm, false},
 	{CheckFrontmatterKey, false},

@@ -177,3 +177,32 @@ func TestPluginRoot(t *testing.T) {
 		t.Fatalf("%q %v", got, err)
 	}
 }
+
+// A Markdown file over MaxFileBytes is a finding, as hash.ts refuses it, and Vet and
+// ReadPackage do not read it.
+func TestATooLargeMarkdownFileIsNotRead(t *testing.T) {
+	big := "---\nname: big\nhooks: {}\n---\n" + strings.Repeat("x", MaxFileBytes)
+	root := writeTree(t, map[string]string{
+		".claude-plugin/plugin.json": `{"name":"big"}`,
+		"skills/big/SKILL.md":        big,
+	})
+	r := vet(t, root, DefaultChecks())
+	got := findingsOf(r, CheckFileTooLarge)
+	want := []Finding{{Check: CheckFileTooLarge, Fatal: true, Path: "skills/big/SKILL.md", Message: "skills/big/SKILL.md is larger than 5242880 bytes"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	if f := findingsOf(r, CheckFrontmatterKey); len(f) != 0 {
+		t.Fatalf("the large file was read: %+v", f)
+	}
+	if f := findingsOf(vet(t, root, DefaultChecks().Off(CheckFileTooLarge)), CheckFileTooLarge); len(f) != 0 {
+		t.Fatalf("off: %+v", f)
+	}
+	p, err := ReadPackage(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Skills) != 1 || p.Skills[0].DeclaredName != "" {
+		t.Fatalf("the large SKILL.md was read: %+v", p.Skills)
+	}
+}

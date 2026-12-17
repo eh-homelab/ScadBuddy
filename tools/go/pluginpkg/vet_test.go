@@ -189,6 +189,10 @@ func TestEachCheckHasASwitch(t *testing.T) {
 		trees = append(trees, tree{c.Name, vectorTree(t, c.Files), c.FallbackName})
 	}
 	trees = append(trees, tree{"a symbolic link", symlinkCase(t), ""})
+	trees = append(trees, tree{"a file over the cap", writeTree(t, map[string]string{
+		".claude-plugin/plugin.json": `{"name":"big"}`,
+		"big.md":                     strings.Repeat("x", MaxFileBytes+1),
+	}), ""})
 	special := writeTree(t, map[string]string{".claude-plugin/plugin.json": `{"name":"fifo"}`})
 	fifo := mkfifo(filepath.Join(special, "pipe")) == nil
 	if fifo {

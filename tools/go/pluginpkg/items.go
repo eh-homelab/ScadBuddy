@@ -85,6 +85,12 @@ func isFile(p string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
+// tooLarge reports whether the file at p is over MaxFileBytes, which hash.ts refuses.
+func tooLarge(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.Size() > MaxFileBytes
+}
+
 var nonNameChar = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 
 // RootSkillName is vet.ts `rootSkillName`: the name Claude Code gives a package root
@@ -158,7 +164,7 @@ func skillDirs(root string, m *object, fallbackName string) *named {
 		if _, in := resolveIn(root, dir); !in || !isDir(abs) {
 			continue
 		}
-		if dir != "skills" && exists(filepath.Join(abs, "SKILL.md")) {
+		if dir != "skills" && isFile(filepath.Join(abs, "SKILL.md")) {
 			if dir == "." {
 				add(rootName, abs)
 			} else {
@@ -171,12 +177,12 @@ func skillDirs(root string, m *object, fallbackName string) *named {
 			continue
 		}
 		for _, e := range entries {
-			if _, in := resolveIn(root, filepath.Join(abs, e.Name(), "SKILL.md")); in && e.IsDir() && exists(filepath.Join(abs, e.Name(), "SKILL.md")) {
+			if _, in := resolveIn(root, filepath.Join(abs, e.Name(), "SKILL.md")); in && e.IsDir() && isFile(filepath.Join(abs, e.Name(), "SKILL.md")) {
 				add(e.Name(), filepath.Join(abs, e.Name()))
 			}
 		}
 	}
-	if _, in := resolveIn(root, "SKILL.md"); in && !truthy(declared) && !exists(filepath.Join(root, "skills")) && exists(filepath.Join(root, "SKILL.md")) {
+	if _, in := resolveIn(root, "SKILL.md"); in && !truthy(declared) && !exists(filepath.Join(root, "skills")) && isFile(filepath.Join(root, "SKILL.md")) {
 		add(rootName, root)
 	}
 	return out
@@ -242,8 +248,9 @@ func commandFiles(root string, m *object) *named {
 }
 
 func readText(root, rel string) (string, bool) {
+	// Only a regular file within the cap is opened: a FIFO would block the read.
 	p, in := resolveIn(root, rel)
-	if !in {
+	if !in || !isFile(p) || tooLarge(p) {
 		return "", false
 	}
 	data, err := os.ReadFile(p)
