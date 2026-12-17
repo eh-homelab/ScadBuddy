@@ -518,7 +518,11 @@ a person approves each) are in `frontend/src/pages/filament/` and `agent/src/too
 
 A fetch writes ScadBuddy only: each file is the type's `3dfp` preset of its key, a changed
 one a new version with its changed keys in the run's notes, and the type's own nozzle range
-wins over 3DFP's (#7142). Fetching presets is the `ProfileFetch` workflow on the
+wins over 3DFP's (#7142). A type whose subtype is a silk gets the silk's settings
+(#9092, `apply_silk`): both nozzle temperatures at the top of the type's range (else its
+subtype's, but never below the type's own low, #10711), 3DFP's range moved to take that top
+in, `no_slow_down_for_cooling_on_outwalls` on and `cooling_slowdown_logic`
+`consistent_surface`, each change a note. Fetching presets is the `ProfileFetch` workflow on the
 profile-fetch worker, and a 3DFP search or add is its `TdfpSearch` or `TdfpCreate` workflow (#7025, `filament/tdfp.py`)
 ([processes.md](../architecture/processes.md#profile-fetch-worker-and-browser)).
 
@@ -567,7 +571,15 @@ The meanings of the report's `humidity` level, `dry_sf_reason`, each nozzle's `s
 `in`, `out` and `stat`, `hw_switch_state`, the fan speeds and the air duct mode are not verified,
 so the card shows them as codes under their report names.
 
-A swatch opens the slot dialog (`frontend/src/components/printers/SlotDialog.tsx`). It sets the
+A swatch opens the slot dialog (`frontend/src/components/printers/SlotDialog.tsx`). Its top is
+the linked spool (`frontend/src/components/printers/LinkedSpoolCard.tsx`, #9920): the spool's
+number, linked to its page, its colour, brand, material and subtype, its grams left and what
+they rest on (`SpoolDetail.basis`: a weighing, the AMS's remaining percent or the starting
+amount), whether the slot found it by its RFID tag or by hand, and its preset for the printer and
+nozzle. "Open spool" and "Log a weighing" open the spool's page; "Change spool" opens the
+dialog's spool picker, and "Unlink" takes the spool out of the slot
+(`DELETE …/trays/{ams_id}/{tray_id}/spool`; the spool stays, in no place). A tagged slot offers
+neither. With no spool linked the dialog says so and offers "Link a spool". The dialog sets the
 slot from a spool (the server takes the spool's material, colour, temperatures and preset) or
 from a preset that fits the printer's model and the slot's nozzle. Advanced, closed at first,
 holds the values the configure sends (`ConfigureForm`, #9250). They start from the chosen spool
@@ -581,10 +593,13 @@ takes no version, only the values. A configure the printer confirmed, with no wa
 the dialog and says what it set in a toast (#9249); one with a warning keeps the dialog open
 with its message. A named spool's own preset for the model and nozzle comes first,
 marked "Suggested". A slot whose preset is not its linked spool's (`preset_mismatch`, from
-`GET /printers/{id}/ams`) shows a warning on the swatch and in the dialog, with the one-click
-fix "Use the spool's preset". A tagged slot (`rfid`) never shows that warning: the tag sets its
+`GET /printers/{id}/ams`) shows a warning on the swatch and in the linked spool's card, with the
+one-click fix "Use the spool's preset". A tagged slot (`rfid`) never shows that warning: the tag sets its
 preset. A slot whose spool has an override tag is not `rfid`: ScadBuddy sets that slot from the
-spool's own preset (see the override tag below), so it can show the warning. When the person picks a preset other than the suggested one, "Remember for this
+spool's own preset (see the override tag below), so it can show the warning. ScadBuddy's saved
+preset is written when the slot dialog configures the slot or through `PUT …/trays/{ams_id}/{tray_id}/preset`,
+never from the printer's report, so a spool loaded since leaves it naming the earlier spool's filament: the view then sets `saved_preset_stale` (its `tray_info_idx` is not the
+slot's reported one; a save with no `tray_info_idx` is never stale, `backend/scadbuddy/printers/ams_slots.py` `saved_preset_stale`, #9921), and the dialog says so above "Clear saved preset". When the person picks a preset other than the suggested one, "Remember for this
 spool" (on each time) stores it as the spool's own preset for that model and nozzle after the configure answers
 (`frontend/src/components/printers/presetMemory.ts`). The slot's commands are in
 `frontend/src/components/printers/SlotActions.tsx`.
@@ -621,9 +636,10 @@ and does not call Bambuddy.
 One write to a printer still goes through Bambuddy. The print dialog's tray-question
 answer (`BambuddyClient.assign_spool`, `POST /inventory/assignments`) places the spool at the
 tray in ScadBuddy and writes Bambuddy's assignment for a linked spool, after which Bambuddy
-configures the tray over MQTT. #7641 moves it. The K-profile read for the profile fill
-(`BambuddyClient.k_profiles`, `filament/profile_fetch.py`) also stays on Bambuddy until
-[#7604](https://github.com/eh-homelab/ScadBuddy/issues/7604).
+configures the tray over MQTT. #7641 moves it. The type profile fill and the 3DFP fetch read
+the printers' K tables over the LAN link too
+([#7604](https://github.com/eh-homelab/ScadBuddy/issues/7604), `printers/native.py`
+`LanKTables`), so they read only printers linked over the LAN.
 
 ### Unknown spools (#7143)
 
@@ -1236,7 +1252,11 @@ and compares it with what was sent; a difference is a failed write ("The tag doe
 what was sent."), and the tag is not bound. An agent reads or writes a tag (`nfc_read`, `nfc_write`) through the
 person's paired phone when its app is in front and lists `nfc.read` or `nfc.write` (#9076): the
 tool makes a device call (core's `/api/v1/devices` routes), records the read as the page records
-its own (`POST /filament/tags/reads`), and answers it in the job's shape with `via: "device"`. A
+its own (`POST /filament/tags/reads`), and answers it in the job's shape with `via: "device"`.
+The tool takes the API's records (`record_type`, `data_hex`) and sends the app's wire records
+(`recordType`, `text` or `hex`), the only shape core's nfc.write takes (`agent/src/tools/nfc.ts`
+`wireRecord`, #10365); a record that shape cannot carry (an `id`, a smart poster) is written
+through the page's job instead. A
 write there waits for a person's approval of core's pending action first, and the app backs the
 tag up and reads it back. A later tap of the same tag with the same records uses that backup
 again, so the taps while the screen asks upload no more dumps (`DeviceProtocol.cs` `WriteBackup`). The approval does not show what the tag holds, so the app guards the
@@ -1384,7 +1404,9 @@ No step has a default answer. When both are named, "Move" sends one
   that still wait, and "Clear" drops them.
 - **Tags.** Where Web NFC works, "Write tag" writes a spool's tag (the spool write of the Scan
   mode) or a place's tag (one NDEF `url` record, the place label's URL `<label base>/x/L-<n>`,
-  `WritePlaceTag`). Each write backs the tag up first and reads it back. The page never makes a
+  `WritePlaceTag`), on the Swap wizard or on the place's own page, where
+  `/filament/locations/<id>?write=tag` opens the write at once for a flow task to link to
+  (#10365). Each write backs the tag up first and reads it back. The page never makes a
   tag read-only, so a tag stays reusable. In a browser a Bambu tag gives its UID only (Web NFC
   reads NDEF only, https://w3c.github.io/web-nfc/), so it names a spool only for a side the AMS
   saw. In the ScadBuddy app the read also carries the tag's blocks, so either side names it.
@@ -1472,7 +1494,7 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   `POST /api/v1/filament/tags/reads`; a tag on no spool offers a new spool (`UnknownTag`, as
   the shared spool picker shows it). The station's scan box has the same button. A flow form's
   scan field (`frontend/src/components/flows/widgets/ScanField.tsx`) looks up such a tag the same
-  way and takes the code of the spool or place it names; a tag on no spool is refused there.
+  way and takes the code of the spool or place it names; a tag on no spool is refused there, and in a field that takes spools it opens the spool picker with the tag's UID in its search.
   "Attach a photo" comes last, on every device (#9041). Its file input has no `capture`, so a
   desktop can attach a file. The photo is kept (`POST /api/v1/scan/images`) and decoded on the
   server (`POST /api/v1/scan/codes`), as the identify panel's photo is. The photo's first code
@@ -1613,7 +1635,7 @@ does not reach it on its own.
   - `bb_sync_*.py` and `bambuddy_pull.py`;
   - `profile_fetch.py`, `sb_presets.py` (ScadBuddy's presets) and
     `backend/scadbuddy/slicing/own_presets.py` (their refs, as the native slicer reads them);
-  - a printer's K-profiles: `backend/scadbuddy/printers/kprofiles.py` (the bodies and the LAN steps) and `backend/scadbuddy/api/printer_kprofiles.py` (over ScadBuddy's own LAN link, #7276); `BambuddyClient` has no printer K-profile write, slot command, slot preset or AMS label call any more (removed in #7276; it keeps the K-table read `k_profiles` that `profile_fetch.py` uses, until #7604, `put_spool_k_profiles` for the sync's spool K values, and `assign_spool` for the tray question, until #7641).
+  - a printer's K-profiles: `backend/scadbuddy/printers/kprofiles.py` (the bodies and the LAN steps) and `backend/scadbuddy/api/printer_kprofiles.py` (over ScadBuddy's own LAN link, #7276); `BambuddyClient` has no printer K-profile write, slot command, slot preset or AMS label call any more (removed in #7276; it keeps `put_spool_k_profiles` for the sync's spool K values, and `assign_spool` for the tray question, until #7641).
 - Unknown spools (#7143):
   - `tools/go/core/internal/unknowntrays` (list, rank, dismiss, and the print worker's block read);
   - `backend/scadbuddy/filament/unknown_tray_rows.py` (the rows and the block text) and `unknown_resolve.py` (the resolve activity);

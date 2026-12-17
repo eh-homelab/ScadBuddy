@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 // The vectors Python writes from its own functions (backend/tests/test_plugin_seal_vectors.py,

@@ -31,8 +31,9 @@ from scadbuddy.workflows.housekeeping import (
     PRINTER_WATCHES_SWEEP,
     PRUNE_SWEEPS,
     SWEEPS,
+    ScheduleStuckError,
 )
-from tests.test_library_versioning import _library_state, _Nudges
+from tests.test_library_versioning import _library_state, _Nudges, no_prune_schedule
 from tests.test_print_worker_task import StubWorker
 
 
@@ -64,7 +65,8 @@ async def test_a_library_worker_that_fails_while_running_is_started_again(
 
     monkeypatch.setattr(main, "library_worker", build)
     monkeypatch.setattr(main, "PRINT_WORKER_RECONNECT", 0.01)
-    monkeypatch.setattr(main, "ensure_schedules", no_schedules)
+    monkeypatch.setattr(main, "ensure_prune_schedule", no_prune_schedule)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", no_schedules)
     monkeypatch.setattr(main, "_housekeeping_activities", lambda state: [])
 
     async def no_triggers() -> None:
@@ -117,7 +119,8 @@ async def test_the_library_worker_is_built_off_the_event_loop(
         pass
 
     monkeypatch.setattr(main, "library_worker", build)
-    monkeypatch.setattr(main, "ensure_schedules", no_schedules)
+    monkeypatch.setattr(main, "ensure_prune_schedule", no_prune_schedule)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", no_schedules)
     monkeypatch.setattr(main, "_housekeeping_activities", lambda state: [])
     monkeypatch.setattr(main, "_flow_triggers", lambda *args: ([], no_triggers))
     stop = asyncio.Event()
@@ -180,7 +183,8 @@ async def test_the_schedules_are_set_up_once_temporal_answers(
         spools.append(interval)
 
     spools: list[float] = []
-    monkeypatch.setattr(main, "ensure_schedules", flaky)
+    monkeypatch.setattr(main, "ensure_prune_schedule", no_prune_schedule)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", flaky)
     monkeypatch.setattr(main, "ensure_spool_schedule", spool_schedule)
     monkeypatch.setattr(main, "ensure_preview_schedule", preview_schedule)
     monkeypatch.setattr(main, "PRINT_WORKER_RECONNECT", 0.01)
@@ -196,6 +200,72 @@ async def test_the_schedules_are_set_up_once_temporal_answers(
     # are: each set-up triggers a run, so a retry must not set it up again (final
     # review M3).
     assert previews == [360.0]
+
+
+async def test_a_stuck_schedule_is_tried_again_while_the_others_are_set_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10452, reviews of 2bb3586b0 and 71b987eea: a Schedule whose own workflow does
+    not answer its describe (the prune's, as on prod) does not hold the others back,
+    the sweeps' included, and is tried again until it answers, so a saved change still
+    reaches it. The other Schedules are set up once, while it is still stuck."""
+    order: list[str] = []
+    prunes: list[bool] = []
+    sweeps: list[float] = []
+    spools: list[float] = []
+    previews: list[float | None] = []
+
+    async def prune_stuck_twice(client: object, queue: str, *, live: bool = False) -> bool:
+        prunes.append(live)
+        order.append(f"prune {len(prunes)}")
+        if len(prunes) <= 2:
+            raise ScheduleStuckError(
+                "scadbuddy-prune-library",
+                RPCError("Workflow Task in failed state", RPCStatusCode.FAILED_PRECONDITION, b""),
+            )
+        return False
+
+    async def sweeps_schedule(
+        client: object, queue: str, interval: float, *, live: bool = False
+    ) -> bool:
+        sweeps.append(interval)
+        order.append("sweeps")
+        return True
+
+    async def spool_schedule(
+        client: object, queue: str, interval: float, *, live: bool = False
+    ) -> None:
+        spools.append(interval)
+        order.append("spool")
+
+    async def preview_schedule(
+        client: object, queue: str, render_bound: float | None, *, live: bool = False
+    ) -> None:
+        previews.append(render_bound)
+        order.append("preview")
+
+    monkeypatch.setattr(main, "ensure_prune_schedule", prune_stuck_twice)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", sweeps_schedule)
+    monkeypatch.setattr(main, "ensure_spool_schedule", spool_schedule)
+    monkeypatch.setattr(main, "ensure_preview_schedule", preview_schedule)
+    monkeypatch.setattr(main, "PRINT_WORKER_RECONNECT", 0.01)
+    paused = await asyncio.wait_for(
+        main._set_up_housekeeping(
+            object(),  # type: ignore[arg-type]
+            "library",
+            600.0,
+            360.0,
+            asyncio.Event(),
+            spool_refresh=300,
+            live=True,
+        ),
+        5,
+    )
+    assert prunes == [True, True, True]
+    assert (sweeps, spools, previews) == ([600.0], [300], [360.0])
+    # Set up in the first pass, while the prune's Schedule was stuck.
+    assert order == ["prune 1", "sweeps", "spool", "preview", "prune 2", "prune 3"]
+    assert paused
 
 
 @pytest.mark.parametrize("paused", [True, False])
@@ -226,7 +296,8 @@ async def test_a_paused_schedule_leaves_the_uploads_backfill_to_the_boot(
         pass
 
     monkeypatch.setattr(main, "library_worker", lambda *a, **k: StubWorker(False, asyncio.Event()))
-    monkeypatch.setattr(main, "ensure_schedules", schedules)
+    monkeypatch.setattr(main, "ensure_prune_schedule", no_prune_schedule)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", schedules)
     monkeypatch.setattr(main, "ensure_preview_schedule", no_preview_schedule)
     monkeypatch.setattr(main, "ensure_spool_schedule", no_spool_schedule)
 
@@ -303,7 +374,8 @@ async def test_a_saved_change_sets_the_schedules_up_live_and_leaves_the_backfill
         pass
 
     monkeypatch.setattr(main, "library_worker", lambda *a, **k: StubWorker(False, asyncio.Event()))
-    monkeypatch.setattr(main, "ensure_schedules", schedules)
+    monkeypatch.setattr(main, "ensure_prune_schedule", no_prune_schedule)
+    monkeypatch.setattr(main, "ensure_sweeps_schedule", schedules)
     monkeypatch.setattr(main, "ensure_preview_schedule", nothing)
     monkeypatch.setattr(main, "ensure_spool_schedule", nothing)
     monkeypatch.setattr(main, "ensure_sensor_notify_schedule", nothing)
@@ -415,6 +487,14 @@ async def test_a_failing_sweep_fails_its_activity(
     monkeypatch.setattr(main, "sweep_block_tasks", _broken_async)
     # #9989: the filament preset versions git lacks.
     monkeypatch.setattr(main, "sweep_pending", _broken_async)
+    # #10431: the Bambu Lab types' system presets.
+    from scadbuddy.filament import fila_presets, profile_fetch, system_presets
+
+    monkeypatch.setattr(fila_presets, "image_catalogue", lambda state: object())
+    monkeypatch.setattr(profile_fetch, "fetches", lambda state: SimpleNamespace(targets=list))
+    monkeypatch.setattr(
+        system_presets, "sweep_system_presets", _broken(OSError("the database is gone"))
+    )
     monkeypatch.setattr(
         main, "ClaimStore", lambda root: SimpleNamespace(sweep=_broken(OSError("read-only")))
     )
@@ -463,6 +543,7 @@ async def test_a_failing_sweep_fails_its_activity(
                 integrations=None,
                 media_starter=None,
                 history=object(),  # #9989: read by the stubbed preset history sweep
+                types=None,  # #10431: read by the stubbed system presets sweep
                 # #10442: the start of the mesh checks' sweep.
                 sweep_soon=_broken(RuntimeError("no running event loop")),
             )
@@ -679,6 +760,16 @@ async def test_the_prune_sweeps_heartbeat_while_they_run(
     monkeypatch.setattr(main, "sweep_block_tasks", slow_block_tasks)
     # #9989: the filament preset versions git lacks, a read and a commit per version.
     monkeypatch.setattr(main, "sweep_pending", slow_block_tasks)
+    # #10431: the Bambu Lab types' system presets, a write per type.
+    from scadbuddy.filament import fila_presets, profile_fetch, system_presets
+
+    def slow_offers(*args: object) -> int:
+        time.sleep(0.1)
+        return 0
+
+    monkeypatch.setattr(fila_presets, "image_catalogue", lambda state: object())
+    monkeypatch.setattr(profile_fetch, "fetches", lambda state: SimpleNamespace(targets=list))
+    monkeypatch.setattr(system_presets, "sweep_system_presets", slow_offers)
     state.settings_store = SimpleNamespace(load=StoredSettings, pool=None)
     # #2718: the claims sweep's batch-print store, beside the library index.
     state.components = SimpleNamespace(
@@ -721,6 +812,7 @@ async def test_the_prune_sweeps_heartbeat_while_they_run(
             integrations=None,
             media_starter=None,
             history=object(),  # #9989: read by the stubbed preset history sweep
+            types=None,  # #10431: read by the stubbed system presets sweep
         )
     )
     activities = dict(zip(SWEEPS, main._housekeeping_activities(state), strict=True))  # type: ignore[arg-type]

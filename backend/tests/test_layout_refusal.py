@@ -387,6 +387,51 @@ async def test_each_refusal_of_a_thread_is_logged_with_its_traceback(
     assert isinstance(logged[0][2][1], ValueError)  # type: ignore[index]
 
 
+async def test_each_refusal_of_a_child_is_logged_at_the_threads_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The print worker's child path takes the thread's rule (#10340): a bare
+    ``ValueError`` may be ScadBuddy's own mistake, so it is an error; a damaged file is a
+    warning."""
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    use_layouts(ChildLayouts(directory=jobs))
+    damaged = _cut(two_colours(tmp_path))
+    target = Target(plate_for("H2C"))
+
+    with caplog.at_level(logging.WARNING, logger="scadbuddy.bambuddy.layout_child"):
+        with pytest.raises(LayoutRefusedError):
+            await laid_out_for(damaged, target)
+        monkeypatch.setenv("SCADBUDDY_TEST_LAYOUT_RAISES", "the build item has no transform")
+        monkeypatch.setattr(layout_child, "CHILD_MODULE", "tests.bambuddy.layout_child_raises")
+        with pytest.raises(LayoutRefusedError):
+            await laid_out_for(two_colours(tmp_path), target)
+
+    raised = [
+        record.levelno
+        for record in caplog.records
+        if record.getMessage().startswith("a layout raised:")
+    ]
+    assert raised == [logging.WARNING, logging.ERROR]
+
+
+@pytest.mark.parametrize(
+    ("reason", "kind", "level"),
+    [
+        ("layout_unreadable", class_name(ValueError), logging.ERROR),
+        ("layout_unreadable", class_name(KeyError), logging.ERROR),
+        ("layout_unreadable", class_name(UnicodeDecodeError), logging.WARNING),
+        ("layout_unreadable", class_name(Unreadable3MFError), logging.WARNING),
+        ("layout_too_large", class_name(ArchiveTooLargeError), logging.WARNING),
+        ("layout_failed", class_name(RuntimeError), logging.ERROR),
+    ],
+)
+def test_the_refusal_level_marks_what_may_be_scadbuddys_own_mistake(
+    reason: str, kind: str, level: int
+) -> None:
+    assert send.refusal_level(reason, kind) == level
+
+
 def test_a_long_or_many_lined_reason_is_cut_to_one_short_line() -> None:
     refused = refused_layout(ValueError("line one\nline two " + "x" * 2000))
 

@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 // Store is the routes' state: the pool, and the acquires that wait on a grant's row now.

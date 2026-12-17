@@ -3,6 +3,7 @@ go 1.26.0
 toolchain go1.26.9
 
 use (
+	./tools/go/pgkit
 	./tools/go/bambuddy-fs
 	./tools/go/claudecreds
 	./tools/go/core

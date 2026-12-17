@@ -23,6 +23,32 @@ export type ShutdownSteps = {
 
 export type ShutdownResult = 'clean' | 'timed out'
 
+/** What started the stop: a signal (or a lost credential), or a Temporal worker that failed (#10349). */
+export type StopCause = 'asked' | 'worker failed'
+
+/**
+ * The process's exit code: 0 only for a stop that was asked for and drained clean. A failed
+ * worker's stop exits 1 however the drain ended, so Kubernetes records the restart as an error.
+ */
+export function exitCode(result: ShutdownResult, cause: StopCause): number {
+  return result === 'clean' && cause === 'asked' ? 0 : 1
+}
+
+/**
+ * One stop for every caller: the first call runs `run`, and every call gets its promise. The exit
+ * code is `exitCode` of the drain's result and the stop's cause as it stands when the drain ends, so
+ * a failed worker that joins a stop a signal started still exits 1.
+ */
+export function stopOnce(run: () => Promise<ShutdownResult>, exit: (code: number) => void): (cause?: StopCause) => Promise<void> {
+  let cause: StopCause = 'asked'
+  let stopping: Promise<void> | undefined
+  return (asked = 'asked') => {
+    if (asked === 'worker failed') cause = asked
+    stopping ??= run().then((result) => exit(exitCode(result, cause)))
+    return stopping
+  }
+}
+
 export async function shutdown(steps: ShutdownSteps): Promise<ShutdownResult> {
   const { closeSessions, closeServer, closeLast, timeoutMs = 10_000 } = steps
   let timer: NodeJS.Timeout | undefined

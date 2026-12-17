@@ -52,6 +52,16 @@ const EXCHANGE_TIMEOUT_MS = 10_000
  */
 export const CREDENTIAL_WAIT_MS = 15_000
 const TOKEN_RE = /^sbsvc_[0-9a-f]{16}\.[A-Za-z0-9_-]{43}$/
+/**
+ * How long a process that held a credential may go without one before it stops, so that
+ * Kubernetes starts the container again: a worker with no credential still polls Temporal and
+ * fails every task it takes (the payload keys, the CRUD routes). A held credential lives 15
+ * minutes and is renewed at half-life, so this counts only once it has expired or the backend
+ * answered 401 to it.
+ */
+export const CREDENTIAL_LOST_EXIT_MS = 300_000
+/** How often `watchCredential` checks. */
+export const CREDENTIAL_WATCH_MS = 30_000
 
 export type ExchangeOptions = {
   backendUrl: string
@@ -73,6 +83,8 @@ export class ExchangeCredential implements CredentialSource {
   private nextTry = 0
   private delay = EXCHANGE_RETRY_FIRST_MS
   private exchangedAt: number | undefined
+  /** When the backend answered 401 to the held token, while no other has been exchanged since. */
+  private refusedAt: number | undefined
   /** Whether "waiting for the backend" was logged since the backend last answered. */
   private waiting = false
   private exchanging: Promise<void> | undefined
@@ -129,9 +141,21 @@ export class ExchangeCredential implements CredentialSource {
     }
   }
 
+  /**
+   * How long this process has gone without a credential since it last held one: 0 while it holds
+   * one, and 0 when it never held one (the startup gate holds the workers until the first exchange).
+   */
+  lostFor(): number {
+    if (this.exchangedAt === undefined) return 0
+    const now = this.now()
+    if (this.token !== undefined && now < this.expiresAt) return 0
+    return Math.max(0, now - Math.min(this.refusedAt ?? this.expiresAt, this.expiresAt))
+  }
+
   invalidate(token: string): void {
     if (token !== this.token) return
     this.token = undefined
+    this.refusedAt = this.now()
     this.nextTry = Math.max(this.now(), (this.exchangedAt ?? 0) + REEXCHANGE_MIN_MS)
   }
 
@@ -194,6 +218,7 @@ export class ExchangeCredential implements CredentialSource {
       }
       this.token = token
       this.exchangedAt = now
+      this.refusedAt = undefined
       this.expiresAt = now + lifetime
       this.renewAt = now + lifetime / 2
       this.nextTry = this.renewAt
@@ -209,6 +234,73 @@ export class ExchangeCredential implements CredentialSource {
     }
     this.failed(`HTTP ${response.status}`)
   }
+}
+
+export type CredentialWatch = {
+  /** Called once, when the process has gone `lostAfterMs` without a credential. */
+  onLost: (lostForMs: number) => void
+  lostAfterMs?: number
+  everyMs?: number
+  /**
+   * How long a check waits for its exchange before it reads `lostFor`; at most half of `everyMs`, so
+   * a check has ended when the next one is due and no tick is dropped.
+   */
+  exchangeWaitMs?: number
+}
+
+/** How long `watchCredential` waits for a check's exchange (`CredentialWatch.exchangeWaitMs`). */
+export const CREDENTIAL_WATCH_EXCHANGE_MS = 10_000
+
+/**
+ * Checks the credential every `everyMs`: an exchange when one is due (`current`), unless one is
+ * still running, then how long it has been lost (`lostFor`). It waits at most `exchangeWaitMs` for
+ * the exchange, so one that succeeds in time still counts on the check that would pass
+ * `lostAfterMs`, and one that rejects or never settles does not hold the check. Past `lostAfterMs`
+ * it calls `onLost` once and stops checking. Its timers are unref'd. Returns the stop.
+ */
+export function watchCredential(credential: Pick<ExchangeCredential, 'current' | 'lostFor'>, watch: CredentialWatch): () => void {
+  const lostAfterMs = watch.lostAfterMs ?? CREDENTIAL_LOST_EXIT_MS
+  const everyMs = watch.everyMs ?? CREDENTIAL_WATCH_MS
+  const waitMs = Math.min(watch.exchangeWaitMs ?? CREDENTIAL_WATCH_EXCHANGE_MS, everyMs / 2)
+  let exchange: Promise<void> | undefined
+  let checking = false
+  let stopped = false
+  const check = async (): Promise<void> => {
+    if (checking) return
+    checking = true
+    try {
+      exchange ??= credential
+        .current()
+        .then(() => undefined, () => undefined)
+        .finally(() => {
+          exchange = undefined
+        })
+      await settledWithin(exchange, waitMs)
+      const lost = credential.lostFor()
+      if (stopped || lost < lostAfterMs) return
+      stopped = true
+      clearInterval(timer)
+      watch.onLost(lost)
+    } finally {
+      checking = false
+    }
+  }
+  const timer = setInterval(() => void check(), everyMs)
+  timer.unref()
+  return () => {
+    stopped = true
+    clearInterval(timer)
+  }
+}
+
+/** Resolves when `work` settles or after `ms`, whichever is first, and then clears its timer. */
+function settledWithin(work: Promise<void>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined
+  const elapsed = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms)
+    timer.unref()
+  })
+  return Promise.race([work, elapsed]).finally(() => clearTimeout(timer))
 }
 
 /**

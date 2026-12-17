@@ -363,6 +363,14 @@ async def push_sent(body: SentClaim, state: StateDep) -> Claimed:
 #: this is not pushed, so it is not listed.
 PUSH_WINDOW = timedelta(hours=24)
 
+#: #9925, Go's ``stillWait``: how long a task with a camera block is held back for its
+#: printer's still while that printer has recent footage.
+STILL_WAIT = timedelta(minutes=1)
+#: Go's ``stillSince``: how much older than its task a still may be.
+STILL_SINCE = timedelta(minutes=2)
+#: Go's ``footageFresh``: a printer whose newest segment ended earlier gets no still.
+FOOTAGE_FRESH = timedelta(minutes=2)
+
 
 def _epoch_s(at: datetime) -> int:
     """Whole seconds since the epoch, floored: the page's ``Math.floor(Date.parse(at) / 1000)``."""
@@ -404,11 +412,24 @@ async def push_poll_lease(body: PollLease, state: StateDep) -> Held:
     return Held(held=await _in_tx(state, run))
 
 
+class WaitingStill(BaseModel):
+    """#9925: a task's camera still, its printer and its blob by name and media type, never
+    its bytes (`waiting.go` ``waitingStill``). ``GET /api/v1/printers/{printer_id}/camera/
+    stills/{name}`` serves them."""
+
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    printer_id: str
+    name: str
+    media_type: str = Field(serialization_alias="mediaType")
+
+
 class WaitingRequest(BaseModel):
     """A flow grant or an open notify task waiting for a person, as a push names it: the id
     the page's own notification uses as its tag (frontend `lib/needsYou.ts`), never what it
     asks. A task also names itself and its run, and, when its schema is one confirm button,
-    that field and its label (``confirm_of``)."""
+    that field and its label (``confirm_of``), and, when it has a camera block, the still of
+    its first camera's printer."""
 
     id: str
     reason: Literal["grant", "task"]
@@ -419,6 +440,7 @@ class WaitingRequest(BaseModel):
     run_id: str | None = None
     confirm_field: str | None = None
     confirm_label: str | None = None
+    still: WaitingStill | None = None
 
 
 def confirm_of(schema: Any) -> tuple[str, str] | None:
@@ -448,7 +470,10 @@ async def push_waiting(triggers: TriggersDep, state: StateDep) -> WaitingRequest
     ``GET /api/v1/flow-grant-requests`` requested within ``PUSH_WINDOW``, by id only. A
     standing grant's id carries its ``requested_at`` (epoch seconds), as the page's does, so
     a grant an edit returned to ``requested`` is a new request with a claim of its own.
-    #9889: the open tasks a flow opened with ``notify`` follow, under ``task:<id>``."""
+    #9889: the open tasks a flow opened with ``notify`` follow, under ``task:<id>``.
+    #9925: each with its first camera block's printer's still, made since ``STILL_SINCE``
+    before the task opened; a task with no still yet is left out for ``STILL_WAIT`` while
+    its printer has recent footage. Go's copy is `tools/go/core/internal/notify/waiting.go`."""
     # Only those the agent still pushes, so older ones never crowd a new one out of the page.
     newer_than = datetime.now(UTC) - PUSH_WINDOW
     runs, _ = await triggers.flows.store.requested_grants(GRANT_REQUESTS_MAX, newer_than)
@@ -456,11 +481,32 @@ async def push_waiting(triggers: TriggersDep, state: StateDep) -> WaitingRequest
 
     def read_tasks(conn: psycopg.Connection[Any]) -> list[WaitingRequest]:
         rows = conn.execute(
-            "SELECT id, run_id, schema, created_at FROM tasks"
+            "SELECT t.id, t.run_id, t.schema, t.created_at, s.printer_id::text AS still_printer,"
+            " s.blob_key, s.media_type FROM tasks t"
+            # The first camera block's printer (tasks/widgets.py camera_printers).
+            " LEFT JOIN LATERAL (SELECT lower(b->'camera'->>'printer') AS printer"
+            " FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.context) = 'array'"
+            " THEN t.context ELSE '[]'::jsonb END) WITH ORDINALITY AS e(b, n)"
+            " WHERE jsonb_typeof(b) = 'object' AND jsonb_typeof(b->'camera') = 'object'"
+            " ORDER BY n LIMIT 1) c ON true"
+            " LEFT JOIN LATERAL (SELECT cs.printer_id, cs.blob_key, cs.media_type"
+            " FROM camera_stills cs WHERE cs.printer_id::text = c.printer"
+            " AND cs.made_at >= t.created_at - %(since)s"
+            " ORDER BY cs.taken_at DESC, cs.id DESC LIMIT 1) s ON true"
             # A flow's task has a run_id (the table's CHECK); another source's has none.
-            " WHERE state = 'open' AND notify AND source = 'flow' AND created_at > %s"
-            " ORDER BY created_at DESC, id DESC LIMIT %s",
-            (newer_than, GRANT_REQUESTS_MAX),
+            " WHERE t.state = 'open' AND t.notify AND t.source = 'flow'"
+            " AND t.created_at > %(newer)s"
+            " AND NOT (s.blob_key IS NULL AND t.created_at > now() - %(wait)s AND EXISTS ("
+            " SELECT 1 FROM camera_segments g WHERE g.printer_id::text = c.printer"
+            " AND g.started_at + g.duration_ms * interval '1 millisecond' > now() - %(fresh)s))"
+            " ORDER BY t.created_at DESC, t.id DESC LIMIT %(limit)s",
+            {
+                "newer": newer_than,
+                "limit": GRANT_REQUESTS_MAX,
+                "since": STILL_SINCE,
+                "wait": STILL_WAIT,
+                "fresh": FOOTAGE_FRESH,
+            },
         ).fetchall()
         out = []
         for row in rows:
@@ -474,6 +520,15 @@ async def push_waiting(triggers: TriggersDep, state: StateDep) -> WaitingRequest
                     run_id=row["run_id"],
                     confirm_field=confirm[0] if confirm else None,
                     confirm_label=confirm[1] if confirm else None,
+                    still=(
+                        WaitingStill(
+                            printer_id=row["still_printer"],
+                            name=row["blob_key"],
+                            media_type=row["media_type"],
+                        )
+                        if row["blob_key"] is not None
+                        else None
+                    ),
                 )
             )
         return out

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { defaultText, initialValues, inputFields, parseSchemaText, toInputs, undrawnFields } from './flowInputs'
+import { defaultText, initialValues, inputFields, parseSchemaText, readableName, toInputs, undrawnFields } from './flowInputs'
 
 const SCHEMA = {
   type: 'object',
@@ -232,7 +232,7 @@ describe("a prompt's answer (#7364)", () => {
       },
     }
     expect(inputFields(schema).map((f) => f.name)).toEqual(['email'])
-    expect(undrawnFields(schema)).toEqual(['Where', 'odd', 'broken'])
+    expect(undrawnFields(schema)).toEqual(['Where', 'Odd', 'Broken'])
     expect(undrawnFields(null)).toEqual([])
   })
 
@@ -242,5 +242,41 @@ describe("a prompt's answer (#7364)", () => {
       properties: { constructor: { type: 'array', items: { type: 'integer' } } },
     })
     expect(toInputs(fields, { constructor: '1\n2' } as never).inputs).toEqual({ constructor: [1, 2] })
+  })
+})
+
+describe('readable names (#8532)', () => {
+  it.each([
+    ['weight_g', 'Weight (g)'],
+    ['nozzle_temp_c', 'Nozzle temp (°C)'],
+    ['dry', 'Dry'],
+    ['shelf-code', 'Shelf code'],
+    ['g', 'G'],
+    ['fill_pct', 'Fill (%)'],
+    ['__', '__'],
+  ])('reads %s as %s', (name, label) => expect(readableName(name)).toBe(label))
+
+  it('gives a titled field its title and an untitled one its readable name', () => {
+    const fields = inputFields({ type: 'object', properties: { weight_g: { type: 'number' }, dry: { type: 'boolean', title: 'Dried?' } } })
+    expect(fields.map((field) => field.label)).toEqual(['Weight (g)', 'Dried?'])
+  })
+})
+
+describe('a confirm field (#10683, #10698)', () => {
+  const confirm = (required: string[], extra: Record<string, unknown> = {}) =>
+    inputFields({ type: 'object', properties: { done: { type: 'boolean', 'x-sb-widget': 'confirm', ...extra } }, required })
+
+  it('starts a required confirm with no default unpicked, and sends it only once picked', () => {
+    const fields = confirm(['done'])
+    const values = initialValues(fields)
+    expect(values).toEqual({ done: '' })
+    expect(toInputs(fields, values)).toEqual({ inputs: {}, errors: { done: 'Required' } })
+    expect(toInputs(fields, { done: false })).toEqual({ inputs: { done: false }, errors: {} })
+  })
+
+  it('starts a confirm that is not required, or has a default, at its default', () => {
+    expect(initialValues(confirm([]))).toEqual({ done: false })
+    expect(initialValues(confirm(['done'], { default: true }))).toEqual({ done: true })
+    expect(toInputs(confirm([]), { done: false })).toEqual({ inputs: { done: false }, errors: {} })
   })
 })

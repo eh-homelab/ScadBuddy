@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from temporalio import activity
@@ -19,11 +21,26 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
+from scadbuddy.api import models as models_api
+from scadbuddy.api.deps import AppState
 from scadbuddy.bambuddy.errors import LAYOUT_BUSY_PROBLEM, SCOPE_PROBLEM, UNAVAILABLE_PROBLEM
 from scadbuddy.bambuddy.runs import PrintRunError
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.client import CrudRefusedError
-from scadbuddy.operations.kinds import CHECK_ON_BAMBUDDY, OperationKind, waiting_on_bambuddy
+from scadbuddy.library.model_operations import DELETED_OUTPUTS, model_kinds
+from scadbuddy.operations.kinds import (
+    CHECK_ON_BAMBUDDY,
+    UNCONFIRMED_PROBLEM,
+    FinalApiError,
+    OperationKind,
+    before_the_effect,
+    first_attempt_only,
+    record,
+    recorded,
+    run_record,
+    stopped_short,
+    waiting_on_bambuddy,
+)
 from scadbuddy.operations.store import Operation
 from scadbuddy.workflows import operation, operation_activities
 from scadbuddy.workflows.commands import start_command
@@ -143,7 +160,11 @@ async def worker(client: Client, fake: Fake) -> AsyncIterator[str]:
 
 
 def op_input(
-    *, run_attempts: int = 1, answer_running: bool = False, where: str = "Bambuddy"
+    *,
+    run_attempts: int = 1,
+    answer_running: bool = False,
+    where: str = "Bambuddy",
+    run_total_s: float | None = None,
 ) -> OperationInput:
     return OperationInput(
         kind="test",
@@ -151,6 +172,7 @@ def op_input(
         key=uuid.uuid4().hex,
         request={"archive_id": 5},
         run_attempts=run_attempts,
+        run_total_s=run_total_s,
         answer_running=answer_running,
         where=where,
     )
@@ -262,6 +284,31 @@ async def test_the_run_activity_takes_the_kinds_attempts(
     assert attempts == {"run1": 1, "run3": 3, "check_timeout": 8, "run_heartbeat": 30}
 
 
+async def test_a_run_with_a_total_bound_bounds_all_its_attempts(
+    client: Client, worker: str, fake: Fake
+) -> None:
+    """#8734: a kind's ``run_total`` is the run's schedule-to-close, behind its patch; a
+    run without one schedules none and records no marker."""
+    bounds: dict[str, float] = {}
+    markers: dict[str, int] = {}
+    for name, total in (("bounded", 120.0), ("unbounded", None)):
+        arg = op_input(run_attempts=3, run_total_s=total)
+        await start(client, worker, arg)
+        await ended(client, arg)
+        history = await client.get_workflow_handle(f"op-{arg.kind}-{arg.key}").fetch_history()
+        markers[name] = sum(
+            e.event_type == EventType.EVENT_TYPE_MARKER_RECORDED for e in history.events
+        )
+        for event in history.events:
+            if event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED:
+                scheduled = event.activity_task_scheduled_event_attributes
+                if scheduled.activity_type.name == "op.test.run":
+                    timeout = scheduled.schedule_to_close_timeout.ToTimedelta()
+                    bounds[name] = timeout.total_seconds()
+    assert bounds == {"bounded": 120.0, "unbounded": 0.0}
+    assert markers == {"bounded": 1, "unbounded": 0}
+
+
 async def test_a_retryable_effect_failure_is_tried_again_and_records_the_last_problem(
     client: Client, worker: str, fake: Fake
 ) -> None:
@@ -342,6 +389,188 @@ async def test_only_a_transient_bambuddy_failure_of_a_kind_that_may_run_again_is
     assert caught.value.type == FAILED
     assert caught.value.non_retryable is not retryable
     assert problem_of(caught.value).status == error.status
+
+
+async def test_a_final_failure_is_not_tried_again_whatever_its_type() -> None:
+    """#8734: a kind that may run again still fails for good on an effect that nothing
+    records, even when Bambuddy did not answer."""
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        raise FinalApiError.of(GATEWAY_503)
+
+    _, activity_run = _kind_activities(
+        OperationKind(name="k", check=check, run=run, run_attempts=3)
+    )
+    with pytest.raises(ApplicationError) as caught:
+        await ActivityEnvironment().run(activity_run, RunOp(request={}, checked={}))
+    assert caught.value.non_retryable
+    assert problem_of(caught.value).status == GATEWAY_503.status
+    assert problem_of(caught.value).type == UNAVAILABLE_PROBLEM
+
+
+@pytest.mark.parametrize(("attempt", "refused"), [(1, False), (2, True)])
+async def test_a_run_knows_its_attempt_and_a_later_one_may_refuse(
+    attempt: int, refused: bool
+) -> None:
+    """#8734: the run reads its attempt, so an effect nothing records runs on the first
+    attempt only, and the refusal of a later one is final."""
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        first_attempt_only("tried already")
+        return {"ran": True}
+
+    _, activity_run = _kind_activities(
+        OperationKind(name="k", check=check, run=run, run_attempts=3)
+    )
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(env.info, attempt=attempt)
+    if not refused:
+        assert await env.run(activity_run, RunOp(request={}, checked={})) == {"ran": True}
+        return
+    with pytest.raises(ApplicationError) as caught:
+        await env.run(activity_run, RunOp(request={}, checked={}))
+    assert caught.value.non_retryable
+    assert problem_of(caught.value).status == 409
+    assert problem_of(caught.value).type == UNCONFIRMED_PROBLEM
+
+
+async def test_an_attempt_that_stopped_before_its_effect_lets_the_next_one_run() -> None:
+    """#10661: an attempt that fails before its effect starts records itself in the run's
+    heartbeat, so the next attempt runs the effect; an attempt with no such record (one
+    whose process died, or that failed in its effect) still refuses the next."""
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        first_attempt_only("tried already")
+        with before_the_effect():
+            if request.get("fail_before"):
+                raise OSError("spool full")
+        return {"ran": True}
+
+    _, activity_run = _kind_activities(
+        OperationKind(name="k", check=check, run=run, run_attempts=3)
+    )
+
+    async def attempt(n: int, recorded: list[Any], request: dict[str, Any]) -> list[Any]:
+        env = ActivityEnvironment()
+        env.info = dataclasses.replace(env.info, attempt=n, heartbeat_details=recorded)
+        beats: list[Any] = []
+        env.on_heartbeat = lambda *details: beats.append(details)
+        if request.get("fail_before"):
+            with pytest.raises(OSError):
+                await env.run(activity_run, RunOp(request=request, checked={}))
+        else:
+            assert await env.run(activity_run, RunOp(request=request, checked={})) == {"ran": True}
+        return beats
+
+    beats = await attempt(1, [], {"fail_before": True})
+    assert beats == [([1], {})]
+    # The second attempt fails before its effect too, so the third may run.
+    beats = await attempt(2, [[1]], {"fail_before": True})
+    assert beats == [([1, 2], {})]
+    assert await attempt(3, [[1, 2]], {}) == []
+    # Attempt 2 left no record, so the third cannot tell whether it made the effect.
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(env.info, attempt=3, heartbeat_details=[[1]])
+    with pytest.raises(ApplicationError) as caught:
+        await env.run(activity_run, RunOp(request={}, checked={}))
+    assert problem_of(caught.value).type == UNCONFIRMED_PROBLEM
+
+
+async def test_what_an_attempt_records_reaches_the_next_attempt() -> None:
+    """#8734: `record` keeps a value in the run's heartbeat, the next attempt reads it with
+    `recorded`, and a later beat, `before_the_effect`'s included, carries it on."""
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        seen = recorded("deleted")
+        if seen is None:
+            record("deleted", ["o1"])
+        with before_the_effect():
+            if request.get("fail"):
+                raise OSError("the worker stopped")
+        return {"seen": seen}
+
+    _, activity_run = _kind_activities(
+        OperationKind(name="k", check=check, run=run, run_attempts=3)
+    )
+
+    async def attempt(n: int, details: list[Any], fail: bool) -> tuple[Any, list[Any]]:
+        env = ActivityEnvironment()
+        env.info = dataclasses.replace(env.info, attempt=n, heartbeat_details=details)
+        beats: list[Any] = []
+        env.on_heartbeat = lambda *sent: beats.append(sent)
+        if fail:
+            with pytest.raises(OSError):
+                await env.run(activity_run, RunOp(request={"fail": True}, checked={}))
+            return None, beats
+        return await env.run(activity_run, RunOp(request={}, checked={})), beats
+
+    _, beats = await attempt(1, [], fail=True)
+    assert beats == [([], {"deleted": ["o1"]}), ([1], {"deleted": ["o1"]})]
+    answer, beats = await attempt(2, list(beats[-1]), fail=False)
+    assert answer == {"seen": ["o1"]}
+    assert beats == []
+
+
+@pytest.mark.parametrize(
+    ("details", "kept"),
+    [([], {}), ([[1]], {}), ([[1], None], {}), ([[1], ["x"]], {}), ([[], {"a": 1}], {"a": 1})],
+)
+def test_only_a_mapping_is_a_run_record(details: list[Any], kept: dict[str, Any]) -> None:
+    assert run_record(details) == kept
+
+
+@pytest.mark.parametrize(
+    ("details", "short"),
+    [([], frozenset()), ([None], frozenset()), (["x"], frozenset()), ([[1, True, "2", 3]], {1, 3})],
+)
+def test_only_attempt_numbers_count_as_stopped_short(details: list[Any], short: set[int]) -> None:
+    assert stopped_short(details) == short
+
+
+async def test_a_real_retry_reads_what_the_attempt_before_it_recorded(
+    client: Client, fake: Fake
+) -> None:
+    """#10681: on a real server the next attempt reads the details of the last heartbeat
+    `before_the_effect` sent, so an attempt that stopped before its effect lets the next
+    one run it; without them the next attempt would refuse as unconfirmed."""
+    attempts: list[int] = []
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {"checked": True}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        attempts.append(activity.info().attempt)
+        first_attempt_only("tried already")
+        with before_the_effect():
+            if activity.info().attempt == 1:
+                raise OSError("spool full")
+        return {"ran": True}
+
+    kind_check, kind_run = _kind_activities(
+        OperationKind(name="test", check=check, run=run, run_attempts=2)
+    )
+    queue = f"op-{uuid.uuid4().hex[:8]}"
+    async with Worker(
+        client,
+        task_queue=queue,
+        workflows=[OperationWorkflow],
+        activities=[kind_check, fake.insert, kind_run, fake.finish],
+    ):
+        answer = await start(client, queue, op_input(run_attempts=2))
+    assert attempts == [1, 2]
+    assert answer.operation is not None and answer.operation.result == {"ran": True}
 
 
 async def test_a_second_update_while_running_is_a_repeat_that_runs_nothing(
@@ -667,6 +896,60 @@ async def test_the_run_activity_heartbeats_while_the_effect_runs(
     env.on_heartbeat = lambda *details: beats.append(details)
     assert await env.run(run, RunOp(request={}, checked={})) == {"done": True}
     assert beats
+
+
+async def test_the_periodic_heartbeat_carries_the_runs_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10701: a beat sent while the effect runs carries what the run recorded and the
+    attempts that stopped short, so a long attempt's record reaches the next attempt."""
+    monkeypatch.setattr(operation_activities, "HEARTBEAT_EVERY", 0.01)
+
+    async def check(request: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    async def run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        record("made", ["a"])
+        await asyncio.sleep(0.2)
+        return {}
+
+    _, activity_run = _kind_activities(OperationKind(name="k", check=check, run=run))
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(env.info, attempt=3, heartbeat_details=[[1], {"kept": 1}])
+    beats: list[Any] = []
+    env.on_heartbeat = lambda *details: beats.append(details)
+    await env.run(activity_run, RunOp(request={}, checked={}))
+    assert len(beats) > 1
+    assert beats[-1] == ([1], {"kept": 1, "made": ["a"]})
+
+
+async def test_a_delete_that_finds_the_model_gone_records_the_ids_it_forgets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10701: the attempt that finds the model gone records every id it forgets, the
+    check's and the earlier attempts', so its own heartbeat carries them to the next. The
+    beat it sends is the last one, whatever periodic beats a slow runner adds (#10710)."""
+    monkeypatch.setattr(operation_activities, "HEARTBEAT_EVERY", 3600.0)
+    forgot: list[list[str]] = []
+
+    async def forget(slug: str, ids: Any, state: Any, *, delete_inbox_copies: bool) -> None:
+        forgot.append(list(ids))
+        raise RuntimeError("the worker stopped after the forget")
+
+    monkeypatch.setattr(models_api, "forget_deleted_template", forget)
+    state = cast(AppState, SimpleNamespace(catalogue=SimpleNamespace(exists=lambda slug: False)))
+    delete = next(kind for kind in model_kinds(state) if kind.name == "model_delete")
+    _, activity_run = _kind_activities(delete)
+    env = ActivityEnvironment()
+    earlier = [[], {DELETED_OUTPUTS: ["first"]}]
+    env.info = dataclasses.replace(env.info, attempt=2, heartbeat_details=earlier)
+    beats: list[Any] = []
+    env.on_heartbeat = lambda *details: beats.append(details)
+    request = {"slug": "gone", "force": False}
+    with pytest.raises(RuntimeError):
+        await env.run(activity_run, RunOp(request=request, checked={"output_ids": ["checked"]}))
+    assert forgot == [["checked", "first"]]
+    assert beats and beats[-1] == ([], {DELETED_OUTPUTS: ["checked", "first"]})
 
 
 @pytest.mark.parametrize(

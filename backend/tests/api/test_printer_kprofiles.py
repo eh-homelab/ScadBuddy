@@ -17,6 +17,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from scadbuddy.api import printer_kprofiles as kprofile_routes
 from scadbuddy.api.deps import STATE_ATTR, AppState
+from scadbuddy.core.problems import ApiError
 from scadbuddy.printers.component import PRINTERS, Printers
 from scadbuddy.printers.kprofiles import KProfileSet, set_rows
 from scadbuddy.printers.lan_commands import extrusion_cali_set
@@ -492,3 +493,37 @@ def test_a_printer_linked_both_ways_never_calls_bambuddy(
         ]
     for response in answers:
         assert response.status_code == 200, response.text
+
+
+def _read(client: TestClient, printer_id: str) -> Any:
+    reader = printers_of(client).k_tables
+    return client.portal.call(reader.read, printer_id, "0.4")  # type: ignore[union-attr]
+
+
+def test_the_type_fills_k_read_is_the_printers_reply(
+    client: TestClient, scripted: Scripted, pid: str
+) -> None:
+    """#7604: the type profile fill and the 3DFP fetch read a printer's K table over the LAN
+    link (`LanKTables`): the 0.4 mm entries, an entry of another shape counted."""
+    bad = {**ROW_04, "cali_idx": "x"}
+    scripted.reply("extrusion_cali_get", nozzle_diameter="0.4", filaments=[ROW_04, ROW_06, bad])
+    table = _read(client, pid)
+    assert ([row.slot_id for row in table.rows], table.skipped) == ([3], 1)
+    assert len(sent(scripted, "extrusion_cali_get")) == 1
+
+
+def test_the_type_fills_k_read_refuses_a_printer_it_cannot_ask(
+    client: TestClient, scripted: Scripted
+) -> None:
+    """#7604: a printer with no LAN link is 409 `not_lan_linked`, and one not heard from
+    lately is 409 `printer_offline`; neither is sent a command."""
+    printers = printers_of(client)
+    unlinked = printers.store.create(PrinterCreate(serial="01P00A000000072", name="Far")).id
+    with pytest.raises(ApiError) as refused:
+        _read(client, unlinked)
+    assert (refused.value.status, refused.value.extensions.get("code")) == (409, "not_lan_linked")
+    stale = lan_printer(client, age=timedelta(minutes=5))
+    with pytest.raises(ApiError) as offline:
+        _read(client, stale)
+    assert (offline.value.status, offline.value.extensions.get("code")) == (409, "printer_offline")
+    assert sent(scripted, "extrusion_cali_get") == []

@@ -42,6 +42,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobs"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/camerafootage"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/camerarelay"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/changes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
@@ -65,6 +66,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/invoiceproposal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/labelprint"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/libraryrun"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/librarysearch"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/mcprelay"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/notify"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/ordercosts"
@@ -75,13 +77,13 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pricebook"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/printbatch"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/printgroups"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/printrecordings"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/publish"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/questions"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/rackusage"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/realtime"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/receiving"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/scan"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/secrets"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/sessions"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/stores"
@@ -93,6 +95,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/turns"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/unknowntrays"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/workspace"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 const (
@@ -214,10 +217,22 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// An invoice's proposal (#8774) runs the intake worker's text read through the library
 	// run's workflow: without Temporal's address it answers 503 proposal_not_configured.
 	invoiceProposalsArea := namesArea(areas, invoiceproposal.Area)
+	// The print recordings' playlists (#7329) sign their segments through a standalone
+	// activity on the recorders' camera queue, sealed under SCADBUDDY_CAMERA_PRESIGN_KEY:
+	// without Temporal's address or that key they answer 503.
+	printRecordingsArea := namesArea(areas, printrecordings.Area)
+	var presignKey []byte
+	if secret := env("SCADBUDDY_CAMERA_PRESIGN_KEY"); secret != "" {
+		key, err := printrecordings.PresignKey(secret)
+		if err != nil {
+			return fmt.Errorf("SCADBUDDY_CAMERA_PRESIGN_KEY: %w", err)
+		}
+		presignKey = key
+	}
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
 		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea || fleetLoginsArea || fleetArea || fleetFilesArea ||
-			invoiceProposalsArea) &&
+			invoiceProposalsArea || printRecordingsArea) &&
 			env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
 		c, err := temporalx.FromEnv(env)
 		if err != nil {
@@ -280,6 +295,18 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			Client: temporalClient, Queue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.CustomerFilesQueue,
 		}))
 	}
+	// A print's timelapse (#7331) runs core's workflow PrintTimelapse on the library-run
+	// worker, its attach step on the API's library queue.
+	// A printer's camera still (#9925) is core's activity camera_still_keep on the same worker.
+	timelapses := printRecordingsArea && temporal != nil && presignKey != nil
+	var cameraSigner *printrecordings.CameraSigner
+	if timelapses {
+		cameraSigner = &printrecordings.CameraSigner{
+			Client: temporalClient, Queue: temporal.CameraQueue, Key: presignKey,
+			WorkflowQueue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.LibraryQueue,
+		}
+		options = append(options, withFootage(cameraSigner))
+	}
 	if fleetArea && temporal != nil {
 		options = append(options, withFleetContinues(fleet.TemporalContinues{Client: temporalClient, Queue: temporal.FleetQueue}))
 	}
@@ -292,6 +319,10 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		<-ctx.Done()
 		hub.Close()
 	}()
+	if cameraSigner != nil {
+		// A task that opens with a camera block asks for the printer's still (#9925).
+		go printrecordings.WatchTaskStills(ctx, hub, pool, cameraSigner)
+	}
 	if env("SCADBUDDY_SERVICE_BOOTSTRAP_DIR") == "" {
 		// Said once at start (#8175): with no directory, no machine has its proof file.
 		slog.Warn("SCADBUDDY_SERVICE_BOOTSTRAP_DIR is unset: core refuses, and revokes, every " +
@@ -364,16 +395,31 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			return w
 		}))
 	}
-	if libraryRuns || invoiceTexts {
+	if libraryRuns || invoiceTexts || timelapses {
 		// The workflow of each preset write, each unknown tray's resolve (plan ruling P21, #8489 U2)
 		// and each invoice's text read (#8774). Its one activity runs on the Python library queue,
 		// which the API process serves, except the text read's, which runs on the intake worker's
 		// customer-files queue. A batch print's Queue all (#9479) runs here too: the API starts it,
-		// and its activities run on the same library queue.
+		// and its activities run on the same library queue. So does a print's timelapse (#7331).
+		blobEnv := lookupEnv
+		if blobEnv == nil {
+			blobEnv = os.LookupEnv
+		}
 		stopWorkers = append(stopWorkers, startWorker(ctx, "library-run", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.FilamentPresetsQueue, worker.Options{})
 			w.RegisterWorkflowWithOptions(libraryrun.Workflow, workflow.RegisterOptions{Name: libraryrun.WorkflowName})
 			printbatch.Register(w)
+			if timelapses {
+				blobs := blobstore.New(pool, keys, blobEnv, tel)
+				printrecordings.RegisterTimelapse(w, &printrecordings.TimelapseActivities{
+					Pool: pool, Blobs: blobs, Client: temporalClient,
+					CameraQueue: temporal.CameraQueue, Key: presignKey,
+				})
+				printrecordings.RegisterStill(w, &printrecordings.StillActivities{
+					Pool: pool, Blobs: blobs, Client: temporalClient,
+					CameraQueue: temporal.CameraQueue, Key: presignKey,
+				})
+			}
 			return w
 		}))
 	}
@@ -434,6 +480,40 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	} else if fleetFilesArea {
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the fleet uploads' retention does not run, " +
 			"so the fleet's transcripts and session files are never deleted")
+	}
+	// The camera footage's retention (#7333): core decides what goes, and the recorders, which
+	// alone hold the camera bucket's keys, delete it through sealed activities on their camera
+	// queue. With the area print-recordings, Temporal's address and the presign secret, core runs
+	// the camera-footage worker and keeps its two Schedules.
+	if printRecordingsArea && temporal != nil && presignKey != nil {
+		footageKey, err := camerafootage.FootageKey(env("SCADBUDDY_CAMERA_PRESIGN_KEY"))
+		if err != nil {
+			return fmt.Errorf("SCADBUDDY_CAMERA_PRESIGN_KEY: %w", err)
+		}
+		sweep := &camerafootage.Sweep{Pool: pool, Meter: tel.Meter(), Recorder: &camerafootage.CameraRecorder{
+			Client: temporalClient, Queue: temporal.CameraQueue, Key: footageKey,
+		}}
+		slog.Info("the camera footage's retention runs on Schedules", "queue", temporal.CameraFootageQueue)
+		stopWorkers = append(stopWorkers, startWorker(ctx, "camera-footage", health, func() worker.Worker {
+			w := worker.New(temporalClient, temporal.CameraFootageQueue, worker.Options{})
+			camerafootage.Register(w, sweep)
+			return w
+		}))
+		// As the devices Schedule's keeper: the drain waits for it.
+		scheduled := make(chan struct{})
+		go func() {
+			defer close(scheduled)
+			camerafootage.KeepSchedules(ctx, temporalClient, temporal.CameraFootageQueue, 30*time.Second)
+		}()
+		stopWorkers = append(stopWorkers, func(drain context.Context) {
+			select {
+			case <-scheduled:
+			case <-drain.Done():
+			}
+		})
+	} else if printRecordingsArea {
+		slog.Warn("no Temporal address or SCADBUDDY_CAMERA_PRESIGN_KEY: the camera footage's retention " +
+			"does not run, so no footage is deleted")
 	}
 	if fleetLoginsArea && temporal != nil {
 		slog.Info("the expired tmux sends' texts are cleared on a Schedule",
@@ -673,7 +753,9 @@ type publicAreas func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Pub
 // publicPackages are the packages with public areas.
 // Area unknown-trays is not among them: its resolve needs the router's Temporal, so newRouter
 // adds its routes itself. Nor is area devices: its task answers go to Python (next).
-var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas}
+// Area print-recordings is not among them either: its playlists sign through the router's
+// Temporal (#7329), so newRouter adds its routes itself.
+var publicPackages = []publicAreas{scan.PublicAreas, customers.PublicAreas, printgroups.PublicAreas, rackusage.PublicAreas, librarysearch.PublicAreas}
 
 // namedAreas are the areas that newRouter's switch names in a case of their own.
 var namedAreas = []string{
@@ -685,7 +767,8 @@ var namedAreas = []string{
 
 // areaNames are the names SCADBUDDY_CORE_AREAS accepts, sorted: namedAreas and the areas of
 // the packages newRouter mounts with callerPackages. It builds the packages' routes over no
-// pool and empty KEKs, so it opens no connection (TestEveryAreaNameStarts).
+// pool and empty KEKs, so it opens no connection (TestAreaNamesNeedNoPool,
+// TestEveryAreaNameStarts).
 func areaNames() []string {
 	names := slices.Clone(namedAreas)
 	keys := &seal.Keys{}
@@ -696,6 +779,7 @@ func areaNames() []string {
 		names = slices.AppendSeq(names, maps.Keys(p(nil, keys)))
 	}
 	names = slices.AppendSeq(names, maps.Keys(unknowntrays.Public(nil, keys, nil)))
+	names = slices.AppendSeq(names, maps.Keys(printrecordings.Public(nil, keys, nil)))
 	slices.Sort(names)
 	return slices.Compact(names)
 }
@@ -775,6 +859,8 @@ type routerOptions struct {
 	fleetProxy   []auth.Public
 	// fleetContinues starts a person's continue (#9633); none: the route answers 503.
 	fleetContinues fleet.ContinueStarter
+	// footage signs camera segments (#7329); none: the playlists answer 503.
+	footage printrecordings.Signer
 	// jwksFetch replaces the front door's JWKS read (#9444), for a test.
 	jwksFetch func(ctx context.Context, url string) ([]byte, error)
 }
@@ -785,6 +871,10 @@ func withStreams(s *streams) routerOption { return func(o *routerOptions) { o.st
 
 func withLibraryRuns(s libraryrun.Starter) routerOption {
 	return func(o *routerOptions) { o.libraryRuns = s }
+}
+
+func withFootage(s printrecordings.Signer) routerOption {
+	return func(o *routerOptions) { o.footage = s }
 }
 
 func withInvoiceTexts(s libraryrun.Starter) routerOption {
@@ -865,6 +955,9 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	for name, routes := range unknowntrays.Public(pool, keys, opts.libraryRuns) {
 		publics[name] = append(publics[name], routes...)
 	}
+	for name, routes := range printrecordings.Public(pool, keys, opts.footage) {
+		publics[name] = append(publics[name], routes...)
+	}
 	// mountPublic serves a named area's public routes behind the gate.
 	mountPublic := func(name string) {
 		for _, p := range publics[name] {
@@ -905,10 +998,14 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	receiveScansMounted := false
 	// Naming fleet-files twice mounts it once.
 	transcriptsMounted := false
-	known := areaNames()
 	for name := range strings.SplitSeq(areas, ",") {
 		name = strings.TrimSpace(name)
-		if name != "" && !slices.Contains(known, name) {
+		_, routes := more[name]
+		_, open := publics[name]
+		// A sealed area's routes are in more only with the KEK. Without it, a name areaNames
+		// lists goes on to the default case, which names the KEK; any other name is refused.
+		sealedWithoutKEK := keys == nil && sealed[strings.TrimSuffix(name, ":read")] && slices.Contains(areaNames(), name)
+		if name != "" && !slices.Contains(namedAreas, name) && !routes && !open && !sealedWithoutKEK {
 			// A case below whose name namedAreas lacks is refused here too, so the switch
 			// answers no name that areaNames does not list.
 			return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which this build does not have", name)

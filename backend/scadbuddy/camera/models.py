@@ -51,6 +51,9 @@ class LeaseAnswer(BaseModel):
     held: bool
     holder: str | None = None
     expires_at: datetime | None = None
+    #: The seconds the lease has left when the API answered (#10488). A recorder leads
+    #: until its call's send plus this, less `recorder.LEAD_MARGIN`.
+    expires_in: float | None = None
     indexed_until: datetime | None = None
 
 

@@ -24,8 +24,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 func TestMain(m *testing.M) { testdb.Main(m) }
@@ -471,11 +471,15 @@ func TestARunningTurnsState(t *testing.T) {
 	expect(t, a.ok("GET", "/sessions/"+uuid()+"/turn", "").raw, `{"turn":null}`)
 }
 
-func TestADatabaseOutOfReachIsNoCredential(t *testing.T) {
+// A credential the database could not check is a 503 the caller tries again, not a 401
+// that has it drop a live credential (#10433).
+func TestADatabaseOutOfReachIsNotARefusal(t *testing.T) {
 	a := all(t)
 	sid := a.session(nil)
 	a.pool.Close()
-	expect(t, a.do("GET", base+"/sessions/"+sid+"/events", "").status, 401)
+	got := a.do("GET", base+"/sessions/"+sid+"/events", "")
+	expect(t, got.status, 503)
+	expect(t, got.body["reason"], "database-unavailable")
 }
 
 func TestWhatIsNotListedGoesToPython(t *testing.T) {
@@ -558,9 +562,26 @@ func TestASealedAreaNeedsTheKEKAndTheOthersDoNot(t *testing.T) {
 	}
 }
 
+// TestAreaNamesNeedNoPool runs without Postgres: `scadbuddy-core areas` builds each area
+// package's routes over a nil pool, so a package that uses the pool while it builds them
+// panics here.
+func TestAreaNamesNeedNoPool(t *testing.T) {
+	names := areaNames()
+	if !slices.IsSorted(names) || len(slices.Compact(slices.Clone(names))) != len(names) {
+		t.Fatalf("not sorted, or a name twice: %v", names)
+	}
+	for _, name := range append(slices.Clone(namedAreas), "transcripts", "settings:read", "printer-rack-usage") {
+		if !slices.Contains(names, name) {
+			t.Errorf("%s is not listed", name)
+		}
+	}
+}
+
 // TestEveryAreaNameStarts holds `scadbuddy-core areas` (areaNames) to the names newRouter
 // accepts: each listed name starts, with the KEK, and newRouter refuses every name the list
 // lacks before its switch, so a case of the switch that namedAreas lacks never starts.
+// Without the KEK, a listed sealed name is refused for the KEK, and an unlisted one such
+// as keys:read as unknown.
 func TestEveryAreaNameStarts(t *testing.T) {
 	pool := testdb.New(t)
 	key := filepath.Join(t.TempDir(), "kek")
@@ -573,11 +594,7 @@ func TestEveryAreaNameStarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := areaNames()
-	if !slices.IsSorted(names) || len(slices.Compact(slices.Clone(names))) != len(names) {
-		t.Fatalf("not sorted, or a name twice: %v", names)
-	}
-	for _, name := range names {
+	for _, name := range areaNames() {
 		areas := name
 		if name == "receive-scans" {
 			// Plan Ruling T3-13: the area starts only with the area devices.
@@ -590,6 +607,15 @@ func TestEveryAreaNameStarts(t *testing.T) {
 	_, err = newRouter(pool, nil, keys, "no-such-area", "", callerPackages, nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "which this build does not have") {
 		t.Errorf("no-such-area: %v", err)
+	}
+	for name, want := range map[string]string{
+		"credentials:read": "which needs " + seal.Variable,
+		"keys:read":        "which this build does not have",
+	} {
+		_, err = newRouter(pool, nil, nil, name, "", callerPackages, nil, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s without the KEK: %v, want %q", name, err, want)
+		}
 	}
 }
 

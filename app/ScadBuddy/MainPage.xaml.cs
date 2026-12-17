@@ -143,9 +143,13 @@ public partial class MainPage : ContentPage
 		Web.Source = TaskForm.FallbackOf(OriginOf(url), task.FallbackUrl);
 	}
 
-	/// <summary>A link in a task's text (#10359): one on this page's origin opens in its web view, any other outside the app.</summary>
+	/// <summary>
+	/// A link in a task's text (#10359): one on this page's origin opens in its web view, any other outside the app.
+	/// A path (a write_tag block's page, #10365) is on this page's origin.
+	/// </summary>
 	async void OpenLink(Uri link)
 	{
+		if (!link.IsAbsoluteUri) link = new Uri(new Uri(OriginOf(url)), link);
 		if (!DeepLink.OpensInApp(link, OriginOf(url)))
 		{
 			_ = Launcher.OpenAsync(link);

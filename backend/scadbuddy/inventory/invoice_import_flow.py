@@ -25,13 +25,10 @@ Money is a decimal string throughout: the script adds and divides it in whole un
 
 from __future__ import annotations
 
-import ast
-import io
 import logging
-import tokenize
 from typing import Any
 
-from scadbuddy.flows.builtin import BuiltinFlow
+from scadbuddy.flows.builtin import BuiltinFlow, stored_script
 
 logger = logging.getLogger(__name__)
 
@@ -1941,28 +1938,6 @@ async def main():
 
 asyncio.run(main())
 '''
-
-
-def stored_script(source: str) -> str:
-    """``source`` without its docstrings and its comment lines: the script the flow
-    registers, which must stay within `flows/typecheck.py` `MAX_SCRIPT_BYTES`. The rest of
-    each line is kept as it is, so a line the checker names is a line of ``source`` less the
-    lines removed above it."""
-    drop: set[int] = set()
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Module | ast.FunctionDef | ast.AsyncFunctionDef) and node.body:
-            first = node.body[0]
-            if (
-                isinstance(first, ast.Expr)
-                and isinstance(first.value, ast.Constant)
-                and isinstance(first.value.value, str)
-            ):
-                drop.update(range(first.lineno, (first.end_lineno or first.lineno) + 1))
-    for token in tokenize.generate_tokens(io.StringIO(source).readline):
-        if token.type == tokenize.COMMENT and token.line.lstrip().startswith("#"):
-            drop.add(token.start[0])
-    kept = [line for at, line in enumerate(source.split("\n"), 1) if at not in drop]
-    return "\n".join(kept)
 
 
 SCRIPT = stored_script(SOURCE)

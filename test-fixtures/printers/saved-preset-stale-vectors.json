@@ -1,0 +1,11 @@
+{
+  "comment": "#10587 (#9921): when ScadBuddy's saved slot preset names an earlier spool's filament. backend/tests/printers/test_saved_preset_stale_vectors.py checks backend/scadbuddy/printers/ams_slots.py saved_preset_stale against this file, and frontend/src/components/printers/savedPresetStale.test.ts checks frontend/src/components/printers/savedPresetStale.ts, so the dialog's banner after a configure and the next GET /printers/{id}/ams agree. A save with no tray_info_idx names no filament id, so it is never stale.",
+  "cases": [
+    { "name": "no saved preset", "saved": null, "slot": "GFA00", "stale": false },
+    { "name": "slot reports no preset", "saved": { "preset_id": "GFA17", "preset_name": "Bambu PLA Translucent", "tray_info_idx": "GFA17" }, "slot": null, "stale": false },
+    { "name": "saved for the slot's filament", "saved": { "preset_id": "GFA00", "preset_name": "Bambu PLA Basic", "tray_info_idx": "GFA00" }, "slot": "GFA00", "stale": false },
+    { "name": "saved for an earlier spool", "saved": { "preset_id": "GFA17", "preset_name": "Bambu PLA Translucent", "tray_info_idx": "GFA17" }, "slot": "GFA00", "stale": true },
+    { "name": "setting id with its filament id", "saved": { "preset_id": "GFSA00_02", "preset_name": "Bambu PLA Basic @BBL H2C", "tray_info_idx": "GFA00" }, "slot": "GFA00", "stale": false },
+    { "name": "setting id with no filament id", "saved": { "preset_id": "GFSA00_02", "preset_name": "Bambu PLA Basic @BBL H2C", "tray_info_idx": null }, "slot": "GFA00", "stale": false }
+  ]
+}

@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 // #7983: the pool's claude_login kind, its scope and its machine lease.

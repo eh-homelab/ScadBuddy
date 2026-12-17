@@ -48,7 +48,20 @@ MAX_ITEMS = 30
 #: #10360 — the block of labels to print. A call from before `flow_tools.PROMPT_LABELS_PATCH`
 #: does not check it.
 LABELS_BLOCK = "print_labels"
-_BLOCKS = ("entity", "text", "image", "table", "checklist", "expect", "camera", LABELS_BLOCK)
+#: #10365 — the block of a place whose tag a person writes. A call from before
+#: `flow_tools.PROMPT_TAGS_PATCH` does not check it.
+TAG_BLOCK = "write_tag"
+_BLOCKS = (
+    "entity",
+    "text",
+    "image",
+    "table",
+    "checklist",
+    "expect",
+    "camera",
+    LABELS_BLOCK,
+    TAG_BLOCK,
+)
 #: How a `camera` block starts: a still, or the live feed.
 CAMERA_STARTS = ("still", "live")
 #: What a `print_labels` block may name, with the prefix of that kind's code.
@@ -286,6 +299,9 @@ def _block_problems(name: str, value: Any) -> str | None:
         return _camera_problem(value)
     if name == LABELS_BLOCK:
         return _labels_problem(value)
+    if name == TAG_BLOCK:
+        ok = isinstance(value, str) and value.startswith("location:") and _label_ref_ok(value)
+        return None if ok else "write_tag is 'location:<id or L-code>'"
     ok = (
         isinstance(value, dict)
         and set(value) == {"weight_g", "tolerance_g"}
@@ -365,16 +381,21 @@ def _table_problem(value: Any) -> str | None:
     return None
 
 
-def context_problems(context: list[dict[str, Any]], *, labels: bool = True) -> list[str]:
+def context_problems(
+    context: list[dict[str, Any]], *, labels: bool = True, tags: bool = True
+) -> list[str]:
     """What is wrong with the blocks of a task's context. An item that is not a block
     (one key of `_BLOCKS`) is stored as it is, so A1 flows keep working. Without
-    ``labels``, a `print_labels` item is not a block (the rules from before #10360)."""
+    ``labels``, a `print_labels` item is not a block (the rules from before #10360);
+    without ``tags``, a `write_tag` item is not one (the rules from before #10365)."""
     problems: list[str] = []
     for index, item in enumerate(context):
         if len(item) != 1:
             continue
         ((name, value),) = item.items()
         if name not in _BLOCKS or (name == LABELS_BLOCK and not labels):
+            continue
+        if name == TAG_BLOCK and not tags:
             continue
         if (found := _block_problems(name, value)) is not None:
             problems.append(f"context[{index}] {name}: {found}")

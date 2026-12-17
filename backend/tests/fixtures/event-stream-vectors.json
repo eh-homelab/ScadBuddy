@@ -1258,6 +1258,65 @@
         "required": true
       }
     ],
+    "print.recording.ended": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "str",
+        "required": false
+      },
+      {
+        "name": "at",
+        "nullable": false,
+        "type": "datetime",
+        "required": false
+      },
+      {
+        "name": "kind",
+        "type": "kind",
+        "nullable": false,
+        "required": false
+      },
+      {
+        "name": "recording_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "printer_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "end_state",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "run_id",
+        "nullable": true,
+        "type": "str",
+        "required": false,
+        "default": null
+      },
+      {
+        "name": "order_attempt_id",
+        "nullable": true,
+        "type": "str",
+        "required": false,
+        "default": null
+      },
+      {
+        "name": "archive_id",
+        "nullable": true,
+        "type": "str",
+        "required": false,
+        "default": null
+      }
+    ],
     "print.run": [
       {
         "name": "id",
@@ -1328,6 +1387,62 @@
         "required": true
       }
     ],
+    "print.timelapse.produced": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "str",
+        "required": false
+      },
+      {
+        "name": "at",
+        "nullable": false,
+        "type": "datetime",
+        "required": false
+      },
+      {
+        "name": "kind",
+        "type": "kind",
+        "nullable": false,
+        "required": false
+      },
+      {
+        "name": "recording_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "printer_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "attachment_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "sha256",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "frames",
+        "nullable": false,
+        "type": "int",
+        "required": true
+      },
+      {
+        "name": "parked",
+        "nullable": false,
+        "type": "int",
+        "required": true
+      }
+    ],
     "print.unblocked": [
       {
         "name": "id",
@@ -1357,6 +1472,68 @@
         "name": "block_id",
         "nullable": false,
         "type": "str",
+        "required": true
+      }
+    ],
+    "print.video.produced": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "str",
+        "required": false
+      },
+      {
+        "name": "at",
+        "nullable": false,
+        "type": "datetime",
+        "required": false
+      },
+      {
+        "name": "kind",
+        "type": "kind",
+        "nullable": false,
+        "required": false
+      },
+      {
+        "name": "recording_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "printer_id",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "video_from",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "video_to",
+        "nullable": false,
+        "type": "str",
+        "required": true
+      },
+      {
+        "name": "segments",
+        "nullable": false,
+        "type": "int",
+        "required": true
+      },
+      {
+        "name": "duration_ms",
+        "nullable": false,
+        "type": "int",
+        "required": true
+      },
+      {
+        "name": "gaps",
+        "nullable": false,
+        "type": "int",
         "required": true
       }
     ],

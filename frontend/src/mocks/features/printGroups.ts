@@ -6,10 +6,12 @@ import type {
   PrintGroupCopyPage,
   PrintGroupCopyStatus,
   PrintGroupPrinter,
+  SlotSpools,
 } from '../../api/printGroups'
 import type { PrintDetail } from '../../api/types'
 import { models, outputs, printArchives, prints } from '../fixtures'
 import { printMatches, problem } from '../handlers'
+import { spoolId } from './filament/seed'
 import { currentPrintQueue } from './printQueue'
 
 /**
@@ -208,7 +210,39 @@ function paged<T>(items: T[], query: URLSearchParams): { items: T[]; next_cursor
   return { items: items.slice(start, end), next_cursor: end < items.length ? `c${end}` : null }
 }
 
+/** #9876 — the spools a library file's prints used, by slot; file 89's slot 1 only. */
+const SLOT_SPOOLS: Record<string, SlotSpools[]> = {
+  'file:library:89': [
+    {
+      slot_id: 1,
+      total: 1,
+      spools: [
+        {
+          sb_spool_id: spoolId(4),
+          sb_number: 4,
+          material: 'PLA',
+          colour_name: 'Black',
+          rgba: '#000000FF',
+          archived: false,
+          prints: 2,
+          used_g: 24.5,
+          last_used_at: '2026-11-14T21:30:00Z',
+        },
+      ],
+    },
+  ],
+}
+
 export const handlers = [
+  http.get('/api/v1/print-groups/:key/slot-spools', ({ params }) => {
+    if (!served) return new HttpResponse(null, { status: 404 })
+    const key = String(params['key'])
+    if (!/^file:(output:[^:]+|library:[1-9]\d*)$/.test(key)) {
+      return problem(422, 'Unprocessable Content', "not a file's key: file:output:<id> or file:library:<n>")
+    }
+    return HttpResponse.json({ slots: SLOT_SPOOLS[key] ?? [] })
+  }),
+
   http.get('/api/v1/print-groups', ({ request }) => {
     const query = new URL(request.url).searchParams
     const refused = refusal(query)

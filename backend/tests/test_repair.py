@@ -627,6 +627,32 @@ def test_starts_the_check_counted_and_did_not_list_are_not_said_to_need_supports
     )
 
 
+def test_a_large_listed_start_beside_unlisted_ones_is_said_to_need_supports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10274: of the starts the check lists, only the large ones remain and need
+    supports; the small listed ones and the unlisted ones are counted apart. The large
+    start is the lowest, so the check lists it first."""
+    dots = [
+        _box((1, 1, 1), at=(2.0 * column, 2.0 * row, 3))
+        for column in range(12)
+        for row in range(10)
+    ]
+    large = _box((5, 5, 1), at=(30, 0, 2))
+    payload = _file(tmp_path, _joined(_box((24, 20, 1)), large, *dots))
+    monkeypatch.setattr(repair, "FLOAT_ROUNDS", 0)
+
+    _, report = repair_3mf(payload)
+
+    [each] = report.objects
+    assert (each.floating_left, each.floating_uncut, each.floating_unsized) == (121, 99, 21)
+    assert report.summary == (
+        "1 floating region remains; it needs supports; "
+        "99 small floating starts left when the repair's rounds or its bound ran out; "
+        "21 more floating starts left and not sized"
+    )
+
+
 def test_the_volume_after_is_the_volume_of_the_mesh_in_the_file(tmp_path: Path) -> None:
     """#10267: `volume_after_mm3` is read from the mesh as written."""
     payload = _file(tmp_path, _joined(_table(), _stalactite()))
@@ -1040,6 +1066,45 @@ def test_a_seam_is_given_to_the_part_beside_it(tmp_path: Path) -> None:
     _assert_closed_solids(repaired)
     # The same file again: the same bytes.
     assert repair_3mf(payload)[0] == repaired
+
+
+def test_a_seam_is_not_given_what_the_same_round_cuts_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10339: a floating start whose cutter covers half of the pin's seam in the same
+    round. That half is cut out of every part, so the ledge gets only the other half."""
+    payload = _seam_file(tmp_path)
+    calls = 0
+
+    def with_a_cut_over_the_seam(*args: Any, **kwargs: Any) -> FloatingCheck:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            return FloatingCheck([], 0, False)
+        check = floating_starts(*args, **kwargs)
+        [seam] = check.starts
+        assert seam.kind == "seam"
+        # The pin's right half (it is a disc 1 mm across at x 24.5), clear of the ledge,
+        # which ends at x 24; small enough to be taken out.
+        half = np.array([(24.5, 9.0), (25.6, 9.0), (25.6, 11.0), (24.5, 11.0)])
+        cut = seam.model_copy(
+            update={"kind": "floating", "part": None, "beside": None, "area_mm2": 0.2}
+        )
+        return check._replace(
+            starts=[seam, cut], outlines=[*check.outlines, [half]], total=2, seams=1
+        )
+
+    monkeypatch.setattr(repair, "floating_starts", with_a_cut_over_the_seam)
+    _, report = repair_3mf(payload)
+
+    [each] = report.objects
+    ledge, pin = each.parts
+    half_layer = math.pi * 0.25 * LAYER_MM / 2
+    assert pin.floating_removed_mm3 == pytest.approx(half_layer, rel=0.2)
+    assert pin.seam_moved_mm3 == pytest.approx(half_layer, rel=0.2)
+    # Only the half the cut left: what the pin lost to the seam, not the whole layer.
+    assert ledge.seam_received_mm3 == pytest.approx(pin.seam_moved_mm3, rel=0.05)
+    assert ledge.floating_removed_mm3 == 0.0
 
 
 def test_the_floating_step_changes_no_more_than_its_bound(

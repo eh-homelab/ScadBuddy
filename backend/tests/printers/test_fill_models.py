@@ -62,17 +62,16 @@ async def test_a_fill_that_fails_then_succeeds_is_tried_again_and_does_not_give_
 
 
 async def test_a_fill_that_always_fails_stops_after_its_last_try_and_says_it_gave_up(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     waits: list[float] = []
 
     async def sleep(delay: float) -> None:
         waits.append(delay)
 
-    monkeypatch.setattr(asyncio, "sleep", sleep)
     fill = Fill(failures=component.FILL_MODEL_TRIES + 1)
     with caplog.at_level(logging.INFO, logger=component.logger.name):
-        await component._fill_models(_printers(fill))
+        await component._fill_models(_printers(fill), sleep=sleep)
     assert fill.calls == component.FILL_MODEL_TRIES
     # A wait between each pair of tries, and none after the last.
     assert waits == [component.FILL_MODEL_RETRY_S] * (component.FILL_MODEL_TRIES - 1)

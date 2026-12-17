@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { inspect } from 'node:util'
 import { describe, expect, it } from 'vitest'
-import { FilePayloadStore, OFFLOAD_BYTES, openPayload, type PayloadStore, referenceOf, referencePayload, payloadKeyContext, type PayloadKeys, sealedSubject, sealPayload, SUBJECT_ENCODING, SubjectForgotten, SubjectPayloadCodec, subjectOf } from '../src/temporal/payloadCodec.js'
+import { agentDataConverters, FilePayloadStore, OFFLOAD_BYTES, openPayload, type PayloadStore, referenceOf, referencePayload, payloadKeyContext, type PayloadKeys, sealedSubject, sealPayload, SUBJECT_ENCODING, SubjectForgotten, SubjectPayloadCodec, subjectOf } from '../src/temporal/payloadCodec.js'
 import { PgPayloadKeys } from './support/sql/payloadKeys.js'
 import { kekFromBase64, openBytes, type RandomSource, sealBytes } from '../src/secrets.js'
 
@@ -148,6 +148,21 @@ describe('SubjectPayloadCodec', () => {
       },
     }
     await expect(new SubjectPayloadCodec(down, undefined, { forgotten: 'empty' }).encode([plain], context)).rejects.toThrow('the API did not answer')
+  })
+
+  it("gives main.ts's workers the converter that encodes a forgotten subject as empty, and its client the one that refuses it (#10349)", async () => {
+    const forgotten: PayloadKeys = {
+      keyFor: async (subject) => {
+        throw new SubjectForgotten(`the payloads of ${subject} cannot be decoded: its key was deleted`)
+      },
+    }
+    const context = { type: 'activity', namespace: 'default', workflowId: SUBJECT, isLocal: false } as const
+    const { client, worker } = agentDataConverters(forgotten, undefined, '/failure.js')
+    const [empty] = await worker.payloadCodecs[0]!.encode([plain], context)
+    expect(empty!.data).toHaveLength(0)
+    expect(worker.failureConverterPath).toBe('/failure.js')
+    await expect(client.payloadCodecs[0]!.encode([plain], context)).rejects.toBeInstanceOf(SubjectForgotten)
+    expect(client).not.toHaveProperty('failureConverterPath')
   })
 
   it('refuses a payload altered, or moved to another subject', async () => {

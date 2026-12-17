@@ -172,6 +172,34 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'printing',
     kind: 'bool',
   },
+  // #7329 — a print recording's video starts this long before the print and ends this long after.
+  {
+    name: 'camera_print_lead_seconds',
+    section: 'printing',
+    kind: 'seconds',
+  },
+  {
+    name: 'camera_print_tail_seconds',
+    section: 'printing',
+    kind: 'seconds',
+  },
+  // #7331 — a print timelapse's frames per second, one frame per layer.
+  {
+    name: 'camera_timelapse_fps',
+    section: 'printing',
+    kind: 'count',
+  },
+  // #7333 — how long footage no print uses, and a print's video, are kept; empty keeps all.
+  {
+    name: 'camera_footage_retention_seconds',
+    section: 'printing',
+    kind: 'seconds',
+  },
+  {
+    name: 'camera_print_video_retention_seconds',
+    section: 'printing',
+    kind: 'seconds',
+  },
   // #4953 — whether a fulfilled line item may be unfulfilled (#4952), by a person or the agent.
   {
     name: 'orders_allow_unfulfil',

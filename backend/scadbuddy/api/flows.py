@@ -103,7 +103,7 @@ from scadbuddy.flows.operations import (
     seal_answer,
 )
 from scadbuddy.flows.print_binding import DraftLookup, NativeCheck, PrinterLookup, bind_call
-from scadbuddy.flows.store import GrantStateError, author_principal
+from scadbuddy.flows.store import GrantRefusedError, GrantStateError, author_principal
 from scadbuddy.flows.tool_names import unknown_tools
 from scadbuddy.flows.typecheck import (
     MAX_SCRIPT_BYTES,
@@ -853,13 +853,20 @@ async def start_flow_run(
                     author.flow_run if author is not None else None,
                     parent,
                 )
-                await flows.store.inherit_grant(
-                    run_id,
-                    parent.id,
-                    options.order_id,
-                    requested_by=_started_by(),
-                    approved=approved,
-                )
+                # #9866: a rule kept for a built-in flow is no grant of another
+                # author's version, inherited or not.
+                created_by = definition.created_by
+                try:
+                    await flows.store.inherit_grant(
+                        run_id,
+                        parent.id,
+                        options.order_id,
+                        requested_by=_started_by(),
+                        approved=approved,
+                        refuse=lambda spec: builtin_tool_problems(spec, created_by),
+                    )
+                except GrantRefusedError as err:
+                    raise _grant_invalid(err.problems) from None
             # Before the run starts, so its row reads them from the first (#4252).
             await flows.store.link_run(
                 run_id,
@@ -1581,13 +1588,14 @@ async def agent_tool_names(flows: Flows) -> set[str]:
         ) from None
 
 
-#: The tools a run grant may name for a built-in flow's own versions, with the author the
+#: The tools a grant may name only for a built-in flow's own versions, with the author the
 #: build registers those versions with (#8774). A person still approves such a call by hand
-#: in any other flow; only the run grant is refused, at a start or an approval (a trigger's
-#: grant is not checked: #9866). It lists `invoice_confirm` and the old name
-#: the agent keeps for it (`agent/src/tools/filamentPurchasing.ts` `ALIASES`), and
-#: `invoice_receive_owed` (#8778); a new name for one of them is added here too. A rule
-#: names its tool exactly (`flows/grants.py` `admits`).
+#: in any other flow; only the grant is refused: a run's at a start, an approval or an
+#: inherit from its parent run, and a trigger's standing grant (#9866). It lists
+#: `invoice_confirm` and the old name the agent keeps for it
+#: (`agent/src/tools/filamentPurchasing.ts` `ALIASES`), and `invoice_receive_owed`
+#: (#8778); a new name for one of them is added here too. A rule names its tool exactly
+#: (`flows/grants.py` `admits`).
 BUILTIN_GRANT_TOOLS: dict[str, dict[str, Any]] = {
     "invoice_confirm": INVOICE_IMPORT_FLOW.author,
     "filament_invoice_confirm": INVOICE_IMPORT_FLOW.author,
@@ -1613,12 +1621,16 @@ def _check_grant(
     if created_by is not None:
         problems += builtin_tool_problems(spec, created_by)
     if problems:
-        raise ApiError(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "The grant is not valid.",
-            type_=GRANT_INVALID,
-            problems=[{"message": p} for p in problems],
-        )
+        raise _grant_invalid(problems)
+
+
+def _grant_invalid(problems: list[str]) -> ApiError:
+    return ApiError(
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "The grant is not valid.",
+        type_=GRANT_INVALID,
+        problems=[{"message": p} for p in problems],
+    )
 
 
 def _no_grant() -> ApiError:

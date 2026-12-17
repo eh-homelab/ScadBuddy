@@ -4,6 +4,9 @@ and the K values of their linked Bambuddy spools."""
 
 from __future__ import annotations
 
+import inspect
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -12,6 +15,7 @@ import httpx
 import pytest
 import respx
 
+from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import profile_fill
 from scadbuddy.filament.catalog import CatalogStore
 from scadbuddy.filament.models import (
@@ -29,9 +33,14 @@ from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore, TypeTempError
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.orders.density import DensityTable
+from scadbuddy.printers.kprofiles import table_rows
+from scadbuddy.printers.models import LanLink, PrinterCreate
+from scadbuddy.printers.native import KTableRead
+from scadbuddy.printers.store import PrinterStore
 from scadbuddy.slicing.profiles import Profiles
 from tests.conftest import PgPool
 from tests.filament.test_profile_fill import BASE, TREE
+from tests.printers.conftest import KEK
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -46,10 +55,36 @@ def types(pg_pool: PgPool) -> SpoolTypeStore:
     return SpoolTypeStore(pg_pool)
 
 
+@dataclass
+class FakeKTables:
+    """`PrinterKTables` that parses a scripted ``extrusion_cali_get`` reply as the LAN read
+    does (`kprofiles.table_rows`), or raises the refusal set (#7604). ``answer``, when set,
+    gives the reply per printer id and nozzle, and may be awaitable."""
+
+    reply: dict[str, Any] | ApiError = field(default_factory=dict)
+    answer: Callable[[str, str], Any] | None = None
+    calls: list[tuple[str, str]] = field(default_factory=list)
+
+    async def read(self, printer_id: str, nozzle_diameter: str) -> KTableRead:
+        self.calls.append((printer_id, nozzle_diameter))
+        got = self.reply if self.answer is None else self.answer(printer_id, nozzle_diameter)
+        if inspect.isawaitable(got):
+            got = await got
+        if isinstance(got, ApiError):
+            raise got
+        rows, skipped = table_rows(got, nozzle_diameter)
+        return KTableRead(rows=rows, skipped=skipped)
+
+
 @pytest.fixture
-def filler(types: SpoolTypeStore) -> TypeFiller:
+def k_tables() -> FakeKTables:
+    return FakeKTables()
+
+
+@pytest.fixture
+def filler(types: SpoolTypeStore, k_tables: FakeKTables) -> TypeFiller:
     table = DensityTable.build(Profiles(TREE))
-    return TypeFiller(types, lambda: table)
+    return TypeFiller(types, lambda: table, k_tables=k_tables)
 
 
 def _type(types: SpoolTypeStore, pool: PgPool, code: str = "SILK", **over: Any) -> UUID:
@@ -688,24 +723,28 @@ def test_fill_k_values_checks_under_the_lock_that_set_k_values_takes(
 # -- printer K calibrations (#6720) -----------------------------------------------------
 
 
-def _h2c(pool: PgPool, serial: str = "TEST00000006720", bb_id: int = 1) -> UUID:
-    with pool.connection() as conn:
-        row = conn.execute(
-            "INSERT INTO printers (id, serial, name, model, bambuddy_printer_id)"
-            " VALUES (gen_random_uuid(), %s, 'H2C', 'H2C', %s) RETURNING id",
-            (serial, bb_id),
-        ).fetchone()
-    assert row is not None
-    found: UUID = row["id"]
-    return found
+def _h2c(
+    pool: PgPool, serial: str = "TEST00000006720", model: str = "H2C", bb_id: int | None = None
+) -> UUID:
+    """A registry printer linked over the LAN, which the fill reads K tables of (#7604),
+    and to Bambuddy printer ``bb_id``, which a Bambuddy spool's K values name."""
+    store = PrinterStore(pool, KEK)
+    row = store.create(PrinterCreate(serial=serial, name=model, model=model))
+    store.link_lan(row.id, LanLink(host="10.0.0.9", access_code="12345678"), cert_sha256="ab" * 32)
+    if bb_id is not None:
+        with pool.connection() as conn:
+            conn.execute(
+                "UPDATE printers SET bambuddy_printer_id = %s WHERE id = %s", (bb_id, row.id)
+            )
+    return UUID(row.id)
 
 
 def _cal(
     extruder: int, filament: str, k: str, nozzle_id: str = "HS00-0.4", slot: int = 1
 ) -> dict[str, Any]:
-    """A row of ``GET /printers/{id}/kprofiles/`` (Bambuddy's ``KProfile``)."""
+    """An entry of the printer's ``extrusion_cali_get`` reply."""
     return {
-        "slot_id": slot,
+        "cali_idx": slot,
         "extruder_id": extruder,
         "nozzle_id": nozzle_id,
         "nozzle_diameter": "0.4",
@@ -719,13 +758,14 @@ def _cal(
     }
 
 
-def _k_table(*rows: dict[str, Any]) -> httpx.Response:
-    return httpx.Response(200, json={"profiles": list(rows), "nozzle_diameter": "0.4"})
+def _k_table(*rows: dict[str, Any]) -> dict[str, Any]:
+    """The printer's ``extrusion_cali_get`` reply."""
+    return {"command": "extrusion_cali_get", "nozzle_diameter": "0.4", "filaments": list(rows)}
 
 
 @respx.mock
 async def test_a_printer_calibration_of_the_preset_filament_is_imported(
-    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool
+    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool, k_tables: FakeKTables
 ) -> None:
     """R-6714-12: each calibration whose ``filament_id`` is a preset's ``slicer_filament``
     becomes the type's K value for that printer, extruder and nozzle, with the nozzle type
@@ -733,12 +773,10 @@ async def test_a_printer_calibration_of_the_preset_filament_is_imported(
     printer = _h2c(pg_pool)
     type_id = _type(types, pg_pool)
     _presets(types, type_id, ("H2C", "0.4", "GFA05"))
-    route = respx.get(f"{API}/printers/1/kprofiles/").mock(
-        return_value=_k_table(
-            _cal(0, "GFA05", "0.020", slot=4),
-            _cal(1, "GFA05", "0.025", nozzle_id="HH00-0.4", slot=5),
-            _cal(0, "GFG99", "0.040"),
-        )
+    k_tables.reply = _k_table(
+        _cal(0, "GFA05", "0.020", slot=4),
+        _cal(1, "GFA05", "0.025", nozzle_id="HH00-0.4", slot=5),
+        _cal(0, "GFG99", "0.040"),
     )
 
     (preview,) = await filler.fill(LINKED, [type_id], actor=ACTOR, refresh=True)
@@ -747,7 +785,7 @@ async def test_a_printer_calibration_of_the_preset_filament_is_imported(
         (1, Decimal("0.025"), "HH00-0.4"),
     ]
     assert types.k_values(type_id) == []
-    assert route.calls.last.request.url.params["nozzle_diameter"] == "0.4"
+    assert k_tables.calls[-1] == (str(printer), "0.4")
 
     (done,) = await filler.fill(LINKED, [type_id], actor=ACTOR)
     assert done.k_reason is None
@@ -766,7 +804,7 @@ async def test_a_printer_calibration_of_the_preset_filament_is_imported(
 
 @respx.mock
 async def test_a_printer_calibration_never_overwrites_a_k_value_a_person_set(
-    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool
+    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool, k_tables: FakeKTables
 ) -> None:
     """R-6714-13: a key the type has a row for keeps it, however the nozzle is spelled;
     the calibration fills only the keys with none."""
@@ -777,9 +815,7 @@ async def test_a_printer_calibration_never_overwrites_a_k_value_a_person_set(
         printer_id=printer, extruder=0, nozzle_diameter="0.40", k_value=Decimal("0.05")
     )
     types.set_k_values(type_id, _rows(type_id, [own]), actor="ann")
-    respx.get(f"{API}/printers/1/kprofiles/").mock(
-        return_value=_k_table(_cal(0, "GFA05", "0.020"), _cal(1, "GFA05", "0.030"))
-    )
+    k_tables.reply = _k_table(_cal(0, "GFA05", "0.020"), _cal(1, "GFA05", "0.030"))
 
     (done,) = await filler.fill(LINKED, [type_id], actor=ACTOR)
 
@@ -798,7 +834,7 @@ async def test_a_printer_calibration_never_overwrites_a_k_value_a_person_set(
 
 @respx.mock
 async def test_a_refresh_leaves_out_a_calibration_equal_to_its_stored_row(
-    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool
+    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool, k_tables: FakeKTables
 ) -> None:
     """#6857 (the PR #6859 review): `_printer_k` leaves out a calibration that equals the
     stored ``printer_calibration`` row of its key (`k_identity`: ``0.02`` is ``0.0200``), so
@@ -806,12 +842,11 @@ async def test_a_refresh_leaves_out_a_calibration_equal_to_its_stored_row(
     _h2c(pg_pool)
     type_id = _type(types, pg_pool)
     _presets(types, type_id, ("H2C", "0.4", "GFA05"))
-    table = respx.get(f"{API}/printers/1/kprofiles/")
-    table.mock(return_value=_k_table(_cal(0, "GFA05", "0.020"), _cal(1, "GFA05", "0.030")))
+    k_tables.reply = _k_table(_cal(0, "GFA05", "0.020"), _cal(1, "GFA05", "0.030"))
     await filler.fill(LINKED, [type_id], actor=ACTOR)
     assert [r.source for r in types.k_values(type_id)] == ["printer_calibration"] * 2
 
-    table.mock(return_value=_k_table(_cal(0, "GFA05", "0.02"), _cal(1, "GFA05", "0.031")))
+    k_tables.reply = _k_table(_cal(0, "GFA05", "0.02"), _cal(1, "GFA05", "0.031"))
     (preview,) = await filler.fill(LINKED, [type_id], actor=ACTOR, refresh=True)
 
     assert [(r.extruder, r.k_value) for r in preview.k_values] == [(1, Decimal("0.031"))]
@@ -819,7 +854,7 @@ async def test_a_refresh_leaves_out_a_calibration_equal_to_its_stored_row(
 
 @respx.mock
 async def test_a_newer_calibration_replaces_an_imported_one_never_a_person_row(
-    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool
+    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool, k_tables: FakeKTables
 ) -> None:
     """#6856 (R-6714-19): each K row says who set it. A printer calibration replaces a
     ``printer_calibration`` row of its key when the printer's value changed; a row a
@@ -828,8 +863,7 @@ async def test_a_newer_calibration_replaces_an_imported_one_never_a_person_row(
     _h2c(pg_pool)
     type_id = _type(types, pg_pool)
     _presets(types, type_id, ("H2C", "0.4", "GFA05"))
-    table = respx.get(f"{API}/printers/1/kprofiles/")
-    table.mock(return_value=_k_table(_cal(0, "GFA05", "0.020"), _cal(1, "GFA05", "0.030")))
+    k_tables.reply = _k_table(_cal(0, "GFA05", "0.020"), _cal(1, "GFA05", "0.030"))
     await filler.fill(LINKED, [type_id], actor=ACTOR)
     first = types.k_values(type_id)
     assert [(r.extruder, r.k_value, r.source) for r in first] == [
@@ -846,7 +880,7 @@ async def test_a_newer_calibration_replaces_an_imported_one_never_a_person_row(
     assert [r.source for r in types.k_values(type_id)] == ["printer_calibration", "person"]
 
     # The printer recalibrated both: the imported row moves, the person's stands.
-    table.mock(return_value=_k_table(_cal(0, "GFA05", "0.022"), _cal(1, "GFA05", "0.033")))
+    k_tables.reply = _k_table(_cal(0, "GFA05", "0.022"), _cal(1, "GFA05", "0.033"))
     (preview,) = await filler.fill(LINKED, [type_id], actor=ACTOR, refresh=True)
     assert [(r.extruder, r.k_value) for r in preview.k_values] == [(0, Decimal("0.022"))]
     (done,) = await filler.fill(LINKED, [type_id], actor=ACTOR)
@@ -939,20 +973,18 @@ def test_add_k_values_skips_every_key_the_type_has(types: SpoolTypeStore, pg_poo
 
 @respx.mock
 async def test_calibrations_that_disagree_for_one_extruder_are_skipped_with_a_reason(
-    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool
+    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool, k_tables: FakeKTables
 ) -> None:
     """R-6714-14: the table holds one row per printer, extruder and nozzle; two calibrations
     of the filament there that differ (in K or nozzle type) are not guessed between."""
     _h2c(pg_pool)
     type_id = _type(types, pg_pool)
     _presets(types, type_id, ("H2C", "0.4", "GFA05"))
-    respx.get(f"{API}/printers/1/kprofiles/").mock(
-        return_value=_k_table(
-            _cal(0, "GFA05", "0.020", slot=1),
-            _cal(0, "GFA05", "0.030", slot=2),
-            _cal(1, "GFA05", "0.025", slot=3),
-            _cal(1, "GFA05", "0.0250", slot=4),
-        )
+    k_tables.reply = _k_table(
+        _cal(0, "GFA05", "0.020", slot=1),
+        _cal(0, "GFA05", "0.030", slot=2),
+        _cal(1, "GFA05", "0.025", slot=3),
+        _cal(1, "GFA05", "0.0250", slot=4),
     )
 
     (done,) = await filler.fill(LINKED, [type_id], actor=ACTOR)
@@ -965,12 +997,12 @@ async def test_calibrations_that_disagree_for_one_extruder_are_skipped_with_a_re
 
 @respx.mock
 async def test_a_k_table_read_that_fails_is_a_k_reason_and_the_fields_still_fill(
-    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool
+    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool, k_tables: FakeKTables
 ) -> None:
     _h2c(pg_pool)
     type_id = _type(types, pg_pool)
     _presets(types, type_id, ("H2C", "0.4", "GFA05"))
-    respx.get(f"{API}/printers/1/kprofiles/").mock(return_value=httpx.Response(503))
+    k_tables.reply = ApiError(502, "the printer did not answer", code="printer_no_answer")
 
     (done,) = await filler.fill(LINKED, [type_id], actor=ACTOR)
 
@@ -981,17 +1013,15 @@ async def test_a_k_table_read_that_fails_is_a_k_reason_and_the_fields_still_fill
 
 @respx.mock
 async def test_a_k_row_of_another_shape_is_skipped_and_counted_the_rest_import(
-    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool
+    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool, k_tables: FakeKTables
 ) -> None:
-    """#6856: the K table is read row by row, as Bambuddy's spools are; a row that does not
+    """#6856, #7604: the printer's K table is read entry by entry; an entry that does not
     validate is left out, and ``k_reason`` says how many were."""
     _h2c(pg_pool)
     type_id = _type(types, pg_pool)
     _presets(types, type_id, ("H2C", "0.4", "GFA05"))
     bad = _cal(1, "GFA05", "0.030") | {"extruder_id": "left"}
-    respx.get(f"{API}/printers/1/kprofiles/").mock(
-        return_value=_k_table(_cal(0, "GFA05", "0.020"), bad, {"slot_id": "x"})
-    )
+    k_tables.reply = _k_table(_cal(0, "GFA05", "0.020"), bad, {"cali_idx": "x"})
 
     (done,) = await filler.fill(LINKED, [type_id], actor=ACTOR)
 
@@ -1001,35 +1031,28 @@ async def test_a_k_row_of_another_shape_is_skipped_and_counted_the_rest_import(
 
 @respx.mock
 async def test_only_printers_of_the_preset_model_are_asked_once_per_nozzle(
-    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool
+    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool, k_tables: FakeKTables
 ) -> None:
-    _h2c(pg_pool)
-    with pg_pool.connection() as conn:
-        conn.execute(
-            "INSERT INTO printers (id, serial, name, model, bambuddy_printer_id)"
-            " VALUES (gen_random_uuid(), 'TEST0000000X1C1', 'X1C', 'X1C', 2)"
-        )
+    h2c = _h2c(pg_pool)
+    _h2c(pg_pool, "TEST0000000X1C1", "X1C")
     one, two = _type(types, pg_pool, code="ONE"), _type(types, pg_pool, code="TWO")
     _presets(types, one, ("H2C", "0.4", "GFA05"))
     _presets(types, two, ("H2C", "0.40", "GFA05"))
-    h2c = respx.get(f"{API}/printers/1/kprofiles/").mock(
-        return_value=_k_table(_cal(0, "GFA05", "0.020"))
-    )
-    x1c = respx.get(f"{API}/printers/2/kprofiles/").mock(return_value=_k_table())
+    k_tables.reply = _k_table(_cal(0, "GFA05", "0.020"))
 
     done = await filler.fill(LINKED, [one, two], actor=ACTOR, refresh=True)
 
-    assert (h2c.call_count, x1c.call_count) == (1, 0)
+    assert k_tables.calls == [(str(h2c), "0.4")]
     assert [[r.k_value for r in d.k_values] for d in done] == [[Decimal("0.020")]] * 2
 
 
 @respx.mock
 async def test_a_spool_k_value_wins_over_a_calibration_of_the_same_key(
-    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool
+    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool, k_tables: FakeKTables
 ) -> None:
     """R-6714-15: a type with none takes its linked spools' K values first (R-6714-5); the
     printer's calibrations fill only the keys those leave."""
-    _h2c(pg_pool)
+    _h2c(pg_pool, bb_id=1)
     type_id = _type(types, pg_pool)
     _presets(types, type_id, ("H2C", "0.4", "GFA05"))
     spool = FilamentSpoolStore(pg_pool).create(SpoolCreate(type_id=type_id), actor="ann").id
@@ -1043,9 +1066,7 @@ async def test_a_spool_k_value_wins_over_a_calibration_of_the_same_key(
     respx.get(f"{API}/inventory/spools").mock(
         return_value=httpx.Response(200, json=[{"id": 40, "material": "PLA", "k_profiles": [k]}])
     )
-    respx.get(f"{API}/printers/1/kprofiles/").mock(
-        return_value=_k_table(_cal(0, "GFA05", "0.020"), _cal(1, "GFA05", "0.025"))
-    )
+    k_tables.reply = _k_table(_cal(0, "GFA05", "0.020"), _cal(1, "GFA05", "0.025"))
 
     (preview,) = await filler.fill(LINKED, [type_id], actor=ACTOR, refresh=True)
     assert [(r.extruder, r.k_value) for r in preview.k_values] == [
@@ -1066,7 +1087,7 @@ async def test_a_spool_k_value_wins_over_a_calibration_of_the_same_key(
     ]
 
     # The calibration changed since the refresh: refused, as a spool's is (R-6714-g).
-    respx.get(f"{API}/printers/1/kprofiles/").mock(return_value=_k_table(_cal(1, "GFA05", "0.026")))
+    k_tables.reply = _k_table(_cal(1, "GFA05", "0.026"))
     types.set_k_values(type_id, [], actor="ann")
     with pytest.raises(ProfileChangedError, match="K values"):
         await filler.apply(LINKED, type_id, {}, actor=ACTOR, k_values=shown)

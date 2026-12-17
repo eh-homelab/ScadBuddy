@@ -40,6 +40,7 @@ import { type LineRedactor, lineRedactor } from './redactLines.js'
 import { TOOL_SEARCH, type ToolSearchMode, toolSearchEnv } from './toolSearch.js'
 import type { SystemPromptBase } from '../sessions/turnSettings.js'
 import type { BrowserGuard } from '../browser/guard.js'
+import type { HttpOriginGuard } from './httpOrigins.js'
 import type { BuiltInPolicy } from '../plugins/builtInTools.js'
 import type { HarnessPlugin } from '../plugins/forwarder.js'
 import { harnessToolName, pluginTierResolver, toolPrefix } from '../plugins/registry.js'
@@ -213,6 +214,11 @@ export type HarnessRun = {
    */
   browser?: BrowserGuard
   /**
+   * The allow list's input guard on http_request (#1682, httpOrigins.ts): a GET or HEAD to a
+   * URL off the list is outward. Unset while http_request's access is a tier.
+   */
+  httpOrigins?: HttpOriginGuard
+  /**
    * Settings › Tools & plugins' overrides of the built-in tools (#1953,
    * plugins/builtInTools.ts): raised tiers, applied over every other tier
    * here, and disabled tools, put in `disallowedTools`.
@@ -329,9 +335,10 @@ export class PluginConfigError extends Error {
  *   0.3.283 and 0.3.287), the Streamable HTTP transport (spec D5); `'sse'` is
  *   the legacy transport D5 rejects and is never produced. The URL is the
  *   loopback forwarder's, and no header is configured: the forwarder adds the
- *   plugin's own. The SDK passes this config on Claude Code's argv
- *   (`--mcp-config`, sdk.mjs 0.3.283 and 0.3.287), where the forwarder token is
- *   all there is to see.
+ *   plugin's own. The SDK passes this config to Claude Code in its
+ *   `initialize` control request on stdin, not on argv (SDK 0.3.340,
+ *   `test/plugins.e2e.test.ts`), where the forwarder token is all there is to
+ *   see.
  * - `alwaysLoad: true`: "all tools from this server are always included in
  *   the prompt and never deferred behind tool search, except a tool the server
  *   itself lists with _meta anthropic/alwaysLoad set to false ... true also
@@ -504,9 +511,11 @@ function buildHarness(run: HarnessRun): { options: Options; stderr: LineRedactor
   const confine = run.nativeTools?.length
     ? confineGuard(run.cwd, sdkSessionId === undefined ? undefined : { configDir: claudeConfigDir(run.paths), sessionId: sdkSessionId })
     : undefined
+  const httpOrigins = run.httpOrigins
   const guard: InputGuard | undefined =
-    confine || browser
-      ? async (name, input) => (await confine?.(name, input)) ?? (browser ? browser.check(name, input) : undefined)
+    confine || browser || httpOrigins
+      ? async (name, input) =>
+          (await confine?.(name, input)) ?? (browser ? await browser.check(name, input) : undefined) ?? (httpOrigins ? httpOrigins.check(name, input) : undefined)
       : undefined
   const permission = makeCanUseTool(tierOf, run.onDecision, gate, guard, run.prepareApproval, run.live)
   const abort = new AbortController()

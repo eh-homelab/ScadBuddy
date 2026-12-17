@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/jsonv"
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 // The validator: backend/scadbuddy/agent_data/gate_validate.py (a port of the agent's

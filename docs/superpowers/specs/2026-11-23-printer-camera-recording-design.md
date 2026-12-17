@@ -40,16 +40,85 @@ Why:
   2026-11-24 from the dev host with `openssl s_client -connect 172.16.0.187:<port> | openssl
   x509 -outform DER | sha256sum`. So the relay's `sourceFingerprint` (the LAN link's stored
   `cert_sha256`) matches.
-- **Resolution: 1080p**, from the H2C's own LAN report (`ipcam.resolution`,
-  `.claude/skills/h2c-print-from-scadbuddy/evals/decode-mapping-from-printer-report/files/printer-report-boys1.json:952`).
-- **Not measured yet:** the H2C stream's codec, frame rate, bitrate, keyframe
-  interval, whether it has audio, and how many RTSP clients the printer accepts at one time.
-  The X1 family sends H.264; the H2C is expected to do the same. Phase 0 measures all of
-  these with `ffprobe` and writes them here, with the date and the method.
-- At 2 to 4 Mbit/s, one printer makes about 20 to 45 GB a day. Phase 0 replaces this
-  estimate with the measured bitrate.
-- **Phase 0 has not run yet** (2026-11-24): the stream facts listed as not measured above
-  are still not measured. The phase 1 code assumes H.264 and copies it, with no re-encode.
+- The H2C's LAN report says `ipcam.resolution` `"1080p"`
+  (`.claude/skills/h2c-print-from-scadbuddy/evals/decode-mapping-from-printer-report/files/printer-report-boys1.json:952`),
+  and the H3C's report says the same (prod's `printer_reports`, read 2026-12-14). The stream
+  itself is 1680×1080 (below).
+
+### The stream (phase 0, #7327)
+
+Measured 2026-12-14. The live stream: `ffprobe -rtsp_transport tcp` on the H2C's RTSPS URL
+from the dev host (ffmpeg 6.1.1, the access code from 1Password), then a 60 s
+`ffmpeg -c copy` of it read with `ffprobe -show_packets`. The recordings: segments of the H2C
+(3DP-31B-598) and the H3C (3DP-32X-898) from 2026-12-13 and 2026-12-14, fetched from the
+camera bucket with a recorder pod's own key (`kubectl exec`, read only) and read with
+`ffprobe`. The live stream and the segments of both printers gave the same values:
+
+- **Codec:** H.264, High profile, level 4.1, yuv420p, progressive. No B-frames
+  (`has_b_frames=0`), one reference frame. So DTS equals PTS, and the phase 1 copy with no
+  re-encode holds.
+- **Resolution:** 1680×1080, not 1920×1080.
+- **Frame rate:** 30 fps (`r_frame_rate=30/1`; the 60 s copy held 1805 frames).
+- **Keyframe interval:** 30 frames, 0.998 s. Each 4.991 s segment has 5 keyframes.
+- **Audio:** none. The session's SDP and each segment have one stream, the video.
+- **Bitrate:** 2.00 Mbit/s for the H2C's 60 s copy, and 2.00 to 2.02 Mbit/s in its
+  segments. The H3C's segments were 1.65 to 1.89 Mbit/s.
+- **Growth per day:** read-only SQL on prod's `camera_segments`, `sum(bytes)` and
+  `sum(duration_ms)` per UTC day. From 2026-11-28 to 2026-12-13, the H2C recorded 21.2 to
+  21.7 GB a day at 2.01 Mbit/s. The H3C recorded 13.2 GB in 15.5 h on 2026-12-13, its first
+  day, at 1.90 Mbit/s. So a printer adds about 21 GB a day, and about 150 GB at the default
+  retention of 7 days (§6.6).
+- **RTSP clients:** the H2C accepts at least nine sessions at once. Beside the relay's pull,
+  the dev host opened 8 RTSPS sessions (`ffmpeg -c copy -f null` with `-progress`), one
+  every 18 to 20 s from 09:09:10 UTC, and each one received video until all were stopped
+  together at 09:11:43. No session was refused, so the limit, if there is one, was not
+  reached. Each session adds about 2 Mbit/s of the printer's uplink.
+- **A closed session can silence another.** Three times that day (09:00:42, 09:11:43 and
+  09:15:14 UTC) the relay's pull of the H2C stopped receiving media right after dev-host
+  sessions closed. The relay's controller logged `got no bytes for 30 s; restarting it`, and
+  the H2C's recording had a gap of 38 to 48 s each time, while the H3C's had none. Once
+  (09:14:50) a dev-host session closed and the other dev-host session kept receiving. So it
+  does not happen at every close. #10491 tracks a shorter wait than `SILENT_SECONDS`.
+- The check of recording gaps during these tests was confounded: from about 07:00 UTC that
+  day both printers had 20 to 40 gaps an hour from the relays' lease handovers (#10482). The
+  gaps above are the ones only the H2C had, each right after a close.
+
+### Timelapse parking (phase 0, §6.5)
+
+Read 2026-12-14 from prod, with no new print:
+
+- **The H2C's prints start with `timelapse` on.** ScadBuddy's remembered option for the H2C
+  is `timelapse: true` (`GET /api/v1/settings/print-options`, its `printers` scope), and the
+  H2C's last LAN report has `ipcam.timelapse` `"enable"` (`printer_reports`). Bambuddy holds
+  the printer's own timelapse (`video_<date>.mp4`) for archives 360, 361, 362, 383, 384, 385
+  and 387 (`GET /api/v1/prints/{id}?printer_media=true`).
+- **The printer parks the toolhead for its own frames.** Archive 383 (2026-12-08, 525
+  layers, 15.1 h) has a printer timelapse of 564 frames, 1680×1080 at 24 fps, 10.1 MB. In
+  each of the 12 frames sampled across it, the toolhead is at the back of the chamber,
+  behind the print. So leaving the printer's own recording on costs about 10 MB of printer
+  storage for a 15 h print.
+- **In ScadBuddy's recording the park is short.** Method: the recording of archive 383 from
+  06:00:03 to 06:06:03 UTC (72 segments, no gap), at 10 fps, scaled to 168×108 grey, each
+  frame compared with every frame of the printer's timelapse by mean squared difference.
+  The median frame scored 966. Close matches (under 150) came only from 06:04:22 to
+  06:04:52, in runs of 0.1 to 0.5 s, and those frames show the toolhead at the back. So the
+  toolhead stays at the park position for half a second or less, and the activity should pick
+  the frame inside that run, not at a fixed time after the report's layer change.
+- **The park comes 11.0 to 13.4 s after the report's layer change** (measured 2026-12-14,
+  #7331). Method: the H2C's print "(Profile)Santas-butter" (recording
+  `261c5698-4323-45dd-ad74-a076585200f4`, 12:55 to 13:41 UTC), whose layer changes
+  `print_recording_layers` holds with the time of the first report that showed each. For
+  the 12 layer changes from 13:06:01 to 13:10:27 UTC (layers 357 to 368, about 24 s apart),
+  the 61 segments from 13:05:59 to 13:11:00 were read from the camera bucket in a recorder
+  pod, and `backend/scadbuddy/camera/timelapse.py` `choose` picked a parked frame in each
+  window: 11.8, 11.1, 11.5, 11.6, 11.9, 11.0, 11.0, 11.6, 11.3, 12.0, 12.1 and 13.4 s after the
+  change (with a 15 s window; with 25 s, the same within 0.2 s). Each pick was checked by
+  eye at full size: the toolhead is at the back of the chamber, as in the printer's own
+  frames, and a frame 0.5 s after the change shows it over the print. So the activity looks
+  up to `PARK_WINDOW_MS` (25 s) after each change, cut at the next change.
+- **Not measured: parking with the printer's own recording off.** Every print above had
+  `timelapse` on. Whether the H2C parks when the print asks for parking but the printer
+  records nothing needs a print with that setting.
 
 ### MediaMTX v1.21.4 (phase 1)
 
@@ -297,8 +366,11 @@ would rebuild the same parts.
 ### 6.3 Segments and the index
 
 - **Format:** fMP4, H.264 copied unchanged. A segment is cut at a keyframe. The target
-  length is 4 seconds (tune it after phase 0 measures the keyframe interval). Each segment
-  file MediaMTX writes starts with its own init (`ftyp` + `moov`), D15.
+  length is 4 seconds. The keyframe interval is 0.998 s (§2), so 4 intervals fall just short
+  of 4 s, and MediaMTX cuts at the fifth: prod's segments are 4.991 s long. That length
+  needs no change. A cut lands within 1 s of any wanted time, which is all the per-print
+  video and the timelapse need. Each segment file MediaMTX writes starts with its own init
+  (`ftyp` + `moov`), D15.
 - **Object keys:** `<prefix>/camera/<printer_id>/<yyyy>/<mm>/<dd>/<HHMMSS.ffffff>.mp4`,
   the segment's start in UTC.
 - **Index table** `camera_segments`: `printer_id`, `started_at` (wall-clock time of the
@@ -345,6 +417,23 @@ would rebuild the same parts.
   bytes. Their lifetime is longer than a typical viewing (the builder chooses it; a
   playlist is built on each request, so an expired one is fixed by a reload).
 - **Player:** hls.js in the browser (Safari plays HLS natively).
+- As built (#7329, part one): the tables, the start and end from the report write, the
+  layers, the links, `print.recording.ended`, a backfill and the reads.
+  `docs/features/printer-cameras.md` "Print recordings".
+- As built (#7329, part two): the playlists (a recording's, and the rewind over any range of
+  a printer's footage), the produce and the delete routes, the lead and tail settings, the
+  player, the rewind under the live camera and the recordings' pages. The segment URLs are
+  presigned by the recorders' `camera`-queue activity, so the bucket keys stay in the
+  recorder pods (D10). The activity's request and answer are sealed under a key only core
+  and the recorders hold, because any client of the Temporal namespace (the render worker
+  among them) can start or read it. `docs/features/printer-cameras.md` "Playback and rewind".
+- As built (#10489, #10490, 2026-12-14): the `print-video` flow with its trigger on
+  `print.recording.ended` and the setting `camera_builtin_flows` (§6.4a), and the MP4
+  download: the recorders' activity `camera_export`, sealed as `camera_presign` with its own
+  associated data, remuxes the segments into one file in the camera bucket per set of
+  segments, kept for a day, and answers a presigned GET of it. ffmpeg is in the
+  `camera-recorder` image, the one that holds the bucket keys. `docs/features/printer-cameras.md`
+  "Print recordings" and "Playback and rewind".
 - **Download:** a print's video can be downloaded as one MP4. The API starts a
   `camera`-queue activity that builds it with a remux (`ffmpeg -c copy`), not a re-encode.
 
@@ -428,7 +517,24 @@ H2C:
 - the time between the layer change in the report and the toolhead at its park position, so
   the frame is taken at the right moment.
 
+Phase 0's results are in §2 "Timelapse parking". The printer parks with `timelapse` on,
+and its own video costs about 10 MB for a 15 h print. In ScadBuddy's recording the park
+lasts half a second or less, and comes 11.0 to 13.4 s after the report's layer change (#7331).
+The first point is not measured yet; §2 names the print that measures it.
+
 Without parking, the timelapse still works, but the toolhead is in each frame.
+
+As built (#7331, 2026-12-14): the frame is found in the footage, not at a fixed delay. For
+each layer change the recorders' activity `camera_timelapse` samples the window after it
+at 10 fps as small grey frames, keeps its stillest frames, finds the park's look as the
+still frame nearest the other layer changes' still frames, and takes the still frame
+nearest that look when it is clearly nearer than the window's usual frames; else the frame
+nearest the change (`backend/scadbuddy/camera/timelapse.py`). It encodes with libx264 at
+`camera_timelapse_fps` in the recorder pod, which holds the bucket keys. Core's workflow
+`PrintTimelapse` runs the steps, keeps the file as a blob and attaches it with role
+`timelapse`; an order attempt with a print recording copies that and pulls no printer
+timelapse. Every step takes only the recording's id and the run's id and reads the rest
+from rows core wrote. `docs/features/printer-cameras.md` "Timelapses".
 
 If parking needs the print's `timelapse` flag (designer's call, owner to check): ScadBuddy
 starts its own prints with `timelapse` on, as a remembered print option with a toggle
@@ -467,6 +573,11 @@ keeps everything.
   rows whose objects are gone; the next pass deletes those rows. An object that is already
   gone is not an error. The orphan pass lists objects under `camera/` older than one day
   that have no row and deletes them.
+  As built (#7333, 2026-12-14): the sweep runs in Go core (`tools/go/core/internal/camerafootage`)
+  on two Temporal Schedules of its own, not in `Housekeeping`, because the index's SQL belongs to
+  the CRUD service and new backend work is Go (#7667). Core asks the recorders, which alone hold
+  the bucket's keys, to delete and list through the sealed activities `camera_delete` and
+  `camera_list` (`docs/features/printer-cameras.md` "Footage retention").
 - Deleting a print releases its segments to the unused-footage rule.
 
 ### 6.7 Live view
@@ -477,7 +588,10 @@ keeps everything.
   the session and then proxies the WHEP exchange; the media goes over WebRTC.
 - **Needs measuring in phase 3:** whether WebRTC's UDP media reaches the browser from the
   cluster. If it does not, the fallback is LL-HLS through the same proxy (1 to 2 seconds of
-  delay). The builder measures it and picks.
+  delay). The builder measures it and picks. Measured 2026-12-14 (#8210): from a browser on
+  the LAN it does, over UDP 8189 to the edge pod's own LoadBalancer address; the player
+  keeps LL-HLS as its fallback. Method and timings: `docs/features/printer-cameras.md`,
+  "Measured on prod".
 - The existing camera dialog (`frontend/src/components/prints/NowPrinting.tsx:416`) moves
   to the new source. The Bambuddy MJPEG routes stay until the dashboard design removes
   them.
@@ -502,8 +616,8 @@ keeps everything.
 - The relay's RTSP port needs a read credential (an in-cluster secret) and a network policy
   that admits only the recorders and the edge. MediaMTX's control and metrics ports listen
   on localhost only in every part. The edge's HTTP port (WHEP signalling and LL-HLS)
-  admits only the API's proxy. Its WebRTC media port must be reachable from browsers;
-  how (UDP, or TCP through the cluster's ingress) is phase 3's measurement (§6.7).
+  admits only the API's proxy. Its WebRTC media port must be reachable from browsers:
+  as built, UDP 8189 on one LoadBalancer address per edge pod, on the LAN (§6.7).
 
 ### 6.9 Operation
 
@@ -538,7 +652,8 @@ keeps everything.
   - **B.** A plus a standby relay with a lease that does not pull. A relay failure then
     leaves a gap of about 5 to 15 seconds. Can be added later.
   - **C.** Two relays, both pulling (hot-hot). No gap from a relay failure, but it needs
-    the printer to accept two clients; phase 0 measures that.
+    the printer to accept two clients. Phase 0 measured that the H2C accepts at least nine
+    sessions, but a closed session can silence another (§2).
   - **One pod doing everything** (the first draft) was replaced: every deploy left a gap.
 - **B. Our own ingest worker** (Go or Rust, one ffmpeg remux per printer) that writes the
   segments directly. Full control, but we would build the fan-out, the reconnects, the live
@@ -615,7 +730,9 @@ By the owner, 2026-11-23 (later):
 
 0. **Measure.** `ffprobe` the H2C stream: codec, profile, resolution, frame rate, bitrate,
    keyframe interval, audio. Count the RTSP clients it accepts. Measure the timelapse
-   parking (§6.5). Write the results into §2 with the date and method.
+   parking (§6.5). Write the results into §2 with the date and method. Done 2026-12-14
+   (#7327), except parking with the printer's own recording off, which needs a print (§2
+   "Timelapse parking"). The park's delay after the layer change was measured with #7331.
 1. **Record.** The relay (MediaMTX plus its controller) and the recorders (leader and
    standby with leases, the handover from the buffer), the `crud.camera` and
    `crud.camera-relay` credentials and their routes, the change stream

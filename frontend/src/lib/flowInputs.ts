@@ -119,6 +119,37 @@ function itemEnumOf(options: unknown): { itemEnum?: (string | number)[] } {
   return itemEnum.length > 0 ? { itemEnum } : {}
 }
 
+/** #8532 — a last part of a field's name that is a unit: `weight_g` reads "Weight (g)". */
+const UNITS: Readonly<Record<string, string>> = {
+  g: 'g',
+  kg: 'kg',
+  mm: 'mm',
+  cm: 'cm',
+  m: 'm',
+  ml: 'ml',
+  s: 's',
+  ms: 'ms',
+  min: 'min',
+  h: 'h',
+  c: '°C',
+  pct: '%',
+}
+
+/**
+ * #8532 — a field's name as a person reads it, for a field with no `title`: `_` and `-`
+ * as spaces, the first letter upper, and a last part that is a unit in brackets
+ * (`weight_g` is "Weight (g)", `nozzle_temp_c` is "Nozzle temp (°C)"). The answer keeps the name.
+ */
+export function readableName(name: string): string {
+  const parts = name.split(/[_-]+/).filter(Boolean)
+  if (parts.length === 0) return name
+  const last = parts[parts.length - 1]!.toLowerCase()
+  const unit = parts.length > 1 ? UNITS[last] : undefined
+  const words = (unit ? parts.slice(0, -1) : parts).join(' ')
+  const text = words.charAt(0).toUpperCase() + words.slice(1)
+  return unit ? `${text} (${unit})` : text
+}
+
 /** The schema's inputs, in its order; none for a flow without one. */
 export function inputFields(schema: unknown): InputField[] {
   if (!isObject(schema) || !isObject(schema['properties'])) return []
@@ -138,7 +169,7 @@ export function inputFields(schema: unknown): InputField[] {
         type: type as InputType,
         ...(type === 'array' ? { itemType: itemType ?? 'string' } : {}),
         ...(type === 'array' && isObject(items) ? itemEnumOf(items['enum']) : {}),
-        label: typeof prop['title'] === 'string' && prop['title'] ? prop['title'] : name,
+        label: typeof prop['title'] === 'string' && prop['title'] ? prop['title'] : readableName(name),
         ...(typeof prop['description'] === 'string' ? { description: prop['description'] } : {}),
         required: required.has(name),
         ...('default' in prop ? { default: prop['default'] } : {}),
@@ -163,7 +194,7 @@ export function undrawnFields(schema: unknown): string[] {
   const drawn = new Set(inputFields(schema).map((field) => field.name))
   return Object.entries(schema['properties']).flatMap(([name, prop]) => {
     if (drawn.has(name)) return []
-    return [isObject(prop) && typeof prop['title'] === 'string' && prop['title'] ? prop['title'] : name]
+    return [isObject(prop) && typeof prop['title'] === 'string' && prop['title'] ? prop['title'] : readableName(name)]
   })
 }
 
@@ -224,11 +255,26 @@ export function itemLines(text: string): { line: number; text: string }[] {
   return text.split('\n').flatMap((item, i) => (item.trim() === '' ? [] : [{ line: i + 1, text: item }]))
 }
 
-/** The form at each input's default: an array one item per line. */
+/**
+ * #8532 — whether the form is one confirm field and nothing else, drawn or not: its own large
+ * button then sends the form. `undrawn` counts the schema's fields the form cannot draw.
+ */
+export function confirmAlone(fields: readonly InputField[], undrawn: number): boolean {
+  const [only] = fields
+  return fields.length === 1 && undrawn === 0 && only!.type === 'boolean' && only!.widget === 'confirm'
+}
+
+/**
+ * The form at each input's default: an array one item per line. A required confirm with no
+ * default starts unpicked (`''`), so the person picks Yes or No (#10683).
+ */
 export function initialValues(fields: InputField[]): InputValues {
   return Object.fromEntries(
     fields.map((field) => {
-      if (field.type === 'boolean') return [field.name, field.default === true]
+      if (field.type === 'boolean') {
+        const unpicked = field.widget === 'confirm' && field.required && field.default == null
+        return [field.name, unpicked ? '' : field.default === true]
+      }
       if (field.default === undefined || field.default === null) return [field.name, '']
       if (Array.isArray(field.default)) return [field.name, field.default.map(String).join('\n')]
       if (isDateTime(field)) return [field.name, localInput(String(field.default))]
@@ -283,7 +329,10 @@ export function toInputs(
   for (const field of fields) {
     const raw = values[field.name]
     if (field.type === 'boolean') {
-      inputs[field.name] = raw === true
+      // An unpicked confirm is sent only once picked (#10683).
+      if (raw === '') {
+        if (field.required) errors[field.name] = 'Required'
+      } else inputs[field.name] = raw === true
       continue
     }
     const text = typeof raw === 'string' ? raw : ''

@@ -186,6 +186,54 @@ describe('Markdown', () => {
     expect(screen.getByRole('link', { name: 'b' })).toHaveAttribute('href', 'https://example.org')
   })
 
+  // #10366, as the app's TaskText: a mark in a link's address does not end the emphasis
+  // around the link, and an address may hold one level of parentheses.
+  it.each([
+    ['_see [the labels](https://sb.example/a_b)_', 'https://sb.example/a_b'],
+    ['*see [the labels](https://sb.example/a*b)*', 'https://sb.example/a*b'],
+    ['**see [the labels](https://sb.example/a*b)**', 'https://sb.example/a*b'],
+  ])('keeps a link whole inside emphasis: %s', (text, href) => {
+    const { container } = render(<Markdown text={text} />)
+    const link = screen.getByRole('link', { name: 'the labels' })
+    expect(link).toHaveAttribute('href', href)
+    expect(link.closest('em, strong')).not.toBeNull()
+    expect(container.textContent).toBe('see the labels')
+  })
+
+  it('keeps a link whole when an emphasis mark before it never closes', () => {
+    const { container } = render(<Markdown text="_see [the labels](https://sb.example/a_b)" />)
+    expect(screen.getByRole('link', { name: 'the labels' })).toHaveAttribute('href', 'https://sb.example/a_b')
+    expect(container.querySelector('em')).toBeNull()
+  })
+
+  it('takes one level of parentheses in a link address', () => {
+    const { container } = render(<Markdown text="[the part](https://sb.example/a_(b))." />)
+    expect(screen.getByRole('link', { name: 'the part' })).toHaveAttribute('href', 'https://sb.example/a_(b)')
+    expect(container.textContent).toBe('the part.')
+  })
+
+  it('keeps an image with an empty alt whole inside emphasis', () => {
+    const { container } = render(<Markdown text="_see ![](/api/v1/jobs/j1/views/a_b.png)_" />)
+    const img = container.querySelector('img')
+    expect(img).toHaveAttribute('src', '/api/v1/jobs/j1/views/a_b.png')
+    expect(img?.closest('em')).not.toBeNull()
+    expect(container.textContent).toBe('see ')
+  })
+
+  it('keeps a bare [](…) inside emphasis whole, as plain text (#10496)', () => {
+    const { container } = render(<Markdown text="_x [](https://h/a_b)_" />)
+    expect(screen.queryByRole('link')).toBeNull()
+    const em = container.querySelector('em')
+    expect(em?.textContent).toBe('x [](https://h/a_b)')
+    expect(container.textContent).toBe('x [](https://h/a_b)')
+  })
+
+  it('leaves a link whose address has an unclosed parenthesis as text', () => {
+    const { container } = render(<Markdown text="[a](https://sb.example/a(b)" />)
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(container.textContent).toBe('[a](https://sb.example/a(b)')
+  })
+
   it('treats an unclosed fence mid-stream as code to the end', () => {
     expect(parseBlocks('text\n```\ncube(')).toEqual([
       { kind: 'para', text: 'text' },

@@ -792,12 +792,19 @@ def test_a_late_reaped_server_is_no_longer_counted(
         assert _wait_until(lambda: not unreaped)
 
 
+#: The watchdog's bound in `test_a_reused_request_id_is_still_watched`: room for the 0.3 s
+#: ``delay`` reply on a loaded runner, where 1 s was not enough (#10616).
+REUSED_ID_TIMEOUT = 5.0
+
+
 def test_a_reused_request_id_is_still_watched(
     client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two requests in flight under one id: the first reply leaves the second watched."""
+    """Two requests in flight under one id: the first reply leaves the second watched.
+    The watchdog's bound is many times the ``delay``, so a slow runner's late reply still
+    lands before it, and only the ``hang`` is ended (#10616)."""
     with client.websocket_connect(f"/api/v1/models/{model}/lsp") as session:
-        _initialize_then_watch(session, monkeypatch)
+        _initialize_then_watch(session, monkeypatch, timeout=REUSED_ID_TIMEOUT)
         session.send_json(
             {"jsonrpc": "2.0", "id": 2, "method": "delay", "params": {"seconds": 0.3}}
         )

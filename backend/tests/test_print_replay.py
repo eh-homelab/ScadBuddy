@@ -90,6 +90,12 @@ prod before it, by the build of a83553b30 (workflow ``print-1e3d8e87…``, run
 print: the run succeeds queued, and its sequence waits the print out and for a cleared
 plate, then starts it), both histories.
 
+``BLOCKS_PATCH`` (#9889) records a sequence's waits as blocks of the run. Recorded by the
+patched one (``tests/test_print_native_workflow.py``
+``test_a_plate_clear_wait_records_an_open_block_then_answered``, #9927):
+``lan_block_answered`` (two copies, the wait for a cleared plate opened as a block and
+ended ``answered`` by the confirmation that names it), both histories.
+
 Recorded on temporalio 1.36.0, which runs a workflow task's activation jobs in one batch
 (workflow logic flag 2), by the workflow as #6929 left it (``SCADBUDDY_RECORD_HISTORIES=1``
 runs the recording below; #7377): ``cancelled_during_check_136`` (a cancel while
@@ -175,6 +181,7 @@ CANCEL_NAMES = ["cancelled_during_check_136", "cancelled_during_insert_136"]
         "lan_run_holds",
         "lan_refused_busy",
         "lan_queued_busy",
+        "lan_block_answered",
         *CANCEL_NAMES,
     ],
 )
@@ -193,6 +200,7 @@ async def test_print_run_replays_its_recorded_history(name: str) -> None:
         "lan_plate_clear",
         "lan_run_holds",
         "lan_queued_busy",
+        "lan_block_answered",
     ],
 )
 async def test_lan_sequence_replays_its_recorded_history(name: str) -> None:
@@ -256,6 +264,24 @@ async def test_an_unpatched_history_records_no_blocks() -> None:
     updates = [args[0] for name, _, args in activities if name == PRINT_LAN_UPDATE_ACTIVITY]
     assert updates and all(isinstance(update, LanUpdateInput) for update in updates)
     assert all(update.result.blocks == [] for update in updates)
+
+
+async def test_a_patched_history_replays_its_block_opened_then_answered() -> None:
+    """#9927: ``lan_block_answered``, recorded under ``BLOCKS_PATCH``, writes its block on
+    replay as it recorded it: open while the sequence waits, then ended ``answered``."""
+    text = (SEQUENCE_HISTORIES / "lan_block_answered.json").read_text()
+    scheduled = Scheduled()
+    replayer = Replayer(
+        workflows=[LanSequenceWorkflow],
+        data_converter=pydantic_data_converter,
+        interceptors=[scheduled],
+    )
+    await replayer.replay_workflow(WorkflowHistory.from_json("print-lan-block-answered", text))
+    updates = [
+        args[0] for name, _, args in scheduled.activities if name == PRINT_LAN_UPDATE_ACTIVITY
+    ]
+    hows = [[block.how for block in update.result.blocks] for update in updates]
+    assert [None] in hows and hows[-1] == ["answered"], hows
 
 
 async def test_a_1061_cancel_left_unhandled_takes_the_patched_branch() -> None:

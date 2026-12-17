@@ -142,3 +142,32 @@ describe('needsYouItems: a flow task that notifies (#9889)', () => {
     expect(needsYouItems([], null, [], [], [], [], [], [task('t2', { notify: false })])).toEqual([])
   })
 })
+
+// #8527 — a request a flow run's call parked names the flow, not the assistant.
+describe('useNeedsYouToasts: a flow run\'s request (#8527)', () => {
+  const entry = (id: string, kind: 'question' | 'approval', run?: { id: string; name: string }) => ({
+    id,
+    kind,
+    sessionId: null,
+    tool: 'prompt',
+    text: 'Which shelf?',
+    since: '2026-11-28T08:00:00Z',
+    ...(run ? { run } : {}),
+  })
+
+  it('titles a flow\'s question and approval by the flow, and the assistant\'s by the assistant', () => {
+    for (const one of getToasts()) dismissToast(one.id)
+    const known = new Set<NeedsYouSource>(['agent'])
+    const { rerender } = renderHook(({ items }) => useNeedsYouToasts(items, known), {
+      initialProps: { items: [] as readonly NeedsYouItem[] },
+    })
+    const run = { id: 'run-1', name: 'station-demo' }
+    rerender({ items: needsYouItems([entry('q1', 'question', run), entry('a1', 'approval', run), entry('q2', 'question')], null, []) })
+    expect(getToasts().map((one) => [one.title, one.detail])).toEqual([
+      ['Flow station-demo has a question', 'Flow run station-demo'],
+      ['Flow station-demo needs your approval', 'Flow run station-demo'],
+      ['The assistant has a question', 'prompt'],
+    ])
+    for (const one of getToasts()) dismissToast(one.id)
+  })
+})

@@ -454,6 +454,31 @@ func TestTheEventLogHeadAndGap(t *testing.T) {
 	expect(t, a.do("GET", base+"/events", "").status, 422)
 }
 
+func TestAGrantsApprovalHoldsOnlyWhileItsWholeChainIsInForce(t *testing.T) {
+	a := agentAPI(t)
+	run := uuid()
+	a.sql(`INSERT INTO workflow_definitions (id, name, version, created_by) VALUES ('def-1', 'reads', 1, '{}')`)
+	a.sql(`INSERT INTO workflow_runs (id, definition_id, version, name, status, waiting_on, steps,
+		workflow_id, workflow_run_id, started_by, superseded_run_ids)
+		VALUES ($1, 'def-1', 1, 'n', 'running', '[]', '[]', 'flow-' || $1, 'e1', '{}', '{}')`, run)
+	a.grantRow("g1")
+	a.chainUnder("g1")
+	a.sql(`INSERT INTO workflow_run_decisions (request_id, run_id, workflow_run_id, call_id, kind,
+		outcome, responder, input_hash) VALUES ('flow:r', $1, 'e1', 'c1', 'approval', 'approved',
+		'grant:g1', 'h')`, run)
+	holds := `{"approved":true,"approved_unresolved":true,"by_person":false,"lapsed":false}`
+	lapsed := `{"approved":false,"approved_unresolved":false,"by_person":false,"lapsed":true}`
+	expect(t, a.ok("GET", "/flow-decisions?request_id=flow:r&input_hash=h", "").raw, holds)
+	expect(t, a.ok("GET", "/flow-grants/in-force?grant_id=g1", "").raw, `{"in_force":true}`)
+	for _, lapse := range chainLapses {
+		a.sql(lapse)
+		expect(t, a.ok("GET", "/flow-decisions?request_id=flow:r&input_hash=h", "").raw, lapsed)
+		expect(t, a.ok("GET", "/flow-grants/in-force?grant_id=g1", "").raw, `{"in_force":false}`)
+		a.restoreChain()
+	}
+	expect(t, a.ok("GET", "/flow-grants/in-force?grant_id=g1", "").raw, `{"in_force":true}`)
+}
+
 func TestTheFlowReadsLeaveOutMalformedEntries(t *testing.T) {
 	a := agentAPI(t)
 	run := uuid()

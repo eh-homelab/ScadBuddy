@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -407,6 +408,58 @@ func TestAGrantApprovesOnlyWhileTheBackendsRecordHolds(t *testing.T) {
 		expect(t, a.ok("POST", "/gate/grant", js(grantBody(s, next, "g1", hash64))).raw, `{"granted":false}`)
 		a.sql(`UPDATE flow_grants SET revoked_at = NULL, status = 'approved'`)
 	}
+}
+
+// chainUnder makes grant a child of the root run grant "p", which a trigger's standing grant
+// "st" seeded under its approval "a1": every link of the chain is in force.
+func (a *api) chainUnder(grant string) {
+	a.sql(`INSERT INTO flow_triggers (id, name, definition_id, kind, event, created_by)
+		VALUES ('tr', 'tr', 'def', 'event', '{}'::jsonb, '{}'::jsonb)`)
+	a.sql(`INSERT INTO flow_trigger_grants (id, trigger_id, status, spec, requested_by, expires_at,
+		approval_id) VALUES ('st', 'tr', 'approved', '{}'::jsonb, '{}'::jsonb,
+		now() + interval '1 hour', 'a1')`)
+	a.grantRow("p")
+	a.sql(`UPDATE flow_grants SET standing_grant_id = 'st', standing_approval_id = 'a1' WHERE id = 'p'`)
+	a.sql(`UPDATE flow_grants SET parent_grant_id = 'p' WHERE id = $1`, grant)
+}
+
+// chainLapses are the ways a grant's chain stops being in force while the grant itself is:
+// its parent lapses, the standing grant the root was seeded from does, or the chain never
+// reaches a root (#8203).
+var chainLapses = []string{
+	"UPDATE flow_grants SET revoked_at = now() WHERE id = 'p'",
+	"UPDATE flow_grants SET status = 'declined' WHERE id = 'p'",
+	"UPDATE flow_grants SET expires_at = now() - interval '1 second' WHERE id = 'p'",
+	"UPDATE flow_trigger_grants SET revoked_at = now()",
+	"UPDATE flow_trigger_grants SET expires_at = now() - interval '1 second'",
+	"UPDATE flow_trigger_grants SET approval_id = 'a2'",
+	"UPDATE flow_grants SET parent_grant_id = 'p' WHERE id = 'p'",
+}
+
+// restoreChain puts every link of chainUnder's chain back in force.
+func (a *api) restoreChain() {
+	a.sql(`UPDATE flow_grants SET revoked_at = NULL, status = 'approved',
+		expires_at = now() + interval '1 hour', parent_grant_id = NULL WHERE id = 'p'`)
+	a.sql(`UPDATE flow_trigger_grants SET revoked_at = NULL, expires_at = now() + interval '1 hour',
+		approval_id = 'a1'`)
+}
+
+func TestAGrantApprovesOnlyWhileItsWholeChainIsInForce(t *testing.T) {
+	a := gateAPI(t)
+	s := a.gateSession("running")
+	a.grantRow("g1")
+	a.chainUnder("g1")
+	id := rid(s, "run-1", "toolu_1")
+	a.use("g1", id, s)
+	expect(t, a.ok("POST", "/gate/grant", js(grantBody(s, id, "g1", hash64))).raw, `{"granted":true}`)
+	for i, lapse := range chainLapses {
+		next := rid(s, "run-1", fmt.Sprintf("toolu_lapse%d", i))
+		a.use("g1", next, s)
+		a.sql(lapse)
+		expect(t, a.ok("POST", "/gate/grant", js(grantBody(s, next, "g1", hash64))).raw, `{"granted":false}`)
+		a.restoreChain()
+	}
+	expect(t, a.count(`SELECT count(*) FROM ai_input_responses`), 1)
 }
 
 func TestARevocationWaitsForAGrantUnderItsShareLock(t *testing.T) {

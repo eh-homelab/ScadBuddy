@@ -3,6 +3,8 @@
 import asyncio
 import hashlib
 import itertools
+import re
+import time
 import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any, Literal
@@ -22,7 +24,12 @@ from scadbuddy.crud.projects import RemoteFlowStore
 from scadbuddy.flows.models import TERMINAL, Run, StoredDefinition
 from scadbuddy.flows.store import FlowStore
 from scadbuddy.workflows.flow_tools import FLOW_TOOL_TIER
-from scadbuddy.workflows.project import PROJECT_WORKFLOW, FlowStart, RunFlow
+from scadbuddy.workflows.project import (
+    FIRST_STEP_RETRIES,
+    PROJECT_WORKFLOW,
+    FlowStart,
+    RunFlow,
+)
 
 #: The key a flow approval's input hash is made with in these tests (#2318).
 HASH_KEY = b"\x05" * 32
@@ -207,6 +214,21 @@ def script(*body: str) -> str:
     return "\n".join([*lines, "asyncio.run(main())"])
 
 
+def stopped_until_retried() -> str:
+    """A script the sandbox's watchdog stops on each try before `until`, and that returns
+    'ran' after it (#10346). `until` is the run's start plus every wait of
+    `FIRST_STEP_RETRIES`: the last try starts after those timers, so it always passes the
+    gate, and the first try passes only when it starts that late (#10570)."""
+    until = time.time() + sum(w.total_seconds() for w in FIRST_STEP_RETRIES)
+    return script(
+        "import time",
+        f"if time.time() < {until}:",
+        "    while True:",
+        "        pass",
+        "return 'ran'",
+    )
+
+
 async def history_payloads(client: Client, workflow_id: str) -> bytes:
     """Every payload of the workflow's history, decoded (opened, when sealed), joined: what
     a test reads to check that nothing in it holds an image (#2477)."""
@@ -234,6 +256,13 @@ async def history_payloads(client: Client, workflow_id: str) -> bytes:
     codec = client.data_converter.payload_codec
     decoded = await codec.decode(found) if codec is not None else found
     return b"\n".join(p.data for p in decoded)
+
+
+async def stops(flows: Flows, run_id: str) -> set[bytes]:
+    """The tries of the run's script that the sandbox's watchdog stopped: the harness's
+    marker per stopped step."""
+    payloads = await history_payloads(flows.client, f"flow-{run_id}")
+    return set(re.findall(rb"code-mode/timed-out/[0-9a-f-]+/[0-9]+", payloads))
 
 
 #: The agent's tables a parent's tiers are read from (#2482), as far as the backend

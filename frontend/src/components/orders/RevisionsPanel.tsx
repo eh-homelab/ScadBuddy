@@ -27,11 +27,14 @@ const REVISION_ROLES: OrderAttachmentRole[] = ['render', 'test_print']
 const ANSWER_LABELS = { accepted: 'Accepted', changes_requested: 'Changes requested', superseded: 'Superseded' } as const
 const OUTCOMES: Record<Fulfilment['outcome'], string> = { unknown: 'in progress', succeeded: 'succeeded', failed: 'failed', partial: 'partial' }
 
+/** The refusal of a send with no file: it stops holding once the revision has one (#8700). */
+const EMPTY_REVISION = 'Add a render or photo first: a revision is sent with at least one attachment.'
+
 /** Saying why a send is refused, in the shop's words; any other refusal is the backend's. */
 function sendRefusal(error: unknown): string {
   switch (refusalSlug(error)) {
     case 'revision_empty':
-      return 'Add a render or photo first: a revision is sent with at least one attachment.'
+      return EMPTY_REVISION
     case 'revision_not_quoted':
       return 'This item is approved together: quote it before sending its design.'
     default:
@@ -68,6 +71,9 @@ export function RevisionsPanel({
 
   const revisions = [...item.revisions].sort((a, b) => b.number - a.number)
   const newest = revisions[0]
+  // The empty-send refusal no longer holds once the newest revision has a file (#8700). It is
+  // cleared, not hidden, so removing that file later does not bring it back (#10594).
+  if (error === EMPTY_REVISION && newest && attachments.some((a) => a.revision_id === newest.id)) setError(null)
   const settled = item.status === 'fulfilled' || item.status === 'cancelled'
   const ended = ENDED.has(order.status)
   // #5349: an item added after acceptance has no accepted price, and still takes revisions.

@@ -18,8 +18,8 @@ export const title = 'Built-in'
 export const order = 10
 export const entries = [
   { title: 'Built-in tools', help: 'Switch each built-in source\'s tools on or off.' },
-  { title: 'AI headless browser', help: 'Where the assistant\'s browser may go.' },
-  { title: 'Opens without asking', help: 'Sites the headless browser may open at once.' },
+  { title: 'AI headless browser', help: 'Where the assistant\'s browser and web requests may go.' },
+  { title: 'Opens without asking', help: 'Sites the headless browser opens, and web requests read, without asking.' },
   { title: 'Never opens', help: 'Sites the headless browser must never open.' },
   { title: 'Approved in chats', help: 'Sites you approved while chatting.' },
   { title: 'This browser’s agent (WebMCP)', help: 'Let this browser’s built-in agent use ScadBuddy tools.' },

@@ -6,6 +6,8 @@ import { createTurnSlot, slotHooks, slotHttpContext, type TurnContext } from '..
 import { type FingerprintParts, TurnRunner } from '../src/sessions/turnRunner.js'
 import { TurnTrace } from '../src/telemetry/turn.js'
 import { harnessTierOf } from '../src/harness/run.js'
+import { HTTP_TOOL, HTTP_TOOL_NAME } from '../src/harness/httpRequest.js'
+import { BUILTIN_SOURCES } from '../src/access/model.js'
 import { TOOL_SEARCH } from '../src/harness/toolSearch.js'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -355,6 +357,18 @@ describe('TurnRunner', () => {
     expect(bound).toEqual([['read', 'write', 'outward'], ['read', 'write', 'outward'], ['read']])
     expect(lowered.run.prepareApproval).toBeDefined()
     expect(lowered.run.prepareApproval).not.toBe(outward.run.prepareApproval)
+  })
+
+  it("gives the run the allow list's http_request guard only while its access is the default (#1682)", async () => {
+    const byMethod = await turnRunnerForTest()
+    const turn = await byMethod.runner.assemble(byMethod.session, byMethod.principal)
+    const guard = turn.run.httpOrigins!
+    expect(await guard.check(HTTP_TOOL_NAME, { url: 'https://makerworld.com/' })).toBeUndefined()
+    expect(await guard.check(HTTP_TOOL_NAME, { url: 'https://example.com/' })).toHaveProperty('outward')
+    const set = await turnRunnerForTest({ access: [{ source: BUILTIN_SOURCES.http, item: HTTP_TOOL, access: 'read', updated_by: 'test' }] })
+    expect((await set.runner.assemble(set.session, set.principal)).run.httpOrigins).toBeUndefined()
+    const off = await turnRunnerForTest({ httpRequest: false })
+    expect((await off.runner.assemble(off.session, off.principal)).run.httpOrigins).toBeUndefined()
   })
 
   it('names every HarnessRun key either in the fingerprint or as per-turn', async () => {

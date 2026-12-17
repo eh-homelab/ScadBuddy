@@ -263,7 +263,7 @@ async def test_only_a_failure_a_retry_can_pass_is_tried_again(no_wait: None) -> 
 class _Bus:
     """An event bus that hands each event to its one listener on the caller's thread."""
 
-    def add_listener(self, listener: Any) -> Any:
+    def add_listener(self, listener: Any, *, opaque: bool = False) -> Any:
         self.listener = listener
         return lambda: None
 

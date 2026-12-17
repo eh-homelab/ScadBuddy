@@ -2,6 +2,8 @@ import { useId, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { USER_ONLY } from '../../agent/dom'
 import { api, ApiError } from '../../api/client'
+import { listTypes } from '../../api/filament'
+import eventKindsJson from '../../api/eventKinds.json' with { type: 'json' }
 import type { FlowGrantSpec, FlowTrigger, FlowTriggerCreate, FlowTriggerFire, Order, OrderItem } from '../../api/types'
 
 import { inputFields, type InputField } from '../../lib/flowInputs'
@@ -23,6 +25,7 @@ import { Spinner } from '../ui/spinner'
 import { Confirm } from './Confirm'
 import { GrantEditor } from './GrantEditor'
 import { useInputs } from './inputsForm'
+import { ScanField } from './widgets/ScanField'
 
 const CHANGED = 'https://scadbuddy.dev/problems/flow-trigger-changed'
 const when = (iso: string) => new Date(iso).toLocaleString()
@@ -41,17 +44,37 @@ function every(seconds: number): string {
 }
 
 type EventTiming = NonNullable<FlowTriggerCreate['event']>
-type EventKind = EventTiming['kind']
 
-const EVENT_TEXT: Record<string, string> = {
-  'render.finished': 'When a render finishes',
-  'model.changed': 'When a model changes',
-  'print.finished': 'When a print finishes',
-  'print.failed': 'When a print fails',
-  'order.changed': "When an order's status changes",
-  'order_item.changed': "When a line item's status changes",
-  'print.blocked': 'When a print is blocked',
-  'print.unblocked': 'When a print is unblocked',
+/** One registered event kind, as `eventKinds.json` (from the API spec's `x-sb-event-kinds`) lists it. */
+interface EventKindEntry {
+  kind: string
+  label: string
+  subjects: string[]
+  matchable: Record<string, string[]>
+  requires_match: string[]
+}
+
+/** The kinds the form offered before the catalog, in that order; the catalog's other kinds follow by label. */
+const OLDER_KINDS: readonly string[] = [
+  'render.finished',
+  'model.changed',
+  'print.finished',
+  'print.failed',
+  'order.changed',
+  'order_item.changed',
+  'print.blocked',
+  'print.unblocked',
+]
+const olderRank = (kind: string) => (OLDER_KINDS.includes(kind) ? OLDER_KINDS.indexOf(kind) : OLDER_KINDS.length)
+// Unchecked: `Triggers.test.tsx` checks the catalog's shape.
+const EVENT_KINDS = (eventKindsJson as unknown as readonly EventKindEntry[])
+  .slice()
+  .sort((x, y) => olderRank(x.kind) - olderRank(y.kind) || x.label.localeCompare(y.label))
+const entryOf = (kind: string) => EVENT_KINDS.find((e) => e.kind === kind)
+/** The kind select's wording: the catalog's "When a print fails" as "A print fails". */
+const choiceText = (label: string) => {
+  const rest = label.replace(/^When /, '')
+  return rest.charAt(0).toUpperCase() + rest.slice(1)
 }
 
 /** The statuses an order event's `match` may list (#4252, orders spec §7.1). */
@@ -76,9 +99,7 @@ const ITEM_STATUSES = [
   'failed',
   'cancelled',
 ] as const satisfies readonly OrderItem['status'][]
-const isOrderEvent = (kind: string) => kind === 'order.changed' || kind === 'order_item.changed'
-const isBlockEvent = (kind: string) => kind === 'print.blocked' || kind === 'print.unblocked'
-const statusText = (status: string) => status.replace('_', ' ')
+const statusText = (status: string) => status.replaceAll('_', ' ')
 
 /** Why a print waits (#9889, backend `BlockReason`): the editor's choice, and a row's short form. */
 const BLOCK_REASONS = [
@@ -89,33 +110,76 @@ const BLOCK_REASONS = [
   { reason: 'other', choice: 'Something else', short: 'something else' },
 ] as const
 const reasonText = (reason: string) => BLOCK_REASONS.find((r) => r.reason === reason)?.short ?? reason
+/** The order a fact's values are shown in; a value not listed follows, as the catalog has it. */
+const VALUE_ORDER: Record<string, readonly string[]> = {
+  status: [...ORDER_STATUSES, ...ITEM_STATUSES],
+  reason: BLOCK_REASONS.map((r) => r.reason),
+}
+function ranked(fact: string, kind: string, values: readonly string[]): string[] {
+  const order: readonly string[] = fact === 'status' && kind === 'order_item.changed' ? ITEM_STATUSES : (VALUE_ORDER[fact] ?? [])
+  const rank = (v: string) => (order.includes(v) ? order.indexOf(v) : order.length)
+  return [...values].sort((x, y) => rank(x) - rank(y))
+}
+/** A fact's value as the editor and a row say it. */
+const valueText = (fact: string, value: string) => (fact === 'reason' ? reasonText(value) : statusText(value))
+const valueChoice = (fact: string, value: string) =>
+  fact === 'reason' ? (BLOCK_REASONS.find((r) => r.reason === value)?.choice ?? statusText(value)) : statusText(value)
+const factLegend = (fact: string) =>
+  fact === 'status'
+    ? 'Only when the status becomes'
+    : fact === 'reason'
+      ? 'Only when the print waits for'
+      : `Only when ${statusText(fact)} is`
+/** What each subject kind names, in the "Narrow by" choice. */
+const SUBJECT_CHOICE: Record<string, string> = {
+  printer: 'A printer',
+  template: 'A model',
+  order: 'Its order',
+  order_item: 'The item itself',
+  spool: 'A spool',
+  spool_type: 'A spool type',
+  location: 'A place',
+}
 /** The editor's "any printer": a Select item needs a value that is not empty. */
 const ANY_PRINTER = 'any'
+const ANY_SPOOL_TYPE = 'any'
+/** Subject kinds the entity picker names (by code); the trigger keeps the row's id. */
+const PICKED = ['spool', 'location']
 
-/** Registry printers' names by id, for the rows of triggers narrowed to one. */
-type PrinterNames = ReadonlyMap<string, string>
+/** Registry printers' and spool types' names by id, for the rows of triggers narrowed to one. */
+type SubjectNames = { printers?: ReadonlyMap<string, string>; spoolTypes?: ReadonlyMap<string, string> }
 
-function subjectText(subject: EventTiming['subject'], printers: PrinterNames): string {
+/** A spool type as the trigger dialog lists it: its code, and its colour's name when it has one. */
+function spoolTypeLabel(t: { code: string; colour_name?: string | null }): string {
+  return t.colour_name?.trim() ? `${t.code} (${t.colour_name.trim()})` : t.code
+}
+
+function subjectText(subject: EventTiming['subject'], names: SubjectNames): string {
   if (!subject?.id) return ''
   if (subject.kind === 'template') return ` (${subject.id})`
-  if (subject.kind === 'printer') return ` (${printers.get(subject.id) ?? 'one printer'})`
+  if (subject.kind === 'printer') return ` (${names.printers?.get(subject.id) ?? 'one printer'})`
+  if (subject.kind === 'spool_type') return ` (${names.spoolTypes?.get(subject.id) ?? 'one spool type'})`
   return ` (${subject.kind.replace('_', ' ')} ${subject.id})`
 }
 
 /** A trigger's timing, as one phrase. */
 function triggerText(
   trigger: Pick<FlowTrigger, 'kind' | 'schedule' | 'event'>,
-  printers: PrinterNames = new Map(),
+  names: SubjectNames = {},
 ): string {
   if (trigger.kind === 'event' && trigger.event) {
-    const statuses = trigger.event.match?.status
-    const reasons = trigger.event.match?.reason
-    const match = statuses?.length
-      ? `: ${statuses.map(statusText).join(', ')}`
-      : reasons?.length
-        ? `: ${reasons.map(reasonText).join(', ')}`
-        : ''
-    return `${EVENT_TEXT[trigger.event.kind] ?? trigger.event.kind}${subjectText(trigger.event.subject, printers)}${match}`
+    const facts = Object.entries(trigger.event.match ?? {}).filter(([, values]) => values.length > 0)
+    const match = facts.length
+      ? ': ' +
+        facts
+          .map(([fact, values]) => {
+            const text = values.map((v) => valueText(fact, v)).join(', ')
+            return fact === 'status' || fact === 'reason' ? text : `${statusText(fact)}: ${text}`
+          })
+          .join('; ')
+      : ''
+    const label = entryOf(trigger.event.kind)?.label ?? trigger.event.kind
+    return `${label}${subjectText(trigger.event.subject, names)}${match}`
   }
   const schedule = trigger.schedule
   if (!schedule) return 'Schedule'
@@ -150,15 +214,23 @@ export function TriggerList({
   onChanged: () => void
   compact?: boolean
 }) {
-  // Printers' names only when a row names a printer (#9889); unread, the row says "one printer".
-  const named = triggers.some((t) => t.event?.subject?.kind === 'printer' && t.event.subject.id)
-  const printers = useAsync(async () => (named ? await api.listPrinters() : []), [named])
-  const names: PrinterNames = new Map((printers.data ?? []).map((p) => [p.id, p.name]))
+  // Names only when a row names a printer (#9889) or a spool type (#10533); unread, the row says
+  // "one printer" or "one spool type".
+  const narrowsTo = (kind: string) => triggers.some((t) => t.event?.subject?.kind === kind && t.event.subject.id)
+  const namesPrinter = narrowsTo('printer')
+  const namesType = narrowsTo('spool_type')
+  const printers = useAsync(async () => (namesPrinter ? await api.listPrinters() : []), [namesPrinter])
+  // Archived types too: a trigger may name a type archived after it was made (#10545).
+  const types = useAsync(async () => (namesType ? await listTypes({ includeArchived: true }) : []), [namesType])
+  const names: SubjectNames = {
+    printers: new Map((printers.data ?? []).map((p) => [p.id, p.name])),
+    spoolTypes: new Map((types.data ?? []).map((t) => [t.id, spoolTypeLabel(t)])),
+  }
   if (triggers.length === 0) return compact ? null : <p className="text-[12.5px] text-muted-foreground">No triggers.</p>
   return (
     <ul aria-label="Triggers" className="flex flex-col gap-2">
       {triggers.map((trigger) => (
-        <TriggerRow key={trigger.id} trigger={trigger} onChanged={onChanged} compact={compact} printers={names} />
+        <TriggerRow key={trigger.id} trigger={trigger} onChanged={onChanged} compact={compact} names={names} />
       ))}
     </ul>
   )
@@ -170,12 +242,12 @@ function TriggerRow({
   trigger,
   onChanged,
   compact,
-  printers,
+  names,
 }: {
   trigger: FlowTrigger
   onChanged: () => void
   compact: boolean
-  printers: PrinterNames
+  names: SubjectNames
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -213,10 +285,10 @@ function TriggerRow({
   }
 
   return (
-    <li data-trigger={trigger.id} aria-label={`Trigger ${triggerText(trigger, printers)}`}>
+    <li data-trigger={trigger.id} aria-label={`Trigger ${triggerText(trigger, names)}`}>
       <Card size="sm" className="gap-1 px-3 text-[12.5px]">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-[13px] font-medium">{triggerText(trigger, printers)}</span>
+          <span className="text-[13px] font-medium">{triggerText(trigger, names)}</span>
           {trigger.version != null && <span className="text-muted-foreground">runs v{trigger.version}</span>}
           {trigger.paused && (
             <Badge variant="secondary">Paused{trigger.paused_reason ? `: ${trigger.paused_reason}` : ''}</Badge>
@@ -346,7 +418,7 @@ function TriggerRow({
             <DialogHeader>
               <DialogTitle>{open === 'attach' ? 'Attach a standing grant' : 'Review the standing grant'}</DialogTitle>
               <DialogDescription>
-                What each run of “{triggerText(trigger, printers)}” may do without asking you, spent across all its runs. At most 30
+                What each run of “{triggerText(trigger, names)}” may do without asking you, spent across all its runs. At most 30
                 days.
               </DialogDescription>
             </DialogHeader>
@@ -444,62 +516,89 @@ function NewTrigger({
   const [cron, setCron] = useState('0 9 * * *')
   const [zone, setZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
   const [event, setEvent] = useState('render.finished')
+  // The id a subject is narrowed to (a model's slug, an order's or item's id, a spool's or place's id).
   const [slug, setSlug] = useState('')
-  const [subjectKind, setSubjectKind] = useState<'order' | 'order_item'>('order')
-  const [statuses, setStatuses] = useState<string[]>([])
+  // A spool's or place's code, as the entity picker took it; its row's id goes in `slug` once read.
+  const [code, setCode] = useState('')
+  // The entity picker holds typed text it has not looked up yet, or text it refused.
+  const [scanPending, setScanPending] = useState(false)
+  const [scanRefused, setScanRefused] = useState(false)
+  const entry = entryOf(event)
+  // The subject kind last chosen; a kind with no such subject narrows by its first.
+  const [subjectPref, setSubjectPref] = useState('')
+  const subjectOf = (kindEntry: EventKindEntry | undefined, pref: string) =>
+    kindEntry?.subjects.includes(pref) ? pref : (kindEntry?.subjects[0] ?? '')
+  const subjectKind = subjectOf(entry, subjectPref)
+  const [match, setMatch] = useState<Record<string, string[]>>({})
   const [printer, setPrinter] = useState(ANY_PRINTER)
-  // What a block event is narrowed to (#9889): one printer, or one model's prints.
-  const [blockBy, setBlockBy] = useState<'printer' | 'template'>('printer')
-  const [reasons, setReasons] = useState<string[]>([])
-  const blockEvent = isBlockEvent(event)
-  const printers = useAsync(async () => (blockEvent ? await api.listPrinters() : []), [blockEvent])
+  const printers = useAsync(async () => (subjectKind === 'printer' ? await api.listPrinters() : []), [subjectKind])
+  const [spoolType, setSpoolType] = useState(ANY_SPOOL_TYPE)
+  const spoolTypes = useAsync(
+    async () =>
+      subjectKind === 'spool_type' ? [...(await listTypes())].sort((a, b) => a.code.localeCompare(b.code)) : [],
+    [subjectKind],
+  )
   const [skip, setSkip] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
 
   function eventTiming(): EventTiming {
-    if (blockEvent) {
-      const model = slug.trim()
-      const subject =
-        blockBy === 'printer'
-          ? printer !== ANY_PRINTER && { kind: 'printer' as const, id: printer }
-          : model !== '' && { kind: 'template' as const, id: model }
-      return {
-        kind: event as EventKind,
-        ...(subject ? { subject } : {}),
-        ...(reasons.length ? { match: { reason: reasons } } : {}),
-      }
-    }
-    const subjectId = slug.trim()
-    const kindOf = !isOrderEvent(event) ? 'template' : event === 'order.changed' ? 'order' : subjectKind
+    const id =
+      subjectKind === 'printer'
+        ? printer === ANY_PRINTER ? '' : printer
+        : subjectKind === 'spool_type'
+          ? spoolType === ANY_SPOOL_TYPE ? '' : spoolType
+          : slug.trim()
+    const facts = Object.entries(match).filter(([, values]) => values.length > 0)
     return {
-      kind: event as EventKind,
-      ...(subjectId ? { subject: { kind: kindOf, id: subjectId } } : {}),
-      ...(statuses.length ? { match: { status: statuses } } : {}),
+      kind: event,
+      ...(id && subjectKind ? { subject: { kind: subjectKind, id } } : {}),
+      ...(facts.length ? { match: Object.fromEntries(facts) } : {}),
     }
   }
 
-  // What the typed subject names: a model, an order or a line item.
-  const subjectOf = (ev: string, by: 'order' | 'order_item') =>
-    !isOrderEvent(ev) ? 'model' : ev === 'order.changed' || by === 'order' ? 'order' : 'order_item'
+  function forgetSubject() {
+    setSlug('')
+    setCode('')
+    setScanPending(false)
+    setScanRefused(false)
+  }
 
   function chooseEvent(next: string) {
     // A subject typed for one kind of thing (a model, an order, an item) is not another's.
-    if (subjectOf(next, subjectKind) !== subjectOf(event, subjectKind)) setSlug('')
+    if (subjectOf(entryOf(next), subjectPref) !== subjectKind) forgetSubject()
     setEvent(next)
-    setStatuses([])
-    setReasons([])
+    setMatch({})
   }
 
-  function chooseSubjectKind(next: 'order' | 'order_item') {
-    if (subjectOf(event, next) !== subjectOf(event, subjectKind)) setSlug('')
-    setSubjectKind(next)
+  function chooseSubject(next: string) {
+    if (next !== subjectKind) forgetSubject()
+    setSubjectPref(next)
   }
 
   async function submit(e: FormEvent) {
     e.preventDefault()
     const inputs = fields.length > 0 ? parse() : undefined
     if (inputs === null) return
+    if (kind === 'event') {
+      const missing = (entry?.requires_match ?? []).filter((fact) => !match[fact]?.length)
+      if (missing.length > 0) {
+        setError(`Choose at least one value for ${missing.map(statusText).join(', ')}.`)
+        return
+      }
+      if (PICKED.includes(subjectKind)) {
+        // An empty answer with text still in the field would save a trigger for every spool or place.
+        const thing = subjectKind === 'spool' ? 'spool' : 'place'
+        if (scanRefused) {
+          setError(`The ${thing} code was not taken; the reason is under the field. Fix it, or clear it.`)
+          return
+        }
+        if (scanPending || (code && !slug)) {
+          setError(`The ${thing} code is still being looked up. Wait for it, then create the trigger.`)
+          return
+        }
+      }
+    }
     // A Schedule's catch-up window: the backend's default, five minutes.
     const timing = { time_zone: zone, offset_s: 0, catchup_window_s: 300 }
     const body: FlowTriggerCreate = {
@@ -598,121 +697,126 @@ function NewTrigger({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="render.finished">A render finishes</SelectItem>
-                    <SelectItem value="model.changed">A model changes</SelectItem>
-                    <SelectItem value="print.finished">A print finishes</SelectItem>
-                    <SelectItem value="print.failed">A print fails</SelectItem>
-                    <SelectItem value="order.changed">An order's status changes</SelectItem>
-                    <SelectItem value="order_item.changed">A line item's status changes</SelectItem>
-                    <SelectItem value="print.blocked">A print is blocked</SelectItem>
-                    <SelectItem value="print.unblocked">A print is unblocked</SelectItem>
+                    {EVENT_KINDS.map((e) => (
+                      <SelectItem key={e.kind} value={e.kind}>
+                        {choiceText(e.label)}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
-              {blockEvent && (
-                <>
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor={id('block-subject')}>Narrow by</Label>
-                    <Select value={blockBy} onValueChange={(next) => setBlockBy(next as 'printer' | 'template')}>
-                      <SelectTrigger id={id('block-subject')} className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="printer">A printer</SelectItem>
-                        <SelectItem value="template">A model</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  {blockBy === 'printer' && (
-                    <div className="flex flex-col gap-1.5">
-                      <Label htmlFor={id('printer')}>Printer</Label>
-                      <Select value={printer} onValueChange={setPrinter}>
-                        <SelectTrigger id={id('printer')} className="w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value={ANY_PRINTER}>Any printer</SelectItem>
-                          {(printers.data ?? []).map((p) => (
-                            <SelectItem key={p.id} value={p.id}>
-                              {p.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      {printers.error && (
-                        <p role="alert" className="text-[12.5px] text-destructive">
-                          The printers could not be read: {printers.error.message}
-                        </p>
-                    )}
-                  </div>
-                  )}
-
-                </>
-              )}
-              {event === 'order_item.changed' && (
+              {(entry?.subjects.length ?? 0) > 1 && (
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor={id('subject-kind')}>Narrow by</Label>
-                  <Select value={subjectKind} onValueChange={(next) => chooseSubjectKind(next as 'order' | 'order_item')}>
+                  <Select value={subjectKind} onValueChange={chooseSubject}>
                     <SelectTrigger id={id('subject-kind')} className="w-full">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="order">Its order</SelectItem>
-                      <SelectItem value="order_item">The item itself</SelectItem>
+                      {entry?.subjects.map((one) => (
+                        <SelectItem key={one} value={one}>
+                          {SUBJECT_CHOICE[one] ?? statusText(one)}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
               )}
-              {(!blockEvent || blockBy === 'template') && (
+              {subjectKind === 'printer' ? (
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor={id('printer')}>Printer</Label>
+                  <Select value={printer} onValueChange={setPrinter}>
+                    <SelectTrigger id={id('printer')} className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={ANY_PRINTER}>Any printer</SelectItem>
+                      {(printers.data ?? []).map((p) => (
+                        <SelectItem key={p.id} value={p.id}>
+                          {p.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {printers.error && (
+                    <p role="alert" className="text-[12.5px] text-destructive">
+                      The printers could not be read: {printers.error.message}
+                    </p>
+                  )}
+                </div>
+              ) : subjectKind === 'spool_type' ? (
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor={id('spool-type')}>Spool type</Label>
+                  <Select value={spoolType} onValueChange={setSpoolType}>
+                    <SelectTrigger id={id('spool-type')} className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={ANY_SPOOL_TYPE}>Any spool type</SelectItem>
+                      {(spoolTypes.data ?? []).map((t) => (
+                        <SelectItem key={t.id} value={t.id}>
+                          {spoolTypeLabel(t)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {spoolTypes.error && (
+                    <p role="alert" className="text-[12.5px] text-destructive">
+                      The spool types could not be read: {spoolTypes.error.message}
+                    </p>
+                  )}
+                </div>
+              ) : PICKED.includes(subjectKind) ? (
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor={id('slug')}>{`Only for ${subjectKind === 'spool' ? 'spool' : 'place'} (optional)`}</Label>
+                  <ScanField
+                    key={subjectKind}
+                    id={id('slug')}
+                    expects={{ kinds: [subjectKind as 'spool' | 'location'] }}
+                    value={code}
+                    onChange={setCode}
+                    onId={(rowId) => setSlug(rowId ?? '')}
+                    onPending={setScanPending}
+                    onRefused={setScanRefused}
+                  />
+                </div>
+              ) : subjectKind ? (
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor={id('slug')}>
-                    {!isOrderEvent(event)
+                    {subjectKind === 'template'
                       ? 'Only for model (optional)'
-                      : event === 'order.changed' || subjectKind === 'order'
-                        ? 'Only for order id (optional)'
-                        : 'Only for item id (optional)'}
+                      : `Only for ${statusText(subjectKind).replace('order item', 'item')} id (optional)`}
                   </Label>
                   <Input id={id('slug')} value={slug} onChange={(e) => setSlug(e.target.value)} />
                 </div>
-              )}
-              {blockEvent && (
-                <fieldset className="flex flex-col gap-1.5">
-                  <legend className="mb-1.5 text-[13px] font-medium">Only when the print waits for (optional)</legend>
-                  <div className="flex flex-wrap gap-x-4 gap-y-2">
-                    {BLOCK_REASONS.map(({ reason, choice }) => (
-                      <div key={reason} className="flex items-center gap-2">
-                        <Checkbox
-                          id={id(`reason-${reason}`)}
-                          checked={reasons.includes(reason)}
-                          onCheckedChange={(next) =>
-                            setReasons((now) => (next === true ? [...now, reason] : now.filter((r) => r !== reason)))
-                          }
-                        />
-                        <Label htmlFor={id(`reason-${reason}`)}>{choice}</Label>
-                      </div>
-                    ))}
-                  </div>
-                </fieldset>
-              )}
-              {isOrderEvent(event) && (
-                <fieldset className="flex flex-col gap-1.5">
-                  <legend className="mb-1.5 text-[13px] font-medium">Only when the status becomes (optional)</legend>
-                  <div className="flex flex-wrap gap-x-4 gap-y-2">
-                    {(event === 'order.changed' ? ORDER_STATUSES : ITEM_STATUSES).map((status) => (
-                      <div key={status} className="flex items-center gap-2">
-                        <Checkbox
-                          id={id(`status-${status}`)}
-                          checked={statuses.includes(status)}
-                          onCheckedChange={(next) =>
-                            setStatuses((now) => (next === true ? [...now, status] : now.filter((s) => s !== status)))
-                          }
-                        />
-                        <Label htmlFor={id(`status-${status}`)}>{statusText(status)}</Label>
-                      </div>
-                    ))}
-                  </div>
-                </fieldset>
-              )}
+              ) : null}
+              {Object.entries(entry?.matchable ?? {}).map(([fact, values]) => {
+                const required = entry?.requires_match.includes(fact) ?? false
+                return (
+                  <fieldset key={fact} className="flex flex-col gap-1.5">
+                    <legend className="mb-1.5 text-[13px] font-medium">
+                      {factLegend(fact)} ({required ? 'required' : 'optional'})
+                    </legend>
+                    <div className="flex flex-wrap gap-x-4 gap-y-2">
+                      {ranked(fact, event, values).map((value) => (
+                        <div key={value} className="flex items-center gap-2">
+                          <Checkbox
+                            id={id(`${fact}-${value}`)}
+                            checked={match[fact]?.includes(value) ?? false}
+                            onCheckedChange={(next) =>
+                              setMatch((now) => ({
+                                ...now,
+                                [fact]: next === true ? [...(now[fact] ?? []), value] : (now[fact] ?? []).filter((v) => v !== value),
+                              }))
+                            }
+                          />
+                          <Label htmlFor={id(`${fact}-${value}`)}>{valueChoice(fact, value)}</Label>
+                        </div>
+                      ))}
+                    </div>
+                  </fieldset>
+                )
+              })}
             </>
           )}
           <div className="flex items-center gap-2">

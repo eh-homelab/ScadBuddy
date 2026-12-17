@@ -41,6 +41,13 @@ A built-in flow ships in the image and is registered at the API's start as an or
 (`backend/scadbuddy/flows/builtin.py` `ensure_builtin`). Its versions carry the build as
 `created_by` (`BuiltinFlow.author`). While the newest version is the built-in's own, a build
 with another script adds a new version. After a person edits the flow, no build rewrites it.
+A failed registration is tried again after a wait, a bounded number of times
+(`REGISTER_TRIES`, #9928); after the last try the flow stays unregistered until the next start,
+which tries again; each component that registers one runs it in a task beside the start (`printers/component.py`, `orders/component.py`, `inventory/component.py`), so the start does not wait for it. A trigger pins its version, so after a new version the start moves each trigger of
+an older built-in version to the newest when the trigger's approved grant admits every call the
+new script adds (`move_builtin_triggers`, #4673). It moves again when a person approves such a
+trigger's grant. Any other trigger keeps its version and shows a notice that a newer built-in
+exists. `order-fulfilment` and `plate-clear` move their triggers this way.
 
 - `order-fulfilment` (`backend/scadbuddy/orders/builtin_flow.py`), switched by the setting
   `orders_builtin_flow`.
@@ -52,15 +59,27 @@ with another script adds a new version. After a person edits the flow, no build 
 - `plate-clear` (`backend/scadbuddy/printers/plate_clear_flow.py`, #9889), switched by
   `SCADBUDDY_PLATE_CLEAR_FLOW`. It asks a person to
   clear a printer's plate ([Blocked prints](#blocked-prints-9889)).
+- `print-video` (`backend/scadbuddy/camera/builtin_flows.py`, #10489), switched by
+  `SCADBUDDY_CAMERA_BUILTIN_FLOWS`. It produces a print recording's video
+  ([Printer cameras](printer-cameras.md)). Unlike the others it ships with its trigger, on
+  `print.recording.ended`: the first start that finds a version the build wrote and no `builtin_flow_triggers` row for the flow makes it (`TriggerStore.make_builtin`), created by the build,
+  and the trigger's runs act as the browser (`flow_triggers/fire.py` `runs_as`). A trigger a
+  person deletes stays deleted. A later build moves only the triggers it made, keeping an
+  approved grant in force when it admits every call the new script adds, and moves them again
+  when a person approves such a trigger's grant (`move_camera_after_approval`, #10619). A trigger
+  whose grant is not approved or no longer in force moves by an edit, which returns that grant
+  to requested.
 
 **The grant of `invoice_confirm`.** The invoice page starts `invoice-import` with a grant of
 `invoice_confirm` and `invoice_receive_owed` for its invoice. Flow names are unique per version only, so another author could register a
 newer `invoice-import`. `backend/scadbuddy/api/flows.py` `BUILTIN_GRANT_TOOLS` lists the tools
 that a grant may name only for a version the build wrote (`backend/tests/test_builtin_grant_tools.py` checks it): `invoice_confirm` and its alias
-`filament_invoice_confirm`, and `invoice_receive_owed` (#8778). The API refuses such a grant, at a start and at an approval, for a
-version another author wrote. The page starts the run only on a version whose `created_by` is
-the build's, and hides "Import" and "Receive by RFID" when the newest version is not. A grant on a trigger, and a
-grant a run inherits, are not covered by this check: #9866.
+`filament_invoice_confirm`, and `invoice_receive_owed` (#8778). The API refuses such a grant
+for a version another author wrote: a run's grant at a start and at an approval, a grant a run
+started from another run would inherit (the start is refused), and a trigger's standing grant at
+an attach and at an approval, against the trigger's pinned version (#9866). The page starts the
+run only on a version whose `created_by` is the build's, and hides "Import" and "Receive by
+RFID" when the newest version is not.
 
 ## Questions to a person
 
@@ -123,7 +142,13 @@ one boolean property with `x-sb-widget: confirm`, the push has that field's titl
 button, which answers the task from the service worker (`frontend/public/push-sw.js`) as the
 signed-in person. An answer lost to a network error or a 5xx is sent once more under the same
 `Idempotency-Key`; if it is refused, redirected or fails again, the task's run page opens, as it
-does for any other click. A push carries no image yet, not even the camera still. Both are behind `PROMPT_BLOCK_PATCH`, a patch id per call.
+does for any other click. A task with a `camera` block (#9925) carries the still of its first
+camera's printer, a blob that ScadBuddy's own recorders made, by its name only; the
+notification shows it as its image ([Printer cameras](printer-cameras.md#camera-stills)).
+While that printer is recorded and has no still from the task's time, the route leaves the task out
+of the push list for up to a minute, so the push waits for the still. A printer ScadBuddy does
+not record gets no still, and its task's push goes at once with none. Both are behind
+`PROMPT_BLOCK_PATCH`, a patch id per call.
 
 **Old runs keep their timer.** A `wait_for_human` that a run called before this change
 replays with the old callback, its default of an hour and its range of 10 to 86400 seconds
@@ -140,7 +165,14 @@ the answer is still the type's value:
 | `photo`, `file` | string | an upload; the value is the id of an attachment of the task (entity kind `task`), or of the entity its `attach_to` names (#9003) |
 | `entity` | string | a pick of a row, with `kind`: `library_file` (the value is the file's id), `location` or `spool` (the value is its code, such as `S-9`) |
 | `weight` | number | a weight in grams |
-| `confirm` | boolean | a large yes or no |
+| `confirm` | boolean | one large button that sends `true`; on the web task screen, beside other fields, a Yes and No pair that sets the value, sent by the form's own button; a required one with no default starts with neither pressed, and the form is sent only once one is picked (#8532, #10683) |
+
+A field's label is its schema `title`. On the web task screen, a field with no `title` is
+labelled by its name made readable (#8532, `frontend/src/lib/flowInputs.ts` `readableName`): `_`
+and `-` as spaces, the first letter upper, and a last part that is a unit in brackets
+(`weight_g` reads "Weight (g)"). The phone app (`app/ScadBuddy/TaskForm.cs`) shows the name with
+`_` as spaces. The answer keeps the name. On the web run page's task card the task's title is the
+card's heading.
 
 A flow that wants a person to tap a spool's tag asks with a `scan` field (#9076). The phone app
 reads the tag natively and sends the answer by itself when the read matches (#8787), and the web
@@ -202,6 +234,10 @@ every device until core serves none of them. A scanner that types the code and p
 keyboard wedge) works in the field as before. An `entity` field of kind `library_file` keeps
 its picker only.
 
+In the phone app, a task's `write_tag` context block (#10365) is a card with a **Write tag**
+button. The button opens the place's page with `?write=tag` in the app's web view, and the page
+writes the tag through that same Web NFC (`app/ScadBuddy/ContextViews.cs` `WriteTag`).
+
 **The check on the device.** A read, typed or scanned, is checked at once against the field's
 `expects`, with no request (`frontend/src/lib/scanRead.ts`). The read can be a code (`S-36`,
 `s36`, `L-07`, folded as `GET /codes/{code}` folds it), the address of a label
@@ -253,11 +289,14 @@ drawn as that block (`context_problems`, `frontend/src/components/flows/ContextB
 `table` (`{columns, rows}`), `checklist` (a list of texts, ticked on the screen and not
 kept), `expect` (`{weight_g, tolerance_g}`, which a `weight` field checks the weighing
 against) and `camera` (`{printer: <registry id>, start: "still" | "live"}`, #9889;
-`start` is `still` when absent). A `camera` block shows the printer's latest still from
-Bambuddy's camera with its time, Refresh and, where the relay records the printer, Watch live
-and Back to still (`frontend/src/components/flows/CameraBlock.tsx`); a printer with no
-Bambuddy link has no still. The live feed ends when the tab is
-hidden and when the block leaves the screen. A printer with no camera says so. Opening a
+`start` is `still` when absent). A `camera` block shows the printer's latest still with the
+time the camera took it, Refresh and, where the relay records the printer, Watch live and Back
+to still (`frontend/src/components/flows/CameraBlock.tsx`). The still is ScadBuddy's own
+(#9925, [Printer cameras](printer-cameras.md#camera-stills)): core asks the recorders for one
+when the task opens, and Refresh asks for a new one. It never comes from Bambuddy, so a printer
+that ScadBuddy does not record has no still. The live feed ends when the tab is
+hidden and when the block leaves the screen. A printer with no still, no recording and no live
+view says it has no camera. Opening a
 task whose `camera` block names a printer that is not in the registry is refused with 422
 (`TaskStore.open`, `UnknownPrinterError`).
 
@@ -274,6 +313,17 @@ server's or printer's refusal. No page opens. The web does it in the browser
 `POST /api/v1/devices/task-labels?id=<task>&block=<index>` (`tools/go/core/README.md`). Neither
 checks that the label size fits the queue's media, as the Labels page does. A flow from before
 #10360 keeps its rules for an item with this key (`flow_tools.PROMPT_LABELS_PATCH`).
+
+A `write_tag` block (#10365) names one place, `location:<id or L-code>`, for example
+`{"write_tag": "location:L-29"}`. On the web it shows the place's name and code and a **Write
+tag** button where the browser has Web NFC (Chrome on Android): one tap writes the place label's
+URL to the tag, backed up first and read back, as the place's own page writes it
+(`frontend/src/components/flows/WriteTagBlock.tsx`, `components/filament/WritePlaceTag.tsx`).
+Where it has none, the block links to the place's page with `?write=tag`, which opens the write
+at once on a phone that has it; inside Bambuddy the link opens in a tab of its own, since a page
+in Bambuddy's frame cannot use NFC.
+A flow from before #10365 keeps its rules for an item with this key
+(`flow_tools.PROMPT_TAGS_PATCH`).
 
 Any other item is stored and drawn as before.
 
@@ -470,6 +520,71 @@ answers 409 for an entry that had already ended (such as an answer in the panel 
 time) sends `ended`: the task is cancelled with no answer and never opens again, so the phone
 is not notified once more. A respond that answers 503 is tried again on the next pass.
 
+## Event kinds (#10449, #10450)
+
+Design: [event kind registry](../superpowers/specs/2026-12-14-event-kind-registry-triggers-design.md).
+An event trigger names a kind. Each feature registers its kinds as `EVENT_KINDS` in its own
+`event_kinds.py`: `backend/scadbuddy/flow_triggers/event_kinds.py` for `render.finished`,
+`model.changed`, `print.finished`, `print.failed`, `order.changed`, `order_item.changed`,
+`print.blocked` and `print.unblocked`, and `backend/scadbuddy/filament/event_kinds.py` for
+`spool.changed`, `spool_type.changed` and `price_settings.changed`. The registry
+(`backend/scadbuddy/core/event_kinds.py`: `EventKindSpec`, `event_kinds()`, `SUBJECT_KINDS`,
+`catalog()`) holds, for each kind, its label, its facts model, the subjects a trigger may
+narrow to, the facts `match` may name with their values, and the facts a trigger must match
+on (`requires_match`). A bad entry raises `EventKindError`, and `listen_for_triggers` reads
+the registry before it listens, so the API stops at start.
+
+- Create and update check the kind, the subject and `match` against the registry
+  (`flow_triggers/models.py` `check_timing`). A stored trigger of a kind the registry no
+  longer has still reads; it fires nothing.
+- The catalog is in the OpenAPI spec as `components.schemas.EventTiming["x-sb-event-kinds"]`.
+  `pnpm gen:api` writes it to `src/api/eventKinds.json` in `frontend` and `agent`
+  (gitignored). The trigger editor (`frontend/src/components/flows/Triggers.tsx`) and the
+  descriptions of the agent's trigger tools (`agent/src/tools/flowTriggers.ts`) read it, so
+  a kind a feature registers needs no edit there.
+- A kind with a facts model is an opaque bus event: `flow_triggers/events.py`
+  `trigger_event` strips the envelope keys, validates the rest as the facts, and keys the
+  fire `event:<event id>`. A payload that does not read fires nothing. A kind with
+  `requires_match` returns early when the event's value is one no trigger may name, so no
+  store is read.
+- In a flow's script, `trigger()` returns a typed class for each kind that has one (`workflows/flow_tools.py` `TypedTriggerEvent`).
+  `bus_event()` (`backend/scadbuddy/workflows/flow_tools.py`) returns a `BusEvent` with
+  `kind` and `facts` for any other kind, and None for an event `trigger()` types.
+
+**The costing kinds.** Payloads are ids only; a flow reads the spool, the type or the setting
+with its tools.
+
+- `spool.changed` (facts `spool_id`, `event_id`, `event_kind`; subject `spool`): a trigger
+  must name `event_kind` in `match`. `ams_reading` is not a value it may name, because the
+  capture books one each time a tray's percent changes while a printer runs. No trigger
+  fires on a tray reading.
+- `spool_type.changed` (fact `type_id`; subject `spool_type`). An event with no `type_id`
+  fires only triggers with no subject.
+- `price_settings.changed` (fact `name`; no subject): `match` may name `name`, one of
+  `filament/event_kinds.py` `PRICE_SETTING_NAMES`.
+
+**When each kind fires.**
+
+- `render.finished`, `model.changed`, `print.finished` and `print.failed` fire once per job,
+  commit or print run. A cancelled print fires neither print kind. A subject, if set, is a
+  template.
+- `order.changed` and `order_item.changed` fire once per recorded status change of the order
+  or the item (`order_status_changes`), not once per event. A plain edit, a hold or a release
+  fires nothing; a return to a status fires again. A change made before the trigger's
+  `live_since`, or one it fired already, is skipped. An item attempt recorded with no status
+  change fires nothing. A visitor's storefront cart fires nothing. `match` may name `status`.
+  An item event for an item that is gone fires nothing.
+- `print.blocked` fires once per block, and `print.unblocked` once when it ends, as
+  [Blocked prints](#blocked-prints-9889) says. A subject is a `printer` or a `template`;
+  `match` may name `reason`. A `print.blocked` fire whose block ended before it ran is
+  skipped.
+- A trigger fires at most `MAX_EVENT_FIRES_PER_HOUR` (`flow_triggers/models.py`) times an
+  hour.
+- An event published while the bus is disconnected fires nothing (`bus.resync` replays
+  nothing into the listeners), for each kind except an order or item status change, which
+  fires on the next event for that order or item while it is still among the newest
+  `CHANGES_HEARD` changes.
+
 ## Blocked prints (#9889)
 
 Design: [queue-blocked flows](../superpowers/specs/2026-12-05-queue-blocked-flows-design.md).
@@ -510,9 +625,9 @@ A flow declares that it takes a scanned thing in its inputs schema (#9833): a st
 with `x-sb-widget` `scan` takes the codes its `expects` names (`kinds` of `spool`,
 `location`, `spool_type`, `item` or `item_kind`, or `codes`; with no `expects`, any code), and
 one with `x-sb-widget` `entity` and `kind` `spool` or `location` takes a code of that kind.
-A trigger's `subject` names a template, an order or a line item
-(`backend/scadbuddy/flow_triggers/models.py` `SUBJECTS`), so no trigger makes a flow take a
-scanned thing.
+A trigger's `subject` is one of an event kind's registered subjects
+(`backend/scadbuddy/core/event_kinds.py` `EventKindSpec.subjects`); a trigger does not make a
+flow take a scanned thing.
 
 When a scan resolves to a thing and no task waits for it, the thing's card offers "Start a
 flow" with each flow whose inputs take it, and Start beside each
@@ -598,6 +713,8 @@ change: the call does what the new decision says.
 - What a flow's author reads of the host functions: the description of the agent's
   `register_flow` tool (`agent/src/tools/flows.ts`).
 - Definitions in git under `data/flows` (`backend/scadbuddy/flows/repository.py`).
+- Event kinds: `backend/scadbuddy/core/event_kinds.py`, `flow_triggers/event_kinds.py`,
+  `filament/event_kinds.py`.
 - Triggers: `backend/scadbuddy/flow_triggers/fire.py:113`, `events.py:170`,
   `backend/scadbuddy/workflows/flow_triggers.py:55`.
 - Agent tools: `agent/src/tools/flows.ts`, `flowTriggers.ts`.
@@ -634,6 +751,15 @@ change: the call does what the new decision says.
 - e2e: `frontend/e2e/workflows.spec.ts`, `frontend/e2e/flow-station.spec.ts`.
 
 ## Limits and known issues
+
+- A script may compute for at most 1 s between host calls; the sandbox then stops it with
+  `TimeoutError` (the harness's `monty_stepper.STEP_TIME_LIMIT_SECS`). A script's first
+  step also pays its type check inside that second. When the sandbox stops a script before
+  any host call recorded a step, nothing outside the sandbox happened, so the run waits
+  and runs the script again, once per wait in `FIRST_STEP_RETRIES`
+  (`backend/scadbuddy/workflows/project.py` `ProjectWorkflow._run_script`,
+  [#10346](https://github.com/eh-homelab/ScadBuddy/issues/10346)). A script that never
+  awaits fails after its last try.
 
 - Some rare Resets can leave a task row behind its run: one made by hand in Temporal, and one
   through ScadBuddy whose commit was lost and which was then tried again

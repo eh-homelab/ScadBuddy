@@ -9,29 +9,16 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import uuid
 from datetime import datetime, timedelta
-from typing import Any, Literal, get_args
+from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from scadbuddy.core.event_kinds import ID, SLUG, SUBJECT_KINDS, catalog, event_kinds
 from scadbuddy.core.settings import check_approval_timeout
 from scadbuddy.flows.grants import GrantSpec, GrantStatus, RuleUse, own_expiry_passed
-from scadbuddy.orders.models import ItemStatus, OrderStatus
-from scadbuddy.printers.lan_models import BlockReason
 
-EventKind = Literal[
-    "render.finished",
-    "model.changed",
-    "print.finished",
-    "print.failed",
-    "order.changed",
-    "order_item.changed",
-    "print.blocked",
-    "print.unblocked",
-]
-SubjectKind = Literal["template", "order", "order_item", "printer"]
 Overlap = Literal["skip", "allow_all"]
 TriggerKind = Literal["schedule", "event"]
 #: `admitted`: past the overlap and the rate cap, its run not yet started.
@@ -51,9 +38,6 @@ MAX_CRON = 4
 #: A cron field: digits, names and Temporal's cron punctuation. Five to seven fields
 #: (`ScheduleSpec.cron_expressions`); Temporal checks the rest when it takes the Schedule.
 _CRON_FIELD = re.compile(r"^[0-9A-Za-z*?/,#\-]+$")
-_SLUG = r"^[a-z0-9][a-z0-9-]{0,62}$"
-#: A template slug, or an order's or a line item's id (text uuids).
-_ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 
 
 def timeout_seconds(value: ApprovalTimeout | None) -> int | None:
@@ -108,58 +92,44 @@ class ScheduleTiming(BaseModel):
 
 
 class Subject(BaseModel):
-    """What an event trigger is narrowed to (orders spec §7.1): a template by its slug, an
-    order or a line item by its id, a registry printer by its uuid (#9889). Without an id,
-    any of that kind."""
+    """What an event trigger is narrowed to (orders spec §7.1): a subject kind of
+    `core/event_kinds.py` `SUBJECT_KINDS` and, if set, the id of one of that kind in its
+    stored form. Without an id, any of that kind."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: SubjectKind
-    id: str | None = Field(default=None, pattern=_ID)
+    kind: str
+    id: str | None = Field(default=None, pattern=ID)
 
     @model_validator(mode="after")
-    def _slug(self) -> Subject:
-        if self.kind == "template" and self.id is not None and not re.match(_SLUG, self.id):
-            raise ValueError(f"not a template slug: {self.id!r}")
-        if self.kind == "printer" and self.id is not None:
-            try:
-                # The registry's ids are lower-case uuids (`printers.id`).
-                self.id = str(uuid.UUID(self.id))
-            except ValueError:
-                raise ValueError(f"not a printer id: {self.id!r}") from None
+    def _id_fits(self) -> Subject:
+        if self.kind not in SUBJECT_KINDS:
+            raise ValueError(f"no subject kind {self.kind!r}")
+        if self.id is not None:
+            self.id = SUBJECT_KINDS[self.kind](self.id)
         return self
 
 
-#: The subjects each event kind can be narrowed to: an item's event to its order or itself.
-SUBJECTS: dict[str, frozenset[str]] = {
-    "render.finished": frozenset({"template"}),
-    "model.changed": frozenset({"template"}),
-    "print.finished": frozenset({"template"}),
-    "print.failed": frozenset({"template"}),
-    "order.changed": frozenset({"order"}),
-    "order_item.changed": frozenset({"order", "order_item"}),
-    "print.blocked": frozenset({"printer", "template"}),
-    "print.unblocked": frozenset({"printer", "template"}),
-}
-#: The event fields a `match` may name, and the values each may take (Ruling 13).
-MATCHABLE: dict[str, dict[str, frozenset[str]]] = {
-    "order.changed": {"status": frozenset(get_args(OrderStatus))},
-    "order_item.changed": {"status": frozenset(get_args(ItemStatus))},
-    "print.blocked": {"reason": frozenset(get_args(BlockReason))},
-    "print.unblocked": {"reason": frozenset(get_args(BlockReason))},
-}
 MAX_MATCH_VALUES = 32
+
+
+def _event_kinds_schema(schema: dict[str, Any]) -> None:
+    schema["x-sb-event-kinds"] = catalog()
 
 
 class EventTiming(BaseModel):
     """When an event trigger fires: on each event of `kind`, for `subject` only if set,
     and only when the event's fields hold one of the values `match` lists for each.
 
+    Reading takes any `kind` string and checks only the shape of `subject` and `match`.
+    `check_timing` checks them against the event kind registry (`core/event_kinds.py`)
+    when a request writes them.
+
     A `slug` (the form before #4252, still in stored rows) reads as a template subject."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_event_kinds_schema)
 
-    kind: EventKind
+    kind: str
     subject: Subject | None = None
     match: dict[str, list[str]] | None = None
 
@@ -172,29 +142,32 @@ class EventTiming(BaseModel):
             if slug is not None and value.get("subject") is not None:
                 raise ValueError("give subject or slug, not both")
             if slug is not None:
-                if not isinstance(slug, str) or not re.match(_SLUG, slug):
+                if not isinstance(slug, str) or not re.match(SLUG, slug):
                     raise ValueError(f"not a template slug: {slug!r}")
                 value["subject"] = {"kind": "template", "id": slug}
         return value
 
-    @model_validator(mode="after")
-    def _fits(self) -> EventTiming:
-        if self.subject is not None and self.subject.kind not in SUBJECTS[self.kind]:
-            raise ValueError(f"a {self.kind} trigger has no {self.subject.kind} subject")
-        if self.match is not None:
-            fields = MATCHABLE.get(self.kind, {})
-            if not self.match:
-                raise ValueError(
-                    "match names at least one field; leave it out to match every event"
-                )
-            for field, values in self.match.items():
-                if field not in fields:
-                    raise ValueError(f"a {self.kind} event has no field {field!r} to match")
-                if not 1 <= len(values) <= MAX_MATCH_VALUES:
-                    raise ValueError(f"match.{field} lists 1 to {MAX_MATCH_VALUES} values")
-                if unknown := sorted(set(values) - fields[field]):
-                    raise ValueError(f"match.{field}: {', '.join(unknown)} is not one it takes")
-        return self
+
+def check_timing(timing: EventTiming) -> None:
+    """Raises ``ValueError`` unless the event kind is registered and its subject and
+    `match` are ones that kind takes."""
+    spec = event_kinds().get(timing.kind)
+    if spec is None:
+        raise ValueError(f"unknown event kind {timing.kind!r}")
+    if timing.subject is not None and timing.subject.kind not in spec.subjects:
+        raise ValueError(f"a {timing.kind} trigger has no {timing.subject.kind} subject")
+    if timing.match is not None:
+        if not timing.match:
+            raise ValueError("match names at least one field; leave it out to match every event")
+        for field, values in timing.match.items():
+            if field not in spec.matchable:
+                raise ValueError(f"a {timing.kind} event has no field {field!r} to match")
+            if not 1 <= len(values) <= MAX_MATCH_VALUES:
+                raise ValueError(f"match.{field} lists 1 to {MAX_MATCH_VALUES} values")
+            if unknown := sorted(set(values) - spec.matchable[field]):
+                raise ValueError(f"match.{field}: {', '.join(unknown)} is not one it takes")
+    if missing := sorted(spec.requires_match - set(timing.match or {})):
+        raise ValueError(f"a {timing.kind} trigger must match on {', '.join(missing)}")
 
 
 def matches(timing: EventTiming, facts: dict[str, Any]) -> bool:
@@ -230,6 +203,8 @@ class TriggerCreate(_Timing):
     def _one(self) -> TriggerCreate:
         if (self.schedule is None) == (self.event is None):
             raise ValueError("give either schedule or event")
+        if self.event is not None:
+            check_timing(self.event)
         return self
 
 
@@ -248,6 +223,8 @@ class TriggerUpdate(_Timing):
     def _one(self) -> TriggerUpdate:
         if self.schedule is not None and self.event is not None:
             raise ValueError("give schedule or event, not both")
+        if self.event is not None:
+            check_timing(self.event)
         return self
 
 

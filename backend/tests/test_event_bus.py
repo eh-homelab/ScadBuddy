@@ -281,6 +281,11 @@ def test_every_kind_from_the_spec_is_known() -> None:
         "camera.feed",
         # Camera live view: a person asked to restart a printer's camera pull.
         "camera.reconnect",
+        # A print recording ended (#7329).
+        "print.recording.ended",
+        "print.video.produced",
+        # A print recording's timelapse was made (#7331).
+        "print.timelapse.produced",
         # Orders (#4249, spec 2026-10-18 §7.1).
         "order.changed",
         "order_item.changed",
@@ -550,3 +555,26 @@ async def test_an_opaque_event_reaches_subscribers_but_not_listeners() -> None:
     bus.deliver(event)
     assert await asyncio.wait_for(subscription.get(), 1) == event
     assert heard == []
+
+
+def test_an_opaque_listener_gets_opaque_events() -> None:
+    bus = InProcessEventBus()
+    heard: list[AnyEvent] = []
+    remove = bus.add_listener(heard.append, opaque=True)
+    opaque = decode_event(FLEET_MESSAGE)
+    bus.deliver(opaque)
+    bus.publish(_model("a"))
+    assert heard[0] == opaque
+    assert [event.kind for event in heard] == ["fleet.message", "model.updated"]
+    remove()
+    bus.deliver(opaque)
+    assert len(heard) == 2
+
+
+def test_a_default_listener_does_not() -> None:
+    bus = InProcessEventBus()
+    heard: list[Event] = []
+    bus.add_listener(heard.append)
+    bus.deliver(decode_event(FLEET_MESSAGE))
+    bus.publish(_model("a"))
+    assert [event.kind for event in heard] == ["model.updated"]

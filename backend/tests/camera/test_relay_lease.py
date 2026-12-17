@@ -16,9 +16,12 @@ from scadbuddy.auth.service_credentials import ServiceAuth
 from scadbuddy.camera.mediamtx import MediaMtx, MediaMtxError
 from scadbuddy.camera.process import healthy
 from scadbuddy.camera.relay import (
+    LEAD_MARGIN,
     LEASE,
+    LEASE_TICK,
     RENEW_RETRY,
     STANDBY_PATH,
+    UNSTATED_LEASE,
     Leadership,
     Relay,
     _keep_lease,
@@ -47,6 +50,8 @@ class LeaseApi(FakeApi):
         #: What a release sees, by `on_release`, when it lands.
         self.on_release: Callable[[], set[str]] | None = None
         self.paths_at_release: list[set[str]] = []
+        #: The ``expires_in`` of each answer that names a holder; ``None`` sends none.
+        self.expires_in: float | None = None
 
     async def answer(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -68,9 +73,10 @@ class LeaseApi(FakeApi):
             elif self.holder is None or self.holder[0] == me[0]:
                 self.holder, held = me, True
             who, where = self.holder or (None, None)
-            return httpx.Response(
-                200, headers=CRUD, json={"held": held, "holder": who, "address": where}
-            )
+            answer: dict[str, Any] = {"held": held, "holder": who, "address": where}
+            if who is not None and self.expires_in is not None:
+                answer["expires_in"] = self.expires_in
+            return httpx.Response(200, headers=CRUD, json=answer)
         if path.endswith("/printers") or "/printers/" in path:
             self.printer_reads += 1
         return self.handle(request)
@@ -197,12 +203,13 @@ async def test_the_new_leader_drops_its_standby_path_before_it_pulls() -> None:
     await b.aclose()
 
 
-async def test_a_leader_that_cannot_reach_the_api_stops_at_lead_for() -> None:
+async def test_a_leader_that_cannot_reach_the_api_stops_at_its_deadline() -> None:
+    # The fake states no expires_in: the answer gives UNSTATED_LEASE, a 15 s lead.
     api = LeaseApi([source(P1)])
     mtx = FakeMtx()
     a = standby_relay(api, mtx)
     now = [100.0]
-    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_for=15.0, clock=lambda: now[0])
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", clock=lambda: now[0])
     await lease.step()
     assert a.leading()
     api.lease_failures = 100
@@ -221,11 +228,53 @@ async def test_a_leader_that_cannot_reach_the_api_stops_at_lead_for() -> None:
     await a.aclose()
 
 
-async def test_a_lease_call_that_hangs_is_cut_at_lead_for() -> None:
+async def test_a_leader_leads_until_the_end_its_held_answer_gives() -> None:
+    # #10482: core's answer says how long the lease has left. The leader stops LEAD_MARGIN
+    # before that end, counted from the call's send: a lease of 60 s keeps it pulling through
+    # 55 s of an API that does not answer.
+    api = LeaseApi([source(P1)])
+    api.expires_in = 60.0
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    now = [100.0]
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", clock=lambda: now[0])
+    await lease.step()
+    api.lease_failures = 100
+    now[0] = 100.0 + 60.0 - LEAD_MARGIN - 1.0
+    with pytest.raises(CrudUnavailableError):
+        await lease.step()
+    assert a.leading() and P1 in mtx.paths
+    assert lease.next_wait(LEASE_TICK) == RENEW_RETRY
+    now[0] = 100.0 + 60.0 - LEAD_MARGIN
+    with pytest.raises(TimeoutError):
+        await lease.step()
+    assert not a.leading()
+    assert mtx.paths == {}
+    await a.aclose()
+
+
+async def test_each_held_answer_sets_the_lead_deadline_from_its_own_send() -> None:
+    # A held answer that core gave from a read says less time is left than a full lease:
+    # the deadline is that answer's send plus what it says, less LEAD_MARGIN.
+    api = LeaseApi([source(P1)])
+    api.expires_in = 60.0
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    now = [100.0]
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", clock=lambda: now[0])
+    await lease.step()
+    now[0] = 110.0
+    api.expires_in = 46.0
+    await lease.step()
+    assert lease.next_wait(100.0) == pytest.approx(110.0 + 46.0 - LEAD_MARGIN - 110.0)
+    await a.aclose()
+
+
+async def test_a_lease_call_that_hangs_is_cut_at_its_deadline() -> None:
     api = LeaseApi([source(P1)])
     mtx = FakeMtx()
     a = standby_relay(api, mtx)
-    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_for=0.3)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_margin=UNSTATED_LEASE - 0.3)
     await lease.step()
     api.lease_gate = asyncio.Event()
     with pytest.raises(TimeoutError):
@@ -291,21 +340,21 @@ async def test_release_deletes_the_pulls_before_it_gives_the_lease_up() -> None:
     await a.aclose()
 
 
-async def test_a_lead_blocked_on_the_relay_lock_stops_at_lead_for() -> None:
+async def test_a_lead_blocked_on_the_relay_lock_stops_at_its_deadline() -> None:
     # The review of #8727: a reconcile that waits on the API holds the lock; a lead that
     # waits for it must not outlive the lease.
     api = LeaseApi([source(P1)])
     # A controller restart that took the lease finds its MediaMTX still pulling P1.
     mtx = FakeMtx({P1: {"source": "rtsps://bblp:x@10.0.0.5:322/streaming/live/1"}})
     a = standby_relay(api, mtx)
-    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_for=0.3)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_margin=UNSTATED_LEASE - 0.3)
     await a._lock.acquire()
     step = asyncio.create_task(lease.step())
     for _ in range(100):
         await asyncio.sleep(0.02)
         if P1 not in mtx.paths:
             break
-    # The lock is still held, and by `LEAD_FOR` the relay leads nothing.
+    # The lock is still held, and by its deadline the relay leads nothing.
     assert not step.done()
     assert not a.leading()
     assert P1 not in mtx.paths
@@ -350,7 +399,7 @@ async def test_a_synced_leader_renews_while_a_reconcile_holds_the_lock() -> None
     api = LeaseApi([source(P1)])
     mtx = FakeMtx()
     a = standby_relay(api, mtx)
-    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_for=0.3)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_margin=UNSTATED_LEASE - 0.3)
     await lease.step()
     async with a._lock:
         await asyncio.wait_for(lease.step(), 1.0)
@@ -439,7 +488,7 @@ async def test_the_keeper_steps_again_at_the_lead_deadline() -> None:
     mtx = FakeMtx()
     a = standby_relay(api, mtx)
     now = [100.0]
-    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_for=15.0, clock=lambda: now[0])
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", clock=lambda: now[0])
     assert lease.next_wait(2.0) == 2.0
     await lease.step()
     assert lease.next_wait(2.0) == 2.0
@@ -462,7 +511,6 @@ async def test_a_leader_survives_one_renew_that_hangs_to_its_timeout() -> None:
         a,
         "relay-a",
         "10.0.0.1",
-        lead_for=15.0,
         call_seconds=5.0,
         renew_retry=1.0,
         clock=lambda: now[0],
@@ -485,8 +533,8 @@ async def test_a_leader_survives_one_renew_that_hangs_to_its_timeout() -> None:
 
 
 async def test_a_failed_leader_waits_no_later_than_its_lead_deadline() -> None:
-    # Held at 100 with lead_for 15: a renew that fails half a RENEW_RETRY before the
-    # deadline waits only until the deadline.
+    # Held at 100 by a lease of UNSTATED_LEASE (a 15 s lead): a renew that fails half a
+    # RENEW_RETRY before the deadline waits only until the deadline.
     api = LeaseApi([source(P1)])
     mtx = FakeMtx()
     a = standby_relay(api, mtx)
@@ -496,7 +544,6 @@ async def test_a_failed_leader_waits_no_later_than_its_lead_deadline() -> None:
         a,
         "relay-a",
         "10.0.0.1",
-        lead_for=15.0,
         renew_retry=RENEW_RETRY,
         clock=lambda: now[0],
     )

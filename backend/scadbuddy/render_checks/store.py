@@ -72,10 +72,14 @@ def worse(new: Verdict, old: CheckSeverity | None, old_counts: dict[str, int]) -
 #: A ``failed`` check with one of these details is the file's own and is not begun again.
 NOT_RETRIED: tuple[str, ...] = ("too_large",)
 _RETRIED = "NOT (c.detail IS NOT NULL AND c.detail = ANY(%s))"
-#: A ``failed`` check with one of these details is begun again however many times it
-#: was begun: the failure is the deployment's (a rollout under way), not the file's.
+#: A ``failed`` check with one of these details uses up no attempt: the failure is the
+#: deployment's (a rollout under way), not the file's. Its retries are counted apart
+#: (``mismatch_attempts``) against a ceiling of their own.
 NOT_COUNTED: tuple[str, ...] = ("version_mismatch",)
 _UNCOUNTED = "(c.detail IS NOT NULL AND c.detail = ANY(%s))"
+#: Parameters: :data:`NOT_COUNTED`, the ceiling of those retries, then of the others.
+_RETRIES_LEFT = f"""(CASE WHEN {_UNCOUNTED} THEN c.mismatch_attempts < %s
+    ELSE c.attempts < %s END)"""
 
 
 class RenderCheck(BaseModel):
@@ -138,11 +142,19 @@ class RenderCheckStore:
         return self._pool
 
     def begin(
-        self, sha256: str, version: str, output_id: str, *, retry_after: timedelta, attempts: int
+        self,
+        sha256: str,
+        version: str,
+        output_id: str,
+        *,
+        retry_after: timedelta,
+        attempts: int,
+        mismatch_attempts: int,
     ) -> bool:
         """Record that the file's check runs. A row with no output takes ``output_id``.
-        A ``failed`` row that ended more than ``retry_after`` ago, was begun fewer than
-        ``attempts`` times (:data:`NOT_COUNTED` aside) and is not :data:`NOT_RETRIED` is
+        A ``failed`` row that ended more than ``retry_after`` ago, is not
+        :data:`NOT_RETRIED` and was begun fewer than ``attempts`` times (one of
+        :data:`NOT_COUNTED`: begun again fewer than ``mismatch_attempts`` times) is
         pending again. False when the file's row was neither made nor made pending."""
         with self._open().connection() as conn, conn.transaction():
             made = conn.execute(
@@ -162,17 +174,21 @@ class RenderCheckStore:
                 f"""UPDATE render_checks c
                     SET state = 'pending', detail = NULL, created_at = now(),
                         checked_at = NULL,
-                        attempts = c.attempts + CASE WHEN {_UNCOUNTED} THEN 0 ELSE 1 END
+                        attempts = c.attempts + CASE WHEN {_UNCOUNTED} THEN 0 ELSE 1 END,
+                        mismatch_attempts = c.mismatch_attempts
+                            + CASE WHEN {_UNCOUNTED} THEN 1 ELSE 0 END
                     WHERE c.sha256 = %s AND c.version = %s AND c.state = 'failed'
-                      AND (c.attempts < %s OR {_UNCOUNTED})
+                      AND {_RETRIES_LEFT}
                       AND c.checked_at < now() - %s AND {_RETRIED}
                     RETURNING c.sha256""",
                 [
                     list(NOT_COUNTED),
+                    list(NOT_COUNTED),
                     sha256,
                     version,
-                    attempts,
                     list(NOT_COUNTED),
+                    mismatch_attempts,
+                    attempts,
                     retry_after,
                     list(NOT_RETRIED),
                 ],
@@ -331,7 +347,13 @@ class RenderCheckStore:
         return [(row["sha256"], row["output_id"]) for row in rows]
 
     def failed(
-        self, version: str, older_than: timedelta, attempts: int, after: str, limit: int
+        self,
+        version: str,
+        older_than: timedelta,
+        attempts: int,
+        mismatch_attempts: int,
+        after: str,
+        limit: int,
     ) -> list[tuple[str, str]]:
         """One page, by sha256 after ``after``, of the files whose failed check at
         ``version`` `begin` would make pending again, each with the output its check
@@ -339,15 +361,15 @@ class RenderCheckStore:
         with self._open().connection() as conn:
             rows = conn.execute(
                 f"""SELECT c.sha256, c.output_id FROM render_checks c
-                    WHERE c.version = %s AND c.state = 'failed'
-                      AND (c.attempts < %s OR {_UNCOUNTED})
+                    WHERE c.version = %s AND c.state = 'failed' AND {_RETRIES_LEFT}
                       AND c.checked_at < now() - %s AND {_RETRIED}
                       AND c.output_id IS NOT NULL AND c.sha256 > %s
                     ORDER BY c.sha256 LIMIT %s""",
                 [
                     version,
-                    attempts,
                     list(NOT_COUNTED),
+                    mismatch_attempts,
+                    attempts,
                     older_than,
                     list(NOT_RETRIED),
                     after,
@@ -383,6 +405,16 @@ class RenderCheckStore:
                 _params(version, after=after, limit=limit),
             ).fetchall()
         return [(row["sha256"], row["output_id"]) for row in rows]
+
+    def mismatch_attempts(self, sha256: str, version: str) -> int:
+        """How many times the file's check was begun again after a
+        :data:`NOT_COUNTED` failure (0 for no row)."""
+        with self._open().connection() as conn:
+            row = conn.execute(
+                "SELECT mismatch_attempts FROM render_checks WHERE sha256 = %s AND version = %s",
+                [sha256, version],
+            ).fetchone()
+        return 0 if row is None else int(row["mismatch_attempts"])
 
     def missed(
         self, since: timedelta, after: tuple[datetime, str] | None, limit: int

@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
+import weakref
 from collections.abc import Callable, Collection
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple
@@ -29,7 +31,6 @@ from pydantic import ValidationError
 
 from scadbuddy.bambuddy.runs import PrintRunStore
 from scadbuddy.flow_triggers.models import (
-    EventKind,
     EventTiming,
     Fire,
     FireOutcome,
@@ -129,11 +130,70 @@ def _json(value: Any) -> Jsonb | None:
     return None if value is None else Jsonb(value)
 
 
+#: How long a process keeps its answer to which event kinds have a live trigger (#10529).
+#: Its own trigger writes drop the answer at once; this bounds how long it misses a write
+#: another replica made. Every replica fires each event, and one fire runs, so the replica
+#: that wrote the trigger fires it meanwhile.
+LIVE_KINDS_TTL_S = 30.0
+
+
+class _LiveKinds:
+    """One pool's answer to which event kinds have a live trigger, shared by every
+    `TriggerStore` on the pool. `generation` moves at each write, so a read that ran across
+    a write keeps no answer."""
+
+    def __init__(self) -> None:
+        self.kinds: frozenset[str] | None = None
+        self.read_at = 0.0
+        self.generation = 0
+
+    def changed(self) -> None:
+        self.generation += 1
+        self.kinds = None
+
+
+_LIVE_KINDS: weakref.WeakKeyDictionary[ConnectionPool[Connection[DictRow]], _LiveKinds] = (
+    weakref.WeakKeyDictionary()
+)
+
+
 class TriggerStore:
     def __init__(self, pool: ConnectionPool[Connection[DictRow]]) -> None:
         self._pool = pool
         #: Read only: a block's record (#9889). It publishes nothing.
         self._runs = PrintRunStore(pool)
+        try:
+            self._live = _LIVE_KINDS.setdefault(pool, _LiveKinds())
+        except TypeError:  # a stand-in that takes no weak reference keeps an answer of its own
+            self._live = _LiveKinds()
+
+    async def _write[T](self, fn: Callable[..., T], *args: Any) -> T:
+        """`_call` for a write of `flow_triggers`: the pool's live kinds are read again
+        after it, even when it raised, since it may have committed."""
+        try:
+            return await self._call(fn, *args)
+        finally:
+            self._live.changed()
+
+    async def live_event_kinds(self) -> frozenset[str]:
+        """The event kinds that have an unpaused trigger, read at most once per
+        `LIVE_KINDS_TTL_S` (#10529)."""
+        live = self._live
+        if live.kinds is not None and time.monotonic() - live.read_at < LIVE_KINDS_TTL_S:
+            return live.kinds
+        generation = live.generation
+        kinds = await self._call(self._live_event_kinds)
+        if live.generation == generation:
+            live.kinds, live.read_at = kinds, time.monotonic()
+        return kinds
+
+    def _live_event_kinds(self) -> frozenset[str]:
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT event ->> 'kind' AS kind FROM flow_triggers"
+                " WHERE kind = 'event' AND NOT paused"
+            ).fetchall()
+        return frozenset(row["kind"] for row in rows if row["kind"] is not None)
 
     async def _call[T](self, fn: Callable[..., T], *args: Any) -> T:
         return await asyncio.to_thread(fn, *args)
@@ -141,7 +201,14 @@ class TriggerStore:
     # -- triggers ---------------------------------------------------------------
 
     async def insert(self, trigger: Trigger) -> Trigger:
-        return await self._call(self._insert, trigger)
+        return await self._write(self._insert, trigger)
+
+    async def make_builtin(self, trigger: Trigger) -> Trigger | None:
+        """Make a built-in flow's trigger once (#10489): the flow's `builtin_flow_triggers`
+        row and the trigger in one transaction. None, making nothing, when the row is there
+        (a trigger the shop deleted stays deleted). With no row but a trigger the build
+        made (``created_by``), it writes the row only."""
+        return await self._write(self._make_builtin, trigger)
 
     async def get(self, trigger_id: str) -> Trigger | None:
         return await self._call(self._get, trigger_id)
@@ -158,7 +225,7 @@ class TriggerStore:
         """Change `fields` and return the trigger's standing grant to `requested` (Ruling
         20). The run grants it seeded keep their rows, but spend only under the approval
         that seeded them (`FlowStore.consume_grant`), so their outward calls wait."""
-        return await self._call(self._update, trigger_id, fields, by, revoked_by)
+        return await self._write(self._update, trigger_id, fields, by, revoked_by)
 
     async def move_builtin(
         self,
@@ -172,7 +239,7 @@ class TriggerStore:
         its approved standing grant. Under the trigger's row lock: None, moving nothing,
         unless it still runs ``from_definition_id`` and its live grant is still the
         approval ``approval_id``."""
-        return await self._call(
+        return await self._write(
             self._move_builtin, trigger_id, from_definition_id, to_definition_id, approval_id, by
         )
 
@@ -184,17 +251,17 @@ class TriggerStore:
     async def set_paused(
         self, trigger_id: str, paused: bool, by: dict[str, Any] | None, reason: str | None
     ) -> Trigger | None:
-        return await self._call(self._set_paused, trigger_id, paused, by, reason)
+        return await self._write(self._set_paused, trigger_id, paused, by, reason)
 
     async def pause_flow(self, name: str, reason: str, by: dict[str, Any]) -> list[Trigger]:
         """Pause every trigger of flow `name` not paused already; the ones it paused."""
-        return await self._call(self._pause_flow, name, reason, by)
+        return await self._write(self._pause_flow, name, reason, by)
 
     async def delete(self, trigger_id: str, revoked_by: str) -> bool:
-        return await self._call(self._delete, trigger_id, revoked_by)
+        return await self._write(self._delete, trigger_id, revoked_by)
 
     async def event_triggers(
-        self, kind: EventKind, subjects: dict[str, str], facts: dict[str, Any]
+        self, kind: str, subjects: dict[str, str], facts: dict[str, Any]
     ) -> list[str]:
         """The unpaused event triggers this event fires."""
         return await self._call(self._event_triggers, kind, subjects, facts)
@@ -232,7 +299,7 @@ class TriggerStore:
         return await self._call(self._status_changes, order_id, item_id, limit)
 
     async def event_triggers_each(
-        self, kind: EventKind, subjects: dict[str, str], each: list[dict[str, Any]]
+        self, kind: str, subjects: dict[str, str], each: list[dict[str, Any]]
     ) -> list[list[str]]:
         """`event_triggers` for each of `each` (facts), from one read of the triggers."""
         return await self._call(self._event_triggers_each, kind, subjects, each)
@@ -358,6 +425,41 @@ class TriggerStore:
 
     def _insert(self, trigger: Trigger) -> Trigger:
         with self._pool.connection() as conn:
+            row = conn.execute(
+                "INSERT INTO flow_triggers (id, name, definition_id, kind, schedule, event,"
+                " overlap, inputs, approval_timeout_s, paused, created_by)"
+                f" VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, false, %s) RETURNING {_TRIGGER}",
+                (
+                    trigger.id,
+                    trigger.name,
+                    trigger.definition_id,
+                    trigger.kind,
+                    _json(trigger.schedule and trigger.schedule.model_dump()),
+                    _json(trigger.event and trigger.event.model_dump(exclude_none=True)),
+                    trigger.overlap,
+                    _json(trigger.inputs),
+                    trigger.approval_timeout_s,
+                    Jsonb(trigger.created_by),
+                ),
+            ).fetchone()
+        assert row is not None
+        return Trigger.model_validate(row)
+
+    def _make_builtin(self, trigger: Trigger) -> Trigger | None:
+        with self._pool.connection() as conn, conn.transaction():
+            first = conn.execute(
+                "INSERT INTO builtin_flow_triggers (flow_name) VALUES (%s)"
+                " ON CONFLICT DO NOTHING RETURNING flow_name",
+                (trigger.name,),
+            ).fetchone()
+            if first is None:
+                return None
+            made = conn.execute(
+                "SELECT 1 FROM flow_triggers WHERE name = %s AND created_by = %s",
+                (trigger.name, Jsonb(trigger.created_by)),
+            ).fetchone()
+            if made is not None:
+                return None
             row = conn.execute(
                 "INSERT INTO flow_triggers (id, name, definition_id, kind, schedule, event,"
                 " overlap, inputs, approval_timeout_s, paused, created_by)"
@@ -510,14 +612,14 @@ class TriggerStore:
         return deleted.rowcount > 0
 
     def _event_triggers(
-        self, kind: EventKind, subjects: dict[str, str], facts: dict[str, Any]
+        self, kind: str, subjects: dict[str, str], facts: dict[str, Any]
     ) -> list[str]:
         """The live event triggers of `kind` whose subject is one of `subjects` (by its
         kind) or unset, and whose `match` the event's `facts` pass (orders spec §7.1)."""
         return self._event_triggers_each(kind, subjects, [facts])[0]
 
     def _event_triggers_each(
-        self, kind: EventKind, subjects: dict[str, str], each: list[dict[str, Any]]
+        self, kind: str, subjects: dict[str, str], each: list[dict[str, Any]]
     ) -> list[list[str]]:
         with self._pool.connection() as conn:
             rows = conn.execute(
@@ -533,7 +635,8 @@ class TriggerStore:
             try:
                 timing = EventTiming.model_validate(row["event"])
             except ValidationError:
-                # One row that no longer reads (a status since removed) stops only itself.
+                # One row that no longer reads (a subject kind or id the registry refuses) stops
+                # only itself.
                 logger.warning("a trigger's event does not read", extra={"trigger": row["id"]})
                 continue
             subject = timing.subject

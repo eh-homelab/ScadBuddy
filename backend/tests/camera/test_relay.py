@@ -18,6 +18,7 @@ from scadbuddy.camera.relay import (
     SILENT_TICK,
     Relay,
     SourceError,
+    _watch_silence,
     rtsps_source,
     serve_hooks,
 )
@@ -550,6 +551,48 @@ async def test_a_ready_pull_with_no_bytes_is_restarted() -> None:
     await subject.flushed()
     assert api.states("p1")[-1] == "retrying"
     await subject.aclose()
+
+
+async def test_a_silent_h2c_pull_is_restarted_within_six_seconds() -> None:
+    # #10491: the H2C sends a key frame every 0.998 s at 30 fps (spec §2, #7327), so 5 s with
+    # no byte is a silent session, not a slow one. The watcher checks every SILENT_TICK: the
+    # restart comes at most SILENT_SECONDS + SILENT_TICK after the last byte, 6 s here.
+    api = FakeApi([source("p1")])
+    mtx = FakeMtx()
+    subject = relay(api, mtx)
+    await subject.reconcile_all()
+    mtx.ready["p1"] = True
+    mtx.received["p1"] = 100
+    mtx.calls.clear()
+    await subject.check_silence(0.0)
+    await subject.check_silence(4.9)
+    assert restarts(mtx, "p1") == 0
+    await subject.check_silence(5.0)
+    assert restarts(mtx, "p1") == 1
+    assert SILENT_SECONDS + SILENT_TICK <= 6.0
+    await subject.aclose()
+
+
+async def test_a_failing_silence_check_logs_when_it_starts_and_when_it_ends(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The check runs every SILENT_TICK: a MediaMTX that does not answer must not log a
+    # warning each second.
+    stop = asyncio.Event()
+    results = [RuntimeError("down")] * 3 + [None] * 2
+
+    class Flaky:
+        async def check_silence(self, now: float) -> None:
+            outcome = results.pop(0)
+            if not results:
+                stop.set()
+            if outcome is not None:
+                raise outcome
+
+    with caplog.at_level("INFO", logger="scadbuddy.camera.relay"):
+        await _watch_silence(Flaky(), stop, tick=0.0)  # type: ignore[arg-type]
+    assert caplog.text.count("silence check failed") == 1
+    assert caplog.text.count("silence check answers again") == 1
 
 
 async def test_a_pull_that_is_not_ready_is_left_to_mediamtx() -> None:

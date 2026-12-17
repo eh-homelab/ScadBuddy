@@ -109,6 +109,31 @@ sed -i 's|^FROM openscad/openscad:.*|FROM openscad/openscad:dev AS base|' "$work
 tags dev.2026-09-30 "$new_digest"
 if run >/dev/null 2>&1; then fail "unpinned: exited zero"; fi
 
+# 6. The PR decision (openscad-bump-pr.sh, #10497): one PR per nightly.
+decide="$here/openscad-bump-pr.sh"
+own_open_auto='{"number":7,"state":"OPEN","isCrossRepository":false,"autoMergeRequest":{"enabledAt":"x"}}'
+own_open_manual='{"number":8,"state":"OPEN","isCrossRepository":false,"autoMergeRequest":null}'
+own_closed='{"number":9,"state":"CLOSED","isCrossRepository":false,"autoMergeRequest":null}'
+own_merged='{"number":10,"state":"MERGED","isCrossRepository":false,"autoMergeRequest":null}'
+fork_open='{"number":11,"state":"OPEN","isCrossRepository":true,"autoMergeRequest":null}'
+expect_action() {
+  local name="$1" exists="$2" prs="$3" want="$4" got
+  got="$("$decide" "$exists" <<<"$prs")" || { fail "decide: $name exited non-zero"; return; }
+  [ "$got" = "$want" ] || fail "decide: $name: want '$want', got '$got'"
+}
+expect_action "rerun with an open PR" true "[$own_open_auto]" "skip"
+expect_action "open PR without auto-merge" true "[$own_open_manual]" "enable-auto-merge 8"
+expect_action "closed PR, branch gone" false "[$own_closed]" "skip"
+expect_action "merged PR" false "[$own_merged]" "skip"
+expect_action "leftover branch with no PR" true "[]" "open-pr"
+expect_action "no branch, no PR" false "[]" "push-and-open-pr"
+expect_action "only a fork's PR, no branch" false "[$fork_open]" "push-and-open-pr"
+expect_action "only a fork's PR, leftover branch" true "[$fork_open]" "open-pr"
+expect_action "a fork's open PR beside our closed one" false "[$fork_open,$own_closed]" "skip"
+if "$decide" maybe <<<"[]" >/dev/null 2>&1; then fail "decide: bad argument exited zero"; fi
+if "$decide" true <<<'{"number":1}' >/dev/null 2>&1; then fail "decide: not a list exited zero"; fi
+if "$decide" true <<<'not json' >/dev/null 2>&1; then fail "decide: not JSON exited zero"; fi
+
 if [ "$failures" -gt 0 ]; then
   echo "$failures failure(s)" >&2
   exit 1

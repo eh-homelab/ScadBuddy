@@ -85,7 +85,7 @@ from scadbuddy.api.print_batch_activities import print_batch_activities
 from scadbuddy.api.printing import end_gone_sequences
 from scadbuddy.api.realtime import EventCursor
 from scadbuddy.api.runtime import apply_runtime, follow_changes
-from scadbuddy.api.static import SPAStaticFiles
+from scadbuddy.api.static import SPAStaticFiles, page_csp
 from scadbuddy.attachments.component import PRINT_ATTACHMENTS
 from scadbuddy.auth.authorship_rule import AuthorshipRule
 from scadbuddy.auth.check import auth_check
@@ -105,6 +105,7 @@ from scadbuddy.bambuddy.preview import PREVIEW_GRACE, sweep_preview_slices
 from scadbuddy.bambuddy.print_source import MAX_DOWNLOAD_BYTES
 from scadbuddy.bambuddy.runs import PrintRunStore, reap_run_holds
 from scadbuddy.batches.component import PRINT_BATCHES
+from scadbuddy.camera.timelapse_attach import timelapse_attach_activity
 from scadbuddy.core.authorship import AgentAuthorship
 from scadbuddy.core.gitrepo import GitTimeoutError
 from scadbuddy.core.logging import configure_logging
@@ -297,10 +298,13 @@ from scadbuddy.workflows.housekeeping import (
     STOREFRONT_DRAFTS_SWEEP,
     STOREFRONT_MAIL_SWEEP,
     SWEEPS,
+    SYSTEM_PRESETS_SWEEP,
     TEMPLATE_COPY_SWEEP,
     TRANSFER_PUTS_SWEEP,
     WARM_LISTINGS_SWEEP,
-    ensure_schedules,
+    ScheduleStuckError,
+    ensure_prune_schedule,
+    ensure_sweeps_schedule,
     library_worker,
 )
 from scadbuddy.workflows.library_copy import VersionedLibraryCopy
@@ -1099,6 +1103,10 @@ def _housekeeping_activities(state: AppState) -> list[Callable[..., Any]]:
     async def commit_preset_versions() -> None:
         await _heartbeating(_commit_preset_versions_logged(state))
 
+    @activity.defn(name=SYSTEM_PRESETS_SWEEP)
+    async def offer_system_presets() -> None:
+        await _heartbeating(_offer_system_presets_logged(state))
+
     @activity.defn(name=MESH_CHECKS_SWEEP)
     async def sweep_mesh_checks() -> None:
         await _heartbeating(_sweep_mesh_checks(state))
@@ -1141,6 +1149,7 @@ def _housekeeping_activities(state: AppState) -> list[Callable[..., Any]]:
         warm_listings,
         end_block_tasks,
         commit_preset_versions,
+        offer_system_presets,
         sweep_mesh_checks,
     ]
 
@@ -1971,6 +1980,31 @@ async def _sweep_mesh_checks(state: AppState) -> None:
         raise
 
 
+async def _offer_system_presets_logged(state: AppState) -> None:
+    """#10431: each Bambu Lab spool type's Bambu Studio system presets, for the printer
+    models and nozzles never offered (`filament/system_presets.py`). An image with no
+    slicer profiles has none to offer."""
+    from scadbuddy.filament.fila_presets import image_catalogue
+    from scadbuddy.filament.profile_fetch import fetches
+    from scadbuddy.filament.system_presets import sweep_system_presets
+
+    def run() -> int:
+        try:
+            catalogue = image_catalogue(state)
+        except ApplicationError:
+            return 0
+        types = state.components.get(FILAMENT).types
+        return sweep_system_presets(types, fetches(state).targets(), catalogue)
+
+    try:
+        written = await asyncio.to_thread(run)
+    except Exception:
+        logger.exception("could not offer the Bambu Studio system presets")
+        raise
+    if written:
+        logger.info("set %d Bambu Studio system preset(s) on Bambu Lab spool types", written)
+
+
 async def _commit_preset_versions_logged(state: AppState) -> None:
     """#9989: the filament preset versions git lacks, committed to the presets' repository
     (`filament/preset_history.py` `sweep_pending`)."""
@@ -2618,6 +2652,13 @@ def _library_activities(
         # A batch print's Queue all (#9479): core's workflow PrintBatch runs its plan, each
         # file's step and its finish here, where the batch and the run record are.
         *print_batch_activities(lambda: state),
+        # A print's timelapse (#7331): core's workflow PrintTimelapse keeps the file, then
+        # this step writes its attachment rows, which only Python's stores write.
+        timelapse_attach_activity(
+            lambda: state.store.blobs,
+            lambda: state.components.get(ENTITIES).attachments,
+            lambda: state.components.get(ORDERS).lifecycle,
+        ),
         *operation_activities(ops.store, state.settings_store, _kinds_on(ops, "library")),
         *trigger_activities,
         migrate_activity(lambda: state.settings_store.pool, state.settings),
@@ -2736,25 +2777,53 @@ async def _set_up_housekeeping(
     notifications' pass on ``print_queue`` (the ``bambuddy`` queue, every minute, #6646)
     and the
     preview backfill's (``previews``: the scheduler's render bound; None, previews off:
-    none), retried until Temporal takes them: a frontend can answer the connect before
-    it can create one. Each boot's set-up triggers its Schedule, so the preview one comes
-    last: a retry after the housekeeping ones failed does not run the backfill twice (a
-    refresh or a notification pass run twice is only a pass). With ``live`` (a saved
-    change, #9668) a Schedule runs only when this set-up made it
+    none), each retried until Temporal takes it: a frontend can answer the connect before
+    it can create one. A step that is done is not run again, so a retry triggers no run
+    twice. A Schedule whose own workflow does not answer its describe
+    (`ScheduleStuckError`, #10452) is left as it is while the other steps go on, and is
+    tried again until it answers, so a saved change or a rollout's new action still
+    reaches it. Each boot's set-up triggers its Schedule, and the preview one comes last.
+    With ``live`` (a saved change, #9668) a Schedule runs only when this set-up made it
     (`ensure_workflow_schedule`). True when the sweeps' one is paused."""
+    steps: list[tuple[str, Callable[[], Awaitable[object]]]] = [
+        ("prune", lambda: ensure_prune_schedule(client, queue, live=live)),
+        ("sweeps", lambda: ensure_sweeps_schedule(client, queue, interval, live=live)),
+        ("spool", lambda: ensure_spool_schedule(client, queue, spool_refresh, live=live)),
+    ]
+    if print_queue is not None:
+        steps.append(
+            ("sensor", lambda: ensure_sensor_notify_schedule(client, print_queue, live=live))
+        )
+    steps.append(("preview", lambda: ensure_preview_schedule(client, queue, previews, live=live)))
+    paused = False
     while not stop.is_set():
+        stuck: list[ScheduleStuckError] = []
         try:
-            paused = await ensure_schedules(client, queue, interval, live=live)
-            await ensure_spool_schedule(client, queue, spool_refresh, live=live)
-            if print_queue is not None:
-                await ensure_sensor_notify_schedule(client, print_queue, live=live)
-            await ensure_preview_schedule(client, queue, previews, live=live)
-            return paused
+            for step in list(steps):
+                name, run = step
+                try:
+                    result = await run()
+                except ScheduleStuckError as error:
+                    stuck.append(error)
+                    continue
+                if name == "sweeps":
+                    paused = bool(result)
+                steps.remove(step)
+            if not steps:
+                return paused
+            logger.warning(
+                "a library Schedule's own workflow did not answer; it is left as it is "
+                "and tried again",
+                extra={
+                    "schedule_ids": [error.schedule_id for error in stuck],
+                    "workflow_ids": [error.workflow_id for error in stuck],
+                },
+            )
         except Exception:
             logger.warning("could not set up the library Schedules; retrying", exc_info=True)
-            with suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), PRINT_WORKER_RECONNECT)
-    return False
+        with suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), PRINT_WORKER_RECONNECT)
+    return paused
 
 
 async def _serve_until(
@@ -3315,7 +3384,15 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         # #8684: the other deployed builds' chunks, from the blob store; the lifespan
         # keeps this build's there before the pod serves (`store/frontend_assets.py`).
         state.frontend_assets = SharedAssets(frontend, state.paths.cache / FRONTEND_CACHE_DIRNAME)
-        app.mount("/", SPAStaticFiles(frontend, shared=state.frontend_assets), name="frontend")
+        app.mount(
+            "/",
+            SPAStaticFiles(
+                frontend,
+                shared=state.frontend_assets,
+                csp=page_csp(app_settings.camera_footage_url),
+            ),
+            name="frontend",
+        )
     else:
         logger.info("no frontend bundle found; serving the API only")
     # Outermost, so the server span covers every middleware, the body gate included.

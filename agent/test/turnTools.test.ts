@@ -452,6 +452,29 @@ describe('turn tools in a durable session', () => {
     expect(result).toMatchObject({ ok: false, content: [{ type: 'text', text: expect.stringMatching(/a person's own approval/) }] })
   })
 
+  it("parks a GET off the browser's allow list while http_request's access is the default, and not once a tier is set (#1682)", async () => {
+    const saveRoot = await mkdtemp(path.join(os.tmpdir(), 'turn-http-'))
+    const browserOrigins = { lists: async () => ({ allow: ['example.test'], deny: [] }), approved: async () => new Map(), approve: async () => true }
+    const tierWith = (initial: AccessRow[]) => {
+      const store = memoryAccess(initial)
+      const deps: TurnToolsDeps = {
+        sessions: { ownerOf: async (id) => (id === SESSION ? (BROWSER as never) : undefined) },
+        servers: turnServers({ httpRequest: { saveRoot, bodies: noBodies() }, access: new AccessResolver(store.access), browserOrigins }),
+        approvals: { approved: async () => false },
+      }
+      const activities = turnToolActivities(deps)
+      return (input: unknown) => env(TURN_TOOL_TIER_ACTIVITY).run(activities[TURN_TOOL_TIER_ACTIVITY]!, { tool: `${HTTP_SERVER}__${HTTP_TOOL}`, input })
+    }
+    const byMethod = tierWith([])
+    // A host rule matches https on its default port only, as for the browser.
+    expect(await byMethod({ url: 'https://example.test/' })).toEqual({ tier: 'read', declared: 'read' })
+    expect(await byMethod({ url: 'https://other.test/' })).toEqual({ tier: 'outward', declared: 'read' })
+    expect(await byMethod({ url: 'http://example.test/', method: 'HEAD' })).toEqual({ tier: 'outward', declared: 'read' })
+    // An access a person set is that tier for every call, as before.
+    const lowered = tierWith([{ source: BUILTIN_SOURCES.http, item: HTTP_TOOL, access: 'read', updated_by: 'test' }])
+    expect(await lowered({ url: 'https://other.test/' })).toEqual({ tier: 'read', declared: 'read' })
+  })
+
   it("takes http_request's switch and tier from ai_access (#2171): off hides it, an item set to outward parks a GET", async () => {
     const saveRoot = await mkdtemp(path.join(os.tmpdir(), 'turn-http-'))
     const run = async (initial: AccessRow[]) => {

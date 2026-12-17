@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
+import { rewindUrl } from '../../api/printRecordings'
 import type { PrinterNow } from '../../api/types'
 import { cameraReconnects, setCameraFeeds } from '../../mocks/features/camera'
 import { PRINTERS_NOW } from '../../mocks/features/printersNow'
@@ -254,5 +255,36 @@ describe('the snapshot fallback', () => {
 
     view.unmount()
     expect(live.getAttribute('src')).toBe('')
+  })
+})
+
+describe('the rewind (#7329)', () => {
+  it('plays the recorded footage from a step back, then goes back to live', async () => {
+    renderPage(<PrinterCamera printer={spare()} />)
+    const rewind = await screen.findByTestId('camera-rewind')
+    expect(within(rewind).getByTestId('camera-rewind-at')).toHaveTextContent('Live')
+    // The track: the mock's footage of the last 6 hours, and its prints on it.
+    await waitFor(() => expect(within(rewind).getByRole('slider', { name: 'Time to play from' })).toBeInTheDocument())
+
+    fireEvent.click(within(rewind).getByRole('button', { name: 'Back 5 min' }))
+    const player = await screen.findByTestId('recorded-player')
+    expect(screen.queryByTestId('live-player')).toBeNull()
+    expect(within(rewind).getByTestId('camera-rewind-at')).toHaveTextContent(/Footage from .*, 5 min ago/)
+    // The mocked core cannot sign footage: the player says so, from the playlist's problem.
+    expect(await within(player).findByText(/cannot sign camera footage/)).toBeInTheDocument()
+
+    fireEvent.click(within(rewind).getByRole('button', { name: 'Back to live' }))
+    expect(await screen.findByTestId('live-player')).toBeInTheDocument()
+    expect(screen.queryByTestId('recorded-player')).toBeNull()
+  })
+
+  it('asks for the footage from the picked time, on to now within the cap', () => {
+    const now = Date.parse('2026-12-14T12:00:00Z')
+    const near = rewindUrl(SPARE, new Date(now - 3600_000), now)
+    expect(near.open).toBe(true)
+    expect(near.src).toBe(`/api/v1/prints/footage/${SPARE}/index.m3u8?from=2026-12-14T11%3A00%3A00.000Z`)
+    const far = rewindUrl(SPARE, new Date(now - 10 * 3600_000), now)
+    expect(far.open).toBe(false)
+    expect(far.src).toContain('to=2026-12-14T08%3A00%3A00.000Z')
   })
 })

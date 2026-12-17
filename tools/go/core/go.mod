@@ -3,6 +3,7 @@ module github.com/eh-homelab/ScadBuddy/tools/go/core
 go 1.26.0
 
 require (
+	github.com/eh-homelab/ScadBuddy/tools/go/pgkit v0.0.0-00010101000000-000000000000
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/makiuchi-d/gozxing v0.1.1
 	go.opentelemetry.io/otel v1.48.0
@@ -65,3 +66,5 @@ require (
 )
 
 replace github.com/eh-homelab/ScadBuddy/tools/go/telemetry => ../telemetry
+
+replace github.com/eh-homelab/ScadBuddy/tools/go/pgkit => ../pgkit

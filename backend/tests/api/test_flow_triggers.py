@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -15,10 +16,12 @@ import psycopg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
 from temporalio.client import Client, ScheduleActionStartWorkflow, ScheduleOverlapPolicy
 from temporalio.service import RPCError, RPCStatusCode
 
 from scadbuddy.api import flow_triggers as routes
+from scadbuddy.api import flows as flow_routes
 from scadbuddy.api.deps import STATE_ATTR, transactional_events
 from scadbuddy.bambuddy.follow import Follower
 from scadbuddy.bambuddy.outcomes import PrintOutcomeStore
@@ -96,14 +99,33 @@ def approve(client: TestClient, trigger_id: str, spec: dict[str, Any] | None = N
     return client.post(f"/api/v1/flow-triggers/{trigger_id}/grant/approve", json=body)
 
 
+#: When each Schedule was last triggered, by trigger id (#10108).
+_TRIGGERED: dict[str, float] = {}
+
+
+@pytest.fixture(autouse=True)
+def _forget_triggers() -> Iterator[None]:
+    """Each test's trigger times stay in that test."""
+    yield
+    _TRIGGERED.clear()
+
+
 def fire(reaper: WorkflowReaper, client: TestClient, trigger_id: str) -> dict[str, Any]:
     """Trigger the Schedule now, and the fire it made once it is decided."""
     before = len(view(client, trigger_id)["fires"])
     temporal = reaper.client
     assert isinstance(temporal, Client)
     handle = temporal.get_schedule_handle(schedule_id(trigger_id))
+    # A Schedule names its workflow by its id and the trigger's time to the second, so a
+    # second trigger in the same second starts nothing (#10108): wait for the second after
+    # the last fire was decided, when its action has run whichever part stamped its time.
+    last = _TRIGGERED.get(trigger_id)
+    if last is not None and time.time() < int(last) + 1:
+        time.sleep(int(last) + 1 - time.time())
     reaper.run(handle.trigger(overlap=ScheduleOverlapPolicy.ALLOW_ALL))
-    return decided(client, trigger_id, before + 1)
+    result = decided(client, trigger_id, before + 1)
+    _TRIGGERED[trigger_id] = time.time()
+    return result
 
 
 def decided(client: TestClient, trigger_id: str, count: int, timeout: float = 30) -> dict[str, Any]:
@@ -386,6 +408,73 @@ def test_a_standing_grant_never_lets_anyone_else_answer(client: TestClient) -> N
     assert refused.status_code == 422, refused.text
     assert refused.json()["type"] == "https://scadbuddy.dev/problems/flow-grant-invalid"
     assert "answer" in refused.json()["problems"][0]["message"]
+
+
+@pytest.mark.usefixtures("triggers")
+def test_invoice_confirm_is_a_standing_grant_only_of_the_builtins_own_version(
+    client: TestClient, agent_tools: FakeAgentTools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9866: each fire's run is of the trigger's pinned version, so a standing grant
+    names `invoice_confirm` only when that version is the built-in's own, at an attach and
+    at an approval."""
+    agent_tools.tiers = {"invoice_confirm": "outward"}
+    confirm = {"fn": "tool", "tool": "invoice_confirm", "max_calls": 1}
+    definition = register(client, WAITS)
+    trigger = create(client, definition["id"], AGENT)
+    refused = attach(client, trigger["id"], grant(confirm), AGENT)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["type"] == "https://scadbuddy.dev/problems/flow-grant-invalid"
+    assert "invoice_confirm is granted only to the built-in flow" in refused.text
+    # An agent's request is only a proposal; the person's approval is refused the same.
+    requested = attach(client, trigger["id"], grant({"fn": "queue_print"}), AGENT)
+    assert requested.status_code == 200, requested.text
+    approval = approve(client, trigger["id"], grant(confirm))
+    assert approval.status_code == 422, approval.text
+    assert view(client, trigger["id"])["grant"]["status"] == "requested"
+    # The built-in's own version (here: one whose author is taken for the built-in's).
+    monkeypatch.setitem(
+        flow_routes.BUILTIN_GRANT_TOOLS, "invoice_confirm", definition["created_by"]
+    )
+    approved = approve(client, trigger["id"], grant(confirm))
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [("definition_id", "gone-version"), ("commit", "f" * 40)],
+    ids=["version-deleted", "script-missing"],
+)
+@pytest.mark.usefixtures("triggers")
+def test_a_grant_on_a_trigger_whose_version_is_gone_is_404_and_stores_nothing(
+    client: TestClient, pg_conninfo: str, column: str, value: str
+) -> None:
+    """#9866, #10670: a grant is checked against the trigger's pinned version, so a
+    trigger whose version was deleted, or whose script is gone from git, takes no grant,
+    at an attach or at an approval."""
+    definition = register(client, QUICK)
+    attached = create(client, definition["id"], AGENT)
+    requested = create(client, definition["id"], AGENT)
+    assert attach(client, requested["id"], grant({"fn": "queue_print"}), AGENT).status_code == 200
+    with psycopg.connect(pg_conninfo, autocommit=True) as conn:
+        if column == "definition_id":
+            conn.execute(
+                "UPDATE flow_triggers SET definition_id = %s WHERE id = ANY(%s)",
+                (value, [attached["id"], requested["id"]]),
+            )
+        else:
+            conn.execute(
+                "UPDATE workflow_definitions SET commit = %s WHERE id = %s",
+                (value, definition["id"]),
+            )
+    refused = attach(client, attached["id"], grant({"fn": "queue_print"}))
+    assert refused.status_code == 404, refused.text
+    assert refused.json()["detail"] == "No such flow."
+    assert view(client, attached["id"])["grant"] is None
+    approval = approve(client, requested["id"])
+    assert approval.status_code == 404, approval.text
+    assert approval.json()["detail"] == "No such flow."
+    assert view(client, requested["id"])["grant"]["status"] == "requested"
 
 
 @pytest.mark.usefixtures("triggers")
@@ -988,3 +1077,98 @@ def test_the_list_is_newest_first_and_bounded(client: TestClient) -> None:
     assert listed.status_code == 200, listed.text
     assert [t["id"] for t in listed.json()] == [t["id"] for t in made[::-1][:2]]
     assert client.get("/api/v1/flow-triggers", params={"limit": 201}).status_code == 422
+
+
+def _post_event(client: TestClient, event: dict[str, Any]) -> Any:
+    definition = register(client, QUICK, name=f"ev-{uuid.uuid4().hex[:8]}")
+    return client.post(
+        "/api/v1/flow-triggers", json={"definition_id": definition["id"], "event": event}
+    )
+
+
+def test_create_refuses_an_unknown_kind(client: TestClient) -> None:
+    response = _post_event(client, {"kind": "nope.changed"})
+    assert response.status_code == 422
+    assert "unknown event kind" in response.text
+
+
+def test_create_refuses_a_subject_the_kind_lacks(client: TestClient) -> None:
+    response = _post_event(
+        client, {"kind": "render.finished", "subject": {"kind": "order", "id": "o1"}}
+    )
+    assert response.status_code == 422
+    assert "has no order subject" in response.text
+
+
+def test_create_refuses_a_match_value_outside_its_set(client: TestClient) -> None:
+    response = _post_event(client, {"kind": "order.changed", "match": {"status": ["acepted"]}})
+    assert response.status_code == 422
+    assert "acepted" in response.text
+
+
+def test_a_stored_trigger_of_an_unregistered_kind_still_reads(
+    client: TestClient, pg_conninfo: str
+) -> None:
+    definition = register(client, QUICK, name="gone-kind")
+    with psycopg.connect(pg_conninfo) as conn:
+        conn.execute(
+            "INSERT INTO flow_triggers (id, name, definition_id, kind, event, created_by)"
+            " VALUES ('trig-gone', 'gone', %s, 'event', %s, '{}')",
+            (definition["id"], Jsonb({"kind": "gone.kind"})),
+        )
+    shown = client.get("/api/v1/flow-triggers/trig-gone")
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["event"]["kind"] == "gone.kind"
+    listed = client.get("/api/v1/flow-triggers", params={"limit": 200})
+    assert listed.status_code == 200, listed.text
+    assert "trig-gone" in [t["id"] for t in listed.json()]
+
+
+EXISTING_KINDS = [
+    {"kind": "render.finished", "subject": {"kind": "template", "id": "box"}},
+    {"kind": "model.changed", "subject": {"kind": "template", "id": "box"}},
+    {"kind": "print.finished", "subject": {"kind": "template", "id": "box"}},
+    {"kind": "print.failed"},
+    {
+        "kind": "order.changed",
+        "subject": {"kind": "order", "id": "o1"},
+        "match": {"status": ["accepted"]},
+    },
+    {
+        "kind": "order_item.changed",
+        "subject": {"kind": "order_item", "id": "i1"},
+        "match": {"status": ["printed"]},
+    },
+    {
+        "kind": "print.blocked",
+        "subject": {"kind": "printer", "id": "6f1c2a7e-0d4b-4e8a-9a51-3c2f8e1b7d90"},
+        "match": {"reason": ["plate_clear"]},
+    },
+    {"kind": "print.unblocked", "subject": {"kind": "template", "id": "box"}},
+]
+
+
+@pytest.mark.usefixtures("triggers")
+@pytest.mark.parametrize("event", EXISTING_KINDS, ids=lambda e: e["kind"])
+def test_each_existing_kind_keeps_its_subjects_and_match(
+    client: TestClient, event: dict[str, Any]
+) -> None:
+    response = _post_event(client, event)
+    assert response.status_code == 201, response.text
+    shown = {k: v for k, v in response.json()["event"].items() if v is not None}
+    assert shown == event
+
+
+@pytest.mark.usefixtures("triggers")
+def test_upper_case_printer_id_is_stored_lower_case(client: TestClient) -> None:
+    printer = "6F1C2A7E-0D4B-4E8A-9A51-3C2F8E1B7D90"
+    response = _post_event(
+        client, {"kind": "print.blocked", "subject": {"kind": "printer", "id": printer}}
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["event"]["subject"]["id"] == printer.lower()
+
+
+def test_openapi_carries_the_catalog(client: TestClient) -> None:
+    schema = client.app.openapi()["components"]["schemas"]["EventTiming"]  # type: ignore[attr-defined]
+    assert "print.blocked" in [k["kind"] for k in schema["x-sb-event-kinds"]]

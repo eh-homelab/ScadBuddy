@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { api, type ApiError } from '../../../api/client'
 import { DEFAULT_ORDERS_QUERY } from '../../../lib/ordersQuery'
 import { resetMockState } from '../../handlers'
-import { mockDensity } from './priceBook'
+import { mockDensity, pricePlates } from './priceBook'
 import { FILAMENT_PETG, FILAMENT_PLA, ITEM_DRAFT, ORDER_ACCEPTED, ORDER_DRAFT, OUTPUT_REAGAN, PROBLEMS } from './state'
 
 // #4250 — the price book, the slice quote and the estimate, answered as `api/orders.py`
@@ -25,6 +25,16 @@ describe('price book mock (#4250)', () => {
     const clear = { material: 'PETG', brand: 'Insignia', colour: '#000000', alpha: 0 }
     expect(mockDensity(clear)).toEqual({ density_g_cm3: '1.25', profile: 'Bambu PETG Basic @base (tray preset GFG00)' })
     expect(mockDensity({ ...clear, alpha: 255 })).toBeNull()
+  })
+
+  // #10589: the machine time's hours as `orders/pricing.py` `price` labels them.
+  it('labels a machine time that rounds to zero as under 0.01 h, and none as 0 h', () => {
+    const label = (seconds: number) =>
+      pricePlates([{ index: 1, print_seconds: seconds, filaments: [] }], [], 'USD', { machineRate: '30' })
+        .lines.find((line) => line.kind === 'machine_time')?.label
+    expect(label(3)).toBe('Machine time, < 0.01 h at 30 per hour')
+    expect(label(0)).toBe('Machine time, 0 h at 30 per hour')
+    expect(label(5400)).toBe('Machine time, 1.5 h at 30 per hour')
   })
 
   it('carries the minor unit on the book and on every order', async () => {

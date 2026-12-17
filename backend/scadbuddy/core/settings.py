@@ -67,7 +67,7 @@ from scadbuddy.core.config import (
     StoreBackend,
 )
 from scadbuddy.core.proxies import Network, parse_cidr_list
-from scadbuddy.core.urls import https_origin
+from scadbuddy.core.urls import https_origin, https_prefix
 from scadbuddy.orders.currency import NO_MINOR_UNIT
 
 #: SCADBUDDY_AUTH_MODE's values (spec 2026-11-01 §9.1).
@@ -175,6 +175,10 @@ class Settings(BaseSettings):
     # SCADBUDDY_PLATE_CLEAR_FLOW: register the built-in `plate-clear` flow at start, as
     # `orders_builtin_flow` does for its flow (#9889).
     plate_clear_flow: bool = True
+    # SCADBUDDY_CAMERA_BUILTIN_FLOWS: register the built-in camera flows (`print-video`,
+    # `print-timelapse`) and the trigger of each at start, as `orders_builtin_flow` does for
+    # its flow (#10489, #7331).
+    camera_builtin_flows: bool = True
     # SCADBUDDY_STOREFRONT_WARM_PRICES: publish renders a listing's default variant and
     # starts its storefront slice price, and Prepare colours starts each prepared
     # variant's, before a visitor asks (#6922).
@@ -350,6 +354,26 @@ class Settings(BaseSettings):
     # is clear. Off, the run sends at once and a busy printer refuses it. Read by each
     # run's plan, which keeps it.
     lan_queue_when_busy: bool = True
+    # #7329: a print recording's video starts this many seconds before the print and ends
+    # this many after it (spec 2026-11-23 §6.4, D4). Read by core's playlist and video
+    # routes (`tools/go/core/internal/printrecordings`) and kept footage in use for the
+    # retention sweep.
+    camera_print_lead_seconds: int = Field(default=30, ge=0, le=3600)
+    camera_print_tail_seconds: int = Field(default=60, ge=0, le=3600)
+    # #7331: a print timelapse's frame rate, one frame per layer change. Read by core's
+    # workflow `PrintTimelapse` at each make.
+    camera_timelapse_fps: int = Field(default=30, ge=1, le=120)
+    # #7333 (spec 2026-11-23 §6.6, D3): how long footage no kept print recording uses is
+    # kept, and how long after its end a print recording keeps its footage. ``None`` (a
+    # cleared value) keeps it all. Read by core's footage sweep
+    # (`tools/go/core/internal/camerafootage`), at least a day: the recorders delete no
+    # segment younger than that (`camera/footage.py` `MIN_AGE_S`).
+    camera_footage_retention_seconds: int | None = Field(
+        default=7 * 86400, ge=86400, le=3650 * 86400
+    )
+    camera_print_video_retention_seconds: int | None = Field(
+        default=None, ge=86400, le=3650 * 86400
+    )
     # SCADBUDDY_SLICER_BACKEND: who slices a print: Bambuddy, or the `scadbuddy-slicer`
     # worker on `temporal_task_queue_slicer` (`native`, which needs a content store).
     slicer_backend: Slicer = "bambuddy"
@@ -751,6 +775,11 @@ class Settings(BaseSettings):
     camera_edge_hls_url: str | None = None
     camera_edge_read_user: str | None = None
     camera_edge_read_pass: SecretStr | None = None
+    # SCADBUDDY_CAMERA_FOOTAGE_URL (#10609): the camera bucket's URL prefix, which every
+    # presigned segment URL in a recording's playlist starts with, such as
+    # `https://atl1.digitaloceanspaces.com/eh-scadbuddy-camera/`. The page's CSP lets the
+    # player reach that folder (`api/static.py` `page_csp`). Unset, recordings do not play.
+    camera_footage_url: str | None = None
     # SCADBUDDY_SLICER_PROFILES_DIR: Bambu Studio's BBL vendor profiles and the image's
     # BAMBU_STUDIO_VERSION, which the native slicer's preset files are built from (#3822).
     slicer_profiles_dir: Path = Path("/opt/slicer-profiles")
@@ -770,6 +799,13 @@ class Settings(BaseSettings):
         if parts.scheme not in {"http", "https"} or not parts.netloc:
             raise ValueError(f"SCADBUDDY_API_INTERNAL_URL must be an http(s) URL, not {value!r}")
         return value
+
+    @field_validator("camera_footage_url")
+    @classmethod
+    def _camera_footage_url_is_a_prefix(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return https_prefix(value, "SCADBUDDY_CAMERA_FOOTAGE_URL")
 
     @field_validator("core_crud_url")
     @classmethod
@@ -1174,6 +1210,10 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
             " (#9889); the deployment's choice, read once, and nothing a running server"
             " can undo."
         ),
+        "camera_builtin_flows": (
+            "Whether the API registers the built-in camera flows at its start (#10489); the"
+            " deployment's choice, read once, and nothing a running server can undo."
+        ),
         "storefront_warm_prices": (
             "Whether publish and Prepare colours start the storefront's slices before a"
             " visitor asks (#6922); the deployment's choice, read at each publish and at each"
@@ -1275,6 +1315,10 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
             "Where the API reaches the live camera edge's WHEP port inside the cluster: one"
             " URL per edge pod, which the deployment names. Unset, the Printers page offers"
             " no live view."
+        ),
+        "camera_footage_url": (
+            "Where the camera bucket's footage is read from: the deployment names it, and"
+            " the page's security policy lets the player reach that folder only."
         ),
         "camera_edge_hls_url": (
             "The live camera edge's LL-HLS port inside the cluster, beside its WHEP URL: one"
@@ -1480,6 +1524,14 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         # Read from the store by each print run's plan; a run keeps what it read.
         "lan_require_plate_clear": "live",
         "lan_queue_when_busy": "live",
+        # Read by core at each playlist and video (#7329).
+        "camera_print_lead_seconds": "live",
+        "camera_print_tail_seconds": "live",
+        # Read by core at each timelapse make (#7331).
+        "camera_timelapse_fps": "live",
+        # Read by core's footage sweep at each pass (#7333).
+        "camera_footage_retention_seconds": "live",
+        "camera_print_video_retention_seconds": "live",
         # Read from the store by every slice's start.
         "slicer_backend": "live",
         # The store settings, re-read by every process on each change it reads

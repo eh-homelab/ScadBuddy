@@ -62,6 +62,11 @@ type Resolver interface {
 	Resolve(ctx context.Context, authorization string) *auth.Service
 }
 
+// lookupResolver is a Resolver that also says when its lookup failed (auth.Resolver.Lookup).
+type lookupResolver interface {
+	Lookup(ctx context.Context, authorization string) (*auth.Service, error)
+}
+
 // TokenResolver finds the live access token a request's Authorization header names, nil for
 // none (auth.Resolver.Token).
 type TokenResolver interface {
@@ -269,7 +274,21 @@ func (rt *Router) token(route *mounted, r *http.Request) (*auth.Caller, *httpx.P
 
 func (rt *Router) refusal(route *mounted, r *http.Request) (*auth.Service, *httpx.Problem) {
 	caller := route.caller
-	service := rt.Resolver.Resolve(r.Context(), r.Header.Get("Authorization"))
+	var service *auth.Service
+	if lr, ok := rt.Resolver.(lookupResolver); ok {
+		var err error
+		service, err = lr.Lookup(r.Context(), r.Header.Get("Authorization"))
+		if err != nil {
+			// The credential could not be checked, which says nothing of it: a 401 would
+			// have the caller drop a live credential and exchange another (#10433).
+			p := httpx.WithReason(http.StatusServiceUnavailable,
+				"The database is out of reach.", "database-unavailable")
+			p.Headers = map[string]string{"Retry-After": "1"}
+			return nil, p
+		}
+	} else {
+		service = rt.Resolver.Resolve(r.Context(), r.Header.Get("Authorization"))
+	}
 	if service == nil {
 		detail := "This route needs a service credential."
 		if rt.Enforce {

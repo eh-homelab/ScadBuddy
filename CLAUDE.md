@@ -89,7 +89,8 @@ request bodies reach its schema, with the shared `scripts/gen-api-request-defaul
 `/src/scripts/`. The frontend's `gen:api` also writes
 `src/storefront/api/schema.d.ts` (gitignored) from the storefront edge's spec
 (`export_openapi --storefront`, `backend/storefront-openapi.json`, gitignored), or from
-`SCADBUDDY_STOREFRONT_OPENAPI_JSON` when it is set (#5282). It also writes `src/api/settingDocs.json`
+`SCADBUDDY_STOREFRONT_OPENAPI_JSON` when it is set (#5282). It also writes `src/api/eventKinds.json`
+(gitignored), the event kind catalog from `EventTiming`'s `x-sb-event-kinds`, and `src/api/settingDocs.json`
 (gitignored), every setting's label and help from the spec's `SettingsView.docs` default, which the
 mocks serve (#887; the text lives only in `backend/scadbuddy/core/setting_docs.py`). A frontend vitest run outside `pnpm test` (`pnpm exec vitest
 <file>`) needs `pnpm gen:api` first, or `SCADBUDDY_OPENAPI_JSON` set, because some unit
@@ -159,9 +160,9 @@ The backend's migration files and its settings tables: `backend/CLAUDE.md`.
 
 ## Verified OpenSCAD facts (do not re-derive; re-measure if the base image moves)
 
-- Base image is a pinned dated nightly, `openscad/openscad:dev.2026-12-07@sha256:…`
+- Base image is a pinned dated nightly, `openscad/openscad:dev.2026-12-14@sha256:…`
   (tag plus index digest; the only stable release, 2021.01, has no Manifold). The
-  Dockerfile also asserts `OPENSCAD_VERSION` (currently 2026.12.07). Bump
+  Dockerfile also asserts `OPENSCAD_VERSION` (currently 2026.12.14). Bump
   deliberately: re-verify spec §3 against the new build, then change the tag,
   digest and `OPENSCAD_VERSION` in the same commit. The daily `OpenSCAD Bump`
   workflow (`openscad-bump.yml`) opens that PR when a newer nightly exists; its CI

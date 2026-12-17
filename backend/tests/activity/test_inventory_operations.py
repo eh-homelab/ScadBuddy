@@ -53,7 +53,9 @@ class Bus:
     def __init__(self) -> None:
         self.listeners: list[Callable[[Event], None]] = []
 
-    def add_listener(self, listener: Callable[[Event], None]) -> Callable[[], None]:
+    def add_listener(
+        self, listener: Callable[[Event], None], *, opaque: bool = False
+    ) -> Callable[[], None]:
         self.listeners.append(listener)
         return lambda: self.listeners.remove(listener)
 

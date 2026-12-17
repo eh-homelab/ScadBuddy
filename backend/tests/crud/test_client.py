@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import http.server
 import threading
 import time
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,11 +21,13 @@ import pytest
 from opentelemetry import baggage, context, propagate, trace
 from prometheus_client import CollectorRegistry
 from temporalio import activity
+from temporalio.testing import ActivityEnvironment
 
 from scadbuddy.auth.service_credentials import ExchangeReader, ServiceAuth
 from scadbuddy.core.metrics import Metrics
 from scadbuddy.core.tracing import configure_tracing
 from scadbuddy.crud.client import (
+    ACTIVITY_MARGIN,
     READ_BUDGET,
     CrudClient,
     CrudRefusedError,
@@ -450,20 +454,28 @@ def test_a_calls_budget_replaces_the_clients() -> None:
 
 class _SlowApi:
     """An API that takes each try and answers ``slow`` of them late: each such try ends
-    in `httpx.ReadTimeout` after the client's 10 s, on the fake clock."""
+    in `httpx.ReadTimeout` after its read timeout (the client's 10 s unless cut), on the
+    fake clock."""
 
     def __init__(self, clock: FakeClock, slow: int, last: httpx.Response) -> None:
         self.clock = clock
         self.slow = slow
         self.last = last
         self.methods: list[str] = []
+        #: Each try's read timeout.
+        self.reads: list[float] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.methods.append(request.method)
+        self.reads.append(request.extensions["timeout"]["read"])
         if len(self.methods) <= self.slow:
-            self.clock.now += 10.0
+            self.clock.now += request.extensions["timeout"]["read"]
             raise httpx.ReadTimeout("slow")
         return self.last
+
+
+#: The wall clock's reading at the fake clock's 0, for a client in a fake activity.
+WALL = datetime(2026, 12, 14, tzinfo=UTC)
 
 
 def _read_budget_client(api: _SlowApi, read_budget: float | None) -> CrudClient:
@@ -477,6 +489,7 @@ def _read_budget_client(api: _SlowApi, read_budget: float | None) -> CrudClient:
         backoff=0.25,
         clock=api.clock,
         sleep=api.clock.sleep,
+        wall=lambda: WALL + timedelta(seconds=api.clock.now),
     )
 
 
@@ -518,6 +531,215 @@ async def test_only_a_safe_read_with_no_bound_of_its_own_takes_the_read_budget(
     finally:
         await client.aclose()
     assert failed.value.failure == "transport"
+    assert len(api.methods) == 3
+
+
+def _activity(start_to_close: float, attempt: int = 1) -> ActivityEnvironment:
+    """An activity started at `WALL` with ``start_to_close`` seconds."""
+    env = ActivityEnvironment()
+    env.info = dataclasses.replace(
+        env.info,
+        attempt=attempt,
+        started_time=WALL,
+        start_to_close_timeout=timedelta(seconds=start_to_close),
+    )
+    return env
+
+
+async def _read_in_activity(
+    start_to_close: float, slow: int, attempt: int = 1, *, stream: bool = False
+) -> tuple[_SlowApi, BaseException | None]:
+    """A safe read of a worker's client (``request``, or ``stream`` read to its end) in an
+    activity started now with ``start_to_close`` seconds, against an API that answers its
+    first ``slow`` tries late."""
+    api = _SlowApi(FakeClock(), slow=slow, last=ok())
+    client = _read_budget_client(api, READ_BUDGET)
+
+    async def reads() -> BaseException | None:
+        try:
+            if stream:
+                opened = await client.stream("GET", PATH)
+                try:
+                    async for _ in opened.aiter_bytes():
+                        pass
+                finally:
+                    await opened.aclose()
+            else:
+                await client.request("GET", PATH)
+        except CrudUnavailableError as failed:
+            return failed
+        return None
+
+    try:
+        return api, await _activity(start_to_close, attempt).run(reads)
+    finally:
+        await client.aclose()
+
+
+# A retried attempt's `started_time` is its own start, so it gets a whole window too.
+@pytest.mark.parametrize("attempt", [1, 3])
+async def test_a_safe_read_in_an_activity_ends_before_the_activity_does(attempt: int) -> None:
+    """#10297: a read still trying when its activity's start-to-close runs out is timed
+    out by Temporal; it ends as `CrudUnavailableError` `ACTIVITY_MARGIN` before, its last
+    try cut short to end there too."""
+    api, failed = await _read_in_activity(40.0, slow=5, attempt=attempt)
+    assert failed is not None
+    assert len(api.methods) == 4
+    assert api.clock.now == pytest.approx(40.0 - ACTIVITY_MARGIN)
+
+
+async def test_a_read_whose_activity_ends_just_past_the_read_budget_ends_before_it() -> None:
+    """The last try started before the read budget runs out is cut to end
+    `ACTIVITY_MARGIN` before the activity, though that end is past the read budget."""
+    api, failed = await _read_in_activity(126.0, slow=20)
+    assert isinstance(failed, CrudUnavailableError)
+    assert api.clock.now == pytest.approx(126.0 - ACTIVITY_MARGIN)
+
+
+async def test_a_stream_in_an_activity_ends_before_the_activity_does() -> None:
+    """#10520: `stream` cuts its tries as `request` does."""
+    api, failed = await _read_in_activity(126.0, slow=20, stream=True)
+    assert isinstance(failed, CrudUnavailableError)
+    assert api.clock.now == pytest.approx(126.0 - ACTIVITY_MARGIN)
+
+
+async def test_a_streams_body_waits_the_callers_read_timeout_after_a_cut_try() -> None:
+    """#10520: the cut is for the tries `stream` retries. A body read after it returns
+    waits the caller's read timeout, not what was left of the activity at its last try."""
+    # The first try takes its whole 30 s; the second is cut to end `ACTIVITY_MARGIN`
+    # before the activity's 50 s.
+    api = _SlowApi(FakeClock(), slow=1, last=ok())
+    client = _read_budget_client(api, READ_BUDGET)
+
+    async def opens() -> float:
+        opened = await client.stream("GET", PATH, timeout=30.0)
+        try:
+            return float(opened.response.request.extensions["timeout"]["read"])
+        finally:
+            await opened.aclose()
+
+    try:
+        body_read = await _activity(50.0).run(opens)
+    finally:
+        await client.aclose()
+    second = 50.0 - ACTIVITY_MARGIN - api.reads[0] - 0.25
+    assert api.reads == [30.0, pytest.approx(second)]
+    assert body_read == 30.0
+
+
+class SlowBodyServer:
+    """An HTTP/1.1 server that sends a CRUD answer's headers at once and its body
+    ``delay`` seconds later, so the body read waits on the connection (#10536)."""
+
+    def __init__(self, delay: float) -> None:
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self) -> None:
+                body = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header("X-ScadBuddy-Crud", "1")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.flush()
+                time.sleep(delay)
+                with contextlib.suppress(OSError):
+                    self.wfile.write(body)
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+async def _streamed_in_activity(delay: float, timeout: float) -> bytes:
+    """A `stream` read over a real connection in an activity whose end cuts its try to
+    about 0.8 s, its body sent ``delay`` seconds after its headers."""
+    server = SlowBodyServer(delay)
+    client = CrudClient(
+        server.url,
+        "render",
+        ServiceAuth(Source()),
+        unavailable_budget=0.5,
+        read_budget=READ_BUDGET,
+        backoff=0.01,
+        wall=lambda: WALL,
+    )
+
+    async def reads() -> bytes:
+        opened = await client.stream("GET", PATH, timeout=timeout)
+        try:
+            return b"".join([chunk async for chunk in opened.aiter_bytes()])
+        finally:
+            await opened.aclose()
+
+    try:
+        return await _activity(ACTIVITY_MARGIN + 0.8).run(reads)
+    finally:
+        await client.aclose()
+        server.stop()
+
+
+async def test_a_streams_body_over_a_real_connection_waits_past_the_cut_try() -> None:
+    """#10536: httpcore reads the body's read timeout when the body is read, so a body
+    later than the cut try's 0.8 s but within the caller's timeout arrives."""
+    assert await _streamed_in_activity(delay=2.0, timeout=10.0) == b'{"ok": true}'
+
+
+async def test_a_streams_body_over_a_real_connection_times_out_past_the_callers_timeout() -> None:
+    """#10536: a body later than the caller's own read timeout still times out."""
+    with pytest.raises(httpx.ReadTimeout):
+        await _streamed_in_activity(delay=4.0, timeout=1.5)
+
+
+def test_a_sync_read_in_an_activity_ends_before_the_activity_does() -> None:
+    """#10520: `CrudSyncClient.request` cuts its tries as the async client does."""
+    api = _SlowApi(FakeClock(), slow=20, last=ok())
+    client = CrudSyncClient(
+        "http://api",
+        "print",
+        ServiceAuth(Source()),
+        transport=httpx.MockTransport(api),
+        unavailable_budget=30.0,
+        read_budget=READ_BUDGET,
+        backoff=0.25,
+        clock=api.clock,
+        sleep=lambda seconds: setattr(api.clock, "now", api.clock.now + seconds),
+        wall=lambda: WALL + timedelta(seconds=api.clock.now),
+    )
+
+    def reads() -> BaseException | None:
+        try:
+            client.request("GET", PATH)
+        except CrudUnavailableError as failed:
+            return failed
+        return None
+
+    try:
+        failed = _activity(126.0).run(reads)
+    finally:
+        client.close()
+    assert isinstance(failed, CrudUnavailableError)
+    assert api.clock.now == pytest.approx(126.0 - ACTIVITY_MARGIN)
+
+
+async def test_a_long_activity_keeps_the_whole_read_budget() -> None:
+    api, failed = await _read_in_activity(600.0, slow=5)
+    assert failed is None
+    assert len(api.methods) == 6
+
+
+async def test_a_short_activity_keeps_the_one_budget_every_failure_has() -> None:
+    """The cap never shortens a read below ``unavailable_budget``, its bound before #10289."""
+    api, failed = await _read_in_activity(10.0, slow=5)
+    assert failed is not None
     assert len(api.methods) == 3
 
 

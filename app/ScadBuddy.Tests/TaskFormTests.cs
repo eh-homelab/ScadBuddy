@@ -227,6 +227,30 @@ public class TaskFormTests
 		Assert.IsType<PairsBlock>(Assert.Single(TaskForm.Blocks(task)));
 	}
 
+	// #10365: a write_tag block opens its place's page with ?write=tag.
+	[Fact]
+	public void AWriteTagBlockOpensThePlacePageToWrite()
+	{
+		var task = Fixture("block-print-labels") with { Context = new JsonArray(JsonNode.Parse("""{"write_tag":"location:L-29"}""")), ContextView = null };
+		var tag = Assert.IsType<WriteTagBlock>(Assert.Single(TaskForm.Blocks(task)));
+		Assert.Equal("L-29", tag.Place);
+		Assert.Equal("/filament/locations/L-29?write=tag", TaskForm.WriteTagPath(tag));
+		Assert.Equal("Write the NFC tag of L-29.", TaskForm.WriteTagText(tag));
+		var byId = tag with { Place = "0b9c1a52-6f11-4c2a-9d7e-1a2b3c4d5e6f" };
+		Assert.Equal("/filament/locations/0b9c1a52-6f11-4c2a-9d7e-1a2b3c4d5e6f?write=tag", TaskForm.WriteTagPath(byId));
+		Assert.Equal("Write this place's NFC tag.", TaskForm.WriteTagText(byId));
+	}
+
+	[Theory]
+	[InlineData("""{"write_tag":"spool:S-36"}""")]
+	[InlineData("""{"write_tag":"location:"}""")]
+	[InlineData("""{"write_tag":["location:L-29"]}""")]
+	public void AMalformedWriteTagBlockIsNamesAndValues(string item)
+	{
+		var task = Fixture("block-print-labels") with { Context = new JsonArray(JsonNode.Parse(item)), ContextView = null };
+		Assert.IsType<PairsBlock>(Assert.Single(TaskForm.Blocks(task)));
+	}
+
 	[Fact]
 	public void ASentLabelsReplyNamesTheQueueAndJob() =>
 		Assert.Equal((true, "Sent 2 labels to Zebra GK420t, 2 x 1 in labels (job 101)."), TaskForm.LabelsReply(202,

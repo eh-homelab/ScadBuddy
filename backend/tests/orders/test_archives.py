@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 
 import psycopg
 import pytest
@@ -36,6 +36,7 @@ from scadbuddy.orders import archives as archives_module
 from scadbuddy.orders import attempt_media as attempt_media_module
 from scadbuddy.orders.archives import (
     FRESH,
+    SWEEP_DAYS,
     attempt_archives,
     copy_check,
     copy_in,
@@ -66,7 +67,7 @@ from scadbuddy.orders.models import (
     OrderItem,
 )
 from scadbuddy.orders.printing import listen_for_prints
-from scadbuddy.orders.store import LanRecord, OrderStore
+from scadbuddy.orders.store import OPEN_RECORDING_MAX, LanRecord, OrderStore
 from scadbuddy.printers.lan_models import LanStarted
 from scadbuddy.store.cache import CachedBlobStore
 from scadbuddy.store.content import ContentStore
@@ -1476,6 +1477,79 @@ async def test_two_copies_of_one_photo_at_once_give_one_row(
     ]
 
 
+async def test_a_store_error_while_keeping_a_copy_is_no_swept_claim(
+    shop: Shop,
+    pool: PgPool,
+    tmp_path: Path,
+    blobs: CachedBlobStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9445: only a gone claim is the 409 "swept before it was kept"; another
+    ``LookupError`` while the copy is kept keeps its own type and traceback."""
+    order, item, attempt, _ = printed(shop, pool)
+
+    async def broken(key: str) -> bool:
+        raise KeyError(key)
+
+    monkeypatch.setattr(blobs, "claim", broken)
+    with pytest.raises(KeyError):
+        await copy_in(
+            store=shop.rows,
+            lifecycle=shop.lifecycle,
+            integrations=Archives(facts(81)),
+            blobs=blobs,
+            claims=ClaimStore(tmp_path / "claims"),
+            order_id=order.id,
+            item_id=item.id,
+            fulfilment_id=attempt.id,
+            archive_id=81,
+            what="finished_photo",
+            name=None,
+            by=BY,
+            limit=1 << 20,
+        )
+    assert shop.rows.attachments(order.id) == []
+
+
+async def test_a_claim_swept_before_the_sniff_is_a_swept_claim(
+    shop: Shop,
+    pool: PgPool,
+    tmp_path: Path,
+    blobs: CachedBlobStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10606: a sweep caught at the sniff read answers the same 409 as one caught at
+    the keep, never a 500."""
+    order, item, attempt, _ = printed(shop, pool)
+    claims = ClaimStore(tmp_path / "claims")
+    real_open = claims.open
+
+    def swept_open(name: str) -> BinaryIO:
+        (claims.root / name).unlink()
+        return real_open(name)
+
+    monkeypatch.setattr(claims, "open", swept_open)
+    with pytest.raises(ApiError) as refused:
+        await copy_in(
+            store=shop.rows,
+            lifecycle=shop.lifecycle,
+            integrations=Archives(facts(81)),
+            blobs=blobs,
+            claims=claims,
+            order_id=order.id,
+            item_id=item.id,
+            fulfilment_id=attempt.id,
+            archive_id=81,
+            what="finished_photo",
+            name=None,
+            by=BY,
+            limit=1 << 20,
+        )
+    assert refused.value.status == 409
+    assert "swept before it was kept" in refused.value.detail
+    assert shop.rows.attachments(order.id) == []
+
+
 class RacedArchives(Archives):
     """While the copy downloads, another copy of the same file is recorded first."""
 
@@ -1670,6 +1744,37 @@ def step(shop: Shop, tmp_path: Path, blobs: CachedBlobStore) -> Step:
     return run
 
 
+def recorded(
+    pool: PgPool,
+    fulfilment_id: str,
+    status: str = "done",
+    *,
+    deleted: bool = False,
+    ended: timedelta | None = timedelta(0),
+    started: timedelta = timedelta(hours=3),
+) -> None:
+    """A print recording of the attempt (#7331) whose timelapse is at ``status``."""
+    with pool.connection() as conn:
+        printer = conn.execute(
+            "INSERT INTO printers (id, serial, name)"
+            " VALUES (gen_random_uuid(), '01P00A0000007331', 'H2C') RETURNING id"
+        ).fetchone()
+        assert printer is not None
+        recording = conn.execute(
+            "INSERT INTO print_recordings"
+            " (printer_id, started_at, ended_at, source, timelapse_status, deleted_at)"
+            " VALUES (%s, now() - %s::interval, now() - %s::interval, 'report', %s,"
+            " CASE WHEN %s THEN now() END) RETURNING id",
+            (printer["id"], started, ended, status, deleted),
+        ).fetchone()
+        assert recording is not None
+        conn.execute(
+            "INSERT INTO print_recording_links (recording_id, kind, ref)"
+            " VALUES (%s, 'order_attempt', %s)",
+            (recording["id"], fulfilment_id),
+        )
+
+
 def media(shop: Shop, order_id: str) -> list[tuple[str | None, int | None, str | None, str]]:
     return [
         (a.fulfilment_id, a.archive_id, a.archive_media, a.filename)
@@ -1681,6 +1786,90 @@ def checked_at(shop: Shop, fulfilment_id: str) -> datetime | None:
     attempt = shop.rows.fulfilment(fulfilment_id)
     assert attempt is not None
     return attempt.media_checked_at
+
+
+@pytest.mark.parametrize(
+    ("status", "ended"),
+    [
+        ("pending", timedelta(0)),
+        ("running", timedelta(0)),
+        ("done", timedelta(hours=2)),
+        # The built-in flows have not started the recording's run yet (#10626 review).
+        ("none", timedelta(minutes=1)),
+        ("none", None),
+    ],
+)
+async def test_a_recorded_attempt_takes_no_timelapse_from_bambuddy(
+    shop: Shop, pool: PgPool, step: Step, status: str, ended: timedelta | None
+) -> None:
+    order, _, attempt = by_hand(shop)
+    recorded(pool, attempt.id, status, ended=ended)
+    seam = Archives(facts(81, completed_at=datetime.now(UTC)))
+
+    found = await step(seam, attempt.id)
+
+    assert not found.missing
+    assert media(shop, order.id) == [(attempt.id, 81, "finished_photo", "finish_2_bb.jpg")]
+    assert [what for _, what, _ in seam.downloads] == ["finished_photo"]
+    assert (
+        shop.rows.attempts_missing_media(
+            datetime.now(UTC) - timedelta(days=1), datetime.now(UTC), LIMIT, batch=10
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "deleted"), [("failed", False), ("none", False), ("done", True)]
+)
+async def test_a_recording_that_makes_no_timelapse_leaves_bambuddys(
+    shop: Shop, pool: PgPool, step: Step, status: str, deleted: bool
+) -> None:
+    """A recording whose timelapse failed or had no run an hour after it ended, or a
+    deleted one, makes none for the attempt: the archive's is its timelapse (#10626)."""
+    order, _, attempt = by_hand(shop)
+    recorded(pool, attempt.id, status, deleted=deleted, ended=timedelta(hours=2))
+    since = datetime.now(UTC) - timedelta(days=1)
+    assert shop.rows.attempts_missing_media(since, datetime.now(UTC), LIMIT, batch=10) == [
+        attempt.id
+    ]
+    seam = Archives(facts(81, completed_at=datetime.now(UTC)))
+
+    found = await step(seam, attempt.id)
+
+    assert not found.missing
+    assert media(shop, order.id) == [
+        (attempt.id, 81, "finished_photo", "finish_2_bb.jpg"),
+        (attempt.id, 81, "timelapse", "timelapse-81.avi"),
+    ]
+
+
+async def test_a_recording_never_closed_leaves_bambuddys_once_past_its_bound(
+    shop: Shop, pool: PgPool, step: Step
+) -> None:
+    """A recorder that never closed its recording does not hold the archive's timelapse
+    back for ever (#10640): past `OPEN_RECORDING_MAX` the attempt takes the archive's."""
+    order, _, attempt = by_hand(shop)
+    recorded(pool, attempt.id, "none", ended=None, started=OPEN_RECORDING_MAX + timedelta(hours=1))
+    since = datetime.now(UTC) - timedelta(days=1)
+    assert shop.rows.attempts_missing_media(since, datetime.now(UTC), LIMIT, batch=10) == [
+        attempt.id
+    ]
+    assert not shop.rows.recording_timelapse(attempt.id)
+    seam = Archives(facts(81, completed_at=datetime.now(UTC)))
+
+    found = await step(seam, attempt.id)
+
+    assert not found.missing
+    assert media(shop, order.id) == [
+        (attempt.id, 81, "finished_photo", "finish_2_bb.jpg"),
+        (attempt.id, 81, "timelapse", "timelapse-81.avi"),
+    ]
+
+
+def test_an_open_recordings_bound_ends_inside_the_media_sweeps_window() -> None:
+    """So the sweep reads the attempt again once its recording stops counting (#10640)."""
+    assert OPEN_RECORDING_MAX < SWEEP_DAYS
 
 
 async def test_a_hand_attempt_imports_its_photo_and_timelapse(shop: Shop, step: Step) -> None:

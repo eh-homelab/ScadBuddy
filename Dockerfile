@@ -42,7 +42,7 @@ FROM ghcr.io/astral-sh/uv:0.13.15 AS uv
 # cannot move under a build. OpenSCAD's only stable release (2021.01) has no
 # Manifold backend, so a nightly it has to be. Bump deliberately: tag, digest and
 # OPENSCAD_VERSION below together, after re-verifying §3 of the design spec.
-FROM openscad/openscad:dev.2026-12-07@sha256:5d75b75f3f4148352afed89eeb559a0879d815720f30c72459c87da1755bd5e7 AS base
+FROM openscad/openscad:dev.2026-12-14@sha256:ed6fed381a366bdd3c375ec63199254914b7f1bb8f208e10d910467a6a31266e AS base
 
 # DL3008 (pin apt versions) is disabled repo-wide in .hadolint.yaml: the base is
 # a nightly on Debian trixie, so a pinned version here would break the
@@ -387,7 +387,7 @@ CMD ["node", "dist/sandbox/main.js"]
 # DL3026: Microsoft publishes this image on mcr.microsoft.com, not Docker Hub or GHCR;
 # it is pinned here by digest, and CI's hosted runners pull it directly.
 # hadolint ignore=DL3026
-FROM mcr.microsoft.com/playwright/mcp:v0.0.86@sha256:2dfc17e08e8db54678ec965ce9ffb4100be0aa68135774d761bac9035ceb6668 AS playwright-mcp
+FROM mcr.microsoft.com/playwright/mcp:v0.0.87@sha256:34a09f5634672531a7955a6a9ae5a4934aa014ec7afc91606c91a8c060d30c14 AS playwright-mcp
 
 # Root while installing, so node (1000) cannot change the server's files.
 USER 0
@@ -980,6 +980,18 @@ COPY deploy/camera/mediamtx-recorder.yml /etc/mediamtx/mediamtx.yml
 # refuses any other TZ (`RecorderSettings.check_environment`). Both containers of the pod
 # run this image, so both get it.
 ENV TZ=UTC
+# ffmpeg for the activities `camera_export` (#10490, `camera/export.py`): a print video's
+# segments remuxed with `-c copy` into one MP4, and `camera_timelapse` (#7331,
+# `camera/timelapse.py`): frames decoded and encoded with libx264. It runs here, not in a
+# worker image of its own, because only the recorders hold the camera bucket's keys (spec
+# D10) and already serve the `camera` queue; the relay and the edge images do not get it.
+USER root
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/* \
+    && ffmpeg -hide_banner -version
+USER 10001:10001
 # The controller's /healthz and /metrics (`camera.process.HEALTH_PORT`).
 EXPOSE 9090
 CMD ["python", "-m", "scadbuddy.camera.recorder"]
@@ -1109,7 +1121,7 @@ FROM base AS app
 # never fire; it stays as the check that the tag, digest and version agree. When
 # bumping the base, re-verify §3 of the design spec against the new build and
 # change the FROM line and the default below in the same commit.
-ARG OPENSCAD_VERSION=2026.12.07
+ARG OPENSCAD_VERSION=2026.12.14
 # Written to a file rather than piped into sed: every `run:`-style pipe here
 # trips hadolint's DL4006, and `SHELL -o pipefail` for one command is a worse
 # trade than a temp file.

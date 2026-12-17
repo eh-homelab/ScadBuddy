@@ -7,6 +7,7 @@ import { filamentLinks } from '../../lib/filamentLinks'
 import { ACTIVITY, lastSeen, PATH_LABEL, type NowCard } from '../prints/nowCards'
 import { printerCardId } from './printerCardPath'
 import { PrinterLiveState } from './PrinterLiveState'
+import { PrinterRecordings } from './PrinterRecordings'
 import { DryingBadge, DryingNote, PrinterSensors, UnitClimate } from './PrinterSensors'
 import { SIDE, isDrying } from './units'
 import { SlotSwatch } from './SlotSwatch'
@@ -188,6 +189,8 @@ export function PrinterCard({
         </div>
       )}
       {view && <PrinterSensors view={view} />}
+      {/* #7329 — a recorded printer's prints and their video. */}
+      {printer.camera_live && <PrinterRecordings printerId={printer.id} />}
     </section>
   )
 }

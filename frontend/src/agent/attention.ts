@@ -96,6 +96,8 @@ export interface AttentionNotice {
   message: string
   /** #6399 — where a click on it goes, for a request no session holds (a flow grant, a pairing). */
   href?: string
+  /** #8527 — the flow run's name, for a request a flow's call parked: its title names the flow. */
+  flow?: string
 }
 
 /** What waits on the user: everything but the done summaries. */
@@ -227,8 +229,9 @@ function notices(entries: readonly PendingEntry[]): AttentionNotice[] {
     const a = entry.attention
     if (a && isDoneSummary(a.reason, a.on_timeout !== null)) continue
     const sessionId = typeof entry.session_id === 'string' ? entry.session_id : null
-    if (entry.kind === 'approval') out.push({ id: entry.id, sessionId, reason: 'approval', message: entry.summary ?? '' })
-    else out.push({ id: entry.id, sessionId, reason: a?.reason ?? 'question', message: entry.prompt ?? '' })
+    const flow = entry.run?.id ? { flow: entry.run.name ?? entry.run.id } : {}
+    if (entry.kind === 'approval') out.push({ id: entry.id, sessionId, reason: 'approval', message: entry.summary ?? '', ...flow })
+    else out.push({ id: entry.id, sessionId, reason: a?.reason ?? 'question', message: entry.prompt ?? '', ...flow })
   }
   return out
 }

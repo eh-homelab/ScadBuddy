@@ -347,7 +347,13 @@ def test_outside_an_activity_each_write_takes_a_key_of_its_own() -> None:
 def test_inside_an_activity_the_keys_are_its_ordinals(monkeypatch: pytest.MonkeyPatch) -> None:
     """The same on every attempt of one activity, so a write resent by a retried attempt
     is answered once; counted per attempt."""
-    info = SimpleNamespace(workflow_id="wf", workflow_run_id="run", activity_id="7", attempt=1)
+    info = SimpleNamespace(
+        workflow_id="wf",
+        workflow_run_id="run",
+        activity_id="7",
+        attempt=1,
+        start_to_close_timeout=None,
+    )
     monkeypatch.setattr(activity, "in_activity", lambda: True)
     monkeypatch.setattr(activity, "info", lambda: info)
     keys = WriteKeys("blob-index")
@@ -364,7 +370,13 @@ def test_two_stores_in_one_attempt_never_share_a_key(monkeypatch: pytest.MonkeyP
     """Each store counts its own writes: at the same ordinal, in the same attempt, the
     namespace keeps their keys apart, so one store's request is never answered with
     another's reply."""
-    info = SimpleNamespace(workflow_id="wf", workflow_run_id="run", activity_id="7", attempt=1)
+    info = SimpleNamespace(
+        workflow_id="wf",
+        workflow_run_id="run",
+        activity_id="7",
+        attempt=1,
+        start_to_close_timeout=None,
+    )
     monkeypatch.setattr(activity, "in_activity", lambda: True)
     monkeypatch.setattr(activity, "info", lambda: info)
     index, previews = WriteKeys("blob-index"), WriteKeys("previews")
@@ -379,7 +391,13 @@ async def test_a_retried_attempt_writing_another_body_under_its_key_writes_anew(
     """An earlier attempt's put under this ordinal stored another object (a new upload):
     the ledger refuses the key for this body (422), and the worker sends the write again
     under a key of its own, never failing the render on it."""
-    info = SimpleNamespace(workflow_id="wf", workflow_run_id="run", activity_id="7", attempt=1)
+    info = SimpleNamespace(
+        workflow_id="wf",
+        workflow_run_id="run",
+        activity_id="7",
+        attempt=1,
+        start_to_close_timeout=None,
+    )
     monkeypatch.setattr(activity, "in_activity", lambda: True)
     monkeypatch.setattr(activity, "info", lambda: info)
     assert await asyncio.to_thread(index.put, K, _ref("a"), slug="demo", meta={}) is None

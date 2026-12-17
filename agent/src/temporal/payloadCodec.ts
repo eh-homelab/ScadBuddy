@@ -401,6 +401,26 @@ export function subjectDataConverter(
   return store ? { payloadCodecs, externalStorage: new ExternalStorage({ drivers: [storeDriver(store)], driverSelector: () => null }) } : { payloadCodecs }
 }
 
+/**
+ * The data converters of main.ts (#10344, #10349): the client's refuses a forgotten subject's
+ * payload, and the workers' encodes it as an empty sealed one, since the SDK fails a whole worker
+ * on an activity completion it cannot encode. The workers' also seals failures' messages through
+ * the failure converter at `failureConverterPath` (5c Ruling 11).
+ */
+export function agentDataConverters(
+  keys: PayloadKeys,
+  store: PayloadStore | undefined,
+  failureConverterPath: string,
+): {
+  client: ReturnType<typeof subjectDataConverter>
+  worker: ReturnType<typeof subjectDataConverter> & { failureConverterPath: string }
+} {
+  return {
+    client: subjectDataConverter(keys, store),
+    worker: { ...subjectDataConverter(keys, store, { forgotten: 'empty' }), failureConverterPath },
+  }
+}
+
 /** Reads what a reference names back as the sealed payload it was; the codec opens it. */
 function storeDriver(store: PayloadStore): StorageDriver {
   return {

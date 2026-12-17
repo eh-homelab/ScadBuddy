@@ -746,14 +746,15 @@ export class SessionDirectory {
       timer = setTimeout(() => resolve('late'), this.#capReadTimeoutMs)
       timer.unref()
     })
-    // A late answer still becomes the last cap read, unless a read started after it has answered.
+    // A late answer still becomes the last cap read, unless a read started after it has answered;
+    // then its own caller gets that newer cap too.
     const seq = ++this.#capReads
     const read = this.#files.limits().then(({ workspaceMaxBytes }) => {
       if (seq > this.#capApplied) {
         this.#capApplied = seq
         this.#lastCap = workspaceMaxBytes
       }
-      return workspaceMaxBytes
+      return this.#lastCap
     })
     try {
       const got = await Promise.race([read, late])

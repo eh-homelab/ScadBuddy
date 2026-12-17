@@ -84,11 +84,10 @@ _JOINED = frozenset(
         ActivityExecutionStatus.PAUSED,
     }
 )
-#: How long a run whose child was stopped (`workflows/mesh_repair.py` `CHILD_STOPPED`:
-#: the next run would use the same time and memory) answers for its file: a caller
-#: that asks within this time is told of the failure and starts nothing, so a poll or
-#: a retry cannot run a repair that just failed again and again. After it, the next
-#: caller starts one run.
+#: How long a run that ended on a failure the next run would repeat (`_SAME_AGAIN`)
+#: answers for its file: a caller that asks within this time is told of the failure and
+#: starts nothing, so a poll or a retry cannot run a repair that just failed again and
+#: again. After it, the next caller starts one run.
 FAILED_HOLD = timedelta(minutes=10)
 #: The failures the next run would repeat, held for `FAILED_HOLD`: a stopped child, and a
 #: repaired file larger than the store takes (`workflows/mesh_repair.py` `KEEP_REFUSED`).
@@ -119,7 +118,7 @@ class MeshRepairStatus(BaseModel):
     #: ``missing``: the API does not hold the file, so the caller sends it. ``running``:
     #: the repair has not ended. ``done``: the report, and the repaired file to read.
     #: ``failed``: the file's run ended without a result less than `FAILED_HOLD` ago (a
-    #: stopped child) or `TRANSIENT_HOLD` ago (any other end),
+    #: failure in `_SAME_AGAIN`) or `TRANSIENT_HOLD` ago (any other end),
     #: and ``detail`` says why; nothing was started, and the caller fails or asks later.
     state: Literal["missing", "running", "done", "failed"]
     report: RepairReport | None = None
@@ -275,8 +274,9 @@ class MeshRepairs:
 
     async def _held(self, last: Any, closed: datetime | None) -> bool:
         """Whether the run of ``last``, which ended without a result at ``closed``,
-        still answers for its file: :data:`FAILED_HOLD` after a stopped child,
-        :data:`TRANSIENT_HOLD` after any other end."""
+        still answers for its file: :data:`FAILED_HOLD` after a failure the next run
+        would repeat (:data:`_SAME_AGAIN`: a stopped child, a repaired file the store
+        refuses for its size), :data:`TRANSIENT_HOLD` after any other end."""
         if closed is None:
             return False
         age = datetime.now(UTC) - closed

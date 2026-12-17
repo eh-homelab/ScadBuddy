@@ -3,6 +3,7 @@ mode, and every answer carries ``X-ScadBuddy-Crud``."""
 
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,9 +18,12 @@ from scadbuddy.api import internal
 from scadbuddy.auth.check import auth_check, refusal
 from scadbuddy.auth.gate import AuthGate
 from scadbuddy.auth.models import Service
+from scadbuddy.auth.service_credentials import ServiceCredentialStore, TokenReader
 from scadbuddy.core.problems import install_problem_handlers
+from scadbuddy.core.secrets import Kek
 from scadbuddy.crud.guard import crud_router
 from scadbuddy.library.outputs import OutputMeta, OutputNotFoundError
+from tests.conftest import PgPool
 
 CREDENTIALS = {
     "sbsvc_projects": Service("projects", frozenset({"crud.projects"})),
@@ -33,6 +37,8 @@ CREDENTIALS = {
 
 class Credentials:
     def resolve(self, token: str) -> Service | None:
+        if token == "sbsvc_unchecked":
+            raise psycopg.OperationalError("pool timeout")
         return CREDENTIALS.get(token)
 
 
@@ -134,6 +140,47 @@ def test_the_guard_refuses_in_every_mode(mode: str) -> None:
     for response in (none, dead, ok, _get(client, "sbsvc_print"), _get(client, "sbsvc_render")):
         assert response.headers["X-ScadBuddy-Crud"] == "1"
         assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_a_credential_the_database_could_not_check_is_a_503() -> None:
+    """#10433: a lookup that fails says nothing of the credential, so the caller is told to
+    try again, not to drop it and exchange another."""
+    unchecked = _get(_client(), "sbsvc_unchecked")
+    assert unchecked.status_code == 503
+    assert unchecked.json()["reason"] == "database-unavailable"
+    assert unchecked.headers["Retry-After"] == "1"
+    assert unchecked.headers["X-ScadBuddy-Crud"] == "1"
+
+
+@pytest.mark.requires_postgres
+def test_a_database_out_of_reach_is_not_a_refusal(pg_pool: PgPool, pg_conninfo: str) -> None:
+    """#10433, with the real credential store: a live credential the API cannot check
+    because its pool is gone is a 503 to try again, never the 401 that has the caller drop
+    it. Go's copy is `tools/go/core/main_test.go` `TestADatabaseOutOfReachIsNotARefusal`."""
+    kek = Kek("k1", os.urandom(32))
+    store = ServiceCredentialStore(pg_pool)
+    store.mint(kek, "agent")
+    token = TokenReader("agent", pg_conninfo, kek).token()
+    assert token is not None
+    app = FastAPI()
+    router = crud_router("agent")
+
+    @router.get("/ping")
+    def ping() -> dict[str, bool]:
+        return {"ok": True}
+
+    app.include_router(router, prefix="/api/v1")
+    install_problem_handlers(app)
+    app.add_middleware(AuthGate, sessions=lambda: None, credentials=lambda: store)  # type: ignore[arg-type,return-value]
+    client = TestClient(app)
+    headers = {"authorization": f"Bearer {token}"}
+    assert client.get("/api/v1/internal/crud/agent/ping", headers=headers).status_code == 200
+    pg_pool.close()
+    down = client.get("/api/v1/internal/crud/agent/ping", headers=headers)
+    assert down.status_code == 503
+    assert down.json()["reason"] == "database-unavailable"
+    assert down.headers["Retry-After"] == "1"
+    assert down.headers["X-ScadBuddy-Crud"] == "1"
 
 
 def test_enforce_answers_an_internal_route_as_a_crud_one() -> None:

@@ -1,9 +1,12 @@
 """Order events as trigger events (#4252, orders spec §7.1): their keys, the subjects a
 trigger is narrowed to, `match`, and the facts read from the order's row at fire time.
-Print blocks (#9889) likewise, their facts read from the run's record of the block."""
+Print blocks (#9889) likewise, their facts read from the run's record of the block. A
+registered payload kind (spec 2026-12-14 §3.5) builds its trigger event from its payload."""
 
 from __future__ import annotations
 
+import json
+import logging
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -18,10 +21,12 @@ from scadbuddy.bambuddy.runs import PrintRunStore
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.core.events import (
     JobEvent,
+    OpaqueEvent,
     OrderChanged,
     OrderItemChanged,
     PrintBlocked,
     PrintUnblocked,
+    decode_event,
 )
 from scadbuddy.flow_triggers.events import fire_event, trigger_event
 from scadbuddy.flow_triggers.models import EventTiming, Trigger
@@ -70,6 +75,88 @@ def test_a_block_event_is_keyed_by_its_block() -> None:
 
 def test_an_unrelated_event_fires_nothing() -> None:
     assert trigger_event(JobEvent(kind="job.running", job_id="j", slug="box")) is None
+
+
+# -- registered payload kinds (spec 2026-12-14 §3.5) ------------------------------------
+
+SPOOL_ID = "7E1B5C2A-0D3F-4A9B-8C6E-1F2A3B4C5D6E"
+LEDGER_ROW = "0b8f6c1d-2e3a-4b5c-9d6e-7f8a9b0c1d2e"
+
+
+def opaque(kind: str, **payload: Any) -> OpaqueEvent:
+    """An event as the bus decodes a kind this process has no model for."""
+    envelope = {"id": "ev1", "at": "2026-12-14T00:00:00Z", "kind": kind, "topics": []}
+    event = decode_event(json.dumps({**envelope, "retention_seconds": 2592000, **payload}))
+    assert isinstance(event, OpaqueEvent)
+    return event
+
+
+def test_spool_changed_builds_a_trigger_event() -> None:
+    """Extra keys, such as `values_in_log`, are ignored; the spool id is stored lower case."""
+    event = opaque(
+        "spool.changed",
+        spool_id=SPOOL_ID,
+        event_id=LEDGER_ROW,
+        event_kind="loaded",
+        values_in_log=True,
+        new_key=1,
+    )
+    found = trigger_event(event)
+    assert found is not None
+    assert found.kind == "spool.changed"
+    assert found.key == "event:ev1"
+    assert found.subjects == {"spool": SPOOL_ID.lower()}
+    assert found.facts == {
+        "kind": "spool.changed",
+        "spool_id": SPOOL_ID.lower(),
+        "event_id": LEDGER_ROW,
+        "event_kind": "loaded",
+    }
+
+
+class _NoReads:
+    """A trigger store that must not be read."""
+
+    async def event_triggers(self, *_: Any) -> list[str]:
+        raise AssertionError("the store was read")
+
+
+async def test_ams_reading_builds_nothing_and_reads_no_store() -> None:
+    event = opaque(
+        "spool.changed", spool_id=SPOOL_ID, event_id=LEDGER_ROW, event_kind="ams_reading"
+    )
+    assert trigger_event(event) is None
+    assert await fire_event(_Client(), "library", _NoReads(), event) == []  # type: ignore[arg-type]
+
+
+def test_an_invalid_payload_builds_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    event = opaque("spool.changed", event_id=LEDGER_ROW, event_kind="loaded")
+    with caplog.at_level(logging.WARNING, logger="scadbuddy.flow_triggers.events"):
+        assert trigger_event(event) is None
+    (warned,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert "spool.changed" in warned.getMessage()
+    assert "ev1" in warned.getMessage()
+
+
+def test_an_unregistered_opaque_kind_builds_nothing() -> None:
+    assert trigger_event(opaque("fleet.message", body={"a": 1})) is None
+
+
+def test_spool_type_changed_null_type_has_no_subject() -> None:
+    found = trigger_event(opaque("spool_type.changed", type_id=None))
+    assert found is not None
+    assert found.subjects == {}
+    assert found.facts == {"kind": "spool_type.changed", "type_id": None}
+    typed = trigger_event(opaque("spool_type.changed", type_id=SPOOL_ID))
+    assert typed is not None
+    assert typed.subjects == {"spool_type": SPOOL_ID.lower()}
+
+
+def test_price_settings_changed_has_no_subject() -> None:
+    found = trigger_event(opaque("price_settings.changed", name="orders_currency"))
+    assert found is not None
+    assert found.subjects == {}
+    assert found.facts == {"kind": "price_settings.changed", "name": "orders_currency"}
 
 
 # -- the store --------------------------------------------------------------------------

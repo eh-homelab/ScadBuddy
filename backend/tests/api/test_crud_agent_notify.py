@@ -334,3 +334,68 @@ def test_open_notify_tasks_are_listed(client: TestClient, agent: dict[str, str],
     assert first["run_id"] == "r1"
     assert (first["confirm_field"], first["confirm_label"]) == ("cleared", "Plate is clear")
     assert "confirm_field" not in second
+
+
+def test_an_open_task_with_a_camera_carries_its_printers_still(
+    client: TestClient, agent: dict[str, str], db: Any
+) -> None:
+    """#9925: a task's first camera block names a printer, and `push/waiting` gives that
+    printer's still made since the task opened; a task whose printer records but has no still
+    yet waits `STILL_WAIT` for one. Go's `TestAnOpenTaskWithACameraCarriesItsPrintersStill`."""
+    shot = "11111111-1111-4111-8111-111111111111"
+    waits = "22222222-2222-4222-8222-222222222222"
+    dark = "33333333-3333-4333-8333-333333333333"
+    db.execute(
+        "INSERT INTO workflow_definitions (id, name, version, created_by)"
+        " VALUES ('d1', 'f', 1, '{}')"
+    )
+    db.execute(
+        "INSERT INTO workflow_runs (id, definition_id, version, name, status, workflow_id,"
+        " workflow_run_id, started_by) VALUES ('r1', 'd1', 1, 'f', 'running', 'r1', 'r1', '{}')"
+    )
+    for printer in (shot, waits, dark):
+        db.execute(
+            "INSERT INTO printers (id, serial, name) VALUES (%s::uuid, %s, 'P')",
+            (printer, f"S-{printer[:4]}"),
+        )
+    blob = "camera_still-" + "a" * 64
+    db.execute(
+        "INSERT INTO camera_stills (printer_id, segment_key, blob_key, media_type, sha256,"
+        " bytes, taken_at, made_at) VALUES"
+        " (%(p)s::uuid, 'new', %(b)s, 'image/jpeg', %(h)s, 4, now(), now()),"
+        " (%(p)s::uuid, 'old', 'camera_still-old', 'image/jpeg', %(h)s, 4,"
+        " now() - interval '1 hour', now() - interval '1 hour')",
+        {"p": shot, "b": blob, "h": "a" * 64},
+    )
+    db.execute(
+        "INSERT INTO camera_segments (printer_id, started_at, duration_ms, object_key, bytes,"
+        " init_bytes, init_sha256, recorder) VALUES"
+        " (%s::uuid, now() - interval '5 seconds', 4000, 'camera/x.mp4', 1, 1, 'a', 'r')",
+        (waits,),
+    )
+
+    def camera(printer: str) -> str:
+        return json.dumps(
+            [{"text": "look"}, {"camera": {"printer": printer.upper(), "start": "still"}}]
+        )
+
+    def task(task_id: str, context: str, age: str) -> None:
+        db.execute(
+            "INSERT INTO tasks (id, run_id, title, schema, context, state, notify, created_at)"
+            " VALUES (%s, 'r1', 't', '{\"type\":\"object\"}', %s::jsonb, 'open', true,"
+            " now() - %s::interval)",
+            (task_id, context, age),
+        )
+
+    task("k-shot", camera(shot), "10 seconds")
+    task("k-waits", camera(waits), "20 seconds")
+    task("k-dark", camera(dark), "30 seconds")
+    task("k-late", camera(waits), "3 minutes")
+    task("k-plain", "[]", "4 minutes")
+
+    got = client.get(f"{BASE}/push/waiting", headers=agent).json()["requests"]
+
+    assert [r["id"] for r in got] == ["task:k-shot", "task:k-dark", "task:k-late", "task:k-plain"]
+    stills = {r["id"]: r.get("still") for r in got}
+    assert stills["task:k-shot"] == {"printer_id": shot, "name": blob, "mediaType": "image/jpeg"}
+    assert all(stills[i] is None for i in ("task:k-dark", "task:k-late", "task:k-plain"))

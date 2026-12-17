@@ -707,14 +707,28 @@ def refused_layout(error: Exception) -> LayoutRefusedError:
     return layout_refusal([class_name(each) for each in type(error).__mro__], str(error))
 
 
+#: The classes that :data:`LAYOUT_FAULTS` takes for the file's fault but that a mistake
+#: of ScadBuddy's own code raises too.
+OWN_CODE_KINDS = frozenset({class_name(ValueError), class_name(KeyError)})
+
+
+def refusal_level(reason: str, kind: str) -> int:
+    """The log level of a layout's refusal as ``reason`` of an exception whose own class
+    is ``kind`` (:func:`class_name`), in a thread (:func:`_refusing`) or in a child
+    process (`bambuddy/layout_child.py`): an error for ``layout_failed`` and for a bare
+    ``ValueError`` or ``KeyError`` (no subclass), which may be a mistake of ScadBuddy's
+    own code; a warning for any other fault of the file."""
+    own = reason == "layout_failed" or kind in OWN_CODE_KINDS
+    return logging.ERROR if own else logging.WARNING
+
+
 def _refusing(layout: Callable[..., bytes], *args: object) -> bytes:
     """``layout(*args)``, its exception made the layout's refusal
     (:func:`refused_layout`). An `ApiError` is the layout's own refusal already, and a
     `MemoryError` is the caller's to say (`print_run.ReadOutOfMemoryError`). Each refusal
     is logged with its traceback: `LAYOUT_FAULTS` takes a ``ValueError`` or a ``KeyError``
     for the file's fault, and one that ScadBuddy's own code raised by mistake must still be
-    traceable. A fault of the file is a warning; ``layout_failed``, and an exception that
-    is a ``ValueError`` or a ``KeyError`` itself (no subclass), is an error."""
+    traceable, so its level is :func:`refusal_level`'s."""
     try:
         return layout(*args)
     except (ApiError, MemoryError):
@@ -722,11 +736,8 @@ def _refusing(layout: Callable[..., bytes], *args: object) -> bytes:
     except Exception as error:
         refusal = refused_layout(error)
         reason = refusal.extensions["reason"]
-        # A bare ``ValueError`` or ``KeyError`` reads as the file's fault and may be a
-        # mistake of ScadBuddy's own code: an error, so it is seen.
-        own = reason == "layout_failed" or type(error) in (ValueError, KeyError)
         logger.log(
-            logging.ERROR if own else logging.WARNING,
+            refusal_level(reason, class_name(type(error))),
             "a layout raised and is refused as %s",
             reason,
             exc_info=error,

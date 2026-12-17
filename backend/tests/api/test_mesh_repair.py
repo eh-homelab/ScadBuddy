@@ -428,13 +428,36 @@ def test_the_routes_refuse_a_deployment_with_no_internal_url(
     assert (refused.value.status, refused.value.extensions["reason"]) == (503, "not_configured")
 
 
+@pytest.mark.parametrize(
+    ("failure", "said", "at"),
+    [
+        (
+            mesh_repair.ChildStoppedError("the repair's child process ran past its time"),
+            "ran past its time",
+            17,
+        ),
+        (
+            mesh_repair.KeepRefusedError("the repaired file is larger than the store takes"),
+            "larger than the store takes",
+            21,
+        ),
+    ],
+    ids=["stopped child", "keep refused"],
+)
 def test_a_stopped_repair_is_answered_as_failed_and_not_started_again(
-    repair_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    repair_client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    said: str,
+    at: float,
 ) -> None:
-    """A poll after a stopped child must not run the repair again (the print worker's
-    poll did, round after round): for `FAILED_HOLD` the file's callers get the failure
-    and nothing is started. After it, the next caller starts one run."""
-    payload = _with_speck(tmp_path, at=17)
+    """A poll after a failure the next run would repeat (`_SAME_AGAIN`: a stopped
+    child, a repaired file the store refuses for its size) must not run the repair
+    again (the print worker's poll did, round after round): for `FAILED_HOLD` the
+    file's callers get the failure and nothing is started. After it, the next caller
+    starts one run."""
+    payload = _with_speck(tmp_path, at=at)
     slicing = _slicing(repair_client)
     repairs = _repairs(repair_client)
     sha256 = _call(repair_client, repairs.hold, payload)
@@ -442,23 +465,23 @@ def test_a_stopped_repair_is_answered_as_failed_and_not_started_again(
 
     async def stopped(source: Path, repaired: Path, *, timeout: float) -> dict[str, Any]:
         children.append(source)
-        raise mesh_repair.ChildStoppedError("the repair's child process ran past its time")
+        raise failure
 
     monkeypatch.setattr(mesh_repair, "repair_in_child", stopped)
     first = _done(repair_client, slicing, sha256)
     assert first.state == "failed" and first.report is None
-    assert first.detail is not None and "ran past its time" in first.detail
-    assert len(children) == 1  # no retry of a stopped child
+    assert first.detail is not None and said in first.detail
+    assert len(children) == 1  # no retry of such a failure
 
     # The print worker's poll, and a later check or send of the same file.
     for _ in range(3):
         again = _call(repair_client, crud_print.mesh_repair_status, sha256, slicing, 1.0)
         assert again.state == "failed"
-    with pytest.raises(MeshRepairFailedError, match="ran past its time"):
+    with pytest.raises(MeshRepairFailedError, match=said):
         _call(repair_client, repairs.repaired, payload)
     assert len(children) == 1
 
-    # Past the short hold a stopped child still answers.
+    # Past the short hold the failure still answers.
     monkeypatch.setattr(mesh_repair_service, "TRANSIENT_HOLD", timedelta(0))
     assert _call(repair_client, crud_print.mesh_repair_status, sha256, slicing).state == "failed"
     assert len(children) == 1

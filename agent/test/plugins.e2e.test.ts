@@ -439,5 +439,42 @@ describe.skipIf(cliMissing !== undefined)(
       expect(argv.join(' ')).not.toContain(mcp.url)
       expect(Object.values(options.env ?? {}).join(' ')).not.toContain(PLUGIN_TOKEN)
     })
+
+    it('sends the settings in the initialize request, not as --settings (#10439)', async () => {
+      script = () => ({ text: 'ok' })
+      const options = buildHarnessOptions({
+        paths: { stateDir },
+        credential: gateway(),
+        prompt: 'hi',
+        model: 'claude-sonnet-4-5',
+        maxTurns: 1,
+      })
+      let argv: string[] = []
+      let stdin = ''
+      options.spawnClaudeCodeProcess = (spawnOptions) => {
+        argv = spawnOptions.args
+        const child = spawn(spawnOptions.command, spawnOptions.args, {
+          cwd: spawnOptions.cwd,
+          env: spawnOptions.env,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+        const write = child.stdin.write.bind(child.stdin) as (...args: unknown[]) => boolean
+        child.stdin.write = ((chunk: unknown, ...rest: unknown[]) => {
+          stdin += String(chunk)
+          return write(chunk, ...rest)
+        }) as typeof child.stdin.write
+        return child as unknown as SpawnedProcess
+      }
+      const messages: SDKMessage[] = []
+      for await (const m of query({ prompt: 'hi', options })) messages.push(m)
+      expect(messages.some((m) => m.type === 'result')).toBe(true)
+      const initialize = stdin
+        .split('\n')
+        .filter((line) => line.trim() !== '')
+        .map((line) => JSON.parse(line) as { type?: string; request?: { subtype?: string; settings?: unknown } })
+        .find((m) => m.type === 'control_request' && m.request?.subtype === 'initialize')?.request
+      expect(initialize?.settings).toEqual({ disableSkillShellExecution: true })
+      expect(argv).not.toContain('--settings')
+    })
   },
 )

@@ -15,7 +15,7 @@ from fastapi import FastAPI, WebSocket
 from starlette.routing import Host
 from starlette.testclient import TestClient
 
-from scadbuddy.api.static import IMMUTABLE, REVALIDATE, SPAStaticFiles
+from scadbuddy.api.static import IMMUTABLE, PAGE_CSP, REVALIDATE, SPAStaticFiles, page_csp
 from scadbuddy.core.problems import install_problem_handlers
 
 
@@ -248,3 +248,34 @@ def test_the_public_storefront_page_is_not_served_here(client: TestClient, path:
     response = client.get(path)
     assert response.status_code == 404
     assert "Shop" not in response.text
+
+
+FOOTAGE = "https://atl1.digitaloceanspaces.com/eh-scadbuddy-camera/"
+
+
+def _directive(csp: str, name: str) -> list[str]:
+    return next(d.split() for d in csp.split(";") if d.split()[:1] == [name])
+
+
+def test_the_page_names_no_footage_folder_without_one(client: TestClient) -> None:
+    csp = client.get("/").headers["content-security-policy"]
+    assert csp == PAGE_CSP
+    assert page_csp(None) == PAGE_CSP
+
+
+def test_the_page_lets_the_player_reach_the_footage_folder_only(tmp_path: Path) -> None:
+    """#10609: hls.js fetches each segment (`connect-src`) and Safari's own player loads it
+    (`media-src`), from the camera bucket's folder, never from the rest of its host."""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<!doctype html><title>ScadBuddy</title>", encoding="utf-8")
+    app = FastAPI()
+    install_problem_handlers(app)
+    app.mount("/", SPAStaticFiles(dist, csp=page_csp(FOOTAGE)), name="frontend")
+    csp = TestClient(app).get("/recordings/x").headers["content-security-policy"]
+    for name in ("connect-src", "media-src"):
+        sources = _directive(csp, name)
+        assert sources[:3] == [name, "'self'", FOOTAGE]
+        assert "https://atl1.digitaloceanspaces.com" not in sources
+    assert _directive(csp, "script-src") == _directive(PAGE_CSP, "script-src")
+    assert _directive(csp, "img-src") == _directive(PAGE_CSP, "img-src")

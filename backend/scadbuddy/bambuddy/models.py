@@ -1617,6 +1617,9 @@ class FilamentRequirement(BambuddyModel):
     #: filaments can share it. Both are ``None`` on an unsliced upload.
     group_id: int | None = None
     group: FilamentGroup | None = None
+    #: The slot's filament preset by name, the project's ``filament_settings_id`` entry
+    #: (#9876); read from the file by ScadBuddy, never in Bambuddy's answer.
+    preset: str | None = None
 
 
 class FilamentRequirements(BambuddyModel):

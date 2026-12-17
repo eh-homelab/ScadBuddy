@@ -6,7 +6,9 @@ package fleet
 // sessions, oldest last activity first: a session whose last upload is older than the setting
 // AgeSetting, then more until the fleet's bytes are at most the setting BytesSetting. 0 turns a
 // limit off. A session's last activity is its newest blob or upload state; a session that a
-// machine reports live is never deleted, but its bytes count.
+// machine reports live is never deleted, but its bytes count. Each sweep first ends the live
+// rows no machine sent within LiveFor (EndStaleLive, stale.go), so a session that ended with
+// no ended row sent holds no bytes for good (#9634).
 //
 // A session goes in this order, so a sweep cut short and run again finishes it:
 //  1. a row of fleet_swept_sessions, written only while no machine reports the session live. fleetd
@@ -144,6 +146,8 @@ type Swept struct {
 	FleetBytes int64 `json:"fleet_bytes"`
 	// More is true when it stopped at its time budget with sessions still to delete.
 	More bool `json:"more"`
+	// EndedLive is how many live rows it ended for want of a send within LiveFor.
+	EndedLive int64 `json:"ended_live"`
 }
 
 // Retention deletes the fleet uploads past the limits.
@@ -235,6 +239,15 @@ func (r *Retention) Sweep(ctx context.Context) (Swept, error) {
 				activity.RecordHeartbeat(ctx, progress)
 			}
 		}
+	}
+	ended, err := EndStaleLive(ctx, r.Pool)
+	if err != nil {
+		return out, err
+	}
+	out.EndedLive = ended
+	if ended > 0 {
+		slog.InfoContext(ctx, "ended the live fleet session rows that no machine sent within LiveFor",
+			"rows", ended, "live_for", LiveFor)
 	}
 	ready, err := SweptTableReady(ctx, r.Pool)
 	if err != nil || !ready {

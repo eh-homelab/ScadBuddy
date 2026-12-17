@@ -111,6 +111,10 @@ SWEEP_CONCURRENCY = 4
 #: does not use up :data:`FAILED_ATTEMPTS` (`render_checks/store.py` `NOT_COUNTED`): a
 #: slow rollout leaves no file unchecked.
 VERSION_MISMATCH = NOT_COUNTED[0]
+#: How many times a :data:`VERSION_MISMATCH` check is begun again: a day of
+#: :data:`RETRY_FAILED_AFTER`, far longer than a rollout. A worker that stays on another
+#: version past it leaves the check failed, and the last one logs an error (#10256).
+MISMATCH_ATTEMPTS = 144
 
 
 class WorkerVersionError(Exception):
@@ -332,6 +336,7 @@ class RenderChecks:
                 output_id,
                 retry_after=RETRY_FAILED_AFTER,
                 attempts=FAILED_ATTEMPTS,
+                mismatch_attempts=MISMATCH_ATTEMPTS,
             )
         )
         # A row that is already ended stays as it is (`finish` changes a pending row
@@ -340,16 +345,27 @@ class RenderChecks:
         try:
             analyses = await self._measured(meta, sha256)
         except WorkerVersionError as mismatch:
-            # Begun again later (`RETRY_FAILED_AFTER`), when the rollout has ended. Such a
-            # retry has no ceiling, so each one is logged: a worker that stays on another
-            # version shows as this line repeating.
+            # Begun again later (`RETRY_FAILED_AFTER`), when the rollout has ended, at most
+            # `MISMATCH_ATTEMPTS` times. Each one is logged: a worker that stays on another
+            # version shows as this line repeating, and then as the error below, which only
+            # the check that ended the row at the ceiling logs: a later check of the same
+            # file (a second output of it) ends nothing.
             logger.warning(
                 "a mesh check waits for a render worker at analysis version %s: %s",
                 ANALYSIS_VERSION,
                 mismatch,
                 extra={"output": output_id},
             )
-            await self._end(sha256, Verdict(state="failed", detail=VERSION_MISMATCH))
+            ended = await self._end(sha256, Verdict(state="failed", detail=VERSION_MISMATCH))
+            tried = await asyncio.to_thread(self.store.mismatch_attempts, sha256, VERSION)
+            if ended and tried >= MISMATCH_ATTEMPTS:
+                logger.error(
+                    "a mesh check is not begun again: no render worker answered at "
+                    "analysis version %s in %d tries",
+                    ANALYSIS_VERSION,
+                    tried + 1,
+                    extra={"output": output_id},
+                )
             return
         except ActivityFailureError as failed:
             await self._end(sha256, Verdict(state="failed", detail=_cause(failed)))
@@ -373,12 +389,14 @@ class RenderChecks:
         least = await asyncio.to_thread(self._settings.get, RENDER_MESH_CHECK_SEVERITY)
         await self._end(sha256, _verdict(reports, least))
 
-    async def _end(self, sha256: str, verdict: Verdict) -> None:
+    async def _end(self, sha256: str, verdict: Verdict) -> bool:
+        """Whether this write ended the check (`finish` changes a pending row only)."""
         ended = await asyncio.to_thread(self.store.finish, sha256, VERSION, verdict)
         # Only the write that ended the check announces it, and only when the notices
         # listed changed: one notice per file.
         if ended is not None and ended.listed:
             emit(self._events, NeedsYouChanged(source="mesh_checks"))
+        return ended is not None
 
     async def adopt(self) -> None:
         """Give each check whose output was deleted another output of the same file
@@ -421,7 +439,13 @@ class RenderChecks:
         # hide a later one, and a file is checked once per pass.
         await self._each_page(
             partial(self.store.left_pending, VERSION, LEFT_PENDING),
-            partial(self.store.failed, VERSION, RETRY_FAILED_AFTER, FAILED_ATTEMPTS),
+            partial(
+                self.store.failed,
+                VERSION,
+                RETRY_FAILED_AFTER,
+                FAILED_ATTEMPTS,
+                MISMATCH_ATTEMPTS,
+            ),
             partial(self.store.older_only, VERSION),
         )
 

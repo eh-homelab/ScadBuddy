@@ -1,6 +1,6 @@
-import { ArchiveIcon, ArchiveRestoreIcon, ChevronLeftIcon, LogOutIcon, PlusIcon, PrinterIcon } from 'lucide-react'
+import { ArchiveIcon, ArchiveRestoreIcon, ChevronLeftIcon, LogOutIcon, NfcIcon, PlusIcon, PrinterIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { ApiError, api } from '../../api/client'
 import { getLocation, listCatalog, listLocations, upsertLocation, type LocationDetail } from '../../api/filament'
 import { ByCode } from '../../components/filament/ByCode'
@@ -11,8 +11,10 @@ import { LinksPanel } from '../../components/entities/LinksPanel'
 import { RgbaSwatch } from '../../components/filament/RgbaSwatch'
 import { SpoolLink } from '../../components/filament/SpoolLink'
 import { UnknownSpoolButton } from '../../components/filament/UnknownSpoolButton'
+import { WritePlaceTag } from '../../components/filament/WritePlaceTag'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { useUnknownTrayList } from '../../lib/unknownSpools'
+import { NfcSession, nfcSupport } from '../../lib/webNfc'
 import { useAsync } from '../../lib/useAsync'
 import { PlacesError } from '../inventory/PlaceSelect'
 import { Button } from '@/components/ui/button'
@@ -56,6 +58,24 @@ function Place() {
   const [archiving, setArchiving] = useState(false)
   const [archiveError, setArchiveError] = useState<string | null>(null)
   const shownId = useRef(id)
+  /** #10365 — "Write tag" (`WritePlaceTag`, as the Swap wizard's), opened at once by `?write=tag`. */
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [nfc] = useState(nfcSupport)
+  const [session] = useState(() => (nfc === 'ok' ? new NfcSession() : null))
+  const writingTag = searchParams.get('write') === 'tag'
+  useEffect(() => () => session?.stop(), [session])
+
+  function setWritingTag(open: boolean) {
+    setSearchParams(
+      (params) => {
+        const next = new URLSearchParams(params)
+        if (open) next.set('write', 'tag')
+        else next.delete('write')
+        return next
+      },
+      { replace: true },
+    )
+  }
 
   /** The place read again after a change, the page staying up meanwhile. */
   async function reread() {
@@ -189,6 +209,11 @@ function Place() {
           <Link to={filamentLinks.locationLabel(place.id)} className="inline-flex items-center gap-1 underline">
             <PrinterIcon className="size-3.5" /> Print label
           </Link>
+          {session && !writingTag && (
+            <button type="button" className="inline-flex items-center gap-1 underline" aria-label={`Write tag for ${place.name}`} onClick={() => setWritingTag(true)}>
+              <NfcIcon className="size-3.5" /> Write tag
+            </button>
+          )}
           {place.printer_root && place.printer_id && (
             <Link to={filamentLinks.printerLabels(place.printer_id)} className="inline-flex items-center gap-1 underline">
               <PrinterIcon className="size-3.5" /> Print this printer's labels
@@ -203,6 +228,21 @@ function Place() {
             </Link>
           )}
         </div>
+        {writingTag &&
+          (session ? (
+            <WritePlaceTag session={session} place={place} onClose={() => setWritingTag(false)} />
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <p role="status" className="text-muted-foreground">
+                {nfc === 'embedded'
+                  ? 'Open this page in its own tab to write the tag: a page inside Bambuddy cannot use NFC.'
+                  : 'Writing a tag needs NFC in the browser: open this page in Chrome on an Android phone.'}
+              </p>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setWritingTag(false)}>
+                Close
+              </Button>
+            </div>
+          ))}
         {place.children.length > 0 && (
           <section aria-label={place.printer_root ? 'Units' : 'Inside'} className="flex flex-col gap-1">
             <h2 className="font-medium">{place.printer_root ? 'Units' : 'Inside'}</h2>

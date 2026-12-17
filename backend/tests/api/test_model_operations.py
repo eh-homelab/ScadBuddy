@@ -412,6 +412,41 @@ def test_a_duplicate_made_between_the_check_and_the_run_refuses_the_delete(
     assert client.get("/api/v1/models/base").status_code == 200
 
 
+def test_a_delete_tried_again_forgets_an_output_saved_after_the_check(
+    client: TestClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    """#8734: an output the check did not read, saved before the delete, is forgotten by the
+    attempt after one that deleted the model and then failed: that attempt recorded the
+    outputs it deleted in the run's heartbeat."""
+    output_id = make_output(client, model)
+    state: AppState = getattr(app.state, STATE_ATTR)
+    ids_for = state.outputs.ids_for
+    reads: list[str] = []
+
+    def unseen_by_the_check(slug: str) -> list[str]:
+        reads.append(slug)
+        return [] if len(reads) == 1 else ids_for(slug)
+
+    monkeypatch.setattr(state.outputs, "ids_for", unseen_by_the_check)
+    forget = models_api.forget_deleted_template
+    forgot: list[tuple[str, list[str]]] = []
+
+    async def forgot_then_lost(
+        slug: str, output_ids: Any, state: AppState, *, delete_inbox_copies: bool
+    ) -> None:
+        forgot.append((slug, list(output_ids)))
+        if len(forgot) == 1:
+            raise RuntimeError("the worker stopped after the delete")
+        await forget(slug, output_ids, state, delete_inbox_copies=delete_inbox_copies)
+
+    monkeypatch.setattr(models_api, "forget_deleted_template", forgot_then_lost)
+    deleted = client.delete(f"/api/v1/models/{model}", headers=press())
+
+    assert deleted.status_code == 204, deleted.text
+    assert forgot == [(model, [output_id]), (model, [output_id])]
+    assert client.get(f"/api/v1/outputs/{output_id}").status_code == 404
+
+
 def test_a_delete_that_failed_after_the_delete_answers_the_delete(
     client: TestClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch, model: str
 ) -> None:

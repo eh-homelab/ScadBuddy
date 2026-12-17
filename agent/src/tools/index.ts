@@ -30,6 +30,7 @@ import { outputTools } from './outputs.js'
 import { printTools } from './print.js'
 import { receivingTools } from './receiving.js'
 import { printHistoryTools, printMediaTools } from './prints.js'
+import { printRecordingTools } from './printRecordings.js'
 import { processPresetTools } from './processPresets.js'
 import type { Tier } from '../auth/principal.js'
 import type { Tool } from './registry.js'
@@ -78,6 +79,7 @@ export const ALL_TOOLS: readonly Tool[] = [
   ...printTools,
   ...printHistoryTools,
   ...printMediaTools,
+  ...printRecordingTools,
   ...farmTools,
   ...analyzerTools,
   ...traySpoolTools,

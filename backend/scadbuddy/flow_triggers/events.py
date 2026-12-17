@@ -3,12 +3,17 @@
 Every replica hears each event and starts ``FlowTriggerFire`` for each matching trigger
 under one workflow id per trigger and event (an order event: one per trigger and status
 change, `_change_fires`; a print block's: one per trigger and block, `_block_fires`), with
-``REJECT_DUPLICATE``, so one fire runs;
-the fire's own row holds it to one beyond Temporal's retention. A template or print event
-lost while the bus was disconnected (``bus.resync``) fires nothing. An order or item status
-change heard late fires on the next event for its order or item, while it is still among
-the newest ``CHANGES_HEARD`` rows.
-"""
+``REJECT_DUPLICATE``, so one fire runs; the fire's own row holds it to one beyond Temporal's
+retention. A kind with a ``facts`` model in the event kind registry (`core/event_kinds.py`,
+such as ``spool.changed``) arrives as an ``OpaqueEvent``, or as a typed print recording
+event (``print.recording.ended``, ``print.video.produced``, #10489;
+``print.timelapse.produced``, #7331): its payload, less the envelope, is read as its facts,
+and its fire key is the event's id (spec 2026-12-14 §3.5). A template, print or registered
+payload event lost while the bus was disconnected (``bus.resync``) fires nothing. An order
+or item status change heard late fires on the next event for its order or item, while it is
+still among the newest ``CHANGES_HEARD`` rows. An event of a kind that no unpaused trigger
+names reads nothing more than the store's cached live kinds (`TriggerStore.live_event_kinds`,
+#10529)."""
 
 from __future__ import annotations
 
@@ -23,18 +28,22 @@ from temporalio.client import Client
 from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
+from scadbuddy.core.event_kinds import SUBJECT_KINDS, event_kinds
 from scadbuddy.core.events import (
-    Event,
+    AnyEvent,
     EventBus,
     JobEvent,
+    OpaqueEvent,
     OrderChanged,
     OrderItemChanged,
     PrintBlocked,
     PrintOutcome,
+    PrintRecordingEnded,
+    PrintTimelapseProduced,
     PrintUnblocked,
+    PrintVideoProduced,
     VersionCommitted,
 )
-from scadbuddy.flow_triggers.models import EventKind
 from scadbuddy.flow_triggers.store import StatusChange, TriggerStore
 from scadbuddy.workflows.flow_triggers import FIRE_TIMEOUT, FIRE_WORKFLOW, schedule_id
 
@@ -43,22 +52,59 @@ logger = logging.getLogger(__name__)
 #: A print's recorded outcome (#2665) and the trigger event it fires. A cancelled print
 #: fires neither: a person stopped it, which is a decision, not a failure (Ruling 24);
 #: nor does one whose end is unknown.
-PRINT_KINDS: dict[str, EventKind] = {"finished": "print.finished", "failed": "print.failed"}
+PRINT_KINDS: dict[str, str] = {"finished": "print.finished", "failed": "print.failed"}
+
+#: The keys of an event's envelope. The rest of an opaque event's payload is its facts.
+ENVELOPE_KEYS = frozenset({"id", "at", "kind", "topics", "retention_seconds"})
 
 
 class TriggerEvent(NamedTuple):
     """A bus event as triggers see it: its kind, the subjects it is about (by subject
-    kind, `flow_triggers/models.py` `SUBJECTS`), its fire key and its facts. An order
+    kind, `core/event_kinds.py` `SUBJECT_KINDS`), its fire key and its facts. An order
     event's key is completed by `fire_event` with the change that set its status."""
 
-    kind: EventKind
+    kind: str
     subjects: dict[str, str]
     key: str
     facts: dict[str, Any]
 
 
-def trigger_event(event: Event) -> TriggerEvent | None:
+def _registered(event: AnyEvent) -> TriggerEvent | None:
+    """An event of a registered kind with ``facts`` (spec 2026-12-14 §3.5): an opaque one's
+    payload, or a typed one's fields, less the envelope. None for an unregistered kind, a
+    payload that does not read, or a ``requires_match`` fact whose value no trigger may
+    match."""
+    spec = event_kinds().get(event.kind)
+    if spec is None or spec.facts is None:
+        return None
+    payload = event.payload if isinstance(event, OpaqueEvent) else event.model_dump(mode="json")
+    body = {name: value for name, value in payload.items() if name not in ENVELOPE_KEYS}
+    try:
+        facts = spec.facts.model_validate(body).model_dump(mode="json")
+        subjects = {
+            subject: SUBJECT_KINDS[subject](str(facts[name]))
+            for subject, name in spec.subjects.items()
+            if facts[name] is not None
+        }
+    except ValueError:  # a pydantic ValidationError, or an id its subject kind refuses
+        logger.warning(
+            "a %s event's payload does not read as its facts: %s",
+            event.kind,
+            event.id,
+            extra={"kind": event.kind, "event": event.id},
+        )
+        return None
+    if any(facts[name] not in spec.matchable[name] for name in spec.requires_match):
+        return None  # no trigger can match it, so `fire_event` reads no store
+    return TriggerEvent(event.kind, subjects, f"event:{event.id}", {"kind": event.kind, **facts})
+
+
+def trigger_event(event: AnyEvent) -> TriggerEvent | None:
     """The trigger event a bus event is, or None for one no trigger fires on."""
+    if isinstance(
+        event, OpaqueEvent | PrintRecordingEnded | PrintVideoProduced | PrintTimelapseProduced
+    ):
+        return _registered(event)
     if isinstance(event, JobEvent) and event.kind == "job.done":
         facts = {"kind": "render.finished", "slug": event.slug, "job_id": event.job_id}
         return TriggerEvent(
@@ -222,13 +268,15 @@ def fire_workflow_id(trigger_id: str, key: str) -> str:
 
 
 async def fire_event(
-    client: Client, task_queue: str, store: TriggerStore, event: Event
+    client: Client, task_queue: str, store: TriggerStore, event: AnyEvent
 ) -> list[str]:
     """Start a fire for each trigger `event` matches; the fire workflow ids started."""
     found = trigger_event(event)
     if found is None:
         return []
     kind, subjects, key, facts = found
+    if kind not in await store.live_event_kinds():
+        return []  # no trigger listens: no read of the triggers or the event's rows
     if kind in ("order.changed", "order_item.changed"):
         fires = await _change_fires(store, found)
     elif kind in ("print.blocked", "print.unblocked"):
@@ -258,29 +306,30 @@ def listen_for_triggers(
 ) -> Callable[[], Coroutine[Any, Any, None]]:
     """Fire the event triggers of every event heard, off the listener's thread. Returns
     the remover, which stops hearing events and waits for the fires in flight."""
+    event_kinds()  # a registry error stops the start here, before any event is heard
     loop = asyncio.get_running_loop()
     pending: set[asyncio.Task[None]] = set()
     stopped = False
 
-    async def run(event: Event) -> None:
+    async def run(event: AnyEvent) -> None:
         try:
             await fire_event(client, task_queue, store, event)
         except Exception:
             logger.exception("could not fire the triggers of an event", extra={"event": event.id})
 
-    def schedule(event: Event) -> None:
+    def schedule(event: AnyEvent) -> None:
         if stopped:
             return
         task = loop.create_task(run(event))
         pending.add(task)
         task.add_done_callback(pending.discard)
 
-    def on_event(event: Event) -> None:
+    def on_event(event: AnyEvent) -> None:
         if trigger_event(event) is not None:
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(schedule, event)
 
-    remove_listener = events.add_listener(on_event)
+    remove_listener = events.add_listener(on_event, opaque=True)
 
     async def remove() -> None:
         nonlocal stopped

@@ -55,7 +55,7 @@ from collections import deque
 from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from types import TracebackType
-from typing import Annotated, Any, Literal, Protocol, Self, get_args
+from typing import Annotated, Any, Literal, Protocol, Self, cast, get_args, overload
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
@@ -241,6 +241,57 @@ class CameraReconnectEvent(BaseEvent):
 
     kind: Literal["camera.reconnect"] = "camera.reconnect"
     printer_id: str
+
+
+class PrintRecordingEnded(BaseEvent):
+    """A print recording got its end (#7329, spec 2026-11-23 §6.4a): the printer's LAN report
+    showed its job end (``end_state`` is that report's ``gcode_state``, ``REPLACED`` when it
+    named another job), whoever started the job. Published in the report write's transaction
+    (`camera/recordings.py`). The links are the first of each kind found when it ended;
+    re-read ``GET /prints/recordings/{recording_id}`` for all. Published on
+    ``print-recordings``, ``print-recording:<recording id>``, ``printers`` and
+    ``printer:<printer id>``."""
+
+    kind: Literal["print.recording.ended"] = "print.recording.ended"
+    recording_id: str
+    printer_id: str
+    end_state: str
+    run_id: str | None = None
+    order_attempt_id: str | None = None
+    archive_id: str | None = None
+
+
+class PrintVideoProduced(BaseEvent):
+    """A print recording's video was produced (#7329, spec 2026-11-23 §6.4a): core's
+    `print_video_produce` (`POST /prints/recordings/{recording_id}/video`,
+    `tools/go/core/internal/printrecordings`) froze it to ``[video_from, video_to]`` (RFC 3339
+    times). ``segments`` and ``duration_ms`` are the footage in that range, ``gaps`` the
+    breaks in it. Published on the same topics as `PrintRecordingEnded`."""
+
+    kind: Literal["print.video.produced"] = "print.video.produced"
+    recording_id: str
+    printer_id: str
+    video_from: str
+    video_to: str
+    segments: int
+    duration_ms: int
+    gaps: int
+
+
+class PrintTimelapseProduced(BaseEvent):
+    """A print recording's timelapse was made (#7331, spec 2026-11-23 §6.4a): core's workflow
+    `PrintTimelapse` (`tools/go/core/internal/printrecordings/timelapse.go`) kept it as the
+    recording's attachment ``attachment_id`` of role ``timelapse``. ``frames`` is one per
+    layer change with footage; ``parked`` the frames at the toolhead's park. Published on
+    the same topics as `PrintRecordingEnded`."""
+
+    kind: Literal["print.timelapse.produced"] = "print.timelapse.produced"
+    recording_id: str
+    printer_id: str
+    attachment_id: str
+    sha256: str
+    frames: int
+    parked: int
 
 
 class OperationEvent(BaseEvent):
@@ -527,6 +578,9 @@ Event = Annotated[
     | PrinterEvent
     | CameraFeedEvent
     | CameraReconnectEvent
+    | PrintRecordingEnded
+    | PrintVideoProduced
+    | PrintTimelapseProduced
     | OperationEvent
     | FlowRunEvent
     | FlowChanged
@@ -743,12 +797,25 @@ class EventBus(Protocol):
         """Close every subscription, ending each consumer's iteration."""
         ...
 
-    def add_listener(self, listener: Callable[[Event], None]) -> Callable[[], None]:
-        """Call ``listener`` on the publishing thread for every event; returns its remover."""
+    @overload
+    def add_listener(
+        self, listener: Listener, *, opaque: Literal[False] = False
+    ) -> Callable[[], None]: ...
+    @overload
+    def add_listener(
+        self, listener: OpaqueListener, *, opaque: Literal[True]
+    ) -> Callable[[], None]: ...
+    def add_listener(
+        self, listener: Listener | OpaqueListener, *, opaque: bool = False
+    ) -> Callable[[], None]:
+        """Call ``listener`` on the publishing thread for every event; returns its remover.
+        With ``opaque``, also for each :class:`OpaqueEvent`."""
         ...
 
 
 Listener = Callable[[Event], None]
+#: A listener that also hears each :class:`OpaqueEvent`.
+OpaqueListener = Callable[[AnyEvent], None]
 
 
 class InProcessEventBus:
@@ -760,6 +827,7 @@ class InProcessEventBus:
         self._lock = threading.Lock()
         self._subscriptions: set[Subscription] = set()
         self._listeners: list[Listener] = []
+        self._opaque_listeners: list[OpaqueListener] = []
 
     def publish(self, event: Event) -> None:
         self.deliver(event)
@@ -770,16 +838,22 @@ class InProcessEventBus:
         with self._lock:
             subscriptions = tuple(self._subscriptions)
             listeners = tuple(self._listeners)
+            opaque_listeners = tuple(self._opaque_listeners)
         for subscription in subscriptions:
             subscription.offer(event)
-        if isinstance(event, OpaqueEvent):
-            # The listeners are typed taps on kinds this process models.
-            return
-        for listener in listeners:
-            try:
-                listener(event)
-            except Exception:
-                logger.exception("an event listener failed", extra={"kind": event.kind})
+        if not isinstance(event, OpaqueEvent):
+            # A default listener is a typed tap on the kinds this process models.
+            for listener in listeners:
+                self._call(listener, event)
+        for opaque_listener in opaque_listeners:
+            self._call(opaque_listener, event)
+
+    @staticmethod
+    def _call[E: AnyEvent](listener: Callable[[E], None], event: E) -> None:
+        try:
+            listener(event)
+        except Exception:
+            logger.exception("an event listener failed", extra={"kind": event.kind})
 
     def subscribe(
         self, *, kinds: Collection[str] | None = None, maxsize: int | None = None
@@ -794,20 +868,37 @@ class InProcessEventBus:
             self._subscriptions.add(subscription)
         return subscription
 
-    def add_listener(self, listener: Listener) -> Callable[[], None]:
-        """Call ``listener`` synchronously, on the publishing thread, for every event.
+    @overload
+    def add_listener(
+        self, listener: Listener, *, opaque: Literal[False] = False
+    ) -> Callable[[], None]: ...
+    @overload
+    def add_listener(
+        self, listener: OpaqueListener, *, opaque: Literal[True]
+    ) -> Callable[[], None]: ...
+    def add_listener(
+        self, listener: Listener | OpaqueListener, *, opaque: bool = False
+    ) -> Callable[[], None]:
+        """Call ``listener`` synchronously, on the publishing thread, for every event, and
+        with ``opaque`` for each :class:`OpaqueEvent` too.
 
         For in-process taps that must not miss anything -- tests, and the forwarder
         a Postgres backend would add. It must be quick and must not block. Returns
         the function that removes it.
         """
+        if opaque:
+            # The overloads give an opaque listener the type `OpaqueListener`.
+            return self._add(self._opaque_listeners, cast(OpaqueListener, listener))
+        return self._add(self._listeners, listener)
+
+    def _add[L](self, listeners: list[L], listener: L) -> Callable[[], None]:
         with self._lock:
-            self._listeners.append(listener)
+            listeners.append(listener)
 
         def remove() -> None:
             with self._lock:
-                if listener in self._listeners:
-                    self._listeners.remove(listener)
+                if listener in listeners:
+                    listeners.remove(listener)
 
         return remove
 

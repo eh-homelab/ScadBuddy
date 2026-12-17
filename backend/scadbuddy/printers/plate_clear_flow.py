@@ -1,8 +1,10 @@
 """The built-in `plate-clear` flow (#9889): a person is asked to clear a printer's plate.
 
-The printers component registers it at start through `flows/builtin.py` `ensure_builtin`.
-It ships with no trigger. A person adds an event trigger on `print.blocked` with
-`match: {reason: [plate_clear]}`, and its standing grant lists `confirm_plate_clear`.
+The printers component registers it at start through `flows/builtin.py` `ensure_builtin`,
+and a new version moves the shop's triggers of an older one to it
+(`flows/builtin.py` `move_builtin_triggers`). It ships with no trigger. A person adds an
+event trigger on `print.blocked` with `match: {reason: [plate_clear]}`, and its standing
+grant lists `confirm_plate_clear`.
 Its script asks one question about the block's printer (a still of its camera when the
 block names a printer, the block's detail and the prints waiting), with the block's id and
 a push. An answer with `cleared: true` calls `confirm_plate_clear`, and the call carries
@@ -19,8 +21,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from scadbuddy.flows.builtin import BuiltinFlow
-from scadbuddy.inventory.invoice_import_flow import stored_script
+from scadbuddy.flows.builtin import BuiltinFlow, stored_script
 
 logger = logging.getLogger(__name__)
 

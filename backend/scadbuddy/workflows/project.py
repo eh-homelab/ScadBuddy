@@ -29,6 +29,7 @@ with workflow.unsafe.imports_passed_through():
         ToolApprovalPolicy,
     )
     from temporal_agent_harness.harness.agent_workflow import AgentWorkflowRunner
+    from temporal_agent_harness.harness.code_mode.driver import load_stepper
 
     from scadbuddy.flows.models import RESULT_MAX
     from scadbuddy.workflows.flow_activities import FLOW_CLOSE, FLOW_RECORD
@@ -43,6 +44,11 @@ KIND = SearchAttributeKey.for_keyword("ScadbuddyKind")
 SUBJECT = SearchAttributeKey.for_keyword("ScadbuddySubject")
 STATUS = SearchAttributeKey.for_keyword("ScadbuddyStatus")
 _ACTIVITY = timedelta(seconds=8)
+#: The waits before a run runs its script again after the sandbox's watchdog stopped it
+#: before any host call recorded a step (#10346): one entry per new try.
+FIRST_STEP_RETRIES = (timedelta(seconds=2), timedelta(seconds=10))
+#: Gates those new tries, so a run recorded before them replays unchanged.
+FIRST_STEP_RETRY_PATCH = "flow-first-step-retry-10346"
 
 
 class RunFlow(BaseModel):
@@ -242,9 +248,7 @@ class ProjectWorkflow:
         # activation. It adds no command: a run that does not wait replays unchanged.
         await workflow.wait_condition(lambda: offers_host_functions(start))
         self._upsert("running")
-        output: str = await self._runner.run_tool(
-            str(workflow.uuid4()), self._flow, script=message.script
-        )
+        output = await self._run_script(message.script)
         status: Literal["succeeded", "failed"] = (
             "failed" if output.startswith("Script error") else "succeeded"
         )
@@ -264,6 +268,28 @@ class ProjectWorkflow:
             FLOW_CLOSE, info.workflow_id, start_to_close_timeout=_ACTIVITY
         )
         return TextReply(text=output[:RESULT_MAX])
+
+    async def _run_script(self, script: str) -> str:
+        """The script's output, from a new try after each wait of `FIRST_STEP_RETRIES`
+        while the sandbox's watchdog stopped it and no host call recorded a step (#10346).
+        Such a try made no host call that records a step (`flow_steps.step`); the ones
+        that record none, `inputs()`, `trigger()` and `bus_event()`, only read the run's
+        message, so it did nothing outside the sandbox. A first step pays the script's type check
+        inside the watchdog's second, which a starved node can use up before the script
+        runs at all. A script that never awaits fails each try, and the run fails with
+        the last one's output."""
+        stopped = f"Script error ({load_stepper().TIMED_OUT_ERROR})"
+        output: str = await self._runner.run_tool(str(workflow.uuid4()), self._flow, script=script)
+        for wait in FIRST_STEP_RETRIES:
+            if output != stopped or self._seq or not workflow.patched(FIRST_STEP_RETRY_PATCH):
+                break
+            workflow.logger.warning(
+                "the sandbox stopped the flow's script before any step; it runs again in %s",
+                wait,
+            )
+            await workflow.sleep(wait)
+            output = await self._runner.run_tool(str(workflow.uuid4()), self._flow, script=script)
+        return output
 
     def _upsert(self, status: str) -> None:
         if not self._start.search_attributes:

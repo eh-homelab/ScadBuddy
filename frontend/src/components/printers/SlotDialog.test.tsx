@@ -976,3 +976,81 @@ it('sets the nozzle and the preset source back with Use the new values, so the n
   await waitFor(() => expect(material).toHaveValue('ABS'))
   expect(within(form).queryByRole('button', { name: 'Use the new values' })).toBeNull()
 })
+
+it('says a saved preset was saved for an earlier spool (#9921)', async () => {
+  await withSlot(2, {
+    preset_id: 'GFA00',
+    preset_name: 'Bambu PLA Basic',
+    saved_preset: { preset_id: 'GFA17', preset_name: 'Bambu PLA Translucent', tray_info_idx: 'GFA17' },
+    saved_preset_stale: true,
+  })
+  const { user } = renderPage(<Printers />, { route: '/printers' })
+  await user.click(await swatch('AMS-A slot 3'))
+  const dialog = await screen.findByRole('dialog', { name: `AMS-A slot 3 on ${H2C_NAME}` })
+
+  expect(within(dialog).getByText(/saved the preset/)).toHaveTextContent(
+    'ScadBuddy saved the preset Bambu PLA Translucent for an earlier spool. The slot now has Bambu PLA Basic (GFA00).',
+  )
+  expect(within(dialog).getByRole('button', { name: 'Clear saved preset' })).toBeInTheDocument()
+})
+
+it('drops the earlier spool’s saved preset once a configure sets the slot (#9921)', async () => {
+  await withSlot(2, {
+    preset_id: 'GFA00',
+    preset_name: 'Bambu PLA Basic',
+    saved_preset: { preset_id: 'GFA17', preset_name: 'Bambu PLA Translucent', tray_info_idx: 'GFA17' },
+    saved_preset_stale: true,
+  })
+  const { user } = renderPage(<Printers />, { route: '/printers' })
+  const third = await swatch('AMS-A slot 3')
+  await user.click(third)
+  const dialog = await screen.findByRole('dialog', { name: `AMS-A slot 3 on ${H2C_NAME}` })
+  expect(within(dialog).getByText(/saved the preset/)).toBeInTheDocument()
+  await pickS3(user, dialog)
+  const releaseReads = holdReads()
+  await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
+  await waitFor(() => expect(within(third).getByText('Shop PLA')).toBeInTheDocument())
+
+  // The written view, before any read: the saved preset is the one just sent.
+  await user.click(third)
+  const again = await screen.findByRole('dialog', { name: `AMS-A slot 3 on ${H2C_NAME}` })
+  expect(within(again).queryByText(/saved the preset/)).toBeNull()
+  releaseReads()
+})
+
+it('shows the linked spool at the top of the dialog', async () => {
+  const { dialog } = await open('AMS-A slot 2')
+  const linked = within(dialog).getByRole('region', { name: 'Linked spool' })
+  expect(within(linked).getByRole('link', { name: 'S-9' })).toHaveAttribute('href', `/filament/spools/${H2C_SPOOL_ID}`)
+  expect(await within(linked).findByText('Gold')).toBeInTheDocument()
+  expect(within(linked).getByText('1000 g')).toBeInTheDocument()
+  expect(within(linked).getByText('Grams from')).toBeInTheDocument()
+  expect(within(linked).getByText('By hand')).toBeInTheDocument()
+  expect(within(linked).getByText('Not the slot’s preset')).toBeInTheDocument()
+  expect(within(linked).getByRole('link', { name: 'Log a weighing' })).toHaveAttribute('href', `/filament/spools/${H2C_SPOOL_ID}#weight`)
+})
+
+it('says when no spool is linked and opens the spool picker', async () => {
+  const { user, dialog } = await open('AMS-A slot 3')
+  const linked = within(dialog).getByRole('region', { name: 'Linked spool' })
+  expect(within(linked).getByText('No spool is linked to this slot.')).toBeInTheDocument()
+  await user.click(within(dialog).getByRole('radio', { name: 'Choose a preset' }))
+  await user.click(within(linked).getByRole('button', { name: 'Link a spool' }))
+  await waitFor(() => expect(within(dialog).getByRole('searchbox', { name: 'Find a spool' })).toHaveFocus())
+})
+
+it('unlinks the linked spool', async () => {
+  const { user, dialog } = await open('AMS-A slot 2')
+  const linked = within(dialog).getByRole('region', { name: 'Linked spool' })
+  await user.click(within(linked).getByRole('button', { name: 'Unlink' }))
+  await waitFor(() => expect(sent.some((one) => one.method === 'DELETE' && one.path.endsWith('/trays/0/1/spool'))).toBe(true))
+  await waitFor(() => expect(getToasts().map((one) => one.title)).toContain('S-9 is no longer linked to AMS-A slot 2.'))
+  // The dialog reads the slot again, which links no spool now (#10629).
+  await waitFor(() => expect(within(linked).getByText('No spool is linked to this slot.')).toBeInTheDocument())
+})
+
+it('offers no spool change on a tagged slot', async () => {
+  const { dialog } = await open('AMS-A slot 1')
+  const linked = within(dialog).getByRole('region', { name: 'Linked spool' })
+  expect(within(linked).queryByRole('button', { name: 'Link a spool' })).toBeNull()
+})

@@ -37,6 +37,7 @@ from scadbuddy.bambuddy.filaments import (
     SpoolOption,
     UnknownTray,
     colour_distance,
+    colour_word,
     family,
     normalise_colour,
     spool_label,
@@ -72,30 +73,6 @@ CLOSE_COLOUR = 20.0
 #: The external spool holder's ``ams_id``, whose trays arrive in ``vt_tray``.
 EXTERNAL = 255
 
-#: Basic colour words, for "black PLA" (#2164's question). :func:`colour_word` takes the
-#: nearest by CIEDE2000, so a hue with no word near it falls to a wrong one: with eleven
-#: words, Bambu Lab Turquoise ``#00B1B7`` read "grey" and DEEPLEE Navy Blue ``#000080``
-#: read "purple" (#6885, prod's H2C on 2026-11-21). Light grey, beige, teal, light blue
-#: and navy fill those gaps; ``tests/bambuddy/test_trays.py`` pins both cases.
-_WORDS: dict[str, tuple[int, int, int]] = {
-    "black": (25, 25, 25),
-    "white": (245, 245, 245),
-    "grey": (128, 128, 128),
-    "light grey": (190, 190, 190),
-    "beige": (225, 200, 160),
-    "red": (200, 30, 30),
-    "orange": (240, 130, 30),
-    "yellow": (240, 220, 40),
-    "green": (40, 160, 60),
-    "teal": (0, 160, 160),
-    "light blue": (140, 190, 230),
-    "blue": (30, 70, 220),
-    "navy": (20, 30, 110),
-    "purple": (130, 50, 170),
-    "pink": (240, 120, 180),
-    "brown": (110, 70, 40),
-}
-
 
 def _asked(
     printer_id: int,
@@ -130,18 +107,6 @@ def tray_of_spool_id(spool_id: int) -> tuple[int, int] | None:
         return None
     index = -spool_id - 1
     return index // 16, index % 16
-
-
-def colour_word(colour: str | None) -> str | None:
-    """The nearest basic colour word for ``#RRGGBB``, as a person would say it."""
-    hex_ = normalise_colour(colour)
-    if hex_ is None:
-        return None
-    best = min(
-        _WORDS.items(),
-        key=lambda item: colour_distance(hex_, "#{:02X}{:02X}{:02X}".format(*item[1])) or 0.0,
-    )
-    return best[0]
 
 
 def unit_label(ams_id: int, ams_type: int | None = None) -> str:

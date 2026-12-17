@@ -15,6 +15,9 @@ import { printersNowState } from './printersNow'
  * gives up on it, the player asks again each second, and says "Camera unavailable" when
  * its `HLS_WAIT_MS` wait (`LivePlayer.tsx`) ends. A reconnect plays the relay's restart: the relay feed reports
  * `stopped`, then `pulling` again, each with a `camera.feed` event, as `Relay.restart` does.
+ * #9925: a recorded printer's still (core's `still.go`) is taken at once and drawn as an SVG
+ * of a build plate; an unrecorded printer has no footage, so a still of it is 409
+ * `no_footage`. Each still's name is a made-up blob key.
  */
 const PROBLEMS = 'https://scadbuddy.dev/problems/'
 
@@ -23,15 +26,36 @@ const RECEIVING: CameraFeed[] = [
   { part: 'recorder', state: 'pulling', detail: null, updated_at: '2026-11-25T12:00:00Z' },
 ]
 
-const state: { feeds: Map<string, CameraFeed[]>; reconnects: string[]; generation: number } = {
+type MockStill = { name: string; mediaType: string; taken_at: string }
+
+const state: {
+  feeds: Map<string, CameraFeed[]>
+  reconnects: string[]
+  generation: number
+  stills: Map<string, MockStill>
+  taken: number
+} = {
   feeds: new Map(),
   reconnects: [],
   generation: 0,
+  stills: new Map(),
+  taken: 0,
+}
+
+const STILL_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">' +
+  '<rect width="640" height="360" fill="#2b2f33"/><rect x="120" y="210" width="400" height="90" fill="#5a6168"/>' +
+  '<rect x="280" y="150" width="80" height="60" fill="#d9a441"/></svg>'
+
+function problem(status: number, title: string, detail: string, reason: string) {
+  return HttpResponse.json({ title, status, detail, reason }, { status })
 }
 
 export function reset(): void {
   state.feeds = new Map()
   state.reconnects = []
+  state.stills = new Map()
+  state.taken = 0
   // A restart still under way from the last test does not report into the next one.
   state.generation += 1
 }
@@ -107,6 +131,29 @@ export const handlers = [
       live,
       feeds: live ? (state.feeds.get(id) ?? RECEIVING) : [],
     } satisfies PrinterCamera)
+  }),
+  http.get('/api/v1/printers/:id/camera/still', ({ params }) => {
+    const still = state.stills.get(String(params.id))
+    return still ? HttpResponse.json(still) : problem(404, 'Not Found', 'This printer has no camera still yet.', 'no_still')
+  }),
+  http.post('/api/v1/printers/:id/camera/still', ({ params }) => {
+    const id = String(params.id)
+    if (!recorded(id)) {
+      return problem(409, 'Conflict', "The printer's camera has no recent footage: ScadBuddy is not recording it now.", 'no_footage')
+    }
+    state.taken += 1
+    const still = {
+      name: `camera_still-${state.taken.toString(16).padStart(64, '0')}`,
+      mediaType: 'image/jpeg',
+      taken_at: new Date().toISOString(),
+    }
+    state.stills.set(id, still)
+    return HttpResponse.json(still)
+  }),
+  http.get('/api/v1/printers/:id/camera/stills/:name', ({ params }) => {
+    const still = state.stills.get(String(params.id))
+    if (still?.name !== String(params.name)) return problem(404, 'Not Found', 'This printer has no such still.', 'still_not_found')
+    return new HttpResponse(STILL_SVG, { headers: { 'Content-Type': 'image/svg+xml' } })
   }),
   http.post('/api/v1/printers/:id/camera/reconnect', ({ params }) => {
     const id = String(params.id)

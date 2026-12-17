@@ -26,19 +26,15 @@ so the price the customer accepted stands until they make it.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from datetime import UTC, datetime
 from typing import Any
 
-from scadbuddy.flow_triggers.models import Trigger
 from scadbuddy.flow_triggers.store import TriggerStore
-from scadbuddy.flows.builtin import BuiltinFlow, ensure_builtin
+from scadbuddy.flows.builtin import NEWER_NOTICE as NEWER_NOTICE
+from scadbuddy.flows.builtin import BuiltinFlow, ensure_builtin, move_builtin_triggers
 from scadbuddy.flows.builtin import script_calls as script_calls
 from scadbuddy.flows.builtin import unread_tool_calls as unread_tool_calls
 from scadbuddy.flows.definitions import FlowDefinitions
-from scadbuddy.flows.grants import GrantRule
-from scadbuddy.flows.repository import FlowCommit
 from scadbuddy.flows.typecheck import check_script
 
 logger = logging.getLogger(__name__)
@@ -54,11 +50,6 @@ DESCRIPTION = (
 )
 #: Who registered it: the build, never a person or an agent.
 AUTHOR: dict[str, Any] = {"kind": "builtin", "name": NAME}
-#: Shown on a trigger of an older built-in version that the upgrade did not move.
-NEWER_NOTICE = (
-    "A newer built-in flow exists: move this trigger to the newest version and approve its"
-    " grant to use it."
-)
 
 INPUTS_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -431,77 +422,8 @@ async def ensure_builtin_flow(
     )
 
 
-def _admitted(call: tuple[str, str | None], rules: list[GrantRule]) -> bool:
-    fn, tool = call
-    return any(rule.fn == fn and (fn != "tool" or rule.tool in (None, tool)) for rule in rules)
-
-
 async def move_triggers(definitions: FlowDefinitions, triggers: TriggerStore) -> int:
-    """Move each trigger of the built-in's older, unedited versions to its newest (#4673),
-    keeping the approved standing grant, when all of these hold: the newest version is
-    the built-in's own; the trigger runs a version the built-in registered; its grant is
-    approved and in force; and each call the new script makes that its version's did not
-    is one the grant admits by function and tool (`agent(` never is). The bounds the rules
-    set still apply to every call. A trigger left behind gets :data:`NEWER_NOTICE`, only
-    while it still runs the version read (another replica or a person may have moved it
-    meanwhile); a trigger on the newest loses any notice. A person moves one, which
-    returns its grant to `requested`. Every trigger of the flow is the shop's: a build
-    makes none. How many moved."""
-    versions = await asyncio.to_thread(definitions.history.versions, NAME)
-    if not versions or versions[0].builtin != NAME:
-        return 0
-    newest = versions[0]
-    builtin = {v.version_id: v for v in versions if v.builtin == NAME}
-    calls = script_calls(
-        await asyncio.to_thread(definitions.history.script_at, NAME, newest.commit)
-    )
-    moved = 0
-    for trigger in await triggers.list_triggers(name=NAME, limit=None):
-        if trigger.definition_id == newest.version_id:
-            if trigger.notice is not None:
-                await triggers.set_notice(trigger.id, None, newest.version_id)
-            continue
-        if await _move(definitions, triggers, trigger, builtin, newest, calls):
-            moved += 1
-        else:
-            await triggers.set_notice(trigger.id, NEWER_NOTICE, trigger.definition_id)
-    if moved:
-        logger.info("moved %d trigger(s) to the built-in %s flow's newest version", moved, NAME)
-    return moved
-
-
-async def move_after_approval(
-    definitions: FlowDefinitions, triggers: TriggerStore, trigger: Trigger
-) -> None:
-    """After a person approves ``trigger``'s grant: when it is the built-in flow's, move
-    its triggers now (:func:`move_triggers`), not only at the API's next start (#5732
-    review). A failure is logged; the approval stands either way."""
-    if trigger.name != NAME or not definitions.history.available:
-        return
-    try:
-        await move_triggers(definitions, triggers)
-    except Exception:
-        logger.exception("could not move the built-in %s flow's triggers", NAME)
-
-
-async def _move(
-    definitions: FlowDefinitions,
-    triggers: TriggerStore,
-    trigger: Trigger,
-    builtin: dict[str, FlowCommit],
-    newest: FlowCommit,
-    calls: set[tuple[str, str | None]],
-) -> bool:
-    old = builtin.get(trigger.definition_id)
-    if old is None:
-        return False  # a person's version
-    grant = await triggers.current_grant(trigger.id)
-    if grant is None or not grant.in_force(datetime.now(UTC)) or grant.approval_id is None:
-        return False
-    before = script_calls(await asyncio.to_thread(definitions.history.script_at, NAME, old.commit))
-    if not all(_admitted(call, grant.spec.rules) for call in calls - before):
-        return False
-    made = await triggers.move_builtin(
-        trigger.id, trigger.definition_id, newest.version_id, grant.approval_id, AUTHOR
-    )
-    return made is not None
+    """Move each trigger of the built-in's older, unedited versions to its newest when its
+    grant admits the new script's calls (#4673; `flows/builtin.py`
+    `move_builtin_triggers`). How many moved."""
+    return await move_builtin_triggers(definitions, triggers, order_flow())

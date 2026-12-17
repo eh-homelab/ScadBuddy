@@ -3,6 +3,32 @@ import { ok } from './call.js'
 import { approvalTimeout, definitionId, grantRule, runInputs } from './flows.js'
 import { page, PAGED, pageInput } from './pagination.js'
 import { defineTool, json, type Tool } from './registry.js'
+import eventKinds from '../api/eventKinds.json' with { type: 'json' }
+
+// The event kinds, their subject kinds and their matchable facts come from the backend's catalog
+// (`x-sb-event-kinds`, written by scripts/gen-api.mjs).
+const kindNames = eventKinds.map((e) => e.kind) as [string, ...string[]]
+const subjectKinds = [...new Set(eventKinds.flatMap((e) => e.subjects))].sort() as [string, ...string[]]
+
+// Each description is built from the catalog, one line per kind, so no second copy of it exists.
+const kindDescription =
+  "The bus event's name. A print that was cancelled fires neither print event. A fire for a change made before " +
+  'the trigger existed, before its event was last edited or while it was paused starts no run.\n' +
+  eventKinds.map((e) => `- \`${e.kind}\`: ${e.label}`).join('\n')
+const subjectDescription =
+  "Only for this subject: its `kind` and `id` (a template slug, an order id, a printer id, a spool id, and so on). Subject kinds per event kind:\n" +
+  eventKinds.map((e) => `- \`${e.kind}\`: ${e.subjects.length ? e.subjects.map((k) => `\`${k}\``).join(', ') : 'none'}`).join('\n')
+const matchDescription =
+  'Fire only when each fact named here has one of the listed values, e.g. `{"status": ["accepted"]}`. ' +
+  'Matchable facts per event kind; a kind that requires a fact is refused without it:\n' +
+  eventKinds
+    .map((e) => {
+      const facts = Object.entries(e.matchable as Record<string, string[]>).map(
+        ([key, values]) => `\`${key}\`${values.length ? ` (${values.join(', ')})` : ''}${(e.requires_match as string[]).includes(key) ? ' required' : ''}`,
+      )
+      return `- \`${e.kind}\`: ${facts.length ? facts.join('; ') : 'none'}`
+    })
+    .join('\n')
 
 // Flow triggers (#2484, spec 2026-10-11 §12): runs of a pinned flow version started on a
 // Temporal Schedule or on an event, as whoever made the trigger, with that principal's tiers
@@ -23,26 +49,7 @@ const schedule = z
   .describe('When it fires: `cron` or `interval_s`')
 const event = z
   .object({
-    kind: z
-      .enum([
-        'render.finished',
-        'model.changed',
-        'print.finished',
-        'print.failed',
-        'order.changed',
-        'order_item.changed',
-        'print.blocked',
-        'print.unblocked',
-      ])
-      .describe(
-        "The bus event's name. A print that was cancelled fires neither print event. `order.changed` fires once " +
-          "each time an order's status changes; `order_item.changed` once each time a line item's status " +
-          'changes (never for a plain edit, a hold or a release, nor for a change made before the trigger ' +
-          'existed, before its event was last edited or while it was paused). `print.blocked` fires once ' +
-          "each time a print run begins to wait (a plate to clear, spools to load, trays to read, a busy " +
-          'printer), and `print.unblocked` once when that wait ends; a `print.blocked` fire whose wait has ' +
-          'already ended by then starts no run',
-      ),
+    kind: z.enum(kindNames).describe(kindDescription),
     slug: z
       .string()
       .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
@@ -50,27 +57,16 @@ const event = z
       .describe("Only for this template (a library file's print: `library-<file id>`); the same as subject `template`"),
     subject: z
       .object({
-        kind: z.enum(['template', 'order', 'order_item', 'printer']),
+        kind: z.enum(subjectKinds),
         id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/).optional(),
       })
       .strict()
       .optional()
-      .describe(
-        'Only for this subject: a `template` slug for the render, model and print events; an `order` id for ' +
-          '`order.changed`; an `order` or `order_item` id for `order_item.changed`; a `printer` id (a registry ' +
-          'printer, list_printers) or a `template` slug for `print.blocked` and `print.unblocked`',
-      ),
+      .describe(subjectDescription),
     match: z
-      .object({
-        status: z.array(z.string()).min(1).max(32).optional(),
-        reason: z.array(z.enum(['plate_clear', 'spools', 'trays', 'printer_busy', 'other'])).min(1).max(32).optional(),
-      })
-      .strict()
+      .record(z.string(), z.array(z.string()).min(1).max(32))
       .optional()
-      .describe(
-        'For the order events: fire only when the new `status` is one of these, e.g. `{"status": ["accepted"]}`. ' +
-          'For the print block events: only when the wait\'s `reason` is one of these, e.g. `{"reason": ["plate_clear"]}`',
-      ),
+      .describe(matchDescription),
   })
   .strict()
   .describe('Or the event it fires on')

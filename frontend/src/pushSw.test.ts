@@ -113,4 +113,14 @@ describe('the push service worker and a flow task', () => {
     expect(sw.fetches).toEqual([])
     expect(sw.posted).toEqual([{ type: 'scadbuddy.openSession', sessionId: null, href: '/workflows/runs/r%201' }])
   })
+
+  it("shows a task's camera still as the notification's image (#9925)", async () => {
+    const name = `camera_still-${'a'.repeat(64)}`
+    const sw = boot(() => Promise.resolve({ ok: true }))
+    await sw.run('push', push({ ...task, still_printer_id: 'p 1', still_name: name, still_media_type: 'image/jpeg' }))
+    expect(sw.shown[0]!.options['image']).toBe(`https://sb.example/api/v1/printers/p%201/camera/stills/${name}`)
+    const plain = boot(() => Promise.resolve({ ok: true }))
+    await plain.run('push', push(task))
+    expect(plain.shown[0]!.options).not.toHaveProperty('image')
+  })
 })

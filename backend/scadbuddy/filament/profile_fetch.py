@@ -10,7 +10,8 @@ G-code (`clean_preset`), keeps the result as a blob held by the run
 the key and the preset's name in the run's ``files``. The import (`import_run`) makes each
 held file the type's ScadBuddy preset of its key (#7176, plan
 2026-11-23-scadbuddy-filament-presets.md Decisions 3, 12, 13): the type's own nozzle range
-wins over 3DFP's (`apply_type_temps`, #7142), a key with no fetched preset gets a new
+wins over 3DFP's (`apply_type_temps`, #7142), a silk type's preset takes a silk's
+temperature and cooling (`apply_silk`, #9092), a key with no fetched preset gets a new
 ``3dfp`` one, and one whose document changed gets a new version, its changed keys named in
 the run's notes. It merges their ``sb-<id>`` refs over the type's preset rows of the
 fetched keys, reads the K values the type's printers hold for an exact filament match
@@ -50,11 +51,11 @@ from temporalio.api.enums.v1 import TaskQueueType
 from temporalio.client import Client
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 
-from scadbuddy.bambuddy.client import BambuddyClient, client_for
 from scadbuddy.bambuddy.models import KProfile
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.tracing import traced_transaction
 from scadbuddy.crud.idempotency import Replay, idempotent, record, stored
+from scadbuddy.filament.bambu_system import system_fila_id
 from scadbuddy.filament.models import TypeKValue, TypePreset
 from scadbuddy.filament.preset_history import FROM_3DFP, commit_written, import_message
 from scadbuddy.filament.preset_mirror import mirror_pending
@@ -72,8 +73,9 @@ from scadbuddy.filament.sb_presets import (
     name_holder_on,
     version_on,
 )
-from scadbuddy.filament.types import SpoolTypeStore, list_edit
+from scadbuddy.filament.types import LAN_LINKED, SpoolTypeStore, list_edit
 from scadbuddy.orders.attachments import keep_file, read_blob
+from scadbuddy.printers.native import PrinterKTables
 from scadbuddy.profile_fetch.wire import (
     FETCH_WORKFLOW,
     MAX_FILE_BYTES,
@@ -96,6 +98,7 @@ from scadbuddy.workflows.pollers import queue_pollers
 
 if TYPE_CHECKING:
     from scadbuddy.api.deps import AppState
+    from scadbuddy.bambuddy.catalogue import Catalogue
 
 logger = logging.getLogger(__name__)
 
@@ -566,8 +569,11 @@ async def start_fetch(
 async def start_profile_fetches(state: AppState, type_ids: Sequence[UUID], *, actor: str) -> None:
     """Start a fetch for each type that has a 3DFP id (an invoice confirm's new types,
     plan Decision 12), all at once, each start bounded by `START_TIMEOUT_SECONDS`. A type
-    without one is skipped; no printer model is logged once; any other refusal or failure
-    is logged, never raised, so it never fails the caller."""
+    without one is skipped, and so is a Bambu Lab type whose system filament id has an image
+    preset, which `fila_presets.py` sets (`with_no_system_id`, #10431); no printer model is
+    logged once; any other refusal or failure is logged, never raised, so it never fails
+    the caller."""
+    type_ids = await with_no_system_id(state, type_ids)
     refusals = await asyncio.gather(*(_start_logged(state, t, actor=actor) for t in type_ids))
     if "no_printer_models" in refusals:
         logger.warning(
@@ -575,6 +581,49 @@ async def start_profile_fetches(state: AppState, type_ids: Sequence[UUID], *, ac
             "no printer has a model to fetch presets for",
             refusals.count("no_printer_models"),
         )
+
+
+async def with_no_system_id(
+    state: AppState,
+    type_ids: Sequence[UUID],
+    *,
+    targets: Callable[[], list[ExportTarget]] | None = None,
+    catalogue: Callable[[], Catalogue] | None = None,
+) -> list[UUID]:
+    """``type_ids`` less each Bambu Lab type whose system filament id (`bambu_system.py`
+    `system_fila_id`) has an image preset for a printer model and nozzle a fetch would export
+    for (`fila_presets.py` `presets_for`): `fila_presets.py`, or the sweep
+    `system_presets.py` when that run fails, sets that type's presets. A type whose id has no
+    such preset keeps its fetch (#10634). ``targets`` and ``catalogue`` default to the
+    fetch's targets and the image's catalogue. A failed read of the types, the targets or the
+    catalogue keeps them all: the fetch's import then holds each key it writes
+    (`SpoolTypeStore.merge_presets`), and the system presets the other keys, in either order
+    (#10658)."""
+    from scadbuddy.filament.component import FILAMENT
+    from scadbuddy.filament.fila_presets import image_catalogue, presets_for
+
+    if not type_ids:
+        return []
+    try:
+        named = await asyncio.to_thread(state.components.get(FILAMENT).types.identities, type_ids)
+        system = {
+            type_id: match.fila_id
+            for type_id, identity in named.items()
+            if (match := system_fila_id(identity)) is not None and match.fila_id is not None
+        }
+        if not system:
+            return list(type_ids)
+        found_targets = await asyncio.to_thread(targets or fetches(state).targets)
+        found_catalogue = await asyncio.to_thread(catalogue or (lambda: image_catalogue(state)))
+    except Exception:
+        logger.warning("could not read the spool types' system presets", exc_info=True)
+        return list(type_ids)
+    covered = {
+        type_id
+        for type_id, fila in system.items()
+        if presets_for(fila, found_targets, found_catalogue)
+    }
+    return [type_id for type_id in type_ids if type_id not in covered]
 
 
 async def _start_logged(state: AppState, type_id: UUID, *, actor: str) -> str | None:
@@ -848,9 +897,8 @@ async def import_run(
             if lease is None:
                 return None, None, None, []
             printers = conn.execute(
-                "SELECT id, name, model, bambuddy_printer_id FROM printers"
-                " WHERE bambuddy_printer_id IS NOT NULL AND model IS NOT NULL"
-                " ORDER BY name, id"
+                f"SELECT id, name, model FROM printers WHERE {LAN_LINKED}"
+                " AND model IS NOT NULL ORDER BY name, id"
             ).fetchall()
         return None, row, lease, printers
 
@@ -1072,7 +1120,10 @@ async def _import(
     own = FilamentPresetStore(state.settings_store.pool, lambda: state.store.blobs)
     for f in files:
         doc = dict(docs[f.sha256] or {})
-        for note in apply_type_temps(doc, *temps):
+        notes = apply_type_temps(doc, temps.low, temps.high)
+        if temps.silk:
+            notes += apply_silk(doc, temps.top)
+        for note in notes:
             ending.notes.append(f"{f.printer_model} {f.nozzle} mm: {note}")
         named = NamedDocuments(doc, f.name)
         current = await asyncio.to_thread(own.fetched, row["type_id"], f.printer_model, f.nozzle)
@@ -1086,14 +1137,12 @@ async def _import(
             None if current is None else await _changed_keys(own, current, named.document(name))
         )
         ending.writes.append(_Write(f, named, changed))
-    settings = await asyncio.to_thread(state.settings_store.load)
-    if printers and settings.bambuddy_url:
-        # K values are the printers' calibrations, read through Bambuddy (Decision 12).
-        try:
-            async with client_for(settings) as client:
-                await _k_values(client, ending, row["type_id"], ending.writes, printers)
-        except ApiError as error:
-            ending.notes.append(f"no K values were read from Bambuddy: {error.detail}")
+    if printers:
+        from scadbuddy.printers.component import PRINTERS
+
+        # K values are the printers' calibrations (Decision 12), read over the LAN (#7604).
+        k_tables = state.components.get(PRINTERS).k_tables
+        await _k_values(k_tables, ending, row["type_id"], ending.writes, printers)
     ending.missing = [
         MissingKey(printer_model=m, nozzle_diameter=n, reason=r)
         for (m, n), r in sorted(missing.items())
@@ -1103,14 +1152,82 @@ async def _import(
     return ending
 
 
-def _type_temps(pool: ConnectionPool[Conn], type_id: UUID) -> tuple[int | None, int | None]:
-    """The type's own nozzle range, which wins over 3DFP's (#7142)."""
+@dataclass(frozen=True)
+class TypeTemps:
+    """What an import takes from the type: its own nozzle range (#7142), and whether its
+    subtype is a silk, with the top of its range (#9092)."""
+
+    low: int | None = None
+    high: int | None = None
+    silk: bool = False
+    #: The type's own top, else its subtype's.
+    top: int | None = None
+
+
+def _type_temps(pool: ConnectionPool[Conn], type_id: UUID) -> TypeTemps:
+    """The type's own nozzle range, which wins over 3DFP's (#7142), and its silk facts."""
     with pool.connection() as conn:
         row = conn.execute(
-            "SELECT nozzle_temp_min, nozzle_temp_max FROM filament_spool_types WHERE id = %s",
+            "SELECT t.nozzle_temp_min, t.nozzle_temp_max,"
+            # A subtype's top below the type's own low is raised to that low (#10711).
+            " CASE WHEN COALESCE(t.nozzle_temp_max, s.nozzle_temp_max) IS NOT NULL THEN"
+            " GREATEST(COALESCE(t.nozzle_temp_max, s.nozzle_temp_max), t.nozzle_temp_min)"
+            " END AS top,"
+            " COALESCE(lower(s.name) LIKE '%%silk%%', false) AS silk"
+            " FROM filament_spool_types t"
+            " LEFT JOIN filament_subtypes s ON s.id = t.subtype_id"
+            " WHERE t.id = %s",
             (type_id,),
         ).fetchone()
-    return (None, None) if row is None else (row["nozzle_temp_min"], row["nozzle_temp_max"])
+    if row is None:
+        return TypeTemps()
+    return TypeTemps(row["nozzle_temp_min"], row["nozzle_temp_max"], row["silk"], row["top"])
+
+
+#: What a silk prints with (#9092, after Bambu's silk guide,
+#: https://wiki.bambulab.com/en/x1/manual/printing-with-silk-filaments): outer walls not
+#: slowed for cooling, and the consistent-surface slowdown. The enum value is Bambu
+#: Studio's `s_keys_map_CoolingSlowdownLogicType`
+#: (https://github.com/bambulab/BambuStudio/blob/cf1945fdbcd4b12545b6c32d6d1bc220a032834e/src/libslic3r/PrintConfig.cpp).
+SILK_KEYS: Final = {
+    "no_slow_down_for_cooling_on_outwalls": "1",
+    "cooling_slowdown_logic": "consistent_surface",
+}
+
+
+def apply_silk(doc: dict[str, Any], top: int | None) -> list[str]:
+    """A silk's settings written into ``doc``, in place (#9092): its nozzle temperatures at
+    ``top``, the top of the type's range, for layer bonding, and `SILK_KEYS`. 3DFP's range
+    is moved to take ``top`` in: a range high below it is raised to it, and a range low
+    above it lowered to it (`_type_temps` keeps ``top`` at or above the type's own low). A
+    note per value replaced."""
+    wanted: dict[str, str] = dict(SILK_KEYS)
+    if top is not None:
+        wanted |= {name: str(top) for name in CLAMPED_KEYS}
+    notes: list[str] = []
+    for name, value in wanted.items():
+        old = doc.get(name)
+        new = [value] * len(old) if isinstance(old, list) and old else [value]
+        if old == new:
+            continue
+        doc[name] = new
+        was = f", not 3DFP's {', '.join(map(str, old))}" if isinstance(old, list) and old else ""
+        notes.append(f"{name} is {value} for a silk{was}")
+    if top is None:
+        return notes
+    for name, sign in ((RANGE_KEYS[1], 1), (RANGE_KEYS[0], -1)):
+        bound = doc.get(name)
+        if not isinstance(bound, list):
+            continue
+        # A high below ``top`` (sign 1) or a low above it (sign -1) moves to ``top``.
+        moved = [
+            str(top) if (n := _number(item)) is not None and sign * (top - n) > 0 else item
+            for item in bound
+        ]
+        if moved != bound:
+            doc[name] = moved
+            notes.append(f"{name} is {top} for a silk, not 3DFP's {', '.join(map(str, bound))}")
+    return notes
 
 
 #: The keys a type's nozzle range sets, and the ones clamped into it (#7142).
@@ -1380,7 +1497,7 @@ async def _read_blob(state: AppState, key: str) -> bytes:
 
 
 async def _k_values(
-    client: BambuddyClient,
+    k_tables: PrinterKTables,
     ending: _Ending,
     type_id: UUID,
     writes: list[_Write],
@@ -1402,14 +1519,14 @@ async def _k_values(
                 ending.k_scope[(printer_id, f.nozzle)] = label
                 continue
             try:
-                rows = await client.k_profiles(printer["bambuddy_printer_id"], f.nozzle)
+                table = await k_tables.read(str(printer_id), f.nozzle)
             except ApiError as error:
                 ending.notes.append(
                     f"{label} did not give its {f.nozzle} mm K table: {error.detail}"
                 )
                 continue
             ending.k_scope[(printer_id, f.nozzle)] = label
-            ending.k_values.extend(_matched(type_id, printer_id, f.nozzle, filament_id, rows))
+            ending.k_values.extend(_matched(type_id, printer_id, f.nozzle, filament_id, table.rows))
 
 
 #: Why a fetch kept a K row of a key it fetched, by the row's ``source`` (Decision 127).

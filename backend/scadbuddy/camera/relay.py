@@ -19,9 +19,10 @@ lease through core's ``POST …/camera-relay/lease`` (`Leadership`; Go
 printers' pulls, reports feed states and exports the per-printer metrics. Every other relay
 is a standby: it puts one regex path (`STANDBY_PATH`) whose source is the leader's pod on
 8554, on demand, with the relay read user. So a reader that the Service sends to a standby
-gets the leader's stream, and no second session reaches a printer. A leader whose last
-answered lease call was sent `LEAD_FOR` ago, or that the API says lost the lease, deletes
-its printer paths first and becomes a standby. On SIGTERM it deletes them, then releases the
+gets the leader's stream, and no second session reaches a printer. A leader past its lead's
+deadline (`LEAD_MARGIN` before the lease's end that its last held answer gives, counted from
+that call's send), or that the API says lost the lease, deletes its printer paths first and
+becomes a standby. On SIGTERM it deletes them, then releases the
 lease, so a standby takes over within `LEASE_TICK`.
 
 An access code never reaches a log or the disk. The relay parses the API's sources itself and
@@ -99,32 +100,36 @@ SILENT_RESTARTS = Counter(
     "Times the relay restarted a ready pull of a printer because no bytes came for a while.",
     ["printer"],
 )
-#: A ready pull that gets no bytes for this long is restarted (#8081). The printer's camera
-#: sends about 3.5 MB in 10 s when it works (measured on prod's H2C, 2026-11-27 UTC), so
-#: 30 s of nothing is a stuck source, not a slow one.
-SILENT_SECONDS: Final = 30.0
+#: A ready pull that gets no bytes for this long is restarted (#8081). The H2C's camera
+#: sends about 3.5 MB in 10 s when it works (measured on prod's H2C, 2026-11-27 UTC), with a
+#: key frame every 0.998 s at 30 fps (spec §2, #7327), so 5 s of nothing is a stuck source,
+#: not a slow one. The H2C can go silent on the relay's session when another RTSPS client of
+#: the printer disconnects (#10491).
+SILENT_SECONDS: Final = 5.0
 #: After each restart that brings no bytes, the next wait doubles, up to this.
 SILENT_MAX: Final = 300.0
-#: How often `run` calls `Relay.check_silence`.
-SILENT_TICK: Final = 5.0
+#: How often `run` calls `Relay.check_silence`: a local read of MediaMTX's runtime list.
+SILENT_TICK: Final = 1.0
 _SOURCES = TypeAdapter(list[dict[str, Any]])
 #: The relays' lease route (core's area ``relay-lease``).
 LEASE: Final = f"{BASE}/lease"
 #: How often a relay asks for the lease: a leader renews it, a standby learns the leader.
-#: A leader's renew is a commit, and a standby's call a read (#9087); `LEAD_FOR` leaves a
-#: leader two more calls before it stops.
+#: A standby's call is a read, and so is a leader's while its lease has much time left
+#: (#9087, ``camerarelay.RenewBelow``).
 LEASE_TICK: Final = 5.0
-#: A leader whose last answered lease call was sent this long ago stops pulling. The API
-#: holds the lease for 20 s by its own clock (``camerarelay.LeaseSeconds``), from when it
-#: took the call, which is after the call was sent. So the leader stops before any other
-#: relay can take the lease.
-LEAD_FOR: Final = 15.0
-#: The longest a lease call may take. A leader's call, and its `Relay.lead` after a held
-#: answer, are also cut at its `LEAD_FOR`.
-LEASE_CALL_SECONDS: Final = 5.0
-#: How soon a leader whose renew failed asks again, instead of `LEASE_TICK`: a renew that
-#: hangs to `LEASE_CALL_SECONDS` leaves too little of `LEAD_FOR` for a call one tick later
-#: (#9142).
+#: A leader stops pulling this long before the end of the lease that its last held answer
+#: gives: the call's send plus the answer's ``expires_in``. Core counts ``expires_in`` on the
+#: database's clock from the call's transaction, which starts after the send, so the leader
+#: stops before any other relay can take the lease.
+LEAD_MARGIN: Final = 5.0
+#: The lease a held answer without ``expires_in`` gives, from the call's send: a core whose
+#: lease is 20 s and does not say so.
+UNSTATED_LEASE: Final = 20.0
+#: The longest a lease call may take: the CRUD client's own timeout (`CrudClient`). A
+#: leader's call, and its `Relay.lead` after a held answer, are also cut at its lead's
+#: deadline. An answer that comes late still counts from its send (#10482).
+LEASE_CALL_SECONDS: Final = 10.0
+#: How soon a leader whose renew failed asks again, instead of `LEASE_TICK` (#9142).
 RENEW_RETRY: Final = 1.0
 #: A standby's one path: every printer id (a lower-case uuid, as the API names them), read
 #: from the leader on demand. MediaMTX puts the group into the source as ``$G1`` (measured
@@ -619,11 +624,13 @@ class Relay:
 
 
 class LeaseAnswer(BaseModel):
-    """Core's answer to a lease call: whether this relay holds it, and who does."""
+    """Core's answer to a lease call: whether this relay holds it, who does, and the seconds
+    the lease has left by the database's clock (``None``: core does not say)."""
 
     held: bool
     holder: str | None = None
     address: str | None = None
+    expires_in: float | None = None
 
 
 def _address(answer: LeaseAnswer) -> str | None:
@@ -641,10 +648,11 @@ def _address(answer: LeaseAnswer) -> str | None:
 class Leadership:
     """The relay lease (`LEASE`). `step` asks for it once: held, the relay leads
     (`Relay.lead`); held by another, it follows that relay's address (`Relay.follow`). A
-    leader whose call fails keeps leading only until `LEAD_FOR` after the send of its last
-    held answer: its call and its `Relay.lead` are both cut there, so it stops before the
-    lease can pass, even while a reconcile holds the relay's lock. A standby whose call
-    fails keeps the leader it has, and deletes any printer path again."""
+    leader whose call fails keeps leading only until the deadline of its last held answer
+    (`LEAD_MARGIN` before the lease's end that answer gives): its call and its `Relay.lead`
+    are both cut there, so it stops before the lease can pass, even while a reconcile holds
+    the relay's lock. A standby whose call fails keeps the leader it has, and deletes any
+    printer path again."""
 
     def __init__(
         self,
@@ -653,7 +661,7 @@ class Leadership:
         holder: str,
         address: str,
         *,
-        lead_for: float = LEAD_FOR,
+        lead_margin: float = LEAD_MARGIN,
         call_seconds: float = LEASE_CALL_SECONDS,
         renew_retry: float = RENEW_RETRY,
         clock: Callable[[], float] = time.monotonic,
@@ -662,12 +670,13 @@ class Leadership:
         self._relay = relay
         self._holder = holder
         self._address = address
-        self._lead_for = lead_for
+        self._lead_margin = lead_margin
         self._call_seconds = call_seconds
         self._renew_retry = renew_retry
         self._clock = clock
-        #: When the last call answered ``held`` was sent, on `clock`.
-        self._held_at: float | None = None
+        #: When the lead of the last held answer ends, on `clock`: its send, plus the lease
+        #: it gives, less `LEAD_MARGIN`. ``None``: no held answer since the lead last ended.
+        self._lead_until: float | None = None
         #: Whether the last call failed.
         self._failed = False
 
@@ -678,7 +687,7 @@ class Leadership:
         sent = self._clock()
         budget = self._call_seconds
         if self._relay.leading():
-            left = 0.0 if self._held_at is None else self._held_at + self._lead_for - sent
+            left = 0.0 if self._lead_until is None else self._lead_until - sent
             budget = min(budget, max(left, 0.0))
         try:
             async with asyncio.timeout(budget):
@@ -689,9 +698,9 @@ class Leadership:
         except Exception:
             self._failed = True
             if self._relay.leading() and (
-                self._held_at is None or self._clock() - self._held_at >= self._lead_for
+                self._lead_until is None or self._clock() >= self._lead_until
             ):
-                self._held_at = None
+                self._lead_until = None
                 await self._relay.follow(None)
             elif not self._relay.leading():
                 # A put that passed its lead check may have landed after `follow`'s delete.
@@ -699,8 +708,9 @@ class Leadership:
             raise
         self._failed = False
         if answer.held:
-            self._held_at = sent
-            cut = asyncio.timeout(max(sent + self._lead_for - self._clock(), 0.0))
+            lease = UNSTATED_LEASE if answer.expires_in is None else answer.expires_in
+            self._lead_until = sent + lease - self._lead_margin
+            cut = asyncio.timeout(max(self._lead_until - self._clock(), 0.0))
             try:
                 async with cut:
                     await self._relay.lead()
@@ -709,11 +719,11 @@ class Leadership:
                 # (a call it made) leaves the lease held, and the next step leads again.
                 if cut.expired():
                     logger.warning("camera relay: the lead did not start before its deadline")
-                    self._held_at = None
+                    self._lead_until = None
                     await self._relay.follow(None)
                 raise
         else:
-            self._held_at = None
+            self._lead_until = None
             await self._relay.follow(_address(answer))
 
     def next_wait(self, tick: float) -> float:
@@ -722,17 +732,17 @@ class Leadership:
         the next tick, and a leader whose call failed after `RENEW_RETRY`."""
         if not self._relay.leading():
             return tick
-        if self._held_at is None:
+        if self._lead_until is None:
             return 0.0
         wait = min(tick, self._renew_retry) if self._failed else tick
-        return min(wait, max(self._held_at + self._lead_for - self._clock(), 0.0))
+        return min(wait, max(self._lead_until - self._clock(), 0.0))
 
     async def release(self) -> None:
         """At shutdown: stop pulling first, then give the lease up, so a standby takes it at
         its next `step` and no printer sees two sessions."""
-        self._held_at = None
+        self._lead_until = None
         # Only once the pulls are gone. When the delete fails, the lease runs out on its own
-        # (20 s after the last renewal, ``camerarelay.LeaseSeconds``) instead. A MediaMTX
+        # (``camerarelay.LeaseSeconds`` after the last renewal) instead. A MediaMTX
         # that refuses the connection has exited (the kubelet stops both containers at
         # once), and its pulls with it: the lease is released then too.
         try:
@@ -785,18 +795,25 @@ async def serve_hooks(relay: Relay, host: str, port: int) -> asyncio.Server:
     return await serve_local(route, host, port)
 
 
-async def _watch_silence(relay: Relay, stop: asyncio.Event) -> None:
-    """Call `Relay.check_silence` every `SILENT_TICK` until ``stop``. A failed check is
-    logged, and the next tick tries again."""
+async def _watch_silence(relay: Relay, stop: asyncio.Event, tick: float = SILENT_TICK) -> None:
+    """Call `Relay.check_silence` every ``tick`` until ``stop``. A failure is logged when it
+    starts and when it ends, not at each tick, and the next tick tries again."""
+    failing = False
     while not stop.is_set():
         try:
             await relay.check_silence(time.monotonic())
         except Exception as error:
-            logger.warning(
-                "camera relay: silence check failed (%s: %s)", type(error).__name__, error
-            )
+            if not failing:
+                logger.warning(
+                    "camera relay: silence check failed (%s: %s)", type(error).__name__, error
+                )
+            failing = True
+        else:
+            if failing:
+                logger.info("camera relay: the silence check answers again")
+            failing = False
         with suppress(TimeoutError):
-            await asyncio.wait_for(stop.wait(), SILENT_TICK)
+            await asyncio.wait_for(stop.wait(), tick)
 
 
 async def run(settings: RelaySettings, stop: asyncio.Event | None = None) -> None:
@@ -854,7 +871,8 @@ async def run(settings: RelaySettings, stop: asyncio.Event | None = None) -> Non
             try:
                 await lease.release()
             except Exception as error:
-                # The pulls are deleted first; a lease not released expires in 20 s.
+                # The pulls are deleted first; a lease not released runs out on its own
+                # (``camerarelay.LeaseSeconds``).
                 logger.warning(
                     "camera relay: the lease was not released (%s: %s)", type(error).__name__, error
                 )

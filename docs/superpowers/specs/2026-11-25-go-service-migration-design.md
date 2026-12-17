@@ -115,7 +115,7 @@ compute (`workers/rust`). This is my proposal; the owner said either language.
 | Behaviour | Where Python does it | Note |
 |---|---|---|
 | Service credential: SHA-256 of the token against `service_credentials`, not suspended, `last_used_at` at most once a minute | `auth/service_credentials.py` | No cache today, and Go adds none |
-| A database error while resolving a credential is 401, not 503 | `auth/gate.py` | Kept as it is; the agent drops its token on it |
+| A database error while resolving a credential is 503 `database-unavailable` (with `Retry-After: 1`) on the CRUD routes, not 401 | `auth/gate.py` `LOOKUP_FAILED_SCOPE_KEY`, `crud/guard.py` `require_crud`; Go `crud.go` `refusal` | Changed in #10433 so the agent keeps a credential that could not be checked; on public routes the caller is still anonymous |
 | The refusal texts differ by `SCADBUDDY_AUTH_MODE` | `auth/check.py`, `crud/guard.py` | Prod never runs `enforce` |
 | `X-ScadBuddy-Crud: 1` and `Cache-Control: no-store` on the answers of matched CRUD routes only | `crud/guard.py` | The agent requires the first; its absence on an unmatched path is how a client sees an old pod |
 | Before the route: compression, the cross-site gate, the auth gate, the body-size gate (413, no CRUD headers), the event cursor, agent authorship | `main.py` middlewares, in that order | |

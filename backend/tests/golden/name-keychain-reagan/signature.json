@@ -27,7 +27,7 @@
         "colour": "#0047BB",
         "euler_number": 0,
         "extruder": 1,
-        "geometry": "name-keychain_1",
+        "geometry": "Color 1",
         "mesh_watertight": true,
         "name": "Color 1",
         "watertight": true
@@ -37,7 +37,7 @@
         "colour": "#FF1493",
         "euler_number": -14,
         "extruder": 2,
-        "geometry": "name-keychain_2",
+        "geometry": "Color 2",
         "mesh_watertight": true,
         "name": "Color 2",
         "watertight": true

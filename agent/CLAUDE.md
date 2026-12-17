@@ -39,7 +39,10 @@ refused connection (`src/api/backendUp.ts` `backendNotUp`, #5868) is tried again
 call and logged once as "waiting for the backend". With no token held, a backend call
 (`withServiceCredential`, `serviceCredentialMiddleware`) waits for the next exchange when it ends
 within `CREDENTIAL_WAIT_MS` (15 s, counted from the first answer; #6647), so a call can take that
-much longer in a back-off; the call's own signal ends the wait.
+much longer in a back-off; the call's own signal ends the wait. A process that held a credential
+and then has none for `CREDENTIAL_LOST_EXIT_MS` (expired, or refused with 401, and no exchange
+since) stops as on SIGTERM (`watchCredential`, wired in `main.ts`), so Kubernetes starts the
+container again: its Temporal workers would otherwise go on taking tasks that fail without one.
 
 Readiness: `src/api/crudAreas.ts` `CrudAreas` reads `GET …/crud/agent/areas` from the start
 (back-off 1 s doubling to 30 s) until every wanted area is listed, and until then the agent is
@@ -413,6 +416,12 @@ opens every one and seals it again byte for byte).
   per tool, projected in-process for the harness and over `/mcp` (`src/mcp/http.ts`,
   auth in `src/auth/`); every `/api/v1` operation needs a tool or a
   `src/tools/coverage.ts` entry, or `test/coverage.test.ts` fails.
+  - Library search (#7336): `search_library` (`src/tools/print.ts`) calls Go core's ranked
+    `GET /api/v1/library/search` first (`src/api/librarySearch.ts`, types by hand) and answers
+    `ranked: true` with its hits, spans and `next_cursor`; on a 404 with no reason (core does not
+    serve area `library-search`) or a 409 `library_not_native` (Bambuddy's library) it answers
+    Python's name-only search with `ranked: false`, and refuses a `cursor` there. Tests:
+    `test/libraryPrint.test.ts`.
   - Unknown spools (#7143): `filament_unknown_trays` (read: the loaded trays no spool holds, with
     ranked candidates and `made_from_tags`) and `filament_unknown_tray_resolve` (write, linked as a
     `spool`; it takes `seen_at` as listed and the user's own choice, never a candidate the agent picks)

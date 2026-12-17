@@ -13,8 +13,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
+	"github.com/eh-homelab/ScadBuddy/tools/go/pgkit/seal"
 )
 
 // objects is an S3 bucket in memory: a presigned PUT, GET, HEAD and DELETE by path.

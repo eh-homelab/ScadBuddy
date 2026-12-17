@@ -11,7 +11,8 @@ from temporalio.client import WorkflowUpdateFailedError
 from temporalio.service import RPCError
 
 from scadbuddy.flows.models import RESULT_MAX, TERMINAL
-from tests.flows.flows_support import Flows, script
+from scadbuddy.workflows.project import FIRST_STEP_RETRIES
+from tests.flows.flows_support import Flows, script, stopped_until_retried, stops
 
 pytestmark = [pytest.mark.requires_temporal, pytest.mark.requires_postgres]
 
@@ -106,3 +107,24 @@ async def test_a_script_that_never_yields_fails_and_completes(flows: Flows) -> N
     run_id = await flows.start(script("n = 0", "while True:", "    n += 1"))
     run = await flows.finished(run_id)
     assert run.status == "failed" and "TimeoutError" in (run.result or "")
+    # Each try was stopped before a step: the first and one per wait (#10346).
+    assert len(await stops(flows, run_id)) == 1 + len(FIRST_STEP_RETRIES)
+
+
+async def test_a_script_stopped_before_its_first_step_runs_again(flows: Flows) -> None:
+    """#10346: a try the watchdog stops before any host call recorded a step did nothing
+    outside the sandbox, so the run tries again after a wait."""
+    run_id = await flows.start(stopped_until_retried())
+    run = await flows.finished(run_id)
+    assert (run.status, run.result, run.steps) == ("succeeded", "result: 'ran'", [])
+    assert await stops(flows, run_id)
+
+
+async def test_a_script_stopped_after_a_step_is_not_run_again(flows: Flows) -> None:
+    """#10346: a host call that recorded a step may have done something outside the
+    sandbox, so a try stopped after it is the run's end."""
+    run_id = await flows.start(script("await sleep(0.1)", "while True:", "    pass"))
+    run = await flows.finished(run_id)
+    assert run.status == "failed" and "TimeoutError" in (run.result or "")
+    assert [s.fn for s in run.steps] == ["sleep"]
+    assert len(await stops(flows, run_id)) == 1

@@ -77,4 +77,20 @@ test.describe('the live camera (#7330)', () => {
     await page.waitForTimeout(3_000)
     expect(playlists).toHaveLength(read)
   })
+
+  test("turning a printer's recording off in Settings takes its live view off its page (#8231)", async ({ page }) => {
+    await page.goto('/settings/printers/printers#printers')
+    const spare = page.getByRole('region', { name: 'Printers' }).getByRole('listitem', { name: 'Printer Spare' })
+    const toggle = spare.getByRole('switch', { name: 'Record the camera of Spare' })
+    await expect(toggle).toBeChecked()
+    await toggle.click()
+    await expect(toggle).not.toBeChecked()
+
+    // In the app, not a reload: the mock backend's state lives in the page.
+    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Printers' }).click()
+    await page.getByRole('navigation', { name: 'Printers' }).getByRole('link', { name: /Spare/ }).click()
+    const card = page.getByRole('region', { name: 'Spare', exact: true })
+    await expect(card).toBeVisible()
+    await expect(card.getByTestId('live-player')).toHaveCount(0)
+  })
 })

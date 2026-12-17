@@ -7,7 +7,12 @@ of about 4 s in the blob store, with an index in Postgres. Phase 1 of
 [#7334](https://github.com/eh-homelab/ScadBuddy/issues/7334) ([#7328](https://github.com/eh-homelab/ScadBuddy/issues/7328))
 records and indexes only. Phase 3
 ([#7330](https://github.com/eh-homelab/ScadBuddy/issues/7330)) adds the live view (see "Live
-view" below). Per-print video, timelapses and retention are phases 2, 4 and 5 (spec
+view" below). Phase 2 ([#7329](https://github.com/eh-homelab/ScadBuddy/issues/7329)) keeps a
+print recording for each print (see "Print recordings" below); its playback comes in a second
+part. Phase 4 ([#7331](https://github.com/eh-homelab/ScadBuddy/issues/7331)) makes each
+print's timelapse from that footage (see "Timelapses" below), and phase 5
+([#7333](https://github.com/eh-homelab/ScadBuddy/issues/7333)) deletes the footage no print
+needs (see "Footage retention" below) (spec
 [§9](../superpowers/specs/2026-11-23-printer-camera-recording-design.md#9-phases-each-one-issue-under-one-new-epic)).
 
 A printer qualifies when all four are true (`camera/store.py` `CameraStore.sources`):
@@ -17,8 +22,11 @@ A printer qualifies when all four are true (`camera/store.py` `CameraStore.sourc
 - its LAN link has a sealed access code;
 - its last LAN report's `ipcam.rtsp_url` starts with `rtsps://`;
 - its toggle `printers.camera_recording` is on. The default is on. The API's
-  `PATCH /api/v1/printers/{id}` sets it (`printers/models.py` `PrinterPatch`). Phase 1
-  has no UI for it.
+  `PATCH /api/v1/printers/{id}` sets it (`printers/models.py` `PrinterPatch`), from the
+  "Record the camera" switch on a physical printer in Settings › Printers
+  (`frontend/src/components/settings/Printers.tsx`, #8231) or from the agent's
+  `update_printer` (`agent/src/tools/printers.ts`). Off, the printer is not recorded, so
+  its page has no live view either (see "Live view").
 
 ## How it works
 
@@ -56,14 +64,20 @@ flowchart LR
 - **Three relays, one leader (#8717).** Three relay pods run, and each printer still has one
   camera client. Every `LEASE_TICK` (`backend/scadbuddy/camera/relay.py`) each relay asks core's `POST
   /api/v1/internal/crud/camera-relay/lease` (`tools/go/core/internal/camerarelay`, table
-  `camera_relay_leases`, 20 s from the database's clock) with its pod name and pod IP
-  (`Leadership`). Only the relay that holds it does everything above. Each other relay is a
-  standby: it reads no printer and no code, reports nothing and exports no per-printer series.
+  `camera_relay_leases`, `LeaseSeconds` from the database's clock) with its pod name and pod IP
+  (`Leadership`). Each answer says how long the lease has left (`expires_in`). A standby's
+  call is a read, and so is the leader's while its lease has `RenewBelow` or more left, so the
+  lease costs one commit every `LeaseSeconds - RenewBelow` seconds (#10482). Only the relay
+  that holds it does everything above. Each other relay is a standby: it reads no printer and no code, reports nothing and exports no per-printer series.
   It puts one MediaMTX path, the regex `STANDBY_PATH` (every printer id), whose source is
   `rtsp://<read user>@<leader IP>:8554/$G1`, on demand. So a reader that the relay Service
-  sends to a standby gets the leader's stream. A leader whose last answered lease call was
-  sent 15 s ago (`LEAD_FOR`), or that the answer says lost the lease, deletes its printer
-  paths before it does anything else. The same deadline cuts its start as leader
+  sends to a standby gets the leader's stream. A leader past its lead's deadline, or that the
+  answer says lost the lease, deletes its printer paths before it does anything else. The
+  deadline is `LEAD_MARGIN` before the lease's end that its last held answer gives: that
+  call's send plus its `expires_in`. Core counts `expires_in` from its transaction, which
+  starts after the send, so the leader stops before another relay can take the lease. An
+  answer that comes late still counts from its send; a failed renew is asked again after
+  `RENEW_RETRY`. The same deadline cuts its start as leader
   (`Relay.lead`), so a reconcile that holds the relay's lock while it waits on the API cannot
   keep a pull past the lease. On SIGTERM it deletes them, then releases the lease; when the
   delete fails, it keeps the lease until the lease runs out.
@@ -74,15 +88,24 @@ flowchart LR
 - **A silent source (#8081).** The H2C can keep its RTSPS session open and send no media.
   MediaMTX then keeps the path `ready`, and its `readTimeout` does not close it: on
   2026-11-26 and 2026-11-27 the path's `bytesReceived` stayed flat for hours while the relay
-  reported `pulling`. Every 5 s the relay reads each ready path's `bytesReceived` from
-  MediaMTX's runtime list (`Relay.check_silence`). When it has not changed for 30 s, the relay
-  restarts the pull, as `camera.reconnect` does. While the source stays silent, the wait
-  doubles after each restart, up to 5 min, and goes back to 30 s once bytes come.
+  reported `pulling`. The H2C's session can also go silent when another RTSPS client of the
+  printer disconnects (#10491). Every `SILENT_TICK` the relay reads each ready path's
+  `bytesReceived` from MediaMTX's runtime list (`Relay.check_silence`). When it has not
+  changed for `SILENT_SECONDS`, the relay restarts the pull, as `camera.reconnect` does. The
+  camera sends a key frame about every second, so a few seconds with no byte is a silent
+  source. While the source stays silent, the wait doubles after each restart, up to
+  `SILENT_MAX`, and goes back to `SILENT_SECONDS` once bytes come.
 - **The recorders** (`python -m scadbuddy.camera.recorder`, `camera/recorder.py`) run as three
   pods (eh-homelab/clusters `applications/scadbuddy-camera/camera-recorder.yaml`). Each MediaMTX reads every recorded printer from the relay with the read user and
   writes fMP4 segments under `/segments`. MediaMTX's `runOnRecordSegmentComplete` hook calls
   the controller. For each printer, the recorder that holds the lease (`camera_leases`,
-  20 s, renewed every 5 s) is the leader. The leader puts each segment in the bucket, oldest
+  `camera/store.py` `LEASE_SECONDS`, asked every 5 s) is the leader. A standby's call, and the
+  holder's while `RENEW_BELOW` or more of its lease is left, answer from a read and write
+  nothing, so a printer's lease costs one commit every `LEASE_SECONDS - RENEW_BELOW` seconds
+  (#10488). Each answer says how long the lease has left (`expires_in`), and a recorder leads
+  until its held call's send plus that, less `LEAD_MARGIN`, so a slow API does not move the
+  lease. A recorder that dies keeps the lease until it runs out; a graceful stop releases it.
+  The leader puts each segment in the bucket, oldest
   first, then indexes it (`POST …/crud/camera/printers/{id}/segments`). The standby keeps the
   segments that the index has not reached yet, so a handover leaves no gap. The object key is
   `<prefix>/camera/<printer_id>/<yyyy>/<mm>/<dd>/<HHMMSS.ffffff>.mp4`, by the segment's UTC
@@ -101,8 +124,9 @@ flowchart LR
   and forth every 25 to 30 s (a leader releases at its sixth stalled tick, and another
   recorder takes the lease at its next tick), and that counter shows it in the "Stall
   releases" panel of the dashboard's "Cameras" row (#7998, #8187). If the API
-  does not answer at all, no lease moves: the leader stops leading after `LEASE_SECONDS`,
-  no recorder takes over, and the counter stays flat.
+  does not answer at all, no lease moves: the leader stops leading once its last held
+  answer's lease, less `LEAD_MARGIN`, has run out, no recorder takes over, and the counter
+  stays flat.
 - **The edge** (`python -m scadbuddy.camera.edge`, `camera/edge.py`) is the live view's
   server. Its controller puts one on-demand path per recorded printer in its MediaMTX
   (`source` is the relay's RTSP URL with the relay read user, `sourceOnDemand: true`,
@@ -222,9 +246,13 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   (502), `camera-edge-refused` (502: the edge refused the read user, or sent a redirect that
   the proxy does not pass), `camera-live-session-ended` (404: MediaMTX dropped the HLS session;
   the player starts again), `camera-not-recorded` (409 on reconnect; 404 on the live routes).
+- **The live routes' check.** Each live request checks that the printer is recorded
+  (`api/camera.py` `_recorded`). A process keeps a yes for `RECORDED_KEPT_S`, so a viewer's
+  playlist and part requests share one database read; a no is never kept (#10614).
 - **The player** (`LivePlayer.tsx`). It tries WebRTC first. It falls back to LL-HLS (hls.js,
-  loaded on demand) after 6 s without a connected ICE state, after 6 s of ICE `disconnected`, or
-  at once when the offer is refused or ICE fails. After `HLS_WAIT_MS` of HLS with no frame it
+  loaded on demand) after 6 s without a connected ICE state, after 6 s of ICE `disconnected`,
+  `WEBRTC_FRAME_WAIT_MS` after the first connected ICE state with no frame (#9796; a
+  reconnect keeps that deadline), or at once when the offer is refused or ICE fails. After `HLS_WAIT_MS` of HLS with no frame it
   shows "Camera unavailable" with "Try again". The wait covers a cold edge muxer, which
   answers its first playlist only after a whole segment: up to two key-frame intervals of the
   camera (#9674; the measurements are at `HLS_WAIT_MS`). A fatal HLS error before the first frame is retried
@@ -255,6 +283,28 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   edge path: one per WebRTC session, one for the whole HLS muxer. It is not a count of people.
   Each edge pod reports its own readers (a `pod` label per series), so a printer's total is
   the sum over the pods. The "Live viewers" panel in the "Cameras" row shows it.
+- **Measured on prod** (2026-12-14 UTC, #8210). Method: the Playwright browser on the dev
+  host (on the LAN) opened the H2C's printer page, with an init script that logged each
+  `RTCPeerConnection`'s states and the `<video>` element's `playing` events, and
+  `page.on('response')` for the camera routes; the API pods' `uvicorn.access` logs and the
+  edge's MediaMTX logs for the same times.
+  - **WebRTC media reaches the browser over UDP 8189.** The edge's answer offered host
+    candidates on 127.0.0.1, the pod's IP and 192.168.10.10, the address of that pod's
+    LoadBalancer Service (eh-homelab/clusters
+    `applications/scadbuddy-camera/camera-edge.yaml`), each on UDP 8189. The selected pair
+    was the browser's UDP host candidate to 192.168.10.10:8189: round trip 4 ms, 1680×1080
+    at 30 fps, no packet lost. The WHEP `POST` took 0.65 s, 3.5 s and 6.0 s in three timed
+    tries. With 0.65 s, ICE connected 0.8 s after the `POST` started and the video played
+    after 1.3 s. The 6.0 s answer came after `WEBRTC_WAIT_MS`, so the player went to LL-HLS.
+  - **A live session ends when the relay's pull is cut.** WebRTC played from 09:37:46 to
+    09:39:28 UTC and stopped when the leading relay lost its lease (09:39:25, #10482). The
+    edge had already ended the WHEP session (the player's `DELETE` got 404), and the player
+    went on with LL-HLS.
+  - **An HLS session works across the API pods** (#8024). Session `5d12c110` played from
+    09:39:41 to 09:43:49 UTC. Its requests went through all three API pods (418, 139 and
+    364 answers of 200), and none got 401. It ended with 404
+    `camera-live-session-ended` 4 s after the edge's muxer stopped with
+    `unable to extract DTS: too many reordered frames` (#10492).
 
 ### MediaMTX facts (v1.21.4)
 
@@ -267,12 +317,325 @@ and `docker run --entrypoint sh`/`curl`, which both fail with "executable file n
 The hooks need `curl`, so the camera images take the release binary on
 `python:3.12-slim-bookworm` with `curl` from apt.
 
+## Print recordings
+
+A print recording is one job as the printer's LAN report shows it, whoever started it:
+ScadBuddy, the Bambuddy queue, Bambu Studio or the printer's screen (spec
+[§6.4](../superpowers/specs/2026-11-23-printer-camera-recording-design.md#64-prints-and-their-hls-playlists)).
+Its video is the camera footage of its time range; no bytes are copied.
+
+- **Start and end.** The API's report write (`printers/reports.py` `advance_in`, the CRUD
+  route `PUT …/crud/print/reports/{printer_id}` that the printer watch calls) runs
+  `camera/recordings.py` `advance_on` in its transaction, after `advance_print` has decided
+  which job runs. A report that starts a job (`PREPARE`, `RUNNING`) opens a recording at the
+  report's time. A report that ends it (`FINISH`, `FAILED`, `IDLE`, or another job's name)
+  closes it with that state as `end_state` (`REPLACED` for another job). A pause does not end
+  it. The report write holds the printer's report lock, and the route's ledger answers a
+  report sent again, so a watcher restart, a handover or an owed resend makes no second
+  recording. A report that shows a job running while the printer has no open recording (the
+  start was written by an older build while the API rolled out) opens one at that report's
+  time. A failed step is logged ("a print recording could not be written") and never fails
+  the report.
+- **Layers.** While a recording is open, each new `layer_num` is a row of
+  `print_recording_layers` with the time of the first report that showed it (for the
+  timelapse, see "Timelapses").
+- **Links.** At the end, `link_on` stores what the recording was (`print_recording_links`):
+  each ScadBuddy run with a LAN start of the same `subtask_name` on the printer, from 15
+  minutes before the recording's start to its end; each order attempt of such a run
+  (`order_item_fulfilments.print_run_id`); and each Bambuddy archive `lan_print_archives`
+  records for the run and job.
+- **The event.** The end publishes `print.recording.ended` (`core/events.py`
+  `PrintRecordingEnded`: the ids, `end_state`, and the first run, order attempt and archive
+  linked) in the same transaction, on the topics `print-recordings`,
+  `print-recording:<id>`, `printers` and `printer:<id>`.
+- **Trigger kinds.** `print.recording.ended` and `print.video.produced` are flow trigger
+  kinds (`camera/event_kinds.py`), subject `printer`; a flow reads the event with
+  `bus_event()`.
+- **The built-in flow `print-video`** (#10489, spec §6.4a, `camera/builtin_flows.py`). At
+  each API start, while the setting `camera_builtin_flows` is on (the default;
+  `SCADBUDDY_CAMERA_BUILTIN_FLOWS`), the printers component registers it as the order flow
+  is registered (`flows/builtin.py` `ensure_builtin`), with an event trigger on
+  `print.recording.ended` that it makes once: the first start that finds a version the build wrote and no `builtin_flow_triggers` row for the flow makes it (`TriggerStore.make_builtin`). A new build's
+  version moves only the triggers the build made; a person's edit of the flow stops that.
+  A trigger whose standing grant a person approved keeps it through the move
+  (`camera/builtin_flows.py` `_move_own`, over `flows/builtin.py` `move_keeping_grant`), and
+  stays on its version with a notice when the new version calls what the grant does not admit,
+  or when a person pinned it to a version of their own. In the first case, approving a grant
+  that admits the new calls moves it then (`move_camera_after_approval`); a pinned one stays,
+  whatever its grant.
+  A run waits for the tail (`camera_print_tail_seconds`) plus 30 s for the last segments'
+  index, then calls the agent tool `print_video_produce` (core's
+  `POST …/{id}/video`), which freezes the video and publishes `print.video.produced`. No
+  step is outward, and a second produce changes nothing. A fire runs as the browser actor.
+- **An entity.** `print_recording:<id>` is an entity kind (`entities/registry.py`), so files
+  and links can hang off a recording.
+- **The backfill** (`migrations/20261214T0901Z_print_recordings_backfill.sql`) made the
+  recordings of the prints before this, from ScadBuddy's LAN starts, the rack's settled
+  prints and the watcher's records of jobs started elsewhere, for printers with footage
+  (`source` `backfill`). An end no record held is the printer's next print's start, at most
+  24 hours later (`end_state` `UNKNOWN`). A print that none of those tables recorded (a
+  Bambuddy-queue print on a printer with no rack, a print with no settle) has no backfilled
+  recording.
+- **Reads** (Go, area `print-recordings`, `tools/go/core/internal/printrecordings`):
+  `GET /api/v1/prints/recordings?printer_id=&link=&limit=&cursor=` (newest first; `link` is
+  `<kind>:<ref>`, a print run, an order attempt or a Bambuddy archive) and
+  `GET /api/v1/prints/recordings/{id}`. A deleted recording is not served.
+- **Footage in use** (the rule "Footage retention" keeps to). A segment is in use
+  when a kept recording (`deleted_at` null) covers it: once its video is produced,
+  `[video_from, video_to]`; before, `[started_at - lead, coalesce(ended_at, infinity) +
+  tail]`, with the lead and tail of the settings below.
+
+## Playback and rewind
+
+- **The playlists** (Go, `internal/printrecordings` `Playlist`). Each is an HLS media
+  playlist built from `camera_segments`: version 7, one `EXT-X-MAP` with a `BYTERANGE` over
+  the init section at the start of each object (`init_bytes` long) and each segment as the
+  rest of its object, again after each break. A break is a segment marked `discontinuity`
+  or a gap over 500 ms; each gets `EXT-X-DISCONTINUITY`, `EXT-X-PROGRAM-DATE-TIME` and a new
+  `EXT-X-MAP`. A segment whose init section differs from the one mapped gets a new `EXT-X-MAP`
+  only. A range that may still grow is `EVENT` with no `ENDLIST`; a
+  closed one is `VOD` with `ENDLIST`.
+  - `GET /api/v1/prints/recordings/{id}/index.m3u8`: the recording's video, its frozen
+    bounds once produced, else `[started_at - lead, ended_at + tail]` (at most 72 hours).
+    It stays `EVENT` while the print runs and until its tail has passed.
+  - `GET /api/v1/prints/footage/{printer_id}/index.m3u8?from=&to=`: the rewind, any range
+    of a printer's footage of at most 6 hours; with no `to`, or one in the future, it runs
+    on to now as `EVENT`, and once now is more than 6 hours after `from` it is `VOD` up to
+    `from` + 6 hours.
+  - `GET /api/v1/prints/footage/{printer_id}?from=&to=`: the spans with footage (no gap
+    over 500 ms) in a range of at most 7 days, the last 24 hours by default, for the track
+    under the camera.
+- **Signed URLs.** The segment URLs are presigned GETs on the camera bucket; the API sends
+  no video bytes. The bucket keys stay in the recorder pods (spec D10): each recorder is
+  also a Temporal worker on the queue `camera` (`SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA`) and
+  serves the activity `camera_presign` (`camera/activities.py`, signing in
+  `camera/presign.py`: SigV4 query signing, path-style). It signs only segment keys under its
+  own `camera_s3_prefix` (`uploads.object_key`'s shape), for at most 6 hours. Core starts it
+  as a standalone activity in batches and keeps each URL for its reuse window
+  (`internal/printrecordings` `CameraSigner`: URLs live 6 hours and are reused for 2). With
+  no Temporal or no presign key, the playlists answer 503 `footage_not_configured`; a failed
+  signing answers 503 `footage_unsigned`.
+- **Only core may ask, and only core may read the answer.** Every Temporal client of the
+  namespace can start an activity on the queue `camera`, poll it, or read a closed
+  activity's input and result. The render worker is one, and it runs template Python. So
+  the request and the answer are sealed with AES-256-GCM under a key that only core and the
+  recorders hold, `SCADBUDDY_CAMERA_PRESIGN_KEY` (`camera/presign_seal.py`, Go's copy
+  `internal/printrecordings/seal.go`, both held to
+  `backend/tests/fixtures/camera-presign-seal-vectors.json`). A request that does not open
+  under the key is refused, and so is one issued more than 5 minutes from the recorder's
+  clock. The answer is bound to the request's nonce, so a poller without the key cannot hand
+  core URLs of its own. A recorder with no key does not serve the queue; core with no key
+  answers the playlists 503. The browser
+  fetches the segments from the bucket by range, so the bucket needs a CORS rule that allows
+  `GET` with `Range` from ScadBuddy's origin. The page's CSP must allow the bucket too:
+  `SCADBUDDY_CAMERA_FOOTAGE_URL` names the bucket's folder (such as
+  `https://atl1.digitaloceanspaces.com/eh-scadbuddy-camera/`), which `api/static.py`
+  `page_csp` adds to `connect-src` and `media-src` with its path (#10609). Unset, the browser
+  refuses every segment.
+- **Produce and delete.** `POST /api/v1/prints/recordings/{id}/video` (body `{}` or
+  `{from, to}`) freezes the video's bounds (`frozen_at`, `video_from`, `video_to`) and
+  publishes `print.video.produced` (the ids, the bounds, the segment count, the duration and
+  the gaps), on the same topics as `print.recording.ended`. It answers 409 `recording_open`
+  while the print runs, and 422 for bounds that start more than an hour before the print or
+  end more than an hour after it (`MaxVideoEdge`); the same bounds again change nothing and
+  publish nothing.
+  `DELETE /api/v1/prints/recordings/{id}` sets `deleted_at` (204, again 204); its footage is
+  then kept only as unused footage is.
+- **Download as one MP4** (#10490). `POST /api/v1/prints/recordings/{id}/video.mp4` (Go,
+  `internal/printrecordings/export.go`) names the video's segments (its frozen bounds, else
+  its default range) and starts the recorders' activity `camera_export`
+  (`camera/activities.py`, `camera/export.py`) on the queue `camera`, sealed as
+  `camera_presign` is, with its own associated data (`presign_seal.py` `EXPORT`). The
+  recorder copies the segments into one fragmented MP4 with ffmpeg (`-c copy`, never encoded
+  again), reading each over a presigned GET and writing ffmpeg's output into a multipart
+  upload, so no copy lands on its disk. The file is
+  `<prefix>/camera-exports/<recording id>/<export id>.mp4`, where the export id is the
+  SHA-256 of the segment keys: a second download of the same video within a day signs the file that
+  exists (an older one is built again), and each build first deletes the exports older than a day plus the longest URL life (`export.py` `EXPORT_KEEP` plus `URL_LIFE`, 6 hours). The answer is a
+  presigned GET for 1 hour with `Content-Disposition: attachment`. All asks for one file join
+  one activity (its id is `camera-export-` followed by the export id's first 40 characters); a request that joined another request's run
+  cannot open that run's sealed answer, so it starts the activity again, which finds the file.
+  The route waits 20 s, then answers 202 `{status: building}` while the file is made; it
+  answers 409 `recording_open` while the video may still grow, 404 `no_footage`, 422
+  `video_too_long` past 20000 segments (about 27 hours), and 503 `export_failed` when the
+  recorders fail. ffmpeg runs in the `camera-recorder` image only: the recorders already
+  hold the bucket's keys and serve the queue, so no other image gets them.
+- **Settings** (Settings › Printing): `camera_print_lead_seconds` (30) and
+  `camera_print_tail_seconds` (60), from 0 to 3600, live. Core reads them at each request.
+- **The UI.** The printer's camera (`components/printers/PrinterCamera.tsx` `CameraLive`)
+  has the rewind under it (`CameraRewind.tsx`): the footage of the last hour, 6 hours or day
+  as a track with the prints on it, a pick or "Back 1 min / 5 min / 30 min" plays the
+  footage from there in `components/prints/RecordedPlayer.tsx` (hls.js, the frame's wall
+  time in its corner), and "Back to live" returns to the live view. The printer's card lists
+  its recordings (`PrinterRecordings.tsx`); each opens its page, `/recordings/<id>`
+  (`pages/RecordingPage.tsx`: the video, its facts and links, "Keep this video" (the
+  produce), "Download video" (the MP4: the window opens at the click, and the page asks
+  again while the answer is 202) and Delete). A print's History page shows "Camera video" when a recording is
+  linked to its archive. Mocks `frontend/src/mocks/features/printRecordings.ts`.
+
+## Timelapses
+
+A print recording's timelapse (#7331, spec
+[§6.5](../superpowers/specs/2026-11-23-printer-camera-recording-design.md#65-timelapses))
+is one frame for each layer change, taken from the camera footage where the toolhead parks,
+as an H.264 MP4. Bambuddy and the printer's own timelapse take no part in it.
+
+- **Start.** `POST /api/v1/prints/recordings/{id}/timelapse` (Go,
+  `internal/printrecordings/timelapse.go`; body `{}` or `{"again": true}`) sets
+  `timelapse_status` `pending` with a new `timelapse_run_id` and starts core's workflow
+  `PrintTimelapse` (`print-timelapse-<recording>-<run>`, on core's library-run queue). It
+  answers 202 with the recording, or 200 when the timelapse is made and `again` is not
+  set. A second ask while a run is pending or running joins it. It answers 409
+  `recording_open` while the print runs, 422 `no_layers` for a print with no layer change,
+  503 `timelapse_not_configured` when core has no Temporal or presign key, and 503
+  `timelapse_not_started` when the start failed (the status is then `failed`).
+- **The built-in flow `print-timelapse`** (`camera/builtin_flows.py`, spec §6.4a) runs on
+  `print.video.produced` and calls the agent tool `print_timelapse_make`, which is that
+  route. It is registered as `print-video` is, while `camera_builtin_flows` is on.
+- **The steps.** `print_timelapse_plan` moves the run from `pending` to `running` (only a
+  kept recording's, only that run's; else `not_pending`). `print_timelapse_make` builds the
+  plan from the database (the video's segments, the layer changes, the frame rate), checks
+  it, and starts the recorders' activity `camera_timelapse` (`camera/activities.py`, sealed
+  as `camera_export` is, `presign_seal.py` `TIMELAPSE`). The recorder makes the file and
+  answers a presigned GET of it; core reads the file, checks its SHA-256, keeps it as the
+  blob `attachment-<sha256>` and records it on the recording's row (`timelapse_sha256`,
+  `timelapse_bytes`, `timelapse_frames`, `timelapse_parked`, `timelapse_filename`).
+  `print_timelapse_attach` (Python, `camera/timelapse_attach.py`) makes it the recording's
+  one attachment of role `timelapse` and copies it onto each linked order attempt that holds
+  no copy of a Bambuddy archive's timelapse.
+  `print_timelapse_done` sets `done` and publishes `print.timelapse.produced` (`core/events.py`
+  `PrintTimelapseProduced`) in the same transaction, on the recording's topics. A failed run
+  sets `failed`.
+- **Activity inputs are untrusted.** Any Temporal client of the namespace can start an
+  activity, so every step takes only the recording's id and the run's id and reads the rest
+  from rows core wrote; a step for another run, or for a recording that is deleted or not
+  running, writes nothing ([trust boundaries](../security/trust-boundaries.md), "Activity
+  inputs are untrusted"). The run's id binds a step to its run. It is no secret from a
+  client that can read the workflow's history.
+- **The frame** (`camera/timelapse.py` `choose`). For each layer change the recorder samples
+  the window after it, up to `PARK_WINDOW_MS` and cut at the next change, at 10 fps as small
+  grey frames. It keeps the stillest frames of each window, finds the park's look (the
+  still frame nearest the other windows' still frames) and takes the window's still frame
+  nearest that look, when it is clearly nearer than the window's usual frames. Else (no
+  park: a print with `timelapse` off, a pause) it takes the frame nearest the change. On the
+  H2C the park came 11.0 to 13.4 s after the report's layer change (spec §2 "Timelapse
+  parking", measured 2026-12-14). Each picked frame is read again at full size and piped
+  into one libx264 encode at `camera_timelapse_fps` (Settings › Printing, 30 by default, 1
+  to 120), whose fragmented MP4 streams into a multipart upload: nothing lands on the
+  recorder's disk. Each ffmpeg runs on one thread, so the encode stays near 200 MB
+  (measured 2026-12-14 on 60 frames of the H2C; the controller's limit is 512 MiB).
+- **Order attempts.** An attempt whose print recording has a timelapse made, pending or
+  running takes the recording's and pulls no timelapse from its Bambuddy archives
+  (`orders/archives.py` `_skipped`, `orders/store.py` `RECORDING_TIMELAPSE`). So does one
+  whose recording is open or ended less than an hour ago with no run yet, the time the
+  built-in flows take to start one. A recording that stays open longer than
+  `OPEN_RECORDING_MAX` (a recorder that never closed it) no longer counts. An attempt with
+  no recording, or whose recording's timelapse failed, had no run an hour after the end,
+  stayed open past that bound, or was deleted with the recording, keeps the archive's; the
+  media sweep reads it again after that. An attempt that holds the archive's timelapse gets
+  no copy of the recording's, which a recording closed after that bound can still make
+  (#10656). An attempt that holds a copy of the recording's timelapse pulls none from its
+  archives, also after the recording is deleted or past those bounds (#10671,
+  `orders/store.py` `recording_copy`).
+- **The UI.** The recording's page and a print's History page ("Camera video") show the
+  timelapse in a player under the video (`components/recordings/RecordingTimelapse.tsx`),
+  with "Download timelapse", "Make the timelapse" (an ended print with layer changes and no
+  timelapse) and "Make the timelapse again". While a run is pending or running the page reads
+  the recording again on its topic and every few seconds. The History page also has
+  "Download video".
+- **Agent.** `print_timelapse_make` (write; `again`) and `get_print_recording` (read),
+  `agent/src/tools/printRecordings.ts`.
+## Camera stills
+
+A printer's camera still (#9925, spec 2026-12-05 G3, G4) is one JPEG of ScadBuddy's own
+footage. A flow task's `camera` block shows it, and the task's push shows it as its image
+([Flows](flows.md#questions-to-a-person)). Bambuddy takes no part in it.
+
+- **Make.** Core's activity `camera_still_keep` (`internal/printrecordings/still.go`, on core's
+  library-run queue, one at a time per printer, id `camera-still-keep-<printer>`) takes only
+  the printer's id. It reads the printer's newest segment from `camera_segments`, which must
+  have ended in the last 2 minutes (else the refusal `no_footage`). It starts the recorders'
+  activity `camera_still` (`camera/activities.py`, `camera/still.py`, sealed as
+  `camera_export` is, `presign_seal.py` `STILL`). The recorder runs ffmpeg once on the
+  segment's presigned GET and takes its first frame as a JPEG of at most 4 MiB: a segment
+  starts at a key frame, so ffmpeg decodes one frame only. It keeps the JPEG under
+  `<prefix>/camera-stills/<still id>.jpg` in the camera bucket for a day, once per still id
+  (core's SHA-256 of the segment's key), and answers a presigned GET with its SHA-256 and
+  size. Core reads it, checks both, keeps it as the blob `camera_still-<sha256>`
+  (`blobstore.Put`) and records a `camera_stills` row. A segment's still is made once (the
+  row's `segment_key`). Each new still removes the printer's rows older than a day, all but its
+  newest.
+- **When.** When a task opens with a `camera` block (`task.changed`, state `open`), core's
+  watch of the event stream (`still.go` `WatchTaskStills`) starts `camera_still_keep` for each
+  printer the blocks name. Every core replica watches; each start joins the printer's
+  running activity. An event core did not hear (the process was away) asks for no still.
+- **Routes** (Go, area `print-recordings`): `GET /api/v1/printers/{printer_id}/camera/still`
+  is the newest still, `{name, mediaType, taken_at}`, or 404 `no_still`.
+  `POST` on the same path starts or joins `camera_still_keep` and waits up to 25 s: 200 with
+  the still, 202 `{status: making}` while the recorders make it, 409 `no_footage`, 503
+  `still_not_configured` (core has no Temporal or presign key) or `still_failed`.
+  `GET /api/v1/printers/{printer_id}/camera/stills/{name}` is the JPEG, for an `<img>` (a
+  scriptless route), only for a name of that printer's rows.
+- **Push.** `GET …/push/waiting` (core's area `notify`, `internal/notify/waiting.go`, and
+  Python's copy `api/crud_agent_notify.py` `push_waiting`) gives an
+  open notify task with a `camera` block the still of its first camera's printer, made at most
+  2 minutes before the task opened, as `still {printer_id, name, mediaType}`. It leaves the task
+  out for up to a minute while that printer has no such still and has footage from the last 2
+  minutes.
+- **The UI.** `CameraBlock.tsx` reads the newest still and its time. Refresh (or "Take a still"
+  when there is none) posts the route; on a 202 it reads the still again every 3 s, up to 10
+  reads, and on a 409 it says that ScadBuddy is not recording the printer now.
+
+## Footage retention
+
+- **Settings** (Settings, Printing): `camera_footage_retention_seconds` (default 7 days) keeps
+  footage that no print uses that long; `camera_print_video_retention_seconds` (default empty)
+  keeps a print recording's footage that long after the print ended. Empty keeps all, and an
+  empty value beats the deployment's until it is reset. Both are at least a day. The help names
+  the cost: about 21.5 GB a day per H2C (spec §2).
+- **The sweep** (Go, `tools/go/core/internal/camerafootage`, README "Camera footage retention
+  (#7333)"). Core runs it on Temporal Schedules while it serves the area `print-recordings` with
+  Temporal and `SCADBUDDY_CAMERA_PRESIGN_KEY`: every hour, the recordings no longer kept
+  (deleted, or past the video retention) lose their `timelapse` attachments, and each printer's
+  segments that overlap no kept recording's range and that started before the footage retention
+  are deleted, oldest first, a batch at a time. The objects go first, then the rows of the keys the
+  recorder answered as deleted. A key that is already gone counts as deleted; a crash between
+  the two leaves rows that the next pass deletes. A key the bucket does not delete waits for the
+  next pass, and the pass goes on to the printer's later segments; a batch the recorder refuses
+  for good skips that printer until the next pass. Every day, the orphan pass lists the camera
+  folder and deletes each segment object more than a day old that has no row.
+- **The deletes** run on the recorders, which hold the camera bucket's keys: the activities
+  `camera_delete` and `camera_list` (`backend/scadbuddy/camera/footage.py`) on the queue
+  `camera`. Their requests and answers are sealed under a key derived from the presign secret
+  with a label of their own, and the activity's name in the associated data
+  (`camera/footage_seal.py`, Go `camerafootage/seal.go`), so a Temporal client without the
+  secret can neither ask for a delete or a listing nor read an answer. The recorder refuses any
+  key outside its camera folder, any key that is not a segment's, and any segment that started
+  less than a day ago (`footage.py` `MIN_AGE_S`).
+- **Space**: the camera bucket keeps versions, and a deleted object's noncurrent version expires
+  after 30 days (eh-homelab/clusters `infra/digitalocean/scadbuddy/buckets.tf`), so the space
+  comes back about 30 days after the delete.
+
 ## Code
 
 - Processes: `backend/scadbuddy/camera/relay.py`, `recorder.py`, `edge.py`, shared `process.py` (hook
   server, `/healthz`, `/readyz`, `main_with`), `follow.py`, `feed.py`, `mediamtx.py` (control API
   client), `uploads.py` (bucket), `mp4.py` (init section parse), `settings.py`
   (`RelaySettings`, `RecorderSettings`, `EdgeSettings`).
+- Print recordings: `backend/scadbuddy/camera/recordings.py`, called by
+  `printers/reports.py` `advance_in`; the routes `tools/go/core/internal/printrecordings`
+  (`printrecordings.go` the reads, `video.go` the playlists, produce and delete,
+  `playlist.go` the builder, `signer.go` the signing, `export.go` the MP4 download,
+  `timelapse.go` the timelapse's route and workflow, `still.go` the camera still); the
+  activities `backend/scadbuddy/camera/activities.py` (`presign.py`, `export.py`,
+  `timelapse.py`, `still.py`), served by
+  `recorder.py` `camera_worker`; the trigger kinds `camera/event_kinds.py` and the built-in
+  flows `camera/builtin_flows.py`, registered by `printers/component.py`; the timelapse's
+  attach step `camera/timelapse_attach.py`; the agent tools `print_video_produce`,
+  `print_timelapse_make` and `get_print_recording` (`agent/src/tools/printRecordings.ts`).
+- Footage retention: `tools/go/core/internal/camerafootage` (`sweep.go`, `orphans.go`,
+  `recorder.go`, `seal.go`, `schedule.go`); the recorders' activities
+  `backend/scadbuddy/camera/footage.py` and `footage_seal.py`.
 - API side: `backend/scadbuddy/camera/store.py` (`CameraStore`), `models.py`,
   `backend/scadbuddy/api/crud_camera.py`, `api/crud_camera_relay.py`; the callers in
   `auth/exchange.py` `SERVICE_ACCOUNTS` (`scadbuddy-camera`, `scadbuddy-camera-relay`,
@@ -280,7 +643,8 @@ The hooks need `curl`, so the camera images take the release binary on
   `api/streaming.py` (`ClosingStreamingResponse`).
 - Frontend: `frontend/src/components/prints/LivePlayer.tsx`, `hlsLoader.ts`, `JobMedia.tsx`,
   `printers/PrinterCamera.tsx` (`CameraLive`, `CameraFeeds`, `CameraStream`), `src/mocks/features/camera.ts`.
-- Agent: `agent/src/tools/print.ts` `get_printer_camera_state` (`read`) and
+- Agent: `agent/src/tools/printers.ts` `update_printer` (`write`: its `camera_recording` is the
+  toggle), `agent/src/tools/print.ts` `get_printer_camera_state` (`read`) and
   `reconnect_printer_camera` (`write`: it restarts ScadBuddy's own pull and sends nothing to the
   printer, so it needs no approval). The live routes are `NOT_A_TOOL` entries in
   `agent/src/tools/coverage.ts`; an agent reads a frame with `get_printer_camera`.
@@ -296,12 +660,20 @@ The hooks need `curl`, so the camera images take the release binary on
   `printers.camera_recording` (`backend/scadbuddy/migrations/20261124T0059Z_camera_recording.sql`);
   `camera_relay_leases`, the relays' one lease row (`20261128T2110Z_camera_relay_lease.sql`,
   #8717).
+- `print_recordings`, `print_recording_layers` and `print_recording_links`
+  (`20261214T0900Z_print_recordings.sql`, #7329); the timelapse's run and file columns
+  (`20261214T1531Z_print_recording_timelapse.sql`, #7331); `camera_stills`, a pointer per
+  segment's still and never its bytes (`20261214T2343Z_camera_stills.sql`, #9925).
 - Events: `camera.feed` (a feed state changed, `core/events.py` `CameraFeedEvent`) and
   `camera.reconnect` (the browser's Reconnect, `CameraReconnectEvent`; the relay's follower
   replaces that printer's path, `api/crud_camera.py` `CAMERA_KINDS`). The browser also gets
   `camera.feed` on the topic `printer:<id>` (`api/realtime.py`).
-- Blobs: one object per segment, under `<prefix>/camera/` in the camera bucket. Only the
-  recorder pods hold its keys.
+- Blobs: one object per segment, under `<prefix>/camera/` in the camera bucket, and each
+  MP4 download for a day, under `<prefix>/camera-exports/`. Only the recorder pods hold its
+  keys. A timelapse is the blob store's `attachment-<sha256>`, held by its attachments. A
+  camera still is the recorders' JPEG for a day under `<prefix>/camera-stills/`, then the blob
+  store's `camera_still-<sha256>`, held in `blob_refs` by its `camera_stills` row
+  (`camera_still`, the row's id) until the row goes.
 - Metrics. The relay (`camera/relay.py`): `scadbuddy_camera_relay_pulling` (1 while the
   pull is ready, 0 while MediaMTX tries it) and `scadbuddy_camera_relay_reconnects_total`
   (each time the pull is ready again after it was not; a replaced path counts too) and
@@ -314,7 +686,9 @@ The hooks need `curl`, so the camera images take the release binary on
   `scadbuddy_camera_stall_releases_total`. All are per printer. The edge (`camera/edge.py`
   `ViewersCollector`) sets `scadbuddy_camera_viewers`, read from MediaMTX's path list at
   each scrape. The "Cameras" row of `deploy/grafana/scadbuddy-printing.json` shows them
-  all but the stall releases.
+  all but the stall releases. Core's sweep counts `scadbuddy.camera.footage.deleted.objects`,
+  `….deleted.bytes`, `….released.timelapses`, `….orphans.found`, `….orphans.deleted` and
+  `….orphans.deleted.bytes`.
 
 ## Tests
 
@@ -328,39 +702,90 @@ The hooks need `curl`, so the camera images take the release binary on
   The same file has the edge test: with no viewer the relay path has 0 readers; HLS through the
   edge answers 200; the relay then shows 1 reader, gone 60 s after the last request at most;
   HLS and WHEP answer 401 without the edge read password; no log holds a password.
+- Print recordings: `backend/tests/printers/test_print_recordings.py`,
+  `test_print_recordings_backfill.py`, `tools/go/core/internal/printrecordings`
+  (`export_test.go` the download); the built-in flow `backend/tests/camera/test_camera_flows.py`
+  and `test_recording_trigger_events.py`; the export `backend/tests/camera/test_export.py`
+  (moto and the real ffmpeg on `fixtures/seg.mp4`); the page `frontend/src/pages/RecordingPage.test.tsx`.
+- Timelapses: `backend/tests/camera/test_timelapse.py` (the frame choice and the real
+  ffmpeg), `backend/tests/orders/test_timelapse_attach.py` (the attach, and every refusal of a
+  step that is not the run's), `backend/tests/orders/test_archives.py` (no archive pull for a
+  recorded attempt), `tools/go/core/internal/printrecordings/timelapse_test.go` (the route,
+  the workflow and each step's refusals), `agent/test/printRecordings.test.ts`, and the
+  pages `RecordingPage.test.tsx` and `PrintDetailPage.test.tsx`.
+- Camera stills: `backend/tests/camera/test_still.py` (moto and the real ffmpeg: the first
+  frame, made once per still id, each refusal), `backend/tests/camera/test_presign.py` (the
+  seal's vectors), `tools/go/core/internal/printrecordings/still_test.go` (the keep, the
+  checks of the recorder's file, the prune, the routes, the task watch),
+  `tools/go/core/internal/notify/waiting_test.go` (the push list's still and its wait),
+  `agent/test/waitingNotices.test.ts`, `frontend/src/pushSw.test.ts` and
+  `frontend/src/components/flows/ContextBlocks.test.tsx`.
+- Footage retention: `backend/tests/camera/test_footage.py` (the recorders' activities: the
+  deletes, the listing, each refusal, the seal's vectors), `tools/go/core/internal/camerafootage`
+  (the in-use ranges, the order and batches, a crash between bucket and index, a missing object,
+  the orphan pass, the timelapse release, the seal, a rogue start that names keys),
+  `backend/tests/api/test_settings.py`.
 - API proxy: `backend/tests/api/test_camera_live.py` (a mock edge, and one walk through the proxy
   to a real MediaMTX edge: `index.m3u8`, its redirect, the variant, the init and a segment, and one
   blocking reload), `test_camera_routes.py`.
 - Player: `frontend/src/components/prints/LivePlayer.test.tsx` (a fake `RTCPeerConnection` and hls.js),
   `printers/PrinterCamera.test.tsx`, and Playwright `frontend/e2e/camera-live.spec.ts` (the fallback to HLS
-  through msw, the 302, the feed list, Reconnect, and no reads after leaving the printer's page).
-- Images: `ci.yml` job `camera-image` (MediaMTX's version, `curl`, `TZ=UTC`, the refusals,
+  through msw, the 302, the feed list, Reconnect, no reads after leaving the printer's page, and
+  no live view once Settings turns the recording off).
+- The toggle: `frontend/src/components/settings/Printers.test.tsx`, `agent/test/printers.test.ts`,
+  `backend/tests/api/test_printers.py`, `backend/tests/printers/test_store.py`.
+- Images: `ci.yml` job `camera-image` (MediaMTX's version, `curl`, `TZ=UTC`, the recorder's
+  ffmpeg with `https` and none in the relay, the refusals,
   MediaMTX on each config, the relay's read user from `MTX_AUTHINTERNALUSERS_0_*`, and the
   edge's: HLS and WHEP answer 401 without or with a wrong password, and 404 with the right one).
 
 ## Limits and known issues
 
-- Phase 0's stream measurements (codec, frame rate, bitrate, keyframe interval, audio, how
-  many RTSP clients the H2C accepts) are not made yet (spec §2).
+- The stream (spec
+  [§2](../superpowers/specs/2026-11-23-printer-camera-recording-design.md#the-stream-phase-0-7327),
+  measured 2026-12-14 on the H2C and the H3C): H.264 High, 1680×1080, 30 fps, a keyframe
+  every 0.998 s, no audio, about 2 Mbit/s, so about 21 GB a day per printer. The H2C
+  accepted nine RTSPS sessions at once with no refusal.
+- When another RTSPS client of the H2C disconnects (Bambu Studio, Handy, an `ffprobe`), the
+  relay's pull can go silent. The relay restarts it after `SILENT_SECONDS` (`camera/relay.py`).
+  With a 30 s wait, each such event left a gap of about 40 s in the recording (measured on
+  prod 2026-12-14, spec §2, #10491).
+- The live edge's LL-HLS muxer stops when the stream's timestamps step back, and every HLS
+  viewer of the printer starts over (#10492).
+- Timelapse parking (spec §2 "Timelapse parking"): whether the H2C parks with its own
+  recording off is not measured; it needs a print.
 - Liveness does not see a dead task inside a healthy controller: a printer's renewal or
   upload task, a relay feed sender, or the hook server. Each loop logs and goes on after an
   error, so only a bug ends one.
 - After MediaMTX's container restarts alone, recording stops until the controller's probe
   fails enough times to restart it (3 failures, 10 s apart, in the README's probe numbers).
-- No retention: nothing is deleted until phase 5.
+- A recording past `camera_print_video_retention_seconds` stays in the list and on its print's
+  page; once the sweep has deleted its footage, its playlist has no segments.
+- Footage retention needs core's area `print-recordings` with Temporal and the presign
+  secret; without them nothing is deleted, and core logs a warning at start.
 - A restart of the relay that leads moves the lease (#8717): a short gap in every printer's
   recording, the standby's next lease call (within `relay.py` `LEASE_TICK`) plus the printer's RTSPS reconnect, not
-  measured on prod. A leader that crashes keeps the lease for its 20 s. Readers on the
+  measured on prod. A leader that crashes keeps the lease until it runs out, up to
+  `camerarelay.LeaseSeconds`, and no relay pulls meanwhile. Readers on the
   stopped pod reconnect through the Service. The relay's image is still not rolled with
   ScadBuddy's releases: its pin
   moves by hand, in a reviewed clusters PR, only when the relay's code or MediaMTX changes
   (spec §6.1). `deploy.reusable.yml` moves the recorders' and the edge's pins with each build
-  (#7997), and never the relay's.
-- Deployment lives in eh-homelab/clusters; the issue that asks for it is drafted with the
-  phase 1 PR. The edge's manifests (the Deployment, two secrets, NetworkPolicies, the UDP
-  port) are not made yet.
-- WebRTC media (UDP 8189) from browsers to the edge is not measured. The player falls back
-  to LL-HLS after 6 s, which needs no UDP.
+  (#7997), and never the relay's. So a merged relay fix is not on prod until someone moves
+  that pin: on 2026-12-14 prod still ran the relay of 2026-11-28 (`sha-0a34f64`, read with
+  `kubectl -n bambuddy get deploy scadbuddy-camera-relay`), without #9088 and #9145, and its
+  leader dropped every pull when two lease calls ran into its 5 s cut (#10482).
+- A leader keeps pulling while core's lease calls fail or answer late, until `LEAD_MARGIN`
+  before the end of the lease of its last held answer (`camerarelay.LeaseSeconds` less
+  `LEAD_MARGIN` after a renew that wrote). An API that answers no lease call for longer than
+  that still moves the lease and drops every pull.
+- Deployment lives in eh-homelab/clusters (`applications/scadbuddy-camera/`). Each edge
+  pod has its own LoadBalancer Service for UDP 8189 on a LAN address (`camera-edge.yaml`),
+  so WebRTC media reaches only browsers on the LAN (measured from the dev host, "Measured
+  on prod" in "Live view"). A browser off the LAN falls back to LL-HLS after 6 s, which
+  needs no UDP; that path from off the LAN is not measured.
+- The WHEP answer can take longer than `WEBRTC_WAIT_MS`, and the player then plays LL-HLS:
+  6.0 s once on 2026-12-14, 4 s after the relay's lease moved (#10482).
 - hls.js through the real proxy's 302 is proven only against mocks (msw in Playwright). The
   proxy and a real MediaMTX are tested together with an HTTP client (TestClient, which follows
   the 302), not with a browser.

@@ -42,8 +42,10 @@ const targets = [
   [exported('SCADBUDDY_STOREFRONT_OPENAPI_JSON', 'storefront-openapi.json', ['--storefront']), 'src/storefront/api/schema.d.ts'],
 ]
 
+let apiDoc
 for (const [spec, out] of targets) {
   const doc = JSON.parse(readFileSync(spec, 'utf8'))
+  apiDoc ??= doc
   const ast = await openapiTS(doc, { transformProperty: requestDefaultsHook(doc, ts) })
   writeFileSync(
     `${pkg}/${out}`,
@@ -51,6 +53,10 @@ for (const [spec, out] of targets) {
   )
 }
 
-const docs = JSON.parse(readFileSync(targets[0][0], 'utf8')).components.schemas.SettingsView.properties.docs.default
+const docs = apiDoc.components.schemas.SettingsView.properties.docs.default
 if (!docs || typeof docs !== 'object') throw new Error('the spec has no SettingsView.docs default (#887)')
 writeFileSync(`${pkg}/src/api/settingDocs.json`, `${JSON.stringify(docs, null, 2)}\n`)
+
+const kinds = apiDoc.components.schemas.EventTiming?.['x-sb-event-kinds']
+if (!Array.isArray(kinds) || kinds.length === 0) throw new Error('the spec has no EventTiming x-sb-event-kinds (#10449)')
+writeFileSync(`${pkg}/src/api/eventKinds.json`, `${JSON.stringify(kinds, null, 2)}\n`)

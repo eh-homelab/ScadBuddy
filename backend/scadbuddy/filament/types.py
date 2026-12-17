@@ -11,7 +11,7 @@ prices a priced type's row and links every unarchived type; this module writes n
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -31,6 +31,7 @@ from scadbuddy.entities.required import (
 )
 from scadbuddy.filament import ledger
 from scadbuddy.filament import models as m
+from scadbuddy.filament.bambu_system import TypeIdentity
 from scadbuddy.filament.bb_sync_models import forget_sync
 from scadbuddy.filament.catalog import (
     CatalogExistsError,
@@ -106,14 +107,20 @@ _INHERITED: frozenset[str] = frozenset(
 )
 
 
+#: A printer row ScadBuddy reaches over its LAN link, as `PrinterRow.lan_linked` says.
+LAN_LINKED = (
+    "kind = 'physical' AND COALESCE(lan_host, '') <> '' AND COALESCE(lan_cert_sha256, '') <> ''"
+    " AND access_code_sealed IS NOT NULL"
+)
+
+
 @dataclass(frozen=True)
 class LinkedPrinter:
-    """A registry printer linked to a Bambuddy printer."""
+    """A registry printer ScadBuddy reaches over its LAN link (#7604)."""
 
     id: UUID
     name: str
     model: str | None
-    bambuddy_printer_id: int
 
 
 def k_value_key(row: Mapping[str, Any]) -> _KKey:
@@ -234,6 +241,30 @@ class SpoolTypeStore:
         with self._pool.connection() as conn:
             row = self._row(conn, type_id)
             return None if row is None else _marked(conn, m.SpoolType.model_validate(row))
+
+    def identities(self, type_ids: Sequence[UUID] | None) -> dict[UUID, TypeIdentity]:
+        """Each listed type's brand, material and subtype names (`bambu_system.py`), or
+        with ``None`` each type's that is not archived and has a brand. A type that does
+        not exist is left out."""
+        if type_ids is not None and not type_ids:
+            return {}
+        where, args = (
+            (" WHERE t.archived_at IS NULL AND t.brand_id IS NOT NULL", ())
+            if type_ids is None
+            else (" WHERE t.id = ANY(%s)", (list(type_ids),))
+        )
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT t.id, b.name AS brand, mat.name AS material, sub.name AS subtype"
+                " FROM filament_spool_types t"
+                " JOIN filament_materials mat ON mat.id = t.material_id"
+                " LEFT JOIN filament_subtypes sub ON sub.id = t.subtype_id"
+                " LEFT JOIN filament_brands b ON b.id = t.brand_id" + where,
+                args,
+            ).fetchall()
+        return {
+            row["id"]: TypeIdentity(row["brand"], row["material"], row["subtype"]) for row in rows
+        }
 
     def presets(self, type_id: UUID) -> _Presets:
         with self._pool.connection() as conn:
@@ -417,6 +448,135 @@ class SpoolTypeStore:
         already (a try again of the same write, which writes nothing); ``False`` when the
         type has other presets; ``None`` for no such type."""
         return self._replace_presets(type_id, rows, actor=actor, only_if_none=True)
+
+    def system_offers(self, type_ids: Sequence[UUID]) -> dict[tuple[UUID, str, str], str | None]:
+        """The keys (type, printer model, nozzle) the system presets sweep has offered a
+        preset for (`filament_system_preset_offers`, #10431), each with the system filament
+        id it offered (#10641; ``None`` for an offer that names none, which counts for
+        every filament)."""
+        if not type_ids:
+            return {}
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT type_id, printer_model, nozzle_diameter, fila_id"
+                " FROM filament_system_preset_offers WHERE type_id = ANY(%s)",
+                (list(type_ids),),
+            ).fetchall()
+        return {
+            (r["type_id"], r["printer_model"], r["nozzle_diameter"]): r["fila_id"] for r in rows
+        }
+
+    def offer_system_presets(
+        self, type_id: UUID, fila_id: str, rows: _Presets, *, actor: str
+    ) -> int | None:
+        """Each of ``rows``, the presets of the system filament ``fila_id``, whose key was
+        never offered for that filament, under the type's row lock in one transaction. A key
+        with no preset gets the row. A key that holds the preset an offer of another
+        filament wrote gets the row in its place (#10641: the type's material or subtype
+        changed). A key that holds any other preset keeps it. Each key is recorded as
+        offered for ``fila_id`` either way, with the preset written, so a later sweep
+        writes it again only for another filament. An offer that names no filament (made
+        before #10641) counts for every one, until its key is found holding the preset of
+        ``rows``. Then it is taken as an offer of ``fila_id``: it gets that filament and
+        preset, and a later change of filament replaces the preset (#10655). This proves
+        nothing: no record says who set a type's preset, so a person's own choice of the same
+        preset is taken alike. An old offer whose key holds another preset writes nothing
+        and stays as it is (#10676). The number of rows written; ``None`` for no such
+        type."""
+        with self._orders.transaction() as conn:
+            if self._row(conn, type_id, lock=True) is None:
+                return None
+            held = {
+                (r["printer_model"], r["nozzle_diameter"]): r["slicer_filament"]
+                for r in conn.execute(
+                    "SELECT printer_model, nozzle_diameter, slicer_filament"
+                    " FROM filament_spool_type_presets WHERE type_id = %s",
+                    (type_id,),
+                ).fetchall()
+            }
+            offers = {
+                (r["printer_model"], r["nozzle_diameter"]): r
+                for r in conn.execute(
+                    "SELECT printer_model, nozzle_diameter, fila_id, slicer_filament"
+                    " FROM filament_system_preset_offers WHERE type_id = %s",
+                    (type_id,),
+                ).fetchall()
+            }
+            added: _Presets = []
+            replaced: _Presets = []
+            kept: _Presets = []
+            proved: _Presets = []
+            for row in rows:
+                key = (row.printer_model, row.nozzle_diameter)
+                offer = offers.get(key)
+                if offer is not None and offer["fila_id"] is None:
+                    if held.get(key) == row.slicer_filament:
+                        proved.append(row)
+                    continue
+                if offer is not None and offer["fila_id"] == fila_id:
+                    continue
+                if key not in held:
+                    added.append(row)
+                elif offer is not None and held[key] == offer["slicer_filament"]:
+                    replaced.append(row)
+                else:
+                    kept.append(row)
+            with list_edit(conn, type_id, "presets", actor):
+                for row in added:
+                    conn.execute(
+                        "INSERT INTO filament_spool_type_presets (type_id, printer_model,"
+                        " nozzle_diameter, slicer_filament, slicer_filament_name)"
+                        " VALUES (%s, %s, %s, %s, %s)",
+                        (
+                            type_id,
+                            row.printer_model,
+                            row.nozzle_diameter,
+                            row.slicer_filament,
+                            row.slicer_filament_name,
+                        ),
+                    )
+                for row in replaced:
+                    conn.execute(
+                        "UPDATE filament_spool_type_presets SET slicer_filament = %s,"
+                        " slicer_filament_name = %s WHERE type_id = %s AND printer_model = %s"
+                        " AND nozzle_diameter = %s",
+                        (
+                            row.slicer_filament,
+                            row.slicer_filament_name,
+                            type_id,
+                            row.printer_model,
+                            row.nozzle_diameter,
+                        ),
+                    )
+            for row, wrote in [(r, True) for r in added + replaced] + [(r, False) for r in kept]:
+                conn.execute(
+                    "INSERT INTO filament_system_preset_offers (type_id, printer_model,"
+                    " nozzle_diameter, fila_id, slicer_filament) VALUES (%s, %s, %s, %s, %s)"
+                    " ON CONFLICT (type_id, printer_model, nozzle_diameter) DO UPDATE SET"
+                    " fila_id = EXCLUDED.fila_id, slicer_filament = EXCLUDED.slicer_filament,"
+                    " offered_at = now()",
+                    (
+                        type_id,
+                        row.printer_model,
+                        row.nozzle_diameter,
+                        fila_id,
+                        row.slicer_filament if wrote else None,
+                    ),
+                )
+            for row in proved:
+                conn.execute(
+                    "UPDATE filament_system_preset_offers SET fila_id = %s, slicer_filament = %s"
+                    " WHERE type_id = %s AND printer_model = %s AND nozzle_diameter = %s"
+                    " AND fila_id IS NULL",
+                    (
+                        fila_id,
+                        row.slicer_filament,
+                        type_id,
+                        row.printer_model,
+                        row.nozzle_diameter,
+                    ),
+                )
+            return len(added) + len(replaced)
 
     def _replace_presets(
         self, type_id: UUID, rows: _Presets, *, actor: str, only_if_none: bool
@@ -635,21 +795,12 @@ class SpoolTypeStore:
         return found
 
     def linked_printers(self) -> _Printers:
-        """Each registry printer linked to a Bambuddy printer, with its model (#6720)."""
+        """Each registry printer linked over the LAN, with its model (#6720, #7604)."""
         with self._pool.connection() as conn:
             rows = conn.execute(
-                "SELECT id, name, model, bambuddy_printer_id FROM printers"
-                " WHERE bambuddy_printer_id IS NOT NULL ORDER BY name, id"
+                f"SELECT id, name, model FROM printers WHERE {LAN_LINKED} ORDER BY name, id"
             ).fetchall()
-        return [
-            LinkedPrinter(
-                id=row["id"],
-                name=row["name"],
-                model=row["model"],
-                bambuddy_printer_id=row["bambuddy_printer_id"],
-            )
-            for row in rows
-        ]
+        return [LinkedPrinter(id=row["id"], name=row["name"], model=row["model"]) for row in rows]
 
     def linked_bb_spools(self, type_id: UUID) -> _Ids:
         """The Bambuddy spool ids the type's spools are linked to, the newest spool's

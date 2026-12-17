@@ -37,7 +37,9 @@ from temporalio.client import (
     Schedule,
     ScheduleActionStartWorkflow,
     ScheduleAlreadyRunningError,
+    ScheduleDescription,
     ScheduleHandle,
+    ScheduleInfo,
     ScheduleIntervalSpec,
     ScheduleOverlapPolicy,
     SchedulePolicy,
@@ -296,6 +298,13 @@ BLOCK_TASKS_PATCH = "housekeeping-end-block-tasks"
 #: version has its commit.
 PRESET_HISTORY_SWEEP = "housekeeping_commit_preset_versions"
 PRESET_HISTORY_PATCH = "housekeeping-commit-preset-versions"
+#: #10431: give each Bambu Lab spool type Bambu Studio's system preset for each printer
+#: model and nozzle it was never offered one for (`filament/system_presets.py`
+#: `sweep_system_presets`). Behind its own patch; on the prune Schedule too, so a new
+#: type or a printer of a new model gets its presets within `PRUNE_INTERVAL`, with the
+#: sweeps off as well.
+SYSTEM_PRESETS_SWEEP = "housekeeping_offer_system_presets"
+SYSTEM_PRESETS_PATCH = "housekeeping-offer-system-presets"
 #: #10442: start the API process's mesh-check sweep (`render_checks/checks.py`
 #: `RenderChecks.sweep_soon`), which runs apart from the run, since one check can take
 #: longer than a tick. The API sweeps at its start and on each ``bus.resync``; this is
@@ -344,6 +353,7 @@ SWEEPS = (
     WARM_LISTINGS_SWEEP,
     BLOCK_TASKS_SWEEP,
     PRESET_HISTORY_SWEEP,
+    SYSTEM_PRESETS_SWEEP,
     MESH_CHECKS_SWEEP,
 )
 #: Every `PRUNE_INTERVAL`, whatever the sweep interval: settled jobs and request claims,
@@ -378,7 +388,8 @@ SWEEPS = (
 #: (#7234), behind `ATTEMPT_MEDIA_PATCH`: imported within the hour. And the published
 #: listings with no price (#7665), behind `WARM_LISTINGS_PATCH`. And the flow tasks of
 #: ended print blocks (#9889), behind `BLOCK_TASKS_PATCH`. And the filament preset
-#: versions git lacks (#9989), behind `PRESET_HISTORY_PATCH`. And the mesh checks' sweep
+#: versions git lacks (#9989), behind `PRESET_HISTORY_PATCH`. And the Bambu Lab types'
+#: system presets (#10431), behind `SYSTEM_PRESETS_PATCH`. And the mesh checks' sweep
 #: (#10442), behind `MESH_CHECKS_PATCH`: a failed check is begun again within the
 #: interval once its `RETRY_FAILED_AFTER` has passed.
 PRUNE_SWEEPS = (
@@ -403,6 +414,7 @@ PRUNE_SWEEPS = (
     WARM_LISTINGS_SWEEP,
     BLOCK_TASKS_SWEEP,
     PRESET_HISTORY_SWEEP,
+    SYSTEM_PRESETS_SWEEP,
     MESH_CHECKS_SWEEP,
 )
 #: An asset sweep converges with the store over Bambuddy, at length.
@@ -514,6 +526,9 @@ BLOCK_TASKS_TIMEOUT = timedelta(minutes=5)
 #: from the blob store and a git commit per version, under the write lock, whose wait is
 #: bounded by the git timeout.
 PRESET_HISTORY_TIMEOUT = timedelta(minutes=10)
+#: A read of the types and the offers, the image's catalogue (built once per process, a few
+#: seconds), and one short transaction per type with a key not yet offered.
+SYSTEM_PRESETS_TIMEOUT = timedelta(minutes=5)
 #: The mesh checks' sweep only starts the process's own (`MESH_CHECKS_SWEEP`).
 MESH_CHECKS_TIMEOUT = timedelta(minutes=1)
 #: What a run spends between its activities: workflow tasks, and a start on a busy worker.
@@ -582,6 +597,8 @@ def sweep_timeout(sweep: str) -> timedelta:
         return BLOCK_TASKS_TIMEOUT
     if sweep == PRESET_HISTORY_SWEEP:
         return PRESET_HISTORY_TIMEOUT
+    if sweep == SYSTEM_PRESETS_SWEEP:
+        return SYSTEM_PRESETS_TIMEOUT
     if sweep == MESH_CHECKS_SWEEP:
         return MESH_CHECKS_TIMEOUT
     return SWEEP_TIMEOUT
@@ -666,6 +683,8 @@ class Housekeeping:
             if sweep == BLOCK_TASKS_SWEEP and not workflow.patched(BLOCK_TASKS_PATCH):
                 continue
             if sweep == PRESET_HISTORY_SWEEP and not workflow.patched(PRESET_HISTORY_PATCH):
+                continue
+            if sweep == SYSTEM_PRESETS_SWEEP and not workflow.patched(SYSTEM_PRESETS_PATCH):
                 continue
             if sweep == MESH_CHECKS_SWEEP and not workflow.patched(MESH_CHECKS_PATCH):
                 continue
@@ -761,12 +780,40 @@ async def ensure_workflow_schedule(
     converges this boot too (#2352). A boot that changes the action (a rollout adding
     or changing a sweep) runs it anyway, queued behind an open run (#3057). A
     Schedule an operator paused stays paused, and is not run: True says so (review
-    #1095 2), since then nothing converges until it resumes. Every Schedule the API
-    keeps (housekeeping, the preview backfill) is made here.
+    #1095 2), since then nothing converges until it resumes. A Schedule whose own
+    workflow does not answer its describe (`STUCK_DESCRIBE`) is left as it is, with no
+    update and no run, and `ScheduleStuckError` is raised, since its pause was not read.
+    Every Schedule the API keeps (housekeeping, the preview backfill) is made here.
 
     ``live``: a saved setting's change, which every replica applies (#9668). An existing
     Schedule is updated and not run; only the replica whose create made the Schedule
-    runs it, so one save runs it once, not once per replica."""
+    runs it, so one save runs it once, not once per replica.
+
+    An error names the Schedule and its workflow (#10452)."""
+    try:
+        return await _ensure_workflow_schedule(
+            client, schedule_id, interval, action, boot_window=boot_window, live=live
+        )
+    except Exception as error:
+        error.add_note(f"Schedule {schedule_id} (workflow {scheduler_workflow_id(schedule_id)})")
+        raise
+
+
+def scheduler_workflow_id(schedule_id: str) -> str:
+    """The id of the workflow that Temporal runs for the Schedule ``schedule_id``. A
+    describe of the Schedule is a query of this workflow."""
+    return f"temporal-sys-scheduler:{schedule_id}"
+
+
+async def _ensure_workflow_schedule(
+    client: Client,
+    schedule_id: str,
+    interval: float,
+    action: ScheduleActionStartWorkflow,
+    *,
+    boot_window: float | None,
+    live: bool,
+) -> bool:
     handle = client.get_schedule_handle(schedule_id)
     if interval <= 0:
         try:
@@ -776,30 +823,23 @@ async def ensure_workflow_schedule(
                 raise
         return False
     schedule = _schedule(interval, action)
+    window = BOOT_TRIGGER_WINDOW if boot_window is None else boot_window
     #: Whether this boot changed what a run does (a sweep added or changed, #3057): the
-    #: open or recent run did the old action's work, so it converges nothing new.
-    changed = False
+    #: open or recent run did the old action's work, so it converges nothing new. A
+    #: Schedule made now has not run.
+    changed = True
+    ran_lately = False
     try:
         # Live, the create and its run are one call: a retry after a lost answer finds the
         # Schedule there and runs nothing, never a second time.
         await client.create_schedule(schedule_id, schedule, trigger_immediately=live)
     except ScheduleAlreadyRunningError:
-        previous: list[Any] = []
-
-        def replace(input: ScheduleUpdateInput) -> ScheduleUpdate:
-            # The state (paused, its note) is the operator's, not the deploy's.
-            schedule.state = input.description.schedule.state
-            previous.append(input.description.schedule.action)
-            return ScheduleUpdate(schedule=schedule)
-
-        await handle.update(replace)
-        changed = bool(previous) and await _action_changed(client, previous[-1], action)
+        described = await _update(handle, schedule)
+        changed = await _action_changed(client, described.schedule.action, action)
+        ran_lately = _ran_lately(described.info, min(window, interval))
     if live:
         return schedule.state.paused
-    window = BOOT_TRIGGER_WINDOW if boot_window is None else boot_window
-    if not schedule.state.paused and (
-        changed or not await _ran_lately(handle, min(window, interval))
-    ):
+    if not schedule.state.paused and (changed or not ran_lately):
         # A run that opens between the look and this would SKIP this one; it queues
         # behind that run instead. In a rolling deploy the old build's replicas and the
         # new one's boot in turn, and each sees the other's action as changed and
@@ -833,11 +873,53 @@ async def _action_changed(
     return list(before) != list(action.args)
 
 
-async def _ran_lately(handle: ScheduleHandle, window: float) -> bool:
+#: The describe's failures that mean the Schedule's own workflow is stuck: Temporal
+#: refuses a query while that workflow's task has failed or timed out
+#: (``FAILED_PRECONDITION``, "Workflow Task in failed state"), or the query times out
+#: (``DEADLINE_EXCEEDED``, "Timeout expired"). #10452 has the logs of such a day.
+STUCK_DESCRIBE = frozenset({RPCStatusCode.FAILED_PRECONDITION, RPCStatusCode.DEADLINE_EXCEEDED})
+
+
+class ScheduleStuckError(Exception):
+    """The Schedule ``schedule_id`` was left as it is: its describe failed with a
+    `STUCK_DESCRIBE` code, so nothing was updated or run. The caller sets up its other
+    Schedules and tries this one again (`main._set_up_housekeeping`)."""
+
+    def __init__(self, schedule_id: str, error: RPCError) -> None:
+        super().__init__(f"the describe of Schedule {schedule_id} did not answer: {error}")
+        self.schedule_id = schedule_id
+        self.workflow_id = scheduler_workflow_id(schedule_id)
+
+
+async def _update(handle: ScheduleHandle, schedule: Schedule) -> ScheduleDescription:
+    """Put ``schedule`` in place of the Schedule ``handle`` names, with the Schedule's
+    own state (paused, its note): the operator's, not the deploy's. The description the
+    update read.
+
+    When the describe fails with a `STUCK_DESCRIBE` code, nothing is sent and
+    `ScheduleStuckError` is raised. The Schedule's state can be read only from its own
+    workflow, so an update without the describe could undo an operator's pause that
+    workflow has not processed yet. Any other failure is raised as it is."""
+    described: list[ScheduleDescription] = []
+
+    def replace(input: ScheduleUpdateInput) -> ScheduleUpdate:
+        schedule.state = input.description.schedule.state
+        described.append(input.description)
+        return ScheduleUpdate(schedule=schedule)
+
+    try:
+        await handle.update(replace)
+    except RPCError as error:
+        if described or error.status not in STUCK_DESCRIBE:
+            raise
+        raise ScheduleStuckError(handle.id, error) from error
+    return described[-1]
+
+
+def _ran_lately(info: ScheduleInfo, window: float) -> bool:
     """Whether the Schedule has a run open, or started one within ``window`` seconds.
     An open run's activities move to a live worker when a rollout stops theirs, so it
     still finishes; another boot's trigger would only run the sweeps twice."""
-    info = (await handle.describe()).info
     if info.running_actions:
         return True
     since = datetime.now(UTC) - timedelta(seconds=window)
@@ -870,12 +952,9 @@ async def ensure_schedule(
     )
 
 
-async def ensure_schedules(
-    client: Client, task_queue: str, interval: float, *, live: bool = False
-) -> bool:
-    """Both Schedules: the prune's fixed one, and every sweep at ``interval``. True
-    when an operator has paused the sweeps' one."""
-    await ensure_schedule(
+async def ensure_prune_schedule(client: Client, task_queue: str, *, live: bool = False) -> bool:
+    """The prune's Schedule: `PRUNE_SWEEPS` every `PRUNE_INTERVAL`."""
+    return await ensure_schedule(
         client,
         task_queue,
         PRUNE_INTERVAL,
@@ -883,4 +962,20 @@ async def ensure_schedules(
         sweeps=PRUNE_SWEEPS,
         live=live,
     )
+
+
+async def ensure_sweeps_schedule(
+    client: Client, task_queue: str, interval: float, *, live: bool = False
+) -> bool:
+    """The sweeps' Schedule, every sweep at ``interval``. True when an operator has
+    paused it."""
     return await ensure_schedule(client, task_queue, interval, live=live)
+
+
+async def ensure_schedules(
+    client: Client, task_queue: str, interval: float, *, live: bool = False
+) -> bool:
+    """Both Schedules: the prune's fixed one, and every sweep at ``interval``. True
+    when an operator has paused the sweeps' one."""
+    await ensure_prune_schedule(client, task_queue, live=live)
+    return await ensure_sweeps_schedule(client, task_queue, interval, live=live)

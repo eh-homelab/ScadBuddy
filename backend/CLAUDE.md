@@ -447,7 +447,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
 - `backend/scadbuddy/flows/` — flow versions and runs (`store.py`: `workflow_definitions`,
   `workflow_runs`, the latter written only by the run's workflow, with `result_value`, the
   run's JSON end capped at `workflows/flow_models.py` `RESULT_VALUE_MAX`, #8774), `builtin.py` (`ensure_builtin`,
-  the registration of each built-in flow; the invoice import's script is
+  the registration of each built-in flow, tried again on a failure, `REGISTER_TRIES`, #9928;
+  `move_builtin_triggers` and `move_after_approval`, the trigger moves of each built-in;
+  `stored_script`; the invoice import's script is
   `inventory/invoice_import_flow.py`; with its input `receive` the same flow
   receives a delivery by RFID, #8778: `SOURCE` is the script, `SCRIPT = stored_script(SOURCE)` is
   what the flow registers (the same lines less docstrings and comment-only lines, to stay under
@@ -748,8 +750,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   everything from the trigger's row (the Schedule carries the trigger id only) and runs
   as its creator, with a run grant only from a standing grant a person approved; never
   take an author or a grant status from a body. A trigger pins a version; any edit
-  returns its standing grant to requested (the one exception: the built-in flow's move,
-  `orders/builtin_flow.py` `move_triggers`, #4673), and an approval names the state it saw
+  returns its standing grant to requested (the one exception: a built-in flow's move,
+  `flows/builtin.py` `move_keeping_grant`, which `move_builtin_triggers` and
+  `camera/builtin_flows.py` `_move_own` call, #4673, #9928, #10619), and an approval names the state it saw
   (`seen`); a fire is admitted, and a standing grant spent, under row locks.
   The `orders` bound (#4252, orders spec §7.2): `GrantRule.orders` (ids, or `"any"`)
   bounds `queue_print` and `tool` by the order the call names (`CallFacts.order_id`: an
@@ -767,9 +770,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   a hold or a release fires nothing, a return to a status fires again, and a change before
   the trigger's `live_since` (made, its event last edited, or last resumed) or already fired is
   skipped. An item
-  attempt recorded with no status change fires nothing. `EventTiming.subject` `{kind: template|order|order_item|printer, id?}` (a stored
+  attempt recorded with no status change fires nothing. `EventTiming.subject` `{kind, id?}` (the kinds `EventKindSpec.subjects` may list are `SUBJECT_KINDS`, `backend/scadbuddy/core/event_kinds.py`) (a stored
   or sent `slug` reads as a template subject; no migration) and `match` (the fields and
-  values `models.py` `MATCHABLE` lists per kind), both applied in
+  values the kind's `EventKindSpec.matchable` lists, `core/event_kinds.py`), both applied in
   `TriggerStore.event_triggers` before a fire starts; an order fire's `customer_id` is
   read from the order's row (`order_facts`), and an item event for an item gone since
   fires nothing. `trigger()` returns `OrderChanged` /
@@ -992,10 +995,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `tests/fixtures/lan_command_histories/` in `tests/test_lan_command_replay.py`, so a change to
   its commands goes behind `workflow.patched`). It is a new workflow type: roll
   `scadbuddy-print` with `Recreate` (README, "A release that needs `Recreate`"). Routes:
-  `api/printer_kprofiles.py` and `api/printer_slots.py`. `BambuddyClient` keeps one call to a
-  printer's K table, the GET `k_profiles` that `filament/profile_fetch.py` reads, until #7604
-  (its `put_spool_k_profiles` is the filament sync's push of a spool's K values, not a printer
-  write).
+  `api/printer_kprofiles.py` and `api/printer_slots.py`. The type profile fill and the 3DFP
+  fetch read a printer's K table over the same link (#7604, `printers/native.py` `LanKTables`,
+  the `Printers.k_tables` property): only printers linked over the LAN
+  (`filament/types.py` `LAN_LINKED`) are read. `BambuddyClient` has no call to a printer's K
+  table; its `put_spool_k_profiles` is the filament sync's push of a spool's K values.
   `slicing/catalogue.py` and `slicing/values.py` give a native run the image's
   presets and a process preset's values in Bambuddy's shapes, with ScadBuddy's own
   filament and process presets as `local` `sb-<id>` refs (`Profiles.own`, #7176, #9991). No Bambuddy local
@@ -1070,6 +1074,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   the implied ones read live (a model's `mesh_source`, an output's copy). A trashed file's
   rows are hidden, not deleted (a restore shows them again); a purge deletes them by FK, and
   a model's delete (`api/models.py` `delete_template`) deletes the model's.
+  The native library's ranked search (#7336) is Go core's (`tools/go/core/internal/librarysearch`,
+  area `library-search`, `GET /api/v1/library/search`); Python's `GET /print/library/search`
+  stays the name-only search of either library, and clients fall back to it. The migration
+  `20261216T0030Z_library_search_trigram.sql` creates `pg_trgm` (trusted, so the database owner
+  may) and the trigram indexes on `lower(name)` of `library_files` and `library_folders`.
   Copies between the two libraries (#5355): `print_library/copy.py` (the plan's walk,
   the batch, the ``library`` queue activities), `copy_models.py`, `copy_store.py`
   (`library_copies`, `library_copy_files`), `workflows/library_copy.py` (`LibraryCopy`,
@@ -1127,8 +1136,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `docs/superpowers/plans/2026-11-20-filament-type-from-profile.md`: a type's empty print and
   drying values from its slicer profile, but not a drying value its subtype or material sets
   (a refresh offers it, R-6714-20); its linked Bambuddy spools' K values while it has none,
-  then each linked printer's K calibrations of a preset's `filament_id`, read with GET row by
-  row, into a key with no row or over an older `printer_calibration` row only,
+  then each LAN-linked printer's K calibrations of a preset's `filament_id`, read over
+  ScadBuddy's LAN link and validated entry by entry (#7604), into a key with no row or over an older `printer_calibration` row only,
   `SpoolTypeStore.add_k_values`, so a person's K value stands),
   `spools.py`
   (instances and tag bindings; every writer locks the tag before the spool; archive closes
@@ -1324,13 +1333,24 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   that changes fields and the archive state is one `OfferUpdate` (R-K3-16). The invoice file stays this process's blob
   (`keep_invoice_file`), and Go records its key (`InvoiceSetFile`, read back by `GET
   …/inventory/invoices/{id}/file`). Confirm is Go's `inventory.InvoiceConfirm`; after it the
-  API starts a profile fetch for each of its `new_type_ids` (`confirm_with_go`; for a confirm
-  that answered 202, `inventory/confirm_fetches.py` on its `inventory_operation.changed`), then
+  API starts a profile fetch for each of its `new_type_ids` but a Bambu Lab type whose
+  system filament id has an image preset for a printer to fetch for (`confirm_with_go`; for a confirm that answered 202,
+  `inventory/confirm_fetches.py` on its `inventory_operation.changed`; `profile_fetch.py`
+  `with_no_system_id`, #10431), then
   the workflow `FilaPresets` (`workflows/fila_presets.py`, one per invoice and set of new
   types, `workflow_id`, on the `library` queue), whose activity `invoice_fila_presets`
   (`filament/fila_presets.py` `set_fila_presets`) sets the image's presets of each new type
-  whose proposed type has a `bambu_fila_id` and no presets, checked under the type's row lock
-  (`types.py` `set_presets_if_none`, #8774); a failure of that step never fails the confirm. Every
+  whose proposed type has a `bambu_fila_id`, or whose brand is Bambu Lab and whose material and
+  subtype name a system filament (`filament/bambu_system.py` `system_fila_id`, #10431; no match
+  is a gap with its reason, `FilaPresetsDone.gaps`), and no presets, checked under the type's row
+  lock (`types.py` `set_presets_if_none`, #8774); a failure of that step never fails the confirm.
+  The housekeeping sweep `SYSTEM_PRESETS_SWEEP` (`filament/system_presets.py`, both Schedules)
+  gives every Bambu Lab type whose material and subtype name a system filament (`bambu_system.py`
+  `system_fila_id`) the rest: each printer model and nozzle never offered for that filament,
+  written only where the type has no preset, or where the preset is one an offer of another
+  filament wrote and no one changed since (#10641), and recorded in
+  `filament_system_preset_offers` with the filament and the preset written
+  (`SpoolTypeStore.offer_system_presets`). Every
   refusal is a 409 with Go's code and message. `invoice_money.py` keeps `unit_cost`
   only, for the spool page (#9301; the tax, shipping and per-kg arithmetic is Go's), and
   `shopping.py` keeps the shopping list's one Python write (R-K3-7; Go owns the list,
@@ -1425,10 +1445,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   each written preset after the commit while the stored setting `filament_preset_mirror` is on, and
   again at the end of each scheduled pull, whatever `filament_sync` says, `mirror_after_pull`; the
   type's nozzle range wins, #7142,
-  `apply_type_temps`) and `api/crud_profile_fetch.py` (`crud_router(
+  `apply_type_temps`; a silk subtype's preset takes a silk's temperature and cooling, #9092,
+  `apply_silk`) and `api/crud_profile_fetch.py` (`crud_router(
   "profile-fetch")`, area `runs`: `PUT …/runs/{run_id}/files/{sha256}`, `POST …/runs/{run_id}/import`
   and `…/failed`). The public routes are `POST` and `GET /filament/types/{id}/profile-fetch`
-  (`api/filament.py`). Invoice confirm starts a fetch for each new type with a `tdfp_id`.
+  (`api/filament.py`). Invoice confirm starts a fetch for each new type with a `tdfp_id`, except a Bambu Lab type whose system filament id has an image preset (`filament/profile_fetch.py` `with_no_system_id`).
   3DFP search and add (#7025, plan `docs/superpowers/plans/2026-11-22-3dfp-search-add.md`):
   the workflows `TdfpSearch` and `TdfpCreate` on the same queue (`workflow.py`; a search's activity
   runs on `search_queue`, a second worker in the same process, `worker.temporal_workers`, #7062), their
@@ -1488,6 +1509,44 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `camera_edge_whep_url`, `camera_edge_hls_url`, `camera_edge_read_user` and
   `camera_edge_read_pass` (`Settings.camera_edge_ready()`: `PrinterNow.camera_live` is true only
   with all four); the player is `frontend/src/components/prints/LivePlayer.tsx`.
+  Print recordings (#7329, `docs/features/printer-cameras.md` "Print recordings"):
+  `recordings.py` (`advance_on`, run by `printers/reports.py` `advance_in`; `link_on`), and
+  the footage's signing: with `SCADBUDDY_TEMPORAL_ADDRESS` and `SCADBUDDY_CAMERA_PRESIGN_KEY`
+  set, the recorder is also a Temporal worker on the queue `camera` (`recorder.py`
+  `serve_camera_queue`, which never stops the recording), serving `activities.py`
+  `camera_presign`, which signs GET URLs of segment keys under its own prefix with the
+  recorder's bucket keys (`presign.py` `presign_gets`, checked against botocore by
+  `tests/camera/test_presign.py`). Go core calls it for the playlists. Its request and answer
+  are sealed under the key core and the recorders share (`presign_seal.py`; vectors
+  `tests/fixtures/camera-presign-seal-vectors.json`, written with
+  `UPDATE_CAMERA_PRESIGN_SEAL_VECTORS=1`, read by Go's `seal_test.go`), because any Temporal
+  client of the namespace, the render worker among them, can start or read an activity there.
+  The same worker serves `camera_export` (#10490, `export.py`): the MP4 download, a remux
+  with ffmpeg (`-c copy`) of the segments into `<prefix>/camera-exports/`, sealed with its
+  own associated data (`presign_seal.py` `EXPORT`). `camera/event_kinds.py` makes
+  `print.recording.ended` and `print.video.produced` trigger kinds, and
+  `camera/builtin_flows.py` is the built-in flow `print-video` (#10489), registered by
+  `printers/component.py` while `camera_builtin_flows` is on.
+  Timelapses (#7331, `docs/features/printer-cameras.md` "Timelapses"): the same worker serves
+  `camera_timelapse` (`timelapse.py`: the park frame of each layer change, found in the
+  footage, encoded with libx264; sealed with `presign_seal.py` `TIMELAPSE`), which core's
+  workflow `PrintTimelapse` (`tools/go/core/internal/printrecordings/timelapse.go`) starts;
+  its attach step is the `library` activity `print_timelapse_attach`
+  (`camera/timelapse_attach.py`), and `builtin_flows.py` adds the flow `print-timelapse` on
+  `print.video.produced`. Each step takes only the recording's and the run's ids and reads
+  the rest from rows core wrote (`docs/security/trust-boundaries.md`, "Activity inputs are
+  untrusted"); a new step must do the same.
+  Camera stills (#9925, `docs/features/printer-cameras.md` "Camera stills"): the same worker
+  serves `camera_still` (`still.py`: the first frame of one segment as a JPEG under
+  `<prefix>/camera-stills/`, sealed with `presign_seal.py` `STILL`), which core's activity
+  `camera_still_keep` (`tools/go/core/internal/printrecordings/still.go`) starts; core keeps
+  the JPEG as a `camera_still` blob (`store/content_models.py` `SWEPT_KINDS`).
+  The same worker serves `footage.py` `camera_delete` and `camera_list`, which delete and list
+  the camera folder's segment objects for core's footage retention (#7333,
+  `tools/go/core/internal/camerafootage`); they refuse a segment younger than a day
+  (`MIN_AGE_S`). Their envelope is `footage_seal.py`, under a key of its own label and with the
+  activity's name in the associated data (vectors `tests/fixtures/camera-footage-seal-vectors.json`,
+  written with `UPDATE_CAMERA_FOOTAGE_SEAL_VECTORS=1`).
   Tests: `tests/camera/` (the real-MediaMTX e2e `test_e2e_mediamtx.py` needs MediaMTX and
   ffmpeg, which the `test` stage has; locally it fetches the pinned MediaMTX itself).
 - Agent fleet chat (spec `docs/superpowers/specs/2026-11-25-agent-fleet-messaging-design.md`):
@@ -2291,7 +2350,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   every call the new script makes that its version did not (`script_calls`; `agent(`
   never); any other trigger gets `NEWER_NOTICE` in `flow_triggers.notice`, which an edit of
   its version clears, and only while it still runs the version read; it runs again after a
-  person approves a built-in trigger's grant (`move_after_approval`);
+  person approves a built-in trigger's grant (`flows/builtin.py` `move_after_approval`);
   `SCADBUDDY_ORDERS_BUILTIN_FLOW` (a bootstrap field, on by default, off in the tests'
   settings) switches it. It prints each approved or failed item through `queue_print`
   with an `order_item_id` source; a refusal (`order_on_hold`, `requote_needed`, any
