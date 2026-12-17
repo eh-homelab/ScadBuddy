@@ -28,6 +28,7 @@ from temporalio.worker import Worker
 from scadbuddy.library.history import MAINTAIN_TIMEOUT
 from scadbuddy.orders.machine_rate import READ_LOGS_BUDGET
 from scadbuddy.render.submit import DESCRIBE_BOUND, SETTLE_DESCRIBES
+from scadbuddy.render_checks.checks import RETRY_FAILED_AFTER
 from scadbuddy.workflows.housekeeping import (
     ACTIVITY_SWEEP,
     ACTIVITY_TIMEOUT,
@@ -58,6 +59,8 @@ from scadbuddy.workflows.housekeeping import (
     LOST_SLICES_SWEEP,
     MAINTENANCE_IMPORT_SWEEP,
     MAINTENANCE_IMPORT_TIMEOUT,
+    MESH_CHECKS_SWEEP,
+    MESH_CHECKS_TIMEOUT,
     NATIVE_COPIES_SWEEP,
     NATIVE_COPIES_TIMEOUT,
     NATIVE_SLICES_SWEEP,
@@ -199,6 +202,7 @@ async def test_the_prune_is_short_and_every_sweep_heartbeats(client: Client) -> 
         BLOCK_TASKS_SWEEP: BLOCK_TASKS_TIMEOUT,
         PRESET_HISTORY_SWEEP: PRESET_HISTORY_TIMEOUT,
         SYSTEM_PRESETS_SWEEP: SYSTEM_PRESETS_TIMEOUT,
+        MESH_CHECKS_SWEEP: MESH_CHECKS_TIMEOUT,
         TEMPLATE_COPY_SWEEP: TEMPLATE_COPY_TIMEOUT,
     }
     for sweep in SWEEPS:
@@ -207,21 +211,21 @@ async def test_the_prune_is_short_and_every_sweep_heartbeats(client: Client) -> 
 
 def test_the_storefront_drafts_sweep_is_on_both_schedules() -> None:
     """#5282: idle carts go even with the sweeps off, behind their own patch."""
-    assert SWEEPS[-9] == PRUNE_SWEEPS[-9] == STOREFRONT_DRAFTS_SWEEP
+    assert SWEEPS[-10] == PRUNE_SWEEPS[-10] == STOREFRONT_DRAFTS_SWEEP
     assert sweep_timeout(STOREFRONT_DRAFTS_SWEEP) == STOREFRONT_DRAFTS_TIMEOUT
 
 
 def test_the_storefront_mail_sweep_is_on_both_schedules() -> None:
     """#5283: the storefront mail a send after its commit left is tried again within the
     prune interval, even with the sweeps off, behind its own patch."""
-    assert SWEEPS[-8] == PRUNE_SWEEPS[-8] == STOREFRONT_MAIL_SWEEP
+    assert SWEEPS[-9] == PRUNE_SWEEPS[-9] == STOREFRONT_MAIL_SWEEP
     assert sweep_timeout(STOREFRONT_MAIL_SWEEP) == STOREFRONT_MAIL_TIMEOUT
 
 
 def test_the_print_watcher_is_on_both_schedules() -> None:
     """#4699: a print ScadBuddy did not start shows within the prune interval, even with
     the sweeps off, behind its own patch."""
-    assert SWEEPS[-7] == PRUNE_SWEEPS[-7] == AUTO_IMPORT_SWEEP
+    assert SWEEPS[-8] == PRUNE_SWEEPS[-8] == AUTO_IMPORT_SWEEP
     assert sweep_timeout(AUTO_IMPORT_SWEEP) == AUTO_IMPORT_TIMEOUT
 
 
@@ -244,43 +248,52 @@ def test_the_maintenance_import_follows_the_deposit_sync_on_the_sweeps_schedule(
 def test_the_run_holds_reaper_is_on_both_schedules() -> None:
     """#6122: a LAN run's hold that its end left goes within the prune interval, even
     with the sweeps off, behind its own patch."""
-    assert SWEEPS[-6] == PRUNE_SWEEPS[-6] == RUN_HOLDS_SWEEP
+    assert SWEEPS[-7] == PRUNE_SWEEPS[-7] == RUN_HOLDS_SWEEP
     assert sweep_timeout(RUN_HOLDS_SWEEP) == RUN_HOLDS_TIMEOUT
 
 
 def test_the_attempt_media_sweep_is_on_both_schedules() -> None:
     """#7234 (spec 2026-11-05 §4.6): an attempt's media the triggers missed is imported
     within the hour, even with the sweeps off, behind its own patch."""
-    assert SWEEPS[-5] == PRUNE_SWEEPS[-5] == ATTEMPT_MEDIA_SWEEP
+    assert SWEEPS[-6] == PRUNE_SWEEPS[-6] == ATTEMPT_MEDIA_SWEEP
     assert sweep_timeout(ATTEMPT_MEDIA_SWEEP) == ATTEMPT_MEDIA_TIMEOUT
 
 
 def test_the_listing_prices_sweep_is_on_both_schedules() -> None:
     """#7665: a published listing with no price gets its run within a few prune intervals,
     even with the sweeps off, behind its own patch."""
-    assert SWEEPS[-4] == PRUNE_SWEEPS[-4] == WARM_LISTINGS_SWEEP
+    assert SWEEPS[-5] == PRUNE_SWEEPS[-5] == WARM_LISTINGS_SWEEP
     assert sweep_timeout(WARM_LISTINGS_SWEEP) == WARM_LISTINGS_TIMEOUT
 
 
 def test_the_block_tasks_sweep_is_on_both_schedules() -> None:
     """#9889: a flow task whose print block ended unheard ends within the prune interval,
     even with the sweeps off, behind its own patch."""
-    assert SWEEPS[-3] == PRUNE_SWEEPS[-3] == BLOCK_TASKS_SWEEP
+    assert SWEEPS[-4] == PRUNE_SWEEPS[-4] == BLOCK_TASKS_SWEEP
     assert sweep_timeout(BLOCK_TASKS_SWEEP) == BLOCK_TASKS_TIMEOUT
 
 
 def test_the_preset_history_sweep_is_on_both_schedules() -> None:
     """#9989: a filament preset version whose git commit failed gets it within the prune
     interval, even with the sweeps off, behind its own patch."""
-    assert SWEEPS[-2] == PRUNE_SWEEPS[-2] == PRESET_HISTORY_SWEEP
+    assert SWEEPS[-3] == PRUNE_SWEEPS[-3] == PRESET_HISTORY_SWEEP
     assert sweep_timeout(PRESET_HISTORY_SWEEP) == PRESET_HISTORY_TIMEOUT
 
 
-def test_the_system_presets_sweep_is_last_on_both_schedules() -> None:
+def test_the_mesh_checks_sweep_is_last_on_both_schedules() -> None:
+    """#10442: a mesh check that failed (a worker of the older build answered during a
+    rollout) is begun again within the prune interval once it may be, with no restart,
+    even with the sweeps off, behind its own patch."""
+    assert SWEEPS[-1] == PRUNE_SWEEPS[-1] == MESH_CHECKS_SWEEP
+    assert sweep_timeout(MESH_CHECKS_SWEEP) == MESH_CHECKS_TIMEOUT
+    assert timedelta(seconds=PRUNE_INTERVAL) <= RETRY_FAILED_AFTER
+
+
+def test_the_system_presets_sweep_is_on_both_schedules() -> None:
     """#10431: a new Bambu Lab type, or a printer of a new model, gets Bambu Studio's
     system presets within the prune interval, even with the sweeps off, behind its own
     patch."""
-    assert SWEEPS[-1] == PRUNE_SWEEPS[-1] == SYSTEM_PRESETS_SWEEP
+    assert SWEEPS[-2] == PRUNE_SWEEPS[-2] == SYSTEM_PRESETS_SWEEP
     assert sweep_timeout(SYSTEM_PRESETS_SWEEP) == SYSTEM_PRESETS_TIMEOUT
 
 
@@ -469,6 +482,8 @@ async def test_the_prune_keeps_its_own_cadence_when_the_sweeps_are_off(client: C
         "housekeeping_commit_preset_versions",
         # #10431: a Bambu Lab type gets its system presets within the interval.
         "housekeeping_offer_system_presets",
+        # #10442: a mesh check that failed is begun again within the interval.
+        "housekeeping_sweep_mesh_checks",
     ]
     # #4439, #4747: the Bambuddy printer sync calls Bambuddy, so it obeys the switch.
     assert PRINTER_SYNC_SWEEP not in sweeps
@@ -654,8 +669,9 @@ async def test_a_run_is_bounded_by_its_sweeps_timeouts(client: Client) -> None:
     # first (10 minutes); 132 since #7665's listing prices (5 minutes); 139 since #8676's
     # approval reads joined the captures' sweep (7 more minutes); 144 since #9889's tasks of
     # ended print blocks (5 minutes); 154 since #9989's filament preset versions (10 minutes);
-    # 159 since #10431's system presets (5 minutes).
-    assert PRUNE_TIMEOUT + CLAIMS_TIMEOUT < prune_action.execution_timeout <= timedelta(minutes=159)
+    # 159 since #10431's system presets (5 minutes); 160 since #10442's mesh checks
+    # (1 minute).
+    assert PRUNE_TIMEOUT + CLAIMS_TIMEOUT < prune_action.execution_timeout <= timedelta(minutes=160)
     assert sweeps_action.execution_timeout == housekeeping_timeout(SWEEPS)
     assert sweeps_action.execution_timeout > 3 * SWEEP_TIMEOUT + PRUNE_TIMEOUT
 

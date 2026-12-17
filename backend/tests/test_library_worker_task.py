@@ -26,6 +26,7 @@ from scadbuddy.workflows.housekeeping import (
     GIT_SWEEP,
     LIBRARY_SWEEP,
     LOST_SLICES_SWEEP,
+    MESH_CHECKS_SWEEP,
     PREVIEWS_SWEEP,
     PRINTER_WATCHES_SWEEP,
     PRUNE_SWEEPS,
@@ -543,6 +544,8 @@ async def test_a_failing_sweep_fails_its_activity(
                 media_starter=None,
                 history=object(),  # #9989: read by the stubbed preset history sweep
                 types=None,  # #10431: read by the stubbed system presets sweep
+                # #10442: the start of the mesh checks' sweep.
+                sweep_soon=_broken(RuntimeError("no running event loop")),
             )
         ),
         settings_store=SimpleNamespace(load=StoredSettings, pool=None),
@@ -597,7 +600,22 @@ async def test_a_long_sweep_heartbeats_while_it_runs(monkeypatch: pytest.MonkeyP
     assert len(beats) >= 3
 
 
-@pytest.mark.parametrize("sweep", PRUNE_SWEEPS)
+async def test_the_mesh_checks_sweep_starts_the_process_sweep_and_returns() -> None:
+    """#10442: the activity only starts the API process's own sweep, which may run as long
+    as a mesh check, so it has nothing to heartbeat."""
+    started: list[str] = []
+    state = SimpleNamespace(
+        components=SimpleNamespace(
+            get=lambda key: SimpleNamespace(sweep_soon=lambda: started.append("sweep"))
+        )
+    )
+    activities = dict(zip(SWEEPS, main._housekeeping_activities(state), strict=True))  # type: ignore[arg-type]
+    await ActivityEnvironment().run(activities[MESH_CHECKS_SWEEP])
+    assert started == ["sweep"]
+
+
+# The mesh checks' activity returns at once (the test above).
+@pytest.mark.parametrize("sweep", [s for s in PRUNE_SWEEPS if s != MESH_CHECKS_SWEEP])
 async def test_the_prune_sweeps_heartbeat_while_they_run(
     sweep: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

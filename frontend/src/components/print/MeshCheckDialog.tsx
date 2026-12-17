@@ -11,6 +11,10 @@ import { AnalyzerPanel } from './AnalyzerPanel'
 /** Said while the output's check still runs. */
 export const MESH_CHECK_PENDING_TEXT = 'ScadBuddy is still checking this mesh. The findings show here when the check ends.'
 
+/** Said for a check of an earlier analysis version, while the current one has no verdict (#10442). */
+export const MESH_CHECK_OLDER_TEXT =
+  'These counts are from an earlier version of the mesh check, which ScadBuddy no longer keeps findings for. ScadBuddy checks this mesh again, and the findings show here when that check ends.'
+
 /** Said when the model remembers "Repair the mesh". */
 export const REPAIR_ON_TEXT = 'Repair the mesh is on for this model. Each print repairs the file before the slice.'
 
@@ -51,6 +55,8 @@ export function MeshCheckDialog({ check, open, onOpenChange, onDismissed, onPrin
   )
   const pending = view.data?.check?.state === 'pending'
   const failed = view.data?.check?.state === 'failed'
+  // Only an older verdict is served as older; a pending or failed check says that alone.
+  const older = !pending && !failed && view.data?.check?.older_analysis === true
   const remembered = choices.data?.model_choices
   const repairOn = repairSet || remembered?.repair_mesh === true
   const waits = (view.data?.check ?? check).state === 'open'
@@ -86,7 +92,12 @@ export function MeshCheckDialog({ check, open, onOpenChange, onDismissed, onPrin
             the checks again.
           </p>
         )}
-        {!pending && !failed && <AnalyzerPanel target={target} request={null} analysis={analysis} />}
+        {older && (
+          <p role="status" data-testid="mesh-check-older" className="text-[13px] text-muted-foreground">
+            {MESH_CHECK_OLDER_TEXT}
+          </p>
+        )}
+        {!pending && !failed && !older && <AnalyzerPanel target={target} request={null} analysis={analysis} />}
 
         <div className="flex flex-col gap-1.5 text-[13px]">
           {repairOn ? (

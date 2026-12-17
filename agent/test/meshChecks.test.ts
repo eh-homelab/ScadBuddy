@@ -112,6 +112,16 @@ describe('mesh check tools (#10216)', () => {
     expect(answer.mesh_check.note).toContain('still runs')
   })
 
+  it('get_output says the counts are from an older analysis (#10442)', async () => {
+    output()
+    check({ enabled: true, check: { ...CHECK, older_analysis: true }, plate: 1, report: null })
+    const answer = firstText(await runTool(tool('get_output'), { output_id: OUTPUT }, ctx('read'))) as {
+      mesh_check: { note: string }
+    }
+    expect(answer.mesh_check).toMatchObject({ state: 'open', older_analysis: true, warnings: 1, findings: [] })
+    expect(answer.mesh_check.note).toContain('older analysis')
+  })
+
   it('get_output says the check is off, or that none is recorded', async () => {
     output()
     check({ enabled: false, check: null, plate: 1, report: null })

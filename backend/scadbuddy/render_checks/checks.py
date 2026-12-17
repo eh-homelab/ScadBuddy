@@ -63,6 +63,7 @@ from scadbuddy.library.settings_store import (
 from scadbuddy.render.geometry import ANALYSIS_VERSION, GeometryAnalysis, NoSuchPlateError
 from scadbuddy.render_checks.store import (
     NOT_COUNTED,
+    RANK,
     CheckSeverity,
     RenderCheck,
     RenderCheckStore,
@@ -88,18 +89,20 @@ logger = logging.getLogger(__name__)
 #: parts, colour split fallbacks, a part off the bed, a start in mid-air and pieces too
 #: small to print. SB1003 (weak joints) is left out: it reads the model's scene.
 MESH_RULES: frozenset[str] = frozenset({"SB1001", "SB1002", "SB1004", "SB1005", "SB1006"})
-#: The `render_checks` version: a new analysis checks every file again.
+#: The `render_checks` version. After a deploy raises it, the sweep checks again each
+#: file that has a check of an older version only (`RenderCheckStore.older_only`); until
+#: that check ends with a verdict, the file's newest verdict of an older version is read
+#: in its place (`render_checks/store.py`).
 VERSION = str(ANALYSIS_VERSION)
-#: Most severe first.
-_RANK: tuple[CheckSeverity, ...] = ("error", "warning", "info")
 #: A check left pending longer than this has no process behind it (the activity itself
 #: may still run: the sweep joins it).
 LEFT_PENDING = timedelta(minutes=5)
 #: How far back the sweep looks for a saved output whose event was not heard.
 MISSED_SINCE = timedelta(hours=1)
 SWEEP_LIMIT = 50
-#: A check that failed is begun again (by the sweep, or when its file is saved again)
-#: once this long has passed, until it was begun this many times.
+#: A check that failed is begun again (by the sweep, which the housekeeping runs every
+#: `workflows/housekeeping.py` `PRUNE_INTERVAL`, or when its file is saved again) once
+#: this long has passed, until it was begun this many times.
 RETRY_FAILED_AFTER = timedelta(minutes=10)
 FAILED_ATTEMPTS = 3
 #: How many of a sweep's checks run at a time.
@@ -138,8 +141,8 @@ def _verdict(reports: Sequence[AnalysisReport], least: CheckSeverity) -> Verdict
     warnings = sum(report.summary.warnings for report in reports)
     suggestions = sum(report.summary.suggestions for report in reports)
     counts = {"error": errors, "warning": warnings, "info": suggestions}
-    counted = _RANK[: _RANK.index(least) + 1]
-    severity = next((rank for rank in _RANK if counts[rank]), None)
+    counted = RANK[: RANK.index(least) + 1]
+    severity = next((rank for rank in RANK if counts[rank]), None)
     plate = 1
     for index, report in enumerate(reports, start=1):
         summary = report.summary
@@ -183,6 +186,11 @@ class RenderChecks:
         self._transfers = transfers
         self._temporal = temporal
         self._queue = mesh_repair_queue(render_queue)
+        #: The sweep `sweep_soon` runs in this process, and whether it was asked for
+        #: again while it ran.
+        self._sweeping: asyncio.Task[None] | None = None
+        self._again = False
+        self._stopped = False
 
     # -- measuring ---------------------------------------------------------------
 
@@ -383,11 +391,13 @@ class RenderChecks:
         await self._end(sha256, _verdict(reports, least))
 
     async def _end(self, sha256: str, verdict: Verdict) -> bool:
+        """Whether this write ended the check (`finish` changes a pending row only)."""
         ended = await asyncio.to_thread(self.store.finish, sha256, VERSION, verdict)
-        # Only the write that ended the check announces it: one notice per file.
-        if ended and verdict.state == "open":
+        # Only the write that ended the check announces it, and only when the notices
+        # listed changed: one notice per file.
+        if ended is not None and ended.listed:
             emit(self._events, NeedsYouChanged(source="mesh_checks"))
-        return ended
+        return ended is not None
 
     async def adopt(self) -> None:
         """Give each check whose output was deleted another output of the same file
@@ -407,22 +417,15 @@ class RenderChecks:
         await asyncio.gather(*(one(output_id) for output_id in output_ids))
 
     async def sweep(self) -> None:
-        """Run again each check left pending (:data:`LEFT_PENDING`) and each failed one
-        that may be begun again (:data:`RETRY_FAILED_AFTER`), and check every output
-        saved lately (:data:`MISSED_SINCE`) that no check names. Nothing while the check
-        is off."""
+        """Check every output saved lately (:data:`MISSED_SINCE`) that no check names,
+        run again each check left pending (:data:`LEFT_PENDING`) and each failed one
+        that may be begun again (:data:`RETRY_FAILED_AFTER`), then check again each file
+        checked at an older analysis version only. The cheap passes come first: after a
+        bump the last one may take long. Nothing while the check is off. Each replica
+        sweeps: a check begun twice inserts one row and joins one run."""
         if not await asyncio.to_thread(self._settings.get, RENDER_MESH_CHECK):
             return
         await self.adopt()
-        left = await asyncio.to_thread(self.store.left_pending, LEFT_PENDING, SWEEP_LIMIT)
-        failed = await asyncio.to_thread(
-            self.store.failed,
-            RETRY_FAILED_AFTER,
-            FAILED_ATTEMPTS,
-            MISMATCH_ATTEMPTS,
-            SWEEP_LIMIT,
-        )
-        await self._check_all(dict.fromkeys([*left, *failed]))
         # Page by page: an output with no check to make (no model file, or a file
         # another output names) stays in the pages and must not hide a later one.
         after: tuple[datetime, str] | None = None
@@ -430,16 +433,90 @@ class RenderChecks:
             page = await asyncio.to_thread(self.store.missed, MISSED_SINCE, after, SWEEP_LIMIT)
             await self._check_all(output_id for _, output_id in page)
             if len(page) < SWEEP_LIMIT:
-                return
+                break
             after = page[-1]
+        # The files' passes page by sha256: a file whose check stays as it was (it raised
+        # before it began, or another replica holds it) stays in the pages and must not
+        # hide a later one, and a file is checked once per pass.
+        await self._each_page(
+            partial(self.store.left_pending, VERSION, LEFT_PENDING),
+            partial(
+                self.store.failed,
+                VERSION,
+                RETRY_FAILED_AFTER,
+                FAILED_ATTEMPTS,
+                MISMATCH_ATTEMPTS,
+            ),
+        )
+        older = await self._each_page(partial(self.store.older_only, VERSION))
+        # A file that stays checked at an older version only (its check raises before it
+        # begins) is counted again on every tick.
+        if older:
+            logger.info(
+                "the mesh checks' sweep checked %d file(s) of an older analysis version only",
+                older,
+                extra={"files": older, "analysis_version": VERSION},
+            )
+
+    async def _each_page(self, *passes: Callable[[str, int], list[tuple[str, str]]]) -> int:
+        """Check the outputs of every page of each pass in turn, :data:`SWEEP_LIMIT` files
+        a page; how many files the pages listed."""
+        listed = 0
+        for read in passes:
+            last = ""
+            while True:
+                page = await asyncio.to_thread(read, last, SWEEP_LIMIT)
+                listed += len(page)
+                await self._check_all(output_id for _, output_id in page)
+                if len(page) < SWEEP_LIMIT:
+                    break
+                last = page[-1][0]
+        return listed
+
+    def sweep_soon(self) -> None:
+        """Run `sweep` in this process, off the caller: at the start, on each
+        ``bus.resync`` and on each housekeeping tick (`main._sweep_mesh_checks`). While
+        one runs, the next runs once it ends, so what a caller asks for is swept and a
+        process runs one sweep at a time. Nothing once `stop_sweeping` has run. Call it on
+        the event loop."""
+        if self._stopped:
+            return
+        if self._sweeping is not None and not self._sweeping.done():
+            self._again = True
+            return
+        self._sweeping = asyncio.get_running_loop().create_task(self._sweeps())
+
+    async def _sweeps(self) -> None:
+        while True:
+            self._again = False
+            try:
+                await self.sweep()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("could not sweep the mesh checks")
+            if not self._again:
+                return
+
+    async def stop_sweeping(self) -> None:
+        """Cancel the sweep `sweep_soon` runs, and start none after it (the process is
+        stopping: a housekeeping tick can still land before the library worker stops). Its
+        checks stay pending, and the sweep of the next start runs them again."""
+        self._stopped = True
+        running, self._sweeping = self._sweeping, None
+        if running is not None:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
 
     # -- reads -------------------------------------------------------------------
 
     async def of_output(self, output_id: str) -> RenderCheck | None:
-        """The check of the output's model file, named by this output; ``None`` when
-        it has none. An output saved less than :data:`LEFT_PENDING` ago whose check has
-        no row yet reads as ``pending`` while the check is on: its ``output.created``
-        is still on its way to `listen_for_outputs`. Raises `OutputNotFoundError`."""
+        """The check of the output's model file, named by this output (or, until the
+        check at this analysis version ends with a verdict, its newest verdict of an
+        older one: `RenderCheck.older_analysis`); ``None`` when it has none. An output
+        saved less than :data:`LEFT_PENDING` ago whose check has no row yet reads as
+        ``pending`` while the check is on: its ``output.created`` is still on its way to
+        `listen_for_outputs`. Raises `OutputNotFoundError`."""
         meta = await asyncio.to_thread(self._outputs.get, output_id)
         sha256 = await asyncio.to_thread(self._outputs.model_sha, output_id)
         if sha256 is None:
@@ -471,7 +548,8 @@ class RenderChecks:
         return await asyncio.to_thread(self._report, meta, analysis, detail)
 
     async def dismiss(self, output_id: str) -> bool:
-        """Close the notice of the output's model file. False when none waits. Raises
+        """Close the notice of the output's model file, the one `of_output` reads (an
+        older analysis's included). False when none waits. Raises
         `OutputNotFoundError`."""
         await asyncio.to_thread(self._outputs.get, output_id)
         sha256 = await asyncio.to_thread(self._outputs.model_sha, output_id)
@@ -492,18 +570,17 @@ def listen_for_outputs(
     events: EventBus, checks: RenderChecks
 ) -> Callable[[], Coroutine[Any, Any, None]]:
     """Check each output whose ``output.created`` is heard, off the listener's thread,
-    after one sweep, and sweep again on each ``bus.resync``. Every replica hears the
-    event; each joins the file's one run. Returns the remover, which stops hearing
-    events and cancels the checks in flight (the sweep of the next start runs them)."""
+    after one sweep, and sweep again on each ``bus.resync`` (`RenderChecks.sweep_soon`).
+    Every replica hears the event; each joins the file's one run. Returns the remover,
+    which stops hearing events and cancels the checks and the sweep in flight (the sweep
+    of the next start runs them)."""
     loop = asyncio.get_running_loop()
     pending: set[asyncio.Task[None]] = set()
     stopped = False
 
-    async def sweep() -> None:
-        try:
-            await checks.sweep()
-        except Exception:
-            logger.exception("could not sweep the mesh checks left pending")
+    def sweep() -> None:
+        if not stopped:
+            checks.sweep_soon()
 
     async def adopt() -> None:
         try:
@@ -531,10 +608,10 @@ def listen_for_outputs(
         elif isinstance(event, BusResync):
             # Events were lost: an output saved meanwhile is found by its row.
             with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(lambda: schedule(sweep()))
+                loop.call_soon_threadsafe(sweep)
 
     remove_listener = events.add_listener(on_event)
-    schedule(sweep())
+    sweep()
 
     async def remove() -> None:
         nonlocal stopped
@@ -542,6 +619,6 @@ def listen_for_outputs(
         remove_listener()
         for task in list(pending):
             task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.gather(*pending, checks.stop_sweeping(), return_exceptions=True)
 
     return remove

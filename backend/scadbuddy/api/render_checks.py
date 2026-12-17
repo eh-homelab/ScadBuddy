@@ -14,7 +14,7 @@ from scadbuddy.api.deps import OutputIdPath, StateDep
 from scadbuddy.core.problems import ApiError
 from scadbuddy.library.outputs import OutputNotFoundError
 from scadbuddy.library.settings_store import RENDER_MESH_CHECK
-from scadbuddy.render_checks.checks import LIST_LIMIT
+from scadbuddy.render_checks.checks import LIST_LIMIT, VERSION
 from scadbuddy.render_checks.component import RenderChecksDep
 from scadbuddy.render_checks.store import RenderCheck
 
@@ -42,7 +42,8 @@ class RenderCheckView(BaseModel):
     #: The plate ``report`` is about.
     plate: int = 1
     #: The mesh rules' findings of that plate as they are now, with the analyzer
-    #: decisions applied. ``None`` while the check is pending, and when it failed.
+    #: decisions applied. ``None`` while the check is pending, when it failed, and
+    #: for a check of an older analysis version (`RenderCheck.older_analysis`).
     report: AnalysisReport | None = None
 
 
@@ -61,7 +62,9 @@ async def list_render_checks(checks: RenderChecksDep) -> RenderCheckList:
     severity of the setting `render_mesh_check_severity`, and whose notice no one has
     dismissed. The "Needs you" list reads it on the realtime topic
     `needs-you:mesh_checks`."""
-    return RenderCheckList(checks=await asyncio.to_thread(checks.store.waiting, LIST_LIMIT))
+    return RenderCheckList(
+        checks=await asyncio.to_thread(checks.store.waiting, VERSION, LIST_LIMIT)
+    )
 
 
 @router.get("/{output_id}", responses=NO_SUCH_OUTPUT, summary="Get an output's mesh check")
@@ -81,7 +84,8 @@ async def get_render_check(
         check = await checks.of_output(output_id)
         shown = plate if plate is not None else (check.plate if check else 1)
         report = None
-        if check is None or check.state not in ("pending", "failed"):
+        # An older analysis's findings are not kept: its check answers counts only.
+        if check is None or (check.state not in ("pending", "failed") and not check.older_analysis):
             report = await checks.report(output_id, shown, detail)
     except OutputNotFoundError:
         raise _no_such() from None
