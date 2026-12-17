@@ -449,11 +449,13 @@ class RenderChecks:
             ),
         )
         older = await self._each_page(partial(self.store.older_only, VERSION))
-        # A file that stays checked at an older version only (its check raises before it
+        # The count is of the files the pass listed, not of the checks it began: a file
+        # that stays checked at an older version only (its check raises before it
         # begins) is counted again on every tick.
         if older:
             logger.info(
-                "the mesh checks' sweep checked %d file(s) of an older analysis version only",
+                "the mesh checks' sweep listed %d file(s) checked at an older analysis "
+                "version only",
                 older,
                 extra={"files": older, "analysis_version": VERSION},
             )

@@ -552,7 +552,9 @@ runs:
   the new version (`RenderCheckStore.older_only`), after its passes over the missed
   outputs and the current version's `pending` and `failed` rows, with the output its
   newest older row names when that output still holds the file. Each sweep logs how many
-  files that pass checked, so a file whose check never begins shows on every tick. A
+  files that pass listed, so a file whose check never begins shows on every tick. Each
+  page of the pass reads the files it lists and the rows it steps over, not every older
+  row after it, so one pass reads each row once. A
   re-check that fails
   during the rollout has a row at the new version, so the `failed` pass begins it again
   once `RETRY_FAILED_AFTER` has passed, at the next housekeeping tick, with no restart,

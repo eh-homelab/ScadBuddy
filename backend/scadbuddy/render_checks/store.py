@@ -383,25 +383,32 @@ class RenderCheckStore:
         version and not at ``version`` (a deploy raised the analysis version), each
         with an output that holds it: the output the file's newest older row names
         when it still holds the file, else the oldest one. A file no output holds is
-        left out."""
+        left out.
+
+        A page reads the rows it walks past and ``limit`` files' holders, never every
+        older row after ``after`` (#10726): the primary key is walked in sha256 order and
+        grouped per file, so the ``LIMIT`` stops the walk. Each file's holders are read
+        by a scalar subquery, run per file; an ``EXISTS`` there was planned as one hash
+        of every output's holders per page (EXPLAIN ANALYZE on PostgreSQL 18.7, 2026-12-16,
+        3,000 files). The index `outputs_model_blob` makes each read an index probe."""
         holders = """FROM store_blobs b JOIN outputs o ON o.model_blob = b.key
-                     WHERE b.sha256 = f.sha256"""
+                     WHERE b.sha256 = c.sha256"""
+        # The newest older row's output: in a group with no row at this version, every
+        # row is older.
+        named = f"(array_agg(c.output_id ORDER BY {_number('c')} DESC))[1]"
         with self._open().connection() as conn:
             rows = conn.execute(
-                f"""SELECT f.sha256, h.output_id FROM (
-                        SELECT DISTINCT ON (c.sha256) c.sha256, c.output_id
-                        FROM render_checks c
-                        WHERE {_number("c")} < %(number)s AND c.sha256 > %(after)s
-                          AND NOT EXISTS (
-                              SELECT 1 FROM render_checks n
-                              WHERE n.sha256 = c.sha256 AND n.version = %(version)s)
-                        ORDER BY c.sha256, {_number("c")} DESC) f
-                    CROSS JOIN LATERAL (
-                        SELECT o.output_id {holders}
-                        ORDER BY o.output_id IS DISTINCT FROM f.output_id,
-                                 o.created_at, o.output_id
-                        LIMIT 1) h
-                    ORDER BY f.sha256 LIMIT %(limit)s""",
+                f"""SELECT c.sha256,
+                           (SELECT o.output_id {holders}
+                            ORDER BY o.output_id IS DISTINCT FROM {named},
+                                     o.created_at, o.output_id
+                            LIMIT 1) AS output_id
+                    FROM render_checks c
+                    WHERE c.sha256 > %(after)s AND {_READ}
+                    GROUP BY c.sha256
+                    HAVING NOT bool_or(c.version = %(version)s)
+                       AND (SELECT 1 {holders} LIMIT 1) IS NOT NULL
+                    ORDER BY c.sha256 LIMIT %(limit)s""",
                 _params(version, after=after, limit=limit),
             ).fetchall()
         return [(row["sha256"], row["output_id"]) for row in rows]
