@@ -190,6 +190,7 @@ class RenderChecks:
         #: again while it ran.
         self._sweeping: asyncio.Task[None] | None = None
         self._again = False
+        self._stopped = False
 
     # -- measuring ---------------------------------------------------------------
 
@@ -446,26 +447,40 @@ class RenderChecks:
                 FAILED_ATTEMPTS,
                 MISMATCH_ATTEMPTS,
             ),
-            partial(self.store.older_only, VERSION),
         )
+        older = await self._each_page(partial(self.store.older_only, VERSION))
+        # A file that stays checked at an older version only (its check raises before it
+        # begins) is counted again on every tick.
+        if older:
+            logger.info(
+                "the mesh checks' sweep checked %d file(s) of an older analysis version only",
+                older,
+                extra={"files": older, "analysis_version": VERSION},
+            )
 
-    async def _each_page(self, *passes: Callable[[str, int], list[tuple[str, str]]]) -> None:
+    async def _each_page(self, *passes: Callable[[str, int], list[tuple[str, str]]]) -> int:
         """Check the outputs of every page of each pass in turn, :data:`SWEEP_LIMIT` files
-        a page."""
+        a page; how many files the pages listed."""
+        listed = 0
         for read in passes:
             last = ""
             while True:
                 page = await asyncio.to_thread(read, last, SWEEP_LIMIT)
+                listed += len(page)
                 await self._check_all(output_id for _, output_id in page)
                 if len(page) < SWEEP_LIMIT:
                     break
                 last = page[-1][0]
+        return listed
 
     def sweep_soon(self) -> None:
         """Run `sweep` in this process, off the caller: at the start, on each
         ``bus.resync`` and on each housekeeping tick (`main._sweep_mesh_checks`). While
         one runs, the next runs once it ends, so what a caller asks for is swept and a
-        process runs one sweep at a time. Call it on the event loop."""
+        process runs one sweep at a time. Nothing once `stop_sweeping` has run. Call it on
+        the event loop."""
+        if self._stopped:
+            return
         if self._sweeping is not None and not self._sweeping.done():
             self._again = True
             return
@@ -484,8 +499,10 @@ class RenderChecks:
                 return
 
     async def stop_sweeping(self) -> None:
-        """Cancel the sweep `sweep_soon` runs: its checks stay pending, and the sweep of
-        the next start runs them again."""
+        """Cancel the sweep `sweep_soon` runs, and start none after it (the process is
+        stopping: a housekeeping tick can still land before the library worker stops). Its
+        checks stay pending, and the sweep of the next start runs them again."""
+        self._stopped = True
         running, self._sweeping = self._sweeping, None
         if running is not None:
             running.cancel()

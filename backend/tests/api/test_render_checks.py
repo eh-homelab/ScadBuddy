@@ -525,17 +525,34 @@ def test_a_worse_finding_reopens_a_notice_dismissed_at_an_older_analysis(
 
 
 def test_the_sweep_checks_every_file_of_an_older_analysis_page_by_page(
-    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    model: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Each sweep logs how many files it checked of an older analysis only, so a file
+    that stays so tick after tick shows up."""
     outputs = [_unchecked_output(client, model, _off_the_bed(lift)) for lift in (3, 4, 5)]
     for output_id in outputs:
         _older_verdict(client, output_id, OLDER_ERRORS)
 
     monkeypatch.setattr(checks_module, "SWEEP_LIMIT", 1)
     assert client.portal is not None
+    caplog.set_level("INFO", logger=checks_module.__name__)
+
+    def older_counts() -> list[object]:
+        return [
+            getattr(row, "files", None)
+            for row in caplog.records
+            if "of an older analysis version only" in row.getMessage()
+        ]
+
     client.portal.call(_checks(client).sweep)
     checks = [_ok(client.get(f"{CHECKS}/{each}"))["check"] for each in outputs]
     assert [(row["state"], row["older_analysis"]) for row in checks] == [("open", False)] * 3
+    assert older_counts() == [3]
+    client.portal.call(_checks(client).sweep)
+    assert older_counts() == [3], "every file has its row at this version now"
 
 
 def test_a_check_of_an_older_analysis_left_pending_takes_no_place_of_this_ones(
@@ -618,7 +635,6 @@ def test_the_mesh_check_tick_during_a_sweep_runs_one_more_after_it(
     """A process runs one sweep at a time, and a tick that comes during one is not lost."""
     checks = _checks(client)
     assert client.portal is not None
-    client.portal.call(checks.stop_sweeping)  # the start's sweep, if it still runs
     started: list[int] = []
     gate = asyncio.Event()
 
@@ -626,9 +642,10 @@ def test_the_mesh_check_tick_during_a_sweep_runs_one_more_after_it(
         started.append(len(started))
         await gate.wait()
 
-    monkeypatch.setattr(checks, "sweep", slow_sweep)
-
     async def ticks() -> None:
+        if checks._sweeping is not None:  # the start's sweep, if it still runs
+            await asyncio.gather(checks._sweeping, return_exceptions=True)
+        monkeypatch.setattr(checks, "sweep", slow_sweep)
         checks.sweep_soon()
         await asyncio.sleep(0)
         checks.sweep_soon()
@@ -641,6 +658,30 @@ def test_the_mesh_check_tick_during_a_sweep_runs_one_more_after_it(
         await checks.stop_sweeping()
 
     client.portal.call(ticks)
+
+
+def test_a_mesh_check_tick_after_the_sweeps_stopped_starts_none(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At shutdown the listener's remover stops the sweeps before the library worker
+    stops: a housekeeping tick that lands between them starts no sweep that nothing
+    would cancel."""
+    checks = _checks(client)
+    assert client.portal is not None
+    started: list[int] = []
+
+    async def sweep() -> None:
+        started.append(1)
+
+    async def tick_after_stop() -> None:
+        await checks.stop_sweeping()
+        monkeypatch.setattr(checks, "sweep", sweep)
+        checks.sweep_soon()
+        await asyncio.sleep(0.05)
+        assert started == []
+        assert checks._sweeping is None
+
+    client.portal.call(tick_after_stop)
 
 
 @pytest.mark.parametrize("stuck", ["failed", "left pending"])
