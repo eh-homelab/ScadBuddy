@@ -34,6 +34,9 @@ expect true  .github/scripts/select-go.sh
 expect true  .github/scripts/select-go.test.sh
 expect true  .github/scripts/changed-paths.sh
 expect true  agent/test/fixtures/rate-limit-reset-vectors.json
+expect true  agent/test/fixtures/hosted-plugin-hash-vectors.json
+expect true  test-fixtures/plugin-package/hash/skills/hello/SKILL.md
+expect true  test-fixtures/plugin-package/vet-vectors.json
 expect true  backend/tests/fixtures/plugin-seal-vectors.json
 expect true  backend/tests/fixtures/workspace-seal-vectors.json
 expect true  backend/tests/fixtures/auth-vectors.json

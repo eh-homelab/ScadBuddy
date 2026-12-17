@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "greeter": { "type": "http", "url": "https://greeter.example.com/mcp" }
+  }
+}

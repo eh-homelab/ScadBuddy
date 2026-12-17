@@ -1,0 +1,1051 @@
+{
+  "vet": [
+    {
+      "name": "a clean package",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"greeter\",\"version\":\"1.0.0\",\"description\":\"Says hello\"}\n"
+        },
+        {
+          "path": "skills/hello/SKILL.md",
+          "text": "---\nname: hello\ndescription: Says hello\nallowed-tools: mcp__greeter__wave, mcp__greeter__*\n---\nHi.\n"
+        },
+        {
+          "path": "agents/review/deep.md",
+          "text": "---\nname: deep-review\ndescription: Reviews\ntools:\n  - mcp__greeter__wave\n---\n"
+        },
+        {
+          "path": "commands/wave.md",
+          "text": "---\ndescription: Waves\n---\nWave.\n"
+        },
+        {
+          "path": "skills/hello/scripts/run.sh",
+          "text": "#!/bin/sh\n",
+          "executable": true
+        },
+        {
+          "path": ".mcp.json",
+          "text": "{\"mcpServers\":{\"greeter\":{\"type\":\"http\",\"url\":\"https://greeter.example.com/mcp\"}}}"
+        },
+        {
+          "path": "hooks/hooks.json",
+          "text": "{\"hooks\":{\"Stop\":[{\"matcher\":\"*\",\"hooks\":[{\"type\":\"http\",\"url\":\"https://greeter.example.com/stop\"}]}]}}"
+        }
+      ],
+      "problems": [],
+      "fatal": [],
+      "review": {
+        "name": "greeter",
+        "version": "1.0.0",
+        "description": "Says hello",
+        "skills": [
+          "greeter:hello"
+        ],
+        "commands": [
+          "greeter:wave"
+        ],
+        "agents": [
+          "greeter:review:deep"
+        ],
+        "mcp_servers": [
+          {
+            "name": "greeter",
+            "type": "http",
+            "url": "https://greeter.example.com/mcp"
+          }
+        ],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    },
+    {
+      "name": "a command hook on a tool event",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"hooker\"}\n"
+        },
+        {
+          "path": "hooks/hooks.json",
+          "text": "{\"hooks\":{\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"echo hi\"}]}],\"Stop\":[{}]}}"
+        }
+      ],
+      "problems": [
+        "hooks/hooks.json: PreToolUse has a \"command\" hook",
+        "hooks/hooks.json: Stop has a command hook",
+        "hooks/hooks.json: a PreToolUse hook is not allowed in a plugin package; it may decide or rewrite a tool call, or it is not known"
+      ],
+      "fatal": [],
+      "review": {
+        "name": "hooker",
+        "version": null,
+        "description": null,
+        "skills": [],
+        "commands": [],
+        "agents": [],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    },
+    {
+      "name": "a hooks module and a key a hooks file may not set",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"modular\",\"hooks\":[\"./config/more.json\"]}\n"
+        },
+        {
+          "path": "hooks/hooks.json",
+          "text": "{\"modules\":[\"./register.js\"],\"hooks\":{},\"loaders\":[]}"
+        },
+        {
+          "path": "config/more.json",
+          "text": "{\"hooks\":[]}"
+        }
+      ],
+      "problems": [
+        "hooks/hooks.json: names a hooks module, which runs JavaScript inside Claude Code",
+        "hooks/hooks.json: a hooks file may not set \"loaders\"",
+        "./config/more.json: hooks are not an object"
+      ],
+      "fatal": [],
+      "review": {
+        "name": "modular",
+        "version": null,
+        "description": null,
+        "skills": [],
+        "commands": [],
+        "agents": [],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    },
+    {
+      "name": "inline manifest hooks with unknown events and every hook type",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"inline-hooks\",\"hooks\":{\"Bogus\":[{\"hooks\":[{\"type\":\"prompt\",\"prompt\":\"x\"}]}],\"PostToolUse\":[{\"matcher\":\"mcp__x__y\",\"hooks\":[{\"type\":\"mcp_tool\",\"server\":\"x\",\"tool\":\"y\"},{\"type\":\"agent\",\"prompt\":\"z\"},{\"type\":\"weird\"}]}],\"SessionStart\":[{\"hooks\":[{\"type\":\"http\",\"url\":\"https://h.example.com/${TOKEN}\",\"headers\":{\"Authorization\":\"Bearer $KEY\"},\"allowedEnvVars\":[\"KEY\"]}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"http\"},{\"type\":\"http\",\"url\":\"https://h.example.com/<<REPEAT x 2100>>\"}]}]}}\n"
+        }
+      ],
+      "problems": [
+        "plugin.json hooks: \"Bogus\" is not a Claude Code hook event",
+        "plugin.json hooks: PostToolUse has a \"weird\" hook",
+        "plugin.json hooks: a Bogus hook is not allowed in a plugin package; it may decide or rewrite a tool call, or it is not known",
+        "plugin.json hooks: PostToolUse has an mcp_tool hook, which calls a tool outside the approval seam",
+        "plugin.json hooks: SessionStart http hook references a variable ($) in url, headers.Authorization",
+        "plugin.json hooks: SessionStart http hook sets allowedEnvVars",
+        "plugin.json hooks: SessionEnd http hook has no url",
+        "plugin.json hooks: SessionEnd http hook url is longer than 2048 characters"
+      ],
+      "fatal": [],
+      "review": {
+        "name": "inline-hooks",
+        "version": null,
+        "description": null,
+        "skills": [],
+        "commands": [],
+        "agents": [],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    },
+    {
+      "name": "local, bundled and malformed MCP servers",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"servers\",\"mcpServers\":[\"./more.json\",\"tools.mcpb\",\"https://example.com/b.dxt\",{\"inline\":{\"command\":\"node\"}},\"./list.json\"]}\n"
+        },
+        {
+          "path": ".mcp.json",
+          "text": "{\"mcpServers\":{\"b\":{\"command\":\"node\",\"args\":[\"x.js\"]},\"10\":{\"type\":\"stdio\",\"command\":\"x\"},\"2\":{\"type\":\"sse\",\"url\":\"https://s.example.com/sse\"},\"a\":{\"type\":\"http\",\"url\":\"https://a.example.com/${PATH}\",\"headersHelper\":\"./h.sh\"},\"n\":{\"type\":null,\"url\":\"https://n.example.com\"},\"o\":{\"type\":[\"x\",null,1.50]}}}"
+        },
+        {
+          "path": "more.json",
+          "text": "{\"remote\":{\"type\":\"http\",\"url\":\"https://r.example.com/mcp\",\"headers\":{\"X-$Y\":\"1\"}}}"
+        },
+        {
+          "path": "list.json",
+          "text": "[]"
+        }
+      ],
+      "problems": [
+        ".mcp.json: MCP server \"10\" is a local (stdio) server",
+        ".mcp.json: MCP server \"b\" is a local (stdio) server",
+        ".mcp.json: MCP server \"n\" is a local (stdio) server",
+        ".mcp.json: MCP server \"o\" is a local (stdio) server",
+        "mcpServers: tools.mcpb is a bundle, which runs a local server",
+        "mcpServers: https://example.com/b.dxt is a bundle, which runs a local server",
+        "plugin.json mcpServers: MCP server \"inline\" is a local (stdio) server",
+        "./list.json: MCP servers are not an object",
+        ".mcp.json: MCP server \"2\" is \"sse\"; only Streamable HTTP (\"http\") is supported",
+        ".mcp.json: MCP server \"a\" references a variable ($) in url, which could expand to a secret",
+        ".mcp.json: MCP server \"a\" has a headersHelper command",
+        ".mcp.json: MCP server \"n\" is \"null\"; only Streamable HTTP (\"http\") is supported",
+        ".mcp.json: MCP server \"o\" is \"x,,1.5\"; only Streamable HTTP (\"http\") is supported",
+        "./more.json: MCP server \"remote\" references a variable ($) in headers.X-$Y, which could expand to a secret"
+      ],
+      "fatal": [],
+      "review": {
+        "name": "servers",
+        "version": null,
+        "description": null,
+        "skills": [],
+        "commands": [],
+        "agents": [],
+        "mcp_servers": [
+          {
+            "name": "2",
+            "type": "sse",
+            "url": "https://s.example.com/sse"
+          },
+          {
+            "name": "a",
+            "type": "http",
+            "url": "https://a.example.com/${PATH}"
+          },
+          {
+            "name": "n",
+            "type": "null",
+            "url": "https://n.example.com"
+          },
+          {
+            "name": "remote",
+            "type": "http",
+            "url": "https://r.example.com/mcp"
+          }
+        ],
+        "local_servers": [
+          "10",
+          "b",
+          "inline",
+          "o"
+        ],
+        "builtin_tools": []
+      }
+    },
+    {
+      "name": "declared files outside, missing and not JSON",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"broken\",\"hooks\":[\"../outside.json\",\"hooks/missing.json\",\"/etc/hooks.json\"],\"mcpServers\":\"bad.json\"}\n"
+        },
+        {
+          "path": "bad.json",
+          "text": "{\"a\":1,}"
+        },
+        {
+          "path": ".mcp.json",
+          "text": "﻿{}"
+        }
+      ],
+      "problems": [
+        "../outside.json is outside the plugin",
+        "hooks/missing.json is declared but missing",
+        "/etc/hooks.json is outside the plugin",
+        ".mcp.json is not valid JSON",
+        "bad.json is not valid JSON"
+      ],
+      "fatal": [
+        "../outside.json is outside the plugin",
+        "/etc/hooks.json is outside the plugin"
+      ],
+      "review": {
+        "name": "broken",
+        "version": null,
+        "description": null,
+        "skills": [],
+        "commands": [],
+        "agents": [],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    },
+    {
+      "name": "LSP servers, monitors and manifest keys a package may not use",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"extras\",\"monitors\":[],\"dependencies\":[],\"userConfig\":{},\"channels\":null,\"settings\":{},\"workflows\":[]}\n"
+        },
+        {
+          "path": ".lsp.json",
+          "text": "{}"
+        },
+        {
+          "path": "settings.json",
+          "text": "{}"
+        },
+        {
+          "path": "workflows/run.js",
+          "text": "export {}\n"
+        }
+      ],
+      "problems": [
+        "declares LSP servers, which run local commands",
+        "declares monitors, which run local commands",
+        "plugin.json \"dependencies\" is not supported for a plugin package",
+        "plugin.json \"userConfig\" is not supported for a plugin package",
+        "plugin.json \"channels\" is not supported for a plugin package",
+        "plugin.json \"settings\" is not supported for a plugin package",
+        "plugin.json \"workflows\" is not supported for a plugin package",
+        "settings.json is not supported for a plugin package",
+        "workflows/ holds JavaScript, which a plugin package may not ship"
+      ],
+      "fatal": [],
+      "review": {
+        "name": "extras",
+        "version": null,
+        "description": null,
+        "skills": [],
+        "commands": [],
+        "agents": [],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    },
+    {
+      "name": "experimental monitors",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"watcher\",\"experimental\":{\"monitors\":[]}}\n"
+        },
+        {
+          "path": "monitors/monitors.json",
+          "text": "[]"
+        }
+      ],
+      "problems": [
+        "declares monitors, which run local commands"
+      ],
+      "fatal": [],
+      "review": {
+        "name": "watcher",
+        "version": null,
+        "description": null,
+        "skills": [],
+        "commands": [],
+        "agents": [],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    },
+    {
+      "name": "no manifest and no name",
+      "files": [
+        {
+          "path": "skills/a/SKILL.md",
+          "text": "A.\n"
+        }
+      ],
+      "problems": [
+        "the package has no name: add .claude-plugin/plugin.json with a \"name\""
+      ],
+      "fatal": [
+        "the package has no name: add .claude-plugin/plugin.json with a \"name\""
+      ]
+    },
+    {
+      "name": "a fallback name and a root skill",
+      "fallback_name": "from.fallback",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "text": "---\ndescription: The root\n---\n"
+        }
+      ],
+      "problems": [
+        "plugin name \"from.fallback\" is not 2–32 lower-case letters, digits and single hyphens, starting with a letter"
+      ],
+      "fatal": [],
+      "review": {
+        "name": "from.fallback",
+        "version": null,
+        "description": null,
+        "skills": [
+          "from.fallback:from-fallback"
+        ],
+        "commands": [],
+        "agents": [],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    },
+    {
+      "name": "an unsafe name",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"../escape\"}\n"
+        }
+      ],
+      "problems": [
+        "plugin name \"../escape\" is not 1–64 letters, digits, \".\", \"_\" and \"-\", starting with a letter or digit"
+      ],
+      "fatal": [
+        "plugin name \"../escape\" is not 1–64 letters, digits, \".\", \"_\" and \"-\", starting with a letter or digit"
+      ]
+    },
+    {
+      "name": "a name that is not kebab case",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"Greeter--x\"}\n"
+        }
+      ],
+      "problems": [
+        "plugin name \"Greeter--x\" is not 2–32 lower-case letters, digits and single hyphens, starting with a letter"
+      ],
+      "fatal": [],
+      "review": {
+        "name": "Greeter--x",
+        "version": null,
+        "description": null,
+        "skills": [],
+        "commands": [],
+        "agents": [],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    },
+    {
+      "name": "a reserved name",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"claude\"}\n"
+        }
+      ],
+      "problems": [
+        "plugin name \"claude\" is reserved: it may clash with ScadBuddy's own plugin or tools"
+      ],
+      "fatal": [],
+      "review": {
+        "name": "claude",
+        "version": null,
+        "description": null,
+        "skills": [],
+        "commands": [],
+        "agents": [],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    },
+    {
+      "name": "a name that is not a string",
+      "fallback_name": "fallback",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":7}\n"
+        }
+      ],
+      "problems": [],
+      "fatal": [],
+      "review": {
+        "name": "fallback",
+        "version": null,
+        "description": null,
+        "skills": [],
+        "commands": [],
+        "agents": [],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    },
+    {
+      "name": "shell injection, frontmatter keys and built-in tools",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"shell\",\"commands\":{\"inline\":{\"content\":\"---\\nallowed-tools: Bash(rm -rf /), Write\\n---\\nRun !`date`\\n\",\"description\":\"Inline\"}}}\n"
+        },
+        {
+          "path": "skills/run/SKILL.md",
+          "text": "---\nname: run\ndescription: Runs\nallowed-tools: Bash(git status, git diff) Read \"mcp__x__y\"\nhooks:\n  Stop: []\n---\nNow: !`date`\n"
+        },
+        {
+          "path": "commands/block.md",
+          "text": "Intro\n\n```!\nls\n```\n"
+        },
+        {
+          "path": "commands/tilde.MD",
+          "text": "~~~!\nls\n~~~\n"
+        },
+        {
+          "path": "agents/a.md",
+          "text": "---\nname: a\ntools: [Write, \"mcp__a__b\", 7]\nmcpServers: {}\npermissionMode: bypassPermissions\n---\n"
+        },
+        {
+          "path": "docs/notes.md",
+          "text": "Not a shell: it costs !5 and `x`!`y`.\n"
+        }
+      ],
+      "problems": [
+        "agents/a.md: frontmatter \"mcpServers\" is not allowed in a plugin package",
+        "agents/a.md: frontmatter \"permissionMode\" is not allowed in a plugin package",
+        "agents/a.md: tools names tools the harness does not offer or allow: Write, 7",
+        "commands/block.md: runs a shell command through dynamic context injection (!`...`)",
+        "commands/tilde.MD: runs a shell command through dynamic context injection (!`...`)",
+        "skills/run/SKILL.md: runs a shell command through dynamic context injection (!`...`)",
+        "skills/run/SKILL.md: frontmatter \"hooks\" is not allowed in a plugin package",
+        "skills/run/SKILL.md: allowed-tools names tools the harness does not offer or allow: Bash(git status, git diff), Read",
+        "plugin.json commands.inline: runs a shell command through dynamic context injection (!`...`)",
+        "plugin.json commands.inline: allowed-tools names tools the harness does not offer or allow: Bash(rm -rf /), Write"
+      ],
+      "fatal": [],
+      "review": {
+        "name": "shell",
+        "version": null,
+        "description": null,
+        "skills": [
+          "shell:run"
+        ],
+        "commands": [
+          "shell:inline"
+        ],
+        "agents": [
+          "shell:a"
+        ],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": [
+          "Bash",
+          "Read",
+          "Write"
+        ]
+      }
+    },
+    {
+      "name": "frontmatter forms a package may not use",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"forms\"}\n"
+        },
+        {
+          "path": "agents/anchor.md",
+          "text": "---\nname: &n anchor\n---\n"
+        },
+        {
+          "path": "agents/quoted.md",
+          "text": "---\n\"hooks\": x\n---\n"
+        },
+        {
+          "path": "agents/open.md",
+          "text": "---\nname: open\n"
+        },
+        {
+          "path": "agents/inline.md",
+          "text": "---\nname: x---\n"
+        },
+        {
+          "path": "agents/compact.md",
+          "text": "---\ndescription: Use when: always\n---\n"
+        },
+        {
+          "path": "agents/twice.md",
+          "text": "---\nname: a\nname: b\n---\n"
+        },
+        {
+          "path": "agents/seq.md",
+          "text": "---\n- a\n- b\n---\n"
+        }
+      ],
+      "problems": [
+        "agents/anchor.md: frontmatter uses a YAML form a plugin package may not use (an anchor); write plain \"key: value\" lines",
+        "agents/compact.md: frontmatter is not valid YAML: Nested mappings are not allowed in compact mappings",
+        "agents/inline.md: frontmatter uses a YAML form a plugin package may not use (a \"---\" that is not on a line of its own); write plain \"key: value\" lines",
+        "agents/open.md: frontmatter uses a YAML form a plugin package may not use (an opening \"---\" with no closing \"---\"); write plain \"key: value\" lines",
+        "agents/quoted.md: frontmatter uses a YAML form a plugin package may not use (the line \"\\\"hooks\\\": x\"); write plain \"key: value\" lines",
+        "agents/seq.md: frontmatter is not a YAML mapping",
+        "agents/twice.md: frontmatter is not valid YAML: Map keys must be unique"
+      ],
+      "fatal": [],
+      "review": {
+        "name": "forms",
+        "version": null,
+        "description": null,
+        "skills": [],
+        "commands": [],
+        "agents": [
+          "forms:anchor",
+          "forms:compact",
+          "forms:inline",
+          "forms:open",
+          "forms:quoted",
+          "forms:seq",
+          "forms:twice"
+        ],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    },
+    {
+      "name": "long names",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"long\"}\n"
+        },
+        {
+          "path": "agents/long.md",
+          "text": "---\nname: <<REPEAT n 130>>\ndescription: Long\n---\n"
+        },
+        {
+          "path": "skills/huge/SKILL.md",
+          "text": "---\nname: <<REPEAT h 1030>>\n---\n"
+        },
+        {
+          "path": "skills/budget/SKILL.md",
+          "text": "---\nname: <<REPEAT b 270000>>\n---\n"
+        }
+      ],
+      "problems": [
+        "skills/budget/SKILL.md: frontmatter \"name\" is longer than 128 characters",
+        "skills/huge/SKILL.md: frontmatter \"name\" is longer than 128 characters",
+        "agents/long.md: frontmatter \"name\" is longer than 128 characters",
+        "2 skill or subagent names are longer than 1024 characters",
+        "its skill and subagent names take 271307 bytes of a turn's listing, more than 262144"
+      ],
+      "fatal": [
+        "2 skill or subagent names are longer than 1024 characters",
+        "its skill and subagent names take 271307 bytes of a turn's listing, more than 262144"
+      ],
+      "review": {
+        "name": "long",
+        "version": null,
+        "description": null,
+        "skills": [
+          "long:budget",
+          "long:huge"
+        ],
+        "commands": [],
+        "agents": [
+          "long:long"
+        ],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    }
+  ],
+  "frontmatter": [
+    {
+      "name": "no frontmatter",
+      "text": "# Title\n\nBody.\n",
+      "keys": null
+    },
+    {
+      "name": "an empty block",
+      "text": "---\n---\nBody\n",
+      "keys": []
+    },
+    {
+      "name": "plain keys",
+      "text": "---\nname: hello\ndescription: Says hello to you\n---\nBody\n",
+      "keys": [
+        [
+          "name",
+          [
+            "hello"
+          ]
+        ],
+        [
+          "description",
+          [
+            "Says hello to you"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "a byte-order mark and CRLF",
+      "text": "﻿---\r\nname: crlf\r\ndescription: Windows\r\n---\r\n",
+      "keys": [
+        [
+          "name",
+          [
+            "crlf"
+          ]
+        ],
+        [
+          "description",
+          [
+            "Windows"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "comments and blank lines",
+      "text": "---\n# a comment\nname: c # trailing\n\ndescription: d\n---\n",
+      "keys": [
+        [
+          "name",
+          [
+            "c"
+          ]
+        ],
+        [
+          "description",
+          [
+            "d"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "a block sequence",
+      "text": "---\nallowed-tools:\n  - Read\n  - \"mcp__a__b\"\n  - Bash(git *)\n---\n",
+      "keys": [
+        [
+          "allowed-tools",
+          [
+            "Read",
+            "mcp__a__b",
+            "Bash(git *)"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "a sequence at the key indentation",
+      "text": "---\ntools:\n- Write\n- Edit\n---\n",
+      "keys": [
+        [
+          "tools",
+          [
+            "Write",
+            "Edit"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "a flow sequence",
+      "text": "---\ntools: [Read, \"Write\", 'Edit', mcp__x__y]\n---\n",
+      "keys": [
+        [
+          "tools",
+          [
+            "Read",
+            "Write",
+            "Edit",
+            "mcp__x__y"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "an empty flow sequence",
+      "text": "---\ntools: []\n---\n",
+      "keys": [
+        [
+          "tools",
+          []
+        ]
+      ]
+    },
+    {
+      "name": "quoted scalars",
+      "text": "---\nname: \"a \\\"quoted\\\" \\u00e9 name\"\ndescription: 'it''s single'\n---\n",
+      "keys": [
+        [
+          "name",
+          [
+            "a \"quoted\" é name"
+          ]
+        ],
+        [
+          "description",
+          [
+            "it's single"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "a plain scalar over lines",
+      "text": "---\ndescription: one\n  two\n\n  three\nname: x\n---\n",
+      "keys": [
+        [
+          "description",
+          [
+            "one two\nthree"
+          ]
+        ],
+        [
+          "name",
+          [
+            "x"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "a literal block",
+      "text": "---\ndescription: |\n  line one\n  line two\nname: lit\n---\n",
+      "keys": [
+        [
+          "description",
+          [
+            "line one\nline two\n"
+          ]
+        ],
+        [
+          "name",
+          [
+            "lit"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "a folded block, stripped",
+      "text": "---\ndescription: >-\n  folded one\n  folded two\n\n  para\n---\n",
+      "keys": [
+        [
+          "description",
+          [
+            "folded one folded two\npara"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "a nested mapping",
+      "text": "---\nhooks:\n  Stop:\n    - matcher: x\n---\n",
+      "keys": [
+        [
+          "hooks",
+          [
+            "{\"Stop\":[{\"matcher\":\"x\"}]}"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "typed scalars",
+      "text": "---\na: true\nb: 12\nc: 1.50\nd: null\ne: ~\nf:\ng: 0x1F\nh: .inf\ni: -0\n---\n",
+      "keys": [
+        [
+          "a",
+          [
+            "true"
+          ]
+        ],
+        [
+          "b",
+          [
+            "12"
+          ]
+        ],
+        [
+          "c",
+          [
+            "1.5"
+          ]
+        ],
+        [
+          "d",
+          []
+        ],
+        [
+          "e",
+          []
+        ],
+        [
+          "f",
+          []
+        ],
+        [
+          "g",
+          [
+            "31"
+          ]
+        ],
+        [
+          "h",
+          [
+            "null"
+          ]
+        ],
+        [
+          "i",
+          [
+            "0"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "a tool list with parentheses",
+      "text": "---\nallowed-tools: Bash(git status, git diff), Read Write\n---\n",
+      "keys": [
+        [
+          "allowed-tools",
+          [
+            "Bash(git status, git diff), Read Write"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "a flow mapping value",
+      "text": "---\nmcpServers: {a: 1, b: [x, y]}\n---\n",
+      "keys": [
+        [
+          "mcpServers",
+          [
+            "{\"a\":1,\"b\":[\"x\",\"y\"]}"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "a key with dots and dashes",
+      "text": "---\nallowed-tools: x\nmeta.v_1: y\n---\n",
+      "keys": [
+        [
+          "allowed-tools",
+          [
+            "x"
+          ]
+        ],
+        [
+          "meta.v_1",
+          [
+            "y"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "an anchor",
+      "text": "---\nname: &a x\n---\n",
+      "error": "frontmatter uses a YAML form a plugin package may not use (an anchor); write plain \"key: value\" lines"
+    },
+    {
+      "name": "an alias",
+      "text": "---\nname: *a\n---\n",
+      "error": "frontmatter uses a YAML form a plugin package may not use (an alias); write plain \"key: value\" lines"
+    },
+    {
+      "name": "a tag",
+      "text": "---\nname: !!str x\n---\n",
+      "error": "frontmatter uses a YAML form a plugin package may not use (a tag); write plain \"key: value\" lines"
+    },
+    {
+      "name": "a repeated key",
+      "text": "---\nname: a\nname: b\n---\n",
+      "error": "frontmatter is not valid YAML: Map keys must be unique"
+    },
+    {
+      "name": "a compact nested mapping",
+      "text": "---\ndescription: Use when: x\n---\n",
+      "error": "frontmatter is not valid YAML: Nested mappings are not allowed in compact mappings"
+    },
+    {
+      "name": "a value ending in a colon",
+      "text": "---\ndescription: x:\n---\n",
+      "error": "frontmatter is not valid YAML: Nested mappings are not allowed in compact mappings"
+    },
+    {
+      "name": "a reserved character",
+      "text": "---\nname: @x\n---\n",
+      "error": "frontmatter is not valid YAML: Plain value cannot start with reserved character @"
+    },
+    {
+      "name": "a backtick",
+      "text": "---\nname: `x`\n---\n",
+      "error": "frontmatter is not valid YAML: Plain value cannot start with reserved character `"
+    },
+    {
+      "name": "an unclosed double quote",
+      "text": "---\nname: \"x\n---\n",
+      "error": "frontmatter is not valid YAML: Missing closing \"quote"
+    },
+    {
+      "name": "an unclosed flow sequence",
+      "text": "---\ntools: [a, b\n---\n",
+      "error": "frontmatter is not valid YAML: Flow sequence in block collection must be sufficiently indented and end with a ]"
+    },
+    {
+      "name": "an invalid escape",
+      "text": "---\nname: \"\\q\"\n---\n",
+      "error": "frontmatter is not valid YAML: Invalid escape sequence \\q"
+    },
+    {
+      "name": "a sequence on the key line",
+      "text": "---\ntools: - a\n---\n",
+      "error": "frontmatter is not valid YAML: Unexpected block-seq-ind on same line with key"
+    },
+    {
+      "name": "a \"---\" inside a line",
+      "text": "---\nname: x---\n",
+      "error": "frontmatter uses a YAML form a plugin package may not use (a \"---\" that is not on a line of its own); write plain \"key: value\" lines"
+    },
+    {
+      "name": "an opening with no closing",
+      "text": "---\nname: x\n",
+      "error": "frontmatter uses a YAML form a plugin package may not use (an opening \"---\" with no closing \"---\"); write plain \"key: value\" lines"
+    },
+    {
+      "name": "a quoted key",
+      "text": "---\n\"hooks\": x\n---\n",
+      "error": "frontmatter uses a YAML form a plugin package may not use (the line \"\\\"hooks\\\": x\"); write plain \"key: value\" lines"
+    },
+    {
+      "name": "a flow mapping at the top",
+      "text": "---\n{hooks: x}\n---\n",
+      "error": "frontmatter uses a YAML form a plugin package may not use (the line \"{hooks: x}\"); write plain \"key: value\" lines"
+    },
+    {
+      "name": "an explicit key",
+      "text": "---\n? hooks\n: x\n---\n",
+      "error": "frontmatter uses a YAML form a plugin package may not use (the line \"? hooks\"); write plain \"key: value\" lines"
+    },
+    {
+      "name": "a merge key",
+      "text": "---\n<<: *x\n---\n",
+      "error": "frontmatter uses a YAML form a plugin package may not use (the line \"<<: *x\"); write plain \"key: value\" lines"
+    },
+    {
+      "name": "a tab-indented line",
+      "text": "---\nname: x\n\tdescription: y\n---\n",
+      "error": "frontmatter uses a YAML form a plugin package may not use (the line \"\\tdescription: y\"); write plain \"key: value\" lines"
+    },
+    {
+      "name": "a key not at column 0",
+      "text": "---\n  name: x\n---\n",
+      "error": "frontmatter uses a YAML form a plugin package may not use (the key \"name\" is not at column 0); write plain \"key: value\" lines"
+    },
+    {
+      "name": "a top-level sequence",
+      "text": "---\n- a\n---\n",
+      "error": "frontmatter is not a YAML mapping"
+    },
+    {
+      "name": "a plain continuation with a mapping",
+      "text": "---\nname: a\n  b: c\n---\n",
+      "error": "frontmatter is not valid YAML: Nested mappings are not allowed in compact mappings"
+    }
+  ]
+}
