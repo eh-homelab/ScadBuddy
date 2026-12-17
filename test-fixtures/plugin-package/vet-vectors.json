@@ -313,6 +313,44 @@
       }
     },
     {
+      "name": "declared JSON paths that are directories",
+      "files": [
+        {
+          "path": ".claude-plugin/plugin.json",
+          "text": "{\"name\":\"dirs\",\"hooks\":\"./hooks\",\"mcpServers\":[\"./servers\"]}\n"
+        },
+        {
+          "path": "hooks/readme.txt",
+          "text": "a directory\n"
+        },
+        {
+          "path": "servers/readme.txt",
+          "text": "a directory\n"
+        },
+        {
+          "path": ".mcp.json/readme.txt",
+          "text": "a directory\n"
+        }
+      ],
+      "problems": [
+        "./hooks is not valid JSON",
+        ".mcp.json is not valid JSON",
+        "./servers is not valid JSON"
+      ],
+      "fatal": [],
+      "review": {
+        "name": "dirs",
+        "version": null,
+        "description": null,
+        "skills": [],
+        "commands": [],
+        "agents": [],
+        "mcp_servers": [],
+        "local_servers": [],
+        "builtin_tools": []
+      }
+    },
+    {
       "name": "experimental monitors",
       "files": [
         {

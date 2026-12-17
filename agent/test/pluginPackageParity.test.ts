@@ -91,6 +91,15 @@ const VET_CASES: Array<{ name: string; fallback_name?: string; files: Input[] }>
       { path: 'workflows/run.js', text: 'export {}\n' },
     ],
   },
+  {
+    name: 'declared JSON paths that are directories',
+    files: [
+      manifest({ name: 'dirs', hooks: './hooks', mcpServers: ['./servers'] }),
+      { path: 'hooks/readme.txt', text: 'a directory\n' },
+      { path: 'servers/readme.txt', text: 'a directory\n' },
+      { path: '.mcp.json/readme.txt', text: 'a directory\n' },
+    ],
+  },
   { name: 'experimental monitors', files: [manifest({ name: 'watcher', experimental: { monitors: [] } }), { path: 'monitors/monitors.json', text: '[]' }] },
   { name: 'no manifest and no name', files: [{ path: 'skills/a/SKILL.md', text: 'A.\n' }] },
   { name: 'a fallback name and a root skill', fallback_name: 'from.fallback', files: [{ path: 'SKILL.md', text: '---\ndescription: The root\n---\n' }] },

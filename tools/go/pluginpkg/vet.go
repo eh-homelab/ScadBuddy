@@ -179,6 +179,11 @@ func (v *vetter) readJSONOnce(rel string, required bool) any {
 		}
 		return undefined
 	}
+	// A directory is "not valid JSON", as readJson's readFileSync throws EISDIR.
+	if isDir(file) {
+		v.add(CheckInvalidJSON, shown, 0, rel+" is not valid JSON")
+		return undefined
+	}
 	// Only a regular file within the cap is opened: a FIFO would block the read. The walk
 	// (listFiles) reports a special file.
 	if !isFile(file) {

@@ -283,3 +283,21 @@ func TestFindingsCarryPathAndLine(t *testing.T) {
 		}
 	}
 }
+
+// A declared JSON path that is a directory is "not valid JSON", as plugins.ts `readJson`
+// reports it (readFileSync throws EISDIR), and it is not opened.
+func TestADirectoryAtAJSONPathIsNotValidJSON(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		".claude-plugin/plugin.json": `{"name":"dirs","hooks":"./hooks"}`,
+		"hooks/readme.txt":           "a directory, not a hooks file",
+		".mcp.json/readme.txt":       "a directory, not an MCP file",
+	})
+	var got []string
+	for _, f := range findingsOf(vet(t, root, DefaultChecks()), CheckInvalidJSON) {
+		got = append(got, f.Message)
+	}
+	want := []string{"./hooks is not valid JSON", ".mcp.json is not valid JSON"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
