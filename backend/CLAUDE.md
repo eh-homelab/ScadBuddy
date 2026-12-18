@@ -1041,7 +1041,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   then starts with those trays mapped. Off, the check and `print_plan` refuse a chosen
   spool in no tray with a 422, and `lan_print` maps SB numbers to trays (`_tray_mapped`).
   At a start only a tray that feeds the nozzle the slice prints the slot from counts
-  (`LanSpoolsInput.sides` and `LanPrintInput.sides`, from `PlannedRun.nozzle_plan`;
+  (`LanSpoolsInput.sides` and `LanPrintInput.sides`, from `PlannedRun.nozzle_plan`, or
+  for a file sliced already from its plate's nozzle table, `PlatePlan.sides`;
   `trays.sides_of`, `feeds_side`; every tray with the Filament Track Switch): a spool or
   colour on the other side waits, named with its side ("… into the left AMS"), or with
   the flag off is refused by side. The run never slices again (the owner's decision of

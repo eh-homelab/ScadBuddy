@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -284,6 +285,42 @@ def test_a_sliced_file_says_what_it_was_sliced_for_and_which_plates_it_holds() -
     assert [(p.index, p.print_seconds, p.weight_g) for p in profile.plates] == [(2, 3600, 21.46)]
     assert profile.nozzle_diameters == ["0.6", "0.4"]
     assert [f.slot_id for f in read.for_plate(2).filaments] == [2]
+
+
+#: The H2C plate Bambuddy's queue item 370 printed (`printers/nozzle_mapping.py`): its
+#: groups ``[2, 4, 3, 1, 0, 1]`` by slot, group 0 on slicer extruder 1, the rest on 2.
+RACK_INFO = (
+    Path(__file__).parents[1] / "printers" / "fixtures" / "rack-slice-info-h2c.config"
+).read_text("utf-8")
+
+
+def _rack_sides(settings: dict[str, Any]) -> dict[int, str]:
+    read = read_filaments(
+        archive(
+            {
+                "Metadata/project_settings.config": settings,
+                "Metadata/slice_info.config": RACK_INFO,
+                "Metadata/plate_1.gcode": "; sliced",
+            }
+        ),
+        sliced=True,
+    )
+    assert read.profile is not None
+    [plate] = read.profile.plates
+    return dict(plate.sides)
+
+
+def test_a_sliced_plate_says_which_side_each_slot_prints_from() -> None:
+    """#8683: each slot's group, that group's slicer extruder, and that extruder's
+    physical side by ``physical_extruder_map`` (the H2C's ``["1", "0"]``: slicer
+    extruder 1 is the left, 2 the rack's right)."""
+    sides = _rack_sides({**SLICED_SETTINGS, "physical_extruder_map": ["1", "0"]})
+    assert sides == {1: "R", 2: "R", 3: "R", 4: "R", 5: "L", 6: "R"}
+
+
+def test_a_sliced_plate_with_no_physical_map_states_no_sides() -> None:
+    """Never a guess: without ``physical_extruder_map`` a start maps any tray, as before."""
+    assert _rack_sides(dict(SLICED_SETTINGS)) == {}
 
 
 def test_a_sliced_files_plate_with_no_slice_info_keeps_the_projects_nozzle() -> None:

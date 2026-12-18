@@ -39,6 +39,7 @@ from typing import Any, BinaryIO
 
 from pydantic import BaseModel, Field
 
+from scadbuddy.bambuddy.extruders import Side, side_of
 from scadbuddy.bambuddy.models import FilamentRequirement, FilamentRequirements
 from scadbuddy.bambuddy.process_overrides import FEATURE_FILAMENT_KEYS
 from scadbuddy.render.bambu3mf import (
@@ -99,8 +100,9 @@ _PLATE_PREFIX = len("Metadata/plate_")
 _GCODE_SUFFIX = -len(".gcode")
 #: Moves when what is read from the same bytes changes, so an older cached read is not
 #: served. 2: a plate's slots include its parts' feature filaments (#9680). 3: each slot
-#: names the preset the project gives it (``filament_settings_id``, #9876).
-FILAMENTS_VERSION = 3
+#: names the preset the project gives it (``filament_settings_id``, #9876). 4: a sliced
+#: plate's slots name their nozzle side (:attr:`SlicedPlate.sides`).
+FILAMENTS_VERSION = 4
 #: Parts that never print in their extruder's filament.
 _NO_FILAMENT = {"negative_part", "support_blocker", "support_enforcer"}
 #: Project settings naming a filament for supports: a slot they name may print on any
@@ -126,6 +128,9 @@ class SlicedPlate(BaseModel):
     weight_g: float | None = None
     #: The nozzle diameters it was sliced for (``nozzle_diameters``), as written.
     nozzle_diameters: list[str] = Field(default_factory=list)
+    #: The side each printed slot was sliced for (:func:`_plate_sides`); empty on a file
+    #: with one extruder, or one whose nozzle table cannot be read with confidence.
+    sides: dict[int, Side] = Field(default_factory=dict)
 
 
 class SlicedProfile(BaseModel):
@@ -336,6 +341,32 @@ def _first(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _plate_sides(plate: ET.Element, settings: dict[str, Any]) -> dict[int, Side]:
+    """The side each slot ``plate`` prints was sliced for: its filament's group, that
+    group's slicer extruder in the plate's nozzle table (``<nozzle id extruder_id>``, 1-based),
+    and that extruder's physical one in ``physical_extruder_map`` (`extruders.LEFT`,
+    `extruders.RIGHT`), as `printers.nozzle_mapping` reads the same table. Empty when any
+    of it is missing or disagrees: a start then maps the slot to any tray, as before."""
+    physical = settings.get("physical_extruder_map")
+    if not isinstance(physical, list) or len(physical) < 2:
+        return {}
+    extruders: dict[int, int] = {}
+    for nozzle in plate.findall("nozzle"):
+        group, extruder = _number(nozzle.get("id")), _number(nozzle.get("extruder_id"))
+        if group is None or extruder is None or extruders.setdefault(group, extruder) != extruder:
+            return {}
+    sides: dict[int, Side] = {}
+    for node in plate.findall("filament"):
+        slot, group = _number(node.get("id")), _number(node.get("group_id"))
+        extruder = extruders.get(group) if group is not None else None
+        if slot is None or extruder is None or not 1 <= extruder <= len(physical):
+            return {}
+        side = side_of(_number(str(physical[extruder - 1])))
+        if side is None or sides.setdefault(slot, side) != side:
+            return {}
+    return sides
+
+
 def _profile(
     archive: zipfile.ZipFile, root: ET.Element | None, settings: dict[str, Any]
 ) -> SlicedProfile:
@@ -359,6 +390,7 @@ def _profile(
             print_seconds=_number(meta.get("prediction")),
             weight_g=weight,
             nozzle_diameters=_diameters(meta.get("nozzle_diameters")),
+            sides=_plate_sides(plate, settings),
         )
     for index in with_gcode - plates.keys():
         plates[index] = SlicedPlate(index=index)

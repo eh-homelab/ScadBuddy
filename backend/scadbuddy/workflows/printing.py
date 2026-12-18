@@ -494,11 +494,14 @@ def _waits_for_spools(input: PrintRunInput, planned: PlannedRun) -> bool:
     )
 
 
-def _sides(planned: PlannedRun) -> dict[int, Side]:
+def _sides(planned: PlannedRun, plate: PlatePlan) -> dict[int, Side]:
     """The side each slot prints from, as the 3MF states it (`PlannedRun.nozzle_plan`,
-    #2166): what a start's tray must feed (#8683). Empty with no nozzle plan."""
+    #2166, else a sliced file's own, `PlatePlan.sides`): what a start's tray must feed
+    (#8683). Empty when neither says."""
     plan = planned.nozzle_plan
-    return {slot.slot_id: slot.side for slot in plan.slots} if plan is not None else {}
+    if plan is None:
+        return dict(plate.sides)
+    return {slot.slot_id: slot.side for slot in plan.slots}
 
 
 def _stamped(
@@ -567,7 +570,7 @@ class _PlateStarts:
             plan=plan,
             spools=plate.spools,
             wait=wait,
-            sides=_sides(planned),
+            sides=_sides(planned, plate),
         )
         if wait:
             waited: LanSpools = await workflow.execute_activity(
@@ -810,7 +813,7 @@ class _PlateStarts:
                     rack_algorithm=planned.rack_algorithm,
                     rack_position=planned.rack_position,
                     spools=plate.spools,
-                    sides=_sides(planned),
+                    sides=_sides(planned, plate),
                 ),
                 result_type=LanStarted,
                 start_to_close_timeout=LAN_PRINT_TIMEOUT,
@@ -1414,7 +1417,7 @@ class PrintRunWorkflow(_PlateStarts):
                 rack_algorithm=planned.rack_algorithm,
                 rack_position=planned.rack_position,
                 spools=plate.spools,
-                sides=_sides(planned),
+                sides=_sides(planned, plate),
             ),
             result_type=HandedOver,
             start_to_close_timeout=LAN_HAND_OVER_TIMEOUT,
