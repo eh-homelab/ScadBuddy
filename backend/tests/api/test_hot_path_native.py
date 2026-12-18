@@ -1049,6 +1049,28 @@ def test_a_native_run_without_bambuddy(
 
 
 @NO_BAMBUDDY
+def test_a_sliced_library_file_prints_natively_without_bambuddy(
+    native_app: TestClient, fake_lan: FakeLan, spans: InMemorySpanExporter, tmp_path: Path
+) -> None:
+    """A native library file sliced already (#2671), printed over the LAN: the plan
+    starts the file as it is from the native library, with the trays as its choices,
+    and builds no Bambuddy client (`print_run._plan_sliced`)."""
+    row = lan_row(native_app, fake_lan)
+    held_spool(native_app)
+    path = tmp_path / "plug.gcode.3mf"
+    path.write_bytes(sliced_plate(1, 3600, [12.5]))
+    sliced = _upload(native_app, path)
+    assert is_native_id(sliced.id)
+
+    with forbid_bambuddy(spans, BASE):
+        run = _library_dialog_and_run(native_app, row, sliced.id)
+
+    assert run["status"] == "succeeded", run
+    assert run["result"]["path"] == "native"
+    assert run["result"]["library_file_id"] == sliced.id
+
+
+@NO_BAMBUDDY
 def test_the_dialog_reads_answer_without_bambuddy(
     native_app: TestClient, model: str, fake_lan: FakeLan
 ) -> None:

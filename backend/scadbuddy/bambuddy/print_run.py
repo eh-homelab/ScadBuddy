@@ -143,6 +143,7 @@ from scadbuddy.bambuddy.print_source import (
     FilamentReader,
     LibrarySource,
     OutputSource,
+    PrintFile,
     PrintPipeline,
     PrintSource,
     ReadOutOfMemoryError,
@@ -968,6 +969,7 @@ async def _tray_options(
         fallback_colours=list(source.colours),
         own_colours=file.own_colours,
         known=await known_slots(source),
+        native=source.native,
         trays_from=status,
         held=held,
     )
@@ -3566,6 +3568,7 @@ async def check_for_library(
     rack: RackUsage | None = None,
     filaments: SharedFilamentReader | None = None,
     files: LibraryReads | None = None,
+    native: NativeCopies | None = None,
     printers: PrinterStore | None = None,
     reports: PrinterReportStore | None = None,
     catalogue: ReadCatalogue | None = None,
@@ -3579,6 +3582,7 @@ async def check_for_library(
     """:func:`check_print` for a file already in the library; with ``filaments``, its
     slots read from the file itself (#2550): from their cache, else from the download
     the check's layout reads anyway (#4495); ``files`` reads a native one (#3827).
+    ``native`` is the native library a native run's folder is checked in (D6).
     ``profiles`` are a native run's presets (D5), and ``sb_trays``, ``sb_presets`` and
     ``sb_reads`` ScadBuddy's own spools, as :func:`check_for_output`'s.
 
@@ -3599,6 +3603,7 @@ async def check_for_library(
             settings=settings,
             shared=filaments,
             files=files,
+            native=native,
         )
         return await check_print(
             client,
@@ -4898,7 +4903,7 @@ async def plan_run(
         )
     if source.is_sliced:
         return await _plan_sliced(
-            bambuddy_client(client), source, settings, request, prepared, reads=reads
+            client, source, settings, request, prepared, reads=reads, held=held
         )
     native_slicing = settings.slicer_backend == "native"
     if native_slicing and native is None:
@@ -5281,13 +5286,14 @@ def _filament_warnings(
 
 
 async def _plan_sliced(
-    client: BambuddyClient,
+    client: BambuddyClient | None,
     source: PrintSource,
     settings: StoredSettings,
     request: PrintRunRequest,
     prepared: PreparedPlates,
     *,
     reads: SbSpoolReads | None = None,
+    held: HeldTrays | None = None,
 ) -> PlannedRun:
     """:func:`plan_run` for a sliced file (#2671): nothing is uploaded, resolved or
     sliced. Each plate queues the file itself, with the spools chosen for its slots as
@@ -5295,31 +5301,68 @@ async def _plan_sliced(
     options remembered for it, held for a manual start among them. A file sliced for
     another model or a nozzle the printer lacks is held for a manual start whatever was
     remembered (#2954): Bambuddy would otherwise start it as soon as the printer is idle,
-    before anyone read the warning."""
+    before anyone read the warning.
+
+    A native run (``prepared.lan_start``) reads nothing of Bambuddy and ``client`` is
+    ``None`` (plan 2026-10-18 D3): the file itself is started over the LAN, with no
+    project, and its choices are the report's trays with the SB spool ``held`` in each,
+    as :func:`plan_run` plans an unsliced file's."""
     printer_id = prepared.printer_id
-    project_id = await planned_project(client, request, settings, prepared)
     profile = source.sliced_profile
     nozzle_size = sliced_nozzle_size(profile, prepared, request)
-    inventory = await read_inventory(client, reads)
-    printed = await source.file_to_print(
-        client,
-        printer_id=printer_id,
-        nozzle_size=nozzle_size,
-        plan=request.filament_plan,
-        project_id=project_id,
-        folder_id=request.folder_id,
-        chosen_colours=_chosen_colours(request.filament_plan, inventory, prepared.printer_status),
-    )
-    per_plate = await gather_plate_options(
-        client,
-        library_file_id=printed.id,
-        printer_id=printer_id,
-        plate_ids=prepared.plate_ids,
-        fallback_colours=list(source.colours),
-        inventory=inventory,
-        known=await known_slots(source),
-    )
-    per_plate = [with_trays(options, prepared.printer_status, printer_id) for options in per_plate]
+    native_run = prepared.lan_start
+    if native_run:
+        # Only a library file is ever sliced (`PrintSource.is_sliced`).
+        assert isinstance(source, LibrarySource)
+        if prepared.printer_status is None:
+            raise ApiError(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                "a native run was checked without its printer's report",
+            )
+        request = request.model_copy(
+            update={"filament_plan": held_tray_plan(request.filament_plan, held)}
+        )
+        project_id = None
+        printed = PrintFile(source.file_id)
+        per_plate = await gather_plate_options(
+            None,
+            library_file_id=printed.id,
+            printer_id=printer_id,
+            plate_ids=prepared.plate_ids,
+            fallback_colours=list(source.colours),
+            known=await known_slots(source),
+            native=source.native,
+            trays_from=prepared.printer_status,
+            held=held,
+            nozzle=nozzle_size,
+        )
+    else:
+        bambuddy = bambuddy_client(client)
+        project_id = await planned_project(bambuddy, request, settings, prepared)
+        inventory = await read_inventory(bambuddy, reads)
+        printed = await source.file_to_print(
+            bambuddy,
+            printer_id=printer_id,
+            nozzle_size=nozzle_size,
+            plan=request.filament_plan,
+            project_id=project_id,
+            folder_id=request.folder_id,
+            chosen_colours=_chosen_colours(
+                request.filament_plan, inventory, prepared.printer_status
+            ),
+        )
+        per_plate = await gather_plate_options(
+            bambuddy,
+            library_file_id=printed.id,
+            printer_id=printer_id,
+            plate_ids=prepared.plate_ids,
+            fallback_colours=list(source.colours),
+            inventory=inventory,
+            known=await known_slots(source),
+        )
+        per_plate = [
+            with_trays(options, prepared.printer_status, printer_id) for options in per_plate
+        ]
     print_options = resolve_print_options(
         settings,
         source.options_scope,
@@ -5330,7 +5373,7 @@ async def _plan_sliced(
     if any(warning.kind in HELD_SLICED_KINDS for warning in prepared.warnings):
         print_options = print_options.model_copy(update={"manual_start": True})
     copies = print_options.quantity or 1
-    status = prepared.printer_status
+    report = prepared.printer_status
     return PlannedRun(
         library_file_id=printed.id,
         project_id=project_id,
@@ -5355,7 +5398,7 @@ async def _plan_sliced(
         + not_resliced(request.prime_tower),
         rack_algorithm=request.rack_algorithm
         or settings.rack_algorithm(printer_id, prepared.printer or None),
-        has_rack=status is None or bool(rack_positions(status.nozzle_rack)),
+        has_rack=report is None or bool(rack_positions(report.nozzle_rack)),
         printer=prepared.printer,
         path=prepared.path,
         lan_start=prepared.lan_start,

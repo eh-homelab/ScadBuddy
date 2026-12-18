@@ -79,15 +79,27 @@ def _no_client(message: str) -> ApiError:
     return ApiError(status.HTTP_500_INTERNAL_SERVER_ERROR, message)
 
 
+def bambuddy_file_refusal(file_id: int) -> ApiError:
+    """The 422 for a Bambuddy-range file on a native run, which builds no client (plan
+    2026-10-18 D3): the id is the request's, so it is the request's mistake."""
+    return ApiError(
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        f"Library file {file_id} is in Bambuddy's library, which a print over the LAN does"
+        " not read. Print it from ScadBuddy's own library, or set the printer's path to"
+        " Bambuddy.",
+    )
+
+
 def reads_for(
     file_id: int, client: BambuddyClient | None, native: LibraryReads | None
 ) -> LibraryReads:
     """Where file ``file_id`` is read: ``native`` for a native id, Bambuddy for any other.
     A native id with no native library to read it (``library_backend=bambuddy``) is the
-    404 a missing file is."""
+    404 a missing file is; a Bambuddy id with no ``client`` (a native run) is
+    :func:`bambuddy_file_refusal`."""
     if not is_native_id(file_id):
         if client is None:
-            raise _no_client(f"library file {file_id} is Bambuddy's, and a native run has none")
+            raise bambuddy_file_refusal(file_id)
         return client
     if native is None:
         raise ApiError(

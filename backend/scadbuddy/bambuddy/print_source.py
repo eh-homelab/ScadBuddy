@@ -1243,17 +1243,25 @@ class LibrarySource(PrintPipeline):
 
     async def file_to_read(self, client: BambuddyClient | None) -> ReadFile:
         """A native file's slots read from the file itself need no copy in Bambuddy (as
-        an output's, #2720); one with no 3MF to upload is read from its raw copy."""
+        an output's, #2720); one with no 3MF to upload is read from its raw copy. On a
+        native run (no ``client``, plan 2026-10-18 D3) a native file whose slots were not
+        read (an STL, an unreadable 3MF) is read from the native library, whose slots are
+        empty (Ruling 6), so the source's own colours stand for them."""
         if self.origin_id is None:
             if self.local is not None:
                 return ReadFile(None)
+            if client is None:
+                return ReadFile(self.file_id)
             if (await PrintPipeline._fetch(self, client)).payload is None:
-                return ReadFile(await self.raw_copy(bambuddy_client(client), None))
+                return ReadFile(await self.raw_copy(client, None))
         return await PrintPipeline.file_to_read(self, client)
 
     async def file_read_already(self, client: BambuddyClient | None) -> ReadFile | None:
         if self.origin_id is None and self.local is not None:
             return ReadFile(None)
+        if self.origin_id is None and client is None:
+            # As `file_to_read`: the native library answers on a native run.
+            return ReadFile(self.file_id)
         return await PrintPipeline.file_read_already(self, client)
 
     async def raw_copy(self, client: BambuddyClient, folder_id: int | None) -> int:
