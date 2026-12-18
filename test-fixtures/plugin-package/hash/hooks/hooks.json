@@ -1,0 +1,5 @@
+{
+  "hooks": {
+    "Stop": [{ "hooks": [{ "type": "prompt", "prompt": "Say goodbye." }] }]
+  }
+}

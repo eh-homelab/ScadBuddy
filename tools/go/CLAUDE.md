@@ -98,6 +98,13 @@ within `--update-interval`.
   `rate-limit-reset-vectors.json` with the TypeScript and Python ports (#7986), and
   `Rotate`, which replaces a config dir's login under Claude Code's own locks (#7989;
   README there).
+  `pluginpkg/` is a library for Claude Code plugin packages, standard library only and
+  importing nothing else from this repo, for Go programs outside ScadBuddy: the file list
+  and content hash of `agent/src/plugins/packages/hash.ts`, the checks of `vet.ts` and
+  `harness/plugins.ts` (`Vet`, each check with its own switch, all on by default), and the
+  package's manifest, skills, commands, agents, hooks and MCP servers (`ReadPackage`;
+  README there). Its tests, `agent/test/pluginPackageParity.test.ts` and the backend's
+  hash test read `test-fixtures/plugin-package/`.
   `telemetry/` is the OpenTelemetry setup every module uses (#7667): traces, metrics and
   logs over OTLP from the `OTEL_*` variables (off, at no cost, with no endpoint), the
   server and client HTTP wrappers, the slog bridge, the runtime and process metrics, and

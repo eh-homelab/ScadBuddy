@@ -4,6 +4,7 @@ toolchain go1.26.9
 
 use (
 	./tools/go/pgkit
+	./tools/go/pluginpkg
 	./tools/go/bambuddy-fs
 	./tools/go/claudecreds
 	./tools/go/core
