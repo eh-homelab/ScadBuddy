@@ -1227,6 +1227,13 @@ async def test_a_native_file_with_no_reads_given_is_a_404() -> None:
     assert raised.value.status == 404
 
 
+def test_reads_for_a_bambuddy_id_on_a_native_run_is_the_requests_mistake() -> None:
+    with pytest.raises(ApiError) as raised:
+        reads_for(ORIGIN, None, cast(LibraryReads, object()))
+    assert raised.value.status == 422
+    assert "Bambuddy's library" in str(raised.value.detail)
+
+
 def test_reads_for_a_bambuddy_id_is_the_client() -> None:
     client = cast(BambuddyClient, _NativeBambuddy())
     native = cast(LibraryReads, object())
@@ -1299,6 +1306,22 @@ async def test_a_native_sliced_files_slots_unread_are_read_from_its_raw_copy(
 
     [(filename, _, folder)] = bambuddy.uploaded
     assert (read.id, folder, filename) == (101, INBOX, "critter (ScadBuddy).gcode.3mf")
+
+
+async def test_a_native_runs_unread_slots_are_the_native_files_own_with_no_copy(
+    tmp_path: Path,
+) -> None:
+    """A native run builds no client (plan 2026-10-18 D3): a native file whose slots were
+    not read is read from the native library itself, and nothing goes to Bambuddy."""
+    native, bambuddy, uploads = _native_reads(tmp_path), _NativeBambuddy(), _Copies()
+    source = await _load_native(NATIVE_BAD_STL_ID, native, bambuddy, uploads)
+    assert source.local is None
+
+    read = await source.file_to_read(None)
+    already = await source.file_read_already(None)
+
+    assert read == already == print_source.ReadFile(NATIVE_BAD_STL_ID)
+    assert bambuddy.uploaded == []
 
 
 async def test_a_native_3mf_past_the_download_cap_goes_raw_as_a_3mf(
