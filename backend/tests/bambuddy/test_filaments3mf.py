@@ -324,7 +324,8 @@ def test_a_sliced_plate_with_no_physical_map_states_no_sides() -> None:
     assert _rack_sides(dict(SLICED_SETTINGS)) == {}
 
 
-#: The rack plate's group 0 line, which two of the cases below change.
+#: The rack plate's group 0 line, which the group-on-two-extruders and extruder-past-the-map
+#: cases below change.
 _GROUP_0 = '<nozzle id="0" extruder_id="1"'
 
 
