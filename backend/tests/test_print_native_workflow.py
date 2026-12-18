@@ -33,6 +33,7 @@ from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM
 from scadbuddy.bambuddy.extruders import Side
 from scadbuddy.bambuddy.filaments import FilamentPlan, FilamentWarning
 from scadbuddy.bambuddy.models import RackAlgorithm, SlotChoice, VirtualPrinter, VirtualPrinterCa
+from scadbuddy.bambuddy.nozzle_plan import NozzlePlan, PlannedSlot
 from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.print_run import PlannedRun, PlatePlan, PrintRunRequest, PrintRunResult
 from scadbuddy.bambuddy.resolver import NozzleChoice, PrintChoices
@@ -278,6 +279,8 @@ class NativeFake(Fake):
         self.virtual: str | None = None
         #: The side each slot's plates state, as a sliced file's do (`PlatePlan.sides`).
         self.sides: dict[int, Side] = {}
+        #: The run's own nozzle plan (`PlannedRun.nozzle_plan`), if any.
+        self.nozzle_plan: NozzlePlan | None = None
 
     def _run(self, status: str = "running", **fields: object) -> PrintRun:
         return super()._run(status, **fields).model_copy(update={"id": self.run_id})
@@ -301,6 +304,7 @@ class NativeFake(Fake):
             plates=[
                 PlatePlan(plate_id=plate, plan=PLAN, sides=self.sides) for plate in self.plates
             ],
+            nozzle_plan=self.nozzle_plan,
             slicer="native" if self.native_slicer else "bambuddy",
             library_queue=self.queue,
             printer=self.printer,
@@ -475,6 +479,7 @@ async def _run(
     run_id: str = "run-1",
     virtual: str | None = None,
     sides: dict[int, Side] | None = None,
+    nozzle_plan: NozzlePlan | None = None,
     connect_virtual: ConnectVirtual | None = None,
     settings_store: object | None = None,
     unsandboxed: bool = False,
@@ -499,6 +504,7 @@ async def _run(
     fake.run_id = run_id
     fake.virtual = virtual
     fake.sides = sides or {}
+    fake.nozzle_plan = nozzle_plan
     extra: dict[str, Any] = {} if connect_virtual is None else {"connect_virtual": connect_virtual}
     deps = LanDeps(
         printers=PrinterStore(pg_pool, KEK),
@@ -1234,10 +1240,12 @@ async def test_a_spool_in_no_tray_queues_the_run_until_it_is_loaded(
 
 
 @pytest.mark.parametrize(
-    ("side", "refused"),
+    ("side", "planned", "refused"),
     [
-        ("R", "S-12 is not loaded in Fake H2C's right AMS"),
-        ("L", None),
+        ("R", None, "S-12 is not loaded in Fake H2C's right AMS"),
+        ("L", None, None),
+        # The run's own nozzle plan wins over the plate's sides (`printing._sides`).
+        ("R", "L", None),
     ],
 )
 async def test_a_sliced_plates_own_sides_choose_the_tray(
@@ -1246,12 +1254,14 @@ async def test_a_sliced_plates_own_sides_choose_the_tray(
     fake_lan: FakeLan,
     registry_native: str,
     side: Side,
+    planned: Side | None,
     refused: str | None,
 ) -> None:
     """A sliced file's plate says which nozzle each slot prints from, and a run with no
     nozzle plan of its own maps the slot only to a tray that feeds that side (#8683):
     S-12 in AMS 0, which feeds the left nozzle on the H2C with no Track Switch, starts
-    a slot sliced for the left and is refused for one sliced for the right."""
+    a slot sliced for the left and is refused for one sliced for the right. A run with
+    a nozzle plan maps by the plan, whatever the plate says."""
     del as_the_h2c(fake_lan)["fila_switch"]
     # Without the switch an AMS names its extruder in ``info`` bits 8-11
     # (`printers/status.py` `_routing`): 1, the left, for AMS 0.
@@ -1267,6 +1277,15 @@ async def test_a_sliced_plates_own_sides_choose_the_tray(
         plan=plan,
         sb_spools=reads,
         sides={1: side},
+        nozzle_plan=None
+        if planned is None
+        else NozzlePlan(
+            slots=[PlannedSlot(slot_id=1, side=planned, name="S-12")],
+            size="0.4",
+            left_flow="standard",
+            right_flow="standard",
+            summary="S-12 → " + planned,
+        ),
     )
     if refused is None:
         assert run.status == "succeeded", run.error

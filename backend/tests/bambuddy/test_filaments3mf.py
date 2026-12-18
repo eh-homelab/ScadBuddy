@@ -294,12 +294,12 @@ RACK_INFO = (
 ).read_text("utf-8")
 
 
-def _rack_sides(settings: dict[str, Any]) -> dict[int, str]:
+def _rack_sides(settings: dict[str, Any], info: str = RACK_INFO) -> dict[int, str]:
     read = read_filaments(
         archive(
             {
                 "Metadata/project_settings.config": settings,
-                "Metadata/slice_info.config": RACK_INFO,
+                "Metadata/slice_info.config": info,
                 "Metadata/plate_1.gcode": "; sliced",
             }
         ),
@@ -321,6 +321,30 @@ def test_a_sliced_plate_says_which_side_each_slot_prints_from() -> None:
 def test_a_sliced_plate_with_no_physical_map_states_no_sides() -> None:
     """Never a guess: without ``physical_extruder_map`` a start maps any tray, as before."""
     assert _rack_sides(dict(SLICED_SETTINGS)) == {}
+
+
+#: The rack plate's filament 1 and group 0 lines, which each case below changes.
+_FILAMENT_1 = '<filament id="1" tray_info_idx="GFA00"'
+_GROUP_0 = '<nozzle id="0" extruder_id="1"'
+
+
+@pytest.mark.parametrize(
+    "info",
+    [
+        # Group 0 named twice, on two extruders.
+        RACK_INFO.replace(_GROUP_0, '<nozzle id="0" extruder_id="2"/>\n    ' + _GROUP_0),
+        # Filament 1 names no group.
+        RACK_INFO.replace(' group_id="2"', "", 1),
+        # Group 0 on an extruder ``physical_extruder_map`` does not name.
+        RACK_INFO.replace(_GROUP_0, '<nozzle id="0" extruder_id="3"'),
+    ],
+    ids=["group-on-two-extruders", "filament-with-no-group", "extruder-past-the-map"],
+)
+def test_a_sliced_plate_whose_nozzle_table_disagrees_states_no_sides(info: str) -> None:
+    """Never a guess: one slot that cannot be placed with confidence leaves the whole
+    plate's sides unstated (`filaments3mf._plate_sides`)."""
+    assert info != RACK_INFO
+    assert _rack_sides({**SLICED_SETTINGS, "physical_extruder_map": ["1", "0"]}, info) == {}
 
 
 def test_a_sliced_files_plate_with_no_slice_info_keeps_the_projects_nozzle() -> None:
