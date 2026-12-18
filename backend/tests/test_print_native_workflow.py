@@ -1253,6 +1253,9 @@ async def test_a_sliced_plates_own_sides_choose_the_tray(
     S-12 in AMS 0, which feeds the left nozzle on the H2C with no Track Switch, starts
     a slot sliced for the left and is refused for one sliced for the right."""
     del as_the_h2c(fake_lan)["fila_switch"]
+    # Without the switch an AMS names its extruder in ``info`` bits 8-11
+    # (`printers/status.py` `_routing`): 1, the left, for AMS 0.
+    fake_lan.printer.state["ams"]["ams"][0]["info"] = "11002103"
     reads = LoadedLater()
     reads.loaded = True
     plan = FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=12)], force_colour_match=False)
