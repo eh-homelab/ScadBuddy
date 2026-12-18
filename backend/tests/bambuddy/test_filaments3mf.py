@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -323,8 +324,7 @@ def test_a_sliced_plate_with_no_physical_map_states_no_sides() -> None:
     assert _rack_sides(dict(SLICED_SETTINGS)) == {}
 
 
-#: The rack plate's filament 1 and group 0 lines, which each case below changes.
-_FILAMENT_1 = '<filament id="1" tray_info_idx="GFA00"'
+#: The rack plate's group 0 line, which two of the cases below change.
 _GROUP_0 = '<nozzle id="0" extruder_id="1"'
 
 
@@ -334,7 +334,7 @@ _GROUP_0 = '<nozzle id="0" extruder_id="1"'
         # Group 0 named twice, on two extruders.
         RACK_INFO.replace(_GROUP_0, '<nozzle id="0" extruder_id="2"/>\n    ' + _GROUP_0),
         # Filament 1 names no group.
-        RACK_INFO.replace(' group_id="2"', "", 1),
+        re.sub(r'(<filament id="1" [^>]*?) group_id="\d+"', r"\1", RACK_INFO),
         # Group 0 on an extruder ``physical_extruder_map`` does not name.
         RACK_INFO.replace(_GROUP_0, '<nozzle id="0" extruder_id="3"'),
     ],
