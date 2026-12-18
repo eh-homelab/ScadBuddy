@@ -53,6 +53,7 @@ from scadbuddy.bambuddy.extruders import (
     RACK_SIDE,
     RIGHT,
     VOLUME_TYPE,
+    Side,
     high_flow_warning,
     high_flow_warnings,
     rack_volume_type,
@@ -4601,6 +4602,10 @@ class PlatePlan(BaseModel):
     #: dropped the prime tower, so only then is the slice read for it. ``None`` (a plan
     #: from before it, or one no ``SlotPresets`` saw) reads every multi-slot plate.
     slots_share_a_name: bool | None = None
+    #: The side each slot of a sliced file prints from, as the file states it
+    #: (`filaments3mf.SlicedPlate.sides`): what a LAN start's tray must feed (#8683) when
+    #: the run has no :attr:`PlannedRun.nozzle_plan`. Empty when the file does not say.
+    sides: dict[int, Side] = Field(default_factory=dict)
 
 
 #: A run on the native slicer without Bambu Studio's profiles (a process outside the
@@ -5312,8 +5317,12 @@ async def _plan_sliced(
     nozzle_size = sliced_nozzle_size(profile, prepared, request)
     native_run = prepared.lan_start
     if native_run:
-        # Only a library file is ever sliced (`PrintSource.is_sliced`).
-        assert isinstance(source, LibrarySource)
+        if not isinstance(source, LibrarySource):
+            # Only a library file is ever sliced (`PrintSource.is_sliced`).
+            raise ApiError(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                "a native run was asked to print a sliced file that is not a library file",
+            )
         if prepared.printer_status is None:
             raise ApiError(
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -5388,6 +5397,7 @@ async def _plan_sliced(
                 filaments=queue_filaments(options, request.filament_plan),
                 spools=_spools_by_slot(options, request.filament_plan),
                 chosen=_chosen_ids(request.filament_plan),
+                sides=_sliced_sides(profile, plate_id) if native_run else {},
             )
             for plate_id, options in zip(prepared.plate_ids, per_plate, strict=True)
         ],
@@ -5404,6 +5414,12 @@ async def _plan_sliced(
         lan_start=prepared.lan_start,
         virtual=prepared.virtual,
     )
+
+
+def _sliced_sides(profile: SlicedProfile | None, plate_id: int) -> dict[int, Side]:
+    """The side each slot of a sliced file's ``plate_id`` prints from, as the file states it."""
+    plate = profile.plate(plate_id) if profile is not None else None
+    return dict(plate.sides) if plate is not None else {}
 
 
 def _filament_map(

@@ -30,6 +30,7 @@ from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner
 
 from scadbuddy.bambuddy.dispatch import QueueOutcome
 from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM
+from scadbuddy.bambuddy.extruders import Side
 from scadbuddy.bambuddy.filaments import FilamentPlan, FilamentWarning
 from scadbuddy.bambuddy.models import RackAlgorithm, SlotChoice, VirtualPrinter, VirtualPrinterCa
 from scadbuddy.bambuddy.options import PrintOptions
@@ -275,6 +276,8 @@ class NativeFake(Fake):
         self.run_id = "run-1"
         #: The Bambuddy virtual printer the plan hands the run to (#9494), if any.
         self.virtual: str | None = None
+        #: The side each slot's plates state, as a sliced file's do (`PlatePlan.sides`).
+        self.sides: dict[int, Side] = {}
 
     def _run(self, status: str = "running", **fields: object) -> PrintRun:
         return super()._run(status, **fields).model_copy(update={"id": self.run_id})
@@ -295,7 +298,9 @@ class NativeFake(Fake):
             nozzle_size="0.4",
             copies=self.copies,
             options=PrintOptions(),
-            plates=[PlatePlan(plate_id=plate, plan=PLAN) for plate in self.plates],
+            plates=[
+                PlatePlan(plate_id=plate, plan=PLAN, sides=self.sides) for plate in self.plates
+            ],
             slicer="native" if self.native_slicer else "bambuddy",
             library_queue=self.queue,
             printer=self.printer,
@@ -469,6 +474,7 @@ async def _run(
     sb_spools: TrayReads | None = None,
     run_id: str = "run-1",
     virtual: str | None = None,
+    sides: dict[int, Side] | None = None,
     connect_virtual: ConnectVirtual | None = None,
     settings_store: object | None = None,
     unsandboxed: bool = False,
@@ -492,6 +498,7 @@ async def _run(
     fake.queue_when_busy = queue_when_busy
     fake.run_id = run_id
     fake.virtual = virtual
+    fake.sides = sides or {}
     extra: dict[str, Any] = {} if connect_virtual is None else {"connect_virtual": connect_virtual}
     deps = LanDeps(
         printers=PrinterStore(pg_pool, KEK),
@@ -1224,6 +1231,52 @@ async def test_a_spool_in_no_tray_queues_the_run_until_it_is_loaded(
     # Its first start names the slice and the sliced file, as a busy queue's does.
     [outcome] = fake.outcomes
     assert result.sliced_library_file_id == outcome.sliced_library_file_id
+
+
+@pytest.mark.parametrize(
+    ("side", "refused"),
+    [
+        ("R", "S-12 is not loaded in Fake H2C's right AMS"),
+        ("L", None),
+    ],
+)
+async def test_a_sliced_plates_own_sides_choose_the_tray(
+    client: Client,
+    pg_pool: PgPool,
+    fake_lan: FakeLan,
+    registry_native: str,
+    side: Side,
+    refused: str | None,
+) -> None:
+    """A sliced file's plate says which nozzle each slot prints from, and a run with no
+    nozzle plan of its own maps the slot only to a tray that feeds that side (#8683):
+    S-12 in AMS 0, which feeds the left nozzle on the H2C with no Track Switch, starts
+    a slot sliced for the left and is refused for one sliced for the right."""
+    del as_the_h2c(fake_lan)["fila_switch"]
+    # Without the switch an AMS names its extruder in ``info`` bits 8-11
+    # (`printers/status.py` `_routing`): 1, the left, for AMS 0.
+    fake_lan.printer.state["ams"]["ams"][0]["info"] = "11002103"
+    reads = LoadedLater()
+    reads.loaded = True
+    plan = FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=12)], force_colour_match=False)
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        plan=plan,
+        sb_spools=reads,
+        sides={1: side},
+    )
+    if refused is None:
+        assert run.status == "succeeded", run.error
+        [sent] = fake_lan.project_files()
+        assert sent["ams_mapping"][0] == 0
+    else:
+        assert run.status == "failed"
+        assert run.error is not None and run.error.status == 422
+        assert refused in run.error.detail
+        assert fake_lan.project_files() == []
 
 
 async def test_a_run_waiting_for_a_spool_can_be_stopped_and_blocks_no_other_run(

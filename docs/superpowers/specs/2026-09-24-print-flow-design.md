@@ -228,7 +228,8 @@ own 3MF parser produces:
   say which spool to load and where it is; Stop ends the wait. Off, the run maps each slot
   to the tray it planned, or is refused with a 422 that names a chosen spool in no tray.
   At a start a slot takes only a tray that feeds the nozzle the slice prints it from (the
-  side the 3MF's `filament_map` states, `PlannedRun.nozzle_plan`); a same-colour fallback
+  side the 3MF's `filament_map` states, `PlannedRun.nozzle_plan`, or for a file sliced
+  already the side its plate's nozzle table states, `PlatePlan.sides`); a same-colour fallback
   does too. A spool or colour on the other side counts as not loaded: on, the run waits
   and says "… into the left AMS"; off, the 422 names the side. With the Filament Track
   Switch every tray counts. The run never slices again for the other side: a new slice
