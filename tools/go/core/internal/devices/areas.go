@@ -227,6 +227,18 @@ func (s *Store) Public() []auth.Public {
 			Route:   auth.Route{Class: "public", Template: "/api/v1/devices/pairings/{code}/claim"},
 			Handler: crud.Serve(s.claim, bodyMax),
 		},
+		// Token renewal (renew.go): the token may have gone idle, so each handler checks it
+		// itself, and the signature over a challenge is the proof.
+		{
+			Pattern: "POST /api/v1/devices/renewal-challenge",
+			Route:   auth.Route{Class: "public", Template: "/api/v1/devices/renewal-challenge"},
+			Handler: crud.Serve(s.renewalChallenge, 1<<10),
+		},
+		{
+			Pattern: "POST /api/v1/devices/renewal",
+			Route:   auth.Route{Class: "public", Template: "/api/v1/devices/renewal"},
+			Handler: crud.Serve(s.renew, 1<<10),
+		},
 		device("POST", "/api/v1/devices/heartbeat", s.heartbeat, 1<<10),
 		device("POST", "/api/v1/devices/calls/{id}/events", s.events, 16<<10),
 		device("POST", "/api/v1/devices/calls/{id}/result", s.result, bodyMax),
