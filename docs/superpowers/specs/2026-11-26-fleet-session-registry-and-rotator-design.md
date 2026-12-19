@@ -22,7 +22,14 @@ that loop **(owner)**:
 
 Rate limits are per account, whoever uses it. So the fleet shares ScadBuddy's credential pool
 (`ai_credentials`), through core's interfaces, as all data access does **(owner)**. A cooldown
-the fleet sees also makes ScadBuddy's agent skip that account, and the reverse.
+is shared through a row and through an account (§6.1) **(call, #8209)**:
+- A row of scope `both` is read by both and has one cooldown: a cooldown either side records on
+  it is the row's. The agent's cooldown on such a row ends within an hour (#8587).
+- A cooldown of a `claude_login` row cools every `claude_login` row of its account and
+  organization (`fleet_logins.go` `accountCooling`).
+- The agent's own kinds carry no `account_uuid` (`ai_credentials_account_check` allows one on a
+  `claude_login` row only). So a cooldown does not cross between a fleet-only login and an
+  agent-only row of the same account.
 
 The touched items of a session (issues, PRs, runs, repos and files) are a **server-side**
 concern **(owner)**: #7971 defines them, and the fleet server derives them. The machine service
