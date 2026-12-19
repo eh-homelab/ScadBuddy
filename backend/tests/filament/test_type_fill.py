@@ -4,6 +4,7 @@ and the K values of their linked Bambuddy spools."""
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -1009,6 +1010,64 @@ async def test_a_k_table_read_that_fails_is_a_k_reason_and_the_fields_still_fill
     assert done.filled["nozzle_temp_min"] == 190
     assert done.k_values == []
     assert (done.k_reason or "").startswith("H2C did not give its 0.4 mm K table")
+
+
+@respx.mock
+async def test_the_printers_k_tables_are_read_at_once(
+    filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool, k_tables: FakeKTables
+) -> None:
+    """#10720: each printer's K table is read while the others' are, so one printer that
+    is slow to answer does not hold the next one back. Each read here answers only once
+    the other has started; read one after the other, neither would answer."""
+    first = _h2c(pg_pool)
+    second = _h2c(pg_pool, "TEST00000006721")
+    type_id = _type(types, pg_pool)
+    _presets(types, type_id, ("H2C", "0.4", "GFA05"))
+    started = {str(first): asyncio.Event(), str(second): asyncio.Event()}
+    other = {str(first): str(second), str(second): str(first)}
+
+    async def answer(printer_id: str, _nozzle: str) -> dict[str, Any]:
+        started[printer_id].set()
+        await started[other[printer_id]].wait()
+        return _k_table(_cal(0, "GFA05", "0.020"))
+
+    k_tables.answer = answer
+
+    (done,) = await filler.fill(LINKED, [type_id], actor=ACTOR, refresh=True)
+
+    assert done.k_reason is None
+    assert sorted(str(r.printer_id) for r in done.k_values) == sorted(other)
+
+
+@respx.mock
+async def test_a_fills_k_table_reads_end_at_its_wait(
+    filler: TypeFiller,
+    types: SpoolTypeStore,
+    pg_pool: PgPool,
+    k_tables: FakeKTables,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10720: a printer that never answers is a K reason once the fill's K-table wait
+    (`K_READS_WAIT_S`) ends, and the fields still fill."""
+    _h2c(pg_pool)
+    type_id = _type(types, pg_pool)
+    _presets(types, type_id, ("H2C", "0.4", "GFA05"))
+    monkeypatch.setattr(profile_fill, "K_READS_WAIT_S", 0)
+    never = asyncio.Event()
+
+    async def answer(_printer_id: str, _nozzle: str) -> dict[str, Any]:
+        await never.wait()
+        return {}
+
+    k_tables.answer = answer
+
+    (done,) = await filler.fill(LINKED, [type_id], actor=ACTOR)
+
+    assert done.filled["nozzle_temp_min"] == 190
+    assert done.k_values == []
+    assert (
+        done.k_reason or ""
+    ) == "H2C did not give its 0.4 mm K table: it did not answer within 0 s"
 
 
 @respx.mock
