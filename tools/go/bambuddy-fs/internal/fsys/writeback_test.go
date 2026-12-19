@@ -389,6 +389,33 @@ func TestALookupKeepsANodeNotYetInTheTree(t *testing.T) {
 	}
 }
 
+// go-fuse calls OnForget after it takes the node out of its identity table, so a lookup
+// between the two adds the node back. A lookup after that still answers that node, which
+// go-fuse holds again (#10822). The node is held here under another folder, so the
+// lookup in Top reaches queue.attach, not Top's own child.
+func TestALookupKeepsANodeAddedBackAfterItsForget(t *testing.T) {
+	_, root, top, _, block := queuedLookupSetup(t)
+	defer close(block)
+	ctx := context.Background()
+	var out fuse.EntryOut
+	l, errno := top.tree.view(ctx, top.id, current)
+	if errno != 0 {
+		t.Fatalf("view: %v", errno)
+	}
+	first, _ := top.find(ctx, l, "a.3mf", &out)
+	if first == nil {
+		t.Fatal("no node for the queued write")
+	}
+	first.Operations().(*file).OnForget()
+	if !root.AddChild("held-10822", first, true) {
+		t.Fatal("the node was not added back")
+	}
+	defer root.RmChild("held-10822")
+	if again, errno := top.find(ctx, l, "a.3mf", &out); again != first || errno != 0 {
+		t.Fatalf("lookup after the node was added back: %p %v, want the node %p", again, errno, first)
+	}
+}
+
 // A lookup that loses the race with the upload's finish and then cannot read a current
 // listing answers an error, never an ENOENT the kernel would keep (#10778).
 func TestALookupThatCannotReadAfterTheUploadsFinishAnswersNoENOENT(t *testing.T) {

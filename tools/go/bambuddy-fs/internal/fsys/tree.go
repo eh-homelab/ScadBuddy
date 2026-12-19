@@ -668,12 +668,18 @@ type file struct {
 	queued *entry
 	// forgotten is set once go-fuse drops the node from its tree (OnForget). A node made
 	// for a lookup and not added yet is not forgotten, where Inode.Forgotten says it is.
+	// go-fuse may add the node again after it, so read it through dropped.
 	forgotten atomic.Bool
 }
 
 // OnForget marks the node forgotten, so a later lookup of its queued write makes a new
 // one (queue.attach).
 func (n *file) OnForget() { n.forgotten.Store(true) }
+
+// dropped reports whether go-fuse dropped the node and holds it no more: its OnForget ran,
+// and it has no kernel reference or parent since, as a lookup that adds it back gives it
+// (#10822).
+func (n *file) dropped() bool { return n.forgotten.Load() && n.Forgotten() }
 
 func (n *file) entry() *entry {
 	n.mu.Lock()

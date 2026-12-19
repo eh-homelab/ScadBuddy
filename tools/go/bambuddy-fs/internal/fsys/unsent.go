@@ -669,14 +669,17 @@ func (q *queue) rebase(id int, to api.File) {
 // an earlier lookup made for e that go-fuse has not forgotten (file.OnForget) stays e's
 // node, and is returned in place of n: go-fuse answers a lookup with the live node of an
 // inode number, so n would never be used (#10778). That holds also while the earlier
-// node is not in the tree yet, which Inode.Forgotten counts as forgotten (#10813).
+// node is not in the tree yet, which Inode.Forgotten counts as forgotten (#10813), and
+// once go-fuse has added it again after its OnForget: go-fuse calls OnForget after it
+// takes the node out of its identity table, so a lookup between the two adds it back.
+// So a node is forgotten only while its flag is set and Inode.Forgotten agrees.
 func (q *queue) attach(e *entry, n *file) (*file, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if e.gone {
 		return nil, false
 	}
-	if old := e.node; old != nil && old.StableAttr().Ino == queueIno(e.seq) && !old.forgotten.Load() {
+	if old := e.node; old != nil && old.StableAttr().Ino == queueIno(e.seq) && !old.dropped() {
 		return old, true
 	}
 	e.node = n
