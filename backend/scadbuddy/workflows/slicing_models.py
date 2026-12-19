@@ -77,6 +77,9 @@ class SliceRecordInput(BaseModel):
     #: The status a run reports ``failure`` with (`slicing.failure_status`, Task 13
     #: review M3); None in a history from before it, read by ``refused``.
     failure_status: int | None = None
+    #: The puts of the prepares before the last, never the output's: every record
+    #: deletes their staged objects (#10777).
+    earlier_puts: list[PendingPut] = Field(default_factory=list)
 
 
 class SliceWorkflowResult(BaseModel):
