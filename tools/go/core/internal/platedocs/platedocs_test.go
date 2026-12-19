@@ -354,3 +354,23 @@ func TestAMeshThatFailsItsCheckBeforeAByteIsAProblem(t *testing.T) {
 		t.Fatalf("got %d %q, cache %q", rec.Code, rec.Body.String(), rec.Header().Get("Cache-Control"))
 	}
 }
+
+func TestAMeshThatFailsItsCheckAfterItsFirstChunkIsCutShortOfItsLength(t *testing.T) {
+	name := "plate_mesh-" + strings.Repeat("fe", 32)
+	blobs := &fakeBlobs{
+		rows: map[string][]byte{name: []byte("onetwo")},
+		open: &chunks{parts: [][]byte{[]byte("one"), []byte("two")}, err: blobstore.ErrBlobMismatch},
+	}
+	rec := serve(blobs, nil, "/api/v1/plate-meshes/"+name)
+	// The status and headers went with the first chunk; the held last chunk never did, so the
+	// body is shorter than its Content-Length and the browser keeps none of it.
+	if rec.Code != http.StatusOK || rec.Body.String() != "one" {
+		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Length"); got != "6" {
+		t.Errorf("content length %q", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "immutable") {
+		t.Errorf("cache control %q", got)
+	}
+}
