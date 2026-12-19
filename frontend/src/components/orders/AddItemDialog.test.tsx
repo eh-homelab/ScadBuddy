@@ -1,8 +1,10 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
+import type { LibrarySearch } from '../../api/types'
 import { BOOKMARK_SLUG, DOLLHOUSE_SLUG, MAZE_SLUG, outputs as fixtureOutputs } from '../../mocks/fixtures'
 import { addMockOutput, resetMockState } from '../../mocks/handlers'
+import { setLibrarySearchServed } from '../../mocks/features/librarySearch'
 import { ORDER_ACCEPTED, ORDER_DRAFT } from '../../mocks/features/orders/state'
 import { choose } from '../../test/select'
 import { renderPage } from '../../test/utils'
@@ -66,6 +68,37 @@ describe('AddItemDialog (#4251)', () => {
     expect(add).toHaveBeenCalledWith(ORDER_DRAFT, { library_file_id: 120, quantity: 3 })
     const order = await api.order(ORDER_DRAFT)
     expect(order.items.find((i) => i.kind === 'library_file')?.library_file).toEqual({ id: 120, filename: 'drawer-label.3mf', library: 'bambuddy' })
+  })
+
+  it('offers only unsliced 3MFs from the library, on the ranked search and on the name-only one (#10791)', async () => {
+    async function offered() {
+      const { user, unmount } = renderPage(<AddItemDialog open orderId={ORDER_DRAFT} onAdded={() => {}} onClose={() => {}} />)
+      const dialog = screen.getByRole('dialog', { name: 'Add item' })
+      await user.click(within(dialog).getByRole('button', { name: 'Library file' }))
+      await user.type(within(dialog).getByLabelText('Library file'), 'keychain')
+      const results = await within(dialog).findByRole('listbox', { name: 'Library files' })
+      await within(results).findByRole('option', { name: 'keychain-reagan.3mf' })
+      const names = within(results).getAllByRole('option').map((option) => option.getAttribute('aria-label'))
+      unmount()
+      return names
+    }
+    // The ranked search: the mocked library holds keychain-reagan.3mf, -2.3mf and .gcode.3mf.
+    const ranked = await offered()
+    expect(ranked).toEqual(expect.arrayContaining(['keychain-reagan.3mf', 'keychain-reagan-2.3mf']))
+    expect(ranked).not.toContain('keychain-reagan.gcode.3mf')
+
+    // The name-only search, answering every type it holds: the picker keeps the 3MF only.
+    setLibrarySearchServed(false)
+    const sample = await api.searchLibrary({ q: 'keychain', all: true })
+    const hit = sample.files?.find((file) => file.id === 140)
+    if (!hit) throw new Error('the mocked library has no keychain-reagan.3mf')
+    const files = [
+      hit,
+      { ...hit, id: 9001, filename: 'keychain-reagan.stl', file_type: 'stl' },
+      { ...hit, id: 9002, filename: 'keychain-sliced.gcode.3mf', file_type: 'gcode.3mf' },
+    ]
+    vi.spyOn(api, 'searchLibrary').mockResolvedValue({ ...sample, files, total: files.length } satisfies LibrarySearch)
+    expect(await offered()).toEqual(['keychain-reagan.3mf'])
   })
 
   it('adds a past print, filtered by printer, status and name (#4777)', async () => {

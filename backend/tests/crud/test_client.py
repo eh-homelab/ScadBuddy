@@ -194,11 +194,20 @@ async def test_5xx_and_connect_errors_retry_with_the_same_key() -> None:
 
 async def test_a_persistent_5xx_stops_at_the_deadline() -> None:
     script = Script(problem(500))
-    client, _ = make(script, budget=0.2)
-    started = time.monotonic()
+    clock = FakeClock()
+    client = CrudClient(
+        "http://api",
+        "render",
+        ServiceAuth(Source()),
+        transport=httpx.MockTransport(script),
+        unavailable_budget=0.2,
+        backoff=0.01,
+        clock=clock,
+        sleep=clock.sleep,
+    )
     with pytest.raises(CrudUnavailableError):
         await client.request("GET", PATH)
-    assert 0.2 <= time.monotonic() - started < 1.0
+    assert clock.now == pytest.approx(0.2)
     assert 2 <= len(script.requests) <= 25
 
 

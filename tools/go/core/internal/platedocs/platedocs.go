@@ -108,6 +108,9 @@ type Blobs interface {
 	// Read is blob key's bytes, at most limit of them (ErrTooLarge past it); found is
 	// false when no row or object names key.
 	Read(ctx context.Context, key string, limit int64) (data []byte, found bool, err error)
+	// Open is blob key's bytes as a stream, checked as they are read, and their size; the
+	// errors and found are Read's.
+	Open(ctx context.Context, key string, limit int64) (body io.ReadCloser, size int64, found bool, err error)
 	// Touch marks each of keys read now and answers how many of them have a row.
 	Touch(ctx context.Context, keys []string) (int, error)
 }
@@ -191,7 +194,7 @@ func (h *handler) mesh(w http.ResponseWriter, r *http.Request) {
 		writeCode(w, r, meshNotFound, "")
 		return
 	}
-	body, found, err := h.blobs.Read(r.Context(), name, MeshLimit)
+	body, size, found, err := h.blobs.Open(r.Context(), name, MeshLimit)
 	switch {
 	case errors.Is(err, ErrTooLarge):
 		writeCode(w, r, meshTooLarge, "")
@@ -203,15 +206,51 @@ func (h *handler) mesh(w http.ResponseWriter, r *http.Request) {
 		writeCode(w, r, meshNotFound, "")
 		return
 	}
+	defer body.Close()
 	if _, err := h.blobs.Touch(r.Context(), []string{name}); err != nil {
 		failed(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", meshMediaType)
-	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-	if _, err := w.Write(body); err != nil {
+	if wrote, err := sendChecked(w, body); err != nil {
+		if !wrote {
+			w.Header().Del("Content-Length")
+			w.Header().Del("Cache-Control")
+			failed(w, r, err)
+			return
+		}
 		slog.WarnContext(r.Context(), "a plate mesh's answer was cut short", "error", err.Error())
+	}
+}
+
+// sendChecked copies body to w and holds each chunk back until the next read succeeds, so a
+// read that fails at the end (blobstore.ErrBlobMismatch is told only there) sends none of the
+// last chunk: the answer falls short of its Content-Length, and the browser keeps no wrong
+// bytes. wrote says whether any byte was sent.
+func sendChecked(w io.Writer, body io.Reader) (wrote bool, err error) {
+	buf := make([]byte, 64<<10)
+	var held []byte
+	for {
+		n, err := body.Read(buf)
+		if err != nil && err != io.EOF {
+			return wrote, err
+		}
+		if len(held) > 0 {
+			if _, err := w.Write(held); err != nil {
+				return true, err
+			}
+			wrote = true
+		}
+		held = append(held[:0], buf[:n]...)
+		if err == io.EOF {
+			if len(held) > 0 {
+				_, err := w.Write(held)
+				return true, err
+			}
+			return wrote, nil
+		}
 	}
 }
 
@@ -321,7 +360,7 @@ func (h *handler) make(w http.ResponseWriter, r *http.Request, key string, sourc
 	var out struct {
 		Key string `json:"key"`
 	}
-	if err := json.Unmarshal(result, &out); err != nil {
+	if err := json.Unmarshal(result, &out); err != nil || out.Key == "" {
 		slog.ErrorContext(r.Context(), "a plate document's make answered no key", "workflow_id", write.WorkflowID, "bytes", len(result))
 		httpx.WriteProblem(w, r, &httpx.Problem{Status: http.StatusInternalServerError, Detail: "Making the plate document failed."})
 		return false

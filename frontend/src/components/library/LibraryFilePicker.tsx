@@ -163,6 +163,18 @@ export function LibraryFilePicker({
   const [loadingMore, setLoadingMore] = useState(false)
   const choosing = useRef(false)
   const [checkingRecent, setCheckingRecent] = useState(false)
+  // A Recent file's read answers late: it chooses nothing once the picker is gone or the caller chose another file.
+  const mounted = useRef(true)
+  const chosenNow = useRef(chosen?.id ?? null)
+  useEffect(() => {
+    chosenNow.current = chosen?.id ?? null
+  }, [chosen?.id])
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   // Once core says it does not serve the ranked search, this picker asks Python only.
   const nameOnly = useRef(false)
   // The open "Show more" read, aborted when the search changes or the picker goes.
@@ -298,12 +310,14 @@ export function LibraryFilePicker({
     if (fromRecent) {
       choosing.current = true
       setCheckingRecent(true)
+      const before = chosenNow.current
       const there = await recentStillThere(row.file).finally(() => {
         choosing.current = false
         setCheckingRecent(false)
       })
+      if (!there) forgetRecent(row.file.id)
+      if (!mounted.current || chosenNow.current !== before) return
       if (!there) {
-        forgetRecent(row.file.id)
         setRecent(readRecent())
         setLeftRecent(row.file.filename)
         return

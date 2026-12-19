@@ -37,6 +37,19 @@ describe('the library file picker’s rules (#7337)', () => {
     expect(localMatches(row, ['pets', 'dog'])).toBeNull()
   })
 
+  it("folds case as Python's casefold does, with spans over the name's own code points (#10791)", () => {
+    const row = file(1, 'Straße.3mf', ['ΣΟΦΟΣ'])
+    // `straße` and `strasse` match each other, as Python's name-only search finds them.
+    expect(localMatches(row, ['strasse'])).toEqual([{ field: 'name', index: 0, start: 0, end: 6 }])
+    expect(localMatches(file(2, 'strasse.3mf', []), ['STRAẞE'])).toEqual([{ field: 'name', index: 0, start: 0, end: 7 }])
+    // Half of `ß`'s fold is a span over the whole `ß`.
+    expect(localMatches(row, ['as'])).toEqual([{ field: 'name', index: 0, start: 3, end: 5 }])
+    expect(localMatches(row, ['σοφος'])).toEqual([{ field: 'path', index: 0, start: 0, end: 5 }])
+    expect(localMatches(row, ['σοφος'.replace(/σ$/, 'ς')])).not.toBeNull()
+    expect(localMatches(file(3, 'ﬁle.3mf', []), ['file'])).toEqual([{ field: 'name', index: 0, start: 0, end: 3 }])
+    expect(localMatches(file(4, 'ılık.3mf', []), ['ilik'])).toBeNull()
+  })
+
   it("splits a word on Python's separators, as the name-only search does", () => {
     const row = file(1, 'drawer-label.3mf', [])
     expect(localMatches(row, ['drawer_label'])).toEqual([
