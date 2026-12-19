@@ -85,8 +85,13 @@ function Editor({
 }) {
   // The plate the person chose, while the host still names the plate it named then.
   const [chosen, setChosen] = useState({ first: firstPlate, plate: firstPlate })
-  const plate = chosen.first === firstPlate ? chosen.plate : firstPlate
   const selection = useSelection(capabilities)
+  if (chosen.first !== firstPlate) {
+    // The host named another plate: show it, with nothing of the last one selected.
+    setChosen({ first: firstPlate, plate: firstPlate })
+    selection.clear()
+  }
+  const plate = chosen.first === firstPlate ? chosen.plate : firstPlate
   const pending = usePendingOps()
   const objects = useMemo(() => plateObjects(doc, plate), [doc, plate])
   const showPlate = (at: number) => {
