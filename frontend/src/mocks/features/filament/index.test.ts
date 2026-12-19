@@ -44,7 +44,7 @@ import {
   type SpoolPatch,
   type SpoolTypeCreate,
 } from '../../../api/filament'
-import { resetMockState } from '../../handlers'
+import { mockSettings, resetMockState, setMockSettings } from '../../handlers'
 import { seedHomeReturn } from './index'
 import { B, H2C, IT, L, LK, M, SENSOR, spoolId, T, TAG } from './seed'
 
@@ -274,6 +274,26 @@ describe('the filament mocks', () => {
     expect(await refusal(archiveSpool(spoolId(2), { archived: false, reason: 'finished' }))).toMatchObject({ status: 422 })
     expect(await refusal(archiveSpool(spoolId(2), { archived: true, reason: 'damaged', final_reading_g: 100 }))).toMatchObject({ status: 422, code: 'reading_below_empty' })
     expect((await getSpool(spoolId(2))).archived_at).toBeNull()
+  })
+
+  it('archives a spool a scale reading leaves finished, while the setting is on (#9437, #10850)', async () => {
+    // Spool 1's insert weighs 250 g: a reading of 252 g leaves 2 g, within the finished 5 g.
+    const weighed = await addSpoolEvent(spoolId(1), { kind: 'weighed', source: 'scale', reading_g: 252 })
+    expect(weighed.grams_after).toBe(2)
+    const spool = await getSpool(spoolId(1))
+    expect(spool.archived_at).not.toBeNull()
+    expect(spool.grams_left).toBe(0)
+    const events = await listSpoolEvents(spoolId(1))
+    expect(events.slice(-3).map((one) => one.kind)).toEqual(['weighed', 'non_print_waste', 'archived'])
+    expect(events.at(-1)).toMatchObject({ actor: 'system:auto-archive', data: { reason: 'finished', final_filament_g: 2, auto: true, trigger: { kind: 'weighed', event_id: weighed.id } } })
+    // Grams typed by hand, more than the setting, or the setting off: no archive.
+    await addSpoolEvent(spoolId(2), { kind: 'weighed', grams: 1 })
+    expect((await getSpool(spoolId(2))).archived_at).toBeNull()
+    await addSpoolEvent(spoolId(4), { kind: 'weighed', source: 'scale', reading_g: 280 })
+    expect((await getSpool(spoolId(4))).archived_at).toBeNull()
+    setMockSettings({ ...mockSettings(), filament_auto_archive_empty: false })
+    await addSpoolEvent(spoolId(4), { kind: 'weighed', source: 'scale', reading_g: 250 })
+    expect((await getSpool(spoolId(4))).archived_at).toBeNull()
   })
 
   describe('non-print waste (#7167): the mocks book it as the backend does', () => {
