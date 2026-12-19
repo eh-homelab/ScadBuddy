@@ -166,17 +166,77 @@ describe('LibraryFilePicker (#7337)', () => {
     expect(first).toHaveFocus()
   })
 
-  it('shows the first files of a name-only search and how many more there are', async () => {
+  it('shows the first files of a name-only search, and says more match when the server cut its answer', async () => {
     setLibrarySearchServed(false)
     const sample = await api.searchLibrary({ q: 'drawer', all: true })
     const hit = sample.files?.[0]
     if (!hit) throw new Error('the mocked library has no drawer file')
     const files = Array.from({ length: 12 }, (_, index) => ({ ...hit, id: 1000 + index, filename: `part-${index}.3mf` }))
-    vi.spyOn(api, 'searchLibrary').mockResolvedValue({ ...sample, query: 'part', files, total: 12 } satisfies LibrarySearch)
+    vi.spyOn(api, 'searchLibrary').mockResolvedValue({ ...sample, query: 'part', files, total: 40 } satisfies LibrarySearch)
     const { user, field } = draw()
     await user.type(field, 'part')
     expect(within(await section('Best matches')).getAllByRole('option')).toHaveLength(8)
-    expect(screen.getByText('4 more; narrow the search.')).toBeInTheDocument()
+    expect(screen.getByText('More files match; narrow the search.')).toBeInTheDocument()
+  })
+
+  it('says nothing more matches when the name-only search answered every hit, some of them filtered out', async () => {
+    setLibrarySearchServed(false)
+    const sample = await api.searchLibrary({ q: 'drawer', all: true })
+    const hit = sample.files?.[0]
+    if (!hit) throw new Error('the mocked library has no drawer file')
+    const files = [
+      ...Array.from({ length: 3 }, (_, index) => ({ ...hit, id: 1000 + index, filename: `part-${index}.3mf` })),
+      ...Array.from({ length: 9 }, (_, index) => ({ ...hit, id: 2000 + index, filename: `part-${index}.step`, file_type: 'step' })),
+    ]
+    vi.spyOn(api, 'searchLibrary').mockResolvedValue({ ...sample, query: 'part', files, total: files.length } satisfies LibrarySearch)
+    const { user, field } = draw({ types: ['3mf'] })
+    await user.type(field, 'part')
+    expect(within(await section('Best matches')).getAllByRole('option')).toHaveLength(3)
+    expect(screen.queryByText(/narrow the search/)).not.toBeInTheDocument()
+  })
+
+  it('drops a Recent file that is gone from the library when it is chosen', async () => {
+    const first = draw()
+    await first.user.type(first.field, 'keychain')
+    await first.user.click(within(await section('Best matches')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    first.unmount()
+
+    vi.spyOn(api, 'getLibraryFile').mockRejectedValue(new ApiError(404, 'Not Found'))
+    const second = draw()
+    await second.user.click(within(await section('Recent')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('keychain-reagan.3mf is no longer in this library, so it left Recent.')
+    expect(second.onChoose).not.toHaveBeenCalled()
+    expect(screen.queryByRole('group', { name: 'Recent' })).not.toBeInTheDocument()
+  })
+
+  it('drops a Recent file whose id names another file in this library', async () => {
+    const first = draw()
+    await first.user.type(first.field, 'keychain')
+    await first.user.click(within(await section('Best matches')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    first.unmount()
+
+    const real = await api.getLibraryFile(140)
+    vi.spyOn(api, 'getLibraryFile').mockResolvedValue({ ...real, filename: 'something-else.3mf' })
+    const second = draw()
+    await second.user.click(within(await section('Recent')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('left Recent')
+    expect(second.onChoose).not.toHaveBeenCalled()
+  })
+
+  it('leaves / to an open dialog the picker is not in', async () => {
+    const { user, field } = draw()
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    const button = document.createElement('button')
+    dialog.append(button)
+    document.body.append(dialog)
+    try {
+      button.focus()
+      await user.keyboard('/')
+      expect(field).not.toHaveFocus()
+    } finally {
+      dialog.remove()
+    }
   })
 
   it('folds the list away once the caller holds the choice', async () => {

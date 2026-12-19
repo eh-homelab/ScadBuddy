@@ -246,6 +246,15 @@ export function rememberRecent(file: LibraryPick): void {
   }
 }
 
+/** Takes one file out of Recent. */
+export function forgetRecent(id: number): void {
+  try {
+    window.localStorage.setItem(RECENT_KEY, JSON.stringify(readRecent().filter((row) => row.id !== id)))
+  } catch {
+    // Storage blocked or full: Recent keeps the file.
+  }
+}
+
 export function forgetRecentForTests(): void {
   window.localStorage.removeItem(RECENT_KEY)
 }

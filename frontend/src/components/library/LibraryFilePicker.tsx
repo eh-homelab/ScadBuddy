@@ -9,6 +9,7 @@ import {
   foldPath,
   fromNameHit,
   fromRanked,
+  forgetRecent,
   fromSuggestion,
   localMatches,
   parseQuery,
@@ -64,6 +65,21 @@ async function stillThere(file: ChosenFile): Promise<FileCheck> {
   }
 }
 
+/**
+ * A Recent file is still the file it was: read by id, with the same name. A file deleted
+ * since, or one of the other library (its ids are another set), is not; a failed read says
+ * nothing of it.
+ */
+async function recentStillThere(file: LibraryPick): Promise<boolean> {
+  try {
+    const entry = await api.getLibraryFile(file.id)
+    return entry.filename === file.filename
+  } catch (caught) {
+    if (caught instanceof ApiError && caught.status === 404) return false
+    return true
+  }
+}
+
 function asPick(file: LibraryFileSuggestion | LibraryPick): LibraryPick {
   return 'file_type' in file ? file : fromSuggestion(file)
 }
@@ -73,8 +89,6 @@ interface Found {
   key: string
   rows: PickRow[]
   next: string | null
-  /** How many files Python's name-only search matched, of every type it was asked for, before the picker's own filters. */
-  total: number
   /** Python's name-only search matched more files than it answered. */
   truncated: boolean
   /** Python's name-only search answered. */
@@ -141,6 +155,8 @@ export function LibraryFilePicker({
   const [expanded, setExpanded] = useState(false)
   const [scoped, setScoped] = useState(true)
   const [recent, setRecent] = useState<LibraryPick[]>(readRecent)
+  // The name of a Recent file found gone when chosen.
+  const [leftRecent, setLeftRecent] = useState<string | null>(null)
   const [found, setFound] = useState<Found | null>(null)
   const [error, setError] = useState<{ key: string; message: string } | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -177,7 +193,7 @@ export function LibraryFilePicker({
           controller.signal,
         )
         if (page.served) {
-          return { key, rows: page.items.map((hit) => ({ file: fromRanked(hit), matches: hit.matches })), next: page.next_cursor, total: 0, truncated: false, nameOnly: false }
+          return { key, rows: page.items.map((hit) => ({ file: fromRanked(hit), matches: hit.matches })), next: page.next_cursor, truncated: false, nameOnly: false }
         }
         nameOnly.current = true
       }
@@ -191,7 +207,7 @@ export function LibraryFilePicker({
         .map(fromNameHit)
         .filter((file) => passes(file, askedTypes, asked.printed) && (folderId === undefined || file.folder_id === folderId))
         .map((file) => ({ file, matches: localMatches(file, words) ?? [] }))
-      return { key, rows, next: null, total: result.total ?? rows.length, truncated: (result.total ?? 0) > (result.files ?? []).length, nameOnly: true }
+      return { key, rows, next: null, truncated: (result.total ?? 0) > (result.files ?? []).length, nameOnly: true }
     }
     ask().then(
       (answer) => {
@@ -269,8 +285,15 @@ export function LibraryFilePicker({
   const failed = error !== null && error.key === key ? error.message : null
   const searching = typed.words.length > 0 && !noType && failed === null && current === null
 
-  function choose(row: PickRow) {
+  async function choose(row: PickRow, fromRecent = false) {
     if (disabled) return
+    if (fromRecent && !(await recentStillThere(row.file))) {
+      forgetRecent(row.file.id)
+      setRecent(readRecent())
+      setLeftRecent(row.file.filename)
+      return
+    }
+    setLeftRecent(null)
     rememberRecent(row.file)
     setRecent(readRecent())
     setExpanded(false)
@@ -278,11 +301,14 @@ export function LibraryFilePicker({
   }
 
   // `/` anywhere outside a field focuses the search; with two pickers on the page, the first one takes it.
+  // A `/` inside a dialog the picker is not in is the dialog's.
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
       const target = event.target as HTMLElement | null
       if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return
+      const dialog = target?.closest?.('[role="dialog"], [role="alertdialog"]')
+      if (dialog && !dialog.contains(fieldRef.current)) return
       event.preventDefault()
       fieldRef.current?.focus()
     }
@@ -355,7 +381,7 @@ export function LibraryFilePicker({
                 size="sm"
                 variant="outline"
                 disabled={disabled}
-                onClick={() => goneShown.replacement && choose({ file: fromSuggestion(goneShown.replacement), matches: [] })}
+                onClick={() => goneShown.replacement && void choose({ file: fromSuggestion(goneShown.replacement), matches: [] })}
               >
                 Use the new copy
               </Button>
@@ -437,7 +463,7 @@ export function LibraryFilePicker({
                       aria-describedby={about}
                       className="cursor-pointer items-start gap-3 py-2"
                       onMouseDown={(event) => event.preventDefault()}
-                      onSelect={() => choose(row)}
+                      onSelect={() => void choose(row, section.id === 'recent')}
                     >
                       <Thumb file={row.file} />
                       <div className="min-w-0 flex-1" id={about}>
@@ -453,6 +479,11 @@ export function LibraryFilePicker({
       </Command>
       {open && (
         <>
+          {leftRecent !== null && (
+            <p role="status" className="text-[13px] text-warn">
+              {leftRecent} is no longer in this library, so it left Recent.
+            </p>
+          )}
           {failed !== null ? (
             <div className="flex items-center justify-between gap-2">
               <p role="alert" className="text-[13px] text-warn">
@@ -604,7 +635,7 @@ function RowText({ file, matches, telling }: { file: LibraryPick; matches: reado
           </span>
         )}
         {matchedTags.map(({ tag, index }) => (
-          <span key={tag} className="rounded border px-1">
+          <span key={index} className="rounded border px-1">
             <Marked text={tag} spans={of('tags', index)} />
           </span>
         ))}

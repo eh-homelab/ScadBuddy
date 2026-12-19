@@ -294,10 +294,11 @@ same way, `vite.config.ts`).
 - The library file picker (#7337): `components/library/LibraryFilePicker.tsx` chooses a library file
   for Import print, Open a mesh as a model, Add order item, a storefront listing's file, a flow's
   `library_file` field and Associate; the caller owns the dialog. A combobox on the shadcn `Command` (cmdk:
-  the arrows move, Enter chooses; `/` focuses it) over "Suggested" (the caller's `suggested`), "Recent" (the files chosen
-  in any picker, `localStorage` `RECENT_KEY`, which `vitest.setup.ts` clears) and "Best matches" (the
+  the arrows move, Enter chooses; `/` focuses it, except inside a dialog the picker is not in) over "Suggested" (the caller's `suggested`), "Recent" (the files chosen
+  in any picker, `localStorage` `RECENT_KEY`, which `vitest.setup.ts` clears; a Recent file is read again when chosen, and one
+  gone or whose id names another file leaves Recent, `recentStillThere`) and "Best matches" (the
   ranked search, paged by its cursor; on `served: false` Python's name-only search, with the matches
-  found on the client). `components/library/libraryPick.ts` holds the rules: `LibraryPick` (a row
+  found on the client, and "More files match" only when that search answered fewer files than it matched). `components/library/libraryPick.ts` holds the rules: `LibraryPick` (a row
   from any source), `parseQuery` (`type:3mf`, `type:stl`, `type:sliced`, `printed`, `-printed`; the
   chips edit the same terms), `tellingFolders` and `foldPath` (the folder that tells same-name rows
   apart is bold, the rest of the middle folds into "…"). Props: `keep`, `types`, `suggested`,
