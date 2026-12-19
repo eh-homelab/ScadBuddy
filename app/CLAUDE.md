@@ -145,8 +145,9 @@ the renewal routes, with a phone paired again after the app update (an older pai
 5. On a core with no renewal routes (or on the SSO host without their `Exact` paths), do step 4
    again. The retry logs `device.renew step=Refused`, and the link opens with the old token.
    The token's 401 then renews again and is refused, and the phone says its pairing ended
-   (`DeviceLink` `Ended` sets `renewOwedRefused`, and the `Refused` branch clears it). The
-   phone never stays paired with no link.
+   (the retry's `Refused` branch clears `renewOwed`, so `DeviceLink` `Ended` renews with
+   `refused: true`, and `RefusalEnds` ends the pairing). The phone never stays paired with no
+   link.
 
 ## The published APK
 
