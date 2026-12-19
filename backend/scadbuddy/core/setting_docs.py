@@ -668,7 +668,8 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Finished spool has at most, grams",
             "Archiving a spool as finished with more filament than this on it says so first;"
             " archiving one for any other reason with this much or less asks whether it is"
-            " finished. Nothing is refused.",
+            " finished. Nothing is refused. With \"Archive empty spools\" on, a scale reading"
+            " that leaves this much or less archives the spool.",
         ),
         "filament_default_cost_per_kg": SettingDoc(
             "Default cost per kg",
@@ -753,6 +754,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "On, a spool whose filament reaches 0 g, or that is archived, adds its type to the"
             " shopping list, with a note that names the spool. Nothing is added while an item"
             " for that type is still to buy. It orders nothing.",
+        ),
+        "filament_auto_archive_empty": SettingDoc(
+            "Archive empty spools",
+            "On, a scale reading that leaves a spool with no more filament than \"Finished spool"
+            " has at most\" archives it as finished, with its closing, as the Archive button"
+            " does. A restored spool stays open until it is weighed again.",
         ),
         "filament_preset_mirror": SettingDoc(
             "Copy presets to Bambuddy",
