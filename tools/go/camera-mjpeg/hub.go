@@ -101,30 +101,30 @@ func (h *Hub) Join(printer string) (*feed, uint64, func(), error) {
 	if h.closed {
 		return nil, 0, nil, ErrClosed
 	}
-	f := h.feeds[printer]
-	var seq uint64
-	if f != nil {
-		var ok bool
-		if seq, ok = f.add(h.cfg.Viewers); !ok {
-			if !f.over() {
-				return nil, 0, nil, ErrBusy
-			}
-			// A feed that is stopping takes no viewer; a new one replaces it.
-			f = nil
+	if f := h.feeds[printer]; f != nil {
+		if seq, ok := f.add(h.cfg.Viewers); ok {
+			return f, seq, h.release(f), nil
 		}
-	}
-	if f == nil {
-		if h.running >= h.cfg.Printers {
-			return nil, 0, nil, ErrFull
-		}
-		f = h.start(printer)
-		// Its first frame may already be out, so seq stays 0 and the viewer gets that frame.
-		if _, ok := f.add(h.cfg.Viewers); !ok {
+		if !f.over() {
 			return nil, 0, nil, ErrBusy
 		}
+		// A feed that is stopping takes no viewer; a new one replaces it.
 	}
+	if h.running >= h.cfg.Printers {
+		return nil, 0, nil, ErrFull
+	}
+	f := h.start(printer)
+	if _, ok := f.add(h.cfg.Viewers); !ok {
+		return nil, 0, nil, ErrBusy
+	}
+	// The new feed's first frame may already be out: the viewer waits from 0, so it gets it.
+	return f, 0, h.release(f), nil
+}
+
+// release is the call a viewer of f makes once, when it goes.
+func (h *Hub) release(f *feed) func() {
 	var once sync.Once
-	return f, seq, func() { once.Do(func() { f.leave(h.timing.Linger) }) }, nil
+	return func() { once.Do(func() { f.leave(h.timing.Linger) }) }
 }
 
 // Transcoding is how many transcoders run now, a stopping one included.
