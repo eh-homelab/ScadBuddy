@@ -24,11 +24,13 @@ const EVENT: Record<OrderMail['event'], string> = {
 }
 
 function State({ mail, now }: { mail: OrderMail; now: number }) {
+  // ScadBuddy knows only that the shop's mail server took the mail, not that it arrived:
+  // a bounce goes back to the sender's mailbox (#9814).
   if (mail.sent_at) {
     return (
-      <>
-        Sent <When at={mail.sent_at} />
-      </>
+      <span title="A bounce goes to the sender's mailbox, so this list cannot show one.">
+        Handed to the mail server <When at={mail.sent_at} />
+      </span>
     )
   }
   if (mail.failed_at) return <span className="text-warn">Failed: {mail.last_error ?? 'no reason was given'}</span>
@@ -55,7 +57,7 @@ function State({ mail, now }: { mail: OrderMail; now: number }) {
 
 /**
  * #5283 (storefront spec §5.7) — the mail the shop's own server sends an order's customer:
- * each one's event, address and state (queued, sent, failed with the error, or waiting for its
+ * each one's event, address and state (queued, handed to the mail server, failed with the error, or waiting for its
  * next try), newest first. Never a body, a link or a token: the page cannot read them. A note
  * says when the shop's mail server is not set up, a host or a sender address missing (nothing is sent), and shows the server's last
  * error when it has one. Everything shown is text.
