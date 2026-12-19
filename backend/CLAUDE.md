@@ -214,7 +214,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   writes; tests `tests/test_plate_ops.py`; `library/plate_edits.py` is the `library` activity
   `plate_edit_save`, which applies them to an output's or a library file's document and saves
   the result as a new output under the id the caller names, with the rule and unknown-setting
-  warnings; tests `tests/test_plate_edits.py`), `glb.py`, `thumbnail.py` (numpy
+  warnings, and gives an order item a revision naming it only when the body names the item;
+  tests `tests/test_plate_edits.py`), `glb.py`, `thumbnail.py` (numpy
   rasteriser for plate cover images), `plate.py`/`plate_profiles.py`, `plate_rules.py`
   (Bambu Studio's by-object rules as warnings, each with its source line at the pinned
   tag, and `clearances_for`, a printer's clearances from the image's profile tree, else

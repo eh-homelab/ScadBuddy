@@ -3,24 +3,32 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from temporalio.exceptions import ApplicationError
 
 from scadbuddy.library.outputs import OutputStore
 from scadbuddy.library.plate_edits import (
+    ITEM_NOT_FOUND,
     MODEL_NOT_FOUND,
     OP_REFUSED,
     SLUG_REQUIRED,
     EditInput,
     EditOutput,
+    Revise,
     _result,
+    order_revision,
     rule_warnings,
     save_edit,
 )
+from scadbuddy.orders.component import OrdersComponent
+from scadbuddy.orders.lifecycle import LifecycleError
+from scadbuddy.orders.models import Actor
+from scadbuddy.payments.component import PaymentsComponent
 from scadbuddy.render.job_models import Job, now
 from scadbuddy.render.plate_document import PlateDocument, read_document
 from tests.support.plate_document_fixtures import declared_objects
@@ -42,6 +50,21 @@ async def _no_native() -> None:
 
 def _exists(slug: str) -> bool:
     return slug == "coaster"
+
+
+#: Each revision `_revised` was asked for: (item, output, actor).
+REVISED: list[tuple[str, str, str]] = []
+
+
+async def _revised(item_id: str, output_id: str, actor: str) -> None:
+    REVISED.append((item_id, output_id, actor))
+
+
+@pytest.fixture(autouse=True)
+def _no_revisions() -> Iterator[None]:
+    REVISED.clear()
+    yield
+    REVISED.clear()
 
 
 async def _source(outputs: OutputStore, tmp_path: Path) -> str:
@@ -71,7 +94,7 @@ async def _save(
     body = EditInput.model_validate(
         {"output_id": uuid.uuid4().hex, "source": source, "ops": list(ops), **more}
     )
-    return await save_edit(body, outputs, _no_native, _exists)
+    return await save_edit(body, outputs, _no_native, _exists, _revised)
 
 
 async def test_an_edit_is_a_new_output_and_the_source_does_not_change(
@@ -127,9 +150,9 @@ async def test_a_save_sent_again_answers_the_output_it_wrote(
         }
     )
 
-    first = await save_edit(body, outputs, _no_native, _exists)
+    first = await save_edit(body, outputs, _no_native, _exists, _revised)
     written = await _model(outputs, first.output_id)
-    again = await save_edit(body, outputs, _no_native, _exists)
+    again = await save_edit(body, outputs, _no_native, _exists, _revised)
 
     assert again == first
     assert await _model(outputs, first.output_id) == written
@@ -196,3 +219,79 @@ def test_objects_too_close_by_object_are_a_rule_warning() -> None:
     ]
     assert sorted(warnings[0].objects) == ["o1", "o2"]
     assert rule_warnings(doc, read.meshes, None) == []
+
+
+async def test_an_order_item_gets_a_revision_only_when_named(
+    outputs: OutputStore, tmp_path: Path
+) -> None:
+    source = await _source(outputs, tmp_path)
+    op = {"op": "drop_to_bed", "ids": ["o1"]}
+
+    plain = await _save(outputs, {"output_id": source}, op)
+    assert REVISED == []
+
+    named = await _save(
+        outputs, {"output_id": source}, op, order_item_id="item-1", actor="person@example"
+    )
+    assert [("item-1", named.output_id, "person@example")] == REVISED
+    assert named.output_id != plain.output_id
+
+
+class _Lifecycle:
+    def __init__(self, refusal: LifecycleError | None = None) -> None:
+        self.calls: list[tuple[str, str, Actor, str]] = []
+        self.refusal = refusal
+
+    def add_revision(self, order_id: str, item_id: str, by: Actor, *, output_id: str) -> None:
+        if self.refusal is not None:
+            raise self.refusal
+        self.calls.append((order_id, item_id, by, output_id))
+
+
+class _Linking:
+    def __init__(self) -> None:
+        self.orders: list[str] = []
+
+    async def run_linking(self, order_id: str, call: Callable[[], object]) -> object:
+        self.orders.append(order_id)
+        return call()
+
+
+def _revise_with(items: dict[str, str | None], lifecycle: _Lifecycle, linking: _Linking) -> Revise:
+    """`order_revision` over items by id (each with the output it names) on order ``ord-1``."""
+    store = SimpleNamespace(
+        item=lambda item_id: (
+            SimpleNamespace(order_id="ord-1", output_id=items[item_id])
+            if item_id in items
+            else None
+        )
+    )
+    orders = SimpleNamespace(store=store, lifecycle=lifecycle)
+    payments = SimpleNamespace(service=linking)
+    return order_revision(cast(OrdersComponent, orders), cast(PaymentsComponent, payments))
+
+
+async def test_the_revision_names_the_output_once_and_is_linked() -> None:
+    lifecycle, linking = _Lifecycle(), _Linking()
+    revise = _revise_with({"item-1": None, "item-2": "out-2"}, lifecycle, linking)
+
+    await revise("item-1", "out-1", "person@example")
+    await revise("item-2", "out-2", "person@example")
+
+    assert lifecycle.calls == [
+        ("ord-1", "item-1", Actor(kind="browser", principal="person@example"), "out-1")
+    ]
+    assert linking.orders == ["ord-1"]
+    with pytest.raises(ApplicationError) as raised:
+        await revise("item-9", "out-1", "person@example")
+    assert raised.value.type == ITEM_NOT_FOUND and raised.value.non_retryable
+
+
+async def test_a_lifecycle_refusal_keeps_its_slug() -> None:
+    refusal = LifecycleError("item_custom", "a custom item has no design")
+    revise = _revise_with({"item-1": None}, _Lifecycle(refusal), _Linking())
+
+    with pytest.raises(ApplicationError) as raised:
+        await revise("item-1", "out-1", "person@example")
+
+    assert raised.value.type == "item_custom" and raised.value.non_retryable

@@ -10,9 +10,15 @@ by-object rules for the printer named (`render/plate_rules.py` `check_plate`), a
 setting key an operation sets that Bambu Studio does not define (`slicing/option_types.py`
 `OPTION_TYPES`), which is saved all the same (spec §7.3).
 
-A save sent again with the same output id answers that output and writes nothing. Every
-failure is a non-retryable `ApplicationError` whose ``type`` is one of
-`make_document`'s, :data:`SLUG_REQUIRED`, :data:`MODEL_NOT_FOUND` or :data:`OP_REFUSED`.
+With ``order_item_id`` the item gets a new revision that names the new output
+(`orders/lifecycle.py` `add_revision`, as `POST /orders/{id}/items/{item}/revisions` makes
+it); without one no order changes.
+
+A save sent again with the same output id answers that output and writes nothing, and adds
+no revision to an item that already names it. Every failure is a non-retryable
+`ApplicationError` whose ``type`` is one of `make_document`'s, :data:`SLUG_REQUIRED`,
+:data:`MODEL_NOT_FOUND`, :data:`OP_REFUSED`, :data:`ITEM_NOT_FOUND` or a lifecycle refusal's
+slug (`LifecycleError.slug`).
 """
 
 from __future__ import annotations
@@ -34,6 +40,10 @@ from temporalio.exceptions import ApplicationError
 from scadbuddy.core.paths import RESULT_BLOBS
 from scadbuddy.library.outputs import OutputStore
 from scadbuddy.library.plate_documents import FILE_NOT_FOUND, MakeInput, make_document
+from scadbuddy.orders.component import OrdersComponent
+from scadbuddy.orders.lifecycle import LifecycleError
+from scadbuddy.orders.models import Actor
+from scadbuddy.payments.component import PaymentsComponent
 from scadbuddy.print_library.native import NativeLibrary
 from scadbuddy.render.glb import bounding_box, write_glb
 from scadbuddy.render.job_models import Job, JobResult, PartInfo, PlateInfo, now
@@ -55,6 +65,8 @@ SLUG_REQUIRED: Final = "slug_required"
 MODEL_NOT_FOUND: Final = "model_not_found"
 #: An operation of the list cannot apply; the message names its index.
 OP_REFUSED: Final = "op_refused"
+#: No order item has the ``order_item_id`` the body names.
+ITEM_NOT_FOUND: Final = "order_item_not_found"
 
 #: The job id an edit's output records: it was written by no render job.
 JOB_PREFIX: Final = "plate-edit-"
@@ -78,6 +90,10 @@ class EditInput(BaseModel):
     #: The printer the plate is for: its plate (`plate.plate_for`) packs an ``arrange``
     #: and its clearances judge the rules. None is the default plate and no rule check.
     printer_model: str | None = Field(default=None, max_length=200)
+    #: The order item that gets a revision naming the new output.
+    order_item_id: str | None = Field(default=None, min_length=1, max_length=200)
+    #: Who saves it: `libraryrun.Actor`'s principal, which the revision records.
+    actor: str = Field(default="anonymous", min_length=1, max_length=200)
 
 
 class EditWarning(BaseModel):
@@ -100,6 +116,10 @@ class EditWarning(BaseModel):
 class EditOutput(BaseModel):
     output_id: str
     warnings: list[EditWarning]
+
+
+#: Gives the order item a revision that names the output, unless it names it already.
+Revise = Callable[[str, str, str], Awaitable[None]]
 
 
 def _refused(type_: str, message: str) -> ApplicationError:
@@ -252,6 +272,7 @@ async def save_edit(
     outputs: OutputStore,
     native: Callable[[], Awaitable[NativeLibrary | None]],
     model_exists: Callable[[str], bool],
+    revise: Revise,
 ) -> EditOutput:
     """Apply ``body``'s operations to its source's plate document and save the result
     as the output ``body.output_id`` (the module docstring)."""
@@ -289,8 +310,22 @@ async def save_edit(
         *unknown_settings(body.ops),
         *await asyncio.to_thread(rule_warnings, edited, every, body.printer_model),
     ]
-    if body.output_id in await asyncio.to_thread(outputs.existing, [body.output_id]):
-        return EditOutput(output_id=body.output_id, warnings=warnings)
+    if body.output_id not in await asyncio.to_thread(outputs.existing, [body.output_id]):
+        await _save(body, outputs, edited, every, slug, source_version)
+    if body.order_item_id is not None:
+        await revise(body.order_item_id, body.output_id, body.actor)
+    return EditOutput(output_id=body.output_id, warnings=warnings)
+
+
+async def _save(
+    body: EditInput,
+    outputs: OutputStore,
+    edited: PlateDocument,
+    every: Mapping[str, bytes],
+    slug: str,
+    source_version: str,
+) -> None:
+    source = body.source
     model = await asyncio.to_thread(_written, edited, every, body.printer_model)
     with tempfile.TemporaryDirectory(prefix="scadbuddy-plate-edit-") as scratch:
         root = Path(scratch)
@@ -312,18 +347,42 @@ async def save_edit(
             arranged_from=[source.output_id] if source.output_id is not None else [],
             output_id=body.output_id,
         )
-    return EditOutput(output_id=body.output_id, warnings=warnings)
+
+
+def order_revision(orders: OrdersComponent, payments: PaymentsComponent) -> Revise:
+    """The :data:`Revise` of the API's orders: `add_revision` run as the route runs it,
+    under `Payments.run_linking`."""
+
+    async def revise(item_id: str, output_id: str, actor: str) -> None:
+        item = await asyncio.to_thread(orders.store.item, item_id)
+        if item is None:
+            raise _refused(ITEM_NOT_FOUND, f"no order item {item_id}")
+        if item.output_id == output_id:
+            return
+        by = Actor(kind="browser", principal=actor)
+        try:
+            await payments.service.run_linking(
+                item.order_id,
+                lambda: orders.lifecycle.add_revision(
+                    item.order_id, item_id, by, output_id=output_id
+                ),
+            )
+        except LifecycleError as error:
+            raise _refused(error.slug, str(error)) from None
+
+    return revise
 
 
 def plate_edit_activity(
     outputs: Callable[[], OutputStore],
     native: Callable[[], Awaitable[NativeLibrary | None]],
     model_exists: Callable[[str], bool],
+    revise: Callable[[], Revise],
 ) -> Callable[..., object]:
     """``plate_edit_save`` for the ``library`` worker (`main._library_activities`)."""
 
     @activity.defn(name=PLATE_EDIT_ACTIVITY)
     async def plate_edit_save(body: EditInput) -> EditOutput:
-        return await save_edit(body, outputs(), native, model_exists)
+        return await save_edit(body, outputs(), native, model_exists, revise())
 
     return plate_edit_save
