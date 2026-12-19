@@ -891,6 +891,26 @@ describe('PrintDetailPage (#311)', () => {
     ])
   })
 
+  it("opens the editable 3MF in the plate viewer where core serves its plate document, else its mesh (#6277)", async () => {
+    setPlateDocumentsServed(true)
+    const { user } = render(35)
+    const files = await section('Files')
+    const open = () => user.click(within(files).getByRole('button', { name: /^Editable model \(3MF\), .*, open$/ }))
+
+    await open()
+    let dialog = await screen.findByRole('dialog', { name: 'Editable model (3MF)' })
+    expect(await within(dialog).findByTestId('plate-viewport')).toBeInTheDocument()
+    expect(within(dialog).getByRole('list', { name: 'Objects in print order' })).toBeInTheDocument()
+    expect(within(dialog).queryByTestId('preview')).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    setPlateDocumentsServed(false)
+    await open()
+    dialog = await screen.findByRole('dialog', { name: 'Editable model (3MF)' })
+    expect(await within(dialog).findByTestId('preview')).toHaveAttribute('data-url', `/api/v1/outputs/${REAGAN}/preview.glb`)
+    expect(within(dialog).queryByTestId('plate-viewport')).not.toBeInTheDocument()
+  })
+
   it('opens the editable 3MF without a mesh when its 3D preview is gone', async () => {
     const done = prints.find((print) => print.archive_id === 35)!
     server.use(
