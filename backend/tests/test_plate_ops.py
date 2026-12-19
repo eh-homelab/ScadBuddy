@@ -209,6 +209,35 @@ def test_to_plate_moves_objects_and_drops_an_emptied_plate() -> None:
     ]
 
 
+def test_to_plate_onto_an_objects_own_plate_keeps_its_print_order() -> None:
+    """An object already on the plate named stays where it is in that plate's print order;
+    the others named move to the end (#10840)."""
+    doc, meshes = _doc()
+    applied = _apply(doc, meshes, {"op": "to_plate", "ids": ["o1"], "plate": "pl1"})
+    assert [(p.id, p.objects) for p in applied.document.plates] == [
+        ("pl1", ["o1", "o2"]),
+        ("pl2", ["o3"]),
+    ]
+    applied = _apply(doc, meshes, {"op": "to_plate", "ids": ["o3", "o1"], "plate": "pl1"})
+    assert [(p.id, p.objects) for p in applied.document.plates] == [("pl1", ["o1", "o2", "o3"])]
+
+
+def test_to_plate_past_the_plate_bound_is_refused() -> None:
+    """A new plate past the bound is refused; a move onto a plate the document holds is
+    not (#10840)."""
+    doc, meshes = _doc()
+    ops = OPS.validate_python([{"op": "to_plate", "ids": ["o2"], "plate": "pl3"}])
+    with pytest.raises(PlateOpError, match="at most 2 plates"):
+        apply_ops(doc, ops, meshes=meshes, max_plates=1)
+    moved = OPS.validate_python([{"op": "to_plate", "ids": ["o2"], "plate": "pl2"}])
+    applied = apply_ops(doc, moved, meshes=meshes, max_plates=1)
+    assert [(p.id, p.objects) for p in applied.document.plates] == [
+        ("pl1", ["o1"]),
+        ("pl2", ["o3", "o2"]),
+    ]
+    assert plate_ops.MAX_PLATES == 36
+
+
 def test_delete_an_object_a_part_and_the_last_part_of_an_object() -> None:
     doc, meshes = _doc()
     applied = _apply(doc, meshes, {"op": "delete", "ids": ["o2", "o1.p2", "o3.p1"]})
@@ -358,6 +387,20 @@ def test_merge_keeps_every_part_where_it_was() -> None:
     low, high = _bounds(applied, meshes, "o4")
     assert low == pytest.approx(np.minimum(before["o1"][0], before["o2"][0]))
     assert high == pytest.approx(np.maximum(before["o1"][1], before["o2"][1]))
+
+
+def test_merge_keeps_the_first_objects_name_and_settings_only() -> None:
+    """The merged object is a copy of the first one named: the others' names and
+    object-level settings are dropped, and each part keeps its own settings (#10840)."""
+    doc, meshes = _doc()
+    doc.objects["o1"].settings = {"wall_loops": "3"}
+    doc.objects["o2"].settings = {"sparse_infill_density": "10%"}
+    doc.parts["o2.p1"].settings = {"top_shell_layers": "5"}
+    out = _apply(doc, meshes, {"op": "merge", "ids": ["o1", "o2"]}).document
+    assert out.objects["o4"].name == "Body"
+    assert out.objects["o4"].settings == {"wall_loops": "3"}
+    lid = next(p for p in out.parts.values() if p.name == "Lid")
+    assert lid.settings == {"top_shell_layers": "5"}
 
 
 def test_merge_from_another_plate_keeps_each_part_on_its_plate() -> None:

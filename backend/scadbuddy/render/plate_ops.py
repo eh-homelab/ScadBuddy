@@ -69,6 +69,10 @@ MAX_ID_NUMBER = 999_999_999
 #: ``DEFAULT_READ_MAX_OBJECTS``), so the written file reads back within it.
 MAX_OBJECTS = DEFAULT_READ_MAX_OBJECTS
 MAX_PARTS = 2000
+#: The most plates an edited document may hold, or the source's count when it holds more:
+#: Bambu Studio's own limit, ``MAX_PLATE_COUNT`` in
+#: [`PartPlate.hpp`](https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/slic3r/GUI/PartPlate.hpp#L36).
+MAX_PLATES = 36
 
 Vector = tuple[float, float, float]
 Finite = Annotated[float, Field(allow_inf_nan=False)]
@@ -288,18 +292,20 @@ def apply_ops(
     plate: PlateGeometry = DEFAULT_PLATE,
     max_objects: int = MAX_OBJECTS,
     max_parts: int = MAX_PARTS,
+    max_plates: int = MAX_PLATES,
 ) -> Applied:
     """``ops`` applied in order to a copy of ``doc``. ``meshes`` holds the bytes of every
     mesh ``doc`` names; ``plate`` is the printer's plate, which ``arrange`` packs on.
     Raises :class:`PlateOpError` for the first operation that cannot apply, and for a
-    list past :data:`MAX_OPS` or an edit that grows the document past :data:`MAX_OBJECTS`
-    or :data:`MAX_PARTS` (``max_objects``, ``max_parts``), or past the source's own counts
-    when it holds more."""
+    list past :data:`MAX_OPS` or an edit that grows the document past :data:`MAX_OBJECTS`,
+    :data:`MAX_PARTS` or :data:`MAX_PLATES` (``max_objects``, ``max_parts``,
+    ``max_plates``), or past the source's own counts when it holds more."""
     if len(ops) > MAX_OPS:
         raise PlateOpError(MAX_OPS, f"a list holds at most {MAX_OPS} operations")
     editor = _Editor(doc.model_copy(deep=True), meshes, plate)
     editor.max_objects = max(max_objects, len(doc.objects))
     editor.max_parts = max(max_parts, len(doc.parts))
+    editor.max_plates = max(max_plates, len(doc.plates))
     for index, op in enumerate(ops):
         try:
             editor.apply(op)
@@ -351,6 +357,7 @@ class _Editor:
         self._given: set[str] = {*doc.objects, *doc.parts, *doc.groups}
         self.max_objects = MAX_OBJECTS
         self.max_parts = MAX_PARTS
+        self.max_plates = MAX_PLATES
         self._read: dict[str, tuple[trimesh.Trimesh, tuple[str, ...] | None]] = {}
         #: An object an edit made, by the id of the object it stands where, for one ``apply``.
         self._made_from: dict[str, str] = {}
@@ -533,13 +540,19 @@ class _Editor:
             self._drop(self._object(object_id))
 
     def _to_plate(self, op: ToPlate) -> None:
+        """An object already on ``op.plate`` stays where it is in that plate's print
+        order."""
         for object_id in op.ids:
             self._object(object_id)
         target = next((p for p in self.doc.plates if p.id == op.plate), None)
         if target is None:
+            if len(self.doc.plates) >= self.max_plates:
+                raise _RefusedError(f"a plate document holds at most {self.max_plates} plates")
             target = DocPlate(id=op.plate)
             self.doc.plates.append(target)
         for object_id in op.ids:
+            if object_id in target.objects:
+                continue
             self._plate_of(object_id).objects.remove(object_id)
             target.objects.append(object_id)
         self._prune()
@@ -704,6 +717,9 @@ class _Editor:
         obj.parts = part_ids
 
     def _merge(self, op: Merge) -> None:
+        """The merged object is a copy of the first one named: it keeps that object's
+        name and object-level settings, and the other objects' own are dropped (each part
+        keeps its settings)."""
         objects = [self._object(object_id) for object_id in op.ids]
         first = objects[0]
         plate = self._plate_of(first.id)
