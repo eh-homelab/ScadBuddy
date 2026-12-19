@@ -80,31 +80,41 @@ function documentPath(source: PlateSource): string {
     : `/library/files/${source.library_file_id}/plate-document`
 }
 
-/** Whether a read on this page found that core does not serve the area. */
-let unserved = false
+/**
+ * How long one answer that core does not serve the area holds: past it the next read asks
+ * again, so a tab left open sees the area once core serves it.
+ */
+export const UNSERVED_RECHECK_MS = 5 * 60_000
 
-/** True once a read on this page found that core does not serve `plate-documents`: hosts then draw their fallback at once. */
+/** When a read on this page last found that core does not serve the area; null when none did. */
+let unservedAt: number | null = null
+
+/**
+ * True while a read on this page found, within `UNSERVED_RECHECK_MS`, that core does not
+ * serve `plate-documents`: hosts then draw their fallback at once.
+ */
 export function plateDocumentsUnserved(): boolean {
-  return unserved
+  return unservedAt !== null && Date.now() - unservedAt < UNSERVED_RECHECK_MS
 }
 
 export function resetPlateDocumentsUnservedForTests(): void {
-  unserved = false
+  unservedAt = null
 }
 
 /**
  * The source's plate document, or null when core does not serve the area (a 404 with no
- * `code`). After one such answer the page asks no more and answers null at once. Every
+ * `code`). After one such answer the page answers null at once, without asking, for
+ * `UNSERVED_RECHECK_MS`. Every
  * other refusal throws its `ApiError`, whose `problem.code` names it
  * (`document_pending`, `unreadable_3mf`, …).
  */
 export async function readPlateDocument(source: PlateSource, signal?: AbortSignal): Promise<PlateDocument | null> {
-  if (unserved) return null
+  if (plateDocumentsUnserved()) return null
   try {
     return await request<PlateDocument>(documentPath(source), { signal })
   } catch (cause) {
     if (cause instanceof ApiError && cause.status === 404 && cause.problem.code === undefined) {
-      unserved = true
+      unservedAt = Date.now()
       return null
     }
     throw cause
