@@ -472,8 +472,8 @@ function RenderSection({ print }: { print: PrintDetail }) {
   return (
     <Section title="Library file">
       {library !== null && meshAsked ? (
-        <LibraryPlateView
-          library={library}
+        <PlateView
+          source={{ library_file_id: library }}
           plate={plate}
           fallback={
             <div className="relative aspect-[4/3] overflow-hidden rounded-lg">
@@ -548,20 +548,6 @@ function PlateView({
         fallback={fallback}
       />
     </Suspense>
-  )
-}
-
-/**
- * #6277 — a library file's plate in the plate viewer. `plate` is the file's plate number,
- * found by its `index` among the file's plates (as `LibraryFileDetails` does), since the
- * numbers may have gaps; its number less one when the plates cannot be read or do not list it.
- */
-function LibraryPlateView({ library, plate, fallback }: { library: number; plate: number; fallback: ReactNode }) {
-  const plates = useAsync(() => api.getLibraryPlates(library).catch(() => null), [library])
-  if (plates.loading) return <Skeleton className="aspect-[4/3] w-full rounded-lg" />
-  const found = (plates.data ?? []).findIndex((p) => p.index === plate)
-  return (
-    <PlateView source={{ library_file_id: library }} plate={found >= 0 ? found : plate - 1} fallback={fallback} />
   )
 }
 

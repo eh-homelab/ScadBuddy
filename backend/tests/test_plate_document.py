@@ -29,7 +29,7 @@ from scadbuddy.library.plate_documents import (
     make_document,
 )
 from scadbuddy.print_library.native import _read_upload
-from scadbuddy.render.bambu3mf import PlateParts, write_plates_3mf
+from scadbuddy.render.bambu3mf import PlateParts, plates_of, write_plates_3mf
 from scadbuddy.render.plate_document import (
     DocGroup,
     PlateDocument,
@@ -175,11 +175,19 @@ def _with_empty_second_plate(payload: bytes) -> bytes:
 
 
 def test_an_empty_plate_is_left_out_and_the_document_writes_back() -> None:
-    read = read_document(_with_empty_second_plate(arrange_output()))
+    payload = _with_empty_second_plate(arrange_output())
+    read = read_document(payload)
     doc = read.document
     assert [plate.id for plate in doc.plates] == ["pl1", "pl3"]
     assert [plate.objects for plate in doc.plates] == [["o1", "o2"], ["o3"]]
-    assert read_document(_written(doc, read.meshes)).document == doc
+    # #10796: each plate keeps its index in the file, as the library lists the file's plates.
+    assert [plate.index for plate in doc.plates] == [1, 3]
+    assert [entry.index for entry in plates_of(io.BytesIO(payload))] == [1, 2, 3]
+    # The writer numbers the plates it writes in order, so the written file's are 1 and 2.
+    again = read_document(_written(doc, read.meshes)).document
+    assert [plate.index for plate in again.plates] == [1, 2]
+    renumbered = [plate.model_copy(update={"index": at}) for at, plate in enumerate(doc.plates, 1)]
+    assert again == doc.model_copy(update={"plates": renumbered})
 
 
 @pytest.mark.parametrize("payload", [arrange_output, bambu_project], ids=["arrange", "bambu"])
@@ -325,7 +333,7 @@ async def test_keep_document_makes_it_once_and_again_when_a_mesh_is_gone(
 
     key = await keep_document(content, sha, source)
 
-    assert key == document_key(sha) == f"plate_document-v1-{sha}"
+    assert key == document_key(sha) == f"plate_document-v2-{sha}"
     stat = await content.stat(key)
     assert stat is not None and stat.ref.kind == "plate_document"
     doc = PlateDocument.model_validate_json(await content.read(stat.ref))

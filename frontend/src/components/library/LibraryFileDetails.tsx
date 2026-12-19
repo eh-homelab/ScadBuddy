@@ -351,7 +351,7 @@ function Details({
                   <LazyPlateEditor
                     source={{ library_file_id: id }}
                     capabilities={VIEW_AND_SELECT}
-                    plate={(plates.data ?? []).findIndex((plate) => plate.index === preview)}
+                    plate={preview}
                     background={sceneBackground()}
                     viewportClassName="h-[260px]"
                     fallback={

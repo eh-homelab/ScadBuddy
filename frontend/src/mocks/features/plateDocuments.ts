@@ -23,8 +23,8 @@ const at = (x: number, y: number, z = 0) => [1, 0, 0, 0, 1, 0, 0, 0, 1, x, y, z]
 export const PLATE_DOCUMENT: PlateDocument = {
   version: 1,
   plates: [
-    { id: 'pl1', name: 'Body and lid', objects: ['o1', 'o2'], settings: {} },
-    { id: 'pl2', name: null, objects: ['o3'], settings: {} },
+    { id: 'pl1', name: 'Body and lid', index: 1, objects: ['o1', 'o2'], settings: {} },
+    { id: 'pl2', name: null, index: 2, objects: ['o3'], settings: {} },
   ],
   objects: {
     o1: { id: 'o1', name: 'Body', transform: at(100, 100), parts: ['o1.p1', 'o1.p2'], settings: { wall_loops: '4' }, group: null },
