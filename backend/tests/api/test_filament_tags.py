@@ -763,6 +763,16 @@ def test_a_device_read_that_reaches_python_needs_core(client: TestClient) -> Non
     assert got.json()["code"] == "device_read_needs_core"
 
 
+def test_on_behalf_of_without_a_read_id_is_refused_as_core_refuses_it(
+    client: TestClient,
+) -> None:
+    """#10767: core answers 422 `device_read_invalid`; Python answers the same."""
+    body = {"uid": "04:a2:b3:c4", "records": [], "on_behalf_of": "phone-1"}
+    got = client.post(READS, json=body)
+    assert got.status_code == 422, got.text
+    assert got.json()["code"] == "device_read_invalid"
+
+
 def test_python_checks_a_reads_photo_and_position_and_leaves_them_to_core(
     client: TestClient,
 ) -> None:
