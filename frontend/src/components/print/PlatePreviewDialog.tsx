@@ -24,6 +24,7 @@ import { Slider } from '@/components/ui/slider'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { PlateScene } from './PlateScene'
 import { ToolpathScene } from './ToolpathScene'
+import { sceneBackground } from '../../lib/sceneBackground'
 
 type View = 'colors' | 'layers' | 'speed' | 'movement'
 
@@ -96,10 +97,6 @@ function useToolpath(url: string | null): {
 
 /** The Layers slider's step, in mm: a common layer height. The cut is the model's, not a slice's. */
 const STEP = 0.2
-
-function background(): string {
-  return getComputedStyle(document.documentElement).getPropertyValue('--sb-bg').trim() || '#0b0e13'
-}
 
 /**
  * #1723 — the plate in 3D, over the print dialog: Colors (each part in its chosen spool's
@@ -181,13 +178,13 @@ export function PlatePreviewDialog({ open, onClose, url, label, colors, toolpath
             <Card className="h-[min(60dvh,560px)] min-h-[240px] gap-0 py-0">
               {open &&
                 (!sliced ? (
-                  <PlateScene url={url} colors={colors} cutAt={cutAt} onHeight={onHeight} background={background()} />
+                  <PlateScene url={url} colors={colors} cutAt={cutAt} onHeight={onHeight} background={sceneBackground()} />
                 ) : path ? (
                   <ToolpathScene
                     path={path}
                     view={view as 'layers' | 'speed' | 'movement'}
                     layer={view === 'layers' ? shownLayer : null}
-                    background={background()}
+                    background={sceneBackground()}
                   />
                 ) : toolpath !== null && toolpath !== 'loading' && 'error' in toolpath ? (
                   <div className="space-y-2 p-4">

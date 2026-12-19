@@ -2908,7 +2908,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   item's print restores its held copy instead, below). Its slots'
   filaments are written on the item (`OrderStore.set_library_colours`). Agent
   `order_item_add`'s `library_file_id`. Frontend: `AddItemDialog`'s "Library file" source
-  (`components/orders/LibraryFilePicker.tsx` over `GET /print/library/search`), the items
+  (`components/library/LibraryFilePicker.tsx`, #7337), the items
   grid's file line, and `QuoteEditor` and `PrintItem` on a `library` print source; mock
   `mocks/features/orders/orders.ts` `addLibraryItem`.
   Recent renders (#4777, order operations spec 2026-11-07 §3.1): `GET /outputs` lists every

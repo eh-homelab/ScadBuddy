@@ -1,0 +1,151 @@
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { readPlateDocument } from '../../api/plateDocument'
+import { setPlateDocumentsServed } from '../../mocks/features/plateDocuments'
+import type { PlateViewportProps } from './PlateViewport'
+import { PlateEditor } from './PlateEditor'
+import { VIEW_AND_SELECT, type Capabilities } from './capabilities'
+
+// jsdom has no WebGL: the viewport is a stand-in with one button per part, which picks as a
+// click on that part's mesh does, and marks what is selected.
+vi.mock('./PlateViewport', () => ({
+  PlateViewport: ({ objects, selected, mode, onPick }: PlateViewportProps) => (
+    <div data-testid="viewport">
+      {objects.flatMap(({ object, parts }) =>
+        parts.map((part) => (
+          <button
+            key={part.id}
+            type="button"
+            data-testid={`mesh-${part.id}`}
+            data-selected={(mode === 'object' && selected.has(object.id)) || (mode === 'part' && selected.has(part.id))}
+            onClick={(event) => onPick(object.id, { partId: part.id, shift: event.shiftKey, alt: event.altKey })}
+          >
+            {part.name}
+          </button>
+        )),
+      )}
+    </div>
+  ),
+}))
+
+const SOURCE = { library_file_id: 7 }
+
+function editor(capabilities: Capabilities, plate: number) {
+  return (
+    <PlateEditor
+      source={SOURCE}
+      capabilities={capabilities}
+      plate={plate}
+      background="#000"
+      fallback={<p>old viewer</p>}
+    />
+  )
+}
+
+async function renderEditor(capabilities: Capabilities, plate = 0) {
+  setPlateDocumentsServed(true)
+  const view = render(editor(capabilities, plate))
+  await screen.findByTestId('viewport')
+  return view
+}
+
+const pressed = (id: string) => screen.getByTestId(id).getAttribute('aria-pressed')
+const lit = (id: string) => screen.getByTestId(id).getAttribute('data-selected')
+
+describe('PlateEditor (#6277)', () => {
+  it('renders no control for a capability that is off', async () => {
+    await renderEditor({})
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Redo' })).toBeNull()
+    // The plate chooser is the only toolbar: this document has two plates.
+    expect(within(screen.getByRole('toolbar', { name: 'Plate' })).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      'Body and lid',
+      'Plate 2',
+    ])
+    fireEvent.click(screen.getByTestId('mesh-o1.p1'))
+    expect(lit('mesh-o1.p1')).toBe('false')
+  })
+
+  it('draws undo and redo once an editing capability is on', async () => {
+    await renderEditor({ select: 'both', delete: true })
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Redo' })).toBeDisabled()
+  })
+
+  it('click selects object, second click selects part', async () => {
+    await renderEditor(VIEW_AND_SELECT)
+    fireEvent.click(screen.getByTestId('mesh-o1.p2'))
+    expect(lit('mesh-o1.p1')).toBe('true')
+    expect(lit('mesh-o1.p2')).toBe('true')
+    fireEvent.click(screen.getByTestId('mesh-o1.p2'))
+    expect(lit('mesh-o1.p1')).toBe('false')
+    expect(lit('mesh-o1.p2')).toBe('true')
+    expect(pressed('plate-part-o1.p2')).toBe('true')
+  })
+
+  it('shift-click adds', async () => {
+    await renderEditor(VIEW_AND_SELECT)
+    fireEvent.click(screen.getByTestId('mesh-o1.p1'))
+    fireEvent.click(screen.getByTestId('mesh-o2.p1'), { shiftKey: true })
+    expect(pressed('plate-object-o1')).toBe('true')
+    expect(pressed('plate-object-o2')).toBe('true')
+  })
+
+  it('list and viewport share selection', async () => {
+    await renderEditor(VIEW_AND_SELECT)
+    fireEvent.click(screen.getByTestId('plate-object-o2'))
+    expect(lit('mesh-o2.p1')).toBe('true')
+    expect(lit('mesh-o1.p1')).toBe('false')
+    fireEvent.click(screen.getByTestId('plate-part-o1.p2'))
+    expect(lit('mesh-o1.p2')).toBe('true')
+    expect(lit('mesh-o2.p1')).toBe('false')
+    fireEvent.click(screen.getByTestId('mesh-o1.p1'))
+    expect(pressed('plate-object-o1')).toBe('true')
+    expect(pressed('plate-part-o1.p2')).toBe('false')
+  })
+
+  it('settings marker shows on an object with settings', async () => {
+    await renderEditor(VIEW_AND_SELECT)
+    expect(screen.getByTestId('plate-settings-marker-o1')).toHaveAccessibleName(/has its own settings/i)
+    expect(screen.getByTestId('plate-settings-marker-o1.p2')).toBeInTheDocument()
+    expect(screen.queryByTestId('plate-settings-marker-o2')).toBeNull()
+    expect(within(screen.getByTestId('plate-object-o2')).getByText('in Box')).toBeInTheDocument()
+  })
+
+  it('opens on the plate the host names, and the chooser moves between plates', async () => {
+    await renderEditor(VIEW_AND_SELECT, 1)
+    expect(screen.getByTestId('mesh-o3.p1')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Body and lid' }))
+    expect(screen.getByTestId('mesh-o1.p1')).toBeInTheDocument()
+    expect(screen.queryByTestId('mesh-o3.p1')).toBeNull()
+  })
+
+  it('clears the selection when the host names another plate', async () => {
+    const { rerender } = await renderEditor(VIEW_AND_SELECT, 0)
+    fireEvent.click(screen.getByTestId('mesh-o1.p1'))
+    expect(lit('mesh-o1.p1')).toBe('true')
+    rerender(editor(VIEW_AND_SELECT, 1))
+    expect(screen.getByTestId('mesh-o3.p1')).toBeInTheDocument()
+    rerender(editor(VIEW_AND_SELECT, 0))
+    expect(lit('mesh-o1.p1')).toBe('false')
+    expect(lit('mesh-o1.p2')).toBe('false')
+  })
+
+  it("shows the host's fallback where core does not serve plate documents", async () => {
+    setPlateDocumentsServed(false)
+    render(<PlateEditor source={SOURCE} capabilities={VIEW_AND_SELECT} background="#000" fallback={<p>old viewer</p>} />)
+    expect(await screen.findByText('old viewer')).toBeInTheDocument()
+    expect(await readPlateDocument(SOURCE)).toBeNull()
+  })
+
+  it('asks no more once core has said it does not serve plate documents', async () => {
+    setPlateDocumentsServed(false)
+    expect(await readPlateDocument(SOURCE)).toBeNull()
+    // Served now, but this page asks no more: the fallback shows at once, with no skeleton.
+    setPlateDocumentsServed(true)
+    render(<PlateEditor source={SOURCE} capabilities={VIEW_AND_SELECT} background="#000" fallback={<p>old viewer</p>} />)
+    expect(screen.getByText('old viewer')).toBeInTheDocument()
+    expect(screen.queryByTestId('plate-editor-reading')).toBeNull()
+    expect(await readPlateDocument(SOURCE)).toBeNull()
+  })
+})

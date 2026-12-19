@@ -40,7 +40,8 @@ from scadbuddy.render.bambu3mf import (
 )
 from scadbuddy.render.geometry import GeometryAnalysis, analyze_geometry
 from scadbuddy.render.plate import PlateFitError, PlateGeometry, plate_for
-from scadbuddy.render.solids import EMPTY_SOLID, SPLIT_FALLBACK
+from scadbuddy.render.runner import TIMED_OUT, OpenSCADError, RenderTimeoutError, exited_message
+from scadbuddy.render.solids import EMPTY_SOLID, NO_SOLID, SPLIT_FALLBACK
 from scadbuddy.render.split import ColourPart
 from tests.analyzers.conftest import (
     basic_slot,
@@ -390,11 +391,7 @@ def test_a_split_part_whose_own_render_timed_out_is_told_to_render_again() -> No
     )
     [part] = geometry.parts
     meta = output(colours=[part.colour]).model_copy(
-        update={
-            "warnings": [
-                f"{part.colour}: no closed solid (openscad timed out after 120s); {SPLIT_FALLBACK}"
-            ]
-        }
+        update={"warnings": [f"{part.colour}: {_no_solid(_TIMED_OUT)}; {SPLIT_FALLBACK}"]}
     )
 
     [found] = _run(FLOATING_STARTS, geometry=geometry, output=meta)
@@ -404,6 +401,17 @@ def test_a_split_part_whose_own_render_timed_out_is_told_to_render_again() -> No
 
 
 _SPLIT_COLOURS = ("#FF0000", "#00FF00", "#0000FF")
+#: The errors `render/runner.py` raises, so a reworded message fails these tests (#10785).
+_TIMED_OUT = RenderTimeoutError(f"{TIMED_OUT} 120s", [])
+
+
+def _exited(returncode: int) -> OpenSCADError:
+    return OpenSCADError(exited_message(returncode), [], returncode)
+
+
+def _no_solid(error: OpenSCADError) -> str:
+    """Why a colour has no solid, as `render/solids.py` words it for ``error``."""
+    return NO_SOLID.format(error=error)
 
 
 def _split_note(warnings: list[str], *meshes: trimesh.Trimesh) -> str:
@@ -440,12 +448,22 @@ def _split_note(warnings: list[str], *meshes: trimesh.Trimesh) -> str:
 
 def test_a_split_part_whose_own_render_failed_is_told_to_fix_the_error() -> None:
     """#10752: an OpenSCAD error comes back on every render of the same source."""
-    why = "no closed solid (openscad exited with code 1: Parser error)"
+    why = _no_solid(_exited(1))
     message = _split_note([f"{{colour}}: {why}; {SPLIT_FALLBACK}"], cube())
 
     assert why in message
     assert "fix the OpenSCAD error named for the colour in the model's source" in message
     assert "render the model again" not in message
+
+
+def test_a_split_part_whose_openscad_a_signal_killed_is_told_to_render_again() -> None:
+    """#10785: a kill (an out-of-memory kill on a busy worker) can pass on the next render."""
+    why = _no_solid(_exited(-9))
+    message = _split_note([f"{{colour}}: {why}; {SPLIT_FALLBACK}"], cube())
+
+    assert why in message
+    assert "render the model again" in message
+    assert "fix the OpenSCAD error" not in message
 
 
 def test_a_split_part_whose_own_solid_was_empty_is_told_the_colour_made_no_geometry() -> None:
@@ -458,8 +476,8 @@ def test_a_split_part_whose_own_solid_was_empty_is_told_the_colour_made_no_geome
 
 def test_split_parts_with_different_reasons_get_each_fix_once() -> None:
     """#10752: each reason's fix, in a fixed order, once however many parts share it."""
-    timed_out = f"{{colour}}: no closed solid (openscad timed out after 120s); {SPLIT_FALLBACK}"
-    failed = f"{{colour}}: no closed solid (openscad exited with code 1); {SPLIT_FALLBACK}"
+    timed_out = f"{{colour}}: {_no_solid(_TIMED_OUT)}; {SPLIT_FALLBACK}"
+    failed = f"{{colour}}: {_no_solid(_exited(1))}; {SPLIT_FALLBACK}"
     message = _split_note(
         [timed_out, failed, timed_out],
         cube(5),

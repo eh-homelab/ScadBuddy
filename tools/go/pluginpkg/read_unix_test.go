@@ -48,3 +48,44 @@ func TestReadRegularChecksTheHandle(t *testing.T) {
 		t.Fatalf("small: %q %v %v", data, kind, err)
 	}
 }
+
+// A Markdown file Vet cannot read is an error of Vet's, not a Finding.
+func TestVetErrsOnAMarkdownFileItCannotRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of mode 000")
+	}
+	root := writeTree(t, map[string]string{
+		".claude-plugin/plugin.json": `{"name":"unreadable"}`,
+		"README.md":                  "# Unreadable\n",
+	})
+	md := filepath.Join(root, "README.md")
+	if err := os.Chmod(md, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(md, 0o644) })
+	if r, err := Vet(root, Options{Checks: DefaultChecks()}); err == nil {
+		t.Fatalf("got no error and %d findings", len(r.Findings))
+	}
+}
+
+// readRegularMode answers the mode of the handle it read, which ReadFiles records as a
+// file's executable bit (#10730, #10825).
+func TestReadRegularModeAnswersTheHandlesMode(t *testing.T) {
+	dir := t.TempDir()
+	for _, perm := range []os.FileMode{0o755, 0o644} {
+		p := filepath.Join(dir, perm.String())
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, perm); err != nil {
+			t.Fatal(err)
+		}
+		data, mode, kind, err := readRegularMode(p)
+		if kind != readOK || err != nil || string(data) != "#!/bin/sh\n" {
+			t.Fatalf("%v: kind %v, err %v, data %q", perm, kind, err, data)
+		}
+		if mode.Perm() != perm {
+			t.Fatalf("mode %v, want %v", mode.Perm(), perm)
+		}
+	}
+}

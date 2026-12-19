@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { Suspense, useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
 import type { ParamValue, PrintDetail } from '../../api/types'
 import { DownloadBlockedError, downloadBlob, isEmbedded } from '../../lib/embed'
@@ -11,8 +11,13 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Spinner } from '../ui/spinner'
+import { Skeleton } from '@/components/ui/skeleton'
+import { VIEW_AND_SELECT } from '../plate/capabilities'
 import { MeshFrame, MeshPreview } from './MeshPreview'
 import { printLabel } from './prints'
+import { sceneBackground } from '../../lib/sceneBackground'
+import { LazyPlateEditor } from '../plate/lazyPlateEditor'
+
 
 type PrintFile = PrintDetail['files'][number]
 
@@ -279,7 +284,7 @@ function FileView({ print, entry }: { print: PrintDetail; entry: Entry }) {
   }
 }
 
-/** The editable 3MF: its mesh when ScadBuddy still has the preview, colours, and plates. */
+/** The editable 3MF: its plate document where core serves one, else its mesh when ScadBuddy still has the preview; then its colours and plates. */
 function ModelView({ print, meshUrl }: { print: PrintDetail; meshUrl: string | null }) {
   const id = print.output_id
   const plates = useAsync(async () => (id ? await api.getOutputPlates(id).catch(() => []) : []), [id])
@@ -288,16 +293,27 @@ function ModelView({ print, meshUrl }: { print: PrintDetail; meshUrl: string | n
   const colours = output.data?.colors ?? []
   return (
     <div className="space-y-3">
-      {meshUrl && (
-        <MeshFrame
-          url={meshUrl}
-          outputId={id}
-          slug={print.slug}
-          label={printLabel(print)}
-          output={output.data ?? null}
-          loading={output.loading}
+      {/* #6277 — the plate and its objects; the mesh view (`MeshFrame`) where core serves no plate document. */}
+      <Suspense fallback={<Skeleton className="h-[320px] w-full rounded-lg" />}>
+        <LazyPlateEditor
+          source={{ output_id: id }}
+          capabilities={VIEW_AND_SELECT}
+          background={sceneBackground()}
+          viewportClassName="h-[320px]"
+          fallback={
+            meshUrl && (
+              <MeshFrame
+                url={meshUrl}
+                outputId={id}
+                slug={print.slug}
+                label={printLabel(print)}
+                output={output.data ?? null}
+                loading={output.loading}
+              />
+            )
+          }
         />
-      )}
+      </Suspense>
       {colours.length > 0 && (
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
           Colours

@@ -63,6 +63,8 @@ class FakeSlicer:
         self.wrong_sha = False
         #: Waited on after the heartbeat, before the upload.
         self.hold: asyncio.Event | None = None
+        #: How many calls upload, then answer ``TRANSFER_REFUSED``.
+        self.expire_after_put_times = 0
         #: Fail, never retried, after the upload.
         self.fail_after_put = False
         #: Waited on after the upload.
@@ -133,6 +135,9 @@ class FakeSlicer:
         response.raise_for_status()
         if self.hold_after_put is not None:
             await self.hold_after_put.wait()
+        if self.expire_after_put_times > 0:
+            self.expire_after_put_times -= 1
+            raise ApplicationError("expired", type=TRANSFER_REFUSED, non_retryable=True)
         if self.fail_after_put:
             raise ApplicationError("failed after its upload", non_retryable=True)
         self.downloads.append(downloaded)

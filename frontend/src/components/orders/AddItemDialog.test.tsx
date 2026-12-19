@@ -1,8 +1,10 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
+import type { LibrarySearch } from '../../api/types'
 import { BOOKMARK_SLUG, DOLLHOUSE_SLUG, MAZE_SLUG, outputs as fixtureOutputs } from '../../mocks/fixtures'
 import { addMockOutput, resetMockState } from '../../mocks/handlers'
+import { setLibrarySearchServed } from '../../mocks/features/librarySearch'
 import { ORDER_ACCEPTED, ORDER_DRAFT } from '../../mocks/features/orders/state'
 import { choose } from '../../test/select'
 import { renderPage } from '../../test/utils'
@@ -50,17 +52,15 @@ describe('AddItemDialog (#4251)', () => {
 
   it('adds a library file found by the library search (#5544)', async () => {
     const add = vi.spyOn(api, 'addOrderItem')
-    const search = vi.spyOn(api, 'searchLibrary')
     const onClose = vi.fn()
     const { user } = renderPage(<AddItemDialog open orderId={ORDER_DRAFT} onAdded={() => {}} onClose={onClose} />)
     const dialog = screen.getByRole('dialog', { name: 'Add item' })
     await user.click(within(dialog).getByRole('button', { name: 'Library file' }))
     expect(within(dialog).getByRole('button', { name: 'Add item' })).toBeDisabled()
     await user.type(within(dialog).getByLabelText('Library file'), 'drawer')
-    const results = await within(dialog).findByRole('list', { name: 'Library files' })
-    expect(search).toHaveBeenLastCalledWith({ q: 'drawer', all: false }, expect.any(AbortSignal))
-    await user.click(within(results).getByRole('button', { name: /drawer-label\.3mf/ }))
-    expect(within(dialog).getByTestId('add-item-library-file')).toHaveTextContent('drawer-label.3mf')
+    const results = await within(dialog).findByRole('listbox', { name: 'Library files' })
+    await user.click(await within(results).findByRole('option', { name: 'drawer-label.3mf' }))
+    expect(within(dialog).getByTestId('library-picker-chosen')).toHaveTextContent('drawer-label.3mf')
     await user.clear(within(dialog).getByLabelText('Quantity'))
     await user.type(within(dialog).getByLabelText('Quantity'), '3')
     await user.click(within(dialog).getByRole('button', { name: 'Add item' }))
@@ -68,6 +68,37 @@ describe('AddItemDialog (#4251)', () => {
     expect(add).toHaveBeenCalledWith(ORDER_DRAFT, { library_file_id: 120, quantity: 3 })
     const order = await api.order(ORDER_DRAFT)
     expect(order.items.find((i) => i.kind === 'library_file')?.library_file).toEqual({ id: 120, filename: 'drawer-label.3mf', library: 'bambuddy' })
+  })
+
+  it('offers only unsliced 3MFs from the library, on the ranked search and on the name-only one (#10791)', async () => {
+    async function offered() {
+      const { user, unmount } = renderPage(<AddItemDialog open orderId={ORDER_DRAFT} onAdded={() => {}} onClose={() => {}} />)
+      const dialog = screen.getByRole('dialog', { name: 'Add item' })
+      await user.click(within(dialog).getByRole('button', { name: 'Library file' }))
+      await user.type(within(dialog).getByLabelText('Library file'), 'keychain')
+      const results = await within(dialog).findByRole('listbox', { name: 'Library files' })
+      await within(results).findByRole('option', { name: 'keychain-reagan.3mf' })
+      const names = within(results).getAllByRole('option').map((option) => option.getAttribute('aria-label'))
+      unmount()
+      return names
+    }
+    // The ranked search: the mocked library holds keychain-reagan.3mf, -2.3mf and .gcode.3mf.
+    const ranked = await offered()
+    expect(ranked).toEqual(expect.arrayContaining(['keychain-reagan.3mf', 'keychain-reagan-2.3mf']))
+    expect(ranked).not.toContain('keychain-reagan.gcode.3mf')
+
+    // The name-only search, answering every type it holds: the picker keeps the 3MF only.
+    setLibrarySearchServed(false)
+    const sample = await api.searchLibrary({ q: 'keychain', all: true })
+    const hit = sample.files?.find((file) => file.id === 140)
+    if (!hit) throw new Error('the mocked library has no keychain-reagan.3mf')
+    const files = [
+      hit,
+      { ...hit, id: 9001, filename: 'keychain-reagan.stl', file_type: 'stl' },
+      { ...hit, id: 9002, filename: 'keychain-sliced.gcode.3mf', file_type: 'gcode.3mf' },
+    ]
+    vi.spyOn(api, 'searchLibrary').mockResolvedValue({ ...sample, files, total: files.length } satisfies LibrarySearch)
+    expect(await offered()).toEqual(['keychain-reagan.3mf'])
   })
 
   it('adds a past print, filtered by printer, status and name (#4777)', async () => {
@@ -105,7 +136,7 @@ describe('AddItemDialog (#4251)', () => {
     await user.type(within(dialog).getByLabelText('Title'), 'A lamp shade')
     await user.click(within(dialog).getByRole('button', { name: 'Library file' }))
     await user.type(within(dialog).getByLabelText('Library file'), 'drawer')
-    await user.click(await within(dialog).findByRole('button', { name: /drawer-label\.3mf/ }))
+    await user.click(await within(dialog).findByRole('option', { name: 'drawer-label.3mf' }))
     expect(within(dialog).getByLabelText('Title (optional)')).toHaveValue('')
     await user.click(within(dialog).getByRole('button', { name: 'Add item' }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
@@ -121,7 +152,7 @@ describe('AddItemDialog (#4251)', () => {
     const dialog = screen.getByRole('dialog', { name: 'Add item' })
     await user.click(within(dialog).getByRole('button', { name: 'Library file' }))
     await user.type(within(dialog).getByLabelText('Library file'), 'drawer')
-    await user.click(await within(dialog).findByRole('button', { name: /drawer-label\.3mf/ }))
+    await user.click(await within(dialog).findByRole('option', { name: 'drawer-label.3mf' }))
     await user.type(within(dialog).getByLabelText('Title (optional)'), 'Label')
     await user.click(within(dialog).getByRole('button', { name: 'Add item' }))
     expect(within(dialog).getByRole('alert', { name: 'Confirm the change' })).toBeInTheDocument()

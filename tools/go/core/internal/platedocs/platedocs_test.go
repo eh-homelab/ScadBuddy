@@ -1,9 +1,11 @@
 package platedocs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -53,6 +55,8 @@ type fakeBlobs struct {
 	rows    map[string][]byte
 	touched [][]string
 	err     error
+	// open, when set, is the stream Open answers for every key.
+	open io.Reader
 }
 
 func (b *fakeBlobs) Read(_ context.Context, key string, limit int64) ([]byte, bool, error) {
@@ -66,6 +70,19 @@ func (b *fakeBlobs) Read(_ context.Context, key string, limit int64) ([]byte, bo
 		return nil, false, ErrTooLarge
 	}
 	return data, found, nil
+}
+
+func (b *fakeBlobs) Open(ctx context.Context, key string, limit int64) (io.ReadCloser, int64, bool, error) {
+	data, found, err := b.Read(ctx, key, limit)
+	if err != nil || !found {
+		return nil, 0, found, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.open != nil {
+		return io.NopCloser(b.open), int64(len(data)), true, nil
+	}
+	return io.NopCloser(bytes.NewReader(data)), int64(len(data)), true, nil
 }
 
 func (b *fakeBlobs) Touch(_ context.Context, keys []string) (int, error) {
@@ -220,6 +237,10 @@ func TestTheRoutesProblems(t *testing.T) {
 			answer: func(libraryrun.Write) (json.RawMessage, error) {
 				return json.RawMessage(`{"key":"` + DocumentKeyPrefix + strings.Repeat("b", 64) + `"}`), nil
 			}, status: 503, code: documentPending},
+		{name: "an answer with no key", path: "/api/v1/outputs/out-1/plate-document",
+			answer: func(libraryrun.Write) (json.RawMessage, error) { return json.RawMessage(`{}`), nil }, status: 500},
+		{name: "an answer of null", path: "/api/v1/outputs/out-1/plate-document",
+			answer: func(libraryrun.Write) (json.RawMessage, error) { return json.RawMessage(`null`), nil }, status: 500},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			blobs := &fakeBlobs{rows: map[string][]byte{}, err: c.readErr}
@@ -252,5 +273,104 @@ func TestReadAllRefusesPastItsLimit(t *testing.T) {
 	}
 	if body, err := readAll(strings.NewReader("1234"), 4); err != nil || string(body) != "1234" {
 		t.Errorf("%q %v", body, err)
+	}
+}
+
+func TestAMeshIsServedByItsNameAndTouched(t *testing.T) {
+	name := "plate_mesh-" + strings.Repeat("ab", 32)
+	blobs := &fakeBlobs{rows: map[string][]byte{name: []byte("PK mesh")}}
+	rec := serve(blobs, nil, "/api/v1/plate-meshes/"+name)
+	if rec.Code != http.StatusOK || rec.Body.String() != "PK mesh" {
+		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "model/3mf" {
+		t.Errorf("content type %q", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "immutable") {
+		t.Errorf("cache control %q", got)
+	}
+	if want := [][]string{{name}}; !slices.EqualFunc(blobs.touched, want, slices.Equal) {
+		t.Errorf("touched %v, want %v", blobs.touched, want)
+	}
+}
+
+func TestAMeshReadsProblems(t *testing.T) {
+	kept := "plate_mesh-" + strings.Repeat("cd", 32)
+	cases := []struct {
+		name, path string
+		blobs      *fakeBlobs
+		status     int
+		code       string
+	}{
+		{"not a mesh name", "/api/v1/plate-meshes/plate_document-v1-" + sha, &fakeBlobs{rows: map[string][]byte{docKey: []byte("{}")}}, 404, meshNotFound},
+		{"upper case", "/api/v1/plate-meshes/plate_mesh-" + strings.Repeat("AB", 32), &fakeBlobs{}, 404, meshNotFound},
+		{"not kept", "/api/v1/plate-meshes/" + kept, &fakeBlobs{}, 404, meshNotFound},
+		{"too large", "/api/v1/plate-meshes/" + kept, &fakeBlobs{rows: map[string][]byte{kept: make([]byte, MeshLimit+1)}}, 422, meshTooLarge},
+		{"no store", "/api/v1/plate-meshes/" + kept, &fakeBlobs{err: blobstore.ErrNotConfigured}, 503, storeNotConfigured},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := serve(c.blobs, nil, c.path)
+			if rec.Code != c.status || code(t, rec) != c.code {
+				t.Fatalf("got %d %q, want %d %q", rec.Code, code(t, rec), c.status, c.code)
+			}
+		})
+	}
+}
+
+// chunks is a reader that answers each of its chunks, then err.
+type chunks struct {
+	parts [][]byte
+	err   error
+}
+
+func (c *chunks) Read(p []byte) (int, error) {
+	if len(c.parts) == 0 {
+		return 0, c.err
+	}
+	n := copy(p, c.parts[0])
+	c.parts = c.parts[1:]
+	return n, nil
+}
+
+func TestAMeshCheckedAtItsEndSendsNoneOfItsLastChunkWhenTheCheckFails(t *testing.T) {
+	var sent bytes.Buffer
+	wrote, err := sendChecked(&sent, &chunks{parts: [][]byte{[]byte("one"), []byte("two")}, err: blobstore.ErrBlobMismatch})
+	if !errors.Is(err, blobstore.ErrBlobMismatch) || !wrote || sent.String() != "one" {
+		t.Fatalf("sent %q, wrote %v, err %v", sent.String(), wrote, err)
+	}
+	sent.Reset()
+	wrote, err = sendChecked(&sent, &chunks{parts: [][]byte{[]byte("one"), []byte("two")}, err: io.EOF})
+	if err != nil || !wrote || sent.String() != "onetwo" {
+		t.Fatalf("sent %q, wrote %v, err %v", sent.String(), wrote, err)
+	}
+}
+
+func TestAMeshThatFailsItsCheckBeforeAByteIsAProblem(t *testing.T) {
+	name := "plate_mesh-" + strings.Repeat("ef", 32)
+	blobs := &fakeBlobs{rows: map[string][]byte{name: []byte("m")}, open: &chunks{err: blobstore.ErrBlobMismatch}}
+	rec := serve(blobs, nil, "/api/v1/plate-meshes/"+name)
+	if rec.Code != http.StatusInternalServerError || rec.Header().Get("Cache-Control") != "" {
+		t.Fatalf("got %d %q, cache %q", rec.Code, rec.Body.String(), rec.Header().Get("Cache-Control"))
+	}
+}
+
+func TestAMeshThatFailsItsCheckAfterItsFirstChunkIsCutShortOfItsLength(t *testing.T) {
+	name := "plate_mesh-" + strings.Repeat("fe", 32)
+	blobs := &fakeBlobs{
+		rows: map[string][]byte{name: []byte("onetwo")},
+		open: &chunks{parts: [][]byte{[]byte("one"), []byte("two")}, err: blobstore.ErrBlobMismatch},
+	}
+	rec := serve(blobs, nil, "/api/v1/plate-meshes/"+name)
+	// The status and headers went with the first chunk; the held last chunk never did, so the
+	// body is shorter than its Content-Length and the browser keeps none of it.
+	if rec.Code != http.StatusOK || rec.Body.String() != "one" {
+		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Length"); got != "6" {
+		t.Errorf("content length %q", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "immutable") {
+		t.Errorf("cache control %q", got)
 	}
 }

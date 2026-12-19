@@ -420,7 +420,8 @@ opens every one and seals it again byte for byte).
     `GET /api/v1/library/search` first (`src/api/librarySearch.ts`, types by hand) and answers
     `ranked: true` with its hits, spans and `next_cursor`; on a 404 with no reason (core does not
     serve area `library-search`) or a 409 `library_not_native` (Bambuddy's library) it answers
-    Python's name-only search with `ranked: false`, and refuses a `cursor` there. Tests:
+    Python's name-only search with `ranked: false`, and refuses a `cursor`, `types`, `folder_id`,
+    `printed` or `include_trash` there (#10724). Tests:
     `test/libraryPrint.test.ts`.
   - Slicer settings (#6273): `search_slicer_settings` (`read`, `src/tools/slicerSettings.ts`)
     calls Go core's `GET /api/v1/print/settings-catalogue` (`src/api/settingsCatalogue.ts`, types

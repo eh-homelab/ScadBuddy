@@ -14,6 +14,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from temporalio.service import RPCError, RPCStatusCode
 
 from scadbuddy.api import printer_kprofiles as kprofile_routes
 from scadbuddy.api.deps import STATE_ATTR, AppState
@@ -22,6 +23,7 @@ from scadbuddy.printers.component import PRINTERS, Printers
 from scadbuddy.printers.kprofiles import KProfileSet, set_rows
 from scadbuddy.printers.lan_commands import extrusion_cali_set
 from scadbuddy.printers.models import LanLink, PrinterCreate
+from scadbuddy.printers.native import LanCommands
 from scadbuddy.workflows import lan_command as lan_command_module
 from tests.api.test_send import BASE, configure
 from tests.printers.conftest import KEK
@@ -527,3 +529,23 @@ def test_the_type_fills_k_read_refuses_a_printer_it_cannot_ask(
         _read(client, stale)
     assert (offline.value.status, offline.value.extensions.get("code")) == (409, "printer_offline")
     assert sent(scripted, "extrusion_cali_get") == []
+
+
+def test_the_type_fills_k_read_turns_a_temporal_refusal_into_its_problem(
+    client: TestClient, pid: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#10720: a Temporal that refuses the read's run is the reader's 503
+    `temporal_unavailable`, which the fill and the 3DFP import note per printer and go on
+    from, never an exception that ends them."""
+
+    async def refused(*_args: Any, **_kwargs: Any) -> Any:
+        raise RPCError("connection refused", RPCStatusCode.UNAVAILABLE, b"")
+
+    monkeypatch.setattr(LanCommands, "run_to_end", refused)
+    with pytest.raises(ApiError) as problem:
+        _read(client, pid)
+    assert (problem.value.status, problem.value.extensions.get("code")) == (
+        503,
+        "temporal_unavailable",
+    )
+    assert "connection refused" in str(problem.value.detail)

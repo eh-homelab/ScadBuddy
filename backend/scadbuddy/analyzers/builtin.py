@@ -71,7 +71,7 @@ from scadbuddy.render.plate import (
     fit_problem,
     overshoots,
 )
-from scadbuddy.render.runner import TIMED_OUT
+from scadbuddy.render.runner import EXITED, TIMED_OUT
 from scadbuddy.render.solids import EMPTY_SOLID, NO_SOLID, SPLIT_FALLBACK, WHOLE_TOO_LARGE
 
 #: Located edges a mesh diagnostic carries per part; the counts are always complete.
@@ -441,7 +441,8 @@ _NOT_CHECKED = {
 #: `render/solids.py` `WHOLE_LESS_OTHERS_MAX_TRIANGLES` (its warning says
 #: `WHOLE_TOO_LARGE`) is past it on every render, so there the note asks for less detail.
 #: An OpenSCAD error other than a timeout, and an empty solid, come back on every render
-#: of the same source and values (#10752).
+#: of the same source and values (#10752). An OpenSCAD that a signal killed (a negative exit
+#: code, such as an out-of-memory kill on a busy machine) is told to render again (#10785).
 _RENDER_AGAIN = "render the model again for a closed part"
 _LESS_DETAIL = (
     "a render again stays past the same triangle bound, so lower the model's detail "
@@ -460,6 +461,7 @@ _FIXES = (_LESS_DETAIL, _FIX_ERROR, _NO_GEOMETRY, _RENDER_AGAIN)
 _TOO_LARGE_HEAD = WHOLE_TOO_LARGE.partition("{")[0]
 _NO_SOLID_HEAD = NO_SOLID.partition("{")[0]
 _TIMED_OUT_HEAD = _NO_SOLID_HEAD + TIMED_OUT
+_KILLED_HEAD = f"{_NO_SOLID_HEAD}{EXITED} -"
 
 
 def _fix_for(why: str | None) -> str:
@@ -468,7 +470,7 @@ def _fix_for(why: str | None) -> str:
         return _RENDER_AGAIN
     if _TOO_LARGE_HEAD in why:
         return _LESS_DETAIL
-    if why.startswith(_TIMED_OUT_HEAD):
+    if why.startswith((_TIMED_OUT_HEAD, _KILLED_HEAD)):
         return _RENDER_AGAIN
     if why.startswith(_NO_SOLID_HEAD):
         return _FIX_ERROR

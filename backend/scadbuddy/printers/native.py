@@ -13,6 +13,7 @@ from typing import Protocol
 from fastapi import Response, status
 from pydantic import BaseModel
 from temporalio.client import Client
+from temporalio.service import RPCError
 
 from scadbuddy.bambuddy.models import KProfile, PrinterStatus
 from scadbuddy.core.problems import ApiError
@@ -207,7 +208,8 @@ class KTableRead:
 class PrinterKTables(Protocol):
     """Reads a registry printer's K table (#7604). A printer that cannot give it raises the
     `ApiError` the K-profile route would answer: 404, 409 ``not_lan_linked`` or
-    ``printer_offline``, 502 ``printer_no_answer`` and the rest."""
+    ``printer_offline``, 502 ``printer_no_answer`` and the rest, and 503
+    ``temporal_unavailable`` when Temporal refuses the run (#10720)."""
 
     async def read(self, printer_id: str, nozzle_diameter: str) -> KTableRead: ...
 
@@ -241,7 +243,15 @@ class LanKTables:
                 )
             ]
         )
-        answer = await self.commands.run_to_end(row.id, run, kind="kprofile-read")
+        try:
+            answer = await self.commands.run_to_end(row.id, run, kind="kprofile-read")
+        except RPCError as error:
+            # A caller notes a printer it could not read and goes on to the next (#10720).
+            raise ApiError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                f"Temporal did not run the read of {row.name}'s {K_FEATURE}: {error.message}",
+                code="temporal_unavailable",
+            ) from error
         if isinstance(answer, LanCommandPending):
             raise ApiError(
                 status.HTTP_502_BAD_GATEWAY,

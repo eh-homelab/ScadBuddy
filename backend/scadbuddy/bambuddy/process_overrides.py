@@ -16,9 +16,10 @@ a per-extruder option) and sent in the shape a Bambu process preset stores it
 boolean is Bambu's ``"1"``/``"0"``.
 
 Bambu Studio's option definitions (``PrintConfigDef``, ``src/libslic3r/PrintConfig.cpp``)
-are compiled into its binary: neither the image (``/opt/slicer-profiles`` holds the BBL
-profiles only, Dockerfile ``slicer-dist``) nor the repo has them as data. So the only
-check is against the resolved process preset's own values (:func:`override_warnings`): a
+are compiled into its binary: the image (``/opt/slicer-profiles`` holds the BBL profiles
+only, Dockerfile ``slicer-dist``) does not have them as data, and Python does not read Go
+core's catalogue of them (``tools/go/core/internal/settingscatalogue``, #6273). So the
+only check here is against the resolved process preset's own values (:func:`override_warnings`): a
 key the preset has no value for, or a list over a single value, is a warning, never a
 refusal.
 
