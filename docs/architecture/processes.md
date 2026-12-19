@@ -24,7 +24,7 @@ backend is listed by `python -m scadbuddy.tools.settings_reference`. Paths under
 | [Storefront edge](#storefront-edge) | `scadbuddy` (`runtime`) | `python -m scadbuddy.storefront` | 8083 | no |
 | [Intake worker and sandbox](#intake-worker-and-sandbox) | `scadbuddy` (`runtime`) | `python -m scadbuddy.intake_worker`, `python -m scadbuddy.intake_worker.sandbox` | 9090, 8090 | no |
 | [Profile-fetch worker and browser](#profile-fetch-worker-and-browser) | `scadbuddy-profile-fetch` (`profile-fetch`) | `python -m scadbuddy.profile_fetch`, `python -m scadbuddy.profile_fetch.browser` | 9090, 8091 | no |
-| [Camera relay and recorders](#camera-relay-and-recorders) | `scadbuddy-camera-relay` (`camera-relay`), `scadbuddy-camera-recorder` (`camera-recorder`), `scadbuddy-camera-edge` (`camera-edge`, #7330) | `python -m scadbuddy.camera.relay`, `.recorder`, `.edge`, each beside `mediamtx` | 9090 (health); relay RTSP 8554; edge HLS 8888, WHEP 8889, UDP 8189 | no |
+| [Camera relay and recorders](#camera-relay-and-recorders) | `scadbuddy-camera-relay` (`camera-relay`), `scadbuddy-camera-recorder` (`camera-recorder`), `scadbuddy-camera-edge` (`camera-edge`, #7330) | `python -m scadbuddy.camera.relay`, `.recorder`, `.edge`, each beside `mediamtx`; the edge also `scadbuddy-camera-mjpeg` (#10736) | 9090 (health); relay RTSP 8554; edge HLS 8888, WHEP 8889, MJPEG 8890, UDP 8189 | no |
 | [Agent sidecar](#agent-sidecar-and-agent-worker) | `scadbuddy-agent` (`agent`) | `node dist/main.js`, role `api` | 8081 | yes (today's code) |
 | [Agent worker](#agent-sidecar-and-agent-worker) | `scadbuddy-agent` (`agent`) | `node dist/main.js`, role `worker` | 8081 (health) | yes (today's code) |
 | [Session sandbox and egress proxy](#session-sandbox-and-egress-proxy) | `scadbuddy-sandbox` (`sandbox`) | `node dist/sandbox/main.js` | 8090, 3128 | no |
@@ -271,7 +271,11 @@ its image: MediaMTX and the controller. They share the pod's network (the contro
   printer from the relay on demand and serves WebRTC (8889) and LL-HLS (8888) to the API's
   proxy (`scadbuddy/api/camera.py`) behind its own read user. The proxy sends each printer to
   one pod (`edge_order`), and each pod has its own WebRTC address. The controller sets
-  `scadbuddy_camera_viewers`. It holds no bucket key and no access code.
+  `scadbuddy_camera_viewers`. It holds no bucket key and no access code. The same image runs
+  the MJPEG server (`scadbuddy-camera-mjpeg`, Go, `tools/go/camera-mjpeg`, #10736): one ffmpeg
+  per watched printer reads the edge's MediaMTX over RTSP on `127.0.0.1:8554` and serves JPEG
+  frames on 8890 to Go core's `internal/cameralive`, behind the edge read user. It holds no
+  service proof and calls no ScadBuddy route.
 - **Recorders.** `python -m scadbuddy.camera.recorder` (`scadbuddy/camera/recorder.py`), two
   pods. Each MediaMTX reads every stream from the relay and writes fMP4 segments to a shared
   `/segments` volume. Per printer, the recorder that holds the lease puts the segments in the

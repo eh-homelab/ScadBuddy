@@ -6,8 +6,8 @@ import { hlsLoader } from './hlsLoader'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-/** Where the player is: trying WebRTC, playing over WebRTC or LL-HLS, or given up. */
-export type LiveState = 'connecting' | 'webrtc' | 'hls' | 'failed'
+/** Where the player is: trying WebRTC, playing over WebRTC, LL-HLS or MJPEG, or given up. */
+export type LiveState = 'connecting' | 'webrtc' | 'hls' | 'mjpeg' | 'failed'
 
 /** How long WebRTC has to connect before the player switches to LL-HLS (#7330). */
 export const WEBRTC_WAIT_MS = 6_000
@@ -19,7 +19,7 @@ export const WEBRTC_WAIT_MS = 6_000
  */
 export const WEBRTC_FRAME_WAIT_MS = 10_000
 /**
- * How long LL-HLS has to show a first frame before the player gives up (#9674). A cold edge
+ * How long LL-HLS has to show a first frame before the player switches to MJPEG (#9674, #10736). A cold edge
  * muxer (MediaMTX v1.21.4) answers its first playlist only after a whole segment, which starts
  * at a key frame: up to two key-frame intervals. The H2C camera's interval is 0.998 s (spec §2,
  * measured 2026-12-14; prod's 4991 ms segments are five intervals). A cold start took 5 to
@@ -29,19 +29,46 @@ export const WEBRTC_FRAME_WAIT_MS = 10_000
 export const HLS_WAIT_MS = 30_000
 /** The pause before LL-HLS is asked again after hls.js gave up before a first frame. */
 export const HLS_RETRY_MS = 1_000
+/**
+ * How long MJPEG has to show a first frame before the player gives up (#10736). The edge's
+ * MJPEG server waits for its transcoder's first frame for 20 s and then answers 504
+ * (`tools/go/camera-mjpeg/config.go` `Defaults.FirstFrame`).
+ */
+export const MJPEG_WAIT_MS = 25_000
+/** The pause before the MJPEG stream is asked again after a refusal before a first frame. */
+export const MJPEG_RETRY_MS = 1_000
+/**
+ * How often a playing MJPEG stream is asked for again (#10736). An `<img>` reports no stall and
+ * no clean end of a multipart stream: it keeps its last frame. A new request bounds how long an
+ * old frame shows. It is below the edge's stream lifetime (`Defaults.Lifetime`).
+ */
+export const MJPEG_RENEW_MS = 60_000
 /** How long the browser gathers its ICE candidates before the offer goes without the rest. */
 const GATHER_WAIT_MS = 1_000
 
-const BADGE: Partial<Record<LiveState, string>> = { webrtc: 'WebRTC', hls: 'HLS' }
+const BADGE: Partial<Record<LiveState, string>> = { webrtc: 'WebRTC', hls: 'HLS', mjpeg: 'MJPEG' }
+
+/**
+ * Tesla's in-car browser blocks `<video>` while the car is in Drive, but not `<img>` (#10736), so
+ * there the player goes straight to MJPEG.
+ */
+function blocksVideo(): boolean {
+  return typeof navigator !== 'undefined' && navigator.userAgent.includes('Tesla/')
+}
 
 /**
  * #7330 — a printer's live camera, from the live edge through ScadBuddy's origin
- * (`api/camera.py`). WebRTC (WHEP) first; when ICE has not connected in
- * {@link WEBRTC_WAIT_MS}, when no frame came {@link WEBRTC_FRAME_WAIT_MS} after it connected,
- * or the offer fails, it ends that session and plays LL-HLS with
- * hls.js (or the browser's own HLS where hls.js cannot run). LL-HLS with no frame in
- * {@link HLS_WAIT_MS} is `failed`. Unmounting, or another printer, ends the WHEP session
- * and stops hls.js, so the edge stops pulling a camera nobody watches.
+ * (`api/camera.py`, and Go core's `internal/cameralive` for MJPEG). WebRTC (WHEP) first; when
+ * ICE has not connected in {@link WEBRTC_WAIT_MS}, when no frame came
+ * {@link WEBRTC_FRAME_WAIT_MS} after it connected, or the offer fails, it ends that session and
+ * plays LL-HLS with hls.js (or the browser's own HLS where hls.js cannot run). LL-HLS with no
+ * frame in {@link HLS_WAIT_MS}, or that cannot play, moves on to MJPEG in an `<img>` (#10736);
+ * MJPEG with no frame in {@link MJPEG_WAIT_MS} is `failed`. A browser that blocks video starts
+ * at MJPEG ({@link blocksVideo}). A video frame is a frame the browser shows
+ * (`requestVideoFrameCallback`) or a play time that moves, never `loadeddata` alone. A frame
+ * wait that ends while the tab is hidden waits again, as a hidden tab may show no frames.
+ * Unmounting, or another printer, ends the WHEP session, stops hls.js and drops the MJPEG
+ * request, so the edge stops pulling a camera nobody watches.
  */
 export function LivePlayer({
   printerId,
@@ -53,6 +80,7 @@ export function LivePlayer({
   className?: string
 }) {
   const video = useRef<HTMLVideoElement>(null)
+  const image = useRef<HTMLImageElement>(null)
   const [state, setState] = useState<LiveState>('connecting')
   const [showing, setShowing] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -63,7 +91,8 @@ export function LivePlayer({
 
   useEffect(() => {
     const element = video.current
-    if (!element) return
+    const picture = image.current
+    if (!element || !picture) return
     const base = api.cameraLiveUrl(printerId)
     let over = false
     let peer: RTCPeerConnection | null = null
@@ -72,6 +101,14 @@ export function LivePlayer({
     let framed = false
     /** Bumped by each HLS start and by `fail`: an hls.js load for an older one starts nothing. */
     let hlsAttempt = 0
+    /** Bumped by each frame watch: a frame callback of an older one counts nothing. */
+    let frameWatch = 0
+    /** The play time last seen; NaN after a seek, whose jump is no frame. */
+    let lastTime = Number.NaN
+    /** Whether the `<img>` plays MJPEG, and whether its current request showed a frame. */
+    let mjpeg = false
+    let mjpegFramed = false
+    let mjpegRequest = 0
     const timers = new Set<ReturnType<typeof setTimeout>>()
     const later = (ms: number, run: () => void) => {
       const timer = setTimeout(() => {
@@ -84,6 +121,13 @@ export function LivePlayer({
     const clearTimers = () => {
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
+    }
+    /** A wait for a first frame: one that ends while the tab is hidden waits again. */
+    const frameWait = (ms: number, run: () => void) => {
+      later(ms, () => {
+        if (document.hidden) frameWait(ms, run)
+        else run()
+      })
     }
     const report = (next: LiveState) => {
       if (over) return
@@ -119,25 +163,94 @@ export function LivePlayer({
         element.load()
       }
     }
+    const endMjpeg = () => {
+      mjpeg = false
+      // Without `src` the browser ends the request (#3207) and fires no `error`.
+      picture.removeAttribute('src')
+    }
     const fail = () => {
       if (over) return
       hlsAttempt++
       clearTimers()
       endWebRtc()
       endHls()
+      endMjpeg()
       setShowing(false)
       report('failed')
     }
     const onFrame = () => {
+      if (over || framed || mjpeg) return
       framed = true
       setShowing(true)
       clearTimers()
     }
-    const onMediaError = () => {
-      if (hls === null && element.hasAttribute('src')) fail()
+    /** Waits for the video's next first frame. */
+    const watchFrames = () => {
+      framed = false
+      lastTime = element.currentTime
+      const mine = ++frameWatch
+      if (typeof element.requestVideoFrameCallback === 'function') {
+        element.requestVideoFrameCallback(() => {
+          if (mine === frameWatch) onFrame()
+        })
+      }
     }
-    element.addEventListener('loadeddata', onFrame)
+    const onSeeking = () => {
+      lastTime = Number.NaN
+    }
+    const onTimeUpdate = () => {
+      const time = element.currentTime
+      const moved = time > lastTime
+      lastTime = time
+      if (moved) onFrame()
+    }
+    const onMediaError = () => {
+      if (hls === null && element.hasAttribute('src')) startMjpeg()
+    }
+    element.addEventListener('seeking', onSeeking)
+    element.addEventListener('timeupdate', onTimeUpdate)
     element.addEventListener('error', onMediaError)
+
+    /** A new MJPEG request; each URL differs, so the browser reuses no ended stream. */
+    const requestMjpeg = () => {
+      if (over || !mjpeg) return
+      mjpegFramed = false
+      picture.src = `${base}/mjpeg?request=${++mjpegRequest}`
+    }
+    const onImageLoad = () => {
+      if (over || !mjpeg || mjpegFramed) return
+      mjpegFramed = true
+      setShowing(true)
+      clearTimers()
+      later(MJPEG_RENEW_MS, requestMjpeg)
+    }
+    const onImageError = () => {
+      if (over || !mjpeg) return
+      if (mjpegFramed) {
+        // The stream ended after frames came: a new one, with a new wait.
+        startMjpeg()
+      } else {
+        // Refused before a frame (the edge's transcoder still starting): again shortly.
+        later(MJPEG_RETRY_MS, requestMjpeg)
+      }
+    }
+    picture.addEventListener('load', onImageLoad)
+    picture.addEventListener('error', onImageError)
+
+    /** MJPEG in the `<img>`, with a new wait for a first frame. */
+    const startMjpeg = () => {
+      if (over) return
+      hlsAttempt++
+      clearTimers()
+      later(MJPEG_WAIT_MS, fail)
+      endWebRtc()
+      endHls()
+      frameWatch++
+      setShowing(false)
+      mjpeg = true
+      report('mjpeg')
+      requestMjpeg()
+    }
 
     /** LL-HLS, with a new wait for a first frame unless `retry` keeps the running one. */
     const startHls = async (retry = false) => {
@@ -145,11 +258,11 @@ export function LivePlayer({
       const mine = ++hlsAttempt
       if (!retry) {
         clearTimers()
-        later(HLS_WAIT_MS, fail)
+        frameWait(HLS_WAIT_MS, startMjpeg)
       }
       endWebRtc()
       endHls()
-      framed = false
+      watchFrames()
       setShowing(false)
       report('hls')
       const source = `${base}/hls/index.m3u8`
@@ -157,7 +270,7 @@ export function LivePlayer({
       try {
         Player = (await hlsLoader.load()).default
       } catch {
-        if (!over && mine === hlsAttempt) fail()
+        if (!over && mine === hlsAttempt) startMjpeg()
         return
       }
       if (over || mine !== hlsAttempt) return
@@ -181,13 +294,14 @@ export function LivePlayer({
       } else if (element.canPlayType('application/vnd.apple.mpegurl')) {
         element.src = source
       } else {
-        fail()
+        startMjpeg()
       }
     }
 
     const startWebRtc = async () => {
       const connection = new RTCPeerConnection()
       peer = connection
+      watchFrames()
       later(WEBRTC_WAIT_MS, () => void startHls())
       connection.addTransceiver('video', { direction: 'recvonly' })
       connection.ontrack = (event) => {
@@ -204,7 +318,7 @@ export function LivePlayer({
           report('webrtc')
           if (!framed) {
             frameBy ??= performance.now() + WEBRTC_FRAME_WAIT_MS
-            later(Math.max(0, frameBy - performance.now()), () => void startHls())
+            frameWait(Math.max(0, frameBy - performance.now()), () => void startHls())
           }
         } else if (ice === 'failed') {
           void startHls()
@@ -238,7 +352,9 @@ export function LivePlayer({
       }
     }
 
-    if (typeof RTCPeerConnection === 'undefined') {
+    if (blocksVideo()) {
+      startMjpeg()
+    } else if (typeof RTCPeerConnection === 'undefined') {
       void startHls()
     } else {
       void startWebRtc()
@@ -248,9 +364,13 @@ export function LivePlayer({
       clearTimers()
       endWebRtc()
       endHls()
+      endMjpeg()
       over = true
-      element.removeEventListener('loadeddata', onFrame)
+      element.removeEventListener('seeking', onSeeking)
+      element.removeEventListener('timeupdate', onTimeUpdate)
       element.removeEventListener('error', onMediaError)
+      picture.removeEventListener('load', onImageLoad)
+      picture.removeEventListener('error', onImageError)
     }
   }, [printerId, attempt])
 
@@ -262,6 +382,12 @@ export function LivePlayer({
       data-state={state}
     >
       <video ref={video} muted playsInline autoPlay className="size-full object-contain" />
+      {/* MJPEG plays in an image: a browser that blocks video in a moving car shows images. */}
+      <img
+        ref={image}
+        alt=""
+        className={cn('absolute inset-0 size-full object-contain', state !== 'mjpeg' && 'hidden')}
+      />
       {badge && (
         <span className="absolute top-2 left-2 rounded bg-background/80 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground backdrop-blur-sm">
           {badge}

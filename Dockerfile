@@ -984,7 +984,8 @@ ENV TZ=UTC
 # segments remuxed with `-c copy` into one MP4, and `camera_timelapse` (#7331,
 # `camera/timelapse.py`): frames decoded and encoded with libx264. It runs here, not in a
 # worker image of its own, because only the recorders hold the camera bucket's keys (spec
-# D10) and already serve the `camera` queue; the relay and the edge images do not get it.
+# D10) and already serve the `camera` queue. The relay image does not get it; the edge
+# image gets its own, for MJPEG.
 USER root
 # hadolint ignore=DL3008
 RUN apt-get update \
@@ -996,11 +997,37 @@ USER 10001:10001
 EXPOSE 9090
 CMD ["python", "-m", "scadbuddy.camera.recorder"]
 
+# The edge's MJPEG server (`tools/go/camera-mjpeg`, #10736), built as core's Dockerfile
+# builds core. The golang tag is go.work's `toolchain`; tools/go/CLAUDE.md lists the pins
+# that move together.
+FROM --platform=$BUILDPLATFORM golang:1.26.9-bookworm@sha256:d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c AS camera-mjpeg-build
+ARG TARGETOS
+ARG TARGETARCH
+WORKDIR /src
+COPY go.work* ./
+COPY vendor/ vendor/
+COPY tools/go/ tools/go/
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOFLAGS=-mod=vendor \
+    go build -trimpath -ldflags="-s -w" -o /out/scadbuddy-camera-mjpeg ./tools/go/camera-mjpeg/cmd/scadbuddy-camera-mjpeg
+
 FROM camera AS camera-edge
 COPY deploy/camera/mediamtx-edge.yml /etc/mediamtx/mediamtx.yml
-# MediaMTX's LL-HLS and WebRTC (WHEP) for the API, WebRTC's ICE over UDP; the
-# controller's /healthz and /metrics (`camera.process.HEALTH_PORT`).
-EXPOSE 8888 8889 8189/udp 9090
+# ffmpeg for the MJPEG server: one process per watched printer decodes the edge's RTSP and
+# writes JPEGs (#10736). Debian's package, as the recorder's; it adds about 171 MB
+# (compressed) to the image: the recorder's ffmpeg layer at tag `main`, read from GHCR's
+# manifest 2026-12-19.
+USER root
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/* \
+    && ffmpeg -hide_banner -version
+USER 10001:10001
+COPY --from=camera-mjpeg-build /out/scadbuddy-camera-mjpeg /usr/local/bin/scadbuddy-camera-mjpeg
+# MediaMTX's LL-HLS and WebRTC (WHEP) for the API, WebRTC's ICE over UDP; the MJPEG server
+# for core (`scadbuddy-camera-mjpeg`, its own container in the pod); the controller's
+# /healthz and /metrics (`camera.process.HEALTH_PORT`).
+EXPOSE 8888 8889 8890 8189/udp 9090
 CMD ["python", "-m", "scadbuddy.camera.edge"]
 
 # ── openscad-lsp: the editor's language server ────────────────────────────────

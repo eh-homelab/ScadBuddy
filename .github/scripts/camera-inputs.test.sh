@@ -18,7 +18,10 @@ fresh() {
   cp -r "$repo/backend/scadbuddy" "$work/repo/backend/"
   cp "$repo/backend/pyproject.toml" "$repo/backend/uv.lock" "$work/repo/backend/"
   cp -r "$repo/deploy/camera" "$work/repo/deploy/"
-  cp "$repo/Dockerfile" "$work/repo/"
+  cp "$repo/Dockerfile" "$repo/go.work" "$work/repo/"
+  mkdir -p "$work/repo/vendor" "$work/repo/tools/go"
+  cp "$repo/vendor/modules.txt" "$work/repo/vendor/"
+  cp -r "$repo/tools/go/camera-mjpeg" "$repo/tools/go/telemetry" "$repo/tools/go/core" "$work/repo/tools/go/"
 }
 hash() { (cd "$work/repo" && bash "$script" "$1"); }
 
@@ -42,7 +45,35 @@ for unwanted in backend/scadbuddy/api/camera.py backend/scadbuddy/render/__init_
   grep -qxF "$unwanted" <<<"$files" && fail "--files lists $unwanted"
 done
 
+# The edge's MJPEG server (#10736): its Go sources, the workspace and its build stage
+# are the edge's inputs, not the recorder's.
+files=$(cd "$work/repo" && bash "$script" edge --files)
+for want in tools/go/camera-mjpeg/hub.go tools/go/camera-mjpeg/go.mod tools/go/telemetry/setup.go \
+  go.work vendor/modules.txt 'Dockerfile#camera-mjpeg-build' 'Dockerfile#camera-edge'; do
+  grep -qxF "$want" <<<"$files" || fail "edge --files does not list $want"
+done
+for unwanted in tools/go/camera-mjpeg/server_test.go tools/go/core/main.go 'Dockerfile#camera-recorder'; do
+  grep -qxF "$unwanted" <<<"$files" && fail "edge --files lists $unwanted"
+done
+for path in tools/go/camera-mjpeg/hub.go vendor/modules.txt; do
+  fresh
+  echo "// changed" >> "$work/repo/$path"
+  [ "$(hash edge)" != "$edge" ] || fail "$path did not move the edge"
+  [ "$(hash recorder)" = "$recorder" ] || fail "$path moved the recorder"
+done
+for path in tools/go/camera-mjpeg/server_test.go tools/go/core/main.go; do
+  fresh
+  echo "// changed" >> "$work/repo/$path"
+  [ "$(hash edge)" = "$edge" ] || fail "$path moved the edge"
+done
+fresh
+sed -i -E 's/^(FROM .* AS camera-mjpeg-build)$/\1\n# changed/' "$work/repo/Dockerfile"
+grep -q '^# changed$' "$work/repo/Dockerfile" || fail "test setup: no camera-mjpeg-build stage to edit"
+[ "$(hash edge)" != "$edge" ] || fail "the camera-mjpeg-build stage did not move the edge"
+[ "$(hash recorder)" = "$recorder" ] || fail "the camera-mjpeg-build stage moved the recorder"
+
 # A backend module the camera does not import: no part moves.
+fresh
 echo "# unrelated" >> "$work/repo/backend/scadbuddy/render/__init__.py"
 [ "$(hash recorder)" = "$recorder" ] || fail "an unrelated backend change moved the recorder"
 [ "$(hash edge)" = "$edge" ] || fail "an unrelated backend change moved the edge"

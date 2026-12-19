@@ -3,7 +3,17 @@ import { HttpResponse, http } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../mocks/server'
 import { hlsLoader } from './hlsLoader'
-import { HLS_RETRY_MS, HLS_WAIT_MS, LivePlayer, type LiveState, WEBRTC_FRAME_WAIT_MS, WEBRTC_WAIT_MS } from './LivePlayer'
+import {
+  HLS_RETRY_MS,
+  HLS_WAIT_MS,
+  LivePlayer,
+  type LiveState,
+  MJPEG_RENEW_MS,
+  MJPEG_RETRY_MS,
+  MJPEG_WAIT_MS,
+  WEBRTC_FRAME_WAIT_MS,
+  WEBRTC_WAIT_MS,
+} from './LivePlayer'
 
 /** A fake hls.js: what the player asked of each instance. */
 const hlsFake = vi.hoisted(() => ({
@@ -118,6 +128,20 @@ function edge(answer: 'ok' | 'down' = 'ok', hold?: Promise<void>): Seen {
   return seen
 }
 
+/** The video plays: its time moves past where it was, as a shown frame moves it. */
+function play(video: HTMLVideoElement, seconds = 1) {
+  Object.defineProperty(video, 'currentTime', { configurable: true, value: seconds })
+  fireEvent.timeUpdate(video)
+}
+
+function videoOf(view: { container: HTMLElement }) {
+  return view.container.querySelector('video')!
+}
+
+function imageOf(view: { container: HTMLElement }) {
+  return view.container.querySelector('img')!
+}
+
 function renderPlayer(printerId = 'p1') {
   const states: LiveState[] = []
   const view = render(<LivePlayer printerId={printerId} onState={(state) => states.push(state)} />)
@@ -135,12 +159,13 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe('LivePlayer (#7330)', () => {
   it('offers one receive-only video track and plays over WebRTC once ICE connects', async () => {
     const seen = edge()
-    const { states } = renderPlayer()
+    const { states, view } = renderPlayer()
     await waitFor(() => expect(FakePeer.all[0]?.remote?.sdp).toContain('fake-answer'))
     const peer = FakePeer.all[0]!
     expect(peer.kinds).toEqual(['video:recvonly'])
@@ -150,7 +175,7 @@ describe('LivePlayer (#7330)', () => {
     expect(screen.getByText('WebRTC')).toBeInTheDocument()
     // Connected is not yet a picture: "Connecting" stays until the first frame.
     expect(screen.getByText('Connecting')).toBeInTheDocument()
-    fireEvent.loadedData(document.querySelector('video')!)
+    play(videoOf(view))
     expect(screen.queryByText('Connecting')).toBeNull()
     // Connected in time: no fallback after the wait.
     await act(() => vi.advanceTimersByTimeAsync(WEBRTC_WAIT_MS + 1))
@@ -174,7 +199,7 @@ describe('LivePlayer (#7330)', () => {
     expect(screen.getByText('HLS')).toBeInTheDocument()
   })
 
-  it('falls back to HLS when ICE connects but no frame comes, then shows Camera unavailable (#9796)', async () => {
+  it('falls back to HLS when ICE connects but no frame comes, then to MJPEG (#9796, #10736)', async () => {
     const seen = edge()
     const { states } = renderPlayer()
     await waitFor(() => expect(FakePeer.all[0]?.remote).not.toBeNull())
@@ -190,9 +215,8 @@ describe('LivePlayer (#7330)', () => {
     expect(states.at(-1)).toBe('hls')
 
     await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS))
-    expect(states.at(-1)).toBe('failed')
-    expect(screen.getByText('Camera unavailable')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(states.at(-1)).toBe('mjpeg')
+    expect(screen.getByText('MJPEG')).toBeInTheDocument()
   })
 
   it('keeps the first-frame wait from the first connect when ICE drops and comes back (#9796)', async () => {
@@ -239,7 +263,7 @@ describe('LivePlayer (#7330)', () => {
     const peer = FakePeer.all[0]!
     act(() => peer.connect())
     await act(() => vi.advanceTimersByTimeAsync(WEBRTC_FRAME_WAIT_MS - 1_000))
-    fireEvent.loadedData(document.querySelector('video')!)
+    play(document.querySelector('video')!)
     await act(() => vi.advanceTimersByTimeAsync(WEBRTC_FRAME_WAIT_MS))
     expect(hlsFake.instances).toHaveLength(0)
     expect(peer.closed).toBe(false)
@@ -301,12 +325,12 @@ describe('LivePlayer (#7330)', () => {
     const { states } = renderPlayer()
     await waitFor(() => expect(load).toHaveBeenCalled())
     await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS))
-    expect(states.at(-1)).toBe('failed')
+    expect(states.at(-1)).toBe('mjpeg')
 
     loaded()
     await act(() => vi.advanceTimersByTimeAsync(10))
     expect(hlsFake.instances).toHaveLength(0)
-    expect(states.at(-1)).toBe('failed')
+    expect(states.at(-1)).toBe('mjpeg')
     load.mockRestore()
   })
 
@@ -326,12 +350,15 @@ describe('LivePlayer (#7330)', () => {
     expect(seen.offers).toEqual([])
   })
 
-  it('is failed when HLS shows no frame within its wait, and offers to try again', async () => {
+  it('is failed when neither HLS nor MJPEG shows a frame within its wait, and offers to try again', async () => {
     edge('down')
-    const { states } = renderPlayer()
+    const { states, view } = renderPlayer()
     await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
     await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS))
+    expect(states.at(-1)).toBe('mjpeg')
+    await act(() => vi.advanceTimersByTimeAsync(MJPEG_WAIT_MS))
     expect(states.at(-1)).toBe('failed')
+    expect(imageOf(view).hasAttribute('src')).toBe(false)
     expect(screen.getByText('Camera unavailable')).toBeInTheDocument()
     expect(hlsFake.instances[0]!.destroyed).toBe(true)
 
@@ -348,7 +375,7 @@ describe('LivePlayer (#7330)', () => {
     await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
     await act(() => vi.advanceTimersByTimeAsync(20_000))
     expect(states.at(-1)).toBe('hls')
-    fireEvent.loadedData(view.container.querySelector('video')!)
+    play(videoOf(view))
     expect(screen.queryByText('Connecting')).not.toBeInTheDocument()
   })
 
@@ -356,7 +383,7 @@ describe('LivePlayer (#7330)', () => {
     edge('down')
     const { states, view } = renderPlayer()
     await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
-    fireEvent.loadedData(view.container.querySelector('video')!)
+    play(videoOf(view))
     await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS + 1))
     expect(states.at(-1)).toBe('hls')
   })
@@ -371,7 +398,7 @@ describe('LivePlayer (#7330)', () => {
     await waitFor(() => expect(hlsFake.instances).toHaveLength(2))
     expect(states.at(-1)).toBe('hls')
     await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS - HLS_RETRY_MS))
-    expect(states.at(-1)).toBe('failed')
+    expect(states.at(-1)).toBe('mjpeg')
     expect(hlsFake.instances[1]!.destroyed).toBe(true)
   })
 
@@ -379,7 +406,7 @@ describe('LivePlayer (#7330)', () => {
     edge('down')
     const { states, view } = renderPlayer()
     await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
-    fireEvent.loadedData(view.container.querySelector('video')!)
+    play(videoOf(view))
     act(() => hlsFake.instances[0]!.handlers.get('hlsError')!('hlsError', { fatal: true, type: 'networkError' }))
     await waitFor(() => expect(hlsFake.instances).toHaveLength(2))
     expect(hlsFake.instances[0]!.destroyed).toBe(true)
@@ -412,5 +439,132 @@ describe('LivePlayer (#7330)', () => {
     await waitFor(() => expect(seen.deleted).toEqual([`${BASE}/whep/session-1`]))
     expect(FakePeer.all[0]!.closed).toBe(true)
     await waitFor(() => expect(seen.offers).toHaveLength(2))
+  })
+
+  it('counts no frame from loadeddata alone: a video that never plays moves on to MJPEG (#10736)', async () => {
+    edge('down')
+    const { states, view } = renderPlayer()
+    await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
+    fireEvent.loadedData(videoOf(view))
+    fireEvent.playing(videoOf(view))
+    expect(screen.getByText('Connecting')).toBeInTheDocument()
+    await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS))
+    expect(states.at(-1)).toBe('mjpeg')
+    expect(hlsFake.instances[0]!.destroyed).toBe(true)
+  })
+
+  it('counts no frame from a jump of the time that a seek made (#10736)', async () => {
+    edge('down')
+    const { states, view } = renderPlayer()
+    await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
+    const video = videoOf(view)
+    fireEvent.seeking(video)
+    play(video, 40)
+    expect(screen.getByText('Connecting')).toBeInTheDocument()
+    play(video, 40.25)
+    expect(screen.queryByText('Connecting')).toBeNull()
+    expect(states.at(-1)).toBe('hls')
+  })
+
+  it('counts a frame the browser reports through requestVideoFrameCallback (#10736)', async () => {
+    const frames: (() => void)[] = []
+    const request = vi.fn((callback: () => void) => frames.push(callback))
+    Object.defineProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback', {
+      configurable: true,
+      value: request,
+    })
+    try {
+      edge('down')
+      const { states } = renderPlayer()
+      await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
+      act(() => frames.at(-1)!())
+      expect(screen.queryByText('Connecting')).toBeNull()
+      await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS + 1))
+      expect(states.at(-1)).toBe('hls')
+    } finally {
+      delete (HTMLVideoElement.prototype as { requestVideoFrameCallback?: unknown }).requestVideoFrameCallback
+    }
+  })
+
+  it('waits while the tab is hidden, and moves on only once it is shown (#10736)', async () => {
+    edge('down')
+    let hidden = true
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+    const { states } = renderPlayer()
+    await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
+    await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS * 3))
+    expect(states.at(-1)).toBe('hls')
+    hidden = false
+    await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS))
+    expect(states.at(-1)).toBe('mjpeg')
+  })
+
+  it('plays MJPEG in an image from the first frame, and says so (#10736)', async () => {
+    edge('down')
+    const { states, view } = renderPlayer()
+    await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
+    await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS))
+    const image = imageOf(view)
+    expect(new URL(image.src).pathname).toBe(`${BASE}/mjpeg`)
+    expect(screen.getByText('MJPEG')).toBeInTheDocument()
+    expect(screen.getByText('Connecting')).toBeInTheDocument()
+    fireEvent.load(image)
+    expect(screen.queryByText('Connecting')).toBeNull()
+    await act(() => vi.advanceTimersByTimeAsync(MJPEG_WAIT_MS + 1))
+    expect(states.at(-1)).toBe('mjpeg')
+  })
+
+  it('asks for the MJPEG stream again after a refusal before a frame, within the same wait (#10736)', async () => {
+    edge('down')
+    const { states, view } = renderPlayer()
+    await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
+    await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS))
+    const image = imageOf(view)
+    const first = image.src
+    fireEvent.error(image)
+    await act(() => vi.advanceTimersByTimeAsync(MJPEG_RETRY_MS))
+    expect(image.src).not.toBe(first)
+    expect(new URL(image.src).pathname).toBe(`${BASE}/mjpeg`)
+    await act(() => vi.advanceTimersByTimeAsync(MJPEG_WAIT_MS - MJPEG_RETRY_MS))
+    expect(states.at(-1)).toBe('failed')
+  })
+
+  it('renews a playing MJPEG stream, so a stream that stalled shows no old frame for long (#10736)', async () => {
+    edge('down')
+    const { states, view } = renderPlayer()
+    await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
+    await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS))
+    const image = imageOf(view)
+    fireEvent.load(image)
+    const first = image.src
+    await act(() => vi.advanceTimersByTimeAsync(MJPEG_RENEW_MS))
+    expect(image.src).not.toBe(first)
+    expect(screen.queryByText('Connecting')).toBeNull()
+    expect(states.at(-1)).toBe('mjpeg')
+  })
+
+  it('goes straight to MJPEG in a Tesla, whose browser blocks video in Drive (#10736)', async () => {
+    const seen = edge()
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0 (X11; GNU/Linux) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0 Safari/537.36 Tesla/2025.20',
+    )
+    const { states, view } = renderPlayer()
+    expect(states.at(-1)).toBe('mjpeg')
+    expect(new URL(imageOf(view).src).pathname).toBe(`${BASE}/mjpeg`)
+    await act(() => vi.advanceTimersByTimeAsync(WEBRTC_WAIT_MS))
+    expect(FakePeer.all).toHaveLength(0)
+    expect(hlsFake.instances).toHaveLength(0)
+    expect(seen.offers).toEqual([])
+  })
+
+  it('ends the MJPEG stream on unmount', async () => {
+    edge('down')
+    const { view } = renderPlayer()
+    await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
+    await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS))
+    const image = imageOf(view)
+    expect(image.hasAttribute('src')).toBe(true)
+    view.unmount()
+    expect(image.hasAttribute('src')).toBe(false)
   })
 })

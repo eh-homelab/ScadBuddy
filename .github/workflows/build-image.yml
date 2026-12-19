@@ -966,7 +966,8 @@ jobs:
   # docs/features/printer-cameras.md): the Dockerfile's `camera-relay`, `camera-recorder` and
   # `camera-edge` targets, each the controller plus the pinned MediaMTX and curl, published as
   # ghcr.io/eh-homelab/scadbuddy-camera-<part>. Each pod runs its image twice: MediaMTX
-  # and the controller (README.md, "Printer cameras"). Same tag scheme as the other images.
+  # and the controller (README.md, "Printer cameras"); the edge pod also runs it as its
+  # MJPEG server (#10736). Same tag scheme as the other images.
   # `continue-on-error` for the slicer's reason: a first publish of a new package (private
   # until its visibility is changed, see the header) must not hold back a backend deploy.
   camera:
@@ -1052,8 +1053,9 @@ jobs:
       # `camera-image` job reads and writes too, at mode=min (the repo's Actions cache is
       # at its ceiling, #743). Only the relay leg writes it, as in ci.yml: a second write
       # to the scope would replace the relay's cache entry. The recorder and the edge build
-      # the `camera` stage the relay caches, plus a config COPY (and, in the recorder, its
-      # ENV TZ) that takes no time.
+      # the `camera` stage the relay caches, plus a config COPY and their own layers (the
+      # recorder's ENV TZ and ffmpeg; the edge's ffmpeg and MJPEG server, #10736), which
+      # they build again each run.
       - name: Build and push
         id: build
         uses: docker/build-push-action@v7
