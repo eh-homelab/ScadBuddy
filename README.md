@@ -2574,8 +2574,8 @@ holds the manifests (the clusters PR, plan Task 11, applies the pod settings bel
   checks each file, removes its G-code keys, keeps each one as the type's ScadBuddy preset
   of its key (`filament_presets`, a changed file a new version of it, #7176), sets the
   type's presets for the fetched `(printer model, nozzle)` keys to them (`sb-<id>`), reads
-  K values from `GET /printers/{id}/kprofiles/`
-  (Bambuddy's route, through `BambuddyClient.k_profiles`: this read stays on Bambuddy until #7604)
+  K values from each LAN-linked printer's K table, read over ScadBuddy's own LAN link
+  (`extrusion_cali_get`, as `GET /printers/{id}/kprofiles` sends it; `printers/native.py` `LanKTables`, #7604)
   where one matches exactly, and removes an old K value of a fetched key that the new
   preset does not match (the run's notes name each one; a printer whose K table did not
   answer keeps its values). It writes and removes only K values an earlier fetch set

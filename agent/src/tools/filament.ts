@@ -1005,8 +1005,8 @@ const tools: Tool[] = [
       'empty fields (nozzle and bed temperature ranges from the H2C plates, density, drying temperature and hours ' +
       "from the AMS HT's idle drying values, above an AMS 2 Pro's 65 °C for some; a drying value the type's subtype or " +
       "material already sets is left empty, and only a refresh offers it; the diameter is never empty), never the cost (`cost_hint` is only a " +
-      'hint). A type with no K values takes those of its linked Bambuddy spools; then each Bambuddy-linked printer of a ' +
-      "preset's model gives its K calibrations for the preset's nozzle, and one whose `filament_id` is the preset's " +
+      'hint). A type with no K values takes those of its linked Bambuddy spools; then each printer linked over the LAN of a ' +
+      "preset's model gives its K calibrations for the preset's nozzle (read over ScadBuddy's LAN link), and one whose `filament_id` is the preset's " +
       '`slicer_filament` fills that printer, extruder and nozzle when the type has no K value there, or replaces an ' +
       'earlier printer calibration there that differs (a K value a person, the fill or the 3DFP fetch set, its `source`, ' +
       'is never overwritten; `k_reason` says what was not imported). Each result names the fields `filled`, the ' +
