@@ -38,6 +38,10 @@ STAGED_ASSET_PREFIX = f"{WRAPPER_PREFIX}asset_"
 #: analysis (`render/geometry.py`) reads it back to know which parts are not closed
 #: solids, so an open edge there is not reported as a defect of the model.
 SPLIT_FALLBACK = "used the split mesh"
+#: Why a colour has no solid, in its warning before :data:`SPLIT_FALLBACK`: its own render
+#: failed with an OpenSCAD error, or gave no geometry.
+NO_SOLID = "no closed solid ({error})"
+EMPTY_SOLID = "the solid render was empty"
 
 # A user-defined `color` module shadows the builtin, so a wrapper that keeps only the
 # children whose innermost color() matches a target renders that colour on its own --
@@ -511,7 +515,7 @@ async def render_solids(
                         # The colour's fallback, not the job's failure: no ERROR span.
                         # The exit code is on the `openscad.export` span beneath.
                         current.set_attribute("scadbuddy.solid.fallback", True)
-                        return f"{colour}: no closed solid ({error}); {SPLIT_FALLBACK}"
+                        return f"{colour}: {NO_SOLID.format(error=error)}; {SPLIT_FALLBACK}"
                     # Parsing and joining the mesh is CPU work: off the loop, which every
                     # other job's drain, the queue and /healthz share -- and several
                     # colours can now finish their `openscad` at nearly the same moment.
@@ -520,7 +524,7 @@ async def render_solids(
                 stopping = True
                 raise
         if mesh is None:
-            return f"{colour}: the solid render was empty; {SPLIT_FALLBACK}"
+            return f"{colour}: {EMPTY_SOLID}; {SPLIT_FALLBACK}"
         return mesh
 
     wrapper.write_text(wrapper_source(scad_path.name), encoding="utf-8")
