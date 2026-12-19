@@ -97,9 +97,11 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	ctx := r.Context()
 
+	// The first frame is one made after the viewer came, so a feed that has stalled
+	// answers 504 rather than its last frame.
 	first := time.NewTimer(s.Timing.FirstFrame)
 	defer first.Stop()
-	frame, seq, err := waitFrame(ctx, feed, 0, first.C)
+	frame, seq, err := waitFrame(ctx, feed, feed.current(), first.C)
 	switch {
 	case ctx.Err() != nil:
 		return

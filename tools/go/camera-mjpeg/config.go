@@ -128,6 +128,9 @@ func Load(env func(string) (string, bool)) (Config, error) {
 }
 
 // source is the printer's path on the edge's RTSP listener, with the read user.
+// The password is in ffmpeg's argv, as ffmpeg takes an RTSP password only in the URL. Only
+// the processes of the MJPEG container can read /proc/<pid>/cmdline: the edge pod does not
+// share its process namespace (eh-homelab/clusters applications/scadbuddy-camera/camera-edge.yaml).
 func (c Config) source(printer string) string {
 	u := *c.RTSP
 	u.User = url.UserPassword(c.ReadUser, c.ReadPass)

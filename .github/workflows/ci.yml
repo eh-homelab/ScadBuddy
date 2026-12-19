@@ -2729,8 +2729,9 @@ jobs:
           docker exec edge-mtx cat /tmp/mjpeg.log
           # The transcoder stops after its last viewer leaves (the linger, then SIGTERM).
           sleep 10
+          # -q: a matching line holds the test read password, so it is not printed.
           if docker exec edge-mtx sh -c 'for p in /proc/[0-9]*; do tr "\0" " " < "$p/cmdline"; echo; done' \
-            | grep -- "-f image2pipe"; then
+            | grep -q -- "-f image2pipe"; then
             echo "an MJPEG ffmpeg still runs after its last viewer left" >&2
             exit 1
           fi

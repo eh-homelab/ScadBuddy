@@ -446,3 +446,20 @@ func TestAStoppingTranscoderCountsAgainstThePrinters(t *testing.T) {
 		return err == nil
 	})
 }
+
+// A viewer that comes after the feed's last frame waits for a new one: a stalled feed
+// answers 504, not its old frame.
+func TestALaterViewerGetsNoOldFrame(t *testing.T) {
+	timing := testTiming
+	timing.FirstFrame = 300 * time.Millisecond
+	timing.Stall = 5 * time.Second
+	r := newRig(t, timing, map[string]string{printerA: "one-then-silent"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	frames(t, r.get(ctx, printerA, "reader", "s3cr/t"), 1)
+	late := r.get(ctx, printerA, "reader", "s3cr/t")
+	defer late.Body.Close()
+	if late.StatusCode != http.StatusGatewayTimeout {
+		t.Fatalf("a later viewer of a stalled feed: %d, want 504", late.StatusCode)
+	}
+}
