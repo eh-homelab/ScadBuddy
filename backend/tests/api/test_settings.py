@@ -651,6 +651,30 @@ def test_the_trace_url_template_round_trips(client: TestClient, settings: Settin
     assert cleared["trace_url_template"] is None
 
 
+def test_the_hms_search_url_template_round_trips_and_clears(
+    client: TestClient, settings: Settings
+) -> None:
+    """#9457: a stored template, then a clear, which shows no link until a reset."""
+    url = "https://wiki.lan/hms/{short}"
+    body = client.put("/api/v1/settings", json={"hms_search_url_template": url}).json()
+    assert body["hms_search_url_template"] == url
+    assert body["sources"]["hms_search_url_template"] == "stored"
+    assert read_stored(settings.database_url)["hms_search_url_template"] == url
+    cleared = client.put("/api/v1/settings", json={"hms_search_url_template": None}).json()
+    assert cleared["hms_search_url_template"] is None
+
+
+def test_an_hms_search_url_template_without_a_code_is_a_422_naming_it(
+    client: TestClient,
+) -> None:
+    response = client.put(
+        "/api/v1/settings", json={"hms_search_url_template": "https://search.lan/?q=hms"}
+    )
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["loc"] == ["body", "hms_search_url_template"]
+    assert "{code}" in response.text
+
+
 def test_a_trace_url_template_that_is_not_http_is_a_422(client: TestClient) -> None:
     response = client.put(
         "/api/v1/settings", json={"trace_url_template": "javascript:alert({trace_id})"}

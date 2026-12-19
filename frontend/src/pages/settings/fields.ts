@@ -200,6 +200,12 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'printing',
     kind: 'seconds',
   },
+  // #9457 — the web search linked beside each HMS code; empty shows no link.
+  {
+    name: 'hms_search_url_template',
+    section: 'printing',
+    kind: 'url',
+  },
   // #4953 — whether a fulfilled line item may be unfulfilled (#4952), by a person or the agent.
   {
     name: 'orders_allow_unfulfil',

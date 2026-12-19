@@ -793,6 +793,10 @@ class Settings(BaseSettings):
     # SCADBUDDY_TRACE_URL_TEMPLATE: a link to one trace, with {trace_id} where the trace
     # id goes. Empty (the default) shows no link.
     trace_url_template: str | None = None
+    # SCADBUDDY_HMS_SEARCH_URL_TEMPLATE (#9457): a web search for one HMS code, with
+    # {code} (``0500_0200_0003_000A``) or {short} (``0x3000a``) where the code goes.
+    # Empty shows no link.
+    hms_search_url_template: str | None = "https://www.bing.com/search?q={code}+bambu+lab+hms"
 
     @field_validator("api_internal_url")
     @classmethod
@@ -910,6 +914,28 @@ class Settings(BaseSettings):
         if "{trace_id}" not in value:
             raise ValueError(
                 "SCADBUDDY_TRACE_URL_TEMPLATE must contain {trace_id}, where the trace id goes"
+            )
+        return value
+
+    @field_validator("hms_search_url_template")
+    @classmethod
+    def _hms_search_url_template_is_http_with_a_code(cls, value: str | None) -> str | None:
+        # It becomes a link beside each HMS code, so only an http(s) URL is one.
+        if value is None or not value.strip():
+            return None
+        parts = urlsplit(value)
+        if (
+            parts.scheme not in {"http", "https"}
+            or not parts.netloc
+            or any(char.isspace() for char in value)
+        ):
+            raise ValueError(
+                f"SCADBUDDY_HMS_SEARCH_URL_TEMPLATE must be an http(s) URL, not {value!r}"
+            )
+        if "{code}" not in value and "{short}" not in value:
+            raise ValueError(
+                "SCADBUDDY_HMS_SEARCH_URL_TEMPLATE must contain {code} or {short},"
+                " where the HMS code goes"
             )
         return value
 
@@ -1415,6 +1441,7 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         # Read from the store by every GET /settings.
         "temporal_ui_url": "live",
         "trace_url_template": "live",
+        "hms_search_url_template": "live",
         "default_plate": "live",
         # The upload gate asks for the value in effect on every request.
         "media_upload_max_bytes": "live",
