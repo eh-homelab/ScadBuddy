@@ -11,6 +11,7 @@ import { resetMcpMinted } from './src/lib/mcpMintedToken'
 import { resetSpoolPickerChoiceForTests, spoolPickerChoiceIdleForTests } from './src/lib/spoolPickerChoice'
 import { resetDevicesMissingForTests } from './src/lib/devicesMissing'
 import { resetStartableFlowsForTests } from './src/lib/flowsForSubject'
+import { resetSettingsCatalogueForTests } from './src/api/settingsCatalogue'
 import { clearToasts } from './src/lib/toast'
 import { FakeIntersectionObserver, resetIntersections } from './src/test/intersection'
 import { resending } from './src/test/resend'
@@ -105,6 +106,7 @@ afterEach(async () => {
   resetDevicesMissingForTests()
   // #9846 — the scans' read of the flows is shared for a while; each test reads its own.
   resetStartableFlowsForTests()
+  resetSettingsCatalogueForTests()
   resetIntersections()
   // #2372 — the assistant panel remembers per tab; every test starts in a fresh one.
   window.sessionStorage.clear()
