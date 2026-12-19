@@ -286,6 +286,10 @@ describe('the filament mocks', () => {
     const events = await listSpoolEvents(spoolId(1))
     expect(events.slice(-3).map((one) => one.kind)).toEqual(['weighed', 'non_print_waste', 'archived'])
     expect(events.at(-1)).toMatchObject({ actor: 'system:auto-archive', data: { reason: 'finished', final_filament_g: 2, auto: true, trigger: { kind: 'weighed', event_id: weighed.id } } })
+    // A weighing of a spool that is already archived leaves it as it is.
+    const again = await addSpoolEvent(spoolId(1), { kind: 'weighed', source: 'scale', reading_g: 251 })
+    expect((await getSpool(spoolId(1))).archived_at).toBe(spool.archived_at)
+    expect((await listSpoolEvents(spoolId(1))).slice(-4).map((one) => one.id)).toEqual([...events.slice(-3).map((one) => one.id), again.id])
     // Grams typed by hand, more than the setting, or the setting off: no archive.
     await addSpoolEvent(spoolId(2), { kind: 'weighed', grams: 1 })
     expect((await getSpool(spoolId(2))).archived_at).toBeNull()
