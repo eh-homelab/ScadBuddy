@@ -1,7 +1,10 @@
 # Gooey served UI: a semantic-tree backend, phone and web clients, activity notifications first
 
 Date: 2026-12-19. Base: ScadBuddy main at `919583b8b`; Gooey (`WonderForgeLabs/gooey`) main
-as read on 2026-12-19. Status: design, for the owner's approval.
+as read on 2026-12-19. Status: approved by the owner on 2026-12-19.
+
+Issues: epic #10887 (ScadBuddy half), WonderForgeLabs/gooey#44 (Gooey half, a sub-issue of
+the epic). Each step in §6 names its issue.
 
 ## 1. Intent
 
@@ -313,21 +316,25 @@ an optional `progress`, and up to three `button`s. Each client maps it to its pl
 
 ## 6. Order of work
 
-1. Gooey: the semantic tree (#101); the headless semantic backend with diffs; the
-   `gooey.serve.v1` proto and record, with the `records` value case, the `serve` command
-   namespace and capability proxies; the role-set v1 record; the server half of the
-   conformance suite. This closes most of #44. This session builds it in Gooey's repo,
-   with PRs there.
-2. Gooey: `gooey-react`, then `Gooey.Maui`, each against the client half of the suite;
-   release assets.
-3. ScadBuddy: the surface server in core, its routes and `surface.changed`; the web host; the
-   phone host.
-4. ScadBuddy: rules, the notifier, generic and per-kind notification markup. **The first
-   thing the owner sees.** Then each "needs you" kind and each old channel moves over,
-   retiring its old sender in the same change.
-5. ScadBuddy: agent tools and the flow `surface()` call.
-6. Then, each as a served surface: quick scan entry (an app shortcut and a tile that open a
-   served page), spool screens, printer status, print notifications.
+1. Gooey (built in Gooey's repo, with PRs there):
+   - the semantic tree, WonderForgeLabs/gooey#101;
+   - the headless semantic backend with diffs, WonderForgeLabs/gooey#596;
+   - the `gooey.serve.v1` proto and record, with the `records` value case, the `serve`
+     command namespace and capability proxies, WonderForgeLabs/gooey#597;
+   - the role-set v1 record and role-set validation, WonderForgeLabs/gooey#598;
+   - the conformance suite, WonderForgeLabs/gooey#599.
+2. Gooey: `gooey-react` (WonderForgeLabs/gooey#600), then `Gooey.Maui`
+   (WonderForgeLabs/gooey#601), each against the client half of the suite; release assets
+   (WonderForgeLabs/gooey#602).
+3. ScadBuddy: the surface server in core, its routes and `surface.changed` (#10888); the web
+   host (#10889); the phone host (#10890).
+4. ScadBuddy: rules, the notifier, generic and per-kind notification markup (#10891). **The
+   first thing the owner sees.** Then each "needs you" kind and each old channel moves over,
+   retiring its old sender in the same change (#10892).
+5. ScadBuddy: agent tools and the flow `surface()` call (#10893).
+6. Then, each as a served surface: quick scan entry, an app shortcut and a tile that open a
+   served page (#10894); spool screens (#10895); printer status (#10896); print
+   notifications (#10897).
 
 Each step is its own issues and PRs in the repo it touches, with the usual review gate.
 
