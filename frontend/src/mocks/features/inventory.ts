@@ -469,13 +469,13 @@ const cmpText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 /** Go's `costing.NewestFirst`: by date, then by when it was written, then by id, all descending. */
 const newestFirst = (a: MockPrice, b: MockPrice) => cmpText(b.on_date, a.on_date) || cmpText(b.created_at, a.created_at) || cmpText(b.id, a.id)
 
-/** `a / b` to 4 places, half to even, as Go's `costing.Round4` rounds a price per unit or per kg. */
 /** Whether `round4(a, b)` drops digits, as Go's `costing.PerUnitRounded` tells (#9800). */
 function rounded4(a: string, b: string): boolean {
   const scale = Math.max(a.split('.')[1]?.length ?? 0, b.split('.')[1]?.length ?? 0)
   return (toScaled(a, scale) * 10000n) % toScaled(b, scale) !== 0n
 }
 
+/** `a / b` to 4 places, half to even, as Go's `costing.Round4` rounds a price per unit or per kg. */
 function round4(a: string, b: string): string {
   const scale = Math.max(a.split('.')[1]?.length ?? 0, b.split('.')[1]?.length ?? 0)
   const num = toScaled(a, scale) * 10000n
