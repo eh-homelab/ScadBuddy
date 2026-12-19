@@ -14,6 +14,14 @@ Transforms are the document's (`render/plate_document.py` ``Matrix34``). ``rotat
 ``scale`` and ``lay_on_face`` put the object back on the bed after they turn it, as Bambu
 Studio does after each of its gizmos (``ModelObject::ensure_on_bed``); ``move`` keeps the
 height it is given, and ``drop_to_bed`` puts an object's lowest point at z 0.
+
+A transform places its object in the project's coordinates, where plate N sits at
+`render/bambu3mf.py` ``plate_origin`` (N, the plate count, ``plate``). What names a place
+on a plate works in that plate's own coordinates: ``arrange`` packs, the bed check of
+``duplicate``'s copies reads, and ``rotate``'s ``about`` is given there. An operation keeps
+each object where it sits on its own plate: ``to_plate`` puts the object at the same spot on
+the plate it moves to, and when the plate list changes (a plate made or dropped), every plate
+whose origin moved takes its objects with it.
 """
 
 from __future__ import annotations
@@ -29,6 +37,7 @@ import trimesh
 from pydantic import AfterValidator, BaseModel, Field
 
 from scadbuddy.core.config import DEFAULT_READ_MAX_OBJECTS
+from scadbuddy.render.bambu3mf import plate_origin
 from scadbuddy.render.plate import DEFAULT_PLATE, PlateGeometry, Rect
 from scadbuddy.render.plate_document import (
     _OBJECT_FIELDS,
@@ -81,8 +90,9 @@ class Move(BaseModel):
 
 
 class Rotate(BaseModel):
-    """A turn of ``degrees`` about the world ``axis``, through ``about``, or through
-    each object's own box centre when ``about`` is not given."""
+    """A turn of ``degrees`` about the world ``axis``, through ``about`` (in the
+    coordinates of each object's plate), or through each object's own box centre when
+    ``about`` is not given."""
 
     op: Literal["rotate"]
     ids: Ids
@@ -340,6 +350,22 @@ class _Editor:
     def _plate_of(self, object_id: str) -> DocPlate:
         return next(p for p in self.doc.plates if object_id in p.objects)
 
+    def _origins(self) -> dict[str, np.ndarray]:
+        """Each plate's origin in the project's coordinates, by plate id."""
+        count = len(self.doc.plates)
+        return {
+            p.id: np.array([*plate_origin(index, count, self.plate), 0.0])
+            for index, p in enumerate(self.doc.plates, start=1)
+        }
+
+    def _origin_of(self, object_id: str) -> np.ndarray:
+        return self._origins()[self._plate_of(object_id).id]
+
+    def _placements(self) -> dict[str, np.ndarray]:
+        """The origin of each object's plate, by object id."""
+        origins = self._origins()
+        return {o: origins[p.id] for p in self.doc.plates for o in p.objects}
+
     def _owner(self, part_id: str) -> DocObject:
         if part_id not in self.doc.parts:
             raise _RefusedError(f"no part {part_id!r}")
@@ -378,7 +404,8 @@ class _Editor:
             obj = self.doc.objects.get(object_id)
             if obj is None:
                 continue
-            low, high = self._bounds(obj)
+            origin = self._origin_of(object_id)
+            low, high = self._bounds(obj) - origin
             if low[0] < 0 or low[1] < 0 or high[0] > width or high[1] > depth:
                 found.append(object_id)
         return found
@@ -406,8 +433,15 @@ class _Editor:
     # -- edits
 
     def apply(self, op: PlateOp) -> None:
+        before = self._placements()
         handler = getattr(self, f"_{op.op}")
         handler(op)
+        # An object on another plate than before, or on a plate whose origin moved, keeps
+        # its spot on its plate. An object the operation made was placed by it.
+        for object_id, origin in self._placements().items():
+            if object_id in before and not np.allclose(origin, before[object_id]):
+                shift = origin - before[object_id]
+                self._transform(self.doc.objects[object_id], _translation(shift))
 
     def _transform(self, obj: DocObject, matrix: np.ndarray) -> None:
         obj.transform = _matrix34(matrix @ matrix44(obj.transform))
@@ -430,7 +464,10 @@ class _Editor:
     def _rotate(self, op: Rotate) -> None:
         for object_id in op.ids:
             obj = self._object(object_id)
-            self._turned(obj, _turn(_AXES[op.axis], op.degrees), op.about)
+            about = None
+            if op.about is not None:
+                about = list(np.asarray(op.about, dtype=float) + self._origin_of(object_id))
+            self._turned(obj, _turn(_AXES[op.axis], op.degrees), about)
 
     def _scale(self, op: Scale) -> None:
         for object_id in op.ids:
@@ -718,12 +755,14 @@ class _Editor:
         if stray:
             raise _RefusedError(f"pinned objects {stray} are not on plate {op.plate}")
         area = self.plate.usable
+        # Packed in the plate's own coordinates, where its usable area is.
+        origin = self._origins()[plate.id]
         taken: list[tuple[float, float, float, float]] = []
         for object_id in op.pinned:
-            low, high = self._bounds(self.doc.objects[object_id])
+            low, high = self._bounds(self.doc.objects[object_id]) - origin
             taken.append((low[0], low[1], high[0], high[1]))
         movable = [o for o in plate.objects if o not in op.pinned]
-        boxes = {o: self._bounds(self.doc.objects[o]) for o in movable}
+        boxes = {o: self._bounds(self.doc.objects[o]) - origin for o in movable}
 
         def footprint(object_id: str) -> float:
             low, high = boxes[object_id]
@@ -759,6 +798,8 @@ def _bottom_left(
     eps = 1e-6
     for y in ys:
         for x in xs:
+            if x < min_x - eps or y < min_y - eps:
+                continue
             if x + width > max_x + eps or y + depth > max_y + eps:
                 continue
             clear = all(
