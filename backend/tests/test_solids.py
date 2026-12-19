@@ -27,6 +27,7 @@ from scadbuddy.render.schema import CustomizerSchema, ParamValue
 from scadbuddy.render.solids import (
     SPLIT_FALLBACK,
     WHOLE_LESS_OTHERS,
+    WHOLE_TOO_LARGE,
     WRAPPER_PREFIX,
     SolidRender,
     apart_where_touching,
@@ -830,6 +831,38 @@ def test_a_model_past_the_triangle_bound_keeps_its_split_mesh_and_says_why(
     ]
     # Still a split part to the analysis: its edges are not checked as a solid's.
     assert split_colours(made.warnings, ["#0000FF", "#003366"]) == {"#003366"}
+
+
+def test_past_the_triangle_bound_only_the_missing_colours_fallbacks_name_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    far = _cube((20, 0, 0), (3, 3, 3))
+    parts = _split(
+        BODY + EYE + far,
+        [("#0000FF", EYE_BOX), ("#00FF00", (20.0, 0.0, 0.0, 23.0, 3.0, 3.0)), ("#003366", ())],
+    )
+    # A missing colour's warning that is not its fallback stays as it is.
+    other = "#003366: the colour is named twice in the source"
+    solids = SolidRender(
+        meshes={"#0000FF": _trimesh(EYE)},
+        warnings=[_fallback("#00FF00"), other, _fallback("#003366")],
+    )
+    triangles = _triangles(parts, solids)
+    monkeypatch.setattr(solids_module, "WHOLE_LESS_OTHERS_MAX_TRIANGLES", triangles - 1)
+
+    made = whole_less_others(parts, solids)
+
+    bound = WHOLE_TOO_LARGE.format(triangles=triangles, limit=triangles - 1)
+    assert sorted(made.meshes) == ["#0000FF"]
+    assert made.warnings == [
+        f"#00FF00: no closed solid (openscad timed out after 120s); {bound}; {SPLIT_FALLBACK}",
+        other,
+        f"#003366: no closed solid (openscad timed out after 120s); {bound}; {SPLIT_FALLBACK}",
+    ]
+    assert split_colours(made.warnings, ["#0000FF", "#00FF00", "#003366"]) == {
+        "#00FF00",
+        "#003366",
+    }
 
 
 def test_a_model_at_the_triangle_bound_gets_its_solid(monkeypatch: pytest.MonkeyPatch) -> None:

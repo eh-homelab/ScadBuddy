@@ -71,7 +71,7 @@ from scadbuddy.render.plate import (
     fit_problem,
     overshoots,
 )
-from scadbuddy.render.solids import SPLIT_FALLBACK
+from scadbuddy.render.solids import SPLIT_FALLBACK, WHOLE_TOO_LARGE
 
 #: Located edges a mesh diagnostic carries per part; the counts are always complete.
 MAX_EDGES_PER_DIAGNOSTIC = 100
@@ -431,10 +431,19 @@ _NOT_CHECKED = {
     "open_part": (
         "{parts} fell back to the preview's split mesh, whose seams are open, and the "
         "check reads only closed parts. The slicer leaves out an open outline it cannot "
-        "close within 2 mm, and what stands on it there floats; render the model again "
-        "for a closed part"
+        "close within 2 mm, and what stands on it there floats; {fix}"
     ),
 }
+#: What gives a split part a closed one. A render again can pass where a colour's
+#: OpenSCAD render timed out on a busy machine. A model past `render/solids.py`
+#: `WHOLE_LESS_OTHERS_MAX_TRIANGLES` (its warning says `WHOLE_TOO_LARGE`) is past it on
+#: every render, so there the note asks for less detail.
+_RENDER_AGAIN = "render the model again for a closed part"
+_LESS_DETAIL = (
+    "a render again stays past the same triangle bound, so lower the model's detail "
+    "($fn or a resolution parameter) or split the model into smaller ones for a closed part"
+)
+_TOO_LARGE_HEAD = WHOLE_TOO_LARGE.partition("{")[0]
 
 
 def _split_parts(geometry: GeometryAnalysis) -> list[PartGeometry]:
@@ -464,14 +473,17 @@ def _skipped_why(geometry: GeometryAnalysis, warnings: Sequence[str]) -> str | N
     if not split:
         return None
     named = []
+    too_large = False
     for part in split:
         why = _split_why(part.colour, warnings)
+        too_large = too_large or (why is not None and _TOO_LARGE_HEAD in why)
         named.append(
             f"part {part.part} ({part.colour}: {why})"
             if why
             else f"part {part.part} ({part.colour})"
         )
-    return _NOT_CHECKED[skipped].format(parts=", ".join(named))
+    fix = _LESS_DETAIL if too_large else _RENDER_AGAIN
+    return _NOT_CHECKED[skipped].format(parts=", ".join(named), fix=fix)
 
 
 def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:

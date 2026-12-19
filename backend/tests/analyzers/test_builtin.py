@@ -370,7 +370,37 @@ def test_the_note_names_why_the_render_kept_the_split_mesh() -> None:
     [found] = _run(FLOATING_STARTS, geometry=geometry, output=meta)
 
     assert f"part {part.part} ({part.colour}: {why})" in found.message
+    # The next render is past the same bound: only less detail gives a closed part.
+    assert "render the model again" not in found.message
+    assert "lower the model's detail ($fn or a resolution parameter)" in found.message
+
+
+def test_a_split_part_whose_own_render_timed_out_is_told_to_render_again() -> None:
+    """A timeout under load is one that a render on a quieter machine can pass."""
+    geometry = geometry_of(cube())
+    geometry = geometry.model_copy(
+        update={
+            "floating_checked": False,
+            "floating_skipped": "open_part",
+            "parts": [
+                part.model_copy(update={"source": "split", "edges_checked": False})
+                for part in geometry.parts
+            ],
+        }
+    )
+    [part] = geometry.parts
+    meta = output(colours=[part.colour]).model_copy(
+        update={
+            "warnings": [
+                f"{part.colour}: no closed solid (openscad timed out after 120s); {SPLIT_FALLBACK}"
+            ]
+        }
+    )
+
+    [found] = _run(FLOATING_STARTS, geometry=geometry, output=meta)
+
     assert "render the model again" in found.message
+    assert "lower the model's detail" not in found.message
 
 
 def test_a_split_part_beside_a_checked_open_part_still_gets_the_note() -> None:
