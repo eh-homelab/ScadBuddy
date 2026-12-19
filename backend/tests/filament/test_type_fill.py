@@ -1071,6 +1071,36 @@ async def test_a_fills_k_table_reads_end_at_its_wait(
 
 
 @respx.mock
+async def test_a_later_type_sends_no_k_read_once_the_fills_wait_is_spent(
+    filler: TypeFiller,
+    types: SpoolTypeStore,
+    pg_pool: PgPool,
+    k_tables: FakeKTables,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10836: the first type's read uses up the fill's K-table wait; the second type's
+    key is `Unread` with the same reason, and no read of it is sent."""
+    h2c = _h2c(pg_pool)
+    one, two = _type(types, pg_pool, code="ONE"), _type(types, pg_pool, code="TWO")
+    _presets(types, one, ("H2C", "0.4", "GFA05"))
+    _presets(types, two, ("H2C", "0.6", "GFA05"))
+    monkeypatch.setattr(profile_fill, "K_READS_WAIT_S", 0.05)
+    never = asyncio.Event()
+
+    async def answer(_printer_id: str, _nozzle: str) -> dict[str, Any]:
+        await never.wait()
+        return {}
+
+    k_tables.answer = answer
+
+    first, second = await filler.fill(LINKED, [one, two], actor=ACTOR)
+
+    assert k_tables.calls == [(str(h2c), "0.4")]
+    assert first.k_reason == "H2C did not give its 0.4 mm K table: it did not answer within 0.05 s"
+    assert second.k_reason == "H2C did not give its 0.6 mm K table: it did not answer within 0.05 s"
+
+
+@respx.mock
 async def test_a_k_row_of_another_shape_is_skipped_and_counted_the_rest_import(
     filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool, k_tables: FakeKTables
 ) -> None:
