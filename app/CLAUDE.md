@@ -130,6 +130,19 @@ during a page `nfcvWrite`, so the write stops part way):
 3. End the call, then tap the tag to an `nfc.read` call. Logcat shows no second `nfcv journal`
    line for the tag: the refused tap settled the journal.
 
+Token renewal (#10853) is Android-only past its pure parts. Check it by hand on a core that has
+the renewal routes, with a phone paired again after the app update (an older pairing has no key):
+
+1. Pair the phone. `adb -P 5039 logcat -d -s ScadBuddyTasks | grep device_key` shows no
+   `outcome=failed` line, and the device's row on core has `public_key` set.
+2. Swipe the app away for more than an hour (or set `SCADBUDDY_DEVICE_IDLE` low on a test
+   core), then open it. Logcat shows `device.renew step=Use`, the phone stays paired, tasks and
+   device calls work, and `device_renewals` has one `renewed` row for the device.
+3. With the app behind and `TaskService` running, revoke the device on the Devices page. The
+   next 401 shows `device.renew step=Refused`, and the phone says its pairing ended.
+4. Turn on flight mode, wait past the idle hour, open the app, then turn flight mode off. The
+   phone stays paired, and within a minute logcat shows `device.renew step=Use`.
+
 ## The published APK
 
 `build-app.yml` (#8376) runs on every push to main that changes `app/` (not only a
@@ -181,7 +194,29 @@ That stays until a release key signs every build (the #8376 follow-up).
   `CatchUpStepOf`, `CatchUpGate`, `CatchUpAfterBeat`); that `DeviceLink` starts a read on `subscribed`, on
   `resync`, after such a heartbeat and at the end of a call a listed call waited for is Android-only and is checked by hand on the phone. It hands
   `task.changed` and `resync` to `TaskInbox`, and sends the `tasks` subscribe again and reads
-  the list every 5 minutes. A 401, or close code 4401, ends the pairing.
+  the list every 5 minutes. A 401, or close code 4401, renews the token first when the pairing
+  has a renewal key (#10853, below), and ends the pairing when core refuses the renewal or the
+  pairing has no key.
+- Token renewal (#10853, spec `docs/superpowers/specs/2026-11-27-devices-design.md` "Token
+  renewal"; core's side is `tools/go/core/internal/devices/renew.go`):
+  `Platforms/Android/DeviceKey.cs` makes an ECDSA P-384 key in the Android Keystore at each
+  pairing, under an alias of its own (`DeviceProtocol.NewKeyAlias`), and the claim sends its
+  public half (`ClaimBody`'s `public_key`). The pairing keeps the alias only when core answers
+  `renewable: true` (`PairingOf`); else the key is deleted, and the pairing works as before
+  and cannot renew. The stored pairing (`SecureStorage`) holds the alias, never key bytes; the
+  last accepted heartbeat's time is in `Preferences` (`scadbuddy.device.last_beat`).
+  `DeviceLink.RenewOrEnd` runs one renewal per pairing: every 401 of the pairing waits for it.
+  It asks `renewal-challenge` with the token, signs `DeviceProtocol.RenewalMessage` with
+  `SHA384withECDSA`, and posts `renewal`; the new token replaces the old in the stored pairing
+  (`Keep`), and the link opens again. `DeviceProtocol.RenewStepOf` decides each step: a 410 asks
+  for a new challenge once; a 401, 403, 404 or a 200 that is not core's answer ends the pairing;
+  no answer, a 408, a 429 or a 5xx keeps it, and the next `Open` renews first (and one is tried
+  again after a minute). `Open` also renews first when the last accepted heartbeat is
+  `DeviceProtocol.RenewAfterIdle` old or older (`RenewOnOpen`), so a phone Android stopped for
+  over an hour comes back with a live token. A new pairing deletes the old pairing's key, and
+  an ended one deletes its own. The pure parts are in `DeviceProtocolTests` (`RenewalVectorVerifies`
+  checks core's signature vector); the Keystore, the single renewal and the reopen are
+  Android-only and are checked by hand (see "Phone checks").
 - Flow questions on the phone (#8574, spec
   `docs/superpowers/specs/2026-11-28-native-task-screens-design.md`, plan
   `docs/superpowers/plans/2026-11-28-native-task-screens.md` Part B):
@@ -398,6 +433,9 @@ That stays until a release key signs every build (the #8376 follow-up).
   block counts, never block data.
 - A task's id, title, schema, context or answer is in no span and no log line, the reload's
   included: it records counts, statuses and error types only.
+- The renewal key's private half never leaves the Android Keystore: the app keeps only its
+  alias, and logs and telemetry carry no key, challenge, signature or token (#10853). A renewal
+  never moves the hard cap.
 - A device route the phone calls must also be a public path on the SSO host
   (eh-homelab/clusters `clusters/prod/pomerium/routes/cluster-apps.yaml`, `scadbuddy-devices` and
   `scadbuddy-devices-stream`). Without it, a phone paired on that host gets Pomerium's sign-in

@@ -777,4 +777,126 @@ public class DeviceProtocolTests
 	[InlineData("/api/v1/devices/uploads?call=" + Call + "&kind=tag_dump", "/api/v1/devices/uploads")]
 	public void ARequestsSpanNamesItsRouteNotItsIds(string path, string route) =>
 		Assert.Equal(route, DeviceProtocol.RouteOf(path));
+
+	// Token renewal (#10853).
+
+	const string Alias = "scadbuddy.device.0123456789abcdef0123456789abcdef";
+	static readonly string Renewed = "sbdev_" + new string('B', 43);
+	static readonly Pairing Keyed = new("https://sb.example", Device, Token, new DateTimeOffset(2026, 12, 27, 12, 0, 0, TimeSpan.Zero), Alias);
+
+	[Fact]
+	public void TheClaimCarriesThePublicKeyOnlyWhenThePhoneMadeOne()
+	{
+		Assert.False(DeviceProtocol.ClaimBody("Phone", "Pixel", "1.0").ContainsKey("public_key"));
+		var body = DeviceProtocol.ClaimBody("Phone", "Pixel", "1.0", [1, 2, 3]);
+		Assert.Equal("AQID", body["public_key"]!.GetValue<string>());
+	}
+
+	[Theory]
+	[InlineData(",\"renewable\":true", Alias)]
+	[InlineData(",\"renewable\":false", null)]
+	[InlineData("", null)]
+	[InlineData(",\"renewable\":\"yes\"", null)]
+	public void AClaimKeepsTheKeyOnlyWhenCoreSaysItIsRenewable(string renewable, string? kept)
+	{
+		var p = DeviceProtocol.PairingOf($$"""{"device_id":"{{Device}}","token":"{{Token}}","hard_cap_at":"2026-12-27T12:00:00Z"{{renewable}}}""", Claim, Alias);
+		Assert.NotNull(p);
+		Assert.Equal(kept, p.KeyAlias);
+	}
+
+	[Fact]
+	public void AStoredPairingKeepsItsKeyAlias()
+	{
+		Assert.Equal(Keyed, DeviceProtocol.FromStored(DeviceProtocol.Stored(Keyed)));
+		Assert.DoesNotContain("key_alias", DeviceProtocol.Stored(Keyed with { KeyAlias = null }));
+		// A pairing stored before #10853 has no alias, and one that is not an alias the app makes is dropped.
+		var old = $$"""{"origin":"https://sb.example","device_id":"{{Device}}","token":"{{Token}}","hard_cap_at":"2026-12-27T12:00:00Z"}""";
+		Assert.Null(DeviceProtocol.FromStored(old)!.KeyAlias);
+		Assert.Null(DeviceProtocol.FromStored(old[..^1] + ""","key_alias":"other"}""")!.KeyAlias);
+	}
+
+	[Fact]
+	public void ANewKeyAliasIsOneTheStoredPairingKeeps()
+	{
+		var alias = DeviceProtocol.NewKeyAlias();
+		Assert.NotEqual(alias, DeviceProtocol.NewKeyAlias());
+		Assert.Equal(alias, DeviceProtocol.FromStored(DeviceProtocol.Stored(Keyed with { KeyAlias = alias }))!.KeyAlias);
+	}
+
+	/// <summary>
+	/// The vector of core's TestRenewalSignatureVector (tools/go/core/internal/devices/renew_test.go):
+	/// the message the app builds verifies with core's rules, P-384 over SHA-384 with an ASN.1
+	/// signature, as the Keystore's SHA384withECDSA makes it.
+	/// </summary>
+	[Fact]
+	public void RenewalVectorVerifies()
+	{
+		const string key = "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEI2sIyd/avmR4ILiLUJ2Ap/TQnZoNuJcq2TlVG750fouGjHtRN6cQlNCNpCz5oN0dtW4aqaqC1E9VvPfcH/MCvysGNbeMYMTKEmXUp2lL70x/Enzbt0CZJ3BrqWbUNQON";
+		const string device = "6f1c2a8e-3b4d-4c5e-8f9a-0b1c2d3e4f50";
+		const string challenge = "q2Vv7mJ0pXz3sYt9bN1cD4eF6gH8iK0lM2nO4pQ6rS8";
+		const string signature = "MGYCMQCPzDvfuLptqmgDloLYwy0xlzlMzXGEopn9yhTgza7LKqCNFsw4Q2E6U+YitoQBlf4CMQCbrOrYZ7Bbb8K99B1QZUD9GZDbFWl7zpzAPe1ALf7HAhVnWUF5uRPmSo6YRppuzas=";
+		using var ecdsa = System.Security.Cryptography.ECDsa.Create();
+		ecdsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(key), out _);
+		Assert.Equal(384, ecdsa.KeySize);
+		var sig = Convert.FromBase64String(signature);
+		const System.Security.Cryptography.DSASignatureFormat asn1 = System.Security.Cryptography.DSASignatureFormat.Rfc3279DerSequence;
+		Assert.True(ecdsa.VerifyData(DeviceProtocol.RenewalMessage(device, challenge), sig, System.Security.Cryptography.HashAlgorithmName.SHA384, asn1));
+		Assert.False(ecdsa.VerifyData(DeviceProtocol.RenewalMessage(Device, challenge), sig, System.Security.Cryptography.HashAlgorithmName.SHA384, asn1));
+		Assert.Equal("scadbuddy-device-renewal-v1\n" + device + "\n" + challenge, System.Text.Encoding.UTF8.GetString(DeviceProtocol.RenewalMessage(device, challenge)));
+	}
+
+	[Fact]
+	public void AChallengeAnswerGivesItsChallenge()
+	{
+		var c = new string('x', 43);
+		Assert.Equal(c, DeviceProtocol.ChallengeOf($$"""{"challenge":"{{c}}","expires_at":"2026-12-19T17:02:00Z"}"""));
+		Assert.Null(DeviceProtocol.ChallengeOf("""{"challenge":"short"}"""));
+		Assert.Null(DeviceProtocol.ChallengeOf("<html>sign in</html>"));
+		Assert.Null(DeviceProtocol.ChallengeOf("[]"));
+	}
+
+	[Fact]
+	public void TheRenewalBodyCarriesTheChallengeAndTheSignature()
+	{
+		var body = Obj(DeviceProtocol.RenewalBody("c", [0xff, 0x00]));
+		Assert.Equal(["challenge", "signature"], body.Select(p => p.Key));
+		Assert.Equal("/wA=", body["signature"]!.GetValue<string>());
+	}
+
+	[Fact]
+	public void ARenewalAnswerChangesTheTokenOnly()
+	{
+		var p = DeviceProtocol.RenewedOf($$"""{"token":"{{Renewed}}","expires_at":"2026-12-19T18:00:00Z","hard_cap_at":"2027-01-30T00:00:00Z"}""", Keyed);
+		Assert.Equal(Keyed with { Token = Renewed }, p);
+		Assert.Null(DeviceProtocol.RenewedOf($$"""{"token":"{{Token}}"}""", Keyed));
+		Assert.Null(DeviceProtocol.RenewedOf("""{"token":"other"}""", Keyed));
+		Assert.Null(DeviceProtocol.RenewedOf("<html>sign in</html>", Keyed));
+	}
+
+	[Theory]
+	[InlineData(200, true, false, DeviceProtocol.RenewStep.Use)]
+	[InlineData(200, false, false, DeviceProtocol.RenewStep.Refused)]
+	[InlineData(410, false, false, DeviceProtocol.RenewStep.Retry)]
+	[InlineData(410, false, true, DeviceProtocol.RenewStep.Refused)]
+	[InlineData(401, false, false, DeviceProtocol.RenewStep.Refused)]
+	[InlineData(403, false, false, DeviceProtocol.RenewStep.Refused)]
+	[InlineData(404, false, false, DeviceProtocol.RenewStep.Refused)]
+	[InlineData(408, false, false, DeviceProtocol.RenewStep.Later)]
+	[InlineData(429, false, false, DeviceProtocol.RenewStep.Later)]
+	[InlineData(502, false, false, DeviceProtocol.RenewStep.Later)]
+	[InlineData(503, false, false, DeviceProtocol.RenewStep.Later)]
+	[InlineData(null, false, false, DeviceProtocol.RenewStep.Later)]
+	public void ARenewalStepFollowsTheStatus(int? status, bool parsed, bool retried, DeviceProtocol.RenewStep step) =>
+		Assert.Equal(step, DeviceProtocol.RenewStepOf(status, parsed, retried));
+
+	[Fact]
+	public void TheAppRenewsOnOpenWhenOwedOrIdle()
+	{
+		var now = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
+		Assert.False(DeviceProtocol.RenewOnOpen(Keyed, false, now.AddMinutes(-49), now));
+		Assert.True(DeviceProtocol.RenewOnOpen(Keyed, false, now.AddMinutes(-50), now));
+		Assert.True(DeviceProtocol.RenewOnOpen(Keyed, true, now, now));
+		Assert.False(DeviceProtocol.RenewOnOpen(Keyed, false, null, now));
+		Assert.False(DeviceProtocol.RenewOnOpen(Keyed with { KeyAlias = null }, true, now.AddHours(-2), now));
+	}
 }

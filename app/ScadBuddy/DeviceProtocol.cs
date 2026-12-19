@@ -39,17 +39,30 @@ public static partial class DeviceProtocol
 	static readonly Regex Uuid = new("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOptions.CultureInvariant);
 	static readonly Regex Token = new("^sbdev_[A-Za-z0-9_-]{43}$", RegexOptions.CultureInvariant);
 
-	/// <summary>The claim's body: what the app is and the methods it answers.</summary>
-	public static JsonObject ClaimBody(string name, string model, string appVersion) => new()
+	/// <summary>
+	/// The claim's body: what the app is and the methods it answers, and, when the phone made
+	/// one, the public half of its renewal key (#10853): an ECDSA P-384 SubjectPublicKeyInfo
+	/// in DER, as <c>public_key</c> in standard base64.
+	/// </summary>
+	public static JsonObject ClaimBody(string name, string model, string appVersion, byte[]? publicKey = null)
 	{
-		["name"] = Cut(string.IsNullOrWhiteSpace(name) ? "Phone" : name.Trim(), 100),
-		["model"] = Cut(model.Trim(), 100),
-		["app_version"] = Cut(appVersion.Trim(), 50),
-		["capabilities"] = new JsonArray(Methods.Select(m => (JsonNode)m).ToArray()),
-	};
+		var body = new JsonObject
+		{
+			["name"] = Cut(string.IsNullOrWhiteSpace(name) ? "Phone" : name.Trim(), 100),
+			["model"] = Cut(model.Trim(), 100),
+			["app_version"] = Cut(appVersion.Trim(), 50),
+			["capabilities"] = new JsonArray(Methods.Select(m => (JsonNode)m).ToArray()),
+		};
+		if (publicKey is not null) body["public_key"] = Convert.ToBase64String(publicKey);
+		return body;
+	}
 
-	/// <summary>The pairing a claim's answer gives, or null when the answer is not one.</summary>
-	public static Pairing? PairingOf(string answer, Uri claim)
+	/// <summary>
+	/// The pairing a claim's answer gives, or null when the answer is not one. It keeps
+	/// <paramref name="keyAlias"/> only when core answered <c>renewable: true</c>: core kept the
+	/// key, so the token may be renewed with it.
+	/// </summary>
+	public static Pairing? PairingOf(string answer, Uri claim, string? keyAlias = null)
 	{
 		try
 		{
@@ -58,7 +71,8 @@ public static partial class DeviceProtocol
 			var token = o?["token"]?.GetValue<string>();
 			var cap = o?["hard_cap_at"]?.GetValue<string>();
 			if (id is null || !Uuid.IsMatch(id) || token is null || !Token.IsMatch(token) || !TryTime(cap, out var hardCap)) return null;
-			return new Pairing(DeepLink.OriginOf(claim), id, token, hardCap);
+			var renewable = o?["renewable"] is JsonValue v && v.TryGetValue<bool>(out var r) && r;
+			return new Pairing(DeepLink.OriginOf(claim), id, token, hardCap, renewable ? keyAlias : null);
 		}
 		catch (Exception error) when (error is JsonException or InvalidOperationException)
 		{
@@ -66,14 +80,115 @@ public static partial class DeviceProtocol
 		}
 	}
 
-	/// <summary>The pairing as the app stores it (SecureStorage).</summary>
-	public static string Stored(Pairing p) => new JsonObject
+	/// <summary>The pairing as the app stores it (SecureStorage). The key alias names a Keystore entry; it is no secret.</summary>
+	public static string Stored(Pairing p)
 	{
-		["origin"] = p.Origin,
-		["device_id"] = p.DeviceId,
-		["token"] = p.Token,
-		["hard_cap_at"] = p.HardCapAt.ToString("O", CultureInfo.InvariantCulture),
-	}.ToJsonString();
+		var o = new JsonObject
+		{
+			["origin"] = p.Origin,
+			["device_id"] = p.DeviceId,
+			["token"] = p.Token,
+			["hard_cap_at"] = p.HardCapAt.ToString("O", CultureInfo.InvariantCulture),
+		};
+		if (p.KeyAlias is not null) o["key_alias"] = p.KeyAlias;
+		return o.ToJsonString();
+	}
+
+	static readonly Regex KeyAliasPattern = new(@"^scadbuddy\.device\.[0-9a-f]{32}$", RegexOptions.CultureInvariant);
+
+	/// <summary>A new alias for a pairing's Keystore key: one per pairing, so a claim that fails leaves the old pairing's key alone.</summary>
+	public static string NewKeyAlias() => "scadbuddy.device." + Guid.NewGuid().ToString("N");
+
+	// Token renewal (#10853, spec docs/superpowers/specs/2026-11-27-devices-design.md "Token
+	// renewal"; core's side is tools/go/core/internal/devices/renew.go).
+
+	public const string RenewalChallengePath = "/api/v1/devices/renewal-challenge";
+	public const string RenewalPath = "/api/v1/devices/renewal";
+
+	/// <summary>Starts the signed message; core's RenewalDomain.</summary>
+	public const string RenewalDomain = "scadbuddy-device-renewal-v1";
+
+	/// <summary>
+	/// The app renews before it opens its link when its last accepted heartbeat is at least this
+	/// old: under core's default idle hour (SCADBUDDY_DEVICE_IDLE), so the socket, the heartbeat
+	/// and the task reads start with a live token, not with three 401s at once.
+	/// </summary>
+	public static readonly TimeSpan RenewAfterIdle = TimeSpan.FromMinutes(50);
+
+	static readonly Regex ChallengePattern = new("^[A-Za-z0-9_-]{43}$", RegexOptions.CultureInvariant);
+
+	/// <summary>The bytes the key signs (SHA384withECDSA): the domain, the device's id and the challenge, one per line, in UTF-8. Core's RenewalMessage.</summary>
+	public static byte[] RenewalMessage(string deviceId, string challenge) =>
+		Encoding.UTF8.GetBytes(RenewalDomain + "\n" + deviceId + "\n" + challenge);
+
+	/// <summary>The challenge of <c>renewal-challenge</c>'s answer, or null when the answer is not one.</summary>
+	public static string? ChallengeOf(string answer)
+	{
+		try
+		{
+			var challenge = (JsonNode.Parse(answer) as JsonObject)?["challenge"]?.GetValue<string>();
+			return challenge is not null && ChallengePattern.IsMatch(challenge) ? challenge : null;
+		}
+		catch (Exception error) when (error is JsonException or InvalidOperationException)
+		{
+			return null;
+		}
+	}
+
+	/// <summary><c>renewal</c>'s body: the challenge and the ASN.1 signature, in standard base64.</summary>
+	public static string RenewalBody(string challenge, byte[] signature) =>
+		new JsonObject { ["challenge"] = challenge, ["signature"] = Convert.ToBase64String(signature) }.ToJsonString();
+
+	/// <summary><paramref name="p"/> with the token <c>renewal</c> answered, or null when the answer is not one. The hard cap stays: a renewal never moves it.</summary>
+	public static Pairing? RenewedOf(string answer, Pairing p)
+	{
+		try
+		{
+			var token = (JsonNode.Parse(answer) as JsonObject)?["token"]?.GetValue<string>();
+			return token is not null && Token.IsMatch(token) && token != p.Token ? p with { Token = token } : null;
+		}
+		catch (Exception error) when (error is JsonException or InvalidOperationException)
+		{
+			return null;
+		}
+	}
+
+	/// <summary>What a renewal does after one of its two requests.</summary>
+	public enum RenewStep
+	{
+		/// <summary>The answer is the one wanted: go on (sign the challenge, or keep the new token).</summary>
+		Use,
+		/// <summary>The challenge was spent or expired (410): ask for a new one, once.</summary>
+		Retry,
+		/// <summary>Core will not renew this pairing (revoked, past its hard cap, no key, a bad signature), or an answer that is not core's: the pairing ends, as before #10853.</summary>
+		Refused,
+		/// <summary>No answer, a rate limit or a server error: keep the pairing and try again later.</summary>
+		Later,
+	}
+
+	/// <summary>
+	/// The step after a renewal request: its status (null when no answer came), whether its body
+	/// was what the request wants (a challenge, a token), and whether the renewal already asked
+	/// again for a challenge. A 200 that is not core's answer (a sign-in page on the SSO host
+	/// before the route is public there) ends the pairing.
+	/// </summary>
+	public static RenewStep RenewStepOf(int? status, bool parsed, bool retried) => status switch
+	{
+		null => RenewStep.Later,
+		>= 200 and < 300 => parsed ? RenewStep.Use : RenewStep.Refused,
+		410 => retried ? RenewStep.Refused : RenewStep.Retry,
+		408 or 429 or >= 500 => RenewStep.Later,
+		_ => RenewStep.Refused,
+	};
+
+	/// <summary>
+	/// Whether the app renews before it opens its link: only a pairing core keeps a key for, and
+	/// then when a renewal is owed (a 401 whose renewal could not finish) or the last accepted
+	/// heartbeat is <see cref="RenewAfterIdle"/> old or older. With no heartbeat on record (an app
+	/// that has not sent one since it was updated), it opens as it is, and a 401 renews.
+	/// </summary>
+	public static bool RenewOnOpen(Pairing p, bool owed, DateTimeOffset? lastBeat, DateTimeOffset now) =>
+		p.KeyAlias is not null && (owed || lastBeat is { } at && now - at >= RenewAfterIdle);
 
 	/// <summary>A stored pairing, or null when the text is not one.</summary>
 	public static Pairing? FromStored(string? text)
@@ -87,7 +202,9 @@ public static partial class DeviceProtocol
 			var token = o?["token"]?.GetValue<string>();
 			if (origin is null || !Uri.TryCreate(origin, UriKind.Absolute, out var parsed) || parsed.Scheme != "https") return null;
 			if (id is null || !Uuid.IsMatch(id) || token is null || !Token.IsMatch(token) || !TryTime(o?["hard_cap_at"]?.GetValue<string>(), out var cap)) return null;
-			return new Pairing(origin, id, token, cap);
+			// A pairing stored before #10853 has no key: it cannot renew.
+			var alias = o?["key_alias"]?.GetValue<string>();
+			return new Pairing(origin, id, token, cap, alias is not null && KeyAliasPattern.IsMatch(alias) ? alias : null);
 		}
 		catch (Exception error) when (error is JsonException or InvalidOperationException)
 		{
@@ -862,8 +979,11 @@ public sealed record StreamReply(string ReadId, string Say, string? Detail, Stre
 /// <summary>A choice of a stream read: its read, its id, its question and its 2 to 4 options.</summary>
 public sealed record StreamAsk(string ReadId, string Id, string Question, IReadOnlyList<string> Options);
 
-/// <summary>A pairing: the origin it belongs to, the device's id, its token and its hard cap.</summary>
-public sealed record Pairing(string Origin, string DeviceId, string Token, DateTimeOffset HardCapAt);
+/// <summary>
+/// A pairing: the origin it belongs to, the device's id, its token and its hard cap, and the
+/// alias of its Keystore renewal key when core keeps the key's public half (#10853), else null.
+/// </summary>
+public sealed record Pairing(string Origin, string DeviceId, string Token, DateTimeOffset HardCapAt, string? KeyAlias = null);
 
 /// <summary>What a realtime socket frame means to the device.</summary>
 public abstract record Frame
