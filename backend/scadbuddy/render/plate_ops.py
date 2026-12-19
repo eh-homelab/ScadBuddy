@@ -28,6 +28,7 @@ import numpy as np
 import trimesh
 from pydantic import BaseModel, Field
 
+from scadbuddy.core.config import DEFAULT_READ_MAX_OBJECTS
 from scadbuddy.render.plate import DEFAULT_PLATE, PlateGeometry, Rect
 from scadbuddy.render.plate_document import (
     MESH_MEDIA_TYPE,
@@ -48,6 +49,13 @@ from scadbuddy.render.plate_document import (
 GAP_MM = 5.0
 #: The most copies one ``duplicate`` makes.
 MAX_COPIES = 100
+#: The most operations one list holds.
+MAX_OPS = 1000
+#: The most objects and parts an edited document may hold, or the source's count when it
+#: holds more. The objects' bound is the default read budget's (`core/config.py`
+#: ``DEFAULT_READ_MAX_OBJECTS``), so the written file reads back within it.
+MAX_OBJECTS = DEFAULT_READ_MAX_OBJECTS
+MAX_PARTS = 2000
 
 Vector = tuple[float, float, float]
 Finite = Annotated[float, Field(allow_inf_nan=False)]
@@ -234,11 +242,20 @@ def apply_ops(
     *,
     meshes: Mapping[str, bytes],
     plate: PlateGeometry = DEFAULT_PLATE,
+    max_objects: int = MAX_OBJECTS,
+    max_parts: int = MAX_PARTS,
 ) -> Applied:
     """``ops`` applied in order to a copy of ``doc``. ``meshes`` holds the bytes of every
     mesh ``doc`` names; ``plate`` is the printer's plate, which ``arrange`` packs on.
-    Raises :class:`PlateOpError` for the first operation that cannot apply."""
+    Raises :class:`PlateOpError` for the first operation that cannot apply, and for a
+    list past :data:`MAX_OPS` or an edit that grows the document past :data:`MAX_OBJECTS`
+    or :data:`MAX_PARTS` (``max_objects``, ``max_parts``), or past the source's own counts
+    when it holds more."""
+    if len(ops) > MAX_OPS:
+        raise PlateOpError(MAX_OPS, f"a list holds at most {MAX_OPS} operations")
     editor = _Editor(doc.model_copy(deep=True), meshes, plate)
+    editor.max_objects = max(max_objects, len(doc.objects))
+    editor.max_parts = max(max_parts, len(doc.parts))
     for index, op in enumerate(ops):
         try:
             editor.apply(op)
@@ -284,6 +301,8 @@ class _Editor:
         self.written: dict[str, bytes] = {}
         #: Every id the document held or an edit gave, so none is given twice.
         self._given: set[str] = {*doc.objects, *doc.parts, *doc.groups}
+        self.max_objects = MAX_OBJECTS
+        self.max_parts = MAX_PARTS
         self._read: dict[str, tuple[trimesh.Trimesh, tuple[str, ...] | None]] = {}
 
     # -- lookups
@@ -460,7 +479,15 @@ class _Editor:
             raise _RefusedError("a plate document keeps at least one object")
         self._prune()
 
+    def _room(self, objects: int, parts: int) -> None:
+        """Refuse an edit that would add ``objects`` and ``parts`` past the bounds."""
+        if len(self.doc.objects) + objects > self.max_objects:
+            raise _RefusedError(f"a plate document holds at most {self.max_objects} objects")
+        if len(self.doc.parts) + parts > self.max_parts:
+            raise _RefusedError(f"a plate document holds at most {self.max_parts} parts")
+
     def _copy_object(self, obj: DocObject, new_id: str, parts: Sequence[DocPart]) -> DocObject:
+        self._room(1, len(parts))
         part_ids: list[str] = []
         for part in parts:
             part_id = self._next_part_id(new_id)
@@ -495,6 +522,8 @@ class _Editor:
         )
         if len(groups) < 2:
             return [(mesh, paint)]
+        # Each shell becomes an object or a part: refuse before any blob is written.
+        self._room(0, len(groups) - 1)
         shells = []
         for faces in sorted(groups, key=lambda each: int(np.min(each))):
             faces = np.sort(faces)
@@ -555,6 +584,7 @@ class _Editor:
                 part_ids.append(part.id)
                 continue
             del self.doc.parts[part.id]
+            self._room(0, len(pointers))
             for number, pointer in enumerate(pointers, start=1):
                 part_id = self._next_part_id(obj.id)
                 self.doc.parts[part_id] = part.model_copy(

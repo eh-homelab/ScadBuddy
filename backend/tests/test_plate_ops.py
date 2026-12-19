@@ -400,6 +400,38 @@ def test_an_unknown_id_names_the_operation() -> None:
         )
 
 
+def test_duplicates_stop_at_the_object_bound() -> None:
+    doc, meshes = _doc()
+    many: list[dict[str, object]] = [{"op": "duplicate", "id": "o3", "count": 100}] * 3
+    with pytest.raises(PlateOpError, match=r"operation 1: .*at most 200 objects"):
+        _apply(doc, meshes, *many)
+
+
+def test_a_split_into_too_many_shells_writes_no_blob() -> None:
+    meshes: dict[str, bytes] = {}
+    pieces = [_box((1, 1, 1)).apply_translation((3 * i, 0, 0)) for i in range(5)]
+    pointer = _pointer(cast(trimesh.Trimesh, trimesh.util.concatenate(pieces)), meshes)
+    doc = PlateDocument(
+        plates=[DocPlate(id="pl1", objects=["o1"])],
+        objects={"o1": DocObject(id="o1", name="Dots", transform=_at(0, 0), parts=["o1.p1"])},
+        parts={"o1.p1": DocPart(id="o1.p1", name="Dots", mesh=pointer)},
+    )
+    with pytest.raises(PlateOpError, match="at most 3 parts"):
+        apply_ops(
+            doc,
+            OPS.validate_python([{"op": "split_to_parts", "id": "o1"}]),
+            meshes=meshes,
+            max_parts=3,
+        )
+
+
+def test_a_list_past_the_bound_is_refused() -> None:
+    doc, meshes = _doc()
+    ops: list[dict[str, object]] = [{"op": "drop_to_bed", "ids": ["o1"]}] * 1001
+    with pytest.raises(PlateOpError, match="at most 1000 operations"):
+        _apply(doc, meshes, *ops)
+
+
 @pytest.mark.parametrize(
     "op",
     [
