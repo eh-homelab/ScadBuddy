@@ -1,7 +1,8 @@
 # Gooey served UI: a semantic-tree backend, phone and web clients, activity notifications first
 
 Date: 2026-12-19. Base: ScadBuddy main at `919583b8b`; Gooey (`WonderForgeLabs/gooey`) main
-as read on 2026-12-19. Status: approved by the owner on 2026-12-19.
+as read on 2026-12-19. Status: approved by the owner on 2026-12-19. Step 1 (the Gooey backend) is built; §10 records
+what it settled and where it differs from §5.
 
 Issues: epic #10887 (ScadBuddy half), WonderForgeLabs/gooey#44 (Gooey half, a sub-issue of
 the epic). Each step in §6 names its issue.
@@ -150,18 +151,20 @@ Then, how clients draw Gooey without a DSL on top of React or MAUI:
   **diff**: `insert(parent, index, node)`, `remove(id)`, `move(id, parent, index)`,
   `update(id, fields)`. Only changed fields travel.
 - Each component declares its semantics (role, name, value, states) the way it declares
-  paint; a component with no role is a plain grouping node.
+  paint; a component with no role is sent as a vertical `stack` (the wire never carries an
+  empty role).
 
 ### 5.2 The role set (versioned, fixed)
 
-v1, the set every client must draw in full:
+v1, the set every client must draw in full. Gooey's record
+`docs/specs/2026-12-19-role-set-v1.md` is the authority; this table is its summary:
 
 | Role | From Gooey | Hints |
 |---|---|---|
 | `stack` | `VStack`, `HStack` | axis, gap |
-| `grid` | `Grid` | rows, columns, track sizes, cell of each child |
+| `grid` | `Grid` | rows and columns as track specs (`Auto`, `2*`, `10`), cell of each child |
 | `group` | `Border` | title |
-| `tabs`, `tab` | `Tabs` | selected |
+| `tabs`, `tab` | `Tabs` | none: the tabs value is the selected index; each `tab` has the selected state |
 | `text` | `Text` | text style token |
 | `button` | `Button` | |
 | `check` | `Checkbox`, `Toggle` | switch or box |
@@ -171,8 +174,10 @@ v1, the set every client must draw in full:
 | `progress` | `ProgressBar`, `Gauge`, `Spinner` | determinate or not, range |
 | `list`, `item` | `ItemsView` | item key |
 
-- `style` tokens (`accent`, `warn`, `muted`, …) come from Gooey's resources; each client maps
-  them to its platform theme.
+- `style` tokens (`accent`, `warn`, `muted`, `success`) are defined, but v1 servers send none
+  yet (WonderForgeLabs/gooey#614); each client maps them to its platform theme.
+- Inputs inside an `ItemsView` row are read-only in v1: served markup with one is refused
+  (WonderForgeLabs/gooey#612).
 - Adding a role or hint means a new role-set version, landed in the Go backend, both
   clients and the conformance fixtures in one change.
 - Terminal-only Gooey features (`Canvas`, pixel graphics, `KeyBinding`, `MenuBar`, mouse
@@ -182,7 +187,12 @@ v1, the set every client must draw in full:
 ### 5.3 The contract (`proto/gooey/serve/v1`)
 
 A sibling of `gooey.control.v1`, as its contract record anticipated. Same evolution rules:
-additive within v1, `buf breaking` in CI, generated clients committed.
+additive within v1, `buf breaking` in CI, generated clients committed. Gooey's record
+`docs/specs/2026-12-19-serve-contract.md` is the authority for the messages and errors.
+
+- **Open and sessions.** A client opens a surface by id with its hello; it never sends markup
+  or values. The host resolves the stored surface and authorizes every call. Each open gets
+  its own unguessable `session_id`, and later reads and acts name that session.
 
 - **Hello** (client): `{client, role_set_version, capabilities[]}`.
 - **Surface**: `{surface_id, kind, version, revision}` where `kind` is `page`, `sheet` or
@@ -190,8 +200,10 @@ additive within v1, `buf breaking` in CI, generated clients committed.
   state changes, as in #44.
 - **Snapshot**: the whole semantic tree at a revision. **Diff**: the ops from one revision to
   the next.
-- **Act** (client): `{surface_id, revision_seen, node_id, oneof {invoke(action),
-  set_value(value), capability_result(request_id, result), dismissed}}`.
+- **Act** (client): `{session_id, revision_seen, node_id, oneof {invoke(action),
+  set_value(value), capability_result(request_id, result), dismissed}}`. A client mistake
+  (no such action, a disabled node, a value that does not parse) is refused as an invalid
+  argument; a host fault never shows its text.
 - **Commands.** Markup binds a button to a command the server registers, through a `serve`
   namespace (``Click="{{serve:Command `approve`}}"``), as #44 binds `wf:Signal`. It appears
   as an `invoke` action on the node. Markup never names a target; the serving host decides.
@@ -202,7 +214,10 @@ additive within v1, `buf breaking` in CI, generated clients committed.
   client did not list is never registered, so markup naming it fails to load.
 - **Lists.** `ItemsView` items come from a new `propKinds` row and `TypedValue` case,
   `records` (a list of maps of `TypedValue`), added row first as the contract record
-  requires.
+  requires. Records travel only from server to client; an inbound records value is refused.
+- **Sealed sessions.** Served markup may declare only the default namespace, the `serve`
+  namespace and the capabilities the client's hello grants; the process-wide handler and
+  value registries are not reachable from a served page.
 - **Inputs.** A `field` keeps its own text while the person types and sends `set_value` when
   it loses focus, on submit, or after a short pause. Its hints give quick checks on the
   device; the server's `Validate` result comes back as the node's `invalid` state.
@@ -221,6 +236,10 @@ routes (§5.7); forge can carry them over SignalR.
   a built app by `(surface_id, revision)`; the cache is never the source of truth.
 - The last tree sent is not stored: a diff is computed by building both revisions'
   trees, or from a cached tree when the process still holds it.
+- Gooey's reference gRPC server resolves a surface only at Open and keeps capability
+  requests in the session's memory (WonderForgeLabs/gooey#613); it reports changed values to
+  the host through a hook (ordering fix: WonderForgeLabs/gooey#615). ScadBuddy's own routes
+  (§5.7) follow this section, not that server.
 
 ### 5.5 Clients and conformance (Gooey)
 
@@ -369,3 +388,31 @@ Each is marked in the text above; listed here to check while reading.
   web.
 - Activities no person started reach each person whose rule matches and who may see them.
 - Default notification rules as in §5.8.
+
+## 10. Step 1 as built (2026-12-19)
+
+Step 1 shipped as a chain of Gooey PRs, each closing its issue: WonderForgeLabs/gooey#603
+(#101), #604 and #611 (#597), #605 (#598), #608 (#596), #616 (#599). The plan is
+`docs/superpowers/plans/2026-12-19-gooey-semantic-backend.md`. Gooey's records are the
+authority for what was built: `docs/specs/2026-12-19-role-set-v1.md` and
+`docs/specs/2026-12-19-serve-contract.md`, with the fixture format in `conformance/README.md`.
+
+What step 1 settled beyond §5, each a ruling made while building (the full list, with what each
+costs if wrong, is on WonderForgeLabs/gooey#44):
+
+- Security: served markup is an allowlist, so `Include`, UserControls and host-registered
+  elements are refused; sessions are sealed to their granted namespaces; every RPC is
+  authorized by the host; sessions are keyed by an unguessable id; pending capability requests
+  and sessions are capped, and a server at its cap refuses rather than evicts another surface's
+  session.
+- Ids: a name segment is `n:`, a row segment `k:` (key) or `i:` (index), `%` and `/` escaped;
+  hidden and collapsed parts are left out; an empty child list is always nil.
+- Concurrency: Gooey's property graph keeps evaluation state per process, so sessions' graph
+  work runs one at a time behind one lock (WonderForgeLabs/gooey#607); host commands run after
+  that lock is released; a panic closes only its own session.
+
+Known limits, each with a follow-up: the element catalog still marks `Image` `Src` as required
+(WonderForgeLabs/gooey#606); sessions run graph work one at a time (#607); no per-person session
+quota (#610); list rows are read-only (#612); no push into a live session, and capability
+requests do not survive a rebuild (#613); no style tokens (#614); the value hook's ordering
+(#615).
