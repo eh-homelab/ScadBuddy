@@ -811,8 +811,8 @@ function SpoolForm() {
   /** Only an offer for the insert the form shows: an unsaved change of insert has none. */
   const offer = empty && insertCheck?.offer?.insert_type_id === empty.id ? insertCheck.offer : null
   /** An empty spool's reading is judged against the offer's new empty weight, not the weight on file. */
-  const emptyOffer = spoolEmpty && offer?.kind === 'empty_spool' ? offer : null
-  const filament = chosen ? chosen.filament_g : emptyOffer && reading.trim() !== '' && Number.isFinite(scale) ? 0 : empty && reading.trim() !== '' && Number.isFinite(scale) ? scale - empty.empty_weight_g : scale
+  // #7300: a reading of the spool alone leaves no filament, whatever the insert's weight is.
+  const filament = chosen ? chosen.filament_g : spoolEmpty && reading.trim() !== '' && Number.isFinite(scale) ? 0 : empty && reading.trim() !== '' && Number.isFinite(scale) ? scale - empty.empty_weight_g : scale
   const readingOk = reading.trim() !== '' && DECIMAL.test(reading.trim()) && filament >= 0
   const offerChecked = offer ? (offerChoice?.reading === offer.reading_g ? offerChoice.checked : offer.checked_by_default) : false
   const emptyKind = offer?.kind === 'empty_spool'
@@ -839,11 +839,12 @@ function SpoolForm() {
         }
         throw cause
       }
-      grams = emptyOffer ? 0 : accepted.filament_g
+      grams = spoolEmpty ? 0 : accepted.filament_g
       setLists((was) => (was ? { ...was, insertTypes: was.insertTypes.map((one) => (one.id === accepted.insert_type.id ? accepted.insert_type : one)) } : was))
     }
-    // #7682: with an empty weight the reading goes too, so the event keeps its breakdown.
-    await addSpoolEvent(spoolKey, { kind: 'weighed', grams, source: 'scale', ...(empty ? { reading_g: scale } : {}) })
+    // #7682: with an empty weight the reading goes too, so the event keeps its breakdown. A reading of the
+    // empty spool (#7300) is no filament reading: it books 0 g and goes to the insert weight only.
+    await addSpoolEvent(spoolKey, { kind: 'weighed', grams, source: 'scale', ...(empty && !spoolEmpty ? { reading_g: scale } : {}) })
     setReading('')
     setOfferChoice(null)
     setSpoolEmpty(false)

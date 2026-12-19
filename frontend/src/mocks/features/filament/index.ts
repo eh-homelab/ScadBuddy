@@ -246,6 +246,9 @@ function forgetInsertReading(spoolId: string) {
 const otherReadings = (insertId: string, spoolId: string, kind: ReadingKind) =>
   [...insertReadings.values()].filter((one) => one.spool_id !== spoolId && one.insert_type_id === insertId && one.kind === kind).map((one) => one.derived_g)
 
+/** `insert_weights.EMPTY_SPOOL_MAX_G`: the most an empty spool with its insert may weigh. */
+const EMPTY_SPOOL_MAX_G = 1000
+
 /** `insert_weights.check_on` (#7280 R-7280-1, D1, D2; `empty`, #7300) over the mock's spools and ledger. */
 function insertWeightCheck(row: SpoolRow, reading: number, empty = false): S['InsertWeightCheck'] {
   const effective = view(row).effective ?? {}
@@ -268,7 +271,7 @@ function insertWeightCheck(row: SpoolRow, reading: number, empty = false): S['In
   if (empty) {
     // `insert_weights._empty_check`: the reading is the weight; no label weight or unused ledger needed.
     if (insert.archived_at) return answer('no_insert')
-    if (label != null && reading > label) return answer('derived_too_heavy')
+    if (reading > EMPTY_SPOOL_MAX_G || (label != null && reading > label)) return answer('derived_too_heavy')
     const all = [...otherReadings(insert.id, row.id, 'empty_spool'), reading]
     const mean = meanOf(all)
     if (mean < 1) return answer('mean_below_1g')

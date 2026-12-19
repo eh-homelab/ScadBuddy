@@ -2050,7 +2050,8 @@ const tools: Tool[] = [
       "With `empty: true` (#7300) the spool's filament is used up and the reading is its empty spool and insert: the " +
       "offer's `kind` is `empty_spool`, its `derived_g` the reading, and accepting makes the insert's weight the mean of " +
       "its empty spools' readings, basis `weighed_empty`. It needs no label weight and no unused spool; a reading above " +
-      'the label weight is `derived_too_heavy`. Pass `empty` only when the user says the spool is empty. An empty ' +
+      'the label weight, or above 1000 g, is `derived_too_heavy`. The weighing books 0 g of filament, with no reading, ' +
+      'whether the offer is taken or not. Pass `empty` only when the user says the spool is empty. An empty ' +
       "spool's weighing is the better number, so its offer is checked by default over a derived weight. " +
       'A new spool read under its label weight (#7683): the check answers `reason: below_label` with `shortfall_g`, ' +
       '`resolutions` (`tared`: the scale was tared on the empty spool, the filament is the reading; `short`: the spool ' +
@@ -2176,12 +2177,13 @@ const tools: Tool[] = [
         )
         filament_g = accepted.filament_g
       }
+      // #7300: the reading of an empty spool leaves no filament; it goes to the insert weight only, never to the event.
       if (empty) filament_g = 0
       if (filament_g === null) throw new ToolError('no empty weight known for this spool; pass grams')
       const event = await ok(
         backend.POST('/api/v1/filament/spools/{spool_id}/events', {
           params: { path },
-          body: { ...body, reading_g, grams: filament_g },
+          body: empty ? { ...body, grams: 0 } : { ...body, reading_g, grams: filament_g },
         }),
         accepted
           ? `record on spool ${spool_id} (the insert's empty weight was already set; a retry with the same reading is safe)`

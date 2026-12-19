@@ -501,6 +501,9 @@ def test_an_empty_spool_needs_no_label_and_no_unused_ledger(pg_pool: PgPool) -> 
     assert check is not None and check.offer is not None
     assert check.offer.label_weight_g is None
     assert check.offer.new_empty_weight_g == 175
+    # With no label weight, a full spool marked empty still sets no insert weight.
+    heavy = _store(pg_pool).check(spool, 1200, empty=True)
+    assert heavy is not None and (heavy.offer, heavy.reason) == (None, "derived_too_heavy")
 
 
 @pg

@@ -1116,10 +1116,21 @@ describe('filament_spool_add_event with a new spool reading (#7280)', () => {
     expect(res.isError).toBeFalsy()
     expect(order).toEqual(['offer 182 empty=true', 'accept', 'event'])
     expect(bodies[0]).toEqual({ reading_g: 182, new_empty_weight_g: 182, empty: true })
-    expect(bodies[1]).not.toHaveProperty('empty')
+    expect(bodies[1]).toEqual({ kind: 'weighed', source: 'person', grams: 0 })
     expect(tool('filament_spool_add_event').summarize({ spool_id: ROW, kind: 'weighed', source: 'person', reading_g: 182, empty: true, accept_insert_weight: true })).toBe(
       `Record a reading of 182 g on empty spool ${ROW} and take its insert weight`,
     )
+  })
+
+  it('books 0 g with no reading for an empty spool whose offer is declined (#7300)', async () => {
+    const order: string[] = []
+    const bodies: unknown[] = []
+    mock({ ...CHECK, offer: { ...OFFER, kind: 'empty_spool', derived_g: 150, new_empty_weight_g: 150 } }, order, bodies)
+    const res = await runTool(tool('filament_spool_add_event'), { spool_id: ROW, kind: 'weighed', reading_g: 150, empty: true, accept_insert_weight: false }, ctx())
+    expect(res.isError).toBeFalsy()
+    expect(order).toEqual(['offer 150 empty=true', 'event'])
+    expect(bodies).toEqual([{ kind: 'weighed', source: 'person', grams: 0 }])
+    expect((firstText(res) as { filament_g: number }).filament_g).toBe(0)
   })
 
   it('accepts the weight the person approved, not a newer check (#7450-2)', async () => {

@@ -256,6 +256,11 @@ def check_on(
     return answer(None, offer)
 
 
+#: The most an empty spool with its insert may weigh (#7300): a heavier reading is a spool
+#: that still holds filament, so it never sets an insert's weight, label weight or not.
+EMPTY_SPOOL_MAX_G = 1000
+
+
 def _empty_check(
     conn: Conn,
     spool_id: UUID,
@@ -266,10 +271,11 @@ def _empty_check(
 ) -> m.InsertWeightCheck:
     """`check_on` of an empty spool's reading (#7300): the reading is the weight. It needs
     no label weight and no unused spool; an archived insert takes none, and a reading
-    above the label weight is no empty spool (``derived_too_heavy``)."""
+    above the label weight, or above `EMPTY_SPOOL_MAX_G`, is no empty spool
+    (``derived_too_heavy``)."""
     if insert["archived"]:
         return answer("no_insert", None)
-    if label is not None and reading_g > label:
+    if reading_g > EMPTY_SPOOL_MAX_G or (label is not None and reading_g > label):
         return answer("derived_too_heavy", None)
     others = _others(conn, insert["id"], spool_id, "empty_spool")
     new_weight = mean_weight([*others, reading_g])
