@@ -364,6 +364,13 @@ func (f *feed) over() bool {
 	return f.ended || f.ctx.Err() != nil
 }
 
+// current is the number of the feed's newest frame (0 before its first).
+func (f *feed) current() uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.seq
+}
+
 func (f *feed) publish(frame []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
