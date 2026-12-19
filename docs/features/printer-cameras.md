@@ -50,6 +50,8 @@ flowchart LR
     EC[edge controller] -->|control API 127.0.0.1:9997| EM
     EC -->|crud.camera| API
     API -->|WHEP and LL-HLS, edge read user| EM
+    API -->|MJPEG, edge read user| MJ[edge MJPEG server :8890]
+    MJ -->|ffmpeg, RTSP 127.0.0.1:8554, read user| EM
     Browser -->|/api/v1/camera/live/...| API
     Browser -.->|WebRTC media, UDP 8189| EM
 ```
@@ -135,7 +137,10 @@ flowchart LR
   8189, behind the edge read user. The edge holds no access code and no bucket key. It sets
   `scadbuddy_camera_viewers`. It runs several pods (#8713); every pod puts every printer's
   path, and the proxy sends each printer's viewers to one of them (below). Each pod offers
-  browsers a WebRTC address of its own, since a pod knows only its own ICE sessions.
+  browsers a WebRTC address of its own, since a pod knows only its own ICE sessions. The
+  same image also runs the edge's MJPEG server (`scadbuddy-camera-mjpeg`, Go,
+  `tools/go/camera-mjpeg`, #10736), which reads the edge's paths over RTSP on
+  `127.0.0.1:8554` (see "MJPEG" in "Live view").
 - **Changes.** The controllers follow a filtered change stream
   (`GET …/crud/camera[-relay]/changes`, `camera/follow.py`). On `resync` they read the full
   list again; they never act on a stale row.
@@ -253,11 +258,44 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   loaded on demand) after 6 s without a connected ICE state, after 6 s of ICE `disconnected`,
   `WEBRTC_FRAME_WAIT_MS` after the first connected ICE state with no frame (#9796; a
   reconnect keeps that deadline), or at once when the offer is refused or ICE fails. After `HLS_WAIT_MS` of HLS with no frame it
-  shows "Camera unavailable" with "Try again". The wait covers a cold edge muxer, which
+  moves on (below). The wait covers a cold edge muxer, which
   answers its first playlist only after a whole segment: up to two key-frame intervals of the
   camera (#9674; the measurements are at `HLS_WAIT_MS`). A fatal HLS error before the first frame is retried
   after 1 s inside that wait. Close and a change of printer end the WHEP session and destroy
   hls.js. A WHEP answer that comes after the fallback is ended at once.
+  A video frame is a frame the browser shows (`requestVideoFrameCallback`) or a play time that
+  moves (`timeupdate`, a seek's jump aside), not `loadeddata` alone (#10736). A frame wait that
+  ends while the tab is hidden waits again, as a hidden tab may show no frames.
+  After `HLS_WAIT_MS` of HLS with no frame, or when the browser cannot play HLS, it plays MJPEG
+  in an `<img>` (#10736). After `MJPEG_WAIT_MS` with no MJPEG frame it shows "Camera
+  unavailable" with "Try again". A user agent that contains `Tesla/` starts at MJPEG: Tesla's
+  browser blocks `<video>` while the car is in Drive, but not `<img>`. The badge names the
+  transport that plays: WebRTC, HLS or MJPEG.
+- **MJPEG** (#10736). `GET /api/v1/camera/live/{printer_id}/mjpeg` is Go core's
+  (`tools/go/core/internal/cameralive`, area `camera-live-mjpeg`), on the API's origin with the
+  same session cookie as the HLS route. Core checks that the printer is recorded with the rule
+  of `CameraStore._sources` (a yes kept for 10 s, as `RECORDED_KEPT_S`), picks the edge pod by
+  the same `edge_order`, tries the next pod only when one does not connect, and sends the edge
+  read user and no browser header. It passes on only a `multipart/x-mixed-replace` answer with
+  a boundary. Problem types: `camera-edge-unset` (503: `SCADBUDDY_CAMERA_EDGE_MJPEG_URL`, the
+  read user or its password is unset), `camera-not-recorded` (404), `camera-edge-unreachable`
+  and `camera-edge-refused` (502), `camera-live-busy` (429 or 503, `Retry-After: 5`) and
+  `camera-live-no-frame` (504). A stream with no byte for `IdleTimeout` ends.
+  On each edge pod the MJPEG server (`tools/go/camera-mjpeg`) runs one ffmpeg per printer,
+  shared by all its viewers. It starts with the first viewer and stops `Linger` after the last
+  one leaves, and on shutdown, by its own process only. ffmpeg reads the printer's edge path
+  over RTSP on localhost and writes JPEG frames at `SCADBUDDY_MJPEG_FPS` (4 by default, 1 to
+  5), scaled to `SCADBUDDY_MJPEG_WIDTH` (640 px by default, 160 to 1280), with one thread.
+  The bounds: `SCADBUDDY_MJPEG_VIEWERS_PER_PRINTER` (429 past it) and
+  `SCADBUDDY_MJPEG_PRINTERS` (503 past it; a transcoder that is stopping counts until its
+  process has exited, and a viewer that arrives then gets a new one); a first frame within `Defaults.FirstFrame` (else
+  504); a transcoder with no frame for `Defaults.Stall` is started again, with a backoff, and
+  given up after `Defaults.Restarts` failures in a row (502); a viewer with no new frame for
+  `Defaults.Idle` ends, and every stream ends at `Defaults.Lifetime`. All are in
+  `tools/go/camera-mjpeg/config.go`. The player asks again after an `<img>` error (each second
+  before a first frame, within its wait) and every `MJPEG_RENEW_MS`, as an `<img>` reports no
+  stalled or ended multipart stream. Each renewal waits `MJPEG_WAIT_MS` for its first frame
+  again, so a renewal the route keeps refusing ends as `failed`.
 - **An HLS session** (MediaMTX v1.21.4, measured 2026-11-25, edge e2e and curl). A request for
   `index.m3u8` with no query gets a 302 to `index.m3u8?cookieCheck=1` and a cookie. The proxy
   forwards no cookie, so the next answer names the session in the query key `session`
@@ -280,7 +318,8 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   relay lost the edge's reader 48.5 s after the last request (69.2 s with the default 60 s).
   So a viewer who leaves the printer's page costs the relay about 50 s of one RTSP client.
 - **Metrics.** `scadbuddy_camera_viewers{printer}` counts MediaMTX readers of the printer's
-  edge path: one per WebRTC session, one for the whole HLS muxer. It is not a count of people.
+  edge path: one per WebRTC session, one for the whole HLS muxer, one for the printer's MJPEG
+  transcoder. It is not a count of people.
   Each edge pod reports its own readers (a `pod` label per series), so a printer's total is
   the sum over the pods. The "Live viewers" panel in the "Cameras" row shows it.
 - **Measured on prod** (2026-12-14 UTC, #8210). Method: the Playwright browser on the dev
@@ -641,6 +680,9 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
   `auth/exchange.py` `SERVICE_ACCOUNTS` (`scadbuddy-camera`, `scadbuddy-camera-relay`,
   `scadbuddy-camera-edge`); the browser's routes `backend/scadbuddy/api/camera.py` and
   `api/streaming.py` (`ClosingStreamingResponse`).
+- MJPEG: `tools/go/camera-mjpeg` (`jpeg.go` the frame split, `hub.go` the transcoders,
+  `server.go` the routes, `config.go` the settings and bounds, `cmd/scadbuddy-camera-mjpeg`);
+  the browser's route `tools/go/core/internal/cameralive`.
 - Frontend: `frontend/src/components/prints/LivePlayer.tsx`, `hlsLoader.ts`, `JobMedia.tsx`,
   `printers/PrinterCamera.tsx` (`CameraLive`, `CameraFeeds`, `CameraStream`), `src/mocks/features/camera.ts`.
 - Agent: `agent/src/tools/printers.ts` `update_printer` (`write`: its `camera_recording` is the
@@ -651,7 +693,7 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
 - MediaMTX configs: `deploy/camera/mediamtx-relay.yml`, `mediamtx-recorder.yml`,
   `mediamtx-edge.yml`.
 - Images: Dockerfile stages `mediamtx`, `camera-deps`, `camera`, `camera-relay`,
-  `camera-recorder`, `camera-edge`; published by `build-image.yml` job `camera`, checked by `ci.yml` job
+  `camera-recorder`, `camera-mjpeg-build`, `camera-edge`; published by `build-image.yml` job `camera`, checked by `ci.yml` job
   `camera-image`.
 
 ## Data
@@ -728,10 +770,17 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
 - API proxy: `backend/tests/api/test_camera_live.py` (a mock edge, and one walk through the proxy
   to a real MediaMTX edge: `index.m3u8`, its redirect, the variant, the init and a segment, and one
   blocking reload), `test_camera_routes.py`.
-- Player: `frontend/src/components/prints/LivePlayer.test.tsx` (a fake `RTCPeerConnection` and hls.js),
+- Player: `frontend/src/components/prints/LivePlayer.test.tsx` (a fake `RTCPeerConnection` and hls.js;
+  what counts as a frame, the hidden tab, MJPEG and the Tesla user agent),
   `printers/PrinterCamera.test.tsx`, and Playwright `frontend/e2e/camera-live.spec.ts` (the fallback to HLS
-  through msw, the 302, the feed list, Reconnect, no reads after leaving the printer's page, and
-  no live view once Settings turns the recording off).
+  and then MJPEG through msw, the 302, the feed list, Reconnect, no reads after leaving the printer's
+  page, no live view once Settings turns the recording off, and a Tesla user agent).
+- MJPEG: `tools/go/camera-mjpeg` (the frame split; a fake ffmpeg for the sharing, the linger, the
+  bounds, the restarts and the shutdown; a real ffmpeg for the rate and the size, skipped without
+  one), `tools/go/core/internal/cameralive` (the edge order against Python's, the problems, the
+  failover, the headers passed, the idle end, and the recorded rule on Postgres), and `ci.yml` job
+  `camera-image` step "MJPEG through the edge" (the image's ffmpeg and server, frames from a
+  published test stream, 401 without the read user, no ffmpeg left after the viewer).
 - The toggle: `frontend/src/components/settings/Printers.test.tsx`, `agent/test/printers.test.ts`,
   `backend/tests/api/test_printers.py`, `backend/tests/printers/test_store.py`.
 - Images: `ci.yml` job `camera-image` (MediaMTX's version, `curl`, `TZ=UTC`, the recorder's
@@ -789,12 +838,20 @@ footage. A flow task's `camera` block shows it, and the task's push shows it as 
 - hls.js through the real proxy's 302 is proven only against mocks (msw in Playwright). The
   proxy and a real MediaMTX are tested together with an HTTP client (TestClient, which follows
   the 302), not with a browser.
-- The Go front (`tools/go/core`, not deployed) forwards camera routes to Python. A blocking HLS
-  request takes about 20 s there: the Python proxy waits up to 20 s for a blocking playlist, so
-  the front's forward must allow that.
+- Go core (`tools/go/core`) fronts the API and forwards the WHEP and HLS routes to Python. A
+  blocking HLS request takes about 20 s there: the Python proxy waits up to 20 s for a blocking
+  playlist, so the front's forward must allow that.
 - A WHEP session that the browser's 6 s timer ends while the edge still creates it is ended by
   the player when the answer comes. If the page closes first, MediaMTX's own timeout ends it.
 - A later ICE `disconnected` is covered by a 6 s timer; a `disconnected` that clears keeps
   WebRTC.
-- The proxy has no cap on live viewers per printer (the MJPEG route has 4). Each HLS request
-  runs one query of the recorded printers, and LL-HLS asks for a part many times a second.
+- The WHEP and HLS proxy has no cap on live viewers per printer (Bambuddy's MJPEG view through
+  ScadBuddy has 4, and ScadBuddy's own MJPEG has `SCADBUDDY_MJPEG_VIEWERS_PER_PRINTER`). Each HLS
+  request runs one query of the recorded printers, and LL-HLS asks for a part many times a second.
+- MJPEG costs the edge image Debian's ffmpeg, about 171 MB compressed (the recorder's ffmpeg
+  layer, read from the GHCR manifest of `scadbuddy-camera-recorder:main` on 2026-12-19). ffmpeg's
+  arguments hold the edge read password, which only a process in the edge container can read;
+  its error text is logged with the password taken out (`hub.go` `redact`).
+- An `<img>` reports no stall: a stream that stalls shows its last frame until the edge's
+  `Defaults.Idle`, core's `IdleTimeout` or the player's `MJPEG_RENEW_MS` ends it.
+- There is no manual choice of the transport; the player picks it.

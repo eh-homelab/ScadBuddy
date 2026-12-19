@@ -12,8 +12,11 @@ import { printersNowState } from './printersNow'
  * 302 to `index.m3u8?cookieCheck=1`, which names its media playlist relative to itself
  * with the session in the `session` query key. The media playlist is live and has no
  * segment yet: hls.js
- * gives up on it, the player asks again each second, and says "Camera unavailable" when
- * its `HLS_WAIT_MS` wait (`LivePlayer.tsx`) ends. A reconnect plays the relay's restart: the relay feed reports
+ * gives up on it, the player asks again each second, and moves on to MJPEG when its
+ * `HLS_WAIT_MS` wait (`LivePlayer.tsx`) ends (#10736). The MJPEG route answers as Go core's
+ * `internal/cameralive` does when the edge's transcoder shows no frame (504
+ * `camera-live-no-frame`), so the player asks again each second and says "Camera unavailable"
+ * when its `MJPEG_WAIT_MS` wait ends. A reconnect plays the relay's restart: the relay feed reports
  * `stopped`, then `pulling` again, each with a `camera.feed` event, as `Relay.restart` does.
  * #9925: a recorded printer's still (core's `still.go`) is taken at once and drawn as an SVG
  * of a build plate; an unrecorded printer has no footage, so a still of it is 409
@@ -177,6 +180,19 @@ export const handlers = [
     ),
   ),
   http.delete('/api/v1/camera/live/:id/whep/:session', () => new HttpResponse(null, { status: 200 })),
+  http.get('/api/v1/camera/live/:id/mjpeg', ({ params }) => {
+    const id = String(params.id)
+    if (!recorded(id)) return notRecorded(id)
+    return HttpResponse.json(
+      {
+        type: `${PROBLEMS}camera-live-no-frame`,
+        title: 'Gateway Timeout',
+        status: 504,
+        detail: 'No frame came from the camera.',
+      },
+      { status: 504, headers: { 'Cache-Control': 'no-store' } },
+    )
+  }),
   http.get('/api/v1/camera/live/:id/hls/:name', ({ params, request }) => {
     const query = new URL(request.url).searchParams
     const headers = { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' }

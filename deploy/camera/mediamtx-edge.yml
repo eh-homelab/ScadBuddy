@@ -21,7 +21,11 @@
 # Without the first two, entry 0 keeps the placeholder below: its pass is the sha256 of a
 # random value that nobody kept, so no client can read.
 #
-# The edge serves no RTSP, RTMP, SRT or MoQ listener.
+# RTSP listens on 127.0.0.1:8554 only, for the edge's MJPEG server
+# (`tools/go/camera-mjpeg`, #10736): it runs in the same pod, and its ffmpeg reads a
+# printer's path with the read user (entry 0), as the API's WHEP and HLS requests do. So an
+# MJPEG viewer shares the path's one on-demand pull from the relay. No other pod reaches it.
+# The edge serves no RTMP, SRT or MoQ listener.
 
 logLevel: info
 
@@ -35,7 +39,10 @@ apiAddress: 127.0.0.1:9997
 metrics: yes
 metricsAddress: 127.0.0.1:9998
 
-rtsp: no
+rtsp: yes
+rtspAddress: 127.0.0.1:8554
+# Interleaved over the TCP connection only: no UDP RTP or RTCP listener.
+rtspTransports: [tcp]
 rtmp: no
 srt: no
 moq: no
@@ -74,7 +81,8 @@ hlsTrustedProxies:
 
 authMethod: internal
 authInternalUsers:
-  # Entry 0: the API's read user, for WHEP and HLS (see above).
+  # Entry 0: the API's read user, for WHEP and HLS, and the MJPEG server's, for RTSP (see
+  # above).
   - user: read-user-unset
     pass: sha256:Wbdt6Pfz3S83QDssMcx0gtQt06QotiJ7mTUszfkUehU=
     ips: []

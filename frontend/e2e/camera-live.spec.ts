@@ -4,7 +4,9 @@ import { expect, test } from '@playwright/test'
  * #7330 — a printer's live camera view on `/printers/<id>` against the msw mocks (`src/mocks/features/camera.ts`):
  * the mocked edge refuses the WHEP offer, as a network that blocks WebRTC's UDP leaves the
  * player, so it plays LL-HLS from the mocked playlist; the playlist never gets a segment, so
- * the player says "Camera unavailable" after its `HLS_WAIT_MS` wait (`LivePlayer.tsx`) instead of spinning.
+ * the player moves on to MJPEG after its `HLS_WAIT_MS` wait (`LivePlayer.tsx`, #10736). The
+ * mocked MJPEG route shows no frame either, so the player says "Camera unavailable" after its
+ * `MJPEG_WAIT_MS` wait instead of spinning.
  */
 const SPARE_PATH = '/printers/00000000-0000-4000-8000-000000000003'
 
@@ -12,7 +14,7 @@ test.describe('the live camera (#7330)', () => {
   test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack has no camera')
 
   test('falls back to HLS, shows the feed states, and Reconnect posts once', async ({ page }) => {
-    test.setTimeout(90_000)
+    test.setTimeout(120_000)
     const offers: string[] = []
     const playlists: string[] = []
     const reconnects: string[] = []
@@ -55,9 +57,39 @@ test.describe('the live camera (#7330)', () => {
     await expect(feeds.getByTestId('camera-feed-relay')).toContainText('Receiving')
     await expect.poll(() => offers.length).toBe(2)
 
-    await expect(player.getByText('Camera unavailable')).toBeVisible({ timeout: 40_000 })
+    // HLS_WAIT_MS, then MJPEG_WAIT_MS.
+    await expect(player).toHaveAttribute('data-state', 'mjpeg', { timeout: 40_000 })
+    await expect(player.getByText('MJPEG', { exact: true })).toBeVisible()
+    await expect(player.getByText('Camera unavailable')).toBeVisible({ timeout: 35_000 })
     await expect(dialog.getByRole('button', { name: 'Reconnect' })).toBeVisible()
     expect(reconnects).toHaveLength(1)
+  })
+
+  test.describe('in a Tesla', () => {
+    test.use({
+      userAgent:
+        'Mozilla/5.0 (X11; GNU/Linux) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0 Safari/537.36 Tesla/2025.20',
+    })
+
+    test('the player goes straight to MJPEG, as the car blocks video in Drive (#10736)', async ({ page }) => {
+      const offers: string[] = []
+      const hls: string[] = []
+      const mjpeg: string[] = []
+      page.on('request', (request) => {
+        const path = new URL(request.url()).pathname
+        if (path.endsWith('/whep')) offers.push(path)
+        if (path.includes('/hls/')) hls.push(path)
+        if (path.endsWith('/mjpeg')) mjpeg.push(path)
+      })
+      await page.goto(SPARE_PATH)
+      const player = page.getByRole('region', { name: 'Spare' }).getByTestId('live-player')
+      await expect(player).toHaveAttribute('data-state', 'mjpeg')
+      await expect(player.getByText('MJPEG', { exact: true })).toBeVisible()
+      await expect.poll(() => mjpeg.length).toBeGreaterThan(1)
+      expect(mjpeg[0]).toBe('/api/v1/camera/live/00000000-0000-4000-8000-000000000003/mjpeg')
+      expect(offers).toEqual([])
+      expect(hls).toEqual([])
+    })
   })
 
   test('closing the dialog stops the HLS reads', async ({ page }) => {

@@ -6,6 +6,7 @@ use (
 	./tools/go/pgkit
 	./tools/go/pluginpkg
 	./tools/go/bambuddy-fs
+	./tools/go/camera-mjpeg
 	./tools/go/claudecreds
 	./tools/go/core
 	./tools/go/fleet
