@@ -138,6 +138,23 @@ it('marks a slot whose preset does not match its spool', async () => {
   expect(within(first!).queryByRole('img', { name: 'Preset does not match the spool' })).toBeNull()
 })
 
+it('names the linked spool on its slot, and says which slots link none', async () => {
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  renderPage(<Pages />, { route: '/printers' })
+
+  const [first, second] = await swatches(await card(H2C_NAME))
+  const linked = within(second!).getByTestId('slot-spool')
+  expect(linked).toHaveTextContent('S-9 Elegoo PLA Silk — Gold')
+  // A long name is cut short on screen; the whole name is its title.
+  expect(linked).toHaveAttribute('title', 'S-9 Elegoo PLA Silk — Gold')
+  expect(within(second!).getByText('PETG')).toBeInTheDocument()
+  // S-9 is gold PLA; the slot reports green PETG.
+  expect(within(second!).getByText('Spool does not match the slot')).toBeInTheDocument()
+  expect(within(first!).getByTestId('slot-spool')).toHaveTextContent('No spool linked')
+  expect(within(first!).queryByText('Spool does not match the slot')).toBeNull()
+})
+
 it('shows the remaining filament', async () => {
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
