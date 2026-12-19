@@ -180,7 +180,7 @@ export function LibraryFilePicker({
       // Python's search: `types` takes 3MF and STL only, so a sliced filter asks for every printable file and filters here.
       const plain = askedTypes.length > 0 && askedTypes.every((type) => type !== 'sliced')
       const result = await api.searchLibrary(
-        { q, all: askedTypes.length === 0, ...(plain ? { types: askedTypes as ('3mf' | 'stl')[] } : {}) },
+        { q, all: !plain, ...(plain ? { types: askedTypes as ('3mf' | 'stl')[] } : {}) },
         controller.signal,
       )
       const rows = (result.files ?? [])
