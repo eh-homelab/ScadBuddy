@@ -157,8 +157,19 @@ export function passes(file: LibraryPick, types: readonly LibrarySearchType[], p
 const SEPARATORS = /[\s_\-.()[\]]+/
 
 /**
- * The spans of each word in a row's name and folders, found on the client (lower case,
- * code points): for the rows no ranked search scored. A word is split on the separators
+ * One code point folded as Python's `str.casefold` folds it: `ß` and `ẞ` to `ss`, `ς` to
+ * `σ`, `ﬁ` to `fi`, while `ı` stays `ı`. Checked over every code point against Python 3.12's
+ * `casefold` (Unicode 15.0); letters a later Unicode version gave a case may fold here and
+ * not there.
+ */
+export function foldCase(ch: string): string {
+  return ch === '\u0131' ? ch : ch.toLowerCase().toUpperCase().toLowerCase()
+}
+
+/**
+ * The spans of each word in a row's name and folders, found on the client (case folded as
+ * Python's search folds it, `foldCase`; spans in code points of the text): for the rows no
+ * ranked search scored. A word is split on the separators
  * Python's name-only search splits on; a part that matches neither is no match, so the row
  * is left out (`null`).
  */
@@ -171,15 +182,24 @@ export function localMatches(file: LibraryPick, words: readonly string[]): PickM
   // Python's name-only search splits the query and the text on its separators
   // (`bambuddy/library_listing.py` `_SEPARATORS`); a term holds none, so one is matched
   // against the text with each separator as a space, which keeps the spans' places.
-  const terms = words.flatMap((word) => word.toLowerCase().split(SEPARATORS).filter(Boolean))
+  // A code point may fold to more than one (`ß` to `ss`): each folded one keeps the place of
+  // the code point it came from, so a span covers whole code points of the text.
+  const terms = words.flatMap((word) => Array.from(word, foldCase).join('').split(SEPARATORS).filter(Boolean))
   for (const term of terms) {
     const needle = Array.from(term)
     let found = false
     for (const { field, index, text } of fields) {
-      const hay = Array.from(text.toLowerCase()).map((ch) => (SEPARATORS.test(ch) ? ' ' : ch))
+      const hay: string[] = []
+      const from: number[] = []
+      Array.from(text).forEach((ch, place) => {
+        for (const part of foldCase(ch)) {
+          hay.push(SEPARATORS.test(part) ? ' ' : part)
+          from.push(place)
+        }
+      })
       for (let at = 0; at + needle.length <= hay.length; at++) {
         if (needle.every((ch, n) => hay[at + n] === ch)) {
-          out.push({ field, index, start: at, end: at + needle.length })
+          out.push({ field, index, start: from[at]!, end: from[at + needle.length - 1]! + 1 })
           found = true
           break
         }

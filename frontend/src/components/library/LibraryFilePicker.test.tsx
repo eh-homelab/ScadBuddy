@@ -242,6 +242,40 @@ describe('LibraryFilePicker (#7337)', () => {
     expect(screen.queryByText('Checking the file is still there…')).not.toBeInTheDocument()
   })
 
+  it('chooses nothing when a Recent file is read again after the picker is gone (#10791)', async () => {
+    const first = draw()
+    await first.user.type(first.field, 'keychain')
+    await first.user.click(within(await section('Best matches')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    first.unmount()
+
+    const real = await api.getLibraryFile(140)
+    let answer: (value: typeof real) => void = () => undefined
+    vi.spyOn(api, 'getLibraryFile').mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+    const second = draw()
+    await second.user.click(within(await section('Recent')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    second.unmount()
+    await act(async () => answer(real))
+    expect(second.onChoose).not.toHaveBeenCalled()
+  })
+
+  it('keeps the caller\'s newer choice over a Recent file read again late (#10791)', async () => {
+    const first = draw()
+    await first.user.type(first.field, 'keychain')
+    await first.user.click(within(await section('Best matches')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    first.unmount()
+
+    const real = await api.getLibraryFile(140)
+    let answer: (value: typeof real) => void = () => undefined
+    vi.spyOn(api, 'getLibraryFile').mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+    const onChoose = vi.fn<(file: LibraryPick) => void>()
+    const second = renderPage(<LibraryFilePicker onChoose={onChoose} />)
+    await second.user.click(within(await section('Recent')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    const other: ChosenFile = { id: 120, filename: 'drawer-label.3mf', folder_id: null }
+    second.rerender(<LibraryFilePicker chosen={other} onChoose={onChoose} />)
+    await act(async () => answer(real))
+    expect(onChoose).not.toHaveBeenCalled()
+  })
+
   it('drops a Recent file whose id names another file in this library', async () => {
     const first = draw()
     await first.user.type(first.field, 'keychain')
