@@ -118,8 +118,6 @@ func TestRenewAfterTheIdleHour(t *testing.T) {
 	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", fresh, ""), 401)
 }
 
-// A token that is still live may renew too (the app renews when it is near its expiry); the
-// old one stops at once, so a device has one live token.
 // A request of a token waits for a renewal that holds the device's row, as renewable takes it,
 // and then finds the token the renewal stopped: Authenticate locks the device's row before the
 // token's, the order a renewal locks them in, so the two never deadlock.
@@ -172,6 +170,8 @@ func TestARequestWaitingOnARenewalFindsItsTokenStopped(t *testing.T) {
 	}
 }
 
+// A token that is still live may renew too (the app renews when it is near its expiry); the
+// old one stops at once, so a device has one live token.
 func TestRenewALiveTokenStopsIt(t *testing.T) {
 	h := newHarness(t, auth.Off)
 	d := h.pairKeyed("")

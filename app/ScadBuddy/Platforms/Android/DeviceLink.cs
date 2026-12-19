@@ -648,18 +648,26 @@ public sealed class DeviceLink
 		{
 			case DeviceProtocol.RenewStep.Use:
 				return;
-			case DeviceProtocol.RenewStep.Refused when wasRefused:
-				Forget(p, null);
-				return;
 			case DeviceProtocol.RenewStep.Refused:
-				OpenLink(p);
+				// The owed state ends with this answer: a 401 that Ended held back while the
+				// renewal ran ends the pairing, and the next 401 after OpenLink renews afresh.
+				bool owedRefused;
+				lock (gate)
+				{
+					if (pairing != p) return;
+					owedRefused = renewOwedRefused;
+					renewOwed = false;
+					renewOwedRefused = false;
+				}
+				if (DeviceProtocol.RefusalEnds(wasRefused, owedRefused)) Forget(p, null);
+				else OpenLink(p);
 				return;
 			default:
 				bool schedule;
 				lock (gate)
 				{
 					if (pairing != p) return;
-					renewOwedRefused = renewOwed ? renewOwedRefused || wasRefused : wasRefused;
+					renewOwedRefused = DeviceProtocol.OwedRefused(renewOwed, renewOwedRefused, wasRefused);
 					renewOwed = true;
 					renewNotBefore = DateTimeOffset.UtcNow + outcome.Wait;
 					schedule = !retryPending;

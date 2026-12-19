@@ -207,6 +207,22 @@ public static partial class DeviceProtocol
 			: RenewRetry;
 
 	/// <summary>
+	/// Whether a refused token (a 401 or a 4401) waits for an owed renewal once a renewal that
+	/// could not finish leaves it owed: <paramref name="wasRefused"/> says one waited for this
+	/// renewal; an owed renewal's earlier refusal (<paramref name="owed"/>,
+	/// <paramref name="owedRefused"/>) still counts.
+	/// </summary>
+	public static bool OwedRefused(bool owed, bool owedRefused, bool wasRefused) => wasRefused || owed && owedRefused;
+
+	/// <summary>
+	/// Whether core's refusal of a renewal ends the pairing: only when a refused token waited for
+	/// the renewal (<paramref name="wasRefused"/>) or for the owed renewal it retried
+	/// (<paramref name="owedRefused"/>). Else the renewal was for an idle token whose own 401
+	/// has not come, and the link opens with it as it is.
+	/// </summary>
+	public static bool RefusalEnds(bool wasRefused, bool owedRefused) => wasRefused || owedRefused;
+
+	/// <summary>
 	/// The pairing a request of <paramref name="held"/> (a running call's, kept from its start)
 	/// uses: <paramref name="now"/> when it is the same device on the same origin (a renewal gave
 	/// it a new token), else <paramref name="held"/>.
