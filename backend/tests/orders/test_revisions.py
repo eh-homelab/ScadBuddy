@@ -600,3 +600,30 @@ def test_together_accept_of_a_revision_with_no_quote_is_refused(shop: Shop) -> N
         )
     assert refused.value.slug == "revision_not_quoted"
     assert shop.rows.revision(rev.id).answer is None  # type: ignore[union-attr]
+
+
+def test_a_revision_from_an_output_needs_the_item_to_print_it(shop: Shop) -> None:
+    """A plate edit's revision (#6276): made only while the item prints the edit's source,
+    once per new output, and with the item's design and colours."""
+    order = shop.order()
+    item = shop.lifecycle.add_item(order.id, BY, resolved(), output_id="out-1", quantity=1)
+
+    with pytest.raises(LifecycleError) as moved:
+        shop.lifecycle.add_revision(
+            order.id, item.id, BY, output_id="out-edit", from_output="out-other"
+        )
+    assert moved.value.slug == "item_output_moved"
+    assert len(shop.rows.revisions(item.id)) == 1
+
+    made = shop.lifecycle.add_revision(
+        order.id, item.id, BY, output_id="out-edit", from_output="out-1"
+    )
+    again = shop.lifecycle.add_revision(
+        order.id, item.id, BY, output_id="out-edit", from_output="out-1"
+    )
+    assert again.id == made.id
+    revisions = shop.rows.revisions(item.id)
+    assert [r.number for r in revisions] == [1, 2]
+    edited = shop.get_item(item)
+    assert edited.output_id == "out-edit"
+    assert edited.reference == item.reference and edited.colours == item.colours

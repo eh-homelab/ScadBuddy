@@ -33,8 +33,8 @@ from scadbuddy.render.plate_ops import (
     PlateOp,
     PlateOpError,
     _bottom_left,
-    _matrix,
     apply_ops,
+    matrix44,
 )
 
 OPS = TypeAdapter(list[PlateOp])
@@ -110,7 +110,7 @@ def _bounds(applied: Applied, meshes: dict[str, bytes], object_id: str) -> np.nd
     for part_id in obj.parts:
         part = doc.parts[part_id]
         mesh, _ = read_mesh(every[part.mesh.name])
-        whole = _matrix(obj.transform) @ _matrix(part.transform)
+        whole = matrix44(obj.transform) @ matrix44(part.transform)
         points.append(trimesh.transform_points(mesh.vertices, whole))
     joined = np.concatenate(points)
     return np.array([joined.min(axis=0), joined.max(axis=0)])
@@ -119,7 +119,7 @@ def _bounds(applied: Applied, meshes: dict[str, bytes], object_id: str) -> np.nd
 def test_matrix_reads_back_what_matrix34_writes() -> None:
     turn = trimesh.transformations.rotation_matrix(0.3, (0, 0, 1))
     turn[:3, 3] = (1, 2, 3)
-    assert np.allclose(_matrix(_matrix34(turn)), turn)
+    assert np.allclose(matrix44(_matrix34(turn)), turn)
 
 
 def test_move_keeps_ids_and_moves_only_the_named_objects() -> None:
