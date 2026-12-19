@@ -21,8 +21,9 @@ import { VIEW_AND_SELECT } from '../plate/capabilities'
 import { LibrarySlots } from './LibrarySlots'
 import { RelatedAssociations } from './RelatedAssociations'
 import type { TransferMode } from './TransferLibraryFilesDialog'
+import { sceneBackground } from '../../lib/sceneBackground'
+import { LazyPlateEditor } from '../plate/lazyPlateEditor'
 
-const PlateEditor = lazy(async () => ({ default: (await import('../plate/PlateEditor')).PlateEditor }))
 const PlateScene = lazy(async () => ({ default: (await import('../print/PlateScene')).PlateScene }))
 
 /** How many of the file's prints the drawer lists; the History page has the rest. */
@@ -34,10 +35,6 @@ const NO_COLOURS = new Map<string, string>()
 /** jsdom and a browser with WebGL off draw no 3D. */
 function canDraw3d(): boolean {
   return typeof window !== 'undefined' && 'WebGLRenderingContext' in window
-}
-
-function background(): string {
-  return getComputedStyle(document.documentElement).getPropertyValue('--sb-bg').trim() || '#0b0e13'
 }
 
 function problem(error: Error | undefined, fallback: string): string | null {
@@ -351,11 +348,11 @@ function Details({
               {draw && preview !== null && (
                 <div data-testid="library-details-3d">
                   <Suspense fallback={<Skeleton className="h-[260px] w-full" />}>
-                  <PlateEditor
+                  <LazyPlateEditor
                     source={{ library_file_id: id }}
                     capabilities={VIEW_AND_SELECT}
                     plate={(plates.data ?? []).findIndex((plate) => plate.index === preview)}
-                    background={background()}
+                    background={sceneBackground()}
                     viewportClassName="h-[260px]"
                     fallback={
                       <div className="h-[260px] overflow-hidden rounded-lg border">
@@ -366,7 +363,7 @@ function Details({
                             colors={NO_COLOURS}
                             cutAt={null}
                             onHeight={() => undefined}
-                            background={background()}
+                            background={sceneBackground()}
                           />
                         </Suspense>
                       </div>

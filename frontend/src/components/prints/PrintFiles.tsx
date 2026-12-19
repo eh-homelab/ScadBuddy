@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { Suspense, useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
 import type { ParamValue, PrintDetail } from '../../api/types'
 import { DownloadBlockedError, downloadBlob, isEmbedded } from '../../lib/embed'
@@ -15,12 +15,9 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { VIEW_AND_SELECT } from '../plate/capabilities'
 import { MeshFrame, MeshPreview } from './MeshPreview'
 import { printLabel } from './prints'
+import { sceneBackground } from '../../lib/sceneBackground'
+import { LazyPlateEditor } from '../plate/lazyPlateEditor'
 
-const PlateEditor = lazy(async () => ({ default: (await import('../plate/PlateEditor')).PlateEditor }))
-
-function background(): string {
-  return getComputedStyle(document.documentElement).getPropertyValue('--sb-bg').trim() || '#0b0e13'
-}
 
 type PrintFile = PrintDetail['files'][number]
 
@@ -298,10 +295,10 @@ function ModelView({ print, meshUrl }: { print: PrintDetail; meshUrl: string | n
     <div className="space-y-3">
       {/* #6277 — the plate and its objects; the old mesh view where core serves no plate document. */}
       <Suspense fallback={<Skeleton className="h-[320px] w-full rounded-lg" />}>
-        <PlateEditor
+        <LazyPlateEditor
           source={{ output_id: id }}
           capabilities={VIEW_AND_SELECT}
-          background={background()}
+          background={sceneBackground()}
           viewportClassName="h-[320px]"
           fallback={
             meshUrl && (

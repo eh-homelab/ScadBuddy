@@ -121,4 +121,15 @@ describe('PlateEditor (#6277)', () => {
     expect(await screen.findByText('old viewer')).toBeInTheDocument()
     expect(await readPlateDocument(SOURCE)).toBeNull()
   })
+
+  it('asks no more once core has said it does not serve plate documents', async () => {
+    setPlateDocumentsServed(false)
+    expect(await readPlateDocument(SOURCE)).toBeNull()
+    // Served now, but this page asks no more: the fallback shows at once, with no skeleton.
+    setPlateDocumentsServed(true)
+    render(<PlateEditor source={SOURCE} capabilities={VIEW_AND_SELECT} background="#000" fallback={<p>old viewer</p>} />)
+    expect(screen.getByText('old viewer')).toBeInTheDocument()
+    expect(screen.queryByTestId('plate-editor-reading')).toBeNull()
+    expect(await readPlateDocument(SOURCE)).toBeNull()
+  })
 })

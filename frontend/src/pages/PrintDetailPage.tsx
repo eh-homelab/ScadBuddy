@@ -32,15 +32,12 @@ import { formatBytes, formatDuration, normalizeHex } from '../lib/format'
 import type { PrintSource } from '../lib/printSource'
 import { useAsync } from '../lib/useAsync'
 import { fineLength, useDisplayUnit } from '../lib/units'
+import { sceneBackground } from '../lib/sceneBackground'
+import { LazyPlateEditor } from '../components/plate/lazyPlateEditor'
 
 // The 3D viewer is three.js, the biggest thing in the bundle: loaded only when shown.
 const Preview = lazy(async () => ({ default: (await import('../components/Preview')).Preview }))
 const PlateScene = lazy(async () => ({ default: (await import('../components/print/PlateScene')).PlateScene }))
-const PlateEditor = lazy(async () => ({ default: (await import('../components/plate/PlateEditor')).PlateEditor }))
-
-function background(): string {
-  return getComputedStyle(document.documentElement).getPropertyValue('--sb-bg').trim() || '#0b0e13'
-}
 
 type Run = PrintDetail['outcome']['runs'][number]
 
@@ -443,7 +440,7 @@ function RenderSection({ print }: { print: PrintDetail }) {
           fallback={
             <div className="relative aspect-[4/3] overflow-hidden rounded-lg">
               <Suspense fallback={null}>
-                <PlateScene url={glb.url} colors={printed} cutAt={null} onHeight={() => undefined} background={background()} />
+                <PlateScene url={glb.url} colors={printed} cutAt={null} onHeight={() => undefined} background={sceneBackground()} />
               </Suspense>
             </div>
           }
@@ -541,12 +538,12 @@ function PlateView({
 }) {
   return (
     <Suspense fallback={<Skeleton className="aspect-[4/3] w-full rounded-lg" />}>
-      <PlateEditor
+      <LazyPlateEditor
         source={source}
         capabilities={VIEW_AND_SELECT}
         plate={plate}
         filaments={filaments}
-        background={background()}
+        background={sceneBackground()}
         viewportClassName="aspect-[4/3]"
         fallback={fallback}
       />

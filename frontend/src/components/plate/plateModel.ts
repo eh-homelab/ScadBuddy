@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import type { DocObject, DocPart, Matrix34, PlateDocument } from '../../api/plateDocument'
+import { previewOpacity } from '../../lib/rgba'
 
 /**
  * A 3MF transform's 12 numbers as a three.js matrix. The numbers are the 3x3's columns, then
@@ -36,6 +37,15 @@ export function slotColour(doc: PlateDocument, slot: number): string {
   const colour = doc.filaments[slot - 1]
   return colour && /^#[0-9a-f]{6}/i.test(colour) ? colour.slice(0, 7) : '#9aa3ad'
 }
+
+/** How a part is drawn: its slot's colour, a translucent slot's alpha (#9636), and a non-printed part faint. */
+export function partLook(doc: PlateDocument, part: DocPart): { colour: string; opacity: number; translucent: boolean } {
+  const opacity = part.volume_type === 'part' ? previewOpacity(doc.filaments[part.slot - 1]) : GHOST_OPACITY
+  return { colour: slotColour(doc, part.slot), opacity, translucent: opacity < 1 }
+}
+
+/** The opacity of a modifier, a negative part or a support blocker or enforcer. */
+const GHOST_OPACITY = 0.3
 
 /** The document with each slot's colour that `filaments` names in place of its own (slot 1 first; `null` keeps it). */
 export function withFilaments(doc: PlateDocument, filaments: readonly (string | null)[] | undefined): PlateDocument {
