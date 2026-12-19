@@ -759,6 +759,8 @@ def _bottom_left(
     eps = 1e-6
     for y in ys:
         for x in xs:
+            if x < min_x - eps or y < min_y - eps:
+                continue
             if x + width > max_x + eps or y + depth > max_y + eps:
                 continue
             clear = all(
