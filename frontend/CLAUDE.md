@@ -295,7 +295,7 @@ same way, `vite.config.ts`).
   slot's grams at the spool the plan names (`sliceUses`; a tray chosen for itself is a slot with no
   price), through `api/useCosts.ts` `priceFilamentUses`, Go core's `POST /filament/use-costs` (area
   `filament-use-costs`, types by hand). A 404 with no reason shows no cost. `FooterStatus` shows it
-  as `footer-cost`, and the slots with no price as `footer-cost-unpriced`. Mocks
+  as `footer-cost` only while the estimate is of the choices on screen (not stale, no slice on its way), and the slots with no price as `footer-cost-unpriced`. Mocks
   `src/mocks/features/filamentUseCosts.ts` (`setUseCostsServed`, `setUnpricedSpools`).
 - Unknown spools (#7143): `api/unknownTrays.ts` (the list, resolve and dismiss calls; a 404 on the
   list is an empty list with `served: false`, as the area may be off; `UnknownSpoolButton` then says to link from the slot's page, `UnknownSpoolAreaOff`, and the Needs-you source and callouts stay quiet), `lib/unknownSpools.ts` (`useUnknownSpools`,

@@ -102,6 +102,19 @@ func TestNoSpoolFoundStillAnswersTheShopsCurrencyAndNoTotal(t *testing.T) {
 	}
 }
 
+func TestASpoolNamedTwiceIsPricedForEachUse(t *testing.T) {
+	pool := testdb.New(t)
+	n := spool(t, pool, nil, "20")
+	body := `{"uses": [{"spool": ` + itoa(n) + `, "grams": 10}, {"spool": ` + itoa(n) + `, "grams": 30}]}`
+	code, out, raw := post(t, pool, body)
+	if code != http.StatusOK {
+		t.Fatalf("%d %s", code, raw)
+	}
+	if text(out.Uses[0].Cost) != "0.2000" || text(out.Uses[1].Cost) != "0.6000" || text(out.Total) != "0.8000" {
+		t.Fatalf("got %+v", out)
+	}
+}
+
 func TestABadBodyIsA422(t *testing.T) {
 	pool := testdb.New(t)
 	for _, body := range []string{
@@ -112,6 +125,8 @@ func TestABadBodyIsA422(t *testing.T) {
 		`{"uses": [{"spool": 1, "grams": 1e3}]}`,
 		`{"uses": [{"spool": 1, "grams": 1, "extra": 1}]}`,
 		`{"uses": [{"spool": "1", "grams": 1}]}`,
+		`{"uses": [{"spool": 1, "grams": null}]}`,
+		`{"uses": [{"spool": 1}]}`,
 		`{"uses": [` + strings.TrimSuffix(strings.Repeat(`{"spool": 1, "grams": 1},`, UsesMax+1), ",") + `]}`,
 	} {
 		if code, _, raw := post(t, pool, body); code != http.StatusUnprocessableEntity {
