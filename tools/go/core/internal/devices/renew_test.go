@@ -142,7 +142,8 @@ func TestARequestWaitingOnARenewalFindsItsTokenStopped(t *testing.T) {
 	for range 100 {
 		var n int
 		if err := h.pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n); err != nil {
+			WHERE datname = current_database() AND wait_event_type = 'Lock'
+			AND query LIKE '%UPDATE devices d SET last_seen_at%'`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if waiting = n > 0; waiting {
