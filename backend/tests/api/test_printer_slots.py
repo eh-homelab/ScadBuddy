@@ -284,6 +284,23 @@ def test_the_view_names_each_spool_and_marks_one_the_tray_disagrees_with(
     assert (slots[2]["spool_names"], slots[2]["spool_disagrees"]) == (None, False)
 
 
+def test_a_tray_of_the_spools_material_in_a_far_colour_disagrees(client: TestClient) -> None:
+    report = tagged(idle(), 0, tray_color="FF0000FF", tray_type="PLA", tray_info_idx="GFA00")
+    pid = lan_printer(client, report)
+    store_ = filament(client)
+    spool = store_.spools.create(
+        SpoolCreate(material_id=pla(store_), rgba="#112233FF", colour_name="Night blue"),
+        actor="ann",
+    )
+    linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool.id)})
+    assert linked.status_code == 200, linked.text
+
+    first = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][0]
+
+    # Same material, but red is far from the spool's night blue (`CLOSE_COLOUR`).
+    assert (first["spool_names"]["material"], first["spool_disagrees"]) == ("PLA", True)
+
+
 def test_a_saved_preset_from_an_earlier_spool_is_marked_stale(
     client: TestClient, catalogue: list[PresetChoice]
 ) -> None:

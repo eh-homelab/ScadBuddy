@@ -49,7 +49,6 @@ export function SlotSwatch({
           name: spoolDescription({ names: slot.spool_names, colourName: slot.spool_colour_name }),
         }
       : null
-  const spoolText = spool && (spool.name ? `${spool.code} ${spool.name}` : spool.code)
   return (
     <button
       type="button"
@@ -93,9 +92,9 @@ export function SlotSwatch({
       </span>
       {slot.filled ? (
         <span className="grid min-w-0 gap-0.5 leading-tight">
-          {spool && spoolText ? (
+          {spool ? (
             <>
-              <span className="truncate text-[12.5px] font-medium" title={spoolText} data-testid="slot-spool">
+              <span className="truncate text-[12.5px] font-medium" title={spool.name ? `${spool.code} ${spool.name}` : spool.code} data-testid="slot-spool">
                 <span className="sb-num">{spool.code}</span>
                 {spool.name && ` ${spool.name}`}
               </span>
