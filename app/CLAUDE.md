@@ -142,6 +142,11 @@ the renewal routes, with a phone paired again after the app update (an older pai
    next 401 shows `device.renew step=Refused`, and the phone says its pairing ended.
 4. Turn on flight mode, wait past the idle hour, open the app, then turn flight mode off. The
    phone stays paired, and within a minute logcat shows `device.renew step=Use`.
+5. On a core with no renewal routes (or on the SSO host without their `Exact` paths), do step 4
+   again. The retry logs `device.renew step=Refused`, and the link opens with the old token.
+   The token's 401 then renews again and is refused, and the phone says its pairing ended
+   (`DeviceLink` `Ended` sets `renewOwedRefused`, and the `Refused` branch clears it). The
+   phone never stays paired with no link.
 
 ## The published APK
 
