@@ -67,3 +67,25 @@ func TestVetErrsOnAMarkdownFileItCannotRead(t *testing.T) {
 		t.Fatalf("got no error and %d findings", len(r.Findings))
 	}
 }
+
+// readRegularMode answers the mode of the handle it read, which ReadFiles records as a
+// file's executable bit (#10730, #10825).
+func TestReadRegularModeAnswersTheHandlesMode(t *testing.T) {
+	dir := t.TempDir()
+	for _, perm := range []os.FileMode{0o755, 0o644} {
+		p := filepath.Join(dir, perm.String())
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, perm); err != nil {
+			t.Fatal(err)
+		}
+		data, mode, kind, err := readRegularMode(p)
+		if kind != readOK || err != nil || string(data) != "#!/bin/sh\n" {
+			t.Fatalf("%v: kind %v, err %v, data %q", perm, kind, err, data)
+		}
+		if mode.Perm() != perm {
+			t.Fatalf("mode %v, want %v", mode.Perm(), perm)
+		}
+	}
+}
