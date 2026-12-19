@@ -209,7 +209,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   wrapper), `bambu3mf.py` (Bambu-style 3MF writer), `plate_document.py` (the plate
   document, #6275: `read_document` and `write_3mf`, which writes through `bambu3mf.py`'s
   pieces; `library/plate_documents.py` keeps it in the blob store, and Go core's area
-  `plate-documents` serves it), `glb.py`, `thumbnail.py` (numpy
+  `plate-documents` serves it), `plate_ops.py` (#6276: a document's edits as an operation list,
+  `PlateOp` and `apply_ops`, which replays them on a copy and returns the mesh blobs a split
+  writes; tests `tests/test_plate_ops.py`), `glb.py`, `thumbnail.py` (numpy
   rasteriser for plate cover images), `plate.py`/`plate_profiles.py`, `plate_rules.py`
   (Bambu Studio's by-object rules as warnings, each with its source line at the pinned
   tag, and `clearances_for`, a printer's clearances from the image's profile tree, else
