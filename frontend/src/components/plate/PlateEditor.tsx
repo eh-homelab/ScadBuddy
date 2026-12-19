@@ -18,6 +18,12 @@ function sourceKey(source: PlateSource): string {
   return 'output_id' in source ? `output:${source.output_id}` : `library:${source.library_file_id}`
 }
 
+/** Where the file's plate `index` is among the document's plates, or -1 when the document leaves it out. */
+function placeOf(plates: readonly { index?: number | null }[], index: number): number {
+  if (plates.some((p) => p.index != null)) return plates.findIndex((p) => p.index === index)
+  return index >= 1 && index <= plates.length ? index - 1 : -1
+}
+
 /**
  * #6277 — one plate viewer and editor for every host (spec
  * `docs/superpowers/specs/2026-11-14-web-bambu-studio-design.md` §4). It reads the source's
@@ -40,7 +46,8 @@ export function PlateEditor({
   /**
    * The plate shown first, by its index in the file (#10796), as the library numbers the file's
    * plates; the document's first plate when left out. A plate the document does not hold (one
-   * with no object) shows the host's `fallback`.
+   * with no object) shows the host's `fallback`. When no plate of the document carries an index
+   * (a 3MF that numbers no plates), the plate at that place shows (#10842).
    */
   plate?: number
   fallback: ReactNode
@@ -69,7 +76,7 @@ export function PlateEditor({
 
   if (current.state === 'reading') return <Skeleton className={cn('w-full', viewportClassName)} data-testid="plate-editor-reading" />
   if (current.state === 'unserved') return <>{fallback}</>
-  const firstPlate = filePlate === undefined ? 0 : current.doc.plates.findIndex((p) => p.index === filePlate)
+  const firstPlate = filePlate === undefined ? 0 : placeOf(current.doc.plates, filePlate)
   if (firstPlate < 0) return <>{fallback}</>
   return (
     <Editor

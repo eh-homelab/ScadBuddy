@@ -226,6 +226,21 @@ describe('SlicerSettingsEditor with the settings catalogue (#6281)', () => {
     expect(within(list).getByRole('radio', { name: 'All' })).toHaveAttribute('aria-checked', 'true')
   })
 
+  it('shows every section again when a re-read of the baseline fails and the chosen section is left empty (#10841)', async () => {
+    const { rerender } = render(<Harness onValue={vi.fn()} baseline={PROCESS} initial={{ skirt_loops: '1' }} />)
+    const list = open()
+    const sections = await within(list).findByTestId('slicer-settings-sections')
+    fireEvent.click(within(sections).getByRole('radio', { name: 'Speed' }))
+    rerender(<Harness onValue={vi.fn()} baseline={null} loading initial={{ skirt_loops: '1' }} />)
+    // The read failed: the baseline stays null, and the one override is in another section.
+    rerender(<Harness onValue={vi.fn()} baseline={null} initial={{ skirt_loops: '1' }} />)
+    expect(within(list).getByRole('radio', { name: 'All' })).toHaveAttribute('aria-checked', 'true')
+    // The choice went back to every section, so a later read that has Speed again filters nothing.
+    rerender(<Harness onValue={vi.fn()} baseline={PROCESS} initial={{ skirt_loops: '1' }} />)
+    expect(within(list).getByRole('radio', { name: 'All' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(list).getByRole('radio', { name: 'Speed' })).toHaveAttribute('aria-checked', 'false')
+  })
+
   it('help link opens the wiki path', async () => {
     render(<Harness onValue={vi.fn()} baseline={PROCESS} />)
     const list = open()
