@@ -194,29 +194,18 @@ async function dumpOf(ctx: ToolContext, phone: Phone, readId: string): Promise<D
   return data
 }
 
-/** A MIFARE Classic 1K read that the tag decoder takes as blocks: a 4-byte UID and blocks 0 to 63 only (core tagreads `classic1K`). */
-const classic1K = (dump: DeviceTagDump) =>
-  dump.blocks.length > 0 && dump.uid.replace(/[^0-9a-fA-F]/g, '').length === 8 && dump.blocks.every((b) => b.index < 64)
-
 type TagReadBody = components['schemas']['TagReadIn']
 type Recorded = Record<string, unknown> & { tag?: { tag_uid?: string | null } | null }
 
 /**
- * Record the dump as core records a device read for the /scan page (core tagreads
- * `fromDevice`): its UID, its tech as `tag_type`, and its blocks, or its records when it is no
- * MIFARE Classic 1K read. The route marks the tag seen and says what it holds. The read is sent
- * inline, not as `read_id`: core lets only the device's owner name a read there, and this
- * call comes with the agent's service credential. `tap` false keeps it out of the scan history:
- * a write's read-back, which the job marks seen only.
+ * Record the phone's read by its id, as core records a device read for the /scan page (core
+ * tagreads `fromDevice`): core loads the dump, decodes it, marks the tag seen, says what it holds
+ * and links the scan history's row to the read. The agent calls with its service credential, so
+ * it names the person it reads for in `on_behalf_of`, as the call did (#9079). `tap` false keeps
+ * it out of the scan history: a write's read-back, which the job marks seen only.
  */
-async function recordRead(ctx: ToolContext, dump: DeviceTagDump, tap: boolean): Promise<Recorded> {
-  // The dump's records are the API's NdefRecord already (the app's `DeviceProtocol.ApiRecord`).
-  const body = {
-    uid: dump.uid,
-    tag_type: [...dump.tech].slice(0, 32).join('') || null,
-    ...(classic1K(dump) ? { mifare_blocks: dump.blocks } : { records: dump.records }),
-    tap,
-  } as TagReadBody
+async function recordRead(ctx: ToolContext, phone: Phone, readId: string, tap: boolean): Promise<Recorded> {
+  const body = { read_id: readId, on_behalf_of: phone.who, tap } as TagReadBody
   return (await ok(ctx.backend.POST('/api/v1/filament/tags/reads', { body, signal: ctx.signal }), 'record the tag read')) as Recorded
 }
 
@@ -294,7 +283,7 @@ async function readByPhone(ctx: ToolContext, phone: Phone, timeout_s: number): P
   const readId = view.result?.read_id
   if (typeof readId !== 'string') return { ...base, state: 'failed', result: { error: 'the phone stored no read', code: 'no_read' } }
   const dump = await dumpOf(ctx, phone, readId)
-  const found = await recordRead(ctx, dump, true)
+  const found = await recordRead(ctx, phone, readId, true)
   const result = {
     ...found,
     uid: found.tag?.tag_uid ?? dump.uid,
@@ -388,7 +377,7 @@ async function writeByPhone(
     return { ...base, state: 'failed', result: { error: 'the phone stored no read-back', code: 'no_read_back', ...backed } }
   }
   const dump = await dumpOf(ctx, phone, readId)
-  const seen = await recordRead(ctx, dump, false)
+  const seen = await recordRead(ctx, phone, readId, false)
   return { ...base, state: 'done', result: { uid: seen.tag?.tag_uid ?? dump.uid, records: dump.records, read_id: readId, ...backed } }
 }
 

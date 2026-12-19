@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
@@ -458,6 +459,26 @@ func (s *Store) OwnRead(ctx context.Context, id string) (Read, error) {
 		return read, err
 	}
 	if read.owner != principal(ctx) {
+		return Read{}, notFound("read")
+	}
+	return read, nil
+}
+
+// DelegatedRead is a device read for a Go consumer that a delegate service calls for the
+// person who (the tag route, #9079). The service needs the delegation grant (delegate, else
+// 403 no_delegation), the read's call must be one it made as its caller kind for who
+// (visibleTo, as the blob route checks), and the device must be who's. Any other read is a
+// 404, as a read that is not there.
+func (s *Store) DelegatedRead(ctx context.Context, c auth.Caller, who, id string) (Read, error) {
+	kind, err := s.delegate(c)
+	if err != nil {
+		return Read{}, err
+	}
+	read, err := s.ReadOf(ctx, id)
+	if err != nil {
+		return read, err
+	}
+	if !visibleTo(read.owner, read.caller, read.callerKind, kind, who) || read.owner != who {
 		return Read{}, notFound("read")
 	}
 	return read, nil

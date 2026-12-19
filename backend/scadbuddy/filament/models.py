@@ -2402,6 +2402,10 @@ class TagReadIn(_FitsOneTag):
     #: `mifare_blocks`. Core's area `filament-tag-reads` loads and decodes it; a read with
     #: `read_id` that reaches Python is a 503 `device_read_needs_core`.
     read_id: UUID | None = None
+    #: The person a delegate service (the agent, a flow) reads for, with `read_id` only
+    #: (#9079): core then takes only a read that the service's device call made for that
+    #: person on that person's device. A person's own request names no one.
+    on_behalf_of: Annotated[str, Field(min_length=1, max_length=200)] | None = None
     #: Bind the tag to this spool as part of the read.
     bind_spool_id: UUID | None = None
     #: A Bambu tag's data blocks (key trailers left out), which core's area

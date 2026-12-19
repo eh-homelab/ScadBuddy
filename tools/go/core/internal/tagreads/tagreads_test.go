@@ -1125,6 +1125,107 @@ func TestADeviceReadThatIsNoClassic1KIsAUIDOnlyRead(t *testing.T) {
 	}
 }
 
+// agentCaller is the agent's service credential, which the default delegates hold.
+var agentCaller = auth.Caller{Kind: auth.KindService, Service: &auth.Service{Caller: "agent"}}
+
+// madeBy marks read's call as made by caller as kind, as a delegate's call is recorded.
+func (h *harness) madeBy(read, caller, kind string) {
+	h.t.Helper()
+	h.exec(`UPDATE device_calls SET caller = $2, caller_kind = $3
+		WHERE id = (SELECT call_id FROM device_reads WHERE id = $1::uuid)`, read, caller, kind)
+}
+
+// A delegate names a device read it made for a person in on_behalf_of (#9079): the read is
+// recorded as the person's own read is, and the history row names it.
+func TestADelegateNamesTheDeviceReadItMadeForAPerson(t *testing.T) {
+	h := newHarness(t)
+	h.reads.Devices.Delegates = devices.DefaultDelegates
+	h.who = agentCaller
+	read := h.deviceRead(ada.Principal, uidA, block0A+" "+shared)
+	h.madeBy(read, ada.Principal, "assistant")
+	status, answer := h.post(map[string]any{"read_id": read, "on_behalf_of": ada.Principal})
+	if status != http.StatusOK || answer["tag_read_id"] == nil {
+		t.Fatalf("%d %v", status, answer)
+	}
+	if got := h.one("SELECT source FROM filament_tag_reads WHERE device_read_id = $1::uuid", read); got != "agent" {
+		t.Errorf("source = %v", got)
+	}
+	for _, b := range h.py.bodies {
+		if _, ok := b["on_behalf_of"]; ok {
+			t.Errorf("Python got on_behalf_of: %v", b)
+		}
+	}
+}
+
+// A delegate may name only a read it made, as its own caller kind, for the person it names, on
+// that person's device: any other read is a 404, as a read that is not there.
+func TestADelegateNamesNoOtherRead(t *testing.T) {
+	h := newHarness(t)
+	h.reads.Devices.Delegates = devices.DefaultDelegates
+	h.who = agentCaller
+	bob := "user:test#bob"
+	adasOwn := h.deviceRead(ada.Principal, uidA, block0A+" "+shared)
+	forAda := h.deviceRead(ada.Principal, uidA, block0A+" "+shared)
+	h.madeBy(forAda, ada.Principal, "assistant")
+	byAFlow := h.deviceRead(ada.Principal, uidA, block0A+" "+shared)
+	h.madeBy(byAFlow, ada.Principal, "flow")
+	onBobs := h.deviceRead(bob, uidA, block0A+" "+shared)
+	h.madeBy(onBobs, ada.Principal, "assistant")
+	for name, c := range map[string]struct{ read, who string }{
+		"the person's own call":            {adasOwn, ada.Principal},
+		"another person named":             {forAda, bob},
+		"a call of another kind":           {byAFlow, ada.Principal},
+		"a call on another person's phone": {onBobs, ada.Principal},
+		"no read":                          {"00000000-0000-0000-0000-000000000000", ada.Principal},
+	} {
+		status, answer := h.post(map[string]any{"read_id": c.read, "on_behalf_of": c.who})
+		if status != http.StatusNotFound || answer["code"] != "read_not_found" {
+			t.Errorf("%s: %d %v", name, status, answer)
+		}
+	}
+	if got := h.one("SELECT count(*) FROM filament_tag_reads"); got != int64(0) {
+		t.Errorf("%v history rows", got)
+	}
+}
+
+// on_behalf_of is a delegate's, with read_id only; a service with no delegation grant names no one.
+func TestOnBehalfOfIsADelegatesWithAReadOnly(t *testing.T) {
+	h := newHarness(t)
+	read := h.deviceRead(ada.Principal, uidA, block0A+" "+shared)
+	h.madeBy(read, ada.Principal, "assistant")
+	cases := map[string]struct {
+		who    auth.Caller
+		body   map[string]any
+		status int
+	}{
+		"a person names someone": {ada, map[string]any{"read_id": read, "on_behalf_of": ada.Principal},
+			http.StatusUnprocessableEntity},
+		"a service names no one":  {agentCaller, map[string]any{"read_id": read}, http.StatusUnprocessableEntity},
+		"a service names no read": {agentCaller, mergeFields(mifareRead(uidA, block0A+" "+shared), "on_behalf_of", ada.Principal), http.StatusUnprocessableEntity},
+		"a service with no grant": {auth.Caller{Kind: auth.KindService, Service: &auth.Service{Caller: "render"}},
+			map[string]any{"read_id": read, "on_behalf_of": ada.Principal}, http.StatusForbidden},
+	}
+	h.reads.Devices.Delegates = devices.DefaultDelegates
+	for name, c := range cases {
+		h.who = c.who
+		if status, answer := h.post(c.body); status != c.status {
+			t.Errorf("%s: %d %v", name, status, answer)
+		}
+	}
+	if got := h.one("SELECT count(*) FROM filament_tag_reads"); got != int64(0) {
+		t.Errorf("%v history rows", got)
+	}
+	if len(h.py.bodies) != 0 {
+		t.Errorf("Python got %v", h.py.bodies)
+	}
+}
+
+// mergeFields is body with key set to value.
+func mergeFields(body map[string]any, key string, value any) map[string]any {
+	body[key] = value
+	return body
+}
+
 func TestTagReadFromAnotherPersonsDeviceReadIsNotFound(t *testing.T) {
 	h := newHarness(t)
 	h.who = ada
