@@ -1193,26 +1193,31 @@ func TestOnBehalfOfIsADelegatesWithAReadOnly(t *testing.T) {
 	h := newHarness(t)
 	read := h.deviceRead(ada.Principal, uidA, block0A+" "+shared)
 	h.madeBy(read, ada.Principal, "assistant")
+	// Each 422 is device_read_invalid, as Python's route answers it (#10767, #10786).
+	const invalid = "device_read_invalid"
 	cases := map[string]struct {
 		who    auth.Caller
 		body   map[string]any
 		status int
+		code   string
 	}{
 		"a person names someone": {ada, map[string]any{"read_id": read, "on_behalf_of": ada.Principal},
-			http.StatusUnprocessableEntity},
-		"a service names no one": {agentCaller, map[string]any{"read_id": read}, http.StatusUnprocessableEntity},
+			http.StatusUnprocessableEntity, invalid},
+		"a service names no one": {agentCaller, map[string]any{"read_id": read}, http.StatusUnprocessableEntity, invalid},
 		"a service names null": {agentCaller, map[string]any{"read_id": read, "on_behalf_of": nil},
-			http.StatusUnprocessableEntity},
+			http.StatusUnprocessableEntity, invalid},
 		"a service names a number": {agentCaller, map[string]any{"read_id": read, "on_behalf_of": 7},
-			http.StatusUnprocessableEntity},
-		"a service names no read": {agentCaller, mergeFields(mifareRead(uidA, block0A+" "+shared), "on_behalf_of", ada.Principal), http.StatusUnprocessableEntity},
+			http.StatusUnprocessableEntity, invalid},
+		"a service names no read": {agentCaller, mergeFields(mifareRead(uidA, block0A+" "+shared), "on_behalf_of", ada.Principal),
+			http.StatusUnprocessableEntity, invalid},
 		"a service with no grant": {auth.Caller{Kind: auth.KindService, Service: &auth.Service{Caller: "render"}},
-			map[string]any{"read_id": read, "on_behalf_of": ada.Principal}, http.StatusForbidden},
+			map[string]any{"read_id": read, "on_behalf_of": ada.Principal}, http.StatusForbidden, ""},
 	}
 	h.reads.Devices.Delegates = devices.DefaultDelegates
 	for name, c := range cases {
 		h.who = c.who
-		if status, answer := h.post(c.body); status != c.status {
+		status, answer := h.post(c.body)
+		if status != c.status || (c.code != "" && answer["code"] != c.code) {
 			t.Errorf("%s: %d %v", name, status, answer)
 		}
 	}

@@ -663,17 +663,23 @@ func (q *queue) rebase(id int, to api.File) {
 	}
 }
 
-// attach records n as the mount's node for e if e is still queued. The check and the
-// record are one step, so the node finish hands to sent is never one made for an
-// entry that already left the queue (#10754).
-func (q *queue) attach(e *entry, n *file) bool {
+// attach records n as the mount's node for e if e is still queued, and returns the
+// node to answer with. The check and the record are one step, so the node finish hands
+// to sent is never one made for an entry that already left the queue (#10754). A node
+// an earlier lookup made for e that the kernel has not forgotten stays e's node, and is
+// returned in place of n: go-fuse answers a lookup with the live node of an inode
+// number, so n would never be used (#10778).
+func (q *queue) attach(e *entry, n *file) (*file, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if e.gone {
-		return false
+		return nil, false
+	}
+	if old := e.node; old != nil && old.StableAttr().Ino == queueIno(e.seq) && !old.Forgotten() {
+		return old, true
 	}
 	e.node = n
-	return true
+	return n, true
 }
 
 // bind records the mount's node for an entry.

@@ -1,6 +1,7 @@
 package fsys
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/hanwen/go-fuse/v2/fuse"
 )
 
 // Without --write-back, close waits for the upload and returns its error.
@@ -299,5 +302,93 @@ func TestALookupAcrossTheUploadsFinishFindsTheStoredFile(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != "abc" {
 		t.Fatalf("read: %q %v", data, err)
+	}
+}
+
+// queuedLookupSetup writes a.3mf to a queue whose upload waits on the returned channel,
+// and leaves its folder with no child of that name, so the next lookup makes the node in
+// find.
+func queuedLookupSetup(t *testing.T) (lib *fakeLibrary, root, top *dir, state string, block chan struct{}) {
+	t.Helper()
+	lib = newFakeLibrary()
+	lib.folder(4, "Top", 0)
+	state = t.TempDir()
+	mnt, root, released := retryingRoot(t, lib, Options{StateDir: state, WriteBack: true})
+	logs(t)
+	block = make(chan struct{})
+	lib.locked(func() { lib.uploading = func(int) { <-block } })
+	if err := os.WriteFile(filepath.Join(mnt, "Top", "a.3mf"), []byte("abc"), 0o644); err != nil {
+		close(block)
+		t.Fatalf("close: %v", err)
+	}
+	waitRelease(t, released)
+	top, ok := root.GetChild("Top").Operations().(*dir)
+	if !ok {
+		close(block)
+		t.Fatal("no Top")
+	}
+	top.RmChild("a.3mf")
+	return lib, root, top, state, block
+}
+
+// A lookup while the kernel still holds the node an earlier lookup made for a queued
+// write answers with that node, so it is the one the upload's finish gives the stored
+// file (#10778).
+func TestALookupKeepsTheLiveNodeOfAQueuedWrite(t *testing.T) {
+	_, root, top, state, block := queuedLookupSetup(t)
+	ctx := context.Background()
+	var out fuse.EntryOut
+	l, errno := top.tree.view(ctx, top.id, current)
+	if errno != 0 {
+		close(block)
+		t.Fatalf("view: %v", errno)
+	}
+	first, _ := top.find(ctx, l, "a.3mf", &out)
+	if first == nil {
+		close(block)
+		t.Fatal("no node for the queued write")
+	}
+	// Held elsewhere, as the kernel holds a node it has not forgotten.
+	root.AddChild("held", first, false)
+	defer root.RmChild("held")
+	second, errno := top.find(ctx, l, "a.3mf", &out)
+	close(block)
+	if second != first || errno != 0 {
+		t.Fatalf("second lookup: %p %v, want the live node %p", second, errno, first)
+	}
+	eventually(t, "the queue to empty", func() bool {
+		left, err := ListUnsent(state)
+		return err == nil && len(left) == 0
+	})
+	n := first.Operations().(*file)
+	eventually(t, "the live node to be the stored file", func() bool { return n.entry() == nil && n.current().ID != 0 })
+}
+
+// A lookup that loses the race with the upload's finish and then cannot read a current
+// listing answers an error, never an ENOENT the kernel would keep (#10778).
+func TestALookupThatCannotReadAfterTheUploadsFinishAnswersNoENOENT(t *testing.T) {
+	lib, _, top, state, block := queuedLookupSetup(t)
+	hold := make(chan struct{})
+	defer close(hold)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var once sync.Once
+	hook := func() {
+		once.Do(func() {
+			close(block)
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+				if left, err := ListUnsent(state); err == nil && len(left) == 0 {
+					break
+				}
+			}
+			lib.locked(func() { lib.listing = func(int) { <-hold } })
+			cancel()
+		})
+	}
+	top.tree.lookingUp.Store(&hook)
+	var out fuse.EntryOut
+	child, errno := top.Lookup(ctx, "a.3mf", &out)
+	if child != nil || errno == 0 || errno == syscall.ENOENT {
+		t.Fatalf("lookup: %v %v, want an error that is not ENOENT", child, errno)
 	}
 }
