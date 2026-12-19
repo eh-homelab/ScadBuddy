@@ -159,6 +159,8 @@ from scadbuddy.library.outputs import (
     OutputStoreUnusableError,
     reap_orphan_holds,
 )
+from scadbuddy.library.plate_documents import plate_document_activity
+from scadbuddy.library.plate_edits import OrderRevisions, plate_edit_activities
 from scadbuddy.library.previews import sweep_work_dirs
 from scadbuddy.library.settings_store import (
     NATIVE_LIBRARY_NOT_READY,
@@ -281,6 +283,7 @@ from scadbuddy.workflows.housekeeping import (
     LOST_NATIVE_SLICES_SWEEP,
     LOST_SLICES_SWEEP,
     MAINTENANCE_IMPORT_SWEEP,
+    MESH_CHECKS_SWEEP,
     NATIVE_COPIES_SWEEP,
     NATIVE_COPIES_TIMEOUT,
     NATIVE_SLICES_SWEEP,
@@ -1106,6 +1109,10 @@ def _housekeeping_activities(state: AppState) -> list[Callable[..., Any]]:
     async def offer_system_presets() -> None:
         await _heartbeating(_offer_system_presets_logged(state))
 
+    @activity.defn(name=MESH_CHECKS_SWEEP)
+    async def sweep_mesh_checks() -> None:
+        await _heartbeating(_sweep_mesh_checks(state))
+
     return [
         prune_jobs,
         sweep_assets,
@@ -1145,6 +1152,7 @@ def _housekeeping_activities(state: AppState) -> list[Callable[..., Any]]:
         end_block_tasks,
         commit_preset_versions,
         offer_system_presets,
+        sweep_mesh_checks,
     ]
 
 
@@ -1963,6 +1971,17 @@ async def _end_block_tasks_logged(state: AppState) -> None:
         logger.info("ended the tasks of ended print blocks", extra={"count": marked})
 
 
+async def _sweep_mesh_checks(state: AppState) -> None:
+    """#10442: start this process's mesh-check sweep (`RenderChecks.sweep_soon`), which
+    logs its own failure, and return. The sweep runs apart from the housekeeping run: one
+    check can take as long as the mesh check's own timeout."""
+    try:
+        state.components.get(RENDER_CHECKS).sweep_soon()
+    except Exception:
+        logger.exception("could not start the mesh checks' sweep")
+        raise
+
+
 async def _offer_system_presets_logged(state: AppState) -> None:
     """#10431: each Bambu Lab spool type's Bambu Studio system presets, for the printer
     models and nozzles never offered (`filament/system_presets.py`). An image with no
@@ -2626,6 +2645,21 @@ def _library_activities(
         # #9989). The Go routes in tools/go/core/internal/filamentpresets start them,
         # through core's workflow LibraryRun.
         *_preset_write_activities(state),
+        # An output's or a library file's plate document (#6275), which core's area
+        # plate-documents starts through its workflow LibraryRun when none is kept.
+        plate_document_activity(
+            lambda: state.outputs,
+            lambda: state.components.get(PRINT_LIBRARY).serving_native(),
+        ),
+        # A plate edit saved as a new output, and its check (#6276), which core's area
+        # plate-documents starts through its workflow LibraryRun.
+        *plate_edit_activities(
+            lambda: state.outputs,
+            lambda: state.components.get(PRINT_LIBRARY).serving_native(),
+            lambda slug: state.catalogue.exists(slug),
+            lambda: OrderRevisions(state.components.get(ORDERS), state.components.get(PAYMENTS)),
+            lambda: settings.slicer_profiles_dir,
+        ),
         # A confirmed invoice's new Bambu spool types' presets from their filament ids
         # (#8774), which the confirm starts in the workflow FilaPresets.
         fila_presets_activity(lambda: fila_preset_deps(state)),

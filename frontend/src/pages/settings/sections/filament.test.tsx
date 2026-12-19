@@ -180,6 +180,19 @@ describe('Filament (#6262)', () => {
     expect(within(filament).getByRole('switch', { name: /Add a spool's type when it runs out/ })).not.toBeChecked()
   })
 
+  it('switches off archiving a spool the scale finds empty, with Save Filament (#9437)', async () => {
+    const { user } = renderSettingsSection(<Filament />, { route: '/settings/filament/filament' })
+    await seeded()
+    const filament = region('Filament')
+    const toggle = within(filament).getByRole('switch', { name: /Archive a spool the scale finds empty/ })
+    expect(toggle).toBeChecked()
+    expect(within(filament).getByText('Archive empty spools')).toBeInTheDocument()
+    await user.click(toggle)
+    await user.click(within(filament).getByRole('button', { name: 'Save Filament' }))
+    await waitFor(() => expect(mockSettings().filament_auto_archive_empty).toBe(false))
+    expect(within(filament).getByRole('switch', { name: /Archive a spool the scale finds empty/ })).not.toBeChecked()
+  })
+
   it('saves the drying defaults, refuses a temperature out of range, and empty offers none (#7156)', async () => {
     const { user } = renderSettingsSection(<Filament />, { route: '/settings/filament/filament' })
     await seeded()

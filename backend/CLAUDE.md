@@ -206,8 +206,22 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
 - `backend/scadbuddy/render/` — the render pipeline: `runner.py` (openscad invocation,
   `-D` building), `schema.py` (`.param` → customizer schema), `split.py` (3MF split by
   per-triangle material), `solids.py` (one closed solid per colour via a `color()`
-  wrapper), `bambu3mf.py` (Bambu-style 3MF writer), `glb.py`, `thumbnail.py` (numpy
-  rasteriser for plate cover images), `plate.py`/`plate_profiles.py`, `jobs.py`
+  wrapper), `bambu3mf.py` (Bambu-style 3MF writer), `plate_document.py` (the plate
+  document, #6275: `read_document` and `write_3mf`, which writes through `bambu3mf.py`'s
+  pieces; `library/plate_documents.py` keeps it in the blob store, and Go core's area
+  `plate-documents` serves it), `plate_ops.py` (#6276: a document's edits as an operation list,
+  `PlateOp` and `apply_ops`, which replays them on a copy and returns the mesh blobs a split
+  writes; tests `tests/test_plate_ops.py`; `library/plate_edits.py` holds the `library` activities
+  `plate_edit_save` and `plate_edit_check`, which core's area `plate-documents` starts: the save
+  applies them to an output's or a library file's document, saves the result as a new output
+  under the id the caller names, and gives an order item a revision naming it only when the body
+  names the item; both answer the rule warnings (clearances from `Settings.slicer_profiles_dir`)
+  and the unknown-setting warnings, and the check writes nothing;
+  tests `tests/test_plate_edits.py`), `glb.py`, `thumbnail.py` (numpy
+  rasteriser for plate cover images), `plate.py`/`plate_profiles.py`, `plate_rules.py`
+  (Bambu Studio's by-object rules as warnings, each with its source line at the pinned
+  tag, and `clearances_for`, a printer's clearances from the image's profile tree, else
+  `plate_profiles.CLEARANCES`, #6274; its cases are also `tests/vectors/plate_rules/`), `jobs.py`
   (the render stages the worker's activities run; `render_job` runs them in one
   process, which the pipeline tests use), `job_models.py` (`Job`, `render_key`,
   `QueueFullError`), `submit.py` (`RenderService`, what the routes type against as
@@ -274,7 +288,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `workflows/mesh_check.py`, in a child process `render/geometry_child.py`; with no blob
   store the API measures it), keeps each plate's analysis where `OutputStore.geometry`
   reads it (`keep_geometry`), judges `MESH_RULES` with the decisions applied, and records
-  one `render_checks` row per file (`render_checks/store.py`). An `open` row is a
+  one `render_checks` row per file and analysis version (`render_checks/store.py`; after
+  an `ANALYSIS_VERSION` bump the sweep checks each file again, and the file's older
+  verdict is read until then, #10442; the sweep also runs at each housekeeping tick,
+  `workflows/housekeeping.py` `MESH_CHECKS_SWEEP` on both Schedules, which only starts
+  it in the API process, `RenderChecks.sweep_soon`). A verdict that changes the listed notices is a
   `needs_you.changed` of source `mesh_checks`. Routes `api/render_checks.py`; settings
   `render_mesh_check` and `render_mesh_check_severity`. Tests:
   `tests/test_mesh_check_activity.py`, `tests/api/test_render_checks.py`. With `AnalysisRequest.repair_mesh` on, the analyzers judge that repaired
@@ -856,7 +874,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   slices), `presets.py` (a `SlicePlan` built into machine, process and filament files,
   `native_preset_key`), `slice_info.py` (grams and G-code from the sliced 3MF),
   `transfer.py` and `transfer_token.py` (the slicer worker's transfer URLs: presigned S3
-  GET or the internal blob routes, a token MACed under a KEK-derived key; never log one;
+  GET or the internal blob routes, a token MACed under a KEK-derived key; on S3 the sliced
+  3MF's PUT is a presigned one of a staging object, `Transfers.mint_output_put`, which
+  `finish_put` freezes, checks and copies to its content key server side, #4231; never log one;
   the print worker's LAN read URL is minted by the API too, `POST …/print/transfer-urls`,
   always the internal route's, `READ_TTL`, only for a key the content index holds live as
   a slicer's output (`SLICE_KIND` with `SLICED_OUTPUT_META`, which `Transfers.finish_put`
@@ -920,7 +940,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `workflows/slicing.py` is `SliceWorkflow` on the `library` queue (activities in
   `workflows/slicing_activities.py`, the run's `slice_run` and `print_sliced_upload`
   among them); the print worker only starts it. `api/internal_blobs.py` is the hidden
-  `GET`/`PUT /api/v1/internal/blobs/{key}` the worker reads and writes through.
+  `GET`/`PUT /api/v1/internal/blobs/{key}` the worker reads through, and writes through
+  off S3.
   `SliceWorkflow` histories replay from `tests/fixtures/slice_workflow_histories/`; a
   change goes behind `workflow.patched`. The worker is `workers/rust/`
   (`scadbuddy-slicer`, README "Slicer worker").
@@ -1037,7 +1058,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   then starts with those trays mapped. Off, the check and `print_plan` refuse a chosen
   spool in no tray with a 422, and `lan_print` maps SB numbers to trays (`_tray_mapped`).
   At a start only a tray that feeds the nozzle the slice prints the slot from counts
-  (`LanSpoolsInput.sides` and `LanPrintInput.sides`, from `PlannedRun.nozzle_plan`;
+  (`LanSpoolsInput.sides` and `LanPrintInput.sides`, from `PlannedRun.nozzle_plan`, or
+  for a file sliced already from its plate's nozzle table, `PlatePlan.sides`;
   `trays.sides_of`, `feeds_side`; every tray with the Filament Track Switch): a spool or
   colour on the other side waits, named with its side ("… into the left AMS"), or with
   the flag off is refused by side. The run never slices again (the owner's decision of
@@ -1168,8 +1190,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `is_placeholder`; #7278's parts join there, callers do not change; `add_event` takes it off
   a `reading_g` sent without `grams`, `NoEmptyWeightError`, 422 `no_empty_weight`, when there
   is none, `ReadingBelowEmptyError`, 422 `reading_below_empty`, when the reading is under it), `insert_weights.py` (#7280: an insert's empty weight from new spools'
-  weighings, one row per spool in `filament_insert_weight_readings`, the mean of them with
-  `filament_insert_types.empty_weight_basis` `derived`; routes `…/insert-weight-offer` and
+  weighings, one row per spool and `kind` in `filament_insert_weight_readings`, the mean of
+  them with `filament_insert_types.empty_weight_basis` `derived`; #7300: an empty spool's
+  reading, `empty` on the check and the accept, is a row of kind `empty_spool` and gives the
+  basis `weighed_empty` from the mean of those rows, `BASIS`, `_empty_check`; routes `…/insert-weight-offer` and
   `…/insert-weight`; a spool's delete takes its row out of a derived mean, `forget_spool_on`, #7450; #7683: `check_on` answers `below_label` for a new spool read under its
   label, with `shortfall_g`, the `resolutions` (`below_label()`: `tared`, `short`,
   `label_wrong`, each with its `filament_g`) and the `default`; `add_event` takes a
@@ -2884,7 +2908,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   item's print restores its held copy instead, below). Its slots'
   filaments are written on the item (`OrderStore.set_library_colours`). Agent
   `order_item_add`'s `library_file_id`. Frontend: `AddItemDialog`'s "Library file" source
-  (`components/orders/LibraryFilePicker.tsx` over `GET /print/library/search`), the items
+  (`components/library/LibraryFilePicker.tsx`, #7337), the items
   grid's file line, and `QuoteEditor` and `PrintItem` on a `library` print source; mock
   `mocks/features/orders/orders.ts` `addLibraryItem`.
   Recent renders (#4777, order operations spec 2026-11-07 §3.1): `GET /outputs` lists every

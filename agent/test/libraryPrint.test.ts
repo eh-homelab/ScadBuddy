@@ -420,6 +420,7 @@ describe('the library routes', () => {
 
   it('finds files by name in every folder when the ranked search is not served (#3630, #7336)', async () => {
     let query = ''
+    let named = 0
     const found = {
       query: 'dino',
       all: false,
@@ -432,6 +433,7 @@ describe('the library routes', () => {
       http.get(`${BACKEND}/api/v1/library/search`, () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })),
       http.get(`${BACKEND}/api/v1/print/library/search`, ({ request }) => {
         query = new URL(request.url).search
+        named++
         return HttpResponse.json(found)
       }),
     )
@@ -441,6 +443,9 @@ describe('the library routes', () => {
     expect(result).toEqual({ ranked: false, ...found })
     await tool('search_library').execute({ query: 'dino', fresh: true }, ctx())
     expect(query).toBe('?q=dino&fresh=true')
+    // #10724, #10833: this fallback refuses a ranked-only filter too, and asks the name-only search nothing.
+    await expect(tool('search_library').execute({ query: 'dino', types: ['stl'] }, ctx())).rejects.toThrow(/`types` does not apply/)
+    expect(named).toBe(2)
   })
 
   it("ranks the native library's files, with the filters and the cursor (#7336)", async () => {
@@ -492,6 +497,12 @@ describe('the library routes', () => {
     expect(firstText(await tool('search_library').execute({ query: 'dino' }, ctx()))).toMatchObject({ ranked: false })
     expect(named).toBe(1)
     await expect(tool('search_library').execute({ query: 'dino', cursor: 'c1' }, ctx())).rejects.toThrow(/cursor/)
+    // #10724: a filter only the ranked search has is refused, never dropped without a word.
+    await expect(
+      tool('search_library').execute({ query: 'dino', types: ['stl'], printed: false }, ctx()),
+    ).rejects.toThrow(/`types`, `printed` do not apply/)
+    await expect(tool('search_library').execute({ query: 'dino', folder_id: 3 }, ctx())).rejects.toThrow(/`folder_id` does not apply/)
+    await expect(tool('search_library').execute({ query: 'dino', include_trash: false }, ctx())).rejects.toThrow(/include_trash/)
     await expect(tool('search_library').execute({ query: 'gone', folder_id: 9 }, ctx())).rejects.toThrow(/HTTP 404/)
     expect(named).toBe(1)
   })

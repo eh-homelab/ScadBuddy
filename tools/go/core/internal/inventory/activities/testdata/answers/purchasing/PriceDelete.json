@@ -8,6 +8,8 @@
   "on_date": "2026-11-02",
   "price": "4.5",
   "price_per_kg": null,
+  "price_per_kg_rounded": false,
   "price_per_unit": "4.5",
+  "price_per_unit_rounded": false,
   "source": "manual"
 }

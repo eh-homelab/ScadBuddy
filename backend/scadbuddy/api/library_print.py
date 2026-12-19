@@ -1249,6 +1249,7 @@ async def native_library_source(
             library_filaments, None, paths.cache, budget=budget, downloads=downloads, files=files
         ),
         files=files,
+        native=native,
     )
 
 
@@ -1779,6 +1780,7 @@ async def post_library_check(
                 files=files,
             ),
             files=files,
+            native=native,
             printers=printers.store,
             reports=printers.reports,
             catalogue=None

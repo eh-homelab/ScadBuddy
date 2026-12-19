@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HttpResponse, http } from 'msw'
 import { ApiError, api, printRunPoll } from '../../api/client'
 import type { ArchiveOutcome, ImportedPrint, ModelSummary } from '../../api/types'
+import { setLibrarySearchServed } from '../../mocks/features/librarySearch'
 import { addMockModel, mockModels, resetMockState } from '../../mocks/handlers'
 import { archiveImports } from '../../mocks/features/orders/pastPrints'
 import { server } from '../../mocks/server'
@@ -239,8 +240,8 @@ describe('ImportPrintDialog', () => {
       const sources = await within(dialog).findByRole('radiogroup', { name: 'Source' })
       await user.click(within(sources).getByRole('radio', { name: /The archive's file/ }))
       await user.click(await within(dialog).findByRole('radio', { name: 'A file in the library' }))
-      const suggested = within(dialog).getByRole('group', { name: 'Suggested library files' })
-      expect(within(suggested).getByRole('button', { name: 'benchy_hull.3mf' })).toHaveAttribute('aria-pressed', 'true')
+      // The file the job name suggests is chosen already.
+      expect(within(dialog).getByTestId('library-picker-chosen')).toHaveTextContent('benchy_hull.3mf')
       await user.click(within(dialog).getByRole('button', { name: 'Import' }))
       const done = await within(dialog).findByTestId('import-done')
       expect(done).toHaveTextContent('The print is now a print of library file 1000000501.')
@@ -254,6 +255,8 @@ describe('ImportPrintDialog', () => {
 
     it('finds another file by name, and offers only ScadBuddy\'s own files, never a per-print copy', async () => {
       nativeLibrary()
+      // The name-only search, where core does not serve the ranked one.
+      setLibrarySearchServed(false)
       server.use(
         http.get('/api/v1/print/library/search', () =>
           HttpResponse.json({
@@ -275,11 +278,11 @@ describe('ImportPrintDialog', () => {
       await user.click(await within(dialog).findByRole('radio', { name: 'A file in the library' }))
       expect(within(dialog).getByText(/No file name matches the job/)).toBeInTheDocument()
       expect(within(dialog).getByRole('button', { name: 'Import' })).toBeDisabled()
-      await user.type(within(dialog).getByLabelText('Find a file by name'), 'vase')
-      const found = await within(dialog).findByRole('group', { name: 'Library files found' })
-      expect(within(found).queryByRole('button', { name: 'vase_bambuddy.3mf' })).not.toBeInTheDocument()
-      expect(within(found).queryByRole('button', { name: 'vase_spiral_copy.3mf' })).not.toBeInTheDocument()
-      await user.click(within(found).getByRole('button', { name: 'vase_spiral.3mf' }))
+      await user.type(within(dialog).getByLabelText('Library file'), 'vase')
+      const found = await within(dialog).findByRole('group', { name: 'Best matches' })
+      expect(within(found).queryByRole('option', { name: 'vase_bambuddy.3mf' })).not.toBeInTheDocument()
+      expect(within(found).queryByRole('option', { name: 'vase_spiral_copy.3mf' })).not.toBeInTheDocument()
+      await user.click(within(found).getByRole('option', { name: 'vase_spiral.3mf' }))
       await user.click(within(dialog).getByRole('button', { name: 'Import' }))
       expect(await within(dialog).findByTestId('import-done')).toHaveTextContent('library file 1000000502')
       expect(imported).toHaveBeenCalledWith(9105, expect.objectContaining({ library_file_id: 1_000_000_502 }))
@@ -339,7 +342,7 @@ describe('ImportPrintDialog', () => {
       const alert = await within(dialog).findByRole('alert')
       expect(alert).toHaveTextContent('benchy_hull.3mf was deleted or replaced')
       expect(within(dialog).getByRole('button', { name: 'Import' })).toBeDisabled()
-      expect(within(dialog).queryByRole('group', { name: 'Suggested library files' })).not.toBeInTheDocument()
+      expect(within(dialog).queryByRole('group', { name: 'Suggested' })).not.toBeInTheDocument()
 
       await user.click(within(alert).getByRole('button', { name: 'Use the new copy' }))
       expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument()
@@ -432,9 +435,11 @@ describe('ImportPrintDialog', () => {
         replies[1]?.([{ id: 1_000_000_503, filename: 'newer.3mf', folder_id: null }])
         replies[0]?.([{ id: 1_000_000_504, filename: 'older.3mf', folder_id: null }])
       })
-      const group = await within(dialog).findByRole('group', { name: 'Suggested library files' })
-      expect(within(group).getByText('newer.3mf')).toBeInTheDocument()
-      expect(within(group).queryByText('older.3mf')).not.toBeInTheDocument()
+      // The picker lists the suggestions once it is opened.
+      await user.click(within(dialog).getByLabelText('Library file'))
+      const group = await within(dialog).findByRole('group', { name: 'Suggested' })
+      expect(within(group).getByRole('option', { name: 'newer.3mf' })).toBeInTheDocument()
+      expect(within(group).queryByRole('option', { name: 'older.3mf' })).not.toBeInTheDocument()
     })
 
     const STANDS = { id: 1_000_000_501, filename: 'benchy_hull.3mf', folder_id: null }

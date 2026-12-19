@@ -26,6 +26,7 @@ from scadbuddy.bambuddy.client import BambuddyClient, client_for
 from scadbuddy.bambuddy.commits import upload_into
 from scadbuddy.bambuddy.errors import is_transient
 from scadbuddy.bambuddy.models import LibraryFile
+from scadbuddy.bambuddy.preview import MAX_SLICED_BYTES
 from scadbuddy.bambuddy.print_run import NATIVE_SLICER_UNAVAILABLE, PlannedRun
 from scadbuddy.bambuddy.print_source import MAX_DOWNLOAD_BYTES
 from scadbuddy.bambuddy.runs import PrintRunError, hold_run_file
@@ -51,7 +52,12 @@ from scadbuddy.slicing.process_values import applied_to_copy
 from scadbuddy.slicing.profiles import ProfileError, ProfileImageError
 from scadbuddy.slicing.start import start_native_slice
 from scadbuddy.slicing.store import HOLDER, NativeSlice, SliceSubjectError
-from scadbuddy.slicing.transfer import TransferRecordError, Transfers, TransferUnavailableError
+from scadbuddy.slicing.transfer import (
+    PendingPut,
+    TransferRecordError,
+    Transfers,
+    TransferUnavailableError,
+)
 from scadbuddy.store.content import BlobScope, ContentStore
 from scadbuddy.workflows.print_activities import raised_as
 from scadbuddy.workflows.print_models import (
@@ -302,7 +308,7 @@ class SliceActivities:
     async def _minted(
         transfers: Transfers, input: SliceWorkflowInput, key: str, presets: list[str]
     ) -> SlicePrepared:
-        put = transfers.mint_put()
+        put = await transfers.mint_output_put()
         machine, process, *filaments = [await transfers.mint_get(k) for k in presets]
         return SlicePrepared(
             plate_input=SlicePlateInput(
@@ -320,7 +326,10 @@ class SliceActivities:
 
     @activity.defn(name=RECORD_ACTIVITY)
     async def slice_record(self, input: SliceRecordInput) -> SliceWorkflowResult:
+        for put in input.earlier_puts:
+            await self._discard(put)
         if input.cancelled:
+            await self._discard(input.put)
             failure = input.failure or "The slice was cancelled."
             await self._finish(
                 input.slice_id,
@@ -336,7 +345,10 @@ class SliceActivities:
             transfers = self.slicing.transfers()
             try:
                 key = await transfers.finish_put(
-                    input.put, sha256=input.output.sliced_sha256, size=input.output.sliced_size
+                    input.put,
+                    sha256=input.output.sliced_sha256,
+                    size=input.output.sliced_size,
+                    max_size=MAX_SLICED_BYTES,
                 )
             except TransferRecordError as error:
                 # The detail names internal keys: the log's, not the row's (review M6).
@@ -356,12 +368,19 @@ class SliceActivities:
             return await self._completed(
                 input.slice_id, input.reused_blob_key, input.reused_warnings, timed=False
             )
+        await self._discard(input.put)
         return await self._failed(
             input.slice_id,
             input.failure or "The slice failed.",
             refused=input.refused,
             failure_status=input.failure_status,
         )
+
+    async def _discard(self, put: PendingPut | None) -> None:
+        """A staged output deleted: a cancelled or failed slice's, or an earlier
+        prepare's (#10764, #10777)."""
+        if put is not None and put.staged:
+            await self.slicing.transfers().discard_put(put)
 
     async def _finish(
         self,

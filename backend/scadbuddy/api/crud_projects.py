@@ -333,17 +333,6 @@ def _same(held: Decision, decision: Decision) -> bool:
 
 
 @router.delete(
-    "/decisions",
-    name="crud_projects_delete_decision",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
-async def delete_decision(request_id: str, flows: FlowsDep) -> None:
-    # Only for a projects worker from before #7588, which undoes a decision by its request
-    # id. Goes with the bare Update id (#7607).
-    await flows.store.delete_decision(request_id)
-
-
-@router.delete(
     "/decisions/grant",
     name="crud_projects_withdraw_grant_decision",
     status_code=status.HTTP_204_NO_CONTENT,

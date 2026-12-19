@@ -17,6 +17,8 @@ type SlicedPlate struct {
 	nozzle_diameters []string
 	// The print_seconds property
 	print_seconds SlicedPlate_SlicedPlate_print_secondsable
+	// The sides property
+	sides SlicedPlate_sidesable
 	// The weight_g property
 	weight_g SlicedPlate_SlicedPlate_weight_gable
 }
@@ -268,6 +270,16 @@ func (m *SlicedPlate) GetFieldDeserializers() map[string]func(i878a80d2330e89d26
 		}
 		return nil
 	}
+	res["sides"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateSlicedPlate_sidesFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSides(val.(SlicedPlate_sidesable))
+		}
+		return nil
+	}
 	res["weight_g"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreateSlicedPlate_SlicedPlate_weight_gFromDiscriminatorValue)
 		if err != nil {
@@ -299,6 +311,12 @@ func (m *SlicedPlate) GetPrintSeconds() SlicedPlate_SlicedPlate_print_secondsabl
 	return m.print_seconds
 }
 
+// GetSides gets the sides property value. The sides property
+// returns a SlicedPlate_sidesable when successful
+func (m *SlicedPlate) GetSides() SlicedPlate_sidesable {
+	return m.sides
+}
+
 // GetWeightG gets the weight_g property value. The weight_g property
 // returns a SlicedPlate_SlicedPlate_weight_gable when successful
 func (m *SlicedPlate) GetWeightG() SlicedPlate_SlicedPlate_weight_gable {
@@ -321,6 +339,12 @@ func (m *SlicedPlate) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6
 	}
 	{
 		err := writer.WriteObjectValue("print_seconds", m.GetPrintSeconds())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("sides", m.GetSides())
 		if err != nil {
 			return err
 		}
@@ -360,6 +384,11 @@ func (m *SlicedPlate) SetPrintSeconds(value SlicedPlate_SlicedPlate_print_second
 	m.print_seconds = value
 }
 
+// SetSides sets the sides property value. The sides property
+func (m *SlicedPlate) SetSides(value SlicedPlate_sidesable) {
+	m.sides = value
+}
+
 // SetWeightG sets the weight_g property value. The weight_g property
 func (m *SlicedPlate) SetWeightG(value SlicedPlate_SlicedPlate_weight_gable) {
 	m.weight_g = value
@@ -371,9 +400,11 @@ type SlicedPlateable interface {
 	GetIndex() *int32
 	GetNozzleDiameters() []string
 	GetPrintSeconds() SlicedPlate_SlicedPlate_print_secondsable
+	GetSides() SlicedPlate_sidesable
 	GetWeightG() SlicedPlate_SlicedPlate_weight_gable
 	SetIndex(value *int32)
 	SetNozzleDiameters(value []string)
 	SetPrintSeconds(value SlicedPlate_SlicedPlate_print_secondsable)
+	SetSides(value SlicedPlate_sidesable)
 	SetWeightG(value SlicedPlate_SlicedPlate_weight_gable)
 }

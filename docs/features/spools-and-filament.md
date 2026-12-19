@@ -961,6 +961,34 @@ so it raises no Drift mark: the person just explained the gap. The timeline says
 100 g" or "label corrected", and the Weight section's sentence reads "filament 900 g (the
 scale was tared on the spool)". Design: the same spec, §5.3.
 
+### An empty spool's weight for its insert (#7300)
+
+A spool whose filament is used up is its empty spool and insert, so its scale reading
+is the insert's empty weight. The weigh form on the spool page has the box "The spool is
+empty: this reading is the spool alone" (shown when the insert is known), and the
+agent's `filament_spool_add_event` takes `empty: true` with `reading_g`, only when the
+person says the spool is empty. The check (`GET /filament/spools/{id}/insert-weight-offer`
+with `empty=true`) needs no label weight and no unused spool: it offers the reading
+itself (`kind` `empty_spool`, `derived_g` the reading) and refuses a reading above the
+label weight or above `EMPTY_SPOOL_MAX_G` (`derived_too_heavy`) or an archived insert
+(`no_insert`). It runs on an archived spool too, which the check of a new spool's
+reading refuses (`archived`), since a used-up spool is often archived before its empty
+spool is weighed (#10763). A `derived_too_heavy` reading still holds filament: the agent's
+tool refuses it with nothing booked, and the weigh form says so and keeps "Record weighing"
+off until the box is cleared. The weighing books 0 g of filament and sends no `reading_g`, whether the
+offer is taken or not, so a reading under the insert's current empty weight is no
+`reading_below_empty`: the reading goes only to the insert's row when the offer is taken. An accept
+(`POST …/insert-weight` with `empty: true`) keeps one row per spool and kind
+(`filament_insert_weight_readings.kind`) and sets the insert's weight to the mean of its
+empty spools' readings, basis `weighed_empty`. New spools' readings (`derived`) and empty
+spools' readings average apart; the insert's `derived_count` counts the rows of the kind
+its basis came from. A new spool's estimate is heavy because makers overfill, so the
+empty spool's offer is checked by default over a placeholder, a `derived` weight or an
+earlier `weighed_empty` one, and a new spool's offer is not checked over a
+`weighed_empty` weight. The offer panel names the reading "This spool, weighed empty",
+with no label weight and no overfill note. Code: `backend/scadbuddy/filament/insert_weights.py`
+`_empty_check`, `checked_by_default`.
+
 ### End of life: finished, respooled, damaged out (#7684)
 
 Archive asks why the spool goes and offers one last weighing. The spool page's Archive
@@ -1001,6 +1029,17 @@ no second shopping item. An `archived` event that carries waste counts as the ar
 spool that was not empty, so the archive adds its one shopping item. The event is not a
 plate, and it adds no shopping item of its own. The code is in
 `backend/scadbuddy/filament/spools.py` (`archive_on`).
+
+A scale reading can archive the spool (#9437). A weighing sent with `reading_g` that leaves
+the spool at `filament_weighing_finished_left_g` or less archives it as `finished`, in the
+weighing's transaction, while the stored setting `filament_auto_archive_empty` (Settings ›
+Filament, "Archive empty spools") is on, as it is by default. It is the close a person's
+archive makes: the reading is the final weighing, the grams left are `non_print_waste`, the
+tag binding closes and the closing starts from the ledger before that reading. The actor is
+`system:auto-archive`, and the `archived` event's `data` adds `auto: true` and `trigger`
+(`kind` `weighed` and the weighing's `event_id`). Grams typed in with no reading, a print and
+a sync's reading archive nothing, and a restored spool stays open until it is weighed again.
+The code is in `backend/scadbuddy/filament/spools.py` (`_archive_if_empty`).
 
 The metrics keep this waste apart from the print waste (#7167). `wasted_g` stays the grams of
 the failed and cancelled plates. Each `non_print_waste` event adds its `data.waste_g`, raw, to

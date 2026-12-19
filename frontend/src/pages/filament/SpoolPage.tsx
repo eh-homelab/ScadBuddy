@@ -485,6 +485,8 @@ function SpoolForm() {
   const [reading, setReading] = useState('')
   /** #7280: the offer's checkbox, by the reading it was offered for; unset takes its default. */
   const [offerChoice, setOfferChoice] = useState<{ reading: number; checked: boolean } | null>(null)
+  /** #7300: the person says the filament is used up, so the reading is the empty spool and its insert. */
+  const [spoolEmpty, setSpoolEmpty] = useState(false)
   const [dryTemp, setDryTemp] = useState('')
   const [dryHours, setDryHours] = useState('')
   /** The drying form holds what a person typed, not the spool's drying defaults (#6720). */
@@ -609,7 +611,7 @@ function SpoolForm() {
   const dryFrom = !dryTouched && dryDefaults ? dryingDefaultsText(dryDefaults) : null
   // #7280: a scale reading of a spool with an insert is checked for an offer of its empty weight.
   const scaleReading = DECIMAL.test(reading.trim()) && Number(reading) > 0 ? Number(reading) : null
-  const { check: insertCheck, pending: checkPending, unanswered: checkUnanswered, recheck: recheckInsertWeight } = useInsertWeightCheck(saved && !saved.archived_at && saved.effective.insert_type_id ? saved.id : undefined, scaleReading)
+  const { check: insertCheck, pending: checkPending, unanswered: checkUnanswered, recheck: recheckInsertWeight } = useInsertWeightCheck(saved && (!saved.archived_at || spoolEmpty) && saved.effective.insert_type_id ? saved.id : undefined, scaleReading, spoolEmpty)
   // #7683: a new spool read under its label weight: the person says what is up before it is recorded.
   const [resolutionChoice, setResolutionChoice] = useState<{ reading: number; resolution: Resolution } | null>(null)
   // #7684: the archive asks for a reason and an optional final weighing.
@@ -806,11 +808,15 @@ function SpoolForm() {
   const belowLabel = empty && insertCheck?.reason === 'below_label' && insertCheck.insert_type_id === empty.id ? insertCheck : null
   const resolution: Resolution | null = belowLabel ? (resolutionChoice?.reading === scale ? resolutionChoice.resolution : (belowLabel.default ?? 'tared')) : null
   const chosen = belowLabel?.resolutions.find((one) => one.kind === resolution) ?? null
-  const filament = chosen ? chosen.filament_g : empty && reading.trim() !== '' && Number.isFinite(scale) ? scale - empty.empty_weight_g : scale
-  const readingOk = reading.trim() !== '' && DECIMAL.test(reading.trim()) && filament >= 0
   /** Only an offer for the insert the form shows: an unsaved change of insert has none. */
   const offer = empty && insertCheck?.offer?.insert_type_id === empty.id ? insertCheck.offer : null
+  // #7300: a reading of the spool alone leaves no filament, whatever the insert's weight is.
+  const filament = chosen ? chosen.filament_g : spoolEmpty && reading.trim() !== '' && Number.isFinite(scale) ? 0 : empty && reading.trim() !== '' && Number.isFinite(scale) ? scale - empty.empty_weight_g : scale
+  /** #10763: a reading the check finds too heavy for an empty spool still holds filament, so it is not booked empty. */
+  const tooHeavy = spoolEmpty && empty !== undefined && insertCheck?.reason === 'derived_too_heavy' && insertCheck.insert_type_id === empty.id
+  const readingOk = reading.trim() !== '' && DECIMAL.test(reading.trim()) && filament >= 0 && !tooHeavy
   const offerChecked = offer ? (offerChoice?.reading === offer.reading_g ? offerChoice.checked : offer.checked_by_default) : false
+  const emptyKind = offer?.kind === 'empty_spool'
   /** Accepts a checked offer first, so the weighing's filament is the reading less the new empty weight (D3). */
   async function weigh() {
     if (belowLabel && resolution) {
@@ -825,7 +831,7 @@ function SpoolForm() {
     if (offer && offerChecked) {
       let accepted
       try {
-        accepted = await acceptInsertWeight(spoolKey, offer.reading_g, offer.new_empty_weight_g)
+        accepted = await acceptInsertWeight(spoolKey, offer.reading_g, offer.new_empty_weight_g, emptyKind)
       } catch (cause) {
         // #7450-2: another spool's accept or delete moved the mean since this check.
         if (cause instanceof ApiError && cause.status === 409 && cause.problem.code === 'insert_weight_changed') {
@@ -834,13 +840,15 @@ function SpoolForm() {
         }
         throw cause
       }
-      grams = accepted.filament_g
+      grams = spoolEmpty ? 0 : accepted.filament_g
       setLists((was) => (was ? { ...was, insertTypes: was.insertTypes.map((one) => (one.id === accepted.insert_type.id ? accepted.insert_type : one)) } : was))
     }
-    // #7682: with an empty weight the reading goes too, so the event keeps its breakdown.
-    await addSpoolEvent(spoolKey, { kind: 'weighed', grams, source: 'scale', ...(empty ? { reading_g: scale } : {}) })
+    // #7682: with an empty weight the reading goes too, so the event keeps its breakdown. A reading of the
+    // empty spool (#7300) is no filament reading: it books 0 g and goes to the insert weight only.
+    await addSpoolEvent(spoolKey, { kind: 'weighed', grams, source: 'scale', ...(empty && !spoolEmpty ? { reading_g: scale } : {}) })
     setReading('')
     setOfferChoice(null)
+    setSpoolEmpty(false)
     await reload(true)
   }
 
@@ -1163,7 +1171,14 @@ function SpoolForm() {
                     </Label>
                     <Input id="spool-reading" inputMode="decimal" className="tabular-nums" value={reading} onChange={(e) => setReading(e.target.value)} />
                     {empty && readingOk && <p className="text-[12px] text-muted-foreground tabular-nums">{grams(filament)} of filament.</p>}
+                    {empty && (
+                      <Label htmlFor="spool-reading-empty" className="flex items-start gap-2 text-[13px] font-normal">
+                        <Checkbox id="spool-reading-empty" className="mt-0.5" checked={spoolEmpty} disabled={busy} onCheckedChange={(next) => setSpoolEmpty(next === true)} />
+                        <span>The spool is empty: this reading is the spool alone</span>
+                      </Label>
+                    )}
                     {empty && reading.trim() !== '' && DECIMAL.test(reading.trim()) && filament < 0 && <p className="text-[12px] text-warn">That is less than the empty spool.</p>}
+                    {tooHeavy && <p className="text-[12px] text-warn">That is too heavy for an empty spool: it still holds filament. Clear the box to record it as filament left.</p>}
                     {checkUnanswered && readingOk && <p className="text-[12px] text-muted-foreground">The empty weight check did not answer. You can record the weighing without it.</p>}
                     {belowLabel && resolution && readingOk && <BelowLabelChoice check={belowLabel} value={resolution} disabled={busy} onChange={(next) => setResolutionChoice({ reading: scale, resolution: next })} />}
                     {offer && readingOk && <InsertWeightOffer offer={offer} checked={offerChecked} disabled={busy} onCheckedChange={(checked) => setOfferChoice({ reading: offer.reading_g, checked })} />}

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../api/client'
-import type { ArchiveOutcome, LibrarySearchHit, ModelSummary, Order, OrderItemCreate, Output, RevisionCreate } from '../../api/types'
+import type { ArchiveOutcome, ModelSummary, Order, OrderItemCreate, Output, RevisionCreate } from '../../api/types'
 import { timeAgo } from '../../lib/format'
 import { useAsync } from '../../lib/useAsync'
 import { Button } from '@/components/ui/button'
@@ -13,7 +13,8 @@ import { addItem, addItems, addRevision, afterAcceptanceWarning, reviseWarning, 
 import { QUANTITY_HINT, parseQuantity } from './quantity'
 import { RoughEstimate } from './RoughEstimate'
 import { refusalText } from './refusal'
-import { LibraryFilePicker } from './LibraryFilePicker'
+import { LibraryFilePicker } from '../library/LibraryFilePicker'
+import type { LibraryPick } from '../library/libraryPick'
 import { RecentRendersPicker, type RenderPick } from './RecentRendersPicker'
 import { PastPrintsPicker } from './PastPrintsPicker'
 
@@ -21,6 +22,8 @@ import { PastPrintsPicker } from './PastPrintsPicker'
 const CURRENT = 'current'
 /** How many templates the search lists at once. */
 const SHOWN = 8
+/** The library files an order item is added from: unsliced 3MFs, as Python's name-only search's default (`DEFAULT_TYPES`). */
+const PRINTABLE_TYPES = ['3mf'] as const
 
 function matches(model: ModelSummary, query: string): boolean {
   const q = query.trim().toLocaleLowerCase()
@@ -76,7 +79,7 @@ function revisionBody(current: Pinned | null, choice: string, note: string): Rev
  * `mode` `after_acceptance` (#5349), `accepted`, `in_production` or `ready`, where the add
  * asks the person to confirm that it changes an accepted order first. It also takes a "Design request" (#5280): a title and the
  * customer's words, whose design a revision supplies later, and a "Library file" (#5544): a
- * file of the library, found as the Library page's search finds it, which the item prints, and "Recent renders"
+ * file of the library, chosen in `LibraryFilePicker`, which the item prints, and "Recent renders"
  * (#4777): saved outputs of every model, several picked at once, each with a quantity, added in one request, and "Past prints"
  * (#4777): a Bambuddy archive, which the backend makes an item of what printed it. With `revise` it is the
  * design picker of an item's new revision instead (`slug`: the item's template, if any); with
@@ -110,7 +113,7 @@ export function AddItemDialog({
   const [archive, setArchive] = useState<ArchiveOutcome | null>(null)
   const [renders, setRenders] = useState<Map<string, RenderPick>>(new Map())
   const request = source === 'request'
-  const [file, setFile] = useState<LibrarySearchHit | null>(null)
+  const [file, setFile] = useState<LibraryPick | null>(null)
   const [note, setNote] = useState('')
   const model = (models.data ?? []).find((m) => m.slug === slug) ?? null
   const outputs = useAsync(() => (slug ? api.listOutputs(slug) : Promise.resolve([] as Output[])), [slug])
@@ -380,10 +383,15 @@ export function AddItemDialog({
           )}
           {source === 'library' && (
             <>
-              <LibraryFilePicker open={open} picked={file} disabled={busy} onPick={(next) => {
-                setFile(next)
-                setError(null)
-              }} />
+              <LibraryFilePicker
+                chosen={file}
+                disabled={busy}
+                types={PRINTABLE_TYPES}
+                onChoose={(next) => {
+                  setFile(next)
+                  setError(null)
+                }}
+              />
               {file && (
                 <div className="flex flex-wrap gap-3">
                   <div className="flex flex-col gap-1">

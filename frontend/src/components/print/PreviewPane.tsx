@@ -11,10 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { WarningList } from '../FilamentPicker'
 import { PlateScene } from './PlateScene'
 import { Swatch } from './Swatch'
-
-function background(): string {
-  return getComputedStyle(document.documentElement).getPropertyValue('--sb-bg').trim() || '#0b0e13'
-}
+import { sceneBackground } from '../../lib/sceneBackground'
 
 /** jsdom and a browser with WebGL off draw no 3D; the pane still shows the rest. */
 function canDraw3d(): boolean {
@@ -265,7 +262,7 @@ export function PreviewPane({
       )}
       <Card className="relative h-[260px] gap-0 py-0 lg:h-[320px]" data-testid="preview-canvas">
         {url && canDraw3d() ? (
-          <PlateScene url={url} colors={shownColors} cutAt={null} onHeight={onHeight} background={background()} />
+          <PlateScene url={url} colors={shownColors} cutAt={null} onHeight={onHeight} background={sceneBackground()} />
         ) : thumbnailUrl && !thumbFailed ? (
           <img
             src={thumbnailUrl}

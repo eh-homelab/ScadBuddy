@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { PlusIcon, XIcon } from 'lucide-react'
 import { api, ApiError } from '../../api/client'
@@ -16,6 +16,8 @@ import { modelPath } from '../../lib/deeplink'
 import { LIBRARY_ROOT } from '../../lib/libraryPath'
 import { useAsync } from '../../lib/useAsync'
 import { Spinner } from '../ui/spinner'
+import { LibraryFilePicker } from './LibraryFilePicker'
+import type { LibraryPick } from './libraryPick'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -33,7 +35,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
-/** How many search matches the picker lists. */
+/** How many models the filter lists. */
 const PICKS_SHOWN = 8
 
 function problem(error: unknown, fallback: string): string {
@@ -187,23 +189,16 @@ function AssociateDialog({
     [open, kind],
   )
   const words = query.trim()
-  const files = useAsync(
-    () => (open && kind === 'library' && words !== '' ? api.searchLibrary({ q: words, all: true }) : Promise.resolve(null)),
-    [open, kind, words],
-  )
   const picks = useMemo<Pick[]>(() => {
-    if (kind === 'model') {
-      const needle = words.toLowerCase()
-      return (models.data ?? [])
-        .filter((model) => !needle || model.name.toLowerCase().includes(needle) || model.slug.includes(needle))
-        .slice(0, PICKS_SHOWN)
-        .map((model) => ({ kind: 'model', id: model.slug, name: model.name }))
-    }
-    return (files.data?.files ?? [])
-      .filter((file) => !(subject.kind === 'library' && file.id === subject.id))
+    if (kind !== 'model') return []
+    const needle = words.toLowerCase()
+    return (models.data ?? [])
+      .filter((model) => !needle || model.name.toLowerCase().includes(needle) || model.slug.includes(needle))
       .slice(0, PICKS_SHOWN)
-      .map((file) => ({ kind: 'library', id: String(file.id), name: file.filename }))
-  }, [kind, words, models.data, files.data, subject])
+      .map((model) => ({ kind: 'model', id: model.slug, name: model.name }))
+  }, [kind, words, models.data])
+  // A file is never associated with itself.
+  const notThisFile = useCallback((file: LibraryPick) => !(subject.kind === 'library' && file.id === subject.id), [subject])
 
   // Said from the file's side: on a model's page the picked file is that side.
   const fileSide = subject.kind === 'model' ? (picked?.name ?? 'The file') : 'This file'
@@ -272,42 +267,48 @@ function AssociateDialog({
               <ToggleGroupItem value="library">A library file</ToggleGroupItem>
             </ToggleGroup>
           )}
-          <div className="grid gap-1.5">
-            <Label htmlFor="associate-search">{kind === 'model' ? 'Model' : 'Library file'}</Label>
-            <Input
-              id="associate-search"
-              autoFocus
-              placeholder={kind === 'model' ? 'Filter models by name' : 'Search the library by name'}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
+          {kind === 'library' ? (
+            <LibraryFilePicker
+              chosen={picked?.kind === 'library' ? { id: Number(picked.id), filename: picked.name } : null}
+              keep={notThisFile}
+              emptyHint="Type part of a file, folder or model name. To associate any other 3MF, upload it to the library first."
+              onChoose={(file) => setPicked({ kind: 'library', id: String(file.id), name: file.filename })}
             />
-            {(models.loading || files.loading) && <Skeleton className="h-8 w-full" />}
-            {picks.length > 0 && (
-              <RadioGroup
-                aria-label="Matches"
-                value={picked ? `${picked.kind}:${picked.id}` : ''}
-                onValueChange={(value) => setPicked(picks.find((pick) => `${pick.kind}:${pick.id}` === value) ?? null)}
-                className="max-h-48 gap-0 overflow-y-auto rounded-md border text-sm"
-              >
-                {picks.map((pick) => {
-                  const value = `${pick.kind}:${pick.id}`
-                  return (
-                    <Label
-                      key={value}
-                      htmlFor={`associate-pick-${value}`}
-                      className="flex cursor-pointer items-center gap-2 px-2 py-1.5 font-normal hover:bg-muted has-data-[state=checked]:bg-primary/10"
-                    >
-                      <RadioGroupItem id={`associate-pick-${value}`} value={value} />
-                      <span className="min-w-0 truncate">{pick.name}</span>
-                    </Label>
-                  )
-                })}
-              </RadioGroup>
-            )}
-            {kind === 'library' && words !== '' && !files.loading && picks.length === 0 && (
-              <p className="text-xs text-muted-foreground">No library file matches. Upload it to the library first.</p>
-            )}
-          </div>
+          ) : (
+            <div className="grid gap-1.5">
+              <Label htmlFor="associate-search">Model</Label>
+              <Input
+                id="associate-search"
+                autoFocus
+                placeholder="Filter models by name"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              {models.loading && <Skeleton className="h-8 w-full" />}
+              {picks.length > 0 && (
+                <RadioGroup
+                  aria-label="Matches"
+                  value={picked ? `${picked.kind}:${picked.id}` : ''}
+                  onValueChange={(value) => setPicked(picks.find((pick) => `${pick.kind}:${pick.id}` === value) ?? null)}
+                  className="max-h-48 gap-0 overflow-y-auto rounded-md border text-sm"
+                >
+                  {picks.map((pick) => {
+                    const value = `${pick.kind}:${pick.id}`
+                    return (
+                      <Label
+                        key={value}
+                        htmlFor={`associate-pick-${value}`}
+                        className="flex cursor-pointer items-center gap-2 px-2 py-1.5 font-normal hover:bg-muted has-data-[state=checked]:bg-primary/10"
+                      >
+                        <RadioGroupItem id={`associate-pick-${value}`} value={value} />
+                        <span className="min-w-0 truncate">{pick.name}</span>
+                      </Label>
+                    )
+                  })}
+                </RadioGroup>
+              )}
+            </div>
+          )}
           <div className="grid gap-1.5">
             <Label id="associate-relation">How they relate</Label>
             <RadioGroup

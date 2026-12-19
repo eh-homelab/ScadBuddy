@@ -71,6 +71,8 @@ from scadbuddy.render.plate import (
     fit_problem,
     overshoots,
 )
+from scadbuddy.render.runner import EXITED, TIMED_OUT
+from scadbuddy.render.solids import EMPTY_SOLID, NO_SOLID, SPLIT_FALLBACK, WHOLE_TOO_LARGE
 
 #: Located edges a mesh diagnostic carries per part; the counts are always complete.
 MAX_EDGES_PER_DIAGNOSTIC = 100
@@ -428,21 +430,93 @@ _NOT_CHECKED = {
     "extent": "its size is not a number, or is past what the check reads",
     "work": "its mesh needs more work than the check allows",
     "open_part": (
-        "a part fell back to the preview's split mesh, whose seams are open, and the "
-        "check reads only closed parts"
+        "{parts} fell back to the preview's split mesh, whose seams are open, and the "
+        "check reads only closed parts. The slicer leaves out an open outline it cannot "
+        "close within 2 mm, and what stands on it there floats; {fix}"
     ),
 }
+#: What gives a split part a closed one, by why the render kept its split mesh
+#: (`_fix_for`). A render again can pass where a colour's OpenSCAD render timed out on a
+#: busy machine, and is the advice when the render's warning gives no reason. A model past
+#: `render/solids.py` `WHOLE_LESS_OTHERS_MAX_TRIANGLES` (its warning says
+#: `WHOLE_TOO_LARGE`) is past it on every render, so there the note asks for less detail.
+#: An OpenSCAD error other than a timeout, and an empty solid, come back on every render
+#: of the same source and values (#10752). An OpenSCAD that a signal killed (a negative exit
+#: code, such as an out-of-memory kill on a busy machine) is told to render again (#10785).
+_RENDER_AGAIN = "render the model again for a closed part"
+_LESS_DETAIL = (
+    "a render again stays past the same triangle bound, so lower the model's detail "
+    "($fn or a resolution parameter) or split the model into smaller ones for a closed part"
+)
+_FIX_ERROR = (
+    "a render again fails the same way, so fix the OpenSCAD error named for the colour in "
+    "the model's source for a closed part"
+)
+_NO_GEOMETRY = (
+    "a render again gives the same, as the colour made no geometry of its own when rendered "
+    "alone; check how the model's source applies that colour for a closed part"
+)
+#: The order the fixes are said in when split parts have different reasons.
+_FIXES = (_LESS_DETAIL, _FIX_ERROR, _NO_GEOMETRY, _RENDER_AGAIN)
+_TOO_LARGE_HEAD = WHOLE_TOO_LARGE.partition("{")[0]
+_NO_SOLID_HEAD = NO_SOLID.partition("{")[0]
+_TIMED_OUT_HEAD = _NO_SOLID_HEAD + TIMED_OUT
+_KILLED_HEAD = f"{_NO_SOLID_HEAD}{EXITED} -"
 
 
-def _skipped_why(geometry: GeometryAnalysis) -> str | None:
+def _fix_for(why: str | None) -> str:
+    """What gives a split part a closed one, from why the render kept its split mesh."""
+    if why is None:
+        return _RENDER_AGAIN
+    if _TOO_LARGE_HEAD in why:
+        return _LESS_DETAIL
+    if why.startswith((_TIMED_OUT_HEAD, _KILLED_HEAD)):
+        return _RENDER_AGAIN
+    if why.startswith(_NO_SOLID_HEAD):
+        return _FIX_ERROR
+    if why.startswith(EMPTY_SOLID):
+        return _NO_GEOMETRY
+    return _RENDER_AGAIN
+
+
+def _split_parts(geometry: GeometryAnalysis) -> list[PartGeometry]:
+    return [part for part in geometry.parts if not part.edges_checked and part.triangles]
+
+
+def _split_why(colour: str, warnings: Sequence[str]) -> str | None:
+    """Why the render kept ``colour``'s split mesh, as its warning says it
+    (`render/solids.py`: ``<colour>: <why>; used the split mesh``), or None."""
+    head, tail = f"{colour}: ", f"; {SPLIT_FALLBACK}"
+    for warning in warnings:
+        if warning.startswith(head) and warning.endswith(tail):
+            return warning[len(head) : -len(tail)]
+    return None
+
+
+def _skipped_why(geometry: GeometryAnalysis, warnings: Sequence[str]) -> str | None:
     """The words for a floating check that gave up, or None when it ran or when the
-    parts' own edge findings already say why."""
+    parts' own edge findings already say why. A split part is named with why the
+    render kept it, from the render's ``warnings``."""
     skipped = geometry.floating_skipped
     if skipped is None:
         return None
-    if skipped == "open_part" and all(part.edges_checked for part in geometry.parts):
+    if skipped != "open_part":
+        return _NOT_CHECKED[skipped]
+    split = _split_parts(geometry)
+    if not split:
         return None
-    return _NOT_CHECKED[skipped]
+    named = []
+    fixes = set()
+    for part in split:
+        why = _split_why(part.colour, warnings)
+        fixes.add(_fix_for(why))
+        named.append(
+            f"part {part.part} ({part.colour}: {why})"
+            if why
+            else f"part {part.part} ({part.colour})"
+        )
+    fix = "; ".join(fix for fix in _FIXES if fix in fixes)
+    return _NOT_CHECKED[skipped].format(parts=", ".join(named), fix=fix)
 
 
 def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
@@ -450,9 +524,10 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
     assert geometry is not None
     if context.request.supports_asked():
         return []
-    why = _skipped_why(geometry)
+    why = _skipped_why(geometry, context.output.warnings if context.output else [])
     if why is not None:
         # Not checked is not clean: say so, as a note.
+        split = _split_parts(geometry) if geometry.floating_skipped == "open_part" else []
         return [
             analyzer.diagnose(
                 key="not-checked",
@@ -462,7 +537,13 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
                     f"{why}. Where the slicer warns "
                     "of floating regions, its warning is the one to go by."
                 ),
-                location=DiagnosticLocation(kind="mesh"),
+                location=(
+                    DiagnosticLocation(
+                        kind="mesh", part=split[0].part, colour=split[0].colour, bbox=split[0].bbox
+                    )
+                    if len(split) == 1
+                    else DiagnosticLocation(kind="mesh")
+                ),
                 evidence=[
                     Evidence(
                         label="check skipped", value=geometry.floating_skipped, origin="geometry"

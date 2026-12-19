@@ -10,6 +10,7 @@ be at least 5 MiB (https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import socket
@@ -89,9 +90,10 @@ def object_key(prefix: str, kind: BlobKind, sha256: str) -> str:
 #: The storefront's staging area (#6133, spec 2026-11-13 §6): an upload slot's object, and
 #: its preview beside it. Nothing here is content-addressed, so `sweep_unrecorded` (which
 #: takes `_OBJECT` keys only) never touches it; `storefront_uploads` rows own it. Core's
-#: blob uploads (#7958, `tools/go/core/internal/blobstore` `StagingKey`) PUT to a
-#: `staging/<32 hex>` key no row names, which their commit deletes; one left behind goes
-#: with `orders/storefront/staged_files.py` `sweep_staged` past its `ORPHAN_AGE`.
+#: blob uploads (#7958, `tools/go/core/internal/blobstore` `StagingKey`) and the native
+#: slicer's output (#4231, `slicing/transfer.py` `Transfers.mint_output_put`) PUT to a
+#: `staging/<32 hex>` key no row names, which their commit or record deletes; one left
+#: behind goes with `orders/storefront/staged_files.py` `sweep_staged` past its `ORPHAN_AGE`.
 _STAGED = re.compile(r"(staging/[0-9a-f]{32})(?:\.png|\.[0-9a-f]{16}\.frozen)?")
 
 
@@ -580,21 +582,26 @@ class S3ContentBackend:
             raise ValueError(f"not a staging key: {key!r}")
         return key
 
-    async def presign_put(self, key: str, *, size: int, media_type: str, expires: timedelta) -> str:
+    async def presign_put(
+        self, key: str, *, size: int | None, media_type: str, expires: timedelta
+    ) -> str:
         """A URL that PUTs exactly ``size`` bytes of ``media_type`` to the staging object
         ``key`` without credentials until ``expires`` from now. botocore signs the length,
         the type and the canned ACL ``private``
         (``X-Amz-SignedHeaders=content-length;content-type;host;x-amz-acl``), so the store
         refuses a body of any other length or type, and a PUT that asks for any other ACL
-        (``public-read``) fails the signature: the browser sends `STAGED_PUT_HEADERS`. The
-        query carries the signature: never log it."""
-        params = {
+        (``public-read``) fails the signature: the browser sends `STAGED_PUT_HEADERS`. With
+        ``size`` None the length is not signed, for a writer that knows it only once its
+        file is made (the native slicer's output, #4231): its reader checks the size it
+        finds. The query carries the signature: never log it."""
+        params: dict[str, str | int] = {
             "Bucket": self.settings.bucket,
             "Key": self._staged(key),
             "ContentType": media_type,
-            "ContentLength": size,
             "ACL": STAGED_ACL,
         }
+        if size is not None:
+            params["ContentLength"] = size
         async with self._lease(signing=True) as client:
             return await client.generate_presigned_url(
                 "put_object", Params=params, ExpiresIn=int(expires.total_seconds())
@@ -681,6 +688,52 @@ class S3ContentBackend:
             head = await self._connect_retried("HeadObject", head_copy)
             sha256 = copied.get("CopyObjectResult", {}).get("ChecksumSHA256")
             return Frozen(int(head["ContentLength"]), str(head["ETag"]), sha256 or None)
+
+    async def staged_sha256(self, key: str) -> str | None:
+        """The staging object's SHA-256 (hex), hashed as its bytes stream in, never held
+        whole; None when there is none. For a store whose copy answers no checksum
+        (`freeze_staged`)."""
+        checked = self._staged(key)
+        async with self._lease() as client:
+
+            async def get() -> str | None:
+                with _request("GetObject", "staging") as current:
+                    try:
+                        response = await client.get_object(Bucket=self.settings.bucket, Key=checked)
+                    except ClientError as error:
+                        if _missing(error):
+                            current.set_attribute("scadbuddy.blob_found", False)
+                            return None
+                        raise
+                    digest = hashlib.sha256()
+                    async with response["Body"] as body:
+                        async for chunk in body.iter_chunks(_CHUNK):
+                            digest.update(chunk)
+                return digest.hexdigest()
+
+            # As `read_staged`: only a GET that never connected is made again.
+            return await self._connect_retried("GetObject", get)
+
+    async def copy_staged(self, key: str, kind: BlobKind, sha256: str) -> str:
+        """The staging object ``key`` copied, server side, to the content object of
+        ``kind`` and ``sha256``: its backend id. The caller has checked that ``key`` holds
+        those bytes and that nothing can write to it (a frozen copy, `freeze_staged`). No
+        byte passes through this process."""
+        source = self._staged(key)
+        target = object_key(self.settings.prefix, kind, sha256)
+        async with self._lease() as client:
+
+            async def copy() -> None:
+                with _request("CopyObject", kind):
+                    await client.copy_object(
+                        Bucket=self.settings.bucket,
+                        Key=target,
+                        CopySource={"Bucket": self.settings.bucket, "Key": source},
+                    )
+
+            # The target is the bytes' sha256: a second copy writes the same object.
+            await self._connect_retried("CopyObject", copy)
+        return target
 
     async def read_staged(self, key: str, max_bytes: int) -> bytes | None:
         """The staging object's bytes, as opaque bytes (its caller stores them, never opens

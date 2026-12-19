@@ -16,6 +16,20 @@ describe('Money (#9276)', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Exactly $2,353.9869')
   })
 
+  it('marks a quotient the server rounded, though its digits fit (#9800)', async () => {
+    render(<Money text={formatCost('3.3333', 'USD', 2)} exact={exactCost('3.3333', 'USD', 2)} rounded />)
+    const shown = screen.getByText('≈$3.33')
+    expect(shown).toHaveClass('decoration-dashed')
+    await userEvent.tab()
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('About $3.3333: the exact amount has more digits than are kept.')
+  })
+
+  it('marks a rounded quotient that shows every digit it keeps (#9800)', async () => {
+    render(<Money text={formatCost('2.5', 'USD', 2)} exact={exactCost('2.5', 'USD', 2)} rounded />)
+    await userEvent.tab()
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('About $2.50: the exact amount has more digits than are kept.')
+  })
+
   it('is plain text when nothing was rounded', () => {
     const { container } = show('20.32')
     expect(container).toHaveTextContent('$20.32')

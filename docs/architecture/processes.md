@@ -115,13 +115,13 @@ flowchart LR
   It needs `SCADBUDDY_TEMPORAL_ADDRESS`, and the Python API reads through core's CRUD port
   (`SCADBUDDY_CORE_CRUD_URL`).
 - **Library-run worker (#7204, #8489).** With `SCADBUDDY_TEMPORAL_ADDRESS` set and the area
-  `filament-presets` or `unknown-trays` named, core also runs one unversioned Temporal worker
+  `filament-presets`, `unknown-trays` or `plate-documents` named, core also runs one unversioned Temporal worker
   on the task queue `filament-presets` (`SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS`;
   `tools/go/core/internal/libraryrun`). It runs the workflow `LibraryRun`, whose one step is a
   Python activity on `library`: `filament_preset_copy`, `filament_preset_edit`,
   `filament_preset_restore` (#9989), `filament_preset_mirror_again`, `filament_preset_delete` (#10123), `filament_preset_fork`,
   `filament_preset_pull`, `filament_preset_detach`, `filament_preset_rebase` (#9990) or
-  `filament_resolve_unknown_tray`. It also runs the
+  `filament_resolve_unknown_tray`, `plate_document_make` (#6275), or `plate_edit_save` or `plate_edit_check` (#6276). It also runs the
   workflow `PrintBatch` (#9479, `tools/go/core/internal/printbatch`), a batch print's Queue
   all, which the API starts; its steps are Python activities on `library` too. Without the address no
   worker starts, the reads serve, and each write answers 503 `writes_not_configured` (plan

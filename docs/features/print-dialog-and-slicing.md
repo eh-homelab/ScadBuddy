@@ -51,6 +51,17 @@ the remembered ones, or an order item's print its quote's, and names those of th
 output prints. On Bambuddy's slicer Simple leaves them out and says so (#9230). The
 storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes none.
 
+The settings lists ("Slicer settings", a slot's settings and each slot's filament settings,
+`components/print/SlicerSettingsEditor.tsx`) read Bambu Studio's settings catalogue (#6281,
+Go core's `GET /print/settings-catalogue`, `frontend/src/api/settingsCatalogue.ts`) once a
+list is opened. Each key the catalogue has shows its label, tooltip, page and group, a
+Develop badge when Bambu Studio shows it only in Develop mode, and a "Wiki" link when the
+process tab gives it a wiki path (`wikiUrl`, as Bambu Studio's `OptionsGroup::get_url`
+builds it). The rows follow Bambu Studio's order, the search matches the key, label, page
+and group, and the pages filter the rows. A slot's settings say "Applies to the whole print
+only" of a key whose catalogue scope is `print`. A key the catalogue lacks, or every key
+where core does not serve the area, is listed and edited by its key.
+
 The mesh checks' text and the slice summary (#10195). SB1005 is one finding for the
 islands of the parts together, and one more (key `SB1005:seam`, #10250) for the starts of
 one colour that hold only to the colour beside them; each finding's
@@ -521,16 +532,22 @@ runs:
   version (`render_checks/store.py`): `pending`, then `clean`, `open`, `dismissed` or
   `failed`. A row is `open` when a finding is at or above the setting
   `render_mesh_check_severity` (`warning` by default). Only the write that ends a
-  pending row announces it (`needs_you.changed` of source `mesh_checks`, realtime
-  topic `needs-you:mesh_checks`), so one file gives one notice, on any number of API
-  replicas and after any number of checks. The row names an output that holds the
+  pending row announces it, when it changes the notices listed (`needs_you.changed`
+  of source `mesh_checks`, realtime topic `needs-you:mesh_checks`), so one file gives
+  one notice, on any number of API replicas and after any number of checks. The row names an output that holds the
   file, which the notice opens. When that output is deleted the row stays, and the
   oldest other output of the same file takes it (`RenderCheckStore.adopt`, on
   `output.deleted` and in the sweep); until one does, the notice is not listed.
 - **When it fails.** A check that raised (Temporal or the database did not answer) is
   tried again in the process (`RETRY_DELAYS`), and a row left `pending` is checked
-  again at each API start and each `bus.resync` (`RenderChecks.sweep`), which also
-  checks every output saved in the last hour that no row names. A file the analysis
+  again by the sweep (`RenderChecks.sweep`), which also checks every output saved in
+  the last hour that no row names. The sweep runs at each API start, at each
+  `bus.resync` and at each housekeeping tick (`workflows/housekeeping.py`
+  `MESH_CHECKS_SWEEP`, on both Schedules, so at least every `PRUNE_INTERVAL`; behind
+  `MESH_CHECKS_PATCH`). A process runs one sweep at a time (`sweep_soon`): a tick
+  during a sweep runs one more sweep after it. Each pass reads its rows in pages of
+  `SWEEP_LIMIT` by sha256 and checks `SWEEP_CONCURRENCY` files at a time, and the
+  missed outputs come first. A file the analysis
   cannot read, or whose run on the worker failed, is `failed` and gets no notice. A
   `failed` row is begun again by the sweep, or when its file is saved again, after
   `RETRY_FAILED_AFTER` and until it was begun `FAILED_ATTEMPTS` times
@@ -541,6 +558,33 @@ runs:
   `MISMATCH_ATTEMPTS` times (`render_checks.mismatch_attempts`), and the last one logs
   an error. The next attempt starts a new run and does not read the old answer
   (`RenderChecks._on_worker`).
+- **After an analysis bump (#10442).** A deploy that raises `ANALYSIS_VERSION` leaves
+  each file with rows of older versions only. The sweep checks each such file again at
+  the new version (`RenderCheckStore.older_only`), after its passes over the missed
+  outputs and the current version's `pending` and `failed` rows, with the output its
+  newest older row names when that output still holds the file. Each sweep logs how many
+  files that pass listed, so a file whose check never begins shows on every tick. Each
+  page of the pass reads the files it lists and the rows it steps over, not every older
+  row after it, so one pass reads each row once. A
+  re-check that fails
+  during the rollout has a row at the new version, so the `failed` pass begins it again
+  once `RETRY_FAILED_AFTER` has passed, at the next housekeeping tick, with no restart,
+  within the ceilings above (`FAILED_ATTEMPTS`, `MISMATCH_ATTEMPTS`). Until the check at
+  the new version ends with a verdict
+  (`clean`, `open` or `dismissed`), the file's newest verdict of an older version is read
+  in its place: it is listed when `open`, a dismissal closes it, and it reads with
+  `older_analysis` true and no report, as the older analysis is not kept. A `pending` or
+  `failed` check (a worker of the older build answers `version_mismatch` during a
+  rollout) is no verdict, so an open notice stays listed until the new analysis gives
+  one. An older row that is `pending` or `failed` is never read
+  (`RenderCheckStore.of_file`): only an older verdict reads as an older analysis. A
+  dismissal and the end of the new check lock the file's rows first and then read them,
+  so the two do not cross (`RenderCheckStore._locked`). When the older verdict was `dismissed`, an `open` verdict at the new version is
+  recorded `dismissed`, unless it is worse: its most severe finding is more severe, or
+  as severe and found more times (`render_checks/store.py` `worse`). Rows of older
+  versions stay; the sweep's other passes (`left_pending`, `failed`) read the current
+  version's rows only. Tests: `tests/api/test_render_checks.py`, the tests after
+  "after an analysis bump".
 
 **The notice.** The frontend reads `GET /render-checks` as one more "Needs you" source
 (`frontend/src/lib/meshChecks.ts` `useMeshChecks`, on the realtime topic
@@ -549,7 +593,10 @@ the page toasts it and a hidden tab notifies the OS, as for the other kinds. The
 "Show findings…" opens `components/print/MeshCheckDialog.tsx`, a dialog the shell owns
 (`useMeshCheckDialog`). It shows the print dialog's own `AnalyzerPanel`, fed the stored
 report of `GET /render-checks/{output_id}` through the panel's `analysis` prop, so a
-finding is suppressed there as in the print dialog and nothing is measured again. Its
+finding is suppressed there as in the print dialog and nothing is measured again. For a
+check with `older_analysis` it says the counts are from an earlier version of the check
+and shows no panel (`MESH_CHECK_OLDER_TEXT`); a `pending` or `failed` check says only
+that. Its
 actions: "Open the print dialog" (the output's `PrintPicker`), "Turn on Repair the
 mesh" (the model's remembered choice `repair_mesh`, #10166) and "Dismiss notice".
 Tests: `components/activity/NeedsYou.test.tsx`, e2e `e2e/mesh-check.spec.ts` (phone
@@ -568,7 +615,8 @@ analysis, the decisions' scopes and the print dialog are all keyed by a saved ou
 
 **The assistant.** The agent's `get_output` and `render_model` (with `save_output`)
 answer the check as `mesh_check` (`agent/src/tools/meshChecks.ts` `meshCheckOf`): the
-state, `pending` while the check runs, and the findings of the kept analysis. A check
+state, `pending` while the check runs, `older_analysis` with a note for a check of an
+older analysis version, and the findings of the kept analysis. A check
 that cannot be read is said there and does not fail the tool. `get_render_job` says that
 a finished job is checked once it is saved. `list_mesh_checks` lists the notices that
 wait and `dismiss_mesh_check` closes one (`agent/test/meshChecks.test.ts`).
@@ -614,12 +662,11 @@ wait and `dismiss_mesh_check` closes one (`agent/test/meshChecks.test.ts`).
 
 - Every dialog setting as a remembered choice:
   [#6219](https://github.com/eh-homelab/ScadBuddy/issues/6219); settings per object and
-  part: [#6253](https://github.com/eh-homelab/ScadBuddy/issues/6253); labels and help in
-  the settings list: [#6281](https://github.com/eh-homelab/ScadBuddy/issues/6281).
+  part: [#6253](https://github.com/eh-homelab/ScadBuddy/issues/6253).
 - Bambu Cloud user presets are not offered on a native run
   ([#5113](https://github.com/eh-homelab/ScadBuddy/issues/5113)).
-- The native slicer's output goes through the API, not a presigned PUT
-  ([#4231](https://github.com/eh-homelab/ScadBuddy/issues/4231)).
+- Off S3, the native slicer's output goes through the API's internal blob route; on S3
+  it is a presigned PUT of a staging object ([#4231](https://github.com/eh-homelab/ScadBuddy/issues/4231)).
 - Analyzers beyond the built-ins are [#284](https://github.com/eh-homelab/ScadBuddy/issues/284).
 - Accepted analyzer fixes go with a single print, with each file of a batch's Queue all
   ([#9479](https://github.com/eh-homelab/ScadBuddy/issues/9479)), and with a quote and an

@@ -153,3 +153,38 @@ def test_a_catalog_write_sets_the_basis(client: TestClient) -> None:
         ).status_code
         == 422
     )
+
+
+def test_an_empty_spool_is_offered_and_accepted_as_weighed_empty(client: TestClient) -> None:
+    """#7300: the scale's reading of a used-up spool is its insert's empty weight."""
+    insert = _insert(client)
+    spool = _spool(client, insert["id"], grams_left=0)
+
+    check = client.get(
+        f"{SPOOLS}/{spool}/insert-weight-offer", params={"reading_g": 181, "empty": "true"}
+    )
+    assert check.status_code == 200, check.text
+    offer = check.json()["offer"]
+    assert (offer["kind"], offer["derived_g"], offer["new_empty_weight_g"]) == (
+        "empty_spool",
+        181,
+        181,
+    )
+    # Without `empty` the same reading is no new spool.
+    plain = client.get(f"{SPOOLS}/{spool}/insert-weight-offer", params={"reading_g": 181})
+    assert plain.json()["offer"] is None
+
+    accepted = client.post(
+        f"{SPOOLS}/{spool}/insert-weight",
+        json={"reading_g": 181, "empty": True, "new_empty_weight_g": 181},
+    )
+    assert accepted.status_code == 200, accepted.text
+    done = accepted.json()
+    assert done["insert_type"]["empty_weight_basis"] == "weighed_empty"
+    assert (done["empty_weight_g"], done["insert_type"]["derived_count"]) == (181, 1)
+
+    too_heavy = client.post(
+        f"{SPOOLS}/{spool}/insert-weight", json={"reading_g": 1200, "empty": True}
+    )
+    assert too_heavy.status_code == 409, too_heavy.text
+    assert too_heavy.json()["reason"] == "derived_too_heavy"

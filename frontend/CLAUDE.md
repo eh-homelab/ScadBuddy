@@ -290,7 +290,45 @@ same way, `vite.config.ts`).
   name-only search. A hit's `matches` are half-open spans in code points of the field they name
   (`Array.from(text).slice(start, end)`). The mock `src/mocks/features/librarySearch.ts` ranks the
   mocked library as core does, with a port of pg_trgm's `similarity` and `word_similarity`
-  (`setLibrarySearchServed`, `setLibrarySearchNative`). The picker UI is #7337.
+  (`setLibrarySearchServed`, `setLibrarySearchNative`).
+- The library file picker (#7337): `components/library/LibraryFilePicker.tsx` chooses a library file
+  for Import print, Open a mesh as a model, Add order item, a storefront listing's file, a flow's
+  `library_file` field and Associate; the caller owns the dialog. A combobox on the shadcn `Command` (cmdk:
+  the arrows move, Enter chooses; `/` focuses it, except inside a dialog the picker is not in) over "Suggested" (the caller's `suggested`), "Recent" (the files chosen
+  in any picker, `localStorage` `RECENT_KEY`, which `vitest.setup.ts` clears; a Recent file is read again when chosen, and one
+  gone or whose id names another file leaves Recent, `recentStillThere`) and "Best matches" (the
+  ranked search, paged by its cursor; on `served: false` Python's name-only search, with the matches
+  found on the client, and "More files match" when that search answered fewer files than it matched or the picker shows fewer than it kept). `components/library/libraryPick.ts` holds the rules: `LibraryPick` (a row
+  from any source), `parseQuery` (`type:3mf`, `type:stl`, `type:sliced`, `printed`, `-printed`; the
+  chips edit the same terms), `tellingFolders` and `foldPath` (the folder that tells same-name rows
+  apart is bold, the rest of the middle folds into "…"). Props: `keep`, `types`, `suggested`,
+  `scope` (a folder, with a chip that takes it off), `onChoose`, and `onBrowse` for the browse
+  dialog (#7338). While `chosen` is set it checks the file again on each window focus (`check`,
+  by default `GET /print/library/{id}`, where a 404 is gone) and shows it removed or replaced;
+  Import print passes its own check (`checkImportTarget`) and holds the `gone` state.
+- The settings catalogue (#6281): `api/settingsCatalogue.ts` reads Go core's `GET /print/settings-catalogue`
+  (area `settings-catalogue`, types by hand) once per page, and `lib/useSettingsCatalogue.ts` hands it to
+  `components/print/SlicerSettingsEditor.tsx` once a list is opened (labels, sections, wiki links, the Develop
+  badge, `perPart`'s whole-print note). A 404 with no reason, or a failed read, lists every key by its key. Mocks
+  `src/mocks/features/settingsCatalogue.ts` (`setSettingsCatalogueServed`).
+- The plate viewer (#6277, spec `2026-11-14-web-bambu-studio-design.md` §4): `components/plate/PlateEditor.tsx`
+  reads a source's plate document (`api/plateDocument.ts`, Go core's area `plate-documents`, types by hand) and
+  draws `PlateViewport` (each part's mesh blob from `GET /plate-meshes/{name}`, three's `ThreeMFLoader`) beside
+  `ObjectList`, with one selection (`useSelection`) and the unsaved edits (`usePendingOps`). The host passes
+  `capabilities` (`capabilities.ts`, spec §4.1) and a `fallback`, shown on a 404 with no reason or a failed read;
+  after one 404 with no reason the page asks no more for `UNSERVED_RECHECK_MS` and shows each host's fallback at once (`plateDocumentsUnserved`).
+  The hosts are library file details, a print's model view (`components/prints/PrintFiles.tsx`) and the print
+  page's design, as-printed and library plates (`pages/PrintDetailPage.tsx`, which passes `filaments`, the colour
+  each slot printed in, over the document's own). Unit tests mock `PlateViewport` (jsdom has no WebGL); e2e
+  `e2e/plate-editor.spec.ts`. Mocks
+  `src/mocks/features/plateDocuments.ts` (off until `setPlateDocumentsServed`, or `"1"` under `sessionStorage`
+  `PLATE_DOCUMENTS_SEED_KEY`).
+- The print dialog's footer cost (#10757): `lib/useSliceCost.ts` prices the footer's estimate, each
+  slot's grams at the spool the plan names (`sliceUses`; a tray chosen for itself is a slot with no
+  price), through `api/useCosts.ts` `priceFilamentUses`, Go core's `POST /filament/use-costs` (area
+  `filament-use-costs`, types by hand). A 404 with no reason shows no cost. `FooterStatus` shows it
+  as `footer-cost` only while the estimate is of the choices on screen (not stale, no slice on its way), and the slots with no price as `footer-cost-unpriced`. Mocks
+  `src/mocks/features/filamentUseCosts.ts` (`setUseCostsServed`, `setUnpricedSpools`).
 - Unknown spools (#7143): `api/unknownTrays.ts` (the list, resolve and dismiss calls; a 404 on the
   list is an empty list with `served: false`, as the area may be off; `UnknownSpoolButton` then says to link from the slot's page, `UnknownSpoolAreaOff`, and the Needs-you source and callouts stay quiet), `lib/unknownSpools.ts` (`useUnknownSpools`,
   read on the realtime topic `needs-you:unknown_trays`, `lib/followedRead.ts` `useFollowedRead`; `useUnknownTrayList`;

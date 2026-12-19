@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import zipfile
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -284,6 +286,66 @@ def test_a_sliced_file_says_what_it_was_sliced_for_and_which_plates_it_holds() -
     assert [(p.index, p.print_seconds, p.weight_g) for p in profile.plates] == [(2, 3600, 21.46)]
     assert profile.nozzle_diameters == ["0.6", "0.4"]
     assert [f.slot_id for f in read.for_plate(2).filaments] == [2]
+
+
+#: The H2C plate Bambuddy's queue item 370 printed (`printers/nozzle_mapping.py`): its
+#: groups ``[2, 4, 3, 1, 0, 1]`` by slot, group 0 on slicer extruder 1, the rest on 2.
+RACK_INFO = (
+    Path(__file__).parents[1] / "printers" / "fixtures" / "rack-slice-info-h2c.config"
+).read_text("utf-8")
+
+
+def _rack_sides(settings: dict[str, Any], info: str = RACK_INFO) -> dict[int, str]:
+    read = read_filaments(
+        archive(
+            {
+                "Metadata/project_settings.config": settings,
+                "Metadata/slice_info.config": info,
+                "Metadata/plate_1.gcode": "; sliced",
+            }
+        ),
+        sliced=True,
+    )
+    assert read.profile is not None
+    [plate] = read.profile.plates
+    return dict(plate.sides)
+
+
+def test_a_sliced_plate_says_which_side_each_slot_prints_from() -> None:
+    """#8683: each slot's group, that group's slicer extruder, and that extruder's
+    physical side by ``physical_extruder_map`` (the H2C's ``["1", "0"]``: slicer
+    extruder 1 is the left, 2 the rack's right)."""
+    sides = _rack_sides({**SLICED_SETTINGS, "physical_extruder_map": ["1", "0"]})
+    assert sides == {1: "R", 2: "R", 3: "R", 4: "R", 5: "L", 6: "R"}
+
+
+def test_a_sliced_plate_with_no_physical_map_states_no_sides() -> None:
+    """Never a guess: without ``physical_extruder_map`` a start maps any tray, as before."""
+    assert _rack_sides(dict(SLICED_SETTINGS)) == {}
+
+
+#: The rack plate's group 0 line, which the group-on-two-extruders and extruder-past-the-map
+#: cases below change.
+_GROUP_0 = '<nozzle id="0" extruder_id="1"'
+
+
+@pytest.mark.parametrize(
+    "info",
+    [
+        # Group 0 named twice, on two extruders.
+        RACK_INFO.replace(_GROUP_0, '<nozzle id="0" extruder_id="2"/>\n    ' + _GROUP_0),
+        # Filament 1 names no group.
+        re.sub(r'(<filament id="1" [^>]*?) group_id="\d+"', r"\1", RACK_INFO),
+        # Group 0 on an extruder ``physical_extruder_map`` does not name.
+        RACK_INFO.replace(_GROUP_0, '<nozzle id="0" extruder_id="3"'),
+    ],
+    ids=["group-on-two-extruders", "filament-with-no-group", "extruder-past-the-map"],
+)
+def test_a_sliced_plate_whose_nozzle_table_disagrees_states_no_sides(info: str) -> None:
+    """Never a guess: one slot that cannot be placed with confidence leaves the whole
+    plate's sides unstated (`filaments3mf._plate_sides`)."""
+    assert info != RACK_INFO
+    assert _rack_sides({**SLICED_SETTINGS, "physical_extruder_map": ["1", "0"]}, info) == {}
 
 
 def test_a_sliced_files_plate_with_no_slice_info_keeps_the_projects_nozzle() -> None:

@@ -4,11 +4,13 @@ import asyncio
 import logging
 import math
 import secrets
+import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
+import manifold3d
 import numpy as np
 import trimesh
 from opentelemetry import trace
@@ -18,7 +20,7 @@ from scadbuddy.core.tracing import span
 from scadbuddy.render.colours import CSS_COLOURS
 from scadbuddy.render.runner import OpenSCADError, render_3mf
 from scadbuddy.render.schema import CustomizerSchema, ParamValue
-from scadbuddy.render.split import split_by_material
+from scadbuddy.render.split import CORE_NS, MODEL_ENTRY, ColourPart, split_by_material
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +38,10 @@ STAGED_ASSET_PREFIX = f"{WRAPPER_PREFIX}asset_"
 #: analysis (`render/geometry.py`) reads it back to know which parts are not closed
 #: solids, so an open edge there is not reported as a defect of the model.
 SPLIT_FALLBACK = "used the split mesh"
+#: Why a colour has no solid, in its warning before :data:`SPLIT_FALLBACK`: its own render
+#: failed with an OpenSCAD error, or gave no geometry.
+NO_SOLID = "no closed solid ({error})"
+EMPTY_SOLID = "the solid render was empty"
 
 # A user-defined `color` module shadows the builtin, so a wrapper that keeps only the
 # children whose innermost color() matches a target renders that colour on its own --
@@ -60,6 +66,223 @@ module color(c, alpha = 1) { if (_sb_match(_sb_hex(c))) children(); }
 class SolidRender:
     meshes: dict[str, trimesh.Trimesh] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+
+
+#: How a warning ends when a colour's own render gave no solid and
+#: :func:`whole_less_others` made it one. It does not end with :data:`SPLIT_FALLBACK`, so
+#: the geometry analysis checks the part as the closed solid it is.
+WHOLE_LESS_OTHERS = "made from the whole model less the other colours' solids"
+#: The most triangles :func:`whole_less_others` reads, the split parts and the rendered
+#: colours' solids together (#10747). It runs on the models whose own render of a colour
+#: failed or ran past ``render_timeout``, in a thread that a cancelled job cannot stop;
+#: past this bound its booleans do not run and the colours keep their split meshes. It
+#: bounds the work by the model alone, as `render/repair.py` ``MAX_TRIANGLES`` bounds
+#: the repair's, where a clock would stop it sooner on a busy machine than on an idle one.
+#: Measured 2026-12-18 on WSL2 (Xeon E5-2650 v4, 22 CPUs), in a Python process that
+#: built the model and then made the call (`time.perf_counter` around it; the growth is
+#: ``ru_maxrss`` after it less the resident size before it), on a sphere with a cube half
+#: sunk into it whose sphere had no solid: 2,089,250 triangles took 6.75 s and 6.57 s and
+#: grew the process by 939 MiB and 937 MiB; 4,177,304 took 18.2 s. The owl of #10745 took
+#: 2.9 s and 1 GiB at its peak (PR #10746).
+WHOLE_LESS_OTHERS_MAX_TRIANGLES = 2_000_000
+#: What a colour's warning says before :data:`SPLIT_FALLBACK` when the model is past
+#: :data:`WHOLE_LESS_OTHERS_MAX_TRIANGLES`.
+WHOLE_TOO_LARGE = "too large to make from the whole model: {triangles} triangles, more than {limit}"
+
+
+def _manifold(vertices: np.ndarray, faces: np.ndarray) -> manifold3d.Manifold | None:
+    """Manifold's solid of a mesh by its own vertex indices, or None when it is not one."""
+    if len(faces) == 0:
+        return None
+    try:
+        solid = manifold3d.Manifold(
+            manifold3d.Mesh64(
+                vert_properties=np.ascontiguousarray(vertices, dtype=np.float64),
+                tri_verts=np.ascontiguousarray(faces, dtype=np.uint64),
+            )
+        )
+    except (manifold3d.ManifoldError, ValueError, RuntimeError):
+        return None
+    if solid.status() != manifold3d.Error.NoError or solid.is_empty():
+        return None
+    return solid
+
+
+def _welded_solid(meshes: Sequence[trimesh.Trimesh]) -> manifold3d.Manifold | None:
+    """The solid that ``meshes`` close into once their vertices are merged by coordinate,
+    else with a vertex where closed surfaces only touch given one copy per surface
+    (:func:`apart_where_touching`); None when they do not close. The merged mesh comes
+    first: on the owl of #10745, Manifold read it and refused the parted one."""
+    vertices = [np.asarray(mesh.vertices, dtype=np.float64).reshape(-1, 3) for mesh in meshes]
+    offsets = np.cumsum([0, *(len(each) for each in vertices)])[:-1]
+    faces = np.concatenate(
+        [
+            np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3) + offset
+            for mesh, offset in zip(meshes, offsets, strict=True)
+        ]
+    )
+    unique, inverse = np.unique(np.concatenate(vertices), axis=0, return_inverse=True)
+    welded = inverse.reshape(-1)[faces]
+    repeated = (
+        (welded[:, 0] == welded[:, 1])
+        | (welded[:, 1] == welded[:, 2])
+        | (welded[:, 0] == welded[:, 2])
+    )
+    merged = _manifold(unique, welded[~repeated])
+    if merged is not None:
+        return merged
+    apart = apart_where_touching(
+        trimesh.Trimesh(vertices=unique, faces=welded[~repeated], process=False)
+    )
+    return _manifold(np.asarray(apart.vertices), np.asarray(apart.faces))
+
+
+def _points(vertices: np.ndarray) -> set[tuple[float, ...]]:
+    rows: list[list[float]] = np.asarray(vertices, dtype=np.float64)[:, :3].tolist()
+    return {tuple(row) for row in rows}
+
+
+def _as_trimesh(solid: manifold3d.Manifold) -> trimesh.Trimesh:
+    """``solid`` as :func:`solid_mesh` gives a wrapper render: parted where its surfaces
+    touch along an edge, which Manifold's own vertices merge."""
+    mesh = solid.to_mesh64()
+    return apart_where_touching(
+        trimesh.Trimesh(
+            vertices=np.asarray(mesh.vert_properties, dtype=np.float64)[:, :3],
+            faces=np.asarray(mesh.tri_verts, dtype=np.int64),
+            process=False,
+        )
+    )
+
+
+def write_solid(path: Path, mesh: trimesh.Trimesh, colour: str) -> None:
+    """``mesh`` as a 3MF that :func:`solid_mesh` reads back, in place of the wrapper
+    render a colour did not get: one object of one material, as OpenSCAD writes one."""
+    vertices = "".join(
+        f'<vertex x="{x}" y="{y}" z="{z}"/>'
+        for x, y, z in np.asarray(mesh.vertices, dtype=np.float64).tolist()
+    )
+    triangles = "".join(
+        f'<triangle v1="{a}" v2="{b}" v3="{c}"/>'
+        for a, b, c in np.asarray(mesh.faces, dtype=np.int64).tolist()
+    )
+    model = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f'<model unit="millimeter" xmlns="{CORE_NS}"><resources>'
+        f'<basematerials id="1"><base name="{colour}" displaycolor="{colour}FF"/></basematerials>'
+        f'<object id="2" type="model" pid="1" pindex="0"><mesh><vertices>{vertices}</vertices>'
+        f"<triangles>{triangles}</triangles></mesh></object>"
+        '</resources><build><item objectid="2"/></build></model>'
+    )
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(MODEL_ENTRY, model)
+
+
+def _made(
+    parts: Sequence[ColourPart], solids: SolidRender, missing: Sequence[str]
+) -> dict[str, trimesh.Trimesh]:
+    """The solids :func:`whole_less_others` makes, by colour."""
+    # The speck bound lives with the analysis, which imports this module.
+    from scadbuddy.render.geometry import SPECK_MM3
+
+    whole = _welded_solid([part.mesh for part in parts])
+    if whole is None:
+        return {}
+    others: list[manifold3d.Manifold] = []
+    for mesh in solids.meshes.values():
+        solid = _manifold(np.asarray(mesh.vertices), np.asarray(mesh.faces))
+        if solid is None:
+            solid = _welded_solid([mesh])
+        if solid is None:
+            return {}
+        others.append(solid)
+    rest = (
+        whole - manifold3d.Manifold.batch_boolean(others, manifold3d.OpType.Add)
+        if others
+        else whole
+    )
+    pieces = [piece for piece in rest.decompose() if abs(float(piece.volume())) >= SPECK_MM3]
+    owned: dict[str, list[manifold3d.Manifold]] = {colour: [] for colour in missing}
+    unsure: set[str] = set()
+    if len(missing) == 1:
+        owned[missing[0]] = pieces
+    else:
+        surfaces = {
+            part.colour: _points(part.mesh.vertices) for part in parts if part.colour in owned
+        }
+        for piece in pieces:
+            corners = _points(piece.to_mesh64().vert_properties)
+            carried = [colour for colour in missing if not surfaces[colour].isdisjoint(corners)]
+            if len(carried) == 1:
+                owned[carried[0]].append(piece)
+            else:
+                unsure.update(carried or missing)
+    return {
+        colour: _as_trimesh(manifold3d.Manifold.batch_boolean(found, manifold3d.OpType.Add))
+        for colour, found in owned.items()
+        if found and colour not in unsure
+    }
+
+
+def whole_less_others(parts: Sequence[ColourPart], solids: SolidRender) -> SolidRender:
+    """``solids`` with a closed solid for each colour whose own render gave none (#10745).
+
+    ``parts`` are the raw render's split by colour: together they are the whole model,
+    which OpenSCAD wrote closed. The whole less the solids of the colours that rendered is
+    what the others print. With one colour missing all of it is that colour's. With more,
+    each piece of it goes to the one missing colour whose split surface it carries (a
+    vertex at the same coordinates); a piece that carries several leaves those colours on
+    their split meshes, and one that carries none leaves every missing colour on its split
+    mesh. A piece under a speck's volume (`geometry.SPECK_MM3`) is left out. A colour
+    given a solid has its warning end with :data:`WHOLE_LESS_OTHERS` in place of
+    :data:`SPLIT_FALLBACK`. Nothing changes when the split parts do not close into a
+    solid, when a rendered solid is not one, or for painted and negative parts. Past
+    :data:`WHOLE_LESS_OTHERS_MAX_TRIANGLES` the booleans do not run: each missing
+    colour's warning names the bound (:data:`WHOLE_TOO_LARGE`) before
+    :data:`SPLIT_FALLBACK`.
+
+    The open split mesh is what the slicer and the checks had otherwise. Bambu Studio
+    fills no holes on import (``trianglemesh_repair_on_import``,
+    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/TriangleMesh.cpp)
+    and closes an open outline's ends only within 2 mm, dropping the rest
+    (``chain_open_polylines_close_gaps``,
+    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/TriangleMeshSlicer.cpp),
+    so a part resting on the split one floats there; the floating check
+    (`render/geometry.py` `floating_starts`) reads only closed parts."""
+    missing = [part.colour for part in parts if part.colour not in solids.meshes]
+    if not missing or any(part.negative or part.paint is not None for part in parts):
+        return solids
+    triangles = sum(len(part.mesh.faces) for part in parts) + sum(
+        len(mesh.faces) for mesh in solids.meshes.values()
+    )
+    if triangles > WHOLE_LESS_OTHERS_MAX_TRIANGLES:
+        logger.info("whole model less the others skipped: %d triangles", triangles)
+        reason = WHOLE_TOO_LARGE.format(triangles=triangles, limit=WHOLE_LESS_OTHERS_MAX_TRIANGLES)
+        return SolidRender(
+            meshes=solids.meshes,
+            warnings=[
+                f"{warning.removesuffix(SPLIT_FALLBACK)}{reason}; {SPLIT_FALLBACK}"
+                if warning.endswith(SPLIT_FALLBACK) and warning.split(":", 1)[0] in missing
+                else warning
+                for warning in solids.warnings
+            ],
+        )
+    try:
+        made = _made(parts, solids, missing)
+    except (manifold3d.ManifoldError, RuntimeError, ValueError) as error:
+        # A failed colour is a fallback, never a failed job (spec §6.3).
+        logger.warning("whole model less the others failed: %s", error)
+        return solids
+    if not made:
+        return solids
+    trace.get_current_span().set_attribute("scadbuddy.solid.whole_less_others", len(made))
+    warnings = [
+        warning.removesuffix(SPLIT_FALLBACK) + WHOLE_LESS_OTHERS
+        if warning.endswith(SPLIT_FALLBACK) and warning.split(":", 1)[0] in made
+        else warning
+        for warning in solids.warnings
+    ]
+    return SolidRender(meshes={**solids.meshes, **made}, warnings=warnings)
 
 
 def wrapper_source(model_name: str) -> str:
@@ -292,7 +515,7 @@ async def render_solids(
                         # The colour's fallback, not the job's failure: no ERROR span.
                         # The exit code is on the `openscad.export` span beneath.
                         current.set_attribute("scadbuddy.solid.fallback", True)
-                        return f"{colour}: no closed solid ({error}); {SPLIT_FALLBACK}"
+                        return f"{colour}: {NO_SOLID.format(error=error)}; {SPLIT_FALLBACK}"
                     # Parsing and joining the mesh is CPU work: off the loop, which every
                     # other job's drain, the queue and /healthz share -- and several
                     # colours can now finish their `openscad` at nearly the same moment.
@@ -301,7 +524,7 @@ async def render_solids(
                 stopping = True
                 raise
         if mesh is None:
-            return f"{colour}: the solid render was empty; {SPLIT_FALLBACK}"
+            return f"{colour}: {EMPTY_SOLID}; {SPLIT_FALLBACK}"
         return mesh
 
     wrapper.write_text(wrapper_source(scad_path.name), encoding="utf-8")

@@ -4,12 +4,15 @@ package wire
 // PurchasingMetrics and CostPerUnit. Money is a decimal string of four places.
 
 // PricePerUnit is a price point's price per unit of the offer's pack_uom, and per kg
-// when the item is a filament item (its spool type's label weight).
+// when the item is a filament item (its spool type's label weight). Each Rounded flag says
+// that its quotient had more than four places, or repeats (#9800).
 type PricePerUnit struct {
-	OnDate       string  `json:"on_date"`
-	CreatedAt    string  `json:"created_at"`
-	PricePerUnit string  `json:"price_per_unit"`
-	PricePerKg   *string `json:"price_per_kg"`
+	OnDate              string  `json:"on_date"`
+	CreatedAt           string  `json:"created_at"`
+	PricePerUnit        string  `json:"price_per_unit"`
+	PricePerKg          *string `json:"price_per_kg"`
+	PricePerUnitRounded bool    `json:"price_per_unit_rounded"`
+	PricePerKgRounded   bool    `json:"price_per_kg_rounded"`
 }
 
 // PriceSeries is one item's price at one supplier, in one currency and one unit: no series

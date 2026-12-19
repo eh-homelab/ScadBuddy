@@ -104,7 +104,7 @@ describe('RelatedAssociations', () => {
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).queryByRole('group', { name: 'Associate with' })).not.toBeInTheDocument()
     await user.type(within(dialog).getByLabelText('Library file'), 'drawer')
-    await user.click(await within(dialog).findByRole('radio', { name: 'drawer-label.3mf' }))
+    await user.click(await within(dialog).findByRole('option', { name: 'drawer-label.3mf' }))
     expect(within(dialog).getByTestId('associate-sentence')).toHaveTextContent(
       'drawer-label.3mf is related to this model.',
     )

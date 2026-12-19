@@ -12,6 +12,9 @@ import { DownloadBlockedError, downloadBlob, isEmbedded, openExternal } from '..
 import { recolourParts } from '../lib/partOpacity'
 import { previewOpacity } from '../lib/rgba'
 import { outputs, prints, versionIds } from '../mocks/fixtures'
+import { PLATE_DOCUMENT, setPlateDocumentsServed } from '../mocks/features/plateDocuments'
+import type { PlateViewportProps } from '../components/plate/PlateViewport'
+import { partLook } from '../components/plate/plateModel'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { PrintDetailPage } from './PrintDetailPage'
@@ -29,6 +32,21 @@ vi.mock('../components/Preview', () => ({
 vi.mock('../components/print/PlateScene', () => ({
   PlateScene: ({ url, colors }: { url: string; colors: Map<string, string> }) => (
     <div data-testid="plate-scene" data-url={url} data-colors={JSON.stringify([...colors])} />
+  ),
+}))
+
+// #6277 — the plate viewer: a stand-in that says each part and the colour of each slot.
+vi.mock('../components/plate/PlateViewport', () => ({
+  PlateViewport: ({ doc, objects }: PlateViewportProps) => (
+    <div data-testid="plate-viewport" data-filaments={JSON.stringify(doc.filaments)}>
+      {objects.flatMap(({ parts }) =>
+        parts.map((part) => (
+          <span key={part.id} data-slot={part.slot} data-opacity={partLook(doc, part).opacity}>
+            {part.name}
+          </span>
+        )),
+      )}
+    </div>
   ),
 }))
 
@@ -412,7 +430,72 @@ describe('PrintDetailPage (#311)', () => {
     expect(within(files).getByText('spool-lock.3mf')).toBeInTheDocument()
   })
 
-  it('starts each library print on its image, even in the same mounted page (#2915)', async () => {
+  it('shows a library print’s plate from its document once asked, on the plate it printed (#6277)', async () => {
+    setPlateDocumentsServed(true)
+    const base = prints.find((print) => print.archive_id === 35)!
+    server.use(
+      http.get('/api/v1/prints/90', () =>
+        HttpResponse.json({
+          ...base,
+          archive_id: 90,
+          output_id: null,
+          slug: null,
+          library_file_id: 89,
+          files: [{ kind: 'preview_glb', name: 'p.glb', size: null, url: '/api/v1/print/library/89/preview.glb?plate=2' }],
+        }),
+      ),
+    )
+    const { user } = render(90)
+    const plate = await section('Library file')
+    expect(within(plate).queryByTestId('plate-viewport')).not.toBeInTheDocument()
+    await user.click(within(plate).getByRole('button', { name: 'Show in 3D' }))
+    expect(await within(plate).findByTestId('plate-viewport')).toHaveTextContent('Peg')
+    expect(within(plate).getByRole('button', { name: 'Plate 2' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByTestId('preview')).not.toBeInTheDocument()
+  })
+
+  it('finds a library print’s plate by its number when the file’s plate numbers have a gap (#10817)', async () => {
+    setPlateDocumentsServed(true)
+    const base = prints.find((print) => print.archive_id === 35)!
+    server.use(
+      http.get('/api/v1/prints/90', () =>
+        HttpResponse.json({
+          ...base,
+          archive_id: 90,
+          output_id: null,
+          slug: null,
+          library_file_id: 89,
+          files: [{ kind: 'preview_glb', name: 'p.glb', size: null, url: '/api/v1/print/library/89/preview.glb?plate=2' }],
+        }),
+      ),
+      // Plate 2 is the file's first plate: no plate 1, then plate 5. The document numbers
+      // its plates as the file does (`DocPlate.index`, #10796).
+      http.get('/api/v1/print/library/89/plates', () =>
+        HttpResponse.json([
+          { index: 2, has_thumbnail: true },
+          { index: 5, has_thumbnail: true },
+        ]),
+      ),
+      http.get('/api/v1/library/files/89/plate-document', () =>
+        HttpResponse.json({
+          ...PLATE_DOCUMENT,
+          plates: PLATE_DOCUMENT.plates.map((plate, at) => ({ ...plate, index: [2, 5][at] })),
+        }),
+      ),
+    )
+    const { user } = render(90)
+    const plate = await section('Library file')
+    await user.click(within(plate).getByRole('button', { name: 'Show in 3D' }))
+    expect(await within(plate).findByTestId('plate-viewport')).toHaveTextContent('Shell')
+    expect(within(plate).getByRole('button', { name: 'Body and lid' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(plate).getByRole('button', { name: 'Plate 5' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it.each([
+    { served: false, shown: 'preview' },
+    { served: true, shown: 'plate-viewport' },
+  ])('starts each library print on its image, even in the same mounted page (#2915, plate documents $served)', async ({ served, shown }) => {
+    setPlateDocumentsServed(served)
     const base = prints.find((print) => print.archive_id === 35)!
     const libraryPrint = (archiveId: number, fileId: number) => ({
       ...base,
@@ -452,13 +535,13 @@ describe('PrintDetailPage (#311)', () => {
       { route: '/history/90' },
     )
     await user.click(within(await section('Library file')).getByRole('button', { name: 'Show in 3D' }))
-    expect(await screen.findByTestId('preview')).toBeInTheDocument()
+    expect(await screen.findByTestId(shown)).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Next print' }))
 
     const plate = await screen.findByRole('img', { name: 'Plate 1 of the library file' })
     expect(plate).toHaveAttribute('src', '/api/v1/print/library/88/plates/1/thumbnail')
-    expect(screen.queryByTestId('preview')).not.toBeInTheDocument()
+    expect(screen.queryByTestId(shown)).not.toBeInTheDocument()
   })
 
   it('shows a placeholder, not a broken image, for a plate image that will not load (#2915)', async () => {
@@ -551,6 +634,18 @@ describe('PrintDetailPage (#311)', () => {
     expect(screen.queryByRole('region', { name: 'Design render' })).not.toBeInTheDocument()
   })
 
+  it('draws the plate from its document in the colours it printed in, where core serves it (#6277)', async () => {
+    setPlateDocumentsServed(true)
+    render(35)
+    const printed = await section('As printed')
+    const viewport = await within(printed).findByTestId('plate-viewport')
+    expect(JSON.parse(viewport.getAttribute('data-filaments')!)).toEqual(['#00629B', '#FF9425'])
+    expect(within(printed).getByRole('list', { name: 'Objects in print order' })).toBeInTheDocument()
+    expect(within(printed).queryByTestId('plate-scene')).not.toBeInTheDocument()
+    // The slots' remap stays under the plate.
+    expect(within(printed).getByRole('list', { name: 'Design colour to printed colour' })).toBeInTheDocument()
+  })
+
   it('draws a slot printed in a translucent filament see-through (#9636)', async () => {
     const done = prints.find((print) => print.archive_id === 35)!
     const slots = done.slicing!.filament_slots
@@ -575,6 +670,38 @@ describe('PrintDetailPage (#311)', () => {
     expect(material.transparent).toBe(true)
     const rows = within(within(printed).getByRole('list', { name: 'Design colour to printed colour' })).getAllByRole('listitem')
     expect(within(rows[1]!).getByRole('img', { name: 'Printed #FF9425' })).toBeInTheDocument()
+  })
+
+  it('draws a translucent slot see-through in the plate viewer too (#9636, #6277)', async () => {
+    setPlateDocumentsServed(true)
+    const done = prints.find((print) => print.archive_id === 35)!
+    const slots = done.slicing!.filament_slots
+    server.use(
+      http.get('/api/v1/prints/35', () =>
+        HttpResponse.json({ ...done, slicing: { ...done.slicing!, filament_slots: [slots[0]!, { ...slots[1]!, color: '#ff942580' }] } }),
+      ),
+    )
+    render(35)
+    const printed = await section('As printed')
+    const viewport = await within(printed).findByTestId('plate-viewport')
+    expect(JSON.parse(viewport.getAttribute('data-filaments')!)).toEqual(['#00629B', '#FF942580'])
+    const opacities = Array.from(viewport.querySelectorAll('[data-slot="2"]'), (part) => Number(part.getAttribute('data-opacity')))
+    expect(opacities.length).toBeGreaterThan(0)
+    for (const opacity of opacities) expect(opacity).toBeCloseTo(previewOpacity('#FF942580'))
+  })
+
+  it.each([
+    { served: true, shown: 'plate-viewport', hidden: 'preview' },
+    { served: false, shown: 'preview', hidden: 'plate-viewport' },
+  ])('draws the design render in the plate viewer only where core serves it (#10817, served $served)', async ({ served, shown, hidden }) => {
+    setPlateDocumentsServed(served)
+    const done = prints.find((print) => print.archive_id === 35)!
+    server.use(http.get('/api/v1/prints/35', () => HttpResponse.json({ ...done, slicing: null })))
+    render(35)
+    const design = await section('Design render')
+    expect(await within(design).findByTestId(shown)).toBeInTheDocument()
+    expect(within(design).queryByTestId(hidden)).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'As printed' })).not.toBeInTheDocument()
   })
 
   it('says the output could not be read, not that the printed colours are unknown (#9636)', async () => {
@@ -842,6 +969,26 @@ describe('PrintDetailPage (#311)', () => {
       `/api/v1/outputs/${REAGAN}/plates/1/thumbnail`,
       `/api/v1/outputs/${REAGAN}/plates/2/thumbnail`,
     ])
+  })
+
+  it("opens the editable 3MF in the plate viewer where core serves its plate document, else its mesh (#6277)", async () => {
+    setPlateDocumentsServed(true)
+    const { user } = render(35)
+    const files = await section('Files')
+    const open = () => user.click(within(files).getByRole('button', { name: /^Editable model \(3MF\), .*, open$/ }))
+
+    await open()
+    let dialog = await screen.findByRole('dialog', { name: 'Editable model (3MF)' })
+    expect(await within(dialog).findByTestId('plate-viewport')).toBeInTheDocument()
+    expect(within(dialog).getByRole('list', { name: 'Objects in print order' })).toBeInTheDocument()
+    expect(within(dialog).queryByTestId('preview')).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    setPlateDocumentsServed(false)
+    await open()
+    dialog = await screen.findByRole('dialog', { name: 'Editable model (3MF)' })
+    expect(await within(dialog).findByTestId('preview')).toHaveAttribute('data-url', `/api/v1/outputs/${REAGAN}/preview.glb`)
+    expect(within(dialog).queryByTestId('plate-viewport')).not.toBeInTheDocument()
   })
 
   it('opens the editable 3MF without a mesh when its 3D preview is gone', async () => {

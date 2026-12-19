@@ -81,6 +81,7 @@ export function PartSettingsDisclosure({
       value={value}
       baseline={merged}
       only={only}
+      perPart
       unread={unread}
       loading={loading}
       disabled={disabled}

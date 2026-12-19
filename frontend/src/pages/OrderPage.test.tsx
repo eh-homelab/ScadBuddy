@@ -1003,7 +1003,9 @@ describe('OrderPage, the customer link (#5283)', () => {
     expect(items[2]).toHaveTextContent('Waiting until')
     expect(items[2]).toHaveTextContent('try later')
     expect(items[3]).toHaveTextContent('Order link')
-    expect(items[3]).toHaveTextContent('Sent')
+    // The mail server took it; a bounce would not show here (#9814).
+    expect(items[3]).toHaveTextContent('Handed to the mail server')
+    expect(items[3]).not.toHaveTextContent(/\bSent\b/)
     // The default settings name no SMTP host.
     expect(within(list).getByText(/mail server is not set up/)).toBeInTheDocument()
   })

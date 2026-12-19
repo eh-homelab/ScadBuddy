@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, VersioningBehavior
@@ -35,6 +35,9 @@ from temporalio.exceptions import (
     is_cancelled_exception,
 )
 from temporalio.exceptions import TimeoutError as TemporalTimeoutError
+
+if TYPE_CHECKING:
+    from scadbuddy.slicing.transfer import PendingPut
 
 with workflow.unsafe.imports_passed_through():
     from scadbuddy.slicing.models import (
@@ -58,6 +61,15 @@ with workflow.unsafe.imports_passed_through():
 
 #: One ``slice_plate`` attempt's start-to-close.
 SLICE_TIMEOUT = timedelta(minutes=30)
+#: A failed or cancelled slice's record gets its put, so it deletes the staged output
+#: (#10764).
+DISCARD_PUT_PATCH = "slice-record-discard-put-10764"
+#: A record also gets the puts of the prepares before the last (a ``TRANSFER_REFUSED``
+#: prepares again), so it deletes their staged outputs too (#10777).
+EARLIER_PUTS_PATCH = "slice-record-earlier-puts-10777"
+#: A prepare that fails after a ``TRANSFER_REFUSED`` leaves the record no prepared put,
+#: so the last prepare's put goes with the earlier ones (#10830).
+FAILED_PREPARE_PUT_PATCH = "slice-record-failed-prepare-put-10830"
 #: "Retries three times" (spec §5.5, Ruling C4): a worker shutdown and a heartbeat
 #: timeout take attempts too, and a shutdown's retry starts about at once: Rust core
 #: reports a cancel for its worker's shutdown as a retryable `WorkerShutdown` failure
@@ -186,6 +198,10 @@ class SliceWorkflow:
         self.refused = False
         #: The status a run reports the failure with (`failure_status`).
         self.failure_status: int | None = None
+        #: The last prepare's put, which a cancel's record deletes.
+        self.put: PendingPut | None = None
+        #: The puts of the prepares before the last, which every record deletes.
+        self.earlier_puts: list[PendingPut] = []
 
     @workflow.run
     async def run(self, input: SliceWorkflowInput) -> SliceWorkflowResult:
@@ -198,13 +214,19 @@ class SliceWorkflow:
         reused = prepared.reused_blob_key if prepared is not None and failure is None else None
         record = SliceRecordInput(
             slice_id=input.slice_id,
-            put=prepared.put if prepared is not None and output is not None else None,
+            put=(
+                prepared.put
+                if prepared is not None
+                and (output is not None or workflow.patched(DISCARD_PUT_PATCH))
+                else None
+            ),
             output=output if failure is None else None,
             reused_blob_key=reused,
             failure=failure,
             reused_warnings=prepared.reused_warnings if reused is not None and prepared else [],
             refused=failure is not None and self.refused,
             failure_status=self.failure_status if failure is not None else None,
+            earlier_puts=self._earlier_puts() + self._unprepared_put(prepared),
         )
         # Shielded: a cancel that lands while the record runs lets it finish, then
         # records the slice cancelled (re-review N3), rather than leaving it running.
@@ -230,11 +252,12 @@ class SliceWorkflow:
             RECORD_ACTIVITY,
             SliceRecordInput(
                 slice_id=input.slice_id,
-                put=None,
+                put=self.put if workflow.patched(DISCARD_PUT_PATCH) else None,
                 output=None,
                 reused_blob_key=None,
                 failure=CANCELLED,
                 cancelled=True,
+                earlier_puts=self._earlier_puts(),
             ),
             start_to_close_timeout=SHORT,
             retry_policy=RECORD_RETRY,
@@ -290,7 +313,23 @@ class SliceWorkflow:
             self.refused = is_refusal(error.cause)
             self.failure_status = failure_status(error.cause)
             return None, prepare_failure(error.cause)
+        if self.put is not None:
+            self.earlier_puts.append(self.put)
+        self.put = prepared.put
         return prepared, None
+
+    def _unprepared_put(self, prepared: SlicePrepared | None) -> list[PendingPut]:
+        """The last prepare's put when a later prepare failed, so the record has none."""
+        if prepared is not None or self.put is None:
+            return []
+        if not workflow.patched(FAILED_PREPARE_PUT_PATCH):
+            return []
+        return [self.put]
+
+    def _earlier_puts(self) -> list[PendingPut]:
+        if not self.earlier_puts or not workflow.patched(EARLIER_PUTS_PATCH):
+            return []
+        return list(self.earlier_puts)
 
 
 @workflow.defn(name=SLICE_WORKFLOW, versioning_behavior=VersioningBehavior.AUTO_UPGRADE)

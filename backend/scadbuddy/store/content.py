@@ -16,7 +16,7 @@ import json
 import logging
 import tempfile
 import time
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
@@ -274,6 +274,59 @@ class ContentStore:
                 previous = await asyncio.to_thread(
                     self.index.put, key, ref, slug=scope.slug, meta=meta or {}
                 )
+        except DeadlockDetected:
+            await self._release_unindexed(ref, reused)
+            raise
+        if previous is not None and previous.backend_id != ref.backend_id:
+            await self.release_replaced(key, previous)
+        return ref
+
+    async def adopt(
+        self,
+        kind: BlobKind,
+        *,
+        sha256: str,
+        size: int,
+        slug: str | None,
+        place: Callable[[], Awaitable[str]],
+    ) -> BlobRef:
+        """Index the bytes of ``sha256`` and ``size`` that ``place`` writes to the backend
+        and names by backend id: a server-side copy of an object the caller has checked
+        holds them (`slicing/transfer.py`, #4231). As `put` stores an upload: an object of
+        those bytes that a row names already is reused and ``place`` is not called, the
+        room is checked before ``place``, and the row is ``kind``'s content key."""
+
+        async def stored(*, lost_reuse: bool) -> tuple[BlobRef, bool]:
+            existing = (
+                None
+                if lost_reuse
+                else await asyncio.to_thread(self.index.by_sha, sha256, kind, self.name)
+            )
+            if existing is not None and await self.backend.exists(existing.backend_id):
+                return existing, True
+            if not lost_reuse:
+                try:
+                    await asyncio.to_thread(self._require_room, size)
+                except StoreFullError:
+                    self._count("put", "full")
+                    raise
+            backend_id = await place()
+            self._count("put", "ok")
+            ref = BlobRef(
+                sha256=sha256, kind=kind, backend=self.name, backend_id=backend_id, size=size
+            )
+            return ref, False
+
+        ref, reused = await stored(lost_reuse=False)
+        key = content_index_key(kind, sha256)
+        try:
+            try:
+                previous = await asyncio.to_thread(
+                    self.index.put, key, ref, slug=slug, meta={}, reuse=reused
+                )
+            except ReuseLostError:
+                ref, reused = await stored(lost_reuse=True)
+                previous = await asyncio.to_thread(self.index.put, key, ref, slug=slug, meta={})
         except DeadlockDetected:
             await self._release_unindexed(ref, reused)
             raise

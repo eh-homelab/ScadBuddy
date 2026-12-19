@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -55,6 +55,7 @@ from scadbuddy.orders.density import DensityTable, density_text
 from scadbuddy.printers.native import KTableRead, PrinterKTables
 from scadbuddy.slicing.own_presets import OwnPresets, sb_id
 from scadbuddy.slicing.profiles import ProfileError
+from scadbuddy.workflows.print_models import LAN_ROUTE_WAIT_S
 
 #: The preset a type is filled from first: the owner's printer and its usual nozzle.
 PRINTER_MODEL = "H2C"
@@ -363,6 +364,11 @@ def _ranges(current: Mapping[str, Any], wanted: dict[Field, Value]) -> dict[Fiel
     return skipped
 
 
+#: How long one fill waits for all its K-table reads together, in seconds: a LAN route's
+#: own wait, so the fill route answers inside the ingress's route timeout (#10720).
+K_READS_WAIT_S = LAN_ROUTE_WAIT_S
+
+
 class _Reads:
     """One fill's reads of Bambuddy's spools and the printers' K tables, each made at
     most once."""
@@ -372,6 +378,7 @@ class _Reads:
         self.k_tables = k_tables
         self._spools: dict[int, Spool] | Unread | None = None
         self._k_tables: dict[tuple[UUID, str], KTableRead | Unread] = {}
+        self._k_deadline: float | None = None
         self.printers: list[LinkedPrinter] | None = None
 
     async def spools(self) -> dict[int, Spool] | Unread:
@@ -407,6 +414,40 @@ class _Reads:
             except ApiError as error:
                 self._k_tables[key] = Unread(str(error.detail))
         return self._k_tables[key]
+
+    async def read_k_tables(self, keys: Iterable[tuple[UUID, str]]) -> None:
+        """Read the K tables of ``keys`` not yet read: the printers at once, each printer's
+        nozzles one after another, since one printer answers one command at a time. All of
+        a fill's K-table reads end within `K_READS_WAIT_S` of its first one: a table still
+        unread then is `Unread`, so a printer that does not answer keeps the fill route
+        inside the ingress's route timeout (#10720). Later calls of the same fill (its next
+        types) share that deadline: once it has passed, their tables are `Unread` and no read
+        of them is sent. A read the wait cut short is not stopped on the printer: its LAN run
+        goes on, and the next fill's read of that printer queues behind it (#10836)."""
+        by_printer: dict[UUID, list[str]] = {}
+        for printer_id, nozzle in dict.fromkeys(keys):
+            if (printer_id, nozzle) not in self._k_tables:
+                by_printer.setdefault(printer_id, []).append(nozzle)
+        if not by_printer:
+            return
+
+        async def one_printer(printer_id: UUID, nozzles: list[str]) -> None:
+            for nozzle in nozzles:
+                await self.k_table(printer_id, nozzle)
+
+        loop = asyncio.get_running_loop()
+        if self._k_deadline is None:
+            self._k_deadline = loop.time() + K_READS_WAIT_S
+        if loop.time() < self._k_deadline:
+            try:
+                async with asyncio.timeout_at(self._k_deadline):
+                    await asyncio.gather(*(one_printer(p, n) for p, n in by_printer.items()))
+            except TimeoutError:
+                pass
+        late = Unread(f"it did not answer within {K_READS_WAIT_S:g} s")
+        for printer_id, nozzles in by_printer.items():
+            for nozzle in nozzles:
+                self._k_tables.setdefault((printer_id, nozzle), late)
 
 
 @dataclass(frozen=True)
@@ -744,6 +785,12 @@ class TypeFiller:
             for r in [*own, *spools]
             if not (isinstance(r, m.TypeKValue) and r.source == "printer_calibration")
         }
+        await reads.read_k_tables(
+            (printer.id, canonical_nozzle(preset.nozzle_diameter))
+            for preset in presets
+            for printer in printers
+            if (printer.model or "").strip().upper() == preset.printer_model.strip().upper()
+        )
         rows: list[m.TypeKValueCreate] = []
         reasons: list[str] = []
         for preset in presets:

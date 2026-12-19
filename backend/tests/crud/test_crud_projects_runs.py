@@ -295,7 +295,7 @@ def _decision(**update: Any) -> Decision:
     return base.model_copy(update=update)
 
 
-async def test_decisions_record_twice_and_delete(
+async def test_decisions_record_twice_and_withdraw(
     remote: RemoteFlowStore, store: FlowStore, http: httpx.AsyncClient
 ) -> None:
     await started(store)
@@ -316,8 +316,7 @@ async def test_decisions_record_twice_and_delete(
     assert held is not None and held.outcome == "denied"
     assert await remote.get_decision("flow:r1:wr1:none") is None
     for _ in range(2):
-        gone = await http.delete(f"{BASE}/decisions", params={"request_id": decision.request_id})
-        assert gone.status_code == 204
+        await remote.withdraw_decision(held)
     assert await store.get_decision(decision.request_id) is None
     with pytest.raises(HopMovedError):
         await remote.record_decision(_decision(call_id="gone"), at_hop="parent")

@@ -331,6 +331,10 @@ class OfferPricePoint(BaseModel):
     price_per_unit: Decimal
     #: For a filament offer only: `price / pack_size` per kg of the type's label weight.
     price_per_kg: Decimal | None = None
+    #: Whether `price_per_unit` is rounded: the quotient has more places, or repeats (#9800).
+    price_per_unit_rounded: bool = False
+    #: Whether `price_per_kg` is rounded (#9800).
+    price_per_kg_rounded: bool = False
 
     @field_serializer("price", "price_per_unit")
     def _price(self, value: Decimal) -> str:

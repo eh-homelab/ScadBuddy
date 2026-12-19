@@ -22,6 +22,13 @@ import (
 // milliseconds until the test ends.
 func retrying(t *testing.T, lib Library, opts Options) (string, <-chan struct{}) {
 	t.Helper()
+	dir, _, released := retryingRoot(t, lib, opts)
+	return dir, released
+}
+
+// retryingRoot is retrying that also returns the mount's root.
+func retryingRoot(t *testing.T, lib Library, opts Options) (string, *dir, <-chan struct{}) {
+	t.Helper()
 	dir, root := mountRoot(t, lib, opts)
 	done := make(chan struct{}, 16)
 	root.tree.released = func() { done <- struct{}{} }
@@ -38,7 +45,7 @@ func retrying(t *testing.T, lib Library, opts Options) (string, <-chan struct{})
 		cancel()
 		<-stopped
 	})
-	return dir, done
+	return dir, root, done
 }
 
 // eventually waits up to 10 s for ok.

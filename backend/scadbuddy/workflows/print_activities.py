@@ -84,7 +84,7 @@ from scadbuddy.library.outputs import LanPlateSend, PlateSend
 from scadbuddy.library.settings_store import PrintSettings, SettingsReader, StoredSettings
 from scadbuddy.print_library.copies import NATIVE_PROJECT_REFUSAL
 from scadbuddy.print_library.ids import is_native_id
-from scadbuddy.print_library.reads import NativeCopies, reads_for
+from scadbuddy.print_library.reads import NativeCopies, bambuddy_file_refusal, reads_for
 from scadbuddy.printers import spool_wait
 from scadbuddy.printers.hot_path import hot_path_native, native_backends
 from scadbuddy.printers.reports import PrinterReportStore, report_status
@@ -363,14 +363,9 @@ class PrintActivities:
                         "a native print needs ScadBuddy's own library, which does not serve",
                     )
                 if spec.kind == "library" and not is_native_id(spec.file_id or 0):
-                    # A Bambuddy-range file has no native copy to read (the misuse guards'
-                    # 500 further on): refused here, as the request's mistake.
-                    raise ApiError(
-                        status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        f"Library file {spec.file_id} is in Bambuddy's library, which a"
-                        " print over the LAN does not read. Print it from ScadBuddy's own"
-                        " library, or set the printer's path to Bambuddy.",
-                    )
+                    # A Bambuddy-range file has no native copy to read: refused before
+                    # anything is read or recorded.
+                    raise bambuddy_file_refusal(spec.file_id or 0)
             async with maybe_client(settings, native=native) as client:
                 # An output's naming, which names its copy below; none for a library file.
                 naming: OutputNaming | None = None

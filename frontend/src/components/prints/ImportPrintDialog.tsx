@@ -5,10 +5,10 @@ import { ApiError, api } from '../../api/client'
 import type { ArchiveOutcome, AutoImport, ImportedPrint, LibraryFileSuggestion, PrintImportRequest } from '../../api/types'
 import { modelPath } from '../../lib/deeplink'
 import { useAsync } from '../../lib/useAsync'
-import { LibraryFileChoice } from '../library/LibraryFileChoice'
+import { LibraryFilePicker, type FileCheck } from '../library/LibraryFilePicker'
+import type { ChosenFile } from '../library/libraryPick'
 import { PastPrintsPicker } from '../orders/PastPrintsPicker'
 import { PrintSourceChoice, SLICED_REFUSAL, errorText, sourceChoice, sourceKey, usePrintSources } from './PrintSourceChoice'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -251,42 +251,25 @@ function ImportForm({
     setCheckError(null)
   }
 
-  // The library may change while the window is away: the chosen file is checked when it is back.
-  const checked = mode === FILE && native && !busy ? file : null
-  useEffect(() => {
-    if (!checked) return
-    let current = true
-    let sent = 0
-    // The newest check that said something of the file: an older one that lands later is dropped.
-    let answered = 0
-    const check = () => {
-      if (document.visibilityState === 'hidden') return
-      const read = ++sent
-      api.checkImportTarget(checked.id).then(
-        () => {
-          if (!current || read < answered) return
-          answered = read
-          setCheckError(null)
-        },
-        (caught: unknown) => {
-          if (!current || read < answered || !(caught instanceof ApiError)) return
-          const isGone = caught.problem.type === LIBRARY_FILE_GONE
-          if (!isGone && caught.status !== 422) return
-          answered = read
-          if (isGone) markGone(checked, replacementOf(caught))
-          // A print's own copy stands, but is never a target.
-          else setCheckError(errorText(caught))
-        },
-      )
+  // The library may change while the window is away: the picker checks the chosen file when it is back.
+  const checkTarget = useCallback(async (chosen: ChosenFile): Promise<FileCheck> => {
+    try {
+      await api.checkImportTarget(chosen.id)
+      return { state: 'ok' }
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.problem.type === LIBRARY_FILE_GONE) return { state: 'gone', replacement: replacementOf(caught) }
+      // A print's own copy stands, but is never a target.
+      if (caught instanceof ApiError && caught.status === 422) return { state: 'refused', message: errorText(caught) }
+      throw caught
     }
-    window.addEventListener('focus', check)
-    document.addEventListener('visibilitychange', check)
-    return () => {
-      current = false
-      window.removeEventListener('focus', check)
-      document.removeEventListener('visibilitychange', check)
-    }
-  }, [checked, markGone])
+  }, [])
+  const onChecked = useCallback(
+    (chosen: ChosenFile, result: FileCheck) => {
+      if (result.state === 'gone') markGone({ id: chosen.id, filename: chosen.filename, folder_id: chosen.folder_id ?? null }, result.replacement && { ...result.replacement, folder_id: result.replacement.folder_id ?? null })
+      else setCheckError(result.state === 'refused' ? result.message : null)
+    },
+    [markGone],
+  )
 
   const newBlocked = source?.sliced ?? false
   const ready =
@@ -429,30 +412,18 @@ function ImportForm({
                   </label>
                   {mode === FILE && (
                     <div className="ml-6 flex min-w-0 flex-col gap-2">
-                      {gone && (
-                        <Alert className="border-warn/40 bg-warn/10 text-warn">
-                          <AlertDescription className="flex min-w-0 flex-col items-start gap-2 text-warn">
-                            <span className="break-words">
-                              <strong>{gone.file.filename}</strong> was deleted or replaced in the library.{' '}
-                              {gone.replacement ? 'The same file is in the library again.' : 'Choose a file again.'}
-                            </span>
-                            {gone.replacement && (
-                              <Button type="button" size="sm" variant="outline" onClick={() => gone.replacement && chooseFile(gone.replacement)}>
-                                Use the new copy
-                              </Button>
-                            )}
-                          </AlertDescription>
-                        </Alert>
-                      )}
-                      <LibraryFileChoice
-                        id="import-library-search"
+                      <LibraryFilePicker
                         suggested={suggestedFiles}
                         chosen={file}
-                        onChoose={chooseFile}
+                        onChoose={(next) => chooseFile({ id: next.id, filename: next.filename, folder_id: next.folder_id })}
                         refreshKey={goneIds.size}
                         // A run's per-print copy is never a target: its sweep trashes it (#6394 review).
                         keep={(hit) => hit.id >= NATIVE_ID_BASE && !hit.per_print && !goneIds.has(hit.id)}
                         emptyHint="No file name matches the job. Find the file by its name."
+                        check={checkTarget}
+                        onCheck={onChecked}
+                        recheck={!busy}
+                        gone={gone}
                       />
                     </div>
                   )}

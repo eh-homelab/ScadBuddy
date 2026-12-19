@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
+import manifold3d
 import numpy as np
 import pytest
 import trimesh
@@ -17,18 +18,24 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 
 from scadbuddy.core.config import Config, load_config
+from scadbuddy.render import jobs
 from scadbuddy.render import solids as solids_module
 from scadbuddy.render.colours import CSS_COLOURS
-from scadbuddy.render.geometry import edge_defects, edge_kinds
+from scadbuddy.render.geometry import edge_defects, edge_kinds, split_colours
 from scadbuddy.render.runner import OpenSCADError, ProcessOutput
 from scadbuddy.render.schema import CustomizerSchema, ParamValue
 from scadbuddy.render.solids import (
     SPLIT_FALLBACK,
+    WHOLE_LESS_OTHERS,
+    WHOLE_TOO_LARGE,
     WRAPPER_PREFIX,
+    SolidRender,
     apart_where_touching,
     render_solids,
+    solid_file,
     solid_mesh,
     targets_for,
+    whole_less_others,
     wrapper_source,
 )
 from scadbuddy.render.split import ColourPart
@@ -674,3 +681,241 @@ def test_the_solid_mesh_parts_where_solids_touch(
 
     assert mesh is not None
     assert edge_defects(mesh) == (0, 0)
+
+
+# A colour with no solid of its own gets the whole model less the other colours' (#10745).
+
+
+def _split(
+    whole: manifold3d.Manifold, colours: Sequence[tuple[str, tuple[float, ...]]]
+) -> list[ColourPart]:
+    """``whole`` split by colour as the raw render's materials split it: each triangle is
+    the first colour whose box (x0, y0, z0, x1, y1, z1) holds its centre, else the last
+    colour's. Each part is an open surface, as `split_by_material` leaves it."""
+    mesh = whole.to_mesh64()
+    vertices = np.asarray(mesh.vert_properties, dtype=np.float64)[:, :3]
+    faces = np.asarray(mesh.tri_verts, dtype=np.int64)
+    centres = vertices[faces].mean(axis=1)
+    owner = np.full(len(faces), len(colours) - 1)
+    for index in reversed(range(len(colours) - 1)):
+        low, high = np.array(colours[index][1][:3]), np.array(colours[index][1][3:])
+        inside = ((centres >= low - 1e-9) & (centres <= high + 1e-9)).all(axis=1)
+        owner[inside] = index
+    parts = []
+    for index, (colour, _) in enumerate(colours):
+        part = trimesh.Trimesh(vertices, faces[owner == index], process=False)
+        part.remove_unreferenced_vertices()
+        parts.append(ColourPart(index + 1, f"Color {index + 1}", colour, part))
+    return parts
+
+
+def _cube(low: tuple[float, float, float], size: tuple[float, float, float]) -> manifold3d.Manifold:
+    return manifold3d.Manifold.cube(size).translate(low)
+
+
+def _trimesh(solid: manifold3d.Manifold) -> trimesh.Trimesh:
+    mesh = solid.to_mesh64()
+    return trimesh.Trimesh(
+        np.asarray(mesh.vert_properties, dtype=np.float64)[:, :3],
+        np.asarray(mesh.tri_verts, dtype=np.int64),
+        process=False,
+    )
+
+
+#: A 10 mm body with a 2 mm eye half sunk into its side, as the owl of #10745 holds its
+#: eyes: the body's open split has a hole where the eye meets it.
+BODY = _cube((0, 0, 0), (10, 10, 10))
+EYE = _cube((9, 4, 4), (2, 2, 2))
+EYE_BOX = (9.0, 4.0, 4.0, 11.0, 6.0, 6.0)
+
+
+def _fallback(colour: str) -> str:
+    return f"{colour}: no closed solid (openscad timed out after 120s); {SPLIT_FALLBACK}"
+
+
+def test_a_colour_with_no_solid_gets_the_whole_model_less_the_other_colours() -> None:
+    parts = _split(BODY + EYE, [("#0000FF", EYE_BOX), ("#003366", ())])
+    solids = SolidRender(meshes={"#0000FF": _trimesh(EYE)}, warnings=[_fallback("#003366")])
+
+    made = whole_less_others(parts, solids)
+
+    body = made.meshes["#003366"]
+    assert edge_defects(body) == (0, 0)
+    # The body less the half of the eye inside it: 1000 - 2 x 2 x 1.
+    assert float(body.volume) == pytest.approx(996.0)
+    assert made.meshes["#0000FF"] is solids.meshes["#0000FF"]
+    assert made.warnings == [
+        f"#003366: no closed solid (openscad timed out after 120s); {WHOLE_LESS_OTHERS}"
+    ]
+    # The analysis checks its edges and runs the floating check (`split_colours`).
+    assert split_colours(made.warnings, ["#0000FF", "#003366"]) == set()
+
+
+def test_colours_with_no_solid_each_get_the_pieces_that_carry_their_surface() -> None:
+    far = _cube((20, 0, 0), (3, 3, 3))
+    parts = _split(
+        BODY + EYE + far,
+        [("#0000FF", EYE_BOX), ("#00FF00", (20.0, 0.0, 0.0, 23.0, 3.0, 3.0)), ("#003366", ())],
+    )
+    solids = SolidRender(
+        meshes={"#0000FF": _trimesh(EYE)},
+        warnings=[_fallback("#00FF00"), _fallback("#003366")],
+    )
+
+    made = whole_less_others(parts, solids)
+
+    assert float(made.meshes["#003366"].volume) == pytest.approx(996.0)
+    assert float(made.meshes["#00FF00"].volume) == pytest.approx(27.0)
+    assert not any(warning.endswith(SPLIT_FALLBACK) for warning in made.warnings)
+
+
+def test_colours_with_no_solid_that_share_a_piece_keep_their_split_meshes() -> None:
+    # The two colours touch: the whole less the eye is one piece that carries both their
+    # surfaces, and nothing says where one ends and the other starts.
+    next_to = _cube((10, 0, 0), (3, 3, 3))
+    parts = _split(
+        BODY + EYE + next_to,
+        [("#0000FF", EYE_BOX), ("#00FF00", (10.0, 0.0, 0.0, 13.0, 3.0, 3.0)), ("#003366", ())],
+    )
+    solids = SolidRender(
+        meshes={"#0000FF": _trimesh(EYE)},
+        warnings=[_fallback("#00FF00"), _fallback("#003366")],
+    )
+
+    made = whole_less_others(parts, solids)
+
+    assert sorted(made.meshes) == ["#0000FF"]
+    assert made.warnings == solids.warnings
+
+
+def test_a_boolean_that_raises_keeps_the_split_meshes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed colour is a fallback, never a failed job (spec §6.3)."""
+    parts = _split(BODY + EYE, [("#0000FF", EYE_BOX), ("#003366", ())])
+    solids = SolidRender(meshes={"#0000FF": _trimesh(EYE)}, warnings=[_fallback("#003366")])
+
+    def refuse(*args: object) -> manifold3d.Manifold:
+        raise RuntimeError("boolean failed")
+
+    monkeypatch.setattr(manifold3d.Manifold, "batch_boolean", staticmethod(refuse))
+
+    assert whole_less_others(parts, solids) is solids
+
+
+def _triangles(parts: Sequence[ColourPart], solids: SolidRender) -> int:
+    return sum(len(part.mesh.faces) for part in parts) + sum(
+        len(mesh.faces) for mesh in solids.meshes.values()
+    )
+
+
+def test_a_model_past_the_triangle_bound_keeps_its_split_mesh_and_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10747: the booleans run on the models whose own render already ran too long, in a
+    thread a cancelled job cannot stop; past the bound they do not run at all."""
+    parts = _split(BODY + EYE, [("#0000FF", EYE_BOX), ("#003366", ())])
+    solids = SolidRender(meshes={"#0000FF": _trimesh(EYE)}, warnings=[_fallback("#003366")])
+    triangles = _triangles(parts, solids)
+    monkeypatch.setattr(solids_module, "WHOLE_LESS_OTHERS_MAX_TRIANGLES", triangles - 1)
+
+    def ran(*args: object) -> manifold3d.Manifold:
+        raise AssertionError("the booleans ran")
+
+    monkeypatch.setattr(manifold3d.Manifold, "batch_boolean", staticmethod(ran))
+
+    made = whole_less_others(parts, solids)
+
+    assert sorted(made.meshes) == ["#0000FF"]
+    assert made.warnings == [
+        "#003366: no closed solid (openscad timed out after 120s); too large to make from "
+        f"the whole model: {triangles} triangles, more than {triangles - 1}; {SPLIT_FALLBACK}"
+    ]
+    # Still a split part to the analysis: its edges are not checked as a solid's.
+    assert split_colours(made.warnings, ["#0000FF", "#003366"]) == {"#003366"}
+
+
+def test_past_the_triangle_bound_only_the_missing_colours_fallbacks_name_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    far = _cube((20, 0, 0), (3, 3, 3))
+    parts = _split(
+        BODY + EYE + far,
+        [("#0000FF", EYE_BOX), ("#00FF00", (20.0, 0.0, 0.0, 23.0, 3.0, 3.0)), ("#003366", ())],
+    )
+    # A missing colour's warning that is not its fallback stays as it is.
+    other = "#003366: the colour is named twice in the source"
+    solids = SolidRender(
+        meshes={"#0000FF": _trimesh(EYE)},
+        warnings=[_fallback("#00FF00"), other, _fallback("#003366")],
+    )
+    triangles = _triangles(parts, solids)
+    monkeypatch.setattr(solids_module, "WHOLE_LESS_OTHERS_MAX_TRIANGLES", triangles - 1)
+
+    made = whole_less_others(parts, solids)
+
+    bound = WHOLE_TOO_LARGE.format(triangles=triangles, limit=triangles - 1)
+    assert sorted(made.meshes) == ["#0000FF"]
+    assert made.warnings == [
+        f"#00FF00: no closed solid (openscad timed out after 120s); {bound}; {SPLIT_FALLBACK}",
+        other,
+        f"#003366: no closed solid (openscad timed out after 120s); {bound}; {SPLIT_FALLBACK}",
+    ]
+    assert split_colours(made.warnings, ["#0000FF", "#00FF00", "#003366"]) == {
+        "#00FF00",
+        "#003366",
+    }
+
+
+def test_a_model_at_the_triangle_bound_gets_its_solid(monkeypatch: pytest.MonkeyPatch) -> None:
+    parts = _split(BODY + EYE, [("#0000FF", EYE_BOX), ("#003366", ())])
+    solids = SolidRender(meshes={"#0000FF": _trimesh(EYE)}, warnings=[_fallback("#003366")])
+    monkeypatch.setattr(solids_module, "WHOLE_LESS_OTHERS_MAX_TRIANGLES", _triangles(parts, solids))
+
+    made = whole_less_others(parts, solids)
+
+    assert float(made.meshes["#003366"].volume) == pytest.approx(996.0)
+    assert made.warnings == [
+        f"#003366: no closed solid (openscad timed out after 120s); {WHOLE_LESS_OTHERS}"
+    ]
+
+
+def test_split_parts_that_do_not_close_into_a_whole_model_are_kept() -> None:
+    # Only the body's split is given: alone it is open where the eye was.
+    parts = _split(BODY + EYE, [("#0000FF", EYE_BOX), ("#003366", ())])[1:]
+    solids = SolidRender(meshes={}, warnings=[_fallback("#003366")])
+
+    made = whole_less_others(parts, solids)
+
+    assert made.meshes == {}
+    assert made.warnings == solids.warnings
+
+
+async def test_the_solids_stage_gives_a_colour_whose_render_failed_a_closed_solid(
+    fake: FakeRenders, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Through `jobs.solid_parts`: the body's wrapper render fails and the eye's renders,
+    and the body part the 3MF is written from is closed, not the open split."""
+    preview = _split(BODY + EYE, [("#0000FF", EYE_BOX), ("#003366", ())])
+    fake.fail["#003366"] = OpenSCADError("openscad timed out after 120s", [])
+    monkeypatch.setattr(
+        solids_module,
+        "split_by_material",
+        lambda path: [ColourPart(1, "Color 1", "#0000FF", _trimesh(EYE))],
+    )
+    model, work = _model(tmp_path)
+
+    parts, warnings = await jobs.solid_parts(
+        model, CustomizerSchema(), {}, preview, work, config=Config(solid_concurrency=2)
+    )
+
+    body = next(part for part in parts if part.colour == "#003366")
+    assert edge_defects(body.mesh) == (0, 0)
+    assert float(body.mesh.volume) == pytest.approx(996.0)
+    # The layout reads a solid part back from its position's file (`jobs._part_sources`).
+    monkeypatch.undo()
+    kept = solid_mesh(solid_file(work, 2))
+    assert kept is not None
+    assert edge_defects(kept) == (0, 0)
+    assert float(kept.volume) == pytest.approx(996.0)
+    assert warnings == [
+        f"#003366: no closed solid (openscad timed out after 120s); {WHOLE_LESS_OTHERS}"
+    ]

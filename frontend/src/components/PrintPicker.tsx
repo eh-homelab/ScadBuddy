@@ -95,6 +95,7 @@ import { MeshRepairSwitch } from './print/MeshRepairSwitch'
 import { AnalyzerPanel } from './print/AnalyzerPanel'
 import { CopiesField } from './print/CopiesField'
 import { FooterStatus } from './print/FooterStatus'
+import { useSliceCost } from '../lib/useSliceCost'
 import { NozzlePlanLine, NozzlePlanStep } from './print/NozzlePlan'
 import { PrintSection } from './print/PrintSection'
 import { usePrintSections, type SectionId } from './print/printSections'
@@ -2553,6 +2554,7 @@ function PrintPickerFor({
   const handingHeld = refusedFor !== null && refusedFor === handingKey
   /** The footer's estimate: the plate the preview shows, as the preview pane says it. */
   const footerEstimate = sliced ? slicedEstimate(sliced, previewPlate, filaments, single ?? 'all') : previewSlice.result
+  const footerCost = useSliceCost(footerEstimate, plan)
   /** The first check that holds Print (or Quote, #9476), said beside it. */
   const footerBlocking =
     handing && sliced
@@ -3549,6 +3551,7 @@ function PrintPickerFor({
           {split && choices && (
             <FooterStatus
               estimate={footerEstimate}
+              cost={footerCost}
               stale={!sliced && previewSlice.stale}
               slicing={!sliced && previewSlice.slicing}
               plateLabel={multiPlate ? previewLabel : null}

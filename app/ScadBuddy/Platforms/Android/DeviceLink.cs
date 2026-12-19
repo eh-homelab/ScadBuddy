@@ -35,6 +35,19 @@ public sealed class DeviceLink
 	readonly object gate = new();
 	Pairing? pairing;
 	bool loaded;
+	// The stored pairing's writes (a pairing, a renewal) one at a time, so a renewal that ends
+	// after a new pairing never stores the old one's token over it.
+	readonly SemaphoreSlim storing = new(1, 1);
+	// When the last heartbeat core accepted was sent, in Preferences (no secret), so a process
+	// Android started again knows its token went idle (DeviceProtocol.RenewOnOpen).
+	const string LastBeatKey = "scadbuddy.device.last_beat";
+	// The token got a 401 (or 4401) whose renewal did not finish (no answer, a rate limit, a
+	// server error): the next Open renews first, and one is tried again after RenewRetry.
+	bool renewOwed;
+	static readonly TimeSpan RenewRetry = TimeSpan.FromMinutes(1);
+	// The renewal that runs, and the pairing it renews: every 401 of that pairing waits for it.
+	Task<DeviceProtocol.RenewStep>? renewing;
+	Pairing? renewingFor;
 	// Whether the app is in front: core sends an NFC call only then (the heartbeat says so).
 	bool front;
 	// Whether TaskService holds the socket: with it, the socket and the heartbeat go on with the
@@ -75,20 +88,43 @@ public sealed class DeviceLink
 	/// <summary>Claims a pairing code and keeps the token. It throws with a message the person can read.</summary>
 	public async Task<Pairing> Pair(Uri claim)
 	{
-		var body = DeviceProtocol.ClaimBody(DeviceInfo.Current.Name, $"{DeviceInfo.Current.Manufacturer} {DeviceInfo.Current.Model}", AppInfo.Current.VersionString);
-		using var content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
-		using var answer = await Http.PostAsync(claim, content);
-		var text = await answer.Content.ReadAsStringAsync();
-		if (answer.StatusCode is HttpStatusCode.Gone or HttpStatusCode.Unauthorized)
-			throw new InvalidOperationException("That pairing code was used already, or it expired. Make a new one on ScadBuddy's Devices page.");
-		if (!answer.IsSuccessStatusCode) throw new InvalidOperationException($"ScadBuddy answered {(int)answer.StatusCode}.");
-		var paired = DeviceProtocol.PairingOf(text, claim) ?? throw new InvalidOperationException("ScadBuddy's answer was not a pairing.");
+		// A renewal key of its own for this pairing (#10853), so a claim that fails leaves the
+		// old pairing's key alone. A Keystore that cannot make one pairs without it.
+		var alias = DeviceProtocol.NewKeyAlias();
+		var publicKey = await Task.Run(() => DeviceKey.Create(alias));
+		Pairing paired;
+		try
+		{
+			var body = DeviceProtocol.ClaimBody(DeviceInfo.Current.Name, $"{DeviceInfo.Current.Manufacturer} {DeviceInfo.Current.Model}", AppInfo.Current.VersionString, publicKey);
+			using var content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+			using var answer = await Http.PostAsync(claim, content);
+			var text = await answer.Content.ReadAsStringAsync();
+			if (answer.StatusCode is HttpStatusCode.Gone or HttpStatusCode.Unauthorized)
+				throw new InvalidOperationException("That pairing code was used already, or it expired. Make a new one on ScadBuddy's Devices page.");
+			if (!answer.IsSuccessStatusCode) throw new InvalidOperationException($"ScadBuddy answered {(int)answer.StatusCode}.");
+			paired = DeviceProtocol.PairingOf(text, claim, publicKey is null ? null : alias) ?? throw new InvalidOperationException("ScadBuddy's answer was not a pairing.");
+		}
+		catch (Exception)
+		{
+			DeviceKey.Delete(alias);
+			throw;
+		}
+		// Core kept no key (a core before #10853): the phone pairs as before, and cannot renew.
+		if (paired.KeyAlias is null) DeviceKey.Delete(alias);
+		var old = await Current();
 		Close();
 		// A call of the old pairing stops, so the new one's calls are not busy.
 		lock (gate) running?.End();
 		// The phone keeps one pairing: a new one replaces the old, which expires after its idle hour.
-		await SecureStorage.Default.SetAsync(StoreKey, DeviceProtocol.Stored(paired));
-		lock (gate) { pairing = paired; loaded = true; }
+		await storing.WaitAsync();
+		try
+		{
+			await SecureStorage.Default.SetAsync(StoreKey, DeviceProtocol.Stored(paired));
+			lock (gate) { pairing = paired; loaded = true; renewOwed = false; }
+		}
+		finally { storing.Release(); }
+		Beat();
+		if (old?.KeyAlias is { } previous && previous != paired.KeyAlias) DeviceKey.Delete(previous);
 		// The old pairing's tasks are another owner's, maybe.
 		TaskInbox.Instance.Clear();
 		_ = Open();
@@ -145,7 +181,20 @@ public sealed class DeviceLink
 		if (p is null) return;
 		if (p.HardCapAt <= DateTimeOffset.UtcNow)
 		{
-			Ended(p, "This phone's pairing reached its end date. Pair it again from ScadBuddy's Devices page.");
+			Forget(p, "This phone's pairing reached its end date. Pair it again from ScadBuddy's Devices page.");
+			return;
+		}
+		bool owed;
+		lock (gate)
+		{
+			if (!front && !held || link is not null || pairing != p) return;
+			owed = renewOwed;
+		}
+		// A token that went idle while Android had stopped the app is renewed before the link
+		// opens. The renewal opens the link with the new token, or ends or keeps the pairing.
+		if (DeviceProtocol.RenewOnOpen(p, owed, LastBeat(), DateTimeOffset.UtcNow))
+		{
+			await RenewOrEnd(p);
 			return;
 		}
 		CancellationTokenSource cts;
@@ -200,7 +249,11 @@ public sealed class DeviceLink
 					lock (gate) now = catchUpNow;
 					now?.Invoke();
 				}
-				if (answer.IsSuccessStatusCode) lastFront = inFront ? sent : null;
+				if (answer.IsSuccessStatusCode)
+				{
+					lastFront = inFront ? sent : null;
+					Beat();
+				}
 			}
 			catch (Exception) when (!stop.IsCancellationRequested)
 			{
@@ -497,16 +550,183 @@ public sealed class DeviceLink
 
 	internal static HttpClient Client => Http;
 
-	/// <summary>The pairing ended (401, or close code 4401): forget the token and tell the person.</summary>
+	/// <summary>
+	/// The token was refused (401, or close code 4401). A pairing with a renewal key renews it
+	/// first (#10853), and ends only when core will not renew it; one without a key ends.
+	/// </summary>
 	internal void Ended(Pairing p, string? why)
+	{
+		if (p.KeyAlias is not null) _ = RenewOrEnd(p);
+		else Forget(p, why);
+	}
+
+	/// <summary>
+	/// Renews <paramref name="p"/>'s token, one renewal at a time: every 401 of the pairing waits
+	/// for the same one. Renewed, the link opens again with the new token. Refused, the pairing
+	/// ends. Not finished (no answer, a rate limit, a server error), the pairing stays, the next
+	/// <see cref="Open"/> renews first, and one is tried again after <see cref="RenewRetry"/>.
+	/// </summary>
+	async Task RenewOrEnd(Pairing p)
+	{
+		Task<DeviceProtocol.RenewStep> run;
+		lock (gate)
+		{
+			if (pairing != p) return;
+			if (renewing is null || renewingFor != p)
+			{
+				renewingFor = p;
+				renewing = Task.Run(() => Renew(p));
+			}
+			run = renewing;
+		}
+		DeviceProtocol.RenewStep step;
+		try { step = await run; }
+		catch (Exception error)
+		{
+			Android.Util.Log.Warn(TaskInbox.LogTag, $"device.renew outcome=failed error={error.GetType().Name}");
+			step = DeviceProtocol.RenewStep.Later;
+		}
+		bool first;
+		lock (gate)
+		{
+			first = renewing == run;
+			if (first) { renewing = null; renewingFor = null; }
+		}
+		if (!first) return;
+		switch (step)
+		{
+			case DeviceProtocol.RenewStep.Use:
+				return;
+			case DeviceProtocol.RenewStep.Refused:
+				Forget(p, null);
+				return;
+			default:
+				lock (gate)
+				{
+					if (pairing != p) return;
+					renewOwed = true;
+				}
+				Close();
+				_ = Task.Delay(RenewRetry).ContinueWith(_ => Open(), TaskScheduler.Default);
+				return;
+		}
+	}
+
+	/// <summary>
+	/// One renewal: a challenge asked with the pairing's token, signed with its Keystore key, and
+	/// sent back for a new token, which it stores (<see cref="Keep"/>). A spent or expired
+	/// challenge is asked for again once (DeviceProtocol.RenewStepOf).
+	/// </summary>
+	async Task<DeviceProtocol.RenewStep> Renew(Pairing p)
+	{
+		using var span = Telemetry.Source.StartActivity("device.renew");
+		var step = await RenewSteps(p);
+		span?.SetTag("device.renew_step", step.ToString());
+		Android.Util.Log.Info(TaskInbox.LogTag, $"device.renew step={step}");
+		return step;
+	}
+
+	async Task<DeviceProtocol.RenewStep> RenewSteps(Pairing p)
+	{
+		if (p.KeyAlias is not { } alias || p.HardCapAt <= DateTimeOffset.UtcNow) return DeviceProtocol.RenewStep.Refused;
+		for (var retried = false; ; retried = true)
+		{
+			var (status, text) = await Post(p, DeviceProtocol.RenewalChallengePath, null);
+			var challenge = text is null ? null : DeviceProtocol.ChallengeOf(text);
+			var step = DeviceProtocol.RenewStepOf(status, challenge is not null, retried);
+			if (step == DeviceProtocol.RenewStep.Retry) continue;
+			if (step != DeviceProtocol.RenewStep.Use) return step;
+			byte[]? signature;
+			try { signature = DeviceKey.Sign(alias, DeviceProtocol.RenewalMessage(p.DeviceId, challenge!)); }
+			catch (Exception error)
+			{
+				Android.Util.Log.Warn(TaskInbox.LogTag, $"device.renew sign=failed error={error.GetType().Name}");
+				signature = null;
+			}
+			// The Keystore lost the key (a cleared credential store): this pairing cannot renew.
+			if (signature is null) return DeviceProtocol.RenewStep.Refused;
+			(status, text) = await Post(p, DeviceProtocol.RenewalPath, DeviceProtocol.RenewalBody(challenge!, signature));
+			var renewed = text is null ? null : DeviceProtocol.RenewedOf(text, p);
+			step = DeviceProtocol.RenewStepOf(status, renewed is not null, retried);
+			if (step == DeviceProtocol.RenewStep.Retry) continue;
+			if (step != DeviceProtocol.RenewStep.Use) return step;
+			// A pairing that changed meanwhile (a new pairing, a forget) keeps what it has.
+			if (!await Keep(p, renewed!)) return DeviceProtocol.RenewStep.Refused;
+			Close();
+			_ = Open();
+			return DeviceProtocol.RenewStep.Use;
+		}
+	}
+
+	/// <summary>A renewal request's status and body, or (null, null) when no answer came.</summary>
+	static async Task<(int? Status, string? Body)> Post(Pairing p, string path, string? body)
+	{
+		try
+		{
+			using var request = Request(p, HttpMethod.Post, path);
+			if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+			using var answer = await Http.SendAsync(request);
+			return ((int)answer.StatusCode, await answer.Content.ReadAsStringAsync());
+		}
+		catch (Exception) { return (null, null); }
+	}
+
+	/// <summary>
+	/// Stores the renewed pairing in place of <paramref name="old"/>, unless the pairing changed
+	/// meanwhile. It says whether the renewed one is the pairing now.
+	/// </summary>
+	async Task<bool> Keep(Pairing old, Pairing renewed)
+	{
+		await storing.WaitAsync();
+		try
+		{
+			lock (gate) if (pairing != old) return false;
+			await SecureStorage.Default.SetAsync(StoreKey, DeviceProtocol.Stored(renewed));
+			bool kept;
+			lock (gate)
+			{
+				kept = pairing == old;
+				if (kept)
+				{
+					pairing = renewed;
+					renewOwed = false;
+				}
+			}
+			if (kept)
+			{
+				Beat();
+				return true;
+			}
+			// Forgotten while the token was stored: the stored pairing goes too.
+			SecureStorage.Default.Remove(StoreKey);
+			return false;
+		}
+		finally { storing.Release(); }
+	}
+
+	/// <summary>Records that core accepted the token now (a heartbeat, a claim, a renewal).</summary>
+	static void Beat() => Preferences.Default.Set(LastBeatKey, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+	/// <summary>When core last accepted the token, or null when no time is on record.</summary>
+	static DateTimeOffset? LastBeat()
+	{
+		var at = Preferences.Default.Get(LastBeatKey, 0L);
+		return at > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(at) : null;
+	}
+
+	/// <summary>The pairing ended: forget the token and the key, and tell the person.</summary>
+	void Forget(Pairing p, string? why)
 	{
 		lock (gate)
 		{
 			if (pairing != p) return;
 			pairing = null;
+			renewOwed = false;
 		}
 		Close();
 		SecureStorage.Default.Remove(StoreKey);
+		Preferences.Default.Remove(LastBeatKey);
+		DeviceKey.Delete(p.KeyAlias);
 		// No pairing, no questions: the list empties, its notifications go, and so does the service.
 		TaskInbox.Instance.Clear();
 		TaskService.Stop(Android.App.Application.Context);

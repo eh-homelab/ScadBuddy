@@ -27,7 +27,7 @@ prints one line that points here and exits 0.
 | `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `fleet-logins`, it is optional too: without it an expired tmux send's text is cleared only by a request. With `fleet`, it is optional too: without it a person's continue answers 503 `continue-unavailable`. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). With `invoice-proposals`, it is optional too: without it a proposal answers 503 `proposal_not_configured`. Naming the area does not set it: the container needs the variable as well |
 | `SCADBUDDY_TEMPORAL_NAMESPACE` | `scadbuddy` | As `core/config.py` `DEFAULT_TEMPORAL_NAMESPACE` |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY` | `inventory` | The task queue the inventory worker polls |
-| `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` | `filament-presets` | The task queue of the preset writes' workflow, which core's own worker polls when the area `filament-presets`, `unknown-trays` or `invoice-proposals` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set |
+| `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` | `filament-presets` | The task queue of the preset writes' workflow, which core's own worker polls when the area `filament-presets`, `unknown-trays`, `plate-documents` or `invoice-proposals` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES` | `devices` | The task queue of core's devices worker, which runs the device calls' retention when the area `devices` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set ("Retention (#8251)") |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_FLEET` | `fleet` | The task queue of core's fleet worker, which runs when the area `fleet` or `fleet-logins` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set: it clears the texts of expired tmux sends every 5 minutes (with `fleet-logins`, #9527) and runs a person's continue (#9633) |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA_FOOTAGE` | `camera-footage` | The task queue of core's camera-footage worker, which runs the camera footage's retention when the area `print-recordings` is named and `SCADBUDDY_TEMPORAL_ADDRESS` and `SCADBUDDY_CAMERA_PRESIGN_KEY` are set ("Camera footage retention (#7333)") |
@@ -103,11 +103,14 @@ prints one line that points here and exits 0.
 | `unknown-trays:read` | `GET /api/v1/filament/unknown-trays` (public, caller `api`), and the print worker's `GET …/crud/print/filament/printers/{printer_id}/unknown-trays` (caller `print`) |
 | `unknown-trays` | those, and `POST /api/v1/filament/unknown-trays/{id}/dismiss` and `POST …/{id}/resolve` (public). Go writes no spool here (#7143): the resolve runs Python's activity `filament_resolve_unknown_tray` on queue `library` ("The unknown-tray resolve") |
 | `filament-presets` † | Public, class `api`: `GET /api/v1/filament/presets` (`?kind=`, `?source=`, `?type_id=`), `GET …/presets/system?kind=process` (Bambu Studio's process presets, `filament_preset_system_list`; the run id is random), `GET …/presets/{preset_id}` and `GET …/presets/{preset_id}/diff` (`?from_version=`, `?to_version=`); the writes `POST …/presets/{preset_id}/copy`, `PATCH …/presets/{preset_id}`, `POST …/presets/{preset_id}/restore` (#9989), `POST …/presets/{preset_id}/mirror`, `POST …/presets/from-system` `{kind, system_name, name, message?}` (a manual process preset over a Bambu Studio one, #9991, or a filament preset with `kind` `filament`, #9992; `filament_preset_from_system`), and a fork's `POST …/presets/{preset_id}/fork`, `…/pull`, `…/detach` and `…/rebase` (#9990), each a Python activity on queue `library` ("The preset writes"). `POST …/presets/bambuddy-import` stays Python's. Go writes no preset row (#7204) |
+| `plate-documents` † | Public, class `api` (`internal/platedocs`, #6275): `GET /api/v1/outputs/{id}/plate-document` and `GET /api/v1/library/files/{id}/plate-document`, the plate document of an output's model or of a native library file (spec `docs/superpowers/specs/2026-11-14-web-bambu-studio-design.md` §6.1) as JSON, and `GET /api/v1/plate-meshes/{name}` (#6277), one part's mesh blob by the name the document gives (`plate_mesh-<sha256>`, a one-object 3MF, `model/3mf`, at most `MeshLimit` bytes, cached by the browser as immutable; 404 `mesh_not_found`, 422 `mesh_too_large`). The document is the blob `plate_document-v<N>-<sha256 of the 3MF>` (`DocumentKeyPrefix`; N is Python's `DOCUMENT_VERSION`) and each part's mesh the blob `plate_mesh-<sha256>`, which a read touches (`store_blobs.touched_at`) so the sweep keeps them while they are read. When one is not there, the route runs Python's activity `plate_document_make` (`library/plate_documents.py`) on queue `library` through `LibraryRun`, run id `plate-document-v<N>-<sha256>`, one attempt with a 120 s timeout, then reads the document again. Refusals, each with its `code`: 404 `output_not_found`, 409 `output_has_no_model`, 404 `library_file_not_found`, 422 `unreadable_3mf`, 503 `document_pending` (the make did not answer in time, or the output's model changed while it ran), 503 `writes_not_configured` (no `SCADBUDDY_TEMPORAL_ADDRESS`), 503 `store_not_configured` (no S3 store). The area also serves the plate edits (#6276, `internal/platedocs/edits.go`, spec §4.5), class `api` as `POST /outputs/arrange`, so a storefront credential gets 403: `POST /api/v1/plate-edits` (an `Idempotency-Key`, else 428; body `{source, ops, slug?, name?, printer_model?, order_item_id?}`) runs Python's activity `plate_edit_save` (`library/plate_edits.py`) under the output id core derives from the caller, the key and the body's bytes as sent (run id `plate-edit-<output id>`; a resend must send the same bytes, since the same JSON written another way is another save), which saves the edited document as a new output and, with `order_item_id`, gives that item a revision naming it, only when the item prints the edit's source output (else 409 `order_refused`, refusal `item_output_moved`); 201 `{output_id, warnings}`. `POST /api/v1/plate-rules/check` (body `{source, ops, printer_model?}`) runs `plate_edit_check` and answers 200 `{warnings}`, writing nothing. Each runs one attempt with a 300 s timeout. Refusals, each with its `code`: the document read's above, 422 `invalid_input`, `slug_required`, `op_refused` and `server_owned_keys` (a body that sets `output_id` or `actor`), 404 `model_not_found` and `order_item_not_found`, 409 `order_refused` (with the order's `refusal`), 503 `edit_pending` (no answer in time: send it again with the same key). Python has no handler for these paths |
 | `customer-merge` | Public, class `api` (`internal/customers`, #8701): `GET /api/v1/customers/{id}/duplicates`, the customers not archived that share an email contact with it, and `POST /api/v1/customers/{id}/merge` `{from_customer_id}`, which moves that customer's orders, contacts, addresses and storefront accounts to `{id}` in one transaction, writes each moved order's `order.customer_set` row, archives it with `merged_into`, and after the commit publishes `order.changed` per moved order. The package comment has the locks. A merge sent again after it ran answers `already_merged`. Python has no handler for either path, so the customer page's merge offer is shown only where core serves the area |
 | `print-groups` | Public, class `api` (`internal/printgroups`, #9561): `GET /api/v1/print-groups?by=file\|family`, the print history grouped into stacks with each group's counts, `GET /api/v1/print-groups/{key}/copies`, one stack's copies, and `GET /api/v1/print-groups/{key}/slot-spools`, the spools a file's prints used by slot (#9876), all from ScadBuddy's own print records with no call to Bambuddy ("Print groups"). Python has no handler for these paths |
 | `prints-list` | Public, class `api` (`internal/printgroups/prints.go`, #10002): `GET /api/v1/prints`, the flat History list as Python's `PrintPage`, from the same read as `print-groups`, with no call to Bambuddy ("Print groups"). Python's handler for the path stays; without the area the path goes on to it |
 | `printer-rack-usage` | Public, class `api` (`internal/rackusage`, #10307): `GET /api/v1/printers/{printer_id}/rack-usage`, what each hotend on a registry printer's rack has printed, from ScadBuddy's own stored LAN report, with no call to Bambuddy ("Printer rack usage"). Python has no handler for the path |
 | `library-search` | Public, class `api` (`internal/librarysearch`, #7336): `GET /api/v1/library/search`, the native library's files ranked by name, folder path, model and the model's tags, with typo matches by pg_trgm, filters and a cursor ("Library search"). Python has no handler for the path |
+| `filament-use-costs` | Public, class `api` (`internal/usecost`, #10757): `POST /api/v1/filament/use-costs` `{uses: [{spool, grams}]}`, 1 to `UsesMax` uses, each an SB spool's number and a plain decimal of grams, priced by `internal/costing`'s use query: `{currency, minor_exponent, total, unpriced, uses: [{spool, grams, cost_per_kg, cost, source}]}`. A number no spool has is `source` `missing`. The print dialog's footer shows the slice's cost from it. Python has no handler for the path |
+| `settings-catalogue` | Public, class `api` (`internal/settingscatalogue`, #6273): `GET /api/v1/print/settings-catalogue` (`q`, `section`, `scope`, `limit`), Bambu Studio's slicer settings at the pinned release, from the embedded `settings-catalogue.json` with no database read ("Settings catalogue"). Python has no handler for the path |
 | `print-recordings` | Public, class `api` (`internal/printrecordings`, #7329): `GET /api/v1/prints/recordings` (`printer_id`, `link` `<kind>:<ref>`, `limit` 50 by default and 200 at most, `cursor`; `{items, next_cursor}`, newest first), `GET` and `DELETE /api/v1/prints/recordings/{recording_id}` (404 `recording_not_found`), `POST …/{recording_id}/video` (the produce, 409 `recording_open`), `GET …/{recording_id}/index.m3u8` and `GET /api/v1/prints/footage/{printer_id}/index.m3u8` (HLS playlists of the recorder's segments), and `GET /api/v1/prints/footage/{printer_id}` (the spans with footage). The playlists' segment URLs are signed by the recorders' activity `camera_presign` on the Temporal queue `camera` (`SCADBUDDY_TEMPORAL_TASK_QUEUE_CAMERA`), its request and answer sealed under `SCADBUDDY_CAMERA_PRESIGN_KEY` (`seal.go`), so the playlists need `SCADBUDDY_TEMPORAL_ADDRESS` and that key and answer 503 `footage_not_configured` without either. `POST …/{recording_id}/video.mp4` (#10490, `export.go`) is the video as one MP4: the recorders' activity `camera_export` on the same queue, sealed the same way, remuxes the segments into the camera bucket once per set of segments and signs a GET of it; it answers 200 `{url, expires_at, bytes, filename}`, 202 `{status: building}` while the file is made, 409 `recording_open` while the video may still grow, 404 `no_footage` and 422 `video_too_long`, and 503 without that Temporal and key; a key shorter than 32 characters stops core's start. With the same Temporal address and key, the area also runs the camera footage's retention ("Camera footage retention (#7333)"). `POST …/{recording_id}/timelapse` (#7331, `timelapse.go`; body `{again}`, optional) stores a new run id (`timelapse_run_id`) unless a run is pending or running, then starts or joins the workflow `PrintTimelapse` (`print-timelapse-<recording id>-<run id>`) on core's library-run worker and answers 202 with the recording (`timelapse_status` `pending`), or 200 with it when its timelapse is `done` and `again` is not set; 409 `recording_open`, 422 `no_layers`, 503 `timelapse_not_configured` or `timelapse_not_started`. The workflow's steps: `print_timelapse_plan`, `print_timelapse_make` (the plan rebuilt from the database and checked, then the recorders' `camera_timelapse`, sealed the same way; core keeps the file as the blob `attachment-<sha256>` and records it on the recording's row), the API's `print_timelapse_attach` on the library queue, then `print_timelapse_done`, which publishes `print.timelapse.produced`. Each step takes only the recording's id and the run's id: the plan moves only that run's `pending` timelapse of a kept recording to `running`, the make, attach and done steps read the file from the row and write nothing unless `timelapse_status` is `running` under that run, and `print_timelapse_failed` marks only that run's `pending` or `running` timelapse failed (`docs/security/trust-boundaries.md`, "Activity inputs are untrusted"). `GET /api/v1/printers/{printer_id}/camera/still` (#9925, `still.go`) is the printer's newest camera still `{name, mediaType, taken_at}` (404 `no_still`); `POST` on that path starts or joins core's activity `camera_still_keep` on the library-run worker (the recorders' `camera_still`, sealed the same way, on the printer's newest segment; core keeps the JPEG as the blob `camera_still-<sha256>` and a `camera_stills` row) and answers 200 with the still, 202 `{status: making}`, 409 `no_footage` or 503 `still_not_configured`, `still_failed`; `GET …/camera/stills/{name}` serves the JPEG of one of that printer's stills. Core also asks for a still when a task opens with a `camera` block (`WatchTaskStills`). Python has no handler for these paths (`docs/features/printer-cameras.md` "Print recordings", "Playback and rewind", "Camera stills") |
 | `relay-lease` | Caller `camera-relay` (`callerPackages`): `POST /api/v1/internal/crud/camera-relay/lease` `{holder, address, action}` (`internal/camerarelay`, #8717): the camera relays' one lease, table `camera_relay_leases`, `LeaseSeconds` from the database's clock. `acquire` takes it when it is free, expired or the holder's (so it also renews); the holder's acquire writes only once less than `RenewBelow` is left or its address moved, and answers from a read otherwise, as does another relay's acquire of a live lease; `release` deletes the holder's. The answer is `{held, holder, address, expires_at, expires_in}`, `expires_in` the seconds left by the database's clock. Python has no handler for it |
 | `invoice-files` † | Caller `intake`: `POST /api/v1/internal/crud/intake/invoice-files/{invoice_id}/read` `{sha256}` (`internal/invoicefiles`, #8774): a presigned GET of the invoice's file for 5 minutes, `{url, size, sha256, media_type}` (`test-fixtures/inventory/invoice-text-wire.json` `file_read`), over the blob store in process. The size and SHA-256 are the blob row's (`blobstore.Blobs.Ref`). Refusals, each code in the problem's `reason`: 404 `invoice_not_found`, 404 `invoice_file_not_found` (no file, or no blob row), 409 `file_changed` (the file is not that SHA-256), 409 `store_not_s3` (a store or a row that is not S3, or S3 settings not fully set; the detail says which). The URL is in the answer's body only; the route logs nothing. The intake worker's other routes are Python's (`api/crud_intake.py`); Python has no handler for this one |
@@ -1358,11 +1361,17 @@ the area off, Python has no such route (404).
 A body with a `read_id` that is not null (#8244) names a paired device's read in place of `uid`, `tag_type`,
 `records` and `mifare_blocks` (with any of them not null, or a `records` that is not empty, it is a 422 `device_read_invalid`, as is a photo read). Core loads the
 read (`devices.Store.OwnRead`: a read of a device the caller does not own is a 404
-`read_not_found`, with `code`, as a read that is not there), reads its `tag_dump` blob, and takes the dump's
+`read_not_found`, with `code`, as a read that is not there). A delegate service (#9079) names the
+person it reads for in `on_behalf_of`, as the device routes take it, and core loads the read with
+`devices.Store.DelegatedRead`: a service with no delegation grant is a 403 `no_delegation`, and a read
+whose call the service did not make as its caller kind for that person, or whose device is not that
+person's, is the same 404. `on_behalf_of` from a person, from a service with no `read_id`, or a
+service's `read_id` with no `on_behalf_of`, is a 422 `device_read_invalid`; Python never gets it. Core
+then reads the read's `tag_dump` blob, and takes the dump's
 UID, its tech as `tag_type` (cut to 32 bytes, on a whole character), and its blocks as `mifare_blocks`. A dump
 that is no MIFARE Classic 1K read (no block, a UID that is not 4 bytes, or blocks past 63) gives
 a UID-only read with the dump's records instead. Then it decodes the read as an inline one. The
-history row's source is `app`, and its `device_read_id` names the read. The history row holds the
+history row's source is `app` (`agent` for a service's), and its `device_read_id` names the read. The history row holds the
 read's blob as (`tag_read`, its id), so the bytes outlive the call's retention (#8251). Only the history row is
 idempotent: a second post of the same read answers the first row's `tag_read_id` and writes no
 second row, but the rest runs again (Python's answer and last-seen mark, the tag's update), and
@@ -1709,6 +1718,38 @@ Bambuddy's status, and stays.
 - A printer with no stored report, or whose report has no rack id, lists no hotends. An id
   that is no UUID is a 422; one the registry does not hold is 404 `printer_not_found`.
 
+## Settings catalogue (#6273)
+
+Area `settings-catalogue` (`internal/settingscatalogue`) answers
+`GET /api/v1/print/settings-catalogue` from `settings-catalogue.json`, which the package
+generates from Bambu Studio's source at the release the root `Dockerfile` pins and embeds
+(how to regenerate it: `tools/go/CLAUDE.md`, "The settings catalogue"). It reads no database.
+The answer is `{version, source, total, items}`: the release, its source tree's URL, how many
+settings matched, and the first `limit` of them.
+
+| Parameter | What |
+|---|---|
+| `q` | At most `QueryMax` characters. Each word must be in the key, label, page, group or tooltip (case ignored); none matches every setting. A key equal to `q` (spaces read as `_`) comes first, then keys and labels that hold it whole |
+| `section` | A page or a group of the process tab, whole, case ignored |
+| `scope` | `print`, `object`, `region`, `filament`, `machine`, or `process` (the first three). Another value is a 422 |
+| `limit` | `LimitDefault` by default, 1 to `LimitMax` |
+
+Each item is `{key, label, tooltip, type, unit, min, max, enum_values, enum_labels, mode,
+page, group, order, wiki, scope}`:
+
+- `type` is the option type's name less `co`, in snake case (`coFloatOrPercent` is
+  `float_or_percent`); `unit` is its `sidetext`; `mode` is `simple`, `advanced` or `develop`
+  (`simple` when the definition sets none, as `ConfigOptionDef` defaults).
+- `page`, `group`, `order` and `wiki` are the key's first place in `TabPrint::build`: the
+  page and group it is under, its position, and the wiki path the tab passes with it (or the
+  `label_path` of the line it is on). They are null for a key the process tab does not show.
+- `scope`: a key of `Preset.cpp` `s_Preset_print_options` is `object` when
+  `PrintObjectConfig` holds it, `region` when `PrintRegionConfig` does, else `print`; else
+  `filament` for `s_Preset_filament_options`, `machine` for the printer's keys
+  (`Preset::printer_options`); null for a key no preset lists.
+- `Catalogue.CheckValue` says what is wrong with a value as a warning text (an unknown key,
+  another type, outside the range, an enum value not listed), and never refuses one.
+
 ## Library search (#7336)
 
 Area `library-search` (`internal/librarysearch`) answers `GET /api/v1/library/search` for a
@@ -1749,7 +1790,8 @@ Area `devices` (`internal/devices`, design `docs/superpowers/specs/2026-11-27-de
 pairs the phone app to a person as a device, and lets pages, flows and the assistant call its four
 methods: `nfc.read`, `nfc.write`, `code.scan` and `camera.capture`. There are no others. Python has
 no such routes. The tables are `devices`, `device_pairings`, `device_tokens`, `device_calls` and
-`device_reads` (`20261127T0803Z_devices`).
+`device_reads` (`20261127T0803Z_devices`), and `device_renewals` with `devices.public_key`
+(`20261219T1626Z_device_renewal`, "Token renewal" below).
 
 | Setting | Default | What |
 |---|---|---|
@@ -1766,7 +1808,9 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | Route | Who | Body | Answer |
 |---|---|---|---|
 | `POST /api/v1/devices/pairings` | person | none | `{code_url, expires_at}`: `code_url` is `https://<request host>/api/v1/devices/pairings/<code>/claim` (`http` for a loopback host). The code is 16 random bytes, single-use, 10 minutes; only its SHA-256 is stored. The page shows `scadbuddy://pair?url=<code_url>` |
-| `POST /api/v1/devices/pairings/{code}/claim` | the app (the code is its credential) | `{name, model?, app_version?, capabilities}` | `{device_id, token, expires_at, hard_cap_at}`. An unknown code is 401, one spent or expired 410 `code_gone`, a capability not of the four 422; none makes a device. The token is `sbdev_` and 32 random bytes; only its SHA-256 is stored |
+| `POST /api/v1/devices/pairings/{code}/claim` | the app (the code is its credential) | `{name, model?, app_version?, capabilities, public_key?}` | `{device_id, token, expires_at, hard_cap_at, renewable}`. An unknown code is 401, one spent or expired 410 `code_gone`, a capability not of the four 422, a `public_key` that is not an ECDSA P-384 SubjectPublicKeyInfo (DER, standard base64) 422; none makes a device. The token is `sbdev_` and 32 random bytes; only its SHA-256 is stored. `renewable` is true when core kept the key ("Token renewal" below) |
+| `POST /api/v1/devices/renewal-challenge` | the device, with its token even after its idle hour | none | `{challenge, expires_at}` ("Token renewal" below). 401 `device_unauthorized` for a token that is unknown, revoked, of a revoked device or past its hard cap; 403 `no_renewal_key` for a device paired with no key; 429 `renewal_rate_limited` (with `Retry-After`) past `ChallengesPerHour` challenges of the token in an hour; 503 `renewal_unavailable` before the migration |
+| `POST /api/v1/devices/renewal` | the device, with the token it asked the challenge with | `{challenge, signature}` | `{token, expires_at, hard_cap_at}`: a new token, the device's other tokens stopped. The 401, 403 and 503 of the challenge; 401 `renewal_refused` for a challenge that is not this token's or a signature that does not verify, 410 `challenge_gone` for one spent or expired |
 | `GET /api/v1/devices[?on_behalf_of=]` | person, assistant, flow | a delegate service names the person in `on_behalf_of` (422 without it) | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, in_front, callable, expires_at, hard_cap_at, tasks_enabled, places}]}`: the caller's own (a delegate's: the named person's), not revoked, newest first. `online` is a request in the last 75 s (`last_seen_at`); `in_front` is a foreground heartbeat in the last 75 s (`front_at`), so a phone `online` but not `in_front` is listening behind and gets no call. `callable` is the call route's own rule (`Store.callable`): a call to a device whose `callable` is false is 409 `offline`, so a caller calls only a device whose `callable` is true (#8772). 403 `no_delegation` |
 | `DELETE /api/v1/devices/{id}` | person | | 204. The device and its tokens are revoked, its open calls end `offline` (their undecided approvals are `cancelled`, and an approved one not yet used is revoked), and `device.revoked` closes its socket on every pod |
 | `POST /api/v1/devices/heartbeat` | device | `{"foreground": bool}`, at most 1 KiB; an empty body is `true` (the app before #8574) | 204; any other non-empty body is 422. The app sends it every 30 s, in front or behind. `foreground: true` sets `devices.front_at` to now, `false` clears it; every heartbeat moves `last_seen_at` |
@@ -1842,6 +1886,27 @@ confirms it once it is approved. The confirm hashes the call's stored args again
 or the one before it) and refuses a mismatch (409 `approval_mismatch`, the call ends `denied`),
 then uses the approval once. A person's own call is
 sent at once: their click is the approval.
+
+### Token renewal (#10853)
+
+A token still dies after `SCADBUDDY_DEVICE_IDLE` unused, but a device paired with a key gets a
+new one by signing a challenge (`renew.go`; spec "Token renewal", the owner's decision of
+2026-12-19). The app makes the key in the Android Keystore, which never exports it, and sends its
+public half in the claim. The device asks `renewal-challenge` with its token, idle or not, and
+gets 32 random bytes (base64url) that expire in `ChallengeTTL` (2 minutes), bound to the device
+and that token. It signs `RenewalMessage`, `scadbuddy-device-renewal-v1\n<device id>\n<challenge>`
+in UTF-8, with ECDSA P-384 over SHA-384 (an ASN.1 signature, standard base64), and posts it to
+`renewal` with the same token. The device's row is locked first, as a revoke locks it. Core checks
+that the device and the token are not revoked and the token is before its hard cap, then the
+challenge, then the signature. The first try spends the challenge, whatever its outcome
+(`device_renewals.outcome` `renewed` or `refused`, which records each renewal). A renewal stops the
+device's other live tokens, so a renewal whose answer was lost can be tried again with the token
+the app holds, and answers a token whose hard cap is the old one's: a renewal never moves it. A
+challenge asked with a token counts against that token's `ChallengesPerHour` (6). The rows of a
+device older than `SCADBUDDY_DEVICE_HARD_CAP` are deleted at its next challenge. Until the API has
+applied `20261219T1626Z_device_renewal` (`RenewalMigration`), a claim keeps no key and answers
+`renewable` false, and both renewal routes are 503 `renewal_unavailable`. A stolen token alone can
+ask for a challenge but not sign one, so it still dies after its idle hour.
 
 ### Retention (#8251)
 

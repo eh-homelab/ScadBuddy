@@ -41,6 +41,7 @@ function seeded(state: RenderCheck['state'] = 'open'): RenderCheck {
     detail: null,
     created_at: '2026-12-10T09:00:00.000000Z',
     checked_at: state === 'pending' ? null : '2026-12-10T09:00:05.000000Z',
+    older_analysis: false,
   }
 }
 
@@ -84,7 +85,8 @@ export const handlers = [
       enabled: true,
       check,
       plate: check?.plate ?? 1,
-      report: check && (check.state === 'pending' || check.state === 'failed') ? null : meshReport(output),
+      report:
+        check && (check.state === 'pending' || check.state === 'failed' || check.older_analysis) ? null : meshReport(output),
     }
     return HttpResponse.json(view)
   }),

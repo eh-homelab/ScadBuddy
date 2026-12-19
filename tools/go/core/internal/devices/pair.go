@@ -72,6 +72,9 @@ type Claimed struct {
 	Token     string    `json:"token"`
 	ExpiresAt crud.Time `json:"expires_at"`
 	HardCapAt crud.Time `json:"hard_cap_at"`
+	// Renewable says whether core keeps the claim's public_key, so the device may renew its
+	// token (renew.go): false when the claim sent none, or before RenewalMigration.
+	Renewable bool `json:"renewable"`
 }
 
 // claim spends a pairing code: the app's POST to the code's URL. The code is the credential:
@@ -81,7 +84,7 @@ func (s *Store) claim(r *http.Request) (any, error) {
 	if !codePattern.MatchString(code) {
 		return nil, unauthorized(ErrUnauthorized)
 	}
-	b, err := crud.ReadBody(r, "name", "model", "app_version", "capabilities")
+	b, err := crud.ReadBody(r, "name", "model", "app_version", "capabilities", "public_key")
 	if err != nil {
 		return nil, err
 	}
@@ -94,8 +97,24 @@ func (s *Store) claim(r *http.Request) (any, error) {
 			b.Fail([]string{"capabilities", strconv.Itoa(i)}, "not one of "+strings.Join(Methods, ", "))
 		}
 	}
+	var key []byte
+	if text := b.OptText("public_key", 1, publicKeyMax, nil); text != nil && b.Err() == nil {
+		if key, err = publicKey(*text); err != nil {
+			b.Fail([]string{"public_key"}, err.Error())
+		}
+	}
 	if err := b.Err(); err != nil {
 		return nil, err
+	}
+	// A core that starts before the API's RenewalMigration pairs the device without its key.
+	if key != nil {
+		applied, err := MigrationApplied(r.Context(), s.Pool, RenewalMigration)
+		if err != nil {
+			return nil, err
+		}
+		if !applied {
+			key = nil
+		}
 	}
 	slices.Sort(capabilities)
 	capabilities = slices.Compact(capabilities)
@@ -121,9 +140,15 @@ func (s *Store) claim(r *http.Request) (any, error) {
 		if spent != nil || !now.Before(expires) {
 			return gone
 		}
-		if err := tx.QueryRow(r.Context(), `INSERT INTO devices (owner, name, model, app_version, capabilities,
-			created_at, last_seen_at, front_at) VALUES ($1, $2, $3, $4, $5, $6, $6, $6) RETURNING id::text`,
-			owner, name, model, version, capabilities, now).Scan(&out.DeviceID); err != nil {
+		insert := `INSERT INTO devices (owner, name, model, app_version, capabilities,
+			created_at, last_seen_at, front_at) VALUES ($1, $2, $3, $4, $5, $6, $6, $6) RETURNING id::text`
+		args := []any{owner, name, model, version, capabilities, now}
+		if key != nil {
+			insert = `INSERT INTO devices (owner, name, model, app_version, capabilities,
+			created_at, last_seen_at, front_at, public_key) VALUES ($1, $2, $3, $4, $5, $6, $6, $6, $7) RETURNING id::text`
+			args = append(args, key)
+		}
+		if err := tx.QueryRow(r.Context(), insert, args...).Scan(&out.DeviceID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(r.Context(), `UPDATE device_pairings SET spent_at = $2, device_id = $3
@@ -137,6 +162,7 @@ func (s *Store) claim(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	out.Renewable = key != nil
 	return out, nil
 }
 

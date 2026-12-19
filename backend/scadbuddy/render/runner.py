@@ -97,6 +97,18 @@ class RenderTimeoutError(OpenSCADError):
     pass
 
 
+#: How a timed-out render's error begins (:class:`RenderTimeoutError`).
+TIMED_OUT = "openscad timed out after"
+#: How the error of a render that exited non-zero begins, before its exit code, which is
+#: negative when a signal killed it (:func:`exited_message`).
+EXITED = "openscad exited with"
+
+
+def exited_message(returncode: int) -> str:
+    """The error of a render that exited with ``returncode``."""
+    return f"{EXITED} {returncode}"
+
+
 class ExportRefusedError(OpenSCADError):
     """OpenSCAD logged an ``EXPORT-ERROR`` and exited 0 (#952); ``refusal`` is its text."""
 
@@ -513,7 +525,7 @@ async def _run_openscad(args: Sequence[str], *, cwd: Path, config: Config) -> Pr
         await process.wait()
         drain.cancel()
         raise RenderTimeoutError(
-            f"openscad timed out after {config.render_timeout:g}s",
+            f"{TIMED_OUT} {config.render_timeout:g}s",
             tail,
             diagnostics=collector.diagnostics,
             diagnostics_dropped=collector.dropped,
@@ -539,7 +551,7 @@ async def _run_openscad(args: Sequence[str], *, cwd: Path, config: Config) -> Pr
         )
     if returncode != 0:
         raise OpenSCADError(
-            f"openscad exited with {returncode}",
+            exited_message(returncode),
             tail,
             returncode,
             collector.diagnostics,

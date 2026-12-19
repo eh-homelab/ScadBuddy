@@ -443,16 +443,20 @@ export const getSpoolHistory = (id: string) => request<SpoolHistory>(`${BASE}/sp
 /** A weighing (`grams`: the filament left, without the empty spool) or a drying (`temp_c`, `hours`). */
 export const addSpoolEvent = (id: string, body: SpoolEventAdd) => request<SpoolEvent>(`${BASE}/spools/${seg(id)}/events`, json('POST', body))
 
-/** Whether a scale reading of a new, unused spool offers its insert an empty weight (#7280). Read it before the weighing. */
-export const insertWeightOffer = (spoolId: string, readingG: number) =>
-  request<InsertWeightCheck>(`${BASE}/spools/${seg(spoolId)}/insert-weight-offer?reading_g=${encodeURIComponent(String(readingG))}`)
+/**
+ * Whether a scale reading of a new, unused spool offers its insert an empty weight (#7280), or with `empty` a reading of a
+ * used-up spool (#7300). Read it before the weighing.
+ */
+export const insertWeightOffer = (spoolId: string, readingG: number, empty = false) =>
+  request<InsertWeightCheck>(`${BASE}/spools/${seg(spoolId)}/insert-weight-offer?reading_g=${encodeURIComponent(String(readingG))}${empty ? '&empty=true' : ''}`)
 
 /**
- * Accepts the offer: the insert's empty weight becomes the mean of its new-spool readings. Run it before the weighing.
- * `newEmptyWeightG` is the offer's weight; a mean that moved since is a 409 `insert_weight_changed` (#7450-2).
+ * Accepts the offer: the insert's empty weight becomes the mean of its new-spool readings, or with `empty` its empty
+ * spools' readings (#7300). Run it before the weighing. `newEmptyWeightG` is the offer's weight; a mean that moved since
+ * is a 409 `insert_weight_changed` (#7450-2).
  */
-export const acceptInsertWeight = (spoolId: string, readingG: number, newEmptyWeightG?: number) =>
-  request<InsertWeightAccepted>(`${BASE}/spools/${seg(spoolId)}/insert-weight`, json('POST', { reading_g: readingG, new_empty_weight_g: newEmptyWeightG }))
+export const acceptInsertWeight = (spoolId: string, readingG: number, newEmptyWeightG?: number, empty = false) =>
+  request<InsertWeightAccepted>(`${BASE}/spools/${seg(spoolId)}/insert-weight`, json('POST', { reading_g: readingG, new_empty_weight_g: newEmptyWeightG, ...(empty ? { empty } : {}) }))
 
 /**
  * `null` takes it out of every place. A full dry box is a 409 `box_full` naming `occupant_id`

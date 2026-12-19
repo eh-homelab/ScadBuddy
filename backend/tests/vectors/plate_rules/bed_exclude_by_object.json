@@ -1,0 +1,74 @@
+{
+  "about": "An object in the P1S's front-left cutout, by object.",
+  "input": {
+    "printer": "Bambu Lab P1S",
+    "clearances": {
+      "max_radius": 68.0,
+      "radius": 57.0,
+      "height_to_rod": 34.0,
+      "height_to_lid": 90.0,
+      "dist_to_rod": 33.0,
+      "nozzle_height": 4.2,
+      "printable_height": 250.0,
+      "bed_exclude": [
+        [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            18.0,
+            0.0
+          ],
+          [
+            18.0,
+            28.0
+          ],
+          [
+            0.0,
+            28.0
+          ]
+        ]
+      ],
+      "wrapping_exclude": []
+    },
+    "sequence": "by object",
+    "skirt_mm": 0.0,
+    "wrapping_detection": false,
+    "objects": [
+      {
+        "id": "a",
+        "hull": [
+          [
+            10,
+            10
+          ],
+          [
+            30,
+            10
+          ],
+          [
+            30,
+            30
+          ],
+          [
+            10,
+            30
+          ]
+        ],
+        "height": 10
+      }
+    ]
+  },
+  "expected": {
+    "obj_distance": 33.9,
+    "warnings": [
+      {
+        "rule": "bed_exclude",
+        "objects": [
+          "a"
+        ]
+      }
+    ]
+  }
+}

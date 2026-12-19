@@ -21,6 +21,9 @@ expect true  backend/tests/fixtures/pack-dir-vectors.json
 expect false backend/tests/fixturesx/a.json
 expect true  backend/tests/fixtures/event-stream-vectors.json
 expect true  go.work
+expect true  Dockerfile
+expect false tools-Dockerfile
+expect false backend/Dockerfile
 expect true  go.work.sum
 expect true  vendor/modules.txt
 expect true  scripts/generate-go-client.sh
@@ -34,6 +37,9 @@ expect true  .github/scripts/select-go.sh
 expect true  .github/scripts/select-go.test.sh
 expect true  .github/scripts/changed-paths.sh
 expect true  agent/test/fixtures/rate-limit-reset-vectors.json
+expect true  agent/test/fixtures/hosted-plugin-hash-vectors.json
+expect true  test-fixtures/plugin-package/hash/skills/hello/SKILL.md
+expect true  test-fixtures/plugin-package/vet-vectors.json
 expect true  backend/tests/fixtures/plugin-seal-vectors.json
 expect true  backend/tests/fixtures/workspace-seal-vectors.json
 expect true  backend/tests/fixtures/auth-vectors.json
@@ -66,7 +72,6 @@ expect true  backend/tests/fixtures/fetch-grant-vectors.json
 expect true  backend/tests/fixtures/assistant-cost-vectors.json
 expect false backend/tests/fixtures/assistant-cost-vectors.jsonx
 expect false agent/src/harness/credentialErrors.ts
-expect false Dockerfile
 expect false backend/scadbuddy/api/library_print.py
 expect false README.md
 expect false toolsy/go.mod

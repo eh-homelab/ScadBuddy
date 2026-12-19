@@ -144,8 +144,11 @@ CATALOGS: dict[str, CatalogSpec] = {
             # R-7280-3; `insert_weights.is_placeholder` is the same rule.
             "placeholder": "(empty_weight_basis = 'placeholder'"
             " OR ltrim(coalesce(note, '')) ILIKE 'placeholder weight%%')",
+            # #7300: the rows the weight is the mean of, by its basis (`insert_weights.BASIS`).
             "derived_count": "(SELECT count(*) FROM filament_insert_weight_readings r"
-            " WHERE r.insert_type_id = filament_insert_types.id)::int",
+            " WHERE r.insert_type_id = filament_insert_types.id AND r.kind ="
+            " CASE WHEN filament_insert_types.empty_weight_basis = 'weighed_empty'"
+            " THEN 'empty_spool' ELSE 'new_spool' END)::int",
         },
     ),
     "colours": CatalogSpec("filament_colours", m.ColourCreate, m.ColourPatch, m.Colour),

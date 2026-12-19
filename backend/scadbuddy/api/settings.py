@@ -310,6 +310,8 @@ class SettingsView(BaseModel):
     print_auto_import_skip_lan_printers: list[str] = Field(default_factory=list)
     #: #6868: whether an empty spool adds its type to the shopping list.
     filament_shopping_auto_add_empty: bool = True
+    #: #9437: whether a scale reading that leaves a spool finished archives it.
+    filament_auto_archive_empty: bool = True
     #: #7176: whether ScadBuddy's filament presets are mirrored to Bambuddy.
     filament_preset_mirror: bool = True
     #: #7156: off holds Bambuddy's auto-add of unknown RFID spools off.
@@ -638,6 +640,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         device_task_answers=stored.device_task_answers,
         print_auto_import_skip_lan_printers=stored.print_auto_import_skip_lan_printers or [],
         filament_shopping_auto_add_empty=stored.filament_shopping_auto_add_empty,
+        filament_auto_archive_empty=stored.filament_auto_archive_empty,
         filament_preset_mirror=stored.filament_preset_mirror,
         filament_auto_add_unknown_rfid=stored.filament_auto_add_unknown_rfid,
         filament_sync_pass_ttl_days=stored.filament_sync_pass_ttl_days,

@@ -14,7 +14,9 @@
     "on_date": "2026-11-20",
     "price": "50",
     "price_per_kg": "25",
+    "price_per_kg_rounded": false,
     "price_per_unit": "25",
+    "price_per_unit_rounded": false,
     "source": "manual"
   },
   "note": null,

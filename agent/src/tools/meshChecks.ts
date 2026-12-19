@@ -15,6 +15,8 @@ type Finding = { id: string; key: string; title: string; severity: string; statu
 type View = { enabled: boolean; plate: number; check?: Check | null; report?: { diagnostics: Finding[] } | null }
 
 const PENDING = 'the mesh check still runs; read get_output again for its findings'
+const OLDER =
+  'these counts are from an older analysis version, whose findings are not kept; the mesh is checked again, so read get_output again for its findings'
 const NOT_CHECKED = 'no mesh check of this output is recorded; run_analyzers checks it'
 const OFF = 'the background mesh check is off (setting render_mesh_check); run_analyzers checks an output'
 
@@ -25,6 +27,7 @@ export function meshCheckSummary(view: View) {
   return {
     state: check.state,
     ...(check.state === 'pending' ? { note: PENDING } : {}),
+    ...(check.older_analysis ? { older_analysis: true, note: OLDER } : {}),
     severity: check.severity ?? null,
     errors: check.errors,
     warnings: check.warnings,

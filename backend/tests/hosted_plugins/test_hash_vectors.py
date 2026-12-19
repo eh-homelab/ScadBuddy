@@ -25,3 +25,20 @@ def test_the_hash_is_the_typescript_one(case: dict[str, Any]) -> None:
     # Sorted as JavaScript sorts, so the key order is the vector's too.
     assert list(listed) == list(case["file_list"])
     assert content_hash(listed) == case["hash"]
+
+
+FIXTURE = Path(__file__).resolve().parents[3] / "test-fixtures" / "plugin-package"
+
+
+def test_the_shared_fixture_hashes_to_the_golden() -> None:
+    """``test-fixtures/plugin-package/hash/`` hashes to ``content-hash.txt`` here, in the
+    agent's ``hashTree`` (``agent/test/pluginPackageParity.test.ts``) and in the Go port
+    (``tools/go/pluginpkg``)."""
+    root = FIXTURE / "hash"
+    files = {
+        path.relative_to(root).as_posix(): (path.read_bytes(), bool(path.stat().st_mode & 0o111))
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+    golden = (FIXTURE / "content-hash.txt").read_text("utf-8").strip()
+    assert content_hash(file_list(files)) == golden

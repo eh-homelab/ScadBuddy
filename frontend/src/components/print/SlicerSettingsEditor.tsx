@@ -1,15 +1,25 @@
 import { useMemo, useState } from 'react'
+import { wikiUrl, type CatalogueSetting } from '../../api/settingsCatalogue'
 import type { FilamentSettings, SlotNeed } from '../../api/types'
 import { changedCount, filamentChangedCount, settingText, withText } from '../../lib/processOverrides'
+import { useSettingsCatalogue } from '../../lib/useSettingsCatalogue'
 import { Swatch } from './Swatch'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
 /** The most rows drawn at once: a process preset has hundreds of keys; a search narrows them. */
 export const SHOWN_ROWS = 200
+
+/** #6281 — said of a key Bambu Studio applies to the whole print only, on a list of one object's or part's settings. */
+export const WHOLE_PRINT_NOTE = 'Applies to the whole print only: Bambu Studio does not take it per object or part.'
+
+/** #6281 — the section filter's value for every section. */
+const ALL_SECTIONS = 'all'
 
 type Props<T extends Record<string, unknown>> = {
   /** Names the disclosure, its fields and its test ids. */
@@ -45,6 +55,8 @@ type Props<T extends Record<string, unknown>> = {
    * and its Reset. Every key when omitted.
    */
   only?: { keys: readonly string[]; note: string } | null
+  /** #6281 — the list sets one object's or part's settings: a key Bambu Studio applies to the whole print only says so. */
+  perPart?: boolean
   onChange: (next: T) => void
 }
 
@@ -53,8 +65,11 @@ type Props<T extends Record<string, unknown>> = {
  * Every key of the resolved process is listed with the value it prints with; a search
  * narrows them by key and "Changed only" shows what this print sets. A key the list lacks
  * is added by name. Only a key outside `only` is refused: a key the process preset has no
- * value for is sent with a note, and the slicer judges it. Bambu Studio's labels and sections are compiled
- * into its binary and are not in the image, so each row shows its key.
+ * value for is sent with a note, and the slicer judges it. #6281: with Bambu Studio's settings
+ * catalogue (`useSettingsCatalogue`), each row shows the key's label, tooltip, group, a link to
+ * its wiki page and a Develop badge, the rows are in Bambu Studio's order, a search also finds a
+ * key by its label, page or group, and the sections filter the rows. A key the catalogue lacks
+ * is listed and edited by its key.
  */
 export function SlicerSettingsEditor<T extends Record<string, unknown>>({
   id,
@@ -69,11 +84,14 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
   onOpen,
   example = 'skirt_loops',
   only = null,
+  perPart = false,
   onChange,
 }: Props<T>) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [changedOnly, setChangedOnly] = useState(false)
+  const [section, setSection] = useState(ALL_SECTIONS)
+  const catalogue = useSettingsCatalogue(open)
   const [newKey, setNewKey] = useState('')
   const [newValue, setNewValue] = useState('')
   /** A key `add` refused, said under the new key field until it is edited. */
@@ -88,12 +106,28 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
   const keys = useMemo(() => {
     const listed = Object.keys(baseline ?? {}).filter((key) => allowed === null || allowed.has(key))
     const all = new Set([...listed, ...set.map(([key]) => key)])
-    return [...all].sort((a, b) => a.localeCompare(b))
-  }, [baseline, set, allowed])
-  const needle = search.trim().toLowerCase()
-  const matching = keys.filter(
-    (key) => (!changedOnly || value?.[key] != null) && (needle === '' || key.toLowerCase().includes(needle)),
+    // Bambu Studio's order first, then each key the process tab does not show, by key.
+    const order = (key: string) => catalogue?.byKey.get(key)?.order ?? Infinity
+    return [...all].sort((a, b) => order(a) - order(b) || a.localeCompare(b))
+  }, [baseline, set, allowed, catalogue])
+  const sections = useMemo(
+    () => [...new Set(keys.flatMap((key) => catalogue?.byKey.get(key)?.page ?? []))],
+    [keys, catalogue],
   )
+  // A section the keys no longer have (another baseline was read) filters nothing, and the
+  // choice goes back to every section, so a later baseline that has it again does not filter.
+  // While a read is on its way (no baseline yet, `loading`) the choice stays (#10818); a
+  // baseline that stays null (none to read, or the read failed) resets it as any other (#10831).
+  if (!(baseline === null && loading) && section !== ALL_SECTIONS && !sections.includes(section)) setSection(ALL_SECTIONS)
+  const shownSection = sections.includes(section) ? section : ALL_SECTIONS
+  const words = search.trim().toLowerCase().split(/\s+/).filter((word) => word !== '')
+  const matching = keys.filter((key) => {
+    if (changedOnly && value?.[key] == null) return false
+    const setting = catalogue?.byKey.get(key)
+    if (shownSection !== ALL_SECTIONS && setting?.page !== shownSection) return false
+    const text = [key, setting?.label, setting?.page, setting?.group].join('\n').toLowerCase()
+    return words.every((word) => text.includes(word))
+  })
   const rows = matching.slice(0, SHOWN_ROWS)
   const changed = changedCount(value)
   const update = (key: string, text: string | null) => onChange(withText(value, key, text, baseline?.[key], partial))
@@ -130,8 +164,8 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
           <div className="flex flex-wrap items-center gap-3">
             <Input
               type="search"
-              aria-label="Search settings by key"
-              placeholder="Search by key"
+              aria-label="Search settings by name or key"
+              placeholder="Search by name or key"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               className="h-8 w-56"
@@ -149,6 +183,28 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
               </Label>
             </div>
           </div>
+          {sections.length > 0 && (
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              spacing={0}
+              value={shownSection}
+              onValueChange={(next) => setSection(next === '' ? ALL_SECTIONS : next)}
+              aria-label="Section"
+              className="flex-wrap"
+              data-testid={`${id}-sections`}
+            >
+              <ToggleGroupItem value={ALL_SECTIONS} className="text-xs">
+                All
+              </ToggleGroupItem>
+              {sections.map((page) => (
+                <ToggleGroupItem key={page} value={page} className="text-xs">
+                  {page}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          )}
           {loading && <p className="text-xs text-muted-foreground">Reading the process preset's settings…</p>}
           {unread && (
             <p className="text-xs text-muted-foreground" role="status">
@@ -167,14 +223,19 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
               const base = baseline?.[key]
               const known = baseline === null || key in baseline
               const outside = allowed !== null && !allowed.has(key)
+              const setting = catalogue?.byKey.get(key)
               const fieldId = `${id}-${key}`
               return (
                 <div key={key} role="listitem" className="grid gap-1 border-b px-2 py-1.5 last:border-b-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Label htmlFor={fieldId} className="min-w-0 flex-1 font-mono text-xs font-normal break-all">
-                      {key}
-                      {isSet && <span className="font-sans text-foreground"> · changed</span>}
-                    </Label>
+                    {setting ? (
+                      <SettingName setting={setting} fieldId={fieldId} isSet={isSet} />
+                    ) : (
+                      <Label htmlFor={fieldId} className="min-w-0 flex-1 font-mono text-xs font-normal break-all">
+                        {key}
+                        {isSet && <span className="font-sans text-foreground"> · changed</span>}
+                      </Label>
+                    )}
                     <Input
                       id={fieldId}
                       disabled={disabled}
@@ -206,8 +267,18 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
                       </Button>
                     )}
                   </div>
+                  {setting?.tooltip && (
+                    <p className="line-clamp-2 text-[11px] text-muted-foreground" title={setting.tooltip}>
+                      {setting.tooltip}
+                    </p>
+                  )}
                   {base !== undefined && (
                     <p className="text-[11px] text-muted-foreground">{`Process: ${settingText(base)}`}</p>
+                  )}
+                  {perPart && !outside && setting?.scope === 'print' && (
+                    <p className="text-[11px] text-warn" data-testid={`${fieldId}-whole-print`}>
+                      {WHOLE_PRINT_NOTE}
+                    </p>
                   )}
                   {outside && only && (
                     <p className="text-[11px] text-warn" data-testid={`${fieldId}-outside`}>
@@ -282,6 +353,50 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
         </div>
       </CollapsibleContent>
     </Collapsible>
+  )
+}
+
+/**
+ * #6281 — a catalogued key's name: Bambu Studio's label (the field's label), its key under it,
+ * the group it is in, a Develop badge for a key Bambu Studio shows only in Develop mode, and a
+ * link to its wiki page when the process tab gives it one.
+ */
+function SettingName({ setting, fieldId, isSet }: { setting: CatalogueSetting; fieldId: string; isSet: boolean }) {
+  return (
+    <div className="grid min-w-0 flex-1 gap-0.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <Label htmlFor={fieldId} className="text-xs font-medium">
+          {setting.label}
+          {isSet && <span className="font-normal text-foreground"> · changed</span>}
+        </Label>
+        {setting.mode === 'develop' && (
+          <Badge
+            variant="outline"
+            className="h-4 px-1.5 text-[10px] font-normal"
+            title="Bambu Studio shows this setting only in Develop mode."
+            data-testid={`${fieldId}-develop`}
+          >
+            Develop
+          </Badge>
+        )}
+        {setting.wiki !== null && (
+          <a
+            href={wikiUrl(setting.wiki)}
+            target="_blank"
+            rel="noreferrer"
+            className="text-[11px] text-primary underline-offset-2 hover:underline"
+            aria-label={`${setting.label} in the Bambu Lab wiki`}
+            data-testid={`${fieldId}-wiki`}
+          >
+            Wiki
+          </a>
+        )}
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        <span className="font-mono break-all">{setting.key}</span>
+        {setting.group !== null && <span>{` in ${setting.page} › ${setting.group}`}</span>}
+      </p>
+    </div>
   )
 }
 
