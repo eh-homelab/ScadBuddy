@@ -61,7 +61,7 @@ from scadbuddy.render.split import ColourPart, Paint, split_by_material
 #: row holds does (`RenderMainResult`, a piece's files), so no older row is read under
 #: the new meaning. A change to what `compile_scene` writes needs no bump: the source
 #: rendered is in the key (#3448).
-GEOMETRY_VERSION = 5
+GEOMETRY_VERSION = 6
 _HEX = re.compile(r"#[0-9A-Fa-f]{6}\b")
 #: A colour as `compile_scene` writes it, around each piece. A custom op's own
 #: ``color("#…")`` that equals a class is classed too: harmless, since the op's text is

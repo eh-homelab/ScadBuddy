@@ -1062,6 +1062,14 @@ async def test_a_failed_plate_keeps_its_warnings_and_missing_files(
 TRAY = ("Color 1", "#0047BB00", trimesh.creation.box(extents=(10, 10, 2)))
 WALL = ("Color 2", "#FF149300", trimesh.creation.box(extents=(2, 2, 6)))
 LID = ("Color 3", "#FFFFFF00", trimesh.creation.box(extents=(12, 12, 1)))
+#: A cube standing on the wall's top face.
+CAP = (
+    "Color 3",
+    "#FFFFFF00",
+    trimesh.creation.box(
+        extents=(2, 2, 2), transform=trimesh.transformations.translation_matrix((0, 0, 4))
+    ),
+)
 
 
 def _plate_of(extra_defines: object) -> int:
@@ -1272,7 +1280,10 @@ def _stage_openscad(
 
 
 STAGE_CASES = [
+    # The wall's solid is made from the whole less the tray's (#10745).
     pytest.param({0: [TRAY, WALL]}, None, frozenset({"#FF1493"}), id="one-plate"),
+    # Two colours with no solid, the cap on the wall: both keep the split mesh.
+    pytest.param({0: [TRAY, WALL, CAP]}, None, frozenset({"#FF1493", "#FFFFFF"}), id="split-kept"),
     pytest.param({0: [TRAY, WALL, LID], 1: [TRAY, WALL], 2: [LID]}, 2, frozenset(), id="plates"),
 ]
 
@@ -1410,7 +1421,9 @@ async def test_the_layout_round_trips_and_the_last_stage_works_from_it_alone(
         named = [source.file for plate in layout.sources for source in plate]
         assert all((work / name).is_file() for name in named)
         if plates is None:
-            assert {source.solid for source in layout.sources[0]} == {True, False}
+            assert {source.solid for source in layout.sources[0]} == (
+                {True, False} if len(hollow) > 1 else {True}
+            )
         else:
             assert named[0].startswith("plate-1/")
 

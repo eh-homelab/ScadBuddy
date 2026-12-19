@@ -102,6 +102,7 @@ document's claim and the code. These specs and docs were not changed in this PR.
 - `:888` one `<object>` per colour part / one assembly object per declared object with a
   component per colour (`backend/scadbuddy/render/bambu3mf.py:326-391`).
 - `:1299` one replica, `Recreate` / RollingUpdate with `maxSurge` ≥ 1 (`Dockerfile:1127-1129`).
+- §6.3 "The split mesh for that colour is used instead" / a colour whose wrapper render fails or is empty gets the whole model less the other colours' solids, and keeps the split mesh only when that cannot be made (`backend/scadbuddy/render/solids.py` `whole_less_others`, #10745).
 
 **Template-pipelines spec** (`…/2026-09-27-template-pipelines-design.md`)
 

@@ -67,7 +67,14 @@ from scadbuddy.render.job_models import PlateInfo as PlateInfo
 from scadbuddy.render.provenance import source_version
 from scadbuddy.render.runner import OpenSCADError, ProcessOutput, cached_schema, render_3mf
 from scadbuddy.render.schema import CustomizerSchema, ParamValue
-from scadbuddy.render.solids import STAGED_ASSET_PREFIX, render_solids, solid_file, solid_mesh
+from scadbuddy.render.solids import (
+    STAGED_ASSET_PREFIX,
+    render_solids,
+    solid_file,
+    solid_mesh,
+    whole_less_others,
+    write_solid,
+)
 from scadbuddy.render.split import ColourPart, Paint, group_shells, split_by_material
 from scadbuddy.render.thumbnail import PlateThumbnails, render_plate_thumbnails
 from scadbuddy.workflows.packing import GAP_MM
@@ -249,7 +256,8 @@ async def solid_parts(
     extra_defines: Sequence[str] = (),
 ) -> tuple[list[ColourPart], list[str]]:
     """The parts the 3MF is written from: one closed solid per colour where OpenSCAD can
-    give us one, the open split mesh where it cannot."""
+    give us one, else one made from the whole model less the other colours' solids
+    (`solids.whole_less_others`), else the open split mesh."""
     if any(part.material_index == UNCOLOURED_MATERIAL_INDEX for part in preview_parts):
         return list(preview_parts), [UNCOLOURED_WARNING]
     solids = await render_solids(
@@ -261,6 +269,16 @@ async def solid_parts(
         config=config,
         extra_defines=extra_defines,
     )
+    rendered = set(solids.meshes)
+    # Booleans over the whole model are CPU work: off the loop (#3788).
+    solids = await _thread_to_end(whole_less_others, preview_parts, solids)
+    for index, part in enumerate(preview_parts, start=1):
+        if part.colour in solids.meshes and part.colour not in rendered:
+            # The layout reads a solid part back from its wrapper render's file
+            # (`_part_sources`), which this colour's failed render never wrote.
+            await _thread_to_end(
+                write_solid, solid_file(work_dir, index), solids.meshes[part.colour], part.colour
+            )
     parts = [
         part if part.colour not in solids.meshes else replace(part, mesh=solids.meshes[part.colour])
         for part in preview_parts
