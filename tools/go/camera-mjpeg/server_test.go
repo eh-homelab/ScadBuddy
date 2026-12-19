@@ -397,16 +397,16 @@ func TestLoadChecksItsBounds(t *testing.T) {
 // add a viewer that would get the stopping feed's end.
 func TestAStoppingFeedTakesNoViewer(t *testing.T) {
 	r := newRig(t, testTiming, map[string]string{printerA: "ignore-term"})
-	f, release, err := r.hub.Join(printerA)
+	f, _, release, err := r.hub.Join(printerA)
 	if err != nil {
 		t.Fatal(err)
 	}
 	release()
 	eventually(t, "the linger to stop the feed", func() bool { return f.ctx.Err() != nil })
-	if f.add(testConfig().Viewers) {
+	if _, ok := f.add(testConfig().Viewers); ok {
 		t.Fatal("a stopping feed took a viewer")
 	}
-	next, release2, err := r.hub.Join(printerA)
+	next, _, release2, err := r.hub.Join(printerA)
 	if err != nil {
 		t.Fatalf("a viewer after the linger: %v", err)
 	}
@@ -422,24 +422,24 @@ func TestAStoppingTranscoderCountsAgainstThePrinters(t *testing.T) {
 	timing := testTiming
 	timing.Stop = 2 * time.Second
 	r := newRig(t, timing, map[string]string{printerA: "ignore-term"})
-	f, release, err := r.hub.Join(printerA)
+	f, _, release, err := r.hub.Join(printerA)
 	if err != nil {
 		t.Fatal(err)
 	}
 	release()
 	eventually(t, "the linger to stop the feed", func() bool { return f.ctx.Err() != nil })
-	_, releaseA, err := r.hub.Join(printerA)
+	_, _, releaseA, err := r.hub.Join(printerA)
 	if err != nil {
 		t.Fatalf("printer A again: %v", err)
 	}
 	defer releaseA()
-	if _, _, err := r.hub.Join(printerB); !errors.Is(err, ErrFull) {
+	if _, _, _, err := r.hub.Join(printerB); !errors.Is(err, ErrFull) {
 		t.Fatalf("printer B while A's old transcoder stops: %v, want ErrFull", err)
 	}
 	// The old transcoder leaves the count only once its process has exited.
 	eventually(t, "the old transcoder to end", func() bool { return r.hub.Transcoding() == 1 })
 	eventually(t, "printer B to be taken", func() bool {
-		_, releaseB, err := r.hub.Join(printerB)
+		_, _, releaseB, err := r.hub.Join(printerB)
 		if err == nil {
 			releaseB()
 		}

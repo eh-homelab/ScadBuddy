@@ -85,7 +85,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusNotFound, "no such printer path", nil)
 		return
 	}
-	feed, release, err := s.Hub.Join(printer)
+	feed, since, release, err := s.Hub.Join(printer)
 	switch {
 	case errors.Is(err, ErrBusy):
 		refuse(w, http.StatusTooManyRequests, err.Error(), map[string]string{"Retry-After": "5"})
@@ -101,7 +101,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	// answers 504 rather than its last frame.
 	first := time.NewTimer(s.Timing.FirstFrame)
 	defer first.Stop()
-	frame, seq, err := waitFrame(ctx, feed, feed.current(), first.C)
+	frame, seq, err := waitFrame(ctx, feed, since, first.C)
 	switch {
 	case ctx.Err() != nil:
 		return
