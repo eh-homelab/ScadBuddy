@@ -97,6 +97,10 @@ class RenderTimeoutError(OpenSCADError):
     pass
 
 
+#: How a timed-out render's error begins (:class:`RenderTimeoutError`).
+TIMED_OUT = "openscad timed out after"
+
+
 class ExportRefusedError(OpenSCADError):
     """OpenSCAD logged an ``EXPORT-ERROR`` and exited 0 (#952); ``refusal`` is its text."""
 
@@ -513,7 +517,7 @@ async def _run_openscad(args: Sequence[str], *, cwd: Path, config: Config) -> Pr
         await process.wait()
         drain.cancel()
         raise RenderTimeoutError(
-            f"openscad timed out after {config.render_timeout:g}s",
+            f"{TIMED_OUT} {config.render_timeout:g}s",
             tail,
             diagnostics=collector.diagnostics,
             diagnostics_dropped=collector.dropped,

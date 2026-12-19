@@ -71,7 +71,8 @@ from scadbuddy.render.plate import (
     fit_problem,
     overshoots,
 )
-from scadbuddy.render.solids import SPLIT_FALLBACK, WHOLE_TOO_LARGE
+from scadbuddy.render.runner import TIMED_OUT
+from scadbuddy.render.solids import EMPTY_SOLID, NO_SOLID, SPLIT_FALLBACK, WHOLE_TOO_LARGE
 
 #: Located edges a mesh diagnostic carries per part; the counts are always complete.
 MAX_EDGES_PER_DIAGNOSTIC = 100
@@ -434,16 +435,46 @@ _NOT_CHECKED = {
         "close within 2 mm, and what stands on it there floats; {fix}"
     ),
 }
-#: What gives a split part a closed one. A render again can pass where a colour's
-#: OpenSCAD render timed out on a busy machine. A model past `render/solids.py`
-#: `WHOLE_LESS_OTHERS_MAX_TRIANGLES` (its warning says `WHOLE_TOO_LARGE`) is past it on
-#: every render, so there the note asks for less detail.
+#: What gives a split part a closed one, by why the render kept its split mesh
+#: (`_fix_for`). A render again can pass where a colour's OpenSCAD render timed out on a
+#: busy machine, and is the advice when the render's warning gives no reason. A model past
+#: `render/solids.py` `WHOLE_LESS_OTHERS_MAX_TRIANGLES` (its warning says
+#: `WHOLE_TOO_LARGE`) is past it on every render, so there the note asks for less detail.
+#: An OpenSCAD error other than a timeout, and an empty solid, come back on every render
+#: of the same source and values (#10752).
 _RENDER_AGAIN = "render the model again for a closed part"
 _LESS_DETAIL = (
     "a render again stays past the same triangle bound, so lower the model's detail "
     "($fn or a resolution parameter) or split the model into smaller ones for a closed part"
 )
+_FIX_ERROR = (
+    "a render again fails the same way, so fix the OpenSCAD error named for the colour in "
+    "the model's source for a closed part"
+)
+_NO_GEOMETRY = (
+    "a render again gives the same, as the colour made no geometry of its own when rendered "
+    "alone; check how the model's source applies that colour for a closed part"
+)
+#: The order the fixes are said in when split parts have different reasons.
+_FIXES = (_LESS_DETAIL, _FIX_ERROR, _NO_GEOMETRY, _RENDER_AGAIN)
 _TOO_LARGE_HEAD = WHOLE_TOO_LARGE.partition("{")[0]
+_NO_SOLID_HEAD = NO_SOLID.partition("{")[0]
+_TIMED_OUT_HEAD = _NO_SOLID_HEAD + TIMED_OUT
+
+
+def _fix_for(why: str | None) -> str:
+    """What gives a split part a closed one, from why the render kept its split mesh."""
+    if why is None:
+        return _RENDER_AGAIN
+    if _TOO_LARGE_HEAD in why:
+        return _LESS_DETAIL
+    if why.startswith(_TIMED_OUT_HEAD):
+        return _RENDER_AGAIN
+    if why.startswith(_NO_SOLID_HEAD):
+        return _FIX_ERROR
+    if why.startswith(EMPTY_SOLID):
+        return _NO_GEOMETRY
+    return _RENDER_AGAIN
 
 
 def _split_parts(geometry: GeometryAnalysis) -> list[PartGeometry]:
@@ -473,16 +504,16 @@ def _skipped_why(geometry: GeometryAnalysis, warnings: Sequence[str]) -> str | N
     if not split:
         return None
     named = []
-    too_large = False
+    fixes = set()
     for part in split:
         why = _split_why(part.colour, warnings)
-        too_large = too_large or (why is not None and _TOO_LARGE_HEAD in why)
+        fixes.add(_fix_for(why))
         named.append(
             f"part {part.part} ({part.colour}: {why})"
             if why
             else f"part {part.part} ({part.colour})"
         )
-    fix = _LESS_DETAIL if too_large else _RENDER_AGAIN
+    fix = "; ".join(fix for fix in _FIXES if fix in fixes)
     return _NOT_CHECKED[skipped].format(parts=", ".join(named), fix=fix)
 
 

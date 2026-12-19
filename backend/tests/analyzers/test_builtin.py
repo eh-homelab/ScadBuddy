@@ -40,7 +40,7 @@ from scadbuddy.render.bambu3mf import (
 )
 from scadbuddy.render.geometry import GeometryAnalysis, analyze_geometry
 from scadbuddy.render.plate import PlateFitError, PlateGeometry, plate_for
-from scadbuddy.render.solids import SPLIT_FALLBACK
+from scadbuddy.render.solids import EMPTY_SOLID, SPLIT_FALLBACK
 from scadbuddy.render.split import ColourPart
 from tests.analyzers.conftest import (
     basic_slot,
@@ -401,6 +401,75 @@ def test_a_split_part_whose_own_render_timed_out_is_told_to_render_again() -> No
 
     assert "render the model again" in found.message
     assert "lower the model's detail" not in found.message
+
+
+_SPLIT_COLOURS = ("#FF0000", "#00FF00", "#0000FF")
+
+
+def _split_note(warnings: list[str], *meshes: trimesh.Trimesh) -> str:
+    """SB1005's note for ``meshes`` as split parts of colours of their own, with the
+    render's ``warnings``; a ``{colour}`` in a warning names the matching part's colour."""
+    geometry = analyze_geometry(
+        [
+            part(mesh, colour=colour, index=index)
+            for index, (mesh, colour) in enumerate(zip(meshes, _SPLIT_COLOURS, strict=False), 1)
+        ]
+    )
+    geometry = geometry.model_copy(
+        update={
+            "floating_checked": False,
+            "floating_skipped": "open_part",
+            "parts": [
+                part.model_copy(update={"source": "split", "edges_checked": False})
+                for part in geometry.parts
+            ],
+        }
+    )
+    colours = [part.colour for part in geometry.parts]
+    meta = output(colours=colours).model_copy(
+        update={
+            "warnings": [
+                warning.format(colour=colour)
+                for warning, colour in zip(warnings, colours, strict=True)
+            ]
+        }
+    )
+    [found] = _run(FLOATING_STARTS, geometry=geometry, output=meta)
+    return found.message
+
+
+def test_a_split_part_whose_own_render_failed_is_told_to_fix_the_error() -> None:
+    """#10752: an OpenSCAD error comes back on every render of the same source."""
+    why = "no closed solid (openscad exited with code 1: Parser error)"
+    message = _split_note([f"{{colour}}: {why}; {SPLIT_FALLBACK}"], cube())
+
+    assert why in message
+    assert "fix the OpenSCAD error named for the colour in the model's source" in message
+    assert "render the model again" not in message
+
+
+def test_a_split_part_whose_own_solid_was_empty_is_told_the_colour_made_no_geometry() -> None:
+    """#10752: an empty solid is empty on every render of the same source."""
+    message = _split_note([f"{{colour}}: {EMPTY_SOLID}; {SPLIT_FALLBACK}"], cube())
+
+    assert "the colour made no geometry of its own when rendered alone" in message
+    assert "render the model again" not in message
+
+
+def test_split_parts_with_different_reasons_get_each_fix_once() -> None:
+    """#10752: each reason's fix, in a fixed order, once however many parts share it."""
+    timed_out = f"{{colour}}: no closed solid (openscad timed out after 120s); {SPLIT_FALLBACK}"
+    failed = f"{{colour}}: no closed solid (openscad exited with code 1); {SPLIT_FALLBACK}"
+    message = _split_note(
+        [timed_out, failed, timed_out],
+        cube(5),
+        cube(5, at=(10, 0, 0)),
+        cube(5, at=(20, 0, 0)),
+    )
+
+    assert message.count("render the model again") == 1
+    assert message.count("fix the OpenSCAD error") == 1
+    assert message.index("fix the OpenSCAD error") < message.index("render the model again")
 
 
 def test_a_split_part_beside_a_checked_open_part_still_gets_the_note() -> None:
