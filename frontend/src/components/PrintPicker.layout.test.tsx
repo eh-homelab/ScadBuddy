@@ -11,6 +11,7 @@ import { choose } from '../test/select'
 import { renderPage } from '../test/utils'
 import { SECTIONS_KEY } from './print/printSections'
 import { PrintPicker } from './PrintPicker'
+import { setUseCostsServed } from '../mocks/features/filamentUseCosts'
 
 // #6885 — the dialog's layout: one summary row in both modes (printer, nozzle, bed plate,
 // quality), Advanced's collapsible sections, the footer's estimate and blocking check, and
@@ -240,6 +241,55 @@ describe('PrintPicker · the footer (#6885)', () => {
     const footer = await screen.findByTestId('footer-estimate', {}, { timeout: 8000 })
     expect(within(footer).getByTestId('footer-time')).toHaveTextContent('30m')
     expect(within(footer).getByTestId('footer-grams')).toHaveTextContent('6.7 g')
+  })
+
+  it('shows the slice\'s filament cost at the chosen spools (#10757)', async () => {
+    let asked: unknown = null
+    server.events.on('request:start', async ({ request }) => {
+      if (request.url.endsWith('/filament/use-costs')) asked = await request.clone().json()
+    })
+    renderPicker()
+    await loaded()
+    const cost = await screen.findByTestId('footer-cost', {}, { timeout: 8000 })
+    // Each slot's grams at its chosen spool: 6.6 g at the mock's 25 per kg.
+    expect(asked).toEqual({
+      uses: [
+        { spool: 21, grams: '3.300' },
+        { spool: 27, grams: '3.300' },
+      ],
+    })
+    expect(cost).toHaveTextContent('$0.17')
+    expect(screen.queryByTestId('footer-cost-unpriced')).toBeNull()
+    server.events.removeAllListeners()
+  })
+
+  it('says how many slots have no price (#10757)', async () => {
+    server.use(
+      http.post('/api/v1/filament/use-costs', () =>
+        HttpResponse.json({ currency: 'USD', minor_exponent: 2, total: '0.1000', unpriced: 1, uses: [] }),
+      ),
+    )
+    renderPicker()
+    await loaded()
+    expect(await screen.findByTestId('footer-cost-unpriced', {}, { timeout: 8000 })).toHaveTextContent(
+      '(1 slot has no price)',
+    )
+    expect(screen.getByTestId('footer-cost')).toHaveTextContent('$0.10')
+  })
+
+  it('shows no cost where core does not price uses (#10757)', async () => {
+    setUseCostsServed(false)
+    const answered = new Promise<void>((resolve) => {
+      server.events.on('response:mocked', ({ request }) => {
+        if (request.url.endsWith('/filament/use-costs')) resolve()
+      })
+    })
+    renderPicker()
+    await loaded()
+    await answered
+    await screen.findByTestId('footer-estimate', {}, { timeout: 8000 })
+    expect(screen.queryByTestId('footer-cost')).toBeNull()
+    server.events.removeAllListeners()
   })
 
   it('names the first check that holds Print', async () => {

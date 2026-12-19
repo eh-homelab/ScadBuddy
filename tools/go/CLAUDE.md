@@ -41,7 +41,8 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   `docs/inventory-model/`), `internal/temporalx` (core's Temporal client and worker settings)
   and `internal/history` (the subscriber that writes the property and parameter history from
   the event stream). `internal/costing` answers a filament's cost per kg from its spools
-  (the activity `inventory.Cost`), and `internal/pricebook` is the `price_book` subscriber
+  (the activity `inventory.Cost`, and the print dialog's `POST /api/v1/filament/use-costs`,
+  `internal/usecost`, #10757), and `internal/pricebook` is the `price_book` subscriber
   that runs Python's price book import through `internal/libraryrun` when spools, spool
   types or price settings change (#9301). The Temporal SDK (`go.temporal.io/sdk`, `go.temporal.io/api`) is vendored
   in the root `vendor/` like every Go dependency, so `go work vendor` follows a bump.
