@@ -9,11 +9,9 @@ the same Update, Temporal answers it once, and two decisions never share an Upda
 
 The row lives as long as the Update may have landed (#2247):
 
-- The harness refusing the Update is definite: the row is deleted. One exception is a
-  decision that a worker from before #7575 (an approval or a denial: #7588) sent first,
-  under the request id alone: it landed, so the row stays and the operation succeeds. The
-  other is a row that stands for an approval it replaced (below). When Temporal cannot say
-  whether either landed, the next rule's last sentence holds.
+- The harness refusing the Update is definite: the row is deleted. The one exception is
+  a row that stands for an approval it replaced (below). When Temporal cannot say whether
+  that one landed, the next rule's last sentence holds.
 - Any other failure (an RPC error, a deadline, the reply lost) is settled by asking
   Temporal for the Update by its id. Completed means it landed: the row stays and the
   operation succeeds. No such Update means it never landed: the row is deleted, so a
@@ -52,10 +50,8 @@ one landed. A replaced approval is not put back: the new decision stands (below)
 
 The harness resolves a call once, and an Update id is of one decision, so a late one is not
 taken for another's. For an answer that is the safety against a late Update: the script gets
-one answer, and the take-over's checks only keep the audit row right. An Update from before
-#7575 or #7588, under the request id alone, names no decision: it is taken for the one of
-the row, or for the one that the row's decision replaced. A denial is put back only for an
-Update of its own.
+one answer, and the take-over's checks only keep the audit row right. A denial is put back
+only for an Update of its own.
 
 An approval's Update says only yes or no. What the call may run is what the row says, its
 outcome, its input hash and its narrowed input: a gated body reads it (`flow_decision`; not
@@ -98,9 +94,8 @@ execution). For an approval, the person is then told "approved", and the new exe
 call does not run: no approval of it is on record.
 
 An approval that reached the run with no row on record lets nothing run either: a row undone
-because Temporal said that its Update never existed, a grant's approval withdrawn after its
-Update was sent, or a worker from before #7588 that deleted a row during the rollout. Each
-fails the call's step; none runs it.
+because Temporal said that its Update never existed, or a grant's approval withdrawn after
+its Update was sent. Each fails the call's step; none runs it.
 
 `task_answer` (#7364) is `flow_answer` for a prompt, whose call id is its task's id and
 whose answer is an object the route checked against the task's schema. Once the Update
@@ -114,7 +109,7 @@ import asyncio
 import base64
 import hmac
 import json
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol
@@ -638,16 +633,8 @@ def flow_kinds(
 
     async def decision_landed(checked: dict[str, Any], row: Decision) -> bool | None:
         """`landed` for the decision a row records, or for an approval that it replaced."""
-        # Before #7575 (an approval's: #7588) every Update id was the request id alone. A
-        # row that took another over says in `REPLACED` whether that id is one of them.
-        others = row.response.get(REPLACED, [row.request_id])
-        return await any_landed(checked, row, others)
-
-    async def any_landed(
-        checked: dict[str, Any], row: Decision, others: Iterable[str]
-    ) -> bool | None:
-        """`landed` for the row's own Update id or one of `others`."""
-        for update_id in (await decision_update_id(run_keys(), row), *others):
+        replaced = row.response.get(REPLACED, [])
+        for update_id in (await decision_update_id(run_keys(), row), *replaced):
             verdict = await landed(checked, update_id)
             if verdict is not False:
                 return verdict
@@ -743,12 +730,7 @@ def flow_kinds(
             before = list(held.response.get(REPLACED, []))
             if held.outcome == "approved":
                 before.append(await decision_update_id(run_keys(), held))
-                if REPLACED not in held.response:
-                    # A worker from before #7588 may have sent it so. Never a denial's:
-                    # under that id it is no approval.
-                    before.append(held.request_id)
             decision.response = {k: v for k, v in decision.response.items() if k != REPLACED}
-            # Always, empty too: the bare id is then known to be none of the row's.
             decision.response[REPLACED] = list(dict.fromkeys(before))
         if not await store.take_over_decision(decision, held=held, seen=seen):
             return None
@@ -760,9 +742,7 @@ def flow_kinds(
         if held.outcome == "approved":
             return False
         try:
-            # An Update under the request id alone may be an approval.
-            bare = [] if held.kind == "approval" else [held.request_id]
-            own = await any_landed(checked, held, bare)
+            own = await landed(checked, await decision_update_id(run_keys(), held))
             # `seen=None`: no operation matters, as `held` landed. `[]` would let any stop it.
             return own is True and await store.take_over_decision(held, held=decision, seen=None)
         except Exception:
@@ -821,13 +801,6 @@ def flow_kinds(
         if update_id is None:
             update_id = await decision_update_id(run_keys(), decision)
 
-        async def arrived() -> bool | None:
-            # After a take-over, an Update under the request id alone is the replaced one's:
-            # no matter when that is an approval, as the call does what the row says.
-            if replaced is None or decision.response.get(REPLACED):
-                return await decision_landed(checked, decision)
-            return await landed(checked, update_id)
-
         async def undo() -> None:
             if replaced is None or not await put_back(checked, decision, replaced):
                 await withdraw(decision)
@@ -837,7 +810,7 @@ def flow_kinds(
         except (CallbackResultError, ToolApprovalError) as err:
             resolved = err.error_type in ALREADY
             if resolved:
-                verdict = await arrived()
+                verdict = await decision_landed(checked, decision)
                 if verdict is None:
                     raise
                 if verdict:
@@ -849,7 +822,7 @@ def flow_kinds(
                 ) from None
             raise (taken() if resolved else _stale()) from None
         except BaseException as err:
-            verdict = await settle(arrived, err, undo)
+            verdict = await settle(lambda: decision_landed(checked, decision), err, undo)
             if verdict is True:
                 return
             if isinstance(err, RPCError) and err.status == RPCStatusCode.NOT_FOUND:

@@ -487,7 +487,7 @@ async def test_only_a_denial_is_put_back(store: FlowStore) -> None:
     approved, denied = approval_row(), approval_row(outcome="denied", input_hash=None)
     assert await store.record_decision(denied)
     assert not await store.take_over_decision(approved, held=denied, seen=None)
-    await store.delete_decision(denied.request_id)
+    await store.withdraw_decision(denied)
     assert await store.record_decision(approved)
     assert await store.take_over_decision(denied, held=approved, seen=None)
 
