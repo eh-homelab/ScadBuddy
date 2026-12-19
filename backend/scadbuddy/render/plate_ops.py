@@ -62,6 +62,8 @@ GAP_MM = 5.0
 MAX_COPIES = 100
 #: The most operations one list holds.
 MAX_OPS = 1000
+#: The largest number ``plate_document``'s id patterns take: nine digits.
+MAX_ID_NUMBER = 999_999_999
 #: The most objects and parts an edited document may hold, or the source's count when it
 #: holds more. The objects' bound is the default read budget's (`core/config.py`
 #: ``DEFAULT_READ_MAX_OBJECTS``), so the written file reads back within it.
@@ -81,6 +83,23 @@ def _distinct(ids: list[str]) -> list[str]:
 
 
 Ids = Annotated[list[str], Field(min_length=1), AfterValidator(_distinct)]
+
+
+def _xml_text(text: str) -> str:
+    """Refuses a character that XML 1.0 cannot hold: the 3MF writer quotes a value, but
+    quoting does not make such a character legal."""
+    for char in text:
+        code = ord(char)
+        if (
+            (code < 0x20 and char not in "\t\n\r")
+            or 0xD800 <= code <= 0xDFFF
+            or code in (0xFFFE, 0xFFFF)
+        ):
+            raise ValueError(f"U+{code:04X} cannot be written into a 3MF")
+    return text
+
+
+XmlText = Annotated[str, AfterValidator(_xml_text)]
 
 
 class Move(BaseModel):
@@ -179,13 +198,13 @@ class SetSettings(BaseModel):
 
     op: Literal["set_settings"]
     id: str
-    values: dict[str, str]
+    values: dict[XmlText, XmlText]
 
 
 class ClearSettings(BaseModel):
     op: Literal["clear_settings"]
     id: str
-    keys: Ids
+    keys: Annotated[list[XmlText], Field(min_length=1), AfterValidator(_distinct)]
 
 
 class Group(BaseModel):
@@ -193,7 +212,7 @@ class Group(BaseModel):
 
     op: Literal["group"]
     ids: Ids
-    name: str | None = None
+    name: XmlText | None = None
 
 
 class Ungroup(BaseModel):
@@ -243,7 +262,8 @@ PlateOp = Annotated[
 
 class PlateOpError(ValueError):
     """An operation that cannot apply to the document as the list has left it.
-    ``index`` is its place in the list."""
+    ``index`` is its place in the list; for a list past :data:`MAX_OPS` it is
+    :data:`MAX_OPS`, the place of the first operation past the cap."""
 
     def __init__(self, index: int, message: str) -> None:
         super().__init__(f"operation {index}: {message}")
@@ -413,7 +433,10 @@ class _Editor:
     def _give(self, prefix: str) -> str:
         pattern = re.compile(re.escape(prefix) + r"(\d+)")
         numbers = [int(m.group(1)) for given in self._given if (m := pattern.fullmatch(given))]
-        found = f"{prefix}{max(numbers, default=0) + 1}"
+        number = max(numbers, default=0) + 1
+        if number > MAX_ID_NUMBER:
+            raise _RefusedError(f"no {prefix} id is left past {prefix}{MAX_ID_NUMBER}")
+        found = f"{prefix}{number}"
         self._given.add(found)
         return found
 
@@ -581,7 +604,7 @@ class _Editor:
             plate.objects.insert(after, copy.id)
             self.copies.append(copy.id)
             after += 1
-            if copy.group is not None:
+            if copy.group is not None and copy.group in self.doc.groups:
                 self.doc.groups[copy.group].objects.append(copy.id)
 
     def _shell_faces(self, part: DocPart) -> list[np.ndarray]:
