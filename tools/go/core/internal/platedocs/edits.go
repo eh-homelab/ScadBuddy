@@ -151,7 +151,8 @@ func (e *editor) check(w http.ResponseWriter, r *http.Request) {
 }
 
 // editOutputID is the new output's id: 32 hex digits of the SHA-256 of the actor, the key
-// and the body's bytes.
+// and the body's bytes as sent. A resend must send the same bytes: the same JSON with its
+// keys in another order or other spacing is another body, so another save.
 func editOutputID(actor, key string, raw []byte) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x1f%s\x1f", actor, key)
