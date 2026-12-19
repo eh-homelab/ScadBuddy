@@ -160,7 +160,7 @@ from scadbuddy.library.outputs import (
     reap_orphan_holds,
 )
 from scadbuddy.library.plate_documents import plate_document_activity
-from scadbuddy.library.plate_edits import order_revision, plate_edit_activity
+from scadbuddy.library.plate_edits import order_revision, plate_edit_activities
 from scadbuddy.library.previews import sweep_work_dirs
 from scadbuddy.library.settings_store import (
     NATIVE_LIBRARY_NOT_READY,
@@ -2651,9 +2651,9 @@ def _library_activities(
             lambda: state.outputs,
             lambda: state.components.get(PRINT_LIBRARY).serving_native(),
         ),
-        # A plate edit saved as a new output (#6276), which core's plate-edits route will
-        # start through its workflow LibraryRun.
-        plate_edit_activity(
+        # A plate edit saved as a new output, and its check (#6276), which core's area
+        # plate-documents starts through its workflow LibraryRun.
+        *plate_edit_activities(
             lambda: state.outputs,
             lambda: state.components.get(PRINT_LIBRARY).serving_native(),
             lambda slug: state.catalogue.exists(slug),

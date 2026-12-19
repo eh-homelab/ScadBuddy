@@ -17,8 +17,10 @@ it); without one no order changes.
 A save sent again with the same output id answers that output and writes nothing, and adds
 no revision to an item that already names it. Every failure is a non-retryable
 `ApplicationError` whose ``type`` is one of `make_document`'s, :data:`SLUG_REQUIRED`,
-:data:`MODEL_NOT_FOUND`, :data:`OP_REFUSED`, :data:`ITEM_NOT_FOUND` or a lifecycle refusal's
-slug (`LifecycleError.slug`).
+:data:`MODEL_NOT_FOUND`, :data:`OP_REFUSED`, :data:`ITEM_NOT_FOUND`, :data:`ORDER_REFUSED`
+or :data:`INVALID_INPUT`.
+
+:data:`PLATE_CHECK_ACTIVITY` runs the same steps up to the warnings and writes nothing.
 """
 
 from __future__ import annotations
@@ -28,12 +30,13 @@ import io
 import tempfile
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 import numpy as np
 import trimesh
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
@@ -58,6 +61,7 @@ from scadbuddy.slicing.option_types import OPTION_TYPES
 from scadbuddy.store.content import ContentStore
 
 PLATE_EDIT_ACTIVITY: Final = "plate_edit_save"
+PLATE_CHECK_ACTIVITY: Final = "plate_edit_check"
 
 #: A library file's edit is filed under a template, and the body named none.
 SLUG_REQUIRED: Final = "slug_required"
@@ -67,6 +71,11 @@ MODEL_NOT_FOUND: Final = "model_not_found"
 OP_REFUSED: Final = "op_refused"
 #: No order item has the ``order_item_id`` the body names.
 ITEM_NOT_FOUND: Final = "order_item_not_found"
+#: The order refused the revision; the detail is the refusal's slug
+#: (`LifecycleError.slug`).
+ORDER_REFUSED: Final = "order_refused"
+#: The input is not an edit; the detail lists each fault's ``loc`` and ``msg``.
+INVALID_INPUT: Final = "invalid_input"
 
 #: The job id an edit's output records: it was written by no render job.
 JOB_PREFIX: Final = "plate-edit-"
@@ -118,12 +127,42 @@ class EditOutput(BaseModel):
     warnings: list[EditWarning]
 
 
+class CheckInput(BaseModel):
+    """What the check takes: an edit's source, operations and printer, and nothing to save."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: MakeInput
+    ops: list[PlateOp] = Field(max_length=MAX_OPS)
+    printer_model: str | None = Field(default=None, max_length=200)
+
+
+class CheckOutput(BaseModel):
+    warnings: list[EditWarning]
+
+
 #: Gives the order item a revision that names the output, unless it names it already.
 Revise = Callable[[str, str, str], Awaitable[None]]
 
 
-def _refused(type_: str, message: str) -> ApplicationError:
-    return ApplicationError(message, type=type_, non_retryable=True)
+def _refused(type_: str, message: str, *details: Any) -> ApplicationError:
+    return ApplicationError(message, *details, type=type_, non_retryable=True)
+
+
+def _parsed[Input: BaseModel](model: type[Input], raw: Any) -> Input:
+    """``raw`` as ``model``, else :data:`INVALID_INPUT` with each fault's ``loc`` and ``msg``
+    as the detail. The failure holds no input value: it goes to Temporal's history, the logs
+    and the Go problem."""
+    if not isinstance(raw, dict):
+        msg = "the input is not a JSON object"
+        raise _refused(INVALID_INPUT, msg, [{"loc": [], "msg": msg}])
+    try:
+        return model.model_validate(raw)
+    except ValidationError as error:
+        faults = error.errors(include_url=False, include_input=False)
+        listed = [{"loc": list(f["loc"]), "msg": f["msg"]} for f in faults]
+        message = "; ".join(f"{'.'.join(map(str, f['loc']))}: {f['msg']}" for f in listed)
+        raise _refused(INVALID_INPUT, message, listed) from None
 
 
 async def _read_document(content: ContentStore, key: str) -> tuple[PlateDocument, dict[str, bytes]]:
@@ -267,6 +306,57 @@ def _result(model: bytes, plates: int, root: Path, source_version: str) -> JobRe
     )
 
 
+@dataclass(frozen=True)
+class _Edited:
+    """A source's document with the operations applied, every mesh it names, and the
+    checks' warnings."""
+
+    document: PlateDocument
+    meshes: dict[str, bytes]
+    warnings: list[EditWarning]
+
+
+async def _edited(
+    source: MakeInput,
+    ops: list[PlateOp],
+    printer_model: str | None,
+    outputs: OutputStore,
+    native: Callable[[], Awaitable[NativeLibrary | None]],
+) -> _Edited:
+    # Refuses a source it cannot find or read, before anything else is read.
+    made = await make_document(source, outputs, native)
+    if source.output_id is not None:
+        assert outputs.bytes is not None  # make_document refuses an output with no store
+        content = outputs.bytes.content
+    else:
+        library = await native()
+        assert library is not None  # make_document refuses a file it cannot find
+        content = library.content
+    doc, meshes = await _read_document(content, made.key)
+    try:
+        applied = await asyncio.to_thread(
+            apply_ops, doc, ops, meshes=meshes, plate=plate_for(printer_model)
+        )
+    except PlateOpError as error:
+        raise _refused(OP_REFUSED, str(error)) from None
+    every = {**meshes, **applied.meshes}
+    warnings = [
+        *unknown_settings(ops),
+        *await asyncio.to_thread(rule_warnings, applied.document, every, printer_model),
+    ]
+    return _Edited(applied.document, every, warnings)
+
+
+async def check_edit(
+    body: CheckInput,
+    outputs: OutputStore,
+    native: Callable[[], Awaitable[NativeLibrary | None]],
+) -> CheckOutput:
+    """The warnings ``body``'s operations would save with; nothing is written."""
+    edited = await _edited(body.source, body.ops, body.printer_model, outputs, native)
+    return CheckOutput(warnings=edited.warnings)
+
+
 async def save_edit(
     body: EditInput,
     outputs: OutputStore,
@@ -284,37 +374,18 @@ async def save_edit(
             )
         if not await asyncio.to_thread(model_exists, body.slug):
             raise _refused(MODEL_NOT_FOUND, f"no model named {body.slug!r}")
-    # Refuses a source it cannot find or read, before anything else is read.
-    made = await make_document(source, outputs, native)
+    edited = await _edited(source, body.ops, body.printer_model, outputs, native)
     if source.output_id is not None:
         meta = await asyncio.to_thread(outputs.get, source.output_id)
         slug, source_version = meta.slug, meta.model_version or ""
-        assert outputs.bytes is not None  # make_document refuses an output with no store
-        content = outputs.bytes.content
     else:
         assert body.slug is not None
         slug, source_version = body.slug, ""
-        library = await native()
-        assert library is not None  # make_document refuses a file it cannot find
-        content = library.content
-    doc, meshes = await _read_document(content, made.key)
-    try:
-        applied = await asyncio.to_thread(
-            apply_ops, doc, body.ops, meshes=meshes, plate=plate_for(body.printer_model)
-        )
-    except PlateOpError as error:
-        raise _refused(OP_REFUSED, str(error)) from None
-    every = {**meshes, **applied.meshes}
-    edited = applied.document
-    warnings = [
-        *unknown_settings(body.ops),
-        *await asyncio.to_thread(rule_warnings, edited, every, body.printer_model),
-    ]
     if body.output_id not in await asyncio.to_thread(outputs.existing, [body.output_id]):
-        await _save(body, outputs, edited, every, slug, source_version)
+        await _save(body, outputs, edited.document, edited.meshes, slug, source_version)
     if body.order_item_id is not None:
         await revise(body.order_item_id, body.output_id, body.actor)
-    return EditOutput(output_id=body.output_id, warnings=warnings)
+    return EditOutput(output_id=body.output_id, warnings=edited.warnings)
 
 
 async def _save(
@@ -368,21 +439,29 @@ def order_revision(orders: OrdersComponent, payments: PaymentsComponent) -> Revi
                 ),
             )
         except LifecycleError as error:
-            raise _refused(error.slug, str(error)) from None
+            raise _refused(ORDER_REFUSED, str(error), error.slug) from None
 
     return revise
 
 
-def plate_edit_activity(
+def plate_edit_activities(
     outputs: Callable[[], OutputStore],
     native: Callable[[], Awaitable[NativeLibrary | None]],
     model_exists: Callable[[str], bool],
     revise: Callable[[], Revise],
-) -> Callable[..., object]:
-    """``plate_edit_save`` for the ``library`` worker (`main._library_activities`)."""
+) -> list[Callable[..., object]]:
+    """``plate_edit_save`` and ``plate_edit_check`` for the ``library`` worker
+    (`main._library_activities`), which core's area plate-documents starts through its
+    workflow LibraryRun. Each takes one JSON object and checks it in its body, so a bad
+    input is a non-retryable :data:`INVALID_INPUT`, never a decode failure."""
 
     @activity.defn(name=PLATE_EDIT_ACTIVITY)
-    async def plate_edit_save(body: EditInput) -> EditOutput:
+    async def plate_edit_save(raw: Any) -> EditOutput:
+        body = _parsed(EditInput, raw)
         return await save_edit(body, outputs(), native, model_exists, revise())
 
-    return plate_edit_save
+    @activity.defn(name=PLATE_CHECK_ACTIVITY)
+    async def plate_edit_check(raw: Any) -> CheckOutput:
+        return await check_edit(_parsed(CheckInput, raw), outputs(), native)
+
+    return [plate_edit_save, plate_edit_check]

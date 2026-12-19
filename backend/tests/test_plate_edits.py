@@ -13,15 +13,18 @@ from temporalio.exceptions import ApplicationError
 
 from scadbuddy.library.outputs import OutputStore
 from scadbuddy.library.plate_edits import (
+    INVALID_INPUT,
     ITEM_NOT_FOUND,
     MODEL_NOT_FOUND,
     OP_REFUSED,
+    ORDER_REFUSED,
     SLUG_REQUIRED,
     EditInput,
     EditOutput,
     Revise,
     _result,
     order_revision,
+    plate_edit_activities,
     rule_warnings,
     save_edit,
 )
@@ -294,4 +297,48 @@ async def test_a_lifecycle_refusal_keeps_its_slug() -> None:
     with pytest.raises(ApplicationError) as raised:
         await revise("item-1", "out-1", "person@example")
 
-    assert raised.value.type == "item_custom" and raised.value.non_retryable
+    assert raised.value.type == ORDER_REFUSED and raised.value.non_retryable
+    assert raised.value.details == ("item_custom",)
+
+
+def _activities(outputs: OutputStore) -> list[Callable[..., Any]]:
+    made = plate_edit_activities(lambda: outputs, _no_native, _exists, lambda: _revised)
+    return cast(list[Callable[..., Any]], made)
+
+
+async def test_the_check_answers_the_warnings_and_saves_nothing(
+    outputs: OutputStore, tmp_path: Path
+) -> None:
+    source = await _source(outputs, tmp_path)
+    _, check = _activities(outputs)
+    values = {"not_a_bambu_key": "1"}
+
+    checked = await check(
+        {
+            "source": {"output_id": source},
+            "ops": [{"op": "set_settings", "id": "o2", "values": values}],
+        }
+    )
+
+    assert [(w.kind, w.objects) for w in checked.warnings] == [("unknown_setting", ["o2"])]
+    assert outputs.ids_for("coaster") == [source]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        [],
+        {"source": {"output_id": "a1"}, "ops": [{"op": "fly"}]},
+        {"source": {}, "ops": []},
+        {"output_id": "not-hex", "source": {"output_id": "a1"}, "ops": []},
+    ],
+)
+async def test_an_input_that_is_not_an_edit_is_invalid_input(
+    outputs: OutputStore, raw: Any
+) -> None:
+    save, _ = _activities(outputs)
+
+    with pytest.raises(ApplicationError) as raised:
+        await save(raw)
+
+    assert raised.value.type == INVALID_INPUT and raised.value.non_retryable
