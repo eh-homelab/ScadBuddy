@@ -1,0 +1,310 @@
+// Package platedocs serves the plate document of an output and of a native library file
+// (#6275, area plate-documents; spec docs/superpowers/specs/2026-11-14-web-bambu-studio-design.md
+// §6.1): GET /api/v1/outputs/{id}/plate-document and GET /api/v1/library/files/{id}/plate-document.
+//
+// A document is a blob kept under its 3MF's sha256 (DocumentKeyPrefix), its parts' meshes
+// blobs of their own, all kinds the sweep collects. A read touches the document and every
+// mesh it names, so the sweep keeps them while they are read. When one of them is not there,
+// the route runs the Python activity plate_document_make on the library queue through
+// internal/libraryrun (backend/scadbuddy/library/plate_documents.py), which reads the 3MF and
+// keeps them: an output saved before documents existed gets its document on its first read.
+// Go reads no 3MF and writes no blob here.
+package platedocs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/jsonv"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/libraryrun"
+)
+
+const (
+	// Area names both routes.
+	Area = "plate-documents"
+
+	outputPath  = "/api/v1/outputs/{id}/plate-document"
+	libraryPath = "/api/v1/library/files/{id}/plate-document"
+
+	// DocumentKeyPrefix and a 3MF's sha256 are its document's blob key: Python's
+	// plate_documents.document_key, whose DOCUMENT_VERSION is the "v1".
+	DocumentKeyPrefix = "plate_document-v1-"
+	// DocumentLimit bounds a document read. A document names its meshes and holds none.
+	DocumentLimit = 32 << 20
+
+	makeActivity = "plate_document_make"
+	// makeTimeout is the activity's start-to-close timeout: a large 3MF is read whole.
+	makeTimeout = 120 * time.Second
+)
+
+// The routes' problem codes: the activity's failure types (plate_documents.py), and Go's own.
+const (
+	outputNotFound      = "output_not_found"
+	outputHasNoModel    = "output_has_no_model"
+	fileNotFound        = "library_file_not_found"
+	unreadable3MF       = "unreadable_3mf"
+	documentPending     = "document_pending"
+	storeNotConfigured  = "store_not_configured"
+	writesNotConfigured = "writes_not_configured"
+)
+
+var problems = map[string]struct {
+	status int
+	detail string
+}{
+	outputNotFound:      {http.StatusNotFound, "No output has that id."},
+	outputHasNoModel:    {http.StatusConflict, "The output has no model file."},
+	fileNotFound:        {http.StatusNotFound, "No library file has that id."},
+	unreadable3MF:       {http.StatusUnprocessableEntity, "The file's objects cannot be read."},
+	documentPending:     {http.StatusServiceUnavailable, "The plate document is not made yet. Read it again in a moment."},
+	storeNotConfigured:  {http.StatusServiceUnavailable, "Plate documents need the S3 blob store, and this server has none."},
+	writesNotConfigured: {http.StatusServiceUnavailable, "Making a plate document needs Temporal, and this server has no address for it."},
+}
+
+// failureCodes are the activity's failure types that are a problem of their own. The others
+// are a 500.
+var failureCodes = map[string]bool{outputNotFound: true, outputHasNoModel: true, fileNotFound: true, unreadable3MF: true}
+
+// Sources finds the 3MF a document is made from.
+type Sources interface {
+	// OutputSHA is the sha256 of the output's model blob: found is false for no output,
+	// and sha is "" for an output whose row names no model blob.
+	OutputSHA(ctx context.Context, id string) (sha string, found bool, err error)
+	// LibrarySHA is the sha256 of a library file that is not in the trash.
+	LibrarySHA(ctx context.Context, id int64) (sha string, found bool, err error)
+}
+
+// Blobs is the blob store as the routes read it.
+type Blobs interface {
+	// Read is blob key's bytes, at most limit of them (ErrTooLarge past it); found is
+	// false when no row or object names key.
+	Read(ctx context.Context, key string, limit int64) (data []byte, found bool, err error)
+	// Touch marks each of keys read now and answers how many of them have a row.
+	Touch(ctx context.Context, keys []string) (int, error)
+}
+
+// ErrTooLarge is a blob past Read's limit.
+var ErrTooLarge = errors.New("platedocs: the document is larger than its limit")
+
+// Public are the area's routes. A nil starter (a core with no Temporal) serves the documents
+// already kept and answers 503 writes_not_configured for one that is not.
+func Public(sources Sources, blobs Blobs, starter libraryrun.Starter) []auth.Public {
+	h := &handler{sources: sources, blobs: blobs, starter: starter}
+	return []auth.Public{
+		{
+			Pattern: "GET " + outputPath,
+			Route:   auth.Route{Class: "api", Template: outputPath},
+			Handler: http.HandlerFunc(h.output),
+		},
+		{
+			Pattern: "GET " + libraryPath,
+			Route:   auth.Route{Class: "api", Template: libraryPath},
+			Handler: http.HandlerFunc(h.library),
+		},
+	}
+}
+
+// Store is the routes' Sources and Blobs over core's database and blob store.
+func Store(pool *pgxpool.Pool, blobs *blobstore.Blobs) (Sources, Blobs) {
+	return pgSources{pool}, store{blobs}
+}
+
+type handler struct {
+	sources Sources
+	blobs   Blobs
+	starter libraryrun.Starter
+}
+
+func (h *handler) output(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	id := r.PathValue("id")
+	sha, found, err := h.sources.OutputSHA(r.Context(), id)
+	switch {
+	case err != nil:
+		failed(w, r, err)
+	case !found:
+		writeCode(w, r, outputNotFound, "")
+	case sha == "":
+		writeCode(w, r, outputHasNoModel, "")
+	default:
+		h.serve(w, r, sha, jsonv.Member{Key: "output_id", Value: id})
+	}
+}
+
+func (h *handler) library(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeCode(w, r, fileNotFound, "")
+		return
+	}
+	sha, found, err := h.sources.LibrarySHA(r.Context(), id)
+	switch {
+	case err != nil:
+		failed(w, r, err)
+	case !found:
+		writeCode(w, r, fileNotFound, "")
+	default:
+		h.serve(w, r, sha, jsonv.Member{Key: "library_file_id", Value: json.Number(strconv.FormatInt(id, 10))})
+	}
+}
+
+// serve answers the document of the 3MF of sha256 sha, made first through the activity
+// with source as its input when it or a mesh it names is not kept.
+func (h *handler) serve(w http.ResponseWriter, r *http.Request, sha string, source jsonv.Member) {
+	key := DocumentKeyPrefix + strings.ToLower(sha)
+	body, whole, err := h.current(r.Context(), key)
+	if err == nil && !whole {
+		if h.starter == nil {
+			writeCode(w, r, writesNotConfigured, "")
+			return
+		}
+		if !h.make(w, r, key, source) {
+			return
+		}
+		body, whole, err = h.current(r.Context(), key)
+		if err == nil && !whole {
+			// Made, then swept or lost before this read: rare, and a read again makes it.
+			writeCode(w, r, documentPending, "")
+			return
+		}
+	}
+	if err != nil {
+		failed(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := w.Write(body); err != nil {
+		slog.WarnContext(r.Context(), "a plate document's answer was cut short", "error", err.Error())
+	}
+}
+
+// current is the kept document of key and whether it and every mesh it names are kept, each
+// of them touched.
+func (h *handler) current(ctx context.Context, key string) ([]byte, bool, error) {
+	body, found, err := h.blobs.Read(ctx, key, DocumentLimit)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	keys, err := meshKeys(body)
+	if err != nil {
+		return nil, false, err
+	}
+	keys = append([]string{key}, keys...)
+	kept, err := h.blobs.Touch(ctx, keys)
+	if err != nil {
+		return nil, false, err
+	}
+	return body, kept == len(keys), nil
+}
+
+// meshKeys are the distinct mesh blobs a document names, in the order it names them.
+func meshKeys(body []byte) ([]string, error) {
+	var doc struct {
+		Parts map[string]struct {
+			Mesh struct {
+				Name string `json:"name"`
+			} `json:"mesh"`
+		} `json:"parts"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	keys := []string{}
+	for _, part := range doc.Parts {
+		if name := part.Mesh.Name; name != "" && !seen[name] {
+			seen[name] = true
+			keys = append(keys, name)
+		}
+	}
+	return keys, nil
+}
+
+// make runs the activity, which keeps the document of key; false when it answered a problem.
+func (h *handler) make(w http.ResponseWriter, r *http.Request, key string, source jsonv.Member) bool {
+	// One run per document: two reads of one file, by any source, join it.
+	write := libraryrun.Write{
+		WorkflowID: "plate-document-" + strings.TrimPrefix(key, "plate_document-"),
+		Activity:   makeActivity,
+		Input:      jsonv.Object{source},
+		Timeout:    makeTimeout,
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), makeTimeout+libraryrun.WaitMargin)
+	defer cancel()
+	result, err := h.starter.Run(ctx, write)
+	if err != nil {
+		var f *libraryrun.Failure
+		switch {
+		case !errors.As(err, &f):
+			slog.WarnContext(r.Context(), "a plate document's make did not answer", "workflow_id", write.WorkflowID, "error", err.Error())
+			writeCode(w, r, documentPending, "")
+		case f.Type == libraryrun.TimeoutFailure:
+			writeCode(w, r, documentPending, "")
+		case f.Type == unreadable3MF:
+			writeCode(w, r, unreadable3MF, f.Message)
+		case failureCodes[f.Type]:
+			writeCode(w, r, f.Type, "")
+		default:
+			slog.ErrorContext(r.Context(), "a plate document's make failed", "workflow_id", write.WorkflowID,
+				"type", f.Type, "message", f.Message)
+			httpx.WriteProblem(w, r, &httpx.Problem{Status: http.StatusInternalServerError, Detail: "Making the plate document failed."})
+		}
+		return false
+	}
+	var out struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(result, &out); err != nil || out.Key != key {
+		slog.ErrorContext(r.Context(), "a plate document's make answered another key", "want", key, "bytes", len(result))
+		httpx.WriteProblem(w, r, &httpx.Problem{Status: http.StatusInternalServerError, Detail: "Making the plate document failed."})
+		return false
+	}
+	return true
+}
+
+func failed(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, blobstore.ErrNotConfigured):
+		writeCode(w, r, storeNotConfigured, "")
+	default:
+		slog.ErrorContext(r.Context(), "a plate document read failed", "error", err.Error())
+		httpx.WriteProblem(w, r, &httpx.Problem{Status: http.StatusInternalServerError, Detail: "Reading the plate document failed."})
+	}
+}
+
+// writeCode is code's problem with detail in place of its own ("" keeps its own).
+func writeCode(w http.ResponseWriter, r *http.Request, code, detail string) {
+	p := problems[code]
+	if detail == "" {
+		detail = p.detail
+	}
+	httpx.WriteProblem(w, r, &httpx.Problem{
+		Status: p.status, Detail: detail,
+		Extensions: []httpx.Field{{Key: "code", Value: code}},
+	})
+}
+
+// readAll reads rc to its end, at most limit bytes (ErrTooLarge past it).
+func readAll(rc io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, ErrTooLarge
+	}
+	return body, nil
+}

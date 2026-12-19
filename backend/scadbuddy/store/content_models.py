@@ -38,6 +38,10 @@ BlobKind = Literal[
     #: A printer's camera still (#9925), a JPEG core keeps from the recorders' `camera_still`
     #: (`tools/go/core/internal/printrecordings` `still.go`).
     "camera_still",
+    #: A plate document and a part's mesh in one (#6275, `render/plate_document.py`):
+    #: a cache of a 3MF, which a read makes again when the sweep took it.
+    "plate_document",
+    "plate_mesh",
 ]
 #: What a put stores: bytes, or a seekable file read from its start, which is hashed and
 #: uploaded a chunk at a time rather than held whole (#503).
@@ -78,9 +82,11 @@ def blob_digest(data: BlobData) -> tuple[str, int]:
 #: `tools/go/core/internal/printrecordings` until its row is pruned)
 #: and a payment webhook delivery's sealed body and headers (#8675, held
 #: `(payment_webhook_delivery, <delivery id>)` until the retention prune deletes its row)
-#: by `blob_refs` and grace. A print worker's layout (#10278) is held by nothing: its row
-#: goes once no worker read it for the grace (`tools/go/core/internal/blobstore` `readLayout`
-#: marks a read).
+#: by `blob_refs` and grace. A plate document and its meshes (#6275) are held by nothing:
+#: Go core's `platedocs` touches them at each read, and a read makes them again once the
+#: sweep took them (`library/plate_documents.py`). A print worker's layout (#10278) is held
+#: by nothing: its row goes once no worker read it for the grace
+#: (`tools/go/core/internal/blobstore` `readLayout` marks a read).
 #: Assets have `AssetStore.sweep`; fonts and library files are skipped here:
 #: `print_library/sweep.py` `sweep_library` purges their trash and collects the blobs no
 #: row names.
@@ -97,6 +103,8 @@ SWEPT_KINDS: tuple[BlobKind, ...] = (
     "repaired",
     "layout",
     "camera_still",
+    "plate_document",
+    "plate_mesh",
 )
 
 
