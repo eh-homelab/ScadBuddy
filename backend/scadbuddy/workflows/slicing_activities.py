@@ -326,6 +326,8 @@ class SliceActivities:
 
     @activity.defn(name=RECORD_ACTIVITY)
     async def slice_record(self, input: SliceRecordInput) -> SliceWorkflowResult:
+        for put in input.earlier_puts:
+            await self._discard(put)
         if input.cancelled:
             await self._discard(input.put)
             failure = input.failure or "The slice was cancelled."
