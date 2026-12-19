@@ -492,6 +492,12 @@ describe('the library routes', () => {
     expect(firstText(await tool('search_library').execute({ query: 'dino' }, ctx()))).toMatchObject({ ranked: false })
     expect(named).toBe(1)
     await expect(tool('search_library').execute({ query: 'dino', cursor: 'c1' }, ctx())).rejects.toThrow(/cursor/)
+    // #10724: a filter only the ranked search has is refused, never dropped without a word.
+    await expect(
+      tool('search_library').execute({ query: 'dino', types: ['stl'], printed: false }, ctx()),
+    ).rejects.toThrow(/`types`, `printed` do not apply/)
+    await expect(tool('search_library').execute({ query: 'dino', folder_id: 3 }, ctx())).rejects.toThrow(/`folder_id` does not apply/)
+    await expect(tool('search_library').execute({ query: 'dino', include_trash: false }, ctx())).rejects.toThrow(/include_trash/)
     await expect(tool('search_library').execute({ query: 'gone', folder_id: 9 }, ctx())).rejects.toThrow(/HTTP 404/)
     expect(named).toBe(1)
   })
