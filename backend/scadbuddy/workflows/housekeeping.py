@@ -146,7 +146,8 @@ LIBRARY_PATCH = "housekeeping-sweep-library"
 NATIVE_SLICES_SWEEP = "housekeeping_sweep_native_slices"
 NATIVE_SLICES_PATCH = "housekeeping-sweep-native-slices"
 #: What the slicer worker PUT (`transfer_puts`), through the internal blob route or to
-#: an S3 staging object (#4231), a day on. On the prune Schedule too, like the claims, so it runs with the sweeps off.
+#: an S3 staging object (#4231), a day on. On the prune Schedule too, like the claims, so it
+#: runs with the sweeps off.
 TRANSFER_PUTS_SWEEP = "housekeeping_prune_transfer_puts"
 TRANSFER_PUTS_PATCH = "housekeeping-prune-transfer-puts"
 #: The native slices whose execution is gone, failed (Task 12 review M1): a correctness
