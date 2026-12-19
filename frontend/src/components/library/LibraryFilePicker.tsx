@@ -161,6 +161,8 @@ export function LibraryFilePicker({
   const [error, setError] = useState<{ key: string; message: string } | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
+  const choosing = useRef(false)
+  const [checkingRecent, setCheckingRecent] = useState(false)
   // Once core says it does not serve the ranked search, this picker asks Python only.
   const nameOnly = useRef(false)
   // The open "Show more" read, aborted when the search changes or the picker goes.
@@ -291,12 +293,21 @@ export function LibraryFilePicker({
   const searching = typed.words.length > 0 && !noType && failed === null && current === null
 
   async function choose(row: PickRow, fromRecent = false) {
-    if (disabled) return
-    if (fromRecent && !(await recentStillThere(row.file))) {
-      forgetRecent(row.file.id)
-      setRecent(readRecent())
-      setLeftRecent(row.file.filename)
-      return
+    // One choice at a time: a second click or Enter while a Recent file is read again waits for none.
+    if (disabled || choosing.current) return
+    if (fromRecent) {
+      choosing.current = true
+      setCheckingRecent(true)
+      const there = await recentStillThere(row.file).finally(() => {
+        choosing.current = false
+        setCheckingRecent(false)
+      })
+      if (!there) {
+        forgetRecent(row.file.id)
+        setRecent(readRecent())
+        setLeftRecent(row.file.filename)
+        return
+      }
     }
     setLeftRecent(null)
     rememberRecent(row.file)
@@ -453,7 +464,7 @@ export function LibraryFilePicker({
           )}
         </div>
         {open && options.length > 0 && (
-          <CommandList label="Library files" className="rounded-md border">
+          <CommandList label="Library files" aria-busy={checkingRecent} className="rounded-md border">
             {sections.map((section) => (
               <CommandGroup key={section.id} heading={section.name}>
                 {section.rows.map((row) => {
@@ -484,6 +495,11 @@ export function LibraryFilePicker({
       </Command>
       {open && (
         <>
+          {checkingRecent && (
+            <p aria-live="polite" className="text-[13px] text-muted-foreground">
+              Checking the file is still there…
+            </p>
+          )}
           {leftRecent !== null && (
             <p role="status" className="text-[13px] text-warn">
               {leftRecent} is no longer in this library, so it left Recent.

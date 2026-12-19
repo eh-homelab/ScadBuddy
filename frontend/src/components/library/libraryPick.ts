@@ -153,10 +153,14 @@ export function passes(file: LibraryPick, types: readonly LibrarySearchType[], p
   return true
 }
 
+/** Python's `bambuddy/library_listing.py` `_SEPARATORS`. */
+const SEPARATORS = /[\s_\-.()[\]]+/
+
 /**
  * The spans of each word in a row's name and folders, found on the client (lower case,
- * code points): for the rows no ranked search scored. A word that matches neither is no
- * match, so the row is left out (`null`).
+ * code points): for the rows no ranked search scored. A word is split on the separators
+ * Python's name-only search splits on; a part that matches neither is no match, so the row
+ * is left out (`null`).
  */
 export function localMatches(file: LibraryPick, words: readonly string[]): PickMatch[] | null {
   const out: PickMatch[] = []
@@ -164,11 +168,15 @@ export function localMatches(file: LibraryPick, words: readonly string[]): PickM
     { field: 'name', index: 0, text: file.filename },
     ...(file.folder_path ?? []).map((text, index) => ({ field: 'path' as const, index, text })),
   ]
-  for (const word of words) {
-    const needle = Array.from(word.toLowerCase())
+  // Python's name-only search splits the query and the text on its separators
+  // (`bambuddy/library_listing.py` `_SEPARATORS`); a term holds none, so one is matched
+  // against the text with each separator as a space, which keeps the spans' places.
+  const terms = words.flatMap((word) => word.toLowerCase().split(SEPARATORS).filter(Boolean))
+  for (const term of terms) {
+    const needle = Array.from(term)
     let found = false
     for (const { field, index, text } of fields) {
-      const hay = Array.from(text.toLowerCase())
+      const hay = Array.from(text.toLowerCase()).map((ch) => (SEPARATORS.test(ch) ? ' ' : ch))
       for (let at = 0; at + needle.length <= hay.length; at++) {
         if (needle.every((ch, n) => hay[at + n] === ch)) {
           out.push({ field, index, start: at, end: at + needle.length })

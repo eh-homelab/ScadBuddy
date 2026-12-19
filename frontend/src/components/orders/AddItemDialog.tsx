@@ -22,8 +22,8 @@ import { PastPrintsPicker } from './PastPrintsPicker'
 const CURRENT = 'current'
 /** How many templates the search lists at once. */
 const SHOWN = 8
-/** The library files an order item can print: a 3MF, an STL or a sliced 3MF. */
-const PRINTABLE_TYPES = ['3mf', 'stl', 'sliced'] as const
+/** The library files an order item is added from: unsliced 3MFs, as Python's name-only search's default (`DEFAULT_TYPES`). */
+const PRINTABLE_TYPES = ['3mf'] as const
 
 function matches(model: ModelSummary, query: string): boolean {
   const q = query.trim().toLocaleLowerCase()

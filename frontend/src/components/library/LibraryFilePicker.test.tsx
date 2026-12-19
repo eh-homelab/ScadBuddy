@@ -222,6 +222,26 @@ describe('LibraryFilePicker (#7337)', () => {
     expect(screen.queryByRole('group', { name: 'Recent' })).not.toBeInTheDocument()
   })
 
+  it('chooses a Recent file once while it is read again, however often it is clicked', async () => {
+    const first = draw()
+    await first.user.type(first.field, 'keychain')
+    await first.user.click(within(await section('Best matches')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    first.unmount()
+
+    const real = await api.getLibraryFile(140)
+    let answer: (value: typeof real) => void = () => undefined
+    vi.spyOn(api, 'getLibraryFile').mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+    const second = draw()
+    const option = within(await section('Recent')).getByRole('option', { name: 'keychain-reagan.3mf' })
+    await second.user.click(option)
+    await second.user.click(option)
+    expect(screen.getByText('Checking the file is still there…')).toBeInTheDocument()
+    expect(api.getLibraryFile).toHaveBeenCalledTimes(1)
+    answer(real)
+    await waitFor(() => expect(second.onChoose).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('Checking the file is still there…')).not.toBeInTheDocument()
+  })
+
   it('drops a Recent file whose id names another file in this library', async () => {
     const first = draw()
     await first.user.type(first.field, 'keychain')

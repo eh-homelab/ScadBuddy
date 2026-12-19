@@ -37,6 +37,15 @@ describe('the library file picker’s rules (#7337)', () => {
     expect(localMatches(row, ['pets', 'dog'])).toBeNull()
   })
 
+  it("splits a word on Python's separators, as the name-only search does", () => {
+    const row = file(1, 'drawer-label.3mf', [])
+    expect(localMatches(row, ['drawer_label'])).toEqual([
+      { field: 'name', index: 0, start: 0, end: 6 },
+      { field: 'name', index: 0, start: 7, end: 12 },
+    ])
+    expect(localMatches(row, ['label.3mf'])).not.toBeNull()
+  })
+
   it('names the folder that tells same-name files apart', () => {
     const rows = [
       file(1, 'clip.3mf', ['Home', 'Kitchen', 'Old']),
