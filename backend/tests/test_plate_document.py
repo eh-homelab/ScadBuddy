@@ -21,6 +21,7 @@ from scadbuddy.library.outputs import OutputNotFoundError, OutputStore, RoleRead
 from scadbuddy.library.plate_documents import (
     OUTPUT_HAS_NO_MODEL,
     OUTPUT_NOT_FOUND,
+    STORE_NOT_CONFIGURED,
     UNREADABLE_3MF,
     MakeInput,
     document_key,
@@ -127,6 +128,36 @@ def test_a_document_written_twice_is_the_same_file() -> None:
     once = _written(read.document, read.meshes)
     assert read_document(once).document == read.document
     assert _written(read_document(once).document, read.meshes) == once
+
+
+def _with_empty_second_plate(payload: bytes) -> bytes:
+    """``payload`` with an empty plate 2 put before its plate 2, which becomes plate 3."""
+    source = zipfile.ZipFile(io.BytesIO(payload))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        for info in source.infolist():
+            data = source.read(info.filename)
+            if info.filename == "Metadata/model_settings.config":
+                text = data.decode()
+                second = ' <plate>\n  <metadata key="plater_id" value="2"/>'
+                assert text.count(second) == 1
+                text = text.replace(
+                    second,
+                    ' <plate>\n  <metadata key="plater_id" value="2"/>\n'
+                    '  <metadata key="plater_name" value="Spare"/>\n </plate>\n'
+                    + second.replace('value="2"', 'value="3"'),
+                )
+                data = text.encode()
+            archive.writestr(info, data)
+    return out.getvalue()
+
+
+def test_an_empty_plate_is_left_out_and_the_document_writes_back() -> None:
+    read = read_document(_with_empty_second_plate(arrange_output()))
+    doc = read.document
+    assert [plate.id for plate in doc.plates] == ["pl1", "pl3"]
+    assert [plate.objects for plate in doc.plates] == [["o1", "o2"], ["o3"]]
+    assert read_document(_written(doc, read.meshes)).document == doc
 
 
 def test_a_bambu_project_keeps_its_modifier_and_both_instances() -> None:
@@ -338,6 +369,19 @@ async def test_an_older_output_gets_its_document_on_first_read(
         with pytest.raises(ApplicationError) as raised:
             await make_document(MakeInput(output_id=output_id), outputs, _no_native)
         assert raised.value.type == expected and raised.value.non_retryable
+
+
+async def test_an_output_with_no_blob_store_is_refused_as_store_not_configured(
+    tmp_path: Path,
+) -> None:
+    model = tmp_path / "model.3mf"
+    model.write_bytes(declared_objects())
+    outputs = _Outputs(cast(ContentStore, None), {"a1": model})
+
+    with pytest.raises(ApplicationError) as raised:
+        await make_document(MakeInput(output_id="a1"), cast(OutputStore, outputs), _no_native)
+
+    assert raised.value.type == STORE_NOT_CONFIGURED and raised.value.non_retryable
 
 
 def test_the_activity_takes_exactly_one_source() -> None:

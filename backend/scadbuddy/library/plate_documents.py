@@ -11,8 +11,8 @@ the document, touches it and its meshes at each read, and runs
 output saved before documents existed gets its document on its first read.
 
 Every failure of the activity is a non-retryable `ApplicationError` whose ``type`` is
-one of :data:`OUTPUT_NOT_FOUND`, :data:`OUTPUT_HAS_NO_MODEL`, :data:`FILE_NOT_FOUND` or
-:data:`UNREADABLE_3MF`.
+one of :data:`OUTPUT_NOT_FOUND`, :data:`OUTPUT_HAS_NO_MODEL`, :data:`FILE_NOT_FOUND`,
+:data:`UNREADABLE_3MF` or :data:`STORE_NOT_CONFIGURED`.
 """
 
 from __future__ import annotations
@@ -48,6 +48,8 @@ OUTPUT_NOT_FOUND: Final = "output_not_found"
 OUTPUT_HAS_NO_MODEL: Final = "output_has_no_model"
 FILE_NOT_FOUND: Final = "library_file_not_found"
 UNREADABLE_3MF: Final = "unreadable_3mf"
+#: The outputs have no blob store to keep a document in.
+STORE_NOT_CONFIGURED: Final = "store_not_configured"
 
 
 def document_key(sha256: str) -> str:
@@ -153,7 +155,7 @@ async def make_document(
                     raise _refused(OUTPUT_HAS_NO_MODEL, "the output has no model file")
                 content = outputs.bytes.content if outputs.bytes is not None else None
                 if content is None:
-                    raise _refused(OUTPUT_NOT_FOUND, "the outputs have no blob store")
+                    raise _refused(STORE_NOT_CONFIGURED, "the outputs have no blob store")
                 return MakeOutput(key=await keep_document(content, read.sha256, read.path))
         file_id = body.library_file_id
         assert file_id is not None

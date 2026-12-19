@@ -75,7 +75,9 @@ var problems = map[string]struct {
 
 // failureCodes are the activity's failure types that are a problem of their own. The others
 // are a 500.
-var failureCodes = map[string]bool{outputNotFound: true, outputHasNoModel: true, fileNotFound: true, unreadable3MF: true}
+var failureCodes = map[string]bool{
+	outputNotFound: true, outputHasNoModel: true, fileNotFound: true, unreadable3MF: true, storeNotConfigured: true,
+}
 
 // Sources finds the 3MF a document is made from.
 type Sources interface {
@@ -267,9 +269,16 @@ func (h *handler) make(w http.ResponseWriter, r *http.Request, key string, sourc
 	var out struct {
 		Key string `json:"key"`
 	}
-	if err := json.Unmarshal(result, &out); err != nil || out.Key != key {
-		slog.ErrorContext(r.Context(), "a plate document's make answered another key", "want", key, "bytes", len(result))
+	if err := json.Unmarshal(result, &out); err != nil {
+		slog.ErrorContext(r.Context(), "a plate document's make answered no key", "workflow_id", write.WorkflowID, "bytes", len(result))
 		httpx.WriteProblem(w, r, &httpx.Problem{Status: http.StatusInternalServerError, Detail: "Making the plate document failed."})
+		return false
+	}
+	if out.Key != key {
+		// The output's model changed between this route's read and the activity's: the
+		// document made is the new model's, which the next read serves.
+		slog.InfoContext(r.Context(), "a plate document's make answered another key", "want", key, "got", out.Key)
+		writeCode(w, r, documentPending, "")
 		return false
 	}
 	return true
