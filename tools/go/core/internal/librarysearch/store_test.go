@@ -185,6 +185,34 @@ func TestTheFiltersNarrowTheHits(t *testing.T) {
 	}
 }
 
+// TestBracketsSplitWordsInTheSQLAsInGo checks that the SQL's norm class and isSeparator cut a
+// name at the same brackets and parentheses, so each word matches and its span is Go's (#10724).
+func TestBracketsSplitWordsInTheSQLAsInGo(t *testing.T) {
+	pool := seed(t)
+	if _, err := pool.Exec(t.Context(), `
+		INSERT INTO library_files (id, folder_id, name, size, sha256, blob_key, media_type, updated_at)
+		OVERRIDING SYSTEM VALUE VALUES (16, NULL, 'Lamp(v2)[final].3mf', 100, 'fff', 'k16', 'model/3mf', '2026-12-01')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		q    string
+		want Match
+	}{
+		{"v2", Match{"v2", "name", 0, 5, 7, KindPrefix}},
+		{"final", Match{"final", "name", 0, 9, 14, KindPrefix}},
+		{"[final]", Match{"final", "name", 0, 9, 14, KindPrefix}},
+		{"(v2)", Match{"v2", "name", 0, 5, 7, KindPrefix}},
+	} {
+		got := search1(t, pool, "q", c.q)
+		if !slices.Equal(ids(got), []int64{16}) || !slices.Equal(got.Items[0].Matches, []Match{c.want}) {
+			t.Fatalf("%q: %+v", c.q, got)
+		}
+	}
+	if got := search1(t, pool, "q", "lamp final"); !slices.Equal(ids(got), []int64{16}) || len(got.Items[0].Matches) != 2 {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestPagesFollowTheCursor(t *testing.T) {
 	pool := seed(t)
 	first := search1(t, pool, "q", "dragon", "limit", "1")
