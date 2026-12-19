@@ -215,9 +215,9 @@ That stays until a release key signs every build (the #8376 follow-up).
   `DeviceProtocol.RenewWait` (a 429's `Retry-After`, else a minute), the next `Open` renews
   first, and a 401 meanwhile waits for that retry. `Open` also renews first when the last
   accepted heartbeat is `DeviceProtocol.RenewAfterIdle` old or older (`RenewOnOpen`), so a phone
-  Android stopped for over an hour comes back with a live token. When no 401 waits for that
-  renewal and core refuses it (a core without the routes), the link opens with the token as it
-  is, and only its first 401 can end the pairing. A new pairing deletes the old pairing's key,
+  Android stopped for over an hour comes back with a live token. When no 401 has waited for that
+  renewal or its retries (`renewOwedRefused`) and core refuses it (a core without the routes),
+  the link opens with the token as it is, and only its first 401 can end the pairing. A new pairing deletes the old pairing's key,
   and an ended one deletes its own. The pure parts are in `DeviceProtocolTests` (`RenewalVectorVerifies`
   checks core's signature vector); the Keystore, the single renewal and the reopen are
   Android-only and are checked by hand (see "Phone checks").

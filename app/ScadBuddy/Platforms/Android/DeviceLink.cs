@@ -45,6 +45,9 @@ public sealed class DeviceLink
 	// server error): the next Open renews first, no earlier than renewNotBefore, and one retry
 	// is scheduled (retryPending) for then. A 401 meanwhile waits for that retry.
 	bool renewOwed;
+	// Whether a refused token (a 401 or a 4401) waits for the owed renewal. One Open started for
+	// an idle token has none, so its refusal opens the link as the token is (RenewOrEnd).
+	bool renewOwedRefused;
 	DateTimeOffset renewNotBefore;
 	bool retryPending;
 	// The renewal that runs, the pairing it renews, and whether a refused token (a 401 or a
@@ -124,7 +127,7 @@ public sealed class DeviceLink
 		try
 		{
 			await SecureStorage.Default.SetAsync(StoreKey, DeviceProtocol.Stored(paired));
-			lock (gate) { pairing = paired; loaded = true; renewOwed = false; }
+			lock (gate) { pairing = paired; loaded = true; renewOwed = false; renewOwedRefused = false; }
 		}
 		catch (Exception)
 		{
@@ -194,12 +197,13 @@ public sealed class DeviceLink
 			Forget(p, "This phone's pairing reached its end date. Pair it again from ScadBuddy's Devices page.");
 			return;
 		}
-		bool owed;
+		bool owed, owedRefused;
 		DateTimeOffset notBefore;
 		lock (gate)
 		{
 			if (!front && !held || link is not null || pairing != p) return;
 			owed = renewOwed;
+			owedRefused = renewOwedRefused;
 			notBefore = renewNotBefore;
 		}
 		// A token that went idle while Android had stopped the app is renewed before the link
@@ -208,7 +212,7 @@ public sealed class DeviceLink
 		{
 			// An owed renewal that core asked to wait for (a 429's Retry-After) waits for its retry.
 			if (owed && DateTimeOffset.UtcNow < notBefore) return;
-			await RenewOrEnd(p, refused: owed);
+			await RenewOrEnd(p, refused: owed && owedRefused);
 			return;
 		}
 		OpenLink(p);
@@ -584,7 +588,14 @@ public sealed class DeviceLink
 		}
 		// A renewal that could not finish has its retry scheduled: a late 401 of a request that
 		// was already out waits for it.
-		lock (gate) if (pairing == p && renewOwed) return;
+		lock (gate)
+		{
+			if (pairing == p && renewOwed)
+			{
+				renewOwedRefused = true;
+				return;
+			}
+		}
 		_ = RenewOrEnd(p, refused: true);
 	}
 
@@ -648,6 +659,7 @@ public sealed class DeviceLink
 				lock (gate)
 				{
 					if (pairing != p) return;
+					renewOwedRefused = renewOwed ? renewOwedRefused || wasRefused : wasRefused;
 					renewOwed = true;
 					renewNotBefore = DateTimeOffset.UtcNow + outcome.Wait;
 					schedule = !retryPending;
@@ -755,7 +767,7 @@ public sealed class DeviceLink
 				if (kept)
 				{
 					pairing = renewed;
-					renewOwed = false;
+					renewOwed = false; renewOwedRefused = false;
 				}
 			}
 			if (kept)
@@ -787,7 +799,7 @@ public sealed class DeviceLink
 		{
 			if (pairing != p) return;
 			pairing = null;
-			renewOwed = false;
+			renewOwed = false; renewOwedRefused = false;
 		}
 		Close();
 		SecureStorage.Default.Remove(StoreKey);
