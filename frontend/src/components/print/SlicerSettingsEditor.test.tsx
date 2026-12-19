@@ -17,9 +17,11 @@ function Harness({
   only = null,
   initial = {},
   perPart = false,
+  loading = false,
 }: {
   onValue: (v: Record<string, unknown>) => void
   baseline?: Record<string, unknown> | null
+  loading?: boolean
   only?: { keys: readonly string[]; note: string } | null
   initial?: Record<string, unknown>
   perPart?: boolean
@@ -31,6 +33,7 @@ function Harness({
       title="Slicer settings"
       value={value}
       baseline={baseline}
+      loading={loading}
       only={only}
       perPart={perPart}
       onChange={(next) => {
@@ -202,11 +205,25 @@ describe('SlicerSettingsEditor with the settings catalogue (#6281)', () => {
     const list = open()
     const sections = await within(list).findByTestId('slicer-settings-sections')
     fireEvent.click(within(sections).getByRole('radio', { name: 'Speed' }))
-    rerender(<Harness onValue={vi.fn()} baseline={null} />)
+    rerender(<Harness onValue={vi.fn()} baseline={null} loading />)
     rerender(<Harness onValue={vi.fn()} baseline={PROCESS} />)
     expect(within(list).getAllByRole('listitem')).toHaveLength(1)
     expect(within(list).getByTestId('slicer-settings-outer_wall_speed-value')).toBeInTheDocument()
     expect(within(sections).getByRole('radio', { name: 'Speed' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('shows every section again when a null baseline that is not being read loses the chosen one (#10831)', async () => {
+    render(<Harness onValue={vi.fn()} baseline={null} initial={{ outer_wall_speed: '100', skirt_loops: '1' }} />)
+    const list = open()
+    const sections = await within(list).findByTestId('slicer-settings-sections')
+    fireEvent.click(within(sections).getByRole('radio', { name: 'Speed' }))
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1)
+    fireEvent.click(within(list).getByTestId('slicer-settings-outer_wall_speed-reset'))
+    fireEvent.change(within(list).getByTestId('slicer-settings-new-key'), { target: { value: 'outer_wall_speed' } })
+    fireEvent.change(within(list).getByTestId('slicer-settings-new-value'), { target: { value: '120' } })
+    fireEvent.click(within(list).getByTestId('slicer-settings-add'))
+    expect(within(list).getByRole('radio', { name: 'Speed' })).toHaveAttribute('aria-checked', 'false')
+    expect(within(list).getByRole('radio', { name: 'All' })).toHaveAttribute('aria-checked', 'true')
   })
 
   it('help link opens the wiki path', async () => {
