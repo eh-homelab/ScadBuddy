@@ -1,12 +1,14 @@
 package devices
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -114,6 +116,58 @@ func TestRenewAfterTheIdleHour(t *testing.T) {
 	// The new token idles out as any token does.
 	h.clock.add(61 * time.Minute)
 	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", fresh, ""), 401)
+}
+
+// A request of a token waits for a renewal that holds the device's row, as renewable takes it,
+// and then finds the token the renewal stopped: Authenticate locks the device's row before the
+// token's, the order a renewal locks them in, so the two never deadlock.
+func TestARequestWaitingOnARenewalFindsItsTokenStopped(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	ctx := context.Background()
+	renewal, err := h.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = renewal.Rollback(ctx) }()
+	if _, err := renewal.Exec(ctx, `SELECT 1 FROM devices WHERE id = $1::uuid FOR NO KEY UPDATE`, d.id); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.store.Authenticate(ctx, "Bearer "+d.token)
+		done <- err
+	}()
+	waiting := false
+	for range 100 {
+		var n int
+		if err := h.pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if waiting = n > 0; waiting {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !waiting {
+		t.Fatal("the request did not wait for the device's row")
+	}
+	if _, err := renewal.Exec(ctx, `UPDATE device_tokens SET expires_at = $2 WHERE device_id = $1::uuid`,
+		d.id, h.clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := renewal.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("got %v, want ErrUnauthorized", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request did not end after the renewal committed")
+	}
 }
 
 // A token that is still live may renew too (the app renews when it is near its expiry); the

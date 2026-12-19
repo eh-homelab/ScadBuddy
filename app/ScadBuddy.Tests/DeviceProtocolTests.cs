@@ -900,6 +900,22 @@ public class DeviceProtocolTests
 	public void ARenewalWaitsForCoresRetryAfterOnlyOnARateLimit(int? status, int? retryAfter, int seconds) =>
 		Assert.Equal(TimeSpan.FromSeconds(seconds), DeviceProtocol.RenewWait(status, retryAfter is { } s ? TimeSpan.FromSeconds(s) : null));
 
+	[Theory]
+	// An idle renewal, owed or not, with no 401: its refusal opens the link.
+	[InlineData(false, false, false, false, false)]
+	[InlineData(true, false, false, false, false)]
+	// A 401 waited for this renewal: its refusal ends the pairing.
+	[InlineData(false, false, true, true, true)]
+	// A 401 waited for an earlier try of the owed renewal: the retry's refusal ends it too.
+	[InlineData(true, true, false, true, true)]
+	// A refusal recorded while no renewal was owed does not carry over.
+	[InlineData(false, true, false, false, false)]
+	public void OnlyARefusedTokenLetsARenewalsRefusalEndThePairing(bool owed, bool owedRefused, bool wasRefused, bool stillOwedRefused, bool ends)
+	{
+		Assert.Equal(stillOwedRefused, DeviceProtocol.OwedRefused(owed, owedRefused, wasRefused));
+		Assert.Equal(ends, DeviceProtocol.RefusalEnds(wasRefused, owed && owedRefused));
+	}
+
 	[Fact]
 	public void ARunningCallUsesTheRenewedTokenOfItsOwnDeviceOnly()
 	{
