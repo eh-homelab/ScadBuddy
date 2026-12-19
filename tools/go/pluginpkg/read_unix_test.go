@@ -48,3 +48,22 @@ func TestReadRegularChecksTheHandle(t *testing.T) {
 		t.Fatalf("small: %q %v %v", data, kind, err)
 	}
 }
+
+// A Markdown file Vet cannot read is an error of Vet's, not a Finding.
+func TestVetErrsOnAMarkdownFileItCannotRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of mode 000")
+	}
+	root := writeTree(t, map[string]string{
+		".claude-plugin/plugin.json": `{"name":"unreadable"}`,
+		"README.md":                  "# Unreadable\n",
+	})
+	md := filepath.Join(root, "README.md")
+	if err := os.Chmod(md, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(md, 0o644) })
+	if r, err := Vet(root, Options{Checks: DefaultChecks()}); err == nil {
+		t.Fatalf("got no error and %d findings", len(r.Findings))
+	}
+}

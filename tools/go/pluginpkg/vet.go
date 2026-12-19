@@ -584,8 +584,9 @@ func hookHandlers(config any) []hookHandler {
 }
 
 // Vet vets the plugin package at root, as vet.ts `vetPackage` does, with every check
-// that opts.Checks has on. It returns an error only when root cannot be read as a
-// directory; every problem with the package is a Finding.
+// that opts.Checks has on. It returns an error when root cannot be read as a directory,
+// or when a Markdown file it checks cannot be read; every other problem with the package
+// is a Finding.
 func Vet(root string, opts Options) (*Result, error) {
 	abs, err := realRoot(root)
 	if err != nil {

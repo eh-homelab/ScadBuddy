@@ -22,30 +22,37 @@ const (
 // Fstat of the handle refuses anything but a regular file within the cap, and the read
 // stops one byte past the cap in case the file grows.
 func readRegular(p string) ([]byte, readKind, error) {
+	data, _, kind, err := readRegularMode(p)
+	return data, kind, err
+}
+
+// readRegularMode is readRegular with the mode of the handle it read, so a caller that
+// records the mode pairs it with the same file's bytes.
+func readRegularMode(p string) ([]byte, os.FileMode, readKind, error) {
 	f, err := os.OpenFile(p, os.O_RDONLY|openFlags, 0)
 	if err != nil {
 		if isSymlinkLoop(err) {
-			return nil, readNotRegular, err
+			return nil, 0, readNotRegular, err
 		}
-		return nil, readFailed, err
+		return nil, 0, readFailed, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, readFailed, err
+		return nil, 0, readFailed, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, readNotRegular, nil
+		return nil, 0, readNotRegular, nil
 	}
 	if info.Size() > MaxFileBytes {
-		return nil, readTooLarge, nil
+		return nil, 0, readTooLarge, nil
 	}
 	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
 	if err != nil {
-		return nil, readFailed, err
+		return nil, 0, readFailed, err
 	}
 	if len(data) > MaxFileBytes {
-		return nil, readTooLarge, nil
+		return nil, 0, readTooLarge, nil
 	}
-	return data, readOK, nil
+	return data, info.Mode(), readOK, nil
 }

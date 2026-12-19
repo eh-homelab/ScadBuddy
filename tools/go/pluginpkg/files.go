@@ -32,7 +32,8 @@ type File struct {
 }
 
 // ContentError is hash.ts `PackageContentError`: the package holds something other than
-// regular files and directories, or it passes a cap.
+// regular files and directories, or it passes a cap. Its messages are hash.ts's, but for
+// a path that is not UTF-8, a refusal hash.ts does not make.
 type ContentError struct{ Msg string }
 
 func (e *ContentError) Error() string { return e.Msg }
@@ -114,9 +115,10 @@ func ReadFiles(root string) ([]File, error) {
 		if total > MaxTotalBytes {
 			return nil, contentErr("the package is larger than %d bytes", MaxTotalBytes)
 		}
-		// The checks above are of the name; readRegular checks the open handle, so a file
-		// swapped since then is refused, not read.
-		data, kind, err := readRegular(f.abs)
+		// The checks above are of the name; readRegularMode checks the open handle, so a
+		// file swapped since then is refused, not read, and the mode recorded is the
+		// handle's, the same file's as the bytes.
+		data, mode, kind, err := readRegularMode(f.abs)
 		switch kind {
 		case readNotRegular:
 			return nil, contentErr("%s changed while it was read", f.rel)
@@ -130,7 +132,7 @@ func ReadFiles(root string) ([]File, error) {
 			Path:       f.rel,
 			Size:       int64(len(data)),
 			SHA256:     hex.EncodeToString(sum[:]),
-			Executable: info.Mode().Perm()&0o111 != 0,
+			Executable: mode.Perm()&0o111 != 0,
 		})
 	}
 	return files, nil
