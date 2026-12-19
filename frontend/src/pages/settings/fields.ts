@@ -305,6 +305,12 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     section: 'uploads',
     kind: 'bytes',
   },
+  // #9391 — how many of a print's photos and videos the print page sends at once.
+  {
+    name: 'media_uploads_at_once',
+    section: 'uploads',
+    kind: 'count',
+  },
   {
     name: 'asset_max_total_bytes',
     section: 'uploads',

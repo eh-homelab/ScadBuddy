@@ -293,6 +293,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "For template videos and print photos. The ingress in front of ScadBuddy has its"
             " own body limit; a value above it fails there instead.",
         ),
+        "media_uploads_at_once": SettingDoc(
+            "Print photos and videos sent at once",
+            "How many of a print's photos and videos the print page uploads together; the"
+            " rest wait in order. Each upload runs on the Temporal workers. 1 to 16. A change"
+            " applies to a print page opened after it.",
+        ),
         "asset_max_total_bytes": SettingDoc(
             "File parameter uploads, total size",
             "The SVGs and PNGs attached to file parameters. 0 is no limit.",
