@@ -22,6 +22,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+import { VIEW_AND_SELECT } from '../components/plate/capabilities'
 import { modelPath } from '../lib/deeplink'
 import { USER_ONLY } from '../agent/dom'
 import { AttachToOrderItem } from '../components/orders/AttachToOrderItem'
@@ -31,14 +32,12 @@ import { formatBytes, formatDuration, normalizeHex } from '../lib/format'
 import type { PrintSource } from '../lib/printSource'
 import { useAsync } from '../lib/useAsync'
 import { fineLength, useDisplayUnit } from '../lib/units'
+import { sceneBackground } from '../lib/sceneBackground'
+import { LazyPlateEditor } from '../components/plate/lazyPlateEditor'
 
 // The 3D viewer is three.js, the biggest thing in the bundle: loaded only when shown.
 const Preview = lazy(async () => ({ default: (await import('../components/Preview')).Preview }))
 const PlateScene = lazy(async () => ({ default: (await import('../components/print/PlateScene')).PlateScene }))
-
-function background(): string {
-  return getComputedStyle(document.documentElement).getPropertyValue('--sb-bg').trim() || '#0b0e13'
-}
 
 type Run = PrintDetail['outcome']['runs'][number]
 
@@ -405,17 +404,24 @@ function RenderSection({ print }: { print: PrintDetail }) {
     () => new Map(slots.flatMap(({ design, printed }) => (printed ? [[design, printed] as const] : []))),
     [slots],
   )
+  // #6277 — the same colours by slot, for the plate document's view.
+  const printedBySlot = useMemo(() => slots.map((slot) => slot.printed), [slots])
   if (!glb || !job) return null
   if (print.output_id !== null) {
     if (output.loading) return null
     if (printed.size === 0) {
       return (
         <Section title="Design render">
-          <div className="relative aspect-[4/3] overflow-hidden rounded-lg">
-            <Suspense fallback={null}>
-              <Preview job={job} unit={unit} rendering={false} />
-            </Suspense>
-          </div>
+          <PlateView
+            source={{ output_id: print.output_id }}
+            fallback={
+              <div className="relative aspect-[4/3] overflow-hidden rounded-lg">
+                <Suspense fallback={null}>
+                  <Preview job={job} unit={unit} rendering={false} />
+                </Suspense>
+              </div>
+            }
+          />
           <p className="mt-2 text-xs text-muted-foreground">
             {output.error instanceof ApiError && output.error.status === 404
               ? "In the design's colours: the output was deleted, so ScadBuddy cannot show the colours it printed in."
@@ -428,11 +434,17 @@ function RenderSection({ print }: { print: PrintDetail }) {
     }
     return (
       <Section title="As printed">
-        <div className="relative aspect-[4/3] overflow-hidden rounded-lg">
-          <Suspense fallback={null}>
-            <PlateScene url={glb.url} colors={printed} cutAt={null} onHeight={() => undefined} background={background()} />
-          </Suspense>
-        </div>
+        <PlateView
+          source={{ output_id: print.output_id }}
+          filaments={printedBySlot}
+          fallback={
+            <div className="relative aspect-[4/3] overflow-hidden rounded-lg">
+              <Suspense fallback={null}>
+                <PlateScene url={glb.url} colors={printed} cutAt={null} onHeight={() => undefined} background={sceneBackground()} />
+              </Suspense>
+            </div>
+          }
+        />
         <p className="mt-2 text-xs text-muted-foreground">
           ScadBuddy's render, in the colours the sliced file printed it in.
         </p>
@@ -459,39 +471,83 @@ function RenderSection({ print }: { print: PrintDetail }) {
   const thumbnail = library !== null ? api.libraryPlateThumbnailUrl(library, plate) : null
   return (
     <Section title="Library file">
-      <div className="relative aspect-[4/3] overflow-hidden rounded-lg">
-        {library !== null && !meshAsked ? (
-          <>
-            {brokenImage === thumbnail ? (
-              <p className="flex size-full items-center justify-center bg-muted text-xs text-muted-foreground">
-                No image of plate {plate}
-              </p>
-            ) : (
-              <img
-                src={thumbnail ?? undefined}
-                alt={`Plate ${plate} of the library file`}
-                className="size-full bg-muted object-contain"
-                onError={() => setBrokenImage(thumbnail)}
-              />
-            )}
-            <Button
-              size="sm"
-              variant="secondary"
-              className="absolute right-2 bottom-2 shadow-sm"
-              onClick={() => setMeshAskedFor(glb.url)}
-            >
-              Show in 3D
-            </Button>
-          </>
-        ) : (
-          !output.loading && (
-            <Suspense fallback={null}>
-              <Preview job={job} unit={unit} rendering={false} />
-            </Suspense>
-          )
-        )}
-      </div>
+      {library !== null && meshAsked ? (
+        <PlateView
+          source={{ library_file_id: library }}
+          plate={plate - 1}
+          fallback={
+            <div className="relative aspect-[4/3] overflow-hidden rounded-lg">
+              <Suspense fallback={null}>
+                <Preview job={job} unit={unit} rendering={false} />
+              </Suspense>
+            </div>
+          }
+        />
+      ) : (
+        <div className="relative aspect-[4/3] overflow-hidden rounded-lg">
+          {library !== null && !meshAsked ? (
+            <>
+              {brokenImage === thumbnail ? (
+                <p className="flex size-full items-center justify-center bg-muted text-xs text-muted-foreground">
+                  No image of plate {plate}
+                </p>
+              ) : (
+                <img
+                  src={thumbnail ?? undefined}
+                  alt={`Plate ${plate} of the library file`}
+                  className="size-full bg-muted object-contain"
+                  onError={() => setBrokenImage(thumbnail)}
+                />
+              )}
+              <Button
+                size="sm"
+                variant="secondary"
+                className="absolute right-2 bottom-2 shadow-sm"
+                onClick={() => setMeshAskedFor(glb.url)}
+              >
+                Show in 3D
+              </Button>
+            </>
+          ) : (
+            !output.loading && (
+              <Suspense fallback={null}>
+                <Preview job={job} unit={unit} rendering={false} />
+              </Suspense>
+            )
+          )}
+        </div>
+      )}
     </Section>
+  )
+}
+
+/**
+ * #6277 — a print's plate in the one plate viewer, view and select only; `fallback` (the
+ * render this section showed before) where core serves no plate document.
+ */
+function PlateView({
+  source,
+  plate,
+  filaments,
+  fallback,
+}: {
+  source: { output_id: string } | { library_file_id: number }
+  plate?: number
+  filaments?: readonly (string | null)[]
+  fallback: ReactNode
+}) {
+  return (
+    <Suspense fallback={<Skeleton className="aspect-[4/3] w-full rounded-lg" />}>
+      <LazyPlateEditor
+        source={source}
+        capabilities={VIEW_AND_SELECT}
+        plate={plate}
+        filaments={filaments}
+        background={sceneBackground()}
+        viewportClassName="aspect-[4/3]"
+        fallback={fallback}
+      />
+    </Suspense>
   )
 }
 

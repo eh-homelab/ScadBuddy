@@ -1,7 +1,8 @@
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import { PLATE_DOCUMENT } from '../../mocks/features/plateDocuments'
-import { matrixOf, objectsInBox, partMatrix, plateObjects, slotColour } from './plateModel'
+import { previewOpacity } from '../../lib/rgba'
+import { matrixOf, objectsInBox, partLook, partMatrix, plateObjects, slotColour, withFilaments } from './plateModel'
 
 describe('plateModel (#6277)', () => {
   it("reads a 3MF transform's columns, then its translation", () => {
@@ -39,5 +40,29 @@ describe('plateModel (#6277)', () => {
     ])
     expect(objectsInBox(centres, { from: { x: 60, y: 60 }, to: { x: 40, y: 0 } })).toEqual(['o2'])
     expect(objectsInBox(centres, { from: { x: 0, y: 0 }, to: { x: 100, y: 100 } })).toEqual(['o1', 'o2'])
+  })
+
+  it('draws a slot in the colour the host names, and keeps the rest', () => {
+    const printed = withFilaments(PLATE_DOCUMENT, [null, '#ff0000', '#00ff00'])
+    expect(slotColour(printed, 1)).toBe('#E8E4DC')
+    expect(slotColour(printed, 2)).toBe('#ff0000')
+    expect(slotColour(printed, 3)).toBe('#00ff00')
+    expect(withFilaments(PLATE_DOCUMENT, [null])).toBe(PLATE_DOCUMENT)
+  })
+
+  it("draws a part in its slot's alpha, and a part that does not print faint (#9636)", () => {
+    const part = Object.values(PLATE_DOCUMENT.parts).find((p) => p.volume_type === 'part')!
+    const solid = partLook(PLATE_DOCUMENT, part)
+    expect(solid.opacity).toBe(1)
+    expect(solid.translucent).toBe(false)
+    const filaments: (string | null)[] = PLATE_DOCUMENT.filaments.map(() => null)
+    filaments[part.slot - 1] = '#ff942580'
+    const clear = partLook(withFilaments(PLATE_DOCUMENT, filaments), part)
+    expect(clear.colour).toBe('#ff9425')
+    expect(clear.opacity).toBeCloseTo(previewOpacity('#ff942580'))
+    expect(clear.translucent).toBe(true)
+    const modifier = partLook(PLATE_DOCUMENT, { ...part, volume_type: 'modifier' })
+    expect(modifier.opacity).toBeLessThan(1)
+    expect(modifier.translucent).toBe(true)
   })
 })

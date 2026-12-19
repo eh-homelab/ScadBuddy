@@ -29,6 +29,7 @@ from scadbuddy.library.plate_documents import (
     make_document,
 )
 from scadbuddy.print_library.native import _read_upload
+from scadbuddy.render.bambu3mf import PlateParts, write_plates_3mf
 from scadbuddy.render.plate_document import (
     DocGroup,
     PlateDocument,
@@ -37,12 +38,14 @@ from scadbuddy.render.plate_document import (
     read_mesh,
     write_3mf,
 )
+from scadbuddy.render.split import ColourPart
 from scadbuddy.store.content import ContentStore
 from tests.support.fixtures import CANDIDATES, LFS_POINTER
 from tests.support.plate_document_fixtures import (
     NAMES,
     arrange_output,
     bambu_project,
+    box,
     build,
     declared_objects,
 )
@@ -81,6 +84,24 @@ def test_an_output_reads_with_ids_in_build_order() -> None:
     assert {part.volume_type for part in doc.parts.values()} == {"part"}
     assert doc.filaments == ["#FF0000", "#00FF00"]
     assert doc.process_overrides == {}
+
+
+def test_each_slot_is_the_output_colour_of_its_place(tmp_path: Path) -> None:
+    """Slot N's filament is the output's colour N, used or not: the print page draws a
+    document's slot N in the colour the print gave design colour N (#6277)."""
+    colours = ["#2850E0", "#FF0000", "#00FF00"]
+    plate = PlateParts(
+        (
+            ColourPart(1, "red", colours[1], box(10, 10, 10)),
+            ColourPart(2, "green", colours[2], box(8, 8, 8, at=(20, 0, 0))),
+        ),
+        (2, 3),
+    )
+    path = tmp_path / "out.3mf"
+    write_plates_3mf([plate], colours, path, thumbnails=None)
+    doc = read_document(path.read_bytes()).document
+    assert doc.filaments == colours
+    assert sorted(part.slot for part in doc.parts.values()) == [2, 3]
 
 
 def test_an_arrange_output_keeps_each_plate_and_its_named_objects() -> None:

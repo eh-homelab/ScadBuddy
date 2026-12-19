@@ -9,7 +9,7 @@ import { cameraFraming } from '../../lib/previewFrame'
 import { ErrorBoundary } from '../ErrorBoundary'
 import { WheelGate } from '../print/WheelGate'
 import { Button } from '@/components/ui/button'
-import { hasSettings, objectsInBox, partMatrix, slotColour, type ScreenBox, type ScreenPoint, type ShownObject } from './plateModel'
+import { hasSettings, objectsInBox, partLook, partMatrix, type ScreenBox, type ScreenPoint, type ShownObject } from './plateModel'
 import type { PickOptions, SelectionMode } from './useSelection'
 
 export interface PlateViewportProps {
@@ -239,8 +239,7 @@ function PlateMeshes({
                   key={part.id}
                   geometry={geometry}
                   matrix={matrix}
-                  colour={slotColour(doc, part.slot)}
-                  ghost={part.volume_type !== 'part'}
+                  look={partLook(doc, part)}
                   glow={objectOn || (mode === 'part' && selected.has(part.id)) ? glowColour : null}
                   onClick={(event) => {
                     if (event.delta > CLICK_SLOP_PX) return
@@ -270,15 +269,13 @@ function PlateMeshes({
 function PartMesh({
   geometry,
   matrix,
-  colour,
-  ghost,
+  look,
   glow,
   onClick,
 }: {
   geometry: THREE.BufferGeometry
   matrix: THREE.Matrix4
-  colour: string
-  ghost: boolean
+  look: ReturnType<typeof partLook>
   /** The colour a selected part glows in; null when it is not selected. */
   glow: string | null
   onClick: (event: ThreeEvent<MouseEvent>) => void
@@ -286,12 +283,12 @@ function PartMesh({
   return (
     <mesh geometry={geometry} matrix={matrix} matrixAutoUpdate={false} onClick={onClick}>
       <meshStandardMaterial
-        color={colour}
+        color={look.colour}
         roughness={0.55}
         metalness={0.05}
-        transparent={ghost}
-        opacity={ghost ? 0.3 : 1}
-        depthWrite={!ghost}
+        transparent={look.translucent}
+        opacity={look.opacity}
+        depthWrite={!look.translucent}
         side={THREE.DoubleSide}
         emissive={glow ?? '#000000'}
         emissiveIntensity={glow ? 0.7 : 0}

@@ -80,16 +80,33 @@ function documentPath(source: PlateSource): string {
     : `/library/files/${source.library_file_id}/plate-document`
 }
 
+/** Whether a read on this page found that core does not serve the area. */
+let unserved = false
+
+/** True once a read on this page found that core does not serve `plate-documents`: hosts then draw their fallback at once. */
+export function plateDocumentsUnserved(): boolean {
+  return unserved
+}
+
+export function resetPlateDocumentsUnservedForTests(): void {
+  unserved = false
+}
+
 /**
  * The source's plate document, or null when core does not serve the area (a 404 with no
- * `code`). Every other refusal throws its `ApiError`, whose `problem.code` names it
+ * `code`). After one such answer the page asks no more and answers null at once. Every
+ * other refusal throws its `ApiError`, whose `problem.code` names it
  * (`document_pending`, `unreadable_3mf`, …).
  */
 export async function readPlateDocument(source: PlateSource, signal?: AbortSignal): Promise<PlateDocument | null> {
+  if (unserved) return null
   try {
     return await request<PlateDocument>(documentPath(source), { signal })
   } catch (cause) {
-    if (cause instanceof ApiError && cause.status === 404 && cause.problem.code === undefined) return null
+    if (cause instanceof ApiError && cause.status === 404 && cause.problem.code === undefined) {
+      unserved = true
+      return null
+    }
     throw cause
   }
 }

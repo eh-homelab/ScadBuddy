@@ -1,12 +1,12 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Redo2Icon, Undo2Icon } from 'lucide-react'
-import { readPlateDocument, type PlateDocument, type PlateSource } from '../../api/plateDocument'
+import { plateDocumentsUnserved, readPlateDocument, type PlateDocument, type PlateSource } from '../../api/plateDocument'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { edits, type Capabilities } from './capabilities'
 import { ObjectList } from './ObjectList'
-import { plateObjects } from './plateModel'
+import { plateObjects, withFilaments } from './plateModel'
 import { usePendingOps } from './usePendingOps'
 import { useSelection } from './useSelection'
 
@@ -33,17 +33,23 @@ export function PlateEditor({
   fallback,
   background,
   viewportClassName = 'h-[300px]',
+  filaments,
 }: {
   source: PlateSource
   capabilities: Capabilities
   /** The plate shown first: its place in the document's plates, from 0. */
   plate?: number
   fallback: ReactNode
+  /** The colour to draw each slot in, slot 1 first, over the document's own; `null` keeps the document's. */
+  filaments?: readonly (string | null)[]
   background: string
   viewportClassName?: string
 }) {
   const key = sourceKey(source)
-  const [read, setRead] = useState<{ key: string; read: Read }>({ key, read: { state: 'reading' } })
+  const [read, setRead] = useState<{ key: string; read: Read }>(() => ({
+    key,
+    read: plateDocumentsUnserved() ? { state: 'unserved' } : { state: 'reading' },
+  }))
   useEffect(() => {
     const abort = new AbortController()
     readPlateDocument(source, abort.signal).then(
@@ -54,7 +60,8 @@ export function PlateEditor({
     // `key` names the source; the object itself may be a new literal on each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
-  const current: Read = read.key === key ? read.read : { state: 'reading' }
+  const current: Read =
+    read.key === key ? read.read : plateDocumentsUnserved() ? { state: 'unserved' } : { state: 'reading' }
 
   if (current.state === 'reading') return <Skeleton className={cn('w-full', viewportClassName)} data-testid="plate-editor-reading" />
   if (current.state === 'unserved') return <>{fallback}</>
@@ -66,23 +73,27 @@ export function PlateEditor({
       firstPlate={Math.min(Math.max(0, firstPlate), current.doc.plates.length - 1)}
       background={background}
       viewportClassName={viewportClassName}
+      filaments={filaments}
     />
   )
 }
 
 function Editor({
-  doc,
+  doc: read,
   capabilities,
   firstPlate,
   background,
   viewportClassName,
+  filaments,
 }: {
   doc: PlateDocument
   capabilities: Capabilities
   firstPlate: number
   background: string
   viewportClassName: string
+  filaments: readonly (string | null)[] | undefined
 }) {
+  const doc = useMemo(() => withFilaments(read, filaments), [read, filaments])
   // The plate the person chose, while the host still names the plate it named then.
   const [chosen, setChosen] = useState({ first: firstPlate, plate: firstPlate })
   const selection = useSelection(capabilities)
