@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { BoxIcon, HardDriveIcon, LibraryIcon, PrinterIcon } from 'lucide-react'
 import { api } from '../api/client'
-import type { ArchiveOutcome, LibraryFileSuggestion, LibrarySearchHit, MeshModelCreate, ModelSummary, Output } from '../api/types'
+import type { ArchiveOutcome, MeshModelCreate, ModelSummary, Output } from '../api/types'
 import { timeAgo } from '../lib/format'
 import { useAsync } from '../lib/useAsync'
 import { useDebounced } from '../lib/useDebounced'
-import { LibraryFileChoice } from './library/LibraryFileChoice'
+import { LibraryFilePicker } from './library/LibraryFilePicker'
+import type { LibraryPick } from './library/libraryPick'
 import { PastPrintsPicker } from './orders/PastPrintsPicker'
 import { PrintSourceChoice, errorText, sourceChoice, sourceKey, usableSource, usePrintSources } from './prints/PrintSourceChoice'
 import { FileDropZone } from './workspace/FileUploadDialog'
@@ -28,13 +29,16 @@ const FROM: { value: From; label: string; icon: typeof BoxIcon }[] = [
 const OUTPUTS_SHOWN = 8
 const MAX_NAME = 200
 
+/** The library files that hold a mesh, as the search names them. */
+const MESH_TYPES = ['3mf', 'stl'] as const
+
 /** A file's name without its mesh or slice extension: the model's name it suggests. */
 function stem(filename: string): string {
   return filename.replace(/(\.gcode)?\.3mf$|\.stl$/i, '')
 }
 
-/** A library hit that holds a mesh: a 3MF or an STL that is not sliced. */
-function holdsMesh(hit: LibrarySearchHit): boolean {
+/** A library file that holds a mesh: a 3MF or an STL that is not sliced. */
+function holdsMesh(hit: LibraryPick): boolean {
   return !hit.sliced && /^(3mf|stl)$/i.test(hit.file_type)
 }
 
@@ -44,7 +48,7 @@ type Picked = Omit<MeshModelCreate, 'name' | 'description'>
 /**
  * #6916 — "Open a mesh as a model": a 3MF or STL becomes an editable mesh model (#2146).
  * The mesh comes from every place Import print reads one: this computer or a session's
- * workspace (#4703, uploaded), a library file found by name, a print (its archive's file,
+ * workspace (#4703, uploaded), a library file (`LibraryFilePicker`), a print (its archive's file,
  * its slicer project, a library match or the printer's storage, through the one picker
  * Import print uses), or an output. A sliced file has no mesh, so it is listed and refused.
  */
@@ -60,7 +64,7 @@ export function MeshSourceDialog({
   const [from, setFrom] = useState<From>('disk')
   const [picked, setPicked] = useState<Picked | null>(null)
   // The library file as the search listed it: its real filename, not the model's name.
-  const [libraryFile, setLibraryFile] = useState<LibraryFileSuggestion | null>(null)
+  const [libraryFile, setLibraryFile] = useState<LibraryPick | null>(null)
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -144,10 +148,10 @@ export function MeshSourceDialog({
               }}
             />
           ) : from === 'library' ? (
-            <LibraryFileChoice
-              id="mesh-library-search"
+            <LibraryFilePicker
               chosen={picked?.library_file_id != null ? libraryFile : null}
-              onChoose={(file: LibraryFileSuggestion) => {
+              types={MESH_TYPES}
+              onChoose={(file) => {
                 setLibraryFile(file)
                 choose({ library_file_id: file.id }, stem(file.filename))
               }}

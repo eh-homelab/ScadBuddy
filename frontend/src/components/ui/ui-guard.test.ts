@@ -173,6 +173,9 @@ const ALLOWED: Record<string, RegExp> = {
   // always modal, and the assistant panel must stay usable beside a flow's confirmation
   // (#798), so it is the dialog primitive with the alert dialog's role.
   [join('components', 'flows', 'Confirm.tsx')]: HAND_ROLLED[0]!,
+  // `[role="dialog"], [role="alertdialog"]` is a selector the `/` key reads: whether an
+  // open dialog the picker is not in holds the focus. It renders no role.
+  [join('components', 'library', 'LibraryFilePicker.tsx')]: HAND_ROLLED[0]!,
 }
 
 describe('no hand-rolled controls outside src/components/ui (#3653)', () => {

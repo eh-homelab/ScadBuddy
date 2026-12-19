@@ -45,6 +45,16 @@ serve the area, 404 with no reason; clients then use Python's name-only
 `GET /print/library/search`. The README in `tools/go/core` gives the parameters and the score.
 Project ranking waits for projects.
 
+The dialogs that take a library file (Import print, Open a mesh as a model, Add order item, a
+storefront listing's file, a flow's library field, Associate) choose it with one picker (#7337,
+`frontend/src/components/library/LibraryFilePicker.tsx`). It lists the caller's suggestions, the
+files chosen before in this browser and the ranked search's best matches, with the matched words
+marked in the name, folders, model and tags. `type:3mf`, `type:stl`, `type:sliced`, `printed` and
+`-printed` in the field, or the chips beside it, filter. Each row has the picture (or a type
+glyph), the name, the folder path (the folder that tells same-name files apart in bold), type,
+size, age, print count and model. A chosen file is checked again when the window gets focus back,
+and shown as removed or replaced when it is gone.
+
 An upload or a copy of library files (the operations `library_file_upload` and
 `library_file_copy`) is tried again when an attempt fails or times out. In the native library
 each file it makes keeps its operation's key (`library_files.made_by`, from
@@ -91,6 +101,7 @@ other one (`library/library_file_operations.py` `same_library`, #10661).
 - Ranked search: `tools/go/core/internal/librarysearch/*_test.go`,
   `tools/go/core/library_search_test.go`, `agent/test/libraryPrint.test.ts`,
   `frontend/src/mocks/features/librarySearch.test.ts`.
+- The picker: `frontend/src/components/library/LibraryFilePicker.test.tsx`, `libraryPick.test.ts`.
 - e2e: `frontend/e2e/library.spec.ts`.
 - `bambuddy-fs`: its Go tests and the live mounts in the `image` CI job
   (`.github/scripts/bambuddy-fs-live.sh`).
