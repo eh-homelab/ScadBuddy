@@ -73,6 +73,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/packages"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pending"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pendingtasks"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/platedocs"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/plugins"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pricebook"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/printbatch"
@@ -199,11 +200,13 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// The inventory's writes are activities on Temporal (#6949 K1): the area inventory runs
 	// the worker, so it needs Temporal's address; inventory:read alone asks Temporal about a
 	// stale operation when the address is given. The filament presets' writes and an unknown
-	// tray's resolve run on Temporal too (#7204, #8489), but their areas do not need the
+	// tray's resolve run on Temporal too (#7204, #8489), and so does the making of a plate
+	// document that is not kept (#6275), but their areas do not need the
 	// address: without it the reads serve and each write answers 503 writes_not_configured
 	// (plan ruling P22).
 	areas := env("SCADBUDDY_CORE_AREAS")
-	libraryAreas := namesArea(areas, filamentpresets.Area) || namesArea(areas, unknowntrays.Area)
+	libraryAreas := namesArea(areas, filamentpresets.Area) || namesArea(areas, unknowntrays.Area) ||
+		namesArea(areas, platedocs.Area)
 	// The device calls' retention (#8251) is a Temporal activity: with the area devices and
 	// Temporal's address, core runs the devices worker and keeps its Schedule.
 	devicesArea := namesArea(areas, devices.Area)
@@ -764,7 +767,7 @@ var namedAreas = []string{
 	"session-events:read", "session-events", "session-turns:read", "session-turns", "fleet",
 	secrets.FleetLoginsArea, fleet.FilesArea, blobstore.Area, invoicefiles.Area, invoiceproposal.Area,
 	tagreads.Area, filamentpresets.Area, labelprint.Area, packages.MirrorArea, "workspace", "changes", "ws",
-	devices.Area, receiving.Area, unknowntrays.Area, unknowntrays.Read,
+	devices.Area, receiving.Area, unknowntrays.Area, unknowntrays.Read, platedocs.Area,
 }
 
 // areaNames are the names SCADBUDDY_CORE_AREAS accepts, sorted: namedAreas and the areas of
@@ -991,6 +994,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	}
 	// Naming filament-presets twice mounts it once: a pattern given twice panics.
 	presetsMounted := false
+	// Naming plate-documents twice mounts it once.
+	plateDocsMounted := false
 	// Naming both `unknown-trays` and `unknown-trays:read` mounts the area once.
 	unknownTraysMounted := false
 	// Naming label-printing twice mounts it once.
@@ -1152,6 +1157,21 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			store := filamentpresets.Store(blobstore.New(pool, keys, lookupEnv, tel))
 			for _, p := range filamentpresets.Public(pool, store, opts.libraryRuns) {
 				// no-store is set outside the gate, so its own 401 and 403 carry it too.
+				public.Handle(p.Pattern, noStore(gate.Wrap(p.Route, p.Handler)))
+				served = true
+			}
+		case platedocs.Area:
+			// Public routes that read documents from the blob store, whose S3 secret is
+			// sealed under the KEK, as filament-presets' do (#6275).
+			if keys == nil {
+				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
+			}
+			if plateDocsMounted {
+				break
+			}
+			plateDocsMounted = true
+			sources, blobs := platedocs.Store(pool, blobstore.New(pool, keys, lookupEnv, tel))
+			for _, p := range platedocs.Public(sources, blobs, opts.libraryRuns) {
 				public.Handle(p.Pattern, noStore(gate.Wrap(p.Route, p.Handler)))
 				served = true
 			}

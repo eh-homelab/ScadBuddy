@@ -206,7 +206,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
 - `backend/scadbuddy/render/` — the render pipeline: `runner.py` (openscad invocation,
   `-D` building), `schema.py` (`.param` → customizer schema), `split.py` (3MF split by
   per-triangle material), `solids.py` (one closed solid per colour via a `color()`
-  wrapper), `bambu3mf.py` (Bambu-style 3MF writer), `glb.py`, `thumbnail.py` (numpy
+  wrapper), `bambu3mf.py` (Bambu-style 3MF writer), `plate_document.py` (the plate
+  document, #6275: `read_document` and `write_3mf`, which writes through `bambu3mf.py`'s
+  pieces; `library/plate_documents.py` keeps it in the blob store, and Go core's area
+  `plate-documents` serves it), `glb.py`, `thumbnail.py` (numpy
   rasteriser for plate cover images), `plate.py`/`plate_profiles.py`, `jobs.py`
   (the render stages the worker's activities run; `render_job` runs them in one
   process, which the pipeline tests use), `job_models.py` (`Job`, `render_key`,

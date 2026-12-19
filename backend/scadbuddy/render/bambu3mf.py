@@ -308,6 +308,18 @@ class _Assembly:
     part_ids: tuple[int, ...]
     parts: tuple[ColourPart, ...]
     extruders: tuple[int, ...]
+    #: Its build item's whole transform, 12 numbers in the 3MF's order, when it states
+    #: its own (a plate document's object, #6275); ``None``: the plate's offset.
+    transform: str | None = None
+    #: Each part's component transform when it states its own; empty:
+    #: `_component_transform`.
+    part_transforms: tuple[str, ...] = ()
+    #: Each part's Bambu Studio subtype when it states its own; empty: `_subtype`.
+    subtypes: tuple[str, ...] = ()
+    #: ``model_settings.config`` metadata written after the object's name and extruder.
+    metadata: tuple[tuple[str, str], ...] = ()
+    #: Each part's metadata written after its name and extruder; empty: none.
+    part_metadata: tuple[tuple[tuple[str, str], ...], ...] = ()
 
     def tag(self, tag: str) -> str:
         """Its UUID tag: a plate's first object keeps the plate's, so a file of one
@@ -371,20 +383,24 @@ def root_model(
 ) -> str:
     """The package's root model: each plate's objects and their build items.
 
-    ``assemblies_by_plate`` is for :func:`write_plates_3mf` alone, which
-    passes the one list it gives both files so they number the objects alike; any other
-    caller leaves it out and the objects are numbered from ``plates``."""
+    ``assemblies_by_plate`` is for :func:`write_plates_3mf` and the plate document's
+    writer (`plate_document.write_3mf`), which pass the one list they give both files so
+    they number the objects alike; any other caller leaves it out and the objects are
+    numbered from ``plates``."""
     objects: list[str] = []
     items: list[str] = []
     each_plate = _assemblies(plates) if assemblies_by_plate is None else assemblies_by_plate
     for assemblies, offset in zip(each_plate, offsets, strict=True):
         translation = " ".join(_number(value) for value in offset)
         for assembly in assemblies:
+            transforms = assembly.part_transforms or tuple(
+                _component_transform(part) for part in assembly.parts
+            )
             components = "".join(
                 f'\n    <component p:path="/3D/Objects/object_{index}.model" objectid="{index}"'
                 f' p:UUID="{_uuid(model_name, f"component-{index}")}"'
-                f' transform="{_component_transform(part)}"/>'
-                for index, part in zip(assembly.part_ids, assembly.parts, strict=True)
+                f' transform="{transform}"/>'
+                for index, transform in zip(assembly.part_ids, transforms, strict=True)
             )
             name = assembly.name(model_name, len(plates))
             objects.append(
@@ -395,8 +411,9 @@ def root_model(
             )
             # Every object of a plate is moved by the plate's one offset: the template
             # drew them where they sit relative to each other.
+            placed = assembly.transform or f"1 0 0 0 1 0 0 0 1 {translation}"
             items.append(
-                f'  <item objectid="{assembly.id}" transform="1 0 0 0 1 0 0 0 1 {translation}"'
+                f'  <item objectid="{assembly.id}" transform="{placed}"'
                 f' printable="1" p:UUID="{_uuid(model_name, assembly.tag("item"))}"/>\n'
             )
     return (
@@ -421,32 +438,52 @@ def _subtype(part: ColourPart) -> str:
     return "negative_part" if part.negative else "normal_part"
 
 
+def _metadata_entries(entries: Sequence[tuple[str, str]], indent: str) -> str:
+    return "".join(
+        f"{indent}<metadata key={quoteattr(key)} value={quoteattr(value)}/>\n"
+        for key, value in entries
+    )
+
+
 def model_settings(
     plates: Sequence[PlateParts],
     model_name: str,
     *,
     covers: bool,
     assemblies_by_plate: Sequence[Sequence[_Assembly]] | None = None,
+    plate_names: Sequence[str] | None = None,
+    plate_metadata: Sequence[Sequence[tuple[str, str]]] | None = None,
 ) -> str:
     """``Metadata/model_settings.config``: each object's parts and extruders, and each
     plate.
 
-    ``assemblies_by_plate`` is for :func:`write_plates_3mf` alone, which
-    passes the one list it gives both files so they number the objects alike; any other
-    caller leaves it out and the objects are numbered from ``plates``."""
+    ``assemblies_by_plate`` is for :func:`write_plates_3mf` and the plate document's
+    writer (`plate_document.write_3mf`), which pass the one list they give both files so
+    they number the objects alike; any other caller leaves it out and the objects are
+    numbered from ``plates``. ``plate_names`` and ``plate_metadata`` are the document's
+    own, one per plate: each plate's ``plater_name``, and the metadata written after
+    its ``locked``."""
     objects: list[str] = []
     plate_entries: list[str] = []
     each_plate = _assemblies(plates) if assemblies_by_plate is None else assemblies_by_plate
     for plate_index, assemblies in enumerate(each_plate, start=1):
         instances: list[str] = []
         for assembly in assemblies:
+            subtypes = assembly.subtypes or tuple(_subtype(part) for part in assembly.parts)
+            extras = assembly.part_metadata or tuple(() for _ in assembly.parts)
             entries = "".join(
-                f'  <part id="{index}" subtype="{_subtype(part)}">\n'
+                f'  <part id="{index}" subtype="{subtype}">\n'
                 f'   <metadata key="name" value={quoteattr(part.name)}/>\n'
                 f'   <metadata key="extruder" value="{extruder}"/>\n'
+                f"{_metadata_entries(extra, '   ')}"
                 "  </part>\n"
-                for index, part, extruder in zip(
-                    assembly.part_ids, assembly.parts, assembly.extruders, strict=True
+                for index, part, extruder, subtype, extra in zip(
+                    assembly.part_ids,
+                    assembly.parts,
+                    assembly.extruders,
+                    subtypes,
+                    extras,
+                    strict=True,
                 )
             )
             name = assembly.name(model_name, len(plates))
@@ -454,6 +491,7 @@ def model_settings(
                 f' <object id="{assembly.id}">\n'
                 f'  <metadata key="name" value={quoteattr(name)}/>\n'
                 f'  <metadata key="extruder" value="{assembly.extruders[0]}"/>\n'
+                f"{_metadata_entries(assembly.metadata, '  ')}"
                 f"{entries}"
                 " </object>\n"
             )
@@ -467,13 +505,18 @@ def model_settings(
         # joined (#2874 review: a 20-copy plate). One object leaves it to Bambu Studio,
         # as the file always did.
         plater_name = (
-            _assembly_name(model_name, plate_index, len(plates)) if len(assemblies) > 1 else ""
+            plate_names[plate_index - 1]
+            if plate_names is not None
+            else _assembly_name(model_name, plate_index, len(plates))
+            if len(assemblies) > 1
+            else ""
         )
         plate_entries.append(
             " <plate>\n"
             f'  <metadata key="plater_id" value="{plate_index}"/>\n'
             f'  <metadata key="plater_name" value={quoteattr(plater_name)}/>\n'
             '  <metadata key="locked" value="false"/>\n'
+            f"{_metadata_entries(plate_metadata[plate_index - 1], '  ') if plate_metadata else ''}"
             f"{_cover_metadata(plate_index) if covers else ''}"
             f"{''.join(instances)}"
             " </plate>\n"

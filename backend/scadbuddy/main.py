@@ -159,6 +159,7 @@ from scadbuddy.library.outputs import (
     OutputStoreUnusableError,
     reap_orphan_holds,
 )
+from scadbuddy.library.plate_documents import plate_document_activity
 from scadbuddy.library.previews import sweep_work_dirs
 from scadbuddy.library.settings_store import (
     NATIVE_LIBRARY_NOT_READY,
@@ -2643,6 +2644,12 @@ def _library_activities(
         # #9989). The Go routes in tools/go/core/internal/filamentpresets start them,
         # through core's workflow LibraryRun.
         *_preset_write_activities(state),
+        # An output's or a library file's plate document (#6275), which core's area
+        # plate-documents starts through its workflow LibraryRun when none is kept.
+        plate_document_activity(
+            lambda: state.outputs,
+            lambda: state.components.get(PRINT_LIBRARY).serving_native(),
+        ),
         # A confirmed invoice's new Bambu spool types' presets from their filament ids
         # (#8774), which the confirm starts in the workflow FilaPresets.
         fila_presets_activity(lambda: fila_preset_deps(state)),
