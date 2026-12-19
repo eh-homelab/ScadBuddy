@@ -26,11 +26,13 @@ from typing import Annotated, Literal, cast
 
 import numpy as np
 import trimesh
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from scadbuddy.core.config import DEFAULT_READ_MAX_OBJECTS
 from scadbuddy.render.plate import DEFAULT_PLATE, PlateGeometry, Rect
 from scadbuddy.render.plate_document import (
+    _OBJECT_FIELDS,
+    _PART_FIELDS,
     MESH_MEDIA_TYPE,
     BlobPointer,
     DocGroup,
@@ -61,7 +63,15 @@ Vector = tuple[float, float, float]
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 FiniteVector = tuple[Finite, Finite, Finite]
 Positive = Annotated[float, Field(gt=0, allow_inf_nan=False)]
-Ids = Annotated[list[str], Field(min_length=1)]
+
+
+def _distinct(ids: list[str]) -> list[str]:
+    if len(set(ids)) != len(ids):
+        raise ValueError("an id is named twice")
+    return ids
+
+
+Ids = Annotated[list[str], Field(min_length=1), AfterValidator(_distinct)]
 
 
 class Move(BaseModel):
@@ -143,7 +153,7 @@ class Merge(BaseModel):
     """The objects become one object of their parts, where the first one is."""
 
     op: Literal["merge"]
-    ids: Annotated[list[str], Field(min_length=2)]
+    ids: Annotated[list[str], Field(min_length=2), AfterValidator(_distinct)]
 
 
 class SetFilament(BaseModel):
@@ -153,7 +163,9 @@ class SetFilament(BaseModel):
 
 
 class SetSettings(BaseModel):
-    """Any keys on an object or a part (spec §7.3): none is refused here."""
+    """Any slicer key on an object or a part (spec §7.3). The document's own fields
+    (``plate_document._OBJECT_FIELDS``, ``_PART_FIELDS``: the name, the slot, the id, the
+    group and the part's placement), which the writer states itself, are refused."""
 
     op: Literal["set_settings"]
     id: str
@@ -193,7 +205,7 @@ class Arrange(BaseModel):
 
     op: Literal["arrange"]
     plate: str
-    pinned: list[str] = Field(default_factory=list)
+    pinned: Annotated[list[str], AfterValidator(_distinct)] = Field(default_factory=list)
 
 
 PlateOp = Annotated[
@@ -230,10 +242,12 @@ class PlateOpError(ValueError):
 
 @dataclass(frozen=True)
 class Applied:
-    """The edited document, and the mesh blobs the edits wrote, by pointer name."""
+    """The edited document, the mesh blobs the edits wrote that it still names, by pointer
+    name, and the objects a ``duplicate`` placed that lie past the plate's bed."""
 
     document: PlateDocument
     meshes: dict[str, bytes] = field(default_factory=dict)
+    off_plate: list[str] = field(default_factory=list)
 
 
 def apply_ops(
@@ -261,7 +275,9 @@ def apply_ops(
             editor.apply(op)
         except _RefusedError as refused:
             raise PlateOpError(index, str(refused)) from None
-    return Applied(editor.doc, editor.written)
+    named = {part.mesh.name for part in editor.doc.parts.values()}
+    meshes = {name: data for name, data in editor.written.items() if name in named}
+    return Applied(editor.doc, meshes, editor.past_the_bed())
 
 
 class _RefusedError(Exception):
@@ -299,6 +315,8 @@ class _Editor:
         self.source = meshes
         self.plate = plate
         self.written: dict[str, bytes] = {}
+        #: The copies ``duplicate`` made, checked against the bed once every edit applied.
+        self.copies: list[str] = []
         #: Every id the document held or an edit gave, so none is given twice.
         self._given: set[str] = {*doc.objects, *doc.parts, *doc.groups}
         self.max_objects = MAX_OBJECTS
@@ -351,6 +369,19 @@ class _Editor:
         if not len(points):
             raise _RefusedError(f"object {obj.id} has no vertices")
         return np.array([points.min(axis=0), points.max(axis=0)])
+
+    def past_the_bed(self) -> list[str]:
+        """The copies still in the document whose box leaves the plate's bed."""
+        width, depth = self.plate.size
+        found = []
+        for object_id in self.copies:
+            obj = self.doc.objects.get(object_id)
+            if obj is None:
+                continue
+            low, high = self._bounds(obj)
+            if low[0] < 0 or low[1] < 0 or high[0] > width or high[1] > depth:
+                found.append(object_id)
+        return found
 
     def _give(self, prefix: str) -> str:
         pattern = re.compile(re.escape(prefix) + r"(\d+)")
@@ -464,7 +495,10 @@ class _Editor:
         self.doc.groups = {k: g for k, g in self.doc.groups.items() if g.objects}
 
     def _delete(self, op: Delete) -> None:
+        held = set(self.doc.objects) | set(self.doc.parts)
         for item in op.ids:
+            if item in held and item not in self.doc.objects and item not in self.doc.parts:
+                continue  # it went with an object named before it
             if item in self.doc.objects:
                 self._remove_object(item)
             elif item in self.doc.parts:
@@ -508,6 +542,7 @@ class _Editor:
             copy = self._copy_object(obj, self._next_object_id(), parts)
             self._transform(copy, _translation((step * number, 0.0, 0.0)))
             plate.objects.insert(after, copy.id)
+            self.copies.append(copy.id)
             after += 1
             if copy.group is not None:
                 self.doc.groups[copy.group].objects.append(copy.id)
@@ -601,8 +636,6 @@ class _Editor:
         obj.parts = part_ids
 
     def _merge(self, op: Merge) -> None:
-        if len(set(op.ids)) != len(op.ids):
-            raise _RefusedError("merge names an object twice")
         objects = [self._object(object_id) for object_id in op.ids]
         first = objects[0]
         plate = self._plate_of(first.id)
@@ -643,7 +676,13 @@ class _Editor:
         raise _RefusedError(f"no object or part {item!r}")
 
     def _set_settings(self, op: SetSettings) -> None:
-        self._settings_of(op.id).update(op.values)
+        settings = self._settings_of(op.id)
+        own = _OBJECT_FIELDS if op.id in self.doc.objects else _PART_FIELDS
+        for key in op.values:
+            if key in own:
+                hint = "; set_filament sets a part's slot" if key == "extruder" else ""
+                raise _RefusedError(f"{key!r} is the document's own field, not a setting{hint}")
+        settings.update(op.values)
 
     def _clear_settings(self, op: ClearSettings) -> None:
         settings = self._settings_of(op.id)

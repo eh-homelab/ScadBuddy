@@ -399,7 +399,9 @@ badge from it. An unknown key still works.
 
 - Any key, on an object or a part, written to that object's or part's metadata in
   `model_settings.config`. `bambu3mf.py` `set_part_settings` already writes part
-  metadata for a fixed list (#5571); it opens to any key.
+  metadata for a fixed list (#5571); it opens to any key. The document's own fields
+  (name, slot, id, group, a part's placement and source), which the writer states
+  itself, are not settings: `render/plate_ops.py` `set_settings` refuses them (#10792).
 - Bambu Studio offers, for a part, the region keys (`PrintRegionConfig`), and for an
   object, the region and object keys (`PrintObjectConfig`)
   ([`GUI_Factories.cpp` `SettingsFactory::get_options`, `#L118-L135`](https://github.com/bambulab/BambuStudio/blob/v02.08.02.61/src/slic3r/GUI/GUI_Factories.cpp#L118-L135)).

@@ -11,7 +11,7 @@ import trimesh
 from pydantic import TypeAdapter, ValidationError
 
 from scadbuddy.render import plate_ops
-from scadbuddy.render.plate import PlateGeometry, Rect
+from scadbuddy.render.plate import DEFAULT_PLATE, PlateGeometry, Rect
 from scadbuddy.render.plate_document import (
     MESH_MEDIA_TYPE,
     BlobPointer,
@@ -207,6 +207,14 @@ def test_delete_an_object_a_part_and_the_last_part_of_an_object() -> None:
     assert out.groups == {}
 
 
+def test_delete_skips_a_part_that_went_with_its_object() -> None:
+    doc, meshes = _doc()
+    applied = _apply(doc, meshes, {"op": "delete", "ids": ["o1", "o1.p1"]})
+    assert set(applied.document.objects) == {"o2", "o3"}
+    with pytest.raises(PlateOpError, match="no object or part 'o9'"):
+        _apply(doc, meshes, {"op": "delete", "ids": ["o1", "o9"]})
+
+
 def test_delete_keeps_one_object() -> None:
     doc, meshes = _doc()
     with pytest.raises(PlateOpError, match=r"operation 0: .*at least one object"):
@@ -223,6 +231,23 @@ def test_duplicate_gives_new_ids_after_the_original() -> None:
     assert out.groups["g1"].objects == ["o2", "o4", "o5"]
     low, _ = _bounds(applied, meshes, "o5")
     assert low[0] == pytest.approx(140 + 2 * 15)
+
+
+def test_copies_past_the_bed_are_named() -> None:
+    doc, meshes = _doc()
+    applied = _apply(doc, meshes, {"op": "duplicate", "id": "o2", "count": 10})
+    width = DEFAULT_PLATE.size[0]
+    copies = [o for o in applied.document.objects if o not in doc.objects]
+    past = [o for o in copies if _bounds(applied, meshes, o)[1][0] > width]
+    assert past
+    assert applied.off_plate == past
+    moved = _apply(
+        doc,
+        meshes,
+        {"op": "duplicate", "id": "o2", "count": 10},
+        {"op": "delete", "ids": past},
+    )
+    assert moved.off_plate == []
 
 
 def test_ids_of_deleted_objects_are_not_given_again() -> None:
@@ -267,6 +292,18 @@ def test_split_to_objects_writes_a_mesh_per_shell_in_place() -> None:
     assert out.parts["o3.p1"].slot == 2
     assert _bounds(applied, meshes, "o3") == pytest.approx(np.array([[50, 50, 0], [60, 60, 10]]))
     assert _bounds(applied, meshes, "o4") == pytest.approx(np.array([[70, 50, 0], [80, 60, 10]]))
+
+
+def test_a_split_piece_deleted_later_writes_no_blob() -> None:
+    meshes: dict[str, bytes] = {}
+    doc = _two_shells(meshes)
+    applied = _apply(
+        doc,
+        meshes,
+        {"op": "split_to_objects", "id": "o1"},
+        {"op": "delete", "ids": ["o4"]},
+    )
+    assert set(applied.meshes) == {applied.document.parts["o3.p1"].mesh.name}
 
 
 def test_split_to_parts_keeps_the_object_id() -> None:
@@ -329,6 +366,16 @@ def test_set_and_clear_any_setting_on_an_object_or_part() -> None:
     )
     assert applied.document.objects["o1"].settings == {"no_such_key": "1"}
     assert applied.document.parts["o1.p2"].settings == {"sparse_infill_density": "40%"}
+
+
+@pytest.mark.parametrize(
+    ("item", "key"),
+    [("o1", "scadbuddy_id"), ("o1", "name"), ("o1.p1", "extruder"), ("o1.p1", "matrix")],
+)
+def test_set_settings_refuses_the_document_own_fields(item: str, key: str) -> None:
+    doc, meshes = _doc()
+    with pytest.raises(PlateOpError, match=rf"'{key}' is the document's own field"):
+        _apply(doc, meshes, {"op": "set_settings", "id": item, "values": {key: "3"}})
 
 
 def test_group_and_ungroup() -> None:
@@ -456,6 +503,10 @@ def test_a_list_past_the_bound_is_refused() -> None:
         {"op": "duplicate", "id": "o1", "count": 101},
         {"op": "to_plate", "ids": ["o1"], "plate": "plate-2"},
         {"op": "spin", "ids": ["o1"]},
+        {"op": "group", "ids": ["o1", "o1"]},
+        {"op": "merge", "ids": ["o1", "o1"]},
+        {"op": "reorder", "plate": "pl1", "objects": ["o1", "o1"]},
+        {"op": "arrange", "plate": "pl1", "pinned": ["o1", "o1"]},
     ],
 )
 def test_a_malformed_operation_does_not_validate(op: dict[str, object]) -> None:
