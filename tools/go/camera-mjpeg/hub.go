@@ -92,32 +92,40 @@ func FFmpegCommand(cfg Config) Command {
 	}
 }
 
-// Join adds a viewer of printer: its feed, and the release the viewer must call once.
-func (h *Hub) Join(printer string) (*feed, func(), error) {
+// Join adds a viewer of printer: its feed, the number of the feed's newest frame when the
+// viewer was counted (0 for a feed Join starts), so its first frame is a newer one, and the
+// release the viewer must call once.
+func (h *Hub) Join(printer string) (*feed, uint64, func(), error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
-		return nil, nil, ErrClosed
+		return nil, 0, nil, ErrClosed
 	}
 	f := h.feeds[printer]
-	if f != nil && !f.add(h.cfg.Viewers) {
-		if !f.over() {
-			return nil, nil, ErrBusy
+	var seq uint64
+	if f != nil {
+		var ok bool
+		if seq, ok = f.add(h.cfg.Viewers); !ok {
+			if !f.over() {
+				return nil, 0, nil, ErrBusy
+			}
+			// A feed that is stopping takes no viewer; a new one replaces it.
+			f = nil
 		}
-		// A feed that is stopping takes no viewer; a new one replaces it.
-		f = nil
 	}
 	if f == nil {
 		if h.running >= h.cfg.Printers {
-			return nil, nil, ErrFull
+			return nil, 0, nil, ErrFull
 		}
 		f = h.start(printer)
-		if !f.add(h.cfg.Viewers) {
-			return nil, nil, ErrBusy
+		// Its first frame may already be out: the viewer waits from 0, not from it.
+		if _, ok := f.add(h.cfg.Viewers); !ok {
+			return nil, 0, nil, ErrBusy
 		}
+		seq = 0
 	}
 	var once sync.Once
-	return f, func() { once.Do(func() { f.leave(h.timing.Linger) }) }, nil
+	return f, seq, func() { once.Do(func() { f.leave(h.timing.Linger) }) }, nil
 }
 
 // Transcoding is how many transcoders run now, a stopping one included.
@@ -321,19 +329,20 @@ type feed struct {
 	err     error
 }
 
-// add counts a viewer unless the feed has max already, or is stopping or has ended.
-func (f *feed) add(max int) bool {
+// add counts a viewer unless the feed has max already, or is stopping or has ended. It
+// answers the number of the feed's newest frame, read under the same lock.
+func (f *feed) add(max int) (uint64, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.ended || f.ctx.Err() != nil || f.viewers >= max {
-		return false
+		return 0, false
 	}
 	f.viewers++
 	if f.linger != nil {
 		f.linger.Stop()
 		f.linger = nil
 	}
-	return true
+	return f.seq, true
 }
 
 // leave counts a viewer out; the last one stops the transcoder after linger.
@@ -362,13 +371,6 @@ func (f *feed) over() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.ended || f.ctx.Err() != nil
-}
-
-// current is the number of the feed's newest frame (0 before its first).
-func (f *feed) current() uint64 {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.seq
 }
 
 func (f *feed) publish(frame []byte) {
