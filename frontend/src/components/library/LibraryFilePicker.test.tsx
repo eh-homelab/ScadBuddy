@@ -7,7 +7,7 @@ import { setLibrarySearchServed } from '../../mocks/features/librarySearch'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
 import { LibraryFilePicker } from './LibraryFilePicker'
-import type { ChosenFile, LibraryPick } from './libraryPick'
+import { readRecent, type ChosenFile, type LibraryPick } from './libraryPick'
 
 // #7337 — the one library file picker. The mocked library (`mocks/features/library.ts`):
 // Raegan's folder holds keychain-reagan.3mf (140), keychain-reagan-2.3mf (141) and
@@ -273,6 +273,44 @@ describe('LibraryFilePicker (#7337)', () => {
     const other: ChosenFile = { id: 120, filename: 'drawer-label.3mf', folder_id: null }
     second.rerender(<LibraryFilePicker chosen={other} onChoose={onChoose} />)
     await act(async () => answer(real))
+    expect(onChoose).not.toHaveBeenCalled()
+  })
+
+  it('forgets a Recent file found gone after the picker is gone (#10801)', async () => {
+    const first = draw()
+    await first.user.type(first.field, 'keychain')
+    await first.user.click(within(await section('Best matches')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    first.unmount()
+
+    let refuse: (error: unknown) => void = () => undefined
+    vi.spyOn(api, 'getLibraryFile').mockImplementation(() => new Promise((_, reject) => (refuse = reject)))
+    const second = draw()
+    await second.user.click(within(await section('Recent')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    second.unmount()
+    await act(async () => refuse(new ApiError(404, 'Not Found')))
+    expect(readRecent().map((row) => row.filename)).not.toContain('keychain-reagan.3mf')
+    expect(second.onChoose).not.toHaveBeenCalled()
+  })
+
+  it('drops a gone Recent file from the list, with no note, after the caller chose another (#10801)', async () => {
+    const first = draw()
+    await first.user.type(first.field, 'keychain')
+    await first.user.click(within(await section('Best matches')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    first.unmount()
+
+    let refuse: (error: unknown) => void = () => undefined
+    vi.spyOn(api, 'getLibraryFile').mockImplementation(() => new Promise((_, reject) => (refuse = reject)))
+    const onChoose = vi.fn<(file: LibraryPick) => void>()
+    const second = renderPage(<LibraryFilePicker onChoose={onChoose} />)
+    await second.user.click(within(await section('Recent')).getByRole('option', { name: 'keychain-reagan.3mf' }))
+    const other: ChosenFile = { id: 120, filename: 'drawer-label.3mf', folder_id: null }
+    second.rerender(<LibraryFilePicker chosen={other} onChoose={onChoose} />)
+    await act(async () => refuse(new ApiError(404, 'Not Found')))
+    expect(readRecent().map((row) => row.filename)).not.toContain('keychain-reagan.3mf')
+    // The caller's choice closed the list; opened again, it no longer offers the gone file.
+    await second.user.click(screen.getByRole('combobox', { name: 'Library file' }))
+    expect(screen.queryByRole('option', { name: 'keychain-reagan.3mf' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/left Recent/)).not.toBeInTheDocument()
     expect(onChoose).not.toHaveBeenCalled()
   })
 
