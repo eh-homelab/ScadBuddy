@@ -114,11 +114,13 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
     () => [...new Set(keys.flatMap((key) => catalogue?.byKey.get(key)?.page ?? []))],
     [keys, catalogue],
   )
+  // A section the keys no longer have (another baseline was read) filters nothing.
+  const shownSection = sections.includes(section) ? section : ALL_SECTIONS
   const words = search.trim().toLowerCase().split(/\s+/).filter((word) => word !== '')
   const matching = keys.filter((key) => {
     if (changedOnly && value?.[key] == null) return false
     const setting = catalogue?.byKey.get(key)
-    if (section !== ALL_SECTIONS && setting?.page !== section) return false
+    if (shownSection !== ALL_SECTIONS && setting?.page !== shownSection) return false
     const text = [key, setting?.label, setting?.page, setting?.group].join('\n').toLowerCase()
     return words.every((word) => text.includes(word))
   })
@@ -183,7 +185,7 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
               variant="outline"
               size="sm"
               spacing={0}
-              value={section}
+              value={shownSection}
               onValueChange={(next) => setSection(next === '' ? ALL_SECTIONS : next)}
               aria-label="Section"
               className="flex-wrap"

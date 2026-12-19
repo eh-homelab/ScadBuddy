@@ -173,6 +173,18 @@ describe('SlicerSettingsEditor with the settings catalogue (#6281)', () => {
     expect(within(list).getAllByRole('listitem')).toHaveLength(Object.keys(PROCESS).length)
   })
 
+  it('shows every section again when another baseline has no key on the chosen one (#10787)', async () => {
+    const { rerender } = render(<Harness onValue={vi.fn()} baseline={PROCESS} />)
+    const list = open()
+    const sections = await within(list).findByTestId('slicer-settings-sections')
+    fireEvent.click(within(sections).getByRole('radio', { name: 'Speed' }))
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1)
+    const { outer_wall_speed: _speed, ...noSpeed } = PROCESS
+    rerender(<Harness onValue={vi.fn()} baseline={noSpeed} />)
+    expect(within(list).getAllByRole('listitem')).toHaveLength(Object.keys(noSpeed).length)
+    expect(within(sections).getByRole('radio', { name: 'All' })).toHaveAttribute('aria-checked', 'true')
+  })
+
   it('help link opens the wiki path', async () => {
     render(<Harness onValue={vi.fn()} baseline={PROCESS} />)
     const list = open()
