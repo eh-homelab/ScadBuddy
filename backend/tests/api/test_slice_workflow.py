@@ -63,6 +63,7 @@ from scadbuddy.slicing.start import (
 from scadbuddy.slicing.store import HOLDER, NativeSlice
 from scadbuddy.store.content import ContentStore, sweep_content
 from scadbuddy.store.content_models import BlobScope
+from scadbuddy.store.s3 import S3ContentBackend
 from scadbuddy.workflows.commands import SHORT_TASK_TIMEOUT
 from scadbuddy.workflows.slicing import SLICE_RETRY, SliceWorkflow
 from scadbuddy.workflows.slicing_activities import FILAMENT_PARTS_SKIPPED
@@ -829,6 +830,52 @@ def test_a_lost_put_fails_without_internal_keys(
     slicer.wrong_sha = True
     row = _slice(slice_client)
     assert (row.status, row.failure) == ("failed", "The sliced 3MF was lost; slice again.")
+
+
+def _staging_left(client: TestClient) -> list[str]:
+    backend = _state(client).store.content.backend
+    assert isinstance(backend, S3ContentBackend)
+
+    async def keys() -> list[str]:
+        return [key async for key, _ in backend.staged_objects()]
+
+    return _call(client, keys)
+
+
+def test_a_slice_that_fails_after_its_upload_leaves_no_staging_object(
+    slice_client: TestClient, slicer: FakeSlicer
+) -> None:
+    """#10764: the record deletes the output the worker PUT, not the day's sweep."""
+    slicer.fail_after_put = True
+    row = _slice(slice_client)
+    assert row.status == "failed"
+    assert _staging_left(slice_client) == []
+
+
+def test_a_slice_cancelled_after_its_upload_leaves_no_staging_object(
+    slice_client: TestClient, slicer: FakeSlicer
+) -> None:
+    """#10764."""
+    slicer.hold_after_put = _call(slice_client, _event)
+    row = _start(slice_client)
+    deadline = time.monotonic() + 60
+    while not _staging_left(slice_client):
+        if time.monotonic() > deadline:
+            pytest.fail("the slicer never uploaded")
+        time.sleep(0.2)
+
+    async def cancel() -> None:
+        handle = _slicing(slice_client).temporal().get_workflow_handle(row.workflow_id)
+        await handle.cancel()
+        with suppress(WorkflowFailureError):
+            await handle.result()
+
+    _call(slice_client, cancel)
+    assert _row(slice_client, row).status == "cancelled"
+    assert _staging_left(slice_client) == []
+    hold = slicer.hold_after_put
+    assert slice_client.portal is not None
+    slice_client.portal.call(hold.set)
 
 
 def test_a_gone_bambuddy_copy_says_so(

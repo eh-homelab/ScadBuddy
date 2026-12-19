@@ -190,6 +190,8 @@ class ReadObject:
 class _PartSettings:
     extruder: int | None
     subtype: str
+    #: Every ``<metadata>`` of the part, its name and extruder among them (#6275).
+    metadata: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -197,6 +199,8 @@ class _ObjectSettings:
     name: str | None
     extruder: int | None
     parts: dict[str, _PartSettings]
+    #: Every ``<metadata>`` of the object, its name and extruder among them (#6275).
+    metadata: dict[str, str] = field(default_factory=dict)
 
 
 class _Archive:
@@ -340,12 +344,14 @@ def _object_settings(config: ET.Element | None) -> dict[str, _ObjectSettings] | 
         meta = _metadata(obj)
         parts = {
             part.get("id", ""): _PartSettings(
-                _extruder(_metadata(part).get("extruder")), part.get("subtype") or "normal_part"
+                _extruder(_metadata(part).get("extruder")),
+                part.get("subtype") or "normal_part",
+                _metadata(part),
             )
             for part in obj.findall("part")
         }
         settings[obj.get("id", "")] = _ObjectSettings(
-            meta.get("name") or None, _extruder(meta.get("extruder")), parts
+            meta.get("name") or None, _extruder(meta.get("extruder")), parts, meta
         )
     return settings
 
@@ -713,6 +719,167 @@ def read_objects(payload: bytes | BinaryIO, budget: ReadBudget | None = None) ->
     :class:`UnreadableObjectsError` for a file whose objects cannot be read."""
     spend = budget or ReadBudget()
     return _opened(payload, spend, lambda archive: _read(archive, spend))
+
+
+@dataclass(frozen=True)
+class ReadVolume:
+    """One volume of an object as the file keeps it (#6275): its mesh in its own frame,
+    the transform that places it in its object, and Bambu Studio's settings for it.
+
+    ``part_id`` is the component's object id, which ``model_settings.config`` names the
+    part by; ``""`` for an object's own mesh. A volume coloured by materials rather than
+    by an extruder is one volume per colour, each with no ``extruder``."""
+
+    part_id: str
+    subtype: str
+    extruder: int | None
+    #: 4x4, for column vectors, as `_matrix` reads a 3MF transform.
+    transform: np.ndarray
+    metadata: dict[str, str]
+    mesh: trimesh.Trimesh
+    colour: str
+    paint: Paint | None
+
+
+@dataclass(frozen=True)
+class ReadInstance:
+    """One build item: the object it places (``instance`` counts that object's items,
+    in build order, from 0), where it places it, and the object's volumes."""
+
+    object_id: str
+    instance: int
+    name: str
+    transform: np.ndarray
+    metadata: dict[str, str]
+    volumes: tuple[ReadVolume, ...]
+
+
+@dataclass(frozen=True)
+class ReadPlate:
+    """One ``<plate>`` of ``model_settings.config``: its ``plater_id``, its metadata,
+    and the ``(object id, instance)`` pairs it holds."""
+
+    index: int
+    metadata: dict[str, str]
+    holds: frozenset[tuple[str, int]]
+
+
+@dataclass(frozen=True)
+class ReadVolumes:
+    """A file's build as a plate document reads it (#6275): every build item with every
+    volume of its object, whatever its subtype, the filament colours, the plates, and
+    the project settings."""
+
+    instances: list[ReadInstance]
+    filaments: list[str]
+    plates: list[ReadPlate]
+    project: dict[str, object]
+
+
+def read_volumes(payload: bytes | BinaryIO, budget: ReadBudget | None = None) -> ReadVolumes:
+    """Every build item of ``payload`` and every volume of its object, read within
+    ``budget`` (the defaults when None). Unlike :func:`read_objects`, nothing is dropped
+    or joined: a modifier, a support blocker or enforcer and a negative part are each a
+    volume, and each build item is an instance of its own. Raises
+    :class:`UnreadableObjectsError` as :func:`read_objects` does."""
+    spend = budget or ReadBudget()
+    return _opened(payload, spend, lambda archive: _read_volumes(archive, spend))
+
+
+def _read_volumes(archive: _Archive, budget: ReadBudget) -> ReadVolumes:
+    model = _root_model_name(archive)
+    config = _model_settings(archive)
+    reader = _Reader(archive, _object_settings(config), _filament_colours(archive), budget)
+    counts: dict[str, int] = {}
+    instances: list[ReadInstance] = []
+    for item in _build_items(archive, model):
+        object_id = item.get("objectid", "")
+        number = counts.get(object_id, 0)
+        counts[object_id] = number + 1
+        if len(instances) == budget.max_objects:
+            raise OverBudgetError(budget.refusal("max_objects"))
+        path = (item.get(_PATH) or "").lstrip("/") or model
+        _, objects, _ = archive.model(path)
+        obj = objects.get(object_id)
+        if obj is None:
+            raise UnreadableObjectsError(
+                f"the build places object {object_id}, which the 3MF lacks"
+            )
+        settings = reader.settings.get(object_id) if reader.settings is not None else None
+        volumes = tuple(_volumes(reader, path, obj, settings))
+        if not volumes:
+            continue
+        instances.append(
+            ReadInstance(
+                object_id=object_id,
+                instance=number,
+                name=(settings.name if settings is not None else None)
+                or obj.get("name")
+                or f"Object {object_id}",
+                transform=_matrix(item.get("transform")),
+                metadata=dict(settings.metadata) if settings is not None else {},
+                volumes=volumes,
+            )
+        )
+    if not instances:
+        raise UnreadableObjectsError("the 3MF places no object with any geometry")
+    plates = [
+        ReadPlate(
+            index,
+            _metadata(node),
+            frozenset(
+                (
+                    meta.get("object_id", ""),
+                    int(n) if (n := meta.get("instance_id") or "0").isdecimal() else 0,
+                )
+                for meta in map(_metadata, node.findall("model_instance"))
+            ),
+        )
+        for node in (config.iter("plate") if config is not None else [])
+        if (index := _extruder(_metadata(node).get("plater_id"))) is not None
+    ]
+    return ReadVolumes(instances, reader.filaments, plates, _project_settings(archive))
+
+
+def _volumes(
+    reader: _Reader, model: str, obj: ET.Element, settings: _ObjectSettings | None
+) -> Iterator[ReadVolume]:
+    """``obj``'s volumes, each in its own frame. A Bambu Studio object's components are
+    its parts; any other object is one volume per colour of its meshes, its components'
+    transforms applied."""
+    components = obj.find(f"{_CORE}components")
+    if settings is None or components is None:
+        extruder = (settings.extruder or 1) if settings is not None else None
+        for colour, points, faces, paint in reader.meshes(
+            model, obj.get("id", ""), np.eye(4), extruder
+        ):
+            yield ReadVolume(
+                "", "normal_part", extruder, np.eye(4), {}, _trimesh(points, faces), colour, paint
+            )
+        return
+    for component in components:
+        cid = component.get("objectid", "")
+        part = settings.parts.get(cid, _PartSettings(None, "normal_part"))
+        extruder = part.extruder or settings.extruder or 1
+        path = (component.get(_PATH) or "").lstrip("/") or model
+        transform = _matrix(component.get("transform"))
+        for colour, points, faces, paint in reader.meshes(path, cid, np.eye(4), extruder):
+            yield ReadVolume(
+                cid,
+                part.subtype,
+                extruder,
+                transform,
+                dict(part.metadata),
+                _trimesh(points, faces),
+                colour,
+                paint,
+            )
+
+
+def _trimesh(points: np.ndarray, faces: np.ndarray) -> trimesh.Trimesh:
+    mesh = trimesh.Trimesh(vertices=points, faces=faces, process=False)
+    mesh.remove_unreferenced_vertices()
+    return mesh
 
 
 @dataclass(frozen=True)

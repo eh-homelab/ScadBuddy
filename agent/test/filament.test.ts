@@ -1133,6 +1133,17 @@ describe('filament_spool_add_event with a new spool reading (#7280)', () => {
     expect((firstText(res) as { filament_g: number }).filament_g).toBe(0)
   })
 
+  it('refuses an empty weighing too heavy for an empty spool and books nothing (#10763)', async () => {
+    const order: string[] = []
+    const bodies: unknown[] = []
+    mock({ ...CHECK, offer: null, reason: 'derived_too_heavy' }, order, bodies)
+    const res = await runTool(tool('filament_spool_add_event'), { spool_id: ROW, kind: 'weighed', reading_g: 900, empty: true }, ctx())
+    expect(res.isError).toBe(true)
+    expect(JSON.stringify(res)).toContain('derived_too_heavy')
+    expect(order).toEqual(['offer 900 empty=true'])
+    expect(bodies).toEqual([])
+  })
+
   it('accepts the weight the person approved, not a newer check (#7450-2)', async () => {
     const order: string[] = []
     const bodies: unknown[] = []

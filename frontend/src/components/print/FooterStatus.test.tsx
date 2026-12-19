@@ -12,7 +12,7 @@ const estimate = {
   slots: [],
 } as unknown as SlicePreview
 
-const cost = { total: '0.1650', currency: 'USD', exponent: 2, unpriced: 0 }
+const cost = { total: '0.1650', currency: 'USD', exponent: 2, unpriced: 1 }
 
 function show(stale: boolean, slicing: boolean) {
   render(<FooterStatus estimate={estimate} cost={cost} stale={stale} slicing={slicing} plateLabel={null} blocking={null} />)
@@ -22,6 +22,7 @@ describe('FooterStatus · the cost (#10757, #10765)', () => {
   it('shows the cost of an estimate of the choices on screen', () => {
     show(false, false)
     expect(screen.getByTestId('footer-cost')).toHaveTextContent('$0.17')
+    expect(screen.getByTestId('footer-cost-unpriced')).toHaveTextContent('(1 slot has no price)')
   })
 
   it.each([
@@ -31,5 +32,6 @@ describe('FooterStatus · the cost (#10757, #10765)', () => {
     show(stale, slicing)
     expect(screen.getByTestId('footer-grams')).toBeInTheDocument()
     expect(screen.queryByTestId('footer-cost')).toBeNull()
+    expect(screen.queryByTestId('footer-cost-unpriced')).toBeNull()
   })
 })

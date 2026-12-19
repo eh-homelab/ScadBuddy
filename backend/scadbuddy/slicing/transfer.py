@@ -233,6 +233,19 @@ class Transfers:
             staged=True,
         )
 
+    async def discard_put(self, put: PendingPut) -> None:
+        """The staging object of a staged ``put`` deleted, for a slice that was cancelled
+        or failed after its worker may have PUT to it, so it does not wait for
+        `sweep_staged`. Best effort: a failure is logged, and the sweep still deletes the
+        object. Nothing is done for an internal route's put."""
+        backend = self.content.backend
+        if not put.staged or not isinstance(backend, S3ContentBackend):
+            return
+        try:
+            await backend.remove_staged(put.pending_key)
+        except Exception:
+            logger.warning("could not delete a sliced output's staging object", exc_info=True)
+
     async def finish_put(
         self, put: PendingPut, *, sha256: str, size: int, max_size: int | None = None
     ) -> str:
