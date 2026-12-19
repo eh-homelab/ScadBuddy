@@ -14,8 +14,8 @@ const estimate = {
 
 const cost = { total: '0.1650', currency: 'USD', exponent: 2, unpriced: 1 }
 
-function show(stale: boolean, slicing: boolean) {
-  render(<FooterStatus estimate={estimate} cost={cost} stale={stale} slicing={slicing} plateLabel={null} blocking={null} />)
+function show(stale: boolean, slicing: boolean, shown = cost) {
+  render(<FooterStatus estimate={estimate} cost={shown} stale={stale} slicing={slicing} plateLabel={null} blocking={null} />)
 }
 
 describe('FooterStatus · the cost (#10757, #10765)', () => {
@@ -23,6 +23,11 @@ describe('FooterStatus · the cost (#10757, #10765)', () => {
     show(false, false)
     expect(screen.getByTestId('footer-cost')).toHaveTextContent('$0.17')
     expect(screen.getByTestId('footer-cost-unpriced')).toHaveTextContent('(1 slot has no price)')
+  })
+
+  it('counts more than one slot with no price in the plural (#10780)', () => {
+    show(false, false, { ...cost, unpriced: 2 })
+    expect(screen.getByTestId('footer-cost-unpriced')).toHaveTextContent('(2 slots have no price)')
   })
 
   it.each([
