@@ -627,3 +627,48 @@ def test_a_revision_from_an_output_needs_the_item_to_print_it(shop: Shop) -> Non
     edited = shop.get_item(item)
     assert edited.output_id == "out-edit"
     assert edited.reference == item.reference and edited.colours == item.colours
+
+
+def test_the_check_of_a_revision_from_an_output_refuses_as_the_revision_does(
+    shop: Shop,
+) -> None:
+    """#10859: `check_revision` refuses what `add_revision` with ``from_output`` refuses,
+    and writes nothing."""
+    order = shop.order()
+    item = shop.lifecycle.add_item(order.id, BY, resolved(), output_id="out-1", quantity=1)
+    shop.lifecycle.check_revision(order.id, item.id, output_id="out-edit", from_output="out-1")
+    # Sent again once the item prints the edit.
+    shop.lifecycle.check_revision(order.id, item.id, output_id="out-1", from_output="out-0")
+    assert len(shop.rows.revisions(item.id)) == 1
+
+    def refusal(item: OrderItem) -> str:
+        """The slug both calls refuse ``item``'s revision with, the same for each."""
+        with pytest.raises(LifecycleError) as checked:
+            shop.lifecycle.check_revision(
+                item.order_id, item.id, output_id="out-edit", from_output="out-1"
+            )
+        with pytest.raises(LifecycleError) as added:
+            shop.lifecycle.add_revision(
+                item.order_id, item.id, BY, output_id="out-edit", from_output="out-1"
+            )
+        assert checked.value.slug == added.value.slug
+        return checked.value.slug
+
+    with pytest.raises(LifecycleError) as moved:
+        shop.lifecycle.check_revision(
+            order.id, item.id, output_id="out-edit", from_output="out-other"
+        )
+    assert moved.value.slug == "item_output_moved"
+
+    locked_order = shop.order()
+    locked = shop.lifecycle.add_item(locked_order.id, BY, resolved(), output_id="out-1", quantity=1)
+    shop.quoted(locked_order, locked)
+    shop.lifecycle.accept_order(locked_order.id, BY)
+    assert refusal(shop.get_item(locked)) == "item_locked"
+
+    cancelled = shop.order()
+    of_cancelled = shop.lifecycle.add_item(
+        cancelled.id, BY, resolved(), output_id="out-1", quantity=1
+    )
+    shop.lifecycle.cancel_order(cancelled.id, BY)
+    assert refusal(of_cancelled) == "order_cancelled"
