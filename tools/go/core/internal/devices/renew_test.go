@@ -7,6 +7,7 @@ import (
 	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -235,20 +236,30 @@ func TestClaimRefusesABadKey(t *testing.T) {
 	expectStatus(t, got, 200)
 }
 
-// A token may ask for ChallengesPerHour challenges in an hour; the next is 429 until the hour
-// has passed. Another device's token is not counted.
+// A token may ask for ChallengesPerHour challenges in an hour; the next is 429, with a
+// Retry-After that ends when the oldest of them leaves the hour. Another device's token is not
+// counted.
 func TestRenewalChallengesAreRateLimited(t *testing.T) {
 	h := newHarness(t, auth.Off)
 	d, other := h.pairKeyed(""), h.pairKeyed("")
 	for range ChallengesPerHour {
 		expectStatus(t, h.challenge(d.token), 200)
+		h.clock.add(time.Minute)
 	}
 	got := h.challenge(d.token)
 	expectStatus(t, got, 429)
 	expect(t, got.body["reason"], any("renewal_rate_limited"))
+	expect(t, got.header.Get("Retry-After"), strconv.Itoa(int((time.Hour-time.Duration(ChallengesPerHour)*time.Minute)/time.Second)))
 	expectStatus(t, h.challenge(other.token), 200)
-	h.clock.add(time.Hour)
+	h.clock.add(time.Hour - time.Duration(ChallengesPerHour)*time.Minute + time.Second)
 	expectStatus(t, h.challenge(d.token), 200)
+}
+
+func TestRetryAfterIsAtLeastASecond(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	expect(t, retryAfter(now.Add(-time.Hour+1500*time.Millisecond), now), 2)
+	expect(t, retryAfter(now.Add(-time.Hour), now), 1)
+	expect(t, retryAfter(now, now), 3600)
 }
 
 // The signature format both sides agree on: a P-384 key's SubjectPublicKeyInfo and an ASN.1

@@ -208,13 +208,17 @@ That stays until a release key signs every build (the #8376 follow-up).
   `DeviceLink.RenewOrEnd` runs one renewal per pairing: every 401 of the pairing waits for it.
   It asks `renewal-challenge` with the token, signs `DeviceProtocol.RenewalMessage` with
   `SHA384withECDSA`, and posts `renewal`; the new token replaces the old in the stored pairing
-  (`Keep`), and the link opens again. `DeviceProtocol.RenewStepOf` decides each step: a 410 asks
+  (`Keep`), and the link opens again. A running call's requests take the renewed token
+  (`DeviceProtocol.Fresh`). `DeviceProtocol.RenewStepOf` decides each step: a 410 asks
   for a new challenge once; a 401, 403, 404 or a 200 that is not core's answer ends the pairing;
-  no answer, a 408, a 429 or a 5xx keeps it, and the next `Open` renews first (and one is tried
-  again after a minute). `Open` also renews first when the last accepted heartbeat is
-  `DeviceProtocol.RenewAfterIdle` old or older (`RenewOnOpen`), so a phone Android stopped for
-  over an hour comes back with a live token. A new pairing deletes the old pairing's key, and
-  an ended one deletes its own. The pure parts are in `DeviceProtocolTests` (`RenewalVectorVerifies`
+  no answer, a 408, a 429, a 5xx or a signing error keeps it. Then one retry is scheduled after
+  `DeviceProtocol.RenewWait` (a 429's `Retry-After`, else a minute), the next `Open` renews
+  first, and a 401 meanwhile waits for that retry. `Open` also renews first when the last
+  accepted heartbeat is `DeviceProtocol.RenewAfterIdle` old or older (`RenewOnOpen`), so a phone
+  Android stopped for over an hour comes back with a live token. When no 401 waits for that
+  renewal and core refuses it (a core without the routes), the link opens with the token as it
+  is, and only its first 401 can end the pairing. A new pairing deletes the old pairing's key,
+  and an ended one deletes its own. The pure parts are in `DeviceProtocolTests` (`RenewalVectorVerifies`
   checks core's signature vector); the Keystore, the single renewal and the reopen are
   Android-only and are checked by hand (see "Phone checks").
 - Flow questions on the phone (#8574, spec
