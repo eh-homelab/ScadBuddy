@@ -160,6 +160,7 @@ from scadbuddy.library.outputs import (
     reap_orphan_holds,
 )
 from scadbuddy.library.plate_documents import plate_document_activity
+from scadbuddy.library.plate_edits import plate_edit_activity
 from scadbuddy.library.previews import sweep_work_dirs
 from scadbuddy.library.settings_store import (
     NATIVE_LIBRARY_NOT_READY,
@@ -2649,6 +2650,13 @@ def _library_activities(
         plate_document_activity(
             lambda: state.outputs,
             lambda: state.components.get(PRINT_LIBRARY).serving_native(),
+        ),
+        # A plate edit saved as a new output (#6276), which core's plate-edits route will
+        # start through its workflow LibraryRun.
+        plate_edit_activity(
+            lambda: state.outputs,
+            lambda: state.components.get(PRINT_LIBRARY).serving_native(),
+            lambda slug: state.catalogue.exists(slug),
         ),
         # A confirmed invoice's new Bambu spool types' presets from their filament ids
         # (#8774), which the confirm starts in the workflow FilaPresets.

@@ -268,7 +268,7 @@ class _RefusedError(Exception):
     pass
 
 
-def _matrix(values: Sequence[float]) -> np.ndarray:
+def matrix44(values: Sequence[float]) -> np.ndarray:
     """A document transform as a 4x4 for column vectors (the inverse of ``_matrix34``)."""
     out = np.eye(4)
     out[:3, :3] = np.asarray(values[:9], dtype=float).reshape(3, 3).T
@@ -337,12 +337,12 @@ class _Editor:
 
     def _points(self, obj: DocObject) -> np.ndarray:
         """Every vertex of the object's parts, in the project's coordinates."""
-        placed = _matrix(obj.transform)
+        placed = matrix44(obj.transform)
         found = []
         for part_id in obj.parts:
             part = self.doc.parts[part_id]
             mesh, _ = self._mesh(part.mesh.name)
-            whole = placed @ _matrix(part.transform)
+            whole = placed @ matrix44(part.transform)
             found.append(trimesh.transform_points(mesh.vertices, whole))
         return np.concatenate(found) if found else np.zeros((0, 3))
 
@@ -379,7 +379,7 @@ class _Editor:
         handler(op)
 
     def _transform(self, obj: DocObject, matrix: np.ndarray) -> None:
-        obj.transform = _matrix34(matrix @ _matrix(obj.transform))
+        obj.transform = _matrix34(matrix @ matrix44(obj.transform))
 
     def _move(self, op: Move) -> None:
         for object_id in op.ids:
@@ -607,17 +607,17 @@ class _Editor:
         first = objects[0]
         plate = self._plate_of(first.id)
         at = plate.objects.index(first.id)
-        base = _matrix(first.transform)
+        base = matrix44(first.transform)
         inverse = np.linalg.inv(base)
         moved: list[DocPart] = []
         for obj in objects:
-            relative = inverse @ _matrix(obj.transform)
+            relative = inverse @ matrix44(obj.transform)
             for part_id in obj.parts:
                 part = self.doc.parts[part_id]
                 moved.append(
                     part.model_copy(
                         deep=True,
-                        update={"transform": _matrix34(relative @ _matrix(part.transform))},
+                        update={"transform": _matrix34(relative @ matrix44(part.transform))},
                     )
                 )
         for obj in objects:
