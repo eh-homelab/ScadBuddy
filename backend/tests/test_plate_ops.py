@@ -32,6 +32,7 @@ from scadbuddy.render.plate_ops import (
     Applied,
     PlateOp,
     PlateOpError,
+    _bottom_left,
     apply_ops,
     matrix44,
 )
@@ -435,6 +436,12 @@ def test_arrange_keeps_the_pinned_object_and_packs_the_rest_clear_of_it() -> Non
             assert apart, (a, b)
 
 
+def test_a_spot_beside_a_box_left_of_the_area_stays_in_the_area() -> None:
+    area = Rect(25, 25, 200, 200)
+    taken = [(0.0, 0.0, 10.0, 10.0)]
+    assert _bottom_left(20, 20, area, taken) == (25, 25)
+
+
 def test_arrange_that_does_not_fit_is_refused() -> None:
     doc, meshes = _doc()
     small = PlateGeometry(
@@ -502,8 +509,37 @@ def test_a_split_into_too_many_shells_writes_no_blob(
 def test_a_list_past_the_bound_is_refused() -> None:
     doc, meshes = _doc()
     ops: list[dict[str, object]] = [{"op": "drop_to_bed", "ids": ["o1"]}] * 1001
-    with pytest.raises(PlateOpError, match="at most 1000 operations"):
+    with pytest.raises(PlateOpError, match="at most 1000 operations") as refused:
         _apply(doc, meshes, *ops)
+    assert refused.value.index == plate_ops.MAX_OPS
+
+
+def test_settings_keep_tabs_and_line_breaks() -> None:
+    doc, meshes = _doc()
+    applied = _apply(
+        doc, meshes, {"op": "set_settings", "id": "o1", "values": {"note": "a\tb\r\nc"}}
+    )
+    assert applied.document.objects["o1"].settings == {"note": "a\tb\r\nc"}
+
+
+def test_no_object_id_is_given_past_nine_digits() -> None:
+    doc, meshes = _doc()
+    last = f"o{plate_ops.MAX_ID_NUMBER}"
+    part = doc.parts.pop("o3.p1").model_copy(update={"id": f"{last}.p1"})
+    obj = doc.objects.pop("o3").model_copy(update={"id": last, "parts": [part.id]})
+    doc.parts[part.id] = part
+    doc.objects[last] = obj
+    doc.plates[1].objects = [last]
+    with pytest.raises(PlateOpError, match="operation 0: no o id is left"):
+        _apply(doc, meshes, {"op": "duplicate", "id": "o1"})
+
+
+def test_a_copy_of_an_object_whose_group_is_gone_joins_no_group() -> None:
+    doc, meshes = _doc()
+    doc.groups.clear()
+    applied = _apply(doc, meshes, {"op": "duplicate", "id": "o2"})
+    assert applied.document.groups == {}
+    assert applied.document.objects["o4"].group == "g1"
 
 
 @pytest.mark.parametrize(
@@ -519,6 +555,11 @@ def test_a_list_past_the_bound_is_refused() -> None:
         {"op": "merge", "ids": ["o1", "o1"]},
         {"op": "reorder", "plate": "pl1", "objects": ["o1", "o1"]},
         {"op": "arrange", "plate": "pl1", "pinned": ["o1", "o1"]},
+        {"op": "set_settings", "id": "o1", "values": {"wall_loops": "4\x01"}},
+        {"op": "set_settings", "id": "o1", "values": {"wall\x0bloops": "4"}},
+        {"op": "set_settings", "id": "o1", "values": {"wall_loops": "\ufffe"}},
+        {"op": "clear_settings", "id": "o1", "keys": ["wall\x00loops"]},
+        {"op": "group", "ids": ["o1", "o2"], "name": "Set\x1f"},
     ],
 )
 def test_a_malformed_operation_does_not_validate(op: dict[str, object]) -> None:
