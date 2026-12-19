@@ -69,13 +69,19 @@ export function PlateViewport(props: PlateViewportProps) {
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     const at = local(event)
     pressed.current = at
-    if (event.shiftKey && event.button === 0) setBox({ from: at, to: at })
+    if (event.shiftKey && event.button === 0) {
+      // Captured, so a release outside the viewport still ends the box.
+      event.currentTarget.setPointerCapture(event.pointerId)
+      setBox({ from: at, to: at })
+    }
   }
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (box) setBox({ from: box.from, to: local(event) })
   }
-  const onPointerUp = () => {
+  const onPointerCancel = () => setBox(null)
+  const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!box) return
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
     setBox(null)
     const wide = Math.abs(box.to.x - box.from.x) > CLICK_SLOP_PX || Math.abs(box.to.y - box.from.y) > CLICK_SLOP_PX
     if (wide && projectRef.current) props.onBox(objectsInBox(projectRef.current(), box), { shift: true })
@@ -88,6 +94,7 @@ export function PlateViewport(props: PlateViewportProps) {
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
     >
       <ErrorBoundary
         resetKey={urls.join(' ')}

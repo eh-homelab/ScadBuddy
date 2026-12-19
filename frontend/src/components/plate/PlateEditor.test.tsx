@@ -30,18 +30,23 @@ vi.mock('./PlateViewport', () => ({
 
 const SOURCE = { library_file_id: 7 }
 
-async function renderEditor(capabilities: Capabilities, plate = 0) {
-  setPlateDocumentsServed(true)
-  render(
+function editor(capabilities: Capabilities, plate: number) {
+  return (
     <PlateEditor
       source={SOURCE}
       capabilities={capabilities}
       plate={plate}
       background="#000"
       fallback={<p>old viewer</p>}
-    />,
+    />
   )
-  return screen.findByTestId('viewport')
+}
+
+async function renderEditor(capabilities: Capabilities, plate = 0) {
+  setPlateDocumentsServed(true)
+  const view = render(editor(capabilities, plate))
+  await screen.findByTestId('viewport')
+  return view
 }
 
 const pressed = (id: string) => screen.getByTestId(id).getAttribute('aria-pressed')
@@ -113,6 +118,17 @@ describe('PlateEditor (#6277)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Body and lid' }))
     expect(screen.getByTestId('mesh-o1.p1')).toBeInTheDocument()
     expect(screen.queryByTestId('mesh-o3.p1')).toBeNull()
+  })
+
+  it('clears the selection when the host names another plate', async () => {
+    const { rerender } = await renderEditor(VIEW_AND_SELECT, 0)
+    fireEvent.click(screen.getByTestId('mesh-o1.p1'))
+    expect(lit('mesh-o1.p1')).toBe('true')
+    rerender(editor(VIEW_AND_SELECT, 1))
+    expect(screen.getByTestId('mesh-o3.p1')).toBeInTheDocument()
+    rerender(editor(VIEW_AND_SELECT, 0))
+    expect(lit('mesh-o1.p1')).toBe('false')
+    expect(lit('mesh-o1.p2')).toBe('false')
   })
 
   it("shows the host's fallback where core does not serve plate documents", async () => {
