@@ -25,7 +25,11 @@ export function FooterStatus({
   blocking,
 }: {
   estimate: SlicePreview | null
-  /** The estimate's filament cost at the chosen spools; null shows none. */
+  /**
+   * The estimate's filament cost at the chosen spools; null shows none. It is hidden while the
+   * estimate is stale or a new slice is on its way: it prices the earlier slice's grams at the
+   * spools on screen, which the earlier slice may not have used.
+   */
   cost: SliceCost | null
   /** The estimate is of choices since changed. */
   stale: boolean
@@ -57,7 +61,7 @@ export function FooterStatus({
               <span className="sb-num font-medium" data-testid="footer-grams">{grams(weight)}</span>
             </span>
           )}
-          {cost && (
+          {cost && !stale && !slicing && (
             <span>
               <span className="text-muted-foreground">Cost </span>
               <span className="sb-num font-medium" data-testid="footer-cost">

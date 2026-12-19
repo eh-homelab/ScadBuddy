@@ -235,6 +235,10 @@ describe('PrintPicker · Advanced sections (#6885)', () => {
 })
 
 describe('PrintPicker · the footer (#6885)', () => {
+  afterEach(() => {
+    server.events.removeAllListeners()
+  })
+
   it('shows the slice estimate beside Print', async () => {
     renderPicker()
     await loaded()
@@ -260,7 +264,6 @@ describe('PrintPicker · the footer (#6885)', () => {
     })
     expect(cost).toHaveTextContent('$0.17')
     expect(screen.queryByTestId('footer-cost-unpriced')).toBeNull()
-    server.events.removeAllListeners()
   })
 
   it('says how many slots have no price (#10757)', async () => {
@@ -289,7 +292,6 @@ describe('PrintPicker · the footer (#6885)', () => {
     await answered
     await screen.findByTestId('footer-estimate', {}, { timeout: 8000 })
     expect(screen.queryByTestId('footer-cost')).toBeNull()
-    server.events.removeAllListeners()
   })
 
   it('names the first check that holds Print', async () => {
