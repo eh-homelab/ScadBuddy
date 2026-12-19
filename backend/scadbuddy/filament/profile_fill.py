@@ -420,7 +420,10 @@ class _Reads:
         nozzles one after another, since one printer answers one command at a time. All of
         a fill's K-table reads end within `K_READS_WAIT_S` of its first one: a table still
         unread then is `Unread`, so a printer that does not answer keeps the fill route
-        inside the ingress's route timeout (#10720)."""
+        inside the ingress's route timeout (#10720). Later calls of the same fill (its next
+        types) share that deadline: once it has passed, their tables are `Unread` and no read
+        of them is sent. A read the wait cut short is not stopped on the printer: its LAN run
+        goes on, and the next fill's read of that printer queues behind it (#10836)."""
         by_printer: dict[UUID, list[str]] = {}
         for printer_id, nozzle in dict.fromkeys(keys):
             if (printer_id, nozzle) not in self._k_tables:
@@ -432,16 +435,19 @@ class _Reads:
             for nozzle in nozzles:
                 await self.k_table(printer_id, nozzle)
 
+        loop = asyncio.get_running_loop()
         if self._k_deadline is None:
-            self._k_deadline = asyncio.get_running_loop().time() + K_READS_WAIT_S
-        try:
-            async with asyncio.timeout_at(self._k_deadline):
-                await asyncio.gather(*(one_printer(p, n) for p, n in by_printer.items()))
-        except TimeoutError:
-            late = Unread(f"it did not answer within {K_READS_WAIT_S:g} s")
-            for printer_id, nozzles in by_printer.items():
-                for nozzle in nozzles:
-                    self._k_tables.setdefault((printer_id, nozzle), late)
+            self._k_deadline = loop.time() + K_READS_WAIT_S
+        if loop.time() < self._k_deadline:
+            try:
+                async with asyncio.timeout_at(self._k_deadline):
+                    await asyncio.gather(*(one_printer(p, n) for p, n in by_printer.items()))
+            except TimeoutError:
+                pass
+        late = Unread(f"it did not answer within {K_READS_WAIT_S:g} s")
+        for printer_id, nozzles in by_printer.items():
+            for nozzle in nozzles:
+                self._k_tables.setdefault((printer_id, nozzle), late)
 
 
 @dataclass(frozen=True)
