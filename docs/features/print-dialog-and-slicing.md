@@ -662,8 +662,7 @@ wait and `dismiss_mesh_check` closes one (`agent/test/meshChecks.test.ts`).
 
 - Every dialog setting as a remembered choice:
   [#6219](https://github.com/eh-homelab/ScadBuddy/issues/6219); settings per object and
-  part: [#6253](https://github.com/eh-homelab/ScadBuddy/issues/6253); labels and help in
-  the settings list: [#6281](https://github.com/eh-homelab/ScadBuddy/issues/6281).
+  part: [#6253](https://github.com/eh-homelab/ScadBuddy/issues/6253).
 - Bambu Cloud user presets are not offered on a native run
   ([#5113](https://github.com/eh-homelab/ScadBuddy/issues/5113)).
 - Off S3, the native slicer's output goes through the API's internal blob route; on S3
