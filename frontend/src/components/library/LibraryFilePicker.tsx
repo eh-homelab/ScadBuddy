@@ -315,10 +315,13 @@ export function LibraryFilePicker({
         choosing.current = false
         setCheckingRecent(false)
       })
-      if (!there) forgetRecent(row.file.id)
+      if (!there) {
+        forgetRecent(row.file.id)
+        // The list follows storage while the picker is shown, whatever the caller chose since.
+        if (mounted.current) setRecent(readRecent())
+      }
       if (!mounted.current || chosenNow.current !== before) return
       if (!there) {
-        setRecent(readRecent())
         setLeftRecent(row.file.filename)
         return
       }

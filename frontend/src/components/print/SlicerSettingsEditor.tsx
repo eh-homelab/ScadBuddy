@@ -114,7 +114,10 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
     () => [...new Set(keys.flatMap((key) => catalogue?.byKey.get(key)?.page ?? []))],
     [keys, catalogue],
   )
-  // A section the keys no longer have (another baseline was read) filters nothing.
+  // A section the keys no longer have (another baseline was read) filters nothing, and the
+  // choice goes back to every section, so a later baseline that has it again does not filter.
+  // While the baseline is null (a read on its way) the choice stays (#10818).
+  if (baseline !== null && section !== ALL_SECTIONS && !sections.includes(section)) setSection(ALL_SECTIONS)
   const shownSection = sections.includes(section) ? section : ALL_SECTIONS
   const words = search.trim().toLowerCase().split(/\s+/).filter((word) => word !== '')
   const matching = keys.filter((key) => {

@@ -1506,23 +1506,25 @@ export const printTools: Tool[] = [
     },
   }),
 
-  // #3630 — a file found by name, without walking the folders one at a time; #7336 — ranked on the
-  // native library.
+  // #3630 — a file found by name, without walking the folders one at a time; #7336 — ranked where
+  // core serves the ranked search.
   defineTool({
     name: 'search_library',
     label: 'Search the library',
     description:
-      'Find files in the print library in every folder at once. On the native library the search is ranked ' +
-      '(`ranked: true`): each word of `query` must match the file\'s name, a folder of its path, its model\'s name ' +
+      'Find files in the print library in every folder at once. Where the ranked search is served, the search is ' +
+      'ranked (`ranked: true`): each word of `query` must match the file\'s name, a folder of its path, its model\'s name ' +
       'or a model tag, as a word start, inside a word or, from 3 letters, close to a word (a typo); the best ' +
       'match comes first. Each hit has `matches` (the field and the span each word matched), `folder_path`, ' +
       '`print_count`, `model` and `copies` (other files with the same bytes, `copy_ids`). Filters: `types` ' +
       '(`3mf`, `stl`, `sliced`; none is every type), `folder_id` (that folder and its subfolders), `printed`, ' +
       '`include_trash`; `limit` (20, at most 100) and `cursor` (the previous answer\'s `next_cursor`, with the ' +
-      "same query and filters) page it. On Bambuddy's library the search is by name only (`ranked: false`): " +
-      "each word must appear in the file's name or folder path; without `all` only unsliced 3MFs (`hidden` " +
-      'counts the other matches), at most 100 files, `total` says how many matched; that library is read whole ' +
-      'and kept for 30 s, so pass `fresh: true` after changing it. The ranked filters and `cursor` do not apply there.',
+      'same query and filters) page it. A library with no ranked search (Bambuddy\'s, or one where the ranked ' +
+      "search is not served) is searched by name only (`ranked: false`): each word must appear in the file's name " +
+      'or folder path; without `all` only unsliced 3MFs (`hidden` counts the other matches), at most 100 files, ' +
+      '`total` says how many matched; that library is read whole and kept for 30 s, so pass `fresh: true` after ' +
+      'changing it. There `types`, `folder_id`, `printed`, `include_trash` and `cursor` are refused: search again ' +
+      'without them.',
     input: z.object({
       query: z.string().min(1).max(200),
       all: z.boolean().optional(),
@@ -1548,6 +1550,15 @@ export const printTools: Tool[] = [
       }
       if (cursor !== undefined) {
         throw new ToolError('This library has no ranked search, so `cursor` does not apply: search again without it.')
+      }
+      const ranking = Object.entries({ types, folder_id, printed, include_trash })
+        .filter(([, v]) => v !== undefined)
+        .map(([k]) => `\`${k}\``)
+      if (ranking.length > 0) {
+        throw new ToolError(
+          `This library has no ranked search, so ${ranking.join(', ')} ${ranking.length === 1 ? 'does' : 'do'} not ` +
+            'apply: search again without them, by name only.',
+        )
       }
       const named = await ok(
         backend.GET('/api/v1/print/library/search', { params: { query: { q: query, all, fresh } } }),

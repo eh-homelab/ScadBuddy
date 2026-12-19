@@ -12,7 +12,7 @@ import { DownloadBlockedError, downloadBlob, isEmbedded, openExternal } from '..
 import { recolourParts } from '../lib/partOpacity'
 import { previewOpacity } from '../lib/rgba'
 import { outputs, prints, versionIds } from '../mocks/fixtures'
-import { setPlateDocumentsServed } from '../mocks/features/plateDocuments'
+import { PLATE_DOCUMENT, setPlateDocumentsServed } from '../mocks/features/plateDocuments'
 import type { PlateViewportProps } from '../components/plate/PlateViewport'
 import { partLook } from '../components/plate/plateModel'
 import { server } from '../mocks/server'
@@ -454,6 +454,43 @@ describe('PrintDetailPage (#311)', () => {
     expect(screen.queryByTestId('preview')).not.toBeInTheDocument()
   })
 
+  it('finds a library print’s plate by its number when the file’s plate numbers have a gap (#10817)', async () => {
+    setPlateDocumentsServed(true)
+    const base = prints.find((print) => print.archive_id === 35)!
+    server.use(
+      http.get('/api/v1/prints/90', () =>
+        HttpResponse.json({
+          ...base,
+          archive_id: 90,
+          output_id: null,
+          slug: null,
+          library_file_id: 89,
+          files: [{ kind: 'preview_glb', name: 'p.glb', size: null, url: '/api/v1/print/library/89/preview.glb?plate=2' }],
+        }),
+      ),
+      // Plate 2 is the file's first plate: no plate 1, then plate 5. The document numbers
+      // its plates as the file does (`DocPlate.index`, #10796).
+      http.get('/api/v1/print/library/89/plates', () =>
+        HttpResponse.json([
+          { index: 2, has_thumbnail: true },
+          { index: 5, has_thumbnail: true },
+        ]),
+      ),
+      http.get('/api/v1/library/files/89/plate-document', () =>
+        HttpResponse.json({
+          ...PLATE_DOCUMENT,
+          plates: PLATE_DOCUMENT.plates.map((plate, at) => ({ ...plate, index: [2, 5][at] })),
+        }),
+      ),
+    )
+    const { user } = render(90)
+    const plate = await section('Library file')
+    await user.click(within(plate).getByRole('button', { name: 'Show in 3D' }))
+    expect(await within(plate).findByTestId('plate-viewport')).toHaveTextContent('Shell')
+    expect(within(plate).getByRole('button', { name: 'Body and lid' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(plate).getByRole('button', { name: 'Plate 5' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
   it.each([
     { served: false, shown: 'preview' },
     { served: true, shown: 'plate-viewport' },
@@ -651,6 +688,20 @@ describe('PrintDetailPage (#311)', () => {
     const opacities = Array.from(viewport.querySelectorAll('[data-slot="2"]'), (part) => Number(part.getAttribute('data-opacity')))
     expect(opacities.length).toBeGreaterThan(0)
     for (const opacity of opacities) expect(opacity).toBeCloseTo(previewOpacity('#FF942580'))
+  })
+
+  it.each([
+    { served: true, shown: 'plate-viewport', hidden: 'preview' },
+    { served: false, shown: 'preview', hidden: 'plate-viewport' },
+  ])('draws the design render in the plate viewer only where core serves it (#10817, served $served)', async ({ served, shown, hidden }) => {
+    setPlateDocumentsServed(served)
+    const done = prints.find((print) => print.archive_id === 35)!
+    server.use(http.get('/api/v1/prints/35', () => HttpResponse.json({ ...done, slicing: null })))
+    render(35)
+    const design = await section('Design render')
+    expect(await within(design).findByTestId(shown)).toBeInTheDocument()
+    expect(within(design).queryByTestId(hidden)).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'As printed' })).not.toBeInTheDocument()
   })
 
   it('says the output could not be read, not that the printed colours are unknown (#9636)', async () => {

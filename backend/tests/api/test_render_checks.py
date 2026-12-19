@@ -592,7 +592,8 @@ def test_the_older_analysis_pass_names_the_newest_older_rows_output_while_it_hol
 ) -> None:
     """The pass names the output of the file's newest older row while that output holds
     the file, else the oldest output that holds it, and leaves out a file no output
-    holds (#10726 keeps this rule while it bounds each page)."""
+    holds (#10726 keeps this rule while it bounds each page). A newer replica's row of
+    the file, during a rollout, neither hides the file nor names its output (#10728)."""
     _part_off_the_bed(tmp_path / "model.3mf")
     same = (tmp_path / "model.3mf").read_bytes()
 
@@ -603,7 +604,8 @@ def test_the_older_analysis_pass_names_the_newest_older_rows_output_while_it_hol
     state = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
     sha256: str = state.outputs.model_sha(oldest)
     store = _checks(client).store
-    for version, output_id in ((str(int(OLDER) - 1), middle), (OLDER, newest)):
+    newer = str(int(checks_module.VERSION) + 1)
+    for version, output_id in ((str(int(OLDER) - 1), middle), (OLDER, newest), (newer, oldest)):
         store.begin(
             sha256, version, output_id, retry_after=timedelta(0), attempts=1, mismatch_attempts=1
         )

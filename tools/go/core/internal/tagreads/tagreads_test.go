@@ -1193,7 +1193,7 @@ func TestOnBehalfOfIsADelegatesWithAReadOnly(t *testing.T) {
 	h := newHarness(t)
 	read := h.deviceRead(ada.Principal, uidA, block0A+" "+shared)
 	h.madeBy(read, ada.Principal, "assistant")
-	// Each 422 is device_read_invalid, as Python's route answers it (#10767, #10786).
+	// Each 422 is device_read_invalid (device.go deviceRefusal); Python's route answers the same code for on_behalf_of with no read_id (#10767, #10786).
 	const invalid = "device_read_invalid"
 	cases := map[string]struct {
 		who    auth.Caller

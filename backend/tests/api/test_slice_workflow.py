@@ -852,6 +852,29 @@ def test_a_slice_that_fails_after_its_upload_leaves_no_staging_object(
     assert _staging_left(slice_client) == []
 
 
+def test_a_refused_upload_then_a_failure_leaves_no_staging_object(
+    slice_client: TestClient, slicer: FakeSlicer
+) -> None:
+    """#10777: the first prepare's staged output goes too, not only the last one's."""
+    slicer.expire_after_put_times = 1
+    slicer.fail_after_put = True
+    row = _slice(slice_client)
+    assert row.status == "failed"
+    assert slicer.calls == 2
+    assert _staging_left(slice_client) == []
+
+
+def test_a_refused_upload_then_a_slice_leaves_no_staging_object(
+    slice_client: TestClient, slicer: FakeSlicer
+) -> None:
+    """#10777."""
+    slicer.expire_after_put_times = 1
+    row = _slice(slice_client)
+    assert row.status == "completed", row.failure
+    assert slicer.calls == 2
+    assert _staging_left(slice_client) == []
+
+
 def test_a_slice_cancelled_after_its_upload_leaves_no_staging_object(
     slice_client: TestClient, slicer: FakeSlicer
 ) -> None:

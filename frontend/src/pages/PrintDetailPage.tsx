@@ -523,7 +523,7 @@ function RenderSection({ print }: { print: PrintDetail }) {
 
 /**
  * #6277 — a print's plate in the one plate viewer, view and select only; `fallback` (the
- * render this section showed before) where core serves no plate document.
+ * section's mesh or render view) where core serves no plate document.
  */
 function PlateView({
   source,

@@ -122,7 +122,7 @@ const OWN_PLUGIN = 'builtin:own-plugin'
 const OWN_PLUGIN_NAME = 'scadbuddy'
 
 const HTTP_TOOL = 'http_request'
-const HTTP_NOTE = 'read for GET and HEAD to a public host, outward (asks first) for anything else'
+const HTTP_NOTE = 'read for GET and HEAD to a site on the headless browser\'s allow list ("Opens without asking"), outward (asks first) for anything else'
 
 /** The tools that take a loading (#838), and which of the mock's tools are base by default (the agent's `UPFRONT_TOOLS`). */
 const LOADING_SOURCES = new Set(['builtin:scadbuddy', 'builtin:browser'])
