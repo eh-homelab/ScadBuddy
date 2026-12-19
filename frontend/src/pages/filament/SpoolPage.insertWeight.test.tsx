@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getSpool, listCatalog, upsertCatalog } from '../../api/filament'
+import { archiveSpool, getSpool, listCatalog, upsertCatalog } from '../../api/filament'
 import { SPOOL_ADVANCED_KEY } from '../../components/filament/SpoolSections'
 import { CHECK_WAIT_MS } from '../../components/filament/useInsertWeightCheck'
 import { IT, spoolId } from '../../mocks/features/filament/seed'
@@ -80,6 +80,32 @@ describe("the weigh form takes an empty spool's weight as its insert's (#7300)",
     await waitFor(() => expect(events.map((one) => one.body)).toEqual([{ kind: 'weighed', grams: 0, source: 'scale' }]))
     expect(accepts).toEqual([])
     expect((await listCatalog('insert-types')).find((one) => one.id === IT.CARDBOARD)?.empty_weight_g).toBe(180)
+  })
+})
+
+describe('the empty weighing follow-ups (#10763)', () => {
+  it('says a reading too heavy for an empty spool still holds filament and records nothing', async () => {
+    const events = recorded('POST', /\/events$/)
+    const { user } = open(9)
+    await heading(9)
+    await user.click(screen.getByRole('checkbox', { name: 'The spool is empty: this reading is the spool alone' }))
+    await user.type(screen.getByLabelText('Scale reading, with the spool (g)'), '1150')
+    expect(await screen.findByText('That is too heavy for an empty spool: it still holds filament. Clear the box to record it as filament left.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Record weighing' })).toBeDisabled()
+    await user.click(screen.getByRole('checkbox', { name: 'The spool is empty: this reading is the spool alone' }))
+    await waitFor(() => expect(screen.queryByText(/too heavy for an empty spool/)).toBeNull())
+    expect(events).toEqual([])
+  })
+
+  it('offers an archived spool weighed empty as its insert weight', async () => {
+    await archiveSpool(spoolId(9))
+    const checks = recorded('GET', /\/insert-weight-offer$/)
+    const { user } = open(9)
+    await heading(9)
+    await user.click(screen.getByRole('checkbox', { name: 'The spool is empty: this reading is the spool alone' }))
+    await user.type(screen.getByLabelText('Scale reading, with the spool (g)'), '182')
+    await screen.findByRole('group', { name: 'Empty spool weight from this empty spool' })
+    expect(checks.map((one) => one.url)).toContain(`/api/v1/filament/spools/${spoolId(9)}/insert-weight-offer?reading_g=182&empty=true`)
   })
 })
 

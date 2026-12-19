@@ -266,7 +266,8 @@ function insertWeightCheck(row: SpoolRow, reading: number, empty = false): S['In
     resolutions: [],
     default: null,
   })
-  if (row.archived_at) return answer('archived')
+  // `insert_weights.check_on`: an archived spool is still weighed empty (#10763).
+  if (row.archived_at && !empty) return answer('archived')
   if (!insert) return answer('no_insert')
   if (empty) {
     // `insert_weights._empty_check`: the reading is the weight; no label weight or unused ledger needed.

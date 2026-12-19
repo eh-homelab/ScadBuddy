@@ -104,7 +104,7 @@ weight would become (`derived_g`, `new_empty_weight_g`, the current weight and i
 `sample_count`). When there is an offer, the tool books nothing (`event: null`). Tell the person
 the numbers. Tell them that makers overfill by about 10 to 30 g, so the estimate is slightly
 heavy, and that they can correct it by editing the insert's empty weight (`filament_catalog_upsert`).
-No empty-spool weighing sets it yet; that is follow-up #7300. When `current_basis` is `person`
+Or, once one of these spools is used up, call `filament_spool_add_event` with `kind: weighed`, `reading_g` and `empty: true` (only when the person says the spool is empty): its offer is the reading itself, basis `weighed_empty`, and the weighing books 0 g. A reading too heavy for an empty spool (`derived_too_heavy`) is refused with nothing booked. When `current_basis` is `person`
 and `placeholder` is false, tell them that accepting replaces the weight a person set. Then call
 again with the same `reading_g` and `accept_insert_weight` true or false. With `true`, also pass
 `new_empty_weight_g`: the first answer's `insert_weight.offer.new_empty_weight_g`, the weight the

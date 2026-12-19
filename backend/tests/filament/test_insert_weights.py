@@ -581,3 +581,51 @@ def test_deleting_a_spool_recomputes_a_weighed_empty_weight(pg_pool: PgPool) -> 
         "weighed_empty",
         1,
     )
+
+
+@pg
+def test_an_archived_spool_is_weighed_empty_but_not_new(pg_pool: PgPool) -> None:
+    """#10763: a used-up spool is often archived before its empty spool is weighed."""
+    store = _store(pg_pool)
+    insert = _insert(pg_pool)
+    spool = _spool(pg_pool, insert)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_spools SET archived_at = now() WHERE id = %s", (spool,))
+    new = store.check(spool, 1150)
+    assert new is not None and (new.reason, new.offer) == ("archived", None)
+    empty = store.check(spool, 180, empty=True)
+    assert empty is not None and empty.offer is not None
+    assert empty.offer.new_empty_weight_g == 180
+    done = store.accept(spool, 180, empty=True)
+    assert done is not None
+    assert (done.empty_weight_g, done.insert_type.empty_weight_basis) == (180, "weighed_empty")
+
+
+@pg
+def test_deleting_a_spool_recomputes_both_of_its_inserts(pg_pool: PgPool) -> None:
+    """#10763: a spool's new reading on one insert and its empty reading on another."""
+    store, spools = _store(pg_pool), FilamentSpoolStore(pg_pool)
+    first, second = _insert(pg_pool, "Cardboard"), _insert(pg_pool, "Plastic")
+    spool, new_peer, empty_peer = (
+        _spool(pg_pool, first),
+        _spool(pg_pool, first),
+        _spool(pg_pool, second),
+    )
+    assert store.accept(spool, 1150) is not None
+    assert store.accept(new_peer, 1160) is not None
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "UPDATE filament_spools SET insert_type_id = %s WHERE id = %s", (second, spool)
+        )
+    assert store.accept(spool, 180, empty=True) is not None
+    assert store.accept(empty_peer, 190, empty=True) is not None
+    assert _insert_row(pg_pool, first).empty_weight_g == 155
+    assert _insert_row(pg_pool, second).empty_weight_g == 185
+    assert spools.delete(spool) is True
+    one, two = _insert_row(pg_pool, first), _insert_row(pg_pool, second)
+    assert (one.empty_weight_g, one.empty_weight_basis, one.derived_count) == (160, "derived", 1)
+    assert (two.empty_weight_g, two.empty_weight_basis, two.derived_count) == (
+        190,
+        "weighed_empty",
+        1,
+    )
