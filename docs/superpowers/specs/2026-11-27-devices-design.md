@@ -71,6 +71,17 @@ The app came in with #8160 (merged). `DeepLink.cs` takes `scadbuddy://pair?url=â
 - A token is at least 256 random bits. Only its hash is stored. It is sent as a bearer header on every device route and on the realtime socket's device path, `/api/v1/devices/ws`.
 - Revoke: the Devices page ends a pairing at once. The bus event `device.revoked` closes its realtime socket, and its token is refused from then on.
 
+### Token renewal (2026-12-19, #10853)
+
+The owner's decision of 2026-12-19. A phone that Android stops sends no heartbeat, so its token died after the idle hour and the person had to pair again. The idle hour stays. The pairing now lasts until the hard cap or a revoke:
+
+- At pairing, the app makes an ECDSA P-384 key pair in the Android Keystore, which never exports the private key. The claim sends the public key (`public_key`, a SubjectPublicKeyInfo in DER, standard base64). Core keeps it on the device. An app that sends none pairs as before and cannot renew.
+- When its token has gone idle, or is near its expiry, the app asks `POST /api/v1/devices/renewal-challenge` with that token. Core answers a challenge: 32 random bytes, single-use, 2 minutes, bound to the device and to that token. A token may ask for at most 6 in an hour.
+- The app signs `scadbuddy-device-renewal-v1\n<device id>\n<challenge>` (SHA-384) with the key and posts it to `POST /api/v1/devices/renewal` with the same token. Core checks that the device is not revoked, the token is not revoked and is before its hard cap, the challenge is unspent and unexpired, and the signature verifies. It then stops the device's other tokens and answers a new one. The new token has the old one's hard cap: a renewal never moves it.
+- The first try spends a challenge, whatever its outcome. Each challenge row records its outcome (`renewed` or `refused`), so the table is the record of renewals.
+- A stolen token alone still dies after its idle hour: it can ask for a challenge, but it cannot sign one.
+- Both routes are device routes away from home too (G8): each is an Exact path on the SSO host's device Ingress.
+
 ### The link between a device and core
 
 The device uses what ScadBuddy already has. It gets no socket server of its own: the realtime socket serves it at a path of its own (below).

@@ -1790,7 +1790,8 @@ Area `devices` (`internal/devices`, design `docs/superpowers/specs/2026-11-27-de
 pairs the phone app to a person as a device, and lets pages, flows and the assistant call its four
 methods: `nfc.read`, `nfc.write`, `code.scan` and `camera.capture`. There are no others. Python has
 no such routes. The tables are `devices`, `device_pairings`, `device_tokens`, `device_calls` and
-`device_reads` (`20261127T0803Z_devices`).
+`device_reads` (`20261127T0803Z_devices`), and `device_renewals` with `devices.public_key`
+(`20261219T1626Z_device_renewal`, "Token renewal" below).
 
 | Setting | Default | What |
 |---|---|---|
@@ -1807,7 +1808,9 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | Route | Who | Body | Answer |
 |---|---|---|---|
 | `POST /api/v1/devices/pairings` | person | none | `{code_url, expires_at}`: `code_url` is `https://<request host>/api/v1/devices/pairings/<code>/claim` (`http` for a loopback host). The code is 16 random bytes, single-use, 10 minutes; only its SHA-256 is stored. The page shows `scadbuddy://pair?url=<code_url>` |
-| `POST /api/v1/devices/pairings/{code}/claim` | the app (the code is its credential) | `{name, model?, app_version?, capabilities}` | `{device_id, token, expires_at, hard_cap_at}`. An unknown code is 401, one spent or expired 410 `code_gone`, a capability not of the four 422; none makes a device. The token is `sbdev_` and 32 random bytes; only its SHA-256 is stored |
+| `POST /api/v1/devices/pairings/{code}/claim` | the app (the code is its credential) | `{name, model?, app_version?, capabilities, public_key?}` | `{device_id, token, expires_at, hard_cap_at, renewable}`. An unknown code is 401, one spent or expired 410 `code_gone`, a capability not of the four 422, a `public_key` that is not an ECDSA P-384 SubjectPublicKeyInfo (DER, standard base64) 422; none makes a device. The token is `sbdev_` and 32 random bytes; only its SHA-256 is stored. `renewable` is true when core kept the key ("Token renewal" below) |
+| `POST /api/v1/devices/renewal-challenge` | the device, with its token even after its idle hour | none | `{challenge, expires_at}` ("Token renewal" below). 401 `device_unauthorized` for a token that is unknown, revoked, of a revoked device or past its hard cap; 403 `no_renewal_key` for a device paired with no key; 429 `renewal_rate_limited` (with `Retry-After`) past `ChallengesPerHour` challenges of the token in an hour; 503 `renewal_unavailable` before the migration |
+| `POST /api/v1/devices/renewal` | the device, with the token it asked the challenge with | `{challenge, signature}` | `{token, expires_at, hard_cap_at}`: a new token, the device's other tokens stopped. The 401, 403 and 503 of the challenge; 401 `renewal_refused` for a challenge that is not this token's or a signature that does not verify, 410 `challenge_gone` for one spent or expired |
 | `GET /api/v1/devices[?on_behalf_of=]` | person, assistant, flow | a delegate service names the person in `on_behalf_of` (422 without it) | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, in_front, callable, expires_at, hard_cap_at, tasks_enabled, places}]}`: the caller's own (a delegate's: the named person's), not revoked, newest first. `online` is a request in the last 75 s (`last_seen_at`); `in_front` is a foreground heartbeat in the last 75 s (`front_at`), so a phone `online` but not `in_front` is listening behind and gets no call. `callable` is the call route's own rule (`Store.callable`): a call to a device whose `callable` is false is 409 `offline`, so a caller calls only a device whose `callable` is true (#8772). 403 `no_delegation` |
 | `DELETE /api/v1/devices/{id}` | person | | 204. The device and its tokens are revoked, its open calls end `offline` (their undecided approvals are `cancelled`, and an approved one not yet used is revoked), and `device.revoked` closes its socket on every pod |
 | `POST /api/v1/devices/heartbeat` | device | `{"foreground": bool}`, at most 1 KiB; an empty body is `true` (the app before #8574) | 204; any other non-empty body is 422. The app sends it every 30 s, in front or behind. `foreground: true` sets `devices.front_at` to now, `false` clears it; every heartbeat moves `last_seen_at` |
@@ -1883,6 +1886,27 @@ confirms it once it is approved. The confirm hashes the call's stored args again
 or the one before it) and refuses a mismatch (409 `approval_mismatch`, the call ends `denied`),
 then uses the approval once. A person's own call is
 sent at once: their click is the approval.
+
+### Token renewal (#10853)
+
+A token still dies after `SCADBUDDY_DEVICE_IDLE` unused, but a device paired with a key gets a
+new one by signing a challenge (`renew.go`; spec "Token renewal", the owner's decision of
+2026-12-19). The app makes the key in the Android Keystore, which never exports it, and sends its
+public half in the claim. The device asks `renewal-challenge` with its token, idle or not, and
+gets 32 random bytes (base64url) that expire in `ChallengeTTL` (2 minutes), bound to the device
+and that token. It signs `RenewalMessage`, `scadbuddy-device-renewal-v1\n<device id>\n<challenge>`
+in UTF-8, with ECDSA P-384 over SHA-384 (an ASN.1 signature, standard base64), and posts it to
+`renewal` with the same token. The device's row is locked first, as a revoke locks it. Core checks
+that the device and the token are not revoked and the token is before its hard cap, then the
+challenge, then the signature. The first try spends the challenge, whatever its outcome
+(`device_renewals.outcome` `renewed` or `refused`, which records each renewal). A renewal stops the
+device's other live tokens, so a renewal whose answer was lost can be tried again with the token
+the app holds, and answers a token whose hard cap is the old one's: a renewal never moves it. A
+challenge asked with a token counts against that token's `ChallengesPerHour` (6). The rows of a
+device older than `SCADBUDDY_DEVICE_HARD_CAP` are deleted at its next challenge. Until the API has
+applied `20261219T1626Z_device_renewal` (`RenewalMigration`), a claim keeps no key and answers
+`renewable` false, and both renewal routes are 503 `renewal_unavailable`. A stolen token alone can
+ask for a challenge but not sign one, so it still dies after its idle hour.
 
 ### Retention (#8251)
 
