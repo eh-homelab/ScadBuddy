@@ -474,21 +474,21 @@ def plate_edit_activities(
     native: Callable[[], Awaitable[NativeLibrary | None]],
     model_exists: Callable[[str], bool],
     revise: Callable[[], Revise],
-    profiles: Path,
+    profiles: Callable[[], Path],
 ) -> list[Callable[..., object]]:
     """``plate_edit_save`` and ``plate_edit_check`` for the ``library`` worker
     (`main._library_activities`), which core's area plate-documents starts through its
     workflow LibraryRun. Each takes one JSON object and checks it in its body, so a bad
-    input is a non-retryable :data:`INVALID_INPUT`, never a decode failure. ``profiles`` is
-    the slicer profile tree the rules' clearances are read from."""
+    input is a non-retryable :data:`INVALID_INPUT`, never a decode failure. ``profiles`` reads
+    the slicer profile tree the rules' clearances are read from, at each call."""
 
     @activity.defn(name=PLATE_EDIT_ACTIVITY)
     async def plate_edit_save(raw: Any) -> EditOutput:
         body = _parsed(EditInput, raw)
-        return await save_edit(body, outputs(), native, model_exists, revise(), profiles)
+        return await save_edit(body, outputs(), native, model_exists, revise(), profiles())
 
     @activity.defn(name=PLATE_CHECK_ACTIVITY)
     async def plate_edit_check(raw: Any) -> CheckOutput:
-        return await check_edit(_parsed(CheckInput, raw), outputs(), native, profiles)
+        return await check_edit(_parsed(CheckInput, raw), outputs(), native, profiles())
 
     return [plate_edit_save, plate_edit_check]

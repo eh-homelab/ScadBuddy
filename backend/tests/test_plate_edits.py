@@ -338,7 +338,7 @@ async def test_a_lifecycle_refusal_keeps_its_slug() -> None:
 
 def _activities(outputs: OutputStore) -> list[Callable[..., Any]]:
     made = plate_edit_activities(
-        lambda: outputs, _no_native, _exists, lambda: _revised, NO_PROFILES
+        lambda: outputs, _no_native, _exists, lambda: _revised, lambda: NO_PROFILES
     )
     return cast(list[Callable[..., Any]], made)
 
