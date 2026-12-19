@@ -352,6 +352,8 @@ class _Editor:
         self.max_objects = MAX_OBJECTS
         self.max_parts = MAX_PARTS
         self._read: dict[str, tuple[trimesh.Trimesh, tuple[str, ...] | None]] = {}
+        #: An object an edit made, by the id of the object it stands where, for one ``apply``.
+        self._made_from: dict[str, str] = {}
 
     # -- lookups
 
@@ -457,13 +459,19 @@ class _Editor:
 
     def apply(self, op: PlateOp) -> None:
         before = self._placements()
+        self._made_from = {}
         handler = getattr(self, f"_{op.op}")
         handler(op)
         # An object on another plate than before, or on a plate whose origin moved, keeps
-        # its spot on its plate. An object the operation made was placed by it.
+        # its spot on its plate. An object the operation made was placed by it, at the
+        # origin of the object it stands where (``_made_from``), if any.
         for object_id, origin in self._placements().items():
-            if object_id in before and not np.allclose(origin, before[object_id]):
-                shift = origin - before[object_id]
+            earlier = before.get(object_id)
+            if earlier is None:
+                source = self._made_from.get(object_id)
+                earlier = before.get(source) if source is not None else None
+            if earlier is not None and not np.allclose(origin, earlier):
+                shift = origin - earlier
                 self._transform(self.doc.objects[object_id], _translation(shift))
 
     def _transform(self, obj: DocObject, matrix: np.ndarray) -> None:
@@ -699,12 +707,18 @@ class _Editor:
         objects = [self._object(object_id) for object_id in op.ids]
         first = objects[0]
         plate = self._plate_of(first.id)
-        at = plate.objects.index(first.id)
+        merging = set(op.ids)
+        # The merged object takes first's place in its plate's print order, among the
+        # objects that stay.
+        at = sum(1 for o in plate.objects[: plate.objects.index(first.id)] if o not in merging)
+        placed = self._placements()
         base = matrix44(first.transform)
         inverse = np.linalg.inv(base)
         moved: list[DocPart] = []
         for obj in objects:
-            relative = inverse @ matrix44(obj.transform)
+            # An object from another plate keeps its spot on its plate, on first's plate.
+            onto = _translation(placed[first.id] - placed[obj.id])
+            relative = inverse @ onto @ matrix44(obj.transform)
             for part_id in obj.parts:
                 part = self.doc.parts[part_id]
                 moved.append(
@@ -717,7 +731,8 @@ class _Editor:
             self._remove_object(obj.id)
         new_id = self._next_object_id()
         self._copy_object(first.model_copy(update={"group": None}), new_id, moved)
-        plate.objects.insert(min(at, len(plate.objects)), new_id)
+        self._made_from[new_id] = first.id
+        plate.objects.insert(at, new_id)
         self._prune()
 
     def _set_filament(self, op: SetFilament) -> None:

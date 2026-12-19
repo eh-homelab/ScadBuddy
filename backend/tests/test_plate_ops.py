@@ -360,6 +360,31 @@ def test_merge_keeps_every_part_where_it_was() -> None:
     assert high == pytest.approx(np.maximum(before["o1"][1], before["o2"][1]))
 
 
+def test_merge_from_another_plate_keeps_each_part_on_its_plate() -> None:
+    """A merge whose first object is on pl2, with the other alone on pl1: pl1 is dropped,
+    pl2 becomes the only plate, and every part keeps its spot on its own plate, now that
+    one (#6276)."""
+    doc, meshes = _doc()
+    doc.plates = [DocPlate(id="pl1", objects=["o1"]), DocPlate(id="pl2", objects=["o2", "o3"])]
+    doc.objects["o2"].transform = _at(PL2[0] + 140, PL2[1] + 100)
+    applied = _apply(doc, meshes, {"op": "merge", "ids": ["o2", "o1"]})
+    out = applied.document
+    assert [(p.id, p.objects) for p in out.plates] == [("pl2", ["o4", "o3"])]
+    low, high = _bounds(applied, meshes, "o4")
+    assert low == pytest.approx([100, 100, 0])
+    assert high == pytest.approx([150, 110, 30])
+    assert _bounds(applied, meshes, "o3")[0] == pytest.approx([120, 120, 0])
+
+
+def test_merge_takes_the_first_objects_place_among_those_that_stay() -> None:
+    doc, meshes = _doc()
+    doc.plates[0].objects = ["o1", "o2", "o3"]
+    doc.plates = doc.plates[:1]
+    doc.objects["o3"].transform = _at(120, 120)
+    applied = _apply(doc, meshes, {"op": "merge", "ids": ["o2", "o1"]})
+    assert applied.document.plates[0].objects == ["o4", "o3"]
+
+
 def test_set_filament_within_the_slots() -> None:
     doc, meshes = _doc()
     applied = _apply(doc, meshes, {"op": "set_filament", "part": "o1.p1", "slot": 2})
