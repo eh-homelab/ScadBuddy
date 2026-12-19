@@ -34,7 +34,9 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   is the API in Go (#7667): the areas it has, over Postgres, and a forward of the rest to
   Python (`internal/crud` the CRUD guard, `internal/<area>` the routes, such as
   `internal/labelprint`, the IPP client that sends label PDFs to CUPS, #7170, and
-  `internal/librarysearch`, the native library's ranked search over pg_trgm, #7336; README there).
+  `internal/librarysearch`, the native library's ranked search over pg_trgm, #7336, and
+  `internal/settingscatalogue`, Bambu Studio's slicer settings read from its source, #6273,
+  below; README there).
   Since #6949 K1 it also holds the inventory's base model: `internal/inventory` (`model`,
   `handlers`, `store`, `flow`, `activities`, `routes`, `modeldata`: the kinds, items, lots,
   units and moves, written by Temporal standalone activities, and the proof test of
@@ -72,6 +74,32 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   token), `internal/tmux` (a session's tmux pane from `/proc`, the typed text, a new detached
   session, `/remote-control` after a rotation, over a `Runner` that tests fake, #9413) and
   `internal/tmuxcmd` (core's command queue: list, claim, run, report); README there.
+
+## The settings catalogue (#6273)
+
+`tools/go/core/internal/settingscatalogue` serves `settings-catalogue.json`, which
+`Generate` reads from Bambu Studio's `PrintConfig.cpp`, `PrintConfig.hpp`, `Tab.cpp` and
+`Preset.cpp` at the tag the root `Dockerfile` pins (`BAMBU_STUDIO_VERSION`). Those files
+are committed under `testdata/bambu-studio/v<version>/`, so the build and the tests read no
+network. The package's tests regenerate the JSON from them and fail when it differs, when its
+version is not the pin, or when `testdata/bambu-studio/` holds another version. The go lane
+runs on a `Dockerfile` change for this (`select-go.sh`).
+
+`bambu-studio-bump.sh` does not refresh them: it runs no Go, and its PR is checked by hand
+before it merges. After a pin bump, from the repo root:
+
+```bash
+v=$(sed -n 's/^ARG BAMBU_STUDIO_VERSION=//p' Dockerfile)
+d=tools/go/core/internal/settingscatalogue/testdata/bambu-studio
+git rm -rq "$d" && mkdir -p "$d/v$v"
+for f in src/libslic3r/PrintConfig.cpp src/libslic3r/PrintConfig.hpp src/slic3r/GUI/Tab.cpp src/libslic3r/Preset.cpp; do
+  curl -fsSL -o "$d/v$v/${f##*/}" "https://raw.githubusercontent.com/bambulab/BambuStudio/v$v/$f"
+done
+(cd tools/go/core && SCADBUDDY_UPDATE_SETTINGS_CATALOGUE=1 go test ./internal/settingscatalogue/ && go test ./internal/settingscatalogue/)
+```
+
+`Generate` refuses a form it cannot read (a new directive, key expression, condition or
+field value) rather than drop a field; extend `source.go` for it, then regenerate.
 
 ## fleetd releases (#8588)
 

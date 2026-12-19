@@ -1144,8 +1144,8 @@ export const printTools: Tool[] = [
       "the keys print_output's `process_overrides` (and order_item_quote, remember_model_print_choices) " +
       'most often set, but any other Bambu Studio key is accepted too: the slicer judges it. `part_keys` lists the ' +
       'only keys `part_settings` takes, the ones Bambu Studio takes per part (#10024). `resolved: false` ' +
-      'with a `reason` when the values could not be read. Labels and sections are not given: Bambu Studio keeps ' +
-      'its option definitions in its binary.',
+      'with a `reason` when the values could not be read. Each key\'s label, section, range and help: ' +
+      'search_slicer_settings.',
     input: z.object({
       nozzles: nozzles.optional().describe('As print_output takes them; omit for 0.4 mm standard'),
       tier: tier.optional().describe("Omit for 'standard'"),
