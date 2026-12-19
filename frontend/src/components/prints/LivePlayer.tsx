@@ -222,7 +222,7 @@ export function LivePlayer({
       mjpegFramed = true
       setShowing(true)
       clearTimers()
-      later(MJPEG_RENEW_MS, requestMjpeg)
+      later(MJPEG_RENEW_MS, () => { later(MJPEG_WAIT_MS, fail); requestMjpeg() })
     }
     const onImageError = () => {
       if (over || !mjpeg) return

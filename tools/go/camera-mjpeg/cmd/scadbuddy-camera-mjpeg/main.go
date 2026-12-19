@@ -1,5 +1,5 @@
 // Command scadbuddy-camera-mjpeg is the camera live edge's MJPEG server (#10736): the
-// package mjpeg over the process's environment (README.md). The Dockerfile's camera-edge
+// package mjpeg over the process's environment (docs/features/printer-cameras.md, "MJPEG"). The Dockerfile's camera-edge
 // stage builds it into the edge image, beside MediaMTX and ffmpeg.
 package main
 

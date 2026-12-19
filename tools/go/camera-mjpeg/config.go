@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Config is what the server reads from its environment (README.md, "Settings").
+// Config is what the server reads from its environment (docs/features/printer-cameras.md, "MJPEG").
 type Config struct {
 	// Listen is the address the server listens on.
 	Listen string
