@@ -1,0 +1,456 @@
+{
+  "about": "All 10 candles on one plate: too close, and too tall for the rod.",
+  "input": {
+    "printer": "Bambu Lab H2C",
+    "clearances": {
+      "max_radius": 96.0,
+      "radius": 49.0,
+      "height_to_rod": 47.4,
+      "height_to_lid": 201.0,
+      "dist_to_rod": 50.0,
+      "nozzle_height": 4.0,
+      "printable_height": 325.0,
+      "bed_exclude": [],
+      "wrapping_exclude": [
+        [
+          [
+            145.0,
+            310.0
+          ],
+          [
+            251.0,
+            310.0
+          ],
+          [
+            251.0,
+            326.0
+          ],
+          [
+            145.0,
+            326.0
+          ]
+        ]
+      ]
+    },
+    "sequence": "by object",
+    "skirt_mm": 0.0,
+    "wrapping_detection": false,
+    "objects": [
+      {
+        "id": "candle 0",
+        "hull": [
+          [
+            40.0,
+            10
+          ],
+          [
+            61.0,
+            10
+          ],
+          [
+            61.0,
+            31.0
+          ],
+          [
+            40.0,
+            31.0
+          ]
+        ],
+        "height": 65.5
+      },
+      {
+        "id": "candle 1",
+        "hull": [
+          [
+            143.0,
+            40
+          ],
+          [
+            164.0,
+            40
+          ],
+          [
+            164.0,
+            61.0
+          ],
+          [
+            143.0,
+            61.0
+          ]
+        ],
+        "height": 67.5
+      },
+      {
+        "id": "candle 2",
+        "hull": [
+          [
+            40.0,
+            70
+          ],
+          [
+            61.0,
+            70
+          ],
+          [
+            61.0,
+            91.0
+          ],
+          [
+            40.0,
+            91.0
+          ]
+        ],
+        "height": 69.5
+      },
+      {
+        "id": "candle 3",
+        "hull": [
+          [
+            143.0,
+            100
+          ],
+          [
+            164.0,
+            100
+          ],
+          [
+            164.0,
+            121.0
+          ],
+          [
+            143.0,
+            121.0
+          ]
+        ],
+        "height": 71.5
+      },
+      {
+        "id": "candle 4",
+        "hull": [
+          [
+            40.0,
+            130
+          ],
+          [
+            61.0,
+            130
+          ],
+          [
+            61.0,
+            151.0
+          ],
+          [
+            40.0,
+            151.0
+          ]
+        ],
+        "height": 73.5
+      },
+      {
+        "id": "candle 5",
+        "hull": [
+          [
+            143.0,
+            160
+          ],
+          [
+            164.0,
+            160
+          ],
+          [
+            164.0,
+            181.0
+          ],
+          [
+            143.0,
+            181.0
+          ]
+        ],
+        "height": 75.5
+      },
+      {
+        "id": "candle 6",
+        "hull": [
+          [
+            40.0,
+            190
+          ],
+          [
+            61.0,
+            190
+          ],
+          [
+            61.0,
+            211.0
+          ],
+          [
+            40.0,
+            211.0
+          ]
+        ],
+        "height": 77.5
+      },
+      {
+        "id": "candle 7",
+        "hull": [
+          [
+            143.0,
+            220
+          ],
+          [
+            164.0,
+            220
+          ],
+          [
+            164.0,
+            241.0
+          ],
+          [
+            143.0,
+            241.0
+          ]
+        ],
+        "height": 79.5
+      },
+      {
+        "id": "candle 8",
+        "hull": [
+          [
+            40.0,
+            250
+          ],
+          [
+            61.0,
+            250
+          ],
+          [
+            61.0,
+            271.0
+          ],
+          [
+            40.0,
+            271.0
+          ]
+        ],
+        "height": 81.5
+      },
+      {
+        "id": "candle 9",
+        "hull": [
+          [
+            143.0,
+            280
+          ],
+          [
+            164.0,
+            280
+          ],
+          [
+            164.0,
+            301.0
+          ],
+          [
+            143.0,
+            301.0
+          ]
+        ],
+        "height": 83.5
+      }
+    ]
+  },
+  "expected": {
+    "obj_distance": 47.9,
+    "warnings": [
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 0",
+          "candle 1"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 0",
+          "candle 2"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 1",
+          "candle 2"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 1",
+          "candle 3"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 2",
+          "candle 3"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 2",
+          "candle 4"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 3",
+          "candle 4"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 3",
+          "candle 5"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 4",
+          "candle 5"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 4",
+          "candle 6"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 5",
+          "candle 6"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 5",
+          "candle 7"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 6",
+          "candle 7"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 6",
+          "candle 8"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 7",
+          "candle 8"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 7",
+          "candle 9"
+        ]
+      },
+      {
+        "rule": "hull_clearance",
+        "objects": [
+          "candle 8",
+          "candle 9"
+        ]
+      },
+      {
+        "rule": "too_tall_rod",
+        "objects": [
+          "candle 0",
+          "candle 1",
+          "candle 2"
+        ]
+      },
+      {
+        "rule": "too_tall_rod",
+        "objects": [
+          "candle 1",
+          "candle 2",
+          "candle 3"
+        ]
+      },
+      {
+        "rule": "too_tall_rod",
+        "objects": [
+          "candle 2",
+          "candle 3",
+          "candle 4"
+        ]
+      },
+      {
+        "rule": "too_tall_rod",
+        "objects": [
+          "candle 3",
+          "candle 4",
+          "candle 5"
+        ]
+      },
+      {
+        "rule": "too_tall_rod",
+        "objects": [
+          "candle 4",
+          "candle 5",
+          "candle 6"
+        ]
+      },
+      {
+        "rule": "too_tall_rod",
+        "objects": [
+          "candle 5",
+          "candle 6",
+          "candle 7"
+        ]
+      },
+      {
+        "rule": "too_tall_rod",
+        "objects": [
+          "candle 6",
+          "candle 7",
+          "candle 8"
+        ]
+      },
+      {
+        "rule": "too_tall_rod",
+        "objects": [
+          "candle 7",
+          "candle 8",
+          "candle 9"
+        ]
+      },
+      {
+        "rule": "too_tall_rod",
+        "objects": [
+          "candle 8",
+          "candle 9"
+        ]
+      }
+    ]
+  }
+}

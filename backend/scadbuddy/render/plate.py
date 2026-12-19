@@ -328,7 +328,7 @@ def rod_gap(plate: PlateGeometry, height: float | None) -> float:
     spec = TOWER_KEEP_OUTS.get(model)
     if distance is None or clearances is None or spec is None:
         return 0.0
-    _radius, rod, lid = clearances
+    rod, lid = clearances.height_to_rod, clearances.height_to_lid
     tall = plate.height if height is None else height
     if tall <= rod:
         return 0.0
@@ -945,7 +945,11 @@ def _rod_band_reason(plate: PlateGeometry, height: float, tower: TowerFootprint)
     """Why the tower has no room when only its rod band (``TowerFootprint.rod_gap``)
     leaves it none, as :func:`place_on_plate` says it."""
     clearances = CLEARANCES.get(plate.model or "")
-    rod, lid = (clearances[1], clearances[2]) if clearances is not None else (0.0, 0.0)
+    rod, lid = (
+        (clearances.height_to_rod, clearances.height_to_lid)
+        if clearances is not None
+        else (0.0, 0.0)
+    )
     if math.isinf(tower.rod_gap):
         return (
             f': with "No sparse layers" the slicer refuses any prime tower beside objects'

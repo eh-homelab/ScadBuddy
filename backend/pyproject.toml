@@ -50,6 +50,9 @@ dependencies = [
     # The labels as PNG (#7216, R-7216-5): the PDF rasterised by PDFium, as Bambuddy's
     # `/inventory/labels` does.
     "pypdfium2>=5.15,<6",
+    # Bambu Studio's by-object rules (#6274, `render/plate_rules.py`): convex hulls grown
+    # with round joins and their intersections, as the slicer's Clipper offsets them.
+    "shapely>=2.0,<3",
 ]
 
 [build-system]
@@ -83,6 +86,7 @@ dev = [
     "types-aiobotocore[s3]>=2.21,<4",
     "pyftpdlib[ssl]>=2.2",
     "types-reportlab>=5.1,<6",
+    "types-shapely>=2.0,<3",
     # The 3DFP driver's tests and mypy need Playwright for Python (not its browser).
     {include-group = "profile-fetch"},
 ]

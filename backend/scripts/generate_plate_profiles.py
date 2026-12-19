@@ -19,10 +19,15 @@ The serial prefixes (#10308) come from ``resources/printers/*.json``: each
 printer file's ``sn_prefix`` with its ``display_name``, the machine profile's
 ``printer_model``.
 
+The by-object clearances (#6274) are read by the same function the rules module reads
+the image's tree with, :func:`scadbuddy.render.plate_rules.clearances_from_presets`, so
+the table and the tree cannot be read two ways.
+
 Usage::
 
-    uv run python scripts/generate_plate_profiles.py          # downloads master
-    uv run python scripts/generate_plate_profiles.py <path>   # a local checkout
+    uv run python scripts/generate_plate_profiles.py              # downloads master
+    uv run python scripts/generate_plate_profiles.py 02.09.02.62  # downloads that tag
+    uv run python scripts/generate_plate_profiles.py <path>       # a local checkout
 
 ``<path>`` may be a BambuStudio checkout or the ``resources/profiles/BBL``
 directory inside one; either way the checkout's ``resources/printers`` is read too.
@@ -36,10 +41,16 @@ import subprocess
 import sys
 import tarfile
 import urllib.request
+from dataclasses import fields as dataclass_fields
+from dataclasses import is_dataclass
 from pathlib import Path
 from typing import Any
 
+from scadbuddy.render.plate_rules import clearances_from_presets
+
 TARBALL = "https://codeload.github.com/bambulab/BambuStudio/tar.gz/refs/heads/master"
+#: One release's tree, by its version (the Dockerfile's ``BAMBU_STUDIO_VERSION``).
+TAG_TARBALL = "https://codeload.github.com/bambulab/BambuStudio/tar.gz/refs/tags/v{version}"
 OUTPUT = Path(__file__).resolve().parent.parent / "scadbuddy" / "render" / "plate_profiles.py"
 
 #: Bambuddy reports ``Printer.model`` as Bambu's marketing short code. Most of them
@@ -109,7 +120,30 @@ plates Bambu Studio's own bed picker offers for that printer (#83).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 Polygon = tuple[tuple[float, float], ...]
+
+
+@dataclass(frozen=True)
+class Clearances:
+    """What Bambu Studio reads of a printer to judge a by-object plate (#6274), mm, from
+    its machine profile: ``extruder_clearance_max_radius``, ``extruder_clearance_radius``,
+    ``extruder_clearance_height_to_rod``, ``extruder_clearance_height_to_lid``,
+    ``extruder_clearance_dist_to_rod``, ``nozzle_height``, ``printable_height``, each
+    rectangle of ``bed_exclude_area`` and ``wrapping_exclude_area`` as one polygon.
+    ``scadbuddy.render.plate_rules`` holds the rules that read them."""
+
+    max_radius: float
+    radius: float
+    height_to_rod: float
+    height_to_lid: float
+    dist_to_rod: float
+    nozzle_height: float
+    printable_height: float
+    bed_exclude: tuple[Polygon, ...]
+    wrapping_exclude: tuple[Polygon, ...]
+
 
 #: ``printer_model`` -> (printable_area, extruder_printable_area, bed_exclude_area,
 #: wrapping_exclude_area, printable_height)
@@ -128,12 +162,10 @@ BED_TYPE_LABELS: dict[str, str] = {labels}
 #: ``printer_model`` -> the ``curr_bed_type`` values that model takes.
 BED_TYPES: dict[str, tuple[str, ...]] = {bed_types}
 
-#: ``printer_model`` -> (``extruder_clearance_radius``,
-#: ``extruder_clearance_height_to_rod``, ``extruder_clearance_height_to_lid``), mm:
-#: what a by-object print's objects must clear (#956). Bambu Studio refuses to slice a
-#: by-object plate whose objects sit closer than the radius, or where more than one is
-#: taller than the rod (the gantry) or any is taller than the lid.
-CLEARANCES: dict[str, tuple[float, float, float]] = {clearances}
+#: ``printer_model`` -> what a by-object print's objects must clear (#956, #6274):
+#: :class:`Clearances`. ``scadbuddy.render.plate_rules.clearances_for`` reads the image's
+#: own tree and falls back to this table where the tree is absent.
+CLEARANCES: dict[str, Clearances] = {clearances}
 
 #: ``printer_model`` -> (``extruder_clearance_max_radius``, ``nozzle_height``, the
 #: largest ``z_hop``), mm: what a prime tower printed with ``wipe_tower_no_sparse_layers``
@@ -196,9 +228,9 @@ def _polygon(entries: list[str] | None) -> tuple[tuple[float, float], ...]:
     return tuple(points)
 
 
-def _download() -> Path:
-    print(f"downloading {TARBALL} ...", file=sys.stderr)
-    with urllib.request.urlopen(TARBALL) as response:
+def _download(url: str = TARBALL) -> Path:
+    print(f"downloading {url} ...", file=sys.stderr)
+    with urllib.request.urlopen(url) as response:
         payload = response.read()
     destination = Path(".bambustudio-profiles")
     with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
@@ -307,14 +339,16 @@ def _collect_numbers(root: Path, keys: tuple[str, ...], what: str) -> dict[str, 
     return table
 
 
-def collect_clearances(root: Path) -> dict[str, tuple[float, ...]]:
-    """Each model's toolhead and gantry clearance, from its resolved machine profiles."""
-    keys = (
-        "extruder_clearance_radius",
-        "extruder_clearance_height_to_rod",
-        "extruder_clearance_height_to_lid",
-    )
-    return _collect_numbers(root, keys, "clearances")
+def collect_clearances(root: Path) -> dict[str, Any]:
+    """Each model's by-object clearances, from its resolved machine profiles."""
+    files = _load_profiles(root)
+    presets = [
+        _resolve(stem, files)
+        for stem in sorted(files)
+        if " template " not in stem
+        and json.loads(files[stem].read_text(encoding="utf-8")).get("type") == "machine"
+    ]
+    return dict(clearances_from_presets(presets))
 
 
 def collect_keep_outs(root: Path) -> dict[str, tuple[float, ...]]:
@@ -364,6 +398,12 @@ def _mapping(entries: dict[str, Any]) -> str:
 
 
 def _render(value: Any) -> str:
+    if is_dataclass(value):
+        fields = ", ".join(
+            f"{field.name}={_render(getattr(value, field.name))}"
+            for field in dataclass_fields(value)
+        )
+        return f"{type(value).__name__}({fields})"
     if isinstance(value, tuple):
         inner = ", ".join(_render(item) for item in value)
         return f"({inner},)" if len(value) == 1 else f"({inner})"
@@ -373,7 +413,12 @@ def _render(value: Any) -> str:
 
 
 def main() -> None:
-    root = Path(sys.argv[1]) if len(sys.argv) > 1 else _download()
+    if len(sys.argv) < 2:
+        root = _download()
+    elif Path(sys.argv[1]).exists():
+        root = Path(sys.argv[1])
+    else:
+        root = _download(TAG_TARBALL.format(version=sys.argv[1]))
     table = collect(root)
     if not table:
         raise SystemExit(f"no machine profiles found under {root}")

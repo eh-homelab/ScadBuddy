@@ -43,7 +43,30 @@ plates Bambu Studio's own bed picker offers for that printer (#83).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 Polygon = tuple[tuple[float, float], ...]
+
+
+@dataclass(frozen=True)
+class Clearances:
+    """What Bambu Studio reads of a printer to judge a by-object plate (#6274), mm, from
+    its machine profile: ``extruder_clearance_max_radius``, ``extruder_clearance_radius``,
+    ``extruder_clearance_height_to_rod``, ``extruder_clearance_height_to_lid``,
+    ``extruder_clearance_dist_to_rod``, ``nozzle_height``, ``printable_height``, each
+    rectangle of ``bed_exclude_area`` and ``wrapping_exclude_area`` as one polygon.
+    ``scadbuddy.render.plate_rules`` holds the rules that read them."""
+
+    max_radius: float
+    radius: float
+    height_to_rod: float
+    height_to_lid: float
+    dist_to_rod: float
+    nozzle_height: float
+    printable_height: float
+    bed_exclude: tuple[Polygon, ...]
+    wrapping_exclude: tuple[Polygon, ...]
+
 
 #: ``printer_model`` -> (printable_area, extruder_printable_area, bed_exclude_area,
 #: wrapping_exclude_area, printable_height)
@@ -253,28 +276,186 @@ BED_TYPES: dict[str, tuple[str, ...]] = {
     ),
 }
 
-#: ``printer_model`` -> (``extruder_clearance_radius``,
-#: ``extruder_clearance_height_to_rod``, ``extruder_clearance_height_to_lid``), mm:
-#: what a by-object print's objects must clear (#956). Bambu Studio refuses to slice a
-#: by-object plate whose objects sit closer than the radius, or where more than one is
-#: taller than the rod (the gantry) or any is taller than the lid.
-CLEARANCES: dict[str, tuple[float, float, float]] = {
-    "Bambu Lab A1": (57.0, 25.0, 256.0),
-    "Bambu Lab A1 mini": (57.0, 25.0, 180.0),
-    "Bambu Lab A2L": (57.0, 25.0, 325.0),
-    "Bambu Lab H2C": (49.0, 47.4, 201.0),
-    "Bambu Lab H2D": (49.0, 47.4, 201.0),
-    "Bambu Lab H2D Pro": (49.0, 47.4, 201.0),
-    "Bambu Lab H2S": (30.0, 33.0, 187.0),
-    "Bambu Lab H3C": (30.0, 26.0, 172.0),
-    "Bambu Lab P1P": (57.0, 34.0, 90.0),
-    "Bambu Lab P1S": (57.0, 34.0, 90.0),
-    "Bambu Lab P2S": (72.0, 32.5, 141.5),
-    "Bambu Lab P3C": (30.0, 26.0, 187.0),
-    "Bambu Lab X1": (57.0, 34.0, 90.0),
-    "Bambu Lab X1 Carbon": (57.0, 34.0, 90.0),
-    "Bambu Lab X1E": (57.0, 34.0, 90.0),
-    "Bambu Lab X2D": (13.0, 32.8, 133.0),
+#: ``printer_model`` -> what a by-object print's objects must clear (#956, #6274):
+#: :class:`Clearances`. ``scadbuddy.render.plate_rules.clearances_for`` reads the image's
+#: own tree and falls back to this table where the tree is absent.
+CLEARANCES: dict[str, Clearances] = {
+    "Bambu Lab A1": Clearances(
+        max_radius=73.0,
+        radius=57.0,
+        height_to_rod=25.0,
+        height_to_lid=256.0,
+        dist_to_rod=56.5,
+        nozzle_height=4.76,
+        printable_height=256.0,
+        bed_exclude=(),
+        wrapping_exclude=(),
+    ),
+    "Bambu Lab A1 mini": Clearances(
+        max_radius=73.0,
+        radius=57.0,
+        height_to_rod=25.0,
+        height_to_lid=180.0,
+        dist_to_rod=56.5,
+        nozzle_height=4.76,
+        printable_height=180.0,
+        bed_exclude=(),
+        wrapping_exclude=(),
+    ),
+    "Bambu Lab A2L": Clearances(
+        max_radius=73.0,
+        radius=57.0,
+        height_to_rod=25.0,
+        height_to_lid=325.0,
+        dist_to_rod=56.5,
+        nozzle_height=4.76,
+        printable_height=325.0,
+        bed_exclude=(),
+        wrapping_exclude=(),
+    ),
+    "Bambu Lab H2C": Clearances(
+        max_radius=96.0,
+        radius=49.0,
+        height_to_rod=47.4,
+        height_to_lid=201.0,
+        dist_to_rod=50.0,
+        nozzle_height=4.0,
+        printable_height=325.0,
+        bed_exclude=(),
+        wrapping_exclude=(((145.0, 310.0), (251.0, 310.0), (251.0, 326.0), (145.0, 326.0)),),
+    ),
+    "Bambu Lab H2D": Clearances(
+        max_radius=96.0,
+        radius=49.0,
+        height_to_rod=47.4,
+        height_to_lid=201.0,
+        dist_to_rod=50.0,
+        nozzle_height=4.0,
+        printable_height=325.0,
+        bed_exclude=(),
+        wrapping_exclude=(((145.0, 310.0), (256.0, 310.0), (256.0, 326.0), (145.0, 326.0)),),
+    ),
+    "Bambu Lab H2D Pro": Clearances(
+        max_radius=96.0,
+        radius=49.0,
+        height_to_rod=47.4,
+        height_to_lid=201.0,
+        dist_to_rod=50.0,
+        nozzle_height=4.0,
+        printable_height=325.0,
+        bed_exclude=(),
+        wrapping_exclude=(((145.0, 310.0), (256.0, 310.0), (256.0, 326.0), (145.0, 326.0)),),
+    ),
+    "Bambu Lab H2S": Clearances(
+        max_radius=81.0,
+        radius=30.0,
+        height_to_rod=33.0,
+        height_to_lid=187.0,
+        dist_to_rod=56.0,
+        nozzle_height=4.0,
+        printable_height=340.0,
+        bed_exclude=(),
+        wrapping_exclude=(((172.3, 302.0), (232.5, 302.0), (232.5, 322.0), (172.3, 322.0)),),
+    ),
+    "Bambu Lab H3C": Clearances(
+        max_radius=95.0,
+        radius=30.0,
+        height_to_rod=26.0,
+        height_to_lid=172.0,
+        dist_to_rod=56.0,
+        nozzle_height=4.0,
+        printable_height=325.0,
+        bed_exclude=(),
+        wrapping_exclude=(),
+    ),
+    "Bambu Lab P1P": Clearances(
+        max_radius=68.0,
+        radius=57.0,
+        height_to_rod=34.0,
+        height_to_lid=90.0,
+        dist_to_rod=33.0,
+        nozzle_height=4.2,
+        printable_height=250.0,
+        bed_exclude=(((0.0, 0.0), (18.0, 0.0), (18.0, 28.0), (0.0, 28.0)),),
+        wrapping_exclude=(),
+    ),
+    "Bambu Lab P1S": Clearances(
+        max_radius=68.0,
+        radius=57.0,
+        height_to_rod=34.0,
+        height_to_lid=90.0,
+        dist_to_rod=33.0,
+        nozzle_height=4.2,
+        printable_height=250.0,
+        bed_exclude=(((0.0, 0.0), (18.0, 0.0), (18.0, 28.0), (0.0, 28.0)),),
+        wrapping_exclude=(),
+    ),
+    "Bambu Lab P2S": Clearances(
+        max_radius=72.0,
+        radius=72.0,
+        height_to_rod=32.5,
+        height_to_lid=141.5,
+        dist_to_rod=36.5,
+        nozzle_height=4.2,
+        printable_height=256.0,
+        bed_exclude=(),
+        wrapping_exclude=(((153.0, 256.0), (216.0, 256.0), (216.0, 235.0), (153.0, 235.0)),),
+    ),
+    "Bambu Lab P3C": Clearances(
+        max_radius=92.0,
+        radius=30.0,
+        height_to_rod=26.0,
+        height_to_lid=187.0,
+        dist_to_rod=56.0,
+        nozzle_height=4.0,
+        printable_height=260.0,
+        bed_exclude=(),
+        wrapping_exclude=(),
+    ),
+    "Bambu Lab X1": Clearances(
+        max_radius=68.0,
+        radius=57.0,
+        height_to_rod=34.0,
+        height_to_lid=90.0,
+        dist_to_rod=33.0,
+        nozzle_height=4.2,
+        printable_height=250.0,
+        bed_exclude=(((0.0, 0.0), (18.0, 0.0), (18.0, 28.0), (0.0, 28.0)),),
+        wrapping_exclude=(),
+    ),
+    "Bambu Lab X1 Carbon": Clearances(
+        max_radius=68.0,
+        radius=57.0,
+        height_to_rod=34.0,
+        height_to_lid=90.0,
+        dist_to_rod=33.0,
+        nozzle_height=4.2,
+        printable_height=250.0,
+        bed_exclude=(((0.0, 0.0), (18.0, 0.0), (18.0, 28.0), (0.0, 28.0)),),
+        wrapping_exclude=(),
+    ),
+    "Bambu Lab X1E": Clearances(
+        max_radius=68.0,
+        radius=57.0,
+        height_to_rod=34.0,
+        height_to_lid=90.0,
+        dist_to_rod=33.0,
+        nozzle_height=4.2,
+        printable_height=250.0,
+        bed_exclude=(((0.0, 0.0), (18.0, 0.0), (18.0, 28.0), (0.0, 28.0)),),
+        wrapping_exclude=(),
+    ),
+    "Bambu Lab X2D": Clearances(
+        max_radius=60.0,
+        radius=13.0,
+        height_to_rod=32.8,
+        height_to_lid=133.0,
+        dist_to_rod=33.0,
+        nozzle_height=4.0,
+        printable_height=261.0,
+        bed_exclude=(),
+        wrapping_exclude=(),
+    ),
 }
 
 #: ``printer_model`` -> (``extruder_clearance_max_radius``, ``nozzle_height``, the

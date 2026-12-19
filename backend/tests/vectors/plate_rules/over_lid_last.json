@@ -1,0 +1,89 @@
+{
+  "about": "The 250 mm object last: printable_height (325 mm) applies.",
+  "input": {
+    "printer": "Bambu Lab H2C",
+    "clearances": {
+      "max_radius": 96.0,
+      "radius": 49.0,
+      "height_to_rod": 47.4,
+      "height_to_lid": 201.0,
+      "dist_to_rod": 50.0,
+      "nozzle_height": 4.0,
+      "printable_height": 325.0,
+      "bed_exclude": [],
+      "wrapping_exclude": [
+        [
+          [
+            145.0,
+            310.0
+          ],
+          [
+            251.0,
+            310.0
+          ],
+          [
+            251.0,
+            326.0
+          ],
+          [
+            145.0,
+            326.0
+          ]
+        ]
+      ]
+    },
+    "sequence": "by object",
+    "skirt_mm": 0.0,
+    "wrapping_detection": false,
+    "objects": [
+      {
+        "id": "b",
+        "hull": [
+          [
+            200,
+            200
+          ],
+          [
+            220,
+            200
+          ],
+          [
+            220,
+            220
+          ],
+          [
+            200,
+            220
+          ]
+        ],
+        "height": 30
+      },
+      {
+        "id": "a",
+        "hull": [
+          [
+            50,
+            20
+          ],
+          [
+            70,
+            20
+          ],
+          [
+            70,
+            40
+          ],
+          [
+            50,
+            40
+          ]
+        ],
+        "height": 250
+      }
+    ]
+  },
+  "expected": {
+    "obj_distance": 47.9,
+    "warnings": []
+  }
+}
