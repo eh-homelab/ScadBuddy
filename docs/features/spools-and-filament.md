@@ -1030,6 +1030,17 @@ spool that was not empty, so the archive adds its one shopping item. The event i
 plate, and it adds no shopping item of its own. The code is in
 `backend/scadbuddy/filament/spools.py` (`archive_on`).
 
+A scale reading can archive the spool (#9437). A weighing sent with `reading_g` that leaves
+the spool at `filament_weighing_finished_left_g` or less archives it as `finished`, in the
+weighing's transaction, while the stored setting `filament_auto_archive_empty` (Settings ›
+Filament, "Archive empty spools") is on, as it is by default. It is the close a person's
+archive makes: the reading is the final weighing, the grams left are `non_print_waste`, the
+tag binding closes and the closing starts from the ledger before that reading. The actor is
+`system:auto-archive`, and the `archived` event's `data` adds `auto: true` and `trigger`
+(`kind` `weighed` and the weighing's `event_id`). Grams typed in with no reading, a print and
+a sync's reading archive nothing, and a restored spool stays open until it is weighed again.
+The code is in `backend/scadbuddy/filament/spools.py` (`_archive_if_empty`).
+
 The metrics keep this waste apart from the print waste (#7167). `wasted_g` stays the grams of
 the failed and cancelled plates. Each `non_print_waste` event adds its `data.waste_g`, raw, to
 one other figure: `non_print_waste_g` on a spool's metrics, and on the inventory metrics a

@@ -309,6 +309,7 @@ function putSettings(body: Record<string, unknown>) {
           : name === 'asset_fetch_domains'
             ? (value ?? [...fixtures.DEFAULT_ASSET_FETCH_DOMAINS])
             : name === 'filament_shopping_auto_add_empty' ||
+              name === 'filament_auto_archive_empty' ||
               name === 'filament_preset_mirror' ||
               name === 'filament_auto_add_unknown_rfid' ||
               name === 'render_mesh_check'

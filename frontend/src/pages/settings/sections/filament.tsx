@@ -40,6 +40,28 @@ function LabelServerRow({ form }: { form: BackendSettings }) {
 }
 
 /**
+ * #9437 — whether a scale reading that leaves a spool finished archives it. A stored choice
+ * (no environment value, so no badge), on by default, saved with "Save Filament".
+ */
+function AutoArchiveRow({ form }: { form: BackendSettings }) {
+  return (
+    <FieldRow
+      id="setting-filament_auto_archive_empty"
+      {...docOf(form.settings, 'filament_auto_archive_empty')}
+      error={form.errors.filament_auto_archive_empty}
+    >
+      <SwitchField
+        id="setting-filament_auto_archive_empty"
+        label="Archive a spool the scale finds empty"
+        userOnly={false}
+        checked={form.value('filament_auto_archive_empty') === 'true'}
+        onCheckedChange={(checked) => form.setField('filament_auto_archive_empty', checked ? 'true' : 'false')}
+      />
+    </FieldRow>
+  )
+}
+
+/**
  * #6868 — whether a spool that reaches 0 g, or is archived, adds its type to the shopping
  * list. A stored choice (no environment value, so no badge), on by default, saved with
  * "Save Filament".
@@ -126,6 +148,7 @@ export function Component() {
       <LabelServerRow form={form} />
       <FetchNozzlesRow form={form} />
       <AutoShoppingRow form={form} />
+      <AutoArchiveRow form={form} />
       <FieldRow
         id="filament-currency"
         label="Currency"
