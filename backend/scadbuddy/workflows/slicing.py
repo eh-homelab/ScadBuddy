@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, VersioningBehavior
@@ -35,6 +35,9 @@ from temporalio.exceptions import (
     is_cancelled_exception,
 )
 from temporalio.exceptions import TimeoutError as TemporalTimeoutError
+
+if TYPE_CHECKING:
+    from scadbuddy.slicing.transfer import PendingPut
 
 with workflow.unsafe.imports_passed_through():
     from scadbuddy.slicing.models import (
@@ -58,6 +61,9 @@ with workflow.unsafe.imports_passed_through():
 
 #: One ``slice_plate`` attempt's start-to-close.
 SLICE_TIMEOUT = timedelta(minutes=30)
+#: A failed or cancelled slice's record gets its put, so it deletes the staged output
+#: (#10764).
+DISCARD_PUT_PATCH = "slice-record-discard-put-10764"
 #: "Retries three times" (spec §5.5, Ruling C4): a worker shutdown and a heartbeat
 #: timeout take attempts too, and a shutdown's retry starts about at once: Rust core
 #: reports a cancel for its worker's shutdown as a retryable `WorkerShutdown` failure
@@ -186,6 +192,8 @@ class SliceWorkflow:
         self.refused = False
         #: The status a run reports the failure with (`failure_status`).
         self.failure_status: int | None = None
+        #: The last prepare's put, which a cancel's record deletes.
+        self.put: PendingPut | None = None
 
     @workflow.run
     async def run(self, input: SliceWorkflowInput) -> SliceWorkflowResult:
@@ -198,7 +206,12 @@ class SliceWorkflow:
         reused = prepared.reused_blob_key if prepared is not None and failure is None else None
         record = SliceRecordInput(
             slice_id=input.slice_id,
-            put=prepared.put if prepared is not None and output is not None else None,
+            put=(
+                prepared.put
+                if prepared is not None
+                and (output is not None or workflow.patched(DISCARD_PUT_PATCH))
+                else None
+            ),
             output=output if failure is None else None,
             reused_blob_key=reused,
             failure=failure,
@@ -230,7 +243,7 @@ class SliceWorkflow:
             RECORD_ACTIVITY,
             SliceRecordInput(
                 slice_id=input.slice_id,
-                put=None,
+                put=self.put if workflow.patched(DISCARD_PUT_PATCH) else None,
                 output=None,
                 reused_blob_key=None,
                 failure=CANCELLED,
@@ -290,6 +303,7 @@ class SliceWorkflow:
             self.refused = is_refusal(error.cause)
             self.failure_status = failure_status(error.cause)
             return None, prepare_failure(error.cause)
+        self.put = prepared.put
         return prepared, None
 
 
