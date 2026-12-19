@@ -42,7 +42,7 @@ PLATE_DOCUMENT_ACTIVITY: Final = "plate_document_make"
 #: The version of what :func:`read_document` makes from a file. Raise it when a change
 #: makes a kept document wrong: the key changes, so every file gets a new one. Go core's
 #: `platedocs.DocumentKeyPrefix` names the same version.
-DOCUMENT_VERSION: Final = 1
+DOCUMENT_VERSION: Final = 2
 
 OUTPUT_NOT_FOUND: Final = "output_not_found"
 OUTPUT_HAS_NO_MODEL: Final = "output_has_no_model"

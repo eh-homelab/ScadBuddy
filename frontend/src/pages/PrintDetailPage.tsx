@@ -474,7 +474,7 @@ function RenderSection({ print }: { print: PrintDetail }) {
       {library !== null && meshAsked ? (
         <PlateView
           source={{ library_file_id: library }}
-          plate={plate - 1}
+          plate={plate}
           fallback={
             <div className="relative aspect-[4/3] overflow-hidden rounded-lg">
               <Suspense fallback={null}>

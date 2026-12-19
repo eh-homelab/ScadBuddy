@@ -29,7 +29,7 @@ function sourceKey(source: PlateSource): string {
 export function PlateEditor({
   source,
   capabilities,
-  plate: firstPlate = 0,
+  plate: filePlate,
   fallback,
   background,
   viewportClassName = 'h-[300px]',
@@ -37,7 +37,11 @@ export function PlateEditor({
 }: {
   source: PlateSource
   capabilities: Capabilities
-  /** The plate shown first: its place in the document's plates, from 0. */
+  /**
+   * The plate shown first, by its index in the file (#10796), as the library numbers the file's
+   * plates; the document's first plate when left out. A plate the document does not hold (one
+   * with no object) shows the host's `fallback`.
+   */
   plate?: number
   fallback: ReactNode
   /** The colour to draw each slot in, slot 1 first, over the document's own; `null` keeps the document's. */
@@ -65,12 +69,14 @@ export function PlateEditor({
 
   if (current.state === 'reading') return <Skeleton className={cn('w-full', viewportClassName)} data-testid="plate-editor-reading" />
   if (current.state === 'unserved') return <>{fallback}</>
+  const firstPlate = filePlate === undefined ? 0 : current.doc.plates.findIndex((p) => p.index === filePlate)
+  if (firstPlate < 0) return <>{fallback}</>
   return (
     <Editor
       key={key}
       doc={current.doc}
       capabilities={capabilities}
-      firstPlate={Math.min(Math.max(0, firstPlate), current.doc.plates.length - 1)}
+      firstPlate={firstPlate}
       background={background}
       viewportClassName={viewportClassName}
       filaments={filaments}
@@ -119,7 +125,7 @@ function Editor({
                 aria-pressed={at === plate}
                 onClick={() => showPlate(at)}
               >
-                {p.name ?? `Plate ${at + 1}`}
+                {p.name ?? `Plate ${p.index ?? at + 1}`}
               </Button>
             ))}
           {edits(capabilities) && (

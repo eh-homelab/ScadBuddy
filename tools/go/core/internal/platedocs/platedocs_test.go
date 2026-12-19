@@ -165,7 +165,7 @@ func TestAnOlderOutputGetsItsDocumentOnItsFirstRead(t *testing.T) {
 		t.Fatalf("writes %v", starter.writes)
 	}
 	w := starter.writes[0]
-	if w.Activity != "plate_document_make" || w.Timeout != makeTimeout || w.WorkflowID != "plate-document-v1-"+sha {
+	if w.Activity != "plate_document_make" || w.Timeout != makeTimeout || w.WorkflowID != "plate-document-v2-"+sha {
 		t.Errorf("write %+v", w)
 	}
 	if got := jsonv.Dumps(w.Input); got != `{"output_id":"out-1"}` {
@@ -174,7 +174,7 @@ func TestAnOlderOutputGetsItsDocumentOnItsFirstRead(t *testing.T) {
 	// The library's read of the same file joins the same run.
 	blobs.rows = map[string][]byte{}
 	serve(blobs, starter, "/api/v1/library/files/1000000007/plate-document")
-	if w := starter.writes[1]; w.WorkflowID != "plate-document-v1-"+sha || jsonv.Dumps(w.Input) != `{"library_file_id":1000000007}` {
+	if w := starter.writes[1]; w.WorkflowID != "plate-document-v2-"+sha || jsonv.Dumps(w.Input) != `{"library_file_id":1000000007}` {
 		t.Errorf("library write %+v", w)
 	}
 }
@@ -281,7 +281,7 @@ func TestAMeshReadsProblems(t *testing.T) {
 		status     int
 		code       string
 	}{
-		{"not a mesh name", "/api/v1/plate-meshes/plate_document-v1-" + sha, &fakeBlobs{rows: map[string][]byte{docKey: []byte("{}")}}, 404, meshNotFound},
+		{"not a mesh name", "/api/v1/plate-meshes/plate_document-v2-" + sha, &fakeBlobs{rows: map[string][]byte{docKey: []byte("{}")}}, 404, meshNotFound},
 		{"upper case", "/api/v1/plate-meshes/plate_mesh-" + strings.Repeat("AB", 32), &fakeBlobs{}, 404, meshNotFound},
 		{"not kept", "/api/v1/plate-meshes/" + kept, &fakeBlobs{}, 404, meshNotFound},
 		{"too large", "/api/v1/plate-meshes/" + kept, &fakeBlobs{rows: map[string][]byte{kept: make([]byte, MeshLimit+1)}}, 422, meshTooLarge},

@@ -23,6 +23,8 @@ export type Matrix34 = number[]
 export interface DocPlate {
   id: string
   name: string | null
+  /** The plate's index in the file it was read from, as the library lists its plates (#10796); null for a plate the file does not number. */
+  index: number | null
   /** The plate's objects in print order. */
   objects: string[]
   settings: Record<string, string>

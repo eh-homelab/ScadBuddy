@@ -146,6 +146,9 @@ class BlobPointer(BaseModel):
 class DocPlate(BaseModel):
     id: str
     name: str | None = None
+    #: The plate's index in the file it was read from (``plater_id``), as the library lists
+    #: the file's plates (`bambu3mf.plates_of`); None for a plate the file does not number.
+    index: int | None = None
     #: The plate's objects in print order: the order of the written ``<build>``.
     objects: list[str] = Field(default_factory=list)
     settings: dict[str, str] = Field(default_factory=dict)
@@ -361,6 +364,7 @@ def _plates(read: ReadVolumes, object_ids: list[str]) -> list[DocPlate]:
         DocPlate(
             id=stated or _next_id("pl", taken),
             name=plate.metadata.get("plater_name") or None,
+            index=plate.index,
             settings=_settings(plate.metadata, _PLATE_FIELDS),
         )
         for plate, stated in zip(found, ids, strict=True)
