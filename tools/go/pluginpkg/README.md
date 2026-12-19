@@ -25,7 +25,8 @@ hash, files, err := pluginpkg.ContentHash(dir) // "sha256:<hex>", hash.ts hashTr
 
 `ReadFiles` takes regular files and directories. It refuses a symbolic link, any other
 entry, and a package over `MaxFiles`, `MaxFileBytes` or `MaxTotalBytes` with a
-`*ContentError` whose message is hash.ts's. `HashFiles` and `CanonicalFileList` hash a
+`*ContentError` whose message is hash.ts's. It also refuses a path that is not UTF-8,
+a refusal of its own that hash.ts does not make. `HashFiles` and `CanonicalFileList` hash a
 list that you already have. `DiffFiles` compares two lists.
 
 ## Vet
