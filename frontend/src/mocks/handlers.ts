@@ -1263,6 +1263,12 @@ export function printMatches(print: PrintDetail, query: URLSearchParams): boolea
   if (status !== null && print.status !== status) return false
   const printer = query.get('printer_id')
   if (printer !== null && print.printer_id !== Number(printer)) return false
+  // Core's registry filter: the row's own runs, or the Bambuddy printer it links.
+  const registry = query.get('printer')
+  if (registry !== null) {
+    const row = printersState().find((entry) => entry.id === registry)
+    if (row?.bambuddy_printer_id == null || print.printer_id !== row.bambuddy_printer_id) return false
+  }
   const archive = fixtures.printArchives[print.archive_id]
   // The backend's `_day`: when it started, else (for a deleted archive) first seen.
   const day = (print.started_at ?? archive?.first_seen)?.slice(0, 10) ?? null
