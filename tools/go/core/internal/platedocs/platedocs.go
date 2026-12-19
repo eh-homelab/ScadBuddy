@@ -43,8 +43,8 @@ const (
 	meshPath    = "/api/v1/plate-meshes/{name}"
 
 	// DocumentKeyPrefix and a 3MF's sha256 are its document's blob key: Python's
-	// plate_documents.document_key, whose DOCUMENT_VERSION is the "v1".
-	DocumentKeyPrefix = "plate_document-v1-"
+	// plate_documents.document_key, whose DOCUMENT_VERSION is the "v2".
+	DocumentKeyPrefix = "plate_document-v2-"
 	// DocumentLimit bounds a document read. A document names its meshes and holds none.
 	DocumentLimit = 32 << 20
 	// MeshLimit bounds a mesh read: a one-object 3MF (Python's plate_document.mesh_blob).

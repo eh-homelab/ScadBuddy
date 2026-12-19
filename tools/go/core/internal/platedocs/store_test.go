@@ -57,7 +57,7 @@ func TestTheSourcesAndTheTouchReadTheDatabase(t *testing.T) {
 		WHERE key = 'plate_mesh-1'`).Scan(&fresh); err != nil || !fresh {
 		t.Errorf("the mesh was not touched: %v %v", fresh, err)
 	}
-	if _, found, err := blobs.Read(ctx, "plate_document-v1-none", DocumentLimit); found || err != nil {
+	if _, found, err := blobs.Read(ctx, "plate_document-v2-none", DocumentLimit); found || err != nil {
 		t.Errorf("a missing document: %v %v", found, err)
 	}
 	if _, _, err := blobs.Read(ctx, "output-m1", 4); !errors.Is(err, ErrTooLarge) {

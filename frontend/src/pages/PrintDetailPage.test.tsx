@@ -12,7 +12,7 @@ import { DownloadBlockedError, downloadBlob, isEmbedded, openExternal } from '..
 import { recolourParts } from '../lib/partOpacity'
 import { previewOpacity } from '../lib/rgba'
 import { outputs, prints, versionIds } from '../mocks/fixtures'
-import { setPlateDocumentsServed } from '../mocks/features/plateDocuments'
+import { PLATE_DOCUMENT, setPlateDocumentsServed } from '../mocks/features/plateDocuments'
 import type { PlateViewportProps } from '../components/plate/PlateViewport'
 import { partLook } from '../components/plate/plateModel'
 import { server } from '../mocks/server'
@@ -468,12 +468,19 @@ describe('PrintDetailPage (#311)', () => {
           files: [{ kind: 'preview_glb', name: 'p.glb', size: null, url: '/api/v1/print/library/89/preview.glb?plate=2' }],
         }),
       ),
-      // Plate 2 is the file's first plate: no plate 1, then plate 5.
+      // Plate 2 is the file's first plate: no plate 1, then plate 5. The document numbers
+      // its plates as the file does (`DocPlate.index`, #10796).
       http.get('/api/v1/print/library/89/plates', () =>
         HttpResponse.json([
           { index: 2, has_thumbnail: true },
           { index: 5, has_thumbnail: true },
         ]),
+      ),
+      http.get('/api/v1/library/files/89/plate-document', () =>
+        HttpResponse.json({
+          ...PLATE_DOCUMENT,
+          plates: PLATE_DOCUMENT.plates.map((plate, at) => ({ ...plate, index: [2, 5][at] })),
+        }),
       ),
     )
     const { user } = render(90)
@@ -481,7 +488,7 @@ describe('PrintDetailPage (#311)', () => {
     await user.click(within(plate).getByRole('button', { name: 'Show in 3D' }))
     expect(await within(plate).findByTestId('plate-viewport')).toHaveTextContent('Shell')
     expect(within(plate).getByRole('button', { name: 'Body and lid' })).toHaveAttribute('aria-pressed', 'true')
-    expect(within(plate).getByRole('button', { name: 'Plate 2' })).toHaveAttribute('aria-pressed', 'false')
+    expect(within(plate).getByRole('button', { name: 'Plate 5' })).toHaveAttribute('aria-pressed', 'false')
   })
 
   it.each([
