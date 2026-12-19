@@ -377,7 +377,8 @@ class SliceActivities:
         )
 
     async def _discard(self, put: PendingPut | None) -> None:
-        """A cancelled or failed slice's staged output deleted (#10764)."""
+        """A staged output deleted: a cancelled or failed slice's, or an earlier
+        prepare's (#10764, #10777)."""
         if put is not None and put.staged:
             await self.slicing.transfers().discard_put(put)
 
