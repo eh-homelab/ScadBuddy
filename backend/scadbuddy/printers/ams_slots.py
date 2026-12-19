@@ -227,6 +227,13 @@ class SlotView(BaseModel):
     spool_id: UUID | None = None
     spool_number: int | None = None
     spool_grams_left: float | None = None
+    #: The linked spool's catalog names (brand, material, subtype …) and its colour name,
+    #: the spool's own over its type's, for its name on the slot (#9611).
+    spool_names: m.SpoolNames | None = None
+    spool_colour_name: str | None = None
+    #: The linked spool's material or colour is not what the tray reports
+    #: (`filament/inventory.py` `tray_agreement`); never when either is unknown.
+    spool_disagrees: bool = False
     #: The tray id of the linked spool's preset for the printer's model and the slot's
     #: nozzle, read on the catalogue; ``None`` when the catalogue cannot be read.
     spool_preset_id: str | None = None

@@ -571,6 +571,14 @@ The meanings of the report's `humidity` level, `dry_sf_reason`, each nozzle's `s
 `in`, `out` and `stat`, `hw_switch_state`, the fan speeds and the air duct mode are not verified,
 so the card shows them as codes under their report names.
 
+Each swatch names the slot's linked spool (#9611, `frontend/src/components/printers/SlotSwatch.tsx`):
+its code and its brand, material, subtype and colour name (`SlotView.spool_names` and
+`spool_colour_name`), cut short on screen with the whole name as its title, and the reported
+material under it. A filled slot that links no spool says "No spool linked". When the linked
+spool's material or colour is not what the printer reports in the slot (`spool_disagrees`,
+`backend/scadbuddy/filament/inventory.py` `tray_agreement`) the swatch says "Spool does not match
+the slot".
+
 A swatch opens the slot dialog (`frontend/src/components/printers/SlotDialog.tsx`). Its top is
 the linked spool (`frontend/src/components/printers/LinkedSpoolCard.tsx`, #9920): the spool's
 number, linked to its page, its colour, brand, material and subtype, its grams left and what

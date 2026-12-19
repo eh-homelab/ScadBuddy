@@ -70,6 +70,9 @@ function slot(tray_id: number, values: Partial<SlotView>): SlotView {
     rfid: false,
     preset_mismatch: false,
     saved_preset_stale: false,
+    spool_names: null,
+    spool_colour_name: null,
+    spool_disagrees: false,
     ...values,
   }
 }
@@ -93,6 +96,18 @@ function seedUnits(): AmsUnitView[] {
           spool_number: 9,
           spool_preset_id: 'GFA00',
           preset_mismatch: true,
+          // S-9 is a gold silk PLA (`filament/seed.ts`); the slot reports green PETG.
+          spool_names: {
+            brand: 'Elegoo',
+            material: 'PLA',
+            subtype: 'Silk',
+            category: null,
+            effect: 'Silk',
+            insert_type: null,
+            location: null,
+          },
+          spool_colour_name: 'Gold',
+          spool_disagrees: true,
           material: 'PETG',
           colour: '#00AE42FF',
           preset_id: 'GFG00',
@@ -443,7 +458,15 @@ function find(id: string, ams: number, tray: number): SlotView | undefined {
 /** The unlink of a slot's spool: the slot links none after it. */
 export function unlinkMockSlot(id: string, ams: number, tray: number): void {
   const slot = find(id, ams, tray)
-  if (slot) Object.assign(slot, { spool_id: null, spool_number: null, spool_preset_id: null, preset_mismatch: false })
+  if (slot) Object.assign(slot, {
+      spool_id: null,
+      spool_number: null,
+      spool_names: null,
+      spool_colour_name: null,
+      spool_disagrees: false,
+      spool_preset_id: null,
+      preset_mismatch: false,
+    })
 }
 
 export const handlers = [
