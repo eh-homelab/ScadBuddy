@@ -32,9 +32,12 @@ from scadbuddy.library.plate_edits import (
 from scadbuddy.orders.component import OrdersComponent
 from scadbuddy.orders.lifecycle import LifecycleError
 from scadbuddy.orders.models import Actor
+from scadbuddy.orders.store import OrderStore
 from scadbuddy.payments.component import PaymentsComponent
 from scadbuddy.render.job_models import Job, now
 from scadbuddy.render.plate_document import PlateDocument, read_document
+from tests.conftest import PgPool
+from tests.orders.test_lifecycle import BY, Shop, resolved
 from tests.support.plate_document_fixtures import declared_objects
 from tests.support.row_outputs import output_store
 from tests.support.store import store_pool
@@ -320,6 +323,12 @@ class _Lifecycle:
             raise self.refusal
         self.calls.append((order_id, item_id, by, output_id, from_output))
 
+    def check_revision(
+        self, order_id: str, item_id: str, *, output_id: str, from_output: str
+    ) -> None:
+        if self.refusal is not None:
+            raise self.refusal
+
 
 class _Linking:
     def __init__(self) -> None:
@@ -388,6 +397,52 @@ async def test_a_lifecycle_refusal_keeps_its_slug() -> None:
 
     assert raised.value.type == ORDER_REFUSED and raised.value.non_retryable
     assert raised.value.details == ("item_custom",)
+
+
+async def test_the_check_refuses_what_the_lifecycle_refuses() -> None:
+    refusal = LifecycleError("order_cancelled", "order O-1 is cancelled")
+    revisions = _revisions_with({"item-1": "src-1"}, _Lifecycle(refusal), _Linking())
+
+    with pytest.raises(ApplicationError) as raised:
+        await revisions.check("item-1", "src-1", "out-1")
+
+    assert raised.value.type == ORDER_REFUSED and raised.value.non_retryable
+    assert raised.value.details == ("order_cancelled",)
+
+
+async def test_a_revision_the_order_refuses_saves_no_output(
+    outputs: OutputStore, tmp_path: Path, pg_pool: PgPool
+) -> None:
+    """#10859: an ended order and a settled item refuse the revision before the edit
+    saves its output, so no output is left behind."""
+    source = await _source(outputs, tmp_path)
+    shop = Shop(OrderStore(pg_pool))
+    ended = shop.order()
+    of_ended = shop.lifecycle.add_item(ended.id, BY, resolved(), output_id=source, quantity=1)
+    shop.lifecycle.cancel_order(ended.id, BY)
+    still_open = shop.order()
+    settled = shop.lifecycle.add_item(still_open.id, BY, resolved(), output_id=source, quantity=1)
+    shop.item(still_open)  # keeps the order open once `settled` is cancelled
+    shop.lifecycle.cancel_item(still_open.id, settled.id, BY)
+    orders = SimpleNamespace(store=shop.rows, lifecycle=shop.lifecycle)
+    revisions = OrderRevisions(
+        cast(OrdersComponent, orders), cast(PaymentsComponent, SimpleNamespace())
+    )
+
+    for item_id, slug in ((of_ended.id, "order_cancelled"), (settled.id, "item_not_open")):
+        body = EditInput.model_validate(
+            {
+                "output_id": uuid.uuid4().hex,
+                "source": {"output_id": source},
+                "ops": [{"op": "drop_to_bed", "ids": ["o1"]}],
+                "order_item_id": item_id,
+            }
+        )
+        with pytest.raises(ApplicationError) as raised:
+            await save_edit(body, outputs, _no_native, _exists, revisions, NO_PROFILES)
+        assert raised.value.type == ORDER_REFUSED
+        assert raised.value.details == (slug,)
+        assert outputs.existing([body.output_id]) == set()
 
 
 def _activities(outputs: OutputStore) -> list[Callable[..., Any]]:

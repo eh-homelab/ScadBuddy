@@ -3753,15 +3753,7 @@ class Lifecycle:
             order = self._lock(conn, order_id)
             self._not_ended(order)
             item = self._item_of(conn, order, item_id)
-            if item.kind == "custom":
-                raise LifecycleError("item_custom", f"item {item_id} is a custom item")
-            if item.kind == "library_file":
-                raise LifecycleError(
-                    "item_library_file",
-                    f"item {item_id} prints a library file: it has no design revisions;"
-                    " add a new item to order something else",
-                    items=[item.id],
-                )
+            self._has_designs(item)
             if from_output is not None:
                 current_of = (
                     self.store.revision(item.current_revision_id, conn=conn)
@@ -3791,14 +3783,7 @@ class Lifecycle:
                     and any(quote.accepted for quote in self.store.quotes(item.id, conn=conn))
                     and not item.revised_after_acceptance
                 )
-            if item.status in SETTLED:
-                raise LifecycleError(
-                    "item_not_open", f"item {item_id} is {item.status}", items=[item.id]
-                )
-            if after_acceptance:
-                self._revisable_after_acceptance(conn, order, item)
-            else:
-                self._open_for_requote(conn, order, item, "an item's design")
+            self._revisable(conn, order, item, after_acceptance=after_acceptance)
             if resolved is not None:
                 reference, colours = resolved.reference, list(resolved.colours)
             elif item.reference is not None:
@@ -3822,6 +3807,61 @@ class Lifecycle:
             order = self._rederive(conn, order, by)
         self._told(_Change(order, [(item, None)]))
         return revision
+
+    def check_revision(
+        self, order_id: str, item_id: str, *, output_id: str, from_output: str
+    ) -> None:
+        """The refusals of `add_revision` with ``from_output``, read with no lock and
+        nothing written. A plate edit (#6276) runs it before it saves its output, so a
+        revision the order refuses leaves no output behind (#10859); `add_revision` checks
+        again under the order's lock. An item that already prints ``output_id`` passes:
+        the edit was sent again."""
+        with self.store.transaction() as conn:
+            order = self.store.order(order_id, conn=conn)
+            if order is None:
+                raise LifecycleError("order_not_found", f"no order {order_id}", not_found=True)
+            self._not_ended(order)
+            item = self._item_of(conn, order, item_id)
+            self._has_designs(item)
+            if item.output_id == output_id:
+                return
+            if item.output_id != from_output:
+                raise LifecycleError(
+                    "item_output_moved",
+                    f"item {item_id} prints output {item.output_id}, not {from_output}",
+                    items=[item.id],
+                )
+            self._revisable(conn, order, item, after_acceptance=False)
+            if item.reference is None:
+                raise LifecycleError("item_has_no_design", f"item {item_id} has no design yet")
+
+    @staticmethod
+    def _has_designs(item: OrderItem) -> None:
+        """`item_custom` and `item_library_file`: the kinds of item with no design
+        revisions."""
+        if item.kind == "custom":
+            raise LifecycleError("item_custom", f"item {item.id} is a custom item")
+        if item.kind == "library_file":
+            raise LifecycleError(
+                "item_library_file",
+                f"item {item.id} prints a library file: it has no design revisions;"
+                " add a new item to order something else",
+                items=[item.id],
+            )
+
+    def _revisable(
+        self, conn: Conn, order: Order, item: OrderItem, *, after_acceptance: bool
+    ) -> None:
+        """`item_not_open` for a settled item, then the checks of the path the revision
+        takes: after acceptance (#5350), or the plain one (:meth:`_open_for_requote`)."""
+        if item.status in SETTLED:
+            raise LifecycleError(
+                "item_not_open", f"item {item.id} is {item.status}", items=[item.id]
+            )
+        if after_acceptance:
+            self._revisable_after_acceptance(conn, order, item)
+        else:
+            self._open_for_requote(conn, order, item, "an item's design")
 
     def _revisable_after_acceptance(self, conn: Conn, order: Order, item: OrderItem) -> None:
         """The checks before an accepted item is revised after acceptance (#5350), past

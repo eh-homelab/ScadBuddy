@@ -141,6 +141,7 @@ func TestTheActivitysFailuresAreProblems(t *testing.T) {
 		{"no slug", &libraryrun.Failure{Type: slugRequired, Message: "m"}, http.StatusUnprocessableEntity, slugRequired},
 		{"no model", &libraryrun.Failure{Type: modelNotFound, Message: "m"}, http.StatusNotFound, modelNotFound},
 		{"no item", &libraryrun.Failure{Type: itemNotFound, Message: "m"}, http.StatusNotFound, itemNotFound},
+		{"document gone", &libraryrun.Failure{Type: documentPending, Message: "m"}, http.StatusServiceUnavailable, documentPending},
 		{"bad input", &libraryrun.Failure{Type: invalidInput, Message: "ops.0: m"}, http.StatusUnprocessableEntity, invalidInput},
 		{"timed out", &libraryrun.Failure{Type: libraryrun.TimeoutFailure}, http.StatusServiceUnavailable, editPending},
 		{"no answer", context.DeadlineExceeded, http.StatusServiceUnavailable, editPending},
