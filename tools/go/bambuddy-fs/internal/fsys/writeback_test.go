@@ -364,6 +364,31 @@ func TestALookupKeepsTheLiveNodeOfAQueuedWrite(t *testing.T) {
 	eventually(t, "the live node to be the stored file", func() bool { return n.entry() == nil && n.current().ID != 0 })
 }
 
+// A lookup while an earlier lookup's node for a queued write is not in the tree yet
+// answers with that node: go-fuse adds it once its lookup returns, and would drop a new
+// one (#10813). Once go-fuse forgets it, a lookup makes a new node.
+func TestALookupKeepsANodeNotYetInTheTree(t *testing.T) {
+	_, _, top, _, block := queuedLookupSetup(t)
+	defer close(block)
+	ctx := context.Background()
+	var out fuse.EntryOut
+	l, errno := top.tree.view(ctx, top.id, current)
+	if errno != 0 {
+		t.Fatalf("view: %v", errno)
+	}
+	first, _ := top.find(ctx, l, "a.3mf", &out)
+	if first == nil {
+		t.Fatal("no node for the queued write")
+	}
+	if second, errno := top.find(ctx, l, "a.3mf", &out); second != first || errno != 0 {
+		t.Fatalf("second lookup: %p %v, want the first node %p", second, errno, first)
+	}
+	first.Operations().(*file).OnForget()
+	if third, errno := top.find(ctx, l, "a.3mf", &out); third == nil || third == first || errno != 0 {
+		t.Fatalf("lookup after the forget: %p %v, want a new node", third, errno)
+	}
+}
+
 // A lookup that loses the race with the upload's finish and then cannot read a current
 // listing answers an error, never an ENOENT the kernel would keep (#10778).
 func TestALookupThatCannotReadAfterTheUploadsFinishAnswersNoENOENT(t *testing.T) {
@@ -373,6 +398,9 @@ func TestALookupThatCannotReadAfterTheUploadsFinishAnswersNoENOENT(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var once sync.Once
+	// The upload is released even when find never calls the hook, so the test fails
+	// rather than hangs.
+	defer once.Do(func() { close(block) })
 	hook := func() {
 		once.Do(func() {
 			close(block)

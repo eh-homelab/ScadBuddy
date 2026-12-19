@@ -567,6 +567,9 @@ func (d *dir) find(ctx context.Context, l view, name string, out *fuse.EntryOut)
 				(*hook)()
 			}
 			n := &file{tree: d.tree, file: api.File{Name: rec.Name, FolderID: rec.FolderID, Size: rec.Size, Created: rec.Created}, queued: e}
+			// The inode is made before attach records n, so a lookup meanwhile reads n's
+			// inode number; go-fuse drops it when another node answers.
+			child := d.NewInode(ctx, n, fs.StableAttr{Mode: syscall.S_IFREG, Ino: queueIno(e.seq)})
 			live, ok := d.tree.unsent.attach(e, n)
 			if !ok {
 				// The write left the queue since its record was read: sent, it is a stored
@@ -586,7 +589,7 @@ func (d *dir) find(ctx context.Context, l view, name string, out *fuse.EntryOut)
 				// node finish hands the stored file to (#10778).
 				return live.EmbeddedInode(), 0
 			}
-			return d.NewInode(ctx, n, fs.StableAttr{Mode: syscall.S_IFREG, Ino: queueIno(e.seq)}), 0
+			return child, 0
 		}
 	}
 	return nil, 0
@@ -663,7 +666,14 @@ type file struct {
 	pending *pending
 	// queued is the file's unsent write, if its upload failed or WriteBack queued it.
 	queued *entry
+	// forgotten is set once go-fuse drops the node from its tree (OnForget). A node made
+	// for a lookup and not added yet is not forgotten, where Inode.Forgotten says it is.
+	forgotten atomic.Bool
 }
+
+// OnForget marks the node forgotten, so a later lookup of its queued write makes a new
+// one (queue.attach).
+func (n *file) OnForget() { n.forgotten.Store(true) }
 
 func (n *file) entry() *entry {
 	n.mu.Lock()

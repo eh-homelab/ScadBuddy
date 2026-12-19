@@ -666,16 +666,17 @@ func (q *queue) rebase(id int, to api.File) {
 // attach records n as the mount's node for e if e is still queued, and returns the
 // node to answer with. The check and the record are one step, so the node finish hands
 // to sent is never one made for an entry that already left the queue (#10754). A node
-// an earlier lookup made for e that the kernel has not forgotten stays e's node, and is
-// returned in place of n: go-fuse answers a lookup with the live node of an inode
-// number, so n would never be used (#10778).
+// an earlier lookup made for e that go-fuse has not forgotten (file.OnForget) stays e's
+// node, and is returned in place of n: go-fuse answers a lookup with the live node of an
+// inode number, so n would never be used (#10778). That holds also while the earlier
+// node is not in the tree yet, which Inode.Forgotten counts as forgotten (#10813).
 func (q *queue) attach(e *entry, n *file) (*file, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if e.gone {
 		return nil, false
 	}
-	if old := e.node; old != nil && old.StableAttr().Ino == queueIno(e.seq) && !old.Forgotten() {
+	if old := e.node; old != nil && old.StableAttr().Ino == queueIno(e.seq) && !old.forgotten.Load() {
 		return old, true
 	}
 	e.node = n
