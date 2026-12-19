@@ -283,7 +283,7 @@ func inHome(home, dir string) string {
 }
 
 // spawn starts Claude Code in a new detached tmux session in the command's directory, with the
-// command's text, when it has one, as Claude Code's first prompt (`claude -- '<prompt>'`).
+// command's text, when it has one, as Claude Code's first prompt (tmux.NewSession's prompt).
 func (r *Runner) spawn(ctx context.Context, c Command) Result {
 	if c.Dir == nil || c.TmuxSession == nil {
 		return failed("no-dir")
@@ -300,11 +300,11 @@ func (r *Runner) spawn(ctx context.Context, c Command) Result {
 	if r.o.ConfigDir != "" && filepath.Clean(r.o.ConfigDir) != filepath.Join(r.o.Home, ".claude") {
 		env = append(env, "CLAUDE_CONFIG_DIR="+r.o.ConfigDir)
 	}
-	line := tmux.Quote(claude)
-	if c.Text != nil && *c.Text != "" {
-		line += " -- " + tmux.Quote(*c.Text)
+	prompt := ""
+	if c.Text != nil {
+		prompt = *c.Text
 	}
-	if err := tmux.NewSession(ctx, r.o.Tmux, *c.TmuxSession, dir, env, line); err != nil {
+	if err := tmux.NewSession(ctx, r.o.Tmux, *c.TmuxSession, dir, env, tmux.Quote(claude), prompt); err != nil {
 		return failed(reasonOfTmux(err))
 	}
 	return Result{Result: "done", TmuxSession: *c.TmuxSession}

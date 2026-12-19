@@ -144,6 +144,22 @@ function queued(over: Partial<TmuxCommand> & Pick<TmuxCommand, 'machine_id' | 'k
 
 const notPerson = () => problem(403, 'Only a person signed in themselves may do this.', 'not_a_person')
 
+
+/**
+ * Core's checks on a send's text and a spawn's prompt (`tools/go/core/internal/fleet/tmux.go`
+ * `SendTextProblem` and `sendTextMax`), written here apart from the client's `sendTextProblem`,
+ * so a test sees what core refuses.
+ */
+function textProblem(text: string): string | undefined {
+  if (text.trim() === '') return 'the text is empty'
+  if ([...text].length > 8000) return 'the text is longer than 8000 characters'
+  for (const char of text) {
+    if (char === '\n' || char === '\t') continue
+    const code = char.codePointAt(0) ?? 0
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return 'the text holds a control character: only newlines and tabs are allowed'
+  }
+  return undefined
+}
 export const handlers = [
   http.get('/api/v1/fleet/tmux', () => {
     if (anonymous) return notPerson()
@@ -175,7 +191,10 @@ export const handlers = [
     const { dir, prompt } = (await request.json()) as { dir?: unknown; prompt?: unknown }
     if (typeof dir !== 'string' || !dirsOf(machineId).includes(dir))
       return problem(422, "that directory is not one of the machine's known directories (GET /api/v1/fleet/tmux)", 'unknown-dir')
-    if (prompt !== undefined && (typeof prompt !== 'string' || prompt.trim() === '')) return problem(422, 'the prompt is empty', 'invalid')
+    if (prompt !== undefined) {
+      const why = typeof prompt === 'string' ? textProblem(prompt) : 'the prompt is not a text'
+      if (why) return problem(422, why, 'invalid')
+    }
     return HttpResponse.json(
       queued({
         machine_id: machineId,
@@ -191,7 +210,9 @@ export const handlers = [
     if (anonymous) return notPerson()
     const sessionId = String(params.sessionId)
     const { machine_id: machineId, text } = (await request.json()) as { machine_id?: unknown; text?: unknown }
-    if (typeof machineId !== 'string' || typeof text !== 'string' || text.trim() === '') return problem(422, 'the body needs machine_id and a text', 'invalid')
+    if (typeof machineId !== 'string' || typeof text !== 'string') return problem(422, 'the body needs machine_id and a text', 'invalid')
+    const why = textProblem(text)
+    if (why) return problem(422, why, 'invalid')
     const no = refused(machineId, 'fleet_tmux_send', send)
     if (no) return no
     const session = FLEET_SESSIONS.find((known) => known.session_id === sessionId)
