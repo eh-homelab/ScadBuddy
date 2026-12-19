@@ -1341,6 +1341,8 @@ export const settings: Settings = {
   flow_answerers: [],
   // #6868: an empty spool adds its type to the shopping list; stored only, on by default.
   filament_shopping_auto_add_empty: true,
+  // #9437: a scale reading that leaves a spool finished archives it; stored only, on by default.
+  filament_auto_archive_empty: true,
   filament_preset_mirror: true,
   // #10216: each saved output's mesh is checked in the background; stored only.
   render_mesh_check: true,

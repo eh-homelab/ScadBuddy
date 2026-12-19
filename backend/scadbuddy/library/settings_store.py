@@ -653,6 +653,10 @@ class StoredSettings(BambuddyIds):
     #: only (no row is on), because `filament/shopping.py` `add_for_empty_on` reads it in
     #: the emptying write's own transaction, where no environment value reaches.
     filament_shopping_auto_add_empty: bool = True
+    #: #9437: a scale reading that leaves a spool finished archives it. On by default.
+    #: Stored only (no row is on), because `filament/spools.py` `_archive_if_empty` reads
+    #: it in the weighing's own transaction.
+    filament_auto_archive_empty: bool = True
     #: #7176: ScadBuddy's own filament presets are sent to Bambuddy's local presets (the
     #: mirror, `filament/preset_mirror.py`). On by default: Bambuddy's AMS slot settings and
     #: spool records name presets it holds (plan 2026-11-23 "Measurement"). Stored only:
@@ -1081,6 +1085,9 @@ class SettingsPatch(BaseModel):
     #: #6868: whether an empty spool adds its type to the shopping list; ``null`` puts
     #: back the default (on).
     filament_shopping_auto_add_empty: bool | None = None
+    #: #9437: whether a scale reading that leaves a spool finished archives it; ``null``
+    #: puts back the default (on).
+    filament_auto_archive_empty: bool | None = None
     #: #7176: whether ScadBuddy's filament presets are mirrored to Bambuddy; ``null`` puts
     #: back the default (on).
     filament_preset_mirror: bool | None = None

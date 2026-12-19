@@ -1191,9 +1191,11 @@ def test_the_drying_settings_round_trip_live_and_bounded(client: TestClient) -> 
         )
 
 
-def test_the_shopping_auto_add_switch_round_trips(client: TestClient) -> None:
-    """#6868: stored only, on by default, and a null puts the default back."""
-    name = "filament_shopping_auto_add_empty"
+@pytest.mark.parametrize(
+    "name", ["filament_shopping_auto_add_empty", "filament_auto_archive_empty"]
+)
+def test_the_shopping_auto_add_switch_round_trips(client: TestClient, name: str) -> None:
+    """#6868, #9437: stored only, on by default, and a null puts the default back."""
     body = client.get("/api/v1/settings").json()
     assert body[name] is True
     assert name not in body["sources"]
@@ -1201,7 +1203,8 @@ def test_the_shopping_auto_add_switch_round_trips(client: TestClient) -> None:
     assert client.get("/api/v1/settings").json()[name] is False
     with _state(client).settings_store.pool.connection() as conn:
         row = conn.execute("SELECT value FROM settings WHERE name = %s", (name,)).fetchone()
-    # `shopping.add_for_empty_on` reads this row as JSON `false` in the write's transaction.
+    # `shopping.add_for_empty_on` and `spools._archive_if_empty` read this row as JSON
+    # `false` in the write's transaction.
     assert row == {"value": False}
     assert client.put("/api/v1/settings", json={name: None}).status_code == 200
     assert client.get("/api/v1/settings").json()[name] is True

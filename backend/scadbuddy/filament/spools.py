@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Final
 from uuid import UUID
 
 from psycopg import Connection, errors
@@ -582,6 +582,20 @@ def _closing_on(
         waste=waste,
     )
 
+
+#: Locks the tags bound to a spool, before the spool's own row.
+_LOCK_SPOOL_TAG: Final = (
+    "SELECT t.id FROM filament_tags t JOIN filament_tag_bindings b"
+    " ON b.tag_id = t.id WHERE b.spool_id = %s AND b.unbound_at IS NULL"
+    " ORDER BY t.id FOR UPDATE OF t"
+)
+
+#: The stored setting (#9437, Settings > Filament): whether a scale reading that leaves a
+#: spool finished archives it. Stored only, on when it has no row; read in the weighing's
+#: transaction (`FilamentSpoolStore._archive_if_empty`).
+AUTO_ARCHIVE_SETTING: Final = "filament_auto_archive_empty"
+#: Who archives a spool that a weighing found empty (#9437).
+AUTO_ARCHIVE_ACTOR: Final = "system:auto-archive"
 
 #: The keys `ledger.closing` writes on an ``archived`` event (#7909).
 _CLOSING_KEYS = frozenset(m.Closing.model_fields)
@@ -1571,12 +1585,7 @@ class FilamentSpoolStore:
         and a box's replace (``cause="replaced"``) book waste; `bulk_archive`, the pull's
         archive and `respooled` do not."""
         # The tag before the spool, as every writer of bindings takes them.
-        conn.execute(
-            "SELECT t.id FROM filament_tags t JOIN filament_tag_bindings b"
-            " ON b.tag_id = t.id WHERE b.spool_id = %s AND b.unbound_at IS NULL"
-            " ORDER BY t.id FOR UPDATE OF t",
-            (spool_id,),
-        )
+        conn.execute(_LOCK_SPOOL_TAG, (spool_id,))
         current = conn.execute(
             f"SELECT {_SPOOL_COLUMNS} FROM filament_spools WHERE id = %s FOR UPDATE",
             (spool_id,),
@@ -1599,20 +1608,38 @@ class FilamentSpoolStore:
                 weighed = self._weigh_on(conn, spool_id, weighing, actor, {})
                 assert weighed is not None
                 final = weighed.grams_after
-            closing = _closing_on(conn, spool_id, reason, final, events=before, waste=True)
-            waste = closing["non_print_waste_g"]
-            if waste is not None:
-                ledger.record(
-                    conn,
-                    spool_id,
-                    "non_print_waste",
-                    source="person",
-                    absolute_g=0,
-                    actor=actor,
-                    data={"waste_g": waste, "cause": cause or "archive"},
-                )
-            self._archive(conn, current, True, actor, data=closing)
+            self._close_on(conn, current, reason, final, before, actor, cause or "archive")
         return self._spool(conn, spool_id, defaults, self._clock())
+
+    def _close_on(
+        self,
+        conn: Conn,
+        current: Row,
+        reason: m.ArchiveReason | None,
+        final: float | None,
+        before: Sequence[m.SpoolEvent],
+        actor: str,
+        cause: str,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        """`archive_on`'s close of the locked, unarchived row ``current``: the closing on
+        ``before`` (the ledger before the final weighing) and ``final``, the grams left as
+        one ``non_print_waste`` event of ``cause``, then the ``archived`` event, whose
+        ``data`` is the closing and ``extra``."""
+        spool_id = current["id"]
+        closing = _closing_on(conn, spool_id, reason, final, events=before, waste=True)
+        waste = closing["non_print_waste_g"]
+        if waste is not None:
+            ledger.record(
+                conn,
+                spool_id,
+                "non_print_waste",
+                source="person",
+                absolute_g=0,
+                actor=actor,
+                data={"waste_g": waste, "cause": cause},
+            )
+        self._archive(conn, current, True, actor, data=closing | (extra or {}))
 
     def delete(self, spool_id: UUID, *, refusing: Iterable[m.EventKind] = _USED) -> bool:
         """Remove a spool that never printed, with its events, tag bindings and Bambuddy
@@ -1958,8 +1985,12 @@ class FilamentSpoolStore:
         ``expected_g`` and records no ``drift_g``, since the person explained the gap."""
         data: dict[str, Any] = {} if body.note is None else {"note": body.note}
         # Read before the store takes its connection (`FilamentDefaults`' rule).
-        settings = self._defaults() if body.kind == "dried" else _SETTING_DEFAULTS
+        settings = self._defaults() if body.kind in ("dried", "weighed") else _SETTING_DEFAULTS
         with self._pool.connection() as conn, conn.transaction():
+            if body.kind == "weighed":
+                # The tag before the spool, as every writer of bindings takes them: the
+                # weighing may archive the spool (`_archive_if_empty`).
+                conn.execute(_LOCK_SPOOL_TAG, (spool_id,))
             if (
                 conn.execute(
                     "SELECT 1 FROM filament_spools WHERE id = %s FOR UPDATE", (spool_id,)
@@ -1986,10 +2017,54 @@ class FilamentSpoolStore:
                 hours = body.hours if "hours" in sent else defaults.hours
                 data |= {"temp_c": temp, "hours": None if hours is None else float(hours)}
             if body.kind == "weighed":
-                return self._weigh_on(conn, spool_id, body, actor, data)
+                # A scale reading may close the spool: its ledger before the weighing.
+                before = ledger.events(conn, spool_id) if body.reading_g is not None else []
+                weighed = self._weigh_on(conn, spool_id, body, actor, data)
+                if weighed is not None and body.reading_g is not None:
+                    self._archive_if_empty(conn, weighed, before, settings.finished_left_g)
+                return weighed
             return ledger.record(
                 conn, spool_id, body.kind, source="person", at=body.at, actor=actor, data=data
             )
+
+    def _archive_if_empty(
+        self,
+        conn: Conn,
+        weighed: m.SpoolEvent,
+        before: Sequence[m.SpoolEvent],
+        finished_left_g: int,
+    ) -> None:
+        """Archive the spool of a scale reading that left it finished (#9437): at most
+        ``finished_left_g`` grams (the setting ``filament_weighing_finished_left_g``), while
+        the stored setting `AUTO_ARCHIVE_SETTING` is on. It is `archive_on`'s close with
+        reason ``finished``, the reading as the final weighing and ``before`` (the ledger
+        before it) to close on, by `AUTO_ARCHIVE_ACTOR`, with ``data.auto`` true and
+        ``data.trigger`` the weighing's id. Only a weighing archives: a restored spool
+        stays open until it is weighed again."""
+        left = weighed.grams_after
+        if left is None or left > finished_left_g:
+            return
+        switch = conn.execute(
+            "SELECT value FROM settings WHERE name = %s", (AUTO_ARCHIVE_SETTING,)
+        ).fetchone()
+        # Stored as JSON: no row (the default) is on, and only `false` is off.
+        if switch is not None and switch["value"] is False:
+            return
+        current = conn.execute(
+            f"SELECT {_SPOOL_COLUMNS} FROM filament_spools WHERE id = %s", (weighed.spool_id,)
+        ).fetchone()
+        if current is None or current["archived_at"] is not None:
+            return
+        self._close_on(
+            conn,
+            current,
+            "finished",
+            left,
+            before,
+            AUTO_ARCHIVE_ACTOR,
+            "archive",
+            {"auto": True, "trigger": {"kind": "weighed", "event_id": str(weighed.id)}},
+        )
 
     def _weigh_on(
         self, conn: Conn, spool_id: UUID, body: m.SpoolEventAdd, actor: str, data: dict[str, Any]
