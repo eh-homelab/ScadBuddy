@@ -330,3 +330,8 @@ document's claim and the code. These specs and docs were not changed in this PR.
   token, an anonymous caller acting as `person_routes_anonymous_as`) also spawn, send, capture and
   read; the agent, fleet chat, a machine token and every other service are still refused
   (#9942).
+- §5 "Spawn" and §7 "Spawn types no text of the person's" / a spawn takes an optional `prompt`
+  (#10866): core keeps it as a send's text until the claim and audits its length and SHA-256,
+  and fleetd pastes `claude -- '<prompt>'` into the new pane's shell (`tools/go/fleetd/internal/tmuxcmd`
+  `spawn`). The Fleet page picks the folder from a tree that hides worktrees until "Show
+  worktrees" is on (`frontend/src/components/fleet/dirTree.ts` `isWorktree`).

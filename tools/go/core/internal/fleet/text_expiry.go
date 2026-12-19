@@ -1,10 +1,10 @@
 package fleet
 
-// The strict bound on an expired send's text and an expired capture's pane text (#9527, #9904). clearExpiredTexts runs on each spawn,
+// The strict bound on an expired send's text or spawn's prompt and an expired capture's pane text (#9527, #9904). clearExpiredTexts runs on each spawn,
 // send or capture, each list, each fleetd rescan poll and each Fleet page read, so with no fleetd running
 // and no one on the Fleet page a text would stay. The activity TextExpiryActivity runs the same
 // clearing in the workflow TextExpiryWorkflow, which a Temporal Schedule core keeps
-// (EnsureTextExpirySchedule) starts every TextExpiryEvery. A send's text expires
+// (EnsureTextExpirySchedule) starts every TextExpiryEvery. A send's text or a spawn's prompt expires
 // commandMaxAge after it was asked, so it stays at most TextExpiryEvery past that, plus one
 // run's time.
 
