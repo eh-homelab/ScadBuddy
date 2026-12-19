@@ -254,7 +254,7 @@ export function LibraryFilePicker({
   }
 
   // The sections. A file is listed once, in the first section that has it.
-  const sections = (() => {
+  const { sections, moreKept } = (() => {
     const seen = new Set<number>()
     const local = (files: LibraryPick[], cap: number, inScope: (file: LibraryPick) => boolean) => {
       const rows: PickRow[] = []
@@ -271,12 +271,17 @@ export function LibraryFilePicker({
     // A recent file says its own folder only, so in a scope Recent lists the files of that folder.
     const recentRows = local(recent, RECENT_SHOWN, (file) => folderId === undefined || file.folder_id === folderId)
     const current = found !== null && found.key === key && typed.words.length > 0 ? found : null
-    const best = (current?.rows ?? []).filter((row) => !seen.has(row.file.id) && keepRow(row.file)).slice(0, current?.nameOnly ? NAME_SEARCH_SHOWN : Infinity)
-    return [
-      { id: 'suggested', name: 'Suggested', rows: suggestedRows },
-      { id: 'recent', name: 'Recent', rows: recentRows },
-      { id: 'best', name: 'Best matches', rows: best },
-    ].filter((section) => section.rows.length > 0)
+    const bestAll = (current?.rows ?? []).filter((row) => !seen.has(row.file.id) && keepRow(row.file))
+    const best = bestAll.slice(0, current?.nameOnly ? NAME_SEARCH_SHOWN : Infinity)
+    return {
+      sections: [
+        { id: 'suggested', name: 'Suggested', rows: suggestedRows },
+        { id: 'recent', name: 'Recent', rows: recentRows },
+        { id: 'best', name: 'Best matches', rows: best },
+      ].filter((section) => section.rows.length > 0),
+      // The name-only search's matches kept past the ones shown.
+      moreKept: bestAll.length > best.length,
+    }
   })()
   const options = sections.flatMap((section) => section.rows)
   const telling = tellingFolders(options.map((row) => row.file))
@@ -518,7 +523,7 @@ export function LibraryFilePicker({
               {loadingMore ? 'Reading more…' : 'Show more'}
             </Button>
           )}
-          {current?.nameOnly && current.truncated && (
+          {current?.nameOnly && (current.truncated || moreKept) && (
             <p className="text-xs text-muted-foreground">More files match; narrow the search.</p>
           )}
         </>

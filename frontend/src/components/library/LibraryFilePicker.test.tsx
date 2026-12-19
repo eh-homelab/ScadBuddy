@@ -195,6 +195,19 @@ describe('LibraryFilePicker (#7337)', () => {
     expect(screen.queryByText(/narrow the search/)).not.toBeInTheDocument()
   })
 
+  it('says more files match when the name-only search kept more than it shows', async () => {
+    setLibrarySearchServed(false)
+    const sample = await api.searchLibrary({ q: 'drawer', all: true })
+    const hit = sample.files?.[0]
+    if (!hit) throw new Error('the mocked library has no drawer file')
+    const files = Array.from({ length: 12 }, (_, index) => ({ ...hit, id: 3000 + index, filename: `part-${index}.3mf` }))
+    vi.spyOn(api, 'searchLibrary').mockResolvedValue({ ...sample, query: 'part', files, total: files.length } satisfies LibrarySearch)
+    const { user, field } = draw({ types: ['3mf'] })
+    await user.type(field, 'part')
+    expect(within(await section('Best matches')).getAllByRole('option')).toHaveLength(8)
+    expect(screen.getByText('More files match; narrow the search.')).toBeInTheDocument()
+  })
+
   it('drops a Recent file that is gone from the library when it is chosen', async () => {
     const first = draw()
     await first.user.type(first.field, 'keychain')
