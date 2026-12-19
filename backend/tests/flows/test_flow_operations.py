@@ -883,11 +883,9 @@ async def test_the_first_answer_again_by_a_running_operation_refuses_another(
 
 
 @BOTH
-@pytest.mark.parametrize("before", [False, True], ids=["tagged", "untagged"])
 async def test_an_answer_that_landed_is_never_taken_over(
-    flows: Flows, monkeypatch: pytest.MonkeyPatch, name: str, before: bool
+    flows: Flows, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    """`untagged`: sent before #7575, under the request id alone."""
     run, call_id = await two_questions(flows)
     answer = kinds(flows, Marks())[name]
     request = await answering(name, run, call_id, "two")
@@ -895,7 +893,7 @@ async def test_an_answer_that_landed_is_never_taken_over(
     # Its check found the call waiting.
     checked = await env.run(answer.check, request)
     first = await stuck(flows, name, run, call_id)
-    update_id = first.request_id if before else await decision_update_id(Keys(), first)
+    update_id = await decision_update_id(Keys(), first)
     client = AgentClient(flows.client, run.workflow_id)
     await client.provide_callback_result(call_id, result={"answer": "one"}, update_id=update_id)
     sent = _as_text(monkeypatch)
@@ -984,11 +982,11 @@ async def test_a_send_that_comes_after_the_take_over_undoes_nothing(
 
 
 @BOTH
-@pytest.mark.parametrize("how", ["tagged", "untagged", "third"])
+@pytest.mark.parametrize("how", ["late", "third"])
 async def test_an_answer_that_lands_after_its_take_over_is_on_record_again(
     flows: Flows, monkeypatch: pytest.MonkeyPatch, name: str, how: str
 ) -> None:
-    """`untagged`: sent before #7575. `third`: while another answer's operation runs."""
+    """`third`: while another answer's operation runs."""
     run, call_id = await two_questions(flows)
     first = await stuck(flows, name, run, call_id)
     original = AgentClient.provide_callback_result
@@ -996,10 +994,7 @@ async def test_an_answer_that_lands_after_its_take_over_is_on_record_again(
 
     async def beaten(self: AgentClient, tool_id: str, *, result: Any, update_id: Any) -> Any:
         one = {"answer": given(name, "one")}
-        tagged = await decision_update_id(Keys(), first)
-        await original(
-            self, tool_id, result=one, update_id=first.request_id if how == "untagged" else tagged
-        )
+        await original(self, tool_id, result=one, update_id=await decision_update_id(Keys(), first))
         if how == "third":
             await started(flows, name, "third", third)
         text = {"answer": given(name, "two")}
@@ -1043,48 +1038,15 @@ async def test_an_answer_that_never_landed_is_not_reported_for_the_one_that_did(
 
 
 @BOTH
-async def test_an_answer_that_an_old_worker_sent_first_landed(
-    flows: Flows, monkeypatch: pytest.MonkeyPatch, name: str
-) -> None:
-    """An attempt of a worker from before #7575 sends the same answer, under the request id
-    alone, just before this one."""
-    run, call_id = await two_questions(flows)
-    row = row_of(name, run, call_id, "one")
-    request = await answering(name, run, call_id, "one")
-    await started(flows, name, "first", request)
-    assert await flows.store.record_decision(row)
-    _as_text(monkeypatch)
-    typed = AgentClient.provide_callback_result
-
-    async def beaten(self: AgentClient, tool_id: str, *, result: Any, update_id: Any) -> Any:
-        await typed(self, tool_id, result=result, update_id=row.request_id)
-        return await typed(self, tool_id, result=result, update_id=update_id)
-
-    monkeypatch.setattr(AgentClient, "provide_callback_result", beaten)
-    marks = Marks()
-    result = await operate(flows, kinds(flows, marks)[name], request)
-    assert result["outcome"] == "answered"
-    assert len(marks.made) == (name == TASK_ANSWER)
-    assert await responses(flows, run, call_id) == row.response
-
-
-@BOTH
-@pytest.mark.parametrize("sent_by", ["old worker", "replaced answer"])
 async def test_an_answer_that_lands_first_and_ends_the_run_is_on_record(
-    flows: Flows, monkeypatch: pytest.MonkeyPatch, name: str, sent_by: str
+    flows: Flows, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     """The second send finds the run closed, not the call resolved."""
     run, call_id = await parked(flows)
     first = row_of(name, run, call_id, "one")
-    if sent_by == "old worker":
-        request = await answering(name, run, call_id, "one")
-        await started(flows, name, "first", request)
-        assert await flows.store.record_decision(first)
-        update_id = first.request_id
-    else:
-        await stuck(flows, name, run, call_id)
-        request = await answering(name, run, call_id, "two")
-        update_id = await decision_update_id(Keys(), first)
+    await stuck(flows, name, run, call_id)
+    request = await answering(name, run, call_id, "two")
+    update_id = await decision_update_id(Keys(), first)
     _as_text(monkeypatch)
     typed = AgentClient.provide_callback_result
 
@@ -1094,14 +1056,10 @@ async def test_an_answer_that_lands_first_and_ends_the_run_is_on_record(
         return await typed(self, tool_id, result=result, **kwargs)
 
     monkeypatch.setattr(AgentClient, "provide_callback_result", beaten)
-    answer = kinds(flows, Marks())[name]
-    if sent_by == "old worker":
-        assert (await operate(flows, answer, request))["outcome"] == "answered"
-    else:
-        # The run closed under the send: the call moved on (#7822), not a raw RPC error.
-        with pytest.raises(ApiError) as err:
-            await operate(flows, answer, request)
-        assert (err.value.status, err.value.type) == (409, STALE_ENTRY)
+    # The run closed under the send: the call moved on (#7822), not a raw RPC error.
+    with pytest.raises(ApiError) as err:
+        await operate(flows, kinds(flows, Marks())[name], request)
+    assert (err.value.status, err.value.type) == (409, STALE_ENTRY)
     assert await responses(flows, run, call_id) == first.response
 
 
@@ -1115,7 +1073,8 @@ async def test_a_refused_answer_whose_fate_is_unknown_stays_on_record(
     typed = AgentClient.provide_callback_result
 
     async def beaten(self: AgentClient, tool_id: str, *, result: Any, update_id: Any) -> Any:
-        await typed(self, tool_id, result=result, update_id=row.request_id)
+        # Another Update resolves the call first.
+        await typed(self, tool_id, result=result, update_id=f"{update_id}-other")
         try:
             return await typed(self, tool_id, result=result, update_id=update_id)
         finally:

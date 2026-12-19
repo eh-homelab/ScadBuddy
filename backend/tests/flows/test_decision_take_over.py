@@ -45,7 +45,6 @@ APPROVE: dict[str, Any] = {"approved": True}
 CHANGES = pytest.mark.parametrize(
     ("one", "two"), [(DENY, APPROVE), (APPROVE, DENY)], ids=["deny-approve", "approve-deny"]
 )
-TAGGED = pytest.mark.parametrize("tagged", [True, False], ids=["tagged", "untagged"])
 LOST = RPCError("update deadline exceeded", RPCStatusCode.DEADLINE_EXCEEDED, b"")
 
 
@@ -121,12 +120,10 @@ async def ended_as(outward: Outward, api: FakeApi, run: Run, call_id: str, appro
     assert len(api.to(PATH)) == (1 if approved else 0)
 
 
-async def lands(
-    outward: Outward, monkeypatch: pytest.MonkeyPatch, row: Decision, *, tagged: bool = True
-) -> None:
+async def lands(outward: Outward, monkeypatch: pytest.MonkeyPatch, row: Decision) -> None:
     """The Update of `row` reaches the run just before the next one sent."""
     original = AgentClient.approve_tool
-    update_id = await decision_update_id(Keys(), row) if tagged else row.request_id
+    update_id = await decision_update_id(Keys(), row)
 
     async def beaten(self: AgentClient, tool_id: str, **kwargs: Any) -> Any:
         monkeypatch.setattr(AgentClient, "approve_tool", original)
@@ -237,12 +234,10 @@ async def test_a_decision_whose_fate_is_unknown_is_not_taken_over(
     assert await on_record(outward, run, call_id) == as_record(first)
 
 
-@TAGGED
 @CHANGES
 async def test_a_decision_that_landed_is_never_taken_over(
-    outward: Outward, api: FakeApi, one: dict[str, Any], two: dict[str, Any], tagged: bool
+    outward: Outward, api: FakeApi, one: dict[str, Any], two: dict[str, Any]
 ) -> None:
-    """`untagged`: sent before #7588, under the request id alone."""
     run, call_id = await parked(outward)
     decide = kinds(outward)[FLOW_DECIDE]
     env = ActivityEnvironment(client=outward.client)
@@ -254,7 +249,7 @@ async def test_a_decision_that_landed_is_never_taken_over(
         call_id,
         approved=one["approved"],
         reason=one.get("reason"),
-        update_id=await decision_update_id(Keys(), first) if tagged else first.request_id,
+        update_id=await decision_update_id(Keys(), first),
     )
     with pytest.raises(ApiError) as err:
         await env.run(decide.run, request, checked)
@@ -353,29 +348,26 @@ async def test_a_decision_sent_after_its_take_over_undoes_nothing(
     await ended_as(outward, api, run, call_id, two["approved"])
 
 
-@TAGGED
 async def test_a_denial_that_lands_after_its_take_over_is_on_record_again(
-    outward: Outward, api: FakeApi, monkeypatch: pytest.MonkeyPatch, tagged: bool
+    outward: Outward, api: FakeApi, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run, call_id = await parked(outward)
     first = await lost(outward, run, call_id, DENY)
-    await lands(outward, monkeypatch, first, tagged=tagged)
+    await lands(outward, monkeypatch, first)
     with pytest.raises(ApiError) as err:
         await operate(outward, kinds(outward)[FLOW_DECIDE], asking(run, call_id, APPROVE))
     assert (err.value.status, err.value.type) == (409, ALREADY_RESOLVED)
-    # An Update that names no decision does not say that this one was the denial.
-    assert await on_record(outward, run, call_id) == (as_record(first) if tagged else None)
+    assert await on_record(outward, run, call_id) == as_record(first)
     await ended_as(outward, api, run, call_id, approved=False)
 
 
-@TAGGED
 async def test_an_approval_that_lands_after_a_denial_took_it_over_runs_nothing(
-    outward: Outward, api: FakeApi, monkeypatch: pytest.MonkeyPatch, tagged: bool
+    outward: Outward, api: FakeApi, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The run has the approval, and the call reads the row: the denial stands."""
     run, call_id = await parked(outward)
     first = await lost(outward, run, call_id, APPROVE)
-    await lands(outward, monkeypatch, first, tagged=tagged)
+    await lands(outward, monkeypatch, first)
     result = await operate(outward, kinds(outward)[FLOW_DECIDE], asking(run, call_id, DENY))
     assert result["outcome"] == "denied"
     assert await on_record(outward, run, call_id) == as_record(row_of(run, call_id, DENY))
@@ -412,43 +404,6 @@ async def test_a_late_approval_lets_the_call_do_what_the_third_decision_says(
     assert await on_record(outward, run, call_id) == as_record(row_of(run, call_id, third))
 
 
-async def test_a_denial_under_the_request_id_alone_is_not_a_later_approvals(
-    outward: Outward, api: FakeApi, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The denial that landed was replaced twice: its Update is no approval's."""
-    run, call_id = await parked(outward)
-    first = await lost(outward, run, call_id, DENY)
-    await stopped(outward, monkeypatch, asking(run, call_id, APPROVE))
-    await lands(outward, monkeypatch, first, tagged=False)
-    again = asking(run, call_id, {**APPROVE, "reason": "now"})
-    with pytest.raises(ApiError) as err:
-        await operate(outward, kinds(outward)[FLOW_DECIDE], again)
-    assert (err.value.status, err.value.type) == (409, ALREADY_RESOLVED)
-    assert await on_record(outward, run, call_id) is None
-    await ended_as(outward, api, run, call_id, approved=False)
-
-
-async def test_a_denial_under_the_request_id_alone_is_not_the_retried_approvals(
-    outward: Outward, api: FakeApi, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The approval's own next attempt finds its row, not the denial that it replaced."""
-    run, call_id = await parked(outward)
-    first = await lost(outward, run, call_id, DENY)
-    decide = kinds(outward)[FLOW_DECIDE]
-    env = ActivityEnvironment(client=outward.client)
-    request = asking(run, call_id, APPROVE)
-    checked = await env.run(decide.check, request)
-    await stopped(outward, monkeypatch, request, checked)
-    await AgentClient(outward.client, run.workflow_id).approve_tool(
-        call_id, approved=False, update_id=first.request_id
-    )
-    with pytest.raises(ApiError) as err:
-        await env.run(decide.run, request, checked)
-    assert (err.value.status, err.value.type) == (409, ALREADY_RESOLVED)
-    assert await on_record(outward, run, call_id) is None
-    await ended_as(outward, api, run, call_id, approved=False)
-
-
 async def test_a_row_keeps_each_replaced_update_once(
     outward: Outward, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -459,10 +414,7 @@ async def test_a_row_keeps_each_replaced_update_once(
     first = row_of(run, call_id, APPROVE)
     held = await outward.store.get_decision(first.request_id)
     assert held is not None
-    # Its own, and the one that a worker from before #7588 may have sent it under.
-    assert sorted(held.response[REPLACED]) == sorted(
-        [await decision_update_id(Keys(), first), first.request_id]
-    )
+    assert held.response[REPLACED] == [await decision_update_id(Keys(), first)]
 
 
 @pytest.mark.parametrize("stops", [False, True], ids=["sent", "unsent"])
@@ -629,23 +581,6 @@ async def test_a_call_let_through_with_no_decision_on_record_runs_nothing(
     after = await settled(outward, run, call_id)
     [step] = [s for s in after.steps if s.call_id == call_id]
     assert step.error == "NoApprovalError"
-
-
-@pytest.mark.parametrize("body", [DENY, APPROVE], ids=["deny", "approve"])
-async def test_a_decision_that_an_old_worker_sent_first_landed(
-    outward: Outward, api: FakeApi, monkeypatch: pytest.MonkeyPatch, body: dict[str, Any]
-) -> None:
-    """An attempt of a worker from before #7588 sends the same decision, under the request
-    id alone, just before this one."""
-    run, call_id = await parked(outward)
-    row = row_of(run, call_id, body)
-    await started(outward, FLOW_DECIDE, "first", asking(run, call_id, body))
-    assert await outward.store.record_decision(row)
-    await lands(outward, monkeypatch, row, tagged=False)
-    result = await operate(outward, kinds(outward)[FLOW_DECIDE], asking(run, call_id, body))
-    assert result["outcome"] == row.outcome
-    assert await on_record(outward, run, call_id) == as_record(row)
-    await ended_as(outward, api, run, call_id, body["approved"])
 
 
 @CHANGES

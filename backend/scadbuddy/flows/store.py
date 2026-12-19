@@ -512,10 +512,6 @@ class FlowStore:
         """Undo a decision that did not land, only while the row has that very decision."""
         await asyncio.to_thread(self._withdraw_decision, decision)
 
-    async def delete_decision(self, request_id: str) -> None:
-        """Undo whatever decision the row has. For a worker from before #7588."""
-        await asyncio.to_thread(self._delete_decision, request_id)
-
     async def withdraw_grant_decision(self, request_id: str) -> None:
         """Remove a run grant's own decision for the call (responder `grant:<id>`), never a
         person's: its approval never reached the harness, and a person decides it."""
@@ -1330,10 +1326,6 @@ class FlowStore:
                 f" AND {_SAME}",
                 (decision.request_id, decision.kind, *_decided(decision)),
             )
-
-    def _delete_decision(self, request_id: str) -> None:
-        with self._pool.connection() as conn:
-            conn.execute("DELETE FROM workflow_run_decisions WHERE request_id = %s", (request_id,))
 
     def _withdraw_grant_decision(self, request_id: str) -> None:
         with self._pool.connection() as conn:
