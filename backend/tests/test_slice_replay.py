@@ -11,7 +11,9 @@ recorded on the changed code beside these; this test is what says so.
 ``slice_plate`` fails as a validation exit (192); ``prepared_again`` one whose first
 ``slice_plate`` refuses its URLs (``TransferRefused``), so it prepares once more and
 slices; ``cancelled`` one cancelled while ``slice_plate`` runs, which records the row
-and ends cancelled (review M4). Each was recorded with stub activities
+and ends cancelled (review M4); ``prepare_failed`` one whose first ``slice_plate``
+refuses its URLs and whose second prepare is refused, so the record gets the first
+prepare's put (``FAILED_PREPARE_PUT_PATCH``, #10847). Each was recorded with stub activities
 (``SCADBUDDY_RECORD_HISTORIES=1`` runs the recording below). Never re-record them.
 """
 
@@ -47,6 +49,7 @@ from scadbuddy.workflows.slicing_models import (
     PREPARE_ACTIVITY,
     RECORD_ACTIVITY,
     SLICE_PLATE,
+    SLICE_REFUSED,
     SlicePrepared,
     SliceRecordInput,
     SliceWorkflowInput,
@@ -55,7 +58,7 @@ from scadbuddy.workflows.slicing_models import (
 from tests.support.temporal import temporal_server
 
 HISTORIES = Path(__file__).parent / "fixtures" / "slice_workflow_histories"
-NAMES = ["completed", "refused", "prepared_again", "cancelled"]
+NAMES = ["completed", "refused", "prepared_again", "cancelled", "prepare_failed"]
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -101,9 +104,15 @@ def _prepared() -> SlicePrepared:
 @pytest.mark.parametrize("name", NAMES)
 async def test_record(recording_temporal: str, name: str) -> None:
     calls = 0
+    prepares = 0
+    recorded: list[SliceRecordInput] = []
 
     @activity.defn(name=PREPARE_ACTIVITY)
     async def prepare(input: SliceWorkflowInput) -> SlicePrepared:
+        nonlocal prepares
+        prepares += 1
+        if name == "prepare_failed" and prepares == 2:
+            raise ApplicationError("the copy is gone", type=SLICE_REFUSED, non_retryable=True)
         return _prepared()
 
     @activity.defn(name=SLICE_PLATE)
@@ -119,7 +128,7 @@ async def test_record(recording_temporal: str, name: str) -> None:
                 type=SLICER_ERROR,
                 non_retryable=True,
             )
-        if name == "prepared_again" and calls == 1:
+        if name in ("prepared_again", "prepare_failed") and calls == 1:
             raise ApplicationError("expired", type=TRANSFER_REFUSED, non_retryable=True)
         return SlicePlateOutput(
             sliced_sha256="ab" * 32, sliced_size=10, exit_code=0, elapsed_seconds=1.0
@@ -127,6 +136,7 @@ async def test_record(recording_temporal: str, name: str) -> None:
 
     @activity.defn(name=RECORD_ACTIVITY)
     async def record(input: SliceRecordInput) -> SliceWorkflowResult:
+        recorded.append(input)
         return SliceWorkflowResult(
             status="cancelled" if input.cancelled else "failed" if input.failure else "completed",
             sliced_blob_key=None if input.failure else "slice-out",
@@ -169,6 +179,10 @@ async def test_record(recording_temporal: str, name: str) -> None:
                 await handle.result()
         else:
             result: SliceWorkflowResult = await handle.result()
-            assert result.status == ("failed" if name == "refused" else "completed")
+            failed = name in ("refused", "prepare_failed")
+            assert result.status == ("failed" if failed else "completed")
         history = await handle.fetch_history()
+    if name == "prepare_failed":
+        [record_input] = recorded
+        assert [put.pending_key for put in record_input.earlier_puts] == ["pending-0"]
     (HISTORIES / f"{name}.json").write_text(history.to_json())
