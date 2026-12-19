@@ -51,6 +51,17 @@ the remembered ones, or an order item's print its quote's, and names those of th
 output prints. On Bambuddy's slicer Simple leaves them out and says so (#9230). The
 storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes none.
 
+The settings lists ("Slicer settings", a slot's settings and each slot's filament settings,
+`components/print/SlicerSettingsEditor.tsx`) read Bambu Studio's settings catalogue (#6281,
+Go core's `GET /print/settings-catalogue`, `frontend/src/api/settingsCatalogue.ts`) once a
+list is opened. Each key the catalogue has shows its label, tooltip, page and group, a
+Develop badge when Bambu Studio shows it only in Develop mode, and a "Wiki" link when the
+process tab gives it a wiki path (`wikiUrl`, as Bambu Studio's `OptionsGroup::get_url`
+builds it). The rows follow Bambu Studio's order, the search matches the key, label, page
+and group, and the pages filter the rows. A slot's settings say "Applies to the whole print
+only" of a key whose catalogue scope is `print`. A key the catalogue lacks, or every key
+where core does not serve the area, is listed and edited by its key.
+
 The mesh checks' text and the slice summary (#10195). SB1005 is one finding for the
 islands of the parts together, and one more (key `SB1005:seam`, #10250) for the starts of
 one colour that hold only to the colour beside them; each finding's

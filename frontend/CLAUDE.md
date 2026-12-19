@@ -291,6 +291,11 @@ same way, `vite.config.ts`).
   (`Array.from(text).slice(start, end)`). The mock `src/mocks/features/librarySearch.ts` ranks the
   mocked library as core does, with a port of pg_trgm's `similarity` and `word_similarity`
   (`setLibrarySearchServed`, `setLibrarySearchNative`). The picker UI is #7337.
+- The settings catalogue (#6281): `api/settingsCatalogue.ts` reads Go core's `GET /print/settings-catalogue`
+  (area `settings-catalogue`, types by hand) once per page, and `lib/useSettingsCatalogue.ts` hands it to
+  `components/print/SlicerSettingsEditor.tsx` once a list is opened (labels, sections, wiki links, the Develop
+  badge, `perPart`'s whole-print note). A 404 with no reason, or a failed read, lists every key by its key. Mocks
+  `src/mocks/features/settingsCatalogue.ts` (`setSettingsCatalogueServed`).
 - The print dialog's footer cost (#10757): `lib/useSliceCost.ts` prices the footer's estimate, each
   slot's grams at the spool the plan names (`sliceUses`; a tray chosen for itself is a slot with no
   price), through `api/useCosts.ts` `priceFilamentUses`, Go core's `POST /filament/use-costs` (area
