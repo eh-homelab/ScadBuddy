@@ -59,6 +59,12 @@ gives (an archive id) reads as no cursor and answers the first page, whose rows 
 History page already shows drop out by `id` or archive id; any other cursor it did not give
 is a 422. Where core does not serve the area, the path goes on to Python.
 
+The Printers page reads the same list for a printer that works no job (#9611,
+`frontend/src/components/printers/LastJob.tsx`): its card names the newest print of that
+printer (`?printer=<registry id>&limit=1`, records only), how it ended when it did not
+succeed, and when it ended. Where core does not serve the area, Python refuses the read and
+the card shows no last job.
+
 On the hot path's backends (`frontend/src/lib/printerRegistry.ts` `nativeBackends`, #10142)
 History reads the list with the header `X-ScadBuddy-Records-Only: 1`
 (`frontend/src/api/client.ts` `RECORDS_ONLY_HEADER`). Core ignores the header and

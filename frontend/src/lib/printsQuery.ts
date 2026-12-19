@@ -106,6 +106,8 @@ export interface PrintFilters {
   slug?: string
   status?: string
   printer_id?: number
+  /** A registry printer's id: core's list only (`prints-list`). */
+  printer?: string
   from?: string
   to?: string
   q?: string
