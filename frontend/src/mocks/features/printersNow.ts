@@ -24,8 +24,25 @@ export const PRINTERS_NOW: PrinterNow[] = [
     total_layers: 90,
     remaining_minutes: 81,
     hms: [
-      { code: '0C008042', description: 'Spaghetti detected: check the print.', severity: 2 },
-      { code: '0700220000020025', description: null, severity: 2 },
+      {
+        code: '0C008042',
+        description: 'Spaghetti detected: check the print.',
+        description_source: 'bambuddy',
+        listed: true,
+        severity: 2,
+        severity_label: 'serious',
+        module: null,
+      },
+      // #9457 — a code no table has text for.
+      {
+        code: '0700220000020025',
+        description: null,
+        description_source: null,
+        listed: false,
+        severity: 2,
+        severity_label: 'serious',
+        module: 'AMS',
+      },
     ],
     awaiting_plate_clear: false,
     archive_id: 90,

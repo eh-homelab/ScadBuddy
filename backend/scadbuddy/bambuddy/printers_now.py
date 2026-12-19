@@ -39,6 +39,7 @@ from scadbuddy.bambuddy.pictures import bambuddy_item_picture, printer_cover, sc
 from scadbuddy.bambuddy.print_links import JobMatches, PrintLinkStore, ScadBuddyJob
 from scadbuddy.bambuddy.progress import LanRunControl
 from scadbuddy.core.problems import ApiError
+from scadbuddy.printers.hms_text import HmsTexts, module_of, severity_word
 from scadbuddy.printers.lan_models import BUSY_STATES, LanReport, busy_with
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.reports import PrinterReportStore
@@ -81,9 +82,17 @@ _ACTIVITY: dict[str, Activity] = {
 
 class HmsNote(BaseModel):
     code: str
-    #: Bambuddy's text for the code, or ``None`` when it has none.
+    #: Bambuddy's text for the code, else Bambu Studio's (#9457, `description_source`),
+    #: or ``None`` when neither has one.
     description: str | None = None
+    description_source: Literal["bambuddy", "bambu_studio"] | None = None
+    #: Bambu Studio's table for the printer's type lists the code, with or without text.
+    listed: bool = False
     severity: int | None = None
+    #: The severity in words (`printers/hms_text.py` `SEVERITIES`), when it has one.
+    severity_label: str | None = None
+    #: The module a 16-digit code names, in words (`hms_text.MODULES`), when it is known.
+    module: str | None = None
 
 
 #: What a print sent over the LAN does on a printer now (#10314, `with_lan_print`).
@@ -389,10 +398,38 @@ def _hms(errors: list[HmsError]) -> list[HmsNote]:
         HmsNote(
             code=error.full_code or error.code,
             description=error.description,
+            description_source="bambuddy" if error.description else None,
             severity=error.severity,
+            severity_label=severity_word(error.severity),
+            module=module_of(error.full_code or error.code),
         )
         for error in errors
     ]
+
+
+def _with_texts(note: HmsNote, serial: str, texts: HmsTexts) -> HmsNote:
+    entry = texts.lookup(serial, note.code)
+    if entry is None:
+        return note
+    if note.description or entry.text is None:
+        return note.model_copy(update={"listed": True})
+    return note.model_copy(
+        update={"listed": True, "description": entry.text, "description_source": "bambu_studio"}
+    )
+
+
+def with_hms_texts(now: PrintersNow, serials: Mapping[str, str], texts: HmsTexts) -> PrintersNow:
+    """#9457: each card's HMS codes with Bambu Studio's text for the printer's type where
+    Bambuddy gave none. ``serials`` is each card's registry row's serial, by row id."""
+    cards = []
+    for card in now.printers:
+        serial = serials.get(card.id)
+        if serial is None or not card.hms:
+            cards.append(card)
+            continue
+        hms = [_with_texts(note, serial, texts) for note in card.hms]
+        cards.append(card.model_copy(update={"hms": hms}))
+    return now.model_copy(update={"printers": cards})
 
 
 def _card(row: PrinterRow, path: CardPath, status: PrinterStatus) -> PrinterNow:
@@ -517,6 +554,7 @@ async def printers_now(
     *,
     now: datetime,
     native: frozenset[str] = frozenset(),
+    texts: HmsTexts | None = None,
 ) -> PrintersNow:
     """One card per registry printer (#3823). Every active Bambuddy printer first, in
     Bambuddy's order, each with its registry row (`ensure_bambuddy` makes one for a
@@ -531,7 +569,10 @@ async def printers_now(
     is its LAN report's card, never Bambuddy's status, even while that report is not
     fresh (#4551, plan 2026-10-18 D4). Only the Bambuddy-path printers ask Bambuddy:
     their status, and the listing, which is also how a printer the registry has not
-    seen yet reaches the strip."""
+    seen yet reaches the strip.
+
+    With ``texts``, each card's HMS codes take Bambu Studio's text where Bambuddy gave
+    none (`with_hms_texts`, #9457)."""
     active: list[Printer] = []
     unreachable: str | None = None
     if client is not None:
@@ -564,7 +605,9 @@ async def printers_now(
 
     cards = list(await asyncio.gather(*(card(p, r) for p, r in zip(active, rows, strict=True))))
     shown = {row.id for row in rows}
+    serials = {row.id: row.serial for row in rows}
     for row in await asyncio.to_thread(printers.list):
+        serials.setdefault(row.id, row.serial)
         if row.id in shown or row.kind != "physical":  # a VP is not hardware (#4747)
             continue
         bambuddy_down = (
@@ -574,4 +617,6 @@ async def printers_now(
             cards.append(_unreachable(row, unreachable or ""))
         elif row.lan_host is not None:
             cards.append(lan_card(row, latest.get(row.id), now=now))
-    return PrintersNow(printers=cards)
+    if texts is None:
+        return PrintersNow(printers=cards)
+    return await asyncio.to_thread(with_hms_texts, PrintersNow(printers=cards), serials, texts)

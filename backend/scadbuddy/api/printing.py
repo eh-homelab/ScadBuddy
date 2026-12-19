@@ -197,6 +197,7 @@ from scadbuddy.print_library.native import NativeLibrary
 from scadbuddy.printer_export.files import ExportFiles, PrinterExport, export_files
 from scadbuddy.printer_export.kind import PRINTER_EXPORT_KIND, printer_export_subject
 from scadbuddy.printers.component import Printers, PrintersDep
+from scadbuddy.printers.hms_text import hms_texts
 from scadbuddy.printers.lan_models import LanStopped
 from scadbuddy.printers.progress import (
     LanProgress,
@@ -834,7 +835,9 @@ async def post_tray_spool(
     description=(
         "Every registry printer's live state (#977, #3823): what it prints, how far, "
         "time left and its HMS errors, whoever started the job, from Bambuddy's status or "
-        "the printer's own LAN report (`path`). A job whose archive "
+        "the printer's own LAN report (`path`). Each HMS code has Bambuddy's text, else the "
+        "text of Bambu Studio's table for the printer's type (#9457, `description_source`), "
+        "and its module and severity in words. A job whose archive "
         "ScadBuddy linked is `linked` (its print is `/prints/{archive_id}`); any other "
         "links its archive in Bambuddy (`bambuddy_url`): that archive's page, "
         "`/archives/{id}`, on a Bambuddy of version 1.3.0 or later but 1.3.1b1, else the "
@@ -862,19 +865,21 @@ async def get_printers_now(
     # The rows a run reaches natively: their cards are their LAN reports', never
     # Bambuddy's status, whatever else the strip asks Bambuddy (#4551, D4).
     native = frozenset(await lan_printers(settings, printers.store, printers.reports))
+    # #9457: Bambu Studio's text for a code Bambuddy gives none, from the image's tables.
+    texts = hms_texts(state.settings.slicer_profiles_dir)
     if not settings.bambuddy_url or await all_native(
         settings, printers.store, printers.reports, native=native
     ):
         # No Bambuddy (#3823), or every printer printed to natively (plan 2026-10-18 D4):
         # the cards are the LAN reports', and Bambuddy is not asked.
         cards = await printers_now(
-            None, links, printers.store, printers.reports, now=now, native=native
+            None, links, printers.store, printers.reports, now=now, native=native, texts=texts
         )
         printing = NOT_ASKED
     else:
         async with client_for(settings) as client:
             cards = await printers_now(
-                client, links, printers.store, printers.reports, now=now, native=native
+                client, links, printers.store, printers.reports, now=now, native=native, texts=texts
             )
             # #3741: the queue item each working card prints, in one read of Bambuddy's.
             printing = await printing_items(client, cards)

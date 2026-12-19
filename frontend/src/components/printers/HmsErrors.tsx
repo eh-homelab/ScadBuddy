@@ -6,13 +6,24 @@ import { cn } from '@/lib/utils'
 
 type HmsError = NonNullable<PrinterNow['hms']>[number]
 
-/** One HMS error: its text, its code, and the setting's web search for the code (#9457). */
+/**
+ * #9457 — what an HMS error says: Bambuddy's text, else Bambu Studio's (the API fills it),
+ * else whether Bambu's table for the printer lists the code at all.
+ */
+export function hmsText(error: HmsError): string {
+  if (error.description) return error.description
+  return error.listed ? 'Bambu gives no text for this code' : 'Unknown code'
+}
+
+/** One HMS error: its text, its code with its module and severity, and the setting's web search for the code (#9457). */
 export function HmsErrorItem({ error, searchTemplate }: { error: HmsError; searchTemplate?: string | null }) {
   const search = hmsSearchUrl(searchTemplate, error.code)
+  const kind = [error.module, error.severity_label].filter(Boolean).join(', ')
   return (
     <>
-      {error.description ?? 'No description from Bambuddy'}{' '}
+      {hmsText(error)}{' '}
       <span className="sb-num text-muted-foreground/70">HMS {error.code}</span>
+      {kind && <span className="text-muted-foreground/70"> ({kind})</span>}
       {search && (
         <>
           {' '}
