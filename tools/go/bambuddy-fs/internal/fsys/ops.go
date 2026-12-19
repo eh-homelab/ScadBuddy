@@ -472,6 +472,7 @@ var (
 	_ fs.NodeListxattrer   = (*dir)(nil)
 	_ fs.NodeSetxattrer    = (*dir)(nil)
 	_ fs.NodeRemovexattrer = (*dir)(nil)
+	_ fs.NodeOnForgetter   = (*file)(nil)
 	_ fs.NodeGetxattrer    = (*file)(nil)
 	_ fs.NodeListxattrer   = (*file)(nil)
 	_ fs.NodeSetxattrer    = (*file)(nil)
