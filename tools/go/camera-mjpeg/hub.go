@@ -118,11 +118,10 @@ func (h *Hub) Join(printer string) (*feed, uint64, func(), error) {
 			return nil, 0, nil, ErrFull
 		}
 		f = h.start(printer)
-		// Its first frame may already be out: the viewer waits from 0, not from it.
+		// Its first frame may already be out, so seq stays 0 and the viewer gets that frame.
 		if _, ok := f.add(h.cfg.Viewers); !ok {
 			return nil, 0, nil, ErrBusy
 		}
-		seq = 0
 	}
 	var once sync.Once
 	return f, seq, func() { once.Do(func() { f.leave(h.timing.Linger) }) }, nil
