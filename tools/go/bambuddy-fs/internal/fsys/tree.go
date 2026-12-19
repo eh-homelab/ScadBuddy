@@ -522,8 +522,8 @@ func (d *dir) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (_ *f
 	if errno != 0 {
 		return nil, errno
 	}
-	if child := d.find(ctx, l, name, out); child != nil {
-		return child, 0
+	if child, errno := d.find(ctx, l, name, out); child != nil || errno != 0 {
+		return child, errno
 	}
 	// With a TTL of 0 the first view was listed just now, so it is current.
 	if d.tree.fresh(l.listing) || d.tree.opts.TTL == 0 || d.tree.isDown() {
@@ -538,27 +538,28 @@ func (d *dir) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (_ *f
 	if l, errno = d.tree.view(ctx, d.id, current); errno != 0 {
 		return nil, errno
 	}
-	if child := d.find(ctx, l, name, out); child != nil {
-		return child, 0
+	if child, errno := d.find(ctx, l, name, out); child != nil || errno != 0 {
+		return child, errno
 	}
 	return nil, syscall.ENOENT
 }
 
-// find returns the child called name in l, or nil.
-func (d *dir) find(ctx context.Context, l view, name string, out *fuse.EntryOut) *fs.Inode {
+// find returns the child called name in l, or nil. It answers an errno only when it
+// could not tell: Lookup then caches no negative entry (#10778).
+func (d *dir) find(ctx context.Context, l view, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
 	if f, ok := l.folders[name]; ok {
 		child := &dir{tree: d.tree, id: f.ID}
 		child.attr(&out.Attr)
-		return d.NewInode(ctx, child, fs.StableAttr{Mode: syscall.S_IFDIR, Ino: dirIno(f.ID)})
+		return d.NewInode(ctx, child, fs.StableAttr{Mode: syscall.S_IFDIR, Ino: dirIno(f.ID)}), 0
 	}
 	if f, ok := l.files[name]; ok {
 		child := &file{tree: d.tree, file: f}
 		child.attr(&out.Attr)
-		return d.NewInode(ctx, child, fs.StableAttr{Mode: syscall.S_IFREG, Ino: fileIno(f.ID)})
+		return d.NewInode(ctx, child, fs.StableAttr{Mode: syscall.S_IFREG, Ino: fileIno(f.ID)}), 0
 	}
 	if child, n := d.unsent(name); child != nil {
 		n.attr(&out.Attr)
-		return child
+		return child, 0
 	}
 	if e := l.queued[name]; e != nil {
 		if rec, ok := d.tree.unsent.record(e); ok {
@@ -566,21 +567,29 @@ func (d *dir) find(ctx context.Context, l view, name string, out *fuse.EntryOut)
 				(*hook)()
 			}
 			n := &file{tree: d.tree, file: api.File{Name: rec.Name, FolderID: rec.FolderID, Size: rec.Size, Created: rec.Created}, queued: e}
-			if !d.tree.unsent.attach(e, n) {
+			live, ok := d.tree.unsent.attach(e, n)
+			if !ok {
 				// The write left the queue since its record was read: sent, it is a stored
 				// file in a current view, and a node bound to it would open its moved local
-				// copy (#10754); removed, the current view does not show it.
-				if l, errno := d.tree.view(ctx, d.id, current); errno == 0 {
-					return d.find(ctx, l, name, out)
+				// copy (#10754); removed, the current view does not show it. Without a
+				// current view the answer is unknown, and an ENOENT would be cached.
+				l, errno := d.tree.view(ctx, d.id, current)
+				if errno != 0 {
+					return nil, errno
 				}
-				return nil
+				return d.find(ctx, l, name, out)
 			}
-			child := d.NewInode(ctx, n, fs.StableAttr{Mode: syscall.S_IFREG, Ino: queueIno(e.seq)})
-			n.attr(&out.Attr)
-			return child
+			live.attr(&out.Attr)
+			if live != n {
+				// The kernel still holds the node an earlier lookup made for the write:
+				// go-fuse would answer with that one for this inode number, so it stays the
+				// node finish hands the stored file to (#10778).
+				return live.EmbeddedInode(), 0
+			}
+			return d.NewInode(ctx, n, fs.StableAttr{Mode: syscall.S_IFREG, Ino: queueIno(e.seq)}), 0
 		}
 	}
-	return nil
+	return nil, 0
 }
 
 // unsent returns the child called name if it is a file created here and not uploaded
