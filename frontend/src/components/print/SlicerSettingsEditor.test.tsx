@@ -197,6 +197,18 @@ describe('SlicerSettingsEditor with the settings catalogue (#6281)', () => {
     expect(within(sections).getByRole('radio', { name: 'All' })).toHaveAttribute('aria-checked', 'true')
   })
 
+  it('keeps the chosen section while the baseline is read again (#10818)', async () => {
+    const { rerender } = render(<Harness onValue={vi.fn()} baseline={PROCESS} />)
+    const list = open()
+    const sections = await within(list).findByTestId('slicer-settings-sections')
+    fireEvent.click(within(sections).getByRole('radio', { name: 'Speed' }))
+    rerender(<Harness onValue={vi.fn()} baseline={null} />)
+    rerender(<Harness onValue={vi.fn()} baseline={PROCESS} />)
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(list).getByTestId('slicer-settings-outer_wall_speed-value')).toBeInTheDocument()
+    expect(within(sections).getByRole('radio', { name: 'Speed' })).toHaveAttribute('aria-checked', 'true')
+  })
+
   it('help link opens the wiki path', async () => {
     render(<Harness onValue={vi.fn()} baseline={PROCESS} />)
     const list = open()
