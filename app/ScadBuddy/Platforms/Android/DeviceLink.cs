@@ -579,7 +579,13 @@ public sealed class DeviceLink
 			}
 			run = renewing;
 		}
-		var step = await run;
+		DeviceProtocol.RenewStep step;
+		try { step = await run; }
+		catch (Exception error)
+		{
+			Android.Util.Log.Warn(TaskInbox.LogTag, $"device.renew outcome=failed error={error.GetType().Name}");
+			step = DeviceProtocol.RenewStep.Later;
+		}
 		bool first;
 		lock (gate)
 		{
