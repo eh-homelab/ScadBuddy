@@ -14,6 +14,15 @@ packs the chosen pieces with `allow_own=False` and writes an output
 rectangle packer with a fixed gap. For the H2C's plate rules (usable area, prime-tower
 keep-out) see the repo skill `.claude/skills/h2c-plate-layout`.
 
+The plate viewer (#6277, spec `docs/superpowers/specs/2026-11-14-web-bambu-studio-design.md`
+§4): `PlateEditor` draws a plate from its plate document (Go core's area `plate-documents`), each
+part's mesh blob placed by its object's and its own transform, with the object list beside it in
+print order. The list and the viewport share one selection: a click selects an object, a second
+click its part, Alt selects a part, Shift adds or removes, and Shift with a drag draws a box over
+objects (a plain drag turns the view). An object or part with its own settings carries a marker.
+The host page turns capabilities on (`components/plate/capabilities.ts`); the library file
+details turn on selection only, and show the old preview where core does not serve the area.
+
 ## Code
 
 - UI: `frontend/src/components/ArrangeDialog.tsx:166`, `ArrangedPlates.tsx`,
@@ -23,6 +32,10 @@ keep-out) see the repo skill `.claude/skills/h2c-plate-layout`.
   `RenderService.arrange` (`backend/scadbuddy/render/submit.py:460-485`).
 - Packing: `backend/scadbuddy/workflows/arrange.py:223`, `packing.py:16` (`GAP_MM`).
 - Plates: `backend/scadbuddy/api/plates.py:25`, `backend/scadbuddy/render/plate_profiles.py`.
+- Plate viewer: `frontend/src/components/plate/` (`PlateEditor`, `PlateViewport`, `ObjectList`,
+  `useSelection`, `usePendingOps`), `frontend/src/api/plateDocument.ts`; routes
+  `GET /api/v1/{outputs/{id},library/files/{id}}/plate-document` and
+  `GET /api/v1/plate-meshes/{name}` (`tools/go/core/internal/platedocs`).
 
 ## Data
 

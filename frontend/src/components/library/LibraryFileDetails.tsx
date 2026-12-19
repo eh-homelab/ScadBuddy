@@ -17,10 +17,12 @@ import { Swatch } from '../print/Swatch'
 import { RecordDrawer } from '../records/RecordDrawer'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { VIEW_AND_SELECT } from '../plate/capabilities'
 import { LibrarySlots } from './LibrarySlots'
 import { RelatedAssociations } from './RelatedAssociations'
 import type { TransferMode } from './TransferLibraryFilesDialog'
 
+const PlateEditor = lazy(async () => ({ default: (await import('../plate/PlateEditor')).PlateEditor }))
 const PlateScene = lazy(async () => ({ default: (await import('../print/PlateScene')).PlateScene }))
 
 /** How many of the file's prints the drawer lists; the History page has the rest. */
@@ -347,16 +349,29 @@ function Details({
                 })}
               </ul>
               {draw && preview !== null && (
-                <div className="h-[260px] overflow-hidden rounded-lg border" data-testid="library-details-3d">
-                  <Suspense fallback={<Skeleton className="size-full" />}>
-                    <PlateScene
-                      key={preview}
-                      url={api.libraryPreviewGlbUrl(id, preview)}
-                      colors={NO_COLOURS}
-                      cutAt={null}
-                      onHeight={() => undefined}
-                      background={background()}
-                    />
+                <div data-testid="library-details-3d">
+                  <Suspense fallback={<Skeleton className="h-[260px] w-full" />}>
+                  <PlateEditor
+                    source={{ library_file_id: id }}
+                    capabilities={VIEW_AND_SELECT}
+                    plate={(plates.data ?? []).findIndex((plate) => plate.index === preview)}
+                    background={background()}
+                    viewportClassName="h-[260px]"
+                    fallback={
+                      <div className="h-[260px] overflow-hidden rounded-lg border">
+                        <Suspense fallback={<Skeleton className="size-full" />}>
+                          <PlateScene
+                            key={preview}
+                            url={api.libraryPreviewGlbUrl(id, preview)}
+                            colors={NO_COLOURS}
+                            cutAt={null}
+                            onHeight={() => undefined}
+                            background={background()}
+                          />
+                        </Suspense>
+                      </div>
+                    }
+                  />
                   </Suspense>
                 </div>
               )}
