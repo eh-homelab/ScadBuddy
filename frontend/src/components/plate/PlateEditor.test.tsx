@@ -162,9 +162,16 @@ describe('PlateEditor (#6277)', () => {
         HttpResponse.json({ ...doc!, plates: doc!.plates.slice(0, 1).map((p) => ({ ...p, index: null, name: null })) }),
       ),
     )
-    render(<PlateEditor source={SOURCE} capabilities={VIEW_AND_SELECT} plate={1} background="#000" fallback={<p>old viewer</p>} />)
+    const { unmount } = render(
+      <PlateEditor source={SOURCE} capabilities={VIEW_AND_SELECT} plate={1} background="#000" fallback={<p>old viewer</p>} />,
+    )
     expect(await screen.findByTestId('viewport')).toBeInTheDocument()
     expect(screen.queryByText('old viewer')).toBeNull()
+    unmount()
+    // The file's plate 2 has no place in a one-plate document: the host's fallback, not plate 1.
+    render(<PlateEditor source={SOURCE} capabilities={VIEW_AND_SELECT} plate={2} background="#000" fallback={<p>old viewer</p>} />)
+    expect(await screen.findByText('old viewer')).toBeInTheDocument()
+    expect(screen.queryByTestId('viewport')).toBeNull()
   })
 
   it("shows the host's fallback where core does not serve plate documents", async () => {
