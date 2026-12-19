@@ -254,3 +254,45 @@ func TestReadAllRefusesPastItsLimit(t *testing.T) {
 		t.Errorf("%q %v", body, err)
 	}
 }
+
+func TestAMeshIsServedByItsNameAndTouched(t *testing.T) {
+	name := "plate_mesh-" + strings.Repeat("ab", 32)
+	blobs := &fakeBlobs{rows: map[string][]byte{name: []byte("PK mesh")}}
+	rec := serve(blobs, nil, "/api/v1/plate-meshes/"+name)
+	if rec.Code != http.StatusOK || rec.Body.String() != "PK mesh" {
+		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "model/3mf" {
+		t.Errorf("content type %q", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "immutable") {
+		t.Errorf("cache control %q", got)
+	}
+	if want := [][]string{{name}}; !slices.EqualFunc(blobs.touched, want, slices.Equal) {
+		t.Errorf("touched %v, want %v", blobs.touched, want)
+	}
+}
+
+func TestAMeshReadsProblems(t *testing.T) {
+	kept := "plate_mesh-" + strings.Repeat("cd", 32)
+	cases := []struct {
+		name, path string
+		blobs      *fakeBlobs
+		status     int
+		code       string
+	}{
+		{"not a mesh name", "/api/v1/plate-meshes/plate_document-v1-" + sha, &fakeBlobs{rows: map[string][]byte{docKey: []byte("{}")}}, 404, meshNotFound},
+		{"upper case", "/api/v1/plate-meshes/plate_mesh-" + strings.Repeat("AB", 32), &fakeBlobs{}, 404, meshNotFound},
+		{"not kept", "/api/v1/plate-meshes/" + kept, &fakeBlobs{}, 404, meshNotFound},
+		{"too large", "/api/v1/plate-meshes/" + kept, &fakeBlobs{rows: map[string][]byte{kept: make([]byte, MeshLimit+1)}}, 422, meshTooLarge},
+		{"no store", "/api/v1/plate-meshes/" + kept, &fakeBlobs{err: blobstore.ErrNotConfigured}, 503, storeNotConfigured},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := serve(c.blobs, nil, c.path)
+			if rec.Code != c.status || code(t, rec) != c.code {
+				t.Fatalf("got %d %q, want %d %q", rec.Code, code(t, rec), c.status, c.code)
+			}
+		})
+	}
+}

@@ -311,6 +311,14 @@ same way, `vite.config.ts`).
   `components/print/SlicerSettingsEditor.tsx` once a list is opened (labels, sections, wiki links, the Develop
   badge, `perPart`'s whole-print note). A 404 with no reason, or a failed read, lists every key by its key. Mocks
   `src/mocks/features/settingsCatalogue.ts` (`setSettingsCatalogueServed`).
+- The plate viewer (#6277, spec `2026-11-14-web-bambu-studio-design.md` §4): `components/plate/PlateEditor.tsx`
+  reads a source's plate document (`api/plateDocument.ts`, Go core's area `plate-documents`, types by hand) and
+  draws `PlateViewport` (each part's mesh blob from `GET /plate-meshes/{name}`, three's `ThreeMFLoader`) beside
+  `ObjectList`, with one selection (`useSelection`) and the unsaved edits (`usePendingOps`). The host passes
+  `capabilities` (`capabilities.ts`, spec §4.1) and a `fallback`, shown on a 404 with no reason or a failed read.
+  Library file details is a host. Unit tests mock `PlateViewport` (jsdom has no WebGL). Mocks
+  `src/mocks/features/plateDocuments.ts` (off until `setPlateDocumentsServed`, or `"1"` under `sessionStorage`
+  `PLATE_DOCUMENTS_SEED_KEY`).
 - The print dialog's footer cost (#10757): `lib/useSliceCost.ts` prices the footer's estimate, each
   slot's grams at the spool the plan names (`sliceUses`; a tray chosen for itself is a slot with no
   price), through `api/useCosts.ts` `priceFilamentUses`, Go core's `POST /filament/use-costs` (area

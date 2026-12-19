@@ -1,6 +1,8 @@
 // Package platedocs serves the plate document of an output and of a native library file
 // (#6275, area plate-documents; spec docs/superpowers/specs/2026-11-14-web-bambu-studio-design.md
-// §6.1): GET /api/v1/outputs/{id}/plate-document and GET /api/v1/library/files/{id}/plate-document.
+// §6.1): GET /api/v1/outputs/{id}/plate-document and GET /api/v1/library/files/{id}/plate-document,
+// and GET /api/v1/plate-meshes/{name}, one part's mesh blob by the name its document gives
+// (#6277), for the plate viewer.
 //
 // A document is a blob kept under its 3MF's sha256 (DocumentKeyPrefix), its parts' meshes
 // blobs of their own, all kinds the sweep collects. A read touches the document and every
@@ -18,6 +20,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -37,12 +40,17 @@ const (
 
 	outputPath  = "/api/v1/outputs/{id}/plate-document"
 	libraryPath = "/api/v1/library/files/{id}/plate-document"
+	meshPath    = "/api/v1/plate-meshes/{name}"
 
 	// DocumentKeyPrefix and a 3MF's sha256 are its document's blob key: Python's
 	// plate_documents.document_key, whose DOCUMENT_VERSION is the "v1".
 	DocumentKeyPrefix = "plate_document-v1-"
 	// DocumentLimit bounds a document read. A document names its meshes and holds none.
 	DocumentLimit = 32 << 20
+	// MeshLimit bounds a mesh read: a one-object 3MF (Python's plate_document.mesh_blob).
+	MeshLimit = 128 << 20
+	// meshMediaType is Python's MESH_MEDIA_TYPE.
+	meshMediaType = "model/3mf"
 
 	makeActivity = "plate_document_make"
 	// makeTimeout is the activity's start-to-close timeout: a large 3MF is read whole.
@@ -58,7 +66,12 @@ const (
 	documentPending     = "document_pending"
 	storeNotConfigured  = "store_not_configured"
 	writesNotConfigured = "writes_not_configured"
+	meshNotFound        = "mesh_not_found"
+	meshTooLarge        = "mesh_too_large"
 )
+
+// meshName is Python's plate_document.mesh_name: the mesh kind and its bytes' sha256.
+var meshName = regexp.MustCompile(`^plate_mesh-[0-9a-f]{64}$`)
 
 var problems = map[string]struct {
 	status int
@@ -71,6 +84,8 @@ var problems = map[string]struct {
 	documentPending:     {http.StatusServiceUnavailable, "The plate document is not made yet. Read it again in a moment."},
 	storeNotConfigured:  {http.StatusServiceUnavailable, "Plate documents need the S3 blob store, and this server has none."},
 	writesNotConfigured: {http.StatusServiceUnavailable, "Making a plate document needs Temporal, and this server has no address for it."},
+	meshNotFound:        {http.StatusNotFound, "No plate mesh has that name. Read the plate document again."},
+	meshTooLarge:        {http.StatusUnprocessableEntity, "The plate mesh is larger than this server serves."},
 }
 
 // failureCodes are the activity's failure types that are a problem of their own. The others
@@ -98,7 +113,7 @@ type Blobs interface {
 }
 
 // ErrTooLarge is a blob past Read's limit.
-var ErrTooLarge = errors.New("platedocs: the document is larger than its limit")
+var ErrTooLarge = errors.New("platedocs: the blob is larger than its limit")
 
 // Public are the area's routes. A nil starter (a core with no Temporal) serves the documents
 // already kept and answers 503 writes_not_configured for one that is not.
@@ -114,6 +129,11 @@ func Public(sources Sources, blobs Blobs, starter libraryrun.Starter) []auth.Pub
 			Pattern: "GET " + libraryPath,
 			Route:   auth.Route{Class: "api", Template: libraryPath},
 			Handler: http.HandlerFunc(h.library),
+		},
+		{
+			Pattern: "GET " + meshPath,
+			Route:   auth.Route{Class: "api", Template: meshPath},
+			Handler: http.HandlerFunc(h.mesh),
 		},
 	}
 }
@@ -160,6 +180,38 @@ func (h *handler) library(w http.ResponseWriter, r *http.Request) {
 		writeCode(w, r, fileNotFound, "")
 	default:
 		h.serve(w, r, sha, jsonv.Member{Key: "library_file_id", Value: json.Number(strconv.FormatInt(id, 10))})
+	}
+}
+
+// mesh answers one part's mesh blob, touched so the sweep keeps it while it is read. Its name
+// is its bytes' sha256, so the answer never changes and the browser keeps it.
+func (h *handler) mesh(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !meshName.MatchString(name) {
+		writeCode(w, r, meshNotFound, "")
+		return
+	}
+	body, found, err := h.blobs.Read(r.Context(), name, MeshLimit)
+	switch {
+	case errors.Is(err, ErrTooLarge):
+		writeCode(w, r, meshTooLarge, "")
+		return
+	case err != nil:
+		failed(w, r, err)
+		return
+	case !found:
+		writeCode(w, r, meshNotFound, "")
+		return
+	}
+	if _, err := h.blobs.Touch(r.Context(), []string{name}); err != nil {
+		failed(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", meshMediaType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	if _, err := w.Write(body); err != nil {
+		slog.WarnContext(r.Context(), "a plate mesh's answer was cut short", "error", err.Error())
 	}
 }
 
