@@ -512,31 +512,30 @@ class _Editor:
             if copy.group is not None:
                 self.doc.groups[copy.group].objects.append(copy.id)
 
-    def _shells(self, part: DocPart) -> list[tuple[trimesh.Trimesh, tuple[str, ...] | None]]:
-        """The part's mesh as its connected shells, each with its faces' painting."""
-        mesh, paint = self._mesh(part.mesh.name)
+    def _shell_faces(self, part: DocPart) -> list[np.ndarray]:
+        """The face indices of each connected shell of the part's mesh, in face order."""
+        mesh, _ = self._mesh(part.mesh.name)
         joined = mesh.copy()
         joined.merge_vertices()
         groups = trimesh.graph.connected_components(
             joined.face_adjacency, nodes=np.arange(len(joined.faces))
         )
-        if len(groups) < 2:
-            return [(mesh, paint)]
-        # Each shell becomes an object or a part: refuse before any blob is written.
-        self._room(0, len(groups) - 1)
-        shells = []
-        for faces in sorted(groups, key=lambda each: int(np.min(each))):
-            faces = np.sort(faces)
-            piece = cast(trimesh.Trimesh, mesh.submesh([faces], append=True, repair=False))
-            painted = tuple(paint[i] for i in faces) if paint else None
-            shells.append((piece, painted))
-        return shells
+        return [np.sort(faces) for faces in sorted(groups, key=lambda each: int(np.min(each)))]
 
-    def _split_parts(self, obj: DocObject) -> list[tuple[DocPart, list[BlobPointer]]]:
+    def _shell_pointer(self, part: DocPart, faces: np.ndarray) -> BlobPointer:
+        """The mesh blob of one shell of the part, with its faces' painting."""
+        mesh, paint = self._mesh(part.mesh.name)
+        piece = cast(trimesh.Trimesh, mesh.submesh([faces], append=True, repair=False))
+        return self._keep(piece, tuple(paint[i] for i in faces) if paint else None)
+
+    def _split_parts(
+        self, obj: DocObject, *, to_objects: bool
+    ) -> list[tuple[DocPart, list[BlobPointer]]]:
         """Each model part of ``obj`` and the pointers of its shells. A part that is not
         a model part (a modifier, a negative part, a blocker or enforcer) is refused:
-        which shell it would go with is not known."""
-        split: list[tuple[DocPart, list[BlobPointer]]] = []
+        which shell it would go with is not known. Every part's shells are counted, and
+        the split refused past the bounds, before any blob is written."""
+        found: list[tuple[DocPart, list[np.ndarray]]] = []
         for part_id in obj.parts:
             part = self.doc.parts[part_id]
             if part.volume_type != "part":
@@ -544,15 +543,23 @@ class _Editor:
                     f"object {obj.id} has a {part.volume_type} part ({part_id});"
                     " delete it before the split"
                 )
-            shells = self._shells(part)
-            split.append(
-                (part, [part.mesh] if len(shells) == 1 else [self._keep(*s) for s in shells])
+            found.append((part, self._shell_faces(part)))
+        shells = sum(len(groups) for _, groups in found)
+        # The split replaces the object (to objects) or its parts with one per shell.
+        self._room(shells - 1 if to_objects else 0, shells - len(found))
+        return [
+            (
+                part,
+                [part.mesh]
+                if len(groups) == 1
+                else [self._shell_pointer(part, faces) for faces in groups],
             )
-        return split
+            for part, groups in found
+        ]
 
     def _split_to_objects(self, op: SplitToObjects) -> None:
         obj = self._object(op.id)
-        split = self._split_parts(obj)
+        split = self._split_parts(obj, to_objects=True)
         if sum(len(pointers) for _, pointers in split) < 2:
             raise _RefusedError(f"object {op.id} is one shell: there is nothing to split")
         plate = self._plate_of(op.id)
@@ -575,7 +582,7 @@ class _Editor:
 
     def _split_to_parts(self, op: SplitToParts) -> None:
         obj = self._object(op.id)
-        split = self._split_parts(obj)
+        split = self._split_parts(obj, to_objects=False)
         if all(len(pointers) == 1 for _, pointers in split):
             raise _RefusedError(f"object {op.id} has no part of more than one shell")
         part_ids: list[str] = []
@@ -584,7 +591,6 @@ class _Editor:
                 part_ids.append(part.id)
                 continue
             del self.doc.parts[part.id]
-            self._room(0, len(pointers))
             for number, pointer in enumerate(pointers, start=1):
                 part_id = self._next_part_id(obj.id)
                 self.doc.parts[part_id] = part.model_copy(

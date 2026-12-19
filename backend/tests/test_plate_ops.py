@@ -10,6 +10,7 @@ import pytest
 import trimesh
 from pydantic import TypeAdapter, ValidationError
 
+from scadbuddy.render import plate_ops
 from scadbuddy.render.plate import PlateGeometry, Rect
 from scadbuddy.render.plate_document import (
     MESH_MEDIA_TYPE,
@@ -407,7 +408,20 @@ def test_duplicates_stop_at_the_object_bound() -> None:
         _apply(doc, meshes, *many)
 
 
-def test_a_split_into_too_many_shells_writes_no_blob() -> None:
+@pytest.mark.parametrize(
+    ("op", "bound", "refusal"),
+    [
+        ("split_to_parts", (200, 3), "at most 3 parts"),
+        ("split_to_objects", (3, 2000), "at most 3 objects"),
+    ],
+)
+def test_a_split_into_too_many_shells_writes_no_blob(
+    op: str, bound: tuple[int, int], refusal: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_blob(*_: object) -> None:
+        raise AssertionError("a refused split wrote a blob")
+
+    monkeypatch.setattr(plate_ops._Editor, "_keep", no_blob)
     meshes: dict[str, bytes] = {}
     pieces = [_box((1, 1, 1)).apply_translation((3 * i, 0, 0)) for i in range(5)]
     pointer = _pointer(cast(trimesh.Trimesh, trimesh.util.concatenate(pieces)), meshes)
@@ -416,12 +430,13 @@ def test_a_split_into_too_many_shells_writes_no_blob() -> None:
         objects={"o1": DocObject(id="o1", name="Dots", transform=_at(0, 0), parts=["o1.p1"])},
         parts={"o1.p1": DocPart(id="o1.p1", name="Dots", mesh=pointer)},
     )
-    with pytest.raises(PlateOpError, match="at most 3 parts"):
+    with pytest.raises(PlateOpError, match=refusal):
         apply_ops(
             doc,
-            OPS.validate_python([{"op": "split_to_parts", "id": "o1"}]),
+            OPS.validate_python([{"op": op, "id": "o1"}]),
             meshes=meshes,
-            max_parts=3,
+            max_objects=bound[0],
+            max_parts=bound[1],
         )
 
 
