@@ -36,6 +36,7 @@ import type { Tier } from '../auth/principal.js'
 import type { Tool } from './registry.js'
 import { sessionTools } from './sessions.js'
 import { settingsTools } from './settings.js'
+import { slicerSettingsTools } from './slicerSettings.js'
 import { delegationTools } from './delegation.js'
 import { sourceFileTools } from './sourceFiles.js'
 import { storeTools } from './store.js'
@@ -87,6 +88,7 @@ export const ALL_TOOLS: readonly Tool[] = [
   ...printerKProfileTools,
   ...filamentTools,
   ...processPresetTools,
+  ...slicerSettingsTools,
   ...filamentPurchasingTools,
   ...nfcTools,
   ...deviceTools,

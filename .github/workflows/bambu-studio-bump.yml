@@ -112,6 +112,7 @@ jobs:
           - [ ] Regenerate \`slicing/part_keys.py\`: \`uv run --frozen python scripts/generate_part_keys.py $VERSION\` (in \`backend/\`).
           - [ ] Regenerate \`slicing/option_types.py\`: \`uv run --frozen python scripts/generate_option_types.py $VERSION\` (in \`backend/\`).
           - [ ] Read the by-object rules in \`render/plate_rules.py\` again at v$VERSION, move its \`BAMBU_STUDIO_VERSION\` and fix any line that moved, then regenerate \`render/plate_profiles.py\`: \`uv run --frozen python scripts/generate_plate_profiles.py $VERSION\` (in \`backend/\`).
+          - [ ] Refresh the settings catalogue's Bambu Studio source and regenerate it (\`tools/go/CLAUDE.md\`, "The settings catalogue"). Core's \`settingscatalogue\` tests fail until it is of this version.
           EOF
           url="$(gh pr create --base main --head "$branch" \
             --title "chore(slicer): bump Bambu Studio to $VERSION" \
