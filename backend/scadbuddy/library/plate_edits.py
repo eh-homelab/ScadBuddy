@@ -107,11 +107,11 @@ class EditInput(BaseModel):
 
 
 class EditWarning(BaseModel):
-    """A check the edited plate does not pass: a rule of Bambu Studio's (``rule``), or a
+    """A check the edited plate does not pass: a rule of Bambu Studio's (``rule``), a
     setting key Bambu Studio does not define (``unknown_setting``, the key in
-    ``detail``)."""
+    ``detail``), or copies a ``duplicate`` placed past the plate's bed (``off_plate``)."""
 
-    kind: Literal["rule", "unknown_setting"]
+    kind: Literal["rule", "unknown_setting", "off_plate"]
     #: The plate a rule warning is on.
     plate: str | None = None
     #: The rule broken, `plate_rules.Rule`.
@@ -179,6 +179,19 @@ async def _read_document(content: ContentStore, key: str) -> tuple[PlateDocument
             raise _refused(FILE_NOT_FOUND, f"the source's mesh {name} is gone")
         meshes[name] = await content.read(found.ref)
     return doc, meshes
+
+
+def off_plate(objects: list[str]) -> list[EditWarning]:
+    """One warning naming the copies past the bed, which Arrange or a move brings back."""
+    if not objects:
+        return []
+    return [
+        EditWarning(
+            kind="off_plate",
+            objects=objects,
+            detail="these copies do not fit on the plate; arrange or move them",
+        )
+    ]
 
 
 def unknown_settings(ops: list[PlateOp]) -> list[EditWarning]:
@@ -349,6 +362,7 @@ async def _edited(
     every = {**meshes, **applied.meshes}
     warnings = [
         *unknown_settings(ops),
+        *off_plate(applied.off_plate),
         *await asyncio.to_thread(
             partial(rule_warnings, profiles=profiles), applied.document, every, printer_model
         ),

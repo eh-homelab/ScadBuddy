@@ -182,6 +182,22 @@ async def test_an_unknown_setting_is_saved_with_a_warning(
     assert doc.objects["o1"].settings.items() >= values.items()
 
 
+async def test_copies_past_the_bed_are_a_warning(outputs: OutputStore, tmp_path: Path) -> None:
+    source = await _source(outputs, tmp_path)
+    _, check = _activities(outputs)
+
+    checked = await check(
+        {
+            "source": {"output_id": source},
+            "ops": [{"op": "duplicate", "id": "o1", "count": 40}],
+        }
+    )
+
+    found = [w for w in checked.warnings if w.kind == "off_plate"]
+    assert len(found) == 1
+    assert found[0].objects
+
+
 async def test_an_operation_that_cannot_apply_saves_nothing(
     outputs: OutputStore, tmp_path: Path
 ) -> None:
