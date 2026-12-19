@@ -198,3 +198,25 @@ func TestRound4KeepsTheSign(t *testing.T) {
 		}
 	}
 }
+
+func TestPerUnitRoundedTellsAQuotientThatDropsDigits(t *testing.T) {
+	rat := func(s string) *big.Rat { r, _ := new(big.Rat).SetString(s); return r }
+	cases := []struct {
+		price, pack string
+		labelG      int64
+		unit, kg    bool
+	}{
+		{"10", "4", 1000, false, false}, // 2.5 and 2.5
+		{"10", "3", 1000, true, true},   // 3.333… repeats
+		{"1", "32", 1000, true, true},   // 0.03125 has five places
+		{"25", "1", 750, false, true},   // 25 a spool, 33.333… a kg
+	}
+	for _, c := range cases {
+		if got := PerUnitRounded(rat(c.price), rat(c.pack)); got != c.unit {
+			t.Errorf("PerUnitRounded(%s, %s) = %v, want %v", c.price, c.pack, got, c.unit)
+		}
+		if got := PerKgRounded(rat(c.price), rat(c.pack), c.labelG); got != c.kg {
+			t.Errorf("PerKgRounded(%s, %s, %d) = %v, want %v", c.price, c.pack, c.labelG, got, c.kg)
+		}
+	}
+}

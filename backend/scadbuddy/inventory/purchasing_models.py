@@ -541,6 +541,10 @@ class InventoryPricePoint(BaseModel):
     created_at: datetime
     price_per_unit: Decimal
     price_per_kg: Decimal | None
+    #: Whether `price_per_unit` is rounded: the quotient has more places, or repeats (#9800).
+    price_per_unit_rounded: bool = False
+    #: Whether `price_per_kg` is rounded (#9800).
+    price_per_kg_rounded: bool = False
 
 
 class InventoryPriceSeries(BaseModel):

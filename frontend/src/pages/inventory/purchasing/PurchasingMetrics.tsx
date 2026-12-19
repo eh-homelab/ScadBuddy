@@ -133,6 +133,7 @@ export function PurchasingMetrics() {
               {data.prices.map((series) => {
                 const kg = series.type_id !== null
                 const value = (point: (typeof series.points)[number]) => (kg ? (point.price_per_kg ?? point.price_per_unit) : point.price_per_unit)
+                const rounded = (point: (typeof series.points)[number]) => (kg && point.price_per_kg != null ? point.price_per_kg_rounded : point.price_per_unit_rounded)
                 const unit = kg ? '/kg' : series.pack_uom === 'each' ? ' each' : ` per ${series.pack_uom}`
                 const first = series.points[0]!
                 const last = series.points[series.points.length - 1]!
@@ -148,7 +149,7 @@ export function PurchasingMetrics() {
                         </span>
                       </span>
                       <span className="shrink-0 font-medium tabular-nums">
-                        <Money text={money.format(value(last), series.currency)} exact={money.exact(value(last), series.currency)} />
+                        <Money text={money.format(value(last), series.currency)} exact={money.exact(value(last), series.currency)} rounded={rounded(last)} />
                         {unit}
                       </span>
                     </div>

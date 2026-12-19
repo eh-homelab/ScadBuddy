@@ -26,13 +26,35 @@ var ErrBadOfferID = errors.New("costing: an offer id is no UUID")
 
 // PerUnit is price over pack: the price of one unit of a pack of that many units.
 func PerUnit(price, pack *big.Rat) string {
-	return Round4(new(big.Rat).Quo(price, pack))
+	return Round4(perUnit(price, pack))
+}
+
+// PerUnitRounded is whether PerUnit dropped digits: the quotient has more than four places,
+// or repeats (#9800).
+func PerUnitRounded(price, pack *big.Rat) bool {
+	return !fourPlaces(perUnit(price, pack))
 }
 
 // PerKg is the price of a pack of pack spools of labelG grams each, per kg.
 func PerKg(price, pack *big.Rat, labelG int64) string {
+	return Round4(perKg(price, pack, labelG))
+}
+
+// PerKgRounded is whether PerKg dropped digits (#9800).
+func PerKgRounded(price, pack *big.Rat, labelG int64) bool {
+	return !fourPlaces(perKg(price, pack, labelG))
+}
+
+func perUnit(price, pack *big.Rat) *big.Rat { return new(big.Rat).Quo(price, pack) }
+
+func perKg(price, pack *big.Rat, labelG int64) *big.Rat {
 	grams := new(big.Rat).Mul(pack, big.NewRat(labelG, 1))
-	return Round4(new(big.Rat).Quo(new(big.Rat).Mul(price, big.NewRat(1000, 1)), grams))
+	return new(big.Rat).Quo(new(big.Rat).Mul(price, big.NewRat(1000, 1)), grams)
+}
+
+// fourPlaces is whether r is exact at four decimal places.
+func fourPlaces(r *big.Rat) bool {
+	return new(big.Rat).Mul(r, big.NewRat(10000, 1)).IsInt()
 }
 
 // PricePoint is an offer's newest price point. Price is the pack's price in Currency;

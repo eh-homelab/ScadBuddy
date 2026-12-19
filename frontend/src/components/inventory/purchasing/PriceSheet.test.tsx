@@ -14,6 +14,8 @@ const point = (price: string, per_kg: string, on_date: string): PricePoint => ({
   price,
   price_per_kg: per_kg,
   price_per_unit: per_kg,
+  price_per_unit_rounded: false,
+  price_per_kg_rounded: false,
   currency: 'USD',
   on_date,
   source: 'manual',

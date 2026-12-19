@@ -55,9 +55,11 @@ func PurchasingMetrics(ctx context.Context, q Querier, since, until string) (wir
 			return out, err
 		}
 		p.PricePerUnit = costing.PerUnit(numeric(price), numeric(pack))
+		p.PricePerUnitRounded = costing.PerUnitRounded(numeric(price), numeric(pack))
 		if labelG != nil {
 			kg := costing.PerKg(numeric(price), numeric(pack), *labelG)
 			p.PricePerKg = &kg
+			p.PricePerKgRounded = costing.PerKgRounded(numeric(price), numeric(pack), *labelG)
 		}
 		k := key{s.ItemID, s.SupplierID, s.Currency, s.PackUOM}
 		at, ok := series[k]
