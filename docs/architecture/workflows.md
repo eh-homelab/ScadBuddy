@@ -110,7 +110,7 @@ sequenceDiagram
      colour through the `color` wrapper (`scadbuddy/render/solids.py` `WRAPPER_PRELUDE`, `wrapper_source`); a
      colour whose wrapper render fails gets the whole model less the other colours'
      solids (`solids.py` `whole_less_others`, #10745), and keeps the split mesh only when
-     that cannot be made;
+     that cannot be made or the model is past `WHOLE_LESS_OTHERS_MAX_TRIANGLES` (#10747);
    - `finish_piece`: plate covers in numpy, then `write_plates_3mf`
      (`scadbuddy/render/bambu3mf.py:862`), which writes one assembly object per declared
      object (or, with none declared, per group of shells that `render/jobs.py`
