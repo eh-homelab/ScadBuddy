@@ -30,11 +30,17 @@ def waits_for_the_printer_lock(pool: PgPool, printer: UUID, call: Callable[[], A
     return waits_for(pool, lambda holder: LocationStore.lock_printer_on(holder, printer), call)
 
 
-def waits_for(pool: PgPool, hold: Callable[[Any], object], call: Callable[[], Any]) -> Any:
+def waits_for(
+    pool: PgPool,
+    hold: Callable[[Any], object],
+    call: Callable[[], Any],
+    then: Callable[[Any], object] | None = None,
+) -> Any:
     """Run ``call`` in a thread while another transaction has run ``hold`` and not yet
     committed: ``call`` must wait on a lock that transaction holds (``pg_blocking_pids``
-    names it) and finish once it commits (#7167 reuses it for a replace). Gives
-    ``call``'s result."""
+    names it) and finish once it commits (#7167 reuses it for a replace). ``then`` runs in
+    the holder's transaction once ``call`` waits, before the commit. Gives ``call``'s
+    result."""
     with pool.connection() as holder, ThreadPoolExecutor(1) as ex:
         waited = False
         with holder.transaction():
@@ -47,6 +53,8 @@ def waits_for(pool: PgPool, hold: Callable[[Any], object], call: Callable[[], An
                 if done.done():
                     break
                 threading.Event().wait(0.05)
+            if waited and then is not None:
+                then(holder)
         result = done.result(timeout=30)
     assert waited, "the call never waited on the holder's lock"
     return result
