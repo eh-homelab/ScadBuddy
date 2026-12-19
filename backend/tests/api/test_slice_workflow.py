@@ -875,6 +875,31 @@ def test_a_refused_upload_then_a_slice_leaves_no_staging_object(
     assert _staging_left(slice_client) == []
 
 
+def test_a_refused_upload_then_a_failed_prepare_leaves_no_staging_object(
+    slice_client: TestClient, bambuddy: respx.MockRouter, slicer: FakeSlicer
+) -> None:
+    """#10830: the prepare after a refused upload fails, and the first prepare's staged
+    output still goes."""
+    bambuddy.get(f"{API}/slicer/presets").respond(200, json={})
+    bambuddy.get(f"{API}/local-presets/").respond(200, json={})
+    reads = 0
+
+    def values(request: httpx.Request) -> httpx.Response:
+        nonlocal reads
+        reads += 1
+        # The start's read and the first prepare's agree; the second prepare's differs.
+        height = "0.12" if reads <= 2 else "0.20"
+        return httpx.Response(200, json={"resolved": True, "values": {"layer_height": height}})
+
+    bambuddy.get(f"{API}/slicer/preset-values").mock(side_effect=values)
+    slicer.expire_after_put_times = 1
+    row = _slice(slice_client, plan=CLOUD_PLAN)
+    assert row.status == "failed"
+    assert row.failure == "A preset Bambuddy holds changed while the slice started: slice again."
+    assert slicer.calls == 1
+    assert _staging_left(slice_client) == []
+
+
 def test_a_slice_cancelled_after_its_upload_leaves_no_staging_object(
     slice_client: TestClient, slicer: FakeSlicer
 ) -> None:

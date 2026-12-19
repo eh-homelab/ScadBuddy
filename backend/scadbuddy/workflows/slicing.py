@@ -67,6 +67,9 @@ DISCARD_PUT_PATCH = "slice-record-discard-put-10764"
 #: A record also gets the puts of the prepares before the last (a ``TRANSFER_REFUSED``
 #: prepares again), so it deletes their staged outputs too (#10777).
 EARLIER_PUTS_PATCH = "slice-record-earlier-puts-10777"
+#: A prepare that fails after a ``TRANSFER_REFUSED`` leaves the record no prepared put,
+#: so the last prepare's put goes with the earlier ones (#10830).
+FAILED_PREPARE_PUT_PATCH = "slice-record-failed-prepare-put-10830"
 #: "Retries three times" (spec §5.5, Ruling C4): a worker shutdown and a heartbeat
 #: timeout take attempts too, and a shutdown's retry starts about at once: Rust core
 #: reports a cancel for its worker's shutdown as a retryable `WorkerShutdown` failure
@@ -223,7 +226,7 @@ class SliceWorkflow:
             reused_warnings=prepared.reused_warnings if reused is not None and prepared else [],
             refused=failure is not None and self.refused,
             failure_status=self.failure_status if failure is not None else None,
-            earlier_puts=self._earlier_puts(),
+            earlier_puts=self._earlier_puts() + self._unprepared_put(prepared),
         )
         # Shielded: a cancel that lands while the record runs lets it finish, then
         # records the slice cancelled (re-review N3), rather than leaving it running.
@@ -314,6 +317,14 @@ class SliceWorkflow:
             self.earlier_puts.append(self.put)
         self.put = prepared.put
         return prepared, None
+
+    def _unprepared_put(self, prepared: SlicePrepared | None) -> list[PendingPut]:
+        """The last prepare's put when a later prepare failed, so the record has none."""
+        if prepared is not None or self.put is None:
+            return []
+        if not workflow.patched(FAILED_PREPARE_PUT_PATCH):
+            return []
+        return [self.put]
 
     def _earlier_puts(self) -> list[PendingPut]:
         if not self.earlier_puts or not workflow.patched(EARLIER_PUTS_PATCH):
