@@ -108,14 +108,13 @@ export function NewSessionControl({
   const tree = useMemo(() => dirTree(shown), [shown])
   const problem = sendTextProblem(prompt)
 
-  useEffect(() => {
-    if (open) {
-      setWorktrees(false)
-      setDir(dirs.find((path) => !isWorktree(path)) ?? dirs[0] ?? '')
-      setPrompt('')
-      setError(undefined)
-    }
-  }, [open, dirs])
+  const openDialog = () => {
+    setWorktrees(false)
+    setDir(dirs.find((path) => !isWorktree(path)) ?? dirs[0] ?? '')
+    setPrompt('')
+    setError(undefined)
+    setOpen(true)
+  }
 
   useEffect(() => {
     if (!shown.includes(dir)) setDir(shown[0] ?? '')
@@ -140,7 +139,7 @@ export function NewSessionControl({
         variant="ghost"
         size="xs"
         aria-label={`New session on ${hostname}`}
-        onClick={() => setOpen(true)}
+        onClick={openDialog}
         className="text-muted-foreground hover:text-foreground"
         {...USER_ONLY}
       >
