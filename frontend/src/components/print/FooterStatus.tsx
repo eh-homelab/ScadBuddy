@@ -1,6 +1,8 @@
 import { CircleAlertIcon } from 'lucide-react'
 import type { SlicePreview } from '../../api/types'
 import { formatDuration } from '../../lib/format'
+import { formatCost } from '../../lib/decimal'
+import type { SliceCost } from '../../lib/useSliceCost'
 import { cn } from '@/lib/utils'
 import { Spinner } from '../ui/spinner'
 
@@ -10,17 +12,21 @@ function grams(value: number): string {
 
 /**
  * #6885 — the footer's left side, beside Print: the slice's estimate (the time and the
- * grams the slice result gives) and the first check that holds Print. The preview pane
+ * grams the slice result gives, and since #10757 their cost at the chosen spools) and the
+ * first check that holds Print. The preview pane
  * keeps the full estimate; this keeps the two facts in sight on a long page.
  */
 export function FooterStatus({
   estimate,
+  cost,
   stale,
   slicing,
   plateLabel,
   blocking,
 }: {
   estimate: SlicePreview | null
+  /** The estimate's filament cost at the chosen spools; null shows none. */
+  cost: SliceCost | null
   /** The estimate is of choices since changed. */
   stale: boolean
   /** A slice of the choices on screen is on its way. */
@@ -49,6 +55,20 @@ export function FooterStatus({
             <span>
               <span className="text-muted-foreground">Filament </span>
               <span className="sb-num font-medium" data-testid="footer-grams">{grams(weight)}</span>
+            </span>
+          )}
+          {cost && (
+            <span>
+              <span className="text-muted-foreground">Cost </span>
+              <span className="sb-num font-medium" data-testid="footer-cost">
+                {formatCost(cost.total, cost.currency, cost.exponent)}
+              </span>
+              {cost.unpriced > 0 && (
+                <span className="text-muted-foreground" data-testid="footer-cost-unpriced">
+                  {' '}
+                  ({cost.unpriced === 1 ? '1 slot has' : `${cost.unpriced} slots have`} no price)
+                </span>
+              )}
             </span>
           )}
           {(stale || slicing) && (
