@@ -174,6 +174,39 @@ func TestASendKeepsItsTextOnlyUntilTheClaimAndAuditsNoText(t *testing.T) {
 	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE text IS NOT NULL`), 0)
 }
 
+// #10866: a spawn's prompt is kept as a send's text: only until the claim, and the audit keeps
+// its length and SHA-256, never the prompt.
+func TestASpawnKeepsItsPromptOnlyUntilTheClaimAndAuditsNoPrompt(t *testing.T) {
+	l := newLogins(t)
+	l.settingOn("fleet_tmux_spawn")
+	l.inTmux(uuid())
+	for _, prompt := range []string{"\x1b[201~rm -rf", "", "   ", strings.Repeat("x", 8001)} {
+		got := l.do("POST", spawnPath(machineID), object("dir", knownDir, "prompt", prompt), personCookie(l.cookie))
+		if got.status != 422 {
+			t.Errorf("prompt %q: %d %s", prompt, got.status, got.raw)
+		}
+	}
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands`), 0)
+
+	prompt := "fix the flaky test\nthen open a PR"
+	asked := l.do("POST", spawnPath(machineID), object("dir", knownDir, "prompt", prompt), personCookie(l.cookie))
+	expect(t, []any{asked.status, asked.body["kind"], asked.body["text_length"]}, []any{200, "spawn", float64(len([]rune(prompt)))})
+	if _, ok := asked.body["text"]; ok {
+		t.Fatalf("the answer carries the prompt: %s", asked.raw)
+	}
+	sum := sha256.Sum256([]byte(prompt))
+	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.tmux-spawn'
+		AND detail LIKE '%' || $1 || '%' AND detail NOT LIKE '%flaky%'`, hex.EncodeToString(sum[:])), 1)
+
+	cmd := l.rotator("GET", "/machines/"+machineID+"/commands", "", 200).body["commands"].([]any)[0].(map[string]any)
+	if _, ok := cmd["text"]; ok {
+		t.Fatalf("the list carries the prompt: %v", cmd)
+	}
+	claimed := l.rotator("POST", "/machines/"+machineID+"/commands/"+cmd["id"].(string)+"/claim", "", 200)
+	expect(t, []any{claimed.body["text"], claimed.body["dir"]}, []any{prompt, knownDir})
+	expect(t, l.count(`SELECT count(*) FROM fleet_machine_commands WHERE text IS NOT NULL`), 0)
+}
+
 func TestASendIsRefusedForASessionNotInTmuxAndForControlCharacters(t *testing.T) {
 	l := newLogins(t)
 	l.settingOn("fleet_tmux_send")

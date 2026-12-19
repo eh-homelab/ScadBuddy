@@ -784,10 +784,12 @@ each off by default and changed only by a person (Settings › System › Admini
 machine; else only the person whose token registered it, 403 `tmux-not-allowed`) and
 `fleet_remote_control_after_rotation`. A command while its setting is off is 409 `tmux-off`.
 
-- `POST /api/v1/fleet/machines/{machine_id}/tmux-sessions {dir}` (class `person`): `dir` must be
+- `POST /api/v1/fleet/machines/{machine_id}/tmux-sessions {dir, prompt?}` (class `person`): `dir` must be
   one of the machine's known directories (each `cwd` and `worktree_root` of its session rows,
-  newest first; 422 `unknown-dir`). Core names the tmux session `fleet-<8 hex>`. Audit
-  `fleet.tmux-spawn`.
+  newest first; 422 `unknown-dir`). `prompt` (#10866), Claude Code's first prompt, takes a send's
+  rules (`SendTextProblem`, at most `sendTextMax` characters) and is kept as a send's text until
+  the claim. Core names the tmux session `fleet-<8 hex>`. Audit `fleet.tmux-spawn`, with the
+  prompt's length and SHA-256, never the prompt.
 - `POST /api/v1/fleet/sessions/{session_id}/tmux-send {machine_id, text}` (class `person`): the
   session needs a live row on that machine with a `tmux_pane` (422 `not-in-tmux`; no row 404
   `unknown-session`). `SendTextProblem` refuses a blank text and every control character but a
@@ -814,13 +816,13 @@ command's state reads `expired` when it waited `commandMaxAge` (5 minutes) uncla
 `lost` when fleetd claimed it and sent no result in that time. Its machine's own token or proof
 reads them on the `fleet-rotator` routes: the rescan read answers `commands`, the count of
 pending ones; `GET …/machines/{machine_id}/commands` lists them with no text; `POST
-…/commands/{id}/claim` moves a pending one to `claimed` and answers a send's text once, clearing
+…/commands/{id}/claim` moves a pending one to `claimed` and answers a send's text or a spawn's prompt once, clearing
 it from the row (409 `not-pending` for any other; 409 `tmux-off`, and the command `failed`, when
 its setting went off meanwhile; 403 `tmux-not-allowed`, and the command `failed`, when the person
 who asked no longer passes the person check: their token no longer registered the machine and
 `fleet_tmux_any_person` is off); `POST …/commands/{id}/result {result, reason, tmux_session,
 text}` records `done` or `failed` (the same result again changes nothing; 409 `not-claimed`;
-`text`, the pane's text, only for a capture, else 422). An expired send's text, any machine's, is
+`text`, the pane's text, only for a capture, else 422). An expired send's text or spawn's prompt, any machine's, is
 cleared, and an expired capture is deleted with its text, at each enqueue, each list of commands, each
 fleetd rescan read and each `GET /api/v1/fleet/tmux` (`clearExpiredTexts`). The same clearing is
 the activity `fleet.clear_expired_texts` (#9527, `internal/fleet/text_expiry.go`), in the workflow
