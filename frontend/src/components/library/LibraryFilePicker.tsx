@@ -145,6 +145,8 @@ export function LibraryFilePicker({
   const [loadingMore, setLoadingMore] = useState(false)
   // Once core says it does not serve the ranked search, this picker asks Python only.
   const nameOnly = useRef(false)
+  // The open "Show more" read, aborted when the search changes or the picker goes.
+  const more = useRef<AbortController | null>(null)
   const open = expanded || chosen === null
 
   // The filters the field asks for, within the caller's types.
@@ -204,27 +206,32 @@ export function LibraryFilePicker({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, open, attempt])
 
+  useEffect(() => () => more.current?.abort(), [key])
+
   async function showMore() {
     if (!found?.next) return
+    more.current?.abort()
+    const controller = new AbortController()
+    more.current = controller
     setLoadingMore(true)
     try {
-      const page = await searchLibraryRanked({
-        q: words.join(' '),
-        types: askedTypes,
-        printed: asked.printed,
-        folderId,
-        limit: PAGE,
-        cursor: found.next,
-      })
+      const page = await searchLibraryRanked(
+        { q: words.join(' '), types: askedTypes, printed: asked.printed, folderId, limit: PAGE, cursor: found.next },
+        controller.signal,
+      )
       setFound((prior) =>
         prior && prior.key === key
           ? { ...prior, rows: [...prior.rows, ...page.items.map((hit) => ({ file: fromRanked(hit), matches: hit.matches }))], next: page.next_cursor }
           : prior,
       )
     } catch (caught) {
+      if (controller.signal.aborted) return
       setError({ key, message: caught instanceof Error ? caught.message : String(caught) })
     } finally {
-      setLoadingMore(false)
+      if (more.current === controller) {
+        more.current = null
+        setLoadingMore(false)
+      }
     }
   }
 
@@ -270,10 +277,10 @@ export function LibraryFilePicker({
     onChoose(row.file)
   }
 
-  // `/` anywhere outside a field focuses the search.
+  // `/` anywhere outside a field focuses the search; with two pickers on the page, the first one takes it.
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.defaultPrevented || event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
       const target = event.target as HTMLElement | null
       if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return
       event.preventDefault()

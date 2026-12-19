@@ -143,6 +143,29 @@ describe('LibraryFilePicker (#7337)', () => {
     expect(asked).toHaveBeenLastCalledWith({ q: 'keychain', all: false, types: ['3mf', 'stl'] }, expect.anything())
   })
 
+  it('lists a sliced file for type:sliced on a name-only search', async () => {
+    setLibrarySearchServed(false)
+    const asked = vi.spyOn(api, 'searchLibrary')
+    const { user, field } = draw()
+    await user.type(field, 'keychain type:sliced')
+    const best = await section('Best matches')
+    expect(within(best).getByRole('option', { name: 'keychain-reagan.gcode.3mf' })).toBeInTheDocument()
+    expect(within(best).queryByRole('option', { name: 'keychain-reagan.3mf' })).not.toBeInTheDocument()
+    expect(asked).toHaveBeenLastCalledWith({ q: 'keychain', all: true }, expect.anything())
+  })
+
+  it('focuses only the first picker on / when two are on the page', async () => {
+    const { user } = renderPage(
+      <>
+        <LibraryFilePicker onChoose={vi.fn()} />
+        <LibraryFilePicker onChoose={vi.fn()} />
+      </>,
+    )
+    const [first] = screen.getAllByRole('combobox', { name: 'Library file' })
+    await user.keyboard('/')
+    expect(first).toHaveFocus()
+  })
+
   it('shows the first files of a name-only search and how many more there are', async () => {
     setLibrarySearchServed(false)
     const sample = await api.searchLibrary({ q: 'drawer', all: true })
