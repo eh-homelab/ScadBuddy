@@ -11,8 +11,10 @@ What it reads
     OpenSCAD's single 3MF object by per-triangle material leaves an open seam
     wherever two colours touch, by design (CLAUDE.md, "Verified OpenSCAD facts"),
     so edge checks on it would be false positives. A colour whose solid render
-    failed falls back to its split mesh in the 3MF too; the render records that as
-    a warning, :func:`split_colours` reads it back, and such a part is reported
+    failed gets the whole model less the other colours' solids
+    (`render/solids.py` `whole_less_others`), and falls back to its split mesh in
+    the 3MF only when that cannot be made; the render records that fallback as a
+    warning, :func:`split_colours` reads it back, and such a part is reported
     with ``source="split"`` and no edge check (``edges_checked=False``).
 
 Plates
