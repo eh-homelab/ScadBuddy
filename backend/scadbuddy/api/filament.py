@@ -2371,6 +2371,12 @@ async def read_tag(
 ) -> m.TagReadResult:
     # Only a bind changes what the sync pushes (`NOT_NUDGED`).
     setattr(request.state, SKIP_NUDGE, body.bind_spool_id is None)
+    if body.on_behalf_of is not None and body.read_id is None:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "`on_behalf_of` goes only beside `read_id`",
+            code="device_read_invalid",
+        )
     if body.read_id is not None:
         # Core's area filament-tag-reads loads a device read before it reaches Python.
         raise ApiError(

@@ -1200,7 +1200,11 @@ func TestOnBehalfOfIsADelegatesWithAReadOnly(t *testing.T) {
 	}{
 		"a person names someone": {ada, map[string]any{"read_id": read, "on_behalf_of": ada.Principal},
 			http.StatusUnprocessableEntity},
-		"a service names no one":  {agentCaller, map[string]any{"read_id": read}, http.StatusUnprocessableEntity},
+		"a service names no one": {agentCaller, map[string]any{"read_id": read}, http.StatusUnprocessableEntity},
+		"a service names null": {agentCaller, map[string]any{"read_id": read, "on_behalf_of": nil},
+			http.StatusUnprocessableEntity},
+		"a service names a number": {agentCaller, map[string]any{"read_id": read, "on_behalf_of": 7},
+			http.StatusUnprocessableEntity},
 		"a service names no read": {agentCaller, mergeFields(mifareRead(uidA, block0A+" "+shared), "on_behalf_of", ada.Principal), http.StatusUnprocessableEntity},
 		"a service with no grant": {auth.Caller{Kind: auth.KindService, Service: &auth.Service{Caller: "render"}},
 			map[string]any{"read_id": read, "on_behalf_of": ada.Principal}, http.StatusForbidden},
