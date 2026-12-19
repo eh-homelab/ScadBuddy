@@ -312,8 +312,8 @@ def default_solid_concurrency(cpus: int, render_concurrency: int, check_concurre
     process per CPU rather than oversubscribing them, and the timeout is why that
     matters: each wrapper render gets its own `SCADBUDDY_RENDER_TIMEOUT`, so a colour
     slowed by contention is one that times out and has its solid made from the whole
-    model less the other colours' (`render/solids.py` `whole_less_others`), or, when that
-    cannot be made, falls back to its open split mesh.
+    model less the other colours' (`render/solids.py` `whole_less_others`), or, when
+    that cannot be made, falls back to its open split mesh.
     Never below one (sequential, as before #282), never above
     `MAX_DEFAULT_SOLID_CONCURRENCY`.
     """
