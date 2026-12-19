@@ -543,6 +543,21 @@ describe('LivePlayer (#7330)', () => {
     expect(states.at(-1)).toBe('mjpeg')
   })
 
+  it('fails when a renewed MJPEG stream is refused for its whole wait (#10736)', async () => {
+    edge('down')
+    const { states, view } = renderPlayer()
+    await waitFor(() => expect(hlsFake.instances).toHaveLength(1))
+    await act(() => vi.advanceTimersByTimeAsync(HLS_WAIT_MS))
+    const image = imageOf(view)
+    fireEvent.load(image)
+    await act(() => vi.advanceTimersByTimeAsync(MJPEG_RENEW_MS))
+    for (let waited = 0; waited < MJPEG_WAIT_MS; waited += MJPEG_RETRY_MS) {
+      fireEvent.error(image)
+      await act(() => vi.advanceTimersByTimeAsync(MJPEG_RETRY_MS))
+    }
+    expect(states.at(-1)).toBe('failed')
+  })
+
   it('goes straight to MJPEG in a Tesla, whose browser blocks video in Drive (#10736)', async () => {
     const seen = edge()
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(

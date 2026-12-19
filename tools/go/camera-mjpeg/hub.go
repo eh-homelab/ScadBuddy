@@ -37,10 +37,13 @@ type Hub struct {
 	command Command
 	log     *slog.Logger
 
-	mu     sync.Mutex
-	feeds  map[string]*feed
-	closed bool
-	wg     sync.WaitGroup
+	mu    sync.Mutex
+	feeds map[string]*feed
+	// running counts the transcoders whose process may still run: a feed that is
+	// stopping counts until its process has exited, so Config.Printers bounds processes.
+	running int
+	closed  bool
+	wg      sync.WaitGroup
 }
 
 // NewHub is a hub over cfg. command nil is ffmpeg as FFmpegCommand builds it.
@@ -97,28 +100,31 @@ func (h *Hub) Join(printer string) (*feed, func(), error) {
 		return nil, nil, ErrClosed
 	}
 	f := h.feeds[printer]
-	if f != nil && f.over() {
-		delete(h.feeds, printer)
+	if f != nil && !f.add(h.cfg.Viewers) {
+		if !f.over() {
+			return nil, nil, ErrBusy
+		}
+		// A feed that is stopping takes no viewer; a new one replaces it.
 		f = nil
 	}
 	if f == nil {
-		if len(h.feeds) >= h.cfg.Printers {
+		if h.running >= h.cfg.Printers {
 			return nil, nil, ErrFull
 		}
 		f = h.start(printer)
-	}
-	if !f.add(h.cfg.Viewers) {
-		return nil, nil, ErrBusy
+		if !f.add(h.cfg.Viewers) {
+			return nil, nil, ErrBusy
+		}
 	}
 	var once sync.Once
 	return f, func() { once.Do(func() { f.leave(h.timing.Linger) }) }, nil
 }
 
-// Transcoding is how many printers have a transcoder now.
+// Transcoding is how many transcoders run now, a stopping one included.
 func (h *Hub) Transcoding() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.feeds)
+	return h.running
 }
 
 // Close refuses new viewers, stops every transcoder and waits for their processes, at most
@@ -143,17 +149,20 @@ func (h *Hub) Close(ctx context.Context) error {
 	}
 }
 
-// start makes printer's feed and runs its transcoder. Called with h.mu held.
+// start makes printer's feed and runs its transcoder; it replaces a feed of printer that
+// is stopping. Called with h.mu held.
 func (h *Hub) start(printer string) *feed {
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &feed{printer: printer, ctx: ctx, cancel: cancel, next: make(chan struct{})}
 	h.feeds[printer] = f
+	h.running++
 	h.wg.Add(1)
 	go func() {
 		defer h.wg.Done()
 		err := h.run(f)
 		f.finish(err)
 		h.mu.Lock()
+		h.running--
 		if h.feeds[printer] == f {
 			delete(h.feeds, printer)
 		}
@@ -312,11 +321,11 @@ type feed struct {
 	err     error
 }
 
-// add counts a viewer unless the feed has max already or has ended.
+// add counts a viewer unless the feed has max already, or is stopping or has ended.
 func (f *feed) add(max int) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.ended || f.viewers >= max {
+	if f.ended || f.ctx.Err() != nil || f.viewers >= max {
 		return false
 	}
 	f.viewers++
@@ -335,14 +344,18 @@ func (f *feed) leave(linger time.Duration) {
 	if f.viewers > 0 || f.ended {
 		return
 	}
-	f.linger = time.AfterFunc(linger, func() {
+	// The check and the stop are under one lock, so add sees either a viewer counted
+	// before the stop or a stopped feed, never a viewer of a feed about to stop.
+	var timer *time.Timer
+	timer = time.AfterFunc(linger, func() {
 		f.mu.Lock()
-		idle := f.viewers == 0
-		f.mu.Unlock()
-		if idle {
+		defer f.mu.Unlock()
+		if f.viewers == 0 && f.linger == timer {
+			f.linger = nil
 			f.cancel()
 		}
 	})
+	f.linger = timer
 }
 
 func (f *feed) over() bool {

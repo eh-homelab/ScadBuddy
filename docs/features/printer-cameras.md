@@ -287,13 +287,15 @@ under its Camera | Model switch (`components/prints/JobMedia.tsx`, #9561), by th
   over RTSP on localhost and writes JPEG frames at `SCADBUDDY_MJPEG_FPS` (4 by default, 1 to
   5), scaled to `SCADBUDDY_MJPEG_WIDTH` (640 px by default, 160 to 1280), with one thread.
   The bounds: `SCADBUDDY_MJPEG_VIEWERS_PER_PRINTER` (429 past it) and
-  `SCADBUDDY_MJPEG_PRINTERS` (503 past it); a first frame within `Defaults.FirstFrame` (else
+  `SCADBUDDY_MJPEG_PRINTERS` (503 past it; a transcoder that is stopping counts until its
+  process has exited, and a viewer that arrives then gets a new one); a first frame within `Defaults.FirstFrame` (else
   504); a transcoder with no frame for `Defaults.Stall` is started again, with a backoff, and
   given up after `Defaults.Restarts` failures in a row (502); a viewer with no new frame for
   `Defaults.Idle` ends, and every stream ends at `Defaults.Lifetime`. All are in
   `tools/go/camera-mjpeg/config.go`. The player asks again after an `<img>` error (each second
   before a first frame, within its wait) and every `MJPEG_RENEW_MS`, as an `<img>` reports no
-  stalled or ended multipart stream.
+  stalled or ended multipart stream. Each renewal waits `MJPEG_WAIT_MS` for its first frame
+  again, so a renewal the route keeps refusing ends as `failed`.
 - **An HLS session** (MediaMTX v1.21.4, measured 2026-11-25, edge e2e and curl). A request for
   `index.m3u8` with no query gets a 302 to `index.m3u8?cookieCheck=1` and a cookie. The proxy
   forwards no cookie, so the next answer names the session in the query key `session`
