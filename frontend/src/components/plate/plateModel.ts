@@ -37,6 +37,16 @@ export function slotColour(doc: PlateDocument, slot: number): string {
   return colour && /^#[0-9a-f]{6}/i.test(colour) ? colour.slice(0, 7) : '#9aa3ad'
 }
 
+/** The document with each slot's colour that `filaments` names in place of its own (slot 1 first; `null` keeps it). */
+export function withFilaments(doc: PlateDocument, filaments: readonly (string | null)[] | undefined): PlateDocument {
+  if (!filaments || filaments.every((colour) => colour === null)) return doc
+  const count = Math.max(doc.filaments.length, filaments.length)
+  return {
+    ...doc,
+    filaments: Array.from({ length: count }, (_, at) => filaments[at] ?? doc.filaments[at] ?? ''),
+  }
+}
+
 /** Whether an object or a part has settings of its own (spec §4.2's marker). */
 export function hasSettings(thing: { settings: Record<string, string> }): boolean {
   return Object.keys(thing.settings).length > 0

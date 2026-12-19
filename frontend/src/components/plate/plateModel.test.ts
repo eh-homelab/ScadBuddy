@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import { PLATE_DOCUMENT } from '../../mocks/features/plateDocuments'
-import { matrixOf, objectsInBox, partMatrix, plateObjects, slotColour } from './plateModel'
+import { matrixOf, objectsInBox, partMatrix, plateObjects, slotColour, withFilaments } from './plateModel'
 
 describe('plateModel (#6277)', () => {
   it("reads a 3MF transform's columns, then its translation", () => {
@@ -39,5 +39,13 @@ describe('plateModel (#6277)', () => {
     ])
     expect(objectsInBox(centres, { from: { x: 60, y: 60 }, to: { x: 40, y: 0 } })).toEqual(['o2'])
     expect(objectsInBox(centres, { from: { x: 0, y: 0 }, to: { x: 100, y: 100 } })).toEqual(['o1', 'o2'])
+  })
+
+  it('draws a slot in the colour the host names, and keeps the rest', () => {
+    const printed = withFilaments(PLATE_DOCUMENT, [null, '#ff0000', '#00ff00'])
+    expect(slotColour(printed, 1)).toBe('#E8E4DC')
+    expect(slotColour(printed, 2)).toBe('#ff0000')
+    expect(slotColour(printed, 3)).toBe('#00ff00')
+    expect(withFilaments(PLATE_DOCUMENT, [null])).toBe(PLATE_DOCUMENT)
   })
 })

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
 import type { ParamValue, PrintDetail } from '../../api/types'
 import { DownloadBlockedError, downloadBlob, isEmbedded } from '../../lib/embed'
@@ -11,8 +11,16 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Spinner } from '../ui/spinner'
+import { Skeleton } from '@/components/ui/skeleton'
+import { VIEW_AND_SELECT } from '../plate/capabilities'
 import { MeshFrame, MeshPreview } from './MeshPreview'
 import { printLabel } from './prints'
+
+const PlateEditor = lazy(async () => ({ default: (await import('../plate/PlateEditor')).PlateEditor }))
+
+function background(): string {
+  return getComputedStyle(document.documentElement).getPropertyValue('--sb-bg').trim() || '#0b0e13'
+}
 
 type PrintFile = PrintDetail['files'][number]
 
@@ -288,16 +296,27 @@ function ModelView({ print, meshUrl }: { print: PrintDetail; meshUrl: string | n
   const colours = output.data?.colors ?? []
   return (
     <div className="space-y-3">
-      {meshUrl && (
-        <MeshFrame
-          url={meshUrl}
-          outputId={id}
-          slug={print.slug}
-          label={printLabel(print)}
-          output={output.data ?? null}
-          loading={output.loading}
+      {/* #6277 — the plate and its objects; the old mesh view where core serves no plate document. */}
+      <Suspense fallback={<Skeleton className="h-[320px] w-full rounded-lg" />}>
+        <PlateEditor
+          source={{ output_id: id }}
+          capabilities={VIEW_AND_SELECT}
+          background={background()}
+          viewportClassName="h-[320px]"
+          fallback={
+            meshUrl && (
+              <MeshFrame
+                url={meshUrl}
+                outputId={id}
+                slug={print.slug}
+                label={printLabel(print)}
+                output={output.data ?? null}
+                loading={output.loading}
+              />
+            )
+          }
         />
-      )}
+      </Suspense>
       {colours.length > 0 && (
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
           Colours
