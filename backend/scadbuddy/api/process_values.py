@@ -5,7 +5,9 @@ to (#2998): what the print dialog's "Slicer settings" editor lists, and what the
 Read only. On ``slicer_backend`` ``native`` the image's BBL profiles answer (no Bambuddy
 call, ``slicing/values.py``); otherwise Bambuddy's ``GET /slicer/preset-values``. Bambu
 Studio's option definitions (labels, sections, types) are compiled into its binary and
-are in neither the image nor the repo, so the answer is the keys and values alone.
+are not in the image; Go core's area ``settings-catalogue``
+(``GET /api/v1/print/settings-catalogue``, #6273) serves them, read from Bambu Studio's
+source, so this answer is the keys and values alone.
 """
 
 from __future__ import annotations
