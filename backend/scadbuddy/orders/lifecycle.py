@@ -3719,6 +3719,7 @@ class Lifecycle:
         note: str = "",
         after_acceptance: bool = False,
         reuse_current: bool = False,
+        from_output: str | None = None,
     ) -> Revision:
         """A new design for the item while its order is open (§4.3). Without
         ``resolved`` it repeats the current revision's reference and colours: a revision
@@ -3741,7 +3742,12 @@ class Lifecycle:
         revision: that revision is returned, and nothing is written (no audit row, no
         event), so two sends that both read the old design make one. Otherwise it
         decides ``after_acceptance`` itself from the same locked rows (an accepted quote
-        on a `TAKES_ITEMS` order, not yet revised after acceptance), whatever is passed."""
+        on a `TAKES_ITEMS` order, not yet revised after acceptance), whatever is passed.
+
+        With ``from_output`` (#6276, a plate edit saved for the item) the item must still
+        print that output, read under the order's lock: `item_output_moved` otherwise. An
+        item that already prints ``output_id`` gets no revision: its current one is
+        returned and nothing is written, so an edit sent again adds one revision."""
         self.ensure_revision(order_id, item_id, by)
         with self.store.transaction() as conn:
             order = self._lock(conn, order_id)
@@ -3756,6 +3762,20 @@ class Lifecycle:
                     " add a new item to order something else",
                     items=[item.id],
                 )
+            if from_output is not None:
+                current_of = (
+                    self.store.revision(item.current_revision_id, conn=conn)
+                    if item.current_revision_id is not None
+                    else None
+                )
+                if current_of is not None and item.output_id == output_id:
+                    return current_of
+                if item.output_id != from_output:
+                    raise LifecycleError(
+                        "item_output_moved",
+                        f"item {item_id} prints output {item.output_id}, not {from_output}",
+                        items=[item.id],
+                    )
             if reuse_current and resolved is not None and item.current_revision_id is not None:
                 check_submitted(order)
                 current = self.store.revision(item.current_revision_id, conn=conn)

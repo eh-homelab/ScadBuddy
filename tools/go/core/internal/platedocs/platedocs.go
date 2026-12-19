@@ -8,7 +8,7 @@
 // the route runs the Python activity plate_document_make on the library queue through
 // internal/libraryrun (backend/scadbuddy/library/plate_documents.py), which reads the 3MF and
 // keeps them: an output saved before documents existed gets its document on its first read.
-// Go reads no 3MF and writes no blob here.
+// Go reads no 3MF and writes no blob here. The area's edits (#6276) are edits.go.
 package platedocs
 
 import (
@@ -101,10 +101,10 @@ type Blobs interface {
 var ErrTooLarge = errors.New("platedocs: the document is larger than its limit")
 
 // Public are the area's routes. A nil starter (a core with no Temporal) serves the documents
-// already kept and answers 503 writes_not_configured for one that is not.
+// already kept and answers 503 writes_not_configured for one that is not, and for every edit.
 func Public(sources Sources, blobs Blobs, starter libraryrun.Starter) []auth.Public {
 	h := &handler{sources: sources, blobs: blobs, starter: starter}
-	return []auth.Public{
+	return append([]auth.Public{
 		{
 			Pattern: "GET " + outputPath,
 			Route:   auth.Route{Class: "api", Template: outputPath},
@@ -115,7 +115,7 @@ func Public(sources Sources, blobs Blobs, starter libraryrun.Starter) []auth.Pub
 			Route:   auth.Route{Class: "api", Template: libraryPath},
 			Handler: http.HandlerFunc(h.library),
 		},
-	}
+	}, editPublic(starter)...)
 }
 
 // Store is the routes' Sources and Blobs over core's database and blob store.
