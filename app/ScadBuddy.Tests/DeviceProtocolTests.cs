@@ -889,6 +889,27 @@ public class DeviceProtocolTests
 	public void ARenewalStepFollowsTheStatus(int? status, bool parsed, bool retried, DeviceProtocol.RenewStep step) =>
 		Assert.Equal(step, DeviceProtocol.RenewStepOf(status, parsed, retried));
 
+	[Theory]
+	[InlineData(429, 600, 600)]
+	[InlineData(429, 3600, 3600)]
+	[InlineData(429, 7200, 3600)]
+	[InlineData(429, 5, 60)]
+	[InlineData(429, null, 60)]
+	[InlineData(503, 600, 60)]
+	[InlineData(null, null, 60)]
+	public void ARenewalWaitsForCoresRetryAfterOnlyOnARateLimit(int? status, int? retryAfter, int seconds) =>
+		Assert.Equal(TimeSpan.FromSeconds(seconds), DeviceProtocol.RenewWait(status, retryAfter is { } s ? TimeSpan.FromSeconds(s) : null));
+
+	[Fact]
+	public void ARunningCallUsesTheRenewedTokenOfItsOwnDeviceOnly()
+	{
+		var renewed = Keyed with { Token = Renewed };
+		Assert.Same(renewed, DeviceProtocol.Fresh(Keyed, renewed));
+		Assert.Same(Keyed, DeviceProtocol.Fresh(Keyed, null));
+		Assert.Same(Keyed, DeviceProtocol.Fresh(Keyed, renewed with { DeviceId = Other }));
+		Assert.Same(Keyed, DeviceProtocol.Fresh(Keyed, renewed with { Origin = "https://other.example" }));
+	}
+
 	[Fact]
 	public void TheAppRenewsOnOpenWhenOwedOrIdle()
 	{

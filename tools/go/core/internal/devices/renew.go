@@ -164,15 +164,21 @@ func (s *Store) renewalChallenge(r *http.Request) (any, error) {
 		if err != nil {
 			return err
 		}
-		var recent int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM device_renewals WHERE token_hash = $1 AND created_at > $2`,
-			tokenHash, now.Add(-time.Hour)).Scan(&recent); err != nil {
+		// The hour's challenges of this token, newest first. With ChallengesPerHour of them, the
+		// next is allowed once the oldest of those leaves the hour.
+		rows, err := tx.Query(ctx, `SELECT created_at FROM device_renewals WHERE token_hash = $1 AND created_at > $2
+			ORDER BY created_at DESC LIMIT $3`, tokenHash, now.Add(-time.Hour), ChallengesPerHour)
+		if err != nil {
 			return err
 		}
-		if recent >= ChallengesPerHour {
+		recent, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+		if err != nil {
+			return err
+		}
+		if len(recent) >= ChallengesPerHour {
 			p := httpx.WithReason(http.StatusTooManyRequests, "This device asked for too many renewals. Try again later.",
 				"renewal_rate_limited")
-			p.Headers = map[string]string{"Retry-After": strconv.Itoa(int(time.Hour / time.Second))}
+			p.Headers = map[string]string{"Retry-After": strconv.Itoa(retryAfter(recent[len(recent)-1], now))}
 			return p
 		}
 		// A record older than the hard cap names tokens that can no longer be used.
@@ -302,4 +308,11 @@ func renewalRefused() error {
 func challengeGone() error {
 	return httpx.WithReason(http.StatusGone, "That renewal challenge was used already, or it expired. Ask for a new one.",
 		"challenge_gone")
+}
+
+// retryAfter is the whole seconds, at least one, until a challenge made at oldest leaves the
+// rate limit's hour.
+func retryAfter(oldest, now time.Time) int {
+	secs := int((oldest.Add(time.Hour).Sub(now) + time.Second - 1) / time.Second)
+	return max(secs, 1)
 }

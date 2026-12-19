@@ -190,6 +190,30 @@ public static partial class DeviceProtocol
 	public static bool RenewOnOpen(Pairing p, bool owed, DateTimeOffset? lastBeat, DateTimeOffset now) =>
 		p.KeyAlias is not null && (owed || lastBeat is { } at && now - at >= RenewAfterIdle);
 
+	/// <summary>The wait before a renewal that could not finish is tried again, unless core named a longer one.</summary>
+	public static readonly TimeSpan RenewRetry = TimeSpan.FromMinutes(1);
+
+	/// <summary>The longest wait a 429's Retry-After sets: core's rate limit counts one hour.</summary>
+	public static readonly TimeSpan RenewWaitMax = TimeSpan.FromHours(1);
+
+	/// <summary>
+	/// The wait before a renewal that could not finish (<see cref="RenewStep.Later"/>) is tried
+	/// again: a 429's Retry-After, held between <see cref="RenewRetry"/> and <see cref="RenewWaitMax"/>,
+	/// else <see cref="RenewRetry"/>.
+	/// </summary>
+	public static TimeSpan RenewWait(int? status, TimeSpan? retryAfter) =>
+		status == 429 && retryAfter is { } wait
+			? wait < RenewRetry ? RenewRetry : wait > RenewWaitMax ? RenewWaitMax : wait
+			: RenewRetry;
+
+	/// <summary>
+	/// The pairing a request of <paramref name="held"/> (a running call's, kept from its start)
+	/// uses: <paramref name="now"/> when it is the same device on the same origin (a renewal gave
+	/// it a new token), else <paramref name="held"/>.
+	/// </summary>
+	public static Pairing Fresh(Pairing held, Pairing? now) =>
+		now is not null && now.Origin == held.Origin && now.DeviceId == held.DeviceId ? now : held;
+
 	/// <summary>A stored pairing, or null when the text is not one.</summary>
 	public static Pairing? FromStored(string? text)
 	{
