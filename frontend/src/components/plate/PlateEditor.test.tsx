@@ -153,6 +153,20 @@ describe('PlateEditor (#6277)', () => {
     expect(screen.queryByTestId('viewport')).toBeNull()
   })
 
+  it('opens a document whose plates carry no index on the plate at that place (#10842)', async () => {
+    setPlateDocumentsServed(true)
+    const doc = await readPlateDocument(SOURCE)
+    // A 3MF with no plates in its model_settings.config: the document's one plate has no index.
+    server.use(
+      http.get('/api/v1/library/files/7/plate-document', () =>
+        HttpResponse.json({ ...doc!, plates: doc!.plates.slice(0, 1).map((p) => ({ ...p, index: null, name: null })) }),
+      ),
+    )
+    render(<PlateEditor source={SOURCE} capabilities={VIEW_AND_SELECT} plate={1} background="#000" fallback={<p>old viewer</p>} />)
+    expect(await screen.findByTestId('viewport')).toBeInTheDocument()
+    expect(screen.queryByText('old viewer')).toBeNull()
+  })
+
   it("shows the host's fallback where core does not serve plate documents", async () => {
     setPlateDocumentsServed(false)
     render(<PlateEditor source={SOURCE} capabilities={VIEW_AND_SELECT} background="#000" fallback={<p>old viewer</p>} />)
