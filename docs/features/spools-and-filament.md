@@ -971,7 +971,11 @@ person says the spool is empty. The check (`GET /filament/spools/{id}/insert-wei
 with `empty=true`) needs no label weight and no unused spool: it offers the reading
 itself (`kind` `empty_spool`, `derived_g` the reading) and refuses a reading above the
 label weight or above `EMPTY_SPOOL_MAX_G` (`derived_too_heavy`) or an archived insert
-(`no_insert`). The weighing books 0 g of filament and sends no `reading_g`, whether the
+(`no_insert`). It runs on an archived spool too, which the check of a new spool's
+reading refuses (`archived`), since a used-up spool is often archived before its empty
+spool is weighed (#10763). A `derived_too_heavy` reading still holds filament: the agent's
+tool refuses it with nothing booked, and the weigh form says so and keeps "Record weighing"
+off until the box is cleared. The weighing books 0 g of filament and sends no `reading_g`, whether the
 offer is taken or not, so a reading under the insert's current empty weight is no
 `reading_below_empty`: the reading goes only to the insert's row when the offer is taken. An accept
 (`POST …/insert-weight` with `empty: true`) keeps one row per spool and kind

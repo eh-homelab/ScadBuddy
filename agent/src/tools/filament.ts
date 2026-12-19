@@ -2050,7 +2050,8 @@ const tools: Tool[] = [
       "With `empty: true` (#7300) the spool's filament is used up and the reading is its empty spool and insert: the " +
       "offer's `kind` is `empty_spool`, its `derived_g` the reading, and accepting makes the insert's weight the mean of " +
       "its empty spools' readings, basis `weighed_empty`. It needs no label weight and no unused spool; a reading above " +
-      'the label weight, or above 1000 g, is `derived_too_heavy`. The weighing books 0 g of filament, with no reading, ' +
+      'the label weight, or above 1000 g, is `derived_too_heavy`, which the tool refuses with nothing booked: the spool ' +
+      'still holds filament. An archived spool may be weighed empty. The weighing books 0 g of filament, with no reading, ' +
       'whether the offer is taken or not. Pass `empty` only when the user says the spool is empty. An empty ' +
       "spool's weighing is the better number, so its offer is checked by default over a derived weight. " +
       'A new spool read under its label weight (#7683): the check answers `reason: below_label` with `shortfall_g`, ' +
@@ -2142,6 +2143,11 @@ const tools: Tool[] = [
         }),
         `check the insert weight of spool ${spool_id}`,
       )
+      if (empty && check.reason === 'derived_too_heavy') {
+        throw new ToolError(
+          'the reading is too heavy for an empty spool (derived_too_heavy): it still holds filament; nothing was booked',
+        )
+      }
       if (check.reason === 'below_label') {
         return json({
           event: null,

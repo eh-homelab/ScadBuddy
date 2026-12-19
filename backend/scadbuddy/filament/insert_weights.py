@@ -210,7 +210,9 @@ def check_on(
         return check
 
     label: int | None = spool["label_weight_g"]
-    if spool["archived"]:
+    # A used-up spool is often archived before it is weighed empty, so `empty` is checked
+    # on an archived spool too (#10763).
+    if spool["archived"] and not empty:
         return answer("archived")
     if insert is None:
         return answer("no_insert")
