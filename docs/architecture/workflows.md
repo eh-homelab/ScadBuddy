@@ -149,7 +149,7 @@ sequenceDiagram
     SW->>SL: slice_plate (slicer queue)
     SL->>API: GET inputs (presigned or /internal/blobs)
     SL->>SL: bambu-studio --slice N --export-3mf
-    SL->>API: PUT sliced 3MF (/internal/blobs, pending-)
+    SL->>API: PUT sliced 3MF (presigned staging object on s3, else /internal/blobs pending-)
     SW->>L: slice_record (native_slices, hold blob)
     P->>L: print_sliced_upload (.plateN.gcode.3mf into the library)
 ```

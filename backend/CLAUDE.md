@@ -860,7 +860,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   slices), `presets.py` (a `SlicePlan` built into machine, process and filament files,
   `native_preset_key`), `slice_info.py` (grams and G-code from the sliced 3MF),
   `transfer.py` and `transfer_token.py` (the slicer worker's transfer URLs: presigned S3
-  GET or the internal blob routes, a token MACed under a KEK-derived key; never log one;
+  GET or the internal blob routes, a token MACed under a KEK-derived key; on S3 the sliced
+  3MF's PUT is a presigned one of a staging object, `Transfers.mint_output_put`, which
+  `finish_put` freezes, checks and copies to its content key server side, #4231; never log one;
   the print worker's LAN read URL is minted by the API too, `POST …/print/transfer-urls`,
   always the internal route's, `READ_TTL`, only for a key the content index holds live as
   a slicer's output (`SLICE_KIND` with `SLICED_OUTPUT_META`, which `Transfers.finish_put`
@@ -924,7 +926,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `workflows/slicing.py` is `SliceWorkflow` on the `library` queue (activities in
   `workflows/slicing_activities.py`, the run's `slice_run` and `print_sliced_upload`
   among them); the print worker only starts it. `api/internal_blobs.py` is the hidden
-  `GET`/`PUT /api/v1/internal/blobs/{key}` the worker reads and writes through.
+  `GET`/`PUT /api/v1/internal/blobs/{key}` the worker reads through, and writes through
+  off S3.
   `SliceWorkflow` histories replay from `tests/fixtures/slice_workflow_histories/`; a
   change goes behind `workflow.patched`. The worker is `workers/rust/`
   (`scadbuddy-slicer`, README "Slicer worker").

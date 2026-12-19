@@ -26,6 +26,7 @@ from scadbuddy.bambuddy.client import BambuddyClient, client_for
 from scadbuddy.bambuddy.commits import upload_into
 from scadbuddy.bambuddy.errors import is_transient
 from scadbuddy.bambuddy.models import LibraryFile
+from scadbuddy.bambuddy.preview import MAX_SLICED_BYTES
 from scadbuddy.bambuddy.print_run import NATIVE_SLICER_UNAVAILABLE, PlannedRun
 from scadbuddy.bambuddy.print_source import MAX_DOWNLOAD_BYTES
 from scadbuddy.bambuddy.runs import PrintRunError, hold_run_file
@@ -302,7 +303,7 @@ class SliceActivities:
     async def _minted(
         transfers: Transfers, input: SliceWorkflowInput, key: str, presets: list[str]
     ) -> SlicePrepared:
-        put = transfers.mint_put()
+        put = await transfers.mint_output_put()
         machine, process, *filaments = [await transfers.mint_get(k) for k in presets]
         return SlicePrepared(
             plate_input=SlicePlateInput(
@@ -336,7 +337,10 @@ class SliceActivities:
             transfers = self.slicing.transfers()
             try:
                 key = await transfers.finish_put(
-                    input.put, sha256=input.output.sliced_sha256, size=input.output.sliced_size
+                    input.put,
+                    sha256=input.output.sliced_sha256,
+                    size=input.output.sliced_size,
+                    max_size=MAX_SLICED_BYTES,
                 )
             except TransferRecordError as error:
                 # The detail names internal keys: the log's, not the row's (review M6).

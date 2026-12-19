@@ -132,8 +132,11 @@ deleted after a grace period.
 | `scan_image-<sha256>` | a code scan's photo (#8155), a JPEG, PNG or WebP that core takes from the page and stores with `Blobs.Put`; held by its `code_scans` row (`code_scan`, the scan's id) until the scan is deleted, then swept | `tools/go/core/internal/scan` |
 
 Processes without store credentials (the slicer) get short-lived transfer URLs instead:
-a presigned S3 GET, or the API's `/api/v1/internal/blobs/{key}` with an HMAC transfer
-token (`scadbuddy/slicing/transfer.py:52-57`, `scadbuddy/slicing/transfer_token.py`).
+on `s3` a presigned GET, and for the sliced 3MF a presigned PUT of a staging object, which
+the slice's record step copies to a frozen key, checks against the worker's SHA-256 and
+size, copies to its content key and indexes, all server side (#4231); otherwise the API's
+`/api/v1/internal/blobs/{key}` with an HMAC transfer token (`scadbuddy/slicing/transfer.py`
+`Transfers`, `scadbuddy/slicing/transfer_token.py`).
 A service that stores bytes asks core's shared CRUD area `blobs` (#7958,
 `tools/go/core/internal/blobstore`; client `internal/blobclient`) for an upload: on `s3` a
 presigned PUT of a random staging object (`<prefix>/staging/<32 hex>`, the storefront's
