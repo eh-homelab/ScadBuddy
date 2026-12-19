@@ -73,8 +73,10 @@ interface Found {
   key: string
   rows: PickRow[]
   next: string | null
-  /** How many files a name-only search matched, listed or not. */
+  /** How many files Python's name-only search matched, of every type it was asked for, before the picker's own filters. */
   total: number
+  /** Python's name-only search matched more files than it answered. */
+  truncated: boolean
   /** Python's name-only search answered. */
   nameOnly: boolean
 }
@@ -175,7 +177,7 @@ export function LibraryFilePicker({
           controller.signal,
         )
         if (page.served) {
-          return { key, rows: page.items.map((hit) => ({ file: fromRanked(hit), matches: hit.matches })), next: page.next_cursor, total: 0, nameOnly: false }
+          return { key, rows: page.items.map((hit) => ({ file: fromRanked(hit), matches: hit.matches })), next: page.next_cursor, total: 0, truncated: false, nameOnly: false }
         }
         nameOnly.current = true
       }
@@ -189,7 +191,7 @@ export function LibraryFilePicker({
         .map(fromNameHit)
         .filter((file) => passes(file, askedTypes, asked.printed) && (folderId === undefined || file.folder_id === folderId))
         .map((file) => ({ file, matches: localMatches(file, words) ?? [] }))
-      return { key, rows, next: null, total: result.total ?? rows.length, nameOnly: true }
+      return { key, rows, next: null, total: result.total ?? rows.length, truncated: (result.total ?? 0) > (result.files ?? []).length, nameOnly: true }
     }
     ask().then(
       (answer) => {
@@ -236,7 +238,6 @@ export function LibraryFilePicker({
   }
 
   // The sections. A file is listed once, in the first section that has it.
-  let bestShown = 0
   const sections = (() => {
     const seen = new Set<number>()
     const local = (files: LibraryPick[], cap: number, inScope: (file: LibraryPick) => boolean) => {
@@ -255,7 +256,6 @@ export function LibraryFilePicker({
     const recentRows = local(recent, RECENT_SHOWN, (file) => folderId === undefined || file.folder_id === folderId)
     const current = found !== null && found.key === key && typed.words.length > 0 ? found : null
     const best = (current?.rows ?? []).filter((row) => !seen.has(row.file.id) && keepRow(row.file)).slice(0, current?.nameOnly ? NAME_SEARCH_SHOWN : Infinity)
-    bestShown = best.length
     return [
       { id: 'suggested', name: 'Suggested', rows: suggestedRows },
       { id: 'recent', name: 'Recent', rows: recentRows },
@@ -487,8 +487,8 @@ export function LibraryFilePicker({
               {loadingMore ? 'Reading more…' : 'Show more'}
             </Button>
           )}
-          {current?.nameOnly && current.total > bestShown && (
-            <p className="text-xs text-muted-foreground">{current.total - bestShown} more; narrow the search.</p>
+          {current?.nameOnly && current.truncated && (
+            <p className="text-xs text-muted-foreground">More files match; narrow the search.</p>
           )}
         </>
       )}
