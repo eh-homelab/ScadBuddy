@@ -158,44 +158,23 @@ def write_solid(path: Path, mesh: trimesh.Trimesh, colour: str) -> None:
         archive.writestr(MODEL_ENTRY, model)
 
 
-def whole_less_others(parts: Sequence[ColourPart], solids: SolidRender) -> SolidRender:
-    """``solids`` with a closed solid for each colour whose own render gave none (#10745).
-
-    ``parts`` are the raw render's split by colour: together they are the whole model,
-    which OpenSCAD wrote closed. The whole less the solids of the colours that rendered is
-    what the others print. With one colour missing all of it is that colour's. With more,
-    each piece of it goes to the one missing colour whose split surface it carries (a
-    vertex at the same coordinates); a piece that carries several leaves those colours on
-    their split meshes, and one that carries none leaves every missing colour on its split
-    mesh. A piece under a speck's volume (`geometry.SPECK_MM3`) is left out. A colour
-    given a solid has its warning end with :data:`WHOLE_LESS_OTHERS` in place of
-    :data:`SPLIT_FALLBACK`. Nothing changes when the split parts do not close into a
-    solid, when a rendered solid is not one, or for painted and negative parts.
-
-    The open split mesh is what the slicer and the checks had otherwise. Bambu Studio
-    fills no holes on import (``trianglemesh_repair_on_import``,
-    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/TriangleMesh.cpp)
-    and closes an open outline's ends only within 2 mm, dropping the rest
-    (``chain_open_polylines_close_gaps``,
-    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/TriangleMeshSlicer.cpp),
-    so a part resting on the split one floats there; the floating check
-    (`render/geometry.py` `floating_starts`) reads only closed parts."""
+def _made(
+    parts: Sequence[ColourPart], solids: SolidRender, missing: Sequence[str]
+) -> dict[str, trimesh.Trimesh]:
+    """The solids :func:`whole_less_others` makes, by colour."""
     # The speck bound lives with the analysis, which imports this module.
     from scadbuddy.render.geometry import SPECK_MM3
 
-    missing = [part.colour for part in parts if part.colour not in solids.meshes]
-    if not missing or any(part.negative or part.paint is not None for part in parts):
-        return solids
     whole = _welded_solid([part.mesh for part in parts])
     if whole is None:
-        return solids
+        return {}
     others: list[manifold3d.Manifold] = []
     for mesh in solids.meshes.values():
         solid = _manifold(np.asarray(mesh.vertices), np.asarray(mesh.faces))
         if solid is None:
             solid = _welded_solid([mesh])
         if solid is None:
-            return solids
+            return {}
         others.append(solid)
     rest = (
         whole - manifold3d.Manifold.batch_boolean(others, manifold3d.OpType.Add)
@@ -218,11 +197,44 @@ def whole_less_others(parts: Sequence[ColourPart], solids: SolidRender) -> Solid
                 owned[carried[0]].append(piece)
             else:
                 unsure.update(carried or missing)
-    made = {
+    return {
         colour: _as_trimesh(manifold3d.Manifold.batch_boolean(found, manifold3d.OpType.Add))
         for colour, found in owned.items()
         if found and colour not in unsure
     }
+
+
+def whole_less_others(parts: Sequence[ColourPart], solids: SolidRender) -> SolidRender:
+    """``solids`` with a closed solid for each colour whose own render gave none (#10745).
+
+    ``parts`` are the raw render's split by colour: together they are the whole model,
+    which OpenSCAD wrote closed. The whole less the solids of the colours that rendered is
+    what the others print. With one colour missing all of it is that colour's. With more,
+    each piece of it goes to the one missing colour whose split surface it carries (a
+    vertex at the same coordinates); a piece that carries several leaves those colours on
+    their split meshes, and one that carries none leaves every missing colour on its split
+    mesh. A piece under a speck's volume (`geometry.SPECK_MM3`) is left out. A colour
+    given a solid has its warning end with :data:`WHOLE_LESS_OTHERS` in place of
+    :data:`SPLIT_FALLBACK`. Nothing changes when the split parts do not close into a
+    solid, when a rendered solid is not one, or for painted and negative parts.
+
+    The open split mesh is what the slicer and the checks had otherwise. Bambu Studio
+    fills no holes on import (``trianglemesh_repair_on_import``,
+    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/TriangleMesh.cpp)
+    and closes an open outline's ends only within 2 mm, dropping the rest
+    (``chain_open_polylines_close_gaps``,
+    https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/TriangleMeshSlicer.cpp),
+    so a part resting on the split one floats there; the floating check
+    (`render/geometry.py` `floating_starts`) reads only closed parts."""
+    missing = [part.colour for part in parts if part.colour not in solids.meshes]
+    if not missing or any(part.negative or part.paint is not None for part in parts):
+        return solids
+    try:
+        made = _made(parts, solids, missing)
+    except (manifold3d.ManifoldError, RuntimeError, ValueError) as error:
+        # A failed colour is a fallback, never a failed job (spec §6.3).
+        logger.warning("whole model less the others failed: %s", error)
+        return solids
     if not made:
         return solids
     trace.get_current_span().set_attribute("scadbuddy.solid.whole_less_others", len(made))

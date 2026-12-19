@@ -94,6 +94,10 @@ document's claim and the code. These specs and docs were not changed in this PR.
 
 **Design spec** (`docs/superpowers/specs/2026-09-22-scadbuddy-design.md`)
 
+- §6.3 "The split mesh for that colour is used instead" / a colour whose wrapper render
+  fails or is empty gets the whole model less the other colours' solids, and keeps the
+  split mesh only when that cannot be made (`backend/scadbuddy/render/solids.py`
+  `whole_less_others`, #10745).
 - `:262` "No database"; one container / the code needs Postgres and Temporal at start
   (`backend/scadbuddy/main.py:2161-2163`) and runs separate workers
   (`backend/scadbuddy/worker.py:1723-1733`).

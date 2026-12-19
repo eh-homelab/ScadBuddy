@@ -107,7 +107,7 @@ sequenceDiagram
    - `render_main`: openscad with `--backend=Manifold` (`scadbuddy/render/runner.py:653`);
    - `render_solids`: `split_by_material` (`scadbuddy/render/split.py:172`) gives the
      open per-colour meshes for the preview GLB; `solid_parts` renders one closed solid per
-     colour through the `color` wrapper (`scadbuddy/render/solids.py:40-55`, `:92`); a
+     colour through the `color` wrapper (`scadbuddy/render/solids.py` `WRAPPER_PRELUDE`, `wrapper_source`); a
      colour whose wrapper render fails gets the whole model less the other colours'
      solids (`solids.py` `whole_less_others`, #10745), and keeps the split mesh only when
      that cannot be made;

@@ -787,6 +787,19 @@ def test_colours_with_no_solid_that_share_a_piece_keep_their_split_meshes() -> N
     assert made.warnings == solids.warnings
 
 
+def test_a_boolean_that_raises_keeps_the_split_meshes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed colour is a fallback, never a failed job (spec §6.3)."""
+    parts = _split(BODY + EYE, [("#0000FF", EYE_BOX), ("#003366", ())])
+    solids = SolidRender(meshes={"#0000FF": _trimesh(EYE)}, warnings=[_fallback("#003366")])
+
+    def refuse(*args: object) -> manifold3d.Manifold:
+        raise RuntimeError("boolean failed")
+
+    monkeypatch.setattr(manifold3d.Manifold, "batch_boolean", staticmethod(refuse))
+
+    assert whole_less_others(parts, solids) is solids
+
+
 def test_split_parts_that_do_not_close_into_a_whole_model_are_kept() -> None:
     # Only the body's split is given: alone it is open where the eye was.
     parts = _split(BODY + EYE, [("#0000FF", EYE_BOX), ("#003366", ())])[1:]
