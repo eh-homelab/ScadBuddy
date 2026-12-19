@@ -287,7 +287,7 @@ function FileView({ print, entry }: { print: PrintDetail; entry: Entry }) {
   }
 }
 
-/** The editable 3MF: its mesh when ScadBuddy still has the preview, colours, and plates. */
+/** The editable 3MF: its plate document where core serves one, else its mesh when ScadBuddy still has the preview; then its colours and plates. */
 function ModelView({ print, meshUrl }: { print: PrintDetail; meshUrl: string | null }) {
   const id = print.output_id
   const plates = useAsync(async () => (id ? await api.getOutputPlates(id).catch(() => []) : []), [id])
