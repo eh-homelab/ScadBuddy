@@ -401,18 +401,23 @@ func TestAStoppingFeedTakesNoViewer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	eventually(t, "the feed's first frame", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.seq > 0 })
 	release()
 	eventually(t, "the linger to stop the feed", func() bool { return f.ctx.Err() != nil })
 	if _, ok := f.add(testConfig().Viewers); ok {
 		t.Fatal("a stopping feed took a viewer")
 	}
-	next, _, release2, err := r.hub.Join(printerA)
+	next, since, release2, err := r.hub.Join(printerA)
 	if err != nil {
 		t.Fatalf("a viewer after the linger: %v", err)
 	}
 	defer release2()
 	if next == f {
 		t.Fatal("Join handed out the stopping feed")
+	}
+	// The stopping feed had frames; the new feed's viewer must wait from 0, not from them.
+	if since != 0 {
+		t.Fatalf("the new feed's viewer waits from frame %d, not 0", since)
 	}
 }
 
