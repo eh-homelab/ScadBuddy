@@ -68,6 +68,22 @@ class SolidRender:
 #: :func:`whole_less_others` made it one. It does not end with :data:`SPLIT_FALLBACK`, so
 #: the geometry analysis checks the part as the closed solid it is.
 WHOLE_LESS_OTHERS = "made from the whole model less the other colours' solids"
+#: The most triangles :func:`whole_less_others` reads, the split parts and the rendered
+#: colours' solids together (#10747). It runs on the models whose own render of a colour
+#: failed or ran past ``render_timeout``, in a thread that a cancelled job cannot stop;
+#: past this bound its booleans do not run and the colours keep their split meshes. It
+#: bounds the work by the model alone, as `render/repair.py` ``MAX_TRIANGLES`` bounds
+#: the repair's, where a clock would stop it sooner on a busy machine than on an idle one.
+#: Measured 2026-12-18 on WSL2 (Xeon E5-2650 v4, 22 CPUs), in a Python process that
+#: built the model and then made the call (`time.perf_counter` around it; the growth is
+#: ``ru_maxrss`` after it less the resident size before it), on a sphere with a cube half
+#: sunk into it whose sphere had no solid: 2,089,250 triangles took 6.75 s and 6.57 s and
+#: grew the process by 939 MiB and 937 MiB; 4,177,304 took 18.2 s. The owl of #10745 took
+#: 2.9 s and 1 GiB at its peak (PR #10746).
+WHOLE_LESS_OTHERS_MAX_TRIANGLES = 2_000_000
+#: What a colour's warning says before :data:`SPLIT_FALLBACK` when the model is past
+#: :data:`WHOLE_LESS_OTHERS_MAX_TRIANGLES`.
+WHOLE_TOO_LARGE = "too large to make from the whole model: {triangles} triangles, more than {limit}"
 
 
 def _manifold(vertices: np.ndarray, faces: np.ndarray) -> manifold3d.Manifold | None:
@@ -216,7 +232,10 @@ def whole_less_others(parts: Sequence[ColourPart], solids: SolidRender) -> Solid
     mesh. A piece under a speck's volume (`geometry.SPECK_MM3`) is left out. A colour
     given a solid has its warning end with :data:`WHOLE_LESS_OTHERS` in place of
     :data:`SPLIT_FALLBACK`. Nothing changes when the split parts do not close into a
-    solid, when a rendered solid is not one, or for painted and negative parts.
+    solid, when a rendered solid is not one, or for painted and negative parts. Past
+    :data:`WHOLE_LESS_OTHERS_MAX_TRIANGLES` the booleans do not run: each missing
+    colour's warning names the bound (:data:`WHOLE_TOO_LARGE`) before
+    :data:`SPLIT_FALLBACK`.
 
     The open split mesh is what the slicer and the checks had otherwise. Bambu Studio
     fills no holes on import (``trianglemesh_repair_on_import``,
@@ -229,6 +248,21 @@ def whole_less_others(parts: Sequence[ColourPart], solids: SolidRender) -> Solid
     missing = [part.colour for part in parts if part.colour not in solids.meshes]
     if not missing or any(part.negative or part.paint is not None for part in parts):
         return solids
+    triangles = sum(len(part.mesh.faces) for part in parts) + sum(
+        len(mesh.faces) for mesh in solids.meshes.values()
+    )
+    if triangles > WHOLE_LESS_OTHERS_MAX_TRIANGLES:
+        logger.info("whole model less the others skipped: %d triangles", triangles)
+        reason = WHOLE_TOO_LARGE.format(triangles=triangles, limit=WHOLE_LESS_OTHERS_MAX_TRIANGLES)
+        return SolidRender(
+            meshes=solids.meshes,
+            warnings=[
+                f"{warning.removesuffix(SPLIT_FALLBACK)}{reason}; {SPLIT_FALLBACK}"
+                if warning.endswith(SPLIT_FALLBACK) and warning.split(":", 1)[0] in missing
+                else warning
+                for warning in solids.warnings
+            ],
+        )
     try:
         made = _made(parts, solids, missing)
     except (manifold3d.ManifoldError, RuntimeError, ValueError) as error:

@@ -71,6 +71,7 @@ from scadbuddy.render.plate import (
     fit_problem,
     overshoots,
 )
+from scadbuddy.render.solids import SPLIT_FALLBACK
 
 #: Located edges a mesh diagnostic carries per part; the counts are always complete.
 MAX_EDGES_PER_DIAGNOSTIC = 100
@@ -440,9 +441,20 @@ def _split_parts(geometry: GeometryAnalysis) -> list[PartGeometry]:
     return [part for part in geometry.parts if not part.edges_checked and part.triangles]
 
 
-def _skipped_why(geometry: GeometryAnalysis) -> str | None:
+def _split_why(colour: str, warnings: Sequence[str]) -> str | None:
+    """Why the render kept ``colour``'s split mesh, as its warning says it
+    (`render/solids.py`: ``<colour>: <why>; used the split mesh``), or None."""
+    head, tail = f"{colour}: ", f"; {SPLIT_FALLBACK}"
+    for warning in warnings:
+        if warning.startswith(head) and warning.endswith(tail):
+            return warning[len(head) : -len(tail)]
+    return None
+
+
+def _skipped_why(geometry: GeometryAnalysis, warnings: Sequence[str]) -> str | None:
     """The words for a floating check that gave up, or None when it ran or when the
-    parts' own edge findings already say why."""
+    parts' own edge findings already say why. A split part is named with why the
+    render kept it, from the render's ``warnings``."""
     skipped = geometry.floating_skipped
     if skipped is None:
         return None
@@ -451,8 +463,15 @@ def _skipped_why(geometry: GeometryAnalysis) -> str | None:
     split = _split_parts(geometry)
     if not split:
         return None
-    named = ", ".join(f"part {part.part} ({part.colour})" for part in split)
-    return _NOT_CHECKED[skipped].format(parts=named)
+    named = []
+    for part in split:
+        why = _split_why(part.colour, warnings)
+        named.append(
+            f"part {part.part} ({part.colour}: {why})"
+            if why
+            else f"part {part.part} ({part.colour})"
+        )
+    return _NOT_CHECKED[skipped].format(parts=", ".join(named))
 
 
 def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiagnostic]:
@@ -460,7 +479,7 @@ def _floating(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDiag
     assert geometry is not None
     if context.request.supports_asked():
         return []
-    why = _skipped_why(geometry)
+    why = _skipped_why(geometry, context.output.warnings if context.output else [])
     if why is not None:
         # Not checked is not clean: say so, as a note.
         split = _split_parts(geometry) if geometry.floating_skipped == "open_part" else []

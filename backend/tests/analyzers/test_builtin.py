@@ -40,6 +40,7 @@ from scadbuddy.render.bambu3mf import (
 )
 from scadbuddy.render.geometry import GeometryAnalysis, analyze_geometry
 from scadbuddy.render.plate import PlateFitError, PlateGeometry, plate_for
+from scadbuddy.render.solids import SPLIT_FALLBACK
 from scadbuddy.render.split import ColourPart
 from tests.analyzers.conftest import (
     basic_slot,
@@ -342,6 +343,34 @@ def test_a_split_part_skipped_by_the_floating_check_gets_the_note() -> None:
     assert f"part {part.part} ({part.colour})" in found.message
     assert "render the model again" in found.message
     assert found.location is not None and found.location.part == part.part
+
+
+def test_the_note_names_why_the_render_kept_the_split_mesh() -> None:
+    """#10747: the render's warning for the part says why it has no closed solid."""
+    geometry = geometry_of(cube())
+    geometry = geometry.model_copy(
+        update={
+            "floating_checked": False,
+            "floating_skipped": "open_part",
+            "parts": [
+                part.model_copy(update={"source": "split", "edges_checked": False})
+                for part in geometry.parts
+            ],
+        }
+    )
+    [part] = geometry.parts
+    why = (
+        "no closed solid (openscad timed out after 120s); too large to make from the whole "
+        "model: 2500000 triangles, more than 2000000"
+    )
+    meta = output(colours=[part.colour]).model_copy(
+        update={"warnings": [f"{part.colour}: {why}; {SPLIT_FALLBACK}"]}
+    )
+
+    [found] = _run(FLOATING_STARTS, geometry=geometry, output=meta)
+
+    assert f"part {part.part} ({part.colour}: {why})" in found.message
+    assert "render the model again" in found.message
 
 
 def test_a_split_part_beside_a_checked_open_part_still_gets_the_note() -> None:

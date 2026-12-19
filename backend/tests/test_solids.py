@@ -800,6 +800,51 @@ def test_a_boolean_that_raises_keeps_the_split_meshes(monkeypatch: pytest.Monkey
     assert whole_less_others(parts, solids) is solids
 
 
+def _triangles(parts: Sequence[ColourPart], solids: SolidRender) -> int:
+    return sum(len(part.mesh.faces) for part in parts) + sum(
+        len(mesh.faces) for mesh in solids.meshes.values()
+    )
+
+
+def test_a_model_past_the_triangle_bound_keeps_its_split_mesh_and_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#10747: the booleans run on the models whose own render already ran too long, in a
+    thread a cancelled job cannot stop; past the bound they do not run at all."""
+    parts = _split(BODY + EYE, [("#0000FF", EYE_BOX), ("#003366", ())])
+    solids = SolidRender(meshes={"#0000FF": _trimesh(EYE)}, warnings=[_fallback("#003366")])
+    triangles = _triangles(parts, solids)
+    monkeypatch.setattr(solids_module, "WHOLE_LESS_OTHERS_MAX_TRIANGLES", triangles - 1)
+
+    def ran(*args: object) -> manifold3d.Manifold:
+        raise AssertionError("the booleans ran")
+
+    monkeypatch.setattr(manifold3d.Manifold, "batch_boolean", staticmethod(ran))
+
+    made = whole_less_others(parts, solids)
+
+    assert sorted(made.meshes) == ["#0000FF"]
+    assert made.warnings == [
+        "#003366: no closed solid (openscad timed out after 120s); too large to make from "
+        f"the whole model: {triangles} triangles, more than {triangles - 1}; {SPLIT_FALLBACK}"
+    ]
+    # Still a split part to the analysis: its edges are not checked as a solid's.
+    assert split_colours(made.warnings, ["#0000FF", "#003366"]) == {"#003366"}
+
+
+def test_a_model_at_the_triangle_bound_gets_its_solid(monkeypatch: pytest.MonkeyPatch) -> None:
+    parts = _split(BODY + EYE, [("#0000FF", EYE_BOX), ("#003366", ())])
+    solids = SolidRender(meshes={"#0000FF": _trimesh(EYE)}, warnings=[_fallback("#003366")])
+    monkeypatch.setattr(solids_module, "WHOLE_LESS_OTHERS_MAX_TRIANGLES", _triangles(parts, solids))
+
+    made = whole_less_others(parts, solids)
+
+    assert float(made.meshes["#003366"].volume) == pytest.approx(996.0)
+    assert made.warnings == [
+        f"#003366: no closed solid (openscad timed out after 120s); {WHOLE_LESS_OTHERS}"
+    ]
+
+
 def test_split_parts_that_do_not_close_into_a_whole_model_are_kept() -> None:
     # Only the body's split is given: alone it is open where the eye was.
     parts = _split(BODY + EYE, [("#0000FF", EYE_BOX), ("#003366", ())])[1:]
