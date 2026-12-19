@@ -476,7 +476,8 @@ describe('NFC tools on the paired phone', () => {
       wait: null,
       view: ME,
       blob: ME,
-      tagRead: { uid: NTAG.uid, tag_type: 'NfcA', records: [REC], tap: true },
+      // Core loads the read by its id for the person the call was made for, and links its history row (#9079).
+      tagRead: { read_id: READ, on_behalf_of: ME, tap: true },
     })
     expect(firstText(got)).toEqual({
       via: 'device',
@@ -487,7 +488,7 @@ describe('NFC tools on the paired phone', () => {
     })
   })
 
-  it("sends a Bambu tag's blocks for core to decode, and caps the call at core's 120 s", async () => {
+  it("names a Bambu tag's read for core to decode, and caps the call at core's 120 s", async () => {
     jobs()
     const blocks = Array.from({ length: 3 }, (_, index) => ({ index, data_hex: '00'.repeat(16) }))
     const dump = { uid: '9CC69CE3', tech: 'mifare_classic', blocks, records: [] }
@@ -508,7 +509,7 @@ describe('NFC tools on the paired phone', () => {
     )
     const got = firstText(await runTool(tool('nfc_read'), { timeout_s: 600 }, me())) as { result: Record<string, unknown> }
     expect(call).toMatchObject({ timeout_s: 120 })
-    expect(tagRead).toEqual({ uid: '9CC69CE3', tag_type: 'mifare_classic', mifare_blocks: blocks, tap: true })
+    expect(tagRead).toEqual({ read_id: READ, on_behalf_of: ME, tap: true })
     expect(got.result).toMatchObject({ uid: '9CC69CE30400', bambu: { complete: true }, records: [] })
   })
 
@@ -618,7 +619,7 @@ describe('NFC tools on the paired phone', () => {
       call: { method: 'nfc.write', args: { records: [{ recordType: 'mime', mediaType: 'application/json', hex: '7b7d' }] }, timeout_s: 30, on_behalf_of: ME },
       confirm: { on_behalf_of: ME },
       // A read-back marks the tag seen and keeps no scan history row, as the job's does.
-      tagRead: { uid: NTAG.uid, tag_type: 'NfcA', records: [REC], tap: false },
+      tagRead: { read_id: READ, on_behalf_of: ME, tap: false },
     })
     expect(firstText(got)).toEqual({
       via: 'device',

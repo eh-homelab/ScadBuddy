@@ -453,9 +453,10 @@ opens every one and seals it again byte for byte).
     `nfc_read` and `nfc_write` (`src/tools/nfc.ts`, #9076) use the same routes first: with a
     person's phone `callable`, `in_front` and listing the method, they make the call (a write
     waits up to `timeout_s` for core's pending action to be approved, then confirms), read the
-    read's dump through `GET /api/v1/devices/reads/{id}/blob`, and record it inline through
-    `POST /api/v1/filament/tags/reads` (not as `read_id`: core's tag route lets only the
-    device's owner name a read, and the agent calls with its service credential). They answer
+    read's dump through `GET /api/v1/devices/reads/{id}/blob` for the answer's records, and
+    record the read by its `read_id` through `POST /api/v1/filament/tags/reads`, naming the
+    person in `on_behalf_of` (core's delegate rule, #9079), so the scan history's row names
+    the device read. They answer
     in the NFC job's shape with `via: "device"`, and queue a job only when there is no such
     phone, the caller acts for no person, core serves no devices area, or the call is 409
     `offline`. Tests: `test/nfc.test.ts`.

@@ -1359,11 +1359,17 @@ the area off, Python has no such route (404).
 A body with a `read_id` that is not null (#8244) names a paired device's read in place of `uid`, `tag_type`,
 `records` and `mifare_blocks` (with any of them not null, or a `records` that is not empty, it is a 422 `device_read_invalid`, as is a photo read). Core loads the
 read (`devices.Store.OwnRead`: a read of a device the caller does not own is a 404
-`read_not_found`, with `code`, as a read that is not there), reads its `tag_dump` blob, and takes the dump's
+`read_not_found`, with `code`, as a read that is not there). A delegate service (#9079) names the
+person it reads for in `on_behalf_of`, as the device routes take it, and core loads the read with
+`devices.Store.DelegatedRead`: a service with no delegation grant is a 403 `no_delegation`, and a read
+whose call the service did not make as its caller kind for that person, or whose device is not that
+person's, is the same 404. `on_behalf_of` from a person, from a service with no `read_id`, or a
+service's `read_id` with no `on_behalf_of`, is a 422 `device_read_invalid`; Python never gets it. Core
+then reads the read's `tag_dump` blob, and takes the dump's
 UID, its tech as `tag_type` (cut to 32 bytes, on a whole character), and its blocks as `mifare_blocks`. A dump
 that is no MIFARE Classic 1K read (no block, a UID that is not 4 bytes, or blocks past 63) gives
 a UID-only read with the dump's records instead. Then it decodes the read as an inline one. The
-history row's source is `app`, and its `device_read_id` names the read. The history row holds the
+history row's source is `app` (`agent` for a service's), and its `device_read_id` names the read. The history row holds the
 read's blob as (`tag_read`, its id), so the bytes outlive the call's retention (#8251). Only the history row is
 idempotent: a second post of the same read answers the first row's `tag_read_id` and writes no
 second row, but the rest runs again (Python's answer and last-seen mark, the tag's update), and

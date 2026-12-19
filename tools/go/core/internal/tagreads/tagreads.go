@@ -140,13 +140,19 @@ func (s *Reads) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var deviceRead, deviceBlob string
+	if v, ok := fields["on_behalf_of"]; ok && !isNull(v) && isNull(fields["read_id"]) {
+		// A delegate names its person only for a device read (fromDevice).
+		httpx.WriteProblem(w, r, deviceRefusal("on_behalf_of", "on_behalf_of comes only with read_id"))
+		return
+	}
 	if v, ok := fields["read_id"]; ok && isNull(v) {
 		// A null read_id is the model's default: an inline read, and Python gets the body as
-		// it was, without it.
+		// it was, without it (and without a null on_behalf_of).
 		delete(fields, "read_id")
+		delete(fields, "on_behalf_of")
 		raw, _ = json.Marshal(fields)
 	} else if ok {
-		id, blob, perr := s.fromDevice(r.Context(), fields)
+		id, blob, perr := s.fromDevice(r, fields)
 		if perr != nil {
 			httpx.WriteProblem(w, r, perr)
 			return

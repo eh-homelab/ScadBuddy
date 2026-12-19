@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"unicode/utf8"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bambutag"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
@@ -34,10 +35,49 @@ type deviceDump struct {
 // fromDevice puts a paired device's read in fields in place of read_id (#8244): the dump's
 // UID, its tech as tag_type, and its blocks as mifare_blocks, or its records when it holds
 // no block. The read is then decoded as an inline read is. It answers the read's id and its
-// blob's key, which the history row holds (#8251). A read of a device the caller does not own
-// is a 404, as a read that is not there.
-func (s *Reads) fromDevice(ctx context.Context, fields map[string]json.RawMessage) (id, blobKey string, _ *httpx.Problem) {
-	return s.deviceFields(ctx, fields, s.Devices.OwnRead)
+// blob's key, which the history row holds (#8251). A person may name only a read of a device
+// they own; a delegate service names the person it reads for in on_behalf_of and may name only
+// a read it made for that person on that person's device (Devices.DelegatedRead, #9079). Any
+// other read is a 404, as a read that is not there.
+func (s *Reads) fromDevice(r *http.Request, fields map[string]json.RawMessage) (id, blobKey string, _ *httpx.Problem) {
+	load, p := s.readLoader(r, fields)
+	if p != nil {
+		return "", "", p
+	}
+	return s.deviceFields(r.Context(), fields, load)
+}
+
+// readLoader is how fromDevice loads the read: Devices.OwnRead for a person, or for a service
+// Devices.DelegatedRead for the person the body names in on_behalf_of, which it takes out of
+// fields. Only a service may name one.
+func (s *Reads) readLoader(r *http.Request, fields map[string]json.RawMessage) (
+	func(context.Context, string) (devices.Read, error), *httpx.Problem) {
+	c := auth.CallerOf(r.Context())
+	raw, named := fields["on_behalf_of"]
+	delete(fields, "on_behalf_of")
+	if c.Kind != auth.KindService {
+		if named && !isNull(raw) {
+			return nil, deviceRefusal("on_behalf_of", "only a service acts on another's behalf")
+		}
+		return s.Devices.OwnRead, nil
+	}
+	var who string
+	if json.Unmarshal(raw, &who) != nil || who == "" || len(who) > onBehalfOfMax {
+		return nil, deviceRefusal("on_behalf_of", "a service names the person it reads for in on_behalf_of")
+	}
+	return func(ctx context.Context, id string) (devices.Read, error) {
+		return s.Devices.DelegatedRead(ctx, c, who, id)
+	}, nil
+}
+
+// onBehalfOfMax bounds on_behalf_of, as the device routes bound it (devices callerOf).
+const onBehalfOfMax = 200
+
+// deviceRefusal is a 422 of the body's field loc, with the code device_read_invalid.
+func deviceRefusal(loc, msg string) *httpx.Problem {
+	p := httpx.Invalid(httpx.Issue{Loc: []string{"body", loc}, Msg: msg})
+	p.Extensions = append(p.Extensions, httpx.Field{Key: "code", Value: "device_read_invalid"})
+	return p
 }
 
 // ErrNotMifare is a device read that is not a MIFARE Classic 1K read (another tech, a
@@ -74,9 +114,7 @@ func (s *Reads) RecordDeviceRead(ctx context.Context, readID, actor, source stri
 func (s *Reads) deviceFields(ctx context.Context, fields map[string]json.RawMessage,
 	load func(context.Context, string) (devices.Read, error)) (id, blobKey string, _ *httpx.Problem) {
 	refuse := func(loc, msg string) (string, string, *httpx.Problem) {
-		p := httpx.Invalid(httpx.Issue{Loc: []string{"body", loc}, Msg: msg})
-		p.Extensions = append(p.Extensions, httpx.Field{Key: "code", Value: "device_read_invalid"})
-		return "", "", p
+		return "", "", deviceRefusal(loc, msg)
 	}
 	for _, k := range inlineFields {
 		// A null field, or an empty records, is the Python model's default, which a generated
