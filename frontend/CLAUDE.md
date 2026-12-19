@@ -316,7 +316,7 @@ same way, `vite.config.ts`).
   draws `PlateViewport` (each part's mesh blob from `GET /plate-meshes/{name}`, three's `ThreeMFLoader`) beside
   `ObjectList`, with one selection (`useSelection`) and the unsaved edits (`usePendingOps`). The host passes
   `capabilities` (`capabilities.ts`, spec §4.1) and a `fallback`, shown on a 404 with no reason or a failed read;
-  after one 404 with no reason the page asks no more and shows each host's fallback at once (`plateDocumentsUnserved`).
+  after one 404 with no reason the page asks no more for `UNSERVED_RECHECK_MS` and shows each host's fallback at once (`plateDocumentsUnserved`).
   The hosts are library file details, a print's model view (`components/prints/PrintFiles.tsx`) and the print
   page's design, as-printed and library plates (`pages/PrintDetailPage.tsx`, which passes `filaments`, the colour
   each slot printed in, over the document's own). Unit tests mock `PlateViewport` (jsdom has no WebGL); e2e

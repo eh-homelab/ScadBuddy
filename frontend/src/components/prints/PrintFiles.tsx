@@ -293,7 +293,7 @@ function ModelView({ print, meshUrl }: { print: PrintDetail; meshUrl: string | n
   const colours = output.data?.colors ?? []
   return (
     <div className="space-y-3">
-      {/* #6277 — the plate and its objects; the old mesh view where core serves no plate document. */}
+      {/* #6277 — the plate and its objects; the mesh view (`MeshFrame`) where core serves no plate document. */}
       <Suspense fallback={<Skeleton className="h-[320px] w-full rounded-lg" />}>
         <LazyPlateEditor
           source={{ output_id: id }}
