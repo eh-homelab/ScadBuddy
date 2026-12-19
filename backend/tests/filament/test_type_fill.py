@@ -1100,6 +1100,22 @@ async def test_a_later_type_sends_no_k_read_once_the_fills_wait_is_spent(
     assert second.k_reason == "H2C did not give its 0.6 mm K table: it did not answer within 0.05 s"
 
 
+async def test_a_read_past_the_fills_k_deadline_is_not_sent() -> None:
+    """#10861: once the fill's K-table deadline has passed, `read_k_tables` sends no read,
+    even of a printer that would answer at once; the table is `Unread`."""
+    k_tables = FakeKTables()
+    reads = profile_fill._Reads(None, k_tables)
+    reads._k_deadline = asyncio.get_running_loop().time() - 1
+    printer = UUID(int=1)
+
+    await reads.read_k_tables([(printer, "0.4")])
+
+    assert k_tables.calls == []
+    assert await reads.k_table(printer, "0.4") == profile_fill.Unread(
+        f"it did not answer within {profile_fill.K_READS_WAIT_S:g} s"
+    )
+
+
 @respx.mock
 async def test_a_k_row_of_another_shape_is_skipped_and_counted_the_rest_import(
     filler: TypeFiller, types: SpoolTypeStore, pg_pool: PgPool, k_tables: FakeKTables

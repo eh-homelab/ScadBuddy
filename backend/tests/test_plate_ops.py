@@ -220,6 +220,10 @@ def test_to_plate_onto_an_objects_own_plate_keeps_its_print_order() -> None:
     ]
     applied = _apply(doc, meshes, {"op": "to_plate", "ids": ["o3", "o1"], "plate": "pl1"})
     assert [(p.id, p.objects) for p in applied.document.plates] == [("pl1", ["o1", "o2", "o3"])]
+    # An op that names an id twice is refused before it runs (`Ids`), so the move above
+    # never meets a second copy of an id (#10863).
+    with pytest.raises(ValidationError, match="an id is named twice"):
+        OPS.validate_python([{"op": "to_plate", "ids": ["o2", "o2"], "plate": "pl2"}])
 
 
 def test_to_plate_past_the_plate_bound_is_refused() -> None:
