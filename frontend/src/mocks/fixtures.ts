@@ -1118,6 +1118,7 @@ export const settingsDefaults = {
   public_url: null,
   default_plate: null,
   media_upload_max_bytes: 1024 * 1024 * 1024,
+  media_uploads_at_once: 4,
   read_max_objects: 200,
   read_max_visits: 20_000,
   read_max_triangles: 0,

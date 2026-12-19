@@ -195,6 +195,10 @@ class Settings(BaseSettings):
     # The largest media upload (#274). Env-seeded like the rest (#322): Settings can
     # change it, and the upload gate reads the value in effect on every request.
     media_upload_max_bytes: int = Field(default=DEFAULT_MEDIA_UPLOAD_MAX_BYTES, gt=0)
+    # SCADBUDDY_MEDIA_UPLOADS_AT_ONCE (#9391): how many of a print's photos and videos the
+    # print page sends at once. Each upload is an operation on Temporal, so the ceiling
+    # keeps one page from filling the workers.
+    media_uploads_at_once: int = Field(default=4, ge=1, le=16)
     # SCADBUDDY_READ_MAX_<BUDGET> (#2087): what one read of a library 3MF may spend
     # (`render/read_budget.py`), each at most its ceiling; a request may override one
     # for itself, never past the ceiling either.
@@ -1414,6 +1418,8 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "default_plate": "live",
         # The upload gate asks for the value in effect on every request.
         "media_upload_max_bytes": "live",
+        # Read by the print page when it opens.
+        "media_uploads_at_once": "live",
         # Read from the settings in effect by every read of a library 3MF (#2087).
         "read_max_objects": "live",
         "read_max_visits": "live",
