@@ -422,6 +422,11 @@ opens every one and seals it again byte for byte).
     serve area `library-search`) or a 409 `library_not_native` (Bambuddy's library) it answers
     Python's name-only search with `ranked: false`, and refuses a `cursor` there. Tests:
     `test/libraryPrint.test.ts`.
+  - Slicer settings (#6273): `search_slicer_settings` (`read`, `src/tools/slicerSettings.ts`)
+    calls Go core's `GET /api/v1/print/settings-catalogue` (`src/api/settingsCatalogue.ts`, types
+    by hand), Bambu Studio's option definitions at the pinned release, and answers them as they
+    came. A 404 with no reason says core does not serve area `settings-catalogue`. Tests:
+    `test/slicerSettings.test.ts`.
   - Unknown spools (#7143): `filament_unknown_trays` (read: the loaded trays no spool holds, with
     ranked candidates and `made_from_tags`) and `filament_unknown_tray_resolve` (write, linked as a
     `spool`; it takes `seen_at` as listed and the user's own choice, never a candidate the agent picks)
